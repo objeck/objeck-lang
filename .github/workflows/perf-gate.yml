@@ -71,12 +71,10 @@ jobs:
         working-directory: core/vm
         env: { CC: ccache gcc, CXX: ccache g++ }
         run: |
-          cp make/Makefile.amd64 Makefile
-          make -j$(nproc)
+          make -f make/Makefile.amd64 -j$(nproc)
           # compiler too
           cd ../compiler
-          cp make/Makefile.amd64 Makefile
-          make -j$(nproc) OBJECK_LIB_PATH=///".///"
+          make -f make/Makefile.amd64 -j$(nproc) OBJECK_LIB_PATH=///".///"
 
       - name: Assemble minimal bin dir (obc, obr, libs)
         id: bindir

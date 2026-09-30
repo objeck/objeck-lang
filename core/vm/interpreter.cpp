@@ -43,8 +43,8 @@
 // compared equal to 1.0 and was simultaneously less than and greater than it.
 //
 // It also diverged by platform. This is the only project in the repository that
-// sets FloatingPointModel, and core/vm/Makefile passes no -ffast-math, so the
-// same program answered differently on Windows than on Linux or macOS.
+// sets FloatingPointModel, and core/vm/make/Makefile.* passes no -ffast-math,
+// so the same program answered differently on Windows than on Linux or macOS.
 //
 // The whole file is pinned rather than the six comparison helpers, because the
 // non-debugger build handles LES_FLOAT and friends in the inline hot-opcode

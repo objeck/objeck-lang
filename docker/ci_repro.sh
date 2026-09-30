@@ -69,9 +69,8 @@ ls -la $BUILD/core/lib/net.obl
 
 echo "=== Building VM (obr) ==="
 cd $BUILD/core/vm
-cp make/Makefile.amd64 Makefile
-make clean
-make -j$(nproc)
+make -f make/Makefile.amd64 clean
+make -f make/Makefile.amd64 -j$(nproc)
 
 echo "=== Setting up deploy directory ==="
 cp $BUILD/core/compiler/obc $BUILD/core/release/deploy-x64/bin/

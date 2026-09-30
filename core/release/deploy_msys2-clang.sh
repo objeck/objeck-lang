@@ -19,11 +19,16 @@ mkdir deploy-msys2-clang/lib/native
 mkdir deploy-msys2-clang/lib/native/misc
 mkdir deploy-msys2-clang/doc
 
+# The four core components build from make/Makefile.msys2-clang.amd64 with
+# `make -f`; nothing is copied over a `Makefile` in the source directory
+# (#1005). Remove the copies older builds left behind, anchored to this
+# script's directory because the line deletes.
+_core=$(dirname "$0")/..
+rm -f "$_core"/compiler/Makefile "$_core"/vm/Makefile "$_core"/debugger/Makefile "$_core"/repl/Makefile
+
 # build compiler
 cd ../compiler
-cp make/Makefile.msys2-clang.amd64 Makefile
-
-make clean; make -j3 OBJECK_LIB_PATH=///".///"
+make -f make/Makefile.msys2-clang.amd64 clean; make -f make/Makefile.msys2-clang.amd64 -j3 OBJECK_LIB_PATH=///".///"
 cp obc ../release/deploy-msys2-clang/bin
 cp ../lib/*.obl ../release/deploy-msys2-clang/lib
 cp ../lib/*.ini ../release/deploy-msys2-clang/lib
@@ -31,23 +36,17 @@ cp ../vm/misc/*.pem ../release/deploy-msys2-clang/lib
 
 # build VM
 cd ../vm
-cp make/Makefile.msys2-clang.amd64 Makefile
-
-make clean; make -j3
+make -f make/Makefile.msys2-clang.amd64 clean; make -f make/Makefile.msys2-clang.amd64 -j3
 cp obr ../release/deploy-msys2-clang/bin
 
 # build debugger
 cd ../debugger
-cp make/Makefile.msys2-clang.amd64 Makefile
-
-make clean; make -j3
+make -f make/Makefile.msys2-clang.amd64 clean; make -f make/Makefile.msys2-clang.amd64 -j3
 cp obd ../release/deploy-msys2-clang/bin
 
 # build repl
 cd ../repl
-cp make/Makefile.msys2-clang.amd64 Makefile
-
-make clean; make -j3
+make -f make/Makefile.msys2-clang.amd64 clean; make -f make/Makefile.msys2-clang.amd64 -j3
 cp obi ../release/deploy-msys2-clang/bin
 
 # build libraries

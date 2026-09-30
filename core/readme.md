@@ -425,9 +425,9 @@ git push origin feature/my-improvement
 ### Debug Builds
 
 ```bash
-# Linux/macOS: Edit Makefiles to use -g -O0
+# Linux/macOS: in make/Makefile.amd64, replace -O3 in ARGS with -g -O0
 cd core/compiler
-make clean && make DEBUG=1
+make -f make/Makefile.amd64 clean && make -f make/Makefile.amd64
 
 # Windows: Use Debug configuration in Visual Studio
 # Or: msbuild objeck.sln /p:Configuration=Debug
@@ -437,12 +437,17 @@ make clean && make DEBUG=1
 
 | Task | Command |
 |------|---------|
-| Rebuild compiler only | `cd core/compiler && make clean && make` |
-| Rebuild VM only | `cd core/vm && make clean && make` |
-| Clean all | `cd core/release && make clean` |
+| Rebuild compiler only | `cd core/compiler && make -f make/Makefile.amd64 clean && make -f make/Makefile.amd64` |
+| Rebuild VM only | `cd core/vm && make -f make/Makefile.amd64 clean && make -f make/Makefile.amd64` |
+| Clean rebuild of everything | `cd core/release && ./deploy_posix.sh x64` (every stage cleans first) |
 | Test single file | `obc -src test.obs && obr test.obe` |
 | View bytecode | `obc -src test.obs -asm` (writes the bytecode listing to `test.obm`) |
 | Report JIT decisions | Set `OBJECK_JIT_REPORT=1` (names the methods the JIT leaves interpreted, and why) |
+
+`core/compiler`, `core/vm`, `core/debugger` and `core/repl` contain no `Makefile`.
+Their build files are the per-architecture ones under `make/`, read in place with
+`make -f` — substitute `make/Makefile.arm64` on ARM64. A plain `make` in those
+directories has nothing to read.
 
 ---
 
@@ -506,7 +511,7 @@ bash tools/deps/build_macos_deps.sh # macOS: static OpenCV 4.12.0 for the bindin
 **Problem:** Regression tests fail
 - Check `programs/regression/results/*.log` for details
 - Ensure all dependencies installed
-- Try clean rebuild: `make clean && ./deploy_posix.sh x64`
+- Try a clean rebuild: `./deploy_posix.sh x64` (every stage cleans before building)
 
 ### Performance Issues
 

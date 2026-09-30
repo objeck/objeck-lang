@@ -189,7 +189,6 @@ jobs:
         CXX: ccache g++
       run: |
         # clean previous build
-        make clean 2>/dev/null || true
         find ../vm -name '*.o' -delete 2>/dev/null || true
         find ../compiler -name '*.o' -delete 2>/dev/null || true
         ${{ matrix.deploy_script }}

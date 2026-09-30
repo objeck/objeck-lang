@@ -10,6 +10,24 @@ for _a in "$@"; do
 	case "$_a" in -v|--verbose) VERBOSE=1 ;; esac
 done
 
+# The compiler, VM, debugger and repl each build from make/Makefile.$MK_ARCH,
+# read in place with `make -f` -- the form the launchers, the updater, the macOS
+# obu build and core/compiler/update_version.sh already use, and the one
+# core/vm/README.md documents. Copying one of them over a `Makefile` in the
+# source directory was #1005: a generated file in four source directories that
+# `git add -A` could commit as though it were source, and that an ARM64 build
+# rewrote with ARM64 content. Nothing generates those four paths now.
+if [ "$1" = "arm64" ]; then MK_ARCH=arm64; else MK_ARCH=amd64; fi
+
+# Remove what older builds left behind. These are no longer generated and no
+# longer ignored, so an existing checkout would otherwise show four untracked
+# files, and a bare `make` in one of those directories would build from a
+# makefile frozen at whatever revision last ran this script. Anchored to the
+# script's own directory: this line deletes, so it must not follow a caller's
+# working directory out of the repository.
+_core=$(dirname "$0")/..
+rm -f "$_core"/compiler/Makefile "$_core"/vm/Makefile "$_core"/debugger/Makefile "$_core"/repl/Makefile
+
 # Presentation -- banner, live progress, quiet build output -- lives in ui.sh.
 # UI_TOTAL must equal the ui_step calls on the path taken: one per stage below,
 # plus the tarball stage when $2 is deploy. A step that fails is reported by
@@ -34,12 +52,7 @@ mkdir deploy/doc
 ui_step "compiler (obc)"
 # build compiler
 cd ../compiler
-if [ ! -z "$1" ] && [ "$1" = "arm64" ]; then
-	cp make/Makefile.arm64 Makefile
-else
-	cp make/Makefile.amd64 Makefile
-fi
-make clean; make -j3 OBJECK_LIB_PATH=///".///" || ui_fail
+make -f make/Makefile.$MK_ARCH clean; make -f make/Makefile.$MK_ARCH -j3 OBJECK_LIB_PATH=///".///" || ui_fail
 cp obc ../release/deploy/bin
 cp ../lib/*.obl ../release/deploy/lib
 cp ../lib/*.ini ../release/deploy/lib
@@ -56,12 +69,7 @@ if [ ! -f "$OBJECK_DEPS/lib/libngtcp2.a" ]; then
 	exit 1
 fi
 cd ../vm
-if [ ! -z "$1" ] && [ "$1" = "arm64" ]; then
-	cp make/Makefile.arm64 Makefile
-else 
-	cp make/Makefile.amd64 Makefile
-fi
-make clean; make -j3 || ui_fail
+make -f make/Makefile.$MK_ARCH clean; make -f make/Makefile.$MK_ARCH -j3 || ui_fail
 cp obr ../release/deploy/bin
 # A dynamic GnuTLS, ngtcp2 or nghttp link ties the archive to one distribution's
 # library versions; the static build must not regress to one.
@@ -82,23 +90,13 @@ cp -R "$OBJECK_DEPS/licenses/." ../release/deploy/doc/licenses/ || exit 1
 ui_step "debugger (obd)"
 # build debugger
 cd ../debugger
-if [ ! -z "$1" ] && [ "$1" = "arm64" ]; then
-	cp make/Makefile.arm64 Makefile
-else
-	cp make/Makefile.amd64 Makefile
-fi
-make clean; make -j3 || ui_fail
+make -f make/Makefile.$MK_ARCH clean; make -f make/Makefile.$MK_ARCH -j3 || ui_fail
 cp obd ../release/deploy/bin
 
 ui_step "repl (obi)"
 # build repl
 cd ../repl
-if [ ! -z "$1" ] && [ "$1" = "arm64" ]; then
-	cp make/Makefile.arm64 Makefile
-else
-	cp make/Makefile.amd64 Makefile
-fi
-make clean; make -j3 || ui_fail
+make -f make/Makefile.$MK_ARCH clean; make -f make/Makefile.$MK_ARCH -j3 || ui_fail
 cp obi ../release/deploy/bin
 
 ui_step "library: odbc"
