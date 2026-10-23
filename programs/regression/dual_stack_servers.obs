@@ -78,14 +78,22 @@ class TwoAccepts from Thread {
 		server := TCPSecureSocketServer->New("dual-stack-cert.pem", "dual-stack-key.pem", "", @port);
 		if(server->Listen()) {
 			@listening := true;
+			# each client waits for a line before it closes, so it cannot close
+			# while the server is still finishing the handshake
 			client := server->Accept();
 			if(client <> Nil) {
 				@first := client->GetAddress();
+				client->WriteString("hello
+");
+				client->ReadLine();
 				client->Close();
 			};
 			client := server->Accept();
 			if(client <> Nil) {
 				@second := client->GetAddress();
+				client->WriteString("hello
+");
+				client->ReadLine();
 				client->Close();
 			};
 			server->Close();
@@ -150,6 +158,16 @@ class DualStackServers {
 		return Nil;
 	}
 
+	method : TlsClient(address : String, port : Int) ~ Nil {
+		socket := TCPSecureSocket->New(address, port);
+		if(socket->IsOpen()) {
+			socket->ReadLine();
+			socket->WriteString("bye
+");
+		};
+		socket->Close();
+	}
+
 	# Joins the server, unless a client never arrived: then it is still in Accept
 	method : Finish(server : TwoAccepts, name : String) ~ Nil {
 		waited := 0;
@@ -173,7 +191,7 @@ class DualStackServers {
 		File->Delete("dual-stack-cert.pem");
 		File->Delete("dual-stack-key.pem");
 		config := Runtime->GetPlatform()->Has("Windows") ? "-config NUL " : "";
-		command := "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 {$config}-subj \"/CN=localhost\" -keyout dual-stack-key.pem -out dual-stack-cert.pem";
+		command := "openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 {$config}-subj \"/CN=localhost\" -addext \"subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1\" -keyout dual-stack-key.pem -out dual-stack-cert.pem";
 		if(Runtime->Command(command) <> 0) {
 			"FAIL: openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
@@ -194,8 +212,8 @@ class DualStackServers {
 		server := Start(1);
 		Check("TLS: the server listens", server <> Nil);
 		if(server <> Nil) {
-			TCPSecureSocket->New("127.0.0.1", server->GetPort())->Close();
-			TCPSecureSocket->New("::1", server->GetPort())->Close();
+			TlsClient("127.0.0.1", server->GetPort());
+			TlsClient("::1", server->GetPort());
 			Finish(server, "TLS");
 		};
 
