@@ -10785,7 +10785,7 @@
 					"descriptions": ["**Returns a unique hash ID for a given byte sequence**\n\n```method : public : native : HashID() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"New": {
-					"descriptions": ["**Copy constructor**\n\n```New(buffer:Byte[])```\n\n\n\nbuffer: Byte[]", "**Default constructor**\n\n```New()```\n\n"]
+					"descriptions": ["**Copy constructor: the buffer holds a copy of the bytes, so later changes to the array do not show through it (ByteBuffer->Wrap takes an array without copying it)**\n\n```New(buffer:Byte[])```\n\n\n\nbuffer: Byte[]", "**Default constructor**\n\n```New()```\n\n"]
 				},
 				"Raw": {
 					"descriptions": ["**Gets the raw reference to the underlying byte array**\n\n```method : public : Raw() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
@@ -10798,6 +10798,9 @@
 				},
 				"ToString": {
 					"descriptions": ["**Returns a string representation of the byte buffer**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Wrap": {
+					"descriptions": ["**Makes a buffer over an array without copying it. The buffer takes the array as its contents: it must not be changed afterwards, and Raw() returns it until an append outgrows it.**\n\n```function : Wrap(buffer:Byte[]) ~ ByteBuffer```\n\n\n\nbuffer: Byte[]\n\nreturn: ByteBuffer\n\n```\nbytes := Byte->New[4];\nbuffer := ByteBuffer->Wrap(bytes);\nbuffer->Size()->PrintLine(); # 4\n```"]
 				}
 			}
 		},
