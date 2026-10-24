@@ -341,6 +341,10 @@ namespace instructions {
     // Runtime->GetProcessId() and Runtime->IsProcessAlive(pid): a lock names
     // its holder, and a lock whose holder has gone is stale
     PROCESS_ID,
-    PROCESS_ALIVE
+    PROCESS_ALIVE,
+    // TCPSocketServer->New(address, port) and a TCPSecureSocketServer given
+    // an address: bind one local address instead of the wildcard
+    SOCK_TCP_BIND_ADDR,
+    SOCK_TCP_SSL_LISTEN_ADDR
   };
 }

@@ -446,6 +446,8 @@ enum ScannerTokenType {
   FILE_CREATE_NEW,
   PROCESS_ID,
   PROCESS_ALIVE,
+  SOCK_TCP_BIND_ADDR,
+  SOCK_TCP_SSL_LISTEN_ADDR,
   // serialization
   SERL_CHAR,
   SERL_INT,
