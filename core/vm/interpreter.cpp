@@ -229,6 +229,9 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
         switch(status) {
         case -1:
           std::wcerr << L">>> Attempting to dereference a 'Nil' memory instance in native JIT code <<<" << std::endl;
+#ifndef _NO_JIT
+          JitNilSitePrint();
+#endif
           break;
 
         case -2:
@@ -2716,6 +2719,9 @@ void StackInterpreter::ProcessJitMethodCall(StackMethod* called, size_t* instanc
     switch(status) {
     case -1:
       std::wcerr << L">>> Attempting to dereference a 'Nil' memory instance in native JIT code <<<" << std::endl;
+#ifndef _NO_JIT
+          JitNilSitePrint();
+#endif
       break;
 
     case -2:

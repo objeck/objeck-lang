@@ -42,6 +42,8 @@
 #include "../../interpreter.h"
 #include <climits>
 #include <limits>
+#include <atomic>
+#include <mutex>
 #include "../../vm_options.h"
 
 // The value NAN_FLOAT, INF_FLOAT and NEG_INF_FLOAT push: the very
@@ -55,6 +57,45 @@ inline double JitFloatLimit(instructions::InstructionType type) {
     return std::numeric_limits<double>::infinity();
   default: // NEG_INF_FLOAT
     return -1.0 * std::numeric_limits<double>::infinity();
+  }
+}
+
+
+// DIAGNOSTIC (jitg-nilsite, not for merge): OBJECK_JIT_NIL_SITES=1 routes each
+// nil check through a stub that records which check fired.
+inline std::atomic<long long> g_jit_nil_site{-1};
+inline std::mutex g_jit_nil_mutex;
+inline std::vector<std::wstring>& JitNilSiteNames() { static std::vector<std::wstring> v; return v; }
+inline long long JitNilSiteRegister(const std::wstring& s) {
+  std::lock_guard<std::mutex> l(g_jit_nil_mutex);
+  JitNilSiteNames().push_back(s);
+  return (long long)JitNilSiteNames().size() - 1;
+}
+inline std::atomic<size_t> g_jit_nil_ret1{0};
+inline std::atomic<size_t> g_jit_nil_ret2{0};
+struct JitCodeRange { size_t start, end; std::wstring name; };
+inline std::vector<JitCodeRange>& JitCodeRanges() { static std::vector<JitCodeRange> v; return v; }
+inline void JitCodeRangeAdd(size_t start, size_t end, const std::wstring& name) {
+  std::lock_guard<std::mutex> l(g_jit_nil_mutex);
+  JitCodeRanges().push_back({start, end, name});
+}
+inline std::wstring JitCodeName(size_t addr) {
+  for(const JitCodeRange& r : JitCodeRanges()) {
+    if(addr >= r.start && addr < r.end) {
+      return r.name + L" +" + std::to_wstring(addr - r.start);
+    }
+  }
+  return L"(not compiled code)";
+}
+inline void JitNilSitePrint() {
+  const long long k = g_jit_nil_site.load();
+  std::lock_guard<std::mutex> l(g_jit_nil_mutex);
+  if(k >= 0 && k < (long long)JitNilSiteNames().size()) {
+    std::wcerr << L">>> nil check site " << k << L": " << JitNilSiteNames()[(size_t)k] << std::endl;
+  }
+  if(k >= 0) {
+    std::wcerr << L">>> caller: " << JitCodeName(g_jit_nil_ret1.load()) << std::endl;
+    std::wcerr << L">>> caller's caller: " << JitCodeName(g_jit_nil_ret2.load()) << std::endl;
   }
 }
 

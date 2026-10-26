@@ -358,6 +358,7 @@ namespace Runtime {
     std::vector<RegisterHolder*> aval_xregs;
     std::unordered_map<long, StackInstr*> jump_table; // jump addresses
     std::vector<long> nil_deref_offsets;      // code -1
+    std::map<long, std::wstring> nil_sites;   // DIAGNOSTIC: site offset -> description
     std::vector<long> bounds_less_offsets;    // code -2
     std::vector<long> bounds_greater_offsets; // code -3
     std::vector<long> div_by_zero_offsets;    // code -4
@@ -826,6 +827,16 @@ namespace Runtime {
       AddMachineCode(0x0f);
       AddMachineCode(0x84);
       nil_deref_offsets.push_back(code_index);
+      {
+        static const bool sites = JitEnvFlag("OBJECK_JIT_NIL_SITES");
+        if(sites) {
+          std::wstring d = (is_inlining ? L"inlined " : L"") + method->GetName() + L" instr " + std::to_wstring(instr_index - 1);
+          if(instr_index > 0 && instr_index - 1 < method->GetInstructionCount()) {
+            d += L" op " + std::to_wstring(method->GetInstruction(instr_index - 1)->GetType());
+          }
+          nil_sites[code_index] = d;
+        }
+      }
       AddImm(0);
       // jump to exit
     }

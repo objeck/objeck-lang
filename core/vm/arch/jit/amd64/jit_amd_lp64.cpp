@@ -8752,9 +8752,34 @@ bool JitAmd64::Compile(StackMethod* cm)
 
     for(size_t i = 0; i < nil_deref_offsets.size(); ++i) {
       const long index = nil_deref_offsets[i];
-      long offset = nil_deref_handler_index - (index + 4);
+      long target = nil_deref_handler_index;
+      auto site = nil_sites.find(index);
+      if(site != nil_sites.end()) {
+        // DIAGNOSTIC stub: mov r11, &g_jit_nil_site; mov qword [r11], K; jmp handler
+        const long long k = JitNilSiteRegister(method->GetName() + L": " + site->second);
+        target = code_index;
+        AddMachineCode(0x49); AddMachineCode(0xbb);
+        AddImm64((size_t)&g_jit_nil_site);
+        AddMachineCode(0x49); AddMachineCode(0xc7); AddMachineCode(0x03);
+        AddImm((int)k);
+        // the return address of this frame and of its caller's frame
+        move_mem_reg(8, RBP, R10);
+        move_imm_reg((size_t)&g_jit_nil_ret1, R11);
+        move_reg_mem(R10, 0, R11);
+        move_mem_reg(0, RBP, R10);
+        move_mem_reg(8, R10, R10);
+        move_imm_reg((size_t)&g_jit_nil_ret2, R11);
+        move_reg_mem(R10, 0, R11);
+        AddMachineCode(0xe9);
+        const long pos = code_index;
+        AddImm(0);
+        const int32_t rel = (int32_t)(nil_deref_handler_index - (pos + 4));
+        memcpy(&code[(size_t)pos], &rel, 4);
+      }
+      long offset = target - (index + 4);
       memcpy(&code[(size_t)index], &offset, 4);
     }
+    nil_sites.clear();
 
     for(size_t i = 0; i < bounds_less_offsets.size(); ++i) {
       const long index = bounds_less_offsets[i];
@@ -8811,6 +8836,13 @@ bool JitAmd64::Compile(StackMethod* cm)
 
     // store compiled code
     NativeCode* native_code = new NativeCode(page_manager->GetPage(code, code_index), code_index, float_consts, native_entry_offset);
+    {
+      static const bool sites = JitEnvFlag("OBJECK_JIT_NIL_SITES");
+      if(sites) {
+        const size_t start = (size_t)native_code->GetCode();
+        JitCodeRangeAdd(start, start + (size_t)code_index, method->GetName());
+      }
+    }
     native_code->SetVirtualSites(virtual_sites);
     method->SetNativeCode(native_code);
 
