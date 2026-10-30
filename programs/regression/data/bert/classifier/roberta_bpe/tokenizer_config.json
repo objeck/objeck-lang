@@ -1,0 +1,16 @@
+{
+  "backend": "tokenizers",
+  "bos_token": "<s>",
+  "cls_token": "<s>",
+  "eos_token": "</s>",
+  "mask_token": "<mask>",
+  "model_input_names": [
+    "input_ids",
+    "attention_mask"
+  ],
+  "model_max_length": 24,
+  "pad_token": "<pad>",
+  "sep_token": "</s>",
+  "tokenizer_class": "TokenizersBackend",
+  "unk_token": "<unk>"
+}

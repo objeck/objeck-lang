@@ -20,6 +20,11 @@ Three folders, the three shapes a downloaded classifier comes in:
                      multi_label_classification (sigmoid), vocab.txt + tokenizer_config.json
                      and no tokenizer.json, so the vocab.txt path is exercised
   bert_one_label/    BERT, uncased tokenizer.json, one label (sigmoid, as a cross-encoder)
+  roberta_bpe/       RoBERTa with the byte-level BPE tokenizer.json of bpe/ (gen_bpe_parity.py):
+                     no token_type_ids, <s> and </s>, two labels
+  deberta_unigram/   DeBERTa-v2 with a DeBERTa-v3-shaped Unigram tokenizer.json built from
+                     unigram/ (gen_unigram_parity.py), its precompiled character map included:
+                     no token_type_ids, [CLS] and [SEP], three labels (NLI's)
 
 The vocabulary is parity_vocab.txt (gen_wordpiece_parity.py). tokenizer_config.json caps
 model_max_length at 24 so the long texts truncate.
@@ -41,8 +46,12 @@ import onnxruntime as ort
 import torch
 from tokenizers import BertWordPieceTokenizer
 from transformers import (BertConfig, BertForSequenceClassification, BertTokenizer,
+                          DebertaV2Config, DebertaV2ForSequenceClassification,
                           DistilBertConfig, DistilBertForSequenceClassification,
-                          PreTrainedTokenizerFast, pipeline)
+                          PreTrainedTokenizerFast, RobertaConfig, RobertaForSequenceClassification,
+                          pipeline)
+
+import gen_unigram_parity
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "classifier")
@@ -117,6 +126,31 @@ def vocab_only(folder, lowercase):
             os.remove(path)
     return BertTokenizer(os.path.join(folder, "vocab.txt"), do_lower_case=lowercase,
                          model_max_length=MAX_LEN)
+
+
+def bpe_tokenizer(folder):
+    shutil.copy(os.path.join(HERE, "bpe", "tokenizer.json"), os.path.join(folder, "tokenizer.json"))
+    fast = PreTrainedTokenizerFast(tokenizer_file=os.path.join(folder, "tokenizer.json"),
+                                   bos_token="<s>", eos_token="</s>", unk_token="<unk>", sep_token="</s>",
+                                   cls_token="<s>", pad_token="<pad>", mask_token="<mask>",
+                                   model_max_length=MAX_LEN, model_input_names=["input_ids", "attention_mask"])
+    fast.save_pretrained(folder)
+    return fast
+
+
+def unigram_tokenizer(folder):
+    pieces = []
+    for line in open(os.path.join(HERE, "unigram", "pieces.txt"), encoding="utf-8"):
+        piece, score = line.rstrip("\n").split("\t")
+        pieces.append((piece, float(score)))
+    charsmap = open(os.path.join(HERE, "unigram", "charsmap.bin"), "rb").read()
+    gen_unigram_parity.build(pieces, 3, "deberta", charsmap).save(os.path.join(folder, "tokenizer.json"))
+    fast = PreTrainedTokenizerFast(tokenizer_file=os.path.join(folder, "tokenizer.json"),
+                                   unk_token="[UNK]", sep_token="[SEP]", cls_token="[CLS]", pad_token="[PAD]",
+                                   mask_token="[MASK]", model_max_length=MAX_LEN,
+                                   model_input_names=["input_ids", "attention_mask"])
+    fast.save_pretrained(folder)
+    return fast
 
 
 def build(name, model, tokenizer, with_types):
@@ -211,6 +245,24 @@ def main():
                         intermediate_size=32, max_position_embeddings=64, initializer_range=0.2, num_labels=1)
     rows += build("bert_one_label", BertForSequenceClassification(config),
                   tokenizer_json(folder, lowercase=True, with_types=True), with_types=True)
+
+    folder = os.path.join(OUT, "roberta_bpe")
+    os.makedirs(folder)
+    config = RobertaConfig(vocab_size=2000, hidden_size=16, num_hidden_layers=2, num_attention_heads=2,
+                           intermediate_size=32, max_position_embeddings=MAX_LEN + 42, type_vocab_size=1,
+                           pad_token_id=1, bos_token_id=0, eos_token_id=2, initializer_range=0.2, num_labels=2,
+                           id2label={0: "negative", 1: "positive"}, label2id={"negative": 0, "positive": 1})
+    rows += build("roberta_bpe", RobertaForSequenceClassification(config), bpe_tokenizer(folder), with_types=False)
+
+    folder = os.path.join(OUT, "deberta_unigram")
+    os.makedirs(folder)
+    config = DebertaV2Config(vocab_size=2000, hidden_size=16, num_hidden_layers=2, num_attention_heads=2,
+                             intermediate_size=32, max_position_embeddings=64, type_vocab_size=0,
+                             relative_attention=True, position_buckets=16, pos_att_type=["p2c", "c2p"],
+                             norm_rel_ebd="layer_norm", pad_token_id=0, initializer_range=0.2, num_labels=3,
+                             id2label={0: "contradiction", 1: "entailment", 2: "neutral"},
+                             label2id={"contradiction": 0, "entailment": 1, "neutral": 2})
+    rows += build("deberta_unigram", DebertaV2ForSequenceClassification(config), unigram_tokenizer(folder), with_types=False)
 
     with open(os.path.join(HERE, "classifier_texts.txt"), "w", encoding="utf-8", newline="\n") as out:
         for text in TEXTS:

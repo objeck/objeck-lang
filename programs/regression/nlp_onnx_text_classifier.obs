@@ -21,6 +21,8 @@
 #   bert_multilabel   token_type_ids, vocab.txt and tokenizer_config.json only, three labels,
 #                     problem_type multi_label_classification: sigmoid
 #   bert_one_label    one label: sigmoid
+#   roberta_bpe       RoBERTa, byte-level BPE tokenizer.json, <s> and </s>, no token types
+#   deberta_unigram   DeBERTa-v2, SentencePiece Unigram tokenizer.json with its character map
 #
 # Then: batch sizes 1, 3 and 10 give the same logits; NONE gives the logits; the refusals
 # (a missing folder, no model, a missing named model, a BPE tokenizer.json) say why.
@@ -96,6 +98,8 @@ class NlpOnnxTextClassifier {
 		Folder("distilbert_cased", ["benign", "malware"], TextClassifier->Function->SOFTMAX);
 		Folder("bert_multilabel", ["toxic", "obscene", "insult"], TextClassifier->Function->SIGMOID);
 		Folder("bert_one_label", ["LABEL_0"], TextClassifier->Function->SIGMOID);
+		Folder("roberta_bpe", ["negative", "positive"], TextClassifier->Function->SOFTMAX);
+		Folder("deberta_unigram", ["contradiction", "entailment", "neutral"], TextClassifier->Function->SOFTMAX);
 		Batches();
 		Refusals();
 
@@ -128,7 +132,7 @@ class NlpOnnxTextClassifier {
 			};
 		};
 
-		return @texts->Size() = 10 & @rows->Size() = 30;
+		return @texts->Size() = 10 & @rows->Size() = 50;
 	}
 
 	# lines of a file, empty ones kept: one of the texts is the empty string

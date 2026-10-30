@@ -790,7 +790,7 @@ classifier->Close();
 		}
 
 		@session : Session;
-		@tokenizer : WordPieceTokenizer;
+		@tokenizer : SubwordTokenizer;
 		@labels : String[];
 		@function : TextClassifier->Function;
 		@max_len : Int;
@@ -858,7 +858,7 @@ classifier->Close();
 				return;
 			};
 
-			@tokenizer := model_folder->LoadWordPiece();
+			@tokenizer := model_folder->LoadTokenizer();
 			if(@tokenizer = Nil) {
 				OpenFail(model_folder->GetError());
 				return;
@@ -1185,7 +1185,7 @@ classifier->Close();
 		The tokenizer, e.g. to inspect what a text becomes.
 		@return the tokenizer
 		~#
-		method : public : GetTokenizer() ~ WordPieceTokenizer {
+		method : public : GetTokenizer() ~ SubwordTokenizer {
 			return @tokenizer;
 		}
 
@@ -1521,11 +1521,29 @@ classifier->Close();
 			return root;
 		}
 
-		# tokenizer.json when present, else vocab.txt with tokenizer_config.json
-		method : public : LoadWordPiece() ~ WordPieceTokenizer {
+		# tokenizer.json when present -- WordPiece, BPE or Unigram -- else vocab.txt with
+		# tokenizer_config.json
+		method : public : LoadTokenizer() ~ SubwordTokenizer {
 			root := ReadJson("tokenizer.json");
 			if(root <> Nil) {
-				return FromTokenizerJson(root);
+				path := Path("tokenizer.json");
+				model := root->Get("model");
+				if(model = Nil | model->Get("type") = Nil) {
+					@error := "'{$path}' has no model";
+					return Nil;
+				};
+				type := model->Get("type")->GetString();
+				if(type->Equals("WordPiece")) {
+					return FromWordPieceJson(root);
+				};
+				if(type->Equals("BPE")) {
+					return FromBpeJson(root);
+				};
+				if(type->Equals("Unigram")) {
+					return FromUnigramJson(root);
+				};
+				@error := "'{$path}' is a {$type} tokenizer; WordPiece, BPE and Unigram are read";
+				return Nil;
 			};
 			if(@error <> Nil) {
 				return Nil;
@@ -1564,19 +1582,9 @@ classifier->Close();
 			return tokenizer;
 		}
 
-		method : FromTokenizerJson(root : JsonElement) ~ WordPieceTokenizer {
+		method : FromWordPieceJson(root : JsonElement) ~ WordPieceTokenizer {
 			path := Path("tokenizer.json");
 			model := root->Get("model");
-			if(model = Nil | model->Get("type") = Nil) {
-				@error := "'{$path}' has no model";
-				return Nil;
-			};
-
-			type := model->Get("type")->GetString();
-			if(<>type->Equals("WordPiece")) {
-				@error := "'{$path}' is a {$type} tokenizer; this release reads WordPiece (BERT, DistilBERT, MiniLM) only";
-				return Nil;
-			};
 
 			prefix := model->Get("continuing_subword_prefix");
 			if(prefix <> Nil & prefix->GetType() = JsonElement->JsonType->STRING & <>prefix->GetString()->Equals("##")) {
@@ -1654,6 +1662,382 @@ classifier->Close();
 				return Nil;
 			};
 			return tokenizer;
+		}
+
+		# byte-level BPE as RoBERTa and GPT-2 ship it: no normalizer, the ByteLevel
+		# pre-tokenizer, RobertaProcessing
+		method : FromBpeJson(root : JsonElement) ~ BpeTokenizer {
+			path := Path("tokenizer.json");
+			model := root->Get("model");
+
+			normalizer := root->Get("normalizer");
+			if(normalizer <> Nil & normalizer->GetType() <> JsonElement->JsonType->NULL) {
+				text := ElementType(normalizer);
+				@error := "'{$path}' normalizes BPE input with {$text}; byte-level BPE with no normalizer (RoBERTa, GPT-2) is read";
+				return Nil;
+			};
+			pre := root->Get("pre_tokenizer");
+			if(pre = Nil | <>ElementType(pre)->Equals("ByteLevel") | <>Flag(pre, "use_regex", true)) {
+				text := ElementType(pre);
+				@error := "'{$path}' splits BPE input with {$text}; the ByteLevel pre-tokenizer with its regex is read";
+				return Nil;
+			};
+			post := root->Get("post_processor");
+			if(post = Nil | <>ElementType(post)->Equals("RobertaProcessing")) {
+				text := ElementType(post);
+				@error := "'{$path}' adds special tokens with {$text}; RobertaProcessing is read";
+				return Nil;
+			};
+			if(Flag(model, "byte_fallback", false)) {
+				@error := "'{$path}' uses BPE byte fallback, which is not read";
+				return Nil;
+			};
+
+			tokens := TokensById(model->Get("vocab"), root->Get("added_tokens"));
+			if(tokens = Nil) {
+				@error := "'{$path}' has no BPE vocabulary";
+				return Nil;
+			};
+			merges := Merges(model->Get("merges"));
+			if(merges = Nil) {
+				@error := "'{$path}' has no BPE merges";
+				return Nil;
+			};
+
+			tokenizer := BpeTokenizer->New(tokens, merges, Flag(pre, "add_prefix_space", false), Flag(post, "trim_offsets", true));
+			cls := PairToken(post->Get("cls"), "<s>");
+			sep := PairToken(post->Get("sep"), "</s>");
+			pad := ConfigToken("pad_token", "<pad>");
+			unk := "<unk>";
+			if(model->Get("unk_token") <> Nil & model->Get("unk_token")->GetType() = JsonElement->JsonType->STRING) {
+				unk := model->Get("unk_token")->GetString();
+			};
+			if(<>tokenizer->SetSpecialTokens(cls, sep, pad, unk)) {
+				@error := tokenizer->GetError();
+				return Nil;
+			};
+
+			added := root->Get("added_tokens");
+			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < added->Size(); i += 1;) {
+					entry := added->Get(i);
+					if(Flag(entry, "special", false) & entry->Get("content") <> Nil) {
+						tokenizer->AddSpecialToken(entry->Get("content")->GetString(), Flag(entry, "lstrip", false), Flag(entry, "rstrip", false));
+					};
+				};
+			};
+
+			if(<>tokenizer->IsLoaded()) {
+				@error := tokenizer->GetError();
+				return Nil;
+			};
+			return tokenizer;
+		}
+
+		# SentencePiece's Unigram as DeBERTa-v3, XLM-R and ALBERT ship it: Strip, Precompiled
+		# and Replace(' {2,}') normalizers; Metaspace, after a WhitespaceSplit or not;
+		# TemplateProcessing
+		method : FromUnigramJson(root : JsonElement) ~ UnigramTokenizer {
+			path := Path("tokenizer.json");
+			model := root->Get("model");
+			if(Flag(model, "byte_fallback", false)) {
+				@error := "'{$path}' uses Unigram byte fallback, which is not read";
+				return Nil;
+			};
+
+			# the normalizers: each one known, else the file is refused rather than misread
+			charsmap : Byte[];
+			strip := false;
+			collapse := false;
+			normalizers := Steps(root->Get("normalizer"), "normalizers");
+			each(n : normalizers) {
+				step := normalizers->Get(n);
+				type := ElementType(step);
+				if(type->Equals("Precompiled") & step->Get("precompiled_charsmap") <> Nil) {
+					charsmap := Cipher.Decrypt->Base64(step->Get("precompiled_charsmap")->GetString());
+					if(charsmap = Nil) {
+						@error := "'{$path}' has a precompiled_charsmap that is not base64";
+						return Nil;
+					};
+				}
+				else if(type->Equals("Strip") & Flag(step, "strip_left", true) & Flag(step, "strip_right", true)) {
+					strip := true;
+				}
+				else if(type->Equals("Replace") & IsCollapse(step)) {
+					collapse := true;
+				}
+				else {
+					@error := "'{$path}' normalizes with {$type}, which is not read; Strip, Precompiled and Replace(' {2,}') are";
+					return Nil;
+				};
+			};
+
+			# the pre-tokenizers: Metaspace, optionally after WhitespaceSplit
+			split := false;
+			metaspace := false;
+			pres := Steps(root->Get("pre_tokenizer"), "pretokenizers");
+			each(n : pres) {
+				step := pres->Get(n);
+				type := ElementType(step);
+				if(type->Equals("WhitespaceSplit") & <>metaspace) {
+					split := true;
+				}
+				else if(type->Equals("Metaspace") & IsPlainMetaspace(step)) {
+					metaspace := true;
+				}
+				else {
+					@error := "'{$path}' splits with {$type}, which is not read; Metaspace (after WhitespaceSplit or not) is";
+					return Nil;
+				};
+			};
+			if(<>metaspace) {
+				@error := "'{$path}' has no Metaspace pre-tokenizer";
+				return Nil;
+			};
+
+			vocab := model->Get("vocab");
+			if(vocab = Nil | vocab->GetType() <> JsonElement->JsonType->ARRAY | vocab->Size() = 0) {
+				@error := "'{$path}' has no Unigram vocabulary";
+				return Nil;
+			};
+			pieces := String->New[vocab->Size()];
+			scores := Float->New[vocab->Size()];
+			for(i := 0; i < vocab->Size(); i += 1;) {
+				entry := vocab->Get(i);
+				pieces[i] := entry->Get(0)->GetString();
+				scores[i] := entry->Get(1)->GetFloat();
+			};
+			unk_id := 0;
+			if(model->Get("unk_id") <> Nil & model->Get("unk_id")->GetType() = JsonElement->JsonType->NUMBER) {
+				unk_id := model->Get("unk_id")->GetInt();
+			};
+
+			tokenizer := UnigramTokenizer->New(pieces, scores, unk_id, charsmap);
+			tokenizer->SetNormalization(strip, collapse);
+			tokenizer->SetWhitespaceSplit(split);
+
+			# the template: [CLS] $A [SEP] ... with one sep between a pair, or two (RoBERTa's)
+			post := root->Get("post_processor");
+			if(post = Nil | <>ElementType(post)->Equals("TemplateProcessing")) {
+				text := ElementType(post);
+				@error := "'{$path}' adds special tokens with {$text}; TemplateProcessing is read";
+				return Nil;
+			};
+			single := post->Get("single");
+			pair := post->Get("pair");
+			if(single = Nil | single->Size() <> 3 | pair = Nil) {
+				@error := "'{$path}' has a template other than special, text, special";
+				return Nil;
+			};
+			cls := TemplateSpecial(single->Get(0));
+			sep := TemplateSpecial(single->Get(2));
+			layout := UnigramTokenizer->Template->BERT;
+			if(pair->Size() = 6) {
+				layout := UnigramTokenizer->Template->ROBERTA;
+			}
+			else if(pair->Size() <> 5) {
+				@error := "'{$path}' has a pair template of neither BERT's nor RoBERTa's shape";
+				return Nil;
+			};
+			pad := "[PAD]";
+			if(tokenizer->GetId(pad) < 0) {
+				pad := "<pad>";
+			};
+			pad := ConfigToken("pad_token", pad);
+			if(cls = Nil | sep = Nil | <>tokenizer->SetSpecialTokens(cls, sep, pad, layout)) {
+				@error := "'{$path}': the template's specials are not in the vocabulary";
+				return Nil;
+			};
+
+			added := root->Get("added_tokens");
+			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < added->Size(); i += 1;) {
+					entry := added->Get(i);
+					if(Flag(entry, "special", false) & entry->Get("content") <> Nil & entry->Get("id") <> Nil) {
+						tokenizer->AddSpecialToken(entry->Get("content")->GetString(), entry->Get("id")->GetInt(),
+							Flag(entry, "lstrip", false), Flag(entry, "rstrip", false));
+					};
+				};
+			};
+
+			if(<>tokenizer->IsLoaded()) {
+				@error := tokenizer->GetError();
+				return Nil;
+			};
+			return tokenizer;
+		}
+
+		# --- tokenizer.json helpers ---
+
+		function : ElementType(element : JsonElement) ~ String {
+			if(element = Nil | element->GetType() <> JsonElement->JsonType->OBJECT | element->Get("type") = Nil) {
+				return "none";
+			};
+			return element->Get("type")->GetString();
+		}
+
+		function : Flag(element : JsonElement, name : String, fallback : Bool) ~ Bool {
+			if(element = Nil | element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return fallback;
+			};
+			value := element->Get(name);
+			if(value = Nil | <>IsBool(value)) {
+				return fallback;
+			};
+			return value->GetType() = JsonElement->JsonType->TRUE;
+		}
+
+		# a Sequence's steps, or the one step, or none
+		function : Steps(element : JsonElement, list : String) ~ Vector<JsonElement> {
+			steps := Vector->New()<JsonElement>;
+			if(element = Nil | element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return steps;
+			};
+			if(ElementType(element)->Equals("Sequence")) {
+				items := element->Get(list);
+				if(items <> Nil) {
+					for(i := 0; i < items->Size(); i += 1;) {
+						steps->AddBack(items->Get(i));
+					};
+				};
+			}
+			else {
+				steps->AddBack(element);
+			};
+			return steps;
+		}
+
+		# Replace(Regex(' {2,}'), ' '): DeBERTa-v3's collapsing of runs of spaces
+		function : IsCollapse(step : JsonElement) ~ Bool {
+			pattern := step->Get("pattern");
+			content := step->Get("content");
+			if(pattern = Nil | content = Nil | <>content->GetString()->Equals(" ")) {
+				return false;
+			};
+			regex := pattern->Get("Regex");
+			return regex <> Nil & regex->GetString()->Equals(" {2,}");
+		}
+
+		# Metaspace with ▁, putting one first, splitting at each
+		function : IsPlainMetaspace(step : JsonElement) ~ Bool {
+			replacement := step->Get("replacement");
+			if(replacement = Nil | <>replacement->GetString()->Equals("▁")) {
+				return false;
+			};
+			if(<>Flag(step, "split", true)) {
+				return false;
+			};
+			scheme := step->Get("prepend_scheme");
+			if(scheme <> Nil & scheme->GetType() = JsonElement->JsonType->STRING) {
+				return scheme->GetString()->Equals("always");
+			};
+			return Flag(step, "add_prefix_space", true);
+		}
+
+		function : TemplateSpecial(item : JsonElement) ~ String {
+			if(item = Nil) {
+				return Nil;
+			};
+			special := item->Get("SpecialToken");
+			if(special = Nil | special->Get("id") = Nil) {
+				return Nil;
+			};
+			return special->Get("id")->GetString();
+		}
+
+		# RobertaProcessing's ["</s>", 2]
+		function : PairToken(pair : JsonElement, fallback : String) ~ String {
+			if(pair = Nil | pair->GetType() <> JsonElement->JsonType->ARRAY | pair->Size() = 0) {
+				return fallback;
+			};
+			return pair->Get(0)->GetString();
+		}
+
+		method : ConfigToken(name : String, fallback : String) ~ String {
+			config := ReadJson("tokenizer_config.json");
+			@error := Nil;
+			if(config = Nil) {
+				return fallback;
+			};
+			value := config->Get(name);
+			if(value = Nil) {
+				return fallback;
+			};
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				return value->GetString();
+			};
+			# an AddedToken written out: {"content": ...}
+			if(value->GetType() = JsonElement->JsonType->OBJECT & value->Get("content") <> Nil) {
+				return value->Get("content")->GetString();
+			};
+			return fallback;
+		}
+
+		# a token -> id object as an array by id, with the added tokens past it
+		function : TokensById(vocab : JsonElement, added : JsonElement) ~ String[] {
+			if(vocab = Nil | vocab->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			names := vocab->GetNames();
+			top := -1;
+			each(name in names) {
+				id := vocab->Get(name)->GetInt();
+				if(id > top) {
+					top := id;
+				};
+			};
+			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < added->Size(); i += 1;) {
+					entry := added->Get(i);
+					if(entry->Get("id") <> Nil & entry->Get("id")->GetInt() > top) {
+						top := entry->Get("id")->GetInt();
+					};
+				};
+			};
+			if(top < 0) {
+				return Nil;
+			};
+
+			tokens := String->New[top + 1];
+			each(name in names) {
+				id := vocab->Get(name)->GetInt();
+				if(id >= 0) {
+					tokens[id] := name;
+				};
+			};
+			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < added->Size(); i += 1;) {
+					entry := added->Get(i);
+					if(entry->Get("id") <> Nil & entry->Get("content") <> Nil) {
+						id := entry->Get("id")->GetInt();
+						if(id >= 0 & tokens[id] = Nil) {
+							tokens[id] := entry->Get("content")->GetString();
+						};
+					};
+				};
+			};
+			return tokens;
+		}
+
+		# merges as "left right" strings, whichever form the file uses: strings, or pairs
+		function : Merges(merges : JsonElement) ~ String[] {
+			if(merges = Nil | merges->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+			out := String->New[merges->Size()];
+			for(i := 0; i < merges->Size(); i += 1;) {
+				merge := merges->Get(i);
+				if(merge->GetType() = JsonElement->JsonType->ARRAY & merge->Size() = 2) {
+					joined := merge->Get(0)->GetString()->Clone();
+					joined += ' ';
+					joined += merge->Get(1)->GetString();
+					out[i] := joined;
+				}
+				else {
+					out[i] := merge->GetString();
+				};
+			};
+			return out;
 		}
 
 		function : IsBool(value : JsonElement) ~ Bool {
