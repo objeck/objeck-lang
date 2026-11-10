@@ -1286,7 +1286,7 @@ class DgGame {
 
     Recompute();
     StartLevel(1);
-    Log("Welcome, " + DgData->ClassName(cls) + ". Find the Lich King's crown!");
+    Log("Welcome, " + DgData->ClassName(cls) + ". Find the Lich King's crown! (H for help)");
   }
 
   # ---- what the window may ask ----
@@ -2414,9 +2414,9 @@ class DgGame {
     @gg := Graph->New(s * s);
     @ph := Float->New[s * s];
     each(j : s) {
+      y := @oy + j;
       each(i : s) {
         x := @ox + i;
-        y := @oy + j;
         n := j * s + i;
         @ph[n] := (DgUtil->Abs(x - HeroX()) + DgUtil->Abs(y - HeroY()))->As(Float);
         if(@lvl->InBounds(x, y)) {

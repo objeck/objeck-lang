@@ -121,6 +121,8 @@ DOCS = {
         'The numbered example programs that ship with every release, in learning order.'),
     'programs/examples/checkers/README.md': ('doc_checkers.html', 'Tools', 'CK',
         'A checkers game with ten AI levels, a learner, ten piece sets and generated music.'),
+    'programs/examples/dungeon/README.md': ('doc_dungeon.html', 'Tools', 'DG',
+        'A 90s-style dungeon crawler: three heroes, eight floors, bosses, and monsters driven by System.AI.'),
     'CHANGELOG.md': ('doc_changelog.html', 'Releases', 'CH',
         'Every change in every release, in detail.'),
 }

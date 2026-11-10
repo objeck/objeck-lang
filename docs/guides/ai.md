@@ -245,6 +245,17 @@ levels, a tournament between neighbouring levels and how the learning works.
 The example's README has the exact `obc` and `obr` lines (it is built from several source files and
 needs the SDL2 libraries).
 
+## A second game: a dungeon crawler where the monsters think
+
+[`programs/examples/dungeon`](../../programs/examples/dungeon/) uses the other half of the library. It is
+a turn-based dungeon crawler, and each kind of monster is driven by a different algorithm: `BreadthFirst`
+for the rats, `AStar` over a `Graph` of the squares around the hero for goblins, skeletons, spiders and
+yetis, `Dijkstra` with expensive walls for the ghosts (which then walk through them), a `Minimax` search of
+an abstract duel (a `GameState` of distance, hit points and cooldowns) for archers and mages, so that
+they keep their distance and shoot, and `MonteCarloTreeSearch` for the Lich King. The difficulty
+setting changes the search depth and the number of playouts. Its [README](../../programs/examples/dungeon/README.md)
+has the table and the build line.
+
 It opens a window, so it needs a display.
 
 ## Where next

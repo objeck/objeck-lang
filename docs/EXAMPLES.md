@@ -417,6 +417,24 @@ obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.ob
 obr checkers.obe
 ```
 
+### Tiny Dungeon: Depths — a 90s dungeon crawler whose monsters think with System.AI
+
+`programs/examples/dungeon/` is a turn-based dungeon crawler drawn like a 1990s VGA game (a 320 x 200
+picture in 32 colours, shown three times as large with scanlines; every picture and sound is made by
+code). Three heroes (Warrior, Rogue, Mage), eight generated floors in eight themes, fourteen monsters,
+two bosses, items, equipment, chests, shrines and four difficulty levels. The monsters are the point:
+rats use `BreadthFirst`, goblins and skeletons `AStar`, orcs `AStar` to a square beside you so they
+surround you, ghosts `Dijkstra` through walls, archers and mages a `Minimax` search of an abstract duel
+(they kite you), the Orc Warlord the same with a charge and a roar, and the Lich King
+`MonteCarloTreeSearch`. A headless test and a bot that plays whole games run in the regression suite.
+See its [README](../programs/examples/dungeon/README.md).
+
+```
+cd programs/examples/dungeon
+obc -src dungeon_data.obs,dungeon_level.obs,dungeon_game.obs,dungeon_ai.obs,dungeon_art.obs,dungeon_sound.obs,dungeon_view.obs,dungeon.obs -lib sdl2,sdl_game,ai,json,collect -dest dungeon.obe
+obr dungeon.obe
+```
+
 <a name="more-examples"></a>
 ## More Examples
 
