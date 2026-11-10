@@ -427,12 +427,16 @@ rats use `BreadthFirst`, goblins and skeletons `AStar`, orcs `AStar` to a square
 surround you, ghosts `Dijkstra` through walls, archers and mages a `Minimax` search of an abstract duel
 (they kite you), the Orc Warlord the same with a charge and a roar, and the Lich King
 `MonteCarloTreeSearch`. A headless test and a bot that plays whole games run in the regression suite.
-See its [README](../programs/examples/dungeon/README.md).
+The same folder holds **Objeck Gauntlet**, a real-time one- or two-player arcade game on the same art and level maker: monster
+generators, keys and locked doors, a draining life force, magic potions, ghosts that fly through walls, demons that
+kite you with fireballs and Death, who only a potion can kill. See its [README](../programs/examples/dungeon/README.md).
 
 ```
 cd programs/examples/dungeon
 obc -src dungeon_data.obs,dungeon_level.obs,dungeon_game.obs,dungeon_ai.obs,dungeon_art.obs,dungeon_sound.obs,dungeon_view.obs,dungeon.obs -lib sdl2,sdl_game,ai,json,collect -dest dungeon.obe
 obr dungeon.obe
+obc -src dungeon_data.obs,dungeon_level.obs,dungeon_game.obs,dungeon_ai.obs,dungeon_art.obs,dungeon_sound.obs,dungeon_view.obs,gauntlet_game.obs,gauntlet.obs -lib sdl2,sdl_game,ai,json,collect -dest gauntlet.obe
+obr gauntlet.obe
 ```
 
 <a name="more-examples"></a>

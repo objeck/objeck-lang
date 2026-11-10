@@ -63,6 +63,7 @@
       <li><a href="#describe-the-game-once">Describe the game once</a></li>
       <li><a href="#two-searchers-on-tic-tac-toe">Two searchers on tic-tac-toe</a></li>
       <li><a href="#a-complete-game-checkers-with-ten-levels">A complete game: checkers with ten levels</a></li>
+      <li><a href="#a-second-game-a-dungeon-crawler-where-the-monsters-think">A second game: a dungeon crawler where the monsters think</a></li>
       <li><a href="#where-next">Where next</a></li>
      </ul>
     </div>
@@ -263,6 +264,8 @@ Monte Carlo tree search (X, 2000 playouts) against Minimax (O)
     <h3 id="a-complete-game-checkers-with-ten-levels">A complete game: checkers with ten levels</h3>
     <p><a href="https://github.com/objeck/objeck-lang/tree/master/programs/examples/checkers" target="_blank"><code>programs/examples/checkers</code></a> is a full English-draughts game in an SDL2 window that uses this library. Levels 4 to 6 are the library's <code>Minimax</code> at 3, 4 and 6 plies; levels 7 and 8 use the example's own alpha-beta search (move ordering, jump extension), and levels 9 and 10 add iterative deepening and an evaluation the program tuned by playing itself. The wrapper that lets the library search checkers is <code>CkState</code>, a <code>GameState</code>, and its tests check that <code>MonteCarloTreeSearch</code> takes a free piece. The move generator is checked against the published perft counts, and a headless test of the engine, the players and the search runs in the regression suite. The example also generates its music as it plays. Its <a href="doc_checkers.html">README</a> has the rules, the table of levels, a tournament between neighbouring levels and how the learning works.</p>
     <p>The example's README has the exact <code>obc</code> and <code>obr</code> lines (it is built from several source files and needs the SDL2 libraries).</p>
+    <h3 id="a-second-game-a-dungeon-crawler-where-the-monsters-think">A second game: a dungeon crawler where the monsters think</h3>
+    <p><a href="https://github.com/objeck/objeck-lang/tree/master/programs/examples/dungeon" target="_blank"><code>programs/examples/dungeon</code></a> uses the other half of the library. It is a turn-based dungeon crawler, and each kind of monster is driven by a different algorithm: <code>BreadthFirst</code> for the rats, <code>AStar</code> over a <code>Graph</code> of the squares around the hero for goblins, skeletons, spiders and yetis, <code>Dijkstra</code> with expensive walls for the ghosts (which then walk through them), a <code>Minimax</code> search of an abstract duel (a <code>GameState</code> of distance, hit points and cooldowns) for archers and mages, so that they keep their distance and shoot, and <code>MonteCarloTreeSearch</code> for the Lich King. The difficulty setting changes the search depth and the number of playouts. Its <a href="doc_dungeon.html">README</a> has the table and the build line.</p>
     <p>It opens a window, so it needs a display.</p>
     <h3 id="where-next">Where next</h3>
     <ul>

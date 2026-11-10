@@ -516,10 +516,14 @@ class DgView {
   # ---- per frame ----
 
   method : public : Update() ~ Nil {
-    @tick += 1;
-    if(@g = Nil) {
-      return;
+    if(@g <> Nil) {
+      UpdateWorld();
     };
+    UpdateFx();
+  }
+
+  # the camera and the creatures' sliding (needs a game)
+  method : UpdateWorld() ~ Nil {
 
     # the camera follows the hero
     tx := @hvx - 112.0;
@@ -560,7 +564,11 @@ class DgView {
         @mseen[i] := false;
       };
     };
+  }
 
+  # screen shake, flashes, particles, floating numbers, projectiles: needs no game
+  method : public : UpdateFx() ~ Nil {
+    @tick += 1;
     if(@shake > 0) {
       @shake -= 1;
     };
@@ -821,7 +829,7 @@ class DgView {
     };
   }
 
-  method : DrawEffects(ox : Int, oy : Int) ~ Nil {
+  method : public : DrawEffects(ox : Int, oy : Int) ~ Nil {
     # animated sprites
     each(e : 32) {
       if(@elen[e] > 0) {
