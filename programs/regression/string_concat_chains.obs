@@ -1,0 +1,172 @@
+#~
+String building: '+' chains and "{$x}" interpolation append literal parts straight from a
+Char[] slice instead of wrapping each in a System.String first. Every shape below must
+read the same as before: nested calls (the #750 shape, one concat slot per call frame),
+non-ASCII and non-BMP text, empty parts, every value type, chains inside loops and lambdas,
+parts long enough to cross the buffer growth steps, and a literal with a NUL in it.
+~#
+class Holder {
+	@name : String;
+	@n : Int;
+
+	New(name : String, n : Int) {
+		@name := name;
+		@n := n;
+	}
+
+	method : public : Label() ~ String {
+		return "<" + @name + ":" + @n + ">";
+	}
+}
+
+enum Color {
+	RED,
+	GREEN
+}
+
+class StringConcatChains {
+	@failures : static : Int;
+	@suffix : static : String;
+
+	function : Check(what : String, got : String, expected : String) ~ Nil {
+		if(got = Nil | <>got->Equals(expected)) {
+			@failures += 1;
+			shown := got <> Nil ? got : "<no string>";
+			"  FAIL: {$what}: got '{$shown}', expected '{$expected}'"->PrintLine();
+		};
+	}
+
+	function : F(s : String) ~ String {
+		return "[" + s + "]";
+	}
+
+	function : G(a : String, b : String) ~ String {
+		return a + "-" + b;
+	}
+
+	function : Pad(n : Int) ~ String {
+		s := "";
+		for(i := 0; i < n; i += 1;) {
+			s->Append('x');
+		};
+		return s;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@suffix := "static";
+		a := "alpha"; b := "beta"; c := "gamma";
+		empty := "";
+
+		# plain chains, short and long
+		Check("three parts", a + b + c, "alphabetagamma");
+		Check("literal first", "<" + a + ">", "<alpha>");
+		Check("literal last", a + "!", "alpha!");
+		Check("two literals in a row", a + "-" + "+" + b, "alpha-+beta");
+		Check("only literals", "one" + "two" + "three", "onetwothree");
+		Check("ten parts", a + "," + b + "," + c + "," + a + "," + b + "," + c, "alpha,beta,gamma,alpha,beta,gamma");
+
+		# empty parts
+		Check("empty variable", a + empty + b, "alphabeta");
+		Check("empty literal", a + "" + b, "alphabeta");
+		Check("all empty", empty + "" + empty, "");
+		Check("empty interpolation", "{$empty}{$empty}", "");
+		Check("interpolated empty ends", "[{$empty}]", "[]");
+
+		# the #750 shape: a call in the chain that builds its own concatenation
+		Check("F(a+b)+c", F(a + b) + c, "[alphabeta]gamma");
+		Check("c+F(a+b)", c + F(a + b), "gamma[alphabeta]");
+		Check("G(F(a),F(b))+F(c)", G(F(a), F(b)) + F(c), "[alpha]-[beta][gamma]");
+		Check("nested a+F(b+F(c))", a + F(b + F(c)) + "." , "alpha[beta[gamma]].");
+		Check("literals around calls", "x" + F("y" + a) + "z" + F(b + "w"), "x[yalpha]z[betaw]");
+		bang := a + "!";
+		p := "p"; q := "q";
+		Check("interp with call", "i={$F(bang)}|{$G(p, q)}", "i=[alpha!]|p-q");
+		Check("call arg is a chain", G(a + "1", b + "2"), "alpha1-beta2");
+		Check("two literal args", G("left", "right"), "left-right");
+
+		# value types in '+' and in interpolation
+		n := 42;
+		f := 2.5;
+		ch := 'q';
+		t := true;
+		Check("plus Int", "n=" + n + ";", "n=42;");
+		Check("plus Float", "f=" + f + ";", "f=2.500000;");
+		Check("plus Char", "c=" + ch + ";", "c=q;");
+		Check("plus Bool", "t=" + t + ";", "t=true;");
+		Check("interp Int", "n={$n};", "n=42;");
+		Check("interp Float", "f={$f};", "f=2.500000;");
+		Check("interp Char", "c={$ch};", "c=q;");
+		Check("interp Bool", "t={$t};", "t=true;");
+		Check("interp every type", "{$a}/{$n}/{$f}/{$ch}/{$t}/{$Color->GREEN}", "alpha/42/2.500000/q/true/1");
+		Check("interp expression", "sum={$n + 8} len={$a->Size()}", "sum=50 len=5");
+		Check("interp static", "s={$@suffix}.", "s=static.");
+		Check("object ToString via method", Holder->New("h", 3)->Label() + Holder->New("k", 4)->Label(), "<h:3><k:4>");
+		Check("static in plus", "s=" + @suffix + "!", "s=static!");
+
+		# Nil: interpolation prints Nil, '+' with a Nil String raises
+		nil_str : String;
+		Check("interp Nil", "v={$nil_str}.", "v=Nil.");
+		raised := false;
+		try {
+			joined := "start" + nil_str;
+			joined->PrintLine();
+		}
+		on(e : Error) {
+			raised := true;
+		};
+		if(<>raised) {
+			@failures += 1;
+			"  FAIL: '+' with a Nil String no longer raises"->PrintLine();
+		};
+
+		# non-ASCII text, including a character outside the BMP (a surrogate pair where wchar_t is 16 bits)
+		Check("latin and CJK parts", "café-" + a + "-中文", "café-alpha-中文");
+		Check("non-BMP in a chain", "x" + a + "😀" + b + "y", "xalpha😀betay");
+		Check("non-BMP in interp", "😀{$a}😀", "😀alpha😀");
+		Check("non-BMP size matches", ("a" + "😀" + "b")->Size()->ToString(), "a😀b"->Size()->ToString());
+		wide := "é中😀";
+		Check("non-ASCII variable", wide + "!" + wide, "é中😀!é中😀");
+
+		# buffer growth: parts that cross the 8-char start and the 32-char block-copy threshold
+		long := Pad(40);
+		Check("long variable", "<" + long + ">", "<" + Pad(40) + ">");
+		Check("size across growth", ("0123456789" + "0123456789" + "0123456789" + "0123456789" + "0123456789" + long)->Size()->ToString(), "90");
+		Check("interp long literal", "0123456789012345678901234567890123456789{$a}0123456789012345678901234567890123456789", "0123456789012345678901234567890123456789alpha0123456789012345678901234567890123456789");
+
+		# a literal with an embedded NUL is cut at the NUL as before
+		with_nul := "a" + "b\0c" + "d";
+		Check("NUL in a literal part", with_nul->Size()->ToString(), "3");
+
+		# in a loop (compiled) and in lambdas
+		acc := "";
+		for(i := 0; i < 3000; i += 1;) {
+			acc := "k" + i + ":" + F(a) + ";";
+		};
+		Check("loop result", acc, "k2999:[alpha];");
+		total := 0;
+		for(i := 0; i < 3000; i += 1;) {
+			total += ("id-{$i}-" + b)->Size();
+		};
+		Check("loop sizes", total->ToString(), "34890");
+
+		prefix := "L";
+		lam := \(Int) ~ String : (i) => "lam{$prefix}" + a + ":" + F(prefix);
+		Check("lambda chain", lam(7), "lamLalpha:[L]");
+		cnt := 0;
+		for(i := 0; i < 2000; i += 1;) {
+			if(lam(i)->Equals("lamLalpha:[L]")) {
+				cnt += 1;
+			};
+		};
+		Check("lambda chain in a loop", cnt->ToString(), "2000");
+
+		if(@failures = 0) {
+			"PASS: string concat chains"->PrintLine();
+		}
+		else {
+			"FAIL: string concat chains ({$@failures} checks)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

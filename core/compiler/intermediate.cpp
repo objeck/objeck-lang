@@ -5268,6 +5268,25 @@ void IntermediateEmitter::EmitStringConcat(StringConcat* str_concat)
   std::list<Expression*>::iterator iter;
   for(iter = concat_exprs.begin(); iter != concat_exprs.end(); iter++) {
     Expression* concat_expr = *iter;
+
+    // a plain literal part is appended from a Char[] slice instead of being built into a
+    // System.String first (see EmitAppendCharacterStringSegment). Only when no new String is
+    // pending a stack swap (new_char_str_count == 0), so the instruction stream around it
+    // is otherwise unchanged.
+    if(new_char_str_count == 0 && (is_lib || string_cls) && concat_expr->GetExpressionType() == CHAR_STR_EXPR &&
+       !concat_expr->GetMethodCall() && !concat_expr->GetCastType()) {
+      CharacterString* literal = static_cast<CharacterString*>(concat_expr);
+      const std::vector<CharacterStringSegment*>& literal_segments = literal->GetSegments();
+      if(literal_segments.size() == 1 && literal_segments[0]->GetType() == STRING &&
+         literal_segments[0]->GetString().find(L' ') == std::wstring::npos) {
+        cur_line_num = literal->GetLineNumber();
+        if(literal_segments[0]->GetString().size() > 0) {
+          EmitAppendLiteralChars(literal_segments[0], concat_entry, str_concat);
+        }
+        continue;
+      }
+    }
+
     EmitExpression(concat_expr);
 
     frontend::Type* concat_type = frontend::EffectiveStackType(concat_expr);
@@ -5942,14 +5961,53 @@ void IntermediateEmitter::EmitCharacterString(CharacterString* char_str)
   }
 }
 
+/****************************
+ * Appends a literal's characters to the String held in 'concat_entry': the literal is
+ * copied into a fresh Char[] and added with Append(Char[], Int, Int), which block-copies.
+ ****************************/
+void IntermediateEmitter::EmitAppendLiteralChars(CharacterStringSegment* segment, SymbolEntry* concat_entry, Expression* node)
+{
+  const INT64_VALUE length = static_cast<INT64_VALUE>(segment->GetString().size());
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, node, cur_line_num, length));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, node, cur_line_num, NEW_CHAR_ARY, 1L));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, node, cur_line_num, segment->GetId()));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, node, cur_line_num, instructions::CPY_CHAR_STR_ARY));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, node, cur_line_num, TRAP_RTRN, 3L));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, node, cur_line_num, 0));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, node, cur_line_num, length));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, node, cur_line_num, LOAD_INT_VAR, concat_entry->GetId(), LOCL));
+  if(is_lib) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, node, cur_line_num, LIB_MTHD_CALL, 0,
+                                                                               L"System.String", L"System.String:Append:c*,i,i,"));
+  }
+  else {
+    LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:c*,i,i,");
+#ifdef _DEBUG
+    assert(string_append_method);
+#endif
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, node, cur_line_num, MTHD_CALL,
+                                                                               (INT_VALUE)string_cls->GetId(), string_append_method->GetId(), 0L));
+  }
+}
+
 void IntermediateEmitter::EmitAppendCharacterStringSegment(CharacterStringSegment* segment, CharacterString* char_str)
 {
   cur_line_num = char_str->GetLineNumber();
   
   SymbolEntry* concat_entry = char_str->GetConcat();
-  if(segment->GetType() == STRING) {    
+  // a literal holding a NUL stays on the String path: Append(Char[]) stops at the NUL, the slice append would not
+  if(segment->GetType() == STRING && (is_lib || string_cls) && segment->GetString().find(L' ') == std::wstring::npos) {
+    // A literal segment is appended straight from a Char[] slice. It used to be wrapped in a
+    // System.String first (the String, its 8-char buffer and a growth copy) only to be appended
+    // and dropped. new_char_str_count still advances exactly as the String path did.
+    new_char_str_count++;
+    if(segment->GetString().size() > 0) {
+      EmitAppendLiteralChars(segment, concat_entry, char_str);
+    }
+  }
+  else if(segment->GetType() == STRING) {
     EmitCharacterStringSegment(segment, nullptr);
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, 
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR,
                                                                                concat_entry->GetId(), LOCL));    
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0, 

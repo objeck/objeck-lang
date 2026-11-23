@@ -1,0 +1,76 @@
+use System.Time;
+# String building allocation / time micro benchmark.
+# Reports bytes allocated per iteration (runtime.gc.minor * nursery capacity; run with --nursery=1m so the
+# counter has enough resolution: obr --nursery=1m string_concat_alloc.obe 2000000)
+# and ns per iteration for chains of 3, 6 and 10 parts built with '+', with interpolation and with Append.
+class ConcatAlloc {
+  function : Total() ~ Int {
+    minor := Runtime->GetProperty("runtime.gc.minor")->ToInt();
+    cap := Runtime->GetProperty("runtime.gc.nursery.capacity")->ToInt();
+    return minor * cap;
+  }
+
+  function : Report(tm : Timer, name : String, n : Int, start_bytes : Int, len : Int) ~ Nil {
+    tm->End();
+    bytes := Total() - start_bytes;
+    ns := (tm->GetElapsedTime() * 1000000000.0 / n->As(Float))->As(Int);
+    "{$name}: {$(bytes / n)} bytes/iter, {$ns} ns/iter, len={$len}"->PrintLine();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    n := 200000;
+    if(args->Size() > 0) {
+      n := args[0]->ToInt();
+    };
+    a := "alpha"; b := "beta"; c := "gamma"; d := "delta"; e := "eps"; f := "zeta";
+    x := 7; y := 42; z := 3.5;
+    len := 0;
+
+    for(round := 0; round < 2; round += 1;) {
+      "-- round {$round}"->PrintLine();
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := a + b + c; len := s->Size(); };
+      Report(tm, "plus3", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := a + b + c + d + e + f; len := s->Size(); };
+      Report(tm, "plus6", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := a + "-" + b + "-" + c + "-" + d + "-" + e + "-" + f; len := s->Size(); };
+      Report(tm, "plus11", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := "{$a}{$b}{$c}"; len := s->Size(); };
+      Report(tm, "interp3", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := "{$a} {$b} {$c} {$d} {$e} {$f}"; len := s->Size(); };
+      Report(tm, "interp6", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := "a={$a} b={$b} c={$c} x={$x} y={$y} z={$z} d={$d} e={$e} f={$f} end"; len := s->Size(); };
+      Report(tm, "interp10_mixed", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) { s := a + x + b + y + c + z; len := s->Size(); };
+      Report(tm, "plus6_mixed", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) {
+        s := String->New();
+        s->Append(a); s->Append(b); s->Append(c); s->Append(d); s->Append(e); s->Append(f);
+        len := s->Size();
+      };
+      Report(tm, "append6", n, sb, len);
+
+      sb := Total(); tm := Timer->New(); tm->Start();
+      for(i := 0; i < n; i += 1;) {
+        s := String->New(64);
+        s->Append(a); s->Append(b); s->Append(c); s->Append(d); s->Append(e); s->Append(f);
+        len := s->Size();
+      };
+      Report(tm, "append6_presized", n, sb, len);
+    };
+  }
+}

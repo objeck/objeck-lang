@@ -112,6 +112,7 @@ class IntermediateEmitter {
   void EmitCharacterString(CharacterString* char_str);
   void EmitCharacterStringSegment(CharacterStringSegment* segment, CharacterString* char_str);
   void EmitAppendCharacterStringSegment(CharacterStringSegment* segment, CharacterString* char_str);
+  void EmitAppendLiteralChars(CharacterStringSegment* segment, SymbolEntry* concat_entry, Expression* node);
   void EmitConditional(Cond* conditional);
   bool IsFloatConditional(Cond* conditional);
   void EmitTryIntrinsic(MethodCall* method_call, Expression* expression, bool is_nested);
