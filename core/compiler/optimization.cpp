@@ -1763,9 +1763,20 @@ IntermediateBlock* ItermediateOptimizer::FoldIntConstants(IntermediateBlock* inp
   IntermediateBlock* outputs = new IntermediateBlock;
   std::deque<IntermediateInstruction*> working_stack;
 
+  // set after a branch that always jumps: everything up to the next label is
+  // unreachable (the same rule DeadBlockElimination applies after a JMP)
+  bool dead = false;
+
   std::vector<IntermediateInstruction*> input_instrs = inputs->GetInstructions();
   for(size_t i = 0; i < input_instrs.size(); ++i) {
     IntermediateInstruction* instr = input_instrs[i];
+
+    if(dead) {
+      if(instr->GetType() != LBL) {
+        continue;
+      }
+      dead = false;
+    }
 
     switch(instr->GetType()) {
     case LOAD_INT_LIT:
@@ -1780,7 +1791,43 @@ IntermediateBlock* ItermediateOptimizer::FoldIntConstants(IntermediateBlock* inp
     case BIT_AND_INT:
     case BIT_OR_INT:
     case BIT_XOR_INT:
+    case EQL_INT:
+    case NEQL_INT:
+    case LES_INT:
+    case GTR_INT:
+    case LES_EQL_INT:
+    case GTR_EQL_INT:
       CalculateIntFold(instr, working_stack, outputs);
+      break;
+
+    // a conditional jump on a literal 0/1 either never jumps (both instructions
+    // go) or always jumps (it becomes an unconditional JMP and the code after it
+    // is dead). The VM jumps when the popped value equals operand2 (< 0 is
+    // unconditional), so that is the test used here. `while(true)` and
+    // `if(false)` produce this once constant propagation has run.
+    case JMP:
+      if(instr->GetOperand2() >= 0 && !working_stack.empty() &&
+         working_stack.front()->GetType() == LOAD_INT_LIT &&
+         (working_stack.front()->GetOperand7() == 0 || working_stack.front()->GetOperand7() == 1)) {
+        const bool jumps = working_stack.front()->GetOperand7() == instr->GetOperand2();
+        working_stack.pop_front();
+        // anything still on the working stack was pushed before the literal
+        while(!working_stack.empty()) {
+          outputs->AddInstruction(working_stack.back());
+          working_stack.pop_back();
+        }
+        if(jumps) {
+          outputs->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, JMP, instr->GetOperand(), -1));
+          dead = true;
+        }
+      }
+      else {
+        while(!working_stack.empty()) {
+          outputs->AddInstruction(working_stack.back());
+          working_stack.pop_back();
+        }
+        outputs->AddInstruction(instr);
+      }
       break;
 
     default:
@@ -1900,10 +1947,33 @@ void ItermediateOptimizer::CalculateIntFold(IntermediateInstruction* instr, std:
     }
       break;
 
+    // comparisons: the last value pushed is the left operand (as for SUB_INT),
+    // signed 64-bit, result 0 or 1
+    case EQL_INT:
+    case NEQL_INT:
+    case LES_INT:
+    case GTR_INT:
+    case LES_EQL_INT:
+    case GTR_EQL_INT: {
+      const INT64_VALUE l = left->GetOperand7();
+      const INT64_VALUE r = right->GetOperand7();
+      INT64_VALUE value = 0;
+      switch(instr->GetType()) {
+      case EQL_INT:     value = l == r; break;
+      case NEQL_INT:    value = l != r; break;
+      case LES_INT:     value = l < r;  break;
+      case GTR_INT:     value = l > r;  break;
+      case LES_EQL_INT: value = l <= r; break;
+      default:          value = l >= r; break;
+      }
+      working_stack.push_front(IntermediateFactory::Instance()->MakeIntLitInstruction(cur_line_num, value));
+    }
+      break;
+
     default:
       break;
     }
-  } 
+  }
   else {
     outputs->AddInstruction(instr);
   }
