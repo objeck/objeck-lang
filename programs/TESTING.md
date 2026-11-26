@@ -146,7 +146,7 @@ Prints a PASS/FAIL line per case (the "40+ cases" figure this page used to give 
 ```
 programs/frameworks/
 ├── json/tests/           # two JSON data files (test0.json, test4.json), no program
-├── sdl/engine/tests/     # SDL graphics demos (10 programs; need a display)
+├── sdl/engine/tests/     # SDL graphics demos (3 programs: sdl_test_5, _8, _10; need a display; test6/ is an older multi-file demo that no longer compiles)
 └── opencv_onnx/tests/    # models and image data only; the programs are one level up
                           # (test_all.obs, test_face_detect.obs, demo_*.obs)
 ```

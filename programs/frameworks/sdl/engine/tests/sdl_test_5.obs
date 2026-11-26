@@ -1,7 +1,7 @@
 #~
 # 2D smooth scrolling
 # 
-# compiler: obc -src sdl_test_5.obs -lib collect.obl,sdl_game.obl,sdl2.obl -dest sdl_test_5.obe
+# compiler: obc -src sdl_test_5.obs -lib gen_collect,sdl_game,sdl2 -dest sdl_test_5.obe
 # run: obr game2d.obe
 ~#
 
