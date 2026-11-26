@@ -2,14 +2,6 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [Unreleased]
-
-Post-v2026.11.4. Language sugar, each a separate draft and not part of any release yet.
-
-### Added
-
-- **Field accessor modifiers**: `@x : get : T` and `@x : get set : T` write the getter (and setter) the field would have by hand: `GetInputTokens` for `input_tokens` (the form 2,081 of the 2,125 hand-written `Get` accessors in the libraries and examples already take), `IsError` for a `Bool` `is_error`, `HasUses` for `has_uses`, `SetModel`. `get`/`set` are contextual words; a hand-written method of the same name wins; instance fields only. A doc comment before the field documents its accessors: code_doc lists them and `doc_coverage.py` counts them (`tools/docs/test_code_doc_accessors.py`). Test: `field_accessors`, `bad_field_accessor_*`.
-
 ## [v2026.11.4] - 2026-11-25
 
 ### Performance
@@ -76,6 +68,8 @@ Post-v2026.11.4. Language sugar, each a separate draft and not part of any relea
 - **Coverity batch 3**: the signal dispatcher fails cleanly, as it does when `pipe()` fails, if the write end of its wake-up pipe cannot be made non-blocking (the signal handler writes to it), instead of ignoring the `fcntl` result; `Cfg::Verify` reports a reachable block with no dominators instead of wrapping an unsigned subtraction; the CUDA library table of the `matrix` library starts with null entry points; and a handful of copies in the debugger, the DAP adapter, the CFG loop finder and the ONNX library became moves. The Coverity notes on `Pool` (`cnn.h`) document its two-mutex protocol, and the CUDA handles that are kept loaded on purpose are marked as such.
 
 ### Added
+
+- **Field accessor modifiers**: `@x : get : T` and `@x : get set : T` write the getter (and setter) the field would have by hand: `GetInputTokens` for `input_tokens` (the form 2,081 of the 2,125 hand-written `Get` accessors in the libraries and examples already take), `IsError` for a `Bool` `is_error`, `HasUses` for `has_uses`, `SetModel`. `get`/`set` are contextual words; a hand-written method of the same name wins; instance fields only. A doc comment before the field documents its accessors: code_doc lists them and `doc_coverage.py` counts them (`tools/docs/test_code_doc_accessors.py`). Test: `field_accessors`, `bad_field_accessor_*`.
 
 - **`AgentScope`: limits for every agent run inside a block** (`API.Agent`): `scope := AgentScope->New()->SetMaxSteps(10)->SetMaxTokens(5000)->SetMaxToolCalls(20)->SetTrace(true); AgentScope->Run(scope, Work() ~ Nil);` applies a budget, a cancellation token and a trace to every `Agent->Run` made on the calling thread while `Work` runs. The limits are totals for the block (a run that finds nothing left is not started and returns a `budget_*` or `deadline` stop reason); an agent's own budget and token still apply; nested scopes can only tighten (every scope in the chain is checked and charged); the scope is left on a normal exit, an early return and an exception (`finally`); a new thread does not inherit it, `scope->Child()` hands a worker a scope charged to the parent. No compiler or VM change; `agent_scope_test` covers it on a scripted model.
 - **`mcp_stubs --save-manifest`, `--manifest`, `--check`**: keep a server's `tools/list` as a file, generate the typed client from it with no server, and fail the build, naming the removed, added and changed methods, when the checked-in client no longer matches the server. Tests in `mcp_stubs_test.py`.
