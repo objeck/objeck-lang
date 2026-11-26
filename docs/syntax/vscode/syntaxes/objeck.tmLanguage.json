@@ -130,6 +130,10 @@
 				{
 					"name": "storage.modifier.objeck",
 					"match": "\\b(public|private|static|native|virtual)\\b"
+				},
+				{
+					"name": "storage.modifier.accessor.objeck",
+					"match": "(?<=:)\\s*\\b(get(?:\\s+set)?)\\b(?=\\s*:)"
 				}
 			]
 		},
