@@ -267,6 +267,13 @@ bundle System.LLM.Eval {
 		@value : Float;
 		@example : String;
 
+		#~
+		Constructor.
+		@param tag what is counted
+		@param count how many
+		@param value the rate or mean the row carries, -1.0 for none
+		@param example an example of what was counted, may be Nil
+		~#
 		New(tag : String, count : Int, value : Float, example : String) {
 			@tag := tag;
 			@count := count;
@@ -302,6 +309,9 @@ bundle System.LLM.Eval {
 			return @example;
 		}
 
+		#~
+		Counts one more.
+		~#
 		method : public : Add() ~ Nil {
 			@count += 1;
 		}
@@ -331,6 +341,14 @@ bundle System.LLM.Eval {
 		@attempt : Int;
 		@max_tokens : Int;
 
+		#~
+		Constructor.
+		@param system the system prompt
+		@param user the user prompt
+		@param task_id the id of the task being asked
+		@param attempt the attempt number for the task, from 0
+		@param max_tokens the most tokens the answer may use
+		~#
 		New(system : String, user : String, task_id : String, attempt : Int, max_tokens : Int) {
 			@system := system;
 			@user := user;
@@ -384,6 +402,12 @@ bundle System.LLM.Eval {
 		@output_tokens : Int;
 		@error : String;
 
+		#~
+		Constructor for a reply that worked.
+		@param text the answer text
+		@param input_tokens prompt tokens, -1 when unknown
+		@param output_tokens answer tokens, -1 when unknown
+		~#
 		New(text : String, input_tokens : Int, output_tokens : Int) {
 			@text := text;
 			@input_tokens := input_tokens;
@@ -401,6 +425,10 @@ bundle System.LLM.Eval {
 			return reply;
 		}
 
+		#~
+		Records why the call failed; used by Failure.
+		@param error the reason
+		~#
 		method : SetError(error : String) ~ Nil {
 			@error := error;
 		}
@@ -463,6 +491,10 @@ bundle System.LLM.Eval {
 		@output_tokens : Int;
 		@calls : Int;
 
+		#~
+		Constructor. The model starts with no answers, no failures and unknown token counts (-1).
+		@param name the name the report shows for the model
+		~#
 		New(name : String) {
 			@name := name;
 			@answers := Map->New()<String, Vector<String>>;
@@ -526,10 +558,18 @@ bundle System.LLM.Eval {
 			return @calls;
 		}
 
+		#~
+		@return the name given to the constructor
+		~#
 		method : public : GetName() ~ String {
 			return @name;
 		}
 
+		#~
+		Answers from the script: a failure added for the task wins, then the task's answer for this attempt number (the list repeats), then the default. Counts the call.
+		@param request the prompts and the task and attempt they are for
+		@return the answer, or a failure when the task has neither an answer nor a default
+		~#
 		method : public : Complete(request : ModelRequest) ~ ModelReply {
 			@calls += 1;
 			id := request->GetTaskId();
@@ -557,6 +597,10 @@ bundle System.LLM.Eval {
 	class ReferenceModel implements ModelAdapter {
 		@answers : Map<String, String>;
 
+		#~
+		Constructor. Builds an answer for every task that has a reference solution; tasks without one are skipped.
+		@param tasks the tasks to answer
+		~#
 		New(tasks : Vector<EvalTask>) {
 			@answers := Map->New()<String, String>;
 			each(task in tasks) {
@@ -569,10 +613,18 @@ bundle System.LLM.Eval {
 			};
 		}
 
+		#~
+		@return the name reference
+		~#
 		method : public : GetName() ~ String {
 			return "reference";
 		}
 
+		#~
+		Answers with the reference solution of the requested task.
+		@param request the prompts and the task they are for
+		@return the solution in a code block, or a failure when the task has no reference solution
+		~#
 		method : public : Complete(request : ModelRequest) ~ ModelReply {
 			id := request->GetTaskId();
 			if(@answers->Has(id)) {
@@ -592,6 +644,13 @@ bundle System.LLM.Eval {
 		@output : String;
 		@seconds : Float;
 
+		#~
+		Constructor.
+		@param exit_code the exit code, 137 for a command that was stopped, -1 when it left none
+		@param timed_out true when the command was stopped for time or output
+		@param output what the command printed
+		@param seconds wall-clock seconds the command took
+		~#
 		New(exit_code : Int, timed_out : Bool, output : String, seconds : Float) {
 			@exit_code := exit_code;
 			@timed_out := timed_out;
@@ -663,11 +722,18 @@ bundle System.LLM.Eval {
 			@watchdog := WriteWatchdog();
 		}
 
+		#~
+		@return the path separator of the platform, a backslash on Windows and a slash elsewhere
+		~#
 		method : Slash() ~ String {
 			return @windows ? "\\" : "/";
 		}
 
 		# the toolchain next to the running VM when it is there, else the bare name on PATH
+		#~
+		@param name the tool name, obc or obr
+		@return the full path of the tool next to the running VM when that file exists, else the bare name
+		~#
 		method : Tool(name : String) ~ String {
 			path := Runtime->GetInstallDir();
 			if(path <> Nil & path->Size() > 0) {
@@ -737,6 +803,10 @@ bundle System.LLM.Eval {
 			return "{$@dir}{$Slash()}{$name}";
 		}
 
+		#~
+		Writes the watchdog script into the work directory: PowerShell on Windows, a shell script elsewhere. It runs a step file, stops it past the time limit (a marker file records why, exit code 137 on Windows) and records the exit code; on Windows it also stops a command whose output file passes 8 MB.
+		@return the path of the script
+		~#
 		method : WriteWatchdog() ~ String {
 			if(@windows) {
 				lines := Vector->New()<String>;
@@ -931,10 +1001,18 @@ bundle System.LLM.Eval {
 			@seconds := seconds;
 		}
 
+		#~
+		@return the name given to the constructor
+		~#
 		method : public : GetName() ~ String {
 			return @name;
 		}
 
+		#~
+		Writes the prompt to a file, runs the command with it as standard input and takes what it printed as the answer.
+		@param request the prompts to send
+		@return the answer, or a failure when the command ran out of time or exited with a code other than 0
+		~#
 		method : public : Complete(request : ModelRequest) ~ ModelReply {
 			@seq += 1;
 			prompt := "";
@@ -978,6 +1056,20 @@ bundle System.LLM.Eval {
 		@expected : String;
 		@reference : String;
 
+		#~
+		Constructor.
+		@param id the task id
+		@param category the group the report slices by
+		@param difficulty from 1 (easy) to 5
+		@param libs the comma-separated libraries to compile with, empty for none
+		@param checker the checker kind: exact, lines, numeric or contains
+		@param timeout seconds the compiled program may run
+		@param prompt what the model is asked
+		@param starter code the prompt gives the model to start from, may be Nil
+		@param input what the program reads as standard input, may be Nil
+		@param expected the output the program must print
+		@param reference a known-good solution, may be Nil
+		~#
 		New(id : String, category : String, difficulty : Int, libs : String, checker : String, timeout : Float, prompt : String, starter : String, input : String, expected : String, reference : String) {
 			@id := id;
 			@category := category;
@@ -1203,6 +1295,10 @@ bundle System.LLM.Eval {
 		}
 
 		# a section body without its blank first and last lines
+		#~
+		@param body the text of a section
+		@return the text without its trailing newlines and spaces and its leading newlines
+		~#
 		function : Trimmed(body : String) ~ String {
 			text := body;
 			while(text->Size() > 0 & (text->Get(text->Size() - 1) = '\n' | text->Get(text->Size() - 1) = ' ')) {
@@ -1223,6 +1319,10 @@ bundle System.LLM.Eval {
 	class TaskSuite {
 		@last_error : static : String;
 
+		#~
+		Records the reason a load or parse failed.
+		@param error the reason
+		~#
 		function : SetLastError(error : String) ~ Nil {
 			@last_error := error;
 		}
@@ -1319,6 +1419,11 @@ bundle System.LLM.Eval {
 			return chosen;
 		}
 
+		#~
+		@param list comma-separated items, empty or Nil for any
+		@param item the item to look for (each list entry is trimmed)
+		@return true when the list is empty or Nil, or holds the item
+		~#
 		function : InList(list : String, item : String) ~ Bool {
 			if(list = Nil | list->Trim()->Size() = 0) {
 				return true;
@@ -1573,6 +1678,10 @@ bundle System.LLM.Eval {
 		}
 
 		# the lines of a text with trailing blanks removed, and without trailing blank lines
+		#~
+		@param text the text, Windows line endings are converted first
+		@return its lines with trailing spaces and tabs removed and trailing blank lines dropped
+		~#
 		function : Lines(text : String) ~ Vector<String> {
 			lines := Vector->New()<String>;
 			parts := EvalText->Unix(text)->Split('\n');
@@ -1591,6 +1700,11 @@ bundle System.LLM.Eval {
 			return lines;
 		}
 
+		#~
+		@param a the lines of one text
+		@param b the lines of another
+		@return true when both have the same number of lines and every line is equal
+		~#
 		function : Same(a : Vector<String>, b : Vector<String>) ~ Bool {
 			if(a->Size() <> b->Size()) {
 				return false;
@@ -1605,6 +1719,11 @@ bundle System.LLM.Eval {
 			return true;
 		}
 
+		#~
+		@param lines the lines to search
+		@param line the line to look for
+		@return true when one of the lines is equal to it
+		~#
 		function : Has(lines : Vector<String>, line : String) ~ Bool {
 			each(i : lines) {
 				if(lines->Get(i)->Equals(line)) {
@@ -1615,6 +1734,12 @@ bundle System.LLM.Eval {
 			return false;
 		}
 
+		#~
+		Compares two texts as whitespace-separated tokens. Tokens that are numbers match within a relative tolerance of 1e-6 (against a scale of at least 1.0); other tokens must be equal.
+		@param expected the expected output
+		@param actual the actual output
+		@return true when the token counts agree and every token matches
+		~#
 		function : Numeric(expected : String, actual : String) ~ Bool {
 			want := EvalText->Unix(expected)->SplitWhitespace();
 			got := EvalText->Unix(actual)->SplitWhitespace();
@@ -1688,6 +1813,12 @@ bundle System.LLM.Eval {
 		@code : String;
 		@output : String;
 
+		#~
+		Constructor. The outcome starts as model_error and the token counts as -1.
+		@param task_id the id of the task
+		@param category the task's category
+		@param index the attempt number for the task, from 0
+		~#
 		New(task_id : String, category : String, index : Int) {
 			@task_id := task_id;
 			@category := category;
@@ -1697,18 +1828,30 @@ bundle System.LLM.Eval {
 			@output_tokens := -1;
 		}
 
+		#~
+		@return the id of the task
+		~#
 		method : public : GetTaskId() ~ String {
 			return @task_id;
 		}
 
+		#~
+		@return the category of the task
+		~#
 		method : public : GetTaskCategory() ~ String {
 			return @category;
 		}
 
+		#~
+		@return the attempt number for the task, from 0
+		~#
 		method : public : GetIndex() ~ Int {
 			return @index;
 		}
 
+		#~
+		@return one of pass, wrong_output, runtime_error, timeout, compile_error, no_code or model_error
+		~#
 		method : public : GetOutcome() ~ String {
 			return @outcome;
 		}
@@ -1755,10 +1898,16 @@ bundle System.LLM.Eval {
 			return @error_line;
 		}
 
+		#~
+		@return the prompt tokens, -1 when unknown
+		~#
 		method : public : GetInputTokens() ~ Int {
 			return @input_tokens;
 		}
 
+		#~
+		@return the answer tokens, -1 when unknown
+		~#
 		method : public : GetOutputTokens() ~ Int {
 			return @output_tokens;
 		}
@@ -1770,6 +1919,9 @@ bundle System.LLM.Eval {
 			return @latency;
 		}
 
+		#~
+		@return why the model call failed, Nil when it did not
+		~#
 		method : public : GetModelError() ~ String {
 			return @model_error;
 		}
@@ -1788,6 +1940,10 @@ bundle System.LLM.Eval {
 			return @output;
 		}
 
+		#~
+		Sets the outcome and derives the flags from it: pass is correct and ran, wrong_output ran, and runtime_error and timeout compiled.
+		@param outcome the outcome name
+		~#
 		method : public : SetOutcome(outcome : String) ~ Nil {
 			@outcome := outcome;
 			@correct := outcome->Equals("pass");
@@ -1800,31 +1956,58 @@ bundle System.LLM.Eval {
 			};
 		}
 
+		#~
+		Records a compile error and sets the outcome to compile_error.
+		@param category the category of the first compiler error
+		@param line the first compiler error, normalized
+		~#
 		method : public : SetCompileError(category : String, line : String) ~ Nil {
 			@outcome := "compile_error";
 			@error_category := category;
 			@error_line := line;
 		}
 
+		#~
+		Records a failed model call and sets the outcome to model_error.
+		@param error why the call failed
+		~#
 		method : public : SetModelError(error : String) ~ Nil {
 			@outcome := "model_error";
 			@model_error := error;
 		}
 
+		#~
+		Records what the model call used.
+		@param input_tokens prompt tokens, -1 when unknown
+		@param output_tokens answer tokens, -1 when unknown
+		@param latency seconds the call took
+		~#
 		method : public : SetUsage(input_tokens : Int, output_tokens : Int, latency : Float) ~ Nil {
 			@input_tokens := input_tokens;
 			@output_tokens := output_tokens;
 			@latency := latency;
 		}
 
+		#~
+		Records the program that was compiled.
+		@param code the program text
+		~#
 		method : public : SetCode(code : String) ~ Nil {
 			@code := code;
 		}
 
+		#~
+		Records what the program printed.
+		@param output the output, normally clipped
+		~#
 		method : public : SetOutput(output : String) ~ Nil {
 			@output := output;
 		}
 
+		#~
+		The attempt as a JSON object. The error, model error, code and output entries are written only when set.
+		@return the JSON object
+		~#
 		method : public : ToJson() ~ JsonElement {
 			json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			json->Insert("task", @task_id);
@@ -1928,15 +2111,26 @@ bundle System.LLM.Eval {
 		@compiled : Int;
 		@correct : Int;
 
+		#~
+		Constructor.
+		@param id the task id
+		@param category the task's category
+		~#
 		New(id : String, category : String) {
 			@id := id;
 			@category := category;
 		}
 
+		#~
+		@return the task id
+		~#
 		method : public : GetId() ~ String {
 			return @id;
 		}
 
+		#~
+		@return the task's category
+		~#
 		method : public : GetCategory() ~ String {
 			return @category;
 		}
@@ -1948,14 +2142,24 @@ bundle System.LLM.Eval {
 			return @n;
 		}
 
+		#~
+		@return counted attempts the compiler accepted
+		~#
 		method : public : GetCompiled() ~ Int {
 			return @compiled;
 		}
 
+		#~
+		@return counted attempts that were correct
+		~#
 		method : public : GetCorrect() ~ Int {
 			return @correct;
 		}
 
+		#~
+		Adds an attempt to the counts. An attempt whose model call failed is ignored.
+		@param attempt the attempt
+		~#
 		method : public : Count(attempt : Attempt) ~ Nil {
 			if(attempt->IsModelError()) {
 				return;
@@ -1980,6 +2184,11 @@ bundle System.LLM.Eval {
 		@per_task : Int;
 		@attempts : Vector<Attempt>;
 
+		#~
+		Constructor.
+		@param model the model's name
+		@param per_task how many attempts each task was given
+		~#
 		New(model : String, per_task : Int) {
 			@model := model;
 			@per_task := per_task;
@@ -2000,6 +2209,10 @@ bundle System.LLM.Eval {
 			return @per_task;
 		}
 
+		#~
+		Adds an attempt.
+		@param attempt the attempt
+		~#
 		method : public : Add(attempt : Attempt) ~ Nil {
 			@attempts->AddBack(attempt);
 		}
@@ -2210,6 +2423,10 @@ bundle System.LLM.Eval {
 			return Tokens(false);
 		}
 
+		#~
+		@param input true for the prompt tokens, false for the answer tokens
+		@return the total over the attempts that report them, -1 when none does
+		~#
 		method : Tokens(input : Bool) ~ Int {
 			total := 0;
 			known := false;
@@ -2500,6 +2717,16 @@ bundle System.LLM.Eval {
 		@pairs : Int;
 		@tasks : Int;
 
+		#~
+		Constructor.
+		@param name_a model A's name
+		@param name_b model B's name
+		@param rate_a A's pass rate over the paired attempts
+		@param rate_b B's pass rate over the paired attempts
+		@param interval the interval of B minus A, may be Nil
+		@param pairs how many attempt pairs there were
+		@param tasks how many tasks both models were asked
+		~#
 		New(name_a : String, name_b : String, rate_a : Float, rate_b : Float, interval : ConfInterval, pairs : Int, tasks : Int) {
 			@name_a := name_a;
 			@name_b := name_b;
@@ -2565,6 +2792,10 @@ bundle System.LLM.Eval {
 		}
 
 		# the counted attempts of each task as 1.0 (correct) or 0.0, in attempt order
+		#~
+		@param results a model's results
+		@return a list per task id with one entry per counted attempt: 1.0 when correct, 0.0 when not, in attempt order
+		~#
 		function : Group(results : ModelResults) ~ Map<String, Vector<FloatRef>> {
 			groups := Map->New()<String, Vector<FloatRef>>;
 			attempts := results->GetAttempts();
@@ -2584,10 +2815,16 @@ bundle System.LLM.Eval {
 			return groups;
 		}
 
+		#~
+		@return model A's name
+		~#
 		method : public : GetNameA() ~ String {
 			return @name_a;
 		}
 
+		#~
+		@return model B's name
+		~#
 		method : public : GetNameB() ~ String {
 			return @name_b;
 		}
@@ -2651,6 +2888,10 @@ bundle System.LLM.Eval {
 			return "No significant difference: {$@name_b} minus {$@name_a} is {$diff} points of pass rate, {$level}% interval [{$low}, {$high}] includes 0.";
 		}
 
+		#~
+		The comparison as a JSON object. The difference, low, high and level entries are written only when the interval exists.
+		@return the JSON object
+		~#
 		method : public : ToJson() ~ JsonElement {
 			json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			json->Insert("a", @name_a);
@@ -2737,6 +2978,11 @@ bundle System.LLM.Eval {
 			return md;
 		}
 
+		#~
+		Appends the table of pass rate by task category, a row per category and a column per model; a model without the category shows its rate as missing.
+		@param md the Markdown text to append to
+		@param results one entry per model
+		~#
 		function : AppendCategoryTable(md : String, results : Vector<ModelResults>) ~ Nil {
 			labels := Vector->New()<String>;
 			seen := Set->New()<String>;
@@ -2778,6 +3024,11 @@ bundle System.LLM.Eval {
 			};
 		}
 
+		#~
+		Appends the compile errors of each model with at least one, as a table of category, count and example, or a line saying there were none.
+		@param md the Markdown text to append to
+		@param results one entry per model
+		~#
 		function : AppendErrors(md : String, results : Vector<ModelResults>) ~ Nil {
 			any := false;
 			each(i : results) {
@@ -2799,6 +3050,11 @@ bundle System.LLM.Eval {
 			};
 		}
 
+		#~
+		Appends a table with a row per model listing its outcomes and their counts.
+		@param md the Markdown text to append to
+		@param results one entry per model
+		~#
 		function : AppendOutcomes(md : String, results : Vector<ModelResults>) ~ Nil {
 			md->Append("| Model | Outcomes |\n|---|---|\n");
 			each(i : results) {
@@ -2814,6 +3070,11 @@ bundle System.LLM.Eval {
 			};
 		}
 
+		#~
+		Appends a table of correct attempts out of counted attempts, a row per task and a column per model; a model that was not asked the task shows a dash.
+		@param md the Markdown text to append to
+		@param results one entry per model
+		~#
 		function : AppendTasks(md : String, results : Vector<ModelResults>) ~ Nil {
 			ids := Vector->New()<String>;
 			seen := Set->New()<String>;
