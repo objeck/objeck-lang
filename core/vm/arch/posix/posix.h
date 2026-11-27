@@ -525,6 +525,27 @@ public:
   }
 
   //
+  // SO_REUSEADDR is for a server that names its port: it lets a restart bind while
+  // the old connections sit in TIME_WAIT. For port 0, where the system chooses, it
+  // only does harm. On macOS and the BSDs a socket with the option set is checked
+  // for a conflict against the exact address it binds and no other, when the
+  // system picks its port as much as when the program names one. So the wildcard
+  // (every interface) could be handed a port that another socket already listens
+  // on at 127.0.0.1, and a socket binding 127.0.0.1 a port the wildcard holds. Both
+  // binds succeed and both sockets listen; a client that connects to 127.0.0.1
+  // reaches the more specific one, whoever owns it. Two programs that each asked
+  // for "any free port" then shared one: a test server started on port 0 was
+  // connected to, and every request on it went to another process's listener and
+  // came back empty. Without the option the system chooses a port that is free on
+  // every address. Linux never picks a port in use this way, so nothing changes
+  // there. Stream sockets only: a DTLS server binds a datagram socket per client
+  // on its one port and needs the option on each of them for that.
+  //
+  static bool ReuseAddressFor(int port, int type, bool reuse_address) {
+    return reuse_address && (port != 0 || type != SOCK_STREAM);
+  }
+
+  //
   // A wildcard server socket that takes IPv4 and IPv6 clients alike: an IPv6
   // socket on [::] with IPV6_V6ONLY off, so IPv4 clients arrive as mapped
   // addresses. Falls back to IPv4 0.0.0.0 where there is no IPv6 stack. This is
@@ -539,6 +560,7 @@ public:
   //
   static SOCKET BindAny(int port, int type, bool reuse_address = true) {
     Startup();
+    reuse_address = ReuseAddressFor(port, type, reuse_address);
     const int protocol = type == SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP;
     int reuse = 1;
 
@@ -606,6 +628,7 @@ public:
   //
   static SOCKET BindAddress(const char* host, int port, int type, SocketError& error, bool reuse_address = true) {
     Startup();
+    reuse_address = ReuseAddressFor(port, type, reuse_address);
     error = { 0, false };
     if(!host || !*host) {
       // BindAny keeps its failure in errno across its cleanup
