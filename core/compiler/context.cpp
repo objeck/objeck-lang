@@ -13732,6 +13732,13 @@ bool ContextAnalyzer::DuplicateCaseItem(const std::map<INT64_VALUE, StatementLis
 
 bool ContextAnalyzer::InvalidStatic(MethodCall* method_call, Method* method)
 {
+  // no calling method (class-scope analysis) means no instance to call on; the
+  // sibling overload returns true for an unqualified instance call here too
+  if(!current_method) {
+    return !method_call->GetEntry() && !method_call->GetVariable() && !method->IsStatic() &&
+           method->GetMethodType() != NEW_PUBLIC_METHOD && method->GetMethodType() != NEW_PRIVATE_METHOD;
+  }
+
   // same class, calling method static and called method not static,
   // called method not new, called method not from a variable
   if(current_method->IsStatic() && !method->IsStatic() && 
