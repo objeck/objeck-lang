@@ -850,6 +850,10 @@ class Scanner {
   // hold is skipped
   bool PeekBlockAhead(int index);
 
+  // whether a string literal's token opens on 'line' (a string over several lines has its
+  // token on its last line)
+  bool StringOpensOnLine(Token* token, int line);
+
   // gets the file name
   std::wstring GetFileName() {
     return filename;

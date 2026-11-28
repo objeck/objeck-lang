@@ -92,6 +92,7 @@ std::wstring Parser::ParseBundleName()
   if(Match(TOKEN_IDENT)) {
     while(Match(TOKEN_IDENT)) {
       name += scanner->GetToken()->GetIdentifier();
+      const int name_line = scanner->GetToken()->GetLineNumber();
       NextToken();
       if(Match(TOKEN_PERIOD)) {
         name += L'.';
@@ -111,6 +112,12 @@ std::wstring Parser::ParseBundleName()
         // 'if(value is Type name)': the value's name ends before 'is', and the
         // type's before the name (see ParseTypeTest)
         if(in_type_test_type || (in_if_condition > 0 && scanner->GetToken()->GetIdentifier() == L"is")) {
+          break;
+        }
+        // 'copy := count' and a name that starts the next line: the ';' between
+        // statements is optional, so the name read ends here and the next
+        // statement begins, as after 'copy := count - 1' or 'copy := 5'
+        if(current_method && scanner->GetToken()->GetLineNumber() > name_line) {
           break;
         }
         if(scanner->GetToken()->GetIdentifier() == L"is") {
@@ -9492,7 +9499,16 @@ Select* Parser::ParseSelect(int depth)
  * is a keyword only where what follows cannot follow a name, and stays an
  * ordinary name everywhere else ('match := 1', 'match->Size()', 'match(x)',
  * 'match[0]', 'match + 1'):
- *   - a name: 'match color {'. Two names in a row start nothing else.
+ *   - a name on the same line that the '{' of the arms follows before the
+ *     statement ends: 'match color {', 'match item->GetKind() {'. Two names in
+ *     a row did decide it once. But a statement may end at the end of its line,
+ *     and in
+ *       copy := match
+ *       assert copy = 5 : "copied";
+ *     the second name starts the next statement: read as a subject it was
+ *     refused with "Expected '{'". Nothing but the line tells 'match' and then
+ *     'spawn { .. }' or 'try { .. }' on the next line from a subject of that
+ *     name, so a subject that is a name starts on the line of the word.
  *   - a number, character or string that the '{' of the arms follows before the
  *     statement ends: 'match 1 {', 'match "ab"->Size() {'. A literal alone did
  *     not decide it: a statement may end at the end of its line, so in
@@ -9526,7 +9542,9 @@ PARSER_NO_INLINE bool Parser::IsMatchStart()
 
   switch(GetToken(SECOND_INDEX)) {
   case TOKEN_IDENT:
-    return scanner->GetToken()->GetIdentifier() == L"match";
+    return scanner->GetToken()->GetIdentifier() == L"match" &&
+           scanner->GetToken(SECOND_INDEX)->GetLineNumber() == scanner->GetToken()->GetLineNumber() &&
+           scanner->PeekBlockAhead(SECOND_INDEX);
 
   case TOKEN_INT_LIT:
   case TOKEN_FLOAT_LIT:
@@ -11715,16 +11733,7 @@ void Parser::RejectToolDoc(const wchar_t* what)
  ****************************/
 PARSER_NO_INLINE bool Parser::IsPromptStringOnWordLine()
 {
-  Token* text = scanner->GetToken(SECOND_INDEX);
-  int line = text->GetLineNumber();
-  if(text->GetIdentifier().find(L'\n') != std::wstring::npos) {
-    const Scanner::MultiLineString* multi = scanner->FindMultiLineStringEndingOn(line);
-    if(multi) {
-      line = multi->line;
-    }
-  }
-
-  return line == scanner->GetToken()->GetLineNumber();
+  return scanner->StringOpensOnLine(scanner->GetToken(SECOND_INDEX), scanner->GetToken()->GetLineNumber());
 }
 
 /****************************************************************************
