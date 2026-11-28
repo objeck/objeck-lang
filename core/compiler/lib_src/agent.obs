@@ -4888,8 +4888,14 @@ result->GetText()->PrintLine();
 					# A handler that polls the token hears of the deadline from the token itself, perhaps a
 					# moment before the loop does, and returns. The deadline passed while it ran all the
 					# same: the call ends as it always has, as a timeout whose result is discarded
-					if(how->Equals("done") & @token->IsExpired()) {
-						how := Checkpoint();
+					# The same goes for a cancel: a tool that cancels the run and then returns a string
+					# gets the string back before the loop looks at the token, so it is looked at once
+					# more here, as for a bounded model call
+					if(how->Equals("done")) {
+						stopped := Checkpoint();
+						if(stopped <> Nil) {
+							how := stopped;
+						};
 					};
 					waited := true;
 				}

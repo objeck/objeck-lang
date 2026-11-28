@@ -255,9 +255,30 @@ class Judge(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("beta is in the baseline and missing", out)
 
-    def test_absent_baseline_file_is_not_an_error(self):
+    def test_named_baseline_file_that_is_missing_is_a_fail(self):
         rc, out = self.judge(CMD_LOG, baseline=os.path.join(self.tmp.name, "no_such_baseline.json"))
-        self.assertEqual(rc, 0, out)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("no_such_baseline.json", out)
+        self.assertIn("does not exist", out)
+
+    def test_run_where_every_case_skipped_is_a_fail(self):
+        # one allowlisted skip, nothing passed, a summary that agrees, exit zero
+        log = ("Running: gamma...\n  SKIP\n========================================\n"
+               "  Results: 0 passed, 1 skipped, 0 failed\n========================================\n")
+        rc, out = self.judge(log)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("no case passed", out)
+        # the same run against a baseline file that is not there fails too
+        rc, out = self.judge(log, baseline=os.path.join(self.tmp.name, "no_such_baseline.json"))
+        self.assertNotEqual(rc, 0, out)
+
+    def test_verify_scripts_pass_baseline_only_when_the_file_exists(self):
+        for name in ("verify_platform.sh", "verify_platform.cmd"):
+            with open(os.path.join(HERE, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn('--baseline "$BASELINE" --reviewed', text, name)
+            self.assertNotIn('--baseline "%BASELINE%" --reviewed', text, name)
+            self.assertTrue("base_args" in text or "BASELINE_ARG" in text, name)
 
     def test_both_verify_scripts_use_judge_and_neither_passes_without_counts(self):
         for name in ("verify_platform.sh", "verify_platform.cmd"):

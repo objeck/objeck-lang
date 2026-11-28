@@ -224,6 +224,27 @@ def core_binary_problem(path, arch):
     return None
 
 
+def native_library_problem(path, arch):
+    """Why `path` is not a shared object for `arch`, or None. A text file, a placeholder or a
+    library for another architecture has the right name and nothing else; it is skipped by the
+    ELF inspection that follows, which only looks at what starts with the ELF magic."""
+    if not os.path.isfile(path):
+        return "is missing"
+    with open(path, "rb") as f:
+        head = f.read(20)
+    if head[:4] != b"ELF":
+        return "is not an ELF file (it starts with %r)" % head[:16]
+    if len(head) < 20 or head[4] != 2 or head[5] != 1:
+        return "is not a 64-bit little-endian ELF file"
+    if int.from_bytes(head[16:18], "little") != 3:
+        return "is an ELF file but not a shared object (e_type %d, not ET_DYN)" % int.from_bytes(head[16:18], "little")
+    machine = int.from_bytes(head[18:20], "little")
+    want = ELF_MACHINE.get(arch)
+    if want and machine != want[0]:
+        return "is an ELF file for machine %d, not %s (%d)" % (machine, want[1], want[0])
+    return None
+
+
 def check_linux_artifacts(tree, arch, manifest):
     linux = manifest["linux"]
     toolchain = set(linux["toolchain_sonames"])
@@ -307,9 +328,16 @@ def check_linux_portable(tree, arch, manifest):
         problem = core_binary_problem(os.path.join(tree, "bin", name), arch)
         if problem:
             fail(f"bin/{name} {problem}")
-    for name in sorted(self_contained):
-        if not os.path.isfile(os.path.join(tree, "lib", "native", name)):
-            fail(f"lib/native/{name} is missing")
+    # every listed native library, and every other .so the tree carries there, must be a shared
+    # object for this architecture: the ELF inspection below skips whatever is not an ELF file
+    native_dir = os.path.join(tree, "lib", "native")
+    native_names = set(self_contained)
+    if os.path.isdir(native_dir):
+        native_names |= {n for n in os.listdir(native_dir) if ".so" in n and os.path.isfile(os.path.join(native_dir, n))}
+    for name in sorted(native_names):
+        problem = native_library_problem(os.path.join(native_dir, name), arch)
+        if problem:
+            fail(f"lib/native/{name} {problem}")
     if not elf_files:
         fail(f"no ELF files under {tree}")
 

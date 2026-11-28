@@ -237,6 +237,13 @@ def judge(log, exit_code, platform, mode, out, baseline, reviewed_path, entries)
     counts = "%d passed, %d skipped, %d failed" % summary
     if exit_code != 0:
         return False, "exit %d; %s" % (exit_code, counts)
+    # a run in which nothing passed ran nothing: every case skipped (each on the allowlist) is
+    # still not a regression pass, and no inventory can be checked against it
+    if summary[0] < 1:
+        return False, "no case passed; %s" % counts
+    # a baseline that was named has to be there: dropping the option is how a platform has none
+    if baseline and not os.path.isfile(baseline):
+        return False, "%s; the baseline manifest %s was named and does not exist" % (counts, baseline)
     try:
         manifest, _ = collect([log], platform, mode, out)
     except GateError as e:
@@ -244,7 +251,7 @@ def judge(log, exit_code, platform, mode, out, baseline, reviewed_path, entries)
     bad = check_skips(manifest, entries, [mode])
     if bad:
         return False, "%s; manifest: %s" % (counts, "; ".join(bad[:3]))
-    if baseline and os.path.isfile(baseline):
+    if baseline:
         reviewed = read_reviewed(reviewed_path) if reviewed_path and os.path.isfile(reviewed_path) else None
         problems, _ = compare(load_manifest(baseline), manifest, entries, [mode], reviewed)
         if problems:
