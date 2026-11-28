@@ -541,7 +541,9 @@ class TlsLibraryUnlock {
 //
 // The set is empty unless a line has just ended that way, and a read looks at one word (Any)
 // before it looks any further. A handle leaves the set when a byte arrives on it and when it is
-// closed, so a number the system hands out again does not inherit it.
+// closed, and is not added once it has been closed (SetIf), so a number the system hands out
+// again does not inherit it. A poll for readability settles the question without waiting
+// (SockTcpSelect, ssl_ready_for_io): a lone LF behind a CR is not something to read.
 //
 class DeferredLineFeed {
   // A function's static, not an inline variable: the native libraries include this header
@@ -568,11 +570,35 @@ class DeferredLineFeed {
     return Count().load(std::memory_order_relaxed) != 0;
   }
 
-  // a line on this stream ended at a CR and nothing followed it yet
-  static void Set(size_t handle) {
+  // A line on this stream ended at a CR and nothing followed it yet. The stream is remembered
+  // only if it is still the one its reader read from: still_open() is asked under the lock and
+  // answers whether the object the reader was given still holds this handle.
+  //
+  // It was remembered unconditionally (Set). A reader that had seen no byte after its CR and was
+  // held up before it got here could then register a handle another thread had closed in the
+  // meantime -- Close() had already cleared the entry -- and the mark outlived the stream: the
+  // next stream the system gave that number to lost its first byte when the byte was an LF
+  // (line_feed_mark_after_close.obs, run_vm_flag_tests.py section 43).
+  //
+  // Why the test under the lock is enough. Close() takes the handle out of the object first (an
+  // atomic swap: TakeSocketHandle, PipeClose) and only then calls Closing() below, which always
+  // takes this lock. So either Closing() runs after this function and erases what it added, or
+  // it ran before, and then the swap came before it and still_open() answers no.
+  template<typename StillOpen>
+  static void SetIf(size_t handle, StillOpen still_open) {
     std::lock_guard<std::mutex> guard(Lock());
-    if(Handles().insert(handle).second) {
+    if(still_open() && Handles().insert(handle).second) {
       Count().fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  // The stream is being closed, its handle already out of its object: whatever was remembered
+  // for the number goes, so that the next stream to have the number starts clean. Unlike Take
+  // this takes the lock whatever Any() says: a reader may be about to add the handle (SetIf).
+  static void Closing(size_t handle) {
+    std::lock_guard<std::mutex> guard(Lock());
+    if(Handles().erase(handle)) {
+      Count().fetch_sub(1, std::memory_order_relaxed);
     }
   }
 
@@ -646,6 +672,9 @@ struct SecureSocketCtx {
   // a line read ended at a CR with nothing after it in the session yet: the next byte a read takes
   // from the session is dropped if it is an LF (see DeferredLineFeed). Under read_lock, as pushback is.
   bool skip_line_feed;
+  // Select is looking for a byte without waiting (ssl_ready_for_io, under read_lock): the record
+  // I/O reads what has arrived and answers "would wait" for the rest (TlsBioRecv).
+  bool probing;
   // Held by a read of this session from its first byte to its last, the look ahead that completes a
   // character and the push back of a byte that was not part of it included (the TCPSecureSocket read
   // traps in common.cpp), and by Select while it asks whether a read would find anything, if it is
@@ -674,7 +703,7 @@ struct SecureSocketCtx {
     tls_socket_error = reason;
   }
 
-  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), skip_line_feed(false), server(nullptr), users(0), closed(false) {
+  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), skip_line_feed(false), probing(false), server(nullptr), users(0), closed(false) {
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&conf);
     mbedtls_net_init(&net);
@@ -3144,6 +3173,37 @@ class TrapProcessor {
          if(!reading.try_lock()) {
             return 0;
          }
+         // A line ended at a CR with nothing after it in the session (skip_line_feed). An LF that
+         // has arrived since is the rest of that line end, not something to read: answering
+         // "ready" for it sent the caller into a read that dropped the LF and then waited for a
+         // byte nobody had sent (socket_line_cr_select.obs). So the next byte is looked for here,
+         // without waiting: the record I/O is put in its non-waiting mode for the one read. An LF
+         // is dropped; any other byte is given back to the session and is what makes it ready;
+         // with no whole record there yet the answer is "not ready" and the mark stays.
+         if(ctx->skip_line_feed && ctx->pushback < 0) {
+            unsigned char next = 0;
+            int status;
+            {
+               TlsLibraryLock library_lock;
+               ctx->probing = true;
+               do {
+                  status = mbedtls_ssl_read(&ctx->ssl, &next, 1);
+               }
+               while(status == MBEDTLS_ERR_SSL_WANT_WRITE);
+               ctx->probing = false;
+            }
+            if(status == MBEDTLS_ERR_SSL_WANT_READ) {
+               return 0;
+            }
+            if(status == 1) {
+               ctx->skip_line_feed = false;
+               if(next != '\n') {
+                  ctx->pushback = next;
+               }
+            }
+            // anything else is the end of the session or an error, which a read will report
+         }
+
          size_t pending = mbedtls_ssl_get_bytes_avail(&ctx->ssl);
          if(pending > 0 || ctx->pushback >= 0) {   // or a read gave a byte back
             return 1;
