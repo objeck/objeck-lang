@@ -46,6 +46,29 @@ class CancelThenLate implements AgentCancelableHandler {
   }
 }
 
+# cancels the PARENT of the run's token, before the run's deadline or after it, and returns after it
+class ParentCancelHandler implements AgentCancelableHandler {
+  @parent : AgentCancel;
+  @before : Bool;
+
+  New(parent : AgentCancel, before : Bool) {
+    @parent := parent;
+    @before := before;
+  }
+
+  method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
+    if(@before) {
+      @parent->Cancel("user stopped");
+      Thread->Sleep(150);
+    }
+    else {
+      Thread->Sleep(150);
+      @parent->Cancel("user stopped");
+    };
+    return "late result";
+  }
+}
+
 class SlowHandler implements AgentToolHandler {
   @ms : Int;
 
@@ -158,6 +181,39 @@ class AgentBoundedToolCancelTest {
     };
   }
 
+  # the parent token, which the run's own token answers to, is cancelled by somebody: before the run's deadline
+  # that is a cancel, whatever the order the clock and the tokens are looked at in; after it the deadline came first
+  function : TestParent() ~ Nil {
+    "the parent of the run's token is cancelled, before and after the deadline:"->PrintLine();
+    modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
+    names := ["IN_THREAD", "BOUNDED_THREAD"];
+    each(i : modes) {
+      for(b := 0; b < 2; b += 1;) {
+        before := b = 0;
+        parent := AgentCancel->New();
+        agent := NewAgent(AgentTool->New("go", "cancels the parent", Schema(), ParentCancelHandler->New(parent, before)), modes[i]);
+        agent->SetCancel(parent);
+        agent->SetBudget(AgentBudget->New()->SetMaxWallMs(60));
+        result := agent->Run("go");
+        tr := Last(result);
+        when := before ? "before" : "after";
+        status := tr <> Nil ? tr->GetStatus() : "none";
+        if(before) {
+          Check("{$names[i]}: a parent cancelled {$when} the deadline is not ok ({$status})", <>Same(status, "ok") & <>Same(status, "none"));
+          if(modes[i] = AgentTool->Mode->IN_THREAD) {
+            Check("IN_THREAD: the call is cancelled", Same(status, "cancelled"));
+          };
+        }
+        else if(modes[i] = AgentTool->Mode->IN_THREAD) {
+          Check("IN_THREAD: a parent cancelled {$when} the deadline leaves the deadline's way: ok ({$status})", Same(status, "ok"));
+        }
+        else {
+          Check("BOUNDED_THREAD: a parent cancelled {$when} the deadline is a timeout ({$status})", Same(status, "timeout"));
+        };
+      };
+    };
+  }
+
   function : TestDeadline() ~ Nil {
     "a tool that is still running when the run's deadline passes (a deadline is not changed by the cancel checkpoint):"->PrintLine();
     modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
@@ -189,6 +245,7 @@ class AgentBoundedToolCancelTest {
     TestBounded();
     TestInThread();
     TestCancelThenDeadline();
+    TestParent();
     TestDeadline();
     TestTimeoutKept();
     if(@failures = 0) {
