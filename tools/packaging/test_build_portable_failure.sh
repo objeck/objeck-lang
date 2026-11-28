@@ -66,7 +66,7 @@ if [ "$1" = run ]; then
     case "$a" in HOST_UID=*) a=HOST_UID=54321 ;; HOST_GID=*) a=HOST_GID=54321 ;; esac
     args+=("$a")
   done
-  exec "${real[@]}" run -v "$BROKEN:/src/tools/packaging/build_portable_linux.sh:ro" "${args[@]}"
+  exec "${real[@]}" run -v "$BROKEN:/src/tools/packaging/build_portable_linux.sh:ro" ${args[@]+"${args[@]}"}
 fi
 exec "${real[@]}" "$@"
 SHIM

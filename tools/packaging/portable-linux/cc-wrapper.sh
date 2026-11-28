@@ -50,8 +50,8 @@ if [ "$link" = yes ]; then
   [ "$exe" = yes ] && flags+=(-pie -Wl,-z,now)
   if [ -n "${OBJECK_LINK_DIRS:-}" ]; then
     IFS=: read -r -a dirs <<< "$OBJECK_LINK_DIRS"
-    for dir in "${dirs[@]}"; do flags+=(-L"$dir"); done
+    for dir in ${dirs[@]+"${dirs[@]}"}; do flags+=(-L"$dir"); done
   fi
 fi
 
-exec "$real" "${flags[@]}" "$@"
+exec "$real" ${flags[@]+"${flags[@]}"} "$@"

@@ -114,7 +114,7 @@ class TlsListenCloseRace {
       };
     };
 
-    "finished={$finished} listening={$listening} port={$port} free={$free}"->PrintLine();
+    "finished={$finished} listening={$listening} port={$port} free={$free}"->ErrorLine();
     if(finished & listening & port > 0 & free) {
       "PASS: tls_listen_close_race run"->PrintLine();
     }

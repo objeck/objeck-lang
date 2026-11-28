@@ -160,7 +160,7 @@ class McpCancelBeforeValidationTest {
 		# the cancellation arrives while the arguments are being checked
 		sent := Race(Big(2, count), 2, "session-a", "session-a");
 		if(@ran <> 0 | @reply <> Nil) {
-			"  the check takes about {$check_ms} ms; {$sent} cancellations were sent while the call was at work"->PrintLine();
+			"  the check takes about {$check_ms} ms; {$sent} cancellations were sent while the call was at work"->ErrorLine();
 		};
 		Check("a call cancelled while its arguments are checked does not run", @ran = 0);
 		Check("and is not answered", @done & @reply = Nil);

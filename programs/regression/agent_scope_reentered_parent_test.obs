@@ -174,7 +174,7 @@ class AgentScopeReenteredParentTest {
     Check("the old child made its run", @finished & @late <> Nil);
     if(@late <> Nil) {
       if(<>@late->IsCompleted()) {
-        "  the old child's run ended with {$@late->GetStopReason()}: {$@late->GetError()}"->PrintLine();
+        "  the old child's run ended with {$@late->GetStopReason()}: {$@late->GetError()}"->ErrorLine();
       };
       Check("it is not stopped by C, which was never above it: the run completes", @late->IsCompleted() & @backend->GetAskedCount() = 2);
       Check("and C is not charged for it: one step and one run, its own", @c_steps = 1 & @c_runs = 1);

@@ -47,7 +47,7 @@ echo "building the variant VM (OBJECK_DIRTY_LIST_MAX=64) ..."
 ( cd "$WORK/src/core/vm" \
   && make -f "$MAKEFILE" clean >/dev/null 2>&1; \
   make -f "$MAKEFILE" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
-       "EXTRA_FLAGS=-DOBJECK_DIRTY_LIST_MAX=64" "${MAKE_ARGS[@]}" >"$WORK/build.log" 2>&1 ) \
+       "EXTRA_FLAGS=-DOBJECK_DIRTY_LIST_MAX=64" ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"} >"$WORK/build.log" 2>&1 ) \
   || { echo "variant build failed:"; tail -n 20 "$WORK/build.log"; exit 2; }
 cp "$WORK/src/core/vm/obr" "$WORK/variant/bin/obr"
 ln -s "$DEPLOY/lib" "$WORK/variant/lib"
