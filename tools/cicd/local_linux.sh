@@ -114,7 +114,7 @@ run_suite() {
       ( cd "$dir" && env "$@" REGRESSION_SHARD="$i/$SHARDS" ./run_regression.sh x64 ) > "$work/${label}_shard$i.log" 2>&1 &
       pids+=($!)
     done
-    for p in "${pids[@]}"; do wait "$p" || true; done
+    for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || true; done
     cat "$work/${label}"_shard*.log > "$work/$label.log"
   else
     ( cd "$dir" && env "$@" ./run_regression.sh x64 ) > "$work/$label.log" 2>&1

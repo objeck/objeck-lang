@@ -119,13 +119,13 @@ class HttpThreadReapTest {
 
 		WebServer->Stop();
 		if(failed > 0) {
-			"  FAIL: {$failed} request(s) did not get a 200"->PrintLine();
+			"  FAIL: {$failed} request(s) did not get a 200"->ErrorLine();
 			Runtime->Exit(1);
 		};
 
 		# a leak is two to four mappings per connection, so 600 or more; allow slack
 		if(grown > 150) {
-			"  FAIL: connection threads are leaking mappings: {$before} -> {$after} (+{$grown}) over 300 connections"->PrintLine();
+			"  FAIL: connection threads are leaking mappings: {$before} -> {$after} (+{$grown}) over 300 connections"->ErrorLine();
 			Runtime->Exit(1);
 		};
 

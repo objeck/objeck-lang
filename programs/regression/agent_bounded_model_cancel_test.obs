@@ -111,7 +111,7 @@ class AgentBoundedModelCancelTest {
       };
     };
     if(odd <> Nil) {
-      "  {$cancelled} of {$runs} runs ended cancelled; {$odd}"->PrintLine();
+      "  {$cancelled} of {$runs} runs ended cancelled; {$odd}"->ErrorLine();
     };
     Check("every run ends cancelled", cancelled = runs);
     Check("the reply is not handed back: the result has no text", empty = runs);
@@ -143,7 +143,7 @@ class AgentBoundedModelCancelTest {
       };
     };
     if(odd <> Nil) {
-      "  {$raised} of {$runs} runs ended with the sink's error; {$odd}"->PrintLine();
+      "  {$raised} of {$runs} runs ended with the sink's error; {$odd}"->ErrorLine();
     };
     Check("every run ends with the sink's error", raised = runs);
   }

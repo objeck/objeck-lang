@@ -156,7 +156,7 @@ class AgentReaperFirstUseTest {
     };
     joined := Agent->ReaperTest(3, 0);
     if(joined <> queued) {
-      "  {$joined} of {$queued} workers were joined"->PrintLine();
+      "  {$joined} of {$queued} workers were joined"->ErrorLine();
     };
     Check("no worker was lost: as many were joined as were handed over", joined = queued);
 

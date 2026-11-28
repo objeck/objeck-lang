@@ -117,7 +117,7 @@ class AgentWorkerReleaseTest {
         };
       };
       if(ended <> Nil) {
-        "  run {$i} ended with {$ended}"->PrintLine();
+        "  run {$i} ended with {$ended}"->ErrorLine();
       };
       # the worker that was left behind finishes; the agent's next call on a worker joins it
       Thread->Sleep(90);
@@ -151,7 +151,7 @@ class AgentWorkerReleaseTest {
     else {
       grown := after - before;
       if(grown >= runs / 2) {
-        "  the process has {$grown} more memory mappings after {$runs} runs"->PrintLine();
+        "  the process has {$grown} more memory mappings after {$runs} runs"->ErrorLine();
       };
       Check("the workers were joined: the mappings did not grow with the runs", grown < runs / 2);
     };
@@ -184,7 +184,7 @@ class AgentWorkerReleaseTest {
     raised := Raise(agent, sink, runs);
     after := Mappings();
     if(warm <> 10 | raised <> runs) {
-      "  {$warm} of 10 and {$raised} of {$runs} runs ended with the sink's error"->PrintLine();
+      "  {$warm} of 10 and {$raised} of {$runs} runs ended with the sink's error"->ErrorLine();
     };
     Check("every run ended with the sink's error", warm = 10 & raised = runs);
 
@@ -194,7 +194,7 @@ class AgentWorkerReleaseTest {
     else {
       grown := after - before;
       if(grown >= runs / 2) {
-        "  the process has {$grown} more memory mappings after {$runs} runs"->PrintLine();
+        "  the process has {$grown} more memory mappings after {$runs} runs"->ErrorLine();
       };
       Check("the workers were joined: the mappings did not grow with the runs", grown < runs / 2);
     };
