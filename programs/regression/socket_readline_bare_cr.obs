@@ -266,7 +266,8 @@ class SocketReadlineBareCr {
 
 		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
 		if(<>client->IsOpen()) {
-			Check("the TLS client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			"  connect error '{$(TCPSecureSocket->GetLastError())}'"->ErrorLine();
+			Check("the TLS client connects", false);
 			return;
 		};
 		client->SetRecvTimeout(10000);
@@ -293,7 +294,8 @@ class SocketReadlineBareCr {
 
 		client := DTLSSocket->New("127.0.0.1", server->GetPort(), cert, true);
 		if(<>client->IsOpen()) {
-			Check("the DTLS client connects ('{$(DTLSSocket->GetLastError())}')", false);
+			"  connect error '{$(DTLSSocket->GetLastError())}'"->ErrorLine();
+			Check("the DTLS client connects", false);
 			return;
 		};
 		first := client->ReadLine();
