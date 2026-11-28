@@ -491,8 +491,11 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     threshold, with --jit=1 and with --jit=off, and the JIT must report the
     48 callees refused. Under a ThreadSanitizer build of obr this section
     also fails on any data race report whose two accesses are both writes of
-    a call site's mark (StackInstr::SetOperand3 in both stacks), which is what
-    the tool reported until the mark was stored under the call-site lock.
+    a call site's mark (StackInstr::SetOperand3 in both stacks). Before the
+    mark was stored under the call-site lock the tool reported one in each of
+    three runs (with --jit=1 every time, at the default threshold in one of
+    the three; it reports a pair of code locations once, not once a site);
+    after, none in three runs.
  42. A Thread object started again without a Join does not keep its earlier
     run's native thread. thread_restart_unjoined.obs starts one worker
     object 300 times, each time after the run before it has ended, and joins
