@@ -321,7 +321,10 @@ REM The per-test manifest (tools\cicd\gate_manifest.py judge): the log must reac
 REM name every test it ran, every skip must be on the allowlist, and when a baseline for this platform
 REM is checked in no test of the previous gate may be missing or have lost its PASS.
 set "GM=%ROOT%\tools\cicd\gate_manifest.py"
-%PY% "%GM%" judge --log "%~2" --exit-code %RC% --platform %VP_PLATFORM% --mode %~3 --out "%MANIFEST%" --baseline "%BASELINE%" --reviewed-additions "%REVIEWED%" > "%STEP_OUT%" 2>&1
+REM --baseline is passed only when this platform has a baseline checked in: a named file that is missing is an error
+set "BASELINE_ARG="
+if exist "%BASELINE%" set BASELINE_ARG=--baseline "%BASELINE%"
+%PY% "%GM%" judge --log "%~2" --exit-code %RC% --platform %VP_PLATFORM% --mode %~3 --out "%MANIFEST%" %BASELINE_ARG% --reviewed-additions "%REVIEWED%" > "%STEP_OUT%" 2>&1
 set "JRC=%ERRORLEVEL%"
 type "%STEP_OUT%" >> "%LOG%"
 if not "%JRC%"=="0" (
