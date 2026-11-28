@@ -138,9 +138,11 @@ def elf_header(machine=62, e_type=3, klass=2, data=1):
     return bytes(head)
 
 
-def elf_dyn(machine=62, e_type=3, flags_1=None, phdr=True, dynamic=True, terminated=True):
-    """A minimal ELF64 file that is structurally what the loader reads: header, one PT_DYNAMIC
-    program header, a dynamic section ending in DT_NULL (with DT_FLAGS_1 when flags_1 is given)."""
+def elf_dyn(machine=62, e_type=3, flags_1=None, phdr=True, dynamic=True, terminated=True, load=True):
+    """A SYNTHETIC ELF64 file: header, a PT_LOAD covering the whole file (when load), a PT_DYNAMIC and
+    a dynamic section ending in DT_NULL (with DT_FLAGS_1 when flags_1 is given). It is what the
+    structural checks read, not something the loader could run: use it for negative shapes and for
+    unit-level positives on a host with no compiler; archives are proven with gcc-built files."""
     import struct
     entries = b""
     if flags_1 is not None:
@@ -148,11 +150,18 @@ def elf_dyn(machine=62, e_type=3, flags_1=None, phdr=True, dynamic=True, termina
     if terminated:
         entries += struct.pack("<qQ", 0, 0)
     entries = entries or bytes(16)
+    count = (2 if load else 1) if phdr else 0
+    base = 64 + 56 * count
+    total = base + len(entries)
     head = bytearray(elf_header(machine=machine, e_type=e_type))
     head[0x20:0x28] = struct.pack("<Q", 64 if phdr else 0)
-    head[0x36:0x3a] = struct.pack("<HH", 56, 1 if phdr else 0)
-    ph = struct.pack("<IIQQQQQQ", 2 if dynamic else 1, 6, 120, 0, 0, len(entries), len(entries), 8)
-    return bytes(head) + (ph if phdr else b"") + (entries if phdr else b"")
+    head[0x36:0x3a] = struct.pack("<HH", 56, count)
+    ph = b""
+    if phdr and load:
+        ph += struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 4096)
+    if phdr:
+        ph += struct.pack("<IIQQQQQQ", 2 if dynamic else 1 if not load else 4, 6, base, base, base, len(entries), len(entries), 8)
+    return bytes(head) + ph + (entries if phdr else b"")
 
 
 def gcc_build(tmp, name, source, *flags):
@@ -208,6 +217,16 @@ class NativeLibraryControl(unittest.TestCase):
         self.assertIn("no PT_DYNAMIC", p(self.put("nodyn.so", elf_dyn(dynamic=False)), "x64"))
         self.assertIn("no DT_NULL", p(self.put("unterminated.so", elf_dyn(terminated=False, flags_1=1)), "x64"))
         self.assertIn("position-independent executable", p(self.put("pie.so", elf_dyn(flags_1=0x08000001)), "x64"))
+        # a PT_DYNAMIC header and a DT_NULL entry with nothing for the loader to map (the finding of
+        # the second look at PR #1913): accepted by the first version of the check
+        self.assertIn("no PT_LOAD", p(self.put("noload.so", elf_dyn(load=False)), "x64"))
+        import struct
+        lying = bytearray(elf_dyn())
+        lying[64 + 32:64 + 40] = struct.pack("<Q", 1)   # the PT_LOAD claims one byte of file
+        self.assertIn("not inside any PT_LOAD", p(self.put("lying.so", bytes(lying)), "x64"))
+        past = bytearray(elf_dyn())
+        past[64 + 32:64 + 40] = struct.pack("<Q", 10 ** 6)
+        self.assertIn("extends past the end", p(self.put("past.so", bytes(past)), "x64"))
         whole = elf_dyn()
         self.assertIn("malformed", p(self.put("cut.so", whole[:130]), "x64"))
         self.assertIn("truncated", p(self.put("tiny.so", whole[:40]), "x64"))
@@ -246,33 +265,86 @@ class NativeLibraryControl(unittest.TestCase):
                 self.assertNotIn("lib/native/%s is not" % n, out)
         self.assertNotIn("PASS portable check", out)
 
+    def real_tree(self):
+        """Real gcc-built files for a one-binary, one-library release tree, and a manifest that names
+        them: the archive passes the FULL gate (ELF checks, symbol floors, linked sonames, PIE,
+        RELRO, BIND_NOW, no executable stack). None when this host cannot build them."""
+        if not sys.platform.startswith("linux"):
+            self.skipTest("needs a Linux host with gcc")
+        arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(os.uname().machine)
+        hard = ("-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack")
+        exe = gcc_build(self.tmp.name, "obc", "int main(void){return 0;}\n", "-pie", "-fPIE", *hard)
+        lib = gcc_build(self.tmp.name, "libreal.so", "int f(void){return 1;}\n", "-shared", "-fPIC", *hard)
+        pie = gcc_build(self.tmp.name, "realpie", "int main(void){return 0;}\n", "-pie", "-fPIE", *hard)
+        if not (arch and exe and lib and pie):
+            self.skipTest("needs a Linux host with gcc")
+        import json
+        with open(os.path.join(HERE, "..", "..", "core", "release", "runtime_deps.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        rel = manifest["linux"]["release"]
+        rel.update({"core_binaries": ["obc"], "core_sonames": [], "self_contained_natives": ["libobjk_diags.so"],
+                    "max_symbol_versions": {"GLIBC": "99.0"}, "sonames": {"x64": [], "arm64": []}})
+        mpath = os.path.join(self.tmp.name, "runtime_deps_test.json")
+        with open(mpath, "w") as f:
+            json.dump(manifest, f)
+        data = {}
+        for name, path in (("exe", exe), ("lib", lib), ("pie", pie)):
+            with open(path, "rb") as f:
+                data[name] = f.read()
+        return arch, mpath, data
+
+    def archive_run(self, arch, mpath, native_bytes, exe_bytes, script=None):
+        tgz = os.path.join(self.tmp.name, "objeck-linux-%s_2099.1.0.tgz" % arch)
+        make_archive(tgz, {"bin/obc": exe_bytes, "lib/native/libobjk_diags.so": native_bytes})
+        env = dict(os.environ, PYTHON=sys.executable, OBJECK_TEST_RUNTIME_DEPS=mpath)
+        r = subprocess.run([BASH, script or SCRIPT, tgz, arch], capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr, tgz
+
+    def assert_full_pass(self, rc, out, tgz):
+        """A positive case must exit 0 AND print the final PASS line carrying the archive hash."""
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS portable check", out)
+        self.assertIn("sha256 " + sha(tgz), out)
+
     @unittest.skipIf(BASH is None, "needs bash")
-    def test_archive_native_controls(self):
-        """The same archive with the diags library as a real .so, a PIE under the .so name, and a
-        malformed ELF: only the first is accepted by the native check."""
-        lib = gcc_build(self.tmp.name, "libreal.so", "int f(void){return 1;}\n", "-shared", "-fPIC")
-        pie = gcc_build(self.tmp.name, "realpie", "int main(void){return 0;}\n", "-pie", "-fPIE")
-        if not (lib and pie) or os.uname().machine not in ("x86_64", "amd64"):
-            self.skipTest("needs an x86-64 Linux host with gcc")
-        with open(lib, "rb") as f:
-            lib_bytes = f.read()
-        with open(pie, "rb") as f:
-            pie_bytes = f.read()
-        want = {"real .so": (lib_bytes, None),
-                "PIE under the .so name": (pie_bytes, "lib/native/libobjk_diags.so is a position-independent executable"),
-                "malformed ELF": (lib_bytes[:200], "lib/native/libobjk_diags.so is a malformed ELF file")}
-        for label, (data, message) in want.items():
-            files = {"bin/" + n: elf_dyn() for n in CORE}
-            files["lib/native/libobjk_diags.so"] = data
-            tgz = os.path.join(self.tmp.name, "objeck-linux-x64_2099.1.0.tgz")
-            make_archive(tgz, files)
-            rc, out = run(tgz, "x64")
-            if message:
-                self.assertIn(message, out, label + "\n" + out)
-            else:
-                # the gate ran to its end (it prints the archive hash) and found nothing wrong with the library
-                self.assertIn("archive_sha256=", out, label + "\n" + out)
-                self.assertNotIn("lib/native/libobjk_diags.so is ", out, label + "\n" + out)
+    def test_archive_with_real_files_passes_the_full_gate_and_each_bad_native_fails_specifically(self):
+        arch, mpath, d = self.real_tree()
+        rc, out, tgz = self.archive_run(arch, mpath, d["lib"], d["exe"])
+        self.assert_full_pass(rc, out, tgz)
+        bad = {
+            "PIE under the .so name": (d["pie"], "lib/native/libobjk_diags.so is a position-independent executable"),
+            "truncated real library": (d["lib"][:200], "lib/native/libobjk_diags.so is a malformed ELF file"),
+            "header and PT_DYNAMIC, no PT_LOAD": (elf_dyn(load=False), "lib/native/libobjk_diags.so is a malformed ELF file (no PT_LOAD"),
+            "text file": (b"not a library, a text file" + bytes([10]), "lib/native/libobjk_diags.so is not an ELF file"),
+        }
+        for label, (data, message) in bad.items():
+            rc, out, tgz = self.archive_run(arch, mpath, data, d["exe"])
+            self.assertNotEqual(rc, 0, label + chr(10) + out)
+            self.assertIn(message, out, label + chr(10) + out)
+            self.assertNotIn("PASS portable check", out, label)
+
+    @unittest.skipIf(BASH is None, "needs bash")
+    def test_the_positive_case_catches_a_wrapper_that_fails_right_after_the_hash(self):
+        """The wrapper prints archive_sha256= before it unpacks or checks anything, so a positive test
+        that looked only for the hash would pass a wrapper that died next. Run the positive archive
+        through a copy of the wrapper broken that way: the positive assertions must fail."""
+        arch, mpath, d = self.real_tree()
+        fake = os.path.join(self.tmp.name, "fake")
+        os.makedirs(os.path.join(fake, "tools", "packaging"))
+        os.symlink(HERE, os.path.join(fake, "tools", "cicd"))
+        os.symlink(os.path.join(HERE, "..", "..", "core"), os.path.join(fake, "core"))
+        with open(SCRIPT, encoding="utf-8") as f:
+            text = f.read()
+        marker = 'echo "archive=$(basename "$TGZ")"'
+        self.assertIn(marker, text)
+        broken = os.path.join(fake, "tools", "packaging", "check_portable_archive.sh")
+        with open(broken, "w", encoding="utf-8", newline=chr(10)) as f:
+            f.write(text.replace(marker, marker + chr(10) + 'die "simulated failure after the hash"', 1))
+        rc, out, tgz = self.archive_run(arch, mpath, d["lib"], d["exe"], script=broken)
+        self.assertIn("archive_sha256=", out)          # what the old positive case looked for: present
+        self.assertNotEqual(rc, 0)
+        with self.assertRaises(AssertionError):
+            self.assert_full_pass(rc, out, tgz)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("ldd") and shutil.which("sh"), "needs Linux ldd")

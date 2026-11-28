@@ -1749,7 +1749,7 @@ void StackInterpreter::ThreadJoin([[maybe_unused]] size_t* &op_stack, size_t* &s
 #endif
   }
   TakeThreadFault(fault_key, (size_t)status == THREAD_FAULT_EXIT);
-#ifdef __linux__
+#ifdef OBJECK_VM_THREAD_STACKS
   // the stack the VM allocated for it (ProcessAsyncMethodCall)
   ThreadStacks::Release(vm_thread);
 #endif
@@ -2251,7 +2251,7 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
   // 8 MB, or more for a --call-depth above the default (call_stack.h); macOS's
   // own default is 512 KB
   const size_t native_stack = NativeThreadStackBytes();
-#ifdef __linux__
+#ifdef OBJECK_VM_THREAD_STACKS
   // allocated here with huge pages off, freed at the join (call_stack.h)
   size_t stack_mapped = 0;
   void* stack_base = native_stack ? ThreadStacks::Allocate(&attrs, native_stack, stack_mapped) : nullptr;
@@ -2271,7 +2271,7 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
     VmExit(-1);
   }
   pthread_attr_destroy(&attrs);
-#ifdef __linux__
+#ifdef OBJECK_VM_THREAD_STACKS
   if(stack_base) {
     ThreadStacks::Record(vm_thread, stack_base, stack_mapped);
   }
@@ -4505,8 +4505,11 @@ size_t StackInterpreter::RegisterThreadFault()
 //     VM's mapping, which must outlive the thread and which only a join tells
 //     the VM it may unmap. So what stays is the threads that are still running,
 //     and those that ended after the program's last thread start.
-//   - elsewhere (macOS, the BSDs, another libc): the thread is detached, and
-//     the system frees it when it ends.
+//   - elsewhere (macOS, the BSDs, Linux with another libc): the thread is
+//     detached, and the system frees it when it ends, its stack included: the
+//     VM maps no stacks of its own there (OBJECK_VM_THREAD_STACKS, call_stack.h).
+//     It did on every Linux, while only glibc got the join above: with musl a
+//     replaced thread was detached, counted as reclaimed, and its stack stayed.
 //
 // Not covered, and not changed: a Thread object that is neither joined nor
 // started again. Its handle is still in the object, where a Join may yet come
@@ -4515,7 +4518,7 @@ size_t StackInterpreter::RegisterThreadFault()
 //
 static std::atomic<size_t> replaced_threads(0);    // handles overwritten by an Execute
 static std::atomic<size_t> reclaimed_threads(0);   // of those, let go of (closed, joined, detached)
-#if defined(__linux__) && defined(__GLIBC__)
+#if defined(OBJECK_VM_THREAD_STACKS)
 static std::atomic<size_t> replaced_threads_waiting(0);
 static std::mutex& ReplacedThreadsLock()
 {
@@ -4538,7 +4541,7 @@ void StackInterpreter::ReleaseReplacedThread(size_t handle)
   if(handle && CloseHandle((HANDLE)handle)) {
     reclaimed_threads.fetch_add(1, std::memory_order_relaxed);
   }
-#elif defined(__linux__) && defined(__GLIBC__)
+#elif defined(OBJECK_VM_THREAD_STACKS)
   // nothing replaced now and nothing waiting: the usual thread start
   if(!handle && replaced_threads_waiting.load(std::memory_order_relaxed) == 0) {
     return;
@@ -4746,7 +4749,7 @@ void StackInterpreter::ReportThreadFaultRegistry()
     // The test hook's count of replaced threads let go of is read after Main has
     // returned, when the last of them may be a moment from gone: on Linux they
     // are joined as they end, so ask until none is running or a second has passed.
-#if defined(__linux__) && defined(__GLIBC__)
+#if defined(OBJECK_VM_THREAD_STACKS)
     for(int i = 0; i < 100; ++i) {
       ReleaseReplacedThread(0);
       if(replaced_threads_waiting.load(std::memory_order_relaxed) == 0) {
