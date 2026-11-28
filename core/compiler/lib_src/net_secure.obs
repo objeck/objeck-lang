@@ -2049,12 +2049,18 @@ if(client->Connect()) {
 			};
 
 			got := @socket->ReadBuffer(0, num, buffer);
-			margin := 5;
-			if(got = num) {
-				margin := 0;
-			};
-			if(timed & @ping_limits->Remaining() <= margin) {
-				return PingTimedOut();
+			# A read that fell short while the wait's time is up, give or take the granularity of the system's timers
+			# (50 ms, as RequestLimits allows), or that the socket says timed out, is the timeout: the wait's own clock
+			# and the socket's deadline are two clocks, and on a slow machine the socket's can fire first
+			if(timed) {
+				if(got = num) {
+					if(@ping_limits->Remaining() <= 0) {
+						return PingTimedOut();
+					};
+				}
+				else if(@ping_limits->Remaining() <= 50 | WebSocketTimeouts->Is(TCPSecureSocket->GetLastError())) {
+					return PingTimedOut();
+				};
 			};
 
 			if(got = num) {
@@ -2078,7 +2084,7 @@ if(client->Connect()) {
 
 		# A write in the wait did not complete: on time, that is the timeout; otherwise the connection is failed
 		method : PingWriteFailed() ~ Bool {
-			if(@ping_ms > 0 & @ping_limits->Remaining() <= 5) {
+			if(@ping_ms > 0 & (@ping_limits->Remaining() <= 50 | WebSocketTimeouts->Is(TCPSecureSocket->GetLastError()))) {
 				return PingTimedOut();
 			};
 
