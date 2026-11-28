@@ -19,7 +19,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "packaging", "check_portable_archive.sh")
 SMOKE = os.path.join(HERE, "..", "packaging", "test_portable_linux.sh")
 CORE = ("obc", "obr", "obd", "obi", "obu", "obb")
-BASH = shutil.which("bash")
+
+
+def find_bash():
+    """A bash that can run the script by its Windows path. On Windows, System32\\bash.exe (and
+    the WindowsApps alias) is WSL's launcher: it gets "C:\\Users\\..." with the backslashes eaten,
+    finds no such script, and every test here fails (failures=7, errors=1). PowerShell's PATH puts
+    System32 before Git's usr\\bin, so local_ci.py run from PowerShell picked it and run from Git
+    Bash did not, which looked like a flake. Prefer Git Bash; never take the WSL launcher."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    candidates = [os.environ.get("GIT_BASH")]
+    if git:
+        # <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+        two_up = os.path.dirname(os.path.dirname(git))
+        for root in (two_up, os.path.dirname(two_up)):
+            candidates += [os.path.join(root, "bin", "bash.exe"), os.path.join(root, "usr", "bin", "bash.exe")]
+    candidates += [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    found = shutil.which("bash")
+    if found and not any(part in found.lower() for part in ("\\system32\\", "\\windowsapps\\")):
+        return found
+    return None
+
+
+BASH = find_bash()
 
 
 def make_archive(path, files, top="objeck-lang"):
