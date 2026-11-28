@@ -835,7 +835,7 @@ One compiler front end serves `obc` and the language server; the VM interprets, 
 - REPL for interactive development
 - API docs at [objeck.org](https://www.objeck.org)
 
-**📚 [Testing Documentation](programs/TESTING.md)** • **🧪 [Regression Tests](programs/regression/)** • **📊 [Performance & Benchmarks](docs/performance.md)**
+**📚 [Testing Documentation](programs/TESTING.md)** • **🔬 [How Objeck is tested](docs/TESTING.md)** • **🧪 [Regression Tests](programs/regression/)** • **📊 [Performance & Benchmarks](docs/performance.md)**
 
 ## Resources
 
