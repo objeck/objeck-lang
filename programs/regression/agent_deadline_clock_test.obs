@@ -13,7 +13,7 @@ fixed point.
 
 The forced case: a token is polled as fast as a thread can for the whole of a 400 ms deadline, a few
 million polls, each of which used to drop the time between its stop and its start. A timer that is
-started once and read once says when the token first answered true; that must be within 60 ms of the
+started once (before the deadline is armed) and read once says when the token first answered true; that must be within 60 ms of the
 deadline. Then the same through a run: a handler on the loop's thread that polls its token without a
 pause, and a run whose loop clock is read many times before the deadline.
 ~#
@@ -60,8 +60,11 @@ class AgentDeadlineClockTest {
   # polls a token with a deadline as fast as it can; returns the milliseconds until it answered true
   function : Spin(deadline : Int) ~ Int {
     token := AgentCancel->New();
-    token->SetDeadlineMs(deadline);
+    # the stopwatch starts BEFORE the deadline is armed: the token counts from the moment SetDeadlineMs
+    # runs, so a stopwatch started after it (a JIT compile or a patch check can sit between the two for
+    # a millisecond) would read that much less than the deadline for a token that is exactly on time
     watch := System.Time.Timer->New(true);
+    token->SetDeadlineMs(deadline);
     polls := 0;
     while(<>token->IsCancelled() & polls < 2000000000) {
       polls += 1;
