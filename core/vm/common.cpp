@@ -8648,25 +8648,28 @@ static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
 // Ends the calls other threads have in flight on an endpoint that Close() has taken out of its
 // object. What does that differs by system. On Linux closing a descriptor does not end a receive
 // blocked on it, and shutting the socket down does, connected or not (for one that is not connected
-// the shutdown itself answers ENOTCONN, and still wakes the reader); the descriptor then stays the
-// endpoint's until its last user lets go, so its number cannot be given to another socket under a
-// call that is still using it. Elsewhere it is the close that ends them: shutting a UDP socket down
-// ends nothing on Windows, nor on macOS for a socket that is not connected. There the socket is
-// closed now, as it always was, and the endpoint is told so that it is not closed again when it is
-// freed; a call that read the handle just before this and has not used it yet makes its call on a
-// closed handle, as before (the window docs/FEATURES.md describes for plain sockets).
+// the shutdown itself answers ENOTCONN, and still wakes the reader, and a receive made afterwards
+// returns at once); the descriptor then stays the endpoint's until its last user lets go, so its
+// number cannot be given to another socket under a call that is still using it. Elsewhere it is the
+// close that ends them: shutting a UDP socket down ends nothing on Windows, nor on macOS for a
+// socket that is not connected. There the socket is closed now, as it always was, and the endpoint
+// is told so that it is not closed again when it is freed; a call that read the handle just before
+// this and has not used it yet makes its call on a closed handle, as before (the window
+// docs/FEATURES.md describes for plain sockets).
+//
+// A client on macOS is closed that way too. Its socket is connected, and a shutdown does end the
+// calls on a connected socket there, so #1916 shut it down and kept the descriptor. But a client is
+// not always connected: while it moves to its next address (UdpAdvance) the association is dissolved,
+// and macOS leaves the socket unconnected when it will not connect it to the new peer. A shutdown
+// in that state fails and changes nothing, and a thread that held the endpoint and made its receive
+// afterwards waited for good (udp_fallback_close.obs under run_vm_flag_tests.py section 43, macOS
+// arm64: the read was still waiting five seconds after Close()). The close does not depend on the
+// socket's state.
 static void UdpEndWaits(UdpEndpoint* ep)
 {
 #ifdef __linux__
   shutdown(ep->sock, SHUT_RDWR);
 #else
-#ifndef _WIN32
-  if(ep->client) {
-    // connected: a shutdown ends its calls, and the descriptor stays (see above)
-    shutdown(ep->sock, SHUT_RDWR);
-    return;
-  }
-#endif
   const SOCKET sock = ep->sock.exchange((SOCKET)-1);
   if(UdpValid(sock)) {
     UdpCloseHandle(sock);
