@@ -42,7 +42,7 @@ A nightly workflow adds the long checks (differential testing, a program fuzzer,
 | `vm_flags`, `debugger`, `dap` | VM flag tests, `obd` scenarios, Debug Adapter Protocol sessions |
 | `nesting_limit`, `dead_store_chain`, `stack_depth` | compiler checks that need generated programs |
 
-Any phase that is not `PASS` fails the verdict. [verify-platforms.yml](../../.github/workflows/verify-platforms.yml) can run the same script on the cloud runners and fails unless every requested leg reports `PASS` at the same commit; it was written after a release candidate had one platform passing at one commit and another at a different one.
+Any phase that is not `PASS` fails the verdict; the one exception is `build=SKIPPED`, which both wrappers record under `--skip-build` (testing an existing tree). [verify-platforms.yml](../../.github/workflows/verify-platforms.yml) can run the same script on the cloud runners and fails unless every requested leg reports `PASS` at the same commit; it was written after a release candidate had one platform passing at one commit and another at a different one.
 
 On top of the gate, the maintainers loop the concurrency-sensitive tests on the gate machines (for example 100 runs of one test in each of three JIT modes). A loop needs a quiet machine; a loaded host produces false timeouts, so a failure under load is rerun alone before it is classified.
 
