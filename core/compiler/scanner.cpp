@@ -1352,6 +1352,23 @@ ScannerTokenType Scanner::PeekAfterParens(int index)
  * skipped whole, braces and
  * ';' included (a lambda's
  * block in a call's arguments).
+ *
+ * The ';' between statements is
+ * optional, so the statement can
+ * also end with no token of its
+ * own: where a value is followed
+ * by a name, a literal or a
+ * reserved word with no operator
+ * between them, the second one
+ * starts the next statement. In
+ *   copy := match - 1
+ *   if(copy = 4) { .. }
+ * the '{' is the block of the
+ * 'if'. It was taken for the
+ * arms of a 'match -1 if(..) {',
+ * and the subtraction of a
+ * variable named 'match' was
+ * refused with "Expected '{'".
  ****************************/
 bool Scanner::PeekBlockAhead(int index)
 {
@@ -1363,13 +1380,34 @@ bool Scanner::PeekBlockAhead(int index)
   // 0 at the level of tokens[index]; a '{' counts only inside a '(' or '['
   int nesting = 0;
   bool found = false;
+  // whether the token before, at the level of tokens[index], ended a value: a name, a
+  // literal, a reserved word ('true', 'Nil'), a ')' or a ']'
+  bool after_value = false;
   // Takes one token; true when it settles the answer, which is then in 'found'.
   // The loops below end on what this returns. It used to set a flag it captured by
   // reference, and the loop over the tokens past the buffer tested that flag: a reader
   // (and Coverity, CID 1689716) sees nothing in that loop's body assign it, takes the loop
   // for endless and the RestorePeekState after it for dead code. It was reached, on every
   // call that scanned past the buffer; written this way that is plain.
-  auto settles = [&nesting, &found](ScannerTokenType type) -> bool {
+  auto settles = [&nesting, &found, &after_value](ScannerTokenType type) -> bool {
+    if(nesting == 0) {
+      // names, literals and reserved words: every type from TOKEN_IDENT on
+      if(type >= TOKEN_IDENT) {
+        if(after_value) {
+          // two values in a row: the second is the next statement's first token
+          return true;
+        }
+        after_value = true;
+        return false;
+      }
+
+      // 'i++' and 'i--' are still the value; any other token is taken first, and unless
+      // it is a ')' or ']' that ends a group (below) a value is expected after it
+      if(type != TOKEN_ADD_ADD && type != TOKEN_SUB_SUB) {
+        after_value = false;
+      }
+    }
+
     switch(type) {
     case TOKEN_OPEN_BRACE:
       if(nesting == 0) {
@@ -1391,6 +1429,7 @@ bool Scanner::PeekBlockAhead(int index)
         return true;
       }
       --nesting;
+      after_value = nesting == 0;
       return false;
 
     case TOKEN_SEMI_COLON:

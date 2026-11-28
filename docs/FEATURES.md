@@ -335,7 +335,8 @@ compiles to the `select` statement it stands for (a dense table stays a jump tab
 follows before the statement ends (`match 1 {`, `match "ab"->Size() {`, `match -1 {`) or a
 parenthesis whose `)` is followed by the `{` (`match (a + b) {`); elsewhere it is an ordinary
 name, so `match(x);` and `if(match(x)) {` call a method named `match`, `match - 1` subtracts
-from a variable of that name, and a `match` that ends a line is that variable. A subject that starts
+from a variable of that name (also as the end of a statement written without its `;`, with an
+`if` or a loop on the next line), and a `match` that ends a line is that variable. A subject that starts
 with a parenthesis and goes on after it is written inside one pair (`match ((a) + b) {`). A method whose last
 statement is a `match` statement still needs `other` or a `return` after it, as after a
 `select`. Tests: `match_value`, `match_statement`, `select_value`, `bad_match_*`.
@@ -1060,7 +1061,9 @@ word. Four of them read as ordinary identifiers and are worth knowing about:
 keywords of the scanner too (`ident_map` in `scanner.cpp`), so they cannot name a
 variable either. `ref`, `try`, `on`, `finally`, `out`, `is`, `json`, `match`, `spawn`, `assert`,
 `using`, `prompt`, `agent`, `get` and `set` are **contextual**: a keyword only where the grammar
-expects it, so they remain usable as names.
+expects it, so they remain usable as names. `prompt` is the keyword only directly before a string
+literal that opens on the same line: a `prompt` that ends a line is a variable, and a string on
+the next line starts the next statement.
 
 ---
 
@@ -1099,7 +1102,7 @@ Int->ToByte(300)->PrintLine();                # 44
 
 | Where `i++` is written | When `i` changes |
 |---|---|
-| Anywhere not listed below | At the end of the statement, after everything in it has been evaluated: `k := i++ + i;` with `i` at 5 gives 10, then `i` is 6. `a[i++] := i;` stores the old `i` at the old index. Every update of a statement has run when the statement ends. |
+| Anywhere not listed below | At the end of the statement, after everything in it has been evaluated: `k := i++ + i;` with `i` at 5 gives 10, then `i` is 6. `a[i++] := i;` stores the old `i` at the old index. Every update of a statement has run when the statement ends. An element's update changes the element that was read, whatever the statement did to its subscript meanwhile: `v := a[k++]++;` with `k` at 0 gives `a[0]`, then `a[0]` is one more and `k` is 1. |
 | An operand only one path evaluates: the default of `??`, a branch of `?:`, the second operand of `&` or <code>&#124;</code> in a value, an argument or a subscript of a `?->` call | At the end of the statement too, and only if that operand was evaluated: `i := take ? i++ : 0;` with `i` at 5 leaves 6 for a true `take` (the 5 is assigned, then the update is made, as in `i := i++;`) and 0 for a false one. A skipped operand changes nothing. |
 | The subject of `match` or `select` | Before the arm is chosen, so every arm sees the new value; the arm is chosen by the old one. |
 | The condition of `if`, `else if`, `while`, `for` or `do { } while(..)` | Every time the condition is tested, between the test and the branch. The test uses the old value; the block or loop body, and the code after it, see the new one. An operand that `&` or <code>&#124;</code> skips does not change it, and the second operand reads what the first one changed. |

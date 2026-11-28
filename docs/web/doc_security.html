@@ -62,7 +62,7 @@
     <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/SECURITY_MODEL.md" target="_blank" rel="noopener">View docs/SECURITY_MODEL.md on GitHub</a></p>
     <p class="page-lead"><strong>Short version: running an <code>.obe</code> is equivalent to running native code with the privileges of the <code>obr</code> process.</strong> The VM checks that a program file is well formed enough to load; it does not check that the bytecode inside is safe to execute. Do not run an <code>.obe</code> you would not run as a native executable, and do not treat <code>obr</code> as a sandbox. Isolation, where it is needed, comes from the operating system around the VM -- as the playground does with Docker.</p>
 
-    <p>This page says what the loader and interpreter check today, what they do not, what the web playground relies on, and what is planned. Every statement about the code cites the file and line it was read from (master, 2026-10-31); line numbers drift, so the function names are given as well.</p>
+    <p>This page says what the loader and interpreter check today, what they do not, what the web playground relies on, and what is planned. Every statement about the code cites the file and line it was read from (master, 2026-10-31; the sections on the verification pass and its measurements were updated through 2026-11-28); line numbers drift, so the function names are given as well.</p>
     <p>Reporting a vulnerability is covered in <a href="https://github.com/objeck/objeck-lang/blob/master/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>
     <hr class="section-end">
     <h2 id="who-can-do-what">Who can do what</h2>

@@ -9507,6 +9507,11 @@ Select* Parser::ParseSelect(int depth)
  *     'while(i < match - 1) {' (whose ')' ends the look before its '{') stay
  *     one. 'match -1 { -1 => ..' was read as the subtraction and refused with
  *     "Expected ';'", though 'match (-1) {' and a '-1' pattern were accepted.
+ *     The statement also ends where a value is followed by the first token of
+ *     the next one with no ';' between them (Scanner::PeekBlockAhead), so in
+ *       copy := match - 1
+ *       if(copy = 4) { .. }
+ *     the '{' of the 'if' does not make a subject of '- 1 if(copy = 4)'.
  *   - a '(' whose matching ')' is followed by '{': 'match (value) {'. A call is
  *     never followed by a '{' (as for 'using'), so 'match(x);', 'if(match(x)) {'
  *     and 'match(x)->Size()' are calls of a method named 'match', as before.
@@ -9528,7 +9533,7 @@ PARSER_NO_INLINE bool Parser::IsMatchStart()
   case TOKEN_CHAR_LIT:
   case TOKEN_CHAR_STRING_LIT:
   case TOKEN_SUB:
-    return scanner->GetToken()->GetIdentifier() == L"match" && scanner->PeekBlockAhead(THIRD_INDEX);
+    return scanner->GetToken()->GetIdentifier() == L"match" && scanner->PeekBlockAhead(SECOND_INDEX);
 
   case TOKEN_OPEN_PAREN:
     return scanner->GetToken()->GetIdentifier() == L"match" && scanner->PeekAfterParens(2) == TOKEN_OPEN_BRACE;
@@ -11693,6 +11698,33 @@ void Parser::RejectToolDoc(const wchar_t* what)
   if(doc) {
     diagnostics.Error(GetFileName(), doc->line, doc->pos, std::wstring(L"'@tool' marks a function, but its doc comment is before ") + what + L"; move the comment to the function");
   }
+}
+
+/****************************
+ * Whether the string after the word 'prompt' opens on the word's line. Only
+ * then is the word the keyword. The ';' between statements is optional, so in
+ *   copy := prompt
+ *   "done"->PrintLine();
+ * the string starts the next statement and 'prompt' is the variable it was
+ * before the word meant anything: read as a literal the two lines were
+ * 'copy := prompt "done"->PrintLine();', a program that had compiled was
+ * refused ("Undefined class: 'API.LlmUtil.Prompt'") and, built with llm_util,
+ * would have assigned a Prompt and printed nothing. Nothing after the string
+ * tells the two apart, as the '{' of the arms does for 'match'; the line does.
+ * A string over several lines has its token on its last line.
+ ****************************/
+PARSER_NO_INLINE bool Parser::IsPromptStringOnWordLine()
+{
+  Token* text = scanner->GetToken(SECOND_INDEX);
+  int line = text->GetLineNumber();
+  if(text->GetIdentifier().find(L'\n') != std::wstring::npos) {
+    const Scanner::MultiLineString* multi = scanner->FindMultiLineStringEndingOn(line);
+    if(multi) {
+      line = multi->line;
+    }
+  }
+
+  return line == scanner->GetToken()->GetLineNumber();
 }
 
 /****************************************************************************

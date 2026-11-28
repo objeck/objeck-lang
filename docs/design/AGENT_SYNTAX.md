@@ -122,9 +122,12 @@ its error is reported, so the call still resolves and the holes after it are che
 through `PromptTemplate` because that would parse the template at run time on every evaluation and would
 re-read the literal text for `{{...}}` blocks.
 
-**Contextual keyword.** `prompt` is special only when the next token is a string literal
-(`Parser::IsPromptLiteral`, a token-type test before any text comparison). Identifier followed by a string
-literal was a syntax error in every position before, so no program changes meaning: `prompt := "x"`,
+**Contextual keyword.** `prompt` is special only when the next token is a string literal that opens on the
+same line as the word (`Parser::IsPromptLiteral`, a token-type test before any text comparison). An identifier
+followed by a string literal on its line was a syntax error in every position before; one followed by a string
+on the *next* line was not, because the `;` between statements is optional (`copy := prompt` and then
+`"done"->PrintLine();` are two statements), which is why the line is part of the rule. So no program changes
+meaning: `prompt := "x"`,
 `prompt->Size()`, `F(prompt)`, a function, method, class, enum item, parameter or `@prompt` field named
 `prompt` compile as before (tested). The scanner is untouched.
 
