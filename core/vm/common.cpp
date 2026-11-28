@@ -313,7 +313,9 @@ static bool SignalDispatchFault(const char* stage)
 // read between another read's look ahead and its push back). The points are named where they are used.
 // Unset, it is one read of a cached empty string, and it is called only from paths that are about to
 // wait on the network anyway. As OBJECK_SIGNAL_TEST_FAULT above: for the tests, not an interface.
-static void NativeTestPause(const char* point)
+// Returns whether the point is named at all, for the one place where a test also has to force a path
+// the system does not take on demand (UdpAdvance).
+static bool NativeTestPause(const char* point)
 {
   static const std::string spec = []() {
 #ifdef _WIN32
@@ -326,7 +328,7 @@ static void NativeTestPause(const char* point)
 #endif
   }();
   if(spec.empty()) {
-    return;
+    return false;
   }
 
   const std::string key = std::string(point) + "=";
@@ -341,10 +343,11 @@ static void NativeTestPause(const char* point)
       if(ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
       }
-      return;
+      return true;
     }
     at = end + 1;
   }
+  return false;
 }
 
 // The dispatcher's wake-up (a pipe, or on Windows an event) while StartSignalDispatch owns it: closed
@@ -8069,6 +8072,11 @@ struct UdpEndpoint {
   int family;
 };
 
+// Guards every endpoint's 'users' and the two words of a UDP socket object that name its endpoint.
+// It also orders Close() against a client's move to its next address (UdpAdvance): 'closed' is set
+// under it, and the move changes the socket only under it and only while 'closed' is not set.
+static std::mutex udp_endpoint_lock;
+
 static inline bool UdpValid(SOCKET sock)
 {
 #ifdef _WIN32
@@ -8181,6 +8189,17 @@ static bool UdpConnectedToItself(SOCKET sock)
 
 // connects the client to its next address that connects; false, and nothing
 // changed, when none is left
+//
+// Nothing is done to the socket of an endpoint that Close() has ended. Close() ends the calls other
+// threads have in flight by shutting the socket down (UdpEndWaits) and relies on that lasting: a call
+// that reaches its receive afterwards returns at once. A move to the next address that was under way
+// on another thread undid it. Where the socket cannot be connected again (macOS, from an IPv6 peer to
+// an IPv4 one) a fresh socket takes over the descriptor, and a fresh socket is not shut down: a third
+// thread that held the endpoint and entered its receive after that waited on the replacement for
+// traffic, with nothing left to end it, and the descriptor stayed open for as long (udp_fallback_close.obs,
+// run_vm_flag_tests.py). So every step that changes the socket is made under udp_endpoint_lock and
+// only while the endpoint is not closed; 'closed' is set under the same lock, before the shutdown,
+// so once Close() has set it no step follows.
 static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
 {
   const size_t start = ep->current == (size_t)-1 ? 0 : ep->current + 1;
@@ -8194,18 +8213,36 @@ static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
     struct sockaddr unspecified;
     memset(&unspecified, 0, sizeof(unspecified));
     unspecified.sa_family = AF_UNSPEC;
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    if(ep->closed) {
+      return false;
+    }
     // best effort: if it fails the next connect reports the error that matters
     (void)connect(ep->sock, &unspecified, sizeof(unspecified));
   }
 #endif
   for(size_t i = start; i < ep->candidates.size(); ++i) {
     const struct sockaddr* addr = (const struct sockaddr*)&ep->candidates[i];
-    if(connect(ep->sock, addr, ep->candidate_lens[i]) == 0) {
-      ep->current = i;
-      error = { 0, false };
-      return true;
+    int connect_error;
+    {
+      std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+      if(ep->closed) {
+        return false;
+      }
+#ifndef _WIN32
+      // Test point: named, a socket that has a peer is taken not to connect to the next one, which is
+      // what macOS answers for an IPv4 peer after an IPv6 one, so that the path below runs on Linux too.
+      const bool refused = ep->current != (size_t)-1 && NativeTestPause("udp-advance-reconnect-refused");
+#else
+      const bool refused = false;
+#endif
+      if(!refused && connect(ep->sock, addr, ep->candidate_lens[i]) == 0) {
+        ep->current = i;
+        error = { 0, false };
+        return true;
+      }
+      connect_error = refused ? SOCKET_INVALID_ARGUMENT : CurrentSocketError();
     }
-    const int connect_error = CurrentSocketError();
 
 #ifndef _WIN32
     // macOS will not move a socket that has been connected to an IPv6 peer to
@@ -8220,13 +8257,31 @@ static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
           // best effort: a refusal leaves the socket v6-only and the connect below fails as before
           (void)setsockopt(fresh, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&v6_only, sizeof(v6_only));
         }
-        if(connect(fresh, addr, ep->candidate_lens[i]) == 0 && dup2(fresh, ep->sock) >= 0) {
+        if(connect(fresh, addr, ep->candidate_lens[i]) == 0) {
+          NativeTestPause("udp-advance-before-replace");   // test point: the fresh socket is ready, not yet in place
+          bool replaced;
+          bool closed;
+          {
+            // not over a socket Close() has shut down: see above
+            std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+            closed = ep->closed;
+            replaced = !closed && dup2(fresh, ep->sock) >= 0;
+            if(replaced) {
+              ep->current = i;
+            }
+          }
           close(fresh);
-          ep->current = i;
-          error = { 0, false };
-          return true;
+          if(replaced) {
+            error = { 0, false };
+            return true;
+          }
+          if(closed) {
+            return false;
+          }
         }
-        close(fresh);
+        else {
+          close(fresh);
+        }
       }
     }
 #endif
@@ -8497,9 +8552,6 @@ static const int UDP_CLOSED_ERROR = WSAENOTSOCK;
 static const int UDP_CLOSED_ERROR = EBADF;
 #endif
 
-// guards every endpoint's 'users', and the two words of a UDP socket object that name its endpoint
-static std::mutex udp_endpoint_lock;
-
 // A new endpoint goes into its socket object (New, Bind), or nullptr leaves the object as it is.
 static void UdpInstall(size_t* instance, UdpEndpoint* ep)
 {
@@ -8570,14 +8622,26 @@ static inline int UdpEnded(const UdpEndpoint* ep, int result, int& error)
   return result;
 }
 
-// the two calls the traps make: a datagram sent or received, unless Close() ended the call
+// The two calls the traps make: a datagram sent or received, unless Close() ended the call. A trap
+// that took the endpoint and finds it closed before its system call does not make the call. One that
+// Close() overtakes after this look makes it on a socket that has been shut down, or closed, and
+// stays so (UdpAdvance changes nothing once 'closed' is set), so it returns at once.
 static int UdpSend(UdpEndpoint* ep, const char* buffer, int len, int& error)
 {
+  if(ep->closed) {
+    error = UDP_CLOSED_ERROR;
+    return -1;
+  }
   return UdpEnded(ep, UdpSendDatagram(ep, buffer, len, error), error);
 }
 
 static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
 {
+  if(ep->closed) {
+    error = UDP_CLOSED_ERROR;
+    return -1;
+  }
+  NativeTestPause("udp-receive-entry");   // test point: the endpoint is held, the receive not yet made
   return UdpEnded(ep, UdpReceiveDatagram(ep, buffer, len, error), error);
 }
 
