@@ -1232,6 +1232,21 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_conditional_operand_postfix.py "$BIN"
 
+    # A postfix update of an array element changes the element that was read:
+    # `v := a[k++]++;` returned a[0] and incremented a[1], because the element's
+    # update, made at the end of the statement, evaluated the subscript again.
+    # Runs 1,600 generated statements that nest element updates in subscripts,
+    # '?:', '&', '|' and calls against the rule written in Python, at -opt s0..s3
+    # under the interpreter and the JIT.
+    - name: a postfix update of an element changes the element that was read (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_element_postfix.py "$BIN"
+
     # A library records where its methods' own type parameters stand, so a call
     # into it infers them: a library generic function returns its caller's type,
     # not its bound (#1242, phase 2). This builds such a library.
