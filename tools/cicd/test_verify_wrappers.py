@@ -23,6 +23,9 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# the bash that runs the wrapper step: TEST_BASH (an absolute path; test_bash32_arrays.sh passes the one that
+# runs it) or the first on PATH. REQUIRE_BASH_32=1 makes the test fail unless it is bash 3.x.
+BASH_EXE = os.environ.get("TEST_BASH") or shutil.which("bash")
 PASS_LOG = ("Running: alpha...\n  PASS\nRunning: beta...\n  PASS\n"
             "========================================\n"
             "  Results: 2 passed, 0 skipped, 0 failed\n"
@@ -105,11 +108,16 @@ class Base:
         self.check(MISSING_LOG, True, False, "beta is in the baseline and missing")
 
 
-@unittest.skipUnless(shutil.which("bash") and shutil.which("python3") and sys.platform != "win32",
+@unittest.skipUnless(BASH_EXE and shutil.which("python3") and sys.platform != "win32",
                      "the .sh wrapper test runs on POSIX hosts")
 class ShWrapper(Base, unittest.TestCase):
     PLATFORM = "linux-x64"
     fmt = staticmethod(sh_format)
+
+    def test_the_bash_is_the_one_asked_for(self):
+        out = subprocess.run([BASH_EXE, "-c", "echo $BASH_VERSINFO"], capture_output=True, text=True).stdout.strip()
+        if os.environ.get("REQUIRE_BASH_32") == "1":
+            self.assertEqual(out, "3", "REQUIRE_BASH_32=1 but %s is bash %s" % (BASH_EXE, out))
 
     def run_wrapper(self, log):
         fn = extract(os.path.join(HERE, "verify_platform.sh"), "regression() {", r"^}", inclusive=True)
@@ -139,9 +147,9 @@ class ShWrapper(Base, unittest.TestCase):
         hp = os.path.join(self.out, "harness.sh")
         with open(hp, "w", newline=chr(10)) as f:
             f.write(harness)
-        syntax = subprocess.run(["bash", "-n", hp], capture_output=True, text=True)
+        syntax = subprocess.run([BASH_EXE, "-n", hp], capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, "harness does not parse: " + syntax.stderr)
-        r = subprocess.run(["bash", hp], capture_output=True, text=True)
+        r = subprocess.run([BASH_EXE, hp], capture_output=True, text=True)
         self.assertNotIn("unbound variable", r.stderr + r.stdout)
         with open(body) as f:
             return f.read() or ("(no result recorded) " + r.stdout + r.stderr)
