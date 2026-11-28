@@ -234,6 +234,69 @@ class SecureScriptedServer {
 				};
 			};
 		}
+		else if(mode = 7) {
+			# the Pong at once, then nothing for two seconds: a read afterwards must give up at the receive timeout
+			WriteFrame(client, 10, ping);
+			Thread->Sleep(2000);
+		}
+		else if(mode = 8) {
+			# a Pong that comes after 1.2 s of silence
+			Thread->Sleep(1200);
+			WriteFrame(client, 10, ping);
+			client->ReadByte();
+		}
+		else if(mode = 9) {
+			# a 20-byte message trickled one byte every 100 ms, every read making progress; the matching Pong comes last
+			begin := Byte->New[2];
+			begin[0] := 0x81;
+			begin[1] := 20;
+			client->WriteBuffer(begin);
+			for(i := 0; i < 20; i += 1;) {
+				Thread->Sleep(100);
+				one := Byte->New[1];
+				one[0] := 0x41;
+				client->WriteBuffer(one);
+			};
+			WriteFrame(client, 10, ping);
+			client->ReadByte();
+		}
+		else if(mode = 10) {
+			# Pongs that do not echo the Ping: empty, a different length, the right length with the last byte changed
+			WriteFrame(client, 10, Byte->New[0]);
+			WriteFrame(client, 10, Filled(7, 0x55));
+			bad := Byte->New[ping->Size()];
+			each(i : bad) {
+				bad[i] := ping[i];
+			};
+			bad[bad->Size() - 1] := (ping[bad->Size() - 1] xor 0xff)->As(Byte);
+			WriteFrame(client, 10, bad);
+			client->ReadByte();
+		}
+		else if(mode = 11) {
+			# two Pings: the second must not carry the first one's payload; the stale Pong goes ahead of the right one
+			WriteFrame(client, 10, ping);
+			second := ReadFrame(client, head);
+			verdict := "same";
+			each(i : second) {
+				if(i < ping->Size() & second[i] <> ping[i]) {
+					verdict := "distinct";
+				};
+			};
+			WriteFrame(client, 10, ping);
+			WriteFrame(client, 10, second);
+			WriteFrame(client, 1, verdict->ToByteArray());
+			client->ReadByte();
+		}
+		else if(mode = 12) {
+			# one message, then the header of a 32 MiB message and nothing after it
+			WriteFrame(client, 1, "first"->ToByteArray());
+			huge := Byte->New[10];
+			huge[0] := 0x82;
+			huge[1] := 127;
+			huge[6] := 0x02;
+			client->WriteBuffer(huge);
+			client->ReadByte();
+		}
 		else if(mode = 5 | mode = 6) {
 			big : Byte[];
 			if(mode = 6) {
@@ -412,6 +475,30 @@ class SecureScriptedServer {
 			else if(path->Equals("/health-big")) {
 				client->WriteString("{$ok}\r\n");
 				MessagesBeforePong(client, 6);
+			}
+			else if(path->Equals("/pong-quiet")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 7);
+			}
+			else if(path->Equals("/pong-late")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 8);
+			}
+			else if(path->Equals("/trickle")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 9);
+			}
+			else if(path->Equals("/wrong-pongs")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 10);
+			}
+			else if(path->Equals("/nonce")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 11);
+			}
+			else if(path->Equals("/huge-header")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 12);
 			}
 			else if(path->Equals("/echo")) {
 				client->WriteString("{$ok}\r\n");
@@ -640,10 +727,15 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 3.0) {
-			Fail("/unsolicited-pong: PingSocket took {$seconds} s to give up on a 400 ms timeout");
+			"  PingSocket took {$seconds} s"->ErrorLine();
+			Fail("/unsolicited-pong: PingSocket did not give up on its 400 ms timeout in time");
 		};
 		ExpectText(ws, "/unsolicited-pong", "first");
 		ExpectNothing(ws, "/unsolicited-pong");
+		message := ws->GetStatusMessage();
+		if(message = Nil | <>message->Has("ping timed out")) {
+			Fail("/unsolicited-pong: the timeout reason did not survive the reads that drained the queue: '{$message}'");
+		};
 		ws->CloseSocket();
 
 		ws := Open("/chatty-server");
@@ -658,10 +750,121 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 2.5) {
-			Fail("/chatty-server: PingSocket kept reading for {$seconds} s with a 500 ms timeout");
+			"  PingSocket kept reading for {$seconds} s"->ErrorLine();
+			Fail("/chatty-server: PingSocket kept reading past its 500 ms timeout");
 		};
 		ExpectText(ws, "/chatty-server", "m0");
 		ExpectText(ws, "/chatty-server", "m1");
+		ws->CloseSocket();
+	}
+
+	# What PingSocket must not do: wait on for a frame that cannot fit, leave the receive timeout changed, lose
+	# its time to a trickle, or take a Pong that is not the echo of its own Ping
+	function : PingGuards() ~ Nil {
+		# a header that declares 32 MiB: refused at once (1009), what came before it is read, the status stands
+		ws := Open("/huge-header");
+		if(<>ws->Connect()) {
+			Fail("/huge-header: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(5000);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/huge-header: PingSocket reported a Pong the server never sent");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 3.0) {
+			Fail("/huge-header: PingSocket waited {$seconds} s for the body of a frame that could never fit");
+		};
+		if(ws->GetStatusCode() <> 1009) {
+			code := ws->GetStatusCode();
+			Fail("/huge-header: the status is {$code}, expected 1009");
+		};
+		ExpectText(ws, "/huge-header", "first");
+		ExpectNothing(ws, "/huge-header");
+		if(ws->GetStatusCode() <> 1009) {
+			code := ws->GetStatusCode();
+			Fail("/huge-header: the status changed to {$code} after the queue was drained");
+		};
+
+		# a successful Ping leaves the receive timeout as it was: a quiet read still gives up at it
+		ws := Open("/pong-quiet");
+		if(<>ws->Connect()) {
+			Fail("/pong-quiet: the handshake was refused");
+			return;
+		};
+		ws->SetReceiveTimeout(500);
+		if(<>ws->PingSocket()) {
+			Fail("/pong-quiet: PingSocket did not see its Pong");
+		};
+		timer := System.Time.Timer->New(true);
+		if(ws->ReadSocketText() <> Nil) {
+			Fail("/pong-quiet: a read on a quiet connection returned a message");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 1.5) {
+			Fail("/pong-quiet: a read after the Ping waited {$seconds} s, the receive timeout (500 ms) was not put back");
+		};
+		if(ws->GetReceiveTimeout() <> 500) {
+			Fail("/pong-quiet: GetReceiveTimeout changed");
+		};
+
+		# no limit on the Ping (0) overrides a shorter receive timeout: the Pong that comes after 1.2 s is taken
+		ws := Open("/pong-late");
+		if(<>ws->Connect()) {
+			Fail("/pong-late: the handshake was refused");
+			return;
+		};
+		ws->SetReceiveTimeout(300);
+		ws->SetPingTimeout(0);
+		if(<>ws->PingSocket()) {
+			Fail("/pong-late: an unlimited PingSocket gave up before the Pong that came after 1.2 s");
+		};
+		ws->CloseSocket();
+
+		# a frame trickled across the deadline, then a matching Pong: PingSocket is done at its deadline
+		ws := Open("/trickle");
+		if(<>ws->Connect()) {
+			Fail("/trickle: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(400);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/trickle: PingSocket took a Pong that was completed after its deadline");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 1.2) {
+			Fail("/trickle: PingSocket took {$seconds} s with a 400 ms timeout while a frame trickled in");
+		};
+		ws->CloseSocket();
+
+		# a Pong of the wrong length, or the right length and another payload, is not the answer
+		ws := Open("/wrong-pongs");
+		if(<>ws->Connect()) {
+			Fail("/wrong-pongs: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(400);
+		if(ws->PingSocket()) {
+			Fail("/wrong-pongs: PingSocket took a Pong that does not echo its Ping");
+		};
+		ws->CloseSocket();
+
+		# each Ping has a payload of its own, and a Pong for the one before is not taken for the next
+		ws := Open("/nonce");
+		if(<>ws->Connect()) {
+			Fail("/nonce: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(3000);
+		if(<>ws->PingSocket()) {
+			Fail("/nonce: the first PingSocket failed");
+		};
+		if(<>ws->PingSocket()) {
+			Fail("/nonce: the second PingSocket failed");
+		};
+		ExpectText(ws, "/nonce", "distinct");
 		ws->CloseSocket();
 	}
 
@@ -679,7 +882,8 @@ class WebSocketSecureFramesTest {
 		};
 		limit := SecureWebSocket->PingLimits->MAX_FRAMES->As(Int);
 		if(kept <> limit) {
-			Fail("/health-small: {$kept} Pings succeeded unread, expected {$limit}");
+			"  {$kept} Pings succeeded unread, expected {$limit}"->ErrorLine();
+			Fail("/health-small: the number of Pings that succeeded unread is wrong");
 		};
 		if(ws->GetStatusCode() <> 1009) {
 			code := ws->GetStatusCode();
@@ -706,7 +910,8 @@ class WebSocketSecureFramesTest {
 			kept += 1;
 		};
 		if(kept <> 2) {
-			Fail("/health-big: {$kept} Pings succeeded unread, expected 2 (3 MiB each, 8 MiB allowed)");
+			"  {$kept} Pings succeeded unread, expected 2"->ErrorLine();
+			Fail("/health-big: the number of Pings that succeeded unread is wrong (3 MiB each, 8 MiB allowed)");
 		};
 		if(ws->GetStatusCode() <> 1009) {
 			code := ws->GetStatusCode();
@@ -873,6 +1078,7 @@ class WebSocketSecureFramesTest {
 		PingBeforePong();
 		MessagesBeforePong();
 		PingTimeouts();
+		PingGuards();
 		PingQueueLimits();
 
 		# a correct server still connects after all of the above, and the server stops

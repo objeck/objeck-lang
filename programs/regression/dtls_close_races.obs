@@ -135,7 +135,8 @@ class DtlsCloseRaces {
 		for(round := 0; round < rounds; round += 1;) {
 			server := DTLSSocketServer->New(cert, key, "", "127.0.0.1", 0);
 			if(<>server->Listen()) {
-				Check("the DTLS server listens (round {$round}): {$(DTLSSocketServer->GetLastError())}", false);
+				"  round {$round}: the DTLS server did not listen: {$(DTLSSocketServer->GetLastError())}"->ErrorLine();
+				Check("the DTLS server listens", false);
 				return;
 			};
 			acceptor := DtlsAcceptor->New(server, 4);
@@ -177,9 +178,11 @@ class DtlsCloseRaces {
 			};
 			client->Close();
 		};
-		Check("every client connected ({$connected} of {$rounds})", connected = rounds);
-		Check("closing the server ended the Accept() in progress ({$accepts_ended} of {$rounds} rounds)", accepts_ended = rounds);
-		Check("the connection it had accepted still worked afterwards ({$sessions_worked} of {$rounds} rounds)", sessions_worked = rounds);
+		"  {$connected} of {$rounds} clients connected"->ErrorLine();
+		Check("every client connected", connected = rounds);
+		"  {$accepts_ended} of {$rounds} rounds ended the Accept(); {$sessions_worked} kept the accepted connection working"->ErrorLine();
+		Check("closing the server ended the Accept() in progress", accepts_ended = rounds);
+		Check("the connection it had accepted still worked afterwards", sessions_worked = rounds);
 	}
 
 	# a read in progress when the socket is closed: it ends, promptly (a DTLS read has no timeout)
@@ -194,7 +197,8 @@ class DtlsCloseRaces {
 			# is not this test's subject.)
 			server := DTLSSocketServer->New(cert, key, "", "127.0.0.1", 0);
 			if(<>server->Listen()) {
-				Check("the DTLS server listens (round {$round}): {$(DTLSSocketServer->GetLastError())}", false);
+				"  round {$round}: the DTLS server did not listen: {$(DTLSSocketServer->GetLastError())}"->ErrorLine();
+				Check("the DTLS server listens", false);
 				return;
 			};
 			acceptor := DtlsAcceptor->New(server, 4);
@@ -249,11 +253,14 @@ class DtlsCloseRaces {
 				kept->Close();
 			};
 		};
-		Check("every client connected ({$connected} of {$rounds})", connected = rounds);
+		"  {$connected} of {$rounds} clients connected"->ErrorLine();
+		Check("every client connected", connected = rounds);
 		# the slowest read is run-dependent, so it goes to stderr: stdout is compared between configurations
 		"  slowest read end after Close(): {$slowest} ms"->ErrorLine();
-		Check("closing a socket ended the read in progress on it ({$read_ended} of {$connected} connected rounds)", read_ended = connected);
-		Check("every accept loop ended ({$loops_ended} of {$rounds})", loops_ended = rounds);
+		# the observed totals are run-dependent when a check fails, so they go to stderr with the labels fixed
+		"  {$read_ended} of {$connected} connected rounds ended the read on Close(); {$loops_ended} of {$rounds} accept loops ended"->ErrorLine();
+		Check("closing a socket ended the read in progress on it", read_ended = connected);
+		Check("every accept loop ended", loops_ended = rounds);
 	}
 
 	# as dtls_socket_test.obs: a certificate valid from 2025, not from the second it is made

@@ -209,7 +209,8 @@ class SocketLineCrReply {
 
 		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
 		if(<>client->IsOpen()) {
-			Check("{$what}: the client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			"  {$what}: connect error '{$(TCPSecureSocket->GetLastError())}'"->ErrorLine();
+			Check("{$what}: the client connects", false);
 			return;
 		};
 		client->SetRecvTimeout(8000);

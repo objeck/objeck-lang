@@ -1,0 +1,303 @@
+#~
+# Select() does not call a socket readable for the line feed that completes a line end
+#
+# A line read returns at a bare CR without waiting to see whether an LF follows, and an LF that
+# arrives later is dropped by the next read (socket_line_cr_reply.obs). That left a poll wrong:
+# when the peer sent
+#
+#     r e a d y CR      and, after the line had been read,      LF
+#
+# Select(false) answered 1 for the LF, and the read a polling loop then made dropped the LF and
+# waited for a byte nobody had sent, after being told there was something to read.
+#
+# Select now settles the question itself, without waiting: an LF that has arrived behind such a
+# CR is taken there and then, and the answer is for what is left. Three peers, over TCP and TLS:
+#
+#   lone-lf          sends the LF alone, and the payload only when asked: Select must answer 0
+#                    while only the LF has come, 1 once the payload has, and the read gives the
+#                    payload at once
+#   lf-then-payload  sends LF and payload together: Select answers 1 and the read gives the payload
+#   lf-then-close    sends the LF and closes: Select answers 1 (the end of the stream is something
+#                    a read reports) and the read returns at once with nothing
+#
+# A pipe has no Select. A watchdog ends the test, with the scenario it was in, if a read waits.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+class TcpSelectPeer from Thread {
+	@server : TCPSocketServer;
+	@scenario : String;
+
+	New(server : TCPSocketServer, scenario : String) {
+		Parent("tcp-select-peer");
+		@server := server;
+		@scenario := scenario;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			SocketLineCrSelect->Write(client, client, @scenario);
+			client->Close();
+		};
+	}
+}
+
+class TlsSelectPeer from Thread {
+	@server : TCPSecureSocketServer;
+	@scenario : String;
+
+	New(server : TCPSecureSocketServer, scenario : String) {
+		Parent("tls-select-peer");
+		@server := server;
+		@scenario := scenario;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil) {
+			SocketLineCrSelect->Write(client, client, @scenario);
+			client->Close();
+		};
+	}
+}
+
+class SocketSelectWatchdog from Thread {
+	New() {
+		Parent("socket-select-watchdog");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		waited := 0;
+		while(<>SocketLineCrSelect->IsDone() & waited < 40000) {
+			Thread->Sleep(250);
+			waited += 250;
+		};
+		if(<>SocketLineCrSelect->IsDone()) {
+			"FAIL: a read was left waiting in '{$(SocketLineCrSelect->Stage())}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
+
+class SocketLineCrSelect {
+	@failed : static : Int;
+	@done : static : Bool;
+	@stage : static : String;
+
+	function : IsDone() ~ Bool { return @done; }
+	function : Stage() ~ String { return @stage; }
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+		@done := false;
+		@stage := "start";
+		SocketSelectWatchdog->New()->Execute(Nil);
+
+		only := "";
+		if(args->Size() > 0) {
+			only := args[0];
+		};
+		scenarios := ["lone-lf", "lf-then-payload", "lf-then-close"];
+
+		if(only->Size() = 0 | only->Equals("tcp")) {
+			each(i : scenarios) {
+				RunTcp(scenarios[i]);
+			};
+		};
+
+		if(only->Size() = 0 | only->Equals("tls")) {
+			cert := "cr-select-cert-{$(Runtime->GetProcessId())}.pem";
+			key := "cr-select-key-{$(Runtime->GetProcessId())}.pem";
+			if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+				Check("openssl creates the certificate (is openssl on PATH?)", false);
+			}
+			else {
+				each(i : scenarios) {
+					RunTls(scenarios[i], cert, key);
+				};
+			};
+			File->Delete(cert);
+			File->Delete(key);
+		};
+		@done := true;
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} Select check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: Select() answers for what a read would return, not for the line feed of a finished line"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : RunTcp(scenario : String) ~ Nil {
+		what := "TCP {$scenario}";
+		@stage := what;
+		@stage->ErrorLine();
+
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("{$what}: the server listens", false);
+			return;
+		};
+		peer := TcpSelectPeer->New(server, scenario);
+		peer->Execute(Nil);
+
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		if(<>client->IsOpen()) {
+			Check("{$what}: the client connects", false);
+			return;
+		};
+		client->SetRecvTimeout(8000);
+
+		first := client->ReadLine();
+		client->WriteString("ack\n");
+		Check("{$what}: the line ends at its CR", first <> Nil & first->Equals("ready"));
+		# the peer sends what it sends on the ack: give it time to arrive
+		Thread->Sleep(300);
+		if(scenario->Equals("lone-lf")) {
+			ready := 0;
+			for(i := 0; i < 10; i += 1;) {
+				if(client->Select(false) = 1) {
+					ready += 1;
+				};
+				Thread->Sleep(30);
+			};
+			Check("{$what}: Select answers 0 while only the LF has arrived ({$ready} of 10 polls answered 1)", ready = 0);
+			client->WriteString("go\n");
+		};
+		polls := 0;
+		while(client->Select(false) <> 1 & polls < 300) {
+			Thread->Sleep(10);
+			polls += 1;
+		};
+		Check("{$what}: Select answers 1 for what follows", polls < 300);
+		watch := System.Time.Timer->New(true);
+		next := client->ReadByte()->As(Int);
+		took := (watch->GetElapsedTime() * 1000.0)->As(Int);
+		want := scenario->Equals("lf-then-close") ? 0 : 'P'->As(Int);
+		Check("{$what}: the read after it returns {$want} (got {$next})", next = want);
+		Check("{$what}: at once, not when the read times out ({$took} ms)", took < 2000);
+		if(<>scenario->Equals("lf-then-close")) {
+			client->WriteString("bye\n");
+		};
+		peer->Join();
+		client->Close();
+		server->Close();
+	}
+
+	function : RunTls(scenario : String, cert : String, key : String) ~ Nil {
+		what := "TLS {$scenario}";
+		@stage := what;
+		@stage->ErrorLine();
+
+		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
+		if(<>server->Listen()) {
+			Check("{$what}: the server listens", false);
+			return;
+		};
+		peer := TlsSelectPeer->New(server, scenario);
+		peer->Execute(Nil);
+
+		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
+		if(<>client->IsOpen()) {
+			Check("{$what}: the client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			return;
+		};
+		client->SetRecvTimeout(8000);
+
+		first := client->ReadLine();
+		client->WriteString("ack\n");
+		Check("{$what}: the line ends at its CR", first <> Nil & first->Equals("ready"));
+		Thread->Sleep(300);
+		if(scenario->Equals("lone-lf")) {
+			ready := 0;
+			for(i := 0; i < 10; i += 1;) {
+				if(client->Select(false) = 1) {
+					ready += 1;
+				};
+				Thread->Sleep(30);
+			};
+			Check("{$what}: Select answers 0 while only the LF has arrived ({$ready} of 10 polls answered 1)", ready = 0);
+			client->WriteString("go\n");
+		};
+		polls := 0;
+		while(client->Select(false) <> 1 & polls < 300) {
+			Thread->Sleep(10);
+			polls += 1;
+		};
+		Check("{$what}: Select answers 1 for what follows", polls < 300);
+		watch := System.Time.Timer->New(true);
+		next := client->ReadByte()->As(Int);
+		took := (watch->GetElapsedTime() * 1000.0)->As(Int);
+		want := scenario->Equals("lf-then-close") ? 0 : 'P'->As(Int);
+		Check("{$what}: the read after it returns {$want} (got {$next})", next = want);
+		Check("{$what}: at once, not when the read times out ({$took} ms)", took < 2000);
+		if(<>scenario->Equals("lf-then-close")) {
+			client->WriteString("bye\n");
+		};
+		peer->Join();
+		client->Close();
+		server->Close();
+	}
+
+	# the peer: a line that ends in a bare CR, then, once it has been read, the rest
+	function : Write(src : InputStream, dst : OutputStream, scenario : String) ~ Nil {
+		dst->WriteString("ready\r");
+		src->ReadLine();
+		if(scenario->Equals("lone-lf")) {
+			dst->WriteString("\n");
+			src->ReadLine();
+			dst->WriteString("P");
+			src->ReadLine();
+		}
+		else if(scenario->Equals("lf-then-payload")) {
+			dst->WriteString("\nP");
+			src->ReadLine();
+		}
+		else {
+			dst->WriteString("\n");
+		};
+	}
+
+	# as tls_write_byte_result.obs: a certificate valid from 2025, not from the second it is made
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

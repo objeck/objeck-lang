@@ -1806,12 +1806,13 @@ if(client->Connect()) {
 	class WebSocket {
 		# web socket support
 		#~
-		Limits of PingSocket(). DEFAULT_MS is how long it waits for the Pong that echoes its Ping, as a read
+		Limits of PingSocket(). RECV_MS is the receive timeout every TCP connection starts with, which PingSocket puts back. DEFAULT_MS is how long it waits for the Pong that echoes its Ping, as a read
 		on an HTTP connection waits for its peer. MAX_FRAMES and MAX_BYTES bound what it keeps of the messages that
 		arrive meanwhile: more than that and it fails the connection (status 1009) instead of growing.
 		~#
 		consts PingLimits {
 			DEFAULT_MS := 30000,
+			RECV_MS := 30000,
 			MAX_FRAMES := 256,
 			MAX_BYTES := 8388608
 		}
@@ -1827,6 +1828,7 @@ if(client->Connect()) {
 		@ping_payload : Byte[];
 		@control_payload : Byte[];
 		@ping_ms : Int;
+		@recv_ms : Int;
 		@ping_limits : RequestLimits;
 		@url : Web.HTTP.Url;
 
@@ -1851,6 +1853,7 @@ if(client->Connect()) {
 		New(url : Web.HTTP.Url, cookies_enabled : Bool) {
 			@url := url;
 			@ping_ms := WebSocket->PingLimits->DEFAULT_MS->As(Int);
+			@recv_ms := WebSocket->PingLimits->RECV_MS->As(Int);
 
 			@request_headers := Hash->New()<String, String>;
 			@request_headers->Insert("Cache-Control"->ToLower(), "max-age=0");
@@ -2022,6 +2025,7 @@ if(ws->Connect()) {
 
 					if(@status_msg = Nil) {
 						@socket := socket;
+						@socket->SetRecvTimeout(@recv_ms);
 						@header := Byte->New[2];
 						@pending := Vector->New()<WebSocketPending>;
 						@pending_bytes := 0;
@@ -2257,21 +2261,25 @@ if(ws->Connect()) {
 		# whatever the last frame left in the header). A short read ends the
 		# connection: what follows on the stream can no longer be told apart.
 		method : ReadExact(num : Int, buffer : Byte[]) ~ Bool {
-			# while PingSocket waits for its Pong every read is held to what is left of its time
-			if(@waiting_pong & @ping_ms > 0) {
-				left := @ping_limits->Remaining();
-				if(left <= 0) {
-					return PingTimedOut();
-				};
-				@socket->SetRecvTimeout(left);
-			};
-
-			if(@socket->ReadBuffer(0, num, buffer) = num) {
-				return true;
-			};
-
-			if(@waiting_pong & @ping_ms > 0 & @ping_limits->Expired()) {
+			# While PingSocket waits for its Pong the socket's own deadline (SetDeadline, set there) holds every
+			# read to the time that is left, however slowly the peer sends; the clock is looked at here too, before
+			# a read and after it, so a frame or a Pong that is completed late is not accepted
+			timed := @waiting_pong & @ping_ms > 0;
+			if(timed & @ping_limits->Remaining() <= 0) {
 				return PingTimedOut();
+			};
+
+			got := @socket->ReadBuffer(0, num, buffer);
+			margin := 5;
+			if(got = num) {
+				margin := 0;
+			};
+			if(timed & @ping_limits->Remaining() <= margin) {
+				return PingTimedOut();
+			};
+
+			if(got = num) {
+				return true;
 			};
 
 			@status_msg := "WebSocket connection lost: the peer closed or a read failed before a whole frame arrived";
@@ -2283,6 +2291,8 @@ if(ws->Connect()) {
 		# connection is closed, as for any short read; what was queued meanwhile stays readable.
 		method : PingTimedOut() ~ Bool {
 			@status_msg := "WebSocket ping timed out: no Pong answered it within {$@ping_ms} ms";
+			# nothing more is read: what was queued is handed out, then the reads end with this status standing
+			@peer_closed := true;
 			@socket->Close();
 			return false;
 		}
@@ -2302,14 +2312,24 @@ if(ws->Connect()) {
 			return true;
 		}
 
+		# Whether one more message of this many bytes may be kept while PingSocket waits
+		method : Fits(length : Int) ~ Bool {
+			return @pending->Size() < WebSocket->PingLimits->MAX_FRAMES->As(Int) & @pending_bytes + length <= WebSocket->PingLimits->MAX_BYTES->As(Int);
+		}
+
+		# The connection is failed (1009) because a message could not be kept; what was kept is still read
+		method : FailOverflow() ~ Nil {
+			@status_code := 1009;
+			@status_msg := "WebSocket ping refused: too many messages or bytes were waiting unread";
+			@peer_closed := true;
+			@socket->Close();
+		}
+
 		# Keeps a message read while PingSocket waited. False, with the connection failed (1009) and what was
 		# kept still readable, when keeping it would pass MAX_FRAMES or MAX_BYTES.
 		method : Keep(message : Byte[]) ~ Bool {
-			if(@pending->Size() >= WebSocket->PingLimits->MAX_FRAMES->As(Int) | @pending_bytes + message->Size() > WebSocket->PingLimits->MAX_BYTES->As(Int)) {
-				@status_code := 1009;
-				@status_msg := "WebSocket ping refused: too many messages or bytes were waiting unread";
-				@peer_closed := true;
-				@socket->Close();
+			if(<>Fits(message->Size())) {
+				FailOverflow();
 				return false;
 			};
 
@@ -2476,6 +2496,13 @@ if(ws->Connect()) {
 					# The 8-byte length is the peer's to choose: one with the top bit set
 					# decodes negative, and the read below counts in a 32-bit int, so
 					# the cap is 2 GiB (it was 4 GiB, with no lower bound).
+					# A message PingSocket could not keep is refused on its header, before the payload is
+					# allocated or waited for: it could never fit, so there is no point in reading it
+					if(@waiting_pong & opcode <> 0x88 & payload_length >= 0 & <>Fits(payload_length)) {
+						FailOverflow();
+						return Nil;
+					};
+
 					if(payload_length >= 0 & payload_length <= 2147483647) {
 						# read payload
 						buffer := Byte->New[payload_length];
@@ -2721,7 +2748,7 @@ if(ws->Connect()) {
 ```
 		~#
 		method : public : PingSocket() ~ Bool {
-			if(@socket <> Nil) {
+			if(@socket <> Nil & <>@peer_closed) {
 				# ping frame: FIN+ping, mask bit set, an 8-byte payload of fresh random bytes, 4-byte mask.
 				# Only a Pong that echoes the payload answers it: an unsolicited Pong does not.
 				@ping_payload := Byte->New[8];
@@ -2736,9 +2763,17 @@ if(ws->Connect()) {
 					frame[6 + i] := @ping_payload[i] xor frame[2 + (i % 4)];
 				};
 
+				# the wait is held to its time by the socket itself: one deadline for every read in it, and a send
+				# timeout for the writes. With no limit (SetPingTimeout(0)) the socket's receive timeout is lifted
+				# instead, so a quiet connection does not fail the wait. Both are put back at the end.
 				@ping_limits := RequestLimits->New(0);
 				if(@ping_ms > 0) {
 					@ping_limits->SetDeadline(@ping_ms);
+					@socket->SetDeadline(@ping_ms);
+					@socket->SetSendTimeout(@ping_ms);
+				}
+				else {
+					@socket->SetRecvTimeout(0);
 				};
 				@socket->WriteBuffer(frame);
 
@@ -2765,14 +2800,39 @@ if(ws->Connect()) {
 				};
 				@waiting_pong := false;
 				@ping_payload := Nil;
-				if(alive & @ping_ms > 0) {
-					@socket->SetRecvTimeout(0);
+				# put back what the wait changed, whatever way it ended: no deadline and no send timeout, which is what
+				# a connection starts with, and the receive timeout the connection had (SetReceiveTimeout)
+				if(@ping_ms > 0) {
+					@socket->SetDeadline(0);
+					@socket->SetSendTimeout(0);
+				}
+				else {
+					@socket->SetRecvTimeout(@recv_ms);
 				};
 
 				return alive;
 			};
 
 			return false;
+		}
+
+		#~
+		Sets the receive timeout of the connection: how long a read waits for the peer, starting again with every byte
+		@param ms milliseconds, 0 for none; 30000 when never set, as every TCP connection starts
+		~#
+		method : public : SetReceiveTimeout(ms : Int) ~ Nil {
+			@recv_ms := ms > 0 ? ms : 0;
+			if(@socket <> Nil) {
+				@socket->SetRecvTimeout(@recv_ms);
+			};
+		}
+
+		#~
+		Gets the receive timeout of the connection
+		@return milliseconds, 0 for none
+		~#
+		method : public : GetReceiveTimeout() ~ Int {
+			return @recv_ms;
 		}
 
 		#~

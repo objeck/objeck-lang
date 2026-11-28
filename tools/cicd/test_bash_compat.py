@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-test_bash_compat.py -- a static guard for macOS's /bin/bash 3.2 (R4-S4-1).
+test_bash_compat.py -- a static guard for macOS's /bin/bash 3.2 (R4-S4-1, tightened in the second look).
 
 Every gate script that runs on the Mac starts with #!/bin/bash or #!/usr/bin/env bash, which
 there is bash 3.2.57. Two things bite:
 
-  * under `set -u`, expanding an EMPTY array as "${name[@]}" is an "unbound variable" error
-    (fixed in bash 4.4). An array that can be empty is expanded as ${name[@]+"${name[@]}"}.
-    A bare expansion is allowed only for an array listed in PROVEN_NONEMPTY with the reason.
+  * under `set -u` (any spelling: `set -u`, `set -eu`, `set -e -u`, `set -euo pipefail`,
+    `set -o nounset`, a `#!/bin/bash -u` shebang), expanding an EMPTY array as "${name[@]}",
+    unquoted ${name[@]}, or ${name[*]} is an "unbound variable" error (fixed in bash 4.4). An array
+    that can be empty is expanded as ${name[@]+"${name[@]}"}. A bare expansion is allowed only for
+    an array listed in PROVEN_NONEMPTY with the reason.
   * bash 4+ only constructs: associative arrays, ${v,,} ${v^^}, mapfile/readarray, &>>, |&,
     negative array indices, [[ -v ]], local -n, wait -n, coproc, ;;& and ;&.
 
@@ -20,7 +22,7 @@ import re
 import unittest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-GATE_GLOBS = ["tools/cicd/*.sh", "tools/packaging/*.sh", "tools/packaging/*/*.sh",
+GATE_GLOBS = ["tools/cicd/*.sh", "tools/packaging/*.sh", "tools/packaging/*/*.sh", "tools/deps/*.sh",
               "core/release/*.sh", "programs/regression/*.sh"]
 
 # (file, array) -> why it cannot be empty where it is expanded bare
@@ -43,6 +45,13 @@ PROVEN_NONEMPTY = {
     ("tools/packaging/test_build_portable_failure.sh", "real"): "split from the non-empty $REAL_DOCKER",
     ("tools/packaging/test_portable_linux.sh", "mounts"): "a literal pair of -v options",
     ("core/release/macos_uninstall.sh", "RC_FILES"): "a literal list of two files",
+    ("tools/cicd/verify_platform.sh", "DEPLOY"): "set by every supported platform branch of the case; the others exit 2",
+    ("tools/packaging/test_deb.sh", "FAILED"): "printed inside `if [ ${#FAILED[@]} -gt 0 ]`",
+    ("tools/packaging/test_portable_linux.sh", "FAILED"): "printed inside `if [ ${#FAILED[@]} -gt 0 ]`",
+    ("tools/deps/build_linux_portable_deps.sh", "CMAKE_COMMON"): "a literal list of cmake options",
+    ("tools/deps/build_macos_deps.sh", "CMAKE_COMMON"): "a literal list of cmake options",
+    ("tools/deps/build_macos_deps.sh", "AUTOTOOLS_ENV"): "a literal list of environment assignments",
+    ("tools/deps/build_quic_deps.sh", "COMMON"): "a literal list of cmake options",
 }
 
 # files where a bash 4+ construct is acceptable, with the reason
@@ -63,8 +72,42 @@ BASH4 = [
     (re.compile(r";;&|;&\s*$"), ";;& / ;&"),
     (re.compile(r"\$\{[A-Za-z_][A-Za-z_0-9]*\[-[0-9]+\]\}"), "negative array index"),
 ]
-SET_U = re.compile(r"^\s*set\s+(-[a-zA-Z]*u[a-zA-Z]*)")
-BARE = re.compile(r'(?<![+])"\$\{([A-Za-z_][A-Za-z_0-9]*)\[@\]\}"')
+SET_LINE = re.compile(r"^\s*set\s+(.*)$")
+SHEBANG_U = re.compile(r"^#!\S*bash\S*\s+(-\S*u\S*|(.*\s)?-o\s+nounset)")
+# ${name[@]} or ${name[*]}, quoted or not, unless it is the inner half of the safe form
+# ${name[@]+"${name[@]}"} (the character before the opening quote, or before the $, is the '+')
+BARE = re.compile(r'(?<!\+")(?<![+$])\$\{([A-Za-z_][A-Za-z_0-9]*)\[[@*]\]\}')
+
+
+def sets_nounset(lines):
+    """True when the script turns on `set -u` in any spelling."""
+    if lines and SHEBANG_U.match(lines[0]):
+        return True
+    for l in lines:
+        m = SET_LINE.match(l.split("#")[0] if " #" in l else l)
+        if not m:
+            continue
+        toks = m.group(1).replace(";", " ").split()
+        for i, t in enumerate(toks):
+            if re.fullmatch(r"-[a-zA-Z]*u[a-zA-Z]*", t):
+                return True
+            if t == "-o" and i + 1 < len(toks) and toks[i + 1] == "nounset":
+                return True
+    return False
+
+
+def bare_expansions(rel, lines, allow=PROVEN_NONEMPTY):
+    """(line number, message) for each expansion of an array that can be empty, in a script that
+    runs under set -u."""
+    if not sets_nounset([l for _, l in lines] if lines and isinstance(lines[0], tuple) else lines):
+        return []
+    out = []
+    for n, l in (lines if lines and isinstance(lines[0], tuple) else enumerate(lines, 1)):
+        for name in BARE.findall(l):
+            if (rel, name) not in allow:
+                out.append((n, '%s:%d expands ${%s[@]} without the guard under set -u: use ${%s[@]+"${%s[@]}"}'
+                            % (rel, n, name, name, name)))
+    return out
 
 
 def scripts():
@@ -78,7 +121,7 @@ def scripts():
 def code_lines(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f, 1):
-            if line.lstrip().startswith("#"):
+            if n > 1 and line.lstrip().startswith("#"):
                 continue
             yield n, line.rstrip("\n")
 
@@ -87,14 +130,7 @@ class BashCompat(unittest.TestCase):
     def test_no_bare_empty_array_expansion_under_set_u(self):
         problems = []
         for rel, path in scripts():
-            lines = list(code_lines(path))
-            if not any(SET_U.match(l) for _, l in lines):
-                continue
-            for n, l in lines:
-                for name in BARE.findall(l):
-                    if (rel, name) not in PROVEN_NONEMPTY:
-                        problems.append('%s:%d expands "${%s[@]}" bare under set -u: use ${%s[@]+"${%s[@]}"}'
-                                        % (rel, n, name, name, name))
+            problems += [m for _, m in bare_expansions(rel, list(code_lines(path)))]
         self.assertEqual(problems, [])
 
     def test_allowlist_has_no_stale_entries(self):
@@ -104,6 +140,12 @@ class BashCompat(unittest.TestCase):
                 for name in BARE.findall(l):
                     seen.add((rel, name))
         self.assertEqual(sorted(set(PROVEN_NONEMPTY) - seen), [])
+
+    def test_the_gate_scripts_are_all_covered(self):
+        listed = {rel for rel, _ in scripts()}
+        for must in ("tools/cicd/verify_platform.sh", "tools/cicd/macos_install_test.sh", "tools/deps/build_macos_deps.sh",
+                     "tools/deps/build_linux_portable_deps.sh", "core/release/macos_uninstall.sh"):
+            self.assertIn(must, listed)
 
     def test_no_bash4_only_constructs(self):
         problems = []
@@ -116,12 +158,29 @@ class BashCompat(unittest.TestCase):
                         problems.append("%s:%d uses %s (bash 4+): %s" % (rel, n, what, l.strip()[:80]))
         self.assertEqual(problems, [])
 
-    def test_the_lint_catches_what_it_is_for(self):
-        self.assertTrue(BARE.search('x "${base_args[@]}" y'))
-        self.assertFalse(BARE.search('x ${base_args[@]+"${base_args[@]}"} y'))
-        self.assertTrue(any(rx.search("mapfile -t A < <(ls)") for rx, _ in BASH4))
-        self.assertTrue(any(rx.search("declare -A m") for rx, _ in BASH4))
-        self.assertTrue(any(rx.search('echo "${v,,}"') for rx, _ in BASH4))
+    def test_every_set_u_spelling_is_recognised_and_every_bare_form_is_caught(self):
+        for header in ("set -u", "set -eu", "set -e -u", "set -euo pipefail", "set -uo pipefail", "set -o nounset",
+                       "set -e -o nounset", "set -o errexit -o nounset", "  set -eu  ", "set -e; set -u"):
+            for use in ('"${args[@]}"', "${args[@]}", '"${args[*]}"', "${args[*]}"):
+                text = ["#!/bin/bash", header, "x=()", "run " + use]
+                found = bare_expansions("fixture.sh", text)
+                self.assertEqual(len(found), 1, "%r then %r was not flagged: %r" % (header, use, found))
+        self.assertEqual(len(bare_expansions("fixture.sh", ["#!/bin/bash -u", "run ${args[@]}"])), 1)
+        self.assertEqual(len(bare_expansions("fixture.sh", ["#!/bin/bash -o nounset", 'run "${args[@]}"'])), 1)
+
+    def test_the_lint_leaves_safe_code_alone(self):
+        safe = ["#!/bin/bash", "set -euo pipefail", 'run ${args[@]+"${args[@]}"}', 'echo "${#args[@]}"',
+                'for i in ${!args[@]}; do :; done']
+        self.assertEqual(bare_expansions("fixture.sh", safe), [])
+        # no -u anywhere: an empty array is fine on 3.2
+        self.assertEqual(bare_expansions("fixture.sh", ["#!/bin/bash", "set -e", 'run "${args[@]}"']), [])
+        self.assertEqual(bare_expansions("fixture.sh", ["#!/bin/bash", "set +u", 'run "${args[@]}"']), [])
+        # a proven-nonempty array is allowed by name
+        self.assertEqual(bare_expansions("fixture.sh", ["#!/bin/bash", "set -u", 'run "${a[@]}"'], {("fixture.sh", "a"): "x"}), [])
+
+    def test_the_bash4_patterns_catch_what_they_are_for(self):
+        for sample in ("mapfile -t A < <(ls)", "declare -A m", 'echo "${v,,}"', "cmd |& tee x", "[[ -v name ]]", "wait -n"):
+            self.assertTrue(any(rx.search(sample) for rx, _ in BASH4), sample)
 
 
 if __name__ == "__main__":

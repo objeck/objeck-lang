@@ -91,13 +91,13 @@ A second reviewer, OpenAI Codex, has read the release candidate in four rounds s
 | 1 | `15a6fe58e1` | 7 | about 44 (the brief's figure); 24 counted in commit messages | all, per the brief | not recorded | not recorded | all, per the brief |
 | 2 | `c4cfb088ab` | 8 | 58 IDs | 57 | 1 | 0 | 57 (70 commits) |
 | 3, first pass | not recorded | 7 | 47 IDs with fixes | 47 | not recorded | not recorded | 47 (50 commits) |
-| 3, second pass | `dc6a63375f` | 7 | 11 | 11 | 0 | 1 | 10 (6 merged, 4 in an open pull request) |
-| 4 | final commit, not frozen yet | 4 (2 reported) | 14 | 14 | 0 | 0 | 0 merged; 14 in open pull requests |
+| 3, second pass | `dc6a63375f` | 7 | 11 | 11 | 0 | 1 | 10, all merged as of `cf80c37b2e` (#1908, #1910, #1912) |
+| 4 | `cf80c37b2e` (the frozen pin of the second look; the first look of slices 3 and 4 was against the merged round-3 fixes) | 4 | 35 (14 first look in slices 3 and 4, 21 more from slices 1 and 2 and a second look at 3 and 4) | 14 | 0 | 0 | 14 merged (#1913, #1914); 21 pending |
 
 What the rows show, and what they do not:
 
-- Most confirmed reports are wrong results in the compiler and the libraries (65 of the 130 itemised rows). Crashes are rare in the ledger because other tools find them.
-- Of the 14 round-4 items, 10 are about checks, tests or documentation rather than product code, and 4 are defects in code that the round-3 fixes added. One would have failed every macOS gate ([case 5](testing/CASE_STUDIES.md#5-a-bash-32-bug-that-would-have-failed-every-macos-gate)).
+- Most confirmed reports are wrong results in the compiler and the libraries (65 of the 130 itemised rows with a recorded outcome; the 21 later round-4 rows are pending). Crashes are rare in the ledger because other tools find them.
+- Of the first 14 round-4 items (slices 3 and 4, first look), 10 are about checks, tests or documentation rather than product code, and 4 are defects in code that the round-3 fixes added. One would have failed every macOS gate ([case 5](testing/CASE_STUDIES.md#5-a-bash-32-bug-that-would-have-failed-every-macos-gate)).
 - Refutation is under-recorded: a report dismissed without a commit leaves no trace. One refutation and one limit in 130 rows is a lower bound on false positives, not an estimate.
 - Round 3 has two rows because the repository labels two separate sets of findings as round 3, with overlapping IDs ([REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md#the-rounds)).
 - No cost per finding is given; tokens and time are not tracked per finding.
@@ -117,7 +117,7 @@ Each is a short account of what was found, by whom, how it was reproduced, and t
 
 ## 7. Results for v2026.11.4
 
-**These are results for the earlier candidate `dc6a63375f`, not for the commit that will be tagged.** Twenty-two commits (merges included) have reached `master` since, among them compiler and library fixes (#1908, #1910), and more fixes are in open pull requests. Every row below is re-run on the final commit, and a later pass fills this table from the evidence files (`rc-results/2026.11.4/<platform>.txt` and the workflow run records). A row is filled only from a recorded result at a named commit.
+**These are results for the earlier candidate `dc6a63375f`, not for the commit that will be tagged.** `master` has moved since, with compiler and library fixes (#1908, #1910, #1912, #1914, #1916). As of `cf80c37b2e`, `git rev-list --count dc6a63375f..cf80c37b2e` counts 57 commits (merges included); the count keeps growing, so run that command against the commit you care about. Every row below is re-run on the final commit, and a later pass fills this table from the evidence files (`rc-results/2026.11.4/<platform>.txt` and the workflow run records). A row is filled only from a recorded result at a named commit.
 
 `Counts` for regression are passed / skipped / failed, the same in the default and the `OBJECK_JIT_THRESHOLD=1` pass unless stated. The skips are the declared ones (an API key, a model server, a GPU, a display, a native library).
 
@@ -138,14 +138,14 @@ Each is a short account of what was found, by whom, how it was reproduced, and t
 | Secret scan on `master` | dc6a63375f | success | run 46125153505 |
 | Coverity Scan | dc6a63375f | final scan analysed; all items classified or fixed | 6 new items in the final scan ([MECHANISMS.md](testing/MECHANISMS.md#5-static-analysis-and-supply-chain)) |
 | Nightly hardening on the candidate | | pending | |
-| Codex round 3, second pass | dc6a63375f | 11 findings: 10 fixed or in an open pull request, 1 limit | section 5 |
-| Codex round 4 | | slices 3 and 4 reported; 1 and 2 pending | section 5 |
+| Codex round 3, second pass | dc6a63375f | 11 findings: 10 fixed and merged, 1 limit | section 5 |
+| Codex round 4 | cf80c37b2e | 35 findings: 14 fixed and merged, 21 pending | section 5 |
 | Independent tester round | | pending | |
 
 How to read this table:
 
 - **A row is a statement about one commit.** The commit column is the commit the result was recorded at. A pass at an earlier commit says nothing about a later one; that is why the final commit's rows are separate.
-- **PASS in a platform row is the gate's verdict**, which fails on any phase that is not `PASS`, any skip outside the allowlist, and counts that disagree with the tests named ([PLATFORMS.md](testing/PLATFORMS.md)). It is not the suite's own summary line.
+- **PASS in a platform row is the gate's verdict**, which fails on any phase that is not `PASS` (the one exception is `build=SKIPPED`, recorded under `--skip-build`, which tests an existing tree), any skip outside the allowlist, and counts that disagree with the tests named ([PLATFORMS.md](testing/PLATFORMS.md)). It is not the suite's own summary line.
 - **A loop result is a bound, not a proof.** "0 failures in n runs" bounds a failure rate at about 3/n (the rule of three), not at zero; 100 runs bounds it at about 3 in 100.
 - **`pending` means no recorded result**, not a failure and not a pass.
 - If the final commit differs from `dc6a63375f` by test-only or documentation-only commits, that is stated here; any code change restarts the affected gates.
@@ -169,7 +169,7 @@ Stated so that absence is not read as coverage.
 - **A crafted `.obe` can reach native code.** In the pinned campaign, 15 of 30,000 one-change mutants of 344 compiled programs still crash the VM. The load-time verifier closes many classes and refuses no valid program in the corpus; it does not make `obr` a sandbox. Do not run an `.obe` you would not run as an executable.
 - **A method with a `try` region is not JIT-compiled.** Such methods run in the interpreter, so JIT-specific bugs in them cannot occur and JIT correctness for them is not tested ([TRY_IN_JIT_DESIGN.md](TRY_IN_JIT_DESIGN.md)).
 - **An MCP HTTP server with sessions off never cancels a call**, by design; cancellation is keyed by the session.
-- **A `Thread` that is never joined and never started again keeps its native stack until exit**, and **a plain-socket `close()` can race a `recv` on a reused descriptor** (finding E-1). Both are stated in the CHANGELOG's known limits once the pull request that carries them ([#1912](https://github.com/objeck/objeck-lang/pull/1912)) merges.
+- **A `Thread` that is never joined and never started again keeps its native stack until exit**, and **a plain-socket `close()` can race a `recv` on a reused descriptor** (finding E-1). Both are stated in the CHANGELOG's known limits ([#1912](https://github.com/objeck/objeck-lang/pull/1912), merged).
 - **Not measured or not done:** no code-coverage measurement; no second implementation to compare against (every differential test compares configurations of one toolchain); no formal verification of the verifier, collector or JIT; no SBOM or provenance attestation and no reproducible native builds; EMI and ThreadSanitizer runs are by hand; the soak is 5.5 hours, so a slower leak is not covered; cloud AI services are not tested against (the API-key tests skip), and HTTP/2 and HTTP/3 are tested against local fixtures.
 
 **What a reader should not conclude.** That Objeck has no bugs; that a clean gate at one commit holds for the next; that a count of reviewer findings measures quality (it measures what was reproduced and counted); that the ratio of confirmed to refuted reports measures a reviewer's precision.
