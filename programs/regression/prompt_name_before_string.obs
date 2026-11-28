@@ -17,6 +17,11 @@ Checked with a plain string, one with an interpolation and one that runs over se
 method's body, in a block and with the variable inside a longer expression; and that a literal
 written on one line with the word still is one, including a literal that runs over several lines
 and one in a 'return'.
+
+A literal is one value where a 'match' looks for the '{' of its arms: in
+`match -1 + prompt "x"->ToString()->Size() { 0 => 10, other => 20 }` the word and its string were
+taken for two values in a row, the end of a statement, so 'match' was read as a variable and the
+statement refused ("Expected ';' between two statements on the same line").
 ~#
 
 use API.LlmUtil;
@@ -96,6 +101,15 @@ Be brief.";
 		return prompt "Q: {question}";
 	}
 
+	# a literal in the subject of a match that starts with '-' or a number
+	function : InSubject() ~ String {
+		minus := match -1 + prompt "x"->ToString()->Size() { 0 => 10, other => 20 };
+		plus := match 1 + prompt "ab"->ToString()->Size() { 3 => 30, other => 40 };
+		long := match -2 + prompt "a
+b"->ToString()->Size() { 1 => 50, other => 60 };
+		return "{$minus} {$plus} {$long}";
+	}
+
 	# both in one method: the variable, then the keyword with the variable in a hole
 	function : Both() ~ String {
 		prompt := "v";
@@ -117,6 +131,7 @@ Be brief.";
 		Check("a literal of several lines", LongLiteral("Objeck"), "You review <language>Objeck</language> code.\nBe brief.");
 		Check("a returned literal", Returned("how")->ToString(), "Q: <question>how</question>");
 		Check("the variable and the keyword in one method", Both(), "v <prompt>v</prompt>");
+		Check("a literal in the subject of a match", InSubject(), "10 30 50");
 
 		if(@@failed) {
 			"FAIL: 'prompt' as a name before a string"->PrintLine();

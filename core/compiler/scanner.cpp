@@ -1369,7 +1369,42 @@ ScannerTokenType Scanner::PeekAfterParens(int index)
  * and the subtraction of a
  * variable named 'match' was
  * refused with "Expected '{'".
+ * An assignment (':=', '+=', ..)
+ * ends the look too: what was
+ * read is the target of the
+ * next statement. And the '{'
+ * counts only after a value: the
+ * block of 'name ?? { .. }'
+ * follows an operator.
+ *
+ * 'prompt' and a string that
+ * opens on its line are one
+ * value, a prompt literal
+ * (Parser::IsPromptLiteral), not
+ * two: 'match -1 + prompt "x"
+ * ->ToString()->Size() {' is a
+ * match.
  ****************************/
+/****************************
+ * Whether a string literal's
+ * token opens on 'line'. The
+ * token of a string that runs
+ * over several lines is placed
+ * on its last one.
+ ****************************/
+bool Scanner::StringOpensOnLine(Token* token, int line)
+{
+  int open_line = token->GetLineNumber();
+  if(token->GetIdentifier().find(L'\n') != std::wstring::npos) {
+    const MultiLineString* multi = FindMultiLineStringEndingOn(open_line);
+    if(multi) {
+      open_line = multi->line;
+    }
+  }
+
+  return open_line == line;
+}
+
 bool Scanner::PeekBlockAhead(int index)
 {
   const int last = LOOK_AHEAD - 1;
@@ -1389,16 +1424,47 @@ bool Scanner::PeekBlockAhead(int index)
   // (and Coverity, CID 1689716) sees nothing in that loop's body assign it, takes the loop
   // for endless and the RestorePeekState after it for dead code. It was reached, on every
   // call that scanned past the buffer; written this way that is plain.
-  auto settles = [&nesting, &found, &after_value](ScannerTokenType type) -> bool {
+  // the line of the word 'prompt' when it was the token before, at that level; 0 otherwise
+  int prompt_line = 0;
+  // the same for the word 'match': a name, a literal or '(' on its line is the subject of
+  // a match inside this one ('match match two { .. } { .. }'), not the next statement
+  int match_line = 0;
+  auto settles = [this, &nesting, &found, &after_value, &prompt_line, &match_line](Token* token) -> bool {
+    const ScannerTokenType type = token->GetType();
     if(nesting == 0) {
+      const int word_line = prompt_line;
+      const int inner_line = match_line;
+      prompt_line = 0;
+      match_line = 0;
       // names, literals and reserved words: every type from TOKEN_IDENT on
       if(type >= TOKEN_IDENT) {
         if(after_value) {
+          // the string of a prompt literal: still the value its word began
+          if(word_line > 0 && (type == TOKEN_CHAR_STRING_LIT || type == TOKEN_BAD_CHAR_STRING_LIT) &&
+             StringOpensOnLine(token, word_line)) {
+            return false;
+          }
+          // the subject of a match written inside this one
+          if(inner_line > 0 && token->GetLineNumber() == inner_line) {
+            return false;
+          }
           // two values in a row: the second is the next statement's first token
           return true;
         }
         after_value = true;
+        if(type == TOKEN_IDENT && token->GetIdentifier() == L"prompt") {
+          prompt_line = token->GetLineNumber();
+        }
+        else if(type == TOKEN_IDENT && token->GetIdentifier() == L"match") {
+          match_line = token->GetLineNumber();
+        }
         return false;
+      }
+
+      // the '{' of the arms follows the subject, a value
+      if(type == TOKEN_OPEN_BRACE) {
+        found = after_value;
+        return true;
       }
 
       // 'i++' and 'i--' are still the value; any other token is taken first, and unless
@@ -1410,12 +1476,15 @@ bool Scanner::PeekBlockAhead(int index)
 
     switch(type) {
     case TOKEN_OPEN_BRACE:
-      if(nesting == 0) {
-        found = true;
-        return true;
-      }
       ++nesting;
       return false;
+
+    case TOKEN_ASSIGN:
+    case TOKEN_ADD_ASSIGN:
+    case TOKEN_SUB_ASSIGN:
+    case TOKEN_MUL_ASSIGN:
+    case TOKEN_DIV_ASSIGN:
+      return nesting == 0;
 
     case TOKEN_OPEN_PAREN:
     case TOKEN_OPEN_BRACKET:
@@ -1447,7 +1516,7 @@ bool Scanner::PeekBlockAhead(int index)
 
   // tokens already buffered
   for(int i = index; i <= last; ++i) {
-    if(settles(tokens[i]->GetType())) {
+    if(settles(tokens[i])) {
       return found;
     }
   }
@@ -1462,7 +1531,7 @@ bool Scanner::PeekBlockAhead(int index)
   bool settled = false;
   while(!settled) {
     ParseToken(last);
-    settled = settles(tokens[last]->GetType());
+    settled = settles(tokens[last]);
   }
   RestorePeekState(state);
 

@@ -4474,8 +4474,9 @@ void IntermediateEmitter::DeferPostStatements(PostUpdateQueue &outer_post_statem
 
 /****************************
  * An indexed target that is read and then written -- 'a[i] += v', '++a[i]' and
- * 'a[i]++' -- names one element, so its subscripts are evaluated once. The
- * read and the write each emitted them from the same expressions:
+ * 'a[i]++' -- names ONE element: the array that holds it and its subscripts
+ * are evaluated once, and the write goes where the read came from. The read
+ * and the write were each emitted from the same expressions:
  *
  *   - `v := a[k++]++;` read a[0], queued 'k += 1' and then the element's own
  *     update, and at the end of the statement that update emitted 'a[k]' again
@@ -4484,20 +4485,26 @@ void IntermediateEmitter::DeferPostStatements(PostUpdateQueue &outer_post_statem
  *     (`a[k]++ + k++`), in a branch of '?:', in a condition, in arguments.
  *   - `a[F()] += 5;` and `a[F()]++;` called F twice, `v := ++a[F()];` and
  *     `v := a[F()]++;` three times.
+ *   - `v := Take(@a[0]++, Replace());`, where Replace assigns another array to
+ *     @a: the read came from the old array and the update, emitted from '@a'
+ *     again at the end of the statement, went to the new one. The same for a
+ *     row of a jagged array that the statement replaces.
  *
- * Begin marks the target; the first time each group of its subscripts is
- * emitted (EmitTargetIndices) the values are stored in hidden locals, and
- * every later time they are loaded from there. End gives the locals back.
+ * Begin marks the target. The first time its element is wanted
+ * (EmitCapturedElement) the subscripts are evaluated into hidden Int locals,
+ * and the array into a hidden array local when the write comes later or the
+ * array is a row; after that the element is loaded and stored through those
+ * locals. End gives the locals back.
  *
  * 'is_deferred': the write comes at the end of the statement (a postfix
- * update), so anything the statement does lies between it and the read and
- * only a literal subscript needs no local. Otherwise only the operation lies
- * between them, and a subscript that reads the same both times -- names,
- * literals, arithmetic on them, by far the most common -- is emitted twice as
- * it always was.
+ * update), so anything the statement does lies between it and the read: every
+ * such target is marked and its array is kept. Otherwise only the operation
+ * lies between them, and a target whose subscripts read the same both times --
+ * names, literals, arithmetic on them, by far the most common -- is not
+ * marked: it is emitted twice as it always was.
  *
- * Returns false, and marks nothing, when no subscript needs a local or the
- * target is marked already (by the read that holds this write's subscripts).
+ * Returns false, and marks nothing, when the target needs no local or is
+ * marked already (by the read that holds this write's element).
  ****************************/
 bool IntermediateEmitter::BeginIndexCapture(Variable* variable, bool is_deferred)
 {
@@ -4507,26 +4514,22 @@ bool IntermediateEmitter::BeginIndexCapture(Variable* variable, bool is_deferred
   }
 
   std::vector<ExpressionList*> groups = variable->GetChainedIndices();
+  const bool is_jagged = !groups.empty();
   groups.push_back(indices);
-  bool needed = false;
+  bool needed = is_deferred;
   for(size_t i = 0; !needed && i < groups.size(); ++i) {
     const std::vector<Expression*> expressions = groups[i]->GetExpressions();
     for(size_t j = 0; !needed && j < expressions.size(); ++j) {
-      Expression* expression = expressions[j];
-      if(is_deferred) {
-        needed = expression->GetMethodCall() || (expression->GetExpressionType() != INT_LIT_EXPR &&
-                                                 expression->GetExpressionType() != CHAR_LIT_EXPR);
-      }
-      else {
-        needed = !IsRepeatableIndex(expression);
-      }
+      needed = !IsRepeatableIndex(expressions[j]);
     }
   }
   if(!needed) {
     return false;
   }
 
-  index_captures[variable] = IndexCapture();
+  IndexCapture capture;
+  capture.keeps_array = is_deferred || is_jagged;
+  index_captures[variable] = capture;
   return true;
 }
 
@@ -4537,9 +4540,9 @@ void IntermediateEmitter::EndIndexCapture(Variable* variable)
     return;
   }
 
-  std::map<size_t, std::vector<long>>::iterator group;
-  for(group = found->second.groups.begin(); group != found->second.groups.end(); ++group) {
-    free_index_temps.insert(free_index_temps.end(), group->second.begin(), group->second.end());
+  free_index_temps.insert(free_index_temps.end(), found->second.temps.begin(), found->second.temps.end());
+  if(found->second.array_temp > -1) {
+    free_array_temps.push_back(found->second.array_temp);
   }
   index_captures.erase(found);
 }
@@ -4604,38 +4607,68 @@ bool IntermediateEmitter::IsRepeatableIndex(Expression* expression)
 }
 
 /****************************
- * Emits one group of an indexed target's subscripts: 'group' 0 is the
- * variable's first '[..]', k + 1 its k-th chained one. For a target whose
- * subscripts are evaluated once (BeginIndexCapture) the first emission also
- * stores each value in a hidden local and the later ones load them.
+ * The array variable itself: an array's address, from the frame, the instance
+ * or the class.
  ****************************/
-void IntermediateEmitter::EmitTargetIndices(Variable* variable, ExpressionList* indices, size_t group)
+void IntermediateEmitter::EmitArrayVariable(Variable* variable, MemoryContext mem_context)
 {
-  if(index_captures.find(variable) == index_captures.end()) {
-    EmitIndices(indices);
-    return;
+  if(mem_context == INST) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+    if(variable->GetLambdaSelf()) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST));
+    }
   }
-
-  CaptureTargetIndices(variable, indices, group);
-  const std::vector<long> temps = index_captures[variable].groups[group];
-  for(size_t i = 0; i < temps.size(); ++i) {
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, temps[i], LOCL));
+  else if(mem_context == CLS) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CLS_MEM));
   }
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
 }
 
 /****************************
- * Evaluates one group of a marked target's subscripts into hidden locals,
- * unless it has been already; leaves nothing on the stack.
+ * Evaluates a marked target (BeginIndexCapture), once: afterwards its element
+ * is the one the hidden locals name. In the order the program is written:
+ *
+ *   a[S]             S, then 'a'
+ *   rows[S0][S1]     S0, then 'rows', and the row is taken; then S1
+ *
+ * so each array is read when its own subscripts have been evaluated, and a row
+ * is settled before the next subscripts run. That is the order a statement
+ * that assigns to the element has (the parser reads the row into a local
+ * first, ParseVariableOperation). The value form evaluated every subscript
+ * first, last group first: `v := rows[F()][G()];` called G before F, and
+ * `v := ++rows[First()][ReplaceRow()];` incremented the row ReplaceRow had
+ * just put there where `rows[First()][ReplaceRow()] += 1;` incremented the
+ * row that was there before.
  ****************************/
-void IntermediateEmitter::CaptureTargetIndices(Variable* variable, ExpressionList* indices, size_t group)
+void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContext mem_context)
 {
-  if(index_captures[variable].groups.find(group) != index_captures[variable].groups.end()) {
+  if(index_captures[variable].is_resolved) {
     return;
   }
 
-  // A subscript may hold a target of its own ('a[b[k++]++]++'), which takes
-  // and gives back locals while it is emitted: this one's is taken after.
-  const std::vector<Expression*> expressions = indices->GetExpressions();
+  // the subscripts may hold targets of their own, which take and give back
+  // locals while they are emitted: this one's are taken after each
+  const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+  const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+  long array_temp = -1;
+  if(!chained.empty()) {
+    EmitIndices(variable->GetIndices());
+    EmitArrayVariable(variable, mem_context);
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_ARY_ELM,
+                                                                               (long)variable->GetIndices()->GetExpressions().size(), mem_context));
+    array_temp = NewArrayTemp();
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
+    for(size_t k = 0; k + 1 < chained.size(); ++k) {
+      EmitIndices(chained[k]);
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, array_temp, LOCL));
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num,
+                                                                                 k < chained_types.size() ? ElementInstruction(chained_types[k], true) : LOAD_INT_ARY_ELM,
+                                                                                 (long)chained[k]->GetExpressions().size(), LOCL));
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
+    }
+  }
+
+  const std::vector<Expression*> expressions = (chained.empty() ? variable->GetIndices() : chained.back())->GetExpressions();
   std::vector<long> temps;
   for(size_t i = 0; i < expressions.size(); ++i) {
     EmitExpression(expressions[i]);
@@ -4650,27 +4683,55 @@ void IntermediateEmitter::CaptureTargetIndices(Variable* variable, ExpressionLis
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, temp, LOCL));
     temps.push_back(temp);
   }
-  index_captures[variable].groups[group] = temps;
+
+  if(chained.empty() && index_captures[variable].keeps_array) {
+    EmitArrayVariable(variable, mem_context);
+    array_temp = NewArrayTemp();
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
+  }
+
+  IndexCapture &capture = index_captures[variable];
+  capture.temps = temps;
+  capture.array_temp = array_temp;
+  capture.is_resolved = true;
+}
+
+long IntermediateEmitter::NewArrayTemp()
+{
+  if(free_array_temps.empty()) {
+    // the collector treats every kind of array slot alike; what the array holds
+    // it reads from the array itself
+    return NewHiddenLocal(INT_ARY_PARM, L"#array#");
+  }
+
+  const long temp = free_array_temps.back();
+  free_array_temps.pop_back();
+  return temp;
 }
 
 /****************************
- * The subscripts of a marked jagged element, 'rows[F()][G()]', evaluated in
- * the order they are written. The element is loaded with each chained group
- * beneath the array it indexes, so the groups are emitted last one first, and
- * that was the order their calls ran in: G before F, where 'rows[F()][G()] :=
- * v' and a two-dimensional 'm[F(), G()]' ran F first.
+ * Loads, or stores the value on the stack into, the element of a marked
+ * target.
  ****************************/
-void IntermediateEmitter::CaptureIndicesInOrder(Variable* variable)
+void IntermediateEmitter::EmitCapturedElement(Variable* variable, MemoryContext mem_context, bool is_load)
 {
-  const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
-  if(chained.empty() || !variable->GetIndices() || index_captures.find(variable) == index_captures.end()) {
-    return;
+  ResolveCapturedTarget(variable, mem_context);
+
+  const IndexCapture capture = index_captures[variable];
+  for(size_t i = 0; i < capture.temps.size(); ++i) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, capture.temps[i], LOCL));
+  }
+  if(capture.array_temp > -1) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, capture.array_temp, LOCL));
+  }
+  else {
+    EmitArrayVariable(variable, mem_context);
   }
 
-  CaptureTargetIndices(variable, variable->GetIndices(), 0);
-  for(size_t k = 0; k < chained.size(); ++k) {
-    CaptureTargetIndices(variable, chained[k], k + 1);
-  }
+  const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+  frontend::Type* element_type = variable->GetChainedIndices().empty() || chained_types.empty() ? variable->GetBaseType() : chained_types.back();
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, ElementInstruction(element_type, is_load),
+                                                                             (long)capture.temps.size(), capture.array_temp > -1 ? LOCL : mem_context));
 }
 
 /****************************
@@ -8103,7 +8164,6 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
   bool pre_capture = false;
   if(pre_stmt) {
     pre_capture = BeginIndexCapture(variable, false);
-    CaptureIndicesInOrder(variable);
     EmitAssignment(pre_stmt);
     variable->SetPreStatement(nullptr);
   }
@@ -8132,77 +8192,81 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     // 'rows[i][j]' (#1246): each chained group's indices go beneath the array it
     // indexes, so they are emitted innermost first, before the first group's
     const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
-    // subscripts with a call or an update of their own are evaluated first, in
-    // the order they are written (CaptureIndicesInOrder)
+    // a jagged element whose subscripts hold a call or an update of their own
+    // is evaluated in the order it is written (ResolveCapturedTarget)
     const bool order_capture = !chained.empty() && BeginIndexCapture(variable, false);
-    CaptureIndicesInOrder(variable);
-    for(int k = (int)chained.size() - 1; k > -1; --k) {
-      EmitTargetIndices(variable, chained[k], (size_t)k + 1);
+    if(index_captures.find(variable) != index_captures.end()) {
+      EmitCapturedElement(variable, mem_context, true);
+      if(order_capture) {
+        EndIndexCapture(variable);
+      }
     }
-    EmitTargetIndices(variable, indices, 0);
-    if(order_capture) {
-      EndIndexCapture(variable);
-    }
+    else {
+      for(int k = (int)chained.size() - 1; k > -1; --k) {
+        EmitIndices(chained[k]);
+      }
+      EmitIndices(indices);
 
-    // load instance or class memory
-    if(mem_context == INST) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
-      if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-    } else if(mem_context == CLS) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CLS_MEM));
-    }
+      // load instance or class memory
+      if(mem_context == INST) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+        if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
+      } else if(mem_context == CLS) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CLS_MEM));
+      }
 
-    switch(variable->GetBaseType()->GetType()) {
-    case frontend::BYTE_TYPE:
-    case frontend::BOOLEAN_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_BYTE_ARY_ELM, dimension, mem_context));
-      break;
-      
-    case frontend::CHAR_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CHAR_ARY_ELM, dimension, mem_context));
-      break;
-      
-    case frontend::INT_TYPE:
-    case frontend::CLASS_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
-      break;
-
-    case frontend::FLOAT_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_FLOAT_ARY_ELM, dimension, mem_context));
-      break;
-
-    default:
-      break;
-    }
-
-    // then each chained group loads from the array the one before it left
-    const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
-    for(size_t k = 0; k < chained.size() && k < chained_types.size(); ++k) {
-      instructions::InstructionType load_instr;
-      switch(chained_types[k]->GetType()) {
+      switch(variable->GetBaseType()->GetType()) {
       case frontend::BYTE_TYPE:
       case frontend::BOOLEAN_TYPE:
-        load_instr = LOAD_BYTE_ARY_ELM;
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_BYTE_ARY_ELM, dimension, mem_context));
         break;
-
+      
       case frontend::CHAR_TYPE:
-        load_instr = LOAD_CHAR_ARY_ELM;
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CHAR_ARY_ELM, dimension, mem_context));
+        break;
+      
+      case frontend::INT_TYPE:
+      case frontend::CLASS_TYPE:
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
         break;
 
       case frontend::FLOAT_TYPE:
-        load_instr = LOAD_FLOAT_ARY_ELM;
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_FLOAT_ARY_ELM, dimension, mem_context));
         break;
 
       default:
-        load_instr = LOAD_INT_ARY_ELM;
         break;
       }
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, load_instr,
-                                                                                 (long)chained[k]->GetExpressions().size(), LOCL));
+
+      // then each chained group loads from the array the one before it left
+      const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+      for(size_t k = 0; k < chained.size() && k < chained_types.size(); ++k) {
+        instructions::InstructionType load_instr;
+        switch(chained_types[k]->GetType()) {
+        case frontend::BYTE_TYPE:
+        case frontend::BOOLEAN_TYPE:
+          load_instr = LOAD_BYTE_ARY_ELM;
+          break;
+
+        case frontend::CHAR_TYPE:
+          load_instr = LOAD_CHAR_ARY_ELM;
+          break;
+
+        case frontend::FLOAT_TYPE:
+          load_instr = LOAD_FLOAT_ARY_ELM;
+          break;
+
+        default:
+          load_instr = LOAD_INT_ARY_ELM;
+          break;
+        }
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, load_instr,
+                                                                                   (long)chained[k]->GetExpressions().size(), LOCL));
+      }
     }
   }
   // scalar variable
@@ -8387,67 +8451,73 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       break;
     }
     
-    int dimension = (int)indices->GetExpressions().size();
-    // 'rows[i][j]++' written in an expression: the element is stored in the
-    // last row, which is read as EmitVariable reads it. (A statement that
-    // assigns to one is rewritten by the parser, ParseVariableOperation, and
-    // has no chained group here.) The update emitted 'rows[j] := rows[j] + 1'
-    // instead, an Int where a row belongs, and the program crashed.
-    const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
-    if(!chained.empty()) {
-      EmitTargetIndices(variable, chained.back(), chained.size());
-      for(int k = (int)chained.size() - 2; k > -1; --k) {
-        EmitTargetIndices(variable, chained[k], (size_t)k + 1);
-      }
+    // the element a read of this statement settled (BeginIndexCapture)
+    if(index_captures.find(variable) != index_captures.end()) {
+      EmitCapturedElement(variable, mem_context, false);
     }
-    EmitTargetIndices(variable, indices, 0);
-
-    // load instance or class memory
-    if(mem_context == INST) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
-      if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-    } else if(mem_context == CLS) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
-    }
-
-    if(!chained.empty()) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
-      const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
-      for(size_t k = 0; k + 1 < chained.size() && k < chained_types.size(); ++k) {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types[k], true),
-                                                                                   (long)chained[k]->GetExpressions().size(), LOCL));
+    else {
+      int dimension = (int)indices->GetExpressions().size();
+      // 'rows[i][j]++' written in an expression: the element is stored in the
+      // last row, which is read as EmitVariable reads it. (A statement that
+      // assigns to one is rewritten by the parser, ParseVariableOperation, and
+      // has no chained group here.) The update emitted 'rows[j] := rows[j] + 1'
+      // instead, an Int where a row belongs, and the program crashed.
+      const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+      if(!chained.empty()) {
+        EmitIndices(chained.back());
+        for(int k = (int)chained.size() - 2; k > -1; --k) {
+          EmitIndices(chained[k]);
+        }
       }
-      if(chained_types.size() == chained.size()) {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types.back(), false),
-                                                                                   (long)chained.back()->GetExpressions().size(), LOCL));
-      }
-    }
-    else switch(variable->GetBaseType()->GetType()) {
-    case frontend::BYTE_TYPE:
-    case frontend::BOOLEAN_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_BYTE_ARY_ELM, dimension, mem_context));
-      break;
+      EmitIndices(indices);
 
-    case frontend::CHAR_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_CHAR_ARY_ELM, dimension, mem_context));
-      break;
+      // load instance or class memory
+      if(mem_context == INST) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
+        if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
+      } else if(mem_context == CLS) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
+      }
+
+      if(!chained.empty()) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
+        const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+        for(size_t k = 0; k + 1 < chained.size() && k < chained_types.size(); ++k) {
+          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types[k], true),
+                                                                                     (long)chained[k]->GetExpressions().size(), LOCL));
+        }
+        if(chained_types.size() == chained.size()) {
+          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types.back(), false),
+                                                                                     (long)chained.back()->GetExpressions().size(), LOCL));
+        }
+      }
+      else switch(variable->GetBaseType()->GetType()) {
+      case frontend::BYTE_TYPE:
+      case frontend::BOOLEAN_TYPE:
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_BYTE_ARY_ELM, dimension, mem_context));
+        break;
+
+      case frontend::CHAR_TYPE:
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_CHAR_ARY_ELM, dimension, mem_context));
+        break;
       
-    case frontend::INT_TYPE:
-    case frontend::CLASS_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_INT_ARY_ELM, dimension, mem_context));
-      break;
+      case frontend::INT_TYPE:
+      case frontend::CLASS_TYPE:
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_INT_ARY_ELM, dimension, mem_context));
+        break;
 
-    case frontend::FLOAT_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_FLOAT_ARY_ELM, dimension, mem_context));
-      break;
+      case frontend::FLOAT_TYPE:
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_FLOAT_ARY_ELM, dimension, mem_context));
+        break;
 
-    default:
-      break;
+      default:
+        break;
+      }
     }
 
     if(index_capture) {
@@ -9927,6 +9997,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
     guarded_float_temp = -1;
     index_captures.clear();
     free_index_temps.clear();
+    free_array_temps.clear();
   }
 
   return size;
@@ -10084,11 +10155,15 @@ void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext
     int dimension = (int)indices->GetExpressions().size();
     // 'rows[i][j]': as EmitVariable reads it, each chained group beneath the
     // array it indexes. The element is in the last row; the rows are arrays.
+    if(index_captures.find(variable) != index_captures.end()) {
+      EmitCapturedElement(variable, mem_context, true);
+      return;
+    }
     const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
     for(int k = (int)chained.size() - 1; k > -1; --k) {
-      EmitTargetIndices(variable, chained[k], (size_t)k + 1);
+      EmitIndices(chained[k]);
     }
-    EmitTargetIndices(variable, indices, 0);
+    EmitIndices(indices);
 
     // load instance or class memory
     if(mem_context == INST) {

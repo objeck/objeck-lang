@@ -10,49 +10,19 @@ accepted: Await said done, the token was not looked at and the result went to th
 cancel. In IN_THREAD mode the call is synchronous and nothing looked at the token at all after the handler
 returned. The bounded model call already looks at the run's checkpoint in that case; the tools now do too.
 
-The fixture decides whether the completed-worker path ran. A trace sink starts a timer on tool_start, which is
-before the worker exists and so before the loop's first wait slice starts; the handler reads the timer after
-it cancels. When that is under 8 ms the handler had finished before the first 10 ms slice could end, so the
-loop could only have learned of the cancel from the finished worker, never from its own poll: such a run is
-conclusive, and on a library that does not look again it ends with an ok result. A handler that was
-descheduled between its cancel and its return makes a run inconclusive, which is counted and not trusted. The
-test needs a number of conclusive runs, so a slow machine cannot make it pass by luck.
+Whether the completed-worker path ran is read from the agent itself: GetFirstLookDone() counts the waits that
+found the worker already done at their first look, before the loop had looked at the token at all. A run with
+that count is conclusive by construction: the loop could only have learned of the cancel from the finished
+worker, never from its own poll, so a library that does not look again ends it with an ok result. A handler
+that was descheduled between its cancel and its return makes the wait's first slice end and poll the token;
+that run is not counted, however fast the handler was before it. The test needs a number of conclusive runs.
+
+An IN_THREAD handler that cancels the run before the deadline and returns after it is a cancel too: the
+checkpoint looks at the clock first and reports the deadline, which must not turn the cancel into an ok.
 ~#
 use API.Agent;
 use Data.JSON;
 use Collection, System.Concurrency;
-
-class Gate {
-  @timer : static : System.Time.Timer;
-  @fast : static : Bool;
-
-  function : Begin() ~ Nil {
-    @timer := System.Time.Timer->New(true);
-    @fast := false;
-  }
-
-  # called by the handler right after it cancelled
-  function : Mark() ~ Nil {
-    if(@timer <> Nil) {
-      @fast := @timer->GetElapsedTime() < 0.008;
-    };
-  }
-
-  function : WasFast() ~ Bool {
-    return @fast;
-  }
-}
-
-class StartSink implements AgentTraceSink {
-  New() {
-  }
-
-  method : public : OnEvent(event : AgentEvent) ~ Nil {
-    if(event->GetKind()->Equals("tool_start")) {
-      Gate->Begin();
-    };
-  }
-}
 
 class CancellingHandler implements AgentCancelableHandler {
   New() {
@@ -60,7 +30,41 @@ class CancellingHandler implements AgentCancelableHandler {
 
   method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
     cancel->Cancel("the tool cancelled the run");
-    Gate->Mark();
+    return "late result";
+  }
+}
+
+# cancels the run, then keeps working past the run's deadline and returns a result
+class CancelThenLate implements AgentCancelableHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
+    cancel->Cancel("the tool cancelled the run");
+    Thread->Sleep(150);
+    return "late result";
+  }
+}
+
+# cancels the PARENT of the run's token, before the run's deadline or after it, and returns after it
+class ParentCancelHandler implements AgentCancelableHandler {
+  @parent : AgentCancel;
+  @before : Bool;
+
+  New(parent : AgentCancel, before : Bool) {
+    @parent := parent;
+    @before := before;
+  }
+
+  method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
+    if(@before) {
+      @parent->Cancel("user stopped");
+      Thread->Sleep(150);
+    }
+    else {
+      Thread->Sleep(150);
+      @parent->Cancel("user stopped");
+    };
     return "late result";
   }
 }
@@ -131,7 +135,6 @@ class AgentBoundedToolCancelTest {
     while(conclusive < 30 & runs < 1000) {
       runs += 1;
       agent := NewAgent(AgentTool->New("go", "cancels", Schema(), CancellingHandler->New()), AgentTool->Mode->BOUNDED_THREAD);
-      agent->SetTrace(StartSink->New());
       result := agent->Run("go");
       tr := Last(result);
       cancelled := tr <> Nil & Same(tr->GetStatus(), "cancelled") & Same(result->GetStopReason(), "cancelled");
@@ -141,15 +144,13 @@ class AgentBoundedToolCancelTest {
           odd := "run {$runs}: tool result {$tr->GetStatus()}: {$tr->GetContent()}, run {$result->GetStopReason()}";
         };
       };
-      if(Gate->WasFast()) {
-        conclusive += 1;
-      };
+      conclusive += agent->GetFirstLookDone();
     };
     if(odd <> Nil) {
       "  {$wrong} of {$runs} runs were not cancelled; {$odd}"->ErrorLine();
     };
     "  {$conclusive} of {$runs} runs were conclusive"->ErrorLine();
-    Check("at least 5 runs were conclusive (the handler returned inside the first wait slice)", conclusive >= 5);
+    Check("at least 5 runs were conclusive (the worker was done at the first look)", conclusive >= 5);
     Check("every run, conclusive or not, ends cancelled with a cancelled tool result", wrong = 0);
   }
 
@@ -160,6 +161,57 @@ class AgentBoundedToolCancelTest {
     tr := Last(result);
     Check("the tool result is cancelled, not ok", tr <> Nil & Same(tr->GetStatus(), "cancelled"));
     Check("the run ends cancelled", Same(result->GetStopReason(), "cancelled"));
+  }
+
+  function : TestCancelThenDeadline() ~ Nil {
+    "a handler that cancels before the deadline and returns after it:"->PrintLine();
+    modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
+    names := ["IN_THREAD", "BOUNDED_THREAD"];
+    each(i : modes) {
+      agent := NewAgent(AgentTool->New("go", "cancels, then is late", Schema(), CancelThenLate->New()), modes[i]);
+      agent->SetBudget(AgentBudget->New()->SetMaxWallMs(60));
+      result := agent->Run("go");
+      tr := Last(result);
+      # IN_THREAD: the cancel came first, so the call is cancelled; BOUNDED_THREAD cuts the wait at the deadline
+      # and discards the result. Neither is an ok
+      Check("{$names[i]}: the result is not ok ({$tr->GetStatus()})", tr <> Nil & <>Same(tr->GetStatus(), "ok"));
+      if(modes[i] = AgentTool->Mode->IN_THREAD) {
+        Check("IN_THREAD: the call is cancelled, not ok", Same(tr->GetStatus(), "cancelled"));
+      };
+    };
+  }
+
+  # the parent token, which the run's own token answers to, is cancelled by somebody: before the run's deadline
+  # that is a cancel, whatever the order the clock and the tokens are looked at in; after it the deadline came first
+  function : TestParent() ~ Nil {
+    "the parent of the run's token is cancelled, before and after the deadline:"->PrintLine();
+    modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
+    names := ["IN_THREAD", "BOUNDED_THREAD"];
+    each(i : modes) {
+      for(b := 0; b < 2; b += 1;) {
+        before := b = 0;
+        parent := AgentCancel->New();
+        agent := NewAgent(AgentTool->New("go", "cancels the parent", Schema(), ParentCancelHandler->New(parent, before)), modes[i]);
+        agent->SetCancel(parent);
+        agent->SetBudget(AgentBudget->New()->SetMaxWallMs(60));
+        result := agent->Run("go");
+        tr := Last(result);
+        when := before ? "before" : "after";
+        status := tr <> Nil ? tr->GetStatus() : "none";
+        if(before) {
+          Check("{$names[i]}: a parent cancelled {$when} the deadline is not ok ({$status})", <>Same(status, "ok") & <>Same(status, "none"));
+          if(modes[i] = AgentTool->Mode->IN_THREAD) {
+            Check("IN_THREAD: the call is cancelled", Same(status, "cancelled"));
+          };
+        }
+        else if(modes[i] = AgentTool->Mode->IN_THREAD) {
+          Check("IN_THREAD: a parent cancelled {$when} the deadline leaves the deadline's way: ok ({$status})", Same(status, "ok"));
+        }
+        else {
+          Check("BOUNDED_THREAD: a parent cancelled {$when} the deadline is a timeout ({$status})", Same(status, "timeout"));
+        };
+      };
+    };
   }
 
   function : TestDeadline() ~ Nil {
@@ -192,6 +244,8 @@ class AgentBoundedToolCancelTest {
   function : Main(args : String[]) ~ Nil {
     TestBounded();
     TestInThread();
+    TestCancelThenDeadline();
+    TestParent();
     TestDeadline();
     TestTimeoutKept();
     if(@failures = 0) {

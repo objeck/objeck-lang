@@ -505,8 +505,27 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     and 300 open handles on Windows. With OBJECK_THREAD_FAULT_STATS=1 the
     VM's line must read restarted=306 reclaimed=306 in each JIT mode (the 300
     and the program's 8 warm-up runs, less the first run of each), and, on a
-    second run of 2000, restarted=2006 reclaimed=2006.
- 43. Close() of a UDP client that is moving to its next address ends every
+    second run of 2000, restarted=2006 reclaimed=2006. The counts say what
+    the VM believes it gave back, so on Linux the mappings are counted too,
+    from the program's own line ("mappings: B before, A after N restarts"):
+    a run must leave fewer than one more for two restarts (none, on the
+    plain VM; a ThreadSanitizer build maps some of its own). A build for a libc other
+    than glibc counted every replaced thread as reclaimed while its stack, the
+    VM's own mapping, stayed: the counts read 2006 and 2006 and the mappings
+    grew by 4012 (measured on glibc with the detach path forced). Such a build
+    now leaves the stacks to the libc (make EXTRA_FLAGS=-DOBJECK_LIBC_THREAD_STACKS
+    forces that path on glibc: growth 0 to a few, the libc's cache of stacks).
+ 43. A stream closed while a line read on it is finishing leaves no mark for
+    the next stream that gets its number. line_feed_mark_after_close.obs has
+    a reader finish a line that ends in a bare CR while the main thread
+    closes the stream and opens another whose peer sends LF, X. With
+    OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark=700 the reader is held
+    between seeing that nothing follows its CR and remembering the stream,
+    which is when the close and the open are made; the second stream's first
+    byte must still be its LF, over TCP and over a pipe, in each JIT mode.
+    Remembered by the number alone, the mark landed on the closed number and
+    the second stream read X first (Linux, where the number is reused).
+ 44. Close() of a UDP client that is moving to its next address ends every
     call in flight (Linux, macOS). udp_fallback_close.obs: a two-address
     client of a server on 127.0.0.1 alone; one thread's write finds ::1
     refused and moves on, another thread reads, and the main thread closes
@@ -894,6 +913,7 @@ def main():
     check_dynamic_site_unwritten(obc, obr, env, bin_dir)
     check_refused_site_marks(obc, obr, env, bin_dir)
     check_thread_restart_unjoined(obc, obr, env, bin_dir)
+    check_line_feed_mark_after_close(obc, obr, env, bin_dir)
     check_virtual_table_memory(obc, obr, env, bin_dir)
 
     check_compiler_fatal(obc, obr, env, bin_dir)
@@ -2313,6 +2333,35 @@ def check_thread_restart_unjoined(obc, obr, env, bin_dir):
         want = (count + 6, count + 6)
         check(f"and every earlier thread is let go of ({label}: restarted={got[0] if got else None} "
               f"reclaimed={got[1] if got else None})", got == want, f"got={got} want={want}")
+        # what was given back, not what was counted: the process's memory mappings (Linux)
+        maps = re.search(rb"^mappings: (\d+) before, (\d+) after", err, re.M)
+        if sys.platform.startswith("linux"):
+            grew = int(maps.group(2)) - int(maps.group(1)) if maps else None
+            check(f"and the threads' stacks went with them ({label}: {grew} more mappings after {count} restarts)",
+                  grew is not None and grew * 2 < count, f"stderr={err[-200:]!r}")
+
+
+def check_line_feed_mark_after_close(obc, obr, env, bin_dir):
+    # ---- 43. a closed stream leaves no line-feed mark for the next one -----------------
+    src = os.path.join(SCRIPT_DIR, "line_feed_mark_after_close.obs")
+    dest = os.path.join(SCRIPT_DIR, "line_feed_mark_after_close.obe")
+    rc, out, err = run([obc, "-src", src, "-lib", "cipher,collect,xml,json,net", "-dest", dest], env=env, cwd=bin_dir)
+    check("line_feed_mark_after_close compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
+    if rc != 0:
+        return
+    import time
+    pause_env = dict(env)
+    pause_env["OBJECK_NATIVE_TEST_PAUSE"] = "line-end-before-mark=700"
+    want = b"PASS: a stream closed under a finishing line read leaves no mark for the next stream"
+    for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
+        for stage in ("tcp", "pipe"):
+            started = time.time()
+            rc, out, err = run([obr] + flags + [dest, stage], env=pause_env, cwd=bin_dir, timeout=120)
+            took = time.time() - started
+            check(f"a {stage} stream closed in the gap leaves the next one its leading LF ({label})",
+                  rc == 0 and want in out, f"rc={rc} out={out[-300:]!r}")
+            # the control: the reader really was held in the gap (the pause is 0.7 s)
+            check(f"and the reader was held in the gap ({stage}, {label}: {took:.2f} s)", took >= 0.7, f"took={took}")
 
 
 def check_compiler_fatal(obc, obr, env, bin_dir):

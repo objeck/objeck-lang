@@ -45,6 +45,20 @@
 #include <unordered_map>
 #endif
 
+// Whether the VM maps the native stacks of the threads it starts (ThreadStacks below), which it
+// does on Linux with glibc only. The two go together: a stack the VM mapped can be unmapped only
+// once the VM has joined its thread, and for a thread nothing will ever join (a Thread object
+// started again without a Join, see ReleaseReplacedThread in interpreter.cpp) that takes a join
+// that does not wait, pthread_tryjoin_np, which is glibc's. Up to v2026.11.4's release candidate
+// the stacks were mapped on every Linux and the join made on glibc alone: with another libc
+// (musl) such a thread was detached and counted as given back while its stack, the VM's mapping,
+// stayed for the life of the process. With another libc the stacks are now the libc's own, which
+// a detach does give back. OBJECK_LIBC_THREAD_STACKS makes a glibc build take that path, for the
+// test that it leaks nothing (run_vm_flag_tests.py section 42).
+#if defined(__linux__) && defined(__GLIBC__) && !defined(OBJECK_LIBC_THREAD_STACKS)
+#define OBJECK_VM_THREAD_STACKS
+#endif
+
 // What bounds a call, and why there are three limits.
 //
 // The call stack used to be a fixed array of CALL_STACK_SIZE (256) frame
@@ -151,7 +165,7 @@ namespace Runtime {
 #endif
   }
 
-#if defined(__linux__)
+#if defined(OBJECK_VM_THREAD_STACKS)
   // Native stacks for the threads the VM starts, allocated by the VM rather
   // than by glibc so that NoHugePages applies before the first touch: glibc
   // writes its thread descriptor at the top of a stack it allocates before the

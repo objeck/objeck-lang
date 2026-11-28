@@ -6099,6 +6099,15 @@ bool TrapProcessor::SockTcpSelect(StackProgram* program, size_t* inst, size_t*& 
 
    if(instance && SocketHandle(instance) > -1) {
       SOCKET sock = (SOCKET)SocketWord(instance);
+      // A line on this socket ended at a CR and nothing followed it then. If an LF has arrived
+      // since, it is the rest of that line end and not something to read: a poll that answered
+      // "readable" for it sent its caller into a read that dropped the LF and then waited for a
+      // byte nobody had sent (socket_line_cr_select.obs). So the question is settled here, without
+      // waiting: the next byte, if there is one, is looked at, taken if it is an LF, and the
+      // socket is then asked what is left. With nothing there yet it stays remembered.
+      if(!is_write && DeferredLineFeed::IsSet((size_t)sock) && !IPSocket::EndLineAtReturn(sock)) {
+        DeferredLineFeed::Take((size_t)sock);
+      }
       const int ready = socket_ready_for_io(sock, is_write);
       RecordSocketError(ready < 0 ? CurrentSocketError() : 0);
       PushInt(ready, op_stack, stack_pos);
@@ -6227,7 +6236,9 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
       // the first failure is the line's
       int error = 0;
       int read_error;
+      bool ended_at_return = false;
       PushInt((size_t)array, op_stack, stack_pos);
+      PushInt((size_t)instance, op_stack, stack_pos);
       MemoryManager::BeginBlocking();
       do {
         value = IPSocket::ReadByte(sock, status, read_error, limits.deadline_ms, limits.read_ms);
@@ -6253,13 +6264,26 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
       // had the line held back until the socket's receive timeout ran out (30 seconds by default,
       // for good with none), and the line then came back with "timed out" as its error. When the
       // byte after the CR is not here yet the line is returned, and the next read of this socket
-      // drops an LF if that is what arrives first (IPSocket::EndLineAtReturn).
+      // drops an LF if that is what arrives first (IPSocket::EndLineAtReturn, DeferredLineFeed).
       if(value == '\r' && status > 0) {
-        IPSocket::EndLineAtReturn(sock);
+        ended_at_return = IPSocket::EndLineAtReturn(sock);
       }
       MemoryManager::EndBlocking();
+      instance = (size_t*)PopInt(op_stack, stack_pos);
       array = (size_t*)PopInt(op_stack, stack_pos);
       RecordSocketError(error);
+      if(ended_at_return) {
+        // Remembered only if this is still the object's socket: Close() on another thread swaps
+        // the handle out of the object before it clears what was remembered for the number, so
+        // a handle still in the object here, under the lock, has not been cleared and will be.
+        // It was remembered by the number alone, from inside the wait, and a reader held up
+        // between its look and the mark then marked a number that had been closed, and the next
+        // socket to get the number lost a leading LF (line_feed_mark_after_close.obs).
+        NativeTestPause("line-end-before-mark");   // test point: a Close() in the gap
+        const size_t* word = &instance[0];
+        const size_t handle = (size_t)sock;
+        DeferredLineFeed::SetIf(handle, [word, handle]() { return SocketWord(word) == handle; });
+      }
 
       // copy content
       const std::wstring in = BytesToUnicode(buffer);
@@ -8662,7 +8686,7 @@ static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
 // not always connected: while it moves to its next address (UdpAdvance) the association is dissolved,
 // and macOS leaves the socket unconnected when it will not connect it to the new peer. A shutdown
 // in that state fails and changes nothing, and a thread that held the endpoint and made its receive
-// afterwards waited for good (udp_fallback_close.obs under run_vm_flag_tests.py section 43, macOS
+// afterwards waited for good (udp_fallback_close.obs under run_vm_flag_tests.py section 44, macOS
 // arm64: the read was still waiting five seconds after Close()). The close does not depend on the
 // socket's state.
 static void UdpEndWaits(UdpEndpoint* ep)
@@ -8834,7 +8858,20 @@ int TlsBioRecv(void* ctx, unsigned char* buf, size_t len)
   // deadline and the read timeout, before reading. The wait is cut to what is left
   // each time, so a peer that sends a few bytes at a time cannot keep a read or a
   // handshake going past the deadline: SO_RCVTIMEO alone restarts with every byte.
-  if(sctx->deadline_ms > 0) {
+  if(sctx->probing) {
+    // Select's look for a byte (ssl_ready_for_io): what has arrived is read, nothing is waited for
+    // (the same zero-time select ssl_ready_for_io makes of this socket)
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET((SOCKET)sctx->net.fd, &readable);
+    struct timeval now;
+    now.tv_sec = 0;
+    now.tv_usec = 0;
+    if(select((int)sctx->net.fd + 1, &readable, nullptr, nullptr, &now) <= 0) {
+      return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+  }
+  else if(sctx->deadline_ms > 0) {
     int reason = 0;
     if(!IPSocket::WaitReadable((SOCKET)sctx->net.fd, sctx->deadline_ms, sctx->read_ms, reason)) {
       return MBEDTLS_ERR_SSL_TIMEOUT;
@@ -11311,13 +11348,27 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
 #else
     int pipe = (int)instance[0];
 #endif
-    // the line read blocks on the peer; park for it, with the array ref
+    // the line read blocks on the peer; park for it, with the array and the pipe
     // re-rooted on the op_stack and re-read after the wait
     PushInt((size_t)array, op_stack, stack_pos);
+    PushInt((size_t)instance, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    std::string buffer = Pipe::ReadString(pipe);
+    bool ended_at_return;
+    std::string buffer = Pipe::ReadString(pipe, ended_at_return);
     MemoryManager::EndBlocking();
+    instance = (size_t*)PopInt(op_stack, stack_pos);
     array = (size_t*)PopInt(op_stack, stack_pos);
+    if(ended_at_return) {
+      // The line ended at a CR with nothing after it yet: the pipe is remembered, so that the
+      // next read drops an LF that comes first -- if it is still this object's pipe. Close()
+      // on another thread takes the handle out of the object before it clears what was
+      // remembered for the number (PipeClose), so a handle still in the object here, under the
+      // lock, has not been cleared and will be (DeferredLineFeed::SetIf).
+      NativeTestPause("line-end-before-mark");   // test point: a Close() in the gap
+      const size_t* word = &instance[0];
+      const size_t handle = (size_t)pipe;
+      DeferredLineFeed::SetIf(handle, [word, handle]() { return SocketWord(word) == handle; });
+    }
     
     if(!buffer.empty()) {
       // copy content
