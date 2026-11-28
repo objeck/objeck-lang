@@ -68,7 +68,7 @@ flowchart LR
         INTERP --> TRAPS
     end
 
-    subgraph LIBS["Libraries · 63 .obl"]
+    subgraph LIBS["Libraries · 64 .obl"]
         direction TB
         CORE["lang · collections · concurrency<br/>regex · math · misc"]
         DOMAIN["Data · Networking · Web<br/>AI and ML · Media"]
@@ -202,7 +202,7 @@ flowchart TB
 - **Tools:** `obi` (REPL and full-screen editor), `obd` (debugger, also a Debug Adapter Protocol server), `obu` (updater that verifies signed manifests), `obb` (builds a native launcher for a program).
 - **Agents and MCP:** `API.Agent` runs a provider-neutral tool-use loop (`ToolRegistry` with allow and deny lists; run control with budgets, cancellation, approval hints and a trace; `AgentScope` limits every run in a block) over a `ChatBackend` for Claude, OpenAI, Gemini or a local Ollama model. `API.MCP` is a Model Context Protocol server (`McpService`, stdio or streamable HTTP) and client (`McpClient`, `McpToolBridge`); `mcp_stubs --manifest` and `--check` generate typed client stubs and fail the build when they drift. The scanner keeps `@tool`, `@resource` and `@prompt` doc-comment tags, the context analyzer derives the JSON Schema and writes the registration, and `obr --mcp prog.obe` (or `--mcp-http=<port>`) serves the functions with no server code.
 - **VM safety:** a load-time stack verifier refuses a malformed `.obe`; `--thread-faults=isolate` ends only the thread that raised an uncaught error; native libraries are unloaded at exit.
-- **Libraries:** 63 compiled libraries (`.obl`); native modules wrap mbedTLS, nghttp2/ngtcp2, ODBC, ONNX Runtime, OpenCV, SDL2 and LAME.
+- **Libraries:** 64 compiled libraries (`.obl`); native modules wrap mbedTLS, nghttp2/ngtcp2, ODBC, ONNX Runtime, OpenCV, SDL2 and LAME.
 - **CI and release:** five platform legs on every pull request, the regression suite in three JIT modes, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.
 
 ---
