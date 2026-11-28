@@ -544,7 +544,12 @@ class TlsLibraryUnlock {
 // closed, so a number the system hands out again does not inherit it.
 //
 class DeferredLineFeed {
-  static inline std::atomic<size_t> count{0};
+  // A function's static, not an inline variable: the native libraries include this header
+  // and some of them are built as C++14. It is initialized at load, with no guard to test.
+  static std::atomic<size_t>& Count() {
+    static std::atomic<size_t> count(0);
+    return count;
+  }
 
   static std::mutex& Lock() {
     // never destroyed: threads may still be reading when the process exits
@@ -560,14 +565,14 @@ class DeferredLineFeed {
  public:
   // whether any stream is waiting: the one test a read makes when none is
   static inline bool Any() {
-    return count.load(std::memory_order_relaxed) != 0;
+    return Count().load(std::memory_order_relaxed) != 0;
   }
 
   // a line on this stream ended at a CR and nothing followed it yet
   static void Set(size_t handle) {
     std::lock_guard<std::mutex> guard(Lock());
     if(Handles().insert(handle).second) {
-      count.fetch_add(1, std::memory_order_relaxed);
+      Count().fetch_add(1, std::memory_order_relaxed);
     }
   }
 
@@ -587,7 +592,7 @@ class DeferredLineFeed {
     }
     std::lock_guard<std::mutex> guard(Lock());
     if(Handles().erase(handle)) {
-      count.fetch_sub(1, std::memory_order_relaxed);
+      Count().fetch_sub(1, std::memory_order_relaxed);
       return true;
     }
     return false;
