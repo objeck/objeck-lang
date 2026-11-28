@@ -19,6 +19,9 @@
 #   are not line reads). A byte that is not an LF is the next read's first, as before
 #   ("byte-kept").
 #
+# On Windows one more thing is checked because it was kept: a write that holds no line end at all
+# is a line by itself there ("write-is-line"), which programs written for that platform may rely on.
+#
 # Every scenario runs twice, with the reader at each end of the pipe: the end that created a
 # Windows pipe reads it a message at a time and the end that opened it reads bytes, and both
 # must give the same lines. A watchdog ends the test, with the scenario it was in, if either
@@ -98,6 +101,12 @@ class PipeLineEndings {
 				Run(scenario, true);
 				Run(scenario, false);
 			};
+		};
+		# Windows only: a write with no line end in it is a line by itself there, as it always was
+		# (on the other platforms the same bytes are a line once a line end or the close follows)
+		if(Runtime->GetPlatform()->Has("Windows") & (args->Size() = 0 | args[0]->Equals("write-is-line"))) {
+			Run("write-is-line", true);
+			Run("write-is-line", false);
 		};
 		@done := true;
 
@@ -208,6 +217,11 @@ class PipeLineEndings {
 			pipe->ReadLine();
 			pipe->WriteString("done\r");
 		}
+		else if(scenario->Equals("write-is-line")) {
+			pipe->WriteString("ready");
+			pipe->ReadLine();
+			pipe->WriteString("done");
+		}
 		else if(scenario->Equals("split-crlf")) {
 			# the CR and the LF of one line end, a round trip apart
 			pipe->WriteString("abc\r");
@@ -251,7 +265,7 @@ class PipeLineEndings {
 			sixth := pipe->ReadLine();
 			Check("{$what}: a CR at the end of the write ends the sixth, with nothing after it (got {$Shown(sixth)})", Is(sixth, "sixth"));
 		}
-		else if(scenario->Equals("ack-lf") | scenario->Equals("ack-crlf") | scenario->Equals("ack-cr")) {
+		else if(scenario->Equals("ack-lf") | scenario->Equals("ack-crlf") | scenario->Equals("ack-cr") | scenario->Equals("write-is-line")) {
 			first := pipe->ReadLine();
 			pipe->WriteString("ack\n");
 			second := pipe->ReadLine();
