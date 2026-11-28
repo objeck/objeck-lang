@@ -1,0 +1,255 @@
+#~
+An element that is read and then written by one operation is one element of one array.
+
+'a[i]++', '++a[i]' and 'a[i] += v' read an element and write it. The array is evaluated once,
+with the subscripts, and the write goes to the array the read came from:
+
+  - `v := Take(@a[0]++, Replace());`, where Replace assigns another array to @a. The read came
+    from the old array; the update, made at the end of the statement, was emitted from '@a' again
+    and incremented the new one, so the old array kept the value that had been read and the new
+    one was changed by a statement that never read it. The same for a row of a jagged array that
+    the statement replaces, and for a local the statement itself assigns
+    (`a := Grow(a[0]++);`).
+  - `v := ++@rows[First()][ReplaceRow()];` evaluated both subscripts and then loaded the row, so
+    it incremented the row ReplaceRow had just put there, where the statement
+    `@rows[First()][ReplaceRow()] += 1;` takes the row first and incremented the one that was
+    there before. Each array is now read when its own subscripts have been evaluated, in the
+    value form as in the statement: `rows[S0][S1]` evaluates S0, takes the row, then evaluates S1.
+
+Operands of an arithmetic operator are evaluated right operand first and the arguments of a call
+first to last; the cases below are written so that the read comes before, or after, the
+replacement, and both are checked. Checked for the value, for both arrays, on fields, class
+variables, locals and jagged rows, with '++' and '--' after and before, '+=' and the plain read
+and write, inside '?:', '??', '&', '|', an 'if' and a loop condition, and as call arguments.
+Exits 1 on a mismatch.
+~#
+class ElementTargetArrayIdentity {
+	@fails : Int;
+	@a : Int[];
+	@rows : Int[][];
+	@@s : static : Int[];
+	@log : String;
+
+	function : Main(args : String[]) ~ Nil {
+		test := ElementTargetArrayIdentity->New();
+		test->Run();
+	}
+
+	New() {
+		@fails := 0;
+		@log := "";
+	}
+
+	method : Check(name : String, got : String, want : String) ~ Nil {
+		if(got->Equals(want) = false) {
+			@fails += 1;
+			"FAIL {$name}: '{$got}' (expected '{$want}')"->PrintLine();
+		};
+	}
+
+	# another array where @a was: 20
+	method : Replace() ~ Int {
+		@log += "R";
+		@a := [20];
+		return 0;
+	}
+
+	method : ReplaceStatic() ~ Int {
+		@@s := [20];
+		return 0;
+	}
+
+	# another row where @rows[0] was: 20
+	method : ReplaceRow() ~ Int {
+		@log += "W";
+		@rows[0] := [20];
+		return 0;
+	}
+
+	method : First() ~ Int {
+		@log += "F";
+		return 0;
+	}
+
+	method : Take(x : Int, y : Int) ~ Int {
+		return x * 100 + y;
+	}
+
+	function : Grow(first : Int) ~ Int[] {
+		return [first + 100, 0];
+	}
+
+	method : Reset() ~ Int[] {
+		@a := [10];
+		@log := "";
+		return @a;
+	}
+
+	method : ResetRows() ~ Int[] {
+		@rows := Int[]->New[1];
+		@rows[0] := [10];
+		@log := "";
+		return @rows[0];
+	}
+
+	method : Run() ~ Nil {
+		# the read, then the replacement: the update goes to the array that was read
+		old := Reset();
+		v := Take(@a[0]++, Replace());
+		Check("arguments, read first", "{$v} {$old[0]} {$@a[0]}", "1000 11 20");
+
+		old := Reset();
+		v := Replace() + @a[0]++;
+		Check("right operand, read first", "{$v} {$old[0]} {$@a[0]}", "10 11 20");
+
+		old := Reset();
+		v := Take(@a[0]--, Replace());
+		Check("decrement, read first", "{$v} {$old[0]} {$@a[0]}", "1000 9 20");
+
+		# the replacement, then the read: the new array is read and updated
+		old := Reset();
+		v := Take(Replace(), @a[0]++);
+		Check("arguments, replaced first", "{$v} {$old[0]} {$@a[0]}", "20 10 21");
+
+		old := Reset();
+		v := @a[0]++ + Replace();
+		Check("left operand, replaced first", "{$v} {$old[0]} {$@a[0]}", "20 10 21");
+
+		# two reads around the replacement: one update each
+		old := Reset();
+		v := Take(Take(@a[0]++, Replace()), @a[0]++);
+		Check("read, replaced, read", "{$v} {$old[0]} {$@a[0]}", "100020 11 21");
+
+		# operands only one path evaluates
+		old := Reset();
+		take := true;
+		v := Take(take ? @a[0]++ : -1, Replace());
+		Check("in a branch", "{$v} {$old[0]} {$@a[0]}", "1000 11 20");
+
+		old := Reset();
+		take := false;
+		v := Take(take ? @a[0]++ : -1, Replace());
+		Check("branch not taken", "{$v} {$old[0]} {$@a[0]}", "-100 10 20");
+
+		old := Reset();
+		none : String;
+		text := Take((none ?? @a[0]++->ToString())->ToInt(), Replace())->ToString();
+		Check("default of ??", "{$text} {$old[0]} {$@a[0]}", "1000 11 20");
+
+		old := Reset();
+		ok := Take((v = v & @a[0]++ = 10) ? 1 : 0, Replace()) = 100;
+		Check("second operand of &", "{$ok} {$old[0]} {$@a[0]}", "true 11 20");
+
+		old := Reset();
+		ok := Take((v <> v | @a[0]-- = 10) ? 1 : 0, Replace()) = 100;
+		Check("second operand of |", "{$ok} {$old[0]} {$@a[0]}", "true 9 20");
+
+		# conditions: the update is made at the test
+		old := Reset();
+		seen := "";
+		if(Take(@a[0]++, Replace()) = 1000) {
+			seen := "{$old[0]} {$@a[0]}";
+		};
+		Check("if condition", seen, "11 20");
+
+		old := Reset();
+		n := 0;
+		while(Take(@a[0]++, Replace()) = 1000 & n < 1) {
+			n += 1;
+		};
+		# the second test read, and updated, the array the first test's Replace put there
+		Check("while condition", "{$n} {$old[0]} {$@a[0]}", "1 11 20");
+
+		# a local the statement itself assigns
+		a := [10, 0];
+		kept := a;
+		a := Grow(a[0]++);
+		Check("local assigned by the statement", "{$kept[0]} {$a[0]}", "11 110");
+
+		# a class variable
+		@@s := [10];
+		olds := @@s;
+		v := Take(@@s[0]++, ReplaceStatic());
+		Check("class variable", "{$v} {$olds[0]} {$@@s[0]}", "1000 11 20");
+
+		# before the element: read and written at once, nothing lies between
+		old := Reset();
+		v := Take(++@a[0], Replace());
+		Check("++ before", "{$v} {$old[0]} {$@a[0]}", "1100 11 20");
+
+		# a subscript that replaces the array: the subscripts come first, then the array
+		old := Reset();
+		v := @a[Replace()];
+		Check("read, subscript replaces", "{$v} {$old[0]} {$@a[0]}", "20 10 20");
+
+		old := Reset();
+		@a[Replace()] := 5;
+		Check("write, subscript replaces", "{$old[0]} {$@a[0]}", "10 5");
+
+		old := Reset();
+		@a[Replace()] += 1;
+		Check("+=, subscript replaces", "{$old[0]} {$@a[0]}", "10 21");
+
+		old := Reset();
+		v := @a[Replace()]++;
+		Check("++ after, subscript replaces", "{$v} {$old[0]} {$@a[0]}", "20 10 21");
+
+		old := Reset();
+		v := ++@a[Replace()];
+		Check("++ before, subscript replaces", "{$v} {$old[0]} {$@a[0]}", "21 10 21");
+
+		# a row of a jagged array, replaced after the read
+		oldrow := ResetRows();
+		v := Take(@rows[0][0]++, ReplaceRow());
+		Check("row, read first", "{$v} {$oldrow[0]} {$@rows[0][0]}", "1000 11 20");
+
+		oldrow := ResetRows();
+		v := Take(ReplaceRow(), @rows[0][0]++);
+		Check("row, replaced first", "{$v} {$oldrow[0]} {$@rows[0][0]}", "20 10 21");
+
+		oldrow := ResetRows();
+		v := Take(@rows[First()][First()]--, ReplaceRow());
+		Check("row, subscripts are calls", "{$v} {$oldrow[0]} {$@rows[0][0]} {$@log}", "1000 9 20 FFW");
+
+		# the last subscript replaces the row: the row was taken before it ran
+		oldrow := ResetRows();
+		v := @rows[First()][ReplaceRow()];
+		Check("row read", "{$v} {$oldrow[0]} {$@rows[0][0]} {$@log}", "10 10 20 FW");
+
+		oldrow := ResetRows();
+		@rows[First()][ReplaceRow()] := 5;
+		Check("row write", "{$oldrow[0]} {$@rows[0][0]} {$@log}", "5 20 FW");
+
+		oldrow := ResetRows();
+		@rows[First()][ReplaceRow()] += 1;
+		Check("row +=", "{$oldrow[0]} {$@rows[0][0]} {$@log}", "11 20 FW");
+
+		oldrow := ResetRows();
+		@rows[First()][ReplaceRow()]++;
+		Check("row ++ statement", "{$oldrow[0]} {$@rows[0][0]} {$@log}", "11 20 FW");
+
+		oldrow := ResetRows();
+		v := ++@rows[First()][ReplaceRow()];
+		Check("row ++ before", "{$v} {$oldrow[0]} {$@rows[0][0]} {$@log}", "11 11 20 FW");
+
+		oldrow := ResetRows();
+		v := @rows[First()][ReplaceRow()]++;
+		Check("row ++ after", "{$v} {$oldrow[0]} {$@rows[0][0]} {$@log}", "10 11 20 FW");
+
+		oldrow := ResetRows();
+		v := --@rows[First()][ReplaceRow()] + @rows[0][0];
+		# the right operand is read first: the row as it was, 10
+		Check("row -- before, beside a read", "{$v} {$oldrow[0]} {$@rows[0][0]}", "19 9 20");
+
+		# the first subscript replaces the row: it runs before the row is taken
+		oldrow := ResetRows();
+		v := @rows[ReplaceRow()][First()]++;
+		Check("first subscript replaces", "{$v} {$oldrow[0]} {$@rows[0][0]} {$@log}", "20 10 21 WF");
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} element update(s) went to another array than the one read"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: an element that is read and written is one element of one array"->PrintLine();
+	}
+}
