@@ -78,26 +78,31 @@ class Base:
                             "--out", self.baseline], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def check(self, log, baseline, want_pass):
+    def check(self, log, baseline, want_pass, needle):
+        """The wrapper must record the verdict AND the judge's own text (in the log it appends it to)
+        must name why: an empty result or a harness that died proves nothing."""
         if baseline:
             self.make_baseline()
         res = self.run_wrapper(self.fmt(log))
         self.assertIn("regression=PASS" if want_pass else "regression=FAIL", res, res)
+        with open(os.path.join(self.out, "log"), encoding="utf-8", errors="replace") as f:
+            judged = f.read()
+        self.assertIn(needle, judged + res, "judge text missing: " + judged + res)
 
     def test_pass_without_baseline(self):
-        self.check(PASS_LOG, False, True)
+        self.check(PASS_LOG, False, True, "PASS")
 
     def test_pass_with_baseline(self):
-        self.check(PASS_LOG, True, True)
+        self.check(PASS_LOG, True, True, "PASS")
 
     def test_all_skipped_fails_without_baseline(self):
-        self.check(ALL_SKIP_LOG, False, False)
+        self.check(ALL_SKIP_LOG, False, False, "no case passed")
 
     def test_all_skipped_fails_with_baseline(self):
-        self.check(ALL_SKIP_LOG, True, False)
+        self.check(ALL_SKIP_LOG, True, False, "FAIL")
 
     def test_missing_test_fails_with_baseline(self):
-        self.check(MISSING_LOG, True, False)
+        self.check(MISSING_LOG, True, False, "beta is in the baseline and missing")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("python3") and sys.platform != "win32",
@@ -129,7 +134,14 @@ class ShWrapper(Base, unittest.TestCase):
             'record() { echo "$1=$2" >> "$BODY"; }\n'
             'cd "%(work)s"\n%(fn)s\nregression regression "default"\n'
         ) % dict(root=self.root, plat=self.PLATFORM, out=self.out, body=body, base=self.baseline, work=work, fn=fn)
-        r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+        self.assertIn("regression() {", fn)
+        self.assertTrue(fn.rstrip().endswith("}"), "the extracted function lost its closing brace")
+        hp = os.path.join(self.out, "harness.sh")
+        with open(hp, "w", newline=chr(10)) as f:
+            f.write(harness)
+        syntax = subprocess.run(["bash", "-n", hp], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, "harness does not parse: " + syntax.stderr)
+        r = subprocess.run(["bash", hp], capture_output=True, text=True)
         self.assertNotIn("unbound variable", r.stderr + r.stdout)
         with open(body) as f:
             return f.read() or ("(no result recorded) " + r.stdout + r.stderr)
