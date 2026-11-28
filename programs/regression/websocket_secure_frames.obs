@@ -168,6 +168,31 @@ class SecureScriptedServer {
 		client->ReadByte();
 	}
 
+	# Waits for the client's Ping (PingSocket) and answers it late: messages first, then the Pong
+	# (mode 0), or then a Close with no Pong (mode 1), or then nothing but the end of the
+	# connection (mode 2). The client must still be handed every message that came before, in order.
+	method : MessagesBeforePong(client : TCPSecureSocket, mode : Int) ~ Nil {
+		ping := Byte->New[6];
+		ReadN(client, ping, 6);
+		WriteFrame(client, 1, "first"->ToByteArray());
+		WriteFrame(client, 1, "second"->ToByteArray());
+		if(mode = 0) {
+			WriteFrame(client, 10, Byte->New[0]);
+			WriteFrame(client, 1, "third"->ToByteArray());
+			# hold the connection until the client has read them all
+			client->ReadByte();
+		}
+		else if(mode = 1) {
+			close := Byte->New[5];
+			close[0] := 0x03;
+			close[1] := 0xE9;
+			close[2] := 'b';
+			close[3] := 'y';
+			close[4] := 'e';
+			WriteFrame(client, 8, close);
+		};
+	}
+
 	# Waits for the client's Ping (PingSocket), sends a Ping of its own first and only then
 	# the Pong, and reads the Pong the client owes for the server's Ping.
 	method : PingBeforePong(client : TCPSecureSocket) ~ Nil {
@@ -300,6 +325,21 @@ class SecureScriptedServer {
 			else if(path->Equals("/ping-before-pong")) {
 				client->WriteString("{$ok}\r\n");
 				PingBeforePong(client);
+			}
+			else if(path->Equals("/text-before-pong")) {
+				client->WriteString("{$ok}
+");
+				MessagesBeforePong(client, 0);
+			}
+			else if(path->Equals("/close-before-pong")) {
+				client->WriteString("{$ok}
+");
+				MessagesBeforePong(client, 1);
+			}
+			else if(path->Equals("/eof-before-pong")) {
+				client->WriteString("{$ok}
+");
+				MessagesBeforePong(client, 2);
 			}
 			else if(path->Equals("/echo")) {
 				client->WriteString("{$ok}\r\n");
@@ -446,6 +486,71 @@ class WebSocketSecureFramesTest {
 		};
 
 		ws->CloseSocket();
+	}
+
+	# PingSocket while messages are in flight: they are kept, in order, for the reads that follow
+	function : MessagesBeforePong() ~ Nil {
+		ws := Open("/text-before-pong");
+		if(<>ws->Connect()) {
+			Fail("/text-before-pong: the handshake was refused");
+			return;
+		};
+		if(<>ws->PingSocket()) {
+			Fail("/text-before-pong: PingSocket did not see its Pong behind two messages");
+		};
+		expected := ["first", "second", "third"];
+		each(i : expected) {
+			got := ws->ReadSocketText();
+			if(got = Nil) {
+				Fail("/text-before-pong: expected '{$expected[i]}', read nothing");
+			}
+			else if(<>got->Equals(expected[i])) {
+				Fail("/text-before-pong: expected '{$expected[i]}', read '{$got}'");
+			};
+		};
+		ws->CloseSocket();
+
+		# a Close ends the wait: no Pong, the messages before it are still read, then the status is kept
+		ws := Open("/close-before-pong");
+		if(<>ws->Connect()) {
+			Fail("/close-before-pong: the handshake was refused");
+			return;
+		};
+		if(ws->PingSocket()) {
+			Fail("/close-before-pong: PingSocket reported a Pong the server never sent");
+		};
+		first := ws->ReadSocketText();
+		second := ws->ReadSocketText();
+		if(first = Nil | second = Nil) {
+			Fail("/close-before-pong: the messages before the Close were lost");
+		}
+		else if(<>first->Equals("first") | <>second->Equals("second")) {
+			Fail("/close-before-pong: the messages before the Close came back wrong");
+		};
+		if(ws->ReadSocketText() <> Nil) {
+			Fail("/close-before-pong: a read after the Close returned a message");
+		};
+		if(ws->GetStatusCode() <> 1001) {
+			code := ws->GetStatusCode();
+			Fail("/close-before-pong: the Close status was lost, got {$code}");
+		};
+
+		# the connection ends with no Pong: false, and the messages are still there
+		ws := Open("/eof-before-pong");
+		if(<>ws->Connect()) {
+			Fail("/eof-before-pong: the handshake was refused");
+			return;
+		};
+		if(ws->PingSocket()) {
+			Fail("/eof-before-pong: PingSocket reported a Pong the server never sent");
+		};
+		first := ws->ReadSocketText();
+		if(first = Nil) {
+			Fail("/eof-before-pong: the message before the end was lost");
+		}
+		else if(<>first->Equals("first")) {
+			Fail("/eof-before-pong: the message before the end came back wrong");
+		};
 	}
 
 	# PingSocket when the server sends a Ping of its own before the Pong
@@ -596,6 +701,7 @@ class WebSocketSecureFramesTest {
 		PingsThenData("/two-pings-125");
 		PingsThenData("/pings-around-pong");
 		PingBeforePong();
+		MessagesBeforePong();
 
 		# a correct server still connects after all of the above, and the server stops
 		Accepted("/quit");

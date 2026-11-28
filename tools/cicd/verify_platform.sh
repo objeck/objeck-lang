@@ -204,8 +204,10 @@ regression() {   # key label [env assignments...]
 	local rc=$?
 	cat "$tmp" >> "$LOG"
 	local verdict vrc
+	# --baseline is passed only when this platform has a baseline checked in: a named file that is missing is an error
+	local base_args=(); [ -f "$BASELINE" ] && base_args=(--baseline "$BASELINE")
 	verdict=$(python3 "$ROOT/tools/cicd/gate_manifest.py" judge --log "$tmp" --exit-code "$rc" --platform "$PLATFORM" \
-	          --mode "$mode" --out "$MANIFEST" --baseline "$BASELINE" --reviewed-additions "$REVIEWED" 2>&1)
+	          --mode "$mode" --out "$MANIFEST" "${base_args[@]}" --reviewed-additions "$REVIEWED" 2>&1)
 	vrc=$?
 	echo "$verdict" >> "$LOG"
 	if [ $vrc -eq 0 ]; then

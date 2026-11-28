@@ -1594,6 +1594,11 @@ if(client->Connect()) {
 		# web socket support
 		@socket : TCPSecureSocket;
 		@header : Byte[];
+		# application frames read while PingSocket waited for its Pong, handed out first by the next read
+		@pending : Vector<WebSocketPending>;
+		@pong_seen : Bool;
+		@waiting_pong : Bool;
+		@peer_closed : Bool;
 		@url : Web.HTTP.Url;
 
 		@status_code : Int;
@@ -1790,6 +1795,10 @@ if(client->Connect()) {
 					if(@status_msg = Nil) {
 						@socket := socket;
 						@header := Byte->New[2];
+						@pending := Vector->New()<WebSocketPending>;
+						@pong_seen := false;
+						@waiting_pong := false;
+						@peer_closed := false;
 						return true;
 					};
 
@@ -2059,7 +2068,22 @@ if(client->Connect()) {
 			return true;
 		}
 
+		# The next message: one that PingSocket read while it waited for its Pong comes first, in the order it arrived
 		method : ReadFrame() ~ Byte[] {
+			if(@pending <> Nil & @pending->Size() > 0) {
+				return @pending->Remove(0)->Get();
+			};
+
+			# the Close was read, and its status kept, while PingSocket waited: nothing follows it
+			if(@peer_closed) {
+				return Nil;
+			};
+
+			return ReadWire();
+		}
+
+		# Reads the next message off the wire. A Pong is not a message: it is noted in @pong_seen.
+		method : ReadWire() ~ Byte[] {
 			if(@socket <> Nil) {
 				# read header
 				if(<>ReadExact(2, @header)) {
@@ -2077,8 +2101,17 @@ if(client->Connect()) {
 				# header fell through to the cases below, nothing was returned, and the
 				# next read began inside that Ping's payload.
 				while(opcode = 0x89 | opcode = 0x8a) {
+					if(opcode = 0x8a) {
+						@pong_seen := true;
+					};
+
 					if(<>ReadControlPayload(opcode = 0x89)) {
 						return Nil;
+					};
+
+					# PingSocket is waiting for this Pong, not for the message after it
+					if(opcode = 0x8a & @waiting_pong) {
+						return Byte->New[0];
 					};
 
 					# read header
@@ -2182,6 +2215,7 @@ if(client->Connect()) {
 								@status_msg := "";
 							};
 							@socket->Close();
+							@peer_closed := true;
 
 							return Nil;
 						};
@@ -2405,52 +2439,29 @@ if(client->Connect()) {
 				frame[5] := Int->Random(255);
 				@socket->WriteBuffer(frame);
 
-				# read header
-				if(<>ReadExact(2, @header)) {
-					return false;
-				};
-				opcode := (@header[0] and 0xff)->As(Byte);
-				# System.IO.Console->Print("read - opt+len: ")->PrintLine(@header->ToHexString());
-
-				# the server may send Pings of its own before it answers this one: each
-				# is answered here, as ReadFrame does, and the Pong is the frame after them
-				while(opcode = 0x89) {
-					if(<>ReadControlPayload(true)) {
-						return false;
-					};
-					if(<>ReadExact(2, @header)) {
-						return false;
-					};
-					opcode := (@header[0] and 0xff)->As(Byte);
-				};
-
-				payload_length : Int := @header[1];
-				# masked by the server, see ReadFrame
-				if((payload_length and 0x80) <> 0) {
-					@status_msg := "WebSocket frame refused: masked by the server";
-					@socket->Close();
-					return false;
-				};
-				# the Pong is a control frame, at most 125 bytes
-				if(opcode = 0x8a & payload_length > 125) {
-					@status_msg := "WebSocket frame refused: a control frame longer than 125 bytes";
-					@socket->Close();
-					return false;
-				};
-				buffer := Byte->New[payload_length];
-				if(payload_length > 0) {
-					if(<>ReadExact(payload_length, buffer)) {
-						return false;
+				# Wait for the Pong. A message the server sent before it is kept, in order, for the
+				# next read: it was read and thrown away, and the next read could not find it again.
+				# A Ping of the server's own is answered on the way, and a Close ends the wait.
+				@pong_seen := false;
+				@waiting_pong := true;
+				alive := true;
+				while(alive & <>@pong_seen) {
+					if(@peer_closed) {
+						alive := false;
+					}
+					else {
+						message := ReadWire();
+						if(message = Nil) {
+							alive := false;
+						}
+						else if(<>@pong_seen) {
+							@pending->AddBack(WebSocketPending->New(message));
+						};
 					};
 				};
+				@waiting_pong := false;
 
-				if(@is_debug){
-					System.IO.Console->Print("pong - payload: ")->PrintLine(buffer->ToHexString());
-				};
-
-				if(opcode = 0x8a) {
-					return true;
-				};
+				return alive;
 			};
 
 			return false;

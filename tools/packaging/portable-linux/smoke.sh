@@ -135,7 +135,13 @@ step "5. native libraries"
 for lib in crypto diags ml onnx; do
   f="$OBJECK/lib/native/libobjk_$lib.so"
   [ -f "$f" ] || { bad "libobjk_$lib.so is not in the tree"; continue; }
-  missing=$(LD_LIBRARY_PATH="$OBJECK/lib/native" ldd "$f" 2>&1 | grep "not found")
+  # ldd's own status is the verdict on whether the file could be inspected: "not a dynamic
+  # executable" (a text file in place of the library) has no "not found" in it
+  if ! deps=$(LD_LIBRARY_PATH="$OBJECK/lib/native" ldd "$f" 2>&1); then
+    bad "libobjk_$lib.so could not be inspected by ldd: $(echo "$deps" | tr -s ' \t\n' ' ')"
+    continue
+  fi
+  missing=$(echo "$deps" | grep "not found")
   if [ -n "$missing" ]; then
     bad "libobjk_$lib.so must be self-contained but cannot resolve: $(echo "$missing" | tr -s ' \t\n' ' ')"
   else
@@ -145,8 +151,12 @@ done
 for lib in odbc lame sdl opencv; do
   f="$OBJECK/lib/native/libobjk_$lib.so"
   [ -f "$f" ] || { bad "libobjk_$lib.so is not in the tree"; continue; }
-  missing=$(ldd "$f" 2>&1 | grep "not found" | sed 's/ =>.*//' | tr -s ' \t\n' ' ')
-  version=$(ldd "$f" 2>&1 | grep "version .* not found")
+  if ! deps=$(ldd "$f" 2>&1); then
+    bad "libobjk_$lib.so could not be inspected by ldd: $(echo "$deps" | tr -s ' \t\n' ' ')"
+    continue
+  fi
+  missing=$(echo "$deps" | grep "not found" | sed 's/ =>.*//' | tr -s ' \t\n' ' ')
+  version=$(echo "$deps" | grep "version .* not found")
   [ -z "$version" ] || bad "libobjk_$lib.so needs a newer system library: $version"
   echo "  libobjk_$lib.so (optional) waits on system libraries:${missing:- none, it would load}"
 done
