@@ -8035,8 +8035,27 @@ static inline bool IsByteOrderMark(wchar_t c)
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
 
+//
+// An endpoint is counted, as the TLS and DTLS contexts are (SocketCtxUse). Close()
+// on one thread is how a program stops a thread that is reading the socket, and
+// it used to close the socket and delete the endpoint at once, while the reader
+// was still inside its receive holding the pointer. On Linux a close does not end
+// a blocked recvfrom: the reader stayed in it, and when a datagram arrived for the
+// port, which the call kept bound, it stored the sender in the freed endpoint
+// (udp_close_under_read.obs; AddressSanitizer: heap-use-after-free, a write of 128
+// bytes, UdpReceive against SockUdpClose). A trap now holds a use of the endpoint
+// for as long as it is inside (UdpUse), Close() takes the endpoint out of the
+// object and ends the calls in flight (UdpEndWaits), and the endpoint is freed by
+// whoever lets go of it last (UdpRelease). 'users' is guarded by
+// udp_endpoint_lock; 'sock' and 'closed' are written under it and read without
+// it by the calls in flight, so they are atomic.
+//
 struct UdpEndpoint {
-  SOCKET sock;
+  std::atomic<SOCKET> sock;
+  // the traps inside the endpoint, and the Close() that is ending it
+  int users = 0;
+  // Close() has taken it out of its object: a call in flight fails
+  std::atomic<bool> closed{false};
   bool client;
   // a server's last sender, the address a write goes to
   struct sockaddr_storage peer;
@@ -8400,7 +8419,7 @@ static UdpEndpoint* UdpBind(const std::string& host, int port, SocketError& erro
 // while the current one has been refused, a server to its last sender. The
 // number of bytes sent, or -1 with the reason in error.
 //
-static int UdpSend(UdpEndpoint* ep, const char* buffer, int len, int& error)
+static int UdpSendDatagram(UdpEndpoint* ep, const char* buffer, int len, int& error)
 {
   error = 0;
   if(!ep->client) {
@@ -8442,14 +8461,14 @@ static int UdpSend(UdpEndpoint* ep, const char* buffer, int len, int& error)
 // becomes its peer). A client's refusal moves it on to its next address, for
 // the calls that follow; this one fails with it.
 //
-static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
+static int UdpReceiveDatagram(UdpEndpoint* ep, char* buffer, int len, int& error)
 {
   error = 0;
   if(ep->client) {
     const int read = static_cast<int>(recv(ep->sock, buffer, len, 0));
     if(read < 0) {
       error = Refused(CurrentSocketError());
-      if(IsRefusal(error)) {
+      if(IsRefusal(error) && !ep->closed) {
         SocketError advance;
         advance = { 0, false };
         UdpAdvance(ep, advance);
@@ -8464,17 +8483,163 @@ static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
   if(read < 0) {
     error = CurrentSocketError();
   }
-  else {
+  else if(!ep->closed) {
     ep->peer = sender;
     ep->peer_len = sender_len;
   }
   return read;
 }
 
-static void UdpClose(UdpEndpoint* ep)
+// "the socket is not open": what a call that Close() ended reports
+#ifdef _WIN32
+static const int UDP_CLOSED_ERROR = WSAENOTSOCK;
+#else
+static const int UDP_CLOSED_ERROR = EBADF;
+#endif
+
+// guards every endpoint's 'users', and the two words of a UDP socket object that name its endpoint
+static std::mutex udp_endpoint_lock;
+
+// A new endpoint goes into its socket object (New, Bind), or nullptr leaves the object as it is.
+static void UdpInstall(size_t* instance, UdpEndpoint* ep)
 {
-  UdpCloseHandle(ep->sock);
-  delete ep;
+  if(ep) {
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    instance[0] = (size_t)ep->sock.load();
+    instance[1] = (size_t)ep;
+  }
+}
+
+// Lets go of an endpoint. The last to do so after Close() closes its socket, unless ending the calls
+// in flight already had to (UdpEndWaits), and frees it.
+static void UdpRelease(UdpEndpoint* ep)
+{
+  bool last;
+  {
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    last = --ep->users == 0 && ep->closed;
+  }
+  if(last) {
+    const SOCKET sock = ep->sock;
+    if(UdpValid(sock)) {
+      UdpCloseHandle(sock);
+    }
+    delete ep;
+  }
+}
+
+// A UDP socket's endpoint for as long as a trap uses it, or nullptr when the socket has none: New or
+// Bind failed, or Close() has run. Taken before the trap parks, while the object can be read. An open
+// socket is one with an endpoint: the traps once tested the handle instead, three ways -- non-zero,
+// above -1, above 0 -- and a socket whose New failed kept handle 0, so some reads and writes went to
+// handle 0: stdin on POSIX.
+class UdpUse {
+  UdpEndpoint* ep;
+
+ public:
+  explicit UdpUse(const size_t* instance) : ep(nullptr) {
+    if(instance) {
+      std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+      ep = (UdpEndpoint*)instance[1];
+      if(ep) {
+        ++ep->users;
+      }
+    }
+  }
+
+  ~UdpUse() {
+    if(ep) {
+      UdpRelease(ep);
+    }
+  }
+
+  UdpUse(const UdpUse&) = delete;
+  UdpUse& operator=(const UdpUse&) = delete;
+
+  UdpEndpoint* Get() const { return ep; }
+};
+
+// A receive or a send that Close() ended, or that ran into it, fails as a call on a socket that is
+// not open, whatever the system call answered: on Linux a receive that a shutdown ends returns 0.
+static inline int UdpEnded(const UdpEndpoint* ep, int result, int& error)
+{
+  if(ep->closed) {
+    error = UDP_CLOSED_ERROR;
+    return -1;
+  }
+  return result;
+}
+
+// the two calls the traps make: a datagram sent or received, unless Close() ended the call
+static int UdpSend(UdpEndpoint* ep, const char* buffer, int len, int& error)
+{
+  return UdpEnded(ep, UdpSendDatagram(ep, buffer, len, error), error);
+}
+
+static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
+{
+  return UdpEnded(ep, UdpReceiveDatagram(ep, buffer, len, error), error);
+}
+
+// Ends the calls other threads have in flight on an endpoint that Close() has taken out of its
+// object. What does that differs by system. On Linux closing a descriptor does not end a receive
+// blocked on it, and shutting the socket down does, connected or not (for one that is not connected
+// the shutdown itself answers ENOTCONN, and still wakes the reader); the descriptor then stays the
+// endpoint's until its last user lets go, so its number cannot be given to another socket under a
+// call that is still using it. Elsewhere it is the close that ends them: shutting a UDP socket down
+// ends nothing on Windows, nor on macOS for a socket that is not connected. There the socket is
+// closed now, as it always was, and the endpoint is told so that it is not closed again when it is
+// freed; a call that read the handle just before this and has not used it yet makes its call on a
+// closed handle, as before (the window docs/FEATURES.md describes for plain sockets).
+static void UdpEndWaits(UdpEndpoint* ep)
+{
+#ifdef __linux__
+  shutdown(ep->sock, SHUT_RDWR);
+#else
+#ifndef _WIN32
+  if(ep->client) {
+    // connected: a shutdown ends its calls, and the descriptor stays (see above)
+    shutdown(ep->sock, SHUT_RDWR);
+    return;
+  }
+#endif
+  const SOCKET sock = ep->sock.exchange((SOCKET)-1);
+  if(UdpValid(sock)) {
+    UdpCloseHandle(sock);
+  }
+#endif
+}
+
+// Close(): the object lets go of its endpoint, which is ended. With no other thread inside it this
+// is the close and the free it always was.
+static void UdpClose(size_t* instance)
+{
+  UdpEndpoint* ep;
+  bool alone = true;
+  {
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    ep = (UdpEndpoint*)instance[1];
+    // Forgotten once closed. The handle and the freed address were left in
+    // place, so a second Close() deleted the address again (heap corruption),
+    // and a read or write after Close() used a handle the system may have
+    // given to something else.
+    instance[0] = 0;
+    instance[1] = 0;
+    if(ep) {
+      ep->closed = true;
+      alone = ep->users == 0;
+      // this Close() is a user until it has ended the others' calls
+      ++ep->users;
+    }
+  }
+  if(!ep) {
+    return;
+  }
+
+  if(!alone) {
+    UdpEndWaits(ep);
+  }
+  UdpRelease(ep);
 }
 
 // the handshake is done (ssl.state is private from mbedTLS 3)
@@ -8726,10 +8891,7 @@ bool TrapProcessor::SockUdpCreate(StackProgram* program, size_t* inst, size_t*& 
     instance = (size_t*)PopInt(op_stack, stack_pos);
 
     socket_last_error = error;
-    if(ep) {
-      instance[0] = (size_t)ep->sock;
-      instance[1] = (size_t)ep;
-    }
+    UdpInstall(instance, ep);
   }
   else if(instance) {
     // no address
@@ -8737,17 +8899,6 @@ bool TrapProcessor::SockUdpCreate(StackProgram* program, size_t* inst, size_t*& 
   }
 
   return true;
-}
-
-//
-// An open UDP socket: one that New or Bind opened, which set its endpoint too,
-// and that Close has not closed. The traps tested the handle instead, three
-// ways -- non-zero, above -1, above 0 -- and a socket whose New failed kept
-// handle 0, so some reads and writes went to handle 0: stdin on POSIX.
-//
-static bool UdpSocketOpen(const size_t* instance)
-{
-  return instance && instance[1];
 }
 
 //
@@ -8781,14 +8932,13 @@ bool TrapProcessor::SockUdpBind(StackProgram* program, size_t* inst, size_t*& op
 
     socket_last_error = error;
     if(ep) {
-      inst[0] = (size_t)ep->sock;
-      inst[1] = (size_t)ep;
       // @port: the port bound, which for a port of 0 the system chose
       const int bound_port = BoundPort(ep->sock);
       if(bound_port > 0) {
         inst[2] = bound_port;
       }
     }
+    UdpInstall(inst, ep);
   }
 
   return true;
@@ -8800,15 +8950,8 @@ bool TrapProcessor::SockUdpClose(StackProgram* program, size_t* inst, size_t*& o
   // interpreter's operand stack, it stayed there for the life of the thread
   // and kept the socket alive (#1457).
   PopInt(op_stack, stack_pos);
-  if(UdpSocketOpen(inst)) {
-    UdpEndpoint* ep = (UdpEndpoint*)inst[1];
-    // Forgotten once closed. The handle and the freed address were left in
-    // place, so a second Close() deleted the address again (heap corruption),
-    // and a read or write after Close() used a handle the system may have
-    // given to something else.
-    inst[0] = 0;
-    inst[1] = 0;
-    UdpClose(ep);
+  if(inst) {
+    UdpClose(inst);
   }
 
   return true;
@@ -8826,8 +8969,9 @@ bool TrapProcessor::SockUdpClose(StackProgram* program, size_t* inst, size_t*& o
 //
 bool TrapProcessor::SockUdpInByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(UdpSocketOpen(instance)) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(ep) {
     char value = '\0';
     int error;
     MemoryManager::BeginBlocking();
@@ -8850,8 +8994,9 @@ bool TrapProcessor::SockUdpInByteAry(StackProgram* program, size_t* inst, size_t
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && UdpSocketOpen(instance) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     char* temp = new char[num > 0 ? num : 1];
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
@@ -8880,8 +9025,9 @@ bool TrapProcessor::SockUdpInCharAry(StackProgram* program, size_t* inst, size_t
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && UdpSocketOpen(instance) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     char* byte_buffer = new char[num * 2 + 1];
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
@@ -8932,8 +9078,9 @@ bool TrapProcessor::SockUdpOutCharAry(StackProgram* program, size_t* inst, size_
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && UdpSocketOpen(instance) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     // The characters from 'offset', at most 'num' of them, up to the first zero. This converted the whole
     // array as a C string: offset and num were checked and then ignored, so WriteBuffer(2, 3, chars) sent
     // every character. A write of the whole array (offset 0, num = its size) sends what it always did.
@@ -8957,8 +9104,9 @@ bool TrapProcessor::SockUdpOutCharAry(StackProgram* program, size_t* inst, size_
 bool TrapProcessor::SockUdpOutByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
   char value = (char)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(UdpSocketOpen(instance)) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(ep) {
     int error;
     MemoryManager::BeginBlocking();
     const int sent = UdpSend(ep, &value, 1, error);
@@ -8980,8 +9128,9 @@ bool TrapProcessor::SockUdpOutByteAry(StackProgram* program, size_t* inst, size_
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && UdpSocketOpen(instance) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     // staged in a C buffer: the GC array can move while this thread is parked
     char* temp = new char[num > 0 ? num : 1];
     memcpy(temp, (const char*)(array + 3) + offset, num);
@@ -9005,8 +9154,9 @@ bool TrapProcessor::SockUdpOutByteAry(StackProgram* program, size_t* inst, size_
 bool TrapProcessor::SockUdpInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && UdpSocketOpen(instance)) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep) {
     char buffer[MID_BUFFER_MAX] = {0};
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
@@ -9034,8 +9184,9 @@ bool TrapProcessor::SockUdpInString(StackProgram* program, size_t* inst, size_t*
 bool TrapProcessor::SockUdpOutString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && UdpSocketOpen(instance)) {
-    UdpEndpoint* ep = (UdpEndpoint*)instance[1];
+  UdpUse use(instance);
+  UdpEndpoint* ep = use.Get();
+  if(array && ep) {
 #ifdef _DEBUG
     std::wcout << L"# udp write std::string: instance=" << instance << L"(" << (size_t)instance << L")" << L"; array=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif

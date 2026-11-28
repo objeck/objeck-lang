@@ -1,0 +1,322 @@
+#~
+# Closing a UDP socket ends a read another thread has in flight, and frees nothing under it
+#
+# Close() from one thread is how a program stops a thread that is reading a socket. For a
+# UDPSocketServer or a UDPSocket it closed the socket and freed the VM's record of it at once,
+# while the reader was still inside its receive with a pointer to that record. On Linux closing
+# a descriptor does not end a receive blocked on it: the reader stayed where it was (a second
+# after Close() it had not returned), the call kept the port bound, and when a datagram arrived
+# for the port the reader took it and stored its sender in the freed record (AddressSanitizer:
+# heap-use-after-free, a write of 128 bytes, UdpReceive against SockUdpClose). On Windows and
+# macOS the close itself ended the read, which then failed without touching the record.
+#
+# The record is now counted: a read or a write holds it while it is inside, Close() takes it
+# out of the socket object and ends the calls in flight (by shutting the socket down on Linux,
+# which does end them; by closing it elsewhere), and whoever lets go last frees it.
+#
+# Checks, on every platform:
+#   1. a server's ReadBuffer, blocked, returns within a second of Close() and reports failure;
+#      a datagram sent to the port afterwards is not read by anyone;
+#   2. the same for a server's ReadLine, which returns an empty line;
+#   3. the same for a client's ReadBuffer (a connected socket);
+#   4. Close() twice, and from two threads at once, and reads and writes after it, fail quietly;
+#   5. Close() against a thread that is writing in a loop: the writer ends, on a failed write;
+#   6. forty quick rounds of 1 with no settling time, so that Close() also lands while the
+#      reader is on its way into the read or has not started it.
+~#
+
+use System.Concurrency, System.IO.Net;
+
+class ServerReader from Thread {
+	@server : UDPSocketServer;
+	@line_read : Bool;
+	@bytes : Byte[];
+	@read : Int;
+	@line : String;
+	@finished : Bool;
+
+	New(server : UDPSocketServer, line_read : Bool) {
+		Parent("udp-server-reader");
+		@server := server;
+		@line_read := line_read;
+		@bytes := Byte->New[64];
+		@read := -2;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		if(@line_read) {
+			@line := @server->ReadLine();
+		}
+		else {
+			@read := @server->ReadBuffer(0, @bytes->Size(), @bytes);
+		};
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetRead() ~ Int { return @read; }
+	method : public : GetLine() ~ String { return @line; }
+}
+
+class ClientReader from Thread {
+	@client : UDPSocket;
+	@bytes : Byte[];
+	@read : Int;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-client-reader");
+		@client := client;
+		@bytes := Byte->New[64];
+		@read := -2;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@read := @client->ReadBuffer(0, @bytes->Size(), @bytes);
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetRead() ~ Int { return @read; }
+}
+
+class ClientWriter from Thread {
+	@client : UDPSocket;
+	@sent : Int;
+	@failed : Bool;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-client-writer");
+		@client := client;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		bytes := "datagram"->ToByteArray();
+		# ends at the first write that fails, which is the one Close() ends or the one after it
+		while(<>@failed & @sent < 50000000) {
+			if(@client->WriteBuffer(bytes) < 0) {
+				@failed := true;
+			}
+			else {
+				@sent += 1;
+			};
+		};
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : HasFailed() ~ Bool { return @failed; }
+	method : public : GetSent() ~ Int { return @sent; }
+}
+
+class Closer from Thread {
+	@server : UDPSocketServer;
+	@finished : Bool;
+
+	New(server : UDPSocketServer) {
+		Parent("udp-closer");
+		@server := server;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@server->Close();
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+}
+
+class UdpCloseUnderRead {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"ok   {$what}"->PrintLine();
+		}
+		else {
+			"FAIL {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# true when the thread has finished within 'limit' milliseconds
+	function : Ended(thread : ServerReader, limit : Int) ~ Bool {
+		for(waited := 0; <>thread->IsFinished() & waited < limit; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		return thread->IsFinished();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		ServerBuffer();
+		ServerLine();
+		ClientBuffer();
+		ClosedTwice();
+		WriteLoop();
+		QuickRounds();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	# 1. a server's blocked ReadBuffer
+	function : ServerBuffer() ~ Nil {
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		port := server->GetPort();
+		Check("server buffer: bound", server->IsBound() & port > 0);
+
+		reader := ServerReader->New(server, false);
+		reader->Execute(Nil);
+		# long enough for the reader to be inside its receive
+		Thread->Sleep(200);
+		Check("server buffer: the read is waiting", <>reader->IsFinished());
+		server->Close();
+		ended := Ended(reader, 1000);
+		Check("server buffer: the read returns within a second of Close()", ended);
+		if(<>ended) {
+			# the old behaviour on Linux; the datagram below would then be written into freed memory
+			"FAIL: a UDP server read did not end when its socket was closed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reader->Join();
+		Check("server buffer: the read reports failure", reader->GetRead() < 0);
+		Check("server buffer: the socket is not bound after Close()", <>server->IsBound());
+
+		# nobody is left to read this (the port may belong to nobody now: the send may fail)
+		late := UDPSocket->New("127.0.0.1", port);
+		late->WriteString("late");
+		Thread->Sleep(50);
+		late->Close();
+		Check("server buffer: a datagram after Close() changes nothing", reader->GetRead() < 0);
+	}
+
+	# 2. a server's blocked ReadLine
+	function : ServerLine() ~ Nil {
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		reader := ServerReader->New(server, true);
+		reader->Execute(Nil);
+		Thread->Sleep(200);
+		server->Close();
+		ended := Ended(reader, 1000);
+		Check("server line: the read returns within a second of Close()", ended);
+		if(<>ended) {
+			"FAIL: a UDP server line read did not end when its socket was closed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reader->Join();
+		line := reader->GetLine();
+		Check("server line: the line is empty", line <> Nil & line->Size() = 0);
+	}
+
+	# 3. a client's blocked ReadBuffer: a connected socket, whose peer is there and says nothing
+	function : ClientBuffer() ~ Nil {
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		client := UDPSocket->New("127.0.0.1", server->GetPort());
+		reader := ClientReader->New(client);
+		reader->Execute(Nil);
+		Thread->Sleep(200);
+		Check("client buffer: the read is waiting", <>reader->IsFinished());
+		client->Close();
+		for(waited := 0; <>reader->IsFinished() & waited < 1000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		Check("client buffer: the read returns within a second of Close()", reader->IsFinished());
+		if(<>reader->IsFinished()) {
+			"FAIL: a UDP client read did not end when its socket was closed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reader->Join();
+		Check("client buffer: the read reports failure", reader->GetRead() < 0);
+		server->Close();
+	}
+
+	# 4. Close() twice, from two threads at once, and calls after it
+	function : ClosedTwice() ~ Nil {
+		bytes := Byte->New[16];
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		server->Close();
+		server->Close();
+		Check("closed twice: a read after Close() fails at once", server->ReadBuffer(0, bytes->Size(), bytes) < 0);
+		Check("closed twice: a write after Close() fails", server->WriteBuffer(bytes) < 0);
+		Check("closed twice: a line read after Close() is empty", server->ReadLine()->Size() = 0);
+
+		done := true;
+		each(round : 50) {
+			shared := UDPSocketServer->New("127.0.0.1", 0);
+			reader := ServerReader->New(shared, false);
+			reader->Execute(Nil);
+			first := Closer->New(shared);
+			second := Closer->New(shared);
+			first->Execute(Nil);
+			second->Execute(Nil);
+			shared->Close();
+			first->Join();
+			second->Join();
+			if(<>Ended(reader, 1000)) {
+				done := false;
+				"FAIL: round {$round}: a read did not end under three Close() calls"->PrintLine();
+				Runtime->Exit(1);
+			};
+			reader->Join();
+		};
+		Check("closed twice: 50 rounds of three Close() calls at once under a read", done);
+	}
+
+	# 5. Close() against a write loop
+	function : WriteLoop() ~ Nil {
+		ended := true;
+		failed := true;
+		each(round : 20) {
+			server := UDPSocketServer->New("127.0.0.1", 0);
+			client := UDPSocket->New("127.0.0.1", server->GetPort());
+			writer := ClientWriter->New(client);
+			writer->Execute(Nil);
+			Thread->Sleep(10);
+			client->Close();
+			for(waited := 0; <>writer->IsFinished() & waited < 1000; waited += 5;) {
+				Thread->Sleep(5);
+			};
+			if(<>writer->IsFinished()) {
+				"FAIL: round {$round}: a write loop did not end when its socket was closed"->PrintLine();
+				Runtime->Exit(1);
+			};
+			writer->Join();
+			if(<>writer->HasFailed()) {
+				failed := false;
+			};
+			server->Close();
+		};
+		Check("write loop: 20 writers end within a second of Close()", ended);
+		Check("write loop: each ends on a write that failed", failed);
+	}
+
+	# 6. Close() with no settling time: before, during and after the reader's way into its read
+	function : QuickRounds() ~ Nil {
+		ok := true;
+		each(round : 40) {
+			server := UDPSocketServer->New("127.0.0.1", 0);
+			reader := ServerReader->New(server, false);
+			reader->Execute(Nil);
+			if(round % 4 = 1) {
+				Thread->Sleep(1);
+			}
+			else if(round % 4 = 2) {
+				Thread->Sleep(5);
+			};
+			server->Close();
+			if(<>Ended(reader, 1000)) {
+				"FAIL: round {$round}: a read did not end when its socket was closed"->PrintLine();
+				Runtime->Exit(1);
+			};
+			reader->Join();
+			if(reader->GetRead() >= 0) {
+				ok := false;
+			};
+		};
+		Check("quick rounds: 40 reads end and report failure", ok);
+	}
+}
