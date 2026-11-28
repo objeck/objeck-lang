@@ -9,7 +9,7 @@ operating system around the VM -- as the playground does with Docker.
 
 This page says what the loader and interpreter check today, what they do not,
 what the web playground relies on, and what is planned. Every statement about
-the code cites the file and line it was read from (master, 2026-10-31); line
+the code cites the file and line it was read from (master, 2026-10-31; the sections on the verification pass and its measurements were updated through 2026-11-28); line
 numbers drift, so the function names are given as well.
 
 Reporting a vulnerability is covered in [SECURITY.md](../SECURITY.md).

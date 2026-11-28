@@ -81,6 +81,7 @@
      </tbody>
     </table>
     <div class="note">All tables below come from a <strong>single unified Docker run</strong> (<code>perf-results/docker/Dockerfile</code>) on the box above, so the single-language and cross-language numbers are directly comparable. Note Docker's virtualized backend runs Objeck's <strong>interpreter</strong>-bound benchmarks ~30–50% slower than a native (bare-metal/WSL2) build, while JIT/<code>native</code> code is nearly unaffected — so the interpreter rows here are conservative.</div>
+    <div class="note"><strong>Not re-measured on v2026.11.4.</strong> Every table on this page is from the v2026.11.3 run above (the committed copy is <code>perf-results/runs/2026-11-22/</code>). The JIT, optimizer and compiler changes in v2026.11.4 (see the CHANGELOG, Performance) were each measured against their parent commit, with the figures given there, and the unified Docker run has not been repeated since. Treat these tables as the v2026.11.3 baseline.</div>
     <h3 id="measurement-conditions-and-limits">Measurement conditions and limits</h3>
     <p><strong>Reproduce.</strong></p>
 <pre class="cmd">docker build -t objeck-bench -f perf-results/docker/Dockerfile .      # from the repository root

@@ -198,5 +198,26 @@ line: it used to be thrown away whatever it was, so a peer that sent `abc`, CR, 
 line read as `yz`. The HTTP clients read status and header lines this way. (`FileReader->ReadLine` is a
 different reader: a line there ends at a line feed, and a carriage return before it is dropped.)
 
+## Behavior changes to check in existing programs
+
+- **A postfix update in a loop condition** (`while(i-- > 0)`, and the `for` and `do { } while` forms) takes effect right after the test, before the branch, every time the condition is tested, as in C and Java. The test still uses the value from before the update. Check loops that have `i++` or `i--` in the condition. [FEATURES.md](../FEATURES.md) says when `i++` changes `i` in every other place.
+- **`{$` inside `{$ ... }` is a compile error.** An interpolation ends at its first `}` and cannot hold another; before, the text before the second `{$` was kept twice. Compute the inner string into a local first.
+- **Reads into a `Char[]`** (`Console->ReadBuffer`, `File`, `Pipe`, sockets, TLS, DTLS and UDP) honor the offset and store whole characters; a read returns how many characters it stored.
+- **`SymbolicLink->Location()` returns a `String`**, as the VM always did; it was declared `Bool`.
+- **The WebSocket clients refuse a bad handshake**: a reply must be status 101 with `Upgrade: websocket`, `Connection: Upgrade` and the right `Sec-WebSocket-Accept`.
+- **A trap-bodied library method called on `Nil`** (`Serializer->Write`, `Timer->Start`, `DllProxy->Unload`, a `select` on a `Nil` string and about thirty more) is the ordinary `Nil` runtime error, which `try` and `?->` recover from, instead of a crash. `File->GetFullName`, `TCPSocket->Resolve` and `Runtime->CommandOutput` return `Nil` for a `Nil` argument.
+- **Files made by an earlier build of 2026.11.4 are refused**: recompile programs and rebuild libraries (a library's magic is now `0xffbc`). A file from any released version was already refused.
+- **An array literal nested more than 8 deep** (an array has at most 8 dimensions) is refused by `obr` with the reason, and an expression that needs more than 1,000 words of operand stack is an error from `obc` at its line.
+
+## Known limits
+
+- A crafted `.obe` can still reach native code: the loader's checks narrow what a changed program file can do and do not make `obr` a sandbox. [Security model](../SECURITY_MODEL.md).
+- A method that holds a `try` region is not JIT-compiled; it runs in the interpreter ([design](../TRY_IN_JIT_DESIGN.md)).
+- An MCP HTTP server with sessions off (`McpService->SetSessions(false)`) never cancels a call: `notifications/cancelled` is answered `202` and ignored, because nothing reliable names the client. Cancellation is keyed by the session, which is on by default.
+- `McpMain(args : String[])` is the entry `obr --mcp` starts only as a function that returns `Nil`, in a program that has a tagged function (or a file with `use API.MCP` that spells a server's entry); anywhere else it is an ordinary method name.
+- When `Main` returns, the VM waits up to two seconds for threads that are still running before it exits.
+- A `Thread` that is started and then neither joined nor started again keeps its native thread until the program exits, although it has ended: its stack on Linux and macOS (two memory mappings a thread, against 65,530 a process on Linux), its handle on Windows. Join the threads you start, or start one `Thread` object again for each job, which from this release lets go of the earlier run ([Threading](../FEATURES.md#threading-with-mutexes)).
+- `Close()` on a `TCPSocket` from one thread while another thread is just entering a read on it: if the program opens a new connection before that read reaches the system, the read can take the new connection's bytes, because the system may reuse the closed socket's number. Wait for the reader to return before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have the window ([Sockets](../FEATURES.md#sockets)).
+
 The other items (HTTP timeouts, thread-fault isolation, AES-256-GCM, ONNX on the GPU, gradient boosting,
 forecasting) are in the [CHANGELOG](../../CHANGELOG.md) and the [AI guide](../AI.md).

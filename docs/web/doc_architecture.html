@@ -507,7 +507,7 @@
     </ul>
     <hr class="section-end">
     <h2 id="5-library-ecosystem">5. Library Ecosystem</h2>
-    <p>56 library sources providing comprehensive functionality.</p>
+    <p>64 compiled libraries (<code>.obl</code>) providing comprehensive functionality.</p>
 <pre class="mermaid">mindmap
     root((Objeck Libraries
     56))
@@ -850,7 +850,7 @@
     <p><strong>The 10 GB ceiling is the constraint that matters.</strong> Actions caches are capped per repository, and past the cap GitHub evicts the oldest entries -- which is how a release build lost its dependency caches and gained about forty minutes. The families that grow without bound are the ones whose key embeds something that changes: CodeQL writes a ~460 MB TRAP cache per analysed <em>commit</em>, and the dependency caches re-key whenever their input hash moves. A superseded entry can never be hit again, because the key names it.</p>
     <p>A <code>prune-caches</code> job in <code>codeql.yml</code> therefore keeps only the newest few of each family, taking <code>&lt;prefix&gt;:&lt;keep&gt;</code> pairs -- currently <code>codeql-trap:3 macOS-brew-downloads:2 Linux-x64-apt:2 Linux-arm64-apt:2</code>. It keeps several rather than one because these actions restore by key <em>prefix</em>, so a recent entry still warm-starts a new run; pruning to exactly one would trade the ceiling problem for a slower build.</p>
     <h3 id="regression-test-suite">Regression Test Suite</h3>
-    <p>812 tests under <code>programs/regression/</code> when this was last edited (the generated <code>TESTS.md</code> is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
+    <p>1,266 tests under <code>programs/regression/</code> when this was last edited (the generated <code>TESTS.md</code> is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
 <pre class="mermaid">mindmap
     root((Regression Tests
     812 total))
@@ -1192,7 +1192,7 @@ finally {                           <span class="t-com"># runs on every way out,
     <hr class="section-end">
     <h2 id="summary">Summary</h2>
     <p>This architecture demonstrates a modern, multi-platform language implementation with:</p>
-    <p>✅ <strong>Multi-tiered Execution:</strong> Interpreter → call counting → JIT compilation ✅ <strong>Platform-Specific JIT:</strong> Optimized ARM64 and x64 code generation ✅ <strong>Efficient Memory Management:</strong> O(1) lookups, generational GC ✅ <strong>Structured Errors:</strong> <code>try</code>/<code>on</code>/<code>finally</code> over typed <code>Error</code> objects, plus <code>?-&gt;</code> recovery ✅ <strong>Rich Library Ecosystem:</strong> 56 library sources including AI/ML, web servers ✅ <strong>Modern Development Tools:</strong> REPL, debugger, LSP support ✅ <strong>Automated CI/CD:</strong> Multi-platform testing with caching ✅ <strong>Cross-Platform:</strong> Linux x64/ARM64, macOS ARM64 (Apple silicon), Windows x64/ARM64 ✅ <strong>Full Unicode:</strong> Emoji and supplementary plane characters on all platforms including Windows console</p>
+    <p>✅ <strong>Multi-tiered Execution:</strong> Interpreter → call counting → JIT compilation ✅ <strong>Platform-Specific JIT:</strong> Optimized ARM64 and x64 code generation ✅ <strong>Efficient Memory Management:</strong> O(1) lookups, generational GC ✅ <strong>Structured Errors:</strong> <code>try</code>/<code>on</code>/<code>finally</code> over typed <code>Error</code> objects, plus <code>?-&gt;</code> recovery ✅ <strong>Rich Library Ecosystem:</strong> 64 compiled libraries including AI/ML, web servers ✅ <strong>Modern Development Tools:</strong> REPL, debugger, LSP support ✅ <strong>Automated CI/CD:</strong> Multi-platform testing with caching ✅ <strong>Cross-Platform:</strong> Linux x64/ARM64, macOS ARM64 (Apple silicon), Windows x64/ARM64 ✅ <strong>Full Unicode:</strong> Emoji and supplementary plane characters on all platforms including Windows console</p>
     <p><strong>For More Information:</strong></p>
     <ul>
      <li><a href="https://github.com/objeck/objeck-lang/blob/master/core/readme.md" target="_blank" rel="noopener">Core Implementation README</a></li>
