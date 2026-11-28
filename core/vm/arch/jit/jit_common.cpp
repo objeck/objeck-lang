@@ -1280,7 +1280,7 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(-1);
     }
     Runtime::StackInterpreter::TakeThreadFault(fault_key, (size_t)status == Runtime::StackInterpreter::THREAD_FAULT_EXIT);
-#ifdef __linux__
+#ifdef OBJECK_VM_THREAD_STACKS
     // the stack the VM allocated for it (ProcessAsyncMethodCall)
     Runtime::ThreadStacks::Release(vm_thread);
 #endif

@@ -86,12 +86,16 @@ class IntermediateEmitter {
   // '?:', the default of '??', ..), which run only if 'flag_id', a hidden local
   // set on that path, says the operand was evaluated (DeferConditionalOperand).
   //
-  // The subscripts of an indexed target that is read and written, kept in hidden
-  // Int locals so that each is evaluated once: 'groups[0]' holds those of the
-  // variable's first '[..]', 'groups[k + 1]' those of its k-th chained one
-  // (BeginIndexCapture).
+  // The element of an indexed target that is read and written, evaluated once
+  // (BeginIndexCapture): 'temps' are hidden Int locals that hold the subscripts
+  // of its last '[..]', and 'array_temp' a hidden array local that holds the
+  // array they index -- the row, for a jagged element -- or -1 when the array
+  // is the variable itself, read again.
   struct IndexCapture {
-    std::map<size_t, std::vector<long>> groups;
+    std::vector<long> temps;
+    long array_temp = -1;
+    bool keeps_array = false;
+    bool is_resolved = false;
   };
   struct PostUpdate {
     OperationAssignment* update = nullptr;
@@ -132,9 +136,11 @@ class IntermediateEmitter {
   bool IsRepeatableIndex(Expression* expression);
   bool BeginIndexCapture(Variable* variable, bool is_deferred);
   void EndIndexCapture(Variable* variable);
-  void EmitTargetIndices(Variable* variable, ExpressionList* indices, size_t group);
-  void CaptureTargetIndices(Variable* variable, ExpressionList* indices, size_t group);
-  void CaptureIndicesInOrder(Variable* variable);
+  std::vector<long> free_array_temps;
+  long NewArrayTemp();
+  void EmitArrayVariable(Variable* variable, MemoryContext mem_context);
+  void ResolveCapturedTarget(Variable* variable, MemoryContext mem_context);
+  void EmitCapturedElement(Variable* variable, MemoryContext mem_context, bool is_load);
   instructions::InstructionType ElementInstruction(frontend::Type* type, bool is_load);
   long NewHiddenLocal(instructions::ParamType kind, const std::wstring &label);
   // the value of a '?->' chain (EmitTryIntrinsic)

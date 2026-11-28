@@ -199,7 +199,10 @@ class SecureScriptedServer {
 	# The client must be handed every message that came before, in order.
 	method : MessagesBeforePong(client : TCPSecureSocket, mode : Int) ~ Nil {
 		head := Int->New[2];
-		ping := ReadFrame(client, head);
+		ping : Byte[];
+		if(mode <> 13 & mode <> 19) {
+			ping := ReadFrame(client, head);
+		};
 		if(mode <= 2) {
 			WriteFrame(client, 1, "first"->ToByteArray());
 			WriteFrame(client, 1, "second"->ToByteArray());
@@ -294,6 +297,53 @@ class SecureScriptedServer {
 			huge[0] := 0x82;
 			huge[1] := 127;
 			huge[6] := 0x02;
+			client->WriteBuffer(huge);
+			client->ReadByte();
+		}
+		else if(mode = 13) {
+			# never reads; its own Ping reaches the client just before a 1 s deadline
+			Thread->Sleep(850);
+			WriteFrame(client, 9, Filled(4, 0x66));
+			Thread->Sleep(2500);
+		}
+		else if(mode = 19) {
+			# never reads at all
+			Thread->Sleep(2500);
+		}
+		else if(mode >= 14 & mode <= 18) {
+			# a one-byte message, then the header of a message whose length is chosen at the arithmetic boundaries
+			WriteFrame(client, 1, "x"->ToByteArray());
+			huge := Byte->New[10];
+			huge[0] := 0x82;
+			huge[1] := 127;
+			if(mode = 14) {
+				# the largest length that is not negative
+				huge[2] := 0x7f;
+				for(i := 3; i < 10; i += 1;) {
+					huge[i] := 0xff;
+				};
+			}
+			else if(mode = 15) {
+				# all bits set: negative as a signed length
+				for(i := 2; i < 10; i += 1;) {
+					huge[i] := 0xff;
+				};
+			}
+			else if(mode = 16) {
+				# MAX_BYTES - 1, which fits behind the one queued byte exactly
+				huge[7] := 0x7f;
+				huge[8] := 0xff;
+				huge[9] := 0xff;
+			}
+			else if(mode = 17) {
+				# MAX_BYTES: one byte too many behind the queued one
+				huge[7] := 0x80;
+			}
+			else {
+				# MAX_BYTES + 1
+				huge[7] := 0x80;
+				huge[9] := 0x01;
+			};
 			client->WriteBuffer(huge);
 			client->ReadByte();
 		}
@@ -500,6 +550,34 @@ class SecureScriptedServer {
 				client->WriteString("{$ok}\r\n");
 				MessagesBeforePong(client, 12);
 			}
+			else if(path->Equals("/backpressure")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 13);
+			}
+			else if(path->Equals("/stalled")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 19);
+			}
+			else if(path->Equals("/bound-7fff")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 14);
+			}
+			else if(path->Equals("/bound-ffff")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 15);
+			}
+			else if(path->Equals("/bound-fits")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 16);
+			}
+			else if(path->Equals("/bound-max")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 17);
+			}
+			else if(path->Equals("/bound-max-plus-1")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 18);
+			}
 			else if(path->Equals("/echo")) {
 				client->WriteString("{$ok}\r\n");
 				head := Int->New[1];
@@ -514,6 +592,19 @@ class SecureScriptedServer {
 		};
 
 		@server->Close();
+	}
+}
+
+# writes a large message on the connection, after a pause, so that the connection's send buffer fills
+class FillerThread from System.Concurrency.Thread {
+	New() {
+		Parent();
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		System.Concurrency.Thread->Sleep(300);
+		big := Byte->New[67108864];
+		arg->As(SecureWebSocket)->WriteSocket(big);
 	}
 }
 
@@ -871,6 +962,98 @@ class WebSocketSecureFramesTest {
 		ws->CloseSocket();
 	}
 
+	# An over-budget header at the arithmetic boundaries, behind one queued byte: refused at once (1009), the queued
+	# byte is read, the status stands, and a Ping after it writes nothing. A length that fits is waited for, not refused.
+	function : PingBounds() ~ Nil {
+		paths := ["/bound-7fff", "/bound-ffff", "/bound-max", "/bound-max-plus-1", "/bound-fits"];
+		each(i : paths) {
+			path := paths[i];
+			ws := Open(path);
+			if(<>ws->Connect()) {
+				Fail("{$path}: the handshake was refused");
+				return;
+			};
+			ws->SetPingTimeout(700);
+			timer := System.Time.Timer->New(true);
+			if(ws->PingSocket()) {
+				Fail("{$path}: PingSocket reported a Pong the server never sent");
+			};
+			seconds := timer->GetElapsedTime();
+			code := ws->GetStatusCode();
+			if(path->Equals("/bound-fits")) {
+				message := ws->GetStatusMessage();
+				if(code = 1009 | message = Nil | <>message->Has("ping timed out")) {
+					Fail("/bound-fits: a length that fits was refused or ended wrongly (status {$code}, '{$message}')");
+				};
+			}
+			else {
+				if(code <> 1009) {
+					Fail("{$path}: the status is {$code}, expected 1009");
+				};
+				if(seconds > 0.6) {
+					Fail("{$path}: the refusal took {$seconds} s, it should be at the header");
+				};
+			};
+			ExpectText(ws, path, "x");
+			ExpectNothing(ws, path);
+			if(ws->GetStatusCode() <> code) {
+				Fail("{$path}: the status changed after the queue was drained");
+			};
+			timer := System.Time.Timer->New(true);
+			if(ws->PingSocket()) {
+				Fail("{$path}: a Ping on a failed connection reported a Pong");
+			};
+			if(timer->GetElapsedTime() > 0.3) {
+				Fail("{$path}: a Ping on a failed connection did not return at once");
+			};
+		};
+	}
+
+	# A peer that never reads: the write of a reply in the wait gets what is left of the time, not the whole
+	# timeout again, and a write that does not complete ends the wait
+	function : PingBackpressure() ~ Nil {
+		# the peer's own Ping arrives at 850 ms of a 1 s wait, while the send buffer is full
+		ws := Open("/backpressure");
+		if(<>ws->Connect()) {
+			Fail("/backpressure: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(1000);
+		filler := FillerThread->New();
+		filler->Execute(ws);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/backpressure: PingSocket reported a Pong the server never sent");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 1.5) {
+			Fail("/backpressure: PingSocket took {$seconds} s with a 1 s timeout while the reply write was blocked");
+		};
+		ws->CloseSocket();
+		filler->Join();
+
+		# the send buffer is already full when the Ping is written: prompt false
+		ws := Open("/stalled");
+		if(<>ws->Connect()) {
+			Fail("/stalled: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(600);
+		filler := FillerThread->New();
+		filler->Execute(ws);
+		System.Concurrency.Thread->Sleep(1200);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/stalled: PingSocket reported a Pong the server never sent");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 1.5) {
+			Fail("/stalled: PingSocket took {$seconds} s with a 600 ms timeout and a full send buffer");
+		};
+		ws->CloseSocket();
+		filler->Join();
+	}
+
 	# PingSocket called over and over without a read keeps only so much: at the frame limit the next call
 	# fails the connection (1009), and everything kept is read in order first
 	function : PingQueueLimits() ~ Nil {
@@ -1082,6 +1265,8 @@ class WebSocketSecureFramesTest {
 		MessagesBeforePong();
 		PingTimeouts();
 		PingGuards();
+		PingBounds();
+		PingBackpressure();
 		PingQueueLimits();
 
 		# a correct server still connects after all of the above, and the server stops

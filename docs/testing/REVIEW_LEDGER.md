@@ -1,6 +1,6 @@
 # Independent review ledger (release v2026.11.4)
 
-This page records what a second AI reviewer, OpenAI Codex, found when it read Objeck's release candidate in numbered rounds, and what happened to each report. It is built from the review briefs, the v2026.11.4 [CHANGELOG](../../CHANGELOG.md), pull request bodies and commit messages, and every row of [review_ledger.csv](review_ledger.csv) cites a pull request. Where the repository does not record a number, the cell says so; nothing here is estimated. The overview is [How Objeck is tested](../TESTING.md#5-independent-review-ledger); the stories behind eight of the rows are in [CASE_STUDIES.md](CASE_STUDIES.md).
+This page records what a second AI reviewer, OpenAI Codex, found when it read Objeck's release candidate in numbered rounds, and what happened to each report. It is built from the review briefs, the v2026.11.4 [CHANGELOG](../../CHANGELOG.md), pull request bodies and commit messages, and every confirmed row of [review_ledger.csv](review_ledger.csv) cites the pull request that carries its fix. A `fix_pr` is blank by design for a refuted report (nothing changed), a documented limit (nothing fixed) and a `pending` row (reported, not yet reproduced or fixed). The status counts below are generated from the CSV by [summarize_ledger.py](summarize_ledger.py), so they cannot drift from it. Where the repository does not record a number, the cell says so; nothing here is estimated. The overview is [How Objeck is tested](../TESTING.md#5-independent-review-ledger); the stories behind eight of the rows are in [CASE_STUDIES.md](CASE_STUDIES.md).
 
 ## How a round runs
 
@@ -19,8 +19,23 @@ The fixed prompts are in the briefs for each round (`codex_round1` to `codex_rou
 | 1 | `15a6fe58e1` | the stable code merged since v2026.11.3: launcher and loader, JIT, parser, MCP, agents, provider libraries, natives | 7 | about 44 (the round-2 brief's figure); not itemised by ID | all of those, per the brief; 24 are counted explicitly in commit messages and the CHANGELOG | not recorded | not recorded | all, per the brief | [round 1 notes](#round-1) |
 | 2 | `c4cfb088ab` | the release candidate: new syntax, compiler analysis, verifier, JIT, natives, MCP and agents, libraries, CI | 8 | 58 IDs seen (R2-S1-1 to R2-S8-8) | 57 | 1 (R2-S8-3) | 0 recorded | 57; 70 commits carry an `R2-S` ID | `review_ledger.csv`, commits `94fab795fa` and the batch pull requests #1888 to #1891 |
 | 3, first pass | not recorded in the repository | the round-2 fixes, one slice (A to G) per area | 7 | 47 IDs have a fix commit (R3-A-1 to R3-G-9); R3-C-2 and R3-C-3 have none and their outcome is not recorded | 47 | not recorded | not recorded | 47; 50 commits carry an `R3-` ID | `review_ledger.csv`, pull requests #1893, #1894, #1896, #1898, #1901 |
-| 3, second pass | `dc6a63375f` | the same fixes as they stood at the first frozen candidate | 7 (A to G; the 11 findings come from slices A, B, D, E, F and G) | 11 (A-1, B-1, D-1, D-2, E-1, E-2, E-3, F-1, F-2, G-1, G-2) | 11 | 0 | 1 (E-1) | 6 merged (A-1, B-1 in #1910; F-1, F-2, G-1, G-2 in #1908) and 4 in an open pull request (D-1, D-2, E-2, E-3 in #1912) | PR bodies #1908, #1910, #1912 |
+| 3, second pass | `dc6a63375f` | the same fixes as they stood at the first frozen candidate | 7 (A to G; the 11 findings come from slices A, B, D, E, F and G) | 11 (A-1, B-1, D-1, D-2, E-1, E-2, E-3, F-1, F-2, G-1, G-2) | 11 | 0 | 1 (E-1) | 10, all merged (A-1, B-1 in #1910; F-1, F-2, G-1, G-2 in #1908; D-1, D-2, E-2, E-3 in #1912) | PR bodies #1908, #1910, #1912 |
 | 4 | `cf80c37b2e` for the second look; the first look of slices 3 and 4 was against the merged round-3 fixes | the round-3 fixes | 4 | 35 (first look: 6 in slice 3, 8 in slice 4; later: 4 in slice 1, 4 in slice 2, 6 in slice 3, 7 in slice 4) | 14 | 0 | 0 | 14 merged (#1913, #1914); 21 pending | PR bodies #1913, #1914; the 21 later findings are described in the CSV |
+| 5, third look | `f17ef0098c` | the round-4 fixes: libraries (slice 3) and tooling and docs (slice 4); slices 1 and 2 come later | 2 so far | 9 (3 in slice 3, 6 in slice 4) | 0 so far | 0 | 0 | 0 | the CSV (notes carry the reviewer's severity) |
+
+**Status of every row of the CSV** (generated; the round and pass labels are the CSV's: round 4 pass 1 is the first look at slices 3 and 4 plus the first reports of slices 1 and 2, pass 2 is the later second look at slices 3 and 4; round 5 pass 3 is the third look, pinned at `f17ef0098c`):
+
+<!-- ledger-summary:status:begin -->
+| Round | Rows | Confirmed | Refuted | Documented limit | Pending | Fix merged | Fix open |
+|---|---|---|---|---|---|---|---|
+| 2 | 58 | 57 | 1 | 0 | 0 | 57 | 0 |
+| 3, pass 1 | 47 | 47 | 0 | 0 | 0 | 47 | 0 |
+| 3, pass 2 | 11 | 10 | 0 | 1 | 0 | 10 | 0 |
+| 4, pass 1 | 22 | 14 | 0 | 0 | 8 | 14 | 0 |
+| 4, pass 2 | 13 | 0 | 0 | 0 | 13 | 0 | 0 |
+| 5, pass 3 | 9 | 0 | 0 | 0 | 9 | 0 | 0 |
+| **all** | **160** | **128** | **1** | **1** | **30** | **128** | **0** |
+<!-- ledger-summary:status:end -->
 
 Reading the table:
 
@@ -79,23 +94,27 @@ Reviews only the round-3 fixes, in four slices (parser and compiler; VM threads,
 
 Counted from `review_ledger.csv`, classified by the author from each fix's commit text. "gate" means a check or script that could pass without proving what it claimed; "test-gap" a test that did not pin what it claimed; "docs" a statement in the documentation that did not match the repository.
 
-| Kind | Round 2 | Round 3, first | Round 3, second | Round 4 |
-|---|---|---|---|---|
-| wrong result (including a valid program refused or miscompiled) | 35 | 23 | 5 | 2 |
-| race | 5 | 7 | 2 | 0 |
-| hang or wait that does not end | 3 | 2 | 1 | 1 |
-| leak (memory, threads, handles, unbounded queue) | 2 | 3 | 1 | 1 |
-| crash | 2 | 0 | 0 | 0 |
-| gate (a check that could pass vacuously or accept the wrong thing) | 5 | 11 | 2 | 3 |
-| test-gap | 0 | 0 | 0 | 3 |
-| docs | 0 | 0 | 0 | 4 |
-| other | 5 | 1 | 0 | 0 |
-| **total confirmed** | **57** | **47** | **11** (one is a limit) | **14** |
+<!-- ledger-summary:kinds:begin -->
+| Kind of confirmed finding | 2 | 3, pass 1 | 3, pass 2 | 4, pass 1 | 4, pass 2 | 5, pass 3 | all |
+|---|---|---|---|---|---|---|---|
+| wrong-result | 35 | 23 | 5 | 2 | 0 | 0 | 65 |
+| race | 5 | 7 | 1 | 0 | 0 | 0 | 13 |
+| hang | 3 | 2 | 1 | 1 | 0 | 0 | 7 |
+| leak | 2 | 3 | 1 | 1 | 0 | 0 | 7 |
+| crash | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
+| gate | 5 | 11 | 2 | 3 | 0 | 0 | 21 |
+| test-gap | 0 | 0 | 0 | 3 | 0 | 0 | 3 |
+| docs | 0 | 0 | 0 | 4 | 0 | 0 | 4 |
+| other | 5 | 1 | 0 | 0 | 0 | 0 | 6 |
+| **confirmed** | **57** | **47** | **10** | **14** | **0** | **0** | **128** |
+<!-- ledger-summary:kinds:end -->
+
+The table counts confirmed rows only; pending rows are not classified as findings until reproduced.
 
 Three observations, each with the caveat that the slices differ between rounds and the numbers are small:
 
-- **Most reports are wrong results, not crashes.** Of the 130 itemised rows (58 + 47 + 11 + 14), 65 are a wrong result (compiler lowering, a library returning the wrong answer, a valid program refused), against 2 crashes. Crashes were found largely by other means (fuzzers, sanitizers, the platform gates); see [MECHANISMS.md](MECHANISMS.md).
-- **The reviewer's attention moved from the product to the checks.** Gates, test-gaps and documentation are 5 of 57 items in round 2 and 10 of 14 in round 4. This is what the round-3 and round-4 prompts asked for (a check that can only pass is a finding), so it shows what was looked at as much as what was there.
+- **Most reports are wrong results, not crashes.** Wrong results (compiler lowering, a library returning the wrong answer, a valid program refused) are the largest kind in the table, and crashes the smallest. Crashes were found largely by other means (fuzzers, sanitizers, the platform gates); see [MECHANISMS.md](MECHANISMS.md).
+- **The reviewer's attention moved from the product to the checks.** Gates, test-gaps and documentation are a small share of round 2 and most of the first look of round 4 (see the table). This is what the round-3 and round-4 prompts asked for (a check that can only pass is a finding), so it shows what was looked at as much as what was there.
 - **Fixes need review too.** The round-4 findings against #1908 include four defects in the code that pull request added (R4-S3-1 to 4: any Pong accepted, no timeout, an unbounded queue, a sibling path of F-1), and the bash 3.2 failure (R4-S4-1) was introduced by the fix for G-1, in commit `6d83d03a3b`. A fix is another change, and its author has the same blind spot as the original.
 
 ## What the ledger does not say
@@ -103,5 +122,5 @@ Three observations, each with the caveat that the slices differ between rounds a
 - It does not say how many defects the reviewer missed. There is no measured recall; see [open questions](../TESTING.md#9-open-research-questions).
 - It does not say whether a different model, or the same model, would have found the same items. The Claude author agents and Codex may share failure modes through training data and conventions.
 - It does not compare the cost of a confirmed finding. Tokens, wall-clock time and maintainer time are not tracked per finding, so no cost figure is given.
-- Reviewer severity and confidence were reported to the controller but are not stored in the repository; the `kind` column is not the reviewer's ranking.
+- Reviewer severity and confidence are stored only in the `note` of the later round-4 and round-5 rows; the `kind` column is the author's classification, not the reviewer's ranking.
 - A report that was dismissed without a commit is absent.

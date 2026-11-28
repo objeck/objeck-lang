@@ -434,7 +434,7 @@ public:
 
   static bool Close(HANDLE pipe) {
     // the handle's value may be handed out again: the next stream to have it starts clean
-    DeferredLineFeed::Take((size_t)pipe);
+    DeferredLineFeed::Closing((size_t)pipe);
     if(CloseHandle(pipe)) {
       return false;
     }
@@ -481,20 +481,25 @@ public:
   // is an LF. When nothing is here yet the line read does not wait for it -- the writer may be
   // waiting for the answer to the line -- and the next read drops the LF if one comes first
   // (DeferredLineFeed in common.h).
-  static void EndLineAtReturn(HANDLE pipe) {
+  //
+  // True when nothing is here yet. Remembering the stream is then the caller's to do, where it can
+  // tell whether the stream is still open (DeferredLineFeed::SetIf): this used to do it, by the
+  // handle alone, and so for a handle another thread had closed while this one looked.
+  static bool EndLineAtReturn(HANDLE pipe) {
     char next = 0;
     DWORD peeked = 0;
     if(!PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
       // the pipe has ended: nothing follows the line
-      return;
+      return false;
     }
     if(peeked == 0) {
-      DeferredLineFeed::Set((size_t)pipe);
+      return true;
     }
-    else if(next == '\n') {
+    if(next == '\n') {
       DWORD read = 0;
       Transfer(pipe, true, &next, 1, read);
     }
+    return false;
   }
 
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character: see
@@ -549,7 +554,10 @@ public:
   //
   // Kept as it was: a write that holds no line end at all is still a line by itself. A program
   // written for this platform alone may send its lines that way.
-  static std::string ReadString(HANDLE pipe) {
+  //
+  // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn).
+  static std::string ReadString(HANDLE pipe, bool& ended_at_return) {
+    ended_at_return = false;
     std::string line;
     char buffer[MID_BUFFER_MAX];
     while(line.size() < MID_BUFFER_MAX - 1) {
@@ -579,7 +587,7 @@ public:
             continue;
           }
           if(buffer[0] == '\r') {
-            EndLineAtReturn(pipe);
+            ended_at_return = EndLineAtReturn(pipe);
             break;
           }
           if(buffer[0] == '\n' || buffer[0] == '\0') {
@@ -618,7 +626,7 @@ public:
       }
       if(end == '\r' && !more_follows) {
         // the CR was the last byte here: an LF may still come
-        EndLineAtReturn(pipe);
+        ended_at_return = EndLineAtReturn(pipe);
       }
       break;
     }
@@ -784,7 +792,10 @@ class IPSocket {
   // next byte is already here it is looked at (MSG_PEEK) and taken if it is an LF. When nothing
   // is here yet the line read does not wait for it -- the peer may be waiting for the answer to
   // the line -- and the next read of the socket drops the LF if one comes first.
-  static void EndLineAtReturn(SOCKET sock) {
+  //
+  // True when nothing is here yet; remembering the socket is then the caller's to do (see
+  // Pipe::EndLineAtReturn).
+  static bool EndLineAtReturn(SOCKET sock) {
     fd_set read_set;
     FD_ZERO(&read_set);
     FD_SET(sock, &read_set);
@@ -793,8 +804,7 @@ class IPSocket {
     now.tv_usec = 0;
     const int ready = select(0, &read_set, nullptr, nullptr, &now);
     if(ready == 0) {
-      DeferredLineFeed::Set((size_t)sock);
-      return;
+      return true;
     }
 
     // readable, so this does not wait (a socket that was closed or reset answers at once)
@@ -802,6 +812,7 @@ class IPSocket {
     if(ready > 0 && recv(sock, &next, 1, 2 /* MSG_PEEK */) == 1 && next == '\n') {
       recv(sock, &next, 1, 0);
     }
+    return false;
   }
 
   // The socket's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
@@ -863,7 +874,7 @@ class IPSocket {
     //
     // The handle's value may be handed out again: the next socket to have it starts clean
     // (DeferredLineFeed in common.h).
-    DeferredLineFeed::Take((size_t)sock);
+    DeferredLineFeed::Closing((size_t)sock);
     shutdown(sock, 1 /* SD_SEND; winsock2.h is not in this header's include set */);
     closesocket(sock);
   }
