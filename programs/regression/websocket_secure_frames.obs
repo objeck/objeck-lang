@@ -727,7 +727,8 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 3.0) {
-			Fail("/unsolicited-pong: PingSocket took {$seconds} s to give up on a 400 ms timeout");
+			"  PingSocket took {$seconds} s"->ErrorLine();
+			Fail("/unsolicited-pong: PingSocket did not give up on its 400 ms timeout in time");
 		};
 		ExpectText(ws, "/unsolicited-pong", "first");
 		ExpectNothing(ws, "/unsolicited-pong");
@@ -749,7 +750,8 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 2.5) {
-			Fail("/chatty-server: PingSocket kept reading for {$seconds} s with a 500 ms timeout");
+			"  PingSocket kept reading for {$seconds} s"->ErrorLine();
+			Fail("/chatty-server: PingSocket kept reading past its 500 ms timeout");
 		};
 		ExpectText(ws, "/chatty-server", "m0");
 		ExpectText(ws, "/chatty-server", "m1");
@@ -880,7 +882,8 @@ class WebSocketSecureFramesTest {
 		};
 		limit := SecureWebSocket->PingLimits->MAX_FRAMES->As(Int);
 		if(kept <> limit) {
-			Fail("/health-small: {$kept} Pings succeeded unread, expected {$limit}");
+			"  {$kept} Pings succeeded unread, expected {$limit}"->ErrorLine();
+			Fail("/health-small: the number of Pings that succeeded unread is wrong");
 		};
 		if(ws->GetStatusCode() <> 1009) {
 			code := ws->GetStatusCode();
@@ -907,7 +910,8 @@ class WebSocketSecureFramesTest {
 			kept += 1;
 		};
 		if(kept <> 2) {
-			Fail("/health-big: {$kept} Pings succeeded unread, expected 2 (3 MiB each, 8 MiB allowed)");
+			"  {$kept} Pings succeeded unread, expected 2"->ErrorLine();
+			Fail("/health-big: the number of Pings that succeeded unread is wrong (3 MiB each, 8 MiB allowed)");
 		};
 		if(ws->GetStatusCode() <> 1009) {
 			code := ws->GetStatusCode();

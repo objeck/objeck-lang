@@ -293,7 +293,7 @@ public:
   
   static void Close(int pipe) {
     // the number may be handed out again: the next stream to have it starts clean
-    DeferredLineFeed::Take((size_t)pipe);
+    DeferredLineFeed::Closing((size_t)pipe);
     close(pipe);
   }
 
@@ -329,7 +329,11 @@ public:
   // if it is an LF. When nothing is here yet the line read does not wait for it -- the writer may
   // be waiting for the answer to the line -- and the next read drops the LF if one comes first
   // (DeferredLineFeed in common.h).
-  static void EndLineAtReturn(int pipe) {
+  //
+  // True when nothing is here yet. Remembering the stream is then the caller's to do, where it can
+  // tell whether the stream is still open (DeferredLineFeed::SetIf): this used to do it, by the
+  // number alone, and so for a number another thread had closed while this one looked.
+  static bool EndLineAtReturn(int pipe) {
     struct pollfd pfd;
     pfd.fd = pipe;
     pfd.events = POLLIN;
@@ -340,14 +344,14 @@ public:
     }
     while(ready < 0 && errno == EINTR);
     if(ready == 0) {
-      DeferredLineFeed::Set((size_t)pipe);
-      return;
+      return true;
     }
 
     char next;
     if(ready > 0 && recv(pipe, &next, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && next == '\n') {
       recv(pipe, &next, 1, 0);
     }
+    return false;
   }
 
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
@@ -379,7 +383,9 @@ public:
     return send(pipe, &value, 1, 0) == 1;
   }
   
-  static std::string ReadString(int pipe) {
+  // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn)
+  static std::string ReadString(int pipe, bool& ended_at_return) {
+    ended_at_return = false;
     char buffer[MID_BUFFER_MAX];
     size_t buffer_index = 0;
 
@@ -408,7 +414,7 @@ public:
     // taken only when it is an LF (as SockTcpInString in common.cpp does). It is not waited for:
     // that held the line back from a reader whose answer the writer was waiting for.
     if(!failed && value == '\r') {
-      EndLineAtReturn(pipe);
+      ended_at_return = EndLineAtReturn(pipe);
     }
 
     return buffer;
@@ -937,8 +943,9 @@ public:
   // next byte is already here it is looked at (MSG_PEEK) and taken if it is an LF. When nothing
   // is here yet the line read does not wait for it -- the peer may be waiting for the answer to
   // the line -- and the next read of the socket drops the LF if one comes first.
-  static void EndLineAtReturn(SOCKET sock) {
-    Pipe::EndLineAtReturn(sock);
+  // True when nothing is here yet: see Pipe::EndLineAtReturn.
+  static bool EndLineAtReturn(SOCKET sock) {
+    return Pipe::EndLineAtReturn(sock);
   }
 
   // The socket's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
@@ -991,7 +998,7 @@ public:
 
   static void Close(SOCKET sock) {
     // the number may be handed out again: the next socket to have it starts clean
-    DeferredLineFeed::Take((size_t)sock);
+    DeferredLineFeed::Closing((size_t)sock);
 
     // A bare close() straight after send() can drop whatever is still queued in
     // the kernel send buffer, so the HTTP server's "write the response, close

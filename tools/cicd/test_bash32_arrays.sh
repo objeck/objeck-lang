@@ -8,7 +8,14 @@
 #
 # Run it on the Mac with:   /bin/bash --version; /bin/bash tools/cicd/test_bash32_arrays.sh
 # (and on any other bash: bash tools/cicd/test_bash32_arrays.sh). Exit 0 = all checks pass.
-# The unguarded control is expected to FAIL on bash < 4.4 and is reported, never counted.
+#
+# Which bash runs: the one that runs THIS script ($BASH). Every probe and the wrapper test below
+# are started with that same executable by absolute path, so `/bin/bash tools/cicd/test_bash32_arrays.sh`
+# on a Mac with a newer bash first on PATH still tests 3.2, not the newer one.
+#
+# Stock-macOS proof:   REQUIRE_BASH_32=1 /bin/bash tools/cicd/test_bash32_arrays.sh
+# With REQUIRE_BASH_32=1 the script FAILS unless this is bash 3.x AND the unguarded control fails
+# (the 3.2 behaviour reproduced); without it the control is informational (4.4+ accepts it).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -16,10 +23,14 @@ fails=0
 ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; fails=$((fails + 1)); }
 
-echo "bash $BASH_VERSION"
+BASH_EXE="$BASH"
+echo "bash $BASH_VERSION ($BASH_EXE)"
+if [ "${REQUIRE_BASH_32:-}" = 1 ] && [ "${BASH_VERSINFO[0]}" != 3 ]; then
+  bad "REQUIRE_BASH_32=1 but this is bash $BASH_VERSION, not 3.x"
+fi
 
 # 1. behaviour: each fragment must run under set -u with an empty and a non-empty array
-run() { /usr/bin/env bash -uc "$1" 2>&1; }   # a fresh shell under the same bash
+run() { "$BASH_EXE" -uc "$1" 2>&1; }   # a fresh shell under the SAME bash, by absolute path
 out=$(run 'a=(); set -- ${a[@]+"${a[@]}"}; echo $#')
 [ "$out" = 0 ] && ok "guarded expansion of an empty array" || bad "empty array gave '$out'"
 out=$(run 'a=(--baseline x); printf "<%s>" ${a[@]+"${a[@]}"}')
@@ -30,6 +41,7 @@ out=$(run 'a=("two words" b); printf "<%s>" ${a[@]+"${a[@]}"}')
 # 2. control: the unguarded form. Informational: it must fail on bash 3.2 and may pass on 4.4+.
 if run 'a=(); printf "<%s>" "${a[@]}"' >/dev/null 2>&1; then
   echo "  info the unguarded form works on this bash (4.4 or newer); it is the 3.2 behaviour this guards against"
+  [ "${REQUIRE_BASH_32:-}" = 1 ] && bad "REQUIRE_BASH_32=1 but the unguarded control did not fail: this is not bash 3.2 behaviour"
 else
   echo "  info the unguarded form FAILS on this bash: the 3.2 behaviour, reproduced"
 fi
@@ -54,7 +66,7 @@ check_script tools/packaging/portable-linux/cc-wrapper.sh dirs flags
 
 # 4. the real judge call path of verify_platform.sh, with and without a baseline file
 if command -v python3 >/dev/null 2>&1; then
-  if python3 "$HERE/test_verify_wrappers.py" >/dev/null 2>&1; then ok "test_verify_wrappers.py (judge call path, with/without baseline)"
+  if TEST_BASH="$BASH_EXE" python3 "$HERE/test_verify_wrappers.py" >/dev/null 2>&1; then ok "test_verify_wrappers.py (judge call path, with/without baseline)"
   else bad "test_verify_wrappers.py failed (run it directly for the output)"; fi
 else
   echo "  skip python3 not found: test_verify_wrappers.py not run"
