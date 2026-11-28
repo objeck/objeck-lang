@@ -38,7 +38,7 @@ The Pong a client sends for a Ping is a masked frame with the Ping's payload
 read the reply off the wire a byte at a time. The client used to write the
 opcode byte and then the payload bare, with no length and no mask.
 ~#
-use Collection, System.IO.Net, Web.HTTP, Cipher;
+use Collection, System.IO.Net, Web.HTTP, Cipher, System.Concurrency;
 
 class ScriptedServer {
 	@server : TCPSocketServer;
@@ -140,12 +140,20 @@ class ScriptedServer {
 			frame[1] := length;
 			start := 2;
 		}
-		else {
+		else if(length < 65536) {
 			frame := Byte->New[4 + length];
 			frame[1] := 126;
 			frame[2] := ((length >> 8) and 0xff)->As(Byte);
 			frame[3] := (length and 0xff)->As(Byte);
 			start := 4;
+		}
+		else {
+			frame := Byte->New[10 + length];
+			frame[1] := 127;
+			each(i : 8) {
+				frame[2 + i] := ((length >> ((7 - i) * 8)) and 0xff)->As(Byte);
+			};
+			start := 10;
 		};
 		frame[0] := (0x80 + opcode)->As(Byte);
 		each(i : length) {
@@ -261,16 +269,25 @@ class ScriptedServer {
 		client->ReadByte();
 	}
 
-	# Waits for the client's Ping (PingSocket) and answers it late: messages first, then the Pong
-	# (mode 0), or then a Close with no Pong (mode 1), or then nothing but the end of the
-	# connection (mode 2). The client must still be handed every message that came before, in order.
+	# Waits for the client's Ping (PingSocket) and answers it as 'mode' says:
+	#   0  two messages, a Pong nobody asked for (another payload), the Pong that echoes the Ping, a third message
+	#   1  two messages, then a Close, no Pong
+	#   2  two messages, then the end of the connection, no Pong
+	#   3  a message, a Pong that does not echo the Ping, then silence with the connection open
+	#   4  a message every 40 ms and a Ping of its own every second message, for about three seconds, no Pong
+	#   5  for every Ping, one small message and then the Pong that echoes it, until the client stops
+	#   6  for every Ping, one 3 MiB message and then the Pong that echoes it, until the client stops
+	# The client must be handed every message that came before, in order.
 	method : MessagesBeforePong(client : TCPSocket, mode : Int) ~ Nil {
-		ping := Byte->New[6];
-		ReadN(client, ping, 6);
-		WriteFrame(client, 1, "first"->ToByteArray());
-		WriteFrame(client, 1, "second"->ToByteArray());
+		head := Int->New[2];
+		ping := ReadFrame(client, head);
+		if(mode <= 2) {
+			WriteFrame(client, 1, "first"->ToByteArray());
+			WriteFrame(client, 1, "second"->ToByteArray());
+		};
 		if(mode = 0) {
-			WriteFrame(client, 10, Byte->New[0]);
+			WriteFrame(client, 10, Filled(8, 0x11));
+			WriteFrame(client, 10, ping);
 			WriteFrame(client, 1, "third"->ToByteArray());
 			# hold the connection until the client has read them all
 			client->ReadByte();
@@ -283,17 +300,47 @@ class ScriptedServer {
 			close[3] := 'y';
 			close[4] := 'e';
 			WriteFrame(client, 8, close);
+		}
+		else if(mode = 3) {
+			WriteFrame(client, 1, "first"->ToByteArray());
+			WriteFrame(client, 10, Filled(8, 0x22));
+			client->ReadByte();
+		}
+		else if(mode = 4) {
+			for(i := 0; i < 80; i += 1;) {
+				Thread->Sleep(40);
+				WriteFrame(client, 1, "m{$i}"->ToByteArray());
+				if(i % 2 = 0) {
+					WriteFrame(client, 9, Filled(4, 0x33));
+				};
+			};
+		}
+		else if(mode = 5 | mode = 6) {
+			big : Byte[];
+			if(mode = 6) {
+				big := Filled(3145728, 0x44);
+			};
+			for(i := 0; i < 400 & head[0] = 9; i += 1;) {
+				if(mode = 5) {
+					WriteFrame(client, 1, "n{$i}"->ToByteArray());
+				}
+				else {
+					WriteFrame(client, 2, big);
+				};
+				WriteFrame(client, 10, ping);
+				ping := ReadFrame(client, head);
+			};
 		};
 	}
 
 	# Waits for the client's Ping (PingSocket), sends a Ping of its own first and only then
-	# the Pong, and reads the Pong the client owes for the server's Ping.
+	# the Pong that echoes the client's, and reads the Pong the client owes for the server's Ping.
 	method : PingBeforePong(client : TCPSocket) ~ Nil {
-		ping := Byte->New[6];
-		ReadN(client, ping, 6);
+		head := Int->New[2];
+		ping := ReadFrame(client, head);
 		server_ping := Filled(4, 0x50);
 		WriteFrame(client, 9, server_ping);
-		WriteFrame(client, 10, Byte->New[0]);
+		WriteFrame(client, 10, ping);
 
 		verdict := PongFault(client, server_ping);
 		if(verdict->IsEmpty()) {
@@ -588,19 +635,32 @@ class ScriptedServer {
 				PingBeforePong(client);
 			}
 			else if(path->Equals("/text-before-pong")) {
-				client->WriteString("{$ok}
-");
+				client->WriteString("{$ok}\r\n");
 				MessagesBeforePong(client, 0);
 			}
 			else if(path->Equals("/close-before-pong")) {
-				client->WriteString("{$ok}
-");
+				client->WriteString("{$ok}\r\n");
 				MessagesBeforePong(client, 1);
 			}
 			else if(path->Equals("/eof-before-pong")) {
-				client->WriteString("{$ok}
-");
+				client->WriteString("{$ok}\r\n");
 				MessagesBeforePong(client, 2);
+			}
+			else if(path->Equals("/unsolicited-pong")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 3);
+			}
+			else if(path->Equals("/chatty-server")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 4);
+			}
+			else if(path->Equals("/health-small")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 5);
+			}
+			else if(path->Equals("/health-big")) {
+				client->WriteString("{$ok}\r\n");
+				MessagesBeforePong(client, 6);
 			};
 
 			client->Close();
@@ -791,8 +851,26 @@ class WebSocketHandshakeTest {
 		ws->CloseSocket();
 	}
 
+	# reads the next message and says what it was against what it should have been
+	function : ExpectText(ws : WebSocket, path : String, expected : String) ~ Nil {
+		got := ws->ReadSocketText();
+		if(got = Nil) {
+			Fail("{$path}: expected '{$expected}', read nothing");
+		}
+		else if(<>got->Equals(expected)) {
+			Fail("{$path}: expected '{$expected}', read '{$got}'");
+		};
+	}
+
+	function : ExpectNothing(ws : WebSocket, path : String) ~ Nil {
+		if(ws->ReadSocketText() <> Nil) {
+			Fail("{$path}: a read after the last message returned another");
+		};
+	}
+
 	# PingSocket while messages are in flight: they are kept, in order, for the reads that follow
 	function : MessagesBeforePong() ~ Nil {
+		# an unsolicited Pong with another payload ahead of the real one changes nothing
 		ws := Open("/text-before-pong");
 		if(<>ws->Connect()) {
 			Fail("/text-before-pong: the handshake was refused");
@@ -801,19 +879,13 @@ class WebSocketHandshakeTest {
 		if(<>ws->PingSocket()) {
 			Fail("/text-before-pong: PingSocket did not see its Pong behind two messages");
 		};
-		expected := ["first", "second", "third"];
-		each(i : expected) {
-			got := ws->ReadSocketText();
-			if(got = Nil) {
-				Fail("/text-before-pong: expected '{$expected[i]}', read nothing");
-			}
-			else if(<>got->Equals(expected[i])) {
-				Fail("/text-before-pong: expected '{$expected[i]}', read '{$got}'");
-			};
-		};
+		ExpectText(ws, "/text-before-pong", "first");
+		ExpectText(ws, "/text-before-pong", "second");
+		ExpectText(ws, "/text-before-pong", "third");
 		ws->CloseSocket();
 
-		# a Close ends the wait: no Pong, the messages before it are still read, then the status is kept
+		# a Close ends the wait: no Pong, the messages before it are still read in order, then the Close
+		# status is kept and no read returns another message
 		ws := Open("/close-before-pong");
 		if(<>ws->Connect()) {
 			Fail("/close-before-pong: the handshake was refused");
@@ -822,23 +894,15 @@ class WebSocketHandshakeTest {
 		if(ws->PingSocket()) {
 			Fail("/close-before-pong: PingSocket reported a Pong the server never sent");
 		};
-		first := ws->ReadSocketText();
-		second := ws->ReadSocketText();
-		if(first = Nil | second = Nil) {
-			Fail("/close-before-pong: the messages before the Close were lost");
-		}
-		else if(<>first->Equals("first") | <>second->Equals("second")) {
-			Fail("/close-before-pong: the messages before the Close came back wrong");
-		};
-		if(ws->ReadSocketText() <> Nil) {
-			Fail("/close-before-pong: a read after the Close returned a message");
-		};
+		ExpectText(ws, "/close-before-pong", "first");
+		ExpectText(ws, "/close-before-pong", "second");
+		ExpectNothing(ws, "/close-before-pong");
 		if(ws->GetStatusCode() <> 1001) {
 			code := ws->GetStatusCode();
 			Fail("/close-before-pong: the Close status was lost, got {$code}");
 		};
 
-		# the connection ends with no Pong: false, and the messages are still there
+		# the connection ends with no Pong: false, both messages are still there in order, then the end
 		ws := Open("/eof-before-pong");
 		if(<>ws->Connect()) {
 			Fail("/eof-before-pong: the handshake was refused");
@@ -847,12 +911,106 @@ class WebSocketHandshakeTest {
 		if(ws->PingSocket()) {
 			Fail("/eof-before-pong: PingSocket reported a Pong the server never sent");
 		};
-		first := ws->ReadSocketText();
-		if(first = Nil) {
-			Fail("/eof-before-pong: the message before the end was lost");
-		}
-		else if(<>first->Equals("first")) {
-			Fail("/eof-before-pong: the message before the end came back wrong");
+		ExpectText(ws, "/eof-before-pong", "first");
+		ExpectText(ws, "/eof-before-pong", "second");
+		ExpectNothing(ws, "/eof-before-pong");
+	}
+
+	# PingSocket gives up: a Pong that does not echo its Ping is not the answer, a server that keeps the
+	# connection busy without answering does not hold it forever, and what it queued is still read
+	function : PingTimeouts() ~ Nil {
+		ws := Open("/unsolicited-pong");
+		if(<>ws->Connect()) {
+			Fail("/unsolicited-pong: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(400);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/unsolicited-pong: PingSocket took a Pong with another payload for its answer");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 3.0) {
+			Fail("/unsolicited-pong: PingSocket took {$seconds} s to give up on a 400 ms timeout");
+		};
+		ExpectText(ws, "/unsolicited-pong", "first");
+		ExpectNothing(ws, "/unsolicited-pong");
+		ws->CloseSocket();
+
+		ws := Open("/chatty-server");
+		if(<>ws->Connect()) {
+			Fail("/chatty-server: the handshake was refused");
+			return;
+		};
+		ws->SetPingTimeout(500);
+		timer := System.Time.Timer->New(true);
+		if(ws->PingSocket()) {
+			Fail("/chatty-server: PingSocket reported a Pong the server never sent");
+		};
+		seconds := timer->GetElapsedTime();
+		if(seconds > 2.5) {
+			Fail("/chatty-server: PingSocket kept reading for {$seconds} s with a 500 ms timeout");
+		};
+		ExpectText(ws, "/chatty-server", "m0");
+		ExpectText(ws, "/chatty-server", "m1");
+		ws->CloseSocket();
+	}
+
+	# PingSocket called over and over without a read keeps only so much: at the frame limit the next call
+	# fails the connection (1009), and everything kept is read in order first
+	function : PingQueueLimits() ~ Nil {
+		ws := Open("/health-small");
+		if(<>ws->Connect()) {
+			Fail("/health-small: the handshake was refused");
+			return;
+		};
+		kept := 0;
+		while(kept < 400 & ws->PingSocket()) {
+			kept += 1;
+		};
+		limit := WebSocket->PingLimits->MAX_FRAMES->As(Int);
+		if(kept <> limit) {
+			Fail("/health-small: {$kept} Pings succeeded unread, expected {$limit}");
+		};
+		if(ws->GetStatusCode() <> 1009) {
+			code := ws->GetStatusCode();
+			Fail("/health-small: the overflow left status {$code}, expected 1009");
+		};
+		for(i := 0; i < kept; i += 1;) {
+			got := ws->ReadSocketText();
+			if(got = Nil | <>got->Equals("n{$i}")) {
+				Fail("/health-small: message {$i} was lost or out of order");
+				i := kept;
+			};
+		};
+		ExpectNothing(ws, "/health-small");
+		ws->CloseSocket();
+
+		# the byte limit: 3 MiB messages, 8 MiB allowed
+		ws := Open("/health-big");
+		if(<>ws->Connect()) {
+			Fail("/health-big: the handshake was refused");
+			return;
+		};
+		kept := 0;
+		while(kept < 10 & ws->PingSocket()) {
+			kept += 1;
+		};
+		if(kept <> 2) {
+			Fail("/health-big: {$kept} Pings succeeded unread, expected 2 (3 MiB each, 8 MiB allowed)");
+		};
+		if(ws->GetStatusCode() <> 1009) {
+			code := ws->GetStatusCode();
+			Fail("/health-big: the overflow left status {$code}, expected 1009");
+		};
+		for(i := 0; i < kept; i += 1;) {
+			got := ws->ReadSocketBinary();
+			if(got = Nil | got->Size() <> 3145728) {
+				Fail("/health-big: message {$i} was lost or cut");
+			};
+		};
+		if(ws->ReadSocketBinary() <> Nil) {
+			Fail("/health-big: a read after the last kept message returned another");
 		};
 	}
 
@@ -1132,6 +1290,8 @@ class WebSocketHandshakeTest {
 		PingsThenData("/pings-around-pong");
 		PingBeforePong();
 		MessagesBeforePong();
+		PingTimeouts();
+		PingQueueLimits();
 
 		# a correct server still connects after all of the above, and the server stops
 		Accepted("/quit");

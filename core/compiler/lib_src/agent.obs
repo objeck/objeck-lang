@@ -4875,6 +4875,14 @@ result->GetText()->PrintLine();
 					failure := e->GetMessage();
 					failure := failure ?? "the tool failed";
 				};
+
+				# A handler that cancelled the run, or ran past the deadline, and then returned has not
+				# produced a result for the model: the token is looked at once more, as after a wait on
+				# a worker, and the call ends as cancelled or as a timeout whose result is discarded
+				stopped := Checkpoint();
+				if(stopped <> Nil) {
+					how := stopped;
+				};
 			}
 			else {
 				slot := AgentSlot->New();

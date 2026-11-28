@@ -1,20 +1,58 @@
 # EXTRA_LIBS: agent,net,json,cipher,misc
 #~
-A bounded tool that cancels the run and returns still ends the run cancelled (API.Agent), against a scripted
-fake model (no key, no network).
+A tool that cancels the run and returns still ends the run cancelled (API.Agent), against a scripted fake
+model (no key, no network).
 
 Under BOUNDED_THREAD the tool runs on a worker and the loop waits for it. The wait looks at the token only
-between its slices and only while the worker has not finished; the tool branch then checked only the
+between its 10 ms slices and only while the worker has not finished; the tool branch then checked only the
 deadline. A tool that cancelled the run and returned a string before the loop looked was therefore
 accepted: Await said done, the token was not looked at and the result went to the model as ok, after the
-cancel. The bounded model call already looks at the general checkpoint in this completion case; the tool
-now does too. Here the tool cancels the token and returns at once, so the outcome does not depend on the
-machine. The last run of the file ends with a worker the loop stopped waiting for and no later agent call:
-the process must still exit cleanly.
+cancel. In IN_THREAD mode the call is synchronous and nothing looked at the token at all after the handler
+returned. The bounded model call already looks at the run's checkpoint in that case; the tools now do too.
+
+The fixture decides whether the completed-worker path ran. A trace sink starts a timer on tool_start, which is
+before the worker exists and so before the loop's first wait slice starts; the handler reads the timer after
+it cancels. When that is under 8 ms the handler had finished before the first 10 ms slice could end, so the
+loop could only have learned of the cancel from the finished worker, never from its own poll: such a run is
+conclusive, and on a library that does not look again it ends with an ok result. A handler that was
+descheduled between its cancel and its return makes a run inconclusive, which is counted and not trusted. The
+test needs a number of conclusive runs, so a slow machine cannot make it pass by luck.
 ~#
 use API.Agent;
 use Data.JSON;
 use Collection, System.Concurrency;
+
+class Gate {
+  @timer : static : System.Time.Timer;
+  @fast : static : Bool;
+
+  function : Begin() ~ Nil {
+    @timer := System.Time.Timer->New(true);
+    @fast := false;
+  }
+
+  # called by the handler right after it cancelled
+  function : Mark() ~ Nil {
+    if(@timer <> Nil) {
+      @fast := @timer->GetElapsedTime() < 0.008;
+    };
+  }
+
+  function : WasFast() ~ Bool {
+    return @fast;
+  }
+}
+
+class StartSink implements AgentTraceSink {
+  New() {
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_start")) {
+      Gate->Begin();
+    };
+  }
+}
 
 class CancellingHandler implements AgentCancelableHandler {
   New() {
@@ -22,16 +60,20 @@ class CancellingHandler implements AgentCancelableHandler {
 
   method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
     cancel->Cancel("the tool cancelled the run");
+    Gate->Mark();
     return "late result";
   }
 }
 
 class SlowHandler implements AgentToolHandler {
-  New() {
+  @ms : Int;
+
+  New(ms : Int) {
+    @ms := ms;
   }
 
   method : public : Run(arguments : JsonElement) ~ String {
-    Thread->Sleep(300);
+    Thread->Sleep(@ms);
     return "slow";
   }
 }
@@ -53,14 +95,14 @@ class AgentBoundedToolCancelTest {
     return a <> Nil & b <> Nil & a->Equals(b);
   }
 
-  function : NewAgent(tool : AgentTool) ~ Agent {
+  function : NewAgent(tool : AgentTool, mode : AgentTool->Mode) ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(tool);
     script := Vector->New()<AgentReply>;
     script->AddBack(AgentReply->Ask("c1", "go", "{}"));
     script->AddBack(AgentReply->Say("never reached"));
     agent := Agent->New(ScriptedBackend->New(script), registry);
-    agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
+    agent->SetToolMode(mode);
     return agent;
   }
 
@@ -80,47 +122,73 @@ class AgentBoundedToolCancelTest {
     return results->Get(0);
   }
 
-  function : TestCancel(runs : Int) ~ Nil {
-    "a bounded tool that cancels the run and returns ({$runs} runs):"->PrintLine();
-    cancelled := 0;
-    tool_cancelled := 0;
+  function : TestBounded() ~ Nil {
+    "a bounded tool that cancels the run and returns:"->PrintLine();
+    conclusive := 0;
+    wrong := 0;
+    runs := 0;
     odd : String;
-    for(i := 0; i < runs; i += 1;) {
-      agent := NewAgent(AgentTool->New("go", "cancels", Schema(), CancellingHandler->New()));
+    while(conclusive < 30 & runs < 1000) {
+      runs += 1;
+      agent := NewAgent(AgentTool->New("go", "cancels", Schema(), CancellingHandler->New()), AgentTool->Mode->BOUNDED_THREAD);
+      agent->SetTrace(StartSink->New());
       result := agent->Run("go");
       tr := Last(result);
-      if(Same(result->GetStopReason(), "cancelled")) {
-        cancelled += 1;
-      }
-      else if(odd = Nil) {
-        odd := "run {$i} ended {$result->GetStopReason()}";
+      cancelled := tr <> Nil & Same(tr->GetStatus(), "cancelled") & Same(result->GetStopReason(), "cancelled");
+      if(<>cancelled) {
+        wrong += 1;
+        if(odd = Nil & tr <> Nil) {
+          odd := "run {$runs}: tool result {$tr->GetStatus()}: {$tr->GetContent()}, run {$result->GetStopReason()}";
+        };
       };
-      if(tr <> Nil & Same(tr->GetStatus(), "cancelled")) {
-        tool_cancelled += 1;
-      }
-      else if(odd = Nil & tr <> Nil) {
-        odd := "run {$i} tool result was {$tr->GetStatus()}: {$tr->GetContent()}";
+      if(Gate->WasFast()) {
+        conclusive += 1;
       };
     };
     if(odd <> Nil) {
-      "  {$odd}"->PrintLine();
+      "  {$wrong} of {$runs} runs were not cancelled; {$odd}"->PrintLine();
     };
-    Check("every run ends cancelled", cancelled = runs);
-    Check("the tool result is cancelled, not ok", tool_cancelled = runs);
+    Check("at least 5 runs were conclusive (the handler returned inside the first wait slice): {$conclusive} of {$runs}", conclusive >= 5);
+    Check("every run, conclusive or not, ends cancelled with a cancelled tool result", wrong = 0);
+  }
+
+  function : TestInThread() ~ Nil {
+    "the same tool, IN_THREAD (synchronous):"->PrintLine();
+    agent := NewAgent(AgentTool->New("go", "cancels", Schema(), CancellingHandler->New()), AgentTool->Mode->IN_THREAD);
+    result := agent->Run("go");
+    tr := Last(result);
+    Check("the tool result is cancelled, not ok", tr <> Nil & Same(tr->GetStatus(), "cancelled"));
+    Check("the run ends cancelled", Same(result->GetStopReason(), "cancelled"));
+  }
+
+  function : TestDeadline() ~ Nil {
+    "a tool that is still running when the run's deadline passes:"->PrintLine();
+    modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
+    names := ["IN_THREAD", "BOUNDED_THREAD"];
+    each(i : modes) {
+      agent := NewAgent(AgentTool->New("go", "slow", Schema(), SlowHandler->New(200)), modes[i]);
+      agent->SetBudget(AgentBudget->New()->SetMaxWallMs(60));
+      result := agent->Run("go");
+      tr := Last(result);
+      Check("{$names[i]}: the result is a timeout, discarded", tr <> Nil & Same(tr->GetStatus(), "timeout"));
+      Check("{$names[i]}: the run ends at its deadline", Same(result->GetStopReason(), "deadline"));
+    };
   }
 
   function : TestTimeoutKept() ~ Nil {
-    "a bounded tool over its limit is still a timeout, and its worker is left for the reaper:"->PrintLine();
-    tool := AgentTool->New("go", "slow", Schema(), SlowHandler->New());
+    "a bounded tool over its own limit is still a timeout, and its worker is left for the reaper:"->PrintLine();
+    tool := AgentTool->New("go", "slow", Schema(), SlowHandler->New(300));
     tool->SetTimeout(40);
-    agent := NewAgent(tool);
+    agent := NewAgent(tool, AgentTool->Mode->BOUNDED_THREAD);
     result := agent->Run("go");
     tr := Last(result);
     Check("the tool result is a timeout", tr <> Nil & Same(tr->GetStatus(), "timeout"));
   }
 
   function : Main(args : String[]) ~ Nil {
-    TestCancel(50);
+    TestBounded();
+    TestInThread();
+    TestDeadline();
     TestTimeoutKept();
     if(@failures = 0) {
       "ALL PASSED"->PrintLine();
