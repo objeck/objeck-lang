@@ -181,15 +181,18 @@ each(s in sents) {
 
 		function : private : InitAbbreviations() ~ Nil {
 			if(@abbreviations = Nil) {
-				@abbreviations := Hash->New()<String, BoolRef>;
+				abbreviations := Hash->New()<String, BoolRef>;
 				words := [
 					"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e",
 					"u.s", "u.k", "inc", "ltd", "co", "corp", "fig", "approx", "dept", "est",
 					"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"
 				];
 				each(word := words) {
-					@abbreviations->Insert(word, BoolRef->New(true));
+					abbreviations->Insert(word, BoolRef->New(true));
 				};
+
+				# stored last: a racing first call must never see a half-built table
+				@abbreviations := abbreviations;
 			};
 		}
 
@@ -335,7 +338,7 @@ stemmed := System.NLP.TextPreprocessor->StemAll(filtered);
 		~#
 		function : Init() ~ Nil {
 			if(@stopwords = Nil) {
-				@stopwords := Hash->New()<String, BoolRef>;
+				stopwords := Hash->New()<String, BoolRef>;
 
 				# Common English stopwords
 				words := [
@@ -355,8 +358,11 @@ stemmed := System.NLP.TextPreprocessor->StemAll(filtered);
 				];
 
 				each(word := words) {
-					@stopwords->Insert(word, BoolRef->New(true));
+					stopwords->Insert(word, BoolRef->New(true));
 				};
+
+				# stored last: a racing first call must never see a half-built table
+				@stopwords := stopwords;
 			};
 		}
 
@@ -2313,9 +2319,9 @@ result->ToString()->PrintLine();
 		~#
 		function : Init() ~ Nil {
 			if(@lexicon = Nil) {
-				@lexicon := Hash->New()<String, FloatRef>;
-				@boosters := Hash->New()<String, FloatRef>;
-				@negators := Hash->New()<String, BoolRef>;
+				lexicon := Hash->New()<String, FloatRef>;
+				boosters := Hash->New()<String, FloatRef>;
+				negators := Hash->New()<String, BoolRef>;
 
 				# word:valence, on VADER's -4..+4 scale; about 190 values are VADER's
 				# vader_lexicon.txt ones (MIT License, see the file header)
@@ -2396,7 +2402,7 @@ result->ToString()->PrintLine();
 						colon := entry->Find(':');
 						if(colon > 0) {
 							valence := entry->SubString(colon + 1, entry->Size() - colon - 1)->ToFloat();
-							@lexicon->Insert(entry->SubString(0, colon), FloatRef->New(valence));
+							lexicon->Insert(entry->SubString(0, colon), FloatRef->New(valence));
 						};
 					};
 				};
@@ -2410,7 +2416,7 @@ result->ToString()->PrintLine();
 					"unbelievably", "utterly", "very", "super", "most", "more", "too", "such", "insanely"
 				];
 				each(word := up) {
-					@boosters->Insert(word, FloatRef->New(0.293));
+					boosters->Insert(word, FloatRef->New(0.293));
 				};
 
 				down := [
@@ -2419,7 +2425,7 @@ result->ToString()->PrintLine();
 					"rather", "mildly", "moderately", "nearly"
 				];
 				each(word := down) {
-					@boosters->Insert(word, FloatRef->New(-0.293));
+					boosters->Insert(word, FloatRef->New(-0.293));
 				};
 
 				negators := [
@@ -2429,8 +2435,14 @@ result->ToString()->PrintLine();
 					"neednt", "mustnt", "nope"
 				];
 				each(word := negators) {
-					@negators->Insert(word, BoolRef->New(true));
+					negators->Insert(word, BoolRef->New(true));
 				};
+
+				# @lexicon is the 'ready' test, so it is stored last: a racing first call must never
+				# see it set while boosters or negators are still empty
+				@boosters := boosters;
+				@negators := negators;
+				@lexicon := lexicon;
 			};
 		}
 

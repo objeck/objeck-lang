@@ -1,0 +1,133 @@
+# EXTRA_LIBS: nlp,gen_collect
+#~
+System.NLP lazily built tables under a first-use race. The sentence splitter's abbreviations, the stopword
+list and the sentiment lexicon, boosters and negators are each built on the first call. Eight threads make that
+first call together, so a table that is published before it is filled shows as a wrong result, an out of
+range index or a hang. Nothing here calls the library beforehand, and each thread's results must equal
+those of a call made afterwards on the main thread.
+~#
+use System.Concurrency, System.NLP, Collection;
+
+class Gate {
+	@go : Bool;
+
+	New() {
+	}
+
+	method : public : Open() ~ Nil {
+		@go := true;
+	}
+
+	method : public : IsOpen() ~ Bool {
+		return @go;
+	}
+}
+
+class Worker from Thread {
+	@gate : Gate;
+	@sentences : Int;
+	@kept : Int;
+	@plain : Float;
+	@negated : Float;
+
+	New(gate : Gate) {
+		Parent("w");
+		@gate := gate;
+		@sentences := -1;
+		@kept := -1;
+	}
+
+	method : public : GetSentences() ~ Int { return @sentences; }
+	method : public : GetKept() ~ Int { return @kept; }
+	method : public : GetPlain() ~ Float { return @plain; }
+	method : public : GetNegated() ~ Float { return @negated; }
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(<>@gate->IsOpen()) {
+			Thread->Sleep(1);
+		};
+
+		@sentences := Probe->Sentences();
+		@kept := Probe->Kept();
+		@plain := Probe->Plain();
+		@negated := Probe->Negated();
+	}
+}
+
+class Probe {
+	function : Sentences() ~ Int {
+		return Tokenizer->SentenceTokenize("Dr. Smith went home. He slept. Mr. Jones did not.")->Size();
+	}
+
+	function : Kept() ~ Int {
+		return TextPreprocessor->RemoveStopwords(["the", "of", "zebra", "with", "and", "is", "to", "a"])->Size();
+	}
+
+	function : Plain() ~ Float {
+		return SentimentAnalyzer->AnalyzeCompound("This movie is very good and the acting is really great");
+	}
+
+	function : Negated() ~ Float {
+		return SentimentAnalyzer->AnalyzeCompound("This movie is not good and the acting is never great");
+	}
+}
+
+class NlpFirstUseThreads {
+	function : Main(args : String[]) ~ Nil {
+		count := 8;
+		gate := Gate->New();
+		workers := Worker->New[count];
+		each(i : workers) {
+			workers[i] := Worker->New(gate);
+			workers[i]->Execute(Nil);
+		};
+
+		Thread->Sleep(50);
+		gate->Open();
+		each(i : workers) {
+			workers[i]->Join();
+		};
+
+		# the reference: the tables are built by now
+		want_sentences := Probe->Sentences();
+		want_kept := Probe->Kept();
+		want_plain := Probe->Plain();
+		want_negated := Probe->Negated();
+
+		wrong := 0;
+		each(i : workers) {
+			if(workers[i]->GetSentences() <> want_sentences | workers[i]->GetKept() <> want_kept |
+					workers[i]->GetPlain() <> want_plain | workers[i]->GetNegated() <> want_negated) {
+				wrong += 1;
+			};
+		};
+
+		# the expected values themselves, so a table that stayed empty cannot agree with itself
+		failures := 0;
+		if(want_sentences <> 3) {
+			failures += 1;
+			"  FAIL: SentenceTokenize gave {$want_sentences}, want 3"->PrintLine();
+		};
+		if(want_kept <> 1) {
+			failures += 1;
+			"  FAIL: RemoveStopwords kept {$want_kept}, want 1"->PrintLine();
+		};
+		if(want_plain <= 0.5) {
+			failures += 1;
+			"  FAIL: the boosted positive text is not strongly positive"->PrintLine();
+		};
+		if(want_negated >= 0.0) {
+			failures += 1;
+			"  FAIL: the negated text is not negative"->PrintLine();
+		};
+
+		"  threads with a result that differs: {$wrong} of {$count}"->ErrorLine();
+		if(wrong = 0 & failures = 0) {
+			"PASS: NLP first use from {$count} threads"->PrintLine();
+		}
+		else {
+			"FAIL: NLP first use from {$count} threads"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
