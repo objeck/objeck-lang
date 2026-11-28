@@ -1106,6 +1106,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 	}
 
+	# Whether a socket's last error text says a wait ran out
+	class : private : WebSocketTimeouts {
+		function : Is(error : String) ~ Bool {
+			return error <> Nil & error->ToLower()->Has("timed out");
+		}
+	}
+
 	#~
 	One message that PingSocket read while it waited for a Pong, kept for the next read. A generic cannot hold a
 	byte array, so it is wrapped.

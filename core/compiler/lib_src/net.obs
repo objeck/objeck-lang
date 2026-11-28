@@ -2270,12 +2270,18 @@ if(ws->Connect()) {
 			};
 
 			got := @socket->ReadBuffer(0, num, buffer);
-			margin := 5;
-			if(got = num) {
-				margin := 0;
-			};
-			if(timed & @ping_limits->Remaining() <= margin) {
-				return PingTimedOut();
+			# A read that fell short while the wait's time is up, give or take the granularity of the system's timers
+			# (50 ms, as RequestLimits allows), or that the socket says timed out, is the timeout: the wait's own clock
+			# and the socket's deadline are two clocks, and on a slow machine the socket's can fire first
+			if(timed) {
+				if(got = num) {
+					if(@ping_limits->Remaining() <= 0) {
+						return PingTimedOut();
+					};
+				}
+				else if(@ping_limits->Remaining() <= 50 | WebSocketTimeouts->Is(TCPSocket->GetLastError())) {
+					return PingTimedOut();
+				};
 			};
 
 			if(got = num) {
@@ -2292,6 +2298,18 @@ if(ws->Connect()) {
 		method : PingTimedOut() ~ Bool {
 			@status_msg := "WebSocket ping timed out: no Pong answered it within {$@ping_ms} ms";
 			# nothing more is read: what was queued is handed out, then the reads end with this status standing
+			@peer_closed := true;
+			@socket->Close();
+			return false;
+		}
+
+		# A write in the wait did not complete: on time, that is the timeout; otherwise the connection is failed
+		method : PingWriteFailed() ~ Bool {
+			if(@ping_ms > 0 & (@ping_limits->Remaining() <= 50 | WebSocketTimeouts->Is(TCPSocket->GetLastError()))) {
+				return PingTimedOut();
+			};
+
+			@status_msg := "WebSocket ping failed: a write did not complete";
 			@peer_closed := true;
 			@socket->Close();
 			return false;
@@ -2314,7 +2332,11 @@ if(ws->Connect()) {
 
 		# Whether one more message of this many bytes may be kept while PingSocket waits
 		method : Fits(length : Int) ~ Bool {
-			return @pending->Size() < WebSocket->PingLimits->MAX_FRAMES->As(Int) & @pending_bytes + length <= WebSocket->PingLimits->MAX_BYTES->As(Int);
+			# compared as a difference: adding the length to what is queued can overflow when the peer picks the length
+			if(length < 0 | @pending->Size() >= WebSocket->PingLimits->MAX_FRAMES->As(Int)) {
+				return false;
+			};
+			return length <= WebSocket->PingLimits->MAX_BYTES->As(Int) - @pending_bytes;
 		}
 
 		# The connection is failed (1009) because a message could not be kept; what was kept is still read
@@ -2374,8 +2396,8 @@ if(ws->Connect()) {
 			# the Ping's payload masked with it. This wrote the opcode byte and
 			# then the payload bare, so the payload's first bytes were read by
 			# the server as an unmasked length and whatever followed as a frame.
-			if(is_ping) {
-				WriteFrame(buffer, 0, payload_length, 0xa, false);
+			if(is_ping & <>WriteFrame(buffer, 0, payload_length, 0xa, false) & @waiting_pong) {
+				return false;
 			};
 
 			return true;
@@ -2498,7 +2520,7 @@ if(ws->Connect()) {
 					# the cap is 2 GiB (it was 4 GiB, with no lower bound).
 					# A message PingSocket could not keep is refused on its header, before the payload is
 					# allocated or waited for: it could never fit, so there is no point in reading it
-					if(@waiting_pong & opcode <> 0x88 & payload_length >= 0 & <>Fits(payload_length)) {
+					if(@waiting_pong & opcode <> 0x88 & <>Fits(payload_length)) {
 						FailOverflow();
 						return Nil;
 					};
@@ -2704,7 +2726,22 @@ if(ws->Connect()) {
 					buffer->ToByteArray()->ToHexString()->PrintLine();
 				};
 
-				return @socket->WriteBuffer(frame) > 0;
+				# While PingSocket waits every write is held to the time that is left, and one that did not
+				# complete ends the wait: a partial frame leaves the stream in no state to go on from
+				if(@waiting_pong & @ping_ms > 0) {
+					left := @ping_limits->Remaining();
+					if(left <= 0) {
+						return PingTimedOut();
+					};
+					@socket->SetSendTimeout(left);
+				};
+
+				written := @socket->WriteBuffer(frame);
+				if(@waiting_pong & written <> frame->Size()) {
+					return PingWriteFailed();
+				};
+
+				return written > 0;
 			};
 
 			return false;
@@ -2775,15 +2812,17 @@ if(ws->Connect()) {
 				else {
 					@socket->SetRecvTimeout(0);
 				};
-				@socket->WriteBuffer(frame);
+				@pong_seen := false;
+				@waiting_pong := true;
+				alive := true;
+				if(@socket->WriteBuffer(frame) <> frame->Size()) {
+					alive := PingWriteFailed();
+				};
 
 				# Wait for the Pong, for at most the ping timeout in all (SetPingTimeout): a server that keeps
 				# sending messages or Pings of its own and never answers does not hold the caller. A message
 				# the server sent before the Pong is kept, in order, for the next read, within the limits of
 				# PingLimits. A Ping of the server's own is answered on the way, and a Close ends the wait.
-				@pong_seen := false;
-				@waiting_pong := true;
-				alive := true;
 				while(alive & <>@pong_seen) {
 					if(@peer_closed) {
 						alive := false;
