@@ -1,0 +1,355 @@
+#~
+A postfix update of an array element changes the element that was read.
+
+'a[k++]++' reads a[k] and queues two updates for the end of the statement: 'k += 1', queued while
+the subscript was evaluated, and the element's own. The element's update was emitted from the same
+expression as the read, so it evaluated the subscript again, after k had become 1:
+`v := a[k++]++;` with k at 0 returned a[0], then incremented a[1] and left a[0] as it was. Any
+subscript that another update of the statement changes went the same way (`a[k]++ + k++`), in an
+assignment, a branch of '?:', the default of '??', the second operand of '&' and '|', a
+condition, call arguments and a subscript. On a jagged array the update lost the row as well:
+`v := rows[i][k++]++;` stored into 'rows' itself, an Int where a row belongs, and the program
+crashed.
+
+The subscripts evaluated for the read are now kept for the update. Checked on locals, fields and
+class variables, on Int, Float, Byte and Char elements, on arrays of one and two dimensions and on
+jagged arrays, with '++' and '--', with subscripts that are updated, read twice, nested or changed
+by another update, and for operands that are skipped. Exits 1 on a mismatch.
+~#
+class PostfixUpdateElementTarget {
+	@fails : Int;
+	@c : Int[];
+	@k : Int;
+	@@s : static : Int[];
+	@@calls : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		test := PostfixUpdateElementTarget->New();
+		test->Run();
+	}
+
+	New() {
+		@fails := 0;
+		@c := [10, 20, 30];
+		@k := 0;
+		@@s := [10, 20, 30];
+	}
+
+	method : Check(name : String, got : String, want : String) ~ Nil {
+		if(got->Equals(want) = false) {
+			@fails += 1;
+			"FAIL {$name}: '{$got}' (expected '{$want}')"->PrintLine();
+		};
+	}
+
+	function : Show(a : Int[]) ~ String {
+		out := "";
+		each(i : a) {
+			if(i > 0) {
+				out += ",";
+			};
+			out += a[i]->ToString();
+		};
+		return out;
+	}
+
+	function : Max(x : Int, y : Int) ~ Int {
+		return x > y ? x : y;
+	}
+
+	function : Zero() ~ Int {
+		@@calls += 1;
+		return 0;
+	}
+
+	# the update is the last thing a method does
+	method : InReturn() ~ Int {
+		return @c[@k++]++;
+	}
+
+	method : Run() ~ Nil {
+		# the reported program
+		k := 0;
+		a := [10, 20];
+		take := true;
+		v := take ? a[k++]++ : -1;
+		Check("reported", "{$v} {$k} {$Show(a)}", "10 1 11,20");
+
+		# without the '?:'
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++]++;
+		Check("assignment", "{$v} {$k} {$Show(a)}", "10 1 11,20,30");
+		Check("assignment, a statement later", "{$k} {$Show(a)}", "1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++]--;
+		Check("decrement", "{$v} {$k} {$Show(a)}", "10 1 9,20,30");
+
+		k := 2;
+		a := [10, 20, 30];
+		v := a[k--]--;
+		Check("both decrement", "{$v} {$k} {$Show(a)}", "30 1 10,20,29");
+
+		k := 2;
+		a := [10, 20, 30];
+		v := a[k--]++;
+		Check("subscript decrements", "{$v} {$k} {$Show(a)}", "30 1 10,20,31");
+
+		# the subscript is changed by another update of the statement, on either side
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k]++ + k++;
+		Check("subscript updated after", "{$v} {$k} {$Show(a)}", "10 1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := k++ + a[k]++;
+		Check("subscript updated before", "{$v} {$k} {$Show(a)}", "10 1 11,20,30");
+
+		# every read of the statement sees the old k, so both name a[0]
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++]++ + a[k++]++;
+		Check("twice", "{$v} {$k} {$Show(a)}", "20 2 12,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++]++ + a[k]--;
+		Check("up and down", "{$v} {$k} {$Show(a)}", "20 1 10,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++]++ * 2;
+		Check("in arithmetic", "{$v} {$k} {$Show(a)}", "20 1 11,20,30");
+
+		# a subscript that is an element with an update of its own
+		k := 0;
+		a := [10, 20, 30];
+		b := [0, 1, 2];
+		v := a[b[k++]++]++;
+		Check("nested", "{$v} {$k} {$Show(a)} {$Show(b)}", "10 1 11,20,30 1,1,2");
+
+		# a subscript that is a call: called once
+		@@calls := 0;
+		a := [10, 20, 30];
+		v := a[Zero()]++;
+		Check("a call as the subscript", "{$v} {$@@calls} {$Show(a)}", "10 1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := a[k++ + 1]++;
+		Check("arithmetic in the subscript", "{$v} {$k} {$Show(a)}", "20 1 10,21,30");
+
+		# literal subscripts
+		a := [10, 20, 30];
+		v := a[1]++ + a[1]++;
+		Check("literal subscript", "{$v} {$Show(a)}", "40 10,22,30");
+
+		# arguments, a subscript and its value, the element assigned to itself
+		k := 0;
+		a := [10, 20, 30];
+		v := Max(a[k++]++, a[k++]++);
+		Check("arguments", "{$v} {$k} {$Show(a)}", "10 2 12,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		a[a[k++]++ - 10] := 7;
+		Check("in a subscript", "{$k} {$Show(a)}", "1 8,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		a[k] := a[k++]++;
+		Check("assigned to itself", "{$k} {$Show(a)}", "1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		a[k + 1] := a[k++]++;
+		Check("assigned to the next", "{$k} {$Show(a)}", "1 11,10,30");
+
+		# operands only one path evaluates
+		k := 0;
+		a := [10, 20, 30];
+		take := false;
+		v := take ? a[k++]++ : -1;
+		Check("branch not taken", "{$v} {$k} {$Show(a)}", "-1 0 10,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		v := take ? -1 : a[k++]--;
+		Check("else branch", "{$v} {$k} {$Show(a)}", "10 1 9,20,30");
+
+		k := 1;
+		a := [10, 20, 30];
+		take := true;
+		v := take ? a[k++]++ : a[k--]--;
+		Check("one of two", "{$v} {$k} {$Show(a)}", "20 2 10,21,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		none : String;
+		some := "x";
+		text := none ?? a[k++]++->ToString();
+		Check("default of ??", "{$text} {$k} {$Show(a)}", "10 1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		text := some ?? a[k++]++->ToString();
+		Check("default of ?? skipped", "{$text} {$k} {$Show(a)}", "x 0 10,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		ok := k = 0 & a[k++]++ = 10;
+		Check("second operand of &", "{$ok} {$k} {$Show(a)}", "true 1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		ok := k = 1 & a[k++]++ = 10;
+		Check("second operand of & skipped", "{$ok} {$k} {$Show(a)}", "false 0 10,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		ok := k = 1 | a[k++]-- = 10;
+		Check("second operand of |", "{$ok} {$k} {$Show(a)}", "true 1 9,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		ok := k = 0 | a[k++]-- = 10;
+		Check("second operand of | skipped", "{$ok} {$k} {$Show(a)}", "true 0 10,20,30");
+
+		# conditions: the update is made at the test, the block sees it
+		k := 0;
+		a := [10, 20, 30];
+		seen := "";
+		if(a[k++]++ = 10) {
+			seen := "{$k} {$Show(a)}";
+		};
+		Check("if condition", seen, "1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		if(a[k++]++ = 99) {
+			seen := "taken";
+		}
+		else if(a[k++]++ = 20) {
+			seen := "{$k} {$Show(a)}";
+		};
+		Check("else if condition", seen, "2 11,21,30");
+
+		k := 0;
+		a := [10, 20, 30, 40];
+		n := 0;
+		while(a[k++]++ < 25) {
+			n += 1;
+		};
+		Check("while condition", "{$n} {$k} {$Show(a)}", "2 3 11,21,31,40");
+
+		k := 0;
+		a := [10, 20, 30, 40];
+		n := 0;
+		do {
+			n += 1;
+		}
+		while(a[k++]-- < 25);
+		Check("do/while condition", "{$n} {$k} {$Show(a)}", "3 3 9,19,29,40");
+
+		k := 0;
+		a := [10, 20, 30, 40];
+		n := 0;
+		for(i := 0; a[k++]++ < 25; i += 1;) {
+			n += 1;
+		};
+		Check("for condition", "{$n} {$k} {$Show(a)}", "2 3 11,21,31,40");
+
+		# a statement of its own
+		k := 0;
+		a := [10, 20, 30];
+		a[k++]++;
+		Check("statement", "{$k} {$Show(a)}", "1 11,20,30");
+
+		k := 0;
+		a := [10, 20, 30];
+		a[k++]--;
+		Check("statement, decrement", "{$k} {$Show(a)}", "1 9,20,30");
+
+		# two dimensions
+		k := 0;
+		j := 0;
+		m := Int->New[2, 2];
+		m[0, 0] := 1;
+		m[0, 1] := 2;
+		m[1, 0] := 3;
+		m[1, 1] := 4;
+		v := m[k++, j++]++;
+		Check("two dimensions", "{$v} {$k} {$j} {$m[0, 0]},{$m[0, 1]},{$m[1, 0]},{$m[1, 1]}", "1 1 1 2,2,3,4");
+
+		k := 1;
+		j := 0;
+		v := m[k--, j++]-- + m[k, j]++;
+		Check("two dimensions, two elements", "{$v} {$k} {$j} {$m[0, 0]},{$m[0, 1]},{$m[1, 0]},{$m[1, 1]}", "6 0 1 2,2,3,4");
+
+		# jagged arrays: the element is in a row
+		rows := Int[]->New[2];
+		rows[0] := [1, 2];
+		rows[1] := [3, 4];
+		i := 0;
+		k := 0;
+		v := rows[i][k++]++;
+		Check("jagged", "{$v} {$k} {$Show(rows[0])} {$Show(rows[1])}", "1 1 2,2 3,4");
+
+		i := 0;
+		k := 1;
+		v := rows[i++][k--]--;
+		Check("jagged, both subscripts", "{$v} {$i} {$k} {$Show(rows[0])} {$Show(rows[1])}", "2 1 0 2,1 3,4");
+
+		v := rows[1][0]++ + rows[1][1]--;
+		Check("jagged, literal subscripts", "{$v} {$Show(rows[0])} {$Show(rows[1])}", "7 2,1 4,3");
+
+		i := 1;
+		k := 0;
+		take := true;
+		v := take ? rows[i--][k++]++ : -1;
+		Check("jagged, in a branch", "{$v} {$i} {$k} {$Show(rows[0])} {$Show(rows[1])}", "4 0 1 2,1 5,3");
+
+		# fields and class variables
+		@k := 0;
+		v := @c[@k++]++;
+		Check("field", "{$v} {$@k} {$Show(@c)}", "10 1 11,20,30");
+
+		v := InReturn();
+		Check("field, in a return", "{$v} {$@k} {$Show(@c)}", "20 2 11,21,30");
+
+		k := 0;
+		v := @@s[k++]++ + @@s[k]++;
+		Check("class variable", "{$v} {$k} {$Show(@@s)}", "20 1 12,20,30");
+
+		# other element types
+		k := 0;
+		floats := [1.5, 2.5];
+		f := floats[k++]++;
+		float_ok := f = 1.5 & floats[0] = 2.5 & floats[1] = 2.5;
+		Check("float", "{$float_ok} {$k}", "true 1");
+
+		k := 0;
+		bytes := Byte->New[2];
+		bytes[0] := 254;
+		bytes[1] := 7;
+		by := bytes[k++]++;
+		by2 := bytes[k - 1]++;
+		Check("byte", "{$by} {$by2} {$k} {$bytes[0]} {$bytes[1]}", "254 255 1 0 7");
+
+		k := 0;
+		chars := Char->New[2];
+		chars[0] := 'a';
+		chars[1] := 'x';
+		ch := chars[k++]++;
+		Check("char", "{$ch} {$k} {$chars[0]} {$chars[1]}", "a 1 b x");
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} postfix element update(s) changed the wrong element"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a postfix update of an element changes the element that was read"->PrintLine();
+	}
+}

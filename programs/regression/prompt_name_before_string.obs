@@ -1,0 +1,127 @@
+# EXTRA_LIBS: llm_util,regex
+#~
+A variable named 'prompt' at the end of a statement that has no ';' after it, with a string
+starting the next statement. The ';' between statements is optional, so in
+
+	copy := prompt
+	"done"->PrintLine();
+
+the string is the next statement and 'prompt' is a variable. The word was the keyword before any
+string literal, so the two lines were read as 'copy := prompt "done"->PrintLine();': a program
+that had compiled before 'prompt' meant anything was refused with "Undefined class:
+'API.LlmUtil.Prompt'", and built with the llm_util library it assigned a Prompt and printed
+nothing. Nothing after the string tells the two readings apart, so the line does: 'prompt' is the
+keyword when the string opens on the same line as the word.
+
+Checked with a plain string, one with an interpolation and one that runs over several lines, in a
+method's body, in a block and with the variable inside a longer expression; and that a literal
+written on one line with the word still is one, including a literal that runs over several lines
+and one in a 'return'.
+~#
+
+use API.LlmUtil;
+
+class PromptNameBeforeString {
+	@@failed : static : Bool;
+	@@log : static : String;
+
+	function : Check(name : String, got : String, expected : String) ~ Nil {
+		if(got->Equals(expected) = false) {
+			"  FAIL: {$name}: '{$got}', expected '{$expected}'"->PrintLine();
+			@@failed := true;
+		};
+	}
+
+	function : Note(text : String) ~ String {
+		@@log += text;
+		return text;
+	}
+
+	# the variable at the end of a line, a string literal starting the next statement
+	function : BeforeString() ~ String {
+		prompt := "saved";
+		copy := prompt
+		"done"->Size();
+		return copy;
+	}
+
+	# the next statement's string has an interpolation, and its call runs
+	function : BeforeInterpolation() ~ String {
+		prompt := "kept";
+		word := "said";
+		copy := prompt
+		"{$word} twice"->Compare(Note("{$word} "));
+		joined := prompt + "!"
+		"{$word}"->Size();
+		return "{$copy} {$joined}";
+	}
+
+	# the next statement's string runs over several lines
+	function : BeforeLongString() ~ String {
+		prompt := "first";
+		copy := prompt
+		"one
+two"->Size();
+		return copy;
+	}
+
+	# in a block, and as the value of a longer expression
+	function : InBlocks(flag : Bool) ~ Int {
+		prompt := 2;
+		out := 0;
+		if(flag) {
+			out := prompt + 1
+			"x"->Size();
+		};
+		while(out < 6) {
+			out += prompt
+			"y"->Size();
+		};
+		return out;
+	}
+
+	# a literal on the word's line is a prompt
+	function : Literal(question : String) ~ String {
+		p := prompt "Answer {question} briefly.";
+		return p->ToString();
+	}
+
+	function : LongLiteral(language : String) ~ String {
+		p := prompt "You review {language} code.
+Be brief.";
+		return p->ToString();
+	}
+
+	function : Returned(question : String) ~ Prompt {
+		return prompt "Q: {question}";
+	}
+
+	# both in one method: the variable, then the keyword with the variable in a hole
+	function : Both() ~ String {
+		prompt := "v";
+		copy := prompt
+		"skipped"->Size();
+		made := prompt "{prompt}"->ToString();
+		return "{$copy} {$made}";
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@@log := "";
+		Check("a variable before a string", BeforeString(), "saved");
+		Check("a variable before an interpolated string", BeforeInterpolation(), "kept kept!");
+		Check("the call on the string ran", @@log, "said ");
+		Check("a variable before a string of several lines", BeforeLongString(), "first");
+		Check("in an if block and a loop", InBlocks(true)->ToString(), "7");
+		Check("in a loop only", InBlocks(false)->ToString(), "6");
+		Check("a literal", Literal("why"), "Answer <question>why</question> briefly.");
+		Check("a literal of several lines", LongLiteral("Objeck"), "You review <language>Objeck</language> code.\nBe brief.");
+		Check("a returned literal", Returned("how")->ToString(), "Q: <question>how</question>");
+		Check("the variable and the keyword in one method", Both(), "v <prompt>v</prompt>");
+
+		if(@@failed) {
+			"FAIL: 'prompt' as a name before a string"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: 'prompt' as a name before a string"->PrintLine();
+	}
+}

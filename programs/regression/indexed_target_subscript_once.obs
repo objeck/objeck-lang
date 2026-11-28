@@ -1,0 +1,244 @@
+#~
+The subscript of an element that is read and written by one operation is evaluated once.
+
+'a[F()] += 5', 'a[F()]++;' and '++a[F()]' each name one element. The read of the element and the
+write to it were each emitted from the subscript's expression, so `a[F()] += 5;` and `a[F()]++;`
+called F twice, and `v := ++a[F()];` and `v := a[F()]++;` three times (the value's read made a
+third). With a call that returns a different subscript each time, the element read, the element
+written and the element returned were three different ones.
+
+The subscripts of a jagged array's element were also evaluated last one first when the element was
+read: `v := rows[F()][G()];` called G before F, where `rows[F()][G()] := v;` and a two-dimensional
+`m[F(), G()]` call F first. They are evaluated in the order they are written.
+
+Checked with '+=', '-=', '*=' and '/=', with '++' and '--' before and after, as statements and as
+values, on locals, fields, arrays of two dimensions and jagged arrays, with a subscript that is a
+call, a call inside arithmetic and an element chosen by a call, and that subscripts with nothing
+to repeat (names, literals, arithmetic) still give the same results. Exits 1 on a mismatch.
+~#
+class IndexedTargetSubscriptOnce {
+	@fails : Int;
+	@calls : Int;
+	@next : Int;
+	@c : Int[];
+
+	function : Main(args : String[]) ~ Nil {
+		test := IndexedTargetSubscriptOnce->New();
+		test->Run();
+	}
+
+	New() {
+		@fails := 0;
+		@calls := 0;
+		@next := 0;
+		@c := [10, 20, 30];
+	}
+
+	method : Check(name : String, got : String, want : String) ~ Nil {
+		if(got->Equals(want) = false) {
+			@fails += 1;
+			"FAIL {$name}: '{$got}' (expected '{$want}')"->PrintLine();
+		};
+	}
+
+	function : Show(a : Int[]) ~ String {
+		out := "";
+		each(i : a) {
+			if(i > 0) {
+				out += ",";
+			};
+			out += a[i]->ToString();
+		};
+		return out;
+	}
+
+	# counts its calls
+	method : Zero() ~ Int {
+		@calls += 1;
+		return 0;
+	}
+
+	# a different subscript each time: 0, 1, 2, ..
+	method : Next() ~ Int {
+		@calls += 1;
+		@next += 1;
+		return @next - 1;
+	}
+
+	method : Reset() ~ Nil {
+		@calls := 0;
+		@next := 0;
+	}
+
+	method : Run() ~ Nil {
+		# compound assignments as statements
+		Reset();
+		a := [10, 20, 30];
+		a[Zero()] += 5;
+		Check("+=", "{$@calls} {$Show(a)}", "1 15,20,30");
+
+		Reset();
+		a[Zero()] -= 5;
+		Check("-=", "{$@calls} {$Show(a)}", "1 10,20,30");
+
+		Reset();
+		a[Zero()] *= 3;
+		Check("*=", "{$@calls} {$Show(a)}", "1 30,20,30");
+
+		Reset();
+		a[Zero()] /= 3;
+		Check("/=", "{$@calls} {$Show(a)}", "1 10,20,30");
+
+		# the element read is the element written
+		Reset();
+		a := [10, 20, 30];
+		a[Next()] += 5;
+		Check("+=, a changing subscript", "{$@calls} {$Show(a)}", "1 15,20,30");
+
+		a[Next()] *= 2;
+		Check("*=, a changing subscript", "{$@calls} {$Show(a)}", "2 15,40,30");
+
+		Reset();
+		a := [10, 20, 30];
+		a[Next() + 1] += 5;
+		Check("+=, a call in arithmetic", "{$@calls} {$Show(a)}", "1 10,25,30");
+
+		Reset();
+		a := [10, 20, 30];
+		b := [2, 1, 0];
+		a[b[Next()]] -= 1;
+		Check("-=, an element chosen by a call", "{$@calls} {$Show(a)}", "1 10,20,29");
+
+		# the value of the right side comes first, then the subscript
+		Reset();
+		a := [10, 20, 30];
+		a[Next()] += Next() * 100;
+		Check("+=, calls on both sides", "{$@calls} {$Show(a)}", "2 10,20,30");
+
+		# '++' and '--' as statements
+		Reset();
+		a := [10, 20, 30];
+		a[Zero()]++;
+		Check("++ statement", "{$@calls} {$Show(a)}", "1 11,20,30");
+
+		Reset();
+		a[Next()]--;
+		a[Next()]--;
+		Check("-- statements", "{$@calls} {$Show(a)}", "2 10,19,30");
+
+		# '++' and '--' before the element, as values
+		Reset();
+		a := [10, 20, 30];
+		v := ++a[Zero()];
+		Check("++ before", "{$v} {$@calls} {$Show(a)}", "11 1 11,20,30");
+
+		Reset();
+		v := --a[Next()];
+		Check("-- before", "{$v} {$@calls} {$Show(a)}", "10 1 10,20,30");
+
+		v := ++a[Next()] + ++a[Next()];
+		Check("++ before, twice", "{$v} {$@calls} {$Show(a)}", "52 3 10,21,31");
+
+		# after the element, as values: the update is made at the end of the statement
+		Reset();
+		a := [10, 20, 30];
+		v := a[Zero()]++;
+		Check("++ after", "{$v} {$@calls} {$Show(a)}", "10 1 11,20,30");
+
+		Reset();
+		v := a[Next()]-- + a[Next()]--;
+		Check("-- after, twice", "{$v} {$@calls} {$Show(a)}", "31 2 10,19,30");
+
+		# fields
+		Reset();
+		@c[Zero()] += 5;
+		Check("field +=", "{$@calls} {$Show(@c)}", "1 15,20,30");
+
+		Reset();
+		v := ++@c[Next()] + @c[Next()]++;
+		Check("field ++", "{$v} {$@calls} {$Show(@c)}", "36 2 16,21,30");
+
+		# two dimensions
+		Reset();
+		m := Int->New[2, 2];
+		m[0, 0] := 1;
+		m[0, 1] := 2;
+		m[1, 0] := 3;
+		m[1, 1] := 4;
+		m[Next(), Next()] += 10;
+		Check("two dimensions +=", "{$@calls} {$m[0, 0]},{$m[0, 1]},{$m[1, 0]},{$m[1, 1]}", "2 1,12,3,4");
+
+		Reset();
+		v := ++m[Zero(), Zero()];
+		Check("two dimensions ++", "{$v} {$@calls} {$m[0, 0]},{$m[0, 1]},{$m[1, 0]},{$m[1, 1]}", "2 2 2,12,3,4");
+
+		# jagged arrays
+		Reset();
+		rows := Int[]->New[2];
+		rows[0] := [1, 2];
+		rows[1] := [3, 4];
+		rows[Next()][Next()] += 5;
+		Check("jagged +=", "{$@calls} {$Show(rows[0])} {$Show(rows[1])}", "2 1,7 3,4");
+
+		Reset();
+		rows[Zero()][Zero()]++;
+		Check("jagged ++ statement", "{$@calls} {$Show(rows[0])} {$Show(rows[1])}", "2 2,7 3,4");
+
+		Reset();
+		v := ++rows[Zero()][Zero()];
+		Check("jagged ++ before", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "3 2 3,7 3,4");
+
+		Reset();
+		v := rows[Zero()][Next()]--;
+		Check("jagged -- after", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "3 2 2,7 3,4");
+
+		v := ++rows[1][0] + --rows[1][1];
+		Check("jagged, literal subscripts", "{$v} {$Show(rows[0])} {$Show(rows[1])}", "7 2,7 4,3");
+
+		# the subscripts of a jagged element are evaluated in the order they are written
+		Reset();
+		v := rows[Next()][Next()];
+		Check("jagged read, in order", "{$v} {$@calls}", "7 2");
+
+		Reset();
+		v := rows[Next()][Next()]++;
+		Check("jagged ++ after, in order", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "7 2 2,8 4,3");
+
+		Reset();
+		v := ++rows[Next()][Next()];
+		Check("jagged ++ before, in order", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "9 2 2,9 4,3");
+
+		Reset();
+		rows[Next()][Next()] := 5;
+		Check("jagged write, in order", "{$@calls} {$Show(rows[0])} {$Show(rows[1])}", "2 2,5 4,3");
+
+		Reset();
+		v := rows[Next()][Next()] + rows[Zero()][Zero()];
+		Check("jagged reads, two elements", "{$v} {$@calls}", "7 4");
+
+		# nothing to repeat: names, literals and arithmetic
+		a := [10, 20, 30];
+		i := 1;
+		a[i] += 5;
+		a[i + 1] -= 5;
+		a[0] *= 2;
+		a[i * 2 - 2] /= 4;
+		a[b[i]] += 1;
+		Check("plain subscripts", Show(a), "5,26,25");
+
+		a[i++] += 100;
+		Check("subscript with ++", "{$i} {$Show(a)}", "2 5,126,25");
+
+		a[--i] += 100;
+		Check("subscript with -- before", "{$i} {$Show(a)}", "1 5,226,25");
+
+		v := ++a[i] + ++a[i - 1];
+		Check("++ before, plain subscripts", "{$v} {$Show(a)}", "233 6,227,25");
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} subscript(s) evaluated more than once"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: the subscript of an element that is read and written is evaluated once"->PrintLine();
+	}
+}
