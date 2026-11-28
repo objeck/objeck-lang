@@ -844,8 +844,10 @@ class Scanner {
   ScannerTokenType PeekAfterParens(int index);
 
   // whether, from tokens[index] on, a '{' is met before the statement ends (a ';', a ','
-  // or a closing ')', ']' or '}' of something opened earlier); what parentheses and
-  // brackets opened on the way hold is skipped
+  // or a closing ')', ']' or '}' of something opened earlier, or a value followed with no
+  // operator between them by a name, a literal or a reserved word, which starts the next
+  // statement where the ';' was left out); what parentheses and brackets opened on the way
+  // hold is skipped
   bool PeekBlockAhead(int index);
 
   // gets the file name
