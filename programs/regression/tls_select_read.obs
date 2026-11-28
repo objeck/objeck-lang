@@ -168,7 +168,7 @@ class TlsSelectRead {
   function : Connect(server : TCPSecureSocketServer, cert : String) ~ TCPSecureSocket {
     client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
     if(<>client->IsOpen()) {
-      "the TLS client did not connect: {$(TCPSecureSocket->GetLastError())}"->PrintLine();
+      "the TLS client did not connect: {$(TCPSecureSocket->GetLastError())}"->ErrorLine();
       return Nil;
     };
     client->SetRecvTimeout(15000);
@@ -250,7 +250,7 @@ class TlsSelectRead {
     sender->Join();
     server->Close();
 
-    "stream: read {$(reader->GetRead())} of {$(groups * 3)} characters, in order={$in_order}, polls={$(poller->GetPolls())} errors={$(poller->GetErrors())}, select when read={$drained}"->PrintLine();
+    "stream: read {$(reader->GetRead())} of {$(groups * 3)} characters, in order={$in_order}, polls={$(poller->GetPolls())} errors={$(poller->GetErrors())}, select when read={$drained}"->ErrorLine();
     return reader->IsFinished() & poller->IsFinished() & in_order & poller->GetErrors() = 0 & poller->GetPolls() > 0 & drained = 0;
   }
 }

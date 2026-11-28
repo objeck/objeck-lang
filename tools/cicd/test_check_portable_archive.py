@@ -111,6 +111,36 @@ def elf_header(machine=62, e_type=3, klass=2, data=1):
     return bytes(head)
 
 
+def elf_dyn(machine=62, e_type=3, flags_1=None, phdr=True, dynamic=True, terminated=True):
+    """A minimal ELF64 file that is structurally what the loader reads: header, one PT_DYNAMIC
+    program header, a dynamic section ending in DT_NULL (with DT_FLAGS_1 when flags_1 is given)."""
+    import struct
+    entries = b""
+    if flags_1 is not None:
+        entries += struct.pack("<qQ", 0x6ffffffb, flags_1)
+    if terminated:
+        entries += struct.pack("<qQ", 0, 0)
+    entries = entries or bytes(16)
+    head = bytearray(elf_header(machine=machine, e_type=e_type))
+    head[0x20:0x28] = struct.pack("<Q", 64 if phdr else 0)
+    head[0x36:0x3a] = struct.pack("<HH", 56, 1 if phdr else 0)
+    ph = struct.pack("<IIQQQQQQ", 2 if dynamic else 1, 6, 120, 0, 0, len(entries), len(entries), 8)
+    return bytes(head) + (ph if phdr else b"") + (entries if phdr else b"")
+
+
+def gcc_build(tmp, name, source, *flags):
+    """A real artifact from the host compiler, or None when there is none."""
+    gcc = shutil.which("gcc") or shutil.which("cc")
+    if not gcc or not sys.platform.startswith("linux"):
+        return None
+    src = os.path.join(tmp, name + ".c")
+    with open(src, "w") as f:
+        f.write(source)
+    out = os.path.join(tmp, name)
+    r = subprocess.run([gcc, *flags, src, "-o", out], capture_output=True, text=True)
+    return out if r.returncode == 0 else None
+
+
 def load_gate():
     spec = importlib.util.spec_from_file_location("check_docs_deps", os.path.join(HERE, "check_docs_deps.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -134,14 +164,43 @@ class NativeLibraryControl(unittest.TestCase):
 
     def test_native_library_problem(self):
         p = self.gate.native_library_problem
-        self.assertIsNone(p(self.put("good.so", elf_header()), "x64"))
-        self.assertIsNone(p(self.put("good_arm.so", elf_header(machine=183)), "arm64"))
+        self.assertIsNone(p(self.put("good.so", elf_dyn()), "x64"))
+        self.assertIsNone(p(self.put("good_flags.so", elf_dyn(flags_1=0x1)), "x64"))   # DF_1_NOW, as real libraries have
+        self.assertIsNone(p(self.put("good_arm.so", elf_dyn(machine=183)), "arm64"))
         self.assertIn("is not an ELF file", p(self.put("text.so", b"this is not a library\n"), "x64"))
         self.assertIn("is not an ELF file", p(self.put("empty.so", b""), "x64"))
         self.assertIn("not a 64-bit", p(self.put("elf32.so", elf_header(klass=1)), "x64"))
-        self.assertIn("not a shared object", p(self.put("exec.so", elf_header(e_type=2)), "x64"))
-        self.assertIn("machine 183", p(self.put("arm.so", elf_header(machine=183)), "x64"))
+        self.assertIn("not a shared object", p(self.put("exec.so", elf_dyn(e_type=2)), "x64"))
+        self.assertIn("machine 183", p(self.put("arm.so", elf_dyn(machine=183)), "x64"))
         self.assertIn("is missing", p(os.path.join(self.tmp.name, "nope.so"), "x64"))
+
+    def test_native_library_must_have_a_loadable_dynamic_section(self):
+        p = self.gate.native_library_problem
+        # the fabricated header the old fixtures used: right type and machine, no program headers
+        self.assertIn("no program headers", p(self.put("hdr.so", elf_header()), "x64"))
+        self.assertIn("no PT_DYNAMIC", p(self.put("nodyn.so", elf_dyn(dynamic=False)), "x64"))
+        self.assertIn("no DT_NULL", p(self.put("unterminated.so", elf_dyn(terminated=False, flags_1=1)), "x64"))
+        self.assertIn("position-independent executable", p(self.put("pie.so", elf_dyn(flags_1=0x08000001)), "x64"))
+        whole = elf_dyn()
+        self.assertIn("malformed", p(self.put("cut.so", whole[:130]), "x64"))
+        self.assertIn("truncated", p(self.put("tiny.so", whole[:40]), "x64"))
+
+    def test_real_shared_library_and_real_pie(self):
+        lib = gcc_build(self.tmp.name, "libreal.so", "int f(void){return 1;}\n", "-shared", "-fPIC")
+        pie = gcc_build(self.tmp.name, "realpie", "int main(void){return 0;}\n", "-pie", "-fPIE")
+        spie = gcc_build(self.tmp.name, "realspie", "int main(void){return 0;}\n", "-static-pie", "-fPIE")
+        if not (lib and pie):
+            self.skipTest("needs a Linux host with gcc")
+        p = self.gate.native_library_problem
+        arch = "arm64" if os.uname().machine in ("aarch64", "arm64") else "x64"
+        self.assertIsNone(p(lib, arch))
+        self.assertIn("position-independent executable", p(pie, arch))   # ET_DYN, right machine, not a library
+        if spie:
+            self.assertIn("position-independent executable", p(spie, arch))
+        with open(lib, "rb") as f:
+            data = f.read()
+        cut = self.put("cut.so", data[:200])
+        self.assertIn("malformed", p(cut, arch))
 
     @unittest.skipIf(BASH is None, "needs bash")
     def test_archive_with_a_text_native_fails_naming_it(self):
@@ -159,6 +218,32 @@ class NativeLibraryControl(unittest.TestCase):
             if n != "libobjk_diags.so":
                 self.assertNotIn("lib/native/%s is not" % n, out)
         self.assertNotIn("PASS portable check", out)
+
+    @unittest.skipIf(BASH is None, "needs bash")
+    def test_archive_native_controls(self):
+        """The same archive with the diags library as a real .so, a PIE under the .so name, and a
+        malformed ELF: only the first is accepted by the native check."""
+        lib = gcc_build(self.tmp.name, "libreal.so", "int f(void){return 1;}\n", "-shared", "-fPIC")
+        pie = gcc_build(self.tmp.name, "realpie", "int main(void){return 0;}\n", "-pie", "-fPIE")
+        if not (lib and pie) or os.uname().machine not in ("x86_64", "amd64"):
+            self.skipTest("needs an x86-64 Linux host with gcc")
+        with open(lib, "rb") as f:
+            lib_bytes = f.read()
+        with open(pie, "rb") as f:
+            pie_bytes = f.read()
+        want = {"real .so": (lib_bytes, None),
+                "PIE under the .so name": (pie_bytes, "lib/native/libobjk_diags.so is a position-independent executable"),
+                "malformed ELF": (lib_bytes[:200], "lib/native/libobjk_diags.so is a malformed ELF file")}
+        for label, (data, message) in want.items():
+            files = {"bin/" + n: elf_dyn() for n in CORE}
+            files["lib/native/libobjk_diags.so"] = data
+            tgz = os.path.join(self.tmp.name, "objeck-linux-x64_2099.1.0.tgz")
+            make_archive(tgz, files)
+            rc, out = run(tgz, "x64")
+            if message:
+                self.assertIn(message, out, label + "\n" + out)
+            else:
+                self.assertNotIn("lib/native/libobjk_diags.so is ", out, label + "\n" + out)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("ldd") and shutil.which("sh"), "needs Linux ldd")

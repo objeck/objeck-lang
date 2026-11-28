@@ -166,7 +166,7 @@ class McpHttpCancelRejectedCallTest {
 		poster->Join();
 		if(@code <> 202 | <>@text->IsEmpty()) {
 			size := @text->Size();
-			"  the rejected call takes about {$check_ms} ms; {$sent} cancellations were sent while it was at work; it came back {$@code} with {$size} characters"->PrintLine();
+			"  the rejected call takes about {$check_ms} ms; {$sent} cancellations were sent while it was at work; it came back {$@code} with {$size} characters"->ErrorLine();
 		};
 		Check("cancellations were sent and accepted while the call was at work", accepted > 0 & accepted = sent);
 		Check("the cancelled call is answered 202", @code = 202);

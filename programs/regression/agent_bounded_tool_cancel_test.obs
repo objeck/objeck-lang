@@ -103,7 +103,7 @@ class AgentBoundedToolCancelTest {
       };
     };
     if(odd <> Nil) {
-      "  {$odd}"->PrintLine();
+      "  {$odd}"->ErrorLine();
     };
     Check("every run ends cancelled", cancelled = runs);
     Check("the tool result is cancelled, not ok", tool_cancelled = runs);

@@ -222,14 +222,14 @@ class DtlsCloseRaces {
 				}
 				else {
 					# what the odd round did, for whoever reads a failure
-					"  round {$round}: the read had not ended {$took} ms after Close() (started={$(reader->IsStarted())}, closed {$((round % 4) * 5)} ms after it started, accepted={$(acceptor->GetServed())})"->PrintLine();
+					"  round {$round}: the read had not ended {$took} ms after Close() (started={$(reader->IsStarted())}, closed {$((round % 4) * 5)} ms after it started, accepted={$(acceptor->GetServed())})"->ErrorLine();
 				};
 				if(took > slowest) {
 					slowest := took;
 				};
 			}
 			else {
-				"  round {$round}: the client did not connect: {$(DTLSSocket->GetLastError())} (accepted={$(acceptor->GetServed())})"->PrintLine();
+				"  round {$round}: the client did not connect: {$(DTLSSocket->GetLastError())} (accepted={$(acceptor->GetServed())})"->ErrorLine();
 			};
 
 			acceptor->Stop();
@@ -242,7 +242,7 @@ class DtlsCloseRaces {
 				acceptor->Join();
 			}
 			else {
-				"  round {$round}: the accept loop had not ended 5000 ms after the server was closed (accepted={$(acceptor->GetServed())})"->PrintLine();
+				"  round {$round}: the accept loop had not ended 5000 ms after the server was closed (accepted={$(acceptor->GetServed())})"->ErrorLine();
 			};
 			kept := acceptor->GetKept(0);
 			if(kept <> Nil) {

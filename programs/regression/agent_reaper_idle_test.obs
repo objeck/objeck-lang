@@ -162,7 +162,7 @@ class AgentReaperIdleTest {
     joined := Agent->ReaperTest(3, 0);
     total := Agent->ReaperTest(2, 0);
     if(took < 0) {
-      "  after three seconds {$joined} of {$total} workers were joined"->PrintLine();
+      "  after three seconds {$joined} of {$total} workers were joined"->ErrorLine();
     };
     Check("every worker was joined within three seconds, with no agent running", took >= 0 & joined = total);
 
@@ -176,7 +176,7 @@ class AgentReaperIdleTest {
       after_maps := Mappings();
       grown := after_maps - before_maps;
       if(grown >= count) {
-        "  the process has {$grown} more memory mappings after {$count} runs"->PrintLine();
+        "  the process has {$grown} more memory mappings after {$count} runs"->ErrorLine();
       };
       Check("the mappings are back near where they were", grown < count);
     };

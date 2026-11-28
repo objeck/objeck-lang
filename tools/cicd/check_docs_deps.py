@@ -242,6 +242,63 @@ def native_library_problem(path, arch):
     want = ELF_MACHINE.get(arch)
     if want and machine != want[0]:
         return "is an ELF file for machine %d, not %s (%d)" % (machine, want[1], want[0])
+    return dynamic_section_problem(path)
+
+
+PT_DYNAMIC = 2
+DT_NULL = 0
+DT_FLAGS_1 = 0x6ffffffb
+DF_1_PIE = 0x08000000
+
+
+def dynamic_section_problem(path):
+    """Why the program headers and dynamic section of this 64-bit little-endian ELF file are not
+    those of a loadable shared library, or None. A header alone proves nothing: the target's own
+    PIE `bin/obr` is ET_DYN with the right machine and the loader still cannot dlopen it, and a
+    fabricated 64-byte header has no program headers at all. A library has a PT_DYNAMIC segment
+    that parses; a position-independent executable carries DF_1_PIE in DT_FLAGS_1."""
+    import struct
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        f.seek(0)
+        head = f.read(64)
+        if len(head) < 64:
+            return "is a truncated ELF file (%d bytes, the header alone is 64)" % len(head)
+        phoff, = struct.unpack_from("<Q", head, 0x20)
+        phentsize, phnum = struct.unpack_from("<HH", head, 0x36)
+        if phnum == 0 or phoff == 0:
+            return "is an ELF file with no program headers, so no dynamic section (not a loadable library)"
+        if phentsize != 56 or phoff + phnum * phentsize > size:
+            return "is a malformed ELF file (program header table outside the file)"
+        f.seek(phoff)
+        table = f.read(phnum * phentsize)
+        dyn = None
+        for i in range(phnum):
+            p_type, _flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
+                "<IIQQQQQQ", table, i * phentsize)
+            if p_type == PT_DYNAMIC:
+                dyn = (p_offset, p_filesz)
+                break
+        if dyn is None:
+            return "is an ELF file with no PT_DYNAMIC segment (not a loadable library)"
+        offset, filesz = dyn
+        if filesz < 16 or offset + filesz > size:
+            return "is a malformed ELF file (dynamic section outside the file)"
+        f.seek(offset)
+        entries = f.read(filesz)
+    flags_1 = 0
+    terminated = False
+    for i in range(0, len(entries) - 15, 16):
+        tag, val = struct.unpack_from("<qQ", entries, i)
+        if tag == DT_NULL:
+            terminated = True
+            break
+        if tag == DT_FLAGS_1:
+            flags_1 = val
+    if not terminated:
+        return "is a malformed ELF file (dynamic section has no DT_NULL end)"
+    if flags_1 & DF_1_PIE:
+        return "is a position-independent executable (DF_1_PIE), not a shared library: the loader cannot open it"
     return None
 
 
