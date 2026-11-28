@@ -2287,8 +2287,10 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
   // The key is bound and the handle stored in one step, so a Join that finds
   // the handle finds the key. A Thread started again before it was joined: the
   // earlier thread's handle is overwritten here and can never be joined, so
-  // what was kept for its Join goes.
-  PublishThreadHandle(instance, (size_t)vm_thread, fault_key);
+  // what was kept for its Join goes, and so does the VM's hold on the thread
+  // itself (ReleaseReplacedThread; with no handle replaced it lets go of any
+  // such thread that has ended since).
+  ReleaseReplacedThread(PublishThreadHandle(instance, (size_t)vm_thread, fault_key));
 #ifdef _DEBUG
   std::wcout << L"*** New Thread ID: " << vm_thread  << L": " << instance << L" ***" << std::endl;
 #endif
@@ -2583,6 +2585,13 @@ static inline bool CountAutoJitCall(StackMethod* called)
 // A direct call site (MTHD_CALL): the instruction names the callee, so a callee
 // the JIT refused is marked on it and the site is interpreted from then on
 // without asking again.
+//
+// The mark is stored under the JIT's call-site lock (MarkCallSiteRefused). It
+// was a bare store: threads that reached one site together, before the callee
+// was refused, each found the site unmarked and each stored -1 into the same
+// word, unsynchronised (jit_refused_site_threads.obs; ThreadSanitizer, a report
+// per site). The value was the same from each, so no call went wrong, but two
+// plain stores to one word from two threads are a data race whatever they store.
 #ifdef _MSC_VER
 __declspec(noinline) void StackInterpreter::CheckAutoJit(StackMethod* called, StackInstr* instr)
 #else
@@ -2590,7 +2599,7 @@ void __attribute__((noinline)) StackInterpreter::CheckAutoJit(StackMethod* calle
 #endif
 {
   if(!CountAutoJitCall(called)) {
-    instr->SetOperand3(-1);
+    JitCompiler::MarkCallSiteRefused(instr);
   }
 }
 
@@ -2882,10 +2891,10 @@ void StackInterpreter::ProcessMethodCall(StackInstr* instr, StackInstr* &instrs,
   // MTHD_CALL dispatch: operand3 > 0 means JIT compiled, < 0 means failed,
   // 0 means not yet attempted. Failed methods go straight to interpreter
   // to avoid re-attempting Compile() on every call.
-  if(instr->GetOperand3() > 0) {
+  if(instr->GetCallSiteMark() > 0) {
     ProcessJitMethodCall(concrete_call, instance, instrs, ip, op_stack, stack_pos);
   }
-  else if(instr->GetOperand3() == 0) {
+  else if(instr->GetCallSiteMark() == 0) {
     // auto-JIT counting (first 10 calls only, noinline)
     CheckAutoJit(concrete_call, instr);
     // Take the JIT path when the callee has native code, not only when this
@@ -4470,7 +4479,107 @@ size_t StackInterpreter::RegisterThreadFault()
   return key;
 }
 
-void StackInterpreter::PublishThreadHandle(size_t* slot, size_t handle, size_t fault_key)
+//
+// A thread whose handle another Execute of the same Thread object overwrote
+//
+// The handle in the Thread object is the one way a program can join a thread.
+// When Execute stores a new one over it (PublishThreadHandle), the earlier
+// thread can never be joined, and until v2026.11.4 nothing else let go of it
+// either: on Windows its handle stayed open, a kernel object for every
+// restart, and on POSIX it stayed a joinable thread that nobody would join, so
+// on Linux its stack stayed mapped (two mappings for every restart, against a
+// limit of 65,530 a process). A worker object restarted for each job without
+// a Join lost one for each job until the process ended, and joining the last
+// run gave none of the earlier ones back (thread_restart_unjoined.obs: 300
+// restarts left 598 mappings on Linux and 300 handles on Windows).
+//
+// Publication hands the replaced handle to its caller, and nobody else has it:
+// a Join takes the handle out of the object before it waits (TakeThreadHandle),
+// so a handle still in the object is in no Join's hands. What is done with it:
+//   - Windows: the handle is closed. The thread runs on to its end; the system
+//     frees it when it gets there.
+//   - Linux with glibc: the thread is joined, but never waited for. It is kept
+//     in a list, and each thread start (this one included) joins those in the
+//     list that have ended (pthread_tryjoin_np) and frees the stacks the VM
+//     mapped for them (ThreadStacks). A detach would not do: the stack is the
+//     VM's mapping, which must outlive the thread and which only a join tells
+//     the VM it may unmap. So what stays is the threads that are still running,
+//     and those that ended after the program's last thread start.
+//   - elsewhere (macOS, the BSDs, another libc): the thread is detached, and
+//     the system frees it when it ends.
+//
+// Not covered, and not changed: a Thread object that is neither joined nor
+// started again. Its handle is still in the object, where a Join may yet come
+// for it, so the VM cannot let go of the thread; its stack or handle stays
+// until exit (docs/FEATURES.md, "Threading with Mutexes", says so).
+//
+static std::atomic<size_t> replaced_threads(0);    // handles overwritten by an Execute
+static std::atomic<size_t> reclaimed_threads(0);   // of those, let go of (closed, joined, detached)
+#if defined(__linux__) && defined(__GLIBC__)
+static std::atomic<size_t> replaced_threads_waiting(0);
+static std::mutex& ReplacedThreadsLock()
+{
+  static std::mutex* lock = new std::mutex;
+  return *lock;
+}
+static std::vector<pthread_t>& ReplacedThreads()
+{
+  static std::vector<pthread_t>* threads = new std::vector<pthread_t>;   // replaced, not yet ended
+  return *threads;
+}
+#endif
+
+void StackInterpreter::ReleaseReplacedThread(size_t handle)
+{
+  if(handle) {
+    replaced_threads.fetch_add(1, std::memory_order_relaxed);
+  }
+#ifdef _WIN32
+  if(handle && CloseHandle((HANDLE)handle)) {
+    reclaimed_threads.fetch_add(1, std::memory_order_relaxed);
+  }
+#elif defined(__linux__) && defined(__GLIBC__)
+  // nothing replaced now and nothing waiting: the usual thread start
+  if(!handle && replaced_threads_waiting.load(std::memory_order_relaxed) == 0) {
+    return;
+  }
+
+  std::vector<pthread_t> ended;
+  {
+    std::lock_guard<std::mutex> guard(ReplacedThreadsLock());
+    std::vector<pthread_t>& waiting = ReplacedThreads();
+    if(handle) {
+      waiting.push_back((pthread_t)handle);
+    }
+    size_t kept = 0;
+    for(size_t i = 0; i < waiting.size(); ++i) {
+      void* status;
+      const int joined = pthread_tryjoin_np(waiting[i], &status);
+      if(joined == 0) {
+        ended.push_back(waiting[i]);
+      }
+      else if(joined == EBUSY) {
+        // still running: asked again at the next thread start
+        waiting[kept++] = waiting[i];
+      }
+      // any other answer: not a thread that can be joined, and not asked again
+    }
+    waiting.resize(kept);
+    replaced_threads_waiting.store(kept, std::memory_order_relaxed);
+  }
+  for(size_t i = 0; i < ended.size(); ++i) {
+    // the stack the VM allocated for it (ProcessAsyncMethodCall)
+    ThreadStacks::Release(ended[i]);
+    reclaimed_threads.fetch_add(1, std::memory_order_relaxed);
+  }
+#else
+  if(handle && pthread_detach((pthread_t)handle) == 0) {
+    reclaimed_threads.fetch_add(1, std::memory_order_relaxed);
+  }
+#endif
+}
+
+size_t StackInterpreter::PublishThreadHandle(size_t* slot, size_t handle, size_t fault_key)
 {
   std::lock_guard<std::mutex> guard(thread_fault_lock);
   const size_t replaced = *slot;
@@ -4502,6 +4611,7 @@ void StackInterpreter::PublishThreadHandle(size_t* slot, size_t handle, size_t f
     ThreadFaultKeys()[handle] = fault_key;
   }
   *slot = handle;
+  return replaced;
 }
 
 size_t StackInterpreter::TakeThreadHandle(size_t* slot, size_t& fault_key)
@@ -4632,6 +4742,20 @@ void StackInterpreter::TakeThreadFault(size_t key, bool faulted)
 void StackInterpreter::ReportThreadFaultRegistry()
 {
   const bool report = ThreadFaultStatsWanted();
+  if(report) {
+    // The test hook's count of replaced threads let go of is read after Main has
+    // returned, when the last of them may be a moment from gone: on Linux they
+    // are joined as they end, so ask until none is running or a second has passed.
+#if defined(__linux__) && defined(__GLIBC__)
+    for(int i = 0; i < 100; ++i) {
+      ReleaseReplacedThread(0);
+      if(replaced_threads_waiting.load(std::memory_order_relaxed) == 0) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+#endif
+  }
   std::lock_guard<std::mutex> guard(thread_fault_lock);
   if(thread_faults_dropped) {
     // not a test hook: a program that lost fault messages is told how many
@@ -4641,7 +4765,11 @@ void StackInterpreter::ReportThreadFaultRegistry()
   }
   if(report) {
     std::wcerr << std::dec << L"[thread-faults] records=" << ThreadFaults().size() << L" handles=" << ThreadFaultKeys().size()
-               << L" dropped=" << thread_faults_dropped << L" peak=" << thread_faults_peak << std::endl;
+               << L" dropped=" << thread_faults_dropped << L" peak=" << thread_faults_peak
+               // Thread objects started again over a handle nothing had joined, and how many of
+               // those earlier threads the VM has let go of (ReleaseReplacedThread)
+               << L" restarted=" << replaced_threads.load(std::memory_order_relaxed)
+               << L" reclaimed=" << reclaimed_threads.load(std::memory_order_relaxed) << std::endl;
   }
 }
 

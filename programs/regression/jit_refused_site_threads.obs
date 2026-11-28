@@ -1,0 +1,238 @@
+#~
+Several threads reach one direct call site together while the JIT refuses its
+callee: every call returns the right value, and the site is marked "refused"
+by one store at a time.
+
+A direct call instruction names its callee, so when the JIT refuses the callee
+the interpreter marks the instruction and interprets that site from then on
+without asking again. The mark was a bare store. Threads that arrived at the
+site before the callee was refused each found it unmarked, each learned of the
+refusal, and each stored the mark into the same word with no lock: two plain
+stores to one word from two threads, a data race whatever the value
+(ThreadSanitizer: a report per site; its suppression for the stores a call-site
+patch makes hid these too). The mark is now stored under the lock the patches
+hold.
+
+Sweep is interpreted (it has a ?-> region) and holds 48 direct call sites, one
+for each of 48 functions the JIT refuses (a ?-> region each). Four threads
+start together and each call Sweep twelve times. A function is refused on its
+tenth call, or on its first when OBJECK_JIT_THRESHOLD is 1; the thread that
+asks first runs the compiler, the others wait for it at the same site, and so
+they all learn of the refusal there together. Then Often, which the JIT does
+compile, is called through a site of its own, and the refused ones once more.
+
+run_vm_flag_tests.py runs this under OBJECK_JIT_PATCH_VERIFY=1 in each JIT
+mode, and under a ThreadSanitizer build of obr fails on any report whose two
+accesses are both stores of a call site's mark.
+
+With the argument "serial" the four threads run one after the other, which
+run_vm_flag_tests.py uses to read the JIT's report (threads printing it at
+once run their lines together).
+
+ARM64 and macOS: run this in the default, OBJECK_JIT_THRESHOLD=1 and --jit=off
+modes.
+~#
+use System.Concurrency;
+
+class Refused {
+	function : Often(v : Int) ~ Int {
+		return v * 5;
+	}
+
+	# interpreted: the ?-> region. One direct call site for each refused function.
+	function : Sweep(v : Int) ~ Int {
+		h := IntRef->New(v);
+		total := h?->Get() - v;
+		total += R0(v);
+		total += R1(v);
+		total += R2(v);
+		total += R3(v);
+		total += R4(v);
+		total += R5(v);
+		total += R6(v);
+		total += R7(v);
+		total += R8(v);
+		total += R9(v);
+		total += R10(v);
+		total += R11(v);
+		total += R12(v);
+		total += R13(v);
+		total += R14(v);
+		total += R15(v);
+		total += R16(v);
+		total += R17(v);
+		total += R18(v);
+		total += R19(v);
+		total += R20(v);
+		total += R21(v);
+		total += R22(v);
+		total += R23(v);
+		total += R24(v);
+		total += R25(v);
+		total += R26(v);
+		total += R27(v);
+		total += R28(v);
+		total += R29(v);
+		total += R30(v);
+		total += R31(v);
+		total += R32(v);
+		total += R33(v);
+		total += R34(v);
+		total += R35(v);
+		total += R36(v);
+		total += R37(v);
+		total += R38(v);
+		total += R39(v);
+		total += R40(v);
+		total += R41(v);
+		total += R42(v);
+		total += R43(v);
+		total += R44(v);
+		total += R45(v);
+		total += R46(v);
+		total += R47(v);
+		return total;
+	}
+
+	# refused by the JIT: a ?-> region
+	function : R0(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 0; }
+	function : R1(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 1; }
+	function : R2(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 2; }
+	function : R3(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 3; }
+	function : R4(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 4; }
+	function : R5(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 5; }
+	function : R6(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 6; }
+	function : R7(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 7; }
+	function : R8(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 8; }
+	function : R9(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 9; }
+	function : R10(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 10; }
+	function : R11(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 11; }
+	function : R12(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 12; }
+	function : R13(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 13; }
+	function : R14(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 14; }
+	function : R15(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 15; }
+	function : R16(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 16; }
+	function : R17(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 17; }
+	function : R18(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 18; }
+	function : R19(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 19; }
+	function : R20(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 20; }
+	function : R21(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 21; }
+	function : R22(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 22; }
+	function : R23(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 23; }
+	function : R24(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 24; }
+	function : R25(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 25; }
+	function : R26(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 26; }
+	function : R27(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 27; }
+	function : R28(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 28; }
+	function : R29(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 29; }
+	function : R30(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 30; }
+	function : R31(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 31; }
+	function : R32(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 32; }
+	function : R33(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 33; }
+	function : R34(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 34; }
+	function : R35(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 35; }
+	function : R36(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 36; }
+	function : R37(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 37; }
+	function : R38(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 38; }
+	function : R39(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 39; }
+	function : R40(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 40; }
+	function : R41(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 41; }
+	function : R42(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 42; }
+	function : R43(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 43; }
+	function : R44(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 44; }
+	function : R45(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 45; }
+	function : R46(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 46; }
+	function : R47(v : Int) ~ Int { h := IntRef->New(v); p := h?->Get(); return p * 2 + 47; }
+}
+
+class Sweeper from Thread {
+	@refused : Int;
+	@compiled : Int;
+	@again : Int;
+
+	New() {
+		Parent("sweeper");
+	}
+
+	method : public : Refused() ~ Int {
+		return @refused;
+	}
+
+	method : public : Compiled() ~ Int {
+		return @compiled;
+	}
+
+	method : public : Again() ~ Int {
+		return @again;
+	}
+
+	method : Round() ~ Int {
+		total := 0;
+		for(v := 0; v < 12; v += 1;) {
+			total += Refused->Sweep(v);
+		};
+		return total;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		# all four leave the gate together
+		while(<>JitRefusedSiteThreads->IsOpen()) {
+			Thread->Sleep(1);
+		};
+		@refused := Round();
+		for(v := 0; v < 24; v += 1;) {
+			@compiled += Refused->Often(v);
+		};
+		@again := Round();
+	}
+}
+
+class JitRefusedSiteThreads {
+	@open : static : Bool;
+
+	function : IsOpen() ~ Bool {
+		return @open;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@open := false;
+		sweepers := Sweeper->New[4];
+		if(args->Size() > 0 & args[0]->Equals("serial")) {
+			# one thread after the other: the JIT's report is then readable line by line
+			@open := true;
+			each(i : sweepers) {
+				sweepers[i] := Sweeper->New();
+				sweepers[i]->Execute(Nil);
+				sweepers[i]->Join();
+			};
+		}
+		else {
+			each(i : sweepers) {
+				sweepers[i] := Sweeper->New();
+				sweepers[i]->Execute(Nil);
+			};
+			Thread->Sleep(50);
+			@open := true;
+			each(i : sweepers) {
+				sweepers[i]->Join();
+			};
+		};
+
+		# twelve sweeps with v = 0..11: R k is 2v + k over k = 0..47; Often is 5v over v = 0..23
+		failures := 0;
+		each(i : sweepers) {
+			refused := sweepers[i]->Refused();
+			compiled := sweepers[i]->Compiled();
+			again := sweepers[i]->Again();
+			if(refused <> 19872 | compiled <> 1380 | again <> 19872) {
+				"FAIL: thread {$i}: refused {$refused}, compiled {$compiled}, refused again {$again}; expected 19872, 1380, 19872"->PrintLine();
+				failures += 1;
+			};
+		};
+
+		if(failures > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: four threads through 48 direct call sites of refused callees: total 19872 each, before and after a compiled one"->PrintLine();
+	}
+}

@@ -18,8 +18,12 @@
 # abc, Xyz, def and ghi, and then the end. (A DTLS peer sends datagrams: "abc CR Xyz CR LF", "def CR",
 # "end LF"; a CR that ends its datagram ends the line without waiting for another datagram.)
 #
-# Not here: a pipe on Windows, whose line read takes a whole message and trims it (it never dropped a
-# byte this way); and FileReader->ReadLine, which ends a line at LF only.
+# The pipe stage runs on Windows too since a Windows pipe's line read stops at the first line end
+# (pipe_line_endings.obs); it used to take a whole write and trim it, and was left out here.
+# The byte after a CR is looked at only when it is already there: socket_line_cr_reply.obs and
+# pipe_line_endings.obs are the tests of a CR whose next byte arrives later, or never.
+#
+# Not here: FileReader->ReadLine, which ends a line at LF only.
 # EXTRA_LIBS: net
 ~#
 
@@ -222,11 +226,6 @@ class SocketReadlineBareCr {
 	}
 
 	function : CheckPipe() ~ Nil {
-		if(Runtime->GetPlatform()->Has("Windows")) {
-			# a Windows pipe's line read takes a message and trims it: another reader, not this one
-			return;
-		};
-
 		name := "objeck-pipe-cr-{$Int->Random(100000, 999999)}";
 		owner := CrPipeOwner->New(name);
 		owner->Execute(Nil);

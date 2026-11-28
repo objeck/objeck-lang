@@ -6245,12 +6245,14 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
       // taken with it. The byte after a CR used to be taken whatever it was ("assume LF"), so of
       // "abc", CR, "X" the X was lost: the next line began after it. It is now looked at first
       // (MSG_PEEK) and taken only when it is an LF; any other byte is the next read's first.
+      //
+      // The look is not a wait. It was: a peer that sent "ready", CR and then waited for the answer
+      // had the line held back until the socket's receive timeout ran out (30 seconds by default,
+      // for good with none), and the line then came back with "timed out" as its error. When the
+      // byte after the CR is not here yet the line is returned, and the next read of this socket
+      // drops an LF if that is what arrives first (IPSocket::EndLineAtReturn).
       if(value == '\r' && status > 0) {
-        char line_feed;
-        IPSocket::ReadByteInRange(line_feed, sock, '\n', '\n', read_error, limits.deadline_ms, limits.read_ms);
-        if(read_error != 0 && error == 0) {
-          error = read_error;
-        }
+        IPSocket::EndLineAtReturn(sock);
       }
       MemoryManager::EndBlocking();
       array = (size_t*)PopInt(op_stack, stack_pos);
@@ -7081,10 +7083,20 @@ bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size
         // The line's end, as in SockTcpInString: after a CR only an LF is part of the line end. TLS cannot
         // look at a byte without taking it, so a byte that is not an LF is given back to the session
         // (pushback, under the read lock held here) and is the next read's first.
+        //
+        // Only a byte the session already holds is read here. Reading on waited for the peer, who
+        // may be waiting for the answer to this line: the line was held back until the read timed
+        // out. When the session holds nothing more, the next byte it yields is dropped if it is an
+        // LF (skip_line_feed, by ReadByte and ReadBytes).
         if(value == '\r' && status > 0) {
-          const char next = IPSecureSocket::ReadByte(sctx, status);
-          if(status > 0 && next != '\n') {
-            sctx->pushback = (unsigned char)next;
+          if(mbedtls_ssl_get_bytes_avail(&sctx->ssl) > 0) {
+            const char next = IPSecureSocket::ReadByte(sctx, status);
+            if(status > 0 && next != '\n') {
+              sctx->pushback = (unsigned char)next;
+            }
+          }
+          else {
+            sctx->skip_line_feed = true;
           }
         }
       }
@@ -10831,14 +10843,24 @@ bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_st
 bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* fram) 
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && instance[0]) {
-#ifdef _WIN32
-    const HANDLE pipe = (HANDLE)instance[0];
+  if(instance) {
+    // The handle is taken out of the object as it is closed: 0 is swapped in and what was there
+    // is closed, once. Close() used to leave the handle in the object, so IsOpen() went on
+    // answering true, a later read or write went to a closed number, and a second Close()
+    // closed that number again -- by then, perhaps, another file or socket of the program's
+    // (pipe_close_twice.obs). The swap is atomic, as a socket's is (TakeSocketHandle): of two
+    // threads closing one pipe exactly one gets the handle.
+#if defined(_MSC_VER)
+    const size_t taken = (size_t)_InterlockedExchange64((volatile LONG64*)&instance[0], 0);
 #else
-    const int pipe = (int)instance[0];
+    const size_t taken = __atomic_exchange_n(&instance[0], (size_t)0, __ATOMIC_ACQ_REL);
 #endif
-    if(pipe != 0) {
-      Pipe::Close(pipe);
+    if(taken) {
+#ifdef _WIN32
+      Pipe::Close((HANDLE)taken);
+#else
+      Pipe::Close((int)taken);
+#endif
     }
   }
 

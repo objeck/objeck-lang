@@ -1249,6 +1249,14 @@ while(line <> Nil & line->Size() > 0) {
 socket->Close();
 ```
 
+A line read (`ReadLine`, `ReadString`) ends at a carriage return, a line feed or the two
+together, on a TCP socket, a TLS socket and a pipe alike. It returns as soon as the line
+end has arrived: after a bare carriage return it does not wait to see whether a line feed
+follows, and a line feed that arrives later is dropped by the next read, so the pair is one
+line end however its two bytes are delivered.
+
+**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
+
 ### Named Pipes
 ```ruby
 pipe := System.IO.Pipe->New("foobar", Pipe->Mode->CREATE);
@@ -1258,6 +1266,11 @@ if(pipe->Connect()) {
   pipe->Close();
 };
 ```
+
+`ReadLine` gives one line for each line end in what the other side wrote, whether the
+lines were written one at a time or several in one write. On Windows a write with no line
+end in it is also a line by itself, as in the example above; on Linux and macOS the same
+bytes are returned when a line end follows or the writer closes.
 
 ### Threading with Mutexes
 ```ruby
@@ -1286,6 +1299,15 @@ class CalculateThread from Thread {
   }
 }
 ```
+
+`Execute(param)` starts the thread and `Join()` waits for it to end. `Join()` is also what
+gives the thread back to the system.
+
+**Known limit: a thread that is never joined.** A `Thread` object that is started and
+then neither joined nor started again keeps its native thread until the program exits,
+although the thread has ended, because a `Join()` may still come for it: on Linux two memory mappings and about 13 KB resident per thread (limit 65,530 mappings per process), on Windows one open handle per thread. The workaround is `Join()`, or restarting one `Thread` object for each job: from
+v2026.11.4 an `Execute` on an object whose earlier run was not joined lets go of the earlier
+thread (it used to keep it as well). `Web.HTTP.Server` and the agent library join their own.
 
 ### Threads from a block: `spawn`
 

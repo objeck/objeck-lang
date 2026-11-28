@@ -1,0 +1,341 @@
+#~
+# A line that ends in a bare carriage return is read at once, on a TCP and on a TLS socket
+#
+# A line read ends at a CR, an LF or a CR LF, so after a CR the next byte matters: an LF there
+# belongs to the same line end. The line reads waited for that byte. A peer that sent
+#
+#     r e a d y CR
+#
+# and then waited for the answer did not get one until the reader's receive timeout had run out:
+# 30 seconds by default, for good on a socket with none ("no-timeout" below), and on a plain
+# socket the line then came back with "timed out" as the socket's last error.
+#
+# The line is now returned at the CR. When the byte after it has not arrived, the stream remembers
+# that a line just ended at a CR, and an LF that arrives next is dropped by whichever read comes
+# next. So CR LF is still one line end when its two bytes arrive apart ("split-crlf", and
+# "byte-after-cr", "buffer-after-cr", "chars-after-cr" for the reads that are not line reads),
+# and a byte that is not an LF is the next read's first ("byte-kept"). CR LF sent in one piece is
+# socket_readline_bare_cr.obs; a pipe is pipe_line_endings.obs.
+#
+# The reader's receive timeout is 8 seconds and every first line must be back within 4. A
+# watchdog ends the test, with the scenario it was in, if a read is left waiting. DTLS is not
+# here: its line read never waited across datagrams (a CR that ends its datagram ends the line).
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+# accepts one TCP connection and plays the writing side on it
+class TcpCrPeer from Thread {
+	@server : TCPSocketServer;
+	@scenario : String;
+
+	New(server : TCPSocketServer, scenario : String) {
+		Parent("tcp-cr-peer");
+		@server := server;
+		@scenario := scenario;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			SocketLineCrReply->Write(client, client, @scenario);
+			client->Close();
+		};
+	}
+}
+
+# the same over TLS
+class TlsCrPeer from Thread {
+	@server : TCPSecureSocketServer;
+	@scenario : String;
+
+	New(server : TCPSecureSocketServer, scenario : String) {
+		Parent("tls-cr-peer");
+		@server := server;
+		@scenario := scenario;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil) {
+			SocketLineCrReply->Write(client, client, @scenario);
+			client->Close();
+		};
+	}
+}
+
+# ends the test if a scenario is left waiting
+class SocketCrWatchdog from Thread {
+	New() {
+		Parent("socket-cr-watchdog");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		waited := 0;
+		while(<>SocketLineCrReply->IsDone() & waited < 40000) {
+			Thread->Sleep(250);
+			waited += 250;
+		};
+		if(<>SocketLineCrReply->IsDone()) {
+			"FAIL: a socket line read was left waiting in '{$(SocketLineCrReply->Stage())}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
+
+class SocketLineCrReply {
+	@failed : static : Int;
+	@done : static : Bool;
+	@stage : static : String;
+
+	function : IsDone() ~ Bool { return @done; }
+	function : Stage() ~ String { return @stage; }
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+		@done := false;
+		@stage := "start";
+		SocketCrWatchdog->New()->Execute(Nil);
+
+		only := "";
+		if(args->Size() > 0) {
+			only := args[0];
+		};
+		scenarios := ["ack-cr", "split-crlf", "byte-after-cr", "byte-kept", "buffer-after-cr", "chars-after-cr"];
+
+		if(only->Size() = 0 | only->Equals("tcp")) {
+			each(i : scenarios) {
+				RunTcp(scenarios[i], 8000);
+			};
+			# no receive timeout at all: the line was never returned
+			RunTcp("ack-cr", -1);
+		};
+
+		if(only->Size() = 0 | only->Equals("tls")) {
+			cert := "cr-reply-cert-{$(Runtime->GetProcessId())}.pem";
+			key := "cr-reply-key-{$(Runtime->GetProcessId())}.pem";
+			if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+				Check("openssl creates the certificate (is openssl on PATH?)", false);
+			}
+			else {
+				each(i : scenarios) {
+					RunTls(scenarios[i], cert, key);
+				};
+			};
+			File->Delete(cert);
+			File->Delete(key);
+		};
+		@done := true;
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} carriage return line check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a line that ends in a carriage return is read without waiting for the byte after it"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Shown(line : String) ~ String {
+		if(line = Nil) {
+			return "Nil";
+		};
+		shown := "";
+		each(i : line) {
+			c := line->Get(i);
+			if(c = '\r') {
+				shown += "<CR>";
+			}
+			else if(c = '\n') {
+				shown += "<LF>";
+			}
+			else {
+				shown += c;
+			};
+		};
+		return "'{$shown}'";
+	}
+
+	function : Is(line : String, want : String) ~ Bool {
+		return line <> Nil & line->Equals(want);
+	}
+
+	function : RunTcp(scenario : String, timeout : Int) ~ Nil {
+		what := timeout > 0 ? "TCP {$scenario}" : "TCP {$scenario}, no receive timeout";
+		@stage := what;
+		@stage->ErrorLine();
+
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("{$what}: the server listens", false);
+			return;
+		};
+		peer := TcpCrPeer->New(server, scenario);
+		peer->Execute(Nil);
+
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		if(<>client->IsOpen()) {
+			Check("{$what}: the client connects", false);
+			return;
+		};
+		client->SetRecvTimeout(timeout);
+		Read(client, client, scenario, what, true);
+		peer->Join();
+		client->Close();
+		server->Close();
+	}
+
+	function : RunTls(scenario : String, cert : String, key : String) ~ Nil {
+		what := "TLS {$scenario}";
+		@stage := what;
+		@stage->ErrorLine();
+
+		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
+		if(<>server->Listen()) {
+			Check("{$what}: the server listens", false);
+			return;
+		};
+		peer := TlsCrPeer->New(server, scenario);
+		peer->Execute(Nil);
+
+		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
+		if(<>client->IsOpen()) {
+			Check("{$what}: the client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			return;
+		};
+		client->SetRecvTimeout(8000);
+		Read(client, client, scenario, what, false);
+		peer->Join();
+		client->Close();
+		server->Close();
+	}
+
+	# the writing side: each step waits for the reader's answer before the next
+	function : Write(src : InputStream, dst : OutputStream, scenario : String) ~ Nil {
+		if(scenario->Equals("ack-cr")) {
+			dst->WriteString("ready\r");
+			src->ReadLine();
+			dst->WriteString("done\r");
+		}
+		else if(scenario->Equals("split-crlf")) {
+			# the CR and the LF of one line end, a round trip apart
+			dst->WriteString("abc\r");
+			src->ReadLine();
+			dst->WriteString("\ndef\n");
+		}
+		else if(scenario->Equals("byte-after-cr")) {
+			dst->WriteString("x\r");
+			src->ReadLine();
+			dst->WriteString("\nY");
+		}
+		else if(scenario->Equals("byte-kept")) {
+			dst->WriteString("x\r");
+			src->ReadLine();
+			dst->WriteString("Z");
+		}
+		else {
+			# buffer-after-cr, chars-after-cr
+			dst->WriteString("x\r");
+			src->ReadLine();
+			dst->WriteString("\nPQ");
+		};
+		# the reader's last word
+		src->ReadLine();
+	}
+
+	# the reading side; plain says the stream is a TCPSocket, whose last error is looked at
+	function : Read(src : InputStream, dst : OutputStream, scenario : String, what : String, plain : Bool) ~ Nil {
+		watch := System.Time.Timer->New(true);
+		first := src->ReadLine();
+		waited := (watch->GetElapsedTime() * 1000.0)->As(Int);
+		error := plain ? TCPSocket->GetLastError() : Nil;
+		dst->WriteString("ack\n");
+
+		want := scenario->Equals("ack-cr") ? "ready" : (scenario->Equals("split-crlf") ? "abc" : "x");
+		Check("{$what}: the line ends at its CR (got {$Shown(first)})", Is(first, want));
+		Check("{$what}: and is back while the peer waits for the answer, not when the read times out", waited < 4000);
+		if(plain) {
+			Check("{$what}: with no error left behind (got {$Shown(error)})", error = Nil);
+		};
+
+		if(scenario->Equals("ack-cr")) {
+			second := src->ReadLine();
+			Check("{$what}: the line after the answer is whole (got {$Shown(second)})", Is(second, "done"));
+		}
+		else if(scenario->Equals("split-crlf")) {
+			second := src->ReadLine();
+			Check("{$what}: the LF that arrives later is the same line end, not an empty line (got {$Shown(second)})", Is(second, "def"));
+		}
+		else if(scenario->Equals("byte-after-cr") | scenario->Equals("byte-kept")) {
+			next := src->ReadByte()->As(Int);
+			expected := scenario->Equals("byte-kept") ? 'Z'->As(Int) : 'Y'->As(Int);
+			Check("{$what}: the byte read after the line is {$expected} (got {$next})", next = expected);
+		}
+		else if(scenario->Equals("buffer-after-cr")) {
+			bytes := Byte->New[2];
+			got := 0;
+			while(got < 2) {
+				read := src->ReadBuffer(got, 2 - got, bytes);
+				if(read < 1) {
+					break;
+				};
+				got += read;
+			};
+			Check("{$what}: a byte buffer read after the line starts after the LF (got {$got} bytes: {$(bytes[0]->As(Int))}, {$(bytes[1]->As(Int))})",
+				got = 2 & bytes[0] = 'P' & bytes[1] = 'Q');
+		}
+		else {
+			chars := Char->New[2];
+			got := 0;
+			while(got < 2) {
+				read := src->ReadBuffer(got, 2 - got, chars);
+				if(read < 1) {
+					break;
+				};
+				got += read;
+			};
+			Check("{$what}: a character buffer read after the line starts after the LF (got {$got} characters)",
+				got = 2 & chars[0] = 'P' & chars[1] = 'Q');
+		};
+		dst->WriteString("bye\n");
+	}
+
+	# as tls_write_byte_result.obs: a certificate valid from 2025, not from the second it is made
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

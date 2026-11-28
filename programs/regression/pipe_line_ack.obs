@@ -4,7 +4,8 @@
 # The pipe twin of fifo_line_ack.obs. One side writes "ready", keeps the pipe open and waits for an
 # acknowledgment before it writes again; the other reads the line and acknowledges it. A FileReader on
 # a FIFO did not get through this (it looked one byte ahead after the line, which is the writer's next
-# message); a Pipe's line read never looked ahead, and this keeps it so.
+# message); a Pipe's line read does not look ahead after an LF, and this keeps it so. (After a CR
+# it did, on POSIX, and waited there: pipe_line_endings.obs has that line end and the rest.)
 ~#
 
 use System.Concurrency, System.IO;
