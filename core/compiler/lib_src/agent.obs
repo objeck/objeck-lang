@@ -3693,6 +3693,7 @@ result->GetText()->PrintLine();
 		@clock : AgentClock;
 		@token : AgentCancel;
 		@halt : String;
+		@first_look_done : Int;
 		@model_calls : Int;
 		@tool_calls : Int;
 		@tokens_used : Int;
@@ -4594,6 +4595,15 @@ result->GetText()->PrintLine();
 		}
 
 		#~
+		How many waits for a worker found it done at the first look, before the token had been looked at. For tests.
+		@hidden
+		@return the count
+		~#
+		method : public : GetFirstLookDone() ~ Int {
+			return @first_look_done;
+		}
+
+		#~
 		Waits for a worker, until it is done, over its limit, cancelled or past the deadline. A worker still running when the wait ends is abandoned: a thread cannot be killed, so it keeps running but its late result is dropped
 		@param slot where the worker puts its result
 		@param limit longest wait in milliseconds, 0 for no limit
@@ -4604,7 +4614,9 @@ result->GetText()->PrintLine();
 		method : Await(slot : AgentSlot, limit : Int) ~ String {
 			start := @clock->Ms();
 			how := "";
+			looks := 0;
 			while(how->IsEmpty()) {
+				looks += 1;
 				slice := 10;
 				if(limit > 0) {
 					left := limit - (@clock->Ms() - start);
@@ -4619,6 +4631,10 @@ result->GetText()->PrintLine();
 
 				if(slot->WaitDone(slice)) {
 					how := "done";
+					# the worker was done at the first look, before the loop had looked at the token at all
+					if(looks = 1) {
+						@first_look_done += 1;
+					};
 				}
 				else {
 					reason := Checkpoint();
@@ -4881,9 +4897,16 @@ result->GetText()->PrintLine();
 				# ends as cancelled. A deadline that passed is left alone: a handler on the loop's own
 				# thread that hears of it from its token and returns by itself has cooperated, its
 				# result is kept (mcp_agent_deadline_test) and the run ends at its deadline at the next check
+				# (unless the token had been cancelled for another reason first)
 				stopped := Checkpoint();
-				if(stopped <> Nil & stopped->Equals("cancelled")) {
-					how := stopped;
+				if(stopped <> Nil) {
+					# Checkpoint looks at the clock first, so a cancel that came before the deadline is reported as
+					# the deadline when the handler returns after it. The token remembers why it was cancelled: any
+					# reason but the deadline is a cancel somebody made, and a result that came after it is dropped
+					why := @token->GetReason();
+					if(stopped->Equals("cancelled") | (why <> Nil & <>why->Equals("deadline"))) {
+						how := "cancelled";
+					};
 				};
 			}
 			else {
