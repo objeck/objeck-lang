@@ -1,0 +1,227 @@
+#~
+# A stream that is closed while a line read on it is finishing leaves nothing behind for the
+# next stream that gets its number
+#
+# A line read that ends at a bare CR, with no byte after it yet, has the stream remembered so
+# that an LF arriving later is dropped as the rest of the line end (socket_line_cr_reply.obs,
+# pipe_line_endings.obs). The stream was remembered by its number alone. A reader that had seen
+# its CR and nothing after it, and was then held up for a moment, could remember the number after
+# another thread had closed the stream -- Close() had already cleared what was remembered -- and
+# the mark stayed. The next socket or pipe the system gave that number to then lost its first
+# byte if the byte was an LF.
+#
+# The stream is now remembered only if it is still open in the object the reader read from,
+# decided under the lock Close() clears under.
+#
+# What this program does, over TCP and over a pipe: a reader thread reads a line that ends in a
+# bare CR from a first stream; the main thread closes that stream and opens a second, whose peer
+# sends LF and then X; the second stream's first byte must be the LF (10), not the X (88).
+#
+# The gap is a few instructions wide, so by itself this program passes with or without the fix.
+# run_vm_flag_tests.py (section 43) runs it with OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark=700,
+# which holds the reader in the gap while the close and the open are made: without the fix the
+# second stream's first byte is then 88 on Linux, where a new descriptor gets the lowest free
+# number, which is the one just closed.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net;
+
+# reads one line from a stream
+class MarkReader from Thread {
+	@stream : InputStream;
+	@line : String;
+	@done : Bool;
+
+	New(stream : InputStream) {
+		Parent("mark-reader");
+		@stream := stream;
+	}
+
+	method : public : IsDone() ~ Bool { return @done; }
+	method : public : Line() ~ String { return @line; }
+
+	method : public : Run(param : Base) ~ Nil {
+		@line := @stream->ReadLine();
+		@done := true;
+	}
+}
+
+# creates a pipe, writes the given text into it and keeps it open until told to let go
+class MarkPipeOwner from Thread {
+	@name : String;
+	@text : String;
+	@release : Bool;
+	@wrote : Bool;
+
+	New(name : String, text : String) {
+		Parent("mark-pipe-owner");
+		@name := name;
+		@text := text;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+	method : public : Wrote() ~ Bool { return @wrote; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			pipe->WriteString(@text);
+			@wrote := true;
+			for(waited := 0; <>@release & waited < 20000; waited += 10;) {
+				Thread->Sleep(10);
+			};
+			pipe->Close();
+		};
+		@wrote := true;
+	}
+}
+
+class LineFeedMarkAfterClose {
+	@failed : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+		only := "";
+		if(args->Size() > 0) {
+			only := args[0];
+		};
+		if(only->Size() = 0 | only->Equals("tcp")) {
+			OverTcp();
+		};
+		if(only->Size() = 0 | only->Equals("pipe")) {
+			OverPipe();
+		};
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a stream closed under a finishing line read leaves no mark for the next stream"->PrintLine();
+	}
+
+	function : WaitFor(reader : MarkReader) ~ Nil {
+		for(waited := 0; <>reader->IsDone() & waited < 8000; waited += 10;) {
+			Thread->Sleep(10);
+		};
+	}
+
+	function : OverTcp() ~ Nil {
+		first_server := TCPSocketServer->New(0);
+		second_server := TCPSocketServer->New(0);
+		if(<>first_server->Listen(5) | <>second_server->Listen(5)) {
+			Check("TCP: the servers listen", false);
+			return;
+		};
+
+		first := TCPSocket->New("127.0.0.1", first_server->GetPort());
+		first_peer := first_server->Accept();
+		if(<>first->IsOpen() | first_peer = Nil) {
+			Check("TCP: the first connection is made", false);
+			return;
+		};
+		reader := MarkReader->New(first);
+		reader->Execute(Nil);
+		Thread->Sleep(50);
+		first_peer->WriteString("abc\r");
+		# the reader has its line's CR and nothing after it; with the test pause it is now held
+		# just before it would remember the stream
+		Thread->Sleep(300);
+		first->Close();
+
+		second := TCPSocket->New("127.0.0.1", second_server->GetPort());
+		second_peer := second_server->Accept();
+		if(<>second->IsOpen() | second_peer = Nil) {
+			Check("TCP: the second connection is made", false);
+			return;
+		};
+		second_peer->WriteString("\nX");
+		WaitFor(reader);
+		line := reader->Line();
+		Check("TCP: the reader's line is abc", line <> Nil & line->Equals("abc"));
+
+		second->SetRecvTimeout(3000);
+		byte := second->ReadByte()->As(Int);
+		Check("TCP: the second connection's first byte is its LF, 10 (got {$byte})", byte = 10);
+		byte := second->ReadByte()->As(Int);
+		Check("TCP: and its second is the X, 88 (got {$byte})", byte = 88);
+
+		second->Close();
+		second_peer->Close();
+		first_peer->Close();
+		reader->Join();
+		first_server->Close();
+		second_server->Close();
+	}
+
+	function : Open(name : String) ~ Pipe {
+		pipe : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			pipe := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := pipe->IsOpen();
+		};
+		return pipe;
+	}
+
+	function : OverPipe() ~ Nil {
+		first_name := "objeck-pipe-mka-{$Int->Random(100000, 999999)}";
+		first_owner := MarkPipeOwner->New(first_name, "abc\r");
+		first_owner->Execute(Nil);
+		first := Open(first_name);
+		if(<>first->IsOpen()) {
+			Check("pipe: the first pipe connects", false);
+			return;
+		};
+		# The second pipe's owner is started now and waits for its other end. What it opens gets
+		# its numbers while the first pipe still has its own, so the end opened below, after the
+		# first is closed, is the one the system gives the first pipe's number to.
+		second_name := "objeck-pipe-mkb-{$Int->Random(100000, 999999)}";
+		second_owner := MarkPipeOwner->New(second_name, "\nX");
+		second_owner->Execute(Nil);
+		Thread->Sleep(200);
+
+		reader := MarkReader->New(first);
+		reader->Execute(Nil);
+		for(waited := 0; <>first_owner->Wrote() & waited < 5000; waited += 10;) {
+			Thread->Sleep(10);
+		};
+		Thread->Sleep(300);
+		first->Close();
+
+		second := Open(second_name);
+		if(<>second->IsOpen()) {
+			Check("pipe: the second pipe connects", false);
+			return;
+		};
+		for(waited := 0; <>second_owner->Wrote() & waited < 5000; waited += 10;) {
+			Thread->Sleep(10);
+		};
+		WaitFor(reader);
+		line := reader->Line();
+		Check("pipe: the reader's line is abc", line <> Nil & line->Equals("abc"));
+
+		byte := second->ReadByte()->As(Int);
+		Check("pipe: the second pipe's first byte is its LF, 10 (got {$byte})", byte = 10);
+		byte := second->ReadByte()->As(Int);
+		Check("pipe: and its second is the X, 88 (got {$byte})", byte = 88);
+
+		second->Close();
+		first_owner->Release();
+		second_owner->Release();
+		reader->Join();
+		first_owner->Join();
+		second_owner->Join();
+	}
+}
