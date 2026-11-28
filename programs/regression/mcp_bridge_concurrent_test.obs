@@ -1,0 +1,93 @@
+# EXTRA_LIBS: mcp,net,net_server,cipher,misc
+#~
+Many threads making MCP bridge functions at the same moment (McpToolBridge->GetFunctions).
+
+Each worker has its own in-process server with tools of its own and its own client, and runs
+rounds of: make a bridge, take its function map, call one tool through the map. A bridge function
+carries the client it was made for, so each call must reach the worker's own server (the tool
+name exists on that server only) and answer with the text sent. Until the client was kept in the
+function itself, the functions found their client in a static table that every thread inserted
+into with no lock: a lost or overwritten entry sent a call to the wrong server or to none ("the
+MCP client is gone"), and a Hash growing while another thread inserted could crash or hang.
+
+Failure counts go to stderr; stdout is the same on every run.
+~#
+use API.MCP, Data.JSON, Collection, System.Concurrency;
+
+class McpBridgeConcurrentTest {
+	@failures : static : Int;
+
+	function : Echo(call : McpCall) ~ McpToolResult {
+		return McpToolResult->Text(call->GetString("text"));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		"Testing McpToolBridge->GetFunctions from several threads..."->PrintLine();
+		workers := 8; rounds := 40;
+		threads := Vector->New()<Thread>;
+		each(i : workers) {
+			threads->AddBack(BridgeWorker->New(i, rounds));
+		};
+		each(i : threads) { threads->Get(i)->Execute(Nil); };
+		each(i : threads) { threads->Get(i)->Join(); };
+
+		failed := 0;
+		each(i : threads) {
+			failed += threads->Get(i)->As(BridgeWorker)->GetFailures();
+		};
+
+		if(failed = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"  {$failed} calls reached the wrong client"->ErrorLine();
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
+
+class BridgeWorker from Thread {
+	@id : Int;
+	@rounds : Int;
+	@failures : Int;
+
+	New(id : Int, rounds : Int) {
+		Parent("bridge");
+		@id := id;
+		@rounds := rounds;
+	}
+
+	method : public : GetFailures() ~ Int {
+		return @failures;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		schema := "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}";
+		server := McpService->New("server{$@id}", "1");
+		each(t : 12) {
+			server->AddTool("tool{$@id}_{$t}", "Repeat the text", schema, Func2Ref->New(McpBridgeConcurrentTest->Echo(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		};
+		client := McpClient->InProcess(server);
+		client->Initialize("bridge", "1");
+
+		each(r : @rounds) {
+			funcs := McpToolBridge->New(client)->GetFunctions();
+			t := r % 12;
+			pair := funcs->Find("tool{$@id}_{$t}");
+			if(pair = Nil) {
+				@failures += 1;
+			}
+			else {
+				func := pair->GetSecond()->Get();
+				input := JsonElement->New(JsonElement->JsonType->OBJECT);
+				text := "w{$@id}r{$r}";
+				input->Insert("text", text);
+				output := func(input);
+				if(output = Nil | output->Get("result") = Nil | <>output->Get("result")->GetString()->Equals(text)) {
+					@failures += 1;
+				};
+			};
+		};
+	}
+}
