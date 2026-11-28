@@ -219,7 +219,7 @@ class AgentScopeOutlivedParentTest {
     Check("entering it there is allowed: it is not the child's parent any more", @raised = Nil & @again <> Nil);
     if(@again = Nil) {
       if(@raised <> Nil) {
-        "  raised: {$@raised}"->PrintLine();
+        "  raised: {$@raised}"->ErrorLine();
       };
       return;
     };

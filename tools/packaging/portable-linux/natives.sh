@@ -33,7 +33,13 @@ bash "$OBJECK/install_deps.sh" --check > check.log 2>&1; rc=$?
 
 step "2. every native library resolves, down to the last symbol"
 for f in "$OBJECK"/lib/native/libobjk_*.so; do
-  out=$(ldd -r "$f" 2>&1 | grep -E "not found|undefined symbol")
+  # ldd's own status first: a file it cannot inspect ("not a dynamic executable") prints no
+  # "not found" and no "undefined symbol", so filtering the text alone calls it resolved
+  if ! deps=$(ldd -r "$f" 2>&1); then
+    bad "$(basename "$f") could not be inspected by ldd -r: $(echo "$deps" | tr -s ' \t\n' ' ')"
+    continue
+  fi
+  out=$(echo "$deps" | grep -E "not found|undefined symbol")
   if [ -n "$out" ]; then
     echo "$out" | sed 's/^/    /' | head -n 12
     bad "$(basename "$f") does not resolve on ${PRETTY_NAME:-this system}"
