@@ -243,6 +243,8 @@ class NativeLibraryControl(unittest.TestCase):
             if message:
                 self.assertIn(message, out, label + "\n" + out)
             else:
+                # the gate ran to its end (it prints the archive hash) and found nothing wrong with the library
+                self.assertIn("archive_sha256=", out, label + "\n" + out)
                 self.assertNotIn("lib/native/libobjk_diags.so is ", out, label + "\n" + out)
 
 
