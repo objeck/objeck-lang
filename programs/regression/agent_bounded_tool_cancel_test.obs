@@ -162,7 +162,7 @@ class AgentBoundedToolCancelTest {
   }
 
   function : TestDeadline() ~ Nil {
-    "a tool that is still running when the run's deadline passes:"->PrintLine();
+    "a tool that is still running when the run's deadline passes (a deadline is not changed by the cancel checkpoint):"->PrintLine();
     modes := [AgentTool->Mode->IN_THREAD, AgentTool->Mode->BOUNDED_THREAD];
     names := ["IN_THREAD", "BOUNDED_THREAD"];
     each(i : modes) {
@@ -170,7 +170,10 @@ class AgentBoundedToolCancelTest {
       agent->SetBudget(AgentBudget->New()->SetMaxWallMs(60));
       result := agent->Run("go");
       tr := Last(result);
-      Check("{$names[i]}: the result is a timeout, discarded", tr <> Nil & Same(tr->GetStatus(), "timeout"));
+      # a bounded call is cut at the deadline and is a timeout; a handler on the loop's own thread that
+      # returns by itself has cooperated and its result is kept (mcp_agent_deadline_test)
+      want := modes[i] = AgentTool->Mode->BOUNDED_THREAD ? "timeout" : "ok";
+      Check("{$names[i]}: the result is {$want}", tr <> Nil & Same(tr->GetStatus(), want));
       Check("{$names[i]}: the run ends at its deadline", Same(result->GetStopReason(), "deadline"));
     };
   }

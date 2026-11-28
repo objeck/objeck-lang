@@ -4876,11 +4876,13 @@ result->GetText()->PrintLine();
 					failure := failure ?? "the tool failed";
 				};
 
-				# A handler that cancelled the run, or ran past the deadline, and then returned has not
-				# produced a result for the model: the token is looked at once more, as after a wait on
-				# a worker, and the call ends as cancelled or as a timeout whose result is discarded
+				# A handler that cancelled the run and then returned has not produced a result for the
+				# model: the token is looked at once more, as after a wait on a worker, and the call
+				# ends as cancelled. A deadline that passed is left alone: a handler on the loop's own
+				# thread that hears of it from its token and returns by itself has cooperated, its
+				# result is kept (mcp_agent_deadline_test) and the run ends at its deadline at the next check
 				stopped := Checkpoint();
-				if(stopped <> Nil) {
+				if(stopped <> Nil & stopped->Equals("cancelled")) {
 					how := stopped;
 				};
 			}
