@@ -12,7 +12,7 @@ MCP client is gone"), and a Hash growing while another thread inserted could cra
 
 Failure counts go to stderr; stdout is the same on every run.
 ~#
-use API.MCP, Data.JSON, Collection, System.Concurrency;
+use API.MCP, Data.JSON, Data.JSON.Scheme, Collection, System.Concurrency;
 
 class McpBridgeConcurrentTest {
 	@failures : static : Int;
@@ -72,7 +72,8 @@ class BridgeWorker from Thread {
 		client->Initialize("bridge", "1");
 
 		each(r : @rounds) {
-			funcs := McpToolBridge->New(client)->GetFunctions();
+			bridge := McpToolBridge->New(client);
+			funcs := bridge->GetFunctions();
 			t := r % 12;
 			pair := funcs->Find("tool{$@id}_{$t}");
 			if(pair = Nil) {
