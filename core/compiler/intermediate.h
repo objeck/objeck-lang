@@ -35,6 +35,7 @@
 #include "tree.h"
 #include "emit.h"
 #include <set>
+#include <map>
 
 using namespace frontend;
 using namespace backend;
@@ -84,10 +85,21 @@ class IntermediateEmitter {
   // update, or the updates of an operand that only one path evaluates (an arm of
   // '?:', the default of '??', ..), which run only if 'flag_id', a hidden local
   // set on that path, says the operand was evaluated (DeferConditionalOperand).
+  //
+  // The subscripts of an indexed target that is read and written, kept in hidden
+  // Int locals so that each is evaluated once: 'groups[0]' holds those of the
+  // variable's first '[..]', 'groups[k + 1]' those of its k-th chained one
+  // (BeginIndexCapture).
+  struct IndexCapture {
+    std::map<size_t, std::vector<long>> groups;
+  };
   struct PostUpdate {
     OperationAssignment* update = nullptr;
     long flag_id = -1;
     std::vector<PostUpdate> guarded;
+    // the element 'update' changes is the one that was read (EmitVariable)
+    bool has_index_capture = false;
+    IndexCapture index_capture;
   };
   typedef std::queue<PostUpdate> PostUpdateQueue;
   PostUpdateQueue post_statements;
@@ -113,6 +125,15 @@ class IntermediateEmitter {
   std::vector<long> held_post_flags;
   int open_conditional_operands = 0;
   void ReleasePostFlag(long flag_id);
+  // indexed targets whose subscripts are being evaluated once, and the locals
+  // that are free to hold the subscripts of the next one
+  std::map<Variable*, IndexCapture> index_captures;
+  std::vector<long> free_index_temps;
+  bool IsRepeatableIndex(Expression* expression);
+  bool BeginIndexCapture(Variable* variable, bool is_deferred);
+  void EndIndexCapture(Variable* variable);
+  void EmitTargetIndices(Variable* variable, ExpressionList* indices, size_t group);
+  instructions::InstructionType ElementInstruction(frontend::Type* type, bool is_load);
   long NewHiddenLocal(instructions::ParamType kind, const std::wstring &label);
   // the value of a '?->' chain (EmitTryIntrinsic)
   enum { GUARDED_REFERENCE, GUARDED_VALUE, GUARDED_FLOAT };

@@ -4335,7 +4335,15 @@ void IntermediateEmitter::EmitPostStatements()
 void IntermediateEmitter::EmitPostUpdate(PostUpdate &post_update)
 {
   if(post_update.update) {
+    // the element that was read: its subscripts are the ones evaluated then
+    Variable* target = post_update.update->GetVariable();
+    if(post_update.has_index_capture) {
+      index_captures[target] = post_update.index_capture;
+    }
     EmitAssignment(post_update.update);
+    if(post_update.has_index_capture) {
+      EndIndexCapture(target);
+    }
     return;
   }
 
@@ -4462,6 +4470,177 @@ void IntermediateEmitter::DeferPostStatements(PostUpdateQueue &outer_post_statem
 
   post_statements.swap(outer_post_statements);
   post_statements.push(deferred);
+}
+
+/****************************
+ * An indexed target that is read and then written -- 'a[i] += v', '++a[i]' and
+ * 'a[i]++' -- names one element, so its subscripts are evaluated once. The
+ * read and the write each emitted them from the same expressions:
+ *
+ *   - `v := a[k++]++;` read a[0], queued 'k += 1' and then the element's own
+ *     update, and at the end of the statement that update emitted 'a[k]' again
+ *     with k already 1: a[1] was incremented, a[0] never. The same for any
+ *     subscript that another update of the statement changes
+ *     (`a[k]++ + k++`), in a branch of '?:', in a condition, in arguments.
+ *   - `a[F()] += 5;` and `a[F()]++;` called F twice, `v := ++a[F()];` and
+ *     `v := a[F()]++;` three times.
+ *
+ * Begin marks the target; the first time each group of its subscripts is
+ * emitted (EmitTargetIndices) the values are stored in hidden locals, and
+ * every later time they are loaded from there. End gives the locals back.
+ *
+ * 'is_deferred': the write comes at the end of the statement (a postfix
+ * update), so anything the statement does lies between it and the read and
+ * only a literal subscript needs no local. Otherwise only the operation lies
+ * between them, and a subscript that reads the same both times -- names,
+ * literals, arithmetic on them, by far the most common -- is emitted twice as
+ * it always was.
+ *
+ * Returns false, and marks nothing, when no subscript needs a local or the
+ * target is marked already (by the read that holds this write's subscripts).
+ ****************************/
+bool IntermediateEmitter::BeginIndexCapture(Variable* variable, bool is_deferred)
+{
+  ExpressionList* indices = variable->GetIndices();
+  if(!indices || index_captures.find(variable) != index_captures.end()) {
+    return false;
+  }
+
+  std::vector<ExpressionList*> groups = variable->GetChainedIndices();
+  groups.push_back(indices);
+  bool needed = false;
+  for(size_t i = 0; !needed && i < groups.size(); ++i) {
+    const std::vector<Expression*> expressions = groups[i]->GetExpressions();
+    for(size_t j = 0; !needed && j < expressions.size(); ++j) {
+      Expression* expression = expressions[j];
+      if(is_deferred) {
+        needed = expression->GetMethodCall() || (expression->GetExpressionType() != INT_LIT_EXPR &&
+                                                 expression->GetExpressionType() != CHAR_LIT_EXPR);
+      }
+      else {
+        needed = !IsRepeatableIndex(expression);
+      }
+    }
+  }
+  if(!needed) {
+    return false;
+  }
+
+  index_captures[variable] = IndexCapture();
+  return true;
+}
+
+void IntermediateEmitter::EndIndexCapture(Variable* variable)
+{
+  std::map<Variable*, IndexCapture>::iterator found = index_captures.find(variable);
+  if(found == index_captures.end()) {
+    return;
+  }
+
+  std::map<size_t, std::vector<long>>::iterator group;
+  for(group = found->second.groups.begin(); group != found->second.groups.end(); ++group) {
+    free_index_temps.insert(free_index_temps.end(), group->second.begin(), group->second.end());
+  }
+  index_captures.erase(found);
+}
+
+/****************************
+ * Whether a subscript emitted twice in a row gives the same value twice and
+ * does nothing else: a literal, a variable, an element of an array with such
+ * subscripts, an enum item, or arithmetic on those. A call does not (it may
+ * return something else, and it runs twice), nor does a variable with a '++'
+ * or '--' of its own.
+ ****************************/
+bool IntermediateEmitter::IsRepeatableIndex(Expression* expression)
+{
+  if(!expression) {
+    return false;
+  }
+
+  switch(expression->GetExpressionType()) {
+  case INT_LIT_EXPR:
+  case CHAR_LIT_EXPR:
+    return !expression->GetMethodCall();
+
+  case VAR_EXPR: {
+    Variable* variable = static_cast<Variable*>(expression);
+    if(variable->GetMethodCall() || variable->GetPreStatement() || variable->GetPostStatement() ||
+       !variable->GetChainedIndices().empty()) {
+      return false;
+    }
+    if(variable->GetIndices()) {
+      const std::vector<Expression*> expressions = variable->GetIndices()->GetExpressions();
+      for(size_t i = 0; i < expressions.size(); ++i) {
+        if(!IsRepeatableIndex(expressions[i])) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  case METHOD_CALL_EXPR: {
+    MethodCall* method_call = static_cast<MethodCall*>(expression);
+    return method_call->GetCallType() == ENUM_CALL && !method_call->GetMethodCall();
+  }
+
+  case ADD_EXPR:
+  case SUB_EXPR:
+  case MUL_EXPR:
+  case DIV_EXPR:
+  case MOD_EXPR:
+  case SHL_EXPR:
+  case SHR_EXPR:
+  case BIT_AND_EXPR:
+  case BIT_OR_EXPR:
+  case BIT_XOR_EXPR: {
+    CalculatedExpression* calculated = static_cast<CalculatedExpression*>(expression);
+    return !calculated->GetMethodCall() && IsRepeatableIndex(calculated->GetLeft()) && IsRepeatableIndex(calculated->GetRight());
+  }
+
+  default:
+    return false;
+  }
+}
+
+/****************************
+ * Emits one group of an indexed target's subscripts: 'group' 0 is the
+ * variable's first '[..]', k + 1 its k-th chained one. For a target whose
+ * subscripts are evaluated once (BeginIndexCapture) the first emission also
+ * stores each value in a hidden local and the later ones load them.
+ ****************************/
+void IntermediateEmitter::EmitTargetIndices(Variable* variable, ExpressionList* indices, size_t group)
+{
+  if(index_captures.find(variable) == index_captures.end()) {
+    EmitIndices(indices);
+    return;
+  }
+
+  const std::vector<Expression*> expressions = indices->GetExpressions();
+  if(index_captures[variable].groups.find(group) == index_captures[variable].groups.end()) {
+    // A subscript may hold a target of its own ('a[b[k++]++]++'), which takes
+    // and gives back locals while it is emitted: this one's is taken after.
+    std::vector<long> temps;
+    for(size_t i = 0; i < expressions.size(); ++i) {
+      EmitExpression(expressions[i]);
+      long temp;
+      if(free_index_temps.empty()) {
+        temp = NewHiddenLocal(INT_PARM, L"#index#");
+      }
+      else {
+        temp = free_index_temps.back();
+        free_index_temps.pop_back();
+      }
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, temp, LOCL));
+      temps.push_back(temp);
+    }
+    index_captures[variable].groups[group] = temps;
+  }
+
+  const std::vector<long> temps = index_captures[variable].groups[group];
+  for(size_t i = 0; i < temps.size(); ++i) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, temps[i], LOCL));
+  }
 }
 
 /****************************
@@ -7888,11 +8067,20 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
   }
   
   // pre-statement
+  // '++a[F()]' writes the element and then reads it: one element, so its
+  // subscripts are evaluated once, by the write (BeginIndexCapture)
   OperationAssignment* pre_stmt = variable->GetPreStatement();
+  bool pre_capture = false;
   if(pre_stmt) {
+    pre_capture = BeginIndexCapture(variable, false);
     EmitAssignment(pre_stmt);
     variable->SetPreStatement(nullptr);
   }
+
+  // 'a[k++]++' reads the element here and writes it at the end of the
+  // statement: the subscripts evaluated for the read are kept for the write
+  OperationAssignment* post_stmt = variable->GetPostStatement();
+  const bool post_capture = post_stmt && BeginIndexCapture(variable, true);
   
   // indices
   ExpressionList* indices = variable->GetIndices();
@@ -7914,9 +8102,9 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     // indexes, so they are emitted innermost first, before the first group's
     const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
     for(int k = (int)chained.size() - 1; k > -1; --k) {
-      EmitIndices(chained[k]);
+      EmitTargetIndices(variable, chained[k], (size_t)k + 1);
     }
-    EmitIndices(indices);
+    EmitTargetIndices(variable, indices, 0);
 
     // load instance or class memory
     if(mem_context == INST) {
@@ -8048,11 +8236,20 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     variable->SetEvalType(tail->GetCastType() ? tail->GetCastType() : tail->GetEvalType(), false);
   }
 
+  if(pre_capture) {
+    EndIndexCapture(variable);
+  }
+
   // set post statement
-  OperationAssignment* post_stmt = variable->GetPostStatement();
   if(post_stmt) {
     PostUpdate post_update;
     post_update.update = post_stmt;
+    if(post_capture) {
+      // the update takes the subscripts with it (EmitPostUpdate)
+      post_update.has_index_capture = true;
+      post_update.index_capture = index_captures[variable];
+      index_captures.erase(variable);
+    }
     post_statements.push(post_update);
     variable->SetPostStatement(nullptr);
   }
@@ -8102,6 +8299,9 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
 
   // array variable
   if(indices) {
+    // 'a[F()] += v' reads and writes one element: F is called once
+    const bool index_capture = assignment->GetStatementType() != ASSIGN_STMT && BeginIndexCapture(variable, false);
+
     // operation assignment
     EntryType eval_type = variable->GetEvalType()->GetType();      
     switch(assignment->GetStatementType()) {
@@ -8150,7 +8350,19 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
     }
     
     int dimension = (int)indices->GetExpressions().size();
-    EmitIndices(indices);
+    // 'rows[i][j]++' written in an expression: the element is stored in the
+    // last row, which is read as EmitVariable reads it. (A statement that
+    // assigns to one is rewritten by the parser, ParseVariableOperation, and
+    // has no chained group here.) The update emitted 'rows[j] := rows[j] + 1'
+    // instead, an Int where a row belongs, and the program crashed.
+    const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+    if(!chained.empty()) {
+      EmitTargetIndices(variable, chained.back(), chained.size());
+      for(int k = (int)chained.size() - 2; k > -1; --k) {
+        EmitTargetIndices(variable, chained[k], (size_t)k + 1);
+      }
+    }
+    EmitTargetIndices(variable, indices, 0);
 
     // load instance or class memory
     if(mem_context == INST) {
@@ -8160,7 +8372,20 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
     }
 
-    switch(variable->GetBaseType()->GetType()) {
+    if(!chained.empty()) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
+      const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+      for(size_t k = 0; k + 1 < chained.size() && k < chained_types.size(); ++k) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types[k], true),
+                                                                                   (long)chained[k]->GetExpressions().size(), LOCL));
+      }
+      if(chained_types.size() == chained.size()) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ElementInstruction(chained_types.back(), false),
+                                                                                   (long)chained.back()->GetExpressions().size(), LOCL));
+      }
+    }
+    else switch(variable->GetBaseType()->GetType()) {
     case frontend::BYTE_TYPE:
     case frontend::BOOLEAN_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
@@ -8185,6 +8410,10 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
 
     default:
       break;
+    }
+
+    if(index_capture) {
+      EndIndexCapture(variable);
     }
   }
   // scalar variable
@@ -9658,6 +9887,8 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
     held_post_flags.clear();
     open_conditional_operands = 0;
     guarded_float_temp = -1;
+    index_captures.clear();
+    free_index_temps.clear();
   }
 
   return size;
@@ -9784,6 +10015,27 @@ frontend::Enum* IntermediateEmitter::SearchProgramEnums(const std::wstring& eenu
   return eenum;
 }
 
+/****************************
+ * The instruction that loads or stores an element of an array of 'type'
+ ****************************/
+instructions::InstructionType IntermediateEmitter::ElementInstruction(frontend::Type* type, bool is_load)
+{
+  switch(type->GetType()) {
+  case frontend::BYTE_TYPE:
+  case frontend::BOOLEAN_TYPE:
+    return is_load ? LOAD_BYTE_ARY_ELM : STOR_BYTE_ARY_ELM;
+
+  case frontend::CHAR_TYPE:
+    return is_load ? LOAD_CHAR_ARY_ELM : STOR_CHAR_ARY_ELM;
+
+  case frontend::FLOAT_TYPE:
+    return is_load ? LOAD_FLOAT_ARY_ELM : STOR_FLOAT_ARY_ELM;
+
+  default:
+    return is_load ? LOAD_INT_ARY_ELM : STOR_INT_ARY_ELM;
+  }
+}
+
 void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext mem_context)
 {
   // indices
@@ -9792,7 +10044,13 @@ void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext
   // array variable
   if(indices) {
     int dimension = (int)indices->GetExpressions().size();
-    EmitIndices(indices);
+    // 'rows[i][j]': as EmitVariable reads it, each chained group beneath the
+    // array it indexes. The element is in the last row; the rows are arrays.
+    const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+    for(int k = (int)chained.size() - 1; k > -1; --k) {
+      EmitTargetIndices(variable, chained[k], (size_t)k + 1);
+    }
+    EmitTargetIndices(variable, indices, 0);
 
     // load instance or class memory
     if(mem_context == INST) {
@@ -9801,6 +10059,17 @@ void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext
     }
     else if(mem_context == CLS) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable,cur_line_num, LOAD_CLS_MEM));
+    }
+
+    if(!chained.empty()) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
+      const std::vector<frontend::Type*> chained_types = variable->GetChainedTypes();
+      for(size_t k = 0; k < chained.size() && k < chained_types.size(); ++k) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, ElementInstruction(chained_types[k], true),
+                                                                                   (long)chained[k]->GetExpressions().size(), LOCL));
+      }
+      return;
     }
 
     switch(variable->GetBaseType()->GetType()) {

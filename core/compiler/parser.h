@@ -420,11 +420,13 @@ class Parser {
   Class* McpFindClass(const std::wstring& name);
   // a tagged doc comment before something that is not a function
   void RejectToolDoc(const wchar_t* what);
-  // 'prompt "..."' (docs/design/AGENT_SYNTAX.md): the word 'prompt' directly before a string literal
+  // 'prompt "..."' (docs/design/AGENT_SYNTAX.md): the word 'prompt' directly before a string literal that
+  // opens on the same line (IsPromptStringOnWordLine)
   inline bool IsPromptLiteral() {
     return Match(TOKEN_IDENT) && (Match(TOKEN_CHAR_STRING_LIT, 1) || Match(TOKEN_BAD_CHAR_STRING_LIT, 1)) &&
-           scanner->GetToken()->GetIdentifier() == L"prompt";
+           scanner->GetToken()->GetIdentifier() == L"prompt" && IsPromptStringOnWordLine();
   }
+  bool IsPromptStringOnWordLine();
   Expression* ParsePromptLiteral(int depth);
   // 'agent Name {' or 'agent Name(' where a class may be declared (docs/design/AGENT_SYNTAX.md)
   inline bool IsAgentDeclaration() {

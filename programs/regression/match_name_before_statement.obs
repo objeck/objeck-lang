@@ -1,0 +1,385 @@
+#~
+A variable named 'match' in the last expression of a statement that has no ';' after it. The ';'
+between statements is optional, so in
+
+	copy := match - 1
+	if(copy = 4) { ... };
+
+the 'if' starts the next statement. 'match' before a '-' or a literal is the keyword when the '{'
+of the arms follows before the statement ends, and the look for that '{' stopped only at a ';',
+a ',' or a closing bracket: it ran on through 'if(copy = 4)', took the block of the 'if' for the
+arms of 'match -1 if(copy = 4) {', and refused the program with "Expected '{', found keyword
+'if'". An ordinary subtraction of a variable that had compiled before 'match' meant anything.
+
+A value followed, with no operator between them, by a name, a literal or a reserved word is the
+end of the statement: the second one starts the next. Checked with every statement that has a
+block ('if', 'while', 'for', 'each', 'do', 'select', 'leaving', 'using', a 'match' and a 'spawn'
+of its own, 'name ?? { ... }'), after '- 1', '- name', '-1', a float, and inside a longer
+expression, and with a literal statement between the variable and the block. The other words that
+are keywords only in places ('prompt', 'spawn', 'using', 'assert', 'is', 'agent', 'try', 'json')
+are checked the same way. Subjects that start with '-' or a literal are still a 'match',
+including one whose subject holds a call, a subscript, a '++' or a second 'match'.
+~#
+class MatchNameBeforeStatement {
+	@@failed : static : Bool;
+	@@log : static : String;
+
+	function : Check(name : String, got : String, expected : String) ~ Nil {
+		if(got->Equals(expected) = false) {
+			"  FAIL: {$name}: '{$got}', expected '{$expected}'"->PrintLine();
+			@@failed := true;
+		};
+	}
+
+	function : Twice(n : Int) ~ Int {
+		return n * 2;
+	}
+
+	# the reported program
+	function : BeforeIf() ~ String {
+		match := 5;
+		out := "";
+		copy := match - 1
+		if(copy = 4) {
+			out := "four";
+		};
+		return "{$out} {$copy}";
+	}
+
+	# 'else if' and 'else' belong to the 'if' the next statement is
+	function : BeforeIfElse(match : Int) ~ String {
+		out := "";
+		copy := match - 1
+		if(copy = 4) {
+			out := "four";
+		}
+		else if(copy = 5) {
+			out := "five";
+		}
+		else {
+			out := "other";
+		};
+		return out;
+	}
+
+	function : BeforeLoops() ~ String {
+		match := 5;
+		out := "";
+
+		copy := match - 1
+		while(copy > 2) {
+			copy -= 1;
+		};
+		out += copy->ToString();
+
+		total := 0;
+		copy := match - 1
+		each(i : copy) {
+			total += i;
+		};
+		out += " {$total}";
+
+		total := 0;
+		copy := match - 1
+		for(i := 0; i < copy; i += 1;) {
+			total += i;
+		};
+		out += " {$total}";
+
+		copy := match - 1
+		do {
+			copy -= 1;
+		}
+		while(copy > 0);
+		out += " {$copy}";
+
+		return out;
+	}
+
+	function : BeforeSelect() ~ String {
+		match := 5;
+		out := "";
+		copy := match - 1
+		select(copy) {
+			label 4 {
+				out := "four";
+			}
+
+			other {
+				out := "other";
+			}
+		};
+		return out;
+	}
+
+	# the next statement is a 'match' of its own, a statement and a value
+	function : BeforeMatch() ~ String {
+		match := 5;
+		out := "";
+		copy := match - 1
+		match copy {
+			4 => { out := "four"; }
+			other => { out := "other"; }
+		};
+		copy := match - 2
+		word := match copy { 3 => "three", other => "other" };
+		return "{$out} {$word}";
+	}
+
+	function : BeforeLeaving() ~ String {
+		match := 5;
+		copy := match - 1
+		leaving {
+			@@log += "left";
+		};
+		return copy->ToString();
+	}
+
+	# a name starts the next statement: 'name ?? { ... }', 'using(..) {', 'name := spawn {'
+	function : BeforeNamedBlocks() ~ String {
+		match := 5;
+		text := "kept";
+		copy := match - 1
+		text ?? {
+			return "nil";
+		};
+
+		copy := match - 2
+		using(reader := System.IO.Filesystem.FileReader->New("no_such_file_for_match_name_test")) {
+			copy += 10;
+		};
+
+		half := match - 3
+		worker := spawn {
+			@@log += "";
+		};
+		worker->Join();
+
+		return "{$text} {$copy} {$half}";
+	}
+
+	# other ends of the expression: a name, a negative literal, a float, a call, a subscript
+	function : OtherOperands() ~ String {
+		match := 5;
+		off := 1;
+		values := [1, 2, 3];
+		out := "";
+
+		a := match - off
+		if(a = 4) {
+			out += "a";
+		};
+
+		b := match -1
+		if(b = 4) {
+			out += "b";
+		};
+
+		c := 10 - match - 1
+		if(c = 4) {
+			out += "c";
+		};
+
+		d := 2 * match - 1
+		if(d = 9) {
+			out += "d";
+		};
+
+		e := match - Twice(off)
+		if(e = 3) {
+			out += "e";
+		};
+
+		f := match - values[off]
+		if(f = 3) {
+			out += "f";
+		};
+
+		g := match - off->Abs()
+		if(g = 4) {
+			out += "g";
+		};
+
+		h := match - off++
+		if(h = 4 & off = 2) {
+			out += "h";
+		};
+
+		return out;
+	}
+
+	function : FloatOperand() ~ String {
+		match := 2.5;
+		out := "no";
+		copy := match - 1.5
+		if(copy = 1.0) {
+			out := "one";
+		};
+		return out;
+	}
+
+	# a literal statement between the variable and the block
+	function : LiteralThenBlock() ~ String {
+		match := 5;
+		out := "";
+		copy := match
+		1->Abs()
+		if(copy = 5) {
+			out += "int";
+		};
+
+		copy := match
+		"zz"->Size()
+		if(copy = 5) {
+			out += " string";
+		};
+
+		copy := match
+		'c'->ToUpper()
+		while(copy > 4) {
+			copy -= 1;
+		};
+		out += " {$copy}";
+
+		return out;
+	}
+
+	# in a block of its own and as the last statement of one
+	function : InBlocks(flag : Bool) ~ String {
+		match := 3;
+		out := 0;
+		if(flag) {
+			out := match - 1
+			if(out = 2) {
+				out += 10;
+			}
+		};
+		each(i : 2) {
+			out += match - 1
+		};
+		return out->ToString();
+	}
+
+	# the other words that are keywords only in places
+	function : OtherWords() ~ String {
+		out := "";
+
+		prompt := 5;
+		copy := prompt - 1
+		if(copy = 4) {
+			out += "prompt ";
+		};
+
+		spawn := 5;
+		copy := spawn - 1
+		if(copy = 4) {
+			out += "spawn ";
+		};
+		copy := spawn
+		if(copy = 5) {
+			out += "spawn ";
+		};
+
+		using := 5;
+		copy := using - 1
+		if(copy = 4) {
+			out += "using ";
+		};
+
+		assert := 5;
+		copy := assert - 1
+		if(copy = 4) {
+			out += "assert ";
+		};
+
+		is := 5;
+		copy := is - 1
+		if(copy = 4) {
+			out += "is ";
+		};
+
+		agent := 5;
+		copy := agent - 1
+		if(copy = 4) {
+			out += "agent ";
+		};
+
+		try := 5;
+		copy := try - 1
+		if(copy = 4) {
+			out += "try ";
+		};
+
+		json := 5;
+		copy := json - 1
+		if(copy = 4) {
+			out += "json";
+		};
+
+		return out;
+	}
+
+	# subjects that start with '-' or a literal are still a 'match'
+	function : StillMatch(n : Int) ~ String {
+		offset := 1;
+		values := [3, 4, 5];
+		i := 0;
+		out := match -1 { -1 => "negative", other => "other" };
+		out += match -offset { -1 => " offset", other => " ?" };
+		out += match -Twice(n) + 7 { 1 => " call", other => " ?" };
+		out += match -values[offset] + n { -1 => " subscript", other => " ?" };
+		out += match 2 + n { 5 => " five", other => " ?" };
+		out += match 1 + Twice(match 2 { 2 => n, other => 0 }) { 7 => " nested", other => " ?" };
+		out += match "ab"->Size() + n { 5 => " size", other => " ?" };
+		out += match 1 + i++ { 1 => " postfix", other => " ?" };
+		out += " {$i}";
+		match -n {
+			-3 => { out += " statement"; }
+			other => { out += " ?"; }
+		};
+		match 1 + n {
+			4 => { out += " literal"; }
+			other => { out += " ?"; }
+		};
+		return out;
+	}
+
+	# both in one method: the variable, then the keyword
+	function : Both() ~ String {
+		match := 5;
+		copy := match - 1
+		if(copy = 4) {
+			copy += 1;
+		};
+		chosen := match -copy { -5 => "minus five", other => "?" };
+		return "{$copy} {$chosen} {$match}";
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@@log := "";
+		Check("before an if", BeforeIf(), "four 4");
+		Check("before an if with else if", BeforeIfElse(5), "four");
+		Check("before an if, the else if taken", BeforeIfElse(6), "five");
+		Check("before an if, the else taken", BeforeIfElse(9), "other");
+		Check("before loops", BeforeLoops(), "2 6 6 0");
+		Check("before a select", BeforeSelect(), "four");
+		Check("before a match", BeforeMatch(), "four three");
+		Check("before a leaving", BeforeLeaving(), "4");
+		Check("the leaving block ran", @@log, "left");
+		Check("before blocks that start with a name", BeforeNamedBlocks(), "kept 13 2");
+		Check("other operands", OtherOperands(), "abcdefgh");
+		Check("a float", FloatOperand(), "one");
+		Check("a literal statement, then a block", LiteralThenBlock(), "int string 4");
+		Check("in blocks", InBlocks(true), "16");
+		Check("in a loop only", InBlocks(false), "4");
+		Check("the other words", OtherWords(), "prompt spawn spawn using assert is agent try json");
+		Check("still a match", StillMatch(3), "negative offset call subscript five nested size postfix 1 statement literal");
+		Check("the variable and the keyword", Both(), "5 minus five 5");
+
+		if(@@failed) {
+			"FAIL: 'match' as a name before a statement with a block"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: 'match' as a name before a statement with a block"->PrintLine();
+	}
+}
