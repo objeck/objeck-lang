@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This regression test suite validates the compiler, virtual machine, JIT and libraries after every change. It has 812 `.obs` files (the generated [TESTS.md](TESTS.md) lists every one, by category, with what it checks; 128 files are named `bad_*`; 139 carry an `EXPECT_COMPILE_ERROR` (116) or `EXPECT_RUNTIME_ERROR` (23) marker). The map of every other assurance mechanism in the repository (fuzzers, verifiers, nightly jobs, static analysis) is [docs/TESTING_AND_ASSURANCE.md](../../docs/TESTING_AND_ASSURANCE.md). It covers:
+This regression test suite validates the compiler, virtual machine, JIT and libraries after every change. It has 1,266 `.obs` files (the generated [TESTS.md](TESTS.md) lists every one, by category, with what it checks; 265 files are named `bad_*`; 278 carry an `EXPECT_COMPILE_ERROR` (251) or `EXPECT_RUNTIME_ERROR` (27) marker). The map of every other assurance mechanism in the repository (fuzzers, verifiers, nightly jobs, static analysis) is [docs/TESTING_AND_ASSURANCE.md](../../docs/TESTING_AND_ASSURANCE.md). It covers:
 
 - **Core language** - classes, generics, closures and lambdas, records, strings, collections, exceptions
 - **JIT** - AMD64 and ARM64 code generation (`jit_*`, `arm64_*`)

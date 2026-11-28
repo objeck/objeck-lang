@@ -117,6 +117,9 @@ Error: Unable to resolve external library class: 'Web.HTTP.Server.Request'.
 | — | env `OBJECK_JIT_REPORT=1` | Print, to stderr, every method the JIT hands back to the interpreter and why: an unsupported opcode (number per `obc -asm`), or the instruction at which compilation failed. Diagnostic; no effect on execution |
 | `--lib-path=<dir>` | env `OBJECK_LIB_PATH` | The Objeck `lib` root. `obc` reads the `.obl` files from it; `obr` loads the native libraries from `<dir>/native/` (`libobjk_*.dll|.so|.dylib`), reads `<dir>/cacert.pem` for TLS, and reports it as the `lib_dir` runtime property. On Windows the third-party runtime DLLs those libraries import (SDL2, onnxruntime, opencv, lame, the VC runtime) are resolved from `obr.exe`'s own directory, so `bin/` keeps them wherever `lib/` is |
 | `--objeck-stdio=binary\|utf16\|utf8` | `--OBJECK_STDIO=` | Console I/O mode. Acted on by **Windows**; accepted and ignored elsewhere so one script works on every platform |
+| `--mcp` | — | Serve the program's MCP tools, resources and prompts (the functions marked `@tool`, `@resource`, `@prompt`) on standard input and output instead of running `Main`. Standard output carries the protocol only, so the program must not print to it (use standard error). See the [MCP walkthrough](MCP_WALKTHROUGH.md). |
+| `--mcp-http=<port>` | — | The same over streamable HTTP on `<port>` (0 to 65535; 0 picks a free port and prints it to standard error). Not with `--mcp`. |
+| `--mcp-http-host=<address>` | — | The address `--mcp-http` listens on (default `127.0.0.1`). Only with `--mcp-http`. |
 
 Any other value for any of these is an error that names what was expected — `--objeck-stdio=1`
 used to be accepted and silently do nothing.
@@ -132,6 +135,8 @@ used to be accepted and silently do nothing.
 | `OBJECK_CALL_DEPTH=<frames>` | Call-nesting limit, `256` to `1048576` (default `16384`); `--call-depth` wins |
 | `OBJECK_NURSERY=<n>(k\|m)` | Nursery size, `64k` to `128m`; `--nursery` wins when both are set |
 | `OBJECK_GC_STATS=1` | One-line GC summary (counts, pause percentiles, promoted bytes, peak RSS) on stderr at exit |
+| `OBJECK_VERIFY_ONLY=1` | `obr` loads and verifies the program and exits 0 without running it, or refuses it ([security model](SECURITY_MODEL.md)) |
+| `OBJECK_STW_WATCHDOG_MS=<n>` | When a stop-the-world wait passes `n` milliseconds, print once which threads have not parked (diagnostic only; off by default) |
 
 ## Notes
 

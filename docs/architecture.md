@@ -542,7 +542,7 @@ more falls back to the interpreter whole.
 
 ## 5. Library Ecosystem
 
-56 library sources providing comprehensive functionality.
+64 compiled libraries (`.obl`) providing comprehensive functionality.
 
 ```mermaid
 mindmap
@@ -947,7 +947,7 @@ the ceiling problem for a slower build.
 
 ### Regression Test Suite
 
-812 tests under `programs/regression/` when this was last edited (the generated `TESTS.md` is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
+1,266 tests under `programs/regression/` when this was last edited (the generated `TESTS.md` is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
 
 ```mermaid
 mindmap
@@ -1453,7 +1453,7 @@ This architecture demonstrates a modern, multi-platform language implementation 
 ✅ **Platform-Specific JIT:** Optimized ARM64 and x64 code generation
 ✅ **Efficient Memory Management:** O(1) lookups, generational GC
 ✅ **Structured Errors:** `try`/`on`/`finally` over typed `Error` objects, plus `?->` recovery
-✅ **Rich Library Ecosystem:** 56 library sources including AI/ML, web servers
+✅ **Rich Library Ecosystem:** 64 compiled libraries including AI/ML, web servers
 ✅ **Modern Development Tools:** REPL, debugger, LSP support
 ✅ **Automated CI/CD:** Multi-platform testing with caching
 ✅ **Cross-Platform:** Linux x64/ARM64, macOS ARM64 (Apple silicon), Windows x64/ARM64
