@@ -101,9 +101,9 @@ text { font-family: "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-ser
 <text x="60" y="484" class="sub">interprets, then compiles hot methods to native code</text>
 <rect x="64" y="494" width="170" height="86" rx="9" fill="#ffffff" stroke="#d4691f" stroke-width="1.4"/>
 <text x="149.0" y="516" class="title" text-anchor="middle">Loader</text>
-<text x="149.0" y="535" class="body" text-anchor="middle">.obe and its linked</text>
-<text x="149.0" y="550" class="body" text-anchor="middle">libraries; load-time</text>
-<text x="149.0" y="565" class="body" text-anchor="middle">stack verifier</text>
+<text x="149.0" y="535" class="body" text-anchor="middle">.obe and its libraries;</text>
+<text x="149.0" y="550" class="body" text-anchor="middle">load-time verifier:</text>
+<text x="149.0" y="565" class="body" text-anchor="middle">stack and class rules</text>
 <rect x="274" y="494" width="250" height="86" rx="9" fill="#ffffff" stroke="#d4691f" stroke-width="1.4"/>
 <text x="399.0" y="516" class="title" text-anchor="middle">Stack interpreter</text>
 <text x="399.0" y="535" class="body" text-anchor="middle">?-&gt; and try regions,</text>
@@ -134,7 +134,7 @@ text { font-family: "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-ser
 <text x="640" y="426" class="label" text-anchor="middle">.obe</text>
 <rect x="40" y="702" width="1520" height="148" rx="14" fill="#fffbea" stroke="#b7871a" stroke-opacity="0.35"/>
 <rect x="40" y="702" width="6" height="148" rx="3" fill="#b7871a"/>
-<text x="60" y="728" class="band" fill="#b7871a">Libraries · 63 compiled to .obl</text>
+<text x="60" y="728" class="band" fill="#b7871a">Libraries · 64 compiled to .obl</text>
 <text x="60" y="746" class="sub">lang and collections link by default; name the rest with -lib</text>
 <rect x="64" y="756" width="232" height="78" rx="9" fill="#ffffff" stroke="#b7871a" stroke-width="1.4"/>
 <text x="180.0" y="778" class="title" text-anchor="middle">Core</text>
