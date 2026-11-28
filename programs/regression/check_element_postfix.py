@@ -24,6 +24,7 @@ cases worked out by hand. This generates statements at random, nested in one
 another:
 
     @x := E;   @i := E;   @j := E;   e[S] := E;   @flag := B;
+    @x := Pair(E, Rebind());   @x := Pair(Rebind(), E);
 
     E  a literal, @i, @j, @i++, @i--, @j++, @j--, e[S], e[S]++, e[S]--,
        (E + E), (E - E), (B ? E : E), Peek(E)
@@ -33,7 +34,13 @@ another:
 'e' is an Int[4]: a field of the object the statements run in in one half of
 the methods, a local in the other. Peek(n) returns `n * 2 + @i + @e[1]`, so a
 call made by the statement reads a field and an element the statement updates.
-The fields and the array are printed after every statement. The expected lines
+An element that is read and then written is one element of one array: Rebind()
+assigns a copy of the array to @e, and an update whose element was read before
+it goes to the array that was read, one read after it to the copy. (The
+arguments of a call are evaluated first to last; Rebind is written only as a
+whole argument, so nothing depends on the order of an operator's operands.)
+The fields, the array and the array the method started with are printed after
+every statement. The expected lines
 come from model() below, which is the rule written in Python and knows nothing
 of the compiler. Every program is compiled at -opt s0, s1, s2 and s3 and run
 with --jit=off, with the default JIT and with OBJECK_JIT_THRESHOLD=1; every
@@ -89,8 +96,10 @@ def gen_bool(rng, depth):
     return (rng.choice(("and", "or")), gen_bool(rng, depth - 1), gen_bool(rng, depth - 1))
 
 
-def gen_statement(rng):
+def gen_statement(rng, may_rebind):
     pick = rng.random()
+    if may_rebind and pick > 0.8:
+        return (rng.choice(("pair_after", "pair_before")), None, gen_int(rng, 3))
     if pick < 0.15:
         return ("flag", None, gen_bool(rng, 3))
     if pick < 0.4:
@@ -137,6 +146,10 @@ def render_statement(statement, array):
     target, index, expression = statement
     if target == "e":
         return "%s[%s] := %s;" % (array, subscript(index, array), render(expression, array))
+    if target == "pair_after":
+        return "@x := Pair(%s, Rebind());" % render(expression, array)
+    if target == "pair_before":
+        return "@x := Pair(Rebind(), %s);" % render(expression, array)
     return "@%s := %s;" % (target, render(expression, array))
 
 
@@ -147,20 +160,26 @@ def array_of(method):
 
 def program(methods):
     lines = ["class Cell {",
-             "\t@i : Int;", "\t@j : Int;", "\t@x : Int;", "\t@flag : Bool;", "\t@e : Int[];", "",
+             "\t@i : Int;", "\t@j : Int;", "\t@x : Int;", "\t@flag : Bool;", "\t@e : Int[];", "\t@o : Int[];", "",
              "\tNew() {",
              "\t\t@e := Int->New[%d];" % len(ITEMS),
              "\t}", "",
              "\tmethod : Peek(n : Int) ~ Int {", "\t\treturn n * 2 + @i + @e[1];", "\t}", "",
+             "\tmethod : Pair(a : Int, b : Int) ~ Int {", "\t\treturn a + b;", "\t}", "",
+             "\tmethod : Rebind() ~ Int {",
+             "\t\tcopy := Int->New[%d];" % len(ITEMS),
+             "\t\teach(k : copy) {", "\t\t\tcopy[k] := @e[k];", "\t\t};",
+             "\t\t@e := copy;", "\t\treturn 0;", "\t}", "",
              "\tmethod : Show() ~ Nil {",
-             "\t\ti := @i; j := @j; x := @x; flag := @flag; e := @e;",
-             "\t\t\"{$i} {$j} {$x} {$flag} {$e[0]} {$e[1]} {$e[2]} {$e[3]}\"->PrintLine();",
+             "\t\ti := @i; j := @j; x := @x; flag := @flag; e := @e; o := @o;",
+             "\t\t\"{$i} {$j} {$x} {$flag} {$e[0]} {$e[1]} {$e[2]} {$e[3]} {$o[0]} {$o[1]} {$o[2]} {$o[3]}\"->PrintLine();",
              "\t}", ""]
     for index, statements in enumerate(methods):
         array = array_of(index)
         lines.append("\tmethod : public : Run%d() ~ Nil {" % index)
         lines.append("\t\t@i := %d; @j := %d; @x := %d; @flag := false;" % (START["i"], START["j"], START["x"]))
         lines += ["\t\t@e[%d] := %d;" % (k, v) for k, v in enumerate(ITEMS)]
+        lines.append("\t\t@o := @e;")
         if array == "e":
             lines.append("\t\te := @e;")
         for statement in statements:
@@ -210,7 +229,8 @@ def model(node, start, updates):
         return start["e"][wrap(model(node[1], start, updates))]
     if kind == "elem_post":
         at = wrap(model(node[1], start, updates))
-        updates.append((at, node[2]))
+        # the array that is read is the one that changes
+        updates.append(((start["array"], at), node[2]))
         return start["e"][at]
     if kind == "less":
         left = model(node[1], start, updates)
@@ -227,23 +247,35 @@ def expected(methods):
     for statements in methods:
         fields = dict(START)
         fields["e"] = list(ITEMS)
+        first = fields["e"]
         for target, index, expression in statements:
+            # 'e' holds the values every read sees, 'array' is the array object
+            # an update names; Rebind's copy has the same values, since no
+            # update has been made yet when it runs
             start = dict(fields)
             start["e"] = list(fields["e"])
+            if target == "pair_before":
+                fields["e"] = list(fields["e"])
+            start["array"] = fields["e"]
             updates = []
             value = model(expression, start, updates)
+            if target == "pair_after":
+                fields["e"] = list(fields["e"])
             # the assignment, then the updates
             if target == "e":
                 fields["e"][wrap(model(index, start, updates))] = value
+            elif target in ("pair_after", "pair_before"):
+                fields["x"] = value
             else:
                 fields[target] = value
             for where, change in updates:
-                if isinstance(where, int):
-                    fields["e"][where] += change
+                if isinstance(where, tuple):
+                    where[0][where[1]] += change
                 else:
                     fields[where] += change
-            lines.append("%d %d %d %s %d %d %d %d" % ((fields["i"], fields["j"], fields["x"],
-                                                        "true" if fields["flag"] else "false") + tuple(fields["e"])))
+            lines.append("%d %d %d %s %d %d %d %d %d %d %d %d" % ((fields["i"], fields["j"], fields["x"],
+                                                                    "true" if fields["flag"] else "false") +
+                                                                   tuple(fields["e"]) + tuple(first)))
     return lines
 
 
@@ -290,13 +322,16 @@ def main():
     rng = random.Random(20261128)
     statements = 0
     element_updates = 0
+    rebinds = 0
     runs = 0
     for index in range(PROGRAMS):
-        methods = [[gen_statement(rng) for _ in range(STATEMENTS)] for _ in range(METHODS)]
+        # the methods that use the field (array_of) may replace its array
+        methods = [[gen_statement(rng, method % 2 == 0) for _ in range(STATEMENTS)] for method in range(METHODS)]
         want = expected(methods)
         statements += len(want)
         source = program(methods)
         element_updates += source.count("]++") + source.count("]--")
+        rebinds += source.count("Rebind());") + source.count("Pair(Rebind(),")
         src = os.path.join(work, "generated_%02d.obs" % index)
         with open(src, "w") as handle:
             handle.write(source)
@@ -337,8 +372,10 @@ def main():
     if element_updates < statements:
         fail("only %d element updates in %d statements: the generator no longer exercises the rule" %
              (element_updates, statements))
-    print("PASS: %d generated statements (%d element updates) print what the rule gives at -opt s0..s3, "
-          "interpreter and JIT (%d runs)" % (statements, element_updates, runs))
+    if rebinds < PROGRAMS:
+        fail("only %d statements replace the array: the generator no longer exercises the rule" % rebinds)
+    print("PASS: %d generated statements (%d element updates, %d that replace the array) print what the rule "
+          "gives at -opt s0..s3, interpreter and JIT (%d runs)" % (statements, element_updates, rebinds, runs))
     return 0
 
 

@@ -19,6 +19,21 @@ expression, and with a literal statement between the variable and the block. The
 are keywords only in places ('prompt', 'spawn', 'using', 'assert', 'is', 'agent', 'try', 'json')
 are checked the same way. Subjects that start with '-' or a literal are still a 'match',
 including one whose subject holds a call, a subscript, a '++' or a second 'match'.
+
+A name on the next line starts the next statement as well. 'match' before a name was the keyword
+whatever followed, so
+
+	copy := match
+	assert copy = 5 : "copied";
+
+was read as 'match assert ..' and refused with "Expected '{'". A subject that is a name now
+starts on the line of the word, with the '{' of its arms before the statement ends ('match color
+{', 'match item->Kind() {', and 'match match two { .. } { .. }', a match in the subject). The
+same two lines with any other variable were refused too ("Expected '.'"): a name at the end of
+an expression took a name on the next line for the rest of a dotted name. It ends there now, as
+'copy := count - 1' and 'copy := 5' always did. Checked with an assertion, a call, an
+assignment, a declaration, an update and a 'using', 'spawn' and 'name ?? {' on the next line,
+for 'match' and for an ordinary name.
 ~#
 class MatchNameBeforeStatement {
 	@@failed : static : Bool;
@@ -344,6 +359,121 @@ class MatchNameBeforeStatement {
 		return out;
 	}
 
+	# a name on the next line starts the next statement: after 'match' ..
+	function : NameNext() ~ String {
+		match := 5;
+		values := [1, 2, 3];
+		text := "kept";
+		out := "";
+
+		copy := match
+		assert copy = 5 : "copied";
+		out += copy->ToString();
+
+		copy := match
+		Log("call ");
+
+		copy := match
+		next := copy + 1;
+		out += " {$next}";
+
+		copy := match
+		values[0] := copy;
+		out += " {$values[0]}";
+
+		copy := match
+		count : Int := copy + 2;
+		out += " {$count}";
+
+		copy := match
+		copy++;
+		out += " {$copy}";
+
+		copy := match
+		copy += match
+		copy->Abs();
+		out += " {$copy}";
+
+		copy := match
+		text ?? {
+			return "nil";
+		};
+
+		copy := match
+		using(reader := System.IO.Filesystem.FileReader->New("no_such_file_for_match_name_test")) {
+			copy += 10;
+		};
+		out += " {$copy}";
+
+		copy := match
+		worker := spawn {
+			@@log += "";
+		};
+		worker->Join();
+
+		copy := match
+		spawn_copy := copy
+		out += " {$spawn_copy}";
+
+		return out;
+	}
+
+	# .. and after any other variable
+	function : NameNextOrdinary() ~ String {
+		count := 5;
+		values := [1, 2, 3];
+		out := "";
+
+		copy := count
+		assert copy = 5 : "copied";
+		out += copy->ToString();
+
+		copy := count
+		Log("call ");
+
+		copy := count
+		next := copy + 1;
+		out += " {$next}";
+
+		copy := count
+		values[0] := copy;
+		out += " {$values[0]}";
+
+		copy := count
+		total : Int := copy + 2;
+		out += " {$total}";
+
+		copy := count
+		copy++;
+		out += " {$copy}";
+
+		last := values[1]
+		copy := last
+		out += " {$copy}";
+
+		return out;
+	}
+
+	function : Log(text : String) ~ Nil {
+		@@log += text;
+	}
+
+	# a subject that is a name: on the line of the word, a call chain, a match of its own
+	function : NameSubjects(color : Int) ~ String {
+		two := 2;
+		seven := 7;
+		out := match color { 1 => "one", other => "other" };
+		out += match two->Abs() + color { 3 => " three", other => " ?" };
+		out += match match two { 2 => seven, other => 0 } { 7 => " nested", other => " ?" };
+		out += match two
+			+ color { 3 => " split", other => " ?" };
+		match color {
+			1 => { out += " statement"; }
+			other => { out += " ?"; }
+		};
+		return out;
+	}
+
 	# both in one method: the variable, then the keyword
 	function : Both() ~ String {
 		match := 5;
@@ -375,6 +505,13 @@ class MatchNameBeforeStatement {
 		Check("the other words", OtherWords(), "prompt spawn spawn using assert is agent try json");
 		Check("still a match", StillMatch(3), "negative offset call subscript five nested size postfix 1 statement literal");
 		Check("the variable and the keyword", Both(), "5 minus five 5");
+		@@log := "";
+		Check("a name on the next line", NameNext(), "5 6 5 7 6 10 15 5");
+		Check("the calls on the next line ran", @@log, "call ");
+		@@log := "";
+		Check("a name on the next line, an ordinary variable", NameNextOrdinary(), "5 6 5 7 6 2");
+		Check("the calls on the next line ran, an ordinary variable", @@log, "call ");
+		Check("subjects that are names", NameSubjects(1), "one three nested split statement");
 
 		if(@@failed) {
 			"FAIL: 'match' as a name before a statement with a block"->PrintLine();
