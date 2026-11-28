@@ -149,7 +149,7 @@ class AgentWorkerReaperTest {
         };
       };
       if(ended <> Nil) {
-        "  run {$i} ended with {$ended}"->PrintLine();
+        "  run {$i} ended with {$ended}"->ErrorLine();
       };
       # the worker that was left behind finishes; nothing of this agent runs again
       Thread->Sleep(90);
@@ -165,7 +165,7 @@ class AgentWorkerReaperTest {
     raised := Raise(tool, runs);
     after := Mappings();
     if(warm <> 10 | raised <> runs) {
-      "  {$warm} of 10 and {$raised} of {$runs} runs ended with the sink's error"->PrintLine();
+      "  {$warm} of 10 and {$raised} of {$runs} runs ended with the sink's error"->ErrorLine();
     };
     Check("every run ended with the sink's error", warm = 10 & raised = runs);
 
@@ -175,7 +175,7 @@ class AgentWorkerReaperTest {
     else {
       grown := after - before;
       if(grown >= runs / 2) {
-        "  the process has {$grown} more memory mappings after {$runs} runs"->PrintLine();
+        "  the process has {$grown} more memory mappings after {$runs} runs"->ErrorLine();
       };
       Check("the workers were joined: the mappings did not grow with the runs", grown < runs / 2);
     };

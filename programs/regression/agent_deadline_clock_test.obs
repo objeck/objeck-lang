@@ -68,7 +68,7 @@ class AgentDeadlineClockTest {
     };
     took := (watch->GetElapsedTime() * 1000.0)->As(Int);
     if(took < deadline | took >= deadline + 60) {
-      "  a {$deadline} ms deadline, polled {$polls} times: the token answered true after {$took} ms"->PrintLine();
+      "  a {$deadline} ms deadline, polled {$polls} times: the token answered true after {$took} ms"->ErrorLine();
     };
     return took;
   }
@@ -106,7 +106,7 @@ class AgentDeadlineClockTest {
     result := agent->Run("go");
     took := (watch->GetElapsedTime() * 1000.0)->As(Int);
     if(took < 400 | took >= 460) {
-      "  the run was back after {$took} ms; the handler polled {$@handler_polls} times in {$@handler_ms} ms"->PrintLine();
+      "  the run was back after {$took} ms; the handler polled {$@handler_polls} times in {$@handler_ms} ms"->ErrorLine();
     };
     Check("the run is back when its 400 ms deadline passes", took >= 400 & took < 460);
     Check("with the stop reason deadline", result->GetStopReason()->Equals("deadline"));

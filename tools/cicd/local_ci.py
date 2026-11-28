@@ -67,6 +67,9 @@ CHECKS = [
     ("The portable-release gate refuses a core binary that is not an ELF file for the target",
      lambda: py("tools/cicd/test_check_docs_deps.py")),
     ("The portable archive check inspects the archive it names", lambda: py("tools/cicd/test_check_portable_archive.py")),
+    ("The gate scripts are safe for bash 3.2 and their judge step runs",
+     lambda: ["bash", "-c", "set -e; python3 tools/cicd/test_bash_compat.py; python3 tools/cicd/test_verify_wrappers.py; "
+              "python3 tools/cicd/test_natives_step.py; bash tools/cicd/test_bash32_arrays.sh"]),
     ("Skip declarations in programs/regression agree with the tests that print SKIP lines",
      lambda: py("tools/cicd/check_windows_shards.py", "--lint-skips", "--tests-dir", "programs/regression")),
     ("Every workflow file is valid YAML (GitHub starts no run of one that is not)",

@@ -146,9 +146,10 @@ class AgentBoundedToolCancelTest {
       };
     };
     if(odd <> Nil) {
-      "  {$wrong} of {$runs} runs were not cancelled; {$odd}"->PrintLine();
+      "  {$wrong} of {$runs} runs were not cancelled; {$odd}"->ErrorLine();
     };
-    Check("at least 5 runs were conclusive (the handler returned inside the first wait slice): {$conclusive} of {$runs}", conclusive >= 5);
+    "  {$conclusive} of {$runs} runs were conclusive"->ErrorLine();
+    Check("at least 5 runs were conclusive (the handler returned inside the first wait slice)", conclusive >= 5);
     Check("every run, conclusive or not, ends cancelled with a cancelled tool result", wrong = 0);
   }
 

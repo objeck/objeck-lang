@@ -72,7 +72,7 @@ while IFS= read -r f; do
 done < <(find "$ROOT" -type f \( -perm -u+x -o -name '*.dylib' \))
 : > "$WORK/links"
 : > "$WORK/ids"
-for f in "${MACHO[@]}"; do
+for f in ${MACHO[@]+"${MACHO[@]}"}; do
 	id=$(otool -D "$f" | tail -n +2)
 	printf '%s\t%s\n' "$f" "$(basename "${id:-$f}")" >> "$WORK/ids"
 	otool -L "$f" | tail -n +2 | awk '{print $1}' | while read -r n; do
