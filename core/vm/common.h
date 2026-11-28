@@ -524,6 +524,82 @@ class TlsLibraryUnlock {
 #endif
 
 //
+// A line that ended at a carriage return whose next byte had not arrived
+//
+// A line read ends at a CR, an LF or a CR LF, so after a CR the next byte matters: an LF there
+// belongs to the same line end. The line reads used to wait for that byte. A peer that ended a
+// line with a bare CR and then waited for the answer never got one, because the reader was
+// waiting for a byte the line did not need: a pipe waited for good, a TCP or TLS socket for its
+// receive timeout (pipe_line_endings.obs, socket_line_cr_reply.obs).
+//
+// A line read now returns at the CR. When the next byte is already there it is looked at, and
+// taken if it is an LF, as before. When it is not, the stream is remembered here (a plain TCP
+// socket or a pipe by its handle; a TLS session in its context, SecureSocketCtx::skip_line_feed),
+// and the next read of that stream, whichever read it is, drops the first byte it gets if that
+// byte is an LF. So CR LF is one line end whether its two bytes arrive together or apart, and a
+// byte that is not an LF is the next read's first.
+//
+// The set is empty unless a line has just ended that way, and a read looks at one word (Any)
+// before it looks any further. A handle leaves the set when a byte arrives on it and when it is
+// closed, so a number the system hands out again does not inherit it.
+//
+class DeferredLineFeed {
+  // A function's static, not an inline variable: the native libraries include this header
+  // and some of them are built as C++14. It is initialized at load, with no guard to test.
+  static std::atomic<size_t>& Count() {
+    static std::atomic<size_t> count(0);
+    return count;
+  }
+
+  static std::mutex& Lock() {
+    // never destroyed: threads may still be reading when the process exits
+    static std::mutex* lock = new std::mutex;
+    return *lock;
+  }
+
+  static std::unordered_set<size_t>& Handles() {
+    static std::unordered_set<size_t>* handles = new std::unordered_set<size_t>;
+    return *handles;
+  }
+
+ public:
+  // whether any stream is waiting: the one test a read makes when none is
+  static inline bool Any() {
+    return Count().load(std::memory_order_relaxed) != 0;
+  }
+
+  // a line on this stream ended at a CR and nothing followed it yet
+  static void Set(size_t handle) {
+    std::lock_guard<std::mutex> guard(Lock());
+    if(Handles().insert(handle).second) {
+      Count().fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  static bool IsSet(size_t handle) {
+    if(!Any()) {
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(Lock());
+    return Handles().count(handle) != 0;
+  }
+
+  // A byte has arrived on the stream, or it is being closed. True when the
+  // stream was waiting: the byte, if it is an LF, is the rest of the line end.
+  static bool Take(size_t handle) {
+    if(!Any()) {
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(Lock());
+    if(Handles().erase(handle)) {
+      Count().fetch_sub(1, std::memory_order_relaxed);
+      return true;
+    }
+    return false;
+  }
+};
+
+//
 // mbedTLS context wrappers for SSL/TLS connections
 //
 // A context is C heap that a socket object points to, and more than one thread can be using it when
@@ -567,6 +643,9 @@ struct SecureSocketCtx {
   // ReadBytes take it first). A Char[] read that completes its last character reads one byte at a time
   // and can find one that belongs to the next character; TLS cannot look at a byte without reading it.
   int pushback;
+  // a line read ended at a CR with nothing after it in the session yet: the next byte a read takes
+  // from the session is dropped if it is an LF (see DeferredLineFeed). Under read_lock, as pushback is.
+  bool skip_line_feed;
   // Held by a read of this session from its first byte to its last, the look ahead that completes a
   // character and the push back of a byte that was not part of it included (the TCPSecureSocket read
   // traps in common.cpp), and by Select while it asks whether a read would find anything, if it is
@@ -595,7 +674,7 @@ struct SecureSocketCtx {
     tls_socket_error = reason;
   }
 
-  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), server(nullptr), users(0), closed(false) {
+  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), skip_line_feed(false), server(nullptr), users(0), closed(false) {
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&conf);
     mbedtls_net_init(&net);
@@ -1064,7 +1143,10 @@ class StackInstr
   // MTHD_CALL into MTHD_CALL_JIT and sets operand3 to 1 once the callee's
   // native code is published, and StackInterpreter::CheckAutoJit sets operand3
   // to -1 when a compile definitively failed. (A DYN_MTHD_CALL is never
-  // rewritten: its operands name no method.) They are plain fields on purpose.
+  // rewritten: its operands name no method.) Every such store is made under the
+  // JIT's call-site lock (PatchCallSites, JitCompiler::MarkCallSiteRefused), so
+  // no two stores race each other; what is left is a store against the
+  // interpreter's unlocked read. They are plain fields on purpose.
   // The protocol that makes that safe in practice, with the ordering argument
   // for ARM64 at PatchCallSites and in docs/design/JIT_CALL_SITE_PATCHING.md:
   //   - each is one naturally aligned word, written whole by a single store;
@@ -1160,6 +1242,17 @@ class StackInstr
   }
 
   inline long GetOperand3() const {
+    return operand3;
+  }
+
+  // The interpreter's read of a direct call site's operand3 while it runs the
+  // site: above 0 the callee is compiled, below 0 the JIT refused it, 0 not
+  // settled. This is the one read of the word that is made with no lock while
+  // another thread may be storing it (the accepted race, see the class comment),
+  // and it has a name of its own so that ThreadSanitizer can be told to pass
+  // exactly it (tools/tsan/tsan.supp): two stores racing each other, which the
+  // call-site lock rules out, have no frame of this name and are reported.
+  inline long GetCallSiteMark() const {
     return operand3;
   }
 

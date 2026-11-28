@@ -91,7 +91,10 @@ StackProgram* JitCompiler::program;
 // debugger restart) drops the table with the program it described; no method
 // is being compiled then.
 //
-// The lock is a reader-writer lock, and PatchCallSites is its only writer.
+// The lock is a reader-writer lock. Its writers are the two functions that
+// store into a call site: PatchCallSites, and MarkCallSiteRefused, the
+// interpreter's "the JIT refused this callee" mark, which used to be stored
+// with no lock by every thread that reached the site before it was marked.
 // The readers are the code that reads opcodes of methods it is not patching:
 // a backend compiling a method (TryAutoJitCompile holds the lock, shared,
 // around Compile) and HasLoop. A backend reads every opcode of the method it
@@ -350,6 +353,32 @@ bool JitCompiler::TryAutoJitCompile(StackMethod* callee)
   // Definitive failure: mark so every call site can switch to interpret-only.
   callee->SetJitAttempted();
   return false;
+}
+
+/**
+ * The interpreter's mark on a direct call site whose callee the JIT refused
+ * (StackInterpreter::CheckAutoJit): the site is interpreted from then on
+ * without asking again.
+ *
+ * Under the call-site lock, exclusively, as PatchCallSites' stores are: threads
+ * that reach one site together each find it unmarked and each come here, and
+ * the bare store this replaces was then made by all of them into one word. A
+ * site that has been settled meanwhile, by a patch or by another thread's
+ * mark, is left as it is. The interpreters that read the word while it is
+ * stored do so without the lock, as they do for a patch (see PatchCallSites):
+ * -1, like every value stored here, is valid by itself.
+ *
+ * Reached once per thread and site at most, and only when a callee has just
+ * been refused, so the lock costs the interpreter nothing on any other call.
+ * It waits for the compiles in flight, which hold the lock shared; none of
+ * them waits for this thread.
+ */
+void JitCompiler::MarkCallSiteRefused(StackInstr* instr)
+{
+  std::lock_guard<std::shared_mutex> lock(call_site_mutex);
+  if(instr->GetOperand3() == 0) {
+    instr->SetOperand3(-1);
+  }
 }
 
 void JitCompiler::PatchCallSites(StackMethod* callee, long patch_value)

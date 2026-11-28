@@ -295,6 +295,9 @@ public:
   // blocks (bounded) while another thread compiles `callee`; see jit_common.cpp
   static void WaitForCompile(StackMethod* callee);
   static void PatchCallSites(StackMethod* callee, long patch_value);
+  // A direct call site whose callee the JIT refused: operand3 becomes -1, under
+  // the call-site lock, unless a patch or another thread's mark got there first.
+  static void MarkCallSiteRefused(StackInstr* instr);
 
   // True if the method contains a trap that reads or writes interpreter
   // locals via frame->mem (SERL_* writers, SYS_TIME/GMT_TIME, FILE_*_TIME,

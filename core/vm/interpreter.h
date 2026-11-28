@@ -501,12 +501,16 @@ namespace Runtime {
     // two threads cannot undo each other:
     // PublishThreadHandle, by Execute: binds the new thread's key to its handle
     // and stores the handle; a handle already there can never be joined again,
-    // so what was kept for its Join goes.
+    // so what was kept for its Join goes. Returns that handle (0: there was
+    // none), which is now the caller's alone, for ReleaseReplacedThread.
     // TakeThreadHandle, by Join before it waits: returns the handle and leaves
     // the slot empty (0: nothing to join), with the key bound to the handle
     // (0: nothing to report).
-    static void PublishThreadHandle(size_t* slot, size_t handle, size_t fault_key);
+    static size_t PublishThreadHandle(size_t* slot, size_t handle, size_t fault_key);
     static size_t TakeThreadHandle(size_t* slot, size_t& fault_key);
+    // Lets go of a thread whose handle an Execute overwrote (0: none), and of
+    // any such thread that has ended since; see interpreter.cpp.
+    static void ReleaseReplacedThread(size_t handle);
     static void EndThreadFault(size_t key, bool faulted, const std::wstring& message);
     // `faulted`: what the joined thread itself said as it ended (its exit status)
     static void TakeThreadFault(size_t key, bool faulted);

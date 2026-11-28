@@ -1,0 +1,128 @@
+#~
+A Thread object started again after its earlier run has ended, without a Join
+in between, does not keep the earlier run's native thread for the life of the
+program.
+
+Execute stores the new thread's native handle in the Thread object. When the
+object already held one -- its earlier run was never joined -- the earlier
+handle was overwritten and nothing could ever join that thread: on Linux its
+stack stayed mapped (two memory mappings a run), on Windows its handle stayed
+open (one kernel object a run), each until the process ended. A worker object
+that a program restarts for each job, without joining, lost one of those per
+job, and a Join of the last run could not give the earlier ones back.
+
+The VM now lets the earlier thread go when its handle is overwritten: the
+handle is closed on Windows, the thread is detached on macOS, and on Linux it
+is joined, without waiting for it, at a later thread start once it has ended,
+which frees its stack.
+
+Not changed: a Thread object that is dropped without ever being joined or
+started again keeps its thread's stack or handle until exit, as the program
+never told the VM it was done with it (thread_fault_registry.obs, "unjoined").
+
+One worker object is started 300 times (or the count given as an argument),
+each time after the run before it has ended, and only the last run is joined.
+Every run must have run. On Linux the memory mappings of the process are
+counted before and after (/proc/self/maps): 300 runs used to leave 598 more,
+two a run, and must now leave fewer than one for every two runs. (The plain VM
+leaves none. The bound is not tighter because a VM built with ThreadSanitizer
+maps memory of its own as threads come and go: 48 mappings over these 300 runs.)
+run_vm_flag_tests.py reads the VM's own count on every platform
+(OBJECK_THREAD_FAULT_STATS=1: "restarted=" and "reclaimed="), which is exact.
+~#
+use System.Concurrency, System.IO.Filesystem;
+
+class Restarted from Thread {
+	@runs : Int;
+
+	New() {
+		Parent("restarted");
+		@runs := 0;
+	}
+
+	method : public : Runs() ~ Int {
+		return @runs;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@runs += 1;
+	}
+}
+
+class ThreadRestartUnjoined {
+	function : Stat(key : String) ~ Int {
+		return Runtime->GetProperty(key)->ToInt();
+	}
+
+	# memory mappings of this process, or 0 where there is no /proc/self/maps
+	function : Mappings() ~ Int {
+		lines := 0;
+		reader := FileReader->New("/proc/self/maps");
+		if(reader->IsOpen()) {
+			line := reader->ReadLine();
+			while(line <> Nil) {
+				lines += 1;
+				line := reader->ReadLine();
+			};
+			reader->Close();
+		};
+		return lines;
+	}
+
+	# starts the worker again each time its run has ended; joins only the last run
+	function : Restart(worker : Restarted, count : Int, active : Int) ~ Nil {
+		for(i := 0; i < count; i += 1;) {
+			worker->Execute(Nil);
+			for(w := 0; w < 20000 & (worker->Runs() <= i | Stat("runtime.threads.active") > active); w += 1;) {
+				Thread->Sleep(1);
+			};
+		};
+		worker->Join();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		count := 300;
+		if(args->Size() > 0) {
+			count := args[0]->ToInt();
+		};
+		active := Stat("runtime.threads.active");
+
+		# a few runs first: what the first thread starts set up is not what is measured
+		warm := Restarted->New();
+		Restart(warm, 8, active);
+
+		before := Mappings();
+		worker := Restarted->New();
+		Restart(worker, count, active);
+		# the run before the last has ended; give its thread the moment it needs to be gone,
+		# and one more start for the VM to notice
+		Thread->Sleep(50);
+		last := Restarted->New();
+		last->Execute(Nil);
+		last->Join();
+		after := Mappings();
+
+		failed := false;
+		if(worker->Runs() <> count) {
+			"FAIL: {$(worker->Runs())} of {$count} runs ran"->PrintLine();
+			failed := true;
+		};
+		if(Stat("runtime.threads.active") <> active) {
+			"FAIL: a thread did not end"->PrintLine();
+			failed := true;
+		};
+		if(before > 0) {
+			grew := after - before;
+			"mappings: {$before} before, {$after} after {$count} restarts"->ErrorLine();
+			if(grew * 2 > count) {
+				"FAIL: {$count} restarts without a Join left {$grew} more memory mappings (the threads' stacks)"->PrintLine();
+				failed := true;
+			};
+		};
+
+		if(failed) {
+			Runtime->Exit(1);
+		};
+		"PASS: {$count} restarts of one Thread object without a Join"->PrintLine();
+	}
+}
