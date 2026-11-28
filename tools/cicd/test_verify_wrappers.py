@@ -42,12 +42,12 @@ def sh_format(log):
                .replace("  SKIP", "  [SKIP] SKIP: fixture"))
 
 
-def extract(path, start, stop_re):
+def extract(path, start, stop_re, inclusive=False):
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     i = next(n for n, l in enumerate(lines) if l.startswith(start))
     j = next(n for n in range(i + 1, len(lines)) if re.match(stop_re, lines[n]))
-    return "\n".join(lines[i:j]) + "\n"
+    return "\n".join(lines[i:j + 1 if inclusive else j]) + "\n"
 
 
 class Base:
@@ -107,7 +107,7 @@ class ShWrapper(Base, unittest.TestCase):
     fmt = staticmethod(sh_format)
 
     def run_wrapper(self, log):
-        fn = extract(os.path.join(HERE, "verify_platform.sh"), "regression() {", r"^}")
+        fn = extract(os.path.join(HERE, "verify_platform.sh"), "regression() {", r"^}", inclusive=True)
         work = os.path.join(self.out, "work")
         reg = os.path.join(work, "programs", "regression")
         os.makedirs(reg, exist_ok=True)
@@ -132,7 +132,7 @@ class ShWrapper(Base, unittest.TestCase):
         r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
         self.assertNotIn("unbound variable", r.stderr + r.stdout)
         with open(body) as f:
-            return f.read()
+            return f.read() or ("(no result recorded) " + r.stdout + r.stderr)
 
 
 @unittest.skipUnless(sys.platform == "win32", "the .cmd wrapper test runs on Windows")
