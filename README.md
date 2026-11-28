@@ -824,7 +824,7 @@ One compiler front end serves `obc` and the language server; the VM interprets, 
   - ✅ Parallel builds across 5 platforms (Windows x64/ARM64, Linux x64/ARM64, macOS ARM64)
   - 📖 [Release Process Documentation](docs/release_process.md) • [CI/CD Architecture](docs/CI_CD.md) • [System Architecture](docs/architecture.md)
 - 🔍 **Quality**: CodeQL security scanning + gitleaks secret scanning
-- 🧪 **Testing**: 1,266 regression tests (265 of them check that a bad program is refused), run on all five platforms twice (as is and with every method JIT-compiled on its first call)
+- 🧪 **Testing**: a regression suite of more than 1,200 tests (the count is in [programs/regression/TESTS.md](programs/regression/TESTS.md); many of them check that a bad program is refused), run on all five platforms twice (as is and with every method JIT-compiled on its first call)
   - **Regression suite**: `programs/regression/`, the gate for every pull request ([TESTS.md](programs/regression/TESTS.md) lists each test)
   - **Fuzzers, verifiers and nightly stress runs**: see [Testing and assurance](docs/TESTING_AND_ASSURANCE.md)
   - **Examples**: 53 programs in `programs/deploy`, compiled by CI and, where they need no key, display or network, run and compared with their stated output
