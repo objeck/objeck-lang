@@ -67,7 +67,7 @@ python gen_manifest.py
 | 5 | `actor_supervisor_test.obs` | Other | System.Actor Supervisor: ONE_FOR_ONE, ONE_FOR_ALL and REST_FOR_ONE each with a scripted failing c... | ✅ |
 | 6 | `agent_backend_test.obs` | Other | The four provider adapters of API.Agent, run against recorded response bodies and the requests th... | ✅ |
 | 7 | `agent_bounded_model_cancel_test.obs` | Other | A bounded model call hands back no reply after a cancel, however fast the reply was (API.Agent),... | ✅ |
-| 8 | `agent_bounded_tool_cancel_test.obs` | Other | A bounded tool that cancels the run and returns still ends the run cancelled (API.Agent), against... | ✅ |
+| 8 | `agent_bounded_tool_cancel_test.obs` | Other | A tool that cancels the run and returns still ends the run cancelled (API.Agent), against a scrip... | ✅ |
 | 9 | `agent_cancel_shared_parents_test.obs` | Other | AgentCancel with two parents (API.Agent), against a scripted fake model (no key, no network). A s... | ✅ |
 | 10 | `agent_control_test.obs` | Other | Run control for API.Agent, against a scripted fake model (no key, no network): the cancellation t... | ✅ |
 | 11 | `agent_deadline_clock_test.obs` | Other | A run's deadline is a point on the clock, however often the token is polled (API.Agent), against... | ✅ |
