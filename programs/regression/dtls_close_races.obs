@@ -250,7 +250,9 @@ class DtlsCloseRaces {
 			};
 		};
 		Check("every client connected ({$connected} of {$rounds})", connected = rounds);
-		Check("closing a socket ended the read in progress on it ({$read_ended} of {$connected} connected rounds, slowest {$slowest} ms)", read_ended = connected);
+		# the slowest read is run-dependent, so it goes to stderr: stdout is compared between configurations
+		"  slowest read end after Close(): {$slowest} ms"->ErrorLine();
+		Check("closing a socket ended the read in progress on it ({$read_ended} of {$connected} connected rounds)", read_ended = connected);
 		Check("every accept loop ended ({$loops_ended} of {$rounds})", loops_ended = rounds);
 	}
 
