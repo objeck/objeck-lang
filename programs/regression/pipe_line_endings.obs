@@ -1,0 +1,310 @@
+#~
+# A line read from a pipe ends at the first line end, on every platform, and never waits for
+# a byte the line does not need
+#
+# A line ends at a CR, an LF or a CR LF. Two things went wrong with that on a pipe:
+#
+# - On Windows a line read took everything one write had sent and trimmed the end of it, so of
+#   one write of  first CR second LF  the "line" was "first\rsecond": two lines in one string,
+#   with the CR inside it. A line read now stops at the first line end and leaves what follows
+#   for the next read ("matrix" below, which is one write of six lines with every line end).
+#
+# - On POSIX a line that ended in a bare CR was not returned until one more byte had arrived,
+#   because the byte after a CR has to be looked at: an LF there belongs to the same line end.
+#   A peer that sent  ready CR  and then waited for the answer never got one: both sides
+#   waited ("ack-cr"). The line is now returned at the CR. When nothing follows it yet, the
+#   pipe remembers that a line just ended at a CR, and an LF that arrives next is dropped by
+#   whichever read comes next, so CR LF is still one line end when its two bytes arrive apart
+#   ("split-crlf", and "byte-after-cr", "buffer-after-cr", "chars-after-cr" for the reads that
+#   are not line reads). A byte that is not an LF is the next read's first, as before
+#   ("byte-kept").
+#
+# Every scenario runs twice, with the reader at each end of the pipe: the end that created a
+# Windows pipe reads it a message at a time and the end that opened it reads bytes, and both
+# must give the same lines. A watchdog ends the test, with the scenario it was in, if either
+# side is left waiting.
+~#
+
+use System.Concurrency, System.IO;
+
+# creates the pipe and plays one side of a scenario on it
+class PipeLinePeer from Thread {
+	@name : String;
+	@scenario : String;
+	@writes : Bool;
+	@finished : Bool;
+
+	New(name : String, scenario : String, writes : Bool) {
+		Parent("pipe-line-peer");
+		@name := name;
+		@scenario := scenario;
+		@writes := writes;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			if(@writes) {
+				PipeLineEndings->Write(pipe, @scenario);
+			}
+			else {
+				PipeLineEndings->Read(pipe, @scenario, "the creator reads");
+			};
+			pipe->Close();
+		};
+		@finished := true;
+	}
+}
+
+# ends the test if a scenario is left waiting
+class PipeLineWatchdog from Thread {
+	New() {
+		Parent("pipe-line-watchdog");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		waited := 0;
+		while(<>PipeLineEndings->IsDone() & waited < 40000) {
+			Thread->Sleep(250);
+			waited += 250;
+		};
+		if(<>PipeLineEndings->IsDone()) {
+			"FAIL: a pipe line read was left waiting in '{$(PipeLineEndings->Stage())}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
+
+class PipeLineEndings {
+	@failed : static : Int;
+	@done : static : Bool;
+	@stage : static : String;
+
+	function : IsDone() ~ Bool { return @done; }
+	function : Stage() ~ String { return @stage; }
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+		@done := false;
+		@stage := "start";
+		PipeLineWatchdog->New()->Execute(Nil);
+
+		scenarios := ["matrix", "ack-lf", "ack-crlf", "ack-cr", "split-crlf", "byte-after-cr", "byte-kept", "buffer-after-cr", "chars-after-cr"];
+		each(i : scenarios) {
+			scenario := scenarios[i];
+			if(args->Size() = 0 | args[0]->Equals(scenario)) {
+				Run(scenario, true);
+				Run(scenario, false);
+			};
+		};
+		@done := true;
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} pipe line end check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a line read from a pipe ends at the first line end and waits for nothing after it"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Bytes(text : String) ~ Byte[] {
+		bytes := Byte->New[text->Size()];
+		each(i : text) {
+			bytes[i] := text->Get(i)->As(Int);
+		};
+		return bytes;
+	}
+
+	function : Shown(line : String) ~ String {
+		if(line = Nil) {
+			return "Nil";
+		};
+		shown := "";
+		each(i : line) {
+			c := line->Get(i);
+			if(c = '\r') {
+				shown += "<CR>";
+			}
+			else if(c = '\n') {
+				shown += "<LF>";
+			}
+			else {
+				shown += c;
+			};
+		};
+		return "'{$shown}'";
+	}
+
+	function : Is(line : String, want : String) ~ Bool {
+		return line <> Nil & line->Equals(want);
+	}
+
+	# one scenario over a pipe of its own; creator_writes says which end the reader is at
+	function : Run(scenario : String, creator_writes : Bool) ~ Nil {
+		who := creator_writes ? "the opener reads" : "the creator reads";
+		@stage := "{$scenario}, {$who}";
+		@stage->ErrorLine();
+
+		name := "objeck-pipe-le-{$Int->Random(100000, 999999)}";
+		peer := PipeLinePeer->New(name, scenario, creator_writes);
+		peer->Execute(Nil);
+
+		pipe : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			pipe := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := pipe->IsOpen();
+		};
+		if(<>opened) {
+			Check("{$scenario}, {$who}: the pipe connects", false);
+			return;
+		};
+
+		if(creator_writes) {
+			Read(pipe, scenario, who);
+		}
+		else {
+			Write(pipe, scenario);
+		};
+		# the creator's end closes when its side is done; this end after it
+		for(waited := 0; <>peer->IsFinished() & waited < 10000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		pipe->Close();
+		peer->Join();
+	}
+
+	# the writing side: each step waits for the reader's answer before the next
+	function : Write(pipe : Pipe, scenario : String) ~ Nil {
+		if(scenario->Equals("matrix")) {
+			# six lines, every line end, one write
+			bytes := Bytes("first\rsecond\nthird\r\nfourth\n\nsixth\r");
+			pipe->WriteBuffer(0, bytes->Size(), bytes);
+		}
+		else if(scenario->Equals("ack-lf")) {
+			pipe->WriteString("ready\n");
+			pipe->ReadLine();
+			pipe->WriteString("done\n");
+		}
+		else if(scenario->Equals("ack-crlf")) {
+			pipe->WriteString("ready\r\n");
+			pipe->ReadLine();
+			pipe->WriteString("done\r\n");
+		}
+		else if(scenario->Equals("ack-cr")) {
+			pipe->WriteString("ready\r");
+			pipe->ReadLine();
+			pipe->WriteString("done\r");
+		}
+		else if(scenario->Equals("split-crlf")) {
+			# the CR and the LF of one line end, a round trip apart
+			pipe->WriteString("abc\r");
+			pipe->ReadLine();
+			pipe->WriteString("\ndef\n");
+		}
+		else if(scenario->Equals("byte-after-cr")) {
+			pipe->WriteString("x\r");
+			pipe->ReadLine();
+			pipe->WriteString("\nY");
+		}
+		else if(scenario->Equals("byte-kept")) {
+			pipe->WriteString("x\r");
+			pipe->ReadLine();
+			pipe->WriteString("Z");
+		}
+		else {
+			# buffer-after-cr, chars-after-cr
+			pipe->WriteString("x\r");
+			pipe->ReadLine();
+			pipe->WriteString("\nPQ");
+		};
+		# the reader's last word
+		pipe->ReadLine();
+	}
+
+	# the reading side
+	function : Read(pipe : Pipe, scenario : String, who : String) ~ Nil {
+		what := "{$scenario}, {$who}";
+		if(scenario->Equals("matrix")) {
+			first := pipe->ReadLine();
+			Check("{$what}: a CR ends the first line (got {$Shown(first)})", Is(first, "first"));
+			second := pipe->ReadLine();
+			Check("{$what}: an LF ends the second (got {$Shown(second)})", Is(second, "second"));
+			third := pipe->ReadLine();
+			Check("{$what}: a CR LF ends the third (got {$Shown(third)})", Is(third, "third"));
+			fourth := pipe->ReadLine();
+			Check("{$what}: an LF ends the fourth (got {$Shown(fourth)})", Is(fourth, "fourth"));
+			fifth := pipe->ReadLine();
+			Check("{$what}: an LF by itself is an empty line (got {$Shown(fifth)})", Is(fifth, ""));
+			sixth := pipe->ReadLine();
+			Check("{$what}: a CR at the end of the write ends the sixth, with nothing after it (got {$Shown(sixth)})", Is(sixth, "sixth"));
+		}
+		else if(scenario->Equals("ack-lf") | scenario->Equals("ack-crlf") | scenario->Equals("ack-cr")) {
+			first := pipe->ReadLine();
+			pipe->WriteString("ack\n");
+			second := pipe->ReadLine();
+			Check("{$what}: the line is read while the writer waits for the answer (got {$Shown(first)})", Is(first, "ready"));
+			Check("{$what}: and so is the line after the answer (got {$Shown(second)})", Is(second, "done"));
+		}
+		else if(scenario->Equals("split-crlf")) {
+			first := pipe->ReadLine();
+			pipe->WriteString("ack\n");
+			second := pipe->ReadLine();
+			Check("{$what}: the line ends at its CR (got {$Shown(first)})", Is(first, "abc"));
+			Check("{$what}: the LF that arrives later is the same line end, not an empty line (got {$Shown(second)})", Is(second, "def"));
+		}
+		else if(scenario->Equals("byte-after-cr") | scenario->Equals("byte-kept")) {
+			first := pipe->ReadLine();
+			pipe->WriteString("ack\n");
+			next := pipe->ReadByte()->As(Int);
+			want := scenario->Equals("byte-kept") ? 'Z'->As(Int) : 'Y'->As(Int);
+			Check("{$what}: the line ends at its CR (got {$Shown(first)})", Is(first, "x"));
+			Check("{$what}: the byte read after it is {$want} (got {$next})", next = want);
+		}
+		else if(scenario->Equals("buffer-after-cr")) {
+			first := pipe->ReadLine();
+			pipe->WriteString("ack\n");
+			bytes := Byte->New[2];
+			got := 0;
+			while(got < 2) {
+				read := pipe->ReadBuffer(got, 2 - got, bytes);
+				if(read < 1) {
+					break;
+				};
+				got += read;
+			};
+			Check("{$what}: the line ends at its CR (got {$Shown(first)})", Is(first, "x"));
+			Check("{$what}: a byte buffer read after it starts after the LF (got {$got} bytes: {$(bytes[0]->As(Int))}, {$(bytes[1]->As(Int))})",
+				got = 2 & bytes[0] = 'P' & bytes[1] = 'Q');
+		}
+		else {
+			first := pipe->ReadLine();
+			pipe->WriteString("ack\n");
+			chars := Char->New[2];
+			got := 0;
+			while(got < 2) {
+				read := pipe->ReadBuffer(got, 2 - got, chars);
+				if(read < 1) {
+					break;
+				};
+				got += read;
+			};
+			Check("{$what}: the line ends at its CR (got {$Shown(first)})", Is(first, "x"));
+			Check("{$what}: a character buffer read after it starts after the LF (got {$got} characters)",
+				got = 2 & chars[0] = 'P' & chars[1] = 'Q');
+		};
+		pipe->WriteString("bye\n");
+	}
+}

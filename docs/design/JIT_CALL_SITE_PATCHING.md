@@ -10,7 +10,7 @@ A `StackInstr` (`core/vm/common.h`) has an opcode (`type`, a 4-byte enum), three
 |---|---|---|
 | `type`: `MTHD_CALL` to `MTHD_CALL_JIT` | `PatchCallSites` | once per call site, when the callee's native code has been published |
 | `operand3` = 1 | `PatchCallSites` | with the above |
-| `operand3` = -1 | `StackInterpreter::CheckAutoJit`, at a direct call site only | when the JIT definitively refused the callee |
+| `operand3` = -1 | `JitCompiler::MarkCallSiteRefused`, for `StackInterpreter::CheckAutoJit`, at a direct call site only | when the JIT definitively refused the callee |
 | `operand3` = frame offset, of a variable-access instruction | the backends' `ProcessIndices` | while compiling the method the instruction belongs to |
 
 Nothing stores into `operand` or `operand2` after load. A `DYN_MTHD_CALL` is never written at all: its operands are an argument word count and a return type, not a method, so neither a patch (it was patched until v2026.11.4) nor the "refused" mark belongs on it. The interpreter counts a dynamic call's callee with `CheckAutoJitDynamic`, which takes no instruction; it used `CheckAutoJit`, and two threads calling different refused functions through one site stored -1 into the same word unsynchronised (R3-D-5).
@@ -22,21 +22,24 @@ The readers of an instruction another thread may be patching are:
 | `PatchCallSites` itself: its walk of the program and the build of the call-site table | every instruction's `type` | yes: it holds `call_site_mutex` exclusively from its first read to its last store |
 | a backend compiling a method (`JitAmd64::Compile`, `JitArm64::Compile`) | every `type` of that method, several times: the pre-scan, the reference map, the emitter and its look-aheads | yes: `TryAutoJitCompile` holds `call_site_mutex` shared around `Compile` |
 | `JitCompiler::HasLoop`, which the interpreter calls before it asks for a compile | every `type` of the method | yes: it takes `call_site_mutex` shared |
-| the interpreters of every thread executing those instructions | the `type` they dispatch on and, at a direct call site, `operand3` | no: see "The race that remains" |
+| the interpreters of every thread executing those instructions | the `type` they dispatch on and, at a direct call site, `operand3` (`StackInstr::GetCallSiteMark`) | no: see "The race that remains" |
+| `MarkCallSiteRefused`: its test that the site is still unsettled | the site's `operand3` | yes: it holds `call_site_mutex` exclusively |
 
 ## The races that were removed
 
-`call_site_mutex` is a reader-writer lock (`std::shared_mutex`) and `PatchCallSites` is its only writer.
+`call_site_mutex` is a reader-writer lock (`std::shared_mutex`). Its writers are the two functions that store into a call site, `PatchCallSites` and `MarkCallSiteRefused`.
 
 **A walk or table build against a patch (R2-S4-4).** The table is built by the second method compiled; the first method's sites come from a plain walk. Only the table build used to hold the lock, so the first method's patch could store an instruction's `type` while another compiling thread's walk or build was reading it. The build accepts either opcode as a call site, so no wrong table could result on any machine this runs on, but the two were unsynchronised. `PatchCallSites` now holds the lock, exclusively, from its first read of the program to its last store.
 
 **A backend's compile against a patch (R3-D-4).** A method's call sites belong to its callees. While thread A compiled a caller, thread B could finish compiling one of its callees and patch the caller's call site: B stored the opcode A's backend was reading. `MTHD_CALL` and `MTHD_CALL_JIT` compile to the same call on both backends, so no wrong code came of it, but it was a data race whenever two threads compiled a caller and its callee together. A compile now runs with the lock held shared, and so does `HasLoop`. Compiles still run side by side; a patch waits for the compiles in flight (milliseconds) and is a handful of stores. The backends themselves are unchanged: the lock is taken in `TryAutoJitCompile`, the one place a compile is started, and neither `Compile` nor `HasLoop` is entered with it held.
 
-The cost is one shared lock per compile and per `HasLoop`, and one exclusive lock per compiled method.
+**Two interpreters marking one site (R3-D-2, the third review's second round).** The "refused" mark was a bare store in `CheckAutoJit`. Threads that reached one direct call site together, before its callee was refused, each read the site as unsettled, each learned of the refusal (the first by running the compiler, the others by waiting for it), and each stored -1 into the same word with no lock. Every thread stored the same value, so no interleaving could leave a wrong one on x64 or on ARM64, but two plain stores to one word from two threads are a data race by the standard, and the ThreadSanitizer suppression for the accepted race below matched the setter in either stack and hid it. The store is now made by `MarkCallSiteRefused` with the lock held exclusively, and only if the site is still unsettled, so a site a patch has settled meanwhile is left alone. `jit_refused_site_threads.obs` makes four threads meet at 48 such sites.
+
+The cost is one shared lock per compile and per `HasLoop`, one exclusive lock per compiled method, and one exclusive lock per thread and direct call site whose callee was just refused (never on a later call of that site, which reads the mark and interprets).
 
 ## The race that remains, and why it is accepted
 
-An interpreter can execute a call site while `PatchCallSites` stores into it. `type` and `operand3` are plain fields, so by the C++ standard that is a data race. It is left that way deliberately:
+An interpreter can execute a call site while `PatchCallSites` or `MarkCallSiteRefused` stores into it. Every store is made under the lock, so what remains is always one store against unlocked reads, never two stores. `type` and `operand3` are plain fields, so by the C++ standard that is a data race. It is left that way deliberately:
 
 - Making the two fields `std::atomic` with relaxed loads was measured on 2026-10-31 (Linux x64, 17 interpreted benchmarks, interleaved medians of five, functions aligned to 64 bytes): +1.5% geometric mean, up to +10.7% on one benchmark, because the compiler schedules the dispatch loop's opcode load differently. The bar for the interpreter is 1%.
 - The protocol does not depend on the order in which another thread sees the stores.
@@ -75,7 +78,8 @@ Revisit the decision, and the measurement, if a reader ever needs two fields of 
 
 ## Checks
 
-- ThreadSanitizer. Build `obr` with `make CXX="g++ -fsanitize=thread -g -fno-omit-frame-pointer"` (compile and link both need the flag) and run `python3 programs/regression/run_vm_flag_tests.py <bin> --only jit_compile_race` with `TSAN_OPTIONS=exitcode=0`: section 39 generates 24 caller/callee pairs, has one thread compile each caller while another compiles and patches its callee, and fails on any report whose two access stacks are `PatchCallSites` and a backend or `HasLoop`. Before the shared lock: 24 such reports in each of three runs; after: none. Reports that pair `PatchCallSites` or `CheckAutoJit` with `ProcessMethodCall` or the dispatch loop are the accepted race above.
+- ThreadSanitizer. Build `obr` with `make CXX="g++ -fsanitize=thread -g -fno-omit-frame-pointer"` (compile and link both need the flag) and run `python3 programs/regression/run_vm_flag_tests.py <bin> --only jit_compile_race` with `TSAN_OPTIONS=exitcode=0`: section 39 generates 24 caller/callee pairs, has one thread compile each caller while another compiles and patches its callee, and fails on any report whose two access stacks are `PatchCallSites` and a backend or `HasLoop`. Before the shared lock: 24 such reports in each of three runs; after: none. Reports that pair a store by `PatchCallSites` or `MarkCallSiteRefused` with a read in `ProcessMethodCall` or the dispatch loop are the accepted race above. `--only refused_site_marks` (section 41) runs `jit_refused_site_threads.obs` and fails on any report whose two accesses are both stores through `StackInstr::SetOperand3`: before the mark was locked there was one for most of the 48 sites in every run; after, none.
+- `tools/tsan/tsan.supp` passes the accepted race by the name of its reader for `operand3` (`StackInstr::GetCallSiteMark`, the interpreter's one unlocked read of a site's mark) and by the name of its setter for the opcode (`StackInstr::SetType`, whose only caller after load is `PatchCallSites`). A store of a mark that races another store has no `GetCallSiteMark` frame and is reported by `tools/tsan/run_tsan.sh`.
 - `OBJECK_JIT_PATCH_VERIFY=1` makes every `PatchCallSites` call walk the program as well and stop the VM if the table and the walk disagree, or if any `DYN_MTHD_CALL` has a non-zero `operand3` (a dynamic call site was written to; `jit_dynamic_call_shared_site.obs` is the test that makes two threads try). The regression suite runs under it, at the default threshold and at `OBJECK_JIT_THRESHOLD=1`, before a release.
 - `virtual_first_call_threads.obs`, `virtual_dispatch_threads.obs` and `query_url_cache_processes.obs` start many threads that compile and call the same methods at once.
 - ARM64 is the weakly ordered target: the regression suite at `OBJECK_JIT_THRESHOLD=1` on macOS and Windows ARM64 is the run that exercises point 4.

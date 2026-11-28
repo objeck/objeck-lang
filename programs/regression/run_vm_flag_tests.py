@@ -483,6 +483,26 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     at the default threshold and with --jit=1, and its compilable function
     must still be reported compiled after the refused ones went through the
     site.
+ 41. A direct call site's "refused" mark is stored by one thread at a time.
+    Four threads reach each of 48 direct call sites together while the JIT
+    refuses the callee (jit_refused_site_threads.obs): each found the site
+    unmarked and each stored the mark into the same word with no lock. The
+    values must be right, with OBJECK_JIT_PATCH_VERIFY=1, at the default
+    threshold, with --jit=1 and with --jit=off, and the JIT must report the
+    48 callees refused. Under a ThreadSanitizer build of obr this section
+    also fails on any data race report whose two accesses are both writes of
+    a call site's mark (StackInstr::SetOperand3 in both stacks): there were
+    18 to 28 in a run until the mark was stored under the call-site lock.
+ 42. A Thread object started again without a Join does not keep its earlier
+    run's native thread. thread_restart_unjoined.obs starts one worker
+    object 300 times, each time after the run before it has ended, and joins
+    only the last run. Each restart overwrote the earlier thread's handle,
+    which nothing then closed or joined: 300 restarts left 598 more memory
+    mappings on Linux (the threads' stacks; the program counts them itself)
+    and 300 open handles on Windows. With OBJECK_THREAD_FAULT_STATS=1 the
+    VM's line must read restarted=306 reclaimed=306 in each JIT mode (the 300
+    and the program's 8 warm-up runs, less the first run of each), and, on a
+    second run of 2000, restarted=2006 reclaimed=2006.
 
 Usage: python run_vm_flag_tests.py <bin_dir> [--unicode-only] [--only name[,name]]
 
@@ -858,6 +878,8 @@ def main():
     check_dynamic_call_threshold(obc, obr, env, bin_dir)
     check_jit_compile_race(obc, obr, env, bin_dir)
     check_dynamic_site_unwritten(obc, obr, env, bin_dir)
+    check_refused_site_marks(obc, obr, env, bin_dir)
+    check_thread_restart_unjoined(obc, obr, env, bin_dir)
     check_virtual_table_memory(obc, obr, env, bin_dir)
 
     check_compiler_fatal(obc, obr, env, bin_dir)
@@ -2211,6 +2233,71 @@ def check_dynamic_site_unwritten(obc, obr, env, bin_dir):
         check(f"sixteen functions are refused and the compilable one is compiled ({label})",
               rc == 0 and len(refused) == 16 and "[jit] Site:Often:i,: compiled" in lines,
               f"rc={rc} refused={len(refused)} often={[l for l in lines if 'Often' in l][:3]!r}")
+
+
+def check_refused_site_marks(obc, obr, env, bin_dir):
+    # ---- 41. a direct call site's "refused" mark is stored by one thread at a time -----
+    dest = compile_fixture(obc, "jit_refused_site_threads", env, bin_dir)
+    if not dest:
+        return
+    verify_env = dict(env)
+    for name in ("OBJECK_JIT_DISABLE", "OBJECK_JIT_THRESHOLD"):
+        verify_env.pop(name, None)
+    verify_env["OBJECK_JIT_PATCH_VERIFY"] = "1"
+    want = b"PASS: four threads through 48 direct call sites of refused callees"
+    for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
+        rc, out, err = run([obr] + flags + [dest], env=verify_env, cwd=bin_dir, timeout=600)
+        text = err.decode(errors="replace")
+        check(f"four threads through 48 sites of refused callees compute the right values ({label})",
+              want in out and "Internal error" not in text and (rc == 0 or "ThreadSanitizer" in text),
+              f"rc={rc} out={out[-200:]!r} stderr={[l for l in text.splitlines() if 'Internal error' in l]!r}")
+        # Only a ThreadSanitizer build prints these. The two access stacks are the first two
+        # blocks of a report; both being writes through the setter is two marks racing.
+        reports = re.findall(r"WARNING: ThreadSanitizer: data race.*?SUMMARY: ThreadSanitizer[^\n]*", text, re.S)
+        both_stores = 0
+        for report in reports:
+            stacks = [b for b in report.split("\n\n") if re.search(r"^\s*(Previous )?(read|write|Read|Write) of size", b, re.M)]
+            if len(stacks) >= 2 and all(re.search(r"^\s*(Previous )?[Ww]rite of size", b, re.M) and "SetOperand3" in b
+                                         for b in stacks[:2]):
+                both_stores += 1
+        if reports or label == "default":
+            check(f"no two threads store one site's mark at once ({label}: {len(reports)} ThreadSanitizer report(s), "
+                  f"{both_stores} of them between two stores of the mark)", both_stores == 0, f"reports={len(reports)}")
+
+    # the control: the callees really are refused, so the sites really are marked (the threads
+    # one after the other: threads printing the report at once run their lines together)
+    report_env = dict(verify_env)
+    report_env["OBJECK_JIT_REPORT"] = "1"
+    rc, out, err = run([obr, dest, "serial"], env=report_env, cwd=bin_dir, timeout=600)
+    refused = set(re.findall(r"\[jit\] Refused:(R\d+):i,: not compiled", err.decode(errors="replace")))
+    check(f"the JIT refuses the 48 callees (control: {len(refused)} reported)", want in out and len(refused) == 48,
+          f"rc={rc} refused={len(refused)}")
+
+
+def check_thread_restart_unjoined(obc, obr, env, bin_dir):
+    # ---- 42. a Thread started again without a Join gives its earlier thread back -------
+    dest = compile_fixture(obc, "thread_restart_unjoined", env, bin_dir)
+    if not dest:
+        return
+    stats_env = dict(env)
+    stats_env["OBJECK_THREAD_FAULT_STATS"] = "1"
+
+    def counts(err):
+        found = re.search(rb"^\[thread-faults\] .*\brestarted=(\d+) reclaimed=(\d+)", err, re.M)
+        return (int(found.group(1)), int(found.group(2))) if found else None
+
+    runs = [(300, label, flags) for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"]))]
+    runs.append((2000, "default", []))
+    for count, label, flags in runs:
+        rc, out, err = run([obr] + flags + [dest, str(count)], env=stats_env, cwd=bin_dir, timeout=600)
+        got = counts(err)
+        check(f"{count} restarts of one Thread object without a Join pass their own checks ({label})",
+              rc == 0 and f"PASS: {count} restarts of one Thread object without a Join".encode() in out,
+              f"rc={rc} out={out[-300:]!r} stderr={err[-200:]!r}")
+        # the program's 8 warm-up runs and its count, less the first run of each object
+        want = (count + 6, count + 6)
+        check(f"and every earlier thread is let go of ({label}: restarted={got[0] if got else None} "
+              f"reclaimed={got[1] if got else None})", got == want, f"got={got} want={want}")
 
 
 def check_compiler_fatal(obc, obr, env, bin_dir):

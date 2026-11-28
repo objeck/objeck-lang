@@ -292,19 +292,62 @@ public:
   }
   
   static void Close(int pipe) {
+    // the number may be handed out again: the next stream to have it starts clean
+    DeferredLineFeed::Take((size_t)pipe);
     close(pipe);
   }
-  
+
   static bool ReadByte(char &value, int pipe) {
     if(recv(pipe, &value, 1, 0) != 1) {
         return false;
     }
-    
+    // the first byte after a line that ended at a CR: an LF is the rest of that line end
+    // (DeferredLineFeed in common.h), and the byte asked for is the one after it
+    if(DeferredLineFeed::Take((size_t)pipe) && value == '\n') {
+      return recv(pipe, &value, 1, 0) == 1;
+    }
+
     return true;
   }
 
   static size_t ReadByteArray(char* buffer, size_t offset, size_t num, int pipe) {
-    return recv(pipe, buffer + offset, num, 0);
+    ssize_t read = recv(pipe, buffer + offset, num, 0);
+    // as ReadByte: an LF that follows a line's CR is not data. When it is all that had arrived
+    // the read is made again, since 0 would say the pipe had ended.
+    if(read > 0 && DeferredLineFeed::Take((size_t)pipe) && buffer[offset] == '\n') {
+      --read;
+      memmove(buffer + offset, buffer + offset + 1, (size_t)read);
+      if(read == 0) {
+        read = recv(pipe, buffer + offset, num, 0);
+      }
+    }
+    return read;
+  }
+
+  // A line has just ended at a CR. An LF right after it belongs to the same line end: when the
+  // next byte is already here it is looked at (the pipe is a stream socket, so MSG_PEEK) and taken
+  // if it is an LF. When nothing is here yet the line read does not wait for it -- the writer may
+  // be waiting for the answer to the line -- and the next read drops the LF if one comes first
+  // (DeferredLineFeed in common.h).
+  static void EndLineAtReturn(int pipe) {
+    struct pollfd pfd;
+    pfd.fd = pipe;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int ready;
+    do {
+      ready = poll(&pfd, 1, 0);
+    }
+    while(ready < 0 && errno == EINTR);
+    if(ready == 0) {
+      DeferredLineFeed::Set((size_t)pipe);
+      return;
+    }
+
+    char next;
+    if(ready > 0 && recv(pipe, &next, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && next == '\n') {
+      recv(pipe, &next, 1, 0);
+    }
   }
 
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
@@ -345,7 +388,9 @@ public:
     // the pipe ended or failed: there is no byte to look at after the line
     bool failed = false;
     do {
-      if(recv(pipe, &value, 1, 0) != 1) {
+      // through ReadByte: the first byte after a line that ended at a CR is not this line's
+      // when it is an LF
+      if(!ReadByte(value, pipe)) {
         done = failed = true;
       }
       else if(value != '\0' && value != '\r' && value != '\n') {
@@ -360,10 +405,10 @@ public:
 
     // A CR ends the line, and an LF right after it belongs to the same line end. The byte after the
     // CR used to be taken whatever it was, so "abc", CR, "X" lost the X: it is looked at first and
-    // taken only when it is an LF (as SockTcpInString in common.cpp does).
+    // taken only when it is an LF (as SockTcpInString in common.cpp does). It is not waited for:
+    // that held the line back from a reader whose answer the writer was waiting for.
     if(!failed && value == '\r') {
-      char line_feed;
-      ReadByteInRange(line_feed, pipe, '\n', '\n');
+      EndLineAtReturn(pipe);
     }
 
     return buffer;
@@ -878,8 +923,22 @@ public:
       return '\0';
     }
 
+    // the first byte after a line that ended at a CR: an LF is the rest of that line end
+    // (DeferredLineFeed in common.h), and the byte asked for is the one after it
+    if(status == 1 && DeferredLineFeed::Take((size_t)sock) && value == '\n') {
+      return ReadByte(sock, status, error, deadline_ms, read_ms);
+    }
+
     error = 0;
     return value;
+  }
+
+  // A line has just ended at a CR. An LF right after it belongs to the same line end: when the
+  // next byte is already here it is looked at (MSG_PEEK) and taken if it is an LF. When nothing
+  // is here yet the line read does not wait for it -- the peer may be waiting for the answer to
+  // the line -- and the next read of the socket drops the LF if one comes first.
+  static void EndLineAtReturn(SOCKET sock) {
+    Pipe::EndLineAtReturn(sock);
   }
 
   // The socket's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
@@ -920,12 +979,20 @@ public:
       if(status == 0) {
         break; // connection closed
       }
+      // as ReadByte: an LF that follows a line's CR is not data
+      if(DeferredLineFeed::Take((size_t)sock) && values[total] == '\n') {
+        --status;
+        memmove(values + total, values + total + 1, (size_t)status);
+      }
       total += status;
     }
     return total;
   }
 
   static void Close(SOCKET sock) {
+    // the number may be handed out again: the next socket to have it starts clean
+    DeferredLineFeed::Take((size_t)sock);
+
     // A bare close() straight after send() can drop whatever is still queued in
     // the kernel send buffer, so the HTTP server's "write the response, close
     // the socket" sequence delivers nothing and the peer sees a reset with zero
@@ -1502,6 +1569,14 @@ class IPSecureSocket {
       }
       return '\0';
     }
+    // the first byte after a line that ended at a CR: an LF is the rest of that line end
+    // (SecureSocketCtx::skip_line_feed), and the byte asked for is the one after it
+    if(sctx->skip_line_feed) {
+      sctx->skip_line_feed = false;
+      if(value == '\n') {
+        return ReadByte(sctx, status);
+      }
+    }
     return (char)value;
   }
 
@@ -1527,6 +1602,14 @@ class IPSecureSocket {
       }
       if(status == 0) {
         break; // connection closed
+      }
+      // as ReadByte: an LF that follows a line's CR is not data
+      if(sctx->skip_line_feed) {
+        sctx->skip_line_feed = false;
+        if(values[total] == '\n') {
+          --status;
+          memmove(values + total, values + total + 1, (size_t)status);
+        }
       }
       total += status;
     }

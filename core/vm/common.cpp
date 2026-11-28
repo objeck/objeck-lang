@@ -6245,12 +6245,14 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
       // taken with it. The byte after a CR used to be taken whatever it was ("assume LF"), so of
       // "abc", CR, "X" the X was lost: the next line began after it. It is now looked at first
       // (MSG_PEEK) and taken only when it is an LF; any other byte is the next read's first.
+      //
+      // The look is not a wait. It was: a peer that sent "ready", CR and then waited for the answer
+      // had the line held back until the socket's receive timeout ran out (30 seconds by default,
+      // for good with none), and the line then came back with "timed out" as its error. When the
+      // byte after the CR is not here yet the line is returned, and the next read of this socket
+      // drops an LF if that is what arrives first (IPSocket::EndLineAtReturn).
       if(value == '\r' && status > 0) {
-        char line_feed;
-        IPSocket::ReadByteInRange(line_feed, sock, '\n', '\n', read_error, limits.deadline_ms, limits.read_ms);
-        if(read_error != 0 && error == 0) {
-          error = read_error;
-        }
+        IPSocket::EndLineAtReturn(sock);
       }
       MemoryManager::EndBlocking();
       array = (size_t*)PopInt(op_stack, stack_pos);
@@ -7081,10 +7083,20 @@ bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size
         // The line's end, as in SockTcpInString: after a CR only an LF is part of the line end. TLS cannot
         // look at a byte without taking it, so a byte that is not an LF is given back to the session
         // (pushback, under the read lock held here) and is the next read's first.
+        //
+        // Only a byte the session already holds is read here. Reading on waited for the peer, who
+        // may be waiting for the answer to this line: the line was held back until the read timed
+        // out. When the session holds nothing more, the next byte it yields is dropped if it is an
+        // LF (skip_line_feed, by ReadByte and ReadBytes).
         if(value == '\r' && status > 0) {
-          const char next = IPSecureSocket::ReadByte(sctx, status);
-          if(status > 0 && next != '\n') {
-            sctx->pushback = (unsigned char)next;
+          if(mbedtls_ssl_get_bytes_avail(&sctx->ssl) > 0) {
+            const char next = IPSecureSocket::ReadByte(sctx, status);
+            if(status > 0 && next != '\n') {
+              sctx->pushback = (unsigned char)next;
+            }
+          }
+          else {
+            sctx->skip_line_feed = true;
           }
         }
       }

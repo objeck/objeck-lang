@@ -11,17 +11,31 @@
 # hides a thread-leak report for a thread created under NAME.
 
 # --- 1. A call site patched while another thread interprets it ------------------
-# JitCompiler::PatchCallSites and StackInterpreter::CheckAutoJit store a call
+# JitCompiler::PatchCallSites and JitCompiler::MarkCallSiteRefused store a call
 # instruction's opcode and operand3 (StackInstr::SetType, SetOperand3) while other
-# threads' interpreters read them (GetType, GetOperand3). The two fields are plain
-# words on purpose: docs/design/JIT_CALL_SITE_PATCHING.md has the protocol that
-# makes every interleaving correct, the ARM64 argument, and the measurement that
-# ruled out std::atomic (+1.5% on the interpreter).
+# threads' interpreters read them (GetType, GetCallSiteMark). The two fields are
+# plain words on purpose: docs/design/JIT_CALL_SITE_PATCHING.md has the protocol
+# that makes every interleaving correct, the ARM64 argument, and the measurement
+# that ruled out std::atomic (+1.5% on the interpreter).
+#
+# The stores themselves are all made under the JIT's call-site lock, so only a
+# store against an unlocked READ is accepted, and the two entries say so as
+# nearly as a function name can:
+#   - operand3 is matched by its reader, StackInstr::GetCallSiteMark, the one
+#     name under which the interpreter reads a call site's mark with no lock. Two
+#     stores racing each other have no such frame and are reported. The entry was
+#     "race:StackInstr::SetOperand3" until 2026-11-28, which matched the setter in
+#     either stack and so also hid two threads storing the "refused" mark into
+#     one site with no lock at all (jit_refused_site_threads.obs).
+#   - the opcode is still matched by its setter, because its unlocked reader is
+#     the dispatch loop's GetType, which every instruction of every kind goes
+#     through. SetType has one caller after load, PatchCallSites, which holds the
+#     lock exclusively.
 # Wrong if: a reader ever needs two fields of an instruction to agree, a patch
-# writes more than one word that must be seen together, or anything else starts
-# storing through these two setters.
+# writes more than one word that must be seen together, anything else starts
+# calling SetType, or GetCallSiteMark is used for anything but that one read.
 race:StackInstr::SetType
-race:StackInstr::SetOperand3
+race:StackInstr::GetCallSiteMark
 
 # --- 2. A program thread that was never joined ----------------------------------
 # "thread leak": a Thread the program started (ProcessAsyncMethodCall) and did not
