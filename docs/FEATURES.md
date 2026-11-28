@@ -1255,19 +1255,7 @@ end has arrived: after a bare carriage return it does not wait to see whether a 
 follows, and a line feed that arrives later is dropped by the next read, so the pair is one
 line end however its two bytes are delivered.
 
-**Known limit: closing a plain socket that another thread is reading.** `Close()` on a
-`TCPSocket` or `TCPSocketServer` from one thread is how a read or an `Accept()` blocked on
-another thread is ended, and it is safe to call twice or from two threads. What the VM does
-not rule out is this: a thread that has already started a read on the socket, and is
-stopped by the scheduler just before the system call, makes that call after the other
-thread's `Close()`. If the program has opened a new connection in between, the system may
-have given it the closed socket's number, and the late read then takes that connection's
-bytes. The window is a few instructions wide and needs a close, an open and a delayed
-reader to line up. A program that closes a socket under a reader and goes on opening
-connections should wait until the reader has returned from its read before it opens the
-next one, or have the reading thread do the close. `TCPSecureSocket` and `DTLSSocket` do
-not have the window: their reads hold a counted reference to the connection, which is
-closed only when the last of them has let go.
+**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
 
 ### Named Pipes
 ```ruby
@@ -1317,14 +1305,9 @@ gives the thread back to the system.
 
 **Known limit: a thread that is never joined.** A `Thread` object that is started and
 then neither joined nor started again keeps its native thread until the program exits,
-although the thread has ended: its stack stays mapped on Linux and macOS (two memory
-mappings and about 10 KB of resident memory a thread on Linux x64, against the system's
-limit of 65,530 mappings a process), and its handle stays open on Windows. The VM cannot
-let go of it, because a `Join()` may still come for it. A program that runs for long
-should join the threads it starts. Starting the same `Thread` object again is the other
-way: from v2026.11.4 an `Execute` on an object whose earlier run was not joined lets go
-of the earlier thread (it used to keep it as well), so a worker object restarted for each
-job holds nothing from the jobs before.
+although the thread has ended, because a `Join()` may still come for it: on Linux two memory mappings and about 13 KB resident per thread (limit 65,530 mappings per process), on Windows one open handle per thread. The workaround is `Join()`, or restarting one `Thread` object for each job: from
+v2026.11.4 an `Execute` on an object whose earlier run was not joined lets go of the earlier
+thread (it used to keep it as well). `Web.HTTP.Server` and the agent library join their own.
 
 ### Threads from a block: `spawn`
 

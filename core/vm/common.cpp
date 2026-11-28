@@ -10843,14 +10843,24 @@ bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_st
 bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* fram) 
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && instance[0]) {
-#ifdef _WIN32
-    const HANDLE pipe = (HANDLE)instance[0];
+  if(instance) {
+    // The handle is taken out of the object as it is closed: 0 is swapped in and what was there
+    // is closed, once. Close() used to leave the handle in the object, so IsOpen() went on
+    // answering true, a later read or write went to a closed number, and a second Close()
+    // closed that number again -- by then, perhaps, another file or socket of the program's
+    // (pipe_close_twice.obs). The swap is atomic, as a socket's is (TakeSocketHandle): of two
+    // threads closing one pipe exactly one gets the handle.
+#if defined(_MSC_VER)
+    const size_t taken = (size_t)_InterlockedExchange64((volatile LONG64*)&instance[0], 0);
 #else
-    const int pipe = (int)instance[0];
+    const size_t taken = __atomic_exchange_n(&instance[0], (size_t)0, __ATOMIC_ACQ_REL);
 #endif
-    if(pipe != 0) {
-      Pipe::Close(pipe);
+    if(taken) {
+#ifdef _WIN32
+      Pipe::Close((HANDLE)taken);
+#else
+      Pipe::Close((int)taken);
+#endif
     }
   }
 

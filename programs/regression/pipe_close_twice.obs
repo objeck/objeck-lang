@@ -1,0 +1,127 @@
+#~
+# Pipe->Close() closes the pipe once, and the pipe then knows it is closed
+#
+# Close() closed the pipe's handle and left the handle in the object. So IsOpen() went on
+# answering true, a read or a write after the Close() went to a closed number, and a second
+# Close() closed that number again. By then the system may have given the number to something
+# else the program opened: here, to a second pipe, which the stray Close() then shut under its
+# owner.
+#
+# Close() now takes the handle out of the object as it closes it (one atomic swap, so two threads
+# closing one pipe close it once). After it IsOpen() is false, a line read gives Nil, a byte read
+# gives 0 and a write does nothing, and a second Close() does nothing either.
+#
+# The test opens a pipe, closes its opening end, opens a second pipe (whose opening end usually
+# gets the number the first one had), closes the first again, and then sends a line each way over
+# the second: both must arrive.
+~#
+
+use System.Concurrency, System.IO;
+
+# creates a pipe; echoes one line back with "re:" before it; then waits for the other end to close
+class EchoOwner from Thread {
+	@name : String;
+	@echo : Bool;
+	@finished : Bool;
+
+	New(name : String, echo : Bool) {
+		Parent("pipe-echo-owner");
+		@name := name;
+		@echo := echo;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			line := pipe->ReadLine();
+			if(@echo & line <> Nil) {
+				pipe->WriteString("re:{$line}\n");
+				pipe->ReadLine();
+			};
+			pipe->Close();
+			# twice here too
+			pipe->Close();
+		};
+		@finished := true;
+	}
+}
+
+class PipeCloseTwice {
+	@failed : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Open(name : String) ~ Pipe {
+		pipe : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			pipe := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := pipe->IsOpen();
+		};
+		return pipe;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		first_name := "objeck-pipe-c2a-{$Int->Random(100000, 999999)}";
+		first_owner := EchoOwner->New(first_name, false);
+		first_owner->Execute(Nil);
+		first := Open(first_name);
+		Check("the first pipe connects", first->IsOpen());
+
+		first->Close();
+		Check("a closed pipe says it is not open", <>first->IsOpen());
+		line := first->ReadLine();
+		Check("a line read from it gives Nil", line = Nil);
+		Check("a byte read from it gives 0", first->ReadByte() = 0);
+		first->WriteString("nothing\n");
+		for(waited := 0; <>first_owner->IsFinished() & waited < 5000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		Check("its other end read the end of the pipe and left", first_owner->IsFinished());
+
+		# a second pipe: its handle is usually the number the first one's was
+		second_name := "objeck-pipe-c2b-{$Int->Random(100000, 999999)}";
+		second_owner := EchoOwner->New(second_name, true);
+		second_owner->Execute(Nil);
+		second := Open(second_name);
+		Check("the second pipe connects", second->IsOpen());
+
+		# the first pipe's second Close(), and a third: neither is the second pipe's business
+		first->Close();
+		first->Close();
+		Check("the second pipe is open after the first was closed again", second->IsOpen());
+
+		second->WriteString("hello\n");
+		answer := second->ReadLine();
+		if(answer = Nil) {
+			answer := "Nil";
+		};
+		Check("and carries a line each way (got '{$answer}')", answer->Equals("re:hello"));
+		second->Close();
+		for(waited := 0; <>second_owner->IsFinished() & waited < 5000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		Check("its other end finished", second_owner->IsFinished());
+		first_owner->Join();
+		second_owner->Join();
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} pipe close check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: Close() closes a pipe once and leaves it closed"->PrintLine();
+	}
+}
