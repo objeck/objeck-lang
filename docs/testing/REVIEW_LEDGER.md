@@ -20,7 +20,7 @@ The fixed prompts are in the briefs for each round (`codex_round1` to `codex_rou
 | 2 | `c4cfb088ab` | the release candidate: new syntax, compiler analysis, verifier, JIT, natives, MCP and agents, libraries, CI | 8 | 58 IDs seen (R2-S1-1 to R2-S8-8) | 57 | 1 (R2-S8-3) | 0 recorded | 57; 70 commits carry an `R2-S` ID | `review_ledger.csv`, commits `94fab795fa` and the batch pull requests #1888 to #1891 |
 | 3, first pass | not recorded in the repository | the round-2 fixes, one slice (A to G) per area | 7 | 47 IDs have a fix commit (R3-A-1 to R3-G-9); R3-C-2 and R3-C-3 have none and their outcome is not recorded | 47 | not recorded | not recorded | 47; 50 commits carry an `R3-` ID | `review_ledger.csv`, pull requests #1893, #1894, #1896, #1898, #1901 |
 | 3, second pass | `dc6a63375f` | the same fixes as they stood at the first frozen candidate | 7 (A to G; the 11 findings come from slices A, B, D, E, F and G) | 11 (A-1, B-1, D-1, D-2, E-1, E-2, E-3, F-1, F-2, G-1, G-2) | 11 | 0 | 1 (E-1) | 6 merged (A-1, B-1 in #1910; F-1, F-2, G-1, G-2 in #1908) and 4 in an open pull request (D-1, D-2, E-2, E-3 in #1912) | PR bodies #1908, #1910, #1912 |
-| 4 | the final candidate (not frozen when this was written) | the round-3 fixes | 4 (slices 3 and 4 reported; 1 and 2 pending) | 14 (6 in slice 3, 8 in slice 4) | 14 | 0 | 0 | 0 merged; 14 in open pull requests #1913 and #1914 | PR bodies #1913, #1914 |
+| 4 | `cf80c37b2e` for the second look; the first look of slices 3 and 4 was against the merged round-3 fixes | the round-3 fixes | 4 | 35 (first look: 6 in slice 3, 8 in slice 4; later: 4 in slice 1, 4 in slice 2, 6 in slice 3, 7 in slice 4) | 14 | 0 | 0 | 14 merged (#1913, #1914); 21 pending | PR bodies #1913, #1914; the 21 later findings are recorded without descriptions, see the note below |
 
 Reading the table:
 
@@ -28,7 +28,7 @@ Reading the table:
 - **"Confirmed" means the author reproduced it.** It does not mean it was severe. The kind of each defect (the `kind` column) is assigned from the fix's commit text, not from the reviewer's ranking.
 - **The count of refutations is a lower bound on false positives, not an estimate of them.** A report that was dismissed with no commit leaves nothing in the history. Only R2-S8-3 is recorded as refuted. The CSV has no row for a report that left no trace.
 - **Round 1 has no per-finding IDs.** The sources that count them are: commit `a4fc2910d4` (3 findings, slice 1), the CHANGELOG entries for slice 3 (4 findings), slice 4 (9 findings, commit `7921516f23`) and slice 6 (8 findings). Slice 5 (AgentScope and run control) is one CHANGELOG entry whose findings are not counted, and slices 2 and 7 are not counted either. The sum of what is counted, 24, is therefore below the 44 of the brief, and the brief is the only source for 44.
-- **Status of the open pull requests.** #1912, #1913 and #1914 were open when this page was written. The CSV's `fix_pr_state` column says which.
+- **Status of the pull requests is a snapshot.** At the first writing, #1912, #1913 and #1914 were open. At the pin `cf80c37b2e` their merge commits (`2cd0d92d60`, `493ce35da1`, `4d53414808`) are all ancestors of it, as are #1915 (`466066cfa7`) and #1916 (`f8bb32a183`) (checked with `git merge-base --is-ancestor`). #1917 (nlp lazy tables) was open and #1918 (a test stopwatch) merged after the pin. The CSV's `fix_pr_state` column is as of the pin, and the 21 later round-4 rows are `pending`.
 
 ## Round 1
 
@@ -73,7 +73,7 @@ The second pass, as reproduced:
 
 ## Round 4
 
-Reviews only the round-3 fixes, in four slices (parser and compiler; VM threads, call-site marks and line reads; libraries; tooling and docs). Slices 3 and 4 have reported; 1 and 2 were pending. Slice 3 (against #1908): 6 findings, [#1914](https://github.com/objeck/objeck-lang/pull/1914). Slice 4: 8 findings, 4 in code or gates and 4 corrections to this documentation, [#1913](https://github.com/objeck/objeck-lang/pull/1913).
+Reviews only the round-3 fixes, in four slices (parser and compiler; VM threads, call-site marks and line reads; libraries; tooling and docs). First look: slice 3 (against #1908) 6 findings, merged as [#1914](https://github.com/objeck/objeck-lang/pull/1914); slice 4 8 findings, R4-S4-1 to 4 in code, gates and tests and R4-S4-5 to 8 corrections to this documentation, merged as [#1913](https://github.com/objeck/objeck-lang/pull/1913). Later reports: slice 1 (4 findings), slice 2 (4), and a second look at slice 3 (6) and slice 4 (7), 21 in all. They are in the CSV as `pending` with an area and reviewer; their text is not recorded in this repository yet, so the file gives no description for them, and their fixes (if any) are not yet merged.
 
 ## What kinds of defects were found
 

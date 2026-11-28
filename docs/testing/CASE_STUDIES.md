@@ -69,7 +69,7 @@ Eight defects, chosen to show different ways a bug is found and different ways a
 - **What was wrong.** The reviewer reported that two tests added with the round-3 fixes did not pin what they claimed: `agent_bounded_tool_cancel_test` (the F-1 checkpoint) depended on timing, and the EOF and Close fixtures of the WebSocket tests did not catch a library that drops the last queued message.
 - **Reproduced.** The pull request states that each finding was reproduced against the libraries of master first.
 - **Fix and test.** The first test now counts only runs whose handler finished inside the first wait slice (timer from `tool_start`) and fails deterministically, 30 of 30, on the library without the checkpoint. The fixtures assert both messages and then the end, and were verified to fail on a library that drops the last queued message. Together with R4-S3-1 to 4 (the fix of F-2 accepted any Pong, could wait forever and kept an unbounded queue) this makes slice 3 the clearest case of a round's fixes needing review themselves. Written by Claude Sonnet 5.5.
-- **Source.** [PR #1914](https://github.com/objeck/objeck-lang/pull/1914) (open when this page was written).
+- **Source.** [PR #1914](https://github.com/objeck/objeck-lang/pull/1914) (merged as `4d53414808`).
 
 ## A reviewer's mistake
 
