@@ -145,7 +145,8 @@ class AgentReaperFirstUseTest {
     Check("every run was made: two that left a worker and one ordinary, each round", @raised = rounds * 2 & completed = rounds);
     # a worker that had already finished when its run gave it up is joined on the spot and never reaches a
     # reaper; with a tool of 30 ms that is rare, and it is not what is tested
-    "  {$queued} of {$rounds * 2} abandoned workers were still running and were handed to a reaper"->PrintLine();
+    # how many is scheduling-dependent, so it goes to stderr: stdout is compared between configurations
+    "  {$queued} of {$rounds * 2} abandoned workers were still running and were handed to a reaper"->ErrorLine();
     Check("most abandoned workers were handed to a reaper", queued >= rounds);
 
     waited := 0;

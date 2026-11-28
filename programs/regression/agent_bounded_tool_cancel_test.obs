@@ -1,0 +1,133 @@
+# EXTRA_LIBS: agent,net,json,cipher,misc
+#~
+A bounded tool that cancels the run and returns still ends the run cancelled (API.Agent), against a scripted
+fake model (no key, no network).
+
+Under BOUNDED_THREAD the tool runs on a worker and the loop waits for it. The wait looks at the token only
+between its slices and only while the worker has not finished; the tool branch then checked only the
+deadline. A tool that cancelled the run and returned a string before the loop looked was therefore
+accepted: Await said done, the token was not looked at and the result went to the model as ok, after the
+cancel. The bounded model call already looks at the general checkpoint in this completion case; the tool
+now does too. Here the tool cancels the token and returns at once, so the outcome does not depend on the
+machine. The last run of the file ends with a worker the loop stopped waiting for and no later agent call:
+the process must still exit cleanly.
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.Concurrency;
+
+class CancellingHandler implements AgentCancelableHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
+    cancel->Cancel("the tool cancelled the run");
+    return "late result";
+  }
+}
+
+class SlowHandler implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    Thread->Sleep(300);
+    return "slow";
+  }
+}
+
+class AgentBoundedToolCancelTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Same(a : String, b : String) ~ Bool {
+    return a <> Nil & b <> Nil & a->Equals(b);
+  }
+
+  function : NewAgent(tool : AgentTool) ~ Agent {
+    registry := ToolRegistry->New();
+    registry->Add(tool);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "go", "{}"));
+    script->AddBack(AgentReply->Say("never reached"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
+    return agent;
+  }
+
+  function : Schema() ~ JsonElement {
+    return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}");
+  }
+
+  function : Last(result : AgentResult) ~ AgentToolResult {
+    steps := result->GetSteps();
+    if(steps->Size() = 0) {
+      return Nil;
+    };
+    results := steps->Get(0)->GetResults();
+    if(results->Size() = 0) {
+      return Nil;
+    };
+    return results->Get(0);
+  }
+
+  function : TestCancel(runs : Int) ~ Nil {
+    "a bounded tool that cancels the run and returns ({$runs} runs):"->PrintLine();
+    cancelled := 0;
+    tool_cancelled := 0;
+    odd : String;
+    for(i := 0; i < runs; i += 1;) {
+      agent := NewAgent(AgentTool->New("go", "cancels", Schema(), CancellingHandler->New()));
+      result := agent->Run("go");
+      tr := Last(result);
+      if(Same(result->GetStopReason(), "cancelled")) {
+        cancelled += 1;
+      }
+      else if(odd = Nil) {
+        odd := "run {$i} ended {$result->GetStopReason()}";
+      };
+      if(tr <> Nil & Same(tr->GetStatus(), "cancelled")) {
+        tool_cancelled += 1;
+      }
+      else if(odd = Nil & tr <> Nil) {
+        odd := "run {$i} tool result was {$tr->GetStatus()}: {$tr->GetContent()}";
+      };
+    };
+    if(odd <> Nil) {
+      "  {$odd}"->PrintLine();
+    };
+    Check("every run ends cancelled", cancelled = runs);
+    Check("the tool result is cancelled, not ok", tool_cancelled = runs);
+  }
+
+  function : TestTimeoutKept() ~ Nil {
+    "a bounded tool over its limit is still a timeout, and its worker is left for the reaper:"->PrintLine();
+    tool := AgentTool->New("go", "slow", Schema(), SlowHandler->New());
+    tool->SetTimeout(40);
+    agent := NewAgent(tool);
+    result := agent->Run("go");
+    tr := Last(result);
+    Check("the tool result is a timeout", tr <> Nil & Same(tr->GetStatus(), "timeout"));
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    TestCancel(50);
+    TestTimeoutKept();
+    if(@failures = 0) {
+      "ALL PASSED"->PrintLine();
+    }
+    else {
+      "FAILED: {$@failures}"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}
