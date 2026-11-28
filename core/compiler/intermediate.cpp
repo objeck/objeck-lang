@@ -4616,30 +4616,60 @@ void IntermediateEmitter::EmitTargetIndices(Variable* variable, ExpressionList* 
     return;
   }
 
-  const std::vector<Expression*> expressions = indices->GetExpressions();
-  if(index_captures[variable].groups.find(group) == index_captures[variable].groups.end()) {
-    // A subscript may hold a target of its own ('a[b[k++]++]++'), which takes
-    // and gives back locals while it is emitted: this one's is taken after.
-    std::vector<long> temps;
-    for(size_t i = 0; i < expressions.size(); ++i) {
-      EmitExpression(expressions[i]);
-      long temp;
-      if(free_index_temps.empty()) {
-        temp = NewHiddenLocal(INT_PARM, L"#index#");
-      }
-      else {
-        temp = free_index_temps.back();
-        free_index_temps.pop_back();
-      }
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, temp, LOCL));
-      temps.push_back(temp);
-    }
-    index_captures[variable].groups[group] = temps;
-  }
-
+  CaptureTargetIndices(variable, indices, group);
   const std::vector<long> temps = index_captures[variable].groups[group];
   for(size_t i = 0; i < temps.size(); ++i) {
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, temps[i], LOCL));
+  }
+}
+
+/****************************
+ * Evaluates one group of a marked target's subscripts into hidden locals,
+ * unless it has been already; leaves nothing on the stack.
+ ****************************/
+void IntermediateEmitter::CaptureTargetIndices(Variable* variable, ExpressionList* indices, size_t group)
+{
+  if(index_captures[variable].groups.find(group) != index_captures[variable].groups.end()) {
+    return;
+  }
+
+  // A subscript may hold a target of its own ('a[b[k++]++]++'), which takes
+  // and gives back locals while it is emitted: this one's is taken after.
+  const std::vector<Expression*> expressions = indices->GetExpressions();
+  std::vector<long> temps;
+  for(size_t i = 0; i < expressions.size(); ++i) {
+    EmitExpression(expressions[i]);
+    long temp;
+    if(free_index_temps.empty()) {
+      temp = NewHiddenLocal(INT_PARM, L"#index#");
+    }
+    else {
+      temp = free_index_temps.back();
+      free_index_temps.pop_back();
+    }
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, temp, LOCL));
+    temps.push_back(temp);
+  }
+  index_captures[variable].groups[group] = temps;
+}
+
+/****************************
+ * The subscripts of a marked jagged element, 'rows[F()][G()]', evaluated in
+ * the order they are written. The element is loaded with each chained group
+ * beneath the array it indexes, so the groups are emitted last one first, and
+ * that was the order their calls ran in: G before F, where 'rows[F()][G()] :=
+ * v' and a two-dimensional 'm[F(), G()]' ran F first.
+ ****************************/
+void IntermediateEmitter::CaptureIndicesInOrder(Variable* variable)
+{
+  const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+  if(chained.empty() || !variable->GetIndices() || index_captures.find(variable) == index_captures.end()) {
+    return;
+  }
+
+  CaptureTargetIndices(variable, variable->GetIndices(), 0);
+  for(size_t k = 0; k < chained.size(); ++k) {
+    CaptureTargetIndices(variable, chained[k], k + 1);
   }
 }
 
@@ -8073,6 +8103,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
   bool pre_capture = false;
   if(pre_stmt) {
     pre_capture = BeginIndexCapture(variable, false);
+    CaptureIndicesInOrder(variable);
     EmitAssignment(pre_stmt);
     variable->SetPreStatement(nullptr);
   }
@@ -8101,10 +8132,17 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     // 'rows[i][j]' (#1246): each chained group's indices go beneath the array it
     // indexes, so they are emitted innermost first, before the first group's
     const std::vector<ExpressionList*> chained = variable->GetChainedIndices();
+    // subscripts with a call or an update of their own are evaluated first, in
+    // the order they are written (CaptureIndicesInOrder)
+    const bool order_capture = !chained.empty() && BeginIndexCapture(variable, false);
+    CaptureIndicesInOrder(variable);
     for(int k = (int)chained.size() - 1; k > -1; --k) {
       EmitTargetIndices(variable, chained[k], (size_t)k + 1);
     }
     EmitTargetIndices(variable, indices, 0);
+    if(order_capture) {
+      EndIndexCapture(variable);
+    }
 
     // load instance or class memory
     if(mem_context == INST) {

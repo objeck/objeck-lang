@@ -133,6 +133,8 @@ class IntermediateEmitter {
   bool BeginIndexCapture(Variable* variable, bool is_deferred);
   void EndIndexCapture(Variable* variable);
   void EmitTargetIndices(Variable* variable, ExpressionList* indices, size_t group);
+  void CaptureTargetIndices(Variable* variable, ExpressionList* indices, size_t group);
+  void CaptureIndicesInOrder(Variable* variable);
   instructions::InstructionType ElementInstruction(frontend::Type* type, bool is_load);
   long NewHiddenLocal(instructions::ParamType kind, const std::wstring &label);
   // the value of a '?->' chain (EmitTryIntrinsic)

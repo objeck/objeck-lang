@@ -7,6 +7,10 @@ called F twice, and `v := ++a[F()];` and `v := a[F()]++;` three times (the value
 third). With a call that returns a different subscript each time, the element read, the element
 written and the element returned were three different ones.
 
+The subscripts of a jagged array's element were also evaluated last one first when the element was
+read: `v := rows[F()][G()];` called G before F, where `rows[F()][G()] := v;` and a two-dimensional
+`m[F(), G()]` call F first. They are evaluated in the order they are written.
+
 Checked with '+=', '-=', '*=' and '/=', with '++' and '--' before and after, as statements and as
 values, on locals, fields, arrays of two dimensions and jagged arrays, with a subscript that is a
 call, a call inside arithmetic and an element chosen by a call, and that subscripts with nothing
@@ -190,6 +194,27 @@ class IndexedTargetSubscriptOnce {
 
 		v := ++rows[1][0] + --rows[1][1];
 		Check("jagged, literal subscripts", "{$v} {$Show(rows[0])} {$Show(rows[1])}", "7 2,7 4,3");
+
+		# the subscripts of a jagged element are evaluated in the order they are written
+		Reset();
+		v := rows[Next()][Next()];
+		Check("jagged read, in order", "{$v} {$@calls}", "7 2");
+
+		Reset();
+		v := rows[Next()][Next()]++;
+		Check("jagged ++ after, in order", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "7 2 2,8 4,3");
+
+		Reset();
+		v := ++rows[Next()][Next()];
+		Check("jagged ++ before, in order", "{$v} {$@calls} {$Show(rows[0])} {$Show(rows[1])}", "9 2 2,9 4,3");
+
+		Reset();
+		rows[Next()][Next()] := 5;
+		Check("jagged write, in order", "{$@calls} {$Show(rows[0])} {$Show(rows[1])}", "2 2,5 4,3");
+
+		Reset();
+		v := rows[Next()][Next()] + rows[Zero()][Zero()];
+		Check("jagged reads, two elements", "{$v} {$@calls}", "7 4");
 
 		# nothing to repeat: names, literals and arithmetic
 		a := [10, 20, 30];
