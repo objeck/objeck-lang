@@ -23,10 +23,12 @@ never told the VM it was done with it (thread_fault_registry.obs, "unjoined").
 One worker object is started 300 times (or the count given as an argument),
 each time after the run before it has ended, and only the last run is joined.
 Every run must have run. On Linux the memory mappings of the process are
-counted before and after (/proc/self/maps): 300 runs used to leave about 600
-more, and must now leave fewer than a tenth of the runs. run_vm_flag_tests.py
-also reads the VM's own count (OBJECK_THREAD_FAULT_STATS=1: "restarted=" and
-"reclaimed=") on every platform.
+counted before and after (/proc/self/maps): 300 runs used to leave 598 more,
+two a run, and must now leave fewer than one for every two runs. (The plain VM
+leaves none. The bound is not tighter because a VM built with ThreadSanitizer
+maps memory of its own as threads come and go: 48 mappings over these 300 runs.)
+run_vm_flag_tests.py reads the VM's own count on every platform
+(OBJECK_THREAD_FAULT_STATS=1: "restarted=" and "reclaimed="), which is exact.
 ~#
 use System.Concurrency, System.IO.Filesystem;
 
@@ -112,7 +114,7 @@ class ThreadRestartUnjoined {
 		if(before > 0) {
 			grew := after - before;
 			"mappings: {$before} before, {$after} after {$count} restarts"->ErrorLine();
-			if(grew * 10 > count) {
+			if(grew * 2 > count) {
 				"FAIL: {$count} restarts without a Join left {$grew} more memory mappings (the threads' stacks)"->PrintLine();
 				failed := true;
 			};
