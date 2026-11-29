@@ -169,7 +169,11 @@ class SocketLineCrSelect {
 		@stage->ErrorLine();
 		@sent := false;
 
-		server := TCPSocketServer->New(0);
+		# The address the client connects to, not every interface: New(0) listens on the wildcard,
+		# and a system that lets another program listen on 127.0.0.1 or 0.0.0.0 with the same port
+		# number (macOS and Windows do) hands that program a connect to 127.0.0.1. The test then
+		# talked to a stranger: no line, a byte nobody here sent, a peer left waiting in Accept().
+		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(5)) {
 			Check("{$what}: the server listens", false);
 			return;
@@ -177,6 +181,7 @@ class SocketLineCrSelect {
 		peer := TcpSelectPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSocket->New("127.0.0.1", server->GetPort());
 		if(<>client->IsOpen()) {
 			Check("{$what}: the client connects", false);
@@ -186,6 +191,10 @@ class SocketLineCrSelect {
 
 		first := client->ReadLine();
 		client->WriteString("ack\n");
+		if(first = Nil | <>first->Equals("ready")) {
+			got := first = Nil ? "nothing" : "'{$first}'";
+			"{$what}: port {$(server->GetPort())} answered {$got}, not the line the peer here sends"->ErrorLine();
+		};
 		Check("{$what}: the line ends at its CR", first <> Nil & first->Equals("ready"));
 		AwaitSent();
 		if(scenario->Equals("lone-lf")) {
@@ -235,6 +244,7 @@ class SocketLineCrSelect {
 		peer := TlsSelectPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
 		if(<>client->IsOpen()) {
 			Check("{$what}: the client connects ('{$(TCPSecureSocket->GetLastError())}')", false);

@@ -174,7 +174,7 @@ class SocketLineCrReply {
 		@stage := what;
 		@stage->ErrorLine();
 
-		server := TCPSocketServer->New(0);
+		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(5)) {
 			Check("{$what}: the server listens", false);
 			return;
@@ -182,6 +182,7 @@ class SocketLineCrReply {
 		peer := TcpCrPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSocket->New("127.0.0.1", server->GetPort());
 		if(<>client->IsOpen()) {
 			Check("{$what}: the client connects", false);
@@ -207,6 +208,7 @@ class SocketLineCrReply {
 		peer := TlsCrPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
 		if(<>client->IsOpen()) {
 			"  {$what}: connect error '{$(TCPSecureSocket->GetLastError())}'"->ErrorLine();

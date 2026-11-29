@@ -151,13 +151,15 @@ class LineFeedMarkAfterClose {
 	}
 
 	function : OverTcp() ~ Nil {
-		first_server := TCPSocketServer->New(0);
-		second_server := TCPSocketServer->New(0);
+		first_server := TCPSocketServer->New("127.0.0.1", 0);
+		second_server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>first_server->Listen(5) | <>second_server->Listen(5)) {
 			Check("TCP: the servers listen", false);
 			return;
 		};
 
+		"TCP first: listening on 127.0.0.1:{$(first_server->GetPort())}"->ErrorLine();
+		"TCP second: listening on 127.0.0.1:{$(second_server->GetPort())}"->ErrorLine();
 		first := TCPSocket->New("127.0.0.1", first_server->GetPort());
 		first_peer := first_server->Accept();
 		if(<>first->IsOpen() | first_peer = Nil) {

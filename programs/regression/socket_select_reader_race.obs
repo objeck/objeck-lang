@@ -86,11 +86,12 @@ class SocketSelectReaderRace {
 			File->Delete(release);
 		};
 
-		server := TCPSocketServer->New(0);
+		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(5)) {
 			Check("{$name}: the server listens", false);
 			return;
 		};
+		"{$name}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSocket->New("127.0.0.1", server->GetPort());
 		peer := server->Accept();
 		if(<>client->IsOpen() | peer = Nil) {
