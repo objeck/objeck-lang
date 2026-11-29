@@ -245,6 +245,7 @@ def native_library_problem(path, arch):
 
 
 PT_LOAD = 1
+MIN_PAGE = 0x1000   # the smallest page size of a supported target (x86-64 4 KiB; aarch64 4 or 64 KiB)
 PT_DYNAMIC = 2
 DT_NULL = 0
 DT_FLAGS_1 = 0x6ffffffb
@@ -275,12 +276,12 @@ def dynamic_section_problem(path):
         dyn = None
         loads = []
         for i in range(phnum):
-            p_type, _flags, p_offset, p_vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
+            p_type, _flags, p_offset, p_vaddr, _paddr, p_filesz, _memsz, p_align = struct.unpack_from(
                 "<IIQQQQQQ", table, i * phentsize)
             if p_type == PT_DYNAMIC and dyn is None:
                 dyn = (p_offset, p_filesz, p_vaddr)
             elif p_type == PT_LOAD:
-                loads.append((p_offset, p_filesz, p_vaddr))
+                loads.append((p_offset, p_filesz, p_vaddr, p_align))
         if dyn is None:
             return "is an ELF file with no PT_DYNAMIC segment (not a loadable library)"
         offset, filesz, vaddr = dyn
@@ -290,15 +291,24 @@ def dynamic_section_problem(path):
         # PT_DYNAMIC header and no loadable segment behind it maps nothing
         if not loads:
             return "is a malformed ELF file (no PT_LOAD segment: nothing for the loader to map)"
-        if any(off + fsz > size for off, fsz, _va in loads):
+        if any(off + fsz > size for off, fsz, _va, _al in loads):
             return "is a malformed ELF file (a PT_LOAD segment extends past the end of the file)"
-        if not any(off <= offset and offset + filesz <= off + fsz for off, fsz, _va in loads):
+        # every loadable segment must be page-aligned and congruent: the kernel and glibc refuse a PT_LOAD whose
+        # p_vaddr and p_offset differ modulo its alignment (4 KiB on x86-64, 4 or 64 KiB on aarch64)
+        for off, fsz, va, align in loads:
+            if align < MIN_PAGE or align & (align - 1):
+                return ("is a malformed ELF file (a PT_LOAD alignment of 0x%x is not a power of two of at least "
+                        "0x%x)" % (align, MIN_PAGE))
+            if (va - off) % align:
+                return ("is a malformed ELF file (a PT_LOAD at file offset 0x%x has virtual address 0x%x, which is "
+                        "not congruent to it modulo its alignment 0x%x)" % (off, va, align))
+        if not any(off <= offset and offset + filesz <= off + fsz for off, fsz, _va, _al in loads):
             return "is a malformed ELF file (the dynamic section is not inside any PT_LOAD segment)"
         # the loader reads the table at its VIRTUAL address, not its file offset: one segment must hold
         # it in both, with the same distance from the segment start in each
         if not any(off <= offset and offset + filesz <= off + fsz
                    and va <= vaddr and vaddr + filesz <= va + fsz
-                   and vaddr - va == offset - off for off, fsz, va in loads):
+                   and vaddr - va == offset - off for off, fsz, va, _al in loads):
             return ("is a malformed ELF file (PT_DYNAMIC's virtual address 0x%x is not inside the PT_LOAD segment "
                     "that holds its file bytes, or sits at a different offset in it)" % vaddr)
         f.seek(offset)

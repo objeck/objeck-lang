@@ -1444,12 +1444,14 @@ bool Scanner::PeekBlockAhead(int index)
              StringOpensOnLine(token, word_line)) {
             return false;
           }
-          // the subject of a match written inside this one
-          if(inner_line > 0 && token->GetLineNumber() == inner_line) {
-            return false;
+          // two values in a row: the second is the next statement's first token,
+          // unless it is the subject of a match written inside this one. That
+          // subject is a value like the first: the word 'prompt' or 'match' is
+          // noted below, so that its string or its own subject is part of it
+          // ('match match prompt "x"->Size() { .. } { .. }').
+          if(inner_line == 0 || token->GetLineNumber() != inner_line) {
+            return true;
           }
-          // two values in a row: the second is the next statement's first token
-          return true;
         }
         after_value = true;
         if(type == TOKEN_IDENT && token->GetIdentifier() == L"prompt") {

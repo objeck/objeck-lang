@@ -349,7 +349,11 @@ public:
 
     char next;
     if(ready > 0 && recv(pipe, &next, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && next == '\n') {
-      recv(pipe, &next, 1, 0);
+      // take the LF without waiting: if another thread took it between the peek and here the byte is
+      // gone (EAGAIN, or 0 for a closed peer) and there is nothing to take; no retry
+      if(recv(pipe, &next, 1, MSG_DONTWAIT) != 1) {
+        return false;
+      }
     }
     return false;
   }

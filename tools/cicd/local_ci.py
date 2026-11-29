@@ -107,6 +107,7 @@ CHECKS = [
     ("Markdown links and anchors resolve", lambda: py("tools/cicd/check_doc_links.py")),
     ("The link check can still detect a broken link", lambda: py("tools/cicd/check_doc_links.py", "--test")),
     ("Review ledger summaries match the CSV", lambda: py("docs/testing/summarize_ledger.py", "--check")),
+    ("Review ledger markers: a missing or malformed block fails", lambda: py("tools/cicd/test_summarize_ledger.py")),
     ("Benchmark set and inputs match the documented ones", lambda: py("tools/cicd/check_benchmark_inputs.py")),
     ("Benchmark set/input check catches drift", lambda: py("tools/cicd/test_check_benchmark_inputs.py")),
     ("Native call names are held, not re-allocated",

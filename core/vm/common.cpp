@@ -8386,14 +8386,23 @@ static bool UdpConnectedToItself(SOCKET sock)
 // so once Close() has set it no step follows.
 static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
 {
-  const size_t start = ep->current == (size_t)-1 ? 0 : ep->current + 1;
+  // 'current' is assigned under udp_endpoint_lock by a move on another thread (below), so it is read once,
+  // under the lock, and the local is used for the rest of the move. No caller holds the lock (it is not
+  // recursive). 'candidates' is filled before the endpoint is shared and never changes after, so reading
+  // its size here without the lock is safe.
+  size_t current;
+  {
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    current = ep->current;
+  }
+  const size_t start = current == (size_t)-1 ? 0 : current + 1;
 #ifndef _WIN32
   // The first connect fixed the socket's local address as well as its peer
   // (::1 for a peer of ::1), and connecting again keeps it: datagrams then go
   // out to the next address, but its replies, sent back to 127.0.0.1, never
   // match the socket. Dissolving the association first lets the next connect
   // choose the local address to suit the peer.
-  if(ep->current != (size_t)-1) {
+  if(current != (size_t)-1) {
     struct sockaddr unspecified;
     memset(&unspecified, 0, sizeof(unspecified));
     unspecified.sa_family = AF_UNSPEC;
@@ -8434,7 +8443,7 @@ static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
     // an IPv4 one (a v4-mapped address): EINVAL, and the socket is left
     // unconnected. A fresh socket connected to the address takes the old one's
     // descriptor (dup2), so the handle the instance holds stays the same.
-    if(ep->current != (size_t)-1) {
+    if(current != (size_t)-1) {
       SOCKET fresh = socket(ep->family, SOCK_DGRAM, IPPROTO_UDP);
       if(UdpValid(fresh)) {
         if(ep->family == AF_INET6) {
@@ -8604,6 +8613,7 @@ static UdpEndpoint* UdpOpen(const char* address, int port, SocketError& error)
         // best effort, as for the first socket
         (void)setsockopt(fresh, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&v6_only, sizeof(v6_only));
       }
+      // not shared yet (see above), so 'current' cannot change under this read
       const struct sockaddr* addr = (const struct sockaddr*)&ep->candidates[ep->current];
       if(connect(fresh, addr, ep->candidate_lens[ep->current]) == 0) {
         UdpCloseHandle(ep->sock);
@@ -9006,6 +9016,31 @@ int TlsBioSend(void* ctx, const unsigned char* buf, size_t len)
   SecureSocketCtx* sctx = (SecureSocketCtx*)ctx;
   // a send can wait on a full buffer: not while holding the TLS library
   TlsLibraryUnlock library_unlock;
+  if(sctx->probing) {
+    // Select's look at the session (ssl_ready_for_io) must not wait, in a send either: if the
+    // socket will not take bytes now, the session is told so and the poll answers "not ready".
+    fd_set writable;
+    FD_ZERO(&writable);
+    FD_SET((SOCKET)sctx->net.fd, &writable);
+    struct timeval now;
+    now.tv_sec = 0;
+    now.tv_usec = 0;
+    if(select((int)sctx->net.fd + 1, nullptr, &writable, nullptr, &now) <= 0) {
+      return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+#ifndef _WIN32
+    // and what it takes, it takes without waiting for room for the rest
+    const ssize_t sent = send(sctx->net.fd, buf, len, MSG_DONTWAIT
+#ifdef MSG_NOSIGNAL
+                              | MSG_NOSIGNAL
+#endif
+                              );
+    if(sent < 0) {
+      return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+    }
+    return (int)sent;
+#endif
+  }
   return mbedtls_net_send(&sctx->net, buf, len);
 }
 

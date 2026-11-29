@@ -2039,6 +2039,8 @@ jobs:
           python3 tools/cicd/test_verify_wrappers.py
           python3 tools/cicd/test_natives_step.py
           bash tools/cicd/test_bash32_arrays.sh
+          python3 tools/cicd/test_summarize_ledger.py
+          python3 docs/testing/summarize_ledger.py --check
 
       # The Windows verdict allows a skip only for a test that declares "# SKIP_ALLOWED: <reason>";
       # this keeps the declarations and the sources that print SKIP: in step, and the verdict's fixture

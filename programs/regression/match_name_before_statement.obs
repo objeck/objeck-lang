@@ -34,6 +34,12 @@ an expression took a name on the next line for the rest of a dotted name. It end
 'copy := count - 1' and 'copy := 5' always did. Checked with an assertion, a call, an
 assignment, a declaration, an update and a 'using', 'spawn' and 'name ?? {' on the next line,
 for 'match' and for an ordinary name.
+
+A match that is the subject of another takes any subject a match takes: a name that is one of the
+other words that are keywords only in places ('prompt', 'spawn', 'using', 'assert', 'is', 'agent',
+'try', 'json'), a call on it, a literal, a negative number, a parenthesis and a third match.
+('spawn' and 'json' directly before a '{' are always their keyword, a thread's block and a JSON
+literal, so a variable of that name is a subject only with something after it.)
 ~#
 class MatchNameBeforeStatement {
 	@@failed : static : Bool;
@@ -474,6 +480,34 @@ class MatchNameBeforeStatement {
 		return out;
 	}
 
+	# a match as the subject of a match, the inner subject one of the other words
+	function : NestedSubjects() ~ String {
+		prompt := 1;
+		spawn := 2;
+		using := 3;
+		assert := 4;
+		is := 5;
+		agent := 6;
+		try := 7;
+		json := 8;
+		out := "";
+		out += match match prompt { 1 => 7, other => 0 } { 7 => "p", other => "?" };
+		out += match match spawn + 0 { 2 => 7, other => 0 } { 7 => "s", other => "?" };
+		out += match match using { 3 => 7, other => 0 } { 7 => "u", other => "?" };
+		out += match match assert { 4 => 7, other => 0 } { 7 => "a", other => "?" };
+		out += match match is { 5 => 7, other => 0 } { 7 => "i", other => "?" };
+		out += match match agent { 6 => 7, other => 0 } { 7 => "g", other => "?" };
+		out += match match try { 7 => 7, other => 0 } { 7 => "t", other => "?" };
+		out += match match json + 0 { 8 => 7, other => 0 } { 7 => "j", other => "?" };
+		out += match match json->Abs() + prompt { 9 => 7, other => 0 } { 7 => " call", other => " ?" };
+		out += match match 2 { 2 => 7, other => 0 } { 7 => " literal", other => " ?" };
+		out += match match -spawn { -2 => 7, other => 0 } { 7 => " negative", other => " ?" };
+		out += match match (using + 1) { 4 => 7, other => 0 } { 7 => " parenthesis", other => " ?" };
+		out += match match match try { 7 => 1, other => 0 } { 1 => 7, other => 0 } { 7 => " third", other => " ?" };
+		out += match -1 + match is { 5 => 1, other => 0 } { 0 => " inside", other => " ?" };
+		return out;
+	}
+
 	# both in one method: the variable, then the keyword
 	function : Both() ~ String {
 		match := 5;
@@ -512,6 +546,7 @@ class MatchNameBeforeStatement {
 		Check("a name on the next line, an ordinary variable", NameNextOrdinary(), "5 6 5 7 6 2");
 		Check("the calls on the next line ran, an ordinary variable", @@log, "call ");
 		Check("subjects that are names", NameSubjects(1), "one three nested split statement");
+		Check("a match as the subject of a match", NestedSubjects(), "psuaigtj call literal negative parenthesis third inside");
 
 		if(@@failed) {
 			"FAIL: 'match' as a name before a statement with a block"->PrintLine();

@@ -22,6 +22,11 @@ A literal is one value where a 'match' looks for the '{' of its arms: in
 `match -1 + prompt "x"->ToString()->Size() { 0 => 10, other => 20 }` the word and its string were
 taken for two values in a row, the end of a statement, so 'match' was read as a variable and the
 statement refused ("Expected ';' between two statements on the same line").
+
+The same inside a match that is itself a subject: in
+`match match prompt "x"->ToString()->Size() { 1 => 7, other => 0 } { 7 => 10, other => 20 }` the
+look took 'prompt' for the inner subject without noting that it begins a literal, then met the
+string as a second value and refused the outer match ("Expected '.'").
 ~#
 
 use API.LlmUtil;
@@ -110,6 +115,24 @@ b"->ToString()->Size() { 1 => 50, other => 60 };
 		return "{$minus} {$plus} {$long}";
 	}
 
+	# a literal as the subject of a match that is the subject of another
+	function : InNestedSubject() ~ String {
+		inner := match match prompt "x"->ToString()->Size() { 1 => 7, other => 0 } { 7 => 10, other => 20 };
+		minus := match -1 + match prompt "ab"->ToString()->Size() { 2 => 1, other => 5 } { 0 => 30, other => 40 };
+		deep := match match match prompt "abc"->ToString()->Size() { 3 => 2, other => 0 } { 2 => 9, other => 0 } { 9 => 50, other => 60 };
+		long := match match prompt "a
+b"->ToString()->Size() { 3 => 4, other => 0 } { 4 => 70, other => 80 };
+		return "{$inner} {$minus} {$deep} {$long}";
+	}
+
+	# 'prompt' as a variable in the same places
+	function : NameInNestedSubject() ~ String {
+		prompt := 1;
+		inner := match match prompt { 1 => 7, other => 0 } { 7 => 10, other => 20 };
+		sum := match match prompt + 1 { 2 => 7, other => 0 } { 7 => 30, other => 40 };
+		return "{$inner} {$sum}";
+	}
+
 	# both in one method: the variable, then the keyword with the variable in a hole
 	function : Both() ~ String {
 		prompt := "v";
@@ -132,6 +155,8 @@ b"->ToString()->Size() { 1 => 50, other => 60 };
 		Check("a returned literal", Returned("how")->ToString(), "Q: <question>how</question>");
 		Check("the variable and the keyword in one method", Both(), "v <prompt>v</prompt>");
 		Check("a literal in the subject of a match", InSubject(), "10 30 50");
+		Check("a literal in the subject of a match in a subject", InNestedSubject(), "10 30 50 70");
+		Check("the variable in the subject of a match in a subject", NameInNestedSubject(), "10 30");
 
 		if(@@failed) {
 			"FAIL: 'prompt' as a name before a string"->PrintLine();
