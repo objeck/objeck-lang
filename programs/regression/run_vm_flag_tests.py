@@ -553,6 +553,17 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     and the next reads return LF and Y (the poll used to take the second LF,
     and the read returned Y); with LF, X waiting the poll answers 0 and
     returns at once.
+ 47. Close() of a UDP client that is moving to its next address ends every
+    call in flight (Linux, macOS). udp_fallback_close.obs: a two-address
+    client of a server on 127.0.0.1 alone; one thread's write finds ::1
+    refused and moves on, another thread reads, and the main thread closes
+    the client. OBJECK_NATIVE_TEST_FAULT makes the move take the path where a
+    fresh socket replaces the old one under its descriptor (what macOS needs
+    for an IPv4 peer after an IPv6 one); OBJECK_NATIVE_TEST_PAUSE holds it with the fresh socket ready
+    and not yet in place, and holds the read between taking the socket and
+    its receive for longer. The replacement used to go in after Close() had
+    shut the old socket down, and the read then waited on a socket nobody
+    would shut down: the program reports it still waiting after five seconds.
 
 Usage: python run_vm_flag_tests.py <bin_dir>
 
@@ -1472,6 +1483,7 @@ def main():
     check_tls_read_order(obc, obr, env, bin_dir)
     check_tls_select_read(obc, obr, env, bin_dir)
     check_dtls_accept_handoff(obc, obr, env, bin_dir)
+    check_udp_fallback_close(obc, obr, env, bin_dir)
     check_tls_listen_close_race(obc, obr, env, bin_dir)
     check_vm_exit_flush(obc, obr, env, bin_dir)
     check_stw_watchdog(obc, obr, env, bin_dir)
@@ -4883,6 +4895,45 @@ def check_dtls_accept_handoff(obc, obr, env, bin_dir):
             check(f"DTLS accept ({mode}): {what}",
                   rc == 0 and b"PASS: dtls_accept_handoff run" in out,
                   f"rc={rc} out={out[-400:]!r} err={err[-400:]!r}")
+
+
+def check_udp_fallback_close(obc, obr, env, bin_dir):
+    # ---- Close() of a UDP client that is moving to its next address -------------------
+    # POSIX only (on Windows a client is always connected again; no socket replaces it).
+    # udp_fallback_close.obs with three test hooks: the move is made to replace the socket
+    # (OBJECK_NATIVE_TEST_FAULT=udp-advance-reconnect-refused), held for 800 ms with the fresh socket ready
+    # (udp-advance-before-replace), and the reader held for 1500 ms before its receive
+    # (udp-receive-entry). Close() comes 300 ms into the hold. The replacement used to be put in
+    # place when the hold ended, over the socket Close() had shut down, and the reader then waited on
+    # it for good. The client needs a name that is ::1 first and 127.0.0.1 after it:
+    # "localhost" on macOS and many Linux hosts; on Ubuntu, whose hosts file gives localhost
+    # 127.0.0.1 alone, a name under .localhost when systemd-resolved answers. With no such
+    # name there is no move to hold: skipped, and said.
+    if os.name == "nt":
+        return
+    import socket
+    name = None
+    for candidate in ("localhost", "localhost.localdomain", "udp-fallback.localhost"):
+        try:
+            found = [info[4][0] for info in socket.getaddrinfo(candidate, 9, type=socket.SOCK_DGRAM)]
+        except OSError:
+            continue
+        if found and found[0] == "::1" and "127.0.0.1" in found:
+            name = candidate
+            break
+    if not name:
+        print("  [SKIP] UDP client closed during its move: no name here is ::1 and then 127.0.0.1")
+        return
+    dest = compile_fixture(obc, "udp_fallback_close", env, bin_dir)
+    if not dest:
+        return
+    paused = dict(env)
+    paused["OBJECK_NATIVE_TEST_FAULT"] = "udp-advance-reconnect-refused"
+    paused["OBJECK_NATIVE_TEST_PAUSE"] = "udp-advance-before-replace=800,udp-receive-entry=1500"
+    rc, out, err = run([obr, dest, name], env=paused, cwd=SCRIPT_DIR)
+    check("a UDP client closed while its move to the next address is held: the read and the write return",
+          rc == 0 and b"PASS: udp_fallback_close (move held)" in out,
+          f"rc={rc} out={out[-400:]!r} err={err[-400:]!r}")
 
 
 def check_tls_read_order(obc, obr, env, bin_dir):

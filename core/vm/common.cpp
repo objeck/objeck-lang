@@ -8256,6 +8256,11 @@ struct UdpEndpoint {
   int family;
 };
 
+// Guards every endpoint's 'users' and the two words of a UDP socket object that name its endpoint.
+// It also orders Close() against a client's move to its next address (UdpAdvance): 'closed' is set
+// under it, and the move changes the socket only under it and only while 'closed' is not set.
+static std::mutex udp_endpoint_lock;
+
 static inline bool UdpValid(SOCKET sock)
 {
 #ifdef _WIN32
@@ -8368,6 +8373,17 @@ static bool UdpConnectedToItself(SOCKET sock)
 
 // connects the client to its next address that connects; false, and nothing
 // changed, when none is left
+//
+// Nothing is done to the socket of an endpoint that Close() has ended. Close() ends the calls other
+// threads have in flight by shutting the socket down (UdpEndWaits) and relies on that lasting: a call
+// that reaches its receive afterwards returns at once. A move to the next address that was under way
+// on another thread undid it. Where the socket cannot be connected again (macOS, from an IPv6 peer to
+// an IPv4 one) a fresh socket takes over the descriptor, and a fresh socket is not shut down: a third
+// thread that held the endpoint and entered its receive after that waited on the replacement for
+// traffic, with nothing left to end it, and the descriptor stayed open for as long (udp_fallback_close.obs,
+// run_vm_flag_tests.py). So every step that changes the socket is made under udp_endpoint_lock and
+// only while the endpoint is not closed; 'closed' is set under the same lock, before the shutdown,
+// so once Close() has set it no step follows.
 static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
 {
   const size_t start = ep->current == (size_t)-1 ? 0 : ep->current + 1;
@@ -8381,18 +8397,37 @@ static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
     struct sockaddr unspecified;
     memset(&unspecified, 0, sizeof(unspecified));
     unspecified.sa_family = AF_UNSPEC;
+    std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+    if(ep->closed) {
+      return false;
+    }
     // best effort: if it fails the next connect reports the error that matters
     (void)connect(ep->sock, &unspecified, sizeof(unspecified));
   }
 #endif
   for(size_t i = start; i < ep->candidates.size(); ++i) {
     const struct sockaddr* addr = (const struct sockaddr*)&ep->candidates[i];
-    if(connect(ep->sock, addr, ep->candidate_lens[i]) == 0) {
-      ep->current = i;
-      error = { 0, false };
-      return true;
+    int connect_error;
+    {
+      std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+      if(ep->closed) {
+        return false;
+      }
+#ifndef _WIN32
+      // Test hook (OBJECK_NATIVE_TEST_FAULT names it): a socket that has a peer is taken not to connect
+      // to the next one, which is what macOS answers for an IPv4 peer after an IPv6 one, so that the
+      // path below runs on Linux too.
+      const bool refused = ep->current != (size_t)-1 && NativeTestFault("udp-advance-reconnect-refused");
+#else
+      const bool refused = false;
+#endif
+      if(!refused && connect(ep->sock, addr, ep->candidate_lens[i]) == 0) {
+        ep->current = i;
+        error = { 0, false };
+        return true;
+      }
+      connect_error = refused ? SOCKET_INVALID_ARGUMENT : CurrentSocketError();
     }
-    const int connect_error = CurrentSocketError();
 
 #ifndef _WIN32
     // macOS will not move a socket that has been connected to an IPv6 peer to
@@ -8407,13 +8442,31 @@ static bool UdpAdvance(UdpEndpoint* ep, SocketError& error)
           // best effort: a refusal leaves the socket v6-only and the connect below fails as before
           (void)setsockopt(fresh, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&v6_only, sizeof(v6_only));
         }
-        if(connect(fresh, addr, ep->candidate_lens[i]) == 0 && dup2(fresh, ep->sock) >= 0) {
+        if(connect(fresh, addr, ep->candidate_lens[i]) == 0) {
+          NativeTestPause("udp-advance-before-replace");   // test point: the fresh socket is ready, not yet in place
+          bool replaced;
+          bool closed;
+          {
+            // not over a socket Close() has shut down: see above
+            std::lock_guard<std::mutex> guard(udp_endpoint_lock);
+            closed = ep->closed;
+            replaced = !closed && dup2(fresh, ep->sock) >= 0;
+            if(replaced) {
+              ep->current = i;
+            }
+          }
           close(fresh);
-          ep->current = i;
-          error = { 0, false };
-          return true;
+          if(replaced) {
+            error = { 0, false };
+            return true;
+          }
+          if(closed) {
+            return false;
+          }
         }
-        close(fresh);
+        else {
+          close(fresh);
+        }
       }
     }
 #endif
@@ -8684,9 +8737,6 @@ static const int UDP_CLOSED_ERROR = WSAENOTSOCK;
 static const int UDP_CLOSED_ERROR = EBADF;
 #endif
 
-// guards every endpoint's 'users', and the two words of a UDP socket object that name its endpoint
-static std::mutex udp_endpoint_lock;
-
 // A new endpoint goes into its socket object (New, Bind), or nullptr leaves the object as it is.
 static void UdpInstall(size_t* instance, UdpEndpoint* ep)
 {
@@ -8757,39 +8807,54 @@ static inline int UdpEnded(const UdpEndpoint* ep, int result, int& error)
   return result;
 }
 
-// the two calls the traps make: a datagram sent or received, unless Close() ended the call
+// The two calls the traps make: a datagram sent or received, unless Close() ended the call. A trap
+// that took the endpoint and finds it closed before its system call does not make the call. One that
+// Close() overtakes after this look makes it on a socket that has been shut down, or closed, and
+// stays so (UdpAdvance changes nothing once 'closed' is set), so it returns at once.
 static int UdpSend(UdpEndpoint* ep, const char* buffer, int len, int& error)
 {
+  if(ep->closed) {
+    error = UDP_CLOSED_ERROR;
+    return -1;
+  }
   return UdpEnded(ep, UdpSendDatagram(ep, buffer, len, error), error);
 }
 
 static int UdpReceive(UdpEndpoint* ep, char* buffer, int len, int& error)
 {
+  if(ep->closed) {
+    error = UDP_CLOSED_ERROR;
+    return -1;
+  }
+  NativeTestPause("udp-receive-entry");   // test point: the endpoint is held, the receive not yet made
   return UdpEnded(ep, UdpReceiveDatagram(ep, buffer, len, error), error);
 }
 
 // Ends the calls other threads have in flight on an endpoint that Close() has taken out of its
 // object. What does that differs by system. On Linux closing a descriptor does not end a receive
 // blocked on it, and shutting the socket down does, connected or not (for one that is not connected
-// the shutdown itself answers ENOTCONN, and still wakes the reader); the descriptor then stays the
-// endpoint's until its last user lets go, so its number cannot be given to another socket under a
-// call that is still using it. Elsewhere it is the close that ends them: shutting a UDP socket down
-// ends nothing on Windows, nor on macOS for a socket that is not connected. There the socket is
-// closed now, as it always was, and the endpoint is told so that it is not closed again when it is
-// freed; a call that read the handle just before this and has not used it yet makes its call on a
-// closed handle, as before (the window docs/FEATURES.md describes for plain sockets).
+// the shutdown itself answers ENOTCONN, and still wakes the reader, and a receive made afterwards
+// returns at once); the descriptor then stays the endpoint's until its last user lets go, so its
+// number cannot be given to another socket under a call that is still using it. Elsewhere it is the
+// close that ends them: shutting a UDP socket down ends nothing on Windows, nor on macOS for a
+// socket that is not connected. There the socket is closed now, as it always was, and the endpoint
+// is told so that it is not closed again when it is freed; a call that read the handle just before
+// this and has not used it yet makes its call on a closed handle, as before (the window
+// docs/FEATURES.md describes for plain sockets).
+//
+// A client on macOS is closed that way too. Its socket is connected, and a shutdown does end the
+// calls on a connected socket there, so #1916 shut it down and kept the descriptor. But a client is
+// not always connected: while it moves to its next address (UdpAdvance) the association is dissolved,
+// and macOS leaves the socket unconnected when it will not connect it to the new peer. A shutdown
+// in that state fails and changes nothing, and a thread that held the endpoint and made its receive
+// afterwards waited for good (udp_fallback_close.obs under run_vm_flag_tests.py section 47, macOS
+// arm64: the read was still waiting five seconds after Close()). The close does not depend on the
+// socket's state.
 static void UdpEndWaits(UdpEndpoint* ep)
 {
 #ifdef __linux__
   shutdown(ep->sock, SHUT_RDWR);
 #else
-#ifndef _WIN32
-  if(ep->client) {
-    // connected: a shutdown ends its calls, and the descriptor stays (see above)
-    shutdown(ep->sock, SHUT_RDWR);
-    return;
-  }
-#endif
   const SOCKET sock = ep->sock.exchange((SOCKET)-1);
   if(UdpValid(sock)) {
     UdpCloseHandle(sock);
