@@ -181,6 +181,7 @@ class SocketLineCrSelect {
 		peer := TcpSelectPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSocket->New("127.0.0.1", server->GetPort());
 		if(<>client->IsOpen()) {
 			Check("{$what}: the client connects", false);
@@ -243,6 +244,7 @@ class SocketLineCrSelect {
 		peer := TlsSelectPeer->New(server, scenario);
 		peer->Execute(Nil);
 
+		"{$what}: listening on 127.0.0.1:{$(server->GetPort())}"->ErrorLine();
 		client := TCPSecureSocket->New("127.0.0.1", server->GetPort(), cert);
 		if(<>client->IsOpen()) {
 			Check("{$what}: the client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
