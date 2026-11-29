@@ -72,11 +72,17 @@ BASH4 = [
     (re.compile(r";;&|;&\s*$"), ";;& / ;&"),
     (re.compile(r"\$\{[A-Za-z_][A-Za-z_0-9]*\[-[0-9]+\]\}"), "negative array index"),
 ]
-SET_LINE = re.compile(r"^\s*set\s+(.*)$")
+# `set ...` as a command: at the start of a line or after ; && || ( { then do else elif, so
+# `if true; then set -u; fi` counts. The argument list ends at the next ; & | ) or }.
+SET_LINE = re.compile(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b|\belif\b)\s*set\s+([^;&|)}]*)")
 SHEBANG_U = re.compile(r"^#!\S*bash\S*\s+(-\S*u\S*|(.*\s)?-o\s+nounset)")
 # ${name[@]} or ${name[*]}, quoted or not, unless it is the inner half of the safe form
 # ${name[@]+"${name[@]}"} (the character before the opening quote, or before the $, is the '+')
 BARE = re.compile(r'(?<!\+")(?<![+$])\$\{([A-Za-z_][A-Za-z_0-9]*)\[[@*]\]\}')
+
+
+# ${b[@]+"${a[@]}"}: the guard tests b and expands a. Safe only when b and a are the same array.
+GUARDED = re.compile(r'\$\{([A-Za-z_][A-Za-z_0-9]*)\[[@*]\]\+"?\$\{([A-Za-z_][A-Za-z_0-9]*)\[[@*]\]\}"?\}')
 
 
 def sets_nounset(lines):
@@ -84,15 +90,19 @@ def sets_nounset(lines):
     if lines and SHEBANG_U.match(lines[0]):
         return True
     for l in lines:
-        m = SET_LINE.match(l.split("#")[0] if " #" in l else l)
-        if not m:
-            continue
-        toks = m.group(1).replace(";", " ").split()
-        for i, t in enumerate(toks):
-            if re.fullmatch(r"-[a-zA-Z]*u[a-zA-Z]*", t):
+        for m in SET_LINE.finditer(l.split(" #")[0]):
+            toks = [t.strip("\"'") for t in m.group(1).split()]   # set -o "nounset" is set -o nounset
+            if _toks_set_u(toks):
                 return True
-            if t == "-o" and i + 1 < len(toks) and toks[i + 1] == "nounset":
-                return True
+    return False
+
+
+def _toks_set_u(toks):
+    for i, t in enumerate(toks):
+        if re.fullmatch(r"-[a-zA-Z]*u[a-zA-Z]*", t):
+            return True
+        if t == "-o" and i + 1 < len(toks) and toks[i + 1] == "nounset":
+            return True
     return False
 
 
@@ -103,6 +113,10 @@ def bare_expansions(rel, lines, allow=PROVEN_NONEMPTY):
         return []
     out = []
     for n, l in (lines if lines and isinstance(lines[0], tuple) else enumerate(lines, 1)):
+        for tested, expanded in GUARDED.findall(l):
+            if tested != expanded:
+                out.append((n, '%s:%d guards ${%s[@]} with a test of ${%s[@]}: the guard must test the array it expands'
+                            % (rel, n, expanded, tested)))
         for name in BARE.findall(l):
             if (rel, name) not in allow:
                 out.append((n, '%s:%d expands ${%s[@]} without the guard under set -u: use ${%s[@]+"${%s[@]}"}'
@@ -167,6 +181,19 @@ class BashCompat(unittest.TestCase):
                 self.assertEqual(len(found), 1, "%r then %r was not flagged: %r" % (header, use, found))
         self.assertEqual(len(bare_expansions("fixture.sh", ["#!/bin/bash -u", "run ${args[@]}"])), 1)
         self.assertEqual(len(bare_expansions("fixture.sh", ["#!/bin/bash -o nounset", 'run "${args[@]}"'])), 1)
+
+    def test_quoted_option_names_compound_positions_and_wrong_guards_are_caught(self):
+        for header in ('set -o "nounset"', "set -o 'nounset'", "if true; then set -u; fi", "true && set -eu",
+                       "{ set -u; }", "for i in 1; do set -u; done", "( set -o nounset )", "if x; then :; else set -u; fi"):
+            found = bare_expansions("fixture.sh", ["#!/bin/bash", header, 'run "${args[@]}"'])
+            self.assertEqual(len(found), 1, "%r was not recognised as set -u: %r" % (header, found))
+        # the guard tests b, the expansion is a: with b set and a empty this is still unbound
+        wrong = bare_expansions("fixture.sh", ["#!/bin/bash", "set -u", 'run ${b[@]+"${a[@]}"}'])
+        self.assertEqual(len(wrong), 1, wrong)
+        self.assertIn("must test the array it expands", wrong[0][1])
+        self.assertEqual(bare_expansions("fixture.sh", ["#!/bin/bash", "set -u", 'run ${a[@]+"${a[@]}"}']), [])
+        # `set` the word in other positions is not the builtin with options
+        self.assertEqual(bare_expansions("fixture.sh", ["#!/bin/bash", "echo set -u", 'run "${a[@]}"']), [])
 
     def test_the_lint_leaves_safe_code_alone(self):
         safe = ["#!/bin/bash", "set -euo pipefail", 'run ${args[@]+"${args[@]}"}', 'echo "${#args[@]}"',

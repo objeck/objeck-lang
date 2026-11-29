@@ -52,12 +52,6 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MANIFEST = os.path.join(ROOT, "core", "release", "runtime_deps.json")
-# test-only: the archive-gate tests build a small real tree and need a manifest that names it; the
-# gate says so loudly when it is set, so a release run that inherited it cannot go unnoticed
-if os.environ.get("OBJECK_TEST_RUNTIME_DEPS"):
-    MANIFEST = os.environ["OBJECK_TEST_RUNTIME_DEPS"]
-    print("NOTE: using the test manifest " + MANIFEST + " (OBJECK_TEST_RUNTIME_DEPS), not core/release/runtime_deps.json")
-
 # Where install instructions live. Globs are expanded relative to the repo root.
 DOC_GLOBS = [
     "README.md",
@@ -281,25 +275,32 @@ def dynamic_section_problem(path):
         dyn = None
         loads = []
         for i in range(phnum):
-            p_type, _flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
+            p_type, _flags, p_offset, p_vaddr, _paddr, p_filesz, _memsz, _align = struct.unpack_from(
                 "<IIQQQQQQ", table, i * phentsize)
             if p_type == PT_DYNAMIC and dyn is None:
-                dyn = (p_offset, p_filesz)
+                dyn = (p_offset, p_filesz, p_vaddr)
             elif p_type == PT_LOAD:
-                loads.append((p_offset, p_filesz))
+                loads.append((p_offset, p_filesz, p_vaddr))
         if dyn is None:
             return "is an ELF file with no PT_DYNAMIC segment (not a loadable library)"
-        offset, filesz = dyn
+        offset, filesz, vaddr = dyn
         if filesz < 16 or offset + filesz > size:
             return "is a malformed ELF file (dynamic section outside the file)"
         # the loader maps PT_LOAD segments and reads the dynamic table from memory: a file with a
         # PT_DYNAMIC header and no loadable segment behind it maps nothing
         if not loads:
             return "is a malformed ELF file (no PT_LOAD segment: nothing for the loader to map)"
-        if any(off + fsz > size for off, fsz in loads):
+        if any(off + fsz > size for off, fsz, _va in loads):
             return "is a malformed ELF file (a PT_LOAD segment extends past the end of the file)"
-        if not any(off <= offset and offset + filesz <= off + fsz for off, fsz in loads):
+        if not any(off <= offset and offset + filesz <= off + fsz for off, fsz, _va in loads):
             return "is a malformed ELF file (the dynamic section is not inside any PT_LOAD segment)"
+        # the loader reads the table at its VIRTUAL address, not its file offset: one segment must hold
+        # it in both, with the same distance from the segment start in each
+        if not any(off <= offset and offset + filesz <= off + fsz
+                   and va <= vaddr and vaddr + filesz <= va + fsz
+                   and vaddr - va == offset - off for off, fsz, va in loads):
+            return ("is a malformed ELF file (PT_DYNAMIC's virtual address 0x%x is not inside the PT_LOAD segment "
+                    "that holds its file bytes, or sits at a different offset in it)" % vaddr)
         f.seek(offset)
         entries = f.read(filesz)
     flags_1 = 0
