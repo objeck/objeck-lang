@@ -1,10 +1,12 @@
 # EXPECT_COMPILE_ERROR: A bitwise operator ('and', 'or', 'xor', '<<', '>>') takes whole numbers
-# EXPECT_ERROR_COUNT: 5
+# EXPECT_ERROR_COUNT: 7
 #~
 A bitwise operator or a shift with a Float operand is refused by the compiler. `(m or 0) = 5.0`
 with a Float 'm' compiled, and the program was refused only when it was loaded ("Invalid bytecode:
 .. a float used as an integer or a reference"). One error for each of 'and', 'or', 'xor', '<<'
-and '>>'; a Float converted with '->As(Int)' is a whole number and is accepted.
+and '>>'; a Float converted with '->As(Int)' is a whole number and is accepted. What counts is the
+value the operand ends as: a chain that goes through '->As(Int)' and ends in a Float is refused,
+one that ends in '->As(Int)' is accepted.
 ~#
 class BadBitwiseFloatOperand {
 	function : Main(args : String[]) ~ Nil {
@@ -15,7 +17,10 @@ class BadBitwiseFloatOperand {
 		c := m xor 1;
 		d := m << 2;
 		e := n >> m;
+		g := m->As(Int)->ToString()->ToFloat() or 0;
+		h := 1 << n->As(Float);
 		ok := m->As(Int) or n;
-		"{$a} {$b} {$c} {$d} {$e} {$ok}"->PrintLine();
+		ok2 := m->ToString()->ToFloat()->As(Int) or n;
+		"{$a} {$b} {$c} {$d} {$e} {$g} {$h} {$ok} {$ok2}"->PrintLine();
 	}
 }

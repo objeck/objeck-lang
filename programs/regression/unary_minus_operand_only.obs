@@ -9,6 +9,11 @@ The fault dates from the change that first allowed a parenthesis after a unary '
 'not' did the same before any operand: `not a + 1` was not(a + 1), `not a - not b` was
 not(a - not b). Both now take the operand after them, with the calls made on it, and nothing more.
 
+A call on a NAME after a unary '-' was not part of the operand either, the other way round: it
+was made on the negated value, so `-x->Abs()` was (-x)->Abs(), 3 for x = 3, where `-(x)->Abs()`
+and `-F(x)->Abs()` are -3. The calls on the operand are made first, whatever the operand is. Only
+a '-' directly before a number is part of the number: `-3->Abs()` is 3.
+
 Checked for a parenthesised literal, name, sum, call and call chain, a field, an element and a
 cast, followed by each arithmetic and bitwise operator and by a comparison, for Int, Float, Byte
 and Char, in an assignment, '+=', a call argument, a condition, a loop condition, a branch of '?:',
@@ -55,6 +60,8 @@ class UnaryMinusOperandOnly {
 	method : Run() ~ Nil {
 		x := 3;
 		y := -4;
+		p := 1.5;
+		q := -0.25;
 		values := [7, -2, 9];
 
 		# the reported programs
@@ -117,6 +124,36 @@ class UnaryMinusOperandOnly {
 		v := -(x)->As(Int) + 1;
 		Check("cast on it", v->ToString(), "-2");
 
+		# a call on a name, a field or an element is part of the operand too
+		v := -x->Abs();
+		w := -y->Abs();
+		z := -(x)->Abs();
+		Check("call on a name", "{$v} {$w} {$z}", "-3 -4 -3");
+		v := -y->Abs() + 1;
+		Check("call on a name, then +", v->ToString(), "-3");
+		v := -y->Abs()->Max(9) * 2 + 1;
+		Check("call chain on a name", v->ToString(), "-17");
+		v := -@k->Max(9) + 1;
+		Check("call on a field", v->ToString(), "-8");
+		v := -values[1]->Abs() + 1;
+		Check("call on an element", v->ToString(), "-1");
+		v := -Id(y)->Abs() + 1;
+		Check("call on a call", v->ToString(), "-3");
+		v := 10 - -y->Abs();
+		Check("call on a name, after -", v->ToString(), "14");
+		ok := -y->Abs() < 0 & -y->Abs() + 4 = 0;
+		Check("call on a name, compared", ok->ToString(), "true");
+		v := not y->Abs() + 1;
+		Check("not, call on a name", v->ToString(), "-4");
+		# a '-' directly before a number is part of the number
+		v := -3->Abs();
+		w := -17->Abs() + 1;
+		Check("call on a negative literal", "{$v} {$w}", "3 18");
+		fok := -2.5->Abs() = 2.5 & -q->Abs() = -0.25;
+		Check("call on a negative float literal and on a float name", fok->ToString(), "true");
+		v := -q->As(Int) + -p->As(Int);
+		Check("cast of a name", v->ToString(), "-1");
+
 		# other operands
 		v := -(@k) + 1;
 		Check("field", v->ToString(), "-5");
@@ -170,8 +207,6 @@ class UnaryMinusOperandOnly {
 		Check("interpolation", text, "-2");
 
 		# Float
-		p := 1.5;
-		q := -0.25;
 		fok := -(p) + 2.0 = 0.5 & -(p) - 0.5 = -2.0 & -(p) * 2.0 + 1.0 = -2.0 & -(p) / 3.0 + 1.0 = 0.5;
 		Check("float operators", fok->ToString(), "true");
 		fok := -(p + q) + 1.0 = -0.25 & -(Half(p)) + 1.0 = 0.25 & -(q)->Abs() + 1.0 = 0.75 & -(1.5) + 2.0 = 0.5;

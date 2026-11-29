@@ -1099,17 +1099,19 @@ Int->ToByte(300)->PrintLine();                # 44
 
 ### Operator precedence
 
-Tightest first. Operators on one row have the same precedence and are taken left to right.
+Tightest first. How the operators of one row group is said in the row: it is not the same for every row.
 
-| Operators | |
+| Operators | How they group |
 |---|---|
-| `x->M()`, `a[i]`, `x->As(T)`, `(e)` | a call, a subscript, a cast, a parenthesis |
-| `-x`, `not x` | unary minus and bitwise not: the operand is the name, literal, call or parenthesis after the operator, with the calls made on it, and nothing more. `-(a) + b` is `(-a) + b`, `-(a)->Abs() + 1` is `-(|a|) + 1`, `not a + 1` is `(not a) + 1` |
-| `*`, `/`, `%`, `<<`, `>>`, `>>>`, `and`, `or`, `xor` | multiplication, division, remainder, the shifts and the bitwise operators share one level: `a + b and c` is `a + (b and c)`, `a and b * c` is `(a and b) * c` |
-| `+`, `-` | |
-| `=`, `<>`, `<`, `>`, `<=`, `>=` | |
-| `&`, `|` | logical and, logical or (one level; write parentheses to mix them) |
-| `? :`, `??` | |
+| `x->M()`, `a[i]`, `x->As(T)`, `(e)` | A call, a subscript, a cast, a parenthesis. Calls chain left to right. A subscript is written on a name or on a call's result (`a[i]`, `F()[i]`), not on a parenthesis: `(a)[1]` is not accepted. A `-` directly before a number is part of the number, so a call on it is a call on the negative number: `-3->Abs()` is 3 |
+| `-x`, `not x` | Unary minus and bitwise not. The operand is the name, call or parenthesis after the operator with the calls, subscript and cast made on it, and nothing more: `-x->Abs()` is `-(x->Abs())`, `-(a) + b` is `(-a) + b`, `-(a)->Abs() + 1` is `-(|a|) + 1`, `not a + 1` is `(not a) + 1` |
+| `*`, `/`, `%`, `<<`, `>>`, `>>>`, `and`, `or`, `xor` | One level, left to right. Multiplication, division, remainder, the shifts and the bitwise operators share it: `a + b and c` is `a + (b and c)`, `a and b * c` is `(a and b) * c` |
+| `+`, `-` | Left to right |
+| `=`, `<>`, `<`, `>`, `<=`, `>=` | One comparison; they do not chain. `a < b = true` is not accepted: write `(a < b) = true` |
+| `<>` before a comparison | Logical not of that one comparison: `<> a = b & c` is `(<>(a = b)) & c` |
+| `&`, `|` | Logical and, logical or: ONE level, grouped from the right. `a & b | c` is `a & (b | c)` and `a | b & c` is `a | (b & c)`; `&` does not bind tighter than <code>&#124;</code> as `&&` does in C, so `false & false | true` is false. The left operand is evaluated first and the rest only if it is needed. Write parentheses when the two are mixed |
+| `??` | Left to right: `a ?? b ?? c` is `(a ?? b) ?? c`. Its operands are `&`/<code>&#124;</code>-level expressions |
+| `? :` | The condition may hold a `??`; each branch is an `&`/<code>&#124;</code>-level expression, so a `??` or another `? :` in a branch is written in parentheses: `c ? 1 : (d ? 2 : 3)` |
 
 The bitwise operators and the shifts take whole numbers (Byte, Char, Int, an enum): a Float operand is a compile error, convert it with `->As(Int)`.
 
