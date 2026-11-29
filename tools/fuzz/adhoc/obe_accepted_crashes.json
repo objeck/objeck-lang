@@ -40,7 +40,7 @@
    "classes": [
     3
    ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 3b/3d: a cast applied to a number read through an object field or interface-typed parameter whose class the image does not record. (Signature re-derived with the Nil-receiver checks in: the fault is where it was, but the optimizer now leaves this function out of line and gdb names it; at ed24d1edb2 the same two mutants were reported under MemoryManager::GetClass.)",
+   "reason": "A -g build may show this fault as MemoryManager::GetClass < GetObjectID < ValidObjectCast < ObjInstCast (the validators inlined or not): the signature is the handler, ObjInstCast, either way (obe_campaign.py INLINED_HELPERS). Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 3b/3d: a cast applied to a number read through an object field or interface-typed parameter whose class the image does not record. (Signature re-derived with the Nil-receiver checks in: the fault is where it was, but the optimizer now leaves this function out of line and gdb names it; at ed24d1edb2 the same two mutants were reported under MemoryManager::GetClass.)",
    "witnesses": [
     "core_array_element_interface_return_2_25347",
     "core_generic_fbound_2_23821"
