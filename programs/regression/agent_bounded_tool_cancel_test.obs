@@ -202,17 +202,20 @@ class AgentBoundedToolCancelTest {
         tr := Last(result);
         when := before ? "before" : "after";
         status := tr <> Nil ? tr->GetStatus() : "none";
+        # what was observed can legitimately differ between runs (cancelled or timeout in the bounded mode), so it is
+        # not part of the output that the differential runner compares
+        "  {$names[i]} {$when}: {$status}"->ErrorLine();
         if(before) {
-          Check("{$names[i]}: a parent cancelled {$when} the deadline is not ok ({$status})", <>Same(status, "ok") & <>Same(status, "none"));
+          Check("{$names[i]}: a parent cancelled {$when} the deadline is not ok", <>Same(status, "ok") & <>Same(status, "none"));
           if(modes[i] = AgentTool->Mode->IN_THREAD) {
             Check("IN_THREAD: the call is cancelled", Same(status, "cancelled"));
           };
         }
         else if(modes[i] = AgentTool->Mode->IN_THREAD) {
-          Check("IN_THREAD: a parent cancelled {$when} the deadline leaves the deadline's way: ok ({$status})", Same(status, "ok"));
+          Check("IN_THREAD: a parent cancelled {$when} the deadline leaves the deadline's way: ok", Same(status, "ok"));
         }
         else {
-          Check("BOUNDED_THREAD: a parent cancelled {$when} the deadline is a timeout ({$status})", Same(status, "timeout"));
+          Check("BOUNDED_THREAD: a parent cancelled {$when} the deadline is a timeout", Same(status, "timeout"));
         };
       };
     };

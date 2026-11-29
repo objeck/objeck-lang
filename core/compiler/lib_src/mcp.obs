@@ -4432,7 +4432,10 @@ bundle API.MCP {
 		@return a function from the model's arguments to {"result": text} or {"error": text}
 		~#
 		function : Make(client : McpClient, name : String) ~ Func2Ref<JsonElement, JsonElement> {
-			return Func2Ref->New(\(input) => McpBridgeFunction->Invoke(client, name, input))<JsonElement, JsonElement>;
+			# a copy of the name: the String the caller passes can be the one its tool metadata exposes, and a caller
+			# that changes that String must not change what this function calls
+			fixed := String->New(name);
+			return Func2Ref->New(\(input) => McpBridgeFunction->Invoke(client, fixed, input))<JsonElement, JsonElement>;
 		}
 
 		#~
