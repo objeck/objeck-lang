@@ -181,7 +181,15 @@ run_step() {   # key label command...
 		record "$key" "FAIL (did not run: $skipped)"
 		rc=1
 	else
-		record "$key" "PASS (${secs}s)"
+		# A step may pass with checks it could not make (run_vm_flag_tests.py: "Uncovered: N",
+		# checks whose condition the system did not grant in any run allowed). That is still a
+		# pass, and it is said here, so the summary does not read like a run that made them.
+		local uncovered; uncovered=$(sed -n 's/^ *Uncovered: *\([0-9][0-9]*\) *$/\1/p' "$out" | tail -1)
+		if [ -n "$uncovered" ] && [ "$uncovered" != 0 ]; then
+			record "$key" "PASS (${secs}s, uncovered: $uncovered)"
+		else
+			record "$key" "PASS (${secs}s)"
+		fi
 	fi
 	rm -f "$out"
 	return $rc

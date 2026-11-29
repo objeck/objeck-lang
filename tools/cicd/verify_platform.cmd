@@ -290,6 +290,14 @@ if not errorlevel 1 (
     call :record %~1 "FAIL (reported skipping its tests)"
     exit /b 0
 )
+REM A step may pass with checks it could not make (run_vm_flag_tests.py: "Uncovered: N").
+REM Still a pass, and said in the summary so it does not read like a run that made them.
+set "UNCOVERED="
+for /f "tokens=2" %%u in ('%SYS32%\findstr.exe /r /c:"^ *Uncovered: *[0-9][0-9]* *$" "%STEP_OUT%"') do set "UNCOVERED=%%u"
+if defined UNCOVERED if not "%UNCOVERED%"=="0" (
+    call :record %~1 "PASS (uncovered: %UNCOVERED%)"
+    exit /b 0
+)
 call :record %~1 PASS
 exit /b 0
 
