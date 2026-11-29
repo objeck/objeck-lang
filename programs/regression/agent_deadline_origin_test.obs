@@ -71,10 +71,12 @@ class AgentDeadlineOriginTest {
   function : Main(args : String[]) ~ Nil {
     # the handler starts about 800 ms in; 1700 ms of sleep puts the cancel at about 2500 ms
     late := Status(1700, 100);
-    Check("a parent cancelled after the run's deadline, before the token's old one, keeps the deadline's way: ok ({$late})", late->Equals("ok"));
+    "  late: {$late}"->ErrorLine();
+    Check("a parent cancelled after the run's deadline, before the token's old one, keeps the deadline's way: ok", late->Equals("ok"));
     # 300 ms of sleep puts it at about 1100 ms, before both; the handler then runs on past the deadline
     early := Status(300, 1500);
-    Check("a parent cancelled before the deadline is a cancel ({$early})", early->Equals("cancelled"));
+    "  early: {$early}"->ErrorLine();
+    Check("a parent cancelled before the deadline is a cancel", early->Equals("cancelled"));
     if(@failures = 0) {
       "ALL PASSED"->PrintLine();
     }
