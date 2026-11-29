@@ -3789,7 +3789,17 @@ void ContextAnalyzer::AnalyzeExpression(Expression* expression, const int depth)
         Expression* left = static_cast<CalculatedExpression*>(expression)->GetLeft();
         AnalyzeExpression(left, depth + 1);
         if(left->GetEvalType()) {
-          Type* eval_type = left->GetEvalType();
+          // the operand's value: what the last call of its chain returns, and
+          // what a cast makes of that. `not f->As(Int)` with a Float 'f' and
+          // `not (f)->As(Int)->Abs()` were refused, judged by the type of 'f'.
+          Expression* value = left;
+          while(value->GetMethodCall()) {
+            value = value->GetMethodCall();
+          }
+          Type* eval_type = value->GetCastType() ? value->GetCastType() : value->GetEvalType();
+          if(!eval_type) {
+            eval_type = left->GetEvalType();
+          }
           switch(eval_type->GetType()) {
           case BYTE_TYPE:
           case CHAR_TYPE:
@@ -11152,14 +11162,52 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
     case SUB_EXPR:
     case MUL_EXPR:
     case DIV_EXPR:
+      if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
+        ProcessError(expression, L"Invalid mathematical operation");
+      }
+      break;
+
+    // The bitwise operators and the shifts take whole numbers, as '%' does. A
+    // Float operand was accepted here and the program refused when it was
+    // loaded ("Invalid bytecode: .. a float used as an integer or a
+    // reference"): `(m or 0) = 5.0` with a Float 'm' compiled.
     case SHL_EXPR:
     case SHR_EXPR:
     case BIT_AND_EXPR:
     case BIT_OR_EXPR:
-    case BIT_XOR_EXPR:
+    case BIT_XOR_EXPR: {
       if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
         ProcessError(expression, L"Invalid mathematical operation");
+        break;
       }
+
+      Expression* operands[2] = { left, right };
+      for(int i = 0; i < 2; ++i) {
+        Expression* operand = operands[i];
+        Type* expr_type = GetExpressionType(operand, depth + 1);
+        if(!expr_type || expr_type->GetType() != FLOAT_TYPE || !operand->GetEvalType()) {
+          continue;
+        }
+
+        bool is_whole = false;
+        if(operand->GetCastType()) {
+          switch(operand->GetCastType()->GetType()) {
+          case BYTE_TYPE:
+          case INT_TYPE:
+          case CHAR_TYPE:
+            is_whole = true;
+            break;
+
+          default:
+            break;
+          }
+        }
+        if(!is_whole) {
+          ProcessError(expression, L"Expected Byte, Char, Int or Enum class type\n\tA bitwise operator ('and', 'or', 'xor', '<<', '>>') takes whole numbers: convert a Float with '->As(Int)'");
+          break;
+        }
+      }
+    }
       break;
 
     default:

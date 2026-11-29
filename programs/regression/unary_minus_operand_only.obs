@@ -1,0 +1,217 @@
+#~
+A unary '-' before a parenthesis negates the parenthesis, not what follows it.
+
+`-(2) + x` with x at 3 printed -5: the operand of the '-' was read as a whole term, so every '*',
+'/', '%', '+' and '-' after the parenthesis went inside the negation. `-(2) + x` was -(2 + x),
+`-(x) * 2 + 1` was -(x * 2 + 1), `-(x) - 1` was -(x - 1), `-(x)->Abs() + 1` was -(|x| + 1), and a
+comparison after it compared the wrong number. `-x + 1`, `-F() + 1` and `(-(x)) + 1` were right.
+The fault dates from the change that first allowed a parenthesis after a unary '-' (v2026.10.1).
+'not' did the same before any operand: `not a + 1` was not(a + 1), `not a - not b` was
+not(a - not b). Both now take the operand after them, with the calls made on it, and nothing more.
+
+Checked for a parenthesised literal, name, sum, call and call chain, a field, an element and a
+cast, followed by each arithmetic and bitwise operator and by a comparison, for Int, Float, Byte
+and Char, in an assignment, '+=', a call argument, a condition, a loop condition, a branch of '?:',
+a 'match' subject, a subscript and a 'return'. Each value is worked out by hand from the rule; the
+generated check_unary_precedence.py covers the combinations. Exits 1 on a mismatch.
+~#
+class UnaryMinusOperandOnly {
+	@fails : Int;
+	@k : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		test := UnaryMinusOperandOnly->New();
+		test->Run();
+	}
+
+	New() {
+		@fails := 0;
+		@k := 6;
+	}
+
+	method : Check(name : String, got : String, want : String) ~ Nil {
+		if(got->Equals(want) = false) {
+			@fails += 1;
+			"FAIL {$name}: '{$got}' (expected '{$want}')"->PrintLine();
+		};
+	}
+
+	function : One() ~ Int {
+		return 1;
+	}
+
+	function : Id(n : Int) ~ Int {
+		return n;
+	}
+
+	function : Half(n : Float) ~ Float {
+		return n / 2.0;
+	}
+
+	method : Returned(x : Int) ~ Int {
+		return -(x) + 10;
+	}
+
+	method : Run() ~ Nil {
+		x := 3;
+		y := -4;
+		values := [7, -2, 9];
+
+		# the reported programs
+		a := -(2 * One()) + x;
+		b := -(2) + x;
+		c := -(One()) + x;
+		d := -(2 * One()) + "ab"->Size();
+		e := -(2 * One()) + 3;
+		f := -(2 * One()) + x->ToString()->Size();
+		g := -(2 * One()) + "ab"->Size() + 1;
+		Check("reported", "{$a} {$b} {$c} {$d} {$e} {$f} {$g}", "1 1 2 0 1 -1 1");
+
+		# each operator after the parenthesis
+		v := -(x) + 1;
+		Check("+", v->ToString(), "-2");
+		v := -(x) - 1;
+		Check("-", v->ToString(), "-4");
+		v := -(x) * 2;
+		Check("*", v->ToString(), "-6");
+		v := -(x) * 2 + 1;
+		Check("* then +", v->ToString(), "-5");
+		v := -(x) / 2 + 5;
+		Check("/ then +", v->ToString(), "4");
+		v := -(x) % 2 + 5;
+		Check("% then +", v->ToString(), "4");
+		v := -(x) << 2 + 1;
+		Check("<< then +", v->ToString(), "-11");
+		v := -(x + 13) >> 2 - 1;
+		Check(">> then -", v->ToString(), "-5");
+		v := -(x) and 6 + 1;
+		Check("and then +", v->ToString(), "5");
+		v := -(x) or 2 + 1;
+		Check("or then +", v->ToString(), "0");
+		v := -(x) xor 1 + 1;
+		Check("xor then +", v->ToString(), "-3");
+
+		# the same value written three ways
+		v := -(x + 1) + y * 2 - 1;
+		w := (-(x + 1)) + y * 2 - 1;
+		z := 0 - (x + 1) + y * 2 - 1;
+		Check("three ways", "{$v} {$w} {$z}", "-13 -13 -13");
+
+		# on either side of an operator, and twice
+		v := 10 - -(x) + 1;
+		Check("after -", v->ToString(), "14");
+		v := 2 * -(x) + 1;
+		Check("after *", v->ToString(), "-5");
+		v := -(x) + -(y) + 1;
+		Check("twice", v->ToString(), "2");
+		v := -(-(x)) + 1;
+		Check("nested", v->ToString(), "4");
+		v := -(-(x) + 1) + 1;
+		Check("nested, operators inside and out", v->ToString(), "3");
+
+		# a call on the parenthesis is part of the operand
+		v := -(y)->Abs() + 1;
+		Check("call on it", v->ToString(), "-3");
+		v := -(x - 10)->Abs()->Max(2) * 2 + 1;
+		Check("call chain on it", v->ToString(), "-13");
+		v := -(x)->As(Int) + 1;
+		Check("cast on it", v->ToString(), "-2");
+
+		# other operands
+		v := -(@k) + 1;
+		Check("field", v->ToString(), "-5");
+		v := -(values[1]) + 1;
+		Check("element", v->ToString(), "3");
+		v := -(Id(x)) * 2 + 1;
+		Check("call", v->ToString(), "-5");
+		v := -(-5) + 1;
+		Check("negative literal", v->ToString(), "6");
+		v := -x + 1;
+		w := -Id(x) + 1;
+		z := -@k + 1;
+		Check("without a parenthesis, as before", "{$v} {$w} {$z}", "-2 -2 -5");
+
+		# comparisons and logic
+		ok := -(x) + 1 = -2;
+		Check("=", ok->ToString(), "true");
+		ok := -(x) + 5 > 0;
+		Check(">", ok->ToString(), "true");
+		ok := -(x) < 0 & -(x) + 4 > 0;
+		Check("&", ok->ToString(), "true");
+		ok := -(x) + 3 <> 0 | -(y) - 4 <> 0;
+		Check("|", ok->ToString(), "false");
+
+		# where an expression is written
+		v := 100;
+		v += -(x) + 1;
+		Check("+=", v->ToString(), "98");
+		v := Id(-(x) + 1) + Id(-(x) * 2);
+		Check("arguments", v->ToString(), "-8");
+		out := "";
+		if(-(x) + 4 = 1) {
+			out := "if";
+		};
+		Check("condition", out, "if");
+		n := 0;
+		while(-(n) + 3 > 0) {
+			n += 1;
+		};
+		Check("loop condition", n->ToString(), "3");
+		v := x > 0 ? -(x) + 1 : -(x) - 1;
+		Check("branch", v->ToString(), "-2");
+		v := x < 0 ? -(x) + 1 : -(x) - 1;
+		Check("other branch", v->ToString(), "-4");
+		word := match -(x) + 4 { 1 => "one", other => "other" };
+		Check("match subject", word, "one");
+		v := values[-(x) + 4];
+		Check("subscript", v->ToString(), "-2");
+		Check("return", Returned(x)->ToString(), "7");
+		text := "{$-(x) + 1}";
+		Check("interpolation", text, "-2");
+
+		# Float
+		p := 1.5;
+		q := -0.25;
+		fok := -(p) + 2.0 = 0.5 & -(p) - 0.5 = -2.0 & -(p) * 2.0 + 1.0 = -2.0 & -(p) / 3.0 + 1.0 = 0.5;
+		Check("float operators", fok->ToString(), "true");
+		fok := -(p + q) + 1.0 = -0.25 & -(Half(p)) + 1.0 = 0.25 & -(q)->Abs() + 1.0 = 0.75 & -(1.5) + 2.0 = 0.5;
+		Check("float operands", fok->ToString(), "true");
+		fok := -(p) + 2.0 > 0.0 & 2.0 * -(p) + 1.0 = -2.0;
+		Check("float comparison", fok->ToString(), "true");
+
+		# Byte and Char: the arithmetic is Int-wide
+		small : Byte := 5;
+		v := -(small) + x;
+		Check("byte", v->ToString(), "-2");
+		v := -(small) * 2 + 1;
+		Check("byte, * then +", v->ToString(), "-9");
+		letter := 'a';
+		v := -(letter->As(Int)) + 100;
+		Check("char", v->ToString(), "3");
+
+		# 'not' takes its operand and nothing more
+		v := not x + 1;
+		Check("not, then +", v->ToString(), "-3");
+		v := not (x) * 2;
+		Check("not, then *", v->ToString(), "-8");
+		v := not x - not y;
+		Check("not, twice", v->ToString(), "-7");
+		v := not (x + 1) + 1;
+		Check("not of a sum", v->ToString(), "-4");
+		v := not (y)->Abs() + 1;
+		Check("not, a call on it", v->ToString(), "-4");
+		v := 8 and not x + 8;
+		Check("and not", v->ToString(), "16");
+		real := 2.0;
+		v := not real->As(Int) + 1;
+		Check("not of a cast", v->ToString(), "-2");
+		v := -(not x) + not (-(x));
+		Check("not and -", v->ToString(), "6");
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} unary operator(s) took more than their operand"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a unary '-' or 'not' takes the operand after it and nothing more"->PrintLine();
+	}
+}

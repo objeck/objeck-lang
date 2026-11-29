@@ -1097,6 +1097,22 @@ Int->ToByte(300)->PrintLine();                # 44
 (b - 1 = -1)->PrintLine();                    # true: the arithmetic is Int-wide
 ```
 
+### Operator precedence
+
+Tightest first. Operators on one row have the same precedence and are taken left to right.
+
+| Operators | |
+|---|---|
+| `x->M()`, `a[i]`, `x->As(T)`, `(e)` | a call, a subscript, a cast, a parenthesis |
+| `-x`, `not x` | unary minus and bitwise not: the operand is the name, literal, call or parenthesis after the operator, with the calls made on it, and nothing more. `-(a) + b` is `(-a) + b`, `-(a)->Abs() + 1` is `-(|a|) + 1`, `not a + 1` is `(not a) + 1` |
+| `*`, `/`, `%`, `<<`, `>>`, `>>>`, `and`, `or`, `xor` | multiplication, division, remainder, the shifts and the bitwise operators share one level: `a + b and c` is `a + (b and c)`, `a and b * c` is `(a and b) * c` |
+| `+`, `-` | |
+| `=`, `<>`, `<`, `>`, `<=`, `>=` | |
+| `&`, `|` | logical and, logical or (one level; write parentheses to mix them) |
+| `? :`, `??` | |
+
+The bitwise operators and the shifts take whole numbers (Byte, Char, Int, an enum): a Float operand is a compile error, convert it with `->As(Int)`.
+
 ### Increment and decrement
 
 `++i` and `--i` change the variable before it is read. `i++` and `i--` are read first: the expression gets the value from before the change, and the change is made later. When "later" is depends on where the `i++` is written:
