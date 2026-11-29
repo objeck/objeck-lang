@@ -21,29 +21,38 @@ SMOKE = os.path.join(HERE, "..", "packaging", "test_portable_linux.sh")
 CORE = ("obc", "obr", "obd", "obi", "obu", "obb")
 
 
-def find_bash():
-    """A bash that can run the script by its Windows path. On Windows, System32\\bash.exe (and
-    the WindowsApps alias) is WSL's launcher: it gets "C:\\Users\\..." with the backslashes eaten,
+def usable_bash(candidate, isfile=os.path.isfile):
+    """A candidate bash that exists and is not WSL's launcher (System32 or the WindowsApps alias): the
+    SAME test for every candidate, GIT_BASH included, so an environment variable cannot select the
+    launcher this function exists to exclude."""
+    if not candidate or not isfile(candidate):
+        return False
+    low = candidate.lower().replace("/", chr(92))
+    return not any(part in low for part in (chr(92) + "system32" + chr(92), chr(92) + "windowsapps" + chr(92)))
+
+
+def find_bash(environ=None, nt=None, which=shutil.which, isfile=os.path.isfile):
+    """A bash that can run the script by its Windows path. On Windows, System32 bash.exe (and
+    the WindowsApps alias) is WSL's launcher: it gets a Windows path with the backslashes eaten,
     finds no such script, and every test here fails (failures=7, errors=1). PowerShell's PATH puts
-    System32 before Git's usr\\bin, so local_ci.py run from PowerShell picked it and run from Git
+    System32 before Git's usr bin, so local_ci.py run from PowerShell picked it and run from Git
     Bash did not, which looked like a flake. Prefer Git Bash; never take the WSL launcher."""
-    if os.name != "nt":
-        return shutil.which("bash")
-    git = shutil.which("git")
-    candidates = [os.environ.get("GIT_BASH")]
+    environ = os.environ if environ is None else environ
+    if not (os.name == "nt" if nt is None else nt):
+        return which("bash")
+    git = which("git")
+    candidates = [environ.get("GIT_BASH")]
     if git:
-        # <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+        # <Git>/cmd/git.exe or <Git>/bin/git.exe or <Git>/mingw64/bin/git.exe
         two_up = os.path.dirname(os.path.dirname(git))
         for root in (two_up, os.path.dirname(two_up)):
             candidates += [os.path.join(root, "bin", "bash.exe"), os.path.join(root, "usr", "bin", "bash.exe")]
     candidates += [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]
     for candidate in candidates:
-        if candidate and os.path.isfile(candidate):
+        if usable_bash(candidate, isfile):
             return candidate
-    found = shutil.which("bash")
-    if found and not any(part in found.lower() for part in ("\\system32\\", "\\windowsapps\\")):
-        return found
-    return None
+    found = which("bash")
+    return found if usable_bash(found, isfile) else None
 
 
 BASH = find_bash()
@@ -68,6 +77,34 @@ def run(*args):
     r = subprocess.run([BASH, SCRIPT] + list(args), capture_output=True, text=True, env=env)
     return r.returncode, r.stdout + r.stderr
 
+
+
+class FindBash(unittest.TestCase):
+    """GIT_BASH used to be accepted before the WSL-launcher rejection that only the PATH fallback applied (FINAL-9)."""
+    SYS32 = r"C:\Windows\System32\bash.exe"
+    APPS = r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\bash.exe"
+    GIT = r"C:\Program Files\Git\bin\bash.exe"
+
+    def pick(self, git_bash, existing, path_bash=None):
+        return find_bash(environ={"GIT_BASH": git_bash} if git_bash else {}, nt=True,
+                         which=lambda name: {"git": None, "bash": path_bash}.get(name),
+                         isfile=lambda p: p in existing)
+
+    def test_the_wsl_launcher_is_refused_even_through_git_bash(self):
+        self.assertIsNone(self.pick(self.SYS32, {self.SYS32}))
+        self.assertIsNone(self.pick(self.APPS, {self.APPS}))
+        self.assertIsNone(self.pick(self.SYS32.lower().replace(chr(92), "/"), {self.SYS32.lower().replace(chr(92), "/")}))
+
+    def test_a_real_git_bash_in_the_variable_is_taken(self):
+        self.assertEqual(self.pick(self.GIT, {self.GIT, self.SYS32}), self.GIT)
+
+    def test_the_launcher_in_the_variable_does_not_hide_a_good_candidate(self):
+        # GIT_BASH names the launcher; the standard Git for Windows location is used instead
+        self.assertEqual(self.pick(self.SYS32, {self.SYS32, self.GIT}), self.GIT)
+
+    def test_the_path_fallback_refuses_the_launcher_too(self):
+        self.assertIsNone(self.pick(None, {self.SYS32}, path_bash=self.SYS32))
+        self.assertEqual(self.pick(None, {"D:/tools/bash.exe"}, path_bash="D:/tools/bash.exe"), "D:/tools/bash.exe")
 
 @unittest.skipIf(BASH is None, "needs bash")
 class CheckPortableArchive(unittest.TestCase):
@@ -179,6 +216,28 @@ def patch_dynamic_vaddr(data, delta):
     raise AssertionError("no PT_DYNAMIC to patch")
 
 
+def patch_load_vaddr(data, delta, which="first_non_dynamic"):
+    """A copy of an ELF64 file with p_vaddr of one PT_LOAD moved by delta, nothing else changed: the first
+    PT_LOAD that does NOT hold the dynamic table (so the table checks still pass), or the one that does."""
+    import struct
+    out = bytearray(data)
+    phoff, = struct.unpack_from("<Q", out, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", out, 0x36)
+    heads = [phoff + i * phentsize for i in range(phnum)]
+    dyn_off = next(struct.unpack_from("<Q", out, h + 8)[0] for h in heads if struct.unpack_from("<I", out, h)[0] == 2)
+    for h in heads:
+        if struct.unpack_from("<I", out, h)[0] != 1:
+            continue
+        off, = struct.unpack_from("<Q", out, h + 8)
+        fsz, = struct.unpack_from("<Q", out, h + 32)
+        holds = off <= dyn_off < off + fsz
+        if holds == (which == "dynamic"):
+            va, = struct.unpack_from("<Q", out, h + 16)
+            struct.pack_into("<Q", out, h + 16, va + delta)
+            return bytes(out)
+    raise AssertionError("no matching PT_LOAD to patch")
+
+
 def gcc_build(tmp, name, source, *flags):
     """A real artifact from the host compiler, or None when there is none."""
     gcc = shutil.which("gcc") or shutil.which("cc")
@@ -243,6 +302,7 @@ class NativeLibraryControl(unittest.TestCase):
         past[64 + 32:64 + 40] = struct.pack("<Q", 10 ** 6)
         self.assertIn("extends past the end", p(self.put("past.so", bytes(past)), "x64"))
         self.assertIn("virtual address", p(self.put("vaddr.so", patch_dynamic_vaddr(elf_dyn(), 0x10000000)), "x64"))
+        self.assertIn("not congruent", p(self.put("incong.so", patch_load_vaddr(elf_dyn(), 1, "dynamic")), "x64"))
         whole = elf_dyn()
         self.assertIn("malformed", p(self.put("cut.so", whole[:130]), "x64"))
         self.assertIn("truncated", p(self.put("tiny.so", whole[:40]), "x64"))
@@ -269,6 +329,19 @@ class NativeLibraryControl(unittest.TestCase):
             bent = self.put("bent.so", patch_dynamic_vaddr(data, delta))
             self.assertIn("virtual address", p(bent, arch), label)
         self.assertIsNone(p(self.put("same.so", patch_dynamic_vaddr(data, 0)), arch))   # the patcher itself is neutral
+        # FINAL-4: a load segment that does NOT hold the dynamic table, its virtual address off by ONE byte:
+        # the table checks pass, the loader refuses it (p_vaddr and p_offset incongruent modulo the page size)
+        one = self.put("onebyte.so", patch_load_vaddr(data, 1))
+        self.assertIn("not congruent", p(one, arch))
+        self.assertIsNone(p(self.put("neutral.so", patch_load_vaddr(data, 0)), arch))
+        self.assertIsNone(p(self.put("pageshift.so", patch_load_vaddr(data, 0x1000)), arch))   # page-congruent: loadable
+        # a 64 KiB-page library (aarch64 builds) is accepted; a shift of less than its page is not
+        big = gcc_build(self.tmp.name, "libbig.so", "int f(void){return 1;}"+chr(10), "-shared", "-fPIC", "-Wl,-z,max-page-size=65536")
+        if big:
+            with open(big, "rb") as f:
+                bigdata = f.read()
+            self.assertIsNone(p(big, arch))
+            self.assertIn("not congruent", p(self.put("big1.so", patch_load_vaddr(bigdata, 0x1000)), arch))
 
     @unittest.skipIf(BASH is None, "needs bash")
     def test_archive_with_a_text_native_fails_naming_it(self):
