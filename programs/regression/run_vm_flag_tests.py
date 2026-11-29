@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
 r"""VM command-line flag tests for obr.
+ 47. A poll of an accepted TLS connection does not make its handshake. An
+    accepted connection handshakes in its first read or write; Select(false),
+    which reads the session to see what a read would return, did it instead,
+    and so sent the server's flight from inside a poll, in a send that waits
+    when the client is not reading. tls_select_before_handshake.obs accepts a
+    connection and polls it twenty times while this script, the client, has
+    sent a ClientHello and reads nothing; afterwards the client must find
+    that the server sent it nothing (it used to find the server's flight), and
+    no poll may have taken half a second.
 
 Usage: python run_vm_flag_tests.py <bin_dir>
 
@@ -1470,6 +1479,7 @@ def main():
     check_tls_select_records(obc, obr, env, bin_dir)
     check_select_line_end(obc, obr, env, bin_dir)
     check_select_reader_race(obc, obr, env, bin_dir)
+    check_tls_select_before_handshake(obc, obr, env, bin_dir)
     check_virtual_table_memory(obc, obr, env, bin_dir)
 
     check_compiler_fatal(obc, obr, env, bin_dir)
@@ -3131,6 +3141,75 @@ def check_tls_select_records(obc, obr, env, bin_dir):
                     check(f"TLS Select {jit}, {scenario}: ready exactly when a read would return",
                           rc == 0 and f"PASS: tls_select_records {scenario}".encode() in out and served == ["ok"],
                           f"rc={rc} server={served} out={out[-400:]!r} err={err[-300:]!r}")
+
+
+def check_tls_select_before_handshake(obc, obr, env, bin_dir):
+    # ---- 47. a poll of an accepted TLS connection does not make its handshake ----------
+    import socket
+    import ssl
+    import time
+    src = os.path.join(SCRIPT_DIR, "tls_select_before_handshake.obs")
+    dest = os.path.join(SCRIPT_DIR, "tls_select_before_handshake.obe")
+    rc, out, err = run([obc, "-src", src, "-lib", "cipher,collect,xml,json,net", "-dest", dest], env=env, cwd=bin_dir)
+    check("tls_select_before_handshake compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
+    if rc != 0:
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        made = make_loopback_tls_cert(scratch)
+        if not made:
+            print("  [SKIP] TLS Select before the handshake: no openssl command to make a certificate")
+            return
+        cert, key = made
+        for jit in ("--jit=off", "--jit=1"):
+            with tempfile.TemporaryDirectory() as signal_dir:
+                server = subprocess.Popen([obr, jit, dest, cert, key, signal_dir], cwd=SCRIPT_DIR, env=env,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                received = None
+                try:
+                    port_file = os.path.join(signal_dir, "port")
+                    deadline = time.time() + 30
+                    while not os.path.exists(port_file) and time.time() < deadline and server.poll() is None:
+                        time.sleep(0.02)
+                    time.sleep(0.05)
+                    with open(port_file) as fh:
+                        port = int(fh.read().strip())
+                    conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+                    # a ClientHello, and then this client reads nothing while the server polls
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
+                    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+                    tls = context.wrap_bio(incoming, outgoing, server_hostname="localhost")
+                    try:
+                        tls.do_handshake()
+                    except ssl.SSLWantReadError:
+                        pass
+                    conn.sendall(outgoing.read())
+                    polled = os.path.join(signal_dir, "polled")
+                    deadline = time.time() + 30
+                    while not os.path.exists(polled) and time.time() < deadline and server.poll() is None:
+                        time.sleep(0.02)
+                    # what the server sent while it only polled
+                    conn.settimeout(0.5)
+                    try:
+                        received = conn.recv(65536)
+                    except (socket.timeout, TimeoutError):
+                        received = b""
+                    with open(os.path.join(signal_dir, "done"), "w") as fh:
+                        fh.write("done\n")
+                    out, err = server.communicate(timeout=30)
+                    conn.close()
+                except Exception as error:
+                    server.kill()
+                    out, err = server.communicate()
+                    received = None
+                    err += repr(error).encode()
+                check(f"TLS Select {jit}: twenty polls before the handshake return at once",
+                      server.returncode == 0 and b"PASS: tls_select_before_handshake polled" in out,
+                      f"rc={server.returncode} out={out[-200:]!r} err={err[-300:]!r}")
+                check(f"TLS Select {jit}: and send the client nothing: the handshake is the first read's "
+                      f"({'no answer' if received is None else len(received)} bytes arrived)",
+                      received == b"", f"received={None if received is None else received[:16]!r}")
 
 
 def check_compiler_fatal(obc, obr, env, bin_dir):

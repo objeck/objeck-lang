@@ -1,0 +1,78 @@
+#~
+# Select(false) on an accepted TLS connection does not make the handshake
+#
+# An accepted TLS connection makes its handshake in its first read or write. Select(false) asks
+# the session what a read would return (tls_select_records.obs), and it asked by reading the
+# session without waiting for the peer. Before the handshake that read IS the handshake: a poll
+# sent the server's flight to the client, and a send is not something a poll's read was told
+# not to wait in. A client that sent its ClientHello and then did not read could hold a poll for
+# as long as the flight did not fit in the send buffer.
+#
+# Select now leaves a session whose handshake is not over alone and asks the socket, as it did
+# before it learned to ask the session; and when it does read a session, a send that the socket
+# will not take at once makes it answer "not ready" instead of waiting.
+#
+# This is the server of run_vm_flag_tests.py section 47. It accepts one connection and polls it
+# twenty times; the client, in the test script, has sent a ClientHello and reads nothing until the
+# polls are over, and then looks at what the server sent it meanwhile: nothing, where it used to
+# be the whole server flight. Arguments: certificate, key, and a directory in which this program
+# leaves "port" and "polled" and waits for "done". Without arguments (the regression suite)
+# there is no such client and nothing is checked.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+class TlsSelectBeforeHandshake {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			# as tls_select_read.obs: the checks are run_vm_flag_tests.py's, which is the peer
+			"PASS: tls_select_before_handshake"->PrintLine();
+			return;
+		};
+		dir := args[2];
+
+		server := TCPSecureSocketServer->New(args[0], args[1], "", "127.0.0.1", 0);
+		if(<>server->Listen()) {
+			"FAIL: the TLS server does not listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := FileWriter->New("{$dir}/port");
+		port->WriteString("{$(server->GetPort())}\n");
+		port->Close();
+
+		client := server->Accept();
+		if(client = Nil) {
+			"FAIL: no connection was accepted"->PrintLine();
+			Runtime->Exit(1);
+		};
+		# the ClientHello is on its way or here; the polls are made either way
+		Thread->Sleep(300);
+		slowest := 0;
+		for(i := 0; i < 20; i += 1;) {
+			watch := System.Time.Timer->New(true);
+			client->Select(false);
+			took := (watch->GetElapsedTime() * 1000.0)->As(Int);
+			if(took > slowest) {
+				slowest := took;
+			};
+			Thread->Sleep(20);
+		};
+		"the slowest of 20 polls took {$slowest} ms"->ErrorLine();
+		polled := FileWriter->New("{$dir}/polled");
+		polled->WriteString("polled\n");
+		polled->Close();
+
+		for(waited := 0; <>File->Exists("{$dir}/done") & waited < 10000; waited += 10;) {
+			Thread->Sleep(10);
+		};
+		client->Close();
+		server->Close();
+
+		if(slowest >= 500) {
+			"FAIL: a poll waited"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: tls_select_before_handshake polled"->PrintLine();
+	}
+}
