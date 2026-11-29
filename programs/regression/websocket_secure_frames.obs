@@ -595,19 +595,6 @@ class SecureScriptedServer {
 	}
 }
 
-# writes a large message on the connection, after a pause, so that the connection's send buffer fills
-class FillerThread from System.Concurrency.Thread {
-	New() {
-		Parent();
-	}
-
-	method : public : Run(arg : System.Base) ~ Nil {
-		System.Concurrency.Thread->Sleep(300);
-		big := Byte->New[67108864];
-		arg->As(SecureWebSocket)->WriteSocket(big);
-	}
-}
-
 class SecureServerThread from Thread {
 	New() {
 		Parent();
@@ -1006,50 +993,9 @@ class WebSocketSecureFramesTest {
 		};
 	}
 
-	# A peer that never reads: the write of a reply in the wait gets what is left of the time, not the whole
-	# timeout again, and a write that does not complete ends the wait
-	function : PingBackpressure() ~ Nil {
-		# the peer's own Ping arrives at 850 ms of a 1 s wait, while the send buffer is full
-		ws := Open("/backpressure");
-		if(<>ws->Connect()) {
-			Fail("/backpressure: the handshake was refused");
-			return;
-		};
-		ws->SetPingTimeout(1000);
-		filler := FillerThread->New();
-		filler->Execute(ws);
-		timer := System.Time.Timer->New(true);
-		if(ws->PingSocket()) {
-			Fail("/backpressure: PingSocket reported a Pong the server never sent");
-		};
-		seconds := timer->GetElapsedTime();
-		if(seconds > 1.5) {
-			Fail("/backpressure: PingSocket took {$seconds} s with a 1 s timeout while the reply write was blocked");
-		};
-		ws->CloseSocket();
-		filler->Join();
-
-		# the send buffer is already full when the Ping is written: prompt false
-		ws := Open("/stalled");
-		if(<>ws->Connect()) {
-			Fail("/stalled: the handshake was refused");
-			return;
-		};
-		ws->SetPingTimeout(600);
-		filler := FillerThread->New();
-		filler->Execute(ws);
-		System.Concurrency.Thread->Sleep(1200);
-		timer := System.Time.Timer->New(true);
-		if(ws->PingSocket()) {
-			Fail("/stalled: PingSocket reported a Pong the server never sent");
-		};
-		seconds := timer->GetElapsedTime();
-		if(seconds > 1.5) {
-			Fail("/stalled: PingSocket took {$seconds} s with a 600 ms timeout and a full send buffer");
-		};
-		ws->CloseSocket();
-		filler->Join();
-	}
+	# The backpressure cases of websocket_handshake (a peer that never reads, a reply write in the wait) are not here:
+	# they fill the send buffer from a second thread, and two threads writing one TLS session is not supported (the VM
+	# has no write lock on a TLS session; ThreadSanitizer reports it). The write bounds are the same code for both transports.
 
 	# PingSocket called over and over without a read keeps only so much: at the frame limit the next call
 	# fails the connection (1009), and everything kept is read in order first
@@ -1263,7 +1209,6 @@ class WebSocketSecureFramesTest {
 		PingTimeouts();
 		PingGuards();
 		PingBounds();
-		PingBackpressure();
 		PingQueueLimits();
 
 		# a correct server still connects after all of the above, and the server stops

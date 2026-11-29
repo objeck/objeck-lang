@@ -424,6 +424,8 @@ Two things an independent review of the release candidate asked about are as the
 
 ### Tests
 
+- **`websocket_secure_frames` no longer writes one TLS session from two threads**: its backpressure cases filled the send buffer from a second thread while `PingSocket()` wrote on the same session, which ThreadSanitizer reports (a TLS session has no write lock). The cases stay in `websocket_handshake` (plain TCP).
+
 - `agent_deadline_clock_test` no longer fails about 1 run in 15 under `OBJECK_JIT_PATCH_VERIFY=1` with `OBJECK_JIT_THRESHOLD=1` ("a 400 ms deadline, polled 241042 times: the token answered true after 399 ms"). The product was right: a token's deadline is a point on the steady clock taken when `SetDeadlineMs` runs, and it never answered before it. The test started its stopwatch after arming the deadline, so a millisecond spent between the two (a JIT compile, a patch check) made an on-time token read 1 ms early. The stopwatch now starts first; the assertion (not before the deadline, less than 60 ms after) is unchanged.
 - New regression test `postfix_update_conditional_statement_end` (an update in a branch of `?:`, a default of `??` or a second operand of `&` or `|` is made at the end of the statement and only on the path that evaluated it: the assignment's own target, what a callee and the rest of the statement read, `return`, conditions, loops, nesting, `Float` and element targets, and a method with more such statements than a frame has locals).
 - New regression test `nil_safe_call_argument_postfix` (`r?->Take(@i++)` against `r->Take(@i++)` for a field, a static field and an array element the callee reads, two arguments, a chain, a `Nil` receiver, and an error raised by the call and by a later argument).
