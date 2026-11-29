@@ -363,6 +363,21 @@ def seed_list_hash(seeds):
     return h.hexdigest()
 
 
+# Class-table validators the compiler may or may not inline into the interpreter handler that calls them
+# (a -g build at one commit showed ObjInstCast as the top frame, at the next GetClass < GetObjectID <
+# ValidObjectCast < ObjInstCast). They are not the site of a fault: the handler is. Only these three are
+# skipped, only while they lead the unwind, so a fault in any other function keeps its own name.
+INLINED_HELPERS = ("MemoryManager::GetClass", "MemoryManager::GetObjectID", "MemoryManager::ValidObjectCast")
+
+
+def site_frame(frames):
+    """The faulting function: the first frame that is not a leading inlinable validator helper."""
+    for f in frames:
+        if f not in INLINED_HELPERS:
+            return f
+    return frames[0]
+
+
 def crash_signature(record):
     """What a crash is, apart from which mutant made it: the function that faulted.
 
@@ -380,7 +395,7 @@ def crash_signature(record):
         return None
     if got[0] in ("??", "(no frames)", "(gdb timeout)"):
         return "(jit code)" if got[0] == "??" else None
-    return got[0]
+    return site_frame(got)
 
 
 def load_accepted(path):

@@ -53,6 +53,34 @@ class Signature(unittest.TestCase):
         r = rec("a_2_1", "x", {"default": CRASH, "off": CRASH, "jit1": CRASH}, {"off": ["Runtime::LoadClsInstIntVar", "Execute"]})
         self.assertEqual(camp.crash_signature(r), "Runtime::LoadClsInstIntVar")
 
+    HELPERS = ["MemoryManager::GetClass", "MemoryManager::GetObjectID", "MemoryManager::ValidObjectCast"]
+    HANDLER = ["Runtime::StackInterpreter::ObjInstCast", "Handle_OBJ_INST_CAST", "Runtime::StackInterpreter::Execute"]
+
+    def sig(self, frames):
+        r = rec("a_2_1", "x", {"default": CRASH, "off": CRASH, "jit1": CRASH}, {"off": frames})
+        return camp.crash_signature(r)
+
+    def test_inlined_class_table_validators_do_not_change_the_site(self):
+        # the same fault with and without the validators inlined into the handler (the 2026-11-28 gate)
+        self.assertEqual(self.sig(self.HANDLER), "Runtime::StackInterpreter::ObjInstCast")
+        self.assertEqual(self.sig(self.HELPERS + self.HANDLER), "Runtime::StackInterpreter::ObjInstCast")
+        self.assertEqual(self.sig(self.HELPERS[1:] + self.HANDLER), "Runtime::StackInterpreter::ObjInstCast")
+
+    def test_other_functions_keep_their_own_name(self):
+        # only the three validators are skipped, and only at the head of the unwind
+        self.assertEqual(self.sig(["MemoryManager::AllocateObject"] + self.HANDLER), "MemoryManager::AllocateObject")
+        self.assertEqual(self.sig(["Runtime::StackInterpreter::LoadClsInstIntVar", "MemoryManager::GetClass"] + self.HANDLER),
+                         "Runtime::StackInterpreter::LoadClsInstIntVar")
+        # nothing but validators: the signature stays the top frame, not an invented site
+        self.assertEqual(self.sig(self.HELPERS), "MemoryManager::GetClass")
+
+    def test_a_fault_at_another_site_through_the_validators_is_still_unaccepted(self):
+        frames = self.HELPERS + ["Runtime::StackInterpreter::SomeNewHandler", "Runtime::StackInterpreter::Execute"]
+        crash = rec("m2", "change m2", {"default": CRASH, "off": CRASH, "jit1": CRASH}, {"off": frames})
+        rc, lines, _ = camp.assess([crash], accepted(entry("Runtime::StackInterpreter::ObjInstCast", ["m1"])), INPUTS, 100, 100, True)
+        self.assertEqual(rc, camp.RC_CRASH)
+        self.assertTrue(any("UNACCEPTED crash signature Runtime::StackInterpreter::SomeNewHandler" in l for l in lines), lines)
+
     def test_fault_in_generated_code(self):
         r = rec("a_2_1", "x", {"default": CRASH, "off": RAN, "jit1": CRASH}, {"default": ["??", "??"]})
         self.assertEqual(camp.crash_signature(r), "(jit code)")
