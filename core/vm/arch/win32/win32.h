@@ -731,6 +731,48 @@ class IPSocket {
   // a byte at a time is held to the deadline: each wait is what is left of it, not
   // a fresh receive timeout.
   //
+  // recv, for the reads below. For a socket a line read has remembered (DeferredLineFeed: a
+  // line ended at a CR and nothing followed yet) the bytes are taken holding the gate a poll's
+  // look at the socket holds too (SockTcpSelect, PeekBehindLineFeed in common.cpp): the wait for
+  // the peer is made first, without it, and the socket is asked again once it is held, so that
+  // what the other thread saw is still there when it looks. Winsock cannot look at a socket
+  // without being willing to wait, and a poll that found its one byte taken by a read would
+  // wait in its look. read_ms is the longest wait for the peer (0: none), as SO_RCVTIMEO is
+  // for a plain recv. Any other socket: recv.
+  static int Receive(SOCKET sock, char* values, int len, int read_ms) {
+    if(!DeferredLineFeed::IsSet((size_t)sock)) {
+      return recv(sock, values, len, 0);
+    }
+
+    while(true) {
+      fd_set read_set;
+      FD_ZERO(&read_set);
+      FD_SET(sock, &read_set);
+      struct timeval tv;
+      tv.tv_sec = read_ms / 1000;
+      tv.tv_usec = (read_ms % 1000) * 1000;
+      const int ready = select(0, &read_set, nullptr, nullptr, read_ms > 0 ? &tv : nullptr);
+      if(ready == 0) {
+        WSASetLastError(WSAETIMEDOUT);
+        return SOCKET_ERROR;
+      }
+      if(ready == SOCKET_ERROR) {
+        return SOCKET_ERROR;
+      }
+
+      std::lock_guard<std::mutex> gate(DeferredLineFeed::Gate());
+      FD_ZERO(&read_set);
+      FD_SET(sock, &read_set);
+      tv.tv_sec = 0;
+      tv.tv_usec = 0;
+      if(select(0, &read_set, nullptr, nullptr, &tv) > 0) {
+        // readable, and nothing else can take it while the gate is held: this does not wait
+        return recv(sock, values, len, 0);
+      }
+      // another read took what had arrived: wait again
+    }
+  }
+
   static bool WaitReadable(SOCKET sock, long long deadline_ms, int read_ms, int& error) {
     if(deadline_ms <= 0) {
       return true;
@@ -772,7 +814,7 @@ class IPSocket {
       status = -1;
       return '\0';
     }
-    status = recv(sock, &value, 1, 0);
+    status = Receive(sock, &value, 1, read_ms);
     if(status == SOCKET_ERROR) {
       error = WSAGetLastError();
       return '\0';
@@ -845,7 +887,7 @@ class IPSocket {
       if(!WaitReadable(sock, deadline_ms, read_ms, error)) {
         return total > 0 ? total : -1;
       }
-      int status = recv(sock, values + total, len - total, 0);
+      int status = Receive(sock, values + total, len - total, read_ms);
       if(status == SOCKET_ERROR) {
         error = WSAGetLastError();
         return total > 0 ? total : -1;
@@ -1238,6 +1280,7 @@ class IPSecureSocket {
     }
     sctx->deadline_ms = deadline_ms;
     mbedtls_ssl_set_bio(&sctx->ssl, sctx, TlsBioSend, TlsBioRecv, nullptr);
+    sctx->can_probe = true;
 
     // The handshake: a connect timeout bounds it as well, as it does in an HTTP client
     // that has one (the TCP connect and the handshake are one "connect"), and the
@@ -1327,6 +1370,15 @@ class IPSecureSocket {
       status = 1;
       return (char)value;
     }
+    // the end of the session, found by Select: returned at once, and from now on
+    // (SecureSocketCtx::ended)
+    if(sctx->ended) {
+      status = sctx->end_status;
+      if(status < 0) {
+        sctx->SetError(status);
+      }
+      return '\0';
+    }
     do {
       status = mbedtls_ssl_read(&sctx->ssl, &value, 1);
     } while(status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_WANT_WRITE);
@@ -1354,6 +1406,14 @@ class IPSecureSocket {
     if(len > 0 && sctx->pushback >= 0) {
       values[total++] = (char)sctx->pushback;
       sctx->pushback = -1;
+    }
+    // the end of the session, found by Select: nothing more is read (SecureSocketCtx::ended)
+    if(total < len && sctx->ended) {
+      if(total > 0 || sctx->end_status == 0) {
+        return total;
+      }
+      sctx->SetError(sctx->end_status);
+      return -1;
     }
     while(total < len) {
       int status = mbedtls_ssl_read(&sctx->ssl, (unsigned char*)values + total, len - total);

@@ -1473,6 +1473,7 @@ class IPSecureSocket {
     }
     sctx->deadline_ms = deadline_ms;
     mbedtls_ssl_set_bio(&sctx->ssl, sctx, TlsBioSend, TlsBioRecv, nullptr);
+    sctx->can_probe = true;
 
     // The handshake: a connect timeout bounds it as well, as it does in an HTTP client
     // that has one (the TCP connect and the handshake are one "connect"), and the
@@ -1562,6 +1563,15 @@ class IPSecureSocket {
       status = 1;
       return (char)value;
     }
+    // the end of the session, found by Select: returned at once, and from now on
+    // (SecureSocketCtx::ended)
+    if(sctx->ended) {
+      status = sctx->end_status;
+      if(status < 0) {
+        sctx->SetError(status);
+      }
+      return '\0';
+    }
     status = mbedtls_ssl_read(&sctx->ssl, &value, 1);
     // These sockets are blocking.  When SO_RCVTIMEO expires, mbedtls_net_recv
     // maps EAGAIN/EWOULDBLOCK to WANT_READ; retrying here would turn a bounded
@@ -1594,6 +1604,14 @@ class IPSecureSocket {
     if(len > 0 && sctx->pushback >= 0) {
       values[total++] = (char)sctx->pushback;
       sctx->pushback = -1;
+    }
+    // the end of the session, found by Select: nothing more is read (SecureSocketCtx::ended)
+    if(total < len && sctx->ended) {
+      if(total > 0 || sctx->end_status == 0) {
+        return total;
+      }
+      sctx->SetError(sctx->end_status);
+      return -1;
     }
     while(total < len) {
       int status = mbedtls_ssl_read(&sctx->ssl, (unsigned char*)values + total, len - total);

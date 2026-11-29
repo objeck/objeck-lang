@@ -313,18 +313,56 @@ static bool SignalDispatchFault(const char* stage)
 // read between another read's look ahead and its push back). The points are named where they are used.
 // Unset, it is one read of a cached empty string, and it is called only from paths that are about to
 // wait on the network anyway. As OBJECK_SIGNAL_TEST_FAULT above: for the tests, not an interface.
-static void NativeTestPause(const char* point)
+//
+// A pause by the clock proves nothing about who got where. With OBJECK_NATIVE_TEST_DIR=<dir> set as
+// well, a pause is a handshake: on reaching the point the native writes <dir>/<point>.reached (with
+// the detail it was given, a handle number say), and stays there until <dir>/<point>.release
+// exists, or until the <ms> have passed, which is then only the limit. The test waits for the first
+// file, does what it wants done in the window, and creates the second. NativeTestNote appends a line
+// to <dir>/notes.log (the handle a stream was opened with), and NativeTestFault(<name>) answers
+// whether OBJECK_NATIVE_TEST_FAULT names a fix to leave out, so that a test can show it fails
+// without that fix. All three are one read of a cached empty string when the variables are unset.
+static std::string NativeTestEnv(const char* name)
 {
-  static const std::string spec = []() {
 #ifdef _WIN32
-    char value[256] = {0};
-    size_t len = 0;
-    return std::string(!getenv_s(&len, value, sizeof(value), "OBJECK_NATIVE_TEST_PAUSE") ? value : "");
+  char value[512] = {0};
+  size_t len = 0;
+  return std::string(!getenv_s(&len, value, sizeof(value), name) ? value : "");
 #else
-    const char* value = std::getenv("OBJECK_NATIVE_TEST_PAUSE");
-    return std::string(value ? value : "");
+  const char* value = std::getenv(name);
+  return std::string(value ? value : "");
 #endif
-  }();
+}
+
+static const std::string& NativeTestDir()
+{
+  static const std::string dir = NativeTestEnv("OBJECK_NATIVE_TEST_DIR");
+  return dir;
+}
+
+static void NativeTestNote(const std::string& line)
+{
+  if(NativeTestDir().empty()) {
+    return;
+  }
+  static std::mutex lock;
+  std::lock_guard<std::mutex> guard(lock);
+  std::ofstream notes(NativeTestDir() + "/notes.log", std::ios::app);
+  notes << line << std::endl;
+}
+
+static bool NativeTestFault(const char* name)
+{
+  static const std::string spec = "," + NativeTestEnv("OBJECK_NATIVE_TEST_FAULT") + ",";
+  if(spec.size() == 2) {
+    return false;
+  }
+  return spec.find("," + std::string(name) + ",") != std::string::npos;
+}
+
+static void NativeTestPause(const char* point, const std::string& detail = std::string())
+{
+  static const std::string spec = NativeTestEnv("OBJECK_NATIVE_TEST_PAUSE");
   if(spec.empty()) {
     return;
   }
@@ -338,8 +376,24 @@ static void NativeTestPause(const char* point)
     }
     if(spec.compare(at, key.size(), key) == 0) {
       const int ms = atoi(spec.substr(at + key.size(), end - at - key.size()).c_str());
-      if(ms > 0) {
+      if(ms > 0 && NativeTestDir().empty()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+      }
+      else if(ms > 0) {
+        {
+          std::ofstream reached(NativeTestDir() + "/" + point + ".reached");
+          reached << detail << std::endl;
+        }
+        const std::string release = NativeTestDir() + "/" + point + ".release";
+        for(int waited = 0; waited < ms; waited += 5) {
+          // asked of the file system by name: opening the file to see would take a descriptor
+          // for a moment, which may be the very number the test wants handed to its next stream
+          std::error_code ignored;
+          if(std::filesystem::exists(release, ignored)) {
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
       }
       return;
     }
@@ -5945,6 +5999,7 @@ bool TrapProcessor::SockTcpConnect(StackProgram* program, size_t* inst, size_t* 
 	       << (long)sock << L") #" << std::endl;
 #endif
     SetSocketHandle(instance, (size_t)sock);
+    NativeTestNote("tcp-open " + std::to_string((size_t)sock));
   }
   else if(instance) {
     // no address: not open (the handle was left at 0, which read as open)
@@ -6089,6 +6144,102 @@ bool TrapProcessor::SockTcpListen(StackProgram* program, size_t* inst, size_t* &
   return true;
 }
 
+//
+// Select(false) on a TCP socket whose last line ended at a CR with nothing after it yet
+// (DeferredLineFeed): would a read return at once?
+//
+//   1   a byte that is not that line end's LF is there, or a byte behind the LF, or the stream
+//       has ended or failed (a read reports which)
+//   0   nothing has arrived, or only the LF has: a read would drop it and wait
+//  -1   could not tell; the caller asks the socket the ordinary way
+//
+// It looks and takes nothing: it does not read the LF and does not clear the mark. Only a read
+// does (IPSocket::ReadByte, ReadBytes). The poll used to take the LF itself, which two threads
+// could then do to two LFs. With LF, X, LF, Y waiting: the poll saw the mark and was held up; a
+// read on another thread dropped the first LF and returned X; the poll, going on with what it
+// had seen, took the second LF, and the next read returned Y -- a byte of data was gone
+// (socket_select_reader_race.obs). A look cannot lose anything, and it cannot wait:
+//   - POSIX: MSG_PEEK with MSG_DONTWAIT;
+//   - Windows, which has no look that will not wait: under DeferredLineFeed::Gate, which a
+//     read of a remembered socket also holds while it takes its bytes (IPSocket::Receive), so
+//     what select reports here is still there for the look.
+// "The stream has ended behind a lone LF" is asked of poll: a look two bytes wide sees only
+// the LF, and a poller told 0 for good would never learn of the end.
+//
+static int PeekBehindLineFeed(SOCKET sock)
+{
+  char next[2];
+#ifdef _WIN32
+  std::lock_guard<std::mutex> gate(DeferredLineFeed::Gate());
+  fd_set readable;
+  FD_ZERO(&readable);
+  FD_SET(sock, &readable);
+  struct timeval now;
+  now.tv_sec = 0;
+  now.tv_usec = 0;
+  const int ready = select(0, &readable, nullptr, nullptr, &now);
+  if(ready == SOCKET_ERROR) {
+    return -1;
+  }
+  if(ready == 0) {
+    return 0;
+  }
+  // readable, and a read of this socket holds the gate to take anything: this does not wait
+  const int count = recv(sock, next, 2, MSG_PEEK);
+  if(count <= 0) {
+    return 1;   // the end of the stream, or an error
+  }
+#else
+  ssize_t count;
+  do {
+    count = recv(sock, next, 2, MSG_PEEK | MSG_DONTWAIT);
+  }
+  while(count < 0 && errno == EINTR);
+  if(count < 0) {
+    return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : 1;
+  }
+  if(count == 0) {
+    return 1;   // the end of the stream
+  }
+#endif
+  if(next[0] != '\n' || count > 1) {
+    return 1;
+  }
+
+  // only the LF: ready if the peer has closed or the connection has failed behind it
+#ifdef _WIN32
+  WSAPOLLFD poll_fd;
+  poll_fd.fd = sock;
+  poll_fd.events = POLLRDNORM;
+  poll_fd.revents = 0;
+  if(WSAPoll(&poll_fd, 1, 0) == SOCKET_ERROR) {
+    return -1;
+  }
+  return (poll_fd.revents & (POLLHUP | POLLERR | POLLNVAL)) ? 1 : 0;
+#else
+  struct pollfd poll_fd;
+  poll_fd.fd = sock;
+  poll_fd.events = POLLIN;
+#ifdef POLLRDHUP
+  poll_fd.events |= POLLRDHUP;
+#endif
+  poll_fd.revents = 0;
+  int polled;
+  do {
+    polled = poll(&poll_fd, 1, 0);
+  }
+  while(polled < 0 && errno == EINTR);
+  if(polled < 0) {
+    return -1;
+  }
+  int ended = POLLHUP | POLLERR | POLLNVAL;
+#ifdef POLLRDHUP
+  ended |= POLLRDHUP;
+#endif
+  return (poll_fd.revents & ended) ? 1 : 0;
+#endif
+}
+
 bool TrapProcessor::SockTcpSelect(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
    const bool is_write = (bool)PopInt(op_stack, stack_pos);
@@ -6096,14 +6247,22 @@ bool TrapProcessor::SockTcpSelect(StackProgram* program, size_t* inst, size_t*& 
 
    if(instance && SocketHandle(instance) > -1) {
       SOCKET sock = (SOCKET)SocketWord(instance);
-      // A line on this socket ended at a CR and nothing followed it then. If an LF has arrived
-      // since, it is the rest of that line end and not something to read: a poll that answered
-      // "readable" for it sent its caller into a read that dropped the LF and then waited for a
-      // byte nobody had sent (socket_line_cr_select.obs). So the question is settled here, without
-      // waiting: the next byte, if there is one, is looked at, taken if it is an LF, and the
-      // socket is then asked what is left. With nothing there yet it stays remembered.
-      if(!is_write && DeferredLineFeed::IsSet((size_t)sock) && !IPSocket::EndLineAtReturn(sock)) {
-        DeferredLineFeed::Take((size_t)sock);
+      // A line on this socket ended at a CR and nothing followed it then (DeferredLineFeed). An
+      // LF that has arrived since is the rest of that line end and not something to read, so
+      // the socket being readable does not answer the question: what is behind the LF does.
+      // That is looked at here and nothing is taken or changed (PeekBehindLineFeed): the read
+      // is what drops the LF.
+      if(!is_write && DeferredLineFeed::IsSet((size_t)sock) && !NativeTestFault("select-socket-only")) {
+        NativeTestPause("tcp-select-marked");   // test point: a read on another thread in the gap
+        const int behind = PeekBehindLineFeed(sock);
+        // (0 stands only while the socket is still remembered: if a read on another thread has
+        // dropped the line end's LF since the look above, an LF seen now is data, and the socket
+        // is asked the ordinary way)
+        if(behind > 0 || (behind == 0 && DeferredLineFeed::IsSet((size_t)sock))) {
+          RecordSocketError(0);
+          PushInt(behind, op_stack, stack_pos);
+          return true;
+        }
       }
       const int ready = socket_ready_for_io(sock, is_write);
       RecordSocketError(ready < 0 ? CurrentSocketError() : 0);
@@ -6276,10 +6435,13 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
         // It was remembered by the number alone, from inside the wait, and a reader held up
         // between its look and the mark then marked a number that had been closed, and the next
         // socket to get the number lost a leading LF (line_feed_mark_after_close.obs).
-        NativeTestPause("line-end-before-mark");   // test point: a Close() in the gap
         const size_t* word = &instance[0];
         const size_t handle = (size_t)sock;
-        DeferredLineFeed::SetIf(handle, [word, handle]() { return SocketWord(word) == handle; });
+        // test point: a Close() in the gap (the handle is what the test checks the next stream got)
+        NativeTestPause("line-end-before-mark", std::to_string(handle));
+        // (test fault: the mark made by the number alone, as it was, so the test can be seen to fail)
+        const bool unchecked = NativeTestFault("line-end-mark-unchecked");
+        DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || SocketWord(word) == handle; });
       }
 
       // copy content
@@ -7634,6 +7796,7 @@ bool TrapProcessor::SockTcpSslAccept(StackProgram* program, size_t* inst, size_t
           // the context. This used TlsNetRecv, which never looks at it, so SetDeadline on an accepted
           // connection did nothing and a peer sending a byte now and then held the read as long as it liked.
           mbedtls_ssl_set_bio(&client->ssl, client, TlsBioSend, TlsBioRecv, nullptr);
+          client->can_probe = true;
         }
       }
       MemoryManager::EndBlocking();
@@ -11019,6 +11182,7 @@ bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_st
     instance = (size_t*)PopInt(op_stack, stack_pos);
     if(opened) {
       instance[0] = (size_t)pipe;
+      NativeTestNote("pipe-open " + std::to_string((size_t)pipe));
     }
     else {
       instance[0] = 0;
@@ -11297,10 +11461,12 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       // on another thread takes the handle out of the object before it clears what was
       // remembered for the number (PipeClose), so a handle still in the object here, under the
       // lock, has not been cleared and will be (DeferredLineFeed::SetIf).
-      NativeTestPause("line-end-before-mark");   // test point: a Close() in the gap
       const size_t* word = &instance[0];
       const size_t handle = (size_t)pipe;
-      DeferredLineFeed::SetIf(handle, [word, handle]() { return SocketWord(word) == handle; });
+      // test point and test fault: as in SockTcpInString
+      NativeTestPause("line-end-before-mark", std::to_string(handle));
+      const bool unchecked = NativeTestFault("line-end-mark-unchecked");
+      DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || SocketWord(word) == handle; });
     }
     
     if(!buffer.empty()) {

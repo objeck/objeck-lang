@@ -20,6 +20,10 @@
 #   lf-then-close    sends the LF and closes: Select answers 1 (the end of the stream is something
 #                    a read reports) and the read returns at once with nothing
 #
+# The polls are made only after the peer has said, from its own thread, that its write has
+# returned, and the payload of lone-lf is sent only when the reader asks for it after polling.
+# What is measured (poll counts, milliseconds) goes to stderr; stdout is the same on every run.
+#
 # A pipe has no Select. A watchdog ends the test, with the scenario it was in, if a read waits.
 # EXTRA_LIBS: net
 ~#
@@ -86,6 +90,7 @@ class SocketLineCrSelect {
 	@failed : static : Int;
 	@done : static : Bool;
 	@stage : static : String;
+	@sent : static : Bool;
 
 	function : IsDone() ~ Bool { return @done; }
 	function : Stage() ~ String { return @stage; }
@@ -131,6 +136,23 @@ class SocketLineCrSelect {
 		"PASS: Select() answers for what a read would return, not for the line feed of a finished line"->PrintLine();
 	}
 
+	# The peer has written what it writes after the ack (it says so itself, from its own thread, once
+	# its write has returned), and the bytes have had time to cross the loopback. The polls that
+	# follow are then polls of a socket the LF has reached: a peer that was merely slow used to make
+	# them pass, with nothing there to be wrong about. (The check that the LF really is there at this
+	# point is run_vm_flag_tests.py section 45: with the fix left out, the same polls answer 1.)
+	function : AwaitSent() ~ Nil {
+		for(waited := 0; <>@sent & waited < 10000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		Check("the peer has sent what follows the line", @sent);
+		Thread->Sleep(200);
+	}
+
+	function : Sent() ~ Nil {
+		@sent := true;
+	}
+
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
 			"  ok: {$name}"->PrintLine();
@@ -145,6 +167,7 @@ class SocketLineCrSelect {
 		what := "TCP {$scenario}";
 		@stage := what;
 		@stage->ErrorLine();
+		@sent := false;
 
 		server := TCPSocketServer->New(0);
 		if(<>server->Listen(5)) {
@@ -164,8 +187,7 @@ class SocketLineCrSelect {
 		first := client->ReadLine();
 		client->WriteString("ack\n");
 		Check("{$what}: the line ends at its CR", first <> Nil & first->Equals("ready"));
-		# the peer sends what it sends on the ack: give it time to arrive
-		Thread->Sleep(300);
+		AwaitSent();
 		if(scenario->Equals("lone-lf")) {
 			ready := 0;
 			for(i := 0; i < 10; i += 1;) {
@@ -174,7 +196,8 @@ class SocketLineCrSelect {
 				};
 				Thread->Sleep(30);
 			};
-			Check("{$what}: Select answers 0 while only the LF has arrived ({$ready} of 10 polls answered 1)", ready = 0);
+			"{$what}: {$ready} of 10 polls answered 1 with only the LF there"->ErrorLine();
+			Check("{$what}: Select answers 0 while only the LF has arrived", ready = 0);
 			client->WriteString("go\n");
 		};
 		polls := 0;
@@ -187,8 +210,9 @@ class SocketLineCrSelect {
 		next := client->ReadByte()->As(Int);
 		took := (watch->GetElapsedTime() * 1000.0)->As(Int);
 		want := scenario->Equals("lf-then-close") ? 0 : 'P'->As(Int);
-		Check("{$what}: the read after it returns {$want} (got {$next})", next = want);
-		Check("{$what}: at once, not when the read times out ({$took} ms)", took < 2000);
+		"{$what}: the read returned {$next} after {$took} ms"->ErrorLine();
+		Check("{$what}: the read after it returns {$want}", next = want);
+		Check("{$what}: at once, not when the read times out", took < 2000);
 		if(<>scenario->Equals("lf-then-close")) {
 			client->WriteString("bye\n");
 		};
@@ -201,6 +225,7 @@ class SocketLineCrSelect {
 		what := "TLS {$scenario}";
 		@stage := what;
 		@stage->ErrorLine();
+		@sent := false;
 
 		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
 		if(<>server->Listen()) {
@@ -220,7 +245,7 @@ class SocketLineCrSelect {
 		first := client->ReadLine();
 		client->WriteString("ack\n");
 		Check("{$what}: the line ends at its CR", first <> Nil & first->Equals("ready"));
-		Thread->Sleep(300);
+		AwaitSent();
 		if(scenario->Equals("lone-lf")) {
 			ready := 0;
 			for(i := 0; i < 10; i += 1;) {
@@ -229,7 +254,8 @@ class SocketLineCrSelect {
 				};
 				Thread->Sleep(30);
 			};
-			Check("{$what}: Select answers 0 while only the LF has arrived ({$ready} of 10 polls answered 1)", ready = 0);
+			"{$what}: {$ready} of 10 polls answered 1 with only the LF there"->ErrorLine();
+			Check("{$what}: Select answers 0 while only the LF has arrived", ready = 0);
 			client->WriteString("go\n");
 		};
 		polls := 0;
@@ -242,8 +268,9 @@ class SocketLineCrSelect {
 		next := client->ReadByte()->As(Int);
 		took := (watch->GetElapsedTime() * 1000.0)->As(Int);
 		want := scenario->Equals("lf-then-close") ? 0 : 'P'->As(Int);
-		Check("{$what}: the read after it returns {$want} (got {$next})", next = want);
-		Check("{$what}: at once, not when the read times out ({$took} ms)", took < 2000);
+		"{$what}: the read returned {$next} after {$took} ms"->ErrorLine();
+		Check("{$what}: the read after it returns {$want}", next = want);
+		Check("{$what}: at once, not when the read times out", took < 2000);
 		if(<>scenario->Equals("lf-then-close")) {
 			client->WriteString("bye\n");
 		};
@@ -258,16 +285,20 @@ class SocketLineCrSelect {
 		src->ReadLine();
 		if(scenario->Equals("lone-lf")) {
 			dst->WriteString("\n");
+			Sent();
+			# the payload is held until the reader, having polled, asks for it
 			src->ReadLine();
 			dst->WriteString("P");
 			src->ReadLine();
 		}
 		else if(scenario->Equals("lf-then-payload")) {
 			dst->WriteString("\nP");
+			Sent();
 			src->ReadLine();
 		}
 		else {
 			dst->WriteString("\n");
+			Sent();
 		};
 	}
 

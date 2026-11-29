@@ -542,8 +542,15 @@ class TlsLibraryUnlock {
 // The set is empty unless a line has just ended that way, and a read looks at one word (Any)
 // before it looks any further. A handle leaves the set when a byte arrives on it and when it is
 // closed, and is not added once it has been closed (SetIf), so a number the system hands out
-// again does not inherit it. A poll for readability settles the question without waiting
-// (SockTcpSelect, ssl_ready_for_io): a lone LF behind a CR is not something to read.
+// again does not inherit it.
+//
+// Only a read takes a stream out of the set and drops the LF. A poll for readability
+// (SockTcpSelect) looks and changes nothing: it answers "not ready" while the LF is all that
+// has arrived and "ready" for a byte behind it or for the end of the stream. It used to take
+// the LF itself, which two threads, one polling and one reading, could do to two different
+// LFs: the reader dropped the first as the line end, and the poll, which had seen the mark
+// before the reader cleared it, then took the second, a byte of data
+// (socket_select_reader_race.obs).
 //
 class DeferredLineFeed {
   // A function's static, not an inline variable: the native libraries include this header
@@ -590,6 +597,16 @@ class DeferredLineFeed {
     if(still_open() && Handles().insert(handle).second) {
       Count().fetch_add(1, std::memory_order_relaxed);
     }
+  }
+
+  // Windows only (IPSocket in win32.h, PeekBehindLineFeed in common.cpp). Winsock has no look
+  // at a socket that cannot wait, so a poll's look at a remembered socket and a read of one are
+  // made holding this: each checks that the socket has something and takes or looks at it
+  // before the other can, and so neither can find it gone and wait. Held only across calls that
+  // do not wait. A read takes it only for a socket that is remembered here, which is rare.
+  static std::mutex& Gate() {
+    static std::mutex* gate = new std::mutex;
+    return *gate;
   }
 
   // The stream is being closed, its handle already out of its object: whatever was remembered
@@ -675,6 +692,16 @@ struct SecureSocketCtx {
   // Select is looking for a byte without waiting (ssl_ready_for_io, under read_lock): the record
   // I/O reads what has arrived and answers "would wait" for the rest (TlsBioRecv).
   bool probing;
+  // whether this session's record I/O honors 'probing': it does when it is TlsBioRecv (a
+  // TCPSecureSocket client or accepted connection), not when it is the plain mbedtls_net_recv
+  bool can_probe;
+  // How the session ended, when Select found that out (ssl_ready_for_io): the status the read
+  // of the session returned (0 for the end of the stream, or an mbedTLS error such as
+  // MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY). Every read from then on returns it at once: the session
+  // is over, and asking the network again could wait for a peer that has nothing more to say.
+  // Under read_lock.
+  bool ended;
+  int end_status;
   // Held by a read of this session from its first byte to its last, the look ahead that completes a
   // character and the push back of a byte that was not part of it included (the TCPSecureSocket read
   // traps in common.cpp), and by Select while it asks whether a read would find anything, if it is
@@ -703,7 +730,7 @@ struct SecureSocketCtx {
     tls_socket_error = reason;
   }
 
-  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), skip_line_feed(false), probing(false), server(nullptr), users(0), closed(false) {
+  SecureSocketCtx() : last_error(0), deadline_ms(0), read_ms(0), send_closed(false), pushback(-1), skip_line_feed(false), probing(false), can_probe(false), ended(false), end_status(0), server(nullptr), users(0), closed(false) {
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&conf);
     mbedtls_net_init(&net);
@@ -3173,14 +3200,35 @@ class TrapProcessor {
          if(!reading.try_lock()) {
             return 0;
          }
-         // A line ended at a CR with nothing after it in the session (skip_line_feed). An LF that
-         // has arrived since is the rest of that line end, not something to read: answering
-         // "ready" for it sent the caller into a read that dropped the LF and then waited for a
-         // byte nobody had sent (socket_line_cr_select.obs). So the next byte is looked for here,
-         // without waiting: the record I/O is put in its non-waiting mode for the one read. An LF
-         // is dropped; any other byte is given back to the session and is what makes it ready;
-         // with no whole record there yet the answer is "not ready" and the mark stays.
-         if(ctx->skip_line_feed && ctx->pushback < 0) {
+         // "Ready" means that a read would return at once: with a byte, or with the end of the
+         // session. Bytes on the TCP socket do not say so. They may be the LF that completes a
+         // line end (skip_line_feed), which a read drops before it waits for the next byte; a
+         // close_notify, after which the transport can stay open and silent for good; or the
+         // start of a record whose rest has not come, which a read waits for. Each of those was
+         // answered wrongly while this asked the socket (tls_select_records, run_vm_flag_tests.py
+         // section 44). So the session itself is asked, without waiting: one read of it with the
+         // record I/O in its non-waiting mode (probing, TlsBioRecv), under the read lock held
+         // here, so no read is in progress and none can start.
+         //   - a byte: the LF of a finished line end is dropped and the look goes on; any other
+         //     byte is given back to the session (pushback) and is what a read will return;
+         //   - "would wait" (no whole record has arrived): not ready, and nothing is forgotten,
+         //     the part of a record that was taken is the session's;
+         //   - anything else is how the session ends (close_notify, the end of the stream, an
+         //     error). It is kept in the session and is what the next read returns, with no
+         //     further wait on the network (ended, end_status; IPSecureSocket::ReadByte).
+         // A session whose record I/O cannot be told not to wait (can_probe is false: the HTTP/2
+         // client's) is asked the old way, below.
+         for(;;) {
+            if(ctx->pushback >= 0 || ctx->ended) {   // a byte a read gave back, or the end
+               return 1;
+            }
+            if(!ctx->skip_line_feed && mbedtls_ssl_get_bytes_avail(&ctx->ssl) > 0) {
+               return 1;
+            }
+            if(!ctx->can_probe) {
+               break;
+            }
+
             unsigned char next = 0;
             int status;
             {
@@ -3192,20 +3240,30 @@ class TrapProcessor {
                while(status == MBEDTLS_ERR_SSL_WANT_WRITE);
                ctx->probing = false;
             }
-            if(status == MBEDTLS_ERR_SSL_WANT_READ) {
+            if(status == 1) {
+               const bool line_feed = ctx->skip_line_feed && next == '\n';
+               ctx->skip_line_feed = false;
+               if(line_feed) {
+                  continue;
+               }
+               ctx->pushback = next;
+               return 1;
+            }
+            if(status == MBEDTLS_ERR_SSL_WANT_READ || status == MBEDTLS_ERR_SSL_TIMEOUT) {
                return 0;
             }
-            if(status == 1) {
-               ctx->skip_line_feed = false;
-               if(next != '\n') {
-                  ctx->pushback = next;
-               }
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+            if(status == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+               // a TLS 1.3 handshake message between records: not data, not the end
+               continue;
             }
-            // anything else is the end of the session or an error, which a read will report
+#endif
+            ctx->ended = true;
+            ctx->end_status = status;
+            return 1;
          }
 
-         size_t pending = mbedtls_ssl_get_bytes_avail(&ctx->ssl);
-         if(pending > 0 || ctx->pushback >= 0) {   // or a read gave a byte back
+         if(mbedtls_ssl_get_bytes_avail(&ctx->ssl) > 0) {
             return 1;
          }
       }
