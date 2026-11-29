@@ -174,7 +174,11 @@ class AgentBoundedToolCancelTest {
       tr := Last(result);
       # IN_THREAD: the cancel came first, so the call is cancelled; BOUNDED_THREAD cuts the wait at the deadline
       # and discards the result. Neither is an ok
-      Check("{$names[i]}: the result is not ok ({$tr->GetStatus()})", tr <> Nil & <>Same(tr->GetStatus(), "ok"));
+      # which status a run shows is a race between the cancel and the deadline; it goes to stderr and the label stays fixed
+      if(tr <> Nil) {
+        "  {$names[i]}: the result status was {$tr->GetStatus()}"->ErrorLine();
+      };
+      Check("{$names[i]}: the result is not ok", tr <> Nil & <>Same(tr->GetStatus(), "ok"));
       if(modes[i] = AgentTool->Mode->IN_THREAD) {
         Check("IN_THREAD: the call is cancelled, not ok", Same(tr->GetStatus(), "cancelled"));
       };

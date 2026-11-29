@@ -19,7 +19,34 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "packaging", "check_portable_archive.sh")
 SMOKE = os.path.join(HERE, "..", "packaging", "test_portable_linux.sh")
 CORE = ("obc", "obr", "obd", "obi", "obu", "obb")
-BASH = shutil.which("bash")
+
+
+def find_bash():
+    """A bash that can run the script by its Windows path. On Windows, System32\\bash.exe (and
+    the WindowsApps alias) is WSL's launcher: it gets "C:\\Users\\..." with the backslashes eaten,
+    finds no such script, and every test here fails (failures=7, errors=1). PowerShell's PATH puts
+    System32 before Git's usr\\bin, so local_ci.py run from PowerShell picked it and run from Git
+    Bash did not, which looked like a flake. Prefer Git Bash; never take the WSL launcher."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    candidates = [os.environ.get("GIT_BASH")]
+    if git:
+        # <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
+        two_up = os.path.dirname(os.path.dirname(git))
+        for root in (two_up, os.path.dirname(two_up)):
+            candidates += [os.path.join(root, "bin", "bash.exe"), os.path.join(root, "usr", "bin", "bash.exe")]
+    candidates += [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    found = shutil.which("bash")
+    if found and not any(part in found.lower() for part in ("\\system32\\", "\\windowsapps\\")):
+        return found
+    return None
+
+
+BASH = find_bash()
 
 
 def make_archive(path, files, top="objeck-lang"):
@@ -137,6 +164,21 @@ def elf_dyn(machine=62, e_type=3, flags_1=None, phdr=True, dynamic=True, termina
     return bytes(head) + ph + (entries if phdr else b"")
 
 
+def patch_dynamic_vaddr(data, delta):
+    """A copy of an ELF64 file with PT_DYNAMIC.p_vaddr moved by delta and nothing else changed."""
+    import struct
+    out = bytearray(data)
+    phoff, = struct.unpack_from("<Q", out, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", out, 0x36)
+    for i in range(phnum):
+        at = phoff + i * phentsize
+        if struct.unpack_from("<I", out, at)[0] == 2:
+            vaddr, = struct.unpack_from("<Q", out, at + 16)
+            struct.pack_into("<Q", out, at + 16, vaddr + delta)
+            return bytes(out)
+    raise AssertionError("no PT_DYNAMIC to patch")
+
+
 def gcc_build(tmp, name, source, *flags):
     """A real artifact from the host compiler, or None when there is none."""
     gcc = shutil.which("gcc") or shutil.which("cc")
@@ -200,6 +242,7 @@ class NativeLibraryControl(unittest.TestCase):
         past = bytearray(elf_dyn())
         past[64 + 32:64 + 40] = struct.pack("<Q", 10 ** 6)
         self.assertIn("extends past the end", p(self.put("past.so", bytes(past)), "x64"))
+        self.assertIn("virtual address", p(self.put("vaddr.so", patch_dynamic_vaddr(elf_dyn(), 0x10000000)), "x64"))
         whole = elf_dyn()
         self.assertIn("malformed", p(self.put("cut.so", whole[:130]), "x64"))
         self.assertIn("truncated", p(self.put("tiny.so", whole[:40]), "x64"))
@@ -220,6 +263,12 @@ class NativeLibraryControl(unittest.TestCase):
             data = f.read()
         cut = self.put("cut.so", data[:200])
         self.assertIn("malformed", p(cut, arch))
+        # the dynamic table is inside a PT_LOAD IN THE FILE, but its virtual address is not: the loader
+        # reads it at the virtual address (second look, round 5). Only PT_DYNAMIC.p_vaddr is changed.
+        for label, delta in (("far outside every segment", 0x10000000), ("inside the segment but at another offset", 8)):
+            bent = self.put("bent.so", patch_dynamic_vaddr(data, delta))
+            self.assertIn("virtual address", p(bent, arch), label)
+        self.assertIsNone(p(self.put("same.so", patch_dynamic_vaddr(data, 0)), arch))   # the patcher itself is neutral
 
     @unittest.skipIf(BASH is None, "needs bash")
     def test_archive_with_a_text_native_fails_naming_it(self):
@@ -266,11 +315,32 @@ class NativeLibraryControl(unittest.TestCase):
                 data[name] = f.read()
         return arch, mpath, data
 
-    def archive_run(self, arch, mpath, native_bytes, exe_bytes, script=None):
+    def scratch_repo(self, mpath, broken=False):
+        """A throwaway repo holding the production wrapper, the production checker and a manifest that
+        names the tiny fixture tree. The production entry point reads only the manifest next to its own
+        checker, so the fixture needs a scratch repo: there is no override to point it elsewhere."""
+        root = os.path.join(self.tmp.name, "scratch" + ("_broken" if broken else ""))
+        for d in ("tools/packaging", "tools/cicd", "core/release"):
+            os.makedirs(os.path.join(root, d), exist_ok=True)
+        shutil.copy(os.path.join(HERE, "check_docs_deps.py"), os.path.join(root, "tools", "cicd"))
+        shutil.copy(mpath, os.path.join(root, "core", "release", "runtime_deps.json"))
+        with open(SCRIPT, encoding="utf-8") as f:
+            text = f.read()
+        if broken:
+            marker = 'echo "archive=$(basename "$TGZ")"'
+            self.assertIn(marker, text)
+            text = text.replace(marker, marker + chr(10) + 'die "simulated failure after the hash"', 1)
+        script = os.path.join(root, "tools", "packaging", "check_portable_archive.sh")
+        with open(script, "w", encoding="utf-8", newline=chr(10)) as f:
+            f.write(text)
+        return script
+
+    def archive_run(self, arch, script, native_bytes, exe_bytes, env_extra=None):
         tgz = os.path.join(self.tmp.name, "objeck-linux-%s_2099.1.0.tgz" % arch)
         make_archive(tgz, {"bin/obc": exe_bytes, "lib/native/libobjk_diags.so": native_bytes})
-        env = dict(os.environ, PYTHON=sys.executable, OBJECK_TEST_RUNTIME_DEPS=mpath)
-        r = subprocess.run([BASH, script or SCRIPT, tgz, arch], capture_output=True, text=True, env=env)
+        env = dict(os.environ, PYTHON=sys.executable)
+        env.update(env_extra or {})
+        r = subprocess.run([BASH, script, tgz, arch], capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr, tgz
 
     def assert_full_pass(self, rc, out, tgz):
@@ -282,7 +352,8 @@ class NativeLibraryControl(unittest.TestCase):
     @unittest.skipIf(BASH is None, "needs bash")
     def test_archive_with_real_files_passes_the_full_gate_and_each_bad_native_fails_specifically(self):
         arch, mpath, d = self.real_tree()
-        rc, out, tgz = self.archive_run(arch, mpath, d["lib"], d["exe"])
+        script = self.scratch_repo(mpath)
+        rc, out, tgz = self.archive_run(arch, script, d["lib"], d["exe"])
         self.assert_full_pass(rc, out, tgz)
         bad = {
             "PIE under the .so name": (d["pie"], "lib/native/libobjk_diags.so is a position-independent executable"),
@@ -291,7 +362,7 @@ class NativeLibraryControl(unittest.TestCase):
             "text file": (b"not a library, a text file" + bytes([10]), "lib/native/libobjk_diags.so is not an ELF file"),
         }
         for label, (data, message) in bad.items():
-            rc, out, tgz = self.archive_run(arch, mpath, data, d["exe"])
+            rc, out, tgz = self.archive_run(arch, script, data, d["exe"])
             self.assertNotEqual(rc, 0, label + chr(10) + out)
             self.assertIn(message, out, label + chr(10) + out)
             self.assertNotIn("PASS portable check", out, label)
@@ -302,22 +373,30 @@ class NativeLibraryControl(unittest.TestCase):
         that looked only for the hash would pass a wrapper that died next. Run the positive archive
         through a copy of the wrapper broken that way: the positive assertions must fail."""
         arch, mpath, d = self.real_tree()
-        fake = os.path.join(self.tmp.name, "fake")
-        os.makedirs(os.path.join(fake, "tools", "packaging"))
-        os.symlink(HERE, os.path.join(fake, "tools", "cicd"))
-        os.symlink(os.path.join(HERE, "..", "..", "core"), os.path.join(fake, "core"))
-        with open(SCRIPT, encoding="utf-8") as f:
-            text = f.read()
-        marker = 'echo "archive=$(basename "$TGZ")"'
-        self.assertIn(marker, text)
-        broken = os.path.join(fake, "tools", "packaging", "check_portable_archive.sh")
-        with open(broken, "w", encoding="utf-8", newline=chr(10)) as f:
-            f.write(text.replace(marker, marker + chr(10) + 'die "simulated failure after the hash"', 1))
-        rc, out, tgz = self.archive_run(arch, mpath, d["lib"], d["exe"], script=broken)
+        broken = self.scratch_repo(mpath, broken=True)
+        rc, out, tgz = self.archive_run(arch, broken, d["lib"], d["exe"])
         self.assertIn("archive_sha256=", out)          # what the old positive case looked for: present
         self.assertNotEqual(rc, 0)
         with self.assertRaises(AssertionError):
             self.assert_full_pass(rc, out, tgz)
+
+
+    @unittest.skipIf(BASH is None, "needs bash")
+    def test_an_inherited_override_variable_cannot_weaken_the_release_verdict(self):
+        """The weak fixture archive (one tool, one library) passes under its own scratch manifest. Run it
+        through the PRODUCTION entry point with OBJECK_TEST_RUNTIME_DEPS pointing at that manifest, as a
+        developer or CI environment might leave it: the checker must ignore the variable, hold the archive
+        to the checked-in manifest (six tools, four natives, the release floors) and fail."""
+        arch, mpath, d = self.real_tree()
+        rc, out, tgz = self.archive_run(arch, SCRIPT, d["lib"], d["exe"],
+                                        env_extra={"OBJECK_TEST_RUNTIME_DEPS": mpath})
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn("PASS portable check", out)
+        self.assertNotIn("test manifest", out)
+        self.assertIn("bin/obd is missing", out)   # a tool only the production manifest requires
+        # and with the scratch manifest in place of the production one the same archive does pass
+        rc, out, tgz = self.archive_run(arch, self.scratch_repo(mpath), d["lib"], d["exe"])
+        self.assert_full_pass(rc, out, tgz)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("ldd") and shutil.which("sh"), "needs Linux ldd")

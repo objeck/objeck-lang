@@ -1,0 +1,155 @@
+#~
+# Select() on one thread and a read on another, after a line that ended at a bare CR, lose no byte
+#
+# After a line that ends at a bare CR the socket is remembered: an LF that arrives next is the rest
+# of the line end and is dropped by the next read. Select(false) used to drop that LF itself. With
+#
+#     LF  X  LF  Y
+#
+# waiting, a poll that had seen the mark and was then held up let a read on another thread drop the
+# first LF and return X; the poll went on with what it had seen and took the second LF, which was
+# data, and the next read returned Y. Select now only looks: it takes nothing and changes nothing,
+# so there is nothing for the two threads to do twice.
+#
+# Two rounds over TCP, each with a poller thread and the main thread reading:
+#
+#   order     LF X LF Y is waiting. The read returns X; the poll answers 1 (there is more); the next
+#             two reads return the second LF (10) and Y.
+#   drained   LF X is waiting. The read returns X; the poll, resumed with nothing left, answers 0 and
+#             comes back at once.
+#
+# By itself the poll is over before the read starts, which passes with or without the fix.
+# run_vm_flag_tests.py (section 46) gives a directory as the argument and sets
+# OBJECK_NATIVE_TEST_PAUSE=tcp-select-marked=5000 with OBJECK_NATIVE_TEST_DIR: the poll then stops
+# after it has seen the mark and writes tcp-select-marked.reached there; this program waits for that
+# file, makes its read, and creates tcp-select-marked.release, which lets the poll go on. So the read
+# is in the gap by construction, not by timing.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+class SelectPoller from Thread {
+	@socket : TCPSocket;
+	@answer : Int;
+	@done : Bool;
+
+	New(socket : TCPSocket) {
+		Parent("select-poller");
+		@socket := socket;
+		@answer := -2;
+	}
+
+	method : public : IsDone() ~ Bool { return @done; }
+	method : public : Answer() ~ Int { return @answer; }
+
+	method : public : Run(param : Base) ~ Nil {
+		@answer := @socket->Select(false);
+		@done := true;
+	}
+}
+
+class SocketSelectReaderRace {
+	@failed : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+		dir := "";
+		if(args->Size() > 0) {
+			dir := args[0];
+		};
+		Round("order", "\nX\nY", dir);
+		Round("drained", "\nX", dir);
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a poll and a read of one socket lose no byte after a line that ended at a CR"->PrintLine();
+	}
+
+	function : Round(name : String, waiting : String, dir : String) ~ Nil {
+		reached := "{$dir}/tcp-select-marked.reached";
+		release := "{$dir}/tcp-select-marked.release";
+		if(dir->Size() > 0) {
+			File->Delete(reached);
+			File->Delete(release);
+		};
+
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("{$name}: the server listens", false);
+			return;
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		if(<>client->IsOpen() | peer = Nil) {
+			Check("{$name}: the connection is made", false);
+			return;
+		};
+		client->SetRecvTimeout(4000);
+
+		peer->WriteString("ready\r");
+		line := client->ReadLine();
+		Check("{$name}: the line ends at its CR", line <> Nil & line->Equals("ready"));
+		peer->WriteString(waiting);
+		Thread->Sleep(200);
+
+		poller := SelectPoller->New(client);
+		poller->Execute(Nil);
+		if(dir->Size() > 0) {
+			# the poll has seen the mark and is held there
+			for(waited := 0; <>File->Exists(reached) & waited < 10000; waited += 5;) {
+				Thread->Sleep(5);
+			};
+			Check("{$name}: the poll is held after it has seen the mark", File->Exists(reached) & <>poller->IsDone());
+		}
+		else {
+			for(waited := 0; <>poller->IsDone() & waited < 5000; waited += 5;) {
+				Thread->Sleep(5);
+			};
+		};
+
+		first := client->ReadByte()->As(Int);
+		Check("{$name}: the read drops the line end's LF and returns X", first = 'X'->As(Int));
+
+		if(dir->Size() > 0) {
+			FileWriter->New(release)->Close();
+		};
+		watch := System.Time.Timer->New(true);
+		for(waited := 0; <>poller->IsDone() & waited < 3000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		took := (watch->GetElapsedTime() * 1000.0)->As(Int);
+		"{$name}: the poll answered {$(poller->Answer())}, {$took} ms after it was let go; the read returned {$first}"->ErrorLine();
+		Check("{$name}: the poll returns at once when it is let go", poller->IsDone());
+
+		if(name->Equals("order")) {
+			second := client->ReadByte()->As(Int);
+			third := client->ReadByte()->As(Int);
+			"{$name}: the next two reads returned {$second} and {$third}"->ErrorLine();
+			Check("{$name}: the poll answers 1, there is more to read", poller->Answer() = 1);
+			Check("{$name}: the second LF is data and is read", second = 10);
+			Check("{$name}: and Y after it", third = 'Y'->As(Int));
+		}
+		else if(dir->Size() > 0) {
+			# held until the read had taken everything: nothing is left
+			Check("{$name}: the poll answers 0, nothing is left", poller->Answer() = 0);
+		};
+
+		poller->Join();
+		client->Close();
+		peer->Close();
+		server->Close();
+	}
+}
