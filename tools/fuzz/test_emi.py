@@ -122,6 +122,45 @@ class AnalysisTest(unittest.TestCase):
                      "api_openai_test", "thread_accept_exit_test", "regex_bench", "gl_context_test"):
             self.assertIsNotNone(emi.NAME_EXCLUDE.search(name), name)
 
+    def test_shadowed_names_are_not_identity_sites(self):
+        # `v` is an Int, then a String in a nested block: `trace += v` must not become
+        # `trace += (v + Zero())`. `n` has one declaration and stays a site.
+        text = """class Shadow {
+  function : Main(args : String[]) ~ Nil {
+    v : Int := 1;
+    n := 5;
+    trace := "";
+    if(v = 1) {
+      v : String := "two";
+      trace += v;
+    };
+    (n + v)->PrintLine();
+  }
+}
+"""
+        a = emi.Analysis(text)
+        reads = [text[s:e] for s, e, _ in a.var_reads]
+        self.assertNotIn("v", reads)
+        self.assertIn("n", reads)
+        self.assertEqual(a.shadow_skipped, 3)  # v at `v = 1`, `trace += v`, `n + v`
+
+    def test_parameter_hidden_by_block_local_is_not_a_site(self):
+        text = """class Shadow {
+  function : F(n : Int) ~ Int {
+    t := 0;
+    t += n;
+    if(t > 0) {
+      n : String := "four";
+      t += n->Size();
+    };
+    return t + n;
+  }
+}
+"""
+        reads = [text[s:e] for s, e, _ in emi.Analysis(text).var_reads]
+        self.assertNotIn("n", reads)
+        self.assertIn("t", reads)
+
     def test_blocks_found(self):
         ctrls = sorted(b.ctrl for b in self.a.blocks)
         self.assertEqual(ctrls, ["else", "for", "if", "if", "label", "label"])

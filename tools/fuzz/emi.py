@@ -232,6 +232,11 @@ class Func:
         m = re.search(r"\bMain\s*\(\s*(\w+)\s*:\s*String\s*\[\s*\]\s*\)", header)
         self.main_args = m.group(1) if m else None
         self.is_ctor = name == "New"
+        # identifier -> number of declaration sites in this function (parameters included);
+        # a name declared more than once may be shadowed by another type in a nearer scope
+        self.decls = {}
+        for pm in re.finditer(r"(\w+)\s*:\s*[A-Za-z_]", header):
+            self.decls[pm.group(1)] = self.decls.get(pm.group(1), 0) + 1
         rt = re.search(r"~\s*([A-Za-z_][\w.]*)", header)
         self.returns_value = bool(rt) and rt.group(1) != "Nil"
 
@@ -280,8 +285,17 @@ class Analysis:
         self.var_reads = []  # (start, end, "Int"|"Float")
         self.conds = []      # (start, end) of the condition inside if( ... )
         self.mains = []      # (insert pos, args name)
+        self._read_funcs = []  # the Func of each var_reads entry, parallel to it
         self._match()
         self._walk()
+        # Soundness: an Int/Float read is only wrapped in `+ Zero()` when its name has ONE
+        # declaration in the function. A block may redeclare a name with another type
+        # (`v : String := "x"` over an outer `v : Int`), and the scope table only knows
+        # the outer one, so `trace += v` would become `trace += (v + Zero())`.
+        keep = [k for k, f in enumerate(self._read_funcs)
+                if f is not None and f.decls.get(self.src[self.var_reads[k][0]:self.var_reads[k][1]], 0) <= 1]
+        self.shadow_skipped = len(self._read_funcs) - len(keep)
+        self.var_reads = [self.var_reads[k] for k in keep]
 
     def _match(self):
         self.match = {}
@@ -421,6 +435,7 @@ class Analysis:
             func = top.func
             if t.kind == "ident" and func is not None:
                 func.first.setdefault(t.text, i)
+                self._count_decl(i, func)
             if t.text == ";" and top.kind in STMT_KINDS:
                 self._statement_end(i, frames)
                 continue
@@ -433,6 +448,21 @@ class Analysis:
                 self._literal(i, frames)
             elif t.kind == "ident":
                 self._var_read(i, frames)
+
+    def _count_decl(self, i, func):
+        """Count a declaration site: `name : Type`, a loop header `(name : ...`/`(name := ...`,
+        or the first appearance of a statement-initial `name := ...` (a later one is an
+        assignment)."""
+        name, nxt, prev = self.toks[i].text, self._text(i + 1), self._text(i - 1)
+        if prev in ("->", ":", "@", ".", "&", "label", "~", "function", "method", "class"):
+            return
+        decl = False
+        if nxt == ":":
+            decl = True
+        elif nxt == ":=":
+            decl = prev == "(" or (prev in (";", "{", "}", "") and func.first.get(name) == i)
+        if decl:
+            func.decls[name] = func.decls.get(name, 0) + 1
 
     def _boundary(self, pos, frames, i):
         top = frames[-1]
@@ -518,6 +548,7 @@ class Analysis:
         if nxt in (":=", "+=", "-=", "*=", "/=", "->", "++", "--", "[", "(", ":", "{"):
             return
         self.var_reads.append((t.start, t.end, vt))
+        self._read_funcs.append(frames[-1].func)
 
 
 # ---------------------------------------------------------------------------
