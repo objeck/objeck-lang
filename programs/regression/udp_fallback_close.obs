@@ -1,0 +1,163 @@
+#~
+# Closing a UDP client that is moving to its next address ends every call in flight
+#
+# A UDPSocket made for a name that resolves to several addresses ("localhost": ::1 and
+# 127.0.0.1) moves on to the next address when the current one is refused. Where the system
+# will not connect the socket again (macOS, from an IPv6 peer to an IPv4 one) a fresh socket
+# takes over the descriptor. Close() ends the calls other threads have in flight by shutting
+# the socket down, and counted on that lasting. A move that was under way on another thread
+# undid it: it put the fresh socket, which nobody had shut down, under the same descriptor, and
+# a third thread that held the socket and reached its receive after that waited on the
+# replacement for traffic. Nothing was left to end that read, and the descriptor stayed open.
+#
+# The move now changes the socket only while it is not closed, in step with Close().
+#
+# What runs here: a server on 127.0.0.1 only, which never answers; a "localhost" client; one
+# thread reading the client and one writing to it, the write being the one that finds the
+# first address refused and moves on; then Close() from the main thread.
+#
+# Run plainly (the regression suite, every platform) the move is over long before Close(),
+# and the check is that Close() ends a read of a client that has moved to another address
+# (where "localhost" is one address, as on Ubuntu, there is no move, and it is a read of a client).
+#
+# Run by run_vm_flag_tests.py (Linux, macOS) with a name that is ::1 first and 127.0.0.1 after
+# it as the argument, OBJECK_NATIVE_TEST_FAULT naming one hook and OBJECK_NATIVE_TEST_PAUSE two points, the move is made to take the fresh-socket path and is held with the fresh socket ready but
+# not yet in place, the read is held between taking the socket and its receive for longer, and
+# Close() lands inside both. Before the fix the read never returned; the test then fails after
+# five seconds. The last line says which of the two ran: "(move held)" or "(move not held)".
+~#
+
+use System.Concurrency, System.IO.Net;
+
+class Reader from Thread {
+	@client : UDPSocket;
+	@bytes : Byte[];
+	@read : Int;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-fallback-reader");
+		@client := client;
+		@bytes := Byte->New[64];
+		@read := -2;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@read := @client->ReadBuffer(0, @bytes->Size(), @bytes);
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetRead() ~ Int { return @read; }
+}
+
+class Writer from Thread {
+	@client : UDPSocket;
+	@sent : Int;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-fallback-writer");
+		@client := client;
+		@sent := -2;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@sent := @client->WriteBuffer("second"->ToByteArray());
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetSent() ~ Int { return @sent; }
+}
+
+class UdpFallbackClose {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"ok   {$what}"->PrintLine();
+		}
+		else {
+			"FAIL {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		# IPv4 only, and nobody reads it: a datagram for ::1 at this port is refused
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		Check("the server is bound", server->IsBound());
+		# the name to connect to: one that is ::1 and then 127.0.0.1 (run_vm_flag_tests.py finds one)
+		name := "localhost";
+		if(args->Size() > 0) {
+			name := args[0];
+		};
+		client := UDPSocket->New(name, server->GetPort());
+
+		# goes to the first address; where that is ::1 the refusal is waiting for the next call
+		client->WriteBuffer("first"->ToByteArray());
+		Thread->Sleep(150);
+
+		reader := Reader->New(client);
+		reader->Execute(Nil);
+		Thread->Sleep(100);
+		writer := Writer->New(client);
+		writer->Execute(Nil);
+		Thread->Sleep(300);
+
+		# held (the test points): the writer is inside its move, the reader before its receive
+		held := <>writer->IsFinished();
+		# not held: the first read took the refusal and the client has moved on; this one waits
+		second : Reader;
+		if(<>held) {
+			second := Reader->New(client);
+			second->Execute(Nil);
+			Thread->Sleep(200);
+			Check("a read of the client that has moved on is waiting", <>second->IsFinished());
+		};
+		client->Close();
+
+		for(waited := 0; (<>reader->IsFinished() | <>writer->IsFinished()) & waited < 5000; waited += 10;) {
+			Thread->Sleep(10);
+		};
+		Check("the write returns after Close()", writer->IsFinished());
+		Check("the read returns after Close()", reader->IsFinished());
+		if(<>reader->IsFinished() | <>writer->IsFinished()) {
+			# a thread still inside the VM's receive: leave without waiting for it
+			"FAIL: a call on a UDP client was still waiting five seconds after Close()"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reader->Join();
+		writer->Join();
+		if(second <> Nil) {
+			for(waited := 0; <>second->IsFinished() & waited < 1000; waited += 5;) {
+				Thread->Sleep(5);
+			};
+			Check("the read of the client that has moved on returns within a second of Close()", second->IsFinished());
+			if(<>second->IsFinished()) {
+				"FAIL: a read of a UDP client did not end when its socket was closed"->PrintLine();
+				Runtime->Exit(1);
+			};
+			second->Join();
+			Check("and reports failure", second->GetRead() < 0);
+		};
+		Check("the read reports failure", reader->GetRead() < 0);
+		if(held) {
+			Check("the write that Close() overtook reports failure", writer->GetSent() < 0);
+		};
+		Check("a read after Close() fails at once", client->ReadBuffer(0, 8, Byte->New[8]) < 0);
+		server->Close();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		if(held) {
+			"PASS: udp_fallback_close (move held)"->PrintLine();
+		}
+		else {
+			"PASS: udp_fallback_close (move not held)"->PrintLine();
+		};
+	}
+}
