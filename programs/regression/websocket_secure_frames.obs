@@ -852,7 +852,8 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 3.0) {
-			Fail("/huge-header: PingSocket waited {$seconds} s for the body of a frame that could never fit");
+			"  PingSocket waited {$seconds} s"->ErrorLine();
+			Fail("/huge-header: PingSocket waited for the body of a frame that could never fit");
 		};
 		if(ws->GetStatusCode() <> 1009) {
 			code := ws->GetStatusCode();
@@ -881,7 +882,8 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 1.5) {
-			Fail("/pong-quiet: a read after the Ping waited {$seconds} s, the receive timeout (500 ms) was not put back");
+			"  the read after the Ping waited {$seconds} s"->ErrorLine();
+			Fail("/pong-quiet: a read after the Ping outlasted the receive timeout (500 ms), which was not put back");
 		};
 		if(ws->GetReceiveTimeout() <> 500) {
 			Fail("/pong-quiet: GetReceiveTimeout changed");
@@ -913,7 +915,8 @@ class WebSocketSecureFramesTest {
 		};
 		seconds := timer->GetElapsedTime();
 		if(seconds > 1.2) {
-			Fail("/trickle: PingSocket took {$seconds} s with a 400 ms timeout while a frame trickled in");
+			"  PingSocket took {$seconds} s"->ErrorLine();
+			Fail("/trickle: PingSocket outlasted its 400 ms timeout while a frame trickled in");
 		};
 		ws->CloseSocket();
 

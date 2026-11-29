@@ -84,7 +84,16 @@ class Harness(unittest.TestCase):
         with open(os.path.join(self.reg, name + ".obs"), "w") as fh:
             fh.write(body + "class T { function : Main(args : String[]) ~ Nil { } }\n")
 
-    def run_diff(self, *extra):
+    # The limit a case runs under. Most cases are about something other than time, and
+    # each fake obc/obr is a .cmd/sh shim starting Python, which on a loaded machine
+    # (local_ci.py's eight parallel checks beside a regression run) takes a large part
+    # of a second: those cases get a limit nothing legitimate comes near. The cases
+    # about timeouts pass TIMEOUT and sleep well clear of it on the side that must
+    # not time out.
+    TIMEOUT = 3
+    SAFE_TIMEOUT = 60
+
+    def run_diff(self, *extra, timeout=SAFE_TIMEOUT):
         spec_path = os.path.join(self.tmp, "spec.json")
         with open(spec_path, "w") as fh:
             json.dump(self.spec, fh)
@@ -92,7 +101,7 @@ class Harness(unittest.TestCase):
         env = dict(os.environ, FAKE_SPEC=spec_path)
         p = subprocess.run([sys.executable, RUNNER, self.bin, "--regression-dir", self.reg,
                             "--work", os.path.join(self.tmp, "work"), "--json", out_json,
-                            "-j", "2", "--timeout", "3"] + list(extra),
+                            "-j", "2", "--timeout", str(timeout)] + list(extra),
                            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.output = p.stdout.decode("utf-8", "replace")
         with open(out_json) as fh:
@@ -174,7 +183,7 @@ class RunnerTests(Harness):
     def test_timeout_fails(self):
         self.add_test("hangs")
         self.spec["run"]["hangs"] = {"s3/jit1": {"sleep": 6}}
-        rc, res = self.run_diff()
+        rc, res = self.run_diff(timeout=self.TIMEOUT)
         self.assertEqual(rc, 1)
         self.assertIn("timed out", res["hangs"]["details"][0])
 
@@ -230,17 +239,17 @@ class RunnerTests(Harness):
     def test_timed_out_config_output_is_reported(self):
         self.add_test("stalls")
         self.spec["run"]["stalls"] = {"s3/jit1": {"sleep": 6, "out": "started\n"}}
-        rc, res = self.run_diff()
+        rc, res = self.run_diff(timeout=self.TIMEOUT)
         self.assertEqual(rc, 1)
         self.assertIn("s3/jit1", res["stalls"]["output"])
 
     def test_diff_timeout_lengthens_one_tests_limit(self):
-        # --timeout is 3 s in run_diff; a run of 5 s passes only under the marker
+        # --timeout is 3 s here; a run of 5 s passes only under the marker
         self.add_test("slow", "# DIFF_TIMEOUT: 20\n# reason: 5 s here\n")
         self.add_test("unmarked")
         self.spec["run"]["slow"] = {"*": {"sleep": 5}}
         self.spec["run"]["unmarked"] = {"*": {"sleep": 5}}
-        rc, res = self.run_diff()
+        rc, res = self.run_diff(timeout=self.TIMEOUT)
         self.assertEqual(res["slow"]["status"], "ok", self.output)
         self.assertEqual(res["unmarked"]["status"], "fail")
         self.assertIn("timed out after 3s", res["unmarked"]["details"][0])
@@ -248,14 +257,16 @@ class RunnerTests(Harness):
     def test_diff_timeout_still_ends_a_hang(self):
         self.add_test("hangs", "# DIFF_TIMEOUT: 4\n# reason: 3 s here\n")
         self.spec["run"]["hangs"] = {"s3/jit1": {"sleep": 30}}
-        rc, res = self.run_diff()
+        rc, res = self.run_diff(timeout=self.TIMEOUT)
         self.assertEqual(rc, 1)
         self.assertIn("timed out after 4s", res["hangs"]["details"][0])
 
     def test_diff_timeout_never_shortens_the_limit(self):
         self.add_test("short", "# DIFF_TIMEOUT: 1\n# reason: 1 s here\n")
         self.spec["run"]["short"] = {"*": {"sleep": 2}}
-        rc, res = self.run_diff()
+        # the limit stayed at --timeout, not the marker's 1 s; 3 s there left the shim
+        # only 1 s to start, which a loaded machine can take
+        rc, res = self.run_diff(timeout=10)
         self.assertEqual(res["short"]["status"], "ok", self.output)
 
     def test_bad_diff_timeout_fails(self):
