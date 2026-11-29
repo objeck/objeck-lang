@@ -4529,7 +4529,7 @@ bool IntermediateEmitter::BeginIndexCapture(Variable* variable, bool is_deferred
 
   IndexCapture capture;
   capture.keeps_array = is_deferred || is_jagged;
-  index_captures[variable] = capture;
+  index_captures[variable] = std::move(capture);
   return true;
 }
 
@@ -4691,7 +4691,7 @@ void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContex
   }
 
   IndexCapture &capture = index_captures[variable];
-  capture.temps = temps;
+  capture.temps = std::move(temps);
   capture.array_temp = array_temp;
   capture.is_resolved = true;
 }
