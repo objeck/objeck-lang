@@ -9016,6 +9016,31 @@ int TlsBioSend(void* ctx, const unsigned char* buf, size_t len)
   SecureSocketCtx* sctx = (SecureSocketCtx*)ctx;
   // a send can wait on a full buffer: not while holding the TLS library
   TlsLibraryUnlock library_unlock;
+  if(sctx->probing) {
+    // Select's look at the session (ssl_ready_for_io) must not wait, in a send either: if the
+    // socket will not take bytes now, the session is told so and the poll answers "not ready".
+    fd_set writable;
+    FD_ZERO(&writable);
+    FD_SET((SOCKET)sctx->net.fd, &writable);
+    struct timeval now;
+    now.tv_sec = 0;
+    now.tv_usec = 0;
+    if(select((int)sctx->net.fd + 1, nullptr, &writable, nullptr, &now) <= 0) {
+      return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+#ifndef _WIN32
+    // and what it takes, it takes without waiting for room for the rest
+    const ssize_t sent = send(sctx->net.fd, buf, len, MSG_DONTWAIT
+#ifdef MSG_NOSIGNAL
+                              | MSG_NOSIGNAL
+#endif
+                              );
+    if(sent < 0) {
+      return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+    }
+    return (int)sent;
+#endif
+  }
   return mbedtls_net_send(&sctx->net, buf, len);
 }
 

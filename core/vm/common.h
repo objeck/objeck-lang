@@ -3228,17 +3228,33 @@ class TrapProcessor {
             if(!ctx->can_probe) {
                break;
             }
+            // Not before the handshake is over. An accepted connection makes its handshake in its
+            // first read or write, and a read of the session here would make it instead: a poll
+            // would send the server's flight, and wait in that send if the client was not reading
+            // (tls_select_before_handshake.obs). Until then the socket is asked, as it always was.
+#if MBEDTLS_VERSION_NUMBER >= 0x03020000
+            if(!mbedtls_ssl_is_handshake_over(&ctx->ssl)) {
+               break;
+            }
+#else
+            if(ctx->ssl.state != MBEDTLS_SSL_HANDSHAKE_OVER) {
+               break;
+            }
+#endif
 
             unsigned char next = 0;
             int status;
             {
                TlsLibraryLock library_lock;
                ctx->probing = true;
-               do {
-                  status = mbedtls_ssl_read(&ctx->ssl, &next, 1);
-               }
-               while(status == MBEDTLS_ERR_SSL_WANT_WRITE);
+               status = mbedtls_ssl_read(&ctx->ssl, &next, 1);
                ctx->probing = false;
+            }
+            // The session has something to send before it can read on (an alert, a key update) and
+            // the socket would not take it now (TlsBioSend, which does not wait while probing):
+            // not ready. This was retried until it went through, which is a wait.
+            if(status == MBEDTLS_ERR_SSL_WANT_WRITE) {
+               return 0;
             }
             if(status == 1) {
                const bool line_feed = ctx->skip_line_feed && next == '\n';
