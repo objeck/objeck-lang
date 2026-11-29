@@ -4423,41 +4423,27 @@ bundle API.MCP {
 		}
 	}
 
-	# Binds a client and a tool name to a function a model client can call. A lambda cannot call an instance method, so it calls a static function that finds the client by the key it was made with
+	# Binds a client and a tool name to a function a model client can call. A lambda cannot call an instance method, so it calls a static function and carries the client and the tool name with it. The client lives in the function itself, not in a table shared by every caller: an earlier version kept a static table of clients under a counter key, and two threads making functions at once corrupted the table and could get the same key
 	class : private : McpBridgeFunction {
-		@clients : static : Hash<String, McpClient>;
-		@count : static : Int;
-
 		#~
-		Makes a function that calls a tool through a client. The client is kept under a key so the lambda only has to carry the key
+		Makes a function that calls a tool through a client. The function holds the client and the name, so it is complete when it is returned and no state is shared between callers of Make
 		@param client the client
 		@param name tool name
 		@return a function from the model's arguments to {"result": text} or {"error": text}
 		~#
 		function : Make(client : McpClient, name : String) ~ Func2Ref<JsonElement, JsonElement> {
-			@clients := @clients ?? Hash->New()<String, McpClient>;
-
-			@count += 1;
-			key := "{$@count}:{$name}";
-			@clients->Insert(key, client);
-			return Func2Ref->New(\(input) => McpBridgeFunction->Invoke(key, input))<JsonElement, JsonElement>;
+			return Func2Ref->New(\(input) => McpBridgeFunction->Invoke(client, name, input))<JsonElement, JsonElement>;
 		}
 
 		#~
-		Calls the tool named in the key through the client it was registered with
-		@param key the key Make made
+		Calls a tool through the client the function was made with
+		@param client the client
+		@param name tool name
 		@param input the model's arguments; Nil is treated as an empty object
-		@return an object with "result" (the text), or "error" for a failed call, a tool that reported an error, or a client that is gone
+		@return an object with "result" (the text), or "error" for a failed call or a tool that reported an error
 		~#
-		function : Invoke(key : String, input : JsonElement) ~ JsonElement {
+		function : Invoke(client : McpClient, name : String, input : JsonElement) ~ JsonElement {
 			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
-			client := @clients->Find(key);
-			if(client = Nil) {
-				reply->Insert("error", "the MCP client is gone");
-				return reply;
-			};
-
-			name := McpMessage->Tail(key, key->Find(':') + 1);
 			input := input ?? McpMessage->EmptyObject();
 
 			result := client->CallTool(name, input);
