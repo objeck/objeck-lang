@@ -174,7 +174,7 @@ class SocketLineCrReply {
 		@stage := what;
 		@stage->ErrorLine();
 
-		server := TCPSocketServer->New(0);
+		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(5)) {
 			Check("{$what}: the server listens", false);
 			return;

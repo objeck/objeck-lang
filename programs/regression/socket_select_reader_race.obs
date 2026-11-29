@@ -86,7 +86,7 @@ class SocketSelectReaderRace {
 			File->Delete(release);
 		};
 
-		server := TCPSocketServer->New(0);
+		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(5)) {
 			Check("{$name}: the server listens", false);
 			return;

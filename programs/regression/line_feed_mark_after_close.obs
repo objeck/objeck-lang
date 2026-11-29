@@ -151,8 +151,8 @@ class LineFeedMarkAfterClose {
 	}
 
 	function : OverTcp() ~ Nil {
-		first_server := TCPSocketServer->New(0);
-		second_server := TCPSocketServer->New(0);
+		first_server := TCPSocketServer->New("127.0.0.1", 0);
+		second_server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>first_server->Listen(5) | <>second_server->Listen(5)) {
 			Check("TCP: the servers listen", false);
 			return;
