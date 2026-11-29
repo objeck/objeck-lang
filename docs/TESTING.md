@@ -80,7 +80,7 @@ The model counts were taken with `git log v2026.11.3..origin/master --no-merges`
 
 ## 4. Platforms
 
-The five release targets are Windows x64, Windows ARM64, Linux x64, Linux ARM64 and macOS arm64. Each runs on a cloud runner at every push and on a physical machine at the frozen commit: a Windows x64 workstation, a Windows 11 ARM64 laptop (which also hosts WSL2 for the Linux ARM64 gate), a Linux x64 build machine and a Mac with Apple silicon. The Linux release archive is also run in clean containers on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora, Arch Linux and AlmaLinux 8. [PLATFORMS.md](testing/PLATFORMS.md) lists what each gate runs, why both cloud and physical runs exist (with the defects each platform found first), and the release dry run.
+The five release targets are Windows x64, Windows ARM64, Linux x64, Linux ARM64 and macOS arm64. Each runs on a cloud runner at every push and on a physical machine at the frozen commit: a Windows x64 workstation, a Windows 11 ARM64 laptop (which also hosts WSL2 for the Linux ARM64 gate), a Linux x64 build machine and a Mac with Apple silicon. The Linux release archive is also run in clean containers on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora, Arch Linux and AlmaLinux 8. [TEST_PLAN.md](testing/TEST_PLAN.md) is the release test plan: every gate and extra mode run at the frozen commit, its pass criterion, its negative control and the evidence kept. [PLATFORMS.md](testing/PLATFORMS.md) lists what each gate runs, why both cloud and physical runs exist (with the defects each platform found first), and the release dry run.
 
 ## 5. Independent review ledger
 

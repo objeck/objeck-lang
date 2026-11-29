@@ -2,6 +2,8 @@
 
 > **Benchmark results and cross-language comparisons**
 
+**The numbers on this page are for v2026.11.3** (run 2026-11-22). A v2026.11.4 rerun replaces them after the release testing is finished. The recipe is [`perf-results/docker/Dockerfile`](../perf-results/docker/Dockerfile) with [`run_all_benchmarks.sh`](../perf-results/docker/run_all_benchmarks.sh) (3 runs per benchmark, `BENCH_RUNS`); see [Measurement conditions and limits](#measurement-conditions-and-limits).
+
 ---
 
 ## Benchmark Results

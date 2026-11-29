@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Objeck Performance — Objeck Language</title>
-  <meta name="description" content="Everything on this page comes from one harness, perf-results/docker/run_all_benchmarks.sh, run inside the image that perf-results/docker/Dockerfile builds. Read this section before comparing a number here with one from another source.">
+  <meta name="description" content="The numbers on this page are for v2026.11.3 (run 2026-11-22). A v2026.11.4 rerun replaces them after the release testing is finished. The recipe is perf-results/docker/Dockerfile with run_all_benchmarks.sh (3 runs per benchmark, BENCH_RUNS)">
   <meta name="color-scheme" content="dark light">
   <link rel="canonical" href="https://www.objeck.org/doc_performance.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Objeck">
   <meta property="og:title" content="Objeck Performance — Objeck Language">
-  <meta property="og:description" content="Everything on this page comes from one harness, perf-results/docker/run_all_benchmarks.sh, run inside the image that perf-results/docker/Dockerfile builds. Read this section before comparing a number here with one from another source.">
+  <meta property="og:description" content="The numbers on this page are for v2026.11.3 (run 2026-11-22). A v2026.11.4 rerun replaces them after the release testing is finished. The recipe is perf-results/docker/Dockerfile with run_all_benchmarks.sh (3 runs per benchmark, BENCH_RUNS)">
   <meta property="og:url" content="https://www.objeck.org/doc_performance.html">
   <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
   <meta property="og:image:width" content="1200">
@@ -60,7 +60,7 @@
 <!-- content:start -->
     <h1 class="page-title">Objeck Performance</h1>
     <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/performance.md" target="_blank" rel="noopener">View docs/performance.md on GitHub</a></p>
-    <p class="page-lead">Everything on this page comes from one harness, <code>perf-results/docker/run_all_benchmarks.sh</code>, run inside the image that <code>perf-results/docker/Dockerfile</code> builds. Read this section before comparing a number here with one from another source.</p>
+    <p class="page-lead"><strong>The numbers on this page are for v2026.11.3</strong> (run 2026-11-22). A v2026.11.4 rerun replaces them after the release testing is finished. The recipe is <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/Dockerfile" target="_blank" rel="noopener"><code>perf-results/docker/Dockerfile</code></a> with <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/run_all_benchmarks.sh" target="_blank" rel="noopener"><code>run_all_benchmarks.sh</code></a> (3 runs per benchmark, <code>BENCH_RUNS</code>); see <a href="#measurement-conditions-and-limits">Measurement conditions and limits</a>.</p>
 
     <div class="note"><strong>Benchmark results and cross-language comparisons</strong></div>
     <hr class="section-end">
@@ -83,6 +83,7 @@
     <div class="note">All tables below come from a <strong>single unified Docker run</strong> (<code>perf-results/docker/Dockerfile</code>) on the box above, so the single-language and cross-language numbers are directly comparable. Note Docker's virtualized backend runs Objeck's <strong>interpreter</strong>-bound benchmarks ~30–50% slower than a native (bare-metal/WSL2) build, while JIT/<code>native</code> code is nearly unaffected — so the interpreter rows here are conservative.</div>
     <div class="note"><strong>Not re-measured on v2026.11.4.</strong> Every table on this page is from the v2026.11.3 run above (the committed copy is <code>perf-results/runs/2026-11-22/</code>). The JIT, optimizer and compiler changes in v2026.11.4 (see the CHANGELOG, Performance) were each measured against their parent commit, with the figures given there, and the unified Docker run has not been repeated since. Treat these tables as the v2026.11.3 baseline.</div>
     <h3 id="measurement-conditions-and-limits">Measurement conditions and limits</h3>
+    <p>Everything on this page comes from one harness, <code>perf-results/docker/run_all_benchmarks.sh</code>, run inside the image that <code>perf-results/docker/Dockerfile</code> builds. Read this section before comparing a number here with one from another source.</p>
     <p><strong>Reproduce.</strong></p>
 <pre class="cmd">docker build -t objeck-bench -f perf-results/docker/Dockerfile .      # from the repository root
 docker run --rm -e BENCH_RUNS=3 -v "$(pwd)/perf-results/docker-results:/results" objeck-bench</pre>

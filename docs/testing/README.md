@@ -5,6 +5,7 @@ Detail pages behind [How Objeck is tested](../TESTING.md), the release view of O
 | File | What it holds |
 |---|---|
 | [MECHANISMS.md](MECHANISMS.md) | every kind of check: positive, negative, differential, concurrency and soak, static analysis, gate integrity |
+| [TEST_PLAN.md](TEST_PLAN.md) | the release test plan: rules, platform gates, extra modes, pass criteria, negative controls and the evidence kept |
 | [PLATFORMS.md](PLATFORMS.md) | the five release targets, what a cloud leg and a release gate each run, the portable Linux archive, the release dry run |
 | [REVIEW_LEDGER.md](REVIEW_LEDGER.md) | the independent cross-review rounds, with counts and sources |
 | [CASE_STUDIES.md](CASE_STUDIES.md) | eight defects followed from report to regression test |

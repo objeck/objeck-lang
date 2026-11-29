@@ -826,6 +826,7 @@ One compiler front end serves `obc` and the language server; the VM interprets, 
 - 🔍 **Quality**: CodeQL security scanning + gitleaks secret scanning
 - 🧪 **Testing**: a regression suite of more than 1,200 tests (the count is in [programs/regression/TESTS.md](programs/regression/TESTS.md); many of them check that a bad program is refused), run on all five platforms twice (as is and with every method JIT-compiled on its first call)
   - **Regression suite**: `programs/regression/`, the gate for every pull request ([TESTS.md](programs/regression/TESTS.md) lists each test)
+  - **How a release is tested and reviewed**: [How Objeck is tested](docs/TESTING.md) covers the five platforms, independent model and fuzzer review and a public review ledger; the plan itself is the [Release test plan](docs/testing/TEST_PLAN.md)
   - **Fuzzers, verifiers and nightly stress runs**: see [Testing and assurance](docs/TESTING_AND_ASSURANCE.md)
   - **Examples**: 53 programs in `programs/deploy`, compiled by CI and, where they need no key, display or network, run and compared with their stated output
 
@@ -834,7 +835,7 @@ One compiler front end serves `obc` and the language server; the VM interprets, 
 - REPL for interactive development
 - API docs at [objeck.org](https://www.objeck.org)
 
-**📚 [Testing Documentation](programs/TESTING.md)** • **🔬 [How Objeck is tested](docs/TESTING.md)** • **🧪 [Regression Tests](programs/regression/)** • **📊 [Performance & Benchmarks](docs/performance.md)**
+**📚 [Testing Documentation](programs/TESTING.md)** • **🔬 [How Objeck is tested](docs/TESTING.md)** • **📋 [Release test plan](docs/testing/TEST_PLAN.md)** • **🧪 [Regression Tests](programs/regression/)** • **📊 [Performance & Benchmarks](docs/performance.md)**
 
 ## Resources
 
