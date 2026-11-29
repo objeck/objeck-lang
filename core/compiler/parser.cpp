@@ -7185,19 +7185,42 @@ Expression* Parser::ParseSimpleExpression(int depth)
       IdentifierContext ident_context(ident, line_num, line_pos);
       NextToken();
 
+      // What is called on the operand, and a cast of it, belong to the operand:
+      // they are taken before it is negated, as they are for a parenthesis and
+      // for 'not'. The calls after a name were left for the end of this
+      // function, which put them on the product: `-x->Abs()` was (-x)->Abs(),
+      // 3 for x = 3, where `-(x)->Abs()` and `-F(x)->Abs()` are -3, and
+      // `-x->As(Byte)` was the Byte 253. (A '-' directly before a number is part
+      // of the number: `-3->Abs()` is 3.)
       if(Match(TOKEN_OPEN_PAREN)) {
         MethodCall* right = ParseMethodCall(ident_context, depth + 1);
         if(right) {
+          Expression* cast_target = right;
+          while(cast_target->GetMethodCall()) {
+            cast_target = cast_target->GetMethodCall();
+          }
+          ParseCastTypeOf(cast_target, depth + 1);
+
           Expression* left = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
           CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, left, right);
           expression = calc;
         }
       }
       else {
-        Variable* left = ParseVariable(ident_context, depth + 1);
-        Expression* right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
-        CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, left, right);
-        expression = calc;
+        Variable* variable = ParseVariable(ident_context, depth + 1);
+        if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+          Expression* right = ParseMethodCall(variable, depth + 1);
+          if(right) {
+            Expression* left = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
+            expression = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, left, right);
+          }
+        }
+        else {
+          ParseCastTypeOf(variable, depth + 1);
+          Expression* right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
+          CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, variable, right);
+          expression = calc;
+        }
       }
     }
       break;

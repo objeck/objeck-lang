@@ -730,19 +730,21 @@ b<span class="t-op">-&gt;</span>PrintLine();                               <span
 (b - <span class="t-num">1</span> = -<span class="t-num">1</span>)<span class="t-op">-&gt;</span>PrintLine();                    <span class="t-com"># true: the arithmetic is Int-wide</span>
 </code></pre>
     <h3 id="operator-precedence">Operator precedence</h3>
-    <p>Tightest first. Operators on one row have the same precedence and are taken left to right.</p>
+    <p>Tightest first. How the operators of one row group is said in the row: it is not the same for every row.</p>
     <table class="ref-table">
      <thead>
-      <tr><th>Operators</th><th></th></tr>
+      <tr><th>Operators</th><th>How they group</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="Operators"><code>x-&gt;M()</code>, <code>a[i]</code>, <code>x-&gt;As(T)</code>, <code>(e)</code></td><td data-label="">a call, a subscript, a cast, a parenthesis</td></tr>
-      <tr><td data-label="Operators"><code>-x</code>, <code>not x</code></td><td data-label="">unary minus and bitwise not: the operand is the name, literal, call or parenthesis after the operator, with the calls made on it, and nothing more. <code>-(a) + b</code> is <code>(-a) + b</code>, <code>-(a)-&gt;Abs() + 1</code> is `-(</td><td data-label="">a</td><td data-label="">) + 1<code>, </code>not a + 1<code> is </code>(not a) + 1`</td></tr>
-      <tr><td data-label="Operators"><code>*</code>, <code>/</code>, <code>%</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>, <code>&gt;&gt;&gt;</code>, <code>and</code>, <code>or</code>, <code>xor</code></td><td data-label="">multiplication, division, remainder, the shifts and the bitwise operators share one level: <code>a + b and c</code> is <code>a + (b and c)</code>, <code>a and b * c</code> is <code>(a and b) * c</code></td></tr>
-      <tr><td data-label="Operators"><code>+</code>, <code>-</code></td><td data-label=""></td></tr>
-      <tr><td data-label="Operators"><code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code></td><td data-label=""></td></tr>
-      <tr><td data-label="Operators"><code>&amp;</code>, `</td><td data-label="">`</td><td data-label="">logical and, logical or (one level; write parentheses to mix them)</td></tr>
-      <tr><td data-label="Operators"><code>? :</code>, <code>??</code></td><td data-label=""></td></tr>
+      <tr><td data-label="Operators"><code>x-&gt;M()</code>, <code>a[i]</code>, <code>x-&gt;As(T)</code>, <code>(e)</code></td><td data-label="How they group">A call, a subscript, a cast, a parenthesis. Calls chain left to right. A subscript is written on a name or on a call's result (<code>a[i]</code>, <code>F()[i]</code>), not on a parenthesis: <code>(a)[1]</code> is not accepted. A <code>-</code> directly before a number is part of the number, so a call on it is a call on the negative number: <code>-3-&gt;Abs()</code> is 3</td></tr>
+      <tr><td data-label="Operators"><code>-x</code>, <code>not x</code></td><td data-label="How they group">Unary minus and bitwise not. The operand is the name, call or parenthesis after the operator with the calls, subscript and cast made on it, and nothing more: <code>-x-&gt;Abs()</code> is <code>-(x-&gt;Abs())</code>, <code>-(a) + b</code> is <code>(-a) + b</code>, <code>-(a)-&gt;Abs() + 1</code> is `-(</td><td data-label="">a</td><td data-label="">) + 1<code>, </code>not a + 1<code> is </code>(not a) + 1`</td></tr>
+      <tr><td data-label="Operators"><code>*</code>, <code>/</code>, <code>%</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>, <code>&gt;&gt;&gt;</code>, <code>and</code>, <code>or</code>, <code>xor</code></td><td data-label="How they group">One level, left to right. Multiplication, division, remainder, the shifts and the bitwise operators share it: <code>a + b and c</code> is <code>a + (b and c)</code>, <code>a and b * c</code> is <code>(a and b) * c</code></td></tr>
+      <tr><td data-label="Operators"><code>+</code>, <code>-</code></td><td data-label="How they group">Left to right</td></tr>
+      <tr><td data-label="Operators"><code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code></td><td data-label="How they group">One comparison; they do not chain. <code>a &lt; b = true</code> is not accepted: write <code>(a &lt; b) = true</code></td></tr>
+      <tr><td data-label="Operators"><code>&lt;&gt;</code> before a comparison</td><td data-label="How they group">Logical not of that one comparison: <code>&lt;&gt; a = b &amp; c</code> is <code>(&lt;&gt;(a = b)) &amp; c</code></td></tr>
+      <tr><td data-label="Operators"><code>&amp;</code>, `</td><td data-label="How they group">`</td><td data-label="">Logical and, logical or: ONE level, grouped from the right. `a &amp; b</td><td data-label="">c<code> is </code>a &amp; (b</td><td data-label="">c)<code> and </code>a</td><td data-label="">b &amp; c<code> is </code>a</td><td data-label="">(b &amp; c)<code>; </code>&amp;<code> does not bind tighter than &lt;code&gt;&amp;#124;&lt;/code&gt; as </code>&amp;&amp;<code> does in C, so </code>false &amp; false</td><td data-label="">true` is false. The left operand is evaluated first and the rest only if it is needed. Write parentheses when the two are mixed</td></tr>
+      <tr><td data-label="Operators"><code>??</code></td><td data-label="How they group">Left to right: <code>a ?? b ?? c</code> is <code>(a ?? b) ?? c</code>. Its operands are <code>&amp;</code>/&lt;code&gt;&amp;#124;&lt;/code&gt;-level expressions</td></tr>
+      <tr><td data-label="Operators"><code>? :</code></td><td data-label="How they group">The condition may hold a <code>??</code>; each branch is an <code>&amp;</code>/&lt;code&gt;&amp;#124;&lt;/code&gt;-level expression, so a <code>??</code> or another <code>? :</code> in a branch is written in parentheses: <code>c ? 1 : (d ? 2 : 3)</code></td></tr>
      </tbody>
     </table>
     <p>The bitwise operators and the shifts take whole numbers (Byte, Char, Int, an enum): a Float operand is a compile error, convert it with <code>-&gt;As(Int)</code>.</p>

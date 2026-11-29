@@ -28,7 +28,8 @@ same level, and around the operand of a unary operator that is not a name, a
 literal, a call or an element), and has the program print its value. The
 expected value is computed from the tree by model() below, which knows
 nothing of the compiler. A unary operator is applied to a parenthesis, a
-call, a call on a parenthesis ('-(e)->Abs()'), a cast ('f->As(Int)'), an
+call, a call on a parenthesis, a name, an element or a call ('-(e)->Abs()',
+'-x->Abs()', '-e[1]->Abs()', '-Id(x)->Abs()'), a cast ('f->As(Int)'), an
 element, a field, a literal and a negative literal, and is followed by
 every binary operator. The values are used in an assignment, a '+=', a call
 argument, a condition, a branch of '?:' and the subject of a 'match'; a second
@@ -97,8 +98,12 @@ def gen_unary(rng, depth):
     elif pick < 0.75:
         # a parenthesis: always written, even around a single name
         operand = ("paren", gen_int(rng, depth - 1))
-    elif pick < 0.9:
+    elif pick < 0.85:
         operand = ("abs", ("paren", gen_int(rng, depth - 1)))
+    elif pick < 0.93:
+        # a call on a name, an element or a call: made before the operator is applied
+        operand = ("abs", rng.choice((("var", rng.choice(sorted(INTS))), ("elem", rng.randrange(len(ELEMS))),
+                                      ("call", ("var", rng.choice(sorted(INTS)))))))
     else:
         operand = ("call", gen_int(rng, depth - 1))
     return (op + "u", operand)
@@ -396,6 +401,7 @@ def main():
     total = 0
     runs = 0
     parenthesised = 0
+    called = 0
     for index in range(PROGRAMS):
         statements = []
         while len(statements) < STATEMENTS:
@@ -407,6 +413,7 @@ def main():
         total += len(want)
         source = program(statements, float_lines)
         parenthesised += source.count("-(") + source.count("not (")
+        called += sum(source.count("%s%s->Abs()" % (word, name)) for word in ("-", "not ") for name in sorted(INTS))
         src = os.path.join(work, "generated_%02d.obs" % index)
         with open(src, "w") as handle:
             handle.write(source)
@@ -449,8 +456,10 @@ def main():
     if parenthesised < total // 2:
         fail("only %d unary operators before a parenthesis in %d statements: the generator no longer exercises the rule" %
              (parenthesised, total))
-    print("PASS: %d generated statements (%d unary operators before a parenthesis) print what the rule gives at "
-          "-opt s0..s3, interpreter and JIT (%d runs)" % (total, parenthesised, runs))
+    if called < PROGRAMS:
+        fail("only %d unary operators before a name with a call on it: the generator no longer exercises the rule" % called)
+    print("PASS: %d generated statements (%d unary operators before a parenthesis, %d before a name with a call on it) "
+          "print what the rule gives at -opt s0..s3, interpreter and JIT (%d runs)" % (total, parenthesised, called, runs))
     return 0
 
 
