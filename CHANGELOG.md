@@ -437,6 +437,7 @@ Things the independent reviews of the release candidate asked about that are sta
 
 ### Tests
 
+- `run_vm_flag_tests.py` section 43 (`line_feed_mark_after_close`) no longer requires of one run that the system hand the closed stream's handle to the next stream: Windows usually does and sometimes does not (a cloud windows-arm64 run got 340 then 180, and the check failed). The run is repeated, up to 50 times, until the handle is reused, and the checks that depend on it, the must-fail run with the fix left out among them, are made on that run; if it never happens they are skipped with a line.
 - **`websocket_secure_frames` no longer writes one TLS session from two threads**: its backpressure cases filled the send buffer from a second thread while `PingSocket()` wrote on the same session, which ThreadSanitizer reports (a TLS session has no write lock). The cases stay in `websocket_handshake` (plain TCP).
 
 - `agent_deadline_clock_test` no longer fails about 1 run in 15 under `OBJECK_JIT_PATCH_VERIFY=1` with `OBJECK_JIT_THRESHOLD=1` ("a 400 ms deadline, polled 241042 times: the token answered true after 399 ms"). The product was right: a token's deadline is a point on the steady clock taken when `SetDeadlineMs` runs, and it never answered before it. The test started its stopwatch after arming the deadline, so a millisecond spent between the two (a JIT compile, a patch check) made an on-time token read 1 ms early. The stopwatch now starts first; the assertion (not before the deadline, less than 60 ms after) is unchanged.

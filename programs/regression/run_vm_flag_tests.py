@@ -537,8 +537,10 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     LF, over TCP and over a pipe, in each JIT mode; the reader must have been
     held; and the second stream must have been opened with the handle the
     reader held (the VM notes each open in notes.log), so the number really
-    was reused (not required of a pipe on Windows, where a closed pipe handle
-    is not reliably the next one handed out; TCP is, there too). The same run with OBJECK_NATIVE_TEST_FAULT=line-end-mark-
+    was reused. Which number the system hands out is its own choice (always
+    the closed one on POSIX, usually on Windows), so the run is repeated, up
+    to 50 times, until it does; if it never does, the checks that need it are
+    skipped with a line, not failed. The same run with OBJECK_NATIVE_TEST_FAULT=line-end-mark-
     unchecked, which makes the mark by the number alone as it used to be made,
     must fail with the second stream reading X (88) first.
  44. Select(false) on a TLS socket answers for the session, not for bytes on
@@ -2940,34 +2942,57 @@ def check_line_feed_mark_after_close(obc, obr, env, bin_dir):
             released = os.path.exists(os.path.join(scratch, "line-end-before-mark.release"))
             return rc, out, held, opened, released
 
-    def reuse_is_certain(stage):
-        # A closed descriptor is the next one handed out on POSIX (the lowest free number), and a
-        # closed socket handle on Windows was in every run measured; a closed pipe handle on
-        # Windows was not (about one run in three), CreateFile taking other handles on its way.
-        return not (os.name == "nt" and stage == "pipe")
+    # The interleaving only means something when the second stream is given the number the
+    # reader was holding, and that is the system's choice. On POSIX a closed descriptor is the
+    # next one handed out; on Windows a closed socket or pipe handle usually is, not always (a
+    # cloud windows-arm64 run: "340 then 180"). So reuse is not asserted of one run: the run is
+    # made again, up to REUSE_ATTEMPTS times, until it happens, and the checks that depend on it
+    # are made on that run. If it never happens they are skipped, with a line, and not failed.
+    REUSE_ATTEMPTS = 50
+    reuse_log = []   # (stage, label, attempts, reused)
+
+    def reused_run(flags, stage, fault, label):
+        # held_run until the second stream has the handle the reader held; the last run, the
+        # attempts made, and whether a run with reuse was reached. With the fix in place a run
+        # that fails its own checks ends the search: that is a failure whatever the handles were.
+        result = None
+        for attempt in range(1, REUSE_ATTEMPTS + 1):
+            result = held_run(flags, stage, fault)
+            rc, out, held, opened, released = result
+            if held is not None and held == opened:
+                reuse_log.append((stage, label, attempt, True))
+                return result, attempt, True
+            if not fault and (rc != 0 or want not in out):
+                break
+        reuse_log.append((stage, label, attempt, False))
+        return result, attempt, False
 
     for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
         for stage in ("tcp", "pipe"):
-            rc, out, held, opened, released = held_run(flags, stage, False)
+            (rc, out, held, opened, released), attempts, reused = reused_run(flags, stage, False, label)
             check(f"a {stage} stream closed in the gap leaves the next one its leading LF ({label})",
                   rc == 0 and want in out, f"rc={rc} out={out[-300:]!r}")
             # the controls: the reader said it was in the gap and was let go only after the close
             # and the open, and the second stream got the number the reader was holding
             check(f"the reader was held in the gap until the second {stage} stream was open ({label})",
                   held is not None and released and b"FAIL: the reader is held" not in out, f"held={held} released={released}")
-            if reuse_is_certain(stage):
-                check(f"the second {stage} stream has the first one's handle ({label}: {held} then {opened})",
-                      held is not None and held == opened, f"held={held} opened={opened}")
+            if reused:
+                check(f"the second {stage} stream had the first one's handle, in run {attempts} ({label})", True)
+            else:
+                print(f"  [SKIP] the second {stage} stream never got the first one's handle in {attempts} runs "
+                      f"({label}: last {held} then {opened}): the interleaving was made, the reuse it is about was not")
     # and the test can fail: the mark made by the number alone, as it was, loses the LF
     for stage in ("tcp", "pipe"):
-        if not reuse_is_certain(stage):
-            print("  (a pipe's handle on Windows: the system does not reliably hand a closed pipe handle to "
-                  "the next pipe opened, so the reuse and the failure without the fix are checked over TCP)")
-            continue
-        rc, out, held, opened, released = held_run([], stage, True)
-        check(f"with the fix left out the second {stage} stream reads X first (held {held}, opened {opened})",
-              rc != 0 and b"first byte is its LF, 10 (got 88)" in out and held == opened,
-              f"rc={rc} out={out[-300:]!r}")
+        (rc, out, held, opened, released), attempts, reused = reused_run([], stage, True, "fix left out")
+        if reused:
+            check(f"with the fix left out the second {stage} stream reads X first (run {attempts}, handle {held})",
+                  rc != 0 and b"first byte is its LF, 10 (got 88)" in out, f"rc={rc} out={out[-300:]!r}")
+        else:
+            print(f"  [SKIP] with the fix left out: the second {stage} stream never got the first one's handle "
+                  f"in {attempts} runs, so there was nothing for the missing fix to get wrong")
+    skipped = sum(1 for entry in reuse_log if not entry[3])
+    print(f"  (handle reuse: reached in {len(reuse_log) - skipped} of {len(reuse_log)} cases, "
+          f"after {', '.join(str(entry[2]) for entry in reuse_log)} run(s); {skipped} skipped)")
 
 
 def check_select_line_end(obc, obr, env, bin_dir):
