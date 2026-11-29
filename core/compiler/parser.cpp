@@ -7157,7 +7157,10 @@ Expression* Parser::ParseSimpleExpression(int depth)
   else if(Match(TOKEN_NOT_ID)) {
     NextToken();
     CalculatedExpression* calc_expr = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, BIT_NOT_EXPR);
-    calc_expr->SetLeft(ParseTerm(depth + 1));
+    // 'not' takes the operand after it, as unary '-' does, and nothing more: it
+    // was given a whole term, so `not a + 1` was not(a + 1) and
+    // `not a - not b` was not(a - not b)
+    calc_expr->SetLeft(ParseSimpleExpression(depth + 1));
     expression = calc_expr;
   }
   // negation 
@@ -7201,8 +7204,13 @@ Expression* Parser::ParseSimpleExpression(int depth)
 
     // -(a + b), -(x), -(F()): a parenthesised operand, as `<>` already takes
     // (#1099). It is the same -1 * operand the call form above builds.
+    //
+    // The operand is the parenthesis and what is called on it, nothing after
+    // that. It was read as a whole term, so the operators that followed went
+    // inside the negation: `-(2) + x` was -(2 + x), `-(x) * 2 + 1` was
+    // -(x * 2 + 1), and -5 and -7 came out for x = 3 where 1 and -5 are meant.
     case TOKEN_OPEN_PAREN: {
-      Expression* right = ParseTerm(depth + 1);
+      Expression* right = ParseSimpleExpression(depth + 1);
       if(right) {
         Expression* left = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
         expression = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, left, right);

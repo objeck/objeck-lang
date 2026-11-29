@@ -729,6 +729,23 @@ b<span class="t-op">-&gt;</span>PrintLine();                               <span
 <span class="t-type">Int</span><span class="t-op">-&gt;</span>ToByte(<span class="t-num">300</span>)<span class="t-op">-&gt;</span>PrintLine();                <span class="t-com"># 44</span>
 (b - <span class="t-num">1</span> = -<span class="t-num">1</span>)<span class="t-op">-&gt;</span>PrintLine();                    <span class="t-com"># true: the arithmetic is Int-wide</span>
 </code></pre>
+    <h3 id="operator-precedence">Operator precedence</h3>
+    <p>Tightest first. Operators on one row have the same precedence and are taken left to right.</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Operators</th><th></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Operators"><code>x-&gt;M()</code>, <code>a[i]</code>, <code>x-&gt;As(T)</code>, <code>(e)</code></td><td data-label="">a call, a subscript, a cast, a parenthesis</td></tr>
+      <tr><td data-label="Operators"><code>-x</code>, <code>not x</code></td><td data-label="">unary minus and bitwise not: the operand is the name, literal, call or parenthesis after the operator, with the calls made on it, and nothing more. <code>-(a) + b</code> is <code>(-a) + b</code>, <code>-(a)-&gt;Abs() + 1</code> is `-(</td><td data-label="">a</td><td data-label="">) + 1<code>, </code>not a + 1<code> is </code>(not a) + 1`</td></tr>
+      <tr><td data-label="Operators"><code>*</code>, <code>/</code>, <code>%</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>, <code>&gt;&gt;&gt;</code>, <code>and</code>, <code>or</code>, <code>xor</code></td><td data-label="">multiplication, division, remainder, the shifts and the bitwise operators share one level: <code>a + b and c</code> is <code>a + (b and c)</code>, <code>a and b * c</code> is <code>(a and b) * c</code></td></tr>
+      <tr><td data-label="Operators"><code>+</code>, <code>-</code></td><td data-label=""></td></tr>
+      <tr><td data-label="Operators"><code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code></td><td data-label=""></td></tr>
+      <tr><td data-label="Operators"><code>&amp;</code>, `</td><td data-label="">`</td><td data-label="">logical and, logical or (one level; write parentheses to mix them)</td></tr>
+      <tr><td data-label="Operators"><code>? :</code>, <code>??</code></td><td data-label=""></td></tr>
+     </tbody>
+    </table>
+    <p>The bitwise operators and the shifts take whole numbers (Byte, Char, Int, an enum): a Float operand is a compile error, convert it with <code>-&gt;As(Int)</code>.</p>
     <h3 id="increment-and-decrement">Increment and decrement</h3>
     <p><code>++i</code> and <code>--i</code> change the variable before it is read. <code>i++</code> and <code>i--</code> are read first: the expression gets the value from before the change, and the change is made later. When "later" is depends on where the <code>i++</code> is written:</p>
     <table class="ref-table">

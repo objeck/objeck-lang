@@ -1158,6 +1158,18 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_element_postfix.py "%BIN%"
 
+    # A unary '-' or 'not' takes the operand after it and nothing more:
+    # `-(2) + x` was read as -(2 + x). Runs 1,408 generated statements against
+    # the value computed from the tree in Python, at -opt s0..s3 under the
+    # interpreter and the JIT.
+    - name: a unary minus takes its operand and nothing more (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_unary_precedence.py "%BIN%"
+
     - name: a library's generic methods infer their type arguments (Windows)
       working-directory: ./programs/regression
       shell: cmd

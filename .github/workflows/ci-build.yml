@@ -1247,6 +1247,20 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_element_postfix.py "$BIN"
 
+    # A unary '-' or 'not' takes the operand after it and nothing more:
+    # `-(2) + x` was read as -(2 + x). Runs 1,408 generated statements, written
+    # without the parentheses the precedence rule makes unnecessary, against the
+    # value computed from the tree in Python, at -opt s0..s3 under the
+    # interpreter and the JIT.
+    - name: a unary minus takes its operand and nothing more (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_unary_precedence.py "$BIN"
+
     # A library records where its methods' own type parameters stand, so a call
     # into it infers them: a library generic function returns its caller's type,
     # not its bound (#1242, phase 2). This builds such a library.
