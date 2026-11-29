@@ -29,6 +29,8 @@ from collections import Counter, OrderedDict
 HERE = os.path.dirname(os.path.abspath(__file__))
 CSV_PATH = os.path.join(HERE, "review_ledger.csv")
 PAGES = [os.path.join(HERE, "REVIEW_LEDGER.md"), os.path.join(HERE, "..", "TESTING.md")]
+# Each page declares the blocks it MUST contain: a deleted marker must fail, not make the block vanish.
+REQUIRED_BLOCKS = {"REVIEW_LEDGER.md": ["status", "kinds"], "TESTING.md": ["status"]}
 COLUMNS = ["round", "pass", "slice", "finding_id", "source_id", "kind", "status", "area", "reviewer",
            "found_by", "fix_pr", "fix_pr_state", "note"]
 STATUSES = ("confirmed", "refuted", "limit", "pending")
@@ -119,6 +121,40 @@ def block_re(name):
     return re.compile(r"(<!-- ledger-summary:%s:begin -->\n)(.*?)(\n<!-- ledger-summary:%s:end -->)" % (name, name), re.S)
 
 
+MARKER_RE = re.compile(r"<!--\s*ledger-summary([^>]*?)-->")
+MARKER_OK = re.compile(r":([A-Za-z0-9_-]+):(begin|end)\s*$")
+
+
+def block_errors(page_name, text):
+    """Why the markers of this page do not match what it must carry (REQUIRED_BLOCKS): a missing, malformed,
+    unbalanced, duplicate or unknown marker. A page that lost one closing marker used to be skipped silently."""
+    errs = []
+    want = REQUIRED_BLOCKS.get(page_name, [])
+    seen = {}
+    for m in MARKER_RE.finditer(text):
+        ok = MARKER_OK.match(m.group(1))
+        name, kind = (ok.group(1), ok.group(2)) if ok else ("", "")
+        if name not in TABLES:
+            errs.append("%s: malformed or unknown ledger-summary marker %r" % (page_name, m.group(0)))
+            continue
+        seen.setdefault(name, []).append((kind, m.start()))
+    for name in want:
+        marks = seen.get(name, [])
+        begins = [p for k, p in marks if k == "begin"]
+        ends = [p for k, p in marks if k == "end"]
+        if len(begins) != 1 or len(ends) != 1:
+            errs.append("%s: the %s block needs exactly one begin and one end marker (found %d begin, %d end)"
+                        % (page_name, name, len(begins), len(ends)))
+        elif begins[0] > ends[0]:
+            errs.append("%s: the %s block ends before it begins" % (page_name, name))
+        elif not block_re(name).search(text):
+            errs.append("%s: the %s markers are not each on a line of their own around the table" % (page_name, name))
+    for name in seen:
+        if name not in want:
+            errs.append("%s: carries a %s block that REQUIRED_BLOCKS does not declare for it" % (page_name, name))
+    return errs
+
+
 def main(argv):
     rows = load()
     mode = argv[1] if len(argv) > 1 else ""
@@ -133,11 +169,14 @@ def main(argv):
     for page in PAGES:
         text = open(page, encoding="utf8", newline="").read()
         new = text
-        for n, fn in TABLES.items():
+        structure = block_errors(os.path.basename(page), text)
+        errs += structure
+        if structure:
+            continue
+        for n in REQUIRED_BLOCKS.get(os.path.basename(page), []):
+            fn = TABLES[n]
             want = fn(rows)
             m = block_re(n).search(new)
-            if not m:
-                continue
             if mode == "--check" and m.group(2) != want:
                 errs.append("%s: the %s table is stale (run --write)" % (os.path.relpath(page), n))
             new = new[:m.start(2)] + want + new[m.end(2):]
@@ -150,7 +189,7 @@ def main(argv):
         if not errs:
             print("review ledger: %d rows consistent, summaries current" % len(rows))
         return 1 if errs else 0
-    return 1 if check_rows(rows) else 0
+    return 1 if errs else 0
 
 
 if __name__ == "__main__":
