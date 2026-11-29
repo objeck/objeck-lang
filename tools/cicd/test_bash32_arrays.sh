@@ -64,10 +64,27 @@ check_script tools/cicd/release_finish.sh KEYARG DRYARG
 check_script tools/cicd/local_linux.sh pids
 check_script tools/packaging/portable-linux/cc-wrapper.sh dirs flags
 
-# 4. the real judge call path of verify_platform.sh, with and without a baseline file
-if command -v python3 >/dev/null 2>&1; then
-  if TEST_BASH="$BASH_EXE" python3 "$HERE/test_verify_wrappers.py" >/dev/null 2>&1; then ok "test_verify_wrappers.py (judge call path, with/without baseline)"
+# 4. the real judge call path of verify_platform.sh, with and without a baseline file.
+# Strict mode (REQUIRE_BASH_32=1) is the stock-macOS proof, so it cannot pass without this step: python3
+# must WORK (a stub that exits non-zero does not count) and the wrapper tests must have RUN, not been skipped.
+PY_OK=0
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0)' >/dev/null 2>&1; then PY_OK=1; fi
+if [ "$PY_OK" = 1 ]; then
+  wrap_out=$(TEST_BASH="$BASH_EXE" python3 "$HERE/test_verify_wrappers.py" 2>&1); wrap_rc=$?
+  if [ "$wrap_rc" = 0 ]; then ok "test_verify_wrappers.py (judge call path, with/without baseline)"
   else bad "test_verify_wrappers.py failed (run it directly for the output)"; fi
+  if [ "${REQUIRE_BASH_32:-}" = 1 ]; then
+    ran=$(echo "$wrap_out" | sed -n 's/^Ran \([0-9][0-9]*\) tests.*/\1/p' | tail -n 1)
+    skipped=$(echo "$wrap_out" | sed -n 's/.*skipped=\([0-9][0-9]*\).*/\1/p' | tail -n 1)
+    # 11 tests: 5 for the .sh wrapper, 5 for the .cmd wrapper (skipped off Windows), 1 for the bash version
+    if [ -z "$ran" ] || [ "$ran" -lt 11 ] || [ "${skipped:-0}" -gt 5 ]; then
+      bad "REQUIRE_BASH_32=1 but the wrapper tests did not all run (ran=${ran:-none}, skipped=${skipped:-0}; expected 11 run, at most 5 skipped)"
+    else
+      ok "strict: the wrapper tests ran under this bash (ran $ran, skipped ${skipped:-0})"
+    fi
+  fi
+elif [ "${REQUIRE_BASH_32:-}" = 1 ]; then
+  bad "REQUIRE_BASH_32=1 but there is no working python3 on PATH: the real wrapper test cannot run"
 else
   echo "  skip python3 not found: test_verify_wrappers.py not run"
 fi

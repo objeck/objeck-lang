@@ -21,7 +21,7 @@
 # (where "localhost" is one address, as on Ubuntu, there is no move, and it is a read of a client).
 #
 # Run by run_vm_flag_tests.py (Linux, macOS) with a name that is ::1 first and 127.0.0.1 after
-# it as the argument, and OBJECK_NATIVE_TEST_PAUSE naming three points, the move is made to take the fresh-socket path and is held with the fresh socket ready but
+# it as the argument, OBJECK_NATIVE_TEST_FAULT naming one hook and OBJECK_NATIVE_TEST_PAUSE two points, the move is made to take the fresh-socket path and is held with the fresh socket ready but
 # not yet in place, the read is held between taking the socket and its receive for longer, and
 # Close() lands inside both. Before the fix the read never returned; the test then fails after
 # five seconds. The last line says which of the two ran: "(move held)" or "(move not held)".

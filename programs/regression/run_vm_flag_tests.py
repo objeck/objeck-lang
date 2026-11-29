@@ -518,6 +518,570 @@ Usage: python run_vm_flag_tests.py <bin_dir>
  43. A stream closed while a line read on it is finishing leaves no mark for
     the next stream that gets its number. line_feed_mark_after_close.obs has
     a reader finish a line that ends in a bare CR while the main thread
+    closes the stream and opens another whose peer sends LF, X. The reader
+    is put in the gap by a handshake, not by a delay: with
+    OBJECK_NATIVE_TEST_DIR and OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark
+    the VM writes line-end-before-mark.reached, with the stream's handle, when
+    the reader has found nothing after its CR, and holds it there until the
+    program, having closed the first stream and opened the second, creates
+    line-end-before-mark.release. The second stream's first byte must be its
+    LF, over TCP and over a pipe, in each JIT mode; the reader must have been
+    held; and the second stream must have been opened with the handle the
+    reader held (the VM notes each open in notes.log), so the number really
+    was reused (not required of a pipe on Windows, where a closed pipe handle
+    is not reliably the next one handed out; TCP is, there too). The same run with OBJECK_NATIVE_TEST_FAULT=line-end-mark-
+    unchecked, which makes the mark by the number alone as it used to be made,
+    must fail with the second stream reading X (88) first.
+ 44. Select(false) on a TLS socket answers for the session, not for bytes on
+    the socket. The peer is a TLS 1.2 server in this script (ssl.MemoryBIO)
+    that decides what goes on the wire; tls_select_records.obs is the client.
+    After a line that ends at a bare CR: a close_notify with the TCP connection
+    left open must make Select answer 1 and the read return 0 at once (Select
+    took the alert and then answered 0 for good); an LF record followed by
+    the first five bytes of the next record must leave Select at 0 until the
+    rest arrives (it answered 1 for the partial record, and the read waited);
+    and a byte that is not an LF, which Select has to read to know, must be
+    given back and read.
+ 45. The polls of socket_line_cr_select.obs are polls of a socket the LF has
+    reached: with OBJECK_NATIVE_TEST_FAULT=select-socket-only (Select asking
+    the socket alone, as it did) all ten answer 1 and the program fails. Its
+    stdout is the same on two runs.
+ 46. A read made while a poll is held after it has seen the line-end mark
+    loses no byte. socket_select_reader_race.obs with
+    OBJECK_NATIVE_TEST_PAUSE=tcp-select-marked and the handshake directory:
+    with LF, X, LF, Y waiting the read returns X, the poll, let go, answers 1,
+    and the next reads return LF and Y (the poll used to take the second LF,
+    and the read returned Y); with LF, X waiting the poll answers 0 and
+    returns at once.
+ 47. Close() of a UDP client that is moving to its next address ends every
+    call in flight (Linux, macOS). udp_fallback_close.obs: a two-address
+    client of a server on 127.0.0.1 alone; one thread's write finds ::1
+    refused and moves on, another thread reads, and the main thread closes
+    the client. OBJECK_NATIVE_TEST_FAULT makes the move take the path where a
+    fresh socket replaces the old one under its descriptor (what macOS needs
+    for an IPv4 peer after an IPv6 one); OBJECK_NATIVE_TEST_PAUSE holds it with the fresh socket ready
+    and not yet in place, and holds the read between taking the socket and
+    its receive for longer. The replacement used to go in after Close() had
+    shut the old socket down, and the read then waited on a socket nobody
+    would shut down: the program reports it still waiting after five seconds.
+
+Usage: python run_vm_flag_tests.py <bin_dir>
+
+<bin_dir> must contain obc(.exe) and obr(.exe). Three things are asserted:
+
+ 1. Interpreter/JIT equivalence -- vm_jit_equiv.obs prints the same bytes under
+    --jit=off, the default, and --jit=1 (compile everything on first call).
+    The output is checked to be non-trivial first: an empty-vs-empty comparison
+    would pass on a program that failed to run at all.
+ 2. Values are validated -- --objeck-stdio=1, --jit=banana and
+    --gc-threshold=2x each exit non-zero with a message naming what was
+    expected. Every one of these used to be silently accepted. So are values
+    too large for their type, which used to wrap: --jit=4294967297 ran as
+    --jit=1 on Windows, and --gc-threshold=18446744073709551617 as 1 byte.
+ 3. The usage text states valid values for every flag, and is the same on
+    every platform (it is generated from one string now).
+ 4. --lib-path actually reaches the VM's native-library loader. The fixture
+    calls Cipher.Hash->SHA256, which lives in libobjk_crypto under
+    <lib>/native/. A COPY of obr (with the runtime DLLs it needs on Windows)
+    runs from a scratch directory that has no lib beside it, with
+    OBJECK_LIB_PATH removed: it must FAIL with nothing pointing at the
+    libraries, and pass when the flag (or the variable) does. Two earlier
+    versions of this check proved nothing: one used a fixture that loaded no
+    native library, the next ran the deployed obr from another cwd -- but
+    Windows resolves the ..\lib\native fallback against obr.exe's OWN
+    directory first, so the deployed binary finds its libraries from anywhere.
+ 5. An unsupported locale does not stop the program. Python 3 puts
+    LC_CTYPE=C.UTF-8 in every child's environment when LANG is unset (PEP 538),
+    so this script hands obr exactly that from any shell with no LANG; macOS's C
+    library reports it as the composite "C/C.UTF-8/C/C/C/C", which libc++ cannot
+    turn into a std::locale, and obr used to exit with a collate_byname message
+    before the program ran -- seven failures above that were not the VM's. A
+    locale the system does not have (LANG=xx_YY.bogus) is the other shape. Both
+    must run the program, print what the default run printed, and still write
+    wide characters as UTF-8 (the byte check is POSIX-only: the Windows console
+    path reads no locale variable).
+ 6. A locale the program asks for and the system lacks does not stop the
+    program. Runtime->SetLocale("xx_YY.bogus") made the VM build a std::locale
+    from the NULL that setlocale returned, and the constructor's exception
+    ended the program. With the JIT on, the old VM aborted, which the
+    regression runner sees; interpreted, it printed ">>> virtual machine:
+    internal error: locale constructed with null <<<" and POSIX obr still
+    exited 0, and the runner never runs a program with --jit=off. The VM
+    refuses the name now; vm_set_locale_refused.obs must reach its last line
+    with no internal error on stderr, interpreted and with every method compiled.
+ 7. A program that dies inside the VM exits non-zero. Execute prints
+    ">>> virtual machine: internal error: ... <<<" and returns -1 when an
+    exception escapes the interpreter, and the POSIX entry point returned 0
+    regardless, so on Linux and macOS such a program reported success to
+    whatever ran it. vm_error_exit.obs reaches that catch through
+    Runtime->SetProperty("runtime.test.throw", ...), a key the VM reserves to
+    throw on purpose; it must print the line and leave obr non-zero both by
+    default and with --jit=1, where the JIT's bridge reports it the same way
+    (since #778). vm_thread_error_exit.obs throws the same way from a spawned
+    thread's Run, which had no catch and aborted (std::terminate): it must
+    print the line and exit non-zero by status, under --jit=off, by default
+    and with --jit=1. And a command line that is all flags ("obr --jit=off")
+    names no program: that is the usage and a non-zero exit, not a silent
+    one (it was a silent exit 0 on POSIX).
+ 10. The nursery knob and the GC statistics. --nursery (and OBJECK_NURSERY)
+    accepts 256k and 64m, refuses 2x and 0 with a message naming the range,
+    and the flag wins over a bad variable. gc_nursery_knob.obs runs more minor
+    collections with a 256k nursery than with the default -- it reports its
+    counters on stderr, since a collection count is not stable enough for the
+    differential to compare across -opt levels, so they are read from there and
+    its stdout stays the bare PASS line; OBJECK_GC_STATS=1
+    prints a summary line with every field; runtime.memory.peak is never below
+    runtime.memory.used (the fixture checks that itself). And collection stays
+    correct when minor GCs are frequent: obj_size_layout, minor_gc_stress,
+    core_thread_gc_stress, gc_minor_closure_capture, gc_zero_field_nursery_end,
+    gc_closure_capture_nursery_end and opt_inline_and_or_slots pass with
+    --nursery=128k and 256k, interpreted and with every method compiled. (At those sizes an integration-1
+    obr lost a zero-field object that was the last allocation before a
+    collection, and a closure capture copied just before one.) A v2026.9.4 obr
+    fails all of this: it does not know the flag. gc_mt_small_nursery_stress
+    then runs 100 times with --nursery=256k, interpreted and with every method
+    compiled, on two CPUs where taskset exists: threads finish while others
+    force collections, and a collection that landed after a thread's entry
+    method returned crashed a mark thread on its null current frame (SIGSEGV
+    with no output).
+ 8. An exception in a call the JIT's bridge made ends the program, not the
+    process. Neither backend registers unwind information for the code it
+    emits, so a C++ exception thrown under compiled code used to terminate
+    obr (SIGABRT) before Execute's catch printed anything; the bridge catches
+    it now and reports it as Execute would: the internal-error line, the
+    stack, exit status 1. jit_bridge_exception.obs reaches it with
+    Runtime->SetProperty("runtime.test.throw", ...) from a native method
+    (compiled in every mode), by default through the interpreter the bridge
+    nests and under --jit=1 through the bridge's trap callback. The regression
+    runner cannot tell the
+    abort from the error (an expected runtime error is any non-zero exit with
+    output), so the status is named here.
+ 9. A zero divisor reads the same interpreted and compiled. The interpreter
+    printed ">>> Divide by zero <<<" and compiled code ">>> Divide by zero in
+    native JIT code <<<" (S4); both print the first now (the text lives in
+    core/shared/int_ops.h). bad_runtime_divzero.obs must print exactly that
+    line and exit non-zero under --jit=off, the default and --jit=1. The
+    regression runner accepts any non-zero exit with output, so it cannot
+    see the text.
+ 11. The heap verifier. OBJECK_GC_VERIFY=1 checks the collector's invariants
+    at every collection (core/vm/arch/memory_verify.cpp): the GC stress tests
+    and four collection tests pass with the same output with it on, and each
+    OBJECK_GC_VERIFY_INJECT fault (field, barrier, mark, terminator) in
+    vm_gc_verify_inject.obs stops obr with the verifier's report -- a verifier
+    nothing can trip would pass the first half just as well as a correct heap.
+ 12. Stack-trace method names read like the source. vm_trace_fn_param_format.obs
+    faults inside a method with scalar, array, object and function-typed (single,
+    nested, doubly nested, function-returning) parameters; the names on its
+    unwinding lines must match exactly at -opt s0 and s3 under --jit=off, the
+    default and --jit=1. MethodFormatter used to print a function-typed parameter
+    as '(a:Int, , , b:Int, ...)~Int' and a mid-list Float[] as 'Float[,]'.
+ 14. Non-ASCII names end to end. Copies of obc and obr, a library directory
+    and the sources sit under a directory named with Latin accents, CJK and a
+    character outside the BMP. obc compiles a source there (the argument, the
+    library path from OBJECK_LIB_PATH, the libraries it lists and reads, the
+    .obe it writes); obr runs the result and loads a native library from that
+    library directory, by OBJECK_LIB_PATH and by --lib-path; the program gets a
+    non-ASCII argument, reads a non-ASCII variable this script set, sets one a
+    child process checks (directly and through CommandOutput's variables), and
+    runs CommandOutput with the temp directory on a path with a space. On
+    Windows the tools took the CRT's ANSI argv, read the environment through
+    getenv_s, loaded libraries with LoadLibraryA and opened files with narrow
+    names, so all of it failed there; on Linux and macOS the program's
+    arguments were widened byte by byte.
+ 15. The other tools take non-ASCII names too, each where <bin_dir> has it.
+    obu verifies the committed signed fixture (tools/cicd/fixtures/obu_verify)
+    from a copy of itself under the non-ASCII directory, given the archive and
+    manifest by non-ASCII paths. obb packages a program from a non-ASCII .obe
+    and toolchain directory (by -tool_dir and by OBJECK_LIB_PATH) into a
+    non-ASCII target and application name, and the packaged launcher (obn,
+    from <lib>/native/misc) runs it from another directory, handing it a
+    non-ASCII argument, an argument with a space and the environment. On
+    Windows all four used the CRT's ANSI argv (and obn its ANSI envp, with no
+    quoting for _spawnve), so each failed there.
+ 16. Non-ASCII text reaches a pipe and a console intact. obd, debugging a
+    program under the non-ASCII directory with its output piped, prints the
+    binary's path, a source line and the program's output as UTF-8 (in the
+    default narrow mode on Windows the first non-ASCII character left wcout
+    failed, and the session printed nothing more; the listing wrote UTF-8
+    through narrow cout). It also stops at a breakpoint set in a non-ASCII
+    source file name: its command scanner knew only ASCII letters, so
+    'b debogue_é.obs:4' was an unknown token on every platform. On Windows,
+    with the console on code page 437, obu's
+    messages and obd's banner read back from the screen as written (obu wrote
+    UTF-8 bytes, which the console decoded as code page 437). The console half
+    reads the screen buffer of a console it creates, so it needs a session
+    that can create one; it reports a skip when it cannot. It reads the
+    screen cell by cell and rejoins the lines the console wrapped: a
+    double-width character that does not fit at the end of a row moves to
+    the next row and leaves a blank cell behind, where the path's length and
+    the console's width put it, so read as plain rows the same path held a
+    space on the windows-arm64 runner (a 120-cell console) and not on
+    windows-x64 (110 cells, the same temp directory).
+
+ 17. The call depth. --call-depth (and OBJECK_CALL_DEPTH) sets how deep calls
+    may nest, from 256 to 1048576 (default 16384); 255, 1048577, 0 and 'deep'
+    are refused with a message naming the range, and the flag wins over a bad
+    variable. With --call-depth=300, vm_call_depth_limit.obs recursing 290
+    frames deep prints "reached 290 of 300" and 310 frames ends with exactly
+    ">>> call stack bounds have been exceeded! <<<" and exit status 1 -- not a
+    signal -- under --jit=off, the default and --jit=1. The default maximum
+    holds 10,000 frames on a spawned thread in all three modes, and 16,000
+    interpreted (a POSIX thread's 8 MB native stack ends compiled recursion
+    near 12,000 small frames, with the same error), and ends a runaway
+    (20,000) with the same line and status 1; the listing names the innermost
+    and outermost frames and counts the rest rather than printing 20,000
+    lines. --call-depth=100000 lets a spawned thread recurse 60,000 frames,
+    compiled or not: its native stack is sized for the larger maximum. And
+    the collector works through a deep stack: with --nursery=256k and the
+    heap verifier on, 10,000 frames each hold an object across dozens of
+    minor collections and every object is intact afterwards, in all three
+    modes. A
+    v2026.10.1 obr fails all of this: its call stack was a fixed 256 frames,
+    and it does not know the flag.
+ 17. A heap threshold given with --gc-threshold scales with the live heap.
+    It holds as given while a major collection leaves a quarter of it free, and
+    follows the live heap (twice what survived) while it does not. Held fixed
+    whatever survived, a threshold below the live heap collected on every
+    allocation: gc_fixed_threshold_scales.obs, keeping 4,000 objects under
+    --gc-threshold=64k, ran 23,539 majors (11-18 s) and runs 8 now. It and
+    gc_heap_sizing.obs pass under --gc-threshold=64k and 1m, interpreted, by
+    default and with every method compiled; the regression runner passes no VM
+    flags, so under it the fixture checks only its data.
+ 18. A native library's call back into Objeck is bounded. No library in the
+    repository calls back, so this builds one with the platform's C++
+    compiler (native_callback/callback_lib.cpp; skipped where there is none)
+    whose function calls an Objeck method that calls it again. Through it
+    (native_callback/vm_native_callback_depth.obs), a 300-deep recursion runs;
+    runaways in try blocks recover with "call stack bounds have been exceeded",
+    twice, on the main thread and a spawned one; and an unguarded runaway ends
+    with exactly the call-stack line and exit status 1 -- under --jit=off, the
+    default and --jit=1. Each call back used to get a call stack of its own, so
+    nothing bounded the recursion and it died in the OS (0xC00000FD, SIGSEGV)
+    with no output. The same library also reads the VMContext it is handed:
+    APITools_GetAbiVersion must report 1 and struct_size must cover every
+    field lib_api.h declares ("abi 1 1").
+ 19. Transparent huge pages stay off the stacks of the threads the VM starts
+    (Linux only). While vm_thread_stack_pages.obs holds 100 idle threads, every
+    thread's 8 MB native stack carries the kernel's no-huge-page flag ("nh" in
+    /proc/<pid>/smaps) and holds no huge page, under --jit=off, the default and
+    --jit=1. glibc allocated those stacks, and where THP is on for every mapping
+    the kernel backed each with a 2 MB page at its first touch: in WSL, 100
+    idle threads held 37 MB more (30 MB of it AnonHugePages), 130 MB more with
+    --call-depth=100000. The check reads flags, not sizes, so it holds whatever
+    the host's THP setting is.
+ 20. A method holding a Float or function-reference conditional is compiled.
+    The compiler passed every conditional's value through an Int store, so the
+    JIT gave up on any method with a Float one ("compile failed" under
+    OBJECK_JIT_REPORT=1) and it ran interpreted, about 40 times slower in a
+    loop, with every answer right -- which only the report can see. With
+    OBJECK_JIT_REPORT=1 and --jit=1, jit_conditional_value_types.obs passes and
+    its Float conditional methods (SumTernary, Pick, Fill) and function-reference
+    ones (ChooseFunc, ApplyChosen) report "compiled".
+ 21. Float->NaN(), Float->Inf() and Float->NegInf() are compiled. Their opcodes
+    (NAN_FLOAT, INF_FLOAT, NEG_INF_FLOAT) were unknown to both JIT backends, so
+    one `best := Float->Inf()` left the whole method to the interpreter
+    ("unsupported opcode 33") -- every kNN, clustering and min/max loop in
+    System.ML and System.AI. With OBJECK_JIT_REPORT=1 and --jit=1,
+    jit_float_limits.obs passes, every one of its methods reports "compiled",
+    and its stdout, which carries the raw bits of every result, is byte for byte
+    what --jit=off prints.
+ 22. Multi-dimensional array accesses give their index registers back. ArrayIndex
+    leaked the register of every later index already in a register (a computed
+    index, a cached local, a pinned loop local's copy), so a method with several
+    2-D accesses in loops ran the pool dry and was left to the interpreter
+    ("compile failed"). With OBJECK_JIT_REPORT=1 and --jit=1,
+    jit_array_index_registers.obs passes, its Mahalanobis, Adam and Cube
+    methods report "compiled", no method in it reports its register pool out
+    of balance, and its stdout (the raw bits of every result) is byte for byte
+    what --jit=off prints.
+ 23. --jit=off and OBJECK_JIT_DISABLE=1 run the interpreter only. A method
+    declared `native` (every library method so declared, too) was compiled on
+    its first call whatever the setting, so "off" still ran compiled code and
+    the nightly differential's s0/off configuration was not an interpreter run.
+    With OBJECK_JIT_REPORT=1, jit_off_interprets_native.obs reports no compiled
+    method under --jit=off or OBJECK_JIT_DISABLE=1, reports its native Sum and
+    Scale compiled with the JIT on, and prints the same stdout all three ways.
+ 24. The operand-stack reference maps agree with the live stacks
+    (OBJECK_GC_ROOTS=audit, docs/GC_ROOTS_DESIGN.md phase 1). The collector
+    still marks and relocates every stack word on a guess; the audit computes
+    at every collection what the maps say each word is, without changing what
+    is marked. Interpreted, with a 256k nursery for frequent collections, on
+    fixtures for the and/or slot (gc_cond_value_root, opt_inline_and_or_slots),
+    func-ref parameters (closure_nested_capture) and the collections library
+    (collect_hash_open): every map builds, every thread's frames account for
+    every word on its stack, no word typed as a reference points at nothing,
+    and no word typed Int or Float points at an object. get_class_height_test
+    has a thread inside Base->GetClass() while another collects: the map of
+    GetClass was one word too high after its trap (the one TRAP_RTRN that
+    pushes nothing), and a thread parked there was mismatched.
+ 25. A minor collection leaves an Int alone, whatever its value (#1452). The
+    collector relocated every operand-stack word equal to a moved object's old
+    address, so an Int holding GetInstanceID() changed under a collection. It now
+    skips the words the reference maps type Int or Float (GC_ROOTS_DESIGN.md
+    phase 2). gc_int_not_relocated.obs keeps an ID pending across 2,000
+    allocating calls and, with --nursery=64k, passes interpreted at -opt s0 and
+    s3. Since instance IDs became counters rather than addresses, Objeck code
+    can no longer produce an Int equal to an object's address, so this check
+    has no trigger left: it guards against a regression in how IDs are kept,
+    and it does not show that the reference maps type the stack correctly. The
+    negative control that ran the old guess (OBJECK_GC_ROOTS=conservative) and
+    expected a failure is gone for the same reason; section 28 restores both
+    with a test-only hook (#1473).
+ 26. A compiled frame's spill slots are roots only while they hold a pending
+    value. On AMD64 the entry zeroing was one slot short and left TMP_REG_0
+    holding what an earlier method at the same frame pointer had spilled, and
+    a slot was never cleared after its reload, so a dead 32 MB array outlived
+    every collection. vm_flag_fixtures/jit_stale_spill_slot.obs passes with
+    --jit=1 and --jit=off at -opt s0 (the entry-zeroing path) and at -opt s3,
+    where the compiler inlines the spilling method into a frame that stays
+    live and the reference slot must be cleared on reload (GC roots phases 3
+    and 4, docs/GC_ROOTS_DESIGN.md: AMD64 and ARM64). The fixture is outside
+    the regression runner's directory because the runner passes no VM flags.
+ 27. The reference maps type the stack right when compiled code calls back into
+    the interpreter (#1475, #1476). A compiled method entered from the
+    interpreter is not in the call stack, and the frames a nested interpreter
+    runs for it were laid directly over its caller's words, so its own pending
+    words were typed by the callee's map: a live reference typed Int was neither
+    marked nor relocated, and the nightly heap verifier found typed references
+    into the nursery (query_index_differential, query_expr_differential, JIT
+    on). Section 24 runs interpreted, so it never saw this. gc_roots_jit_bridge.obs
+    runs with the JIT on, its interpreted callee kept interpreted
+    (OBJECK_JIT_THRESHOLD), a 64k nursery and the roots audit, at -opt s0 and s3:
+    the same four counts as section 24 must be zero. Before the fix the audit
+    found hundreds of shifted words at s0 and of over-long frames at s3.
+ 28. A collection leaves an Int alone when its value IS an object's address
+    (#1473). Runtime->TestAddressOf(o) returns an object's address as an Int,
+    and 0 unless OBJECK_GC_TEST_HOOKS=1, so ordinary programs cannot reach it.
+    vm_flag_fixtures/gc_address_int_pending.obs keeps such an Int pending across
+    200 allocations at --nursery=64k. Interpreted it must PASS, and
+    OBJECK_GC_ROOTS=conservative (the old guess) must make it FAIL: the negative
+    control section 25 lost when instance IDs became counters. Without the
+    variable the fixture refuses to run, so a missing hook cannot pass. With the
+    JIT on (--jit=1) it must PASS too: a compiled frame spills a pending value the
+    reference map proves an Int to a TMP_VAL_* slot the collector never reads
+    (GC roots phases 3 and 4: AMD64 and ARM64), and OBJECK_GC_ROOTS=conservative,
+    which scans the old window over every slot, must make the compiled run FAIL
+    as well, so the typed slots are shown to be what keeps the Int intact.
+ 29. A fatal compiler error leaves through the command line's own door. The
+    compiler's back end ended the process with exit(1) where it could not go
+    on, which also killed any host that embedded it (the language server, the
+    REPL); it throws CompilerFatal now and obc prints the same text and exits
+    with the same status. A library that is not there ('-lib no_such_library')
+    must print "Unable to read library: ..." and exit 1 with no "internal
+    error" and no .obe, and an executable named as a library must print
+    "Unable to use executable ..." and exit 1. The embedding half is
+    tools/lsp/tests/run_lsp_tests.py (check_fatal_library).
+ 30. The loader refuses a malformed program with a message and status 1, never
+    a crash. The inputs are what the loader fuzz target (tools/fuzz/loader)
+    found, reduced, in vm_flag_fixtures/loader/ as decompressed images; the
+    check stamps each with this toolchain's version and compresses it as obc
+    does, so the version check cannot refuse it first. A control repacks a
+    freshly compiled program the same way and must run, and .obe files shorter
+    than the size header must be refused rather than read past their end.
+    Then the verification pass (Loader::Verify): the control program with one
+    operand changed per rule -- a jump out of its method, a local beyond its
+    frame, a call to a class or method that does not exist, an unknown trap
+    id, a method that runs off its end, an unknown declaration type, a start
+    method that does not exist -- each refused with the rule's message.
+ 34. The loader refuses a program whose code was changed after it was compiled,
+    in every JIT mode, where it used to load it and crash. The rules relate what
+    made each value to what it is used as (Loader::Verify, arch/ref_map.h): a
+    number read through as a reference, a float used as an integer, an object
+    used as an array, class memory in place of an instance, a return at the
+    wrong stack height, a literal copied from outside its constant table or
+    into too small an array, a method that does not begin by storing its
+    parameters or whose parameter count is not its signature's, a call on a new
+    object of another class, an instance variable beyond the object's class, and
+    the class rules (CLASS_RULES, arch/ref_map.h: on since 2026-11-27): a method
+    called on its caller's own instance where the method belongs to an unrelated
+    class, two object parameters of unrelated classes stored to each other's
+    local, an Int field read as a Float.
+    vm_flag_fixtures/loader_verify_control.obs is compiled at -opt s0 and s3;
+    each case changes one thing in it (found by pattern, not by position) and
+    must be refused with its rule's message and status 1 with the default JIT,
+    --jit=off and --jit=1. The unchanged program must run in all three, and
+    with OBJECK_VERIFY_ONLY=1 must load, print nothing and exit 0. A virtual
+    call whose override was renamed away stops with "Invalid virtual call"
+    instead of running the declaration's empty body. And a valid program that
+    clears a Nil array (vm_flag_fixtures/nil_array_clear.obs) gets the Nil
+    runtime error in all three modes, where it crashed the VM. The limit on a
+    method's operand stack (1,000 words above its arguments) is met where it is
+    passed: a function given 400,000 pushes is refused at the 1,001st word, where
+    the walk used to keep a state for every one of them first (gigabytes) and
+    compare afterwards; 1,000 words load and run.
+ 41. A library method whose body is a trap does not crash the VM when a valid
+    program gives it Nil. Such a method is not virtual, so the call never looks
+    at the receiver, and 30 handlers read through a Nil one: 'select' on a Nil
+    String, Serializer->Write, Deserializer->Read*, Timer->Start and End,
+    FileReader->ReadByte, TCPSecureSocket->Close, DllProxy->Unload and
+    CallFunction each ended the VM with a segmentation fault in every JIT mode.
+    Three functions did the same for a Nil argument (File->GetFullName,
+    TCPSocket->Resolve, Runtime->CommandOutput). vm_flag_fixtures/
+    nil_trap_receiver.obs makes eleven of the receiver calls with nothing
+    guarding them: each must end with status 1 and the Nil runtime error, in
+    all three modes, and the three functions must return Nil. Then
+    check_nil_trap_probe.py reads lang.obs and calls EVERY public trap-bodied
+    method on a Nil receiver, and with each reference argument Nil, in all three
+    modes: none may end by a signal or hang. (Recovery under ?-> and try is
+    nil_trap_receiver_recovery.obs, in the regression suite.)
+ 31. A collection leaves an Int[] element alone when its value IS an object's
+    address (GC roots phase 6, docs/GC_ROOTS_DESIGN.md section 10). An Int[]
+    and an object array shared one heap tag, so the collector scanned every
+    Int[] element as a possible reference and relocated one equal to a moved
+    object's address, interpreted and compiled, in default mode. The compiler
+    now allocates an Int[] with NEW_INT_ARY (INT_ARY_TYPE, never scanned) and
+    an object array with NEW_OBJ_ARY. vm_flag_fixtures/gc_address_int_array.obs
+    keeps such an address in an Int[] element across 200 allocations at
+    --nursery=64k: it must PASS with --jit=off and --jit=1 at -opt s0 and s3,
+    and OBJECK_GC_ROOTS=conservative, under which the collector scans an Int[]
+    the old way, must make every one of those runs FAIL, so the heap tag is
+    shown to be what keeps the element intact.
+ 32. A call whose arguments already fill most of the register pool still compiles.
+    Handing a trap its arguments took three registers beside them to find the
+    operand stack's top, and reading its result back took two, so an array
+    literal of five to eight strings (every element held in a register until the
+    array is built) ran the pool dry at the trap: "compile failed ... no free
+    integer register", the whole method left to the interpreter, the most
+    common such reason in the regression suite. One register does each now.
+    With OBJECK_JIT_REPORT=1 and --jit=1, jit_trap_register_pressure.obs passes,
+    its five- and six-string literal methods and its mixed-argument method
+    report "compiled" (AMD64; the ARM64 JIT is a separate file), and its stdout
+    is byte for byte what --jit=off prints.
+ 33. A native library may declare the ABI it was built against by exporting
+    objk_lib_abi (lib_api.h, OBJK_DECLARE_LIB_ABI). The VM checks it right after
+    the library loads, before load_lib: a library that needs a newer VMContext
+    than the VM provides, or comes from another toolchain version (VER_NUM), is
+    refused with a non-zero exit and a message naming the library and both
+    sides' versions; a matching one loads, and so does a library with no export
+    (every library shipped today). native_callback/callback_lib.cpp is built four
+    ways for this (no export, matching, newer ABI, other toolchain) and
+    vm_native_abi.obs loads each.
+ 34. An exception that leaves the MAIN thread's interpreter while other threads
+    run ends the program by its status, never by a crash. Execute's catch used
+    to return at once, past the code that stops the program's threads when Main
+    returns: the loader freed the program under four interpreting workers and
+    8 runs in 300 of vm_error_exit_with_threads.obs under --jit=off ended with
+    an access violation on Windows x64. The failed run now takes the same way
+    out as a normal return (halt, wait, free the program only when the threads
+    have gone; with one still live, end the process without teardown). The
+    fixture runs 100 times under --jit=off and 25 by default and under --jit=1:
+    each run prints the internal-error line and exits with the plain failure
+    status.
+ 35. A memory limit that stops the VM from reserving the main thread's call and
+    operand stacks is an out-of-memory report, not an abort (POSIX only: an
+    address-space limit set with RLIMIT_AS; skipped with a line on macOS, where
+    the limit cannot be lowered, on Windows, and wherever a probe child cannot
+    be started under one). The reservation is made before the
+    program runs; it is now under Execute's own handler, where it used to leave
+    Execute and reach the entry point's backstop. Under limits from 96 MB to
+    1.5 GB with --call-depth at its maximum, every run either runs the program
+    or prints a line of the VM's own (out of memory, or the collector's when
+    the limit is below the nursery) and exits 1: no signal, no "terminate
+    called".
+ 36. A function called through a function value is compiled on its own call
+    count, whatever else was called through the same call site. A dynamic
+    call's operands are the words its arguments take and its return type, not
+    a method, yet the interpreter kept JIT state on the instruction: a callee
+    the JIT refused marked the site, and compiling any method whose class id
+    and method id equalled the site's operands rewrote it; either way every
+    other function called there was compiled on its FIRST call. With
+    OBJECK_JIT_REPORT=1 and the default threshold,
+    jit_dynamic_call_threshold.obs reports Often (24 calls) compiled and Once
+    (one call, after a refused callee) not; and in a generated program with a
+    1010-method class -- method id 1003 is the return-type code of an Int, so
+    for the site whose argument words equal that class's id the two pairs
+    coincide -- none of 48 functions called once each through sites of 1 to 48
+    argument words is compiled, while the class's own methods are.
+ 37. A class's table of resolved virtual calls takes memory in proportion to
+    its entries. Every insert used to copy the whole table and keep the copy it
+    replaced, for readers that might still hold it, until the class was
+    destroyed: N declarations resolved for one receiver class held N(N+1)/2
+    entries. A generated program whose one concrete class overrides 6,000
+    virtual declarations and calls each of them twice through the base type
+    peaked at 1,073 MB (23 MB without the calls); its peak resident size
+    ([gc-stats] peak_rss_bytes) must now be within 32 MB of the same program
+    making no call, with the JIT at its default and off.
+ 38. The thread-fault registry holds nothing for a thread that can no longer
+    be joined. OBJECK_THREAD_FAULT_STATS=1 (a test hook) makes the VM print
+    what the registry holds when Main returns: "[thread-faults] records=N
+    handles=M". A Thread object started again while its earlier run was still
+    going made that run unjoinable, and when it then faulted its message was
+    stored under a key no Join could ask for, one for good per repetition:
+    thread_fault_registry.obs "abandoned" 200 times left records=200. It must
+    leave records=0, and thread_restart_join.obs (a restart while a Join of the
+    earlier run is parked, and a restart whose earlier run then faults) must
+    leave records=0 handles=0 in each JIT mode. A thread that returned normally
+    and was never joined kept its handle's binding, with isolation on or off
+    ("unjoined" and "plain" 2000 times left handles=2000): both must leave
+    handles=0, and 4,000 such threads must cost under 32 KB of peak resident
+    memory each over 500 (9 to 13 KB on Linux x64, all of it the unjoined
+    thread's own stack, which this does not change: the bound is a ceiling,
+    the registry line is the measurement). Faulted threads that are never
+    joined are the one open-ended case, and are capped: "capped" 10000 times
+    (ten thousand faulting, unjoined threads) must leave records=4095
+    handles=4095 dropped=5904 -- the newest 4096 kept, less the newest one
+    that the program joins -- must print the one-line count of dropped faults,
+    and its three Joins must report the newest worker's own message, "Thread
+    fault record dropped" for the oldest, and nothing for a worker that did
+    not fault; "capped" 100 times, under the cap, drops nothing. The hook's
+    line also carries peak=N, the most records that were ever waiting for a
+    Join at once, counted from the entries themselves after every fault: it
+    must be exactly 4096 for "capped" 10000 and for thread_fault_join_many.obs
+    (4300 faulted workers joined after they have all ended), never more.
+ 39. A caller and its callee compiled at the same moment by two threads give
+    the right code. A generated program has 24 pairs: a long `Caller`, compiled
+    on its first call, that holds a call of a `native` `Leaf` its first call
+    does not take. The main thread announces each caller and calls it; a
+    second thread waits for the announcement and calls the leaf, so the leaf's
+    compile patches the caller's call site while the caller's backend is still
+    reading the caller's opcodes. The values must be right in each JIT mode.
+    Under a ThreadSanitizer build of obr (docs/design/JIT_CALL_SITE_PATCHING.md
+    says how to make one) this section also fails on any data race report
+    between PatchCallSites and a compiling backend: there was one per pair,
+    24 in every run, until a compile held the call-site lock shared.
+ 40. A dynamic call site is never written to. Two threads call functions the
+    JIT refuses through one site (jit_dynamic_call_shared_site.obs); the
+    auto-JIT's "refused" mark used to be stored into the shared instruction
+    by both. Under OBJECK_JIT_PATCH_VERIFY=1, which now stops the VM when it
+    finds a dynamic call with a non-zero third operand, the program must pass
+    at the default threshold and with --jit=1, and its compilable function
+    must still be reported compiled after the refused ones went through the
+    site.
+ 41. A direct call site's "refused" mark is stored by one thread at a time.
+    Four threads reach each of 48 direct call sites together while the JIT
+    refuses the callee (jit_refused_site_threads.obs): each found the site
+    unmarked and each stored the mark into the same word with no lock. The
+    values must be right, with OBJECK_JIT_PATCH_VERIFY=1, at the default
+    threshold, with --jit=1 and with --jit=off, and the JIT must report the
+    48 callees refused. Under a ThreadSanitizer build of obr this section
+    also fails on any data race report whose two accesses are both writes of
+    a call site's mark (StackInstr::SetOperand3 in both stacks). Before the
+    mark was stored under the call-site lock the tool reported one in each of
+    three runs (with --jit=1 every time, at the default threshold in one of
+    the three; it reports a pair of code locations once, not once a site);
+    after, none in three runs.
+ 42. A Thread object started again without a Join does not keep its earlier
+    run's native thread. thread_restart_unjoined.obs starts one worker
+    object 300 times, each time after the run before it has ended, and joins
+    only the last run. Each restart overwrote the earlier thread's handle,
+    which nothing then closed or joined: 300 restarts left 598 more memory
+    mappings on Linux (the threads' stacks; the program counts them itself)
+    and 300 open handles on Windows. With OBJECK_THREAD_FAULT_STATS=1 the
+    VM's line must read restarted=306 reclaimed=306 in each JIT mode (the 300
+    and the program's 8 warm-up runs, less the first run of each), and, on a
+    second run of 2000, restarted=2006 reclaimed=2006. The counts say what
+    the VM believes it gave back, so on Linux the mappings are counted too,
+    from the program's own line ("mappings: B before, A after N restarts"):
+    a run must leave fewer than one more for two restarts (none, on the
+    plain VM; a ThreadSanitizer build maps some of its own). A build for a libc other
+    than glibc counted every replaced thread as reclaimed while its stack, the
+    VM's own mapping, stayed: the counts read 2006 and 2006 and the mappings
+    grew by 4012 (measured on glibc with the detach path forced). Such a build
+    now leaves the stacks to the libc (make EXTRA_FLAGS=-DOBJECK_LIBC_THREAD_STACKS
+    forces that path on glibc: growth 0 to a few, the libc's cache of stacks).
+ 43. A stream closed while a line read on it is finishing leaves no mark for
+    the next stream that gets its number. line_feed_mark_after_close.obs has
+    a reader finish a line that ends in a bare CR while the main thread
     closes the stream and opens another whose peer sends LF, X. With
     OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark=700 the reader is held
     between seeing that nothing follows its CR and remembering the stream,
@@ -525,17 +1089,6 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     byte must still be its LF, over TCP and over a pipe, in each JIT mode.
     Remembered by the number alone, the mark landed on the closed number and
     the second stream read X first (Linux, where the number is reused).
- 44. Close() of a UDP client that is moving to its next address ends every
-    call in flight (Linux, macOS). udp_fallback_close.obs: a two-address
-    client of a server on 127.0.0.1 alone; one thread's write finds ::1
-    refused and moves on, another thread reads, and the main thread closes
-    the client. OBJECK_NATIVE_TEST_PAUSE makes the move take the path where a
-    fresh socket replaces the old one under its descriptor (what macOS needs
-    for an IPv4 peer after an IPv6 one), holds it with the fresh socket ready
-    and not yet in place, and holds the read between taking the socket and
-    its receive for longer. The replacement used to go in after Close() had
-    shut the old socket down, and the read then waited on a socket nobody
-    would shut down: the program reports it still waiting after five seconds.
 
 Usage: python run_vm_flag_tests.py <bin_dir> [--unicode-only] [--only name[,name]]
 
@@ -914,6 +1467,9 @@ def main():
     check_refused_site_marks(obc, obr, env, bin_dir)
     check_thread_restart_unjoined(obc, obr, env, bin_dir)
     check_line_feed_mark_after_close(obc, obr, env, bin_dir)
+    check_tls_select_records(obc, obr, env, bin_dir)
+    check_select_line_end(obc, obr, env, bin_dir)
+    check_select_reader_race(obc, obr, env, bin_dir)
     check_virtual_table_memory(obc, obr, env, bin_dir)
 
     check_compiler_fatal(obc, obr, env, bin_dir)
@@ -2349,19 +2905,232 @@ def check_line_feed_mark_after_close(obc, obr, env, bin_dir):
     check("line_feed_mark_after_close compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
     if rc != 0:
         return
-    import time
-    pause_env = dict(env)
-    pause_env["OBJECK_NATIVE_TEST_PAUSE"] = "line-end-before-mark=700"
     want = b"PASS: a stream closed under a finishing line read leaves no mark for the next stream"
+
+    def held_run(flags, stage, fault):
+        # one run with the reader held in the gap by the handshake; (rc, out, the handle the
+        # reader held, the handle the second stream was opened with, whether the gap was reached)
+        with tempfile.TemporaryDirectory() as scratch:
+            run_env = dict(env)
+            run_env["OBJECK_NATIVE_TEST_DIR"] = scratch
+            run_env["OBJECK_NATIVE_TEST_PAUSE"] = "line-end-before-mark=8000"
+            if fault:
+                run_env["OBJECK_NATIVE_TEST_FAULT"] = "line-end-mark-unchecked"
+            rc, out, err = run([obr] + flags + [dest, stage, scratch], env=run_env, cwd=bin_dir, timeout=120)
+            held = opened = None
+            reached = os.path.join(scratch, "line-end-before-mark.reached")
+            if os.path.exists(reached):
+                with open(reached) as fh:
+                    held = fh.read().strip()
+            notes = os.path.join(scratch, "notes.log")
+            if os.path.exists(notes):
+                with open(notes) as fh:
+                    opens = [l.split()[1] for l in fh.read().splitlines() if l.startswith(stage + "-open ")]
+                opened = opens[-1] if opens else None
+            released = os.path.exists(os.path.join(scratch, "line-end-before-mark.release"))
+            return rc, out, held, opened, released
+
+    def reuse_is_certain(stage):
+        # A closed descriptor is the next one handed out on POSIX (the lowest free number), and a
+        # closed socket handle on Windows was in every run measured; a closed pipe handle on
+        # Windows was not (about one run in three), CreateFile taking other handles on its way.
+        return not (os.name == "nt" and stage == "pipe")
+
     for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
         for stage in ("tcp", "pipe"):
-            started = time.time()
-            rc, out, err = run([obr] + flags + [dest, stage], env=pause_env, cwd=bin_dir, timeout=120)
-            took = time.time() - started
+            rc, out, held, opened, released = held_run(flags, stage, False)
             check(f"a {stage} stream closed in the gap leaves the next one its leading LF ({label})",
                   rc == 0 and want in out, f"rc={rc} out={out[-300:]!r}")
-            # the control: the reader really was held in the gap (the pause is 0.7 s)
-            check(f"and the reader was held in the gap ({stage}, {label}: {took:.2f} s)", took >= 0.7, f"took={took}")
+            # the controls: the reader said it was in the gap and was let go only after the close
+            # and the open, and the second stream got the number the reader was holding
+            check(f"the reader was held in the gap until the second {stage} stream was open ({label})",
+                  held is not None and released and b"FAIL: the reader is held" not in out, f"held={held} released={released}")
+            if reuse_is_certain(stage):
+                check(f"the second {stage} stream has the first one's handle ({label}: {held} then {opened})",
+                      held is not None and held == opened, f"held={held} opened={opened}")
+    # and the test can fail: the mark made by the number alone, as it was, loses the LF
+    for stage in ("tcp", "pipe"):
+        if not reuse_is_certain(stage):
+            print("  (a pipe's handle on Windows: the system does not reliably hand a closed pipe handle to "
+                  "the next pipe opened, so the reuse and the failure without the fix are checked over TCP)")
+            continue
+        rc, out, held, opened, released = held_run([], stage, True)
+        check(f"with the fix left out the second {stage} stream reads X first (held {held}, opened {opened})",
+              rc != 0 and b"first byte is its LF, 10 (got 88)" in out and held == opened,
+              f"rc={rc} out={out[-300:]!r}")
+
+
+def check_select_line_end(obc, obr, env, bin_dir):
+    # ---- 45. the lone-LF polls are polls of a socket the LF has reached ----------------
+    src = os.path.join(SCRIPT_DIR, "socket_line_cr_select.obs")
+    dest = os.path.join(SCRIPT_DIR, "socket_line_cr_select.obe")
+    rc, out, err = run([obc, "-src", src, "-lib", "cipher,collect,xml,json,net", "-dest", dest], env=env, cwd=bin_dir)
+    check("socket_line_cr_select compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
+    if rc != 0:
+        return
+    rc, out, err = run([obr, dest, "tcp"], env=env, cwd=bin_dir, timeout=120)
+    check("Select answers 0 for the LF of a finished line end, over TCP",
+          rc == 0 and b"PASS: Select() answers for what a read would return" in out, f"rc={rc} out={out[-300:]!r}")
+    first = out
+    rc, out, err = run([obr, dest, "tcp"], env=env, cwd=bin_dir, timeout=120)
+    check("and prints the same on a second run (what it measures goes to stderr)", out == first, f"out={out[-200:]!r}")
+    # the control: Select asking the socket alone, as it did, answers 1 on every one of those
+    # polls, so the LF was there when they were made
+    fault_env = dict(env)
+    fault_env["OBJECK_NATIVE_TEST_FAULT"] = "select-socket-only"
+    rc, out, err = run([obr, dest, "tcp"], env=fault_env, cwd=bin_dir, timeout=120)
+    check("with the fix left out every poll answers 1: the LF had arrived (10 of 10)",
+          rc != 0 and b"FAIL: TCP lone-lf: Select answers 0 while only the LF has arrived" in out
+          and b"TCP lone-lf: 10 of 10 polls answered 1" in err, f"rc={rc} out={out[-300:]!r} err={err[-200:]!r}")
+
+
+def check_select_reader_race(obc, obr, env, bin_dir):
+    # ---- 46. a poll held after it has seen the mark, and a read in the gap -------------
+    src = os.path.join(SCRIPT_DIR, "socket_select_reader_race.obs")
+    dest = os.path.join(SCRIPT_DIR, "socket_select_reader_race.obe")
+    rc, out, err = run([obc, "-src", src, "-lib", "cipher,collect,xml,json,net", "-dest", dest], env=env, cwd=bin_dir)
+    check("socket_select_reader_race compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
+    if rc != 0:
+        return
+    for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
+        with tempfile.TemporaryDirectory() as scratch:
+            run_env = dict(env)
+            run_env["OBJECK_NATIVE_TEST_DIR"] = scratch
+            run_env["OBJECK_NATIVE_TEST_PAUSE"] = "tcp-select-marked=5000"
+            rc, out, err = run([obr] + flags + [dest, scratch], env=run_env, cwd=bin_dir, timeout=120)
+            check(f"a read made while a poll is held after seeing the mark loses no byte ({label})",
+                  rc == 0 and b"PASS: a poll and a read of one socket lose no byte" in out
+                  and out.count(b"ok: order: the poll is held after it has seen the mark") == 1
+                  and out.count(b"ok: drained: the poll is held after it has seen the mark") == 1,
+                  f"rc={rc} out={out[-400:]!r} err={err[-200:]!r}")
+
+
+class TlsRecordPeer:
+    """A TLS 1.2 server over one accepted TCP connection whose bytes on the wire are this
+    script's to decide: ssl.MemoryBIO holds the records, and they are sent whole, in part, or
+    not at all. For check_tls_select_records."""
+
+    def __init__(self, conn, cert, key):
+        import ssl
+        self.ssl = ssl
+        self.conn = conn
+        self.conn.settimeout(20)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.maximum_version = ssl.TLSVersion.TLSv1_2   # one write is one record, no tickets after the handshake
+        context.load_cert_chain(cert, key)
+        self.incoming = ssl.MemoryBIO()
+        self.outgoing = ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+
+    def flush(self):
+        data = self.outgoing.read()
+        if data:
+            self.conn.sendall(data)
+
+    def pump(self, call):
+        # run a TLS call to its end, moving bytes between the BIOs and the socket
+        while True:
+            try:
+                result = call()
+                self.flush()
+                return result
+            except self.ssl.SSLWantReadError:
+                self.flush()
+                data = self.conn.recv(16384)
+                if not data:
+                    raise ConnectionError("the client closed the connection")
+                self.incoming.write(data)
+
+    def handshake(self):
+        self.pump(self.tls.do_handshake)
+
+    def read_line(self):
+        line = b""
+        while not line.endswith(b"\n"):
+            line += self.pump(lambda: self.tls.read(1))
+        return line
+
+    def record(self, data):
+        # the bytes of one record holding 'data', not sent
+        self.outgoing.read()
+        self.tls.write(data)
+        return self.outgoing.read()
+
+    def close_notify(self):
+        # the bytes of a close_notify alert, not sent (unwrap wants the client's in return)
+        self.outgoing.read()
+        try:
+            self.tls.unwrap()
+        except self.ssl.SSLError:
+            pass
+        return self.outgoing.read()
+
+
+def check_tls_select_records(obc, obr, env, bin_dir):
+    # ---- 44. TLS Select answers for the session, not for bytes on the socket ----------
+    import socket
+    import threading
+    src = os.path.join(SCRIPT_DIR, "tls_select_records.obs")
+    dest = os.path.join(SCRIPT_DIR, "tls_select_records.obe")
+    rc, out, err = run([obc, "-src", src, "-lib", "cipher,collect,xml,json,net", "-dest", dest], env=env, cwd=bin_dir)
+    check("tls_select_records compiles", rc == 0 and os.path.exists(dest), err.decode(errors="replace")[-300:])
+    if rc != 0:
+        return
+    with tempfile.TemporaryDirectory() as scratch:
+        made = make_loopback_tls_cert(scratch)
+        if not made:
+            print("  [SKIP] TLS Select by records: no openssl command to make a certificate")
+            return
+        cert, key = made
+        for jit in ("--jit=off", "--jit=1"):
+            for scenario in ("close-notify", "partial-record", "pushback-byte"):
+                with tempfile.TemporaryDirectory() as signal_dir:
+                    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    listener.bind(("127.0.0.1", 0))
+                    listener.listen(1)
+                    served = []
+
+                    def serve():
+                        try:
+                            conn, _ = listener.accept()
+                            peer = TlsRecordPeer(conn, cert, key)
+                            peer.handshake()
+                            conn.sendall(peer.record(b"ready\r"))
+                            peer.read_line()                       # the client's "ack"
+                            if scenario == "close-notify":
+                                conn.sendall(peer.close_notify())   # and the connection stays open
+                            elif scenario == "partial-record":
+                                conn.sendall(peer.record(b"\n"))
+                                rest = peer.record(b"P")
+                                conn.sendall(rest[:5])              # the record header, no more
+                            else:
+                                conn.sendall(peer.record(b"Q"))
+                            with open(os.path.join(signal_dir, "sent"), "w") as fh:
+                                fh.write("sent\n")
+                            if scenario == "partial-record":
+                                peer.read_line()                   # the client's "go", after its polls
+                                conn.sendall(rest[5:])
+                            # the connection is left open until the client has closed its end
+                            conn.settimeout(20)
+                            try:
+                                while conn.recv(4096):
+                                    pass
+                            except OSError:
+                                pass
+                            conn.close()
+                            served.append("ok")
+                        except Exception as error:   # the client's result reports the failure
+                            served.append(repr(error))
+
+                    thread = threading.Thread(target=serve, daemon=True)
+                    thread.start()
+                    rc, out, err = run([obr, jit, dest, scenario, str(listener.getsockname()[1]), cert, signal_dir],
+                                       env=env, cwd=SCRIPT_DIR, timeout=120)
+                    thread.join(30)
+                    listener.close()
+                    check(f"TLS Select {jit}, {scenario}: ready exactly when a read would return",
+                          rc == 0 and f"PASS: tls_select_records {scenario}".encode() in out and served == ["ok"],
+                          f"rc={rc} server={served} out={out[-400:]!r} err={err[-300:]!r}")
 
 
 def check_compiler_fatal(obc, obr, env, bin_dir):
@@ -4131,8 +4900,8 @@ def check_dtls_accept_handoff(obc, obr, env, bin_dir):
 def check_udp_fallback_close(obc, obr, env, bin_dir):
     # ---- Close() of a UDP client that is moving to its next address -------------------
     # POSIX only (on Windows a client is always connected again; no socket replaces it).
-    # udp_fallback_close.obs with three test points: the move is made to replace the socket
-    # (udp-advance-reconnect-refused), held for 800 ms with the fresh socket ready
+    # udp_fallback_close.obs with three test hooks: the move is made to replace the socket
+    # (OBJECK_NATIVE_TEST_FAULT=udp-advance-reconnect-refused), held for 800 ms with the fresh socket ready
     # (udp-advance-before-replace), and the reader held for 1500 ms before its receive
     # (udp-receive-entry). Close() comes 300 ms into the hold. The replacement used to be put in
     # place when the hold ended, over the socket Close() had shut down, and the reader then waited on
@@ -4159,8 +4928,8 @@ def check_udp_fallback_close(obc, obr, env, bin_dir):
     if not dest:
         return
     paused = dict(env)
-    paused["OBJECK_NATIVE_TEST_PAUSE"] = ("udp-advance-reconnect-refused=0,"
-                                          "udp-advance-before-replace=800,udp-receive-entry=1500")
+    paused["OBJECK_NATIVE_TEST_FAULT"] = "udp-advance-reconnect-refused"
+    paused["OBJECK_NATIVE_TEST_PAUSE"] = "udp-advance-before-replace=800,udp-receive-entry=1500"
     rc, out, err = run([obr, dest, name], env=paused, cwd=SCRIPT_DIR)
     check("a UDP client closed while its move to the next address is held: the read and the write return",
           rc == 0 and b"PASS: udp_fallback_close (move held)" in out,

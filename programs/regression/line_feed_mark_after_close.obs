@@ -18,14 +18,20 @@
 # sends LF and then X; the second stream's first byte must be the LF (10), not the X (88).
 #
 # The gap is a few instructions wide, so by itself this program passes with or without the fix.
-# run_vm_flag_tests.py (section 43) runs it with OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark=700,
-# which holds the reader in the gap while the close and the open are made: without the fix the
-# second stream's first byte is then 88 on Linux, where a new descriptor gets the lowest free
-# number, which is the one just closed.
+# run_vm_flag_tests.py (section 43) makes the interleaving certain instead of likely. It gives a
+# directory as the second argument and sets OBJECK_NATIVE_TEST_DIR to it with
+# OBJECK_NATIVE_TEST_PAUSE=line-end-before-mark=8000: the reader stops in the gap and writes
+# line-end-before-mark.reached, with its stream's handle, into the directory; this program waits for
+# that file, closes the first stream, opens the second, and only then creates
+# line-end-before-mark.release, which lets the reader go on. The VM also notes the handle of every
+# stream it opens (notes.log), and the flag test requires the second stream's to be the number the
+# reader was holding: the system did hand the closed number out again. Run that way with the fix
+# left out (OBJECK_NATIVE_TEST_FAULT=line-end-mark-unchecked) the second stream's first byte is 88,
+# and the flag test requires that failure too.
 # EXTRA_LIBS: net
 ~#
 
-use System.Concurrency, System.IO, System.IO.Net;
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
 
 # reads one line from a stream
 class MarkReader from Thread {
@@ -79,6 +85,7 @@ class MarkPipeOwner from Thread {
 
 class LineFeedMarkAfterClose {
 	@failed : static : Int;
+	@dir : static : String;
 
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
@@ -92,6 +99,11 @@ class LineFeedMarkAfterClose {
 
 	function : Main(args : String[]) ~ Nil {
 		@failed := 0;
+		# a second argument is the directory of the flag test's handshake with the VM
+		@dir := "";
+		if(args->Size() > 1) {
+			@dir := args[1];
+		};
 		only := "";
 		if(args->Size() > 0) {
 			only := args[0];
@@ -108,6 +120,28 @@ class LineFeedMarkAfterClose {
 			Runtime->Exit(1);
 		};
 		"PASS: a stream closed under a finishing line read leaves no mark for the next stream"->PrintLine();
+	}
+
+	# The reader has its line's CR and has found nothing after it. With a directory (the flag test)
+	# it is then held just before it would remember the stream, and has said so by writing
+	# line-end-before-mark.reached there; without one, a pause stands in for that.
+	function : AwaitReader() ~ Nil {
+		if(@dir->Size() = 0) {
+			Thread->Sleep(300);
+			return;
+		};
+		reached := "{$@dir}/line-end-before-mark.reached";
+		for(waited := 0; <>File->Exists(reached) & waited < 10000; waited += 5;) {
+			Thread->Sleep(5);
+		};
+		Check("the reader is held between its look and the mark", File->Exists(reached));
+	}
+
+	# the first stream is closed and the second is open: the reader may go on
+	function : ReleaseReader() ~ Nil {
+		if(@dir->Size() > 0) {
+			FileWriter->New("{$@dir}/line-end-before-mark.release")->Close();
+		};
 	}
 
 	function : WaitFor(reader : MarkReader) ~ Nil {
@@ -136,7 +170,7 @@ class LineFeedMarkAfterClose {
 		first_peer->WriteString("abc\r");
 		# the reader has its line's CR and nothing after it; with the test pause it is now held
 		# just before it would remember the stream
-		Thread->Sleep(300);
+		AwaitReader();
 		first->Close();
 
 		second := TCPSocket->New("127.0.0.1", second_server->GetPort());
@@ -146,6 +180,7 @@ class LineFeedMarkAfterClose {
 			return;
 		};
 		second_peer->WriteString("\nX");
+		ReleaseReader();
 		WaitFor(reader);
 		line := reader->Line();
 		Check("TCP: the reader's line is abc", line <> Nil & line->Equals("abc"));
@@ -197,7 +232,7 @@ class LineFeedMarkAfterClose {
 		for(waited := 0; <>first_owner->Wrote() & waited < 5000; waited += 10;) {
 			Thread->Sleep(10);
 		};
-		Thread->Sleep(300);
+		AwaitReader();
 		first->Close();
 
 		second := Open(second_name);
@@ -208,6 +243,7 @@ class LineFeedMarkAfterClose {
 		for(waited := 0; <>second_owner->Wrote() & waited < 5000; waited += 10;) {
 			Thread->Sleep(10);
 		};
+		ReleaseReader();
 		WaitFor(reader);
 		line := reader->Line();
 		Check("pipe: the reader's line is abc", line <> Nil & line->Equals("abc"));
