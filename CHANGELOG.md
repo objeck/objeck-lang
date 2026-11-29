@@ -440,6 +440,7 @@ Things the independent reviews of the release candidate asked about that are sta
 
 ### Tests
 
+- `run_vm_flag_tests.py` section 43: a case in which the closed handle was never given to the next stream is now UNCOVERED, not a quiet skip: a line each, a count in the script's last lines (`Uncovered: N`), and `verify_platform` shows it in its summary (`vm_flags=PASS (..., uncovered: N)`). A run with the fix left out that ends before its reader reports is a failure and no longer counts as "no reuse", and on POSIX, where a closed descriptor is the next one handed out, a must-fail run that could not be made is a failure too. The retry search is checked on made-up runs in every run of the section.
 - `run_vm_flag_tests.py` section 43 (`line_feed_mark_after_close`) no longer requires of one run that the system hand the closed stream's handle to the next stream: Windows usually does and sometimes does not (a cloud windows-arm64 run got 340 then 180, and the check failed). The run is repeated, up to 50 times, until the handle is reused, and the checks that depend on it, the must-fail run with the fix left out among them, are made on that run; if it never happens they are skipped with a line.
 - **`websocket_secure_frames` no longer writes one TLS session from two threads**: its backpressure cases filled the send buffer from a second thread while `PingSocket()` wrote on the same session, which ThreadSanitizer reports (a TLS session has no write lock). The cases stay in `websocket_handshake` (plain TCP).
 

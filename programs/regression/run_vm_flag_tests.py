@@ -539,8 +539,12 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     reader held (the VM notes each open in notes.log), so the number really
     was reused. Which number the system hands out is its own choice (always
     the closed one on POSIX, usually on Windows), so the run is repeated, up
-    to 50 times, until it does; if it never does, the checks that need it are
-    skipped with a line, not failed. The same run with OBJECK_NATIVE_TEST_FAULT=line-end-mark-
+    to 50 times, until it does. If it never does, the checks that need it
+    are UNCOVERED: a line each, and the count in the script's last lines
+    ("Uncovered: N", which verify_platform puts in its summary), and on POSIX
+    a must-fail run that could not be made is a failure. A run with the fix
+    left out that ends before its reader reports is a failure, not a missing
+    reuse. The search is itself checked on made-up runs. The same run with OBJECK_NATIVE_TEST_FAULT=line-end-mark-
     unchecked, which makes the mark by the number alone as it used to be made,
     must fail with the second stream reading X (88) first.
  44. Select(false) on a TLS socket answers for the session, not for bytes on
@@ -1124,6 +1128,11 @@ EXE = ".exe" if os.name == "nt" else ""
 
 passed = 0
 failed = 0
+# Checks that could not be made although nothing failed: the condition they need is the
+# system's to grant (section 43: a closed handle given to the next stream) and it was not
+# granted in any of the runs allowed. Each is printed as [UNCOVERED] and the count is in the
+# last lines, so a run that passed without them does not read like one that made them.
+uncovered = 0
 
 
 def check(name, ok, detail=""):
@@ -1134,6 +1143,12 @@ def check(name, ok, detail=""):
     else:
         failed += 1
         print(f"  [FAIL] {name}: {detail}")
+
+
+def uncover(name):
+    global uncovered
+    uncovered += 1
+    print(f"  [UNCOVERED] {name}")
 
 
 def run(cmd, env=None, cwd=None, timeout=120):
@@ -2947,52 +2962,107 @@ def check_line_feed_mark_after_close(obc, obr, env, bin_dir):
     # next one handed out; on Windows a closed socket or pipe handle usually is, not always (a
     # cloud windows-arm64 run: "340 then 180"). So reuse is not asserted of one run: the run is
     # made again, up to REUSE_ATTEMPTS times, until it happens, and the checks that depend on it
-    # are made on that run. If it never happens they are skipped, with a line, and not failed.
+    # are made on that run.
+    #
+    # When it never happens the case is UNCOVERED: said on a line of its own and counted in the
+    # script's last lines ("Uncovered: N"), which the release gate copies into its summary. It
+    # used to be a [SKIP] line and nothing else, so a run in which no stream ever got the handle
+    # passed with both must-fail controls never made, and looked like any other pass. On POSIX,
+    # where the lowest free descriptor is the rule, a control that could not be made is a
+    # failure: something other than the system's choice is wrong.
     REUSE_ATTEMPTS = 50
-    reuse_log = []   # (stage, label, attempts, reused)
+    reuse_log = []   # (stage, label, attempts, outcome)
 
-    def reused_run(flags, stage, fault, label):
-        # held_run until the second stream has the handle the reader held; the last run, the
-        # attempts made, and whether a run with reuse was reached. With the fix in place a run
-        # that fails its own checks ends the search: that is a failure whatever the handles were.
-        result = None
-        for attempt in range(1, REUSE_ATTEMPTS + 1):
-            result = held_run(flags, stage, fault)
-            rc, out, held, opened, released = result
-            if held is not None and held == opened:
-                reuse_log.append((stage, label, attempt, True))
-                return result, attempt, True
-            if not fault and (rc != 0 or want not in out):
-                break
-        reuse_log.append((stage, label, attempt, False))
-        return result, attempt, False
+    def held_or_simulated(flags, stage, fault):
+        # OBJECK_FLAG_TEST_NO_REUSE=1 (for trying this section itself): every run is read as if
+        # the second stream had been given another handle
+        rc, out, held, opened, released = held_run(flags, stage, fault)
+        if os.environ.get("OBJECK_FLAG_TEST_NO_REUSE") and opened is not None:
+            opened = "not-" + opened
+        return rc, out, held, opened, released
 
     for label, flags in (("default", []), ("--jit=1", ["--jit=1"]), ("--jit=off", ["--jit=off"])):
         for stage in ("tcp", "pipe"):
-            (rc, out, held, opened, released), attempts, reused = reused_run(flags, stage, False, label)
+            (rc, out, held, opened, released), attempts, outcome = reuse_search(
+                lambda: held_or_simulated(flags, stage, False), False, want, REUSE_ATTEMPTS)
+            reuse_log.append((stage, label, attempts, outcome))
             check(f"a {stage} stream closed in the gap leaves the next one its leading LF ({label})",
                   rc == 0 and want in out, f"rc={rc} out={out[-300:]!r}")
             # the controls: the reader said it was in the gap and was let go only after the close
             # and the open, and the second stream got the number the reader was holding
             check(f"the reader was held in the gap until the second {stage} stream was open ({label})",
                   held is not None and released and b"FAIL: the reader is held" not in out, f"held={held} released={released}")
-            if reused:
+            if outcome == "reused":
                 check(f"the second {stage} stream had the first one's handle, in run {attempts} ({label})", True)
-            else:
-                print(f"  [SKIP] the second {stage} stream never got the first one's handle in {attempts} runs "
-                      f"({label}: last {held} then {opened}): the interleaving was made, the reuse it is about was not")
+            elif outcome == "no-reuse":
+                uncover(f"the second {stage} stream never got the first one's handle in {attempts} runs "
+                        f"({label}: last {held} then {opened}): the interleaving was made, the reuse it is about was not")
     # and the test can fail: the mark made by the number alone, as it was, loses the LF
     for stage in ("tcp", "pipe"):
-        (rc, out, held, opened, released), attempts, reused = reused_run([], stage, True, "fix left out")
-        if reused:
+        (rc, out, held, opened, released), attempts, outcome = reuse_search(
+            lambda: held_or_simulated([], stage, True), True, want, REUSE_ATTEMPTS)
+        reuse_log.append((stage, "fix left out", attempts, outcome))
+        if outcome == "reused":
             check(f"with the fix left out the second {stage} stream reads X first (run {attempts}, handle {held})",
                   rc != 0 and b"first byte is its LF, 10 (got 88)" in out, f"rc={rc} out={out[-300:]!r}")
+        elif outcome == "no-checkpoint":
+            check(f"with the fix left out the {stage} run reaches the point where the reader is held (run {attempts})",
+                  False, f"rc={rc} held={held} released={released} out={out[-300:]!r}")
         else:
-            print(f"  [SKIP] with the fix left out: the second {stage} stream never got the first one's handle "
-                  f"in {attempts} runs, so there was nothing for the missing fix to get wrong")
-    skipped = sum(1 for entry in reuse_log if not entry[3])
-    print(f"  (handle reuse: reached in {len(reuse_log) - skipped} of {len(reuse_log)} cases, "
-          f"after {', '.join(str(entry[2]) for entry in reuse_log)} run(s); {skipped} skipped)")
+            uncover(f"with the fix left out: the second {stage} stream never got the first one's handle in "
+                    f"{attempts} runs, so the run that must fail was never made")
+            if os.name != "nt":
+                check(f"the must-fail run for {stage} can be made here (a closed descriptor is the next one handed out)",
+                      False, f"last {held} then {opened}")
+    reached = sum(1 for entry in reuse_log if entry[3] == "reused")
+    print(f"  (handle reuse: reached in {reached} of {len(reuse_log)} cases, "
+          f"after {', '.join(str(entry[2]) for entry in reuse_log)} run(s); {len(reuse_log) - reached} not)")
+
+    # The search itself, on made-up runs: what it says when the handle is never reused, when a
+    # run with the fix left out ends before the reader reports (which was counted as "no
+    # reuse", a skip), and when reuse comes on a later run.
+    held_ok = (0, want, "5", "9", True)
+    never = reuse_search(lambda: held_ok, False, want, 4)
+    check("the search reports no reuse after its last run, not a pass", never[1:] == (4, "no-reuse"), f"{never[1:]}")
+    never = reuse_search(lambda: (0, want, "5", "9", True), True, want, 4)
+    check("and the same for a run with the fix left out", never[1:] == (4, "no-reuse"), f"{never[1:]}")
+    early = reuse_search(lambda: (1, b"", None, None, False), True, want, 4)
+    check("a run with the fix left out that ends before the reader reports is not counted as no reuse",
+          early[1:] == (1, "no-checkpoint"), f"{early[1:]}")
+    early = reuse_search(lambda: (1, b"", "5", "5", False), True, want, 4)
+    check("nor one whose reader was never let go, whatever handles it shows", early[1:] == (1, "no-checkpoint"), f"{early[1:]}")
+    runs = iter([(0, want, "5", "9", True), (1, b"got 88", "5", "5", True)])
+    later = reuse_search(lambda: next(runs), True, want, 4)
+    check("reuse on the second run is found on the second run", later[1:] == (2, "reused"), f"{later[1:]}")
+    broken = reuse_search(lambda: (1, b"FAIL", "5", "9", True), False, want, 4)
+    check("with the fix in place a run that fails its own checks ends the search at once",
+          broken[1:] == (1, "failed"), f"{broken[1:]}")
+
+
+def reuse_search(runner, fault, want, attempts):
+    """Runs runner() -- one held run of line_feed_mark_after_close: (rc, out, the handle the
+    reader held, the handle the second stream was opened with, whether the reader was let go) --
+    until the second stream has the handle the reader held. Returns (the last run, the runs
+    made, outcome):
+      "reused"         a run in which the handle was reused: the one to judge
+      "no-reuse"       no such run in 'attempts' runs
+      "failed"         with the fix in place, a run that failed its own checks: a failure
+                       whatever the handles were
+      "no-checkpoint"  with the fix left out, a run in which the reader never reported that
+                       it was held, or was never let go: the run did not get as far as the
+                       thing it is for, which is not the same as the handle not being reused
+    """
+    result = None
+    for attempt in range(1, attempts + 1):
+        result = runner()
+        rc, out, held, opened, released = result
+        if fault and (held is None or not released):
+            return result, attempt, "no-checkpoint"
+        if held is not None and held == opened:
+            return result, attempt, "reused"
+        if not fault and (rc != 0 or want not in out):
+            return result, attempt, "failed"
+    return result, attempts, "no-reuse"
 
 
 def check_select_line_end(obc, obr, env, bin_dir):
@@ -5243,6 +5313,7 @@ def finish():
     print("")
     print("========================================")
     print(f"  Results: {passed} passed, {failed} failed")
+    print(f"  Uncovered: {uncovered}")
     print("========================================")
     return 1 if failed else 0
 
