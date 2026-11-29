@@ -1,0 +1,82 @@
+# EXTRA_LIBS: agent,net,json,cipher,misc
+#~
+A run has one deadline, from its own clock (API.Agent), against a scripted fake model (no key, no network).
+
+A run starts its clock and then arms its token, which takes some time. The token counted its deadline from
+the moment it was armed, a later point than the loop's, so a tool on the loop's thread that was cancelled through
+the PARENT token after the run's deadline but before the token's own, later, deadline was classified as cancelled
+before the deadline, and its result was discarded instead of kept. The agent's hidden SetArmDelayMs puts a delay
+between starting the clock and arming the token so that the two origins are forced apart: the run's deadline is
+150 ms, the delay 60 ms, and the handler cancels the parent at about 160 ms (after the run's deadline, before the
+token's old deadline of about 210 ms) or at about 100 ms (before both).
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.Concurrency;
+
+class CancelParentAt implements AgentCancelableHandler {
+  @parent : AgentCancel;
+  @after_ms : Int;
+
+  New(parent : AgentCancel, after_ms : Int) {
+    @parent := parent;
+    @after_ms := after_ms;
+  }
+
+  method : public : Run(arguments : JsonElement, cancel : AgentCancel) ~ String {
+    Thread->Sleep(@after_ms);
+    @parent->Cancel("user stopped");
+    Thread->Sleep(180);
+    return "late result";
+  }
+}
+
+class AgentDeadlineOriginTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Status(after_ms : Int) ~ String {
+    parent := AgentCancel->New();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("go", "cancels the parent", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), CancelParentAt->New(parent, after_ms)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "go", "{}"));
+    script->AddBack(AgentReply->Say("never reached"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetToolMode(AgentTool->Mode->IN_THREAD);
+    agent->SetCancel(parent);
+    agent->SetBudget(AgentBudget->New()->SetMaxWallMs(150));
+    agent->SetArmDelayMs(60);
+    result := agent->Run("go");
+    steps := result->GetSteps();
+    if(steps->Size() = 0 | steps->Get(0)->GetResults()->Size() = 0) {
+      return "none";
+    };
+    return steps->Get(0)->GetResults()->Get(0)->GetStatus();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    # the handler starts about 60 ms in; 100 ms of sleep puts the cancel at about 160 ms
+    late := Status(100);
+    Check("a parent cancelled after the run's deadline, before the token's old one, keeps the deadline's way: ok ({$late})", late->Equals("ok"));
+    # 20 ms of sleep puts it at about 80 ms, before both
+    early := Status(20);
+    Check("a parent cancelled before the deadline is a cancel ({$early})", early->Equals("cancelled"));
+    if(@failures = 0) {
+      "ALL PASSED"->PrintLine();
+    }
+    else {
+      "FAILED: {$@failures}"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}

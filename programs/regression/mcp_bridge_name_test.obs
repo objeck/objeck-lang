@@ -1,0 +1,83 @@
+# EXTRA_LIBS: mcp,net,net_server,cipher,misc
+#~
+A bridge function keeps the tool name it was made with (McpToolBridge->GetFunctions).
+
+The function map's functions call a tool by name. They took the String that the bridge's tool metadata
+exposes (McpToolInfo->GetName), not a copy of it, so a caller that appended to that String, or reused it,
+changed which tool an existing function called: "echo" became "echo_v2" for functions already saved. The
+server here has both tools, answering differently, so a call that reaches the wrong one is seen. The calls
+are made after the exposed name is changed and after the bridge object is dropped.
+~#
+use API.MCP, Data.JSON, Data.JSON.Scheme, Collection;
+
+class McpBridgeNameTest {
+	@failures : static : Int;
+
+	function : First(call : McpCall) ~ McpToolResult {
+		text := call->GetString("text");
+		return McpToolResult->Text("v1:{$text}");
+	}
+
+	function : Second(call : McpCall) ~ McpToolResult {
+		text := call->GetString("text");
+		return McpToolResult->Text("v2:{$text}");
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Call(func : Func2Ref<JsonElement, JsonElement>) ~ String {
+		input := JsonElement->New(JsonElement->JsonType->OBJECT);
+		input->Insert("text", "hi");
+		fn := func->Get();
+		output := fn(input);
+		if(output = Nil | output->Get("result") = Nil) {
+			return "none";
+		};
+		return output->Get("result")->GetString();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		schema := "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}";
+		server := McpService->New("names", "1");
+		server->AddTool("echo", "Repeat the text", schema, Func2Ref->New(McpBridgeNameTest->First(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		server->AddTool("echo_v2", "Repeat the text, version 2", schema, Func2Ref->New(McpBridgeNameTest->Second(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		client := McpClient->InProcess(server);
+		client->Initialize("names", "1");
+
+		bridge := McpToolBridge->New(client);
+		funcs := bridge->GetFunctions();
+		pair := funcs->Find("echo");
+		saved := pair->GetSecond();
+		Check("the saved function calls echo", Call(saved)->Equals("v1:hi"));
+
+		tools := bridge->GetTools();
+		name : String;
+		each(i : tools) {
+			if(tools->Get(i)->GetName()->Equals("echo")) {
+				name := tools->Get(i)->GetName();
+			};
+		};
+		name->Append("_v2");
+		Check("the exposed name was changed", name->Equals("echo_v2"));
+		Check("the saved function still calls echo after the exposed name was changed", Call(saved)->Equals("v1:hi"));
+
+		bridge := Nil;
+		Check("and after the bridge is dropped", Call(saved)->Equals("v1:hi"));
+
+		if(@failures = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

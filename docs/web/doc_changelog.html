@@ -115,6 +115,12 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
+     <li><strong>Two last regressions in <code>mcp.obl</code> and <code>agent.obl</code></strong> (every library that links them is rebuilt):
+    <ul>
+     <li><em>A saved MCP bridge function followed a change to the tool metadata.</em> The function captured the name String the bridge exposes, so appending to that String made a function saved from <code>GetFunctions()</code> call another tool (<code>echo</code> became <code>echo_v2</code>). It now captures a copy. <code>mcp_bridge_name_test</code> calls the saved function after the exposed name is changed and after the bridge is dropped.</li>
+     <li><em>A run had two deadlines.</em> The loop counted its deadline from the run's clock and the token from the moment it was armed, a later point, so a parent token cancelled between the two was taken for a cancel before the deadline and the tool's result was discarded. The token now takes the run clock's own deadline (<code>AgentClock-&gt;DeadlineAt</code>). <code>agent_deadline_origin_test</code> forces the two apart with a hidden <code>Agent-&gt;SetArmDelayMs</code>.</li>
+    </ul>
+     </li>
      <li><strong><code>PingSocket()</code> length arithmetic and write bounds, and a parent's cancel in an IN_THREAD tool: three findings</strong> (<code>net.obl</code>, <code>agent.obl</code> and the libraries that link them are rebuilt):
     <ul>
      <li><em>A header with a huge length slipped past the budget check.</em> The check added the length to what was queued, which overflows for the largest lengths a peer can send (0x7FFFFFFFFFFFFFFF, or all bits set); the frame was then dropped without closing the connection or setting 1009. The length is compared with what is left of the byte budget, a negative length counts as over it, and the connection fails with 1009 at the header for each of them.</li>

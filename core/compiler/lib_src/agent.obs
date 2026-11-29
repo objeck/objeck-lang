@@ -1624,6 +1624,25 @@ agent->SetCancel(cancel);
 		}
 
 		#~
+		Makes the token cancel itself, with the reason deadline, at this point on the steady clock. Used by Agent
+		with the run clock's own deadline, so that the loop and the token share one origin and not two that differ
+		by whatever happened between starting the clock and arming the token.
+		@hidden
+		@param point a point on the steady clock, 0 or less for none
+		~#
+		method : public : SetDeadlineAt(point : Int) ~ Nil {
+			critical(@mutex) {
+				if(point > 0) {
+					@deadline_at := point;
+					@timed := true;
+				}
+				else {
+					@timed := false;
+				};
+			};
+		}
+
+		#~
 		Says whether the token cancelled itself because its deadline passed. Called by Agent.
 		@hidden
 		@return true once the time given to SetDeadlineMs has passed, unless the token was cancelled first
@@ -3235,6 +3254,16 @@ scope->GetStepsUsed()->PrintLine();
 			};
 			return passed;
 		}
+
+		#~
+		The point on the steady clock at which this much time has passed on this clock, as Ms() counts it: the one
+		deadline of a run, which the loop's checks and its token both use
+		@param millis milliseconds after the clock was created
+		@return a point on the steady clock
+		~#
+		method : public : DeadlineAt(millis : Int) ~ Int {
+			return @began + millis + 1;
+		}
 	}
 
 	# what a worker thread hands back; a worker that was abandoned can no longer write to it
@@ -3748,6 +3777,7 @@ result->GetText()->PrintLine();
 		@token : AgentCancel;
 		@halt : String;
 		@first_look_done : Int;
+		@arm_delay_ms : Int;
 		@model_calls : Int;
 		@tool_calls : Int;
 		@tokens_used : Int;
@@ -4083,10 +4113,15 @@ result->GetText()->PrintLine();
 			@clock := AgentClock->New();
 			@wall_charged := 0;
 			@scope_spent := false;
+			if(@arm_delay_ms > 0) {
+				Thread->Sleep(@arm_delay_ms);
+			};
 			@token := AgentCancel->New(@cancel);
-			# the token knows the deadline too: a handler on this thread polls it while the loop can not
+			# the token knows the deadline too: a handler on this thread polls it while the loop can not. It is the
+			# loop's deadline, from the run clock, not one counted from now: time spent between starting the clock
+			# and here must not give the token a later one
 			if(@budget <> Nil & @budget->GetMaxWallMs() > 0) {
-				@token->SetDeadlineMs(@budget->GetMaxWallMs());
+				@token->SetDeadlineAt(@clock->DeadlineAt(@budget->GetMaxWallMs()));
 			};
 			@halt := Nil;
 			@model_calls := 0;
@@ -4646,6 +4681,17 @@ result->GetText()->PrintLine();
 				i += 1;
 			};
 			return copy;
+		}
+
+		#~
+		Makes a run wait this long between starting its clock and arming its token, to force the two apart. For tests.
+		@hidden
+		@param millis milliseconds
+		@return this agent
+		~#
+		method : public : SetArmDelayMs(millis : Int) ~ Agent {
+			@arm_delay_ms := millis;
+			return @self;
 		}
 
 		#~
