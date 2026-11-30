@@ -13,7 +13,7 @@ Detail pages behind [How Objeck is tested](../TESTING.md), the release view of O
 
 ## review_ledger.csv
 
-One row per finding that has an identifier in the repository's commit messages or pull request bodies, plus the later round-4 reports (slice 1, slice 2 and a second look at slices 3 and 4: 21 rows), which are `pending`: reported at the pin `cf80c37b2e` by a static read, with the reviewer's severity and confidence in the `note` column, and not yet reproduced or fixed as far as this file knows (two of them, the documentation findings of slice 4, are addressed in #1919). Round 1 is not in the file: its findings were not itemised by identifier (see [REVIEW_LEDGER.md](REVIEW_LEDGER.md#the-rounds)). A finding that left no trace in the history, such as a report dismissed without a commit, is not in the file either, so the `refuted` count is a lower bound.
+One row per finding that has an identifier in the repository's commit messages or pull request bodies, plus the later round-4 reports (slice 1, slice 2 and a second look at slices 3 and 4: 21 rows), which were reported at the pin `cf80c37b2e` by a static read (the reviewer's severity and confidence are in the `note` column) and have since been reproduced and fixed (#1919 to #1924). It also has the round-5 findings of slice 2, the round-6 findings and the final fix review; at the writing of this page no row is `pending`. Round 1 is not in the file: its findings were not itemised by identifier (see [REVIEW_LEDGER.md](REVIEW_LEDGER.md#the-rounds)). A finding that left no trace in the history, such as a report dismissed without a commit, is not in the file either, so the `refuted` count is a lower bound.
 
 | Column | Meaning |
 |---|---|

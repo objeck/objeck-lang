@@ -8,7 +8,7 @@ The Objeck project has **3 primary test suites** with different purposes, plus t
 
 | Suite | Location | Tests | Purpose | CI Coverage |
 |-------|----------|-------|---------|-------------|
-| **Regression Suite** | `programs/regression/` | 1,266 `.obs` files (count from the generated [TESTS.md](regression/TESTS.md)) | Fast, focused regression detection | ✅ All, on 5 platforms, twice per platform |
+| **Regression Suite** | `programs/regression/` | 1,290 `.obs` files (count from the generated [TESTS.md](regression/TESTS.md)) | Fast, focused regression detection | ✅ All, on 5 platforms, twice per platform |
 | **Comprehensive Suite** | `programs/tests/` | 327 numbered `prgm*.obs` plus about 27 single-purpose programs | Older feature programs and benchmarks; **no expected output, no runner** | ⏳ 4 network programs (non-gating: `prgm_http2`, `prgm_http3`, `http3_downgrade_test`, `http_header_echo_test`) |
 | **Demo Suite** | `programs/deploy/` | 53 indexed programs (plus `welcome.obs`, the index) | Real-world usage examples | ✅ 13 programs compiled and run, 4 more compiled only |
 
@@ -20,7 +20,7 @@ What a green CI run on these suites does and does not establish is summarised un
 
 **Location:** `programs/regression/`
 **Purpose:** Fast, automated regression detection for critical functionality
-**Size:** 1,266 `.obs` files in the checkout this page was checked against (the generated [TESTS.md](regression/TESTS.md) says 1,266 runtime tests plus 14 debugger tests and lists every one; 265 files are named `bad_*`, and 278 carry an `EXPECT_COMPILE_ERROR` or `EXPECT_RUNTIME_ERROR` marker, so they pass only when an error is produced)
+**Size:** 1,290 `.obs` files in the checkout this page was checked against (the generated [TESTS.md](regression/TESTS.md) says 1,290 runtime tests plus 14 debugger tests and lists every one; 266 files are named `bad_*`, and 279 carry an `EXPECT_COMPILE_ERROR` or `EXPECT_RUNTIME_ERROR` marker, so they pass only when an error is produced)
 **Execution Time:** the workflow comment in `ci-build.yml` puts a pass at about three minutes per leg; not otherwise recorded
 
 ### Quick Start
@@ -472,10 +472,10 @@ cd programs/regression && ./run_regression.sh x64
 ```
 
 **Test Count:**
-- Regression: 812 test files ✅
+- Regression: 1,290 test files ✅
 - Comprehensive: 327 numbered programs, not run by CI ⏳
 - Deploy: 32 programs ✅
-- **Total: about 1,170 programs; only the regression and deploy suites are run and judged automatically**
+- **Total: about 1,650 programs; only the regression and deploy suites are run and judged automatically**
 
 **Coverage:**
 - Core language: Complete

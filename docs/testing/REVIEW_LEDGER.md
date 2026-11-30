@@ -20,10 +20,12 @@ The fixed prompts are in the briefs for each round (`codex_round1` to `codex_rou
 | 2 | `c4cfb088ab` | the release candidate: new syntax, compiler analysis, verifier, JIT, natives, MCP and agents, libraries, CI | 8 | 58 IDs seen (R2-S1-1 to R2-S8-8) | 57 | 1 (R2-S8-3) | 0 recorded | 57; 70 commits carry an `R2-S` ID | `review_ledger.csv`, commits `94fab795fa` and the batch pull requests #1888 to #1891 |
 | 3, first pass | not recorded in the repository | the round-2 fixes, one slice (A to G) per area | 7 | 47 IDs have a fix commit (R3-A-1 to R3-G-9); R3-C-2 and R3-C-3 have none and their outcome is not recorded | 47 | not recorded | not recorded | 47; 50 commits carry an `R3-` ID | `review_ledger.csv`, pull requests #1893, #1894, #1896, #1898, #1901 |
 | 3, second pass | `dc6a63375f` | the same fixes as they stood at the first frozen candidate | 7 (A to G; the 11 findings come from slices A, B, D, E, F and G) | 11 (A-1, B-1, D-1, D-2, E-1, E-2, E-3, F-1, F-2, G-1, G-2) | 11 | 0 | 1 (E-1) | 10, all merged (A-1, B-1 in #1910; F-1, F-2, G-1, G-2 in #1908; D-1, D-2, E-2, E-3 in #1912) | PR bodies #1908, #1910, #1912 |
-| 4 | `cf80c37b2e` for the second look; the first look of slices 3 and 4 was against the merged round-3 fixes | the round-3 fixes | 4 | 35 (first look: 6 in slice 3, 8 in slice 4; later: 4 in slice 1, 4 in slice 2, 6 in slice 3, 7 in slice 4) | 14 | 0 | 0 | 14 merged (#1913, #1914); 21 pending | PR bodies #1913, #1914; the 21 later findings are described in the CSV |
-| 5, third look | `f17ef0098c` | the round-4 fixes: libraries (slice 3) and tooling and docs (slice 4); slices 1 and 2 come later | 2 so far | 9 (3 in slice 3, 6 in slice 4) | 0 so far | 0 | 0 | 0 | the CSV (notes carry the reviewer's severity) |
+| 4 | `cf80c37b2e` for the second look; the first look of slices 3 and 4 was against the merged round-3 fixes | the round-3 fixes | 4 | 35 (first look: 6 in slice 3, 8 in slice 4; later: 4 in slice 1, 4 in slice 2, 6 in slice 3, 7 in slice 4) | 35 | 0 | 0 | 35 merged (#1913, #1914, #1919 to #1924) | PR bodies #1913, #1914; the 21 later findings are described in the CSV |
+| 5, third look | `f17ef0098c` | the round-4 fixes: VM Select and line ends (slice 2), libraries (slice 3), tooling and docs (slice 4); slice 1 is not in the ledger | 3 | 14 (5 in slice 2, 3 in slice 3, 6 in slice 4) | 14 | 0 | 0 | 14 merged (#1927 to #1930) | the CSV and the PR bodies #1927 to #1930 |
+| 6 | `7b4e2db006` | the unary-minus change (#1941) and the flag test of #1939 | not recorded | 5 | 3 | 1 (R6-3) | 1 (R6-2) | 3 merged (#1942, #1944) | PR bodies #1942, #1944 |
+| Final fix review | `82c1d5bd33` | the fixes of rounds 4 and 5 and the compiler lookahead of #1923 | not recorded | 9 (FINAL-1 to FINAL-9) | 7 | 0 | 2 (FINAL-5, FINAL-7) | 7 merged (#1933, #1935, #1936, #1937) | PR bodies #1933, #1935, #1936, #1937 |
 
-**Status of every row of the CSV** (generated; the round and pass labels are the CSV's: round 4 pass 1 is the first look at slices 3 and 4 plus the first reports of slices 1 and 2, pass 2 is the later second look at slices 3 and 4; round 5 pass 3 is the third look, pinned at `f17ef0098c`):
+**Status of every row of the CSV** (generated; the round and pass labels are the CSV's: round 4 pass 1 is the first look at slices 3 and 4 plus the first reports of slices 1 and 2, pass 2 is the later second look at slices 3 and 4; round 5 pass 3 is the third look, pinned at `f17ef0098c`; rounds 6 and final have no pass):
 
 <!-- ledger-summary:status:begin -->
 | Round | Rows | Confirmed | Refuted | Documented limit | Pending | Fix merged | Fix open |
@@ -31,10 +33,12 @@ The fixed prompts are in the briefs for each round (`codex_round1` to `codex_rou
 | 2 | 58 | 57 | 1 | 0 | 0 | 57 | 0 |
 | 3, pass 1 | 47 | 47 | 0 | 0 | 0 | 47 | 0 |
 | 3, pass 2 | 11 | 10 | 0 | 1 | 0 | 10 | 0 |
-| 4, pass 1 | 22 | 14 | 0 | 0 | 8 | 14 | 0 |
-| 4, pass 2 | 13 | 0 | 0 | 0 | 13 | 0 | 0 |
-| 5, pass 3 | 9 | 0 | 0 | 0 | 9 | 0 | 0 |
-| **all** | **160** | **128** | **1** | **1** | **30** | **128** | **0** |
+| 4, pass 1 | 22 | 22 | 0 | 0 | 0 | 22 | 0 |
+| 4, pass 2 | 13 | 13 | 0 | 0 | 0 | 13 | 0 |
+| 5, pass 3 | 14 | 14 | 0 | 0 | 0 | 14 | 0 |
+| 6 | 5 | 3 | 1 | 1 | 0 | 3 | 0 |
+| final | 9 | 7 | 0 | 2 | 0 | 7 | 0 |
+| **all** | **179** | **173** | **2** | **4** | **0** | **173** | **0** |
 <!-- ledger-summary:status:end -->
 
 Reading the table:
@@ -43,7 +47,7 @@ Reading the table:
 - **"Confirmed" means the author reproduced it.** It does not mean it was severe. The kind of each defect (the `kind` column) is assigned from the fix's commit text, not from the reviewer's ranking.
 - **The count of refutations is a lower bound on false positives, not an estimate of them.** A report that was dismissed with no commit leaves nothing in the history. Only R2-S8-3 is recorded as refuted. The CSV has no row for a report that left no trace.
 - **Round 1 has no per-finding IDs.** The sources that count them are: commit `a4fc2910d4` (3 findings, slice 1), the CHANGELOG entries for slice 3 (4 findings), slice 4 (9 findings, commit `7921516f23`) and slice 6 (8 findings). Slice 5 (AgentScope and run control) is one CHANGELOG entry whose findings are not counted, and slices 2 and 7 are not counted either. The sum of what is counted, 24, is therefore below the 44 of the brief, and the brief is the only source for 44.
-- **Status of the pull requests is a snapshot.** At the first writing, #1912, #1913 and #1914 were open. At the pin `cf80c37b2e` their merge commits (`2cd0d92d60`, `493ce35da1`, `4d53414808`) are all ancestors of it, as are #1915 (`466066cfa7`) and #1916 (`f8bb32a183`) (checked with `git merge-base --is-ancestor`). #1917 (nlp lazy tables) was open and #1918 (a test stopwatch) merged after the pin. The CSV's `fix_pr_state` column is as of the pin, and the 21 later round-4 rows are `pending`.
+- **Status of the pull requests is a snapshot.** At the first writing, #1912, #1913 and #1914 were open. At the pin `cf80c37b2e` their merge commits (`2cd0d92d60`, `493ce35da1`, `4d53414808`) are all ancestors of it, as are #1915 (`466066cfa7`) and #1916 (`f8bb32a183`) (checked with `git merge-base --is-ancestor`). #1917 (nlp lazy tables) was open and #1918 (a test stopwatch) merged after the pin. The CSV's `fix_pr_state` column was refreshed after the final fix review: every merged pull request named in it is merged on `master`, and no row is `pending`.
 
 ## Round 1
 
@@ -95,21 +99,21 @@ Reviews only the round-3 fixes, in four slices (parser and compiler; VM threads,
 Counted from `review_ledger.csv`, classified by the author from each fix's commit text. "gate" means a check or script that could pass without proving what it claimed; "test-gap" a test that did not pin what it claimed; "docs" a statement in the documentation that did not match the repository.
 
 <!-- ledger-summary:kinds:begin -->
-| Kind of confirmed finding | 2 | 3, pass 1 | 3, pass 2 | 4, pass 1 | 4, pass 2 | 5, pass 3 | all |
-|---|---|---|---|---|---|---|---|
-| wrong-result | 35 | 23 | 5 | 2 | 0 | 0 | 65 |
-| race | 5 | 7 | 1 | 0 | 0 | 0 | 13 |
-| hang | 3 | 2 | 1 | 1 | 0 | 0 | 7 |
-| leak | 2 | 3 | 1 | 1 | 0 | 0 | 7 |
-| crash | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
-| gate | 5 | 11 | 2 | 3 | 0 | 0 | 21 |
-| test-gap | 0 | 0 | 0 | 3 | 0 | 0 | 3 |
-| docs | 0 | 0 | 0 | 4 | 0 | 0 | 4 |
-| other | 5 | 1 | 0 | 0 | 0 | 0 | 6 |
-| **confirmed** | **57** | **47** | **10** | **14** | **0** | **0** | **128** |
+| Kind of confirmed finding | 2 | 3, pass 1 | 3, pass 2 | 4, pass 1 | 4, pass 2 | 5, pass 3 | 6 | final | all |
+|---|---|---|---|---|---|---|---|---|---|
+| wrong-result | 35 | 23 | 5 | 8 | 5 | 6 | 1 | 4 | 87 |
+| race | 5 | 7 | 1 | 0 | 0 | 0 | 0 | 0 | 13 |
+| hang | 3 | 2 | 1 | 2 | 1 | 2 | 0 | 1 | 12 |
+| leak | 2 | 3 | 1 | 2 | 0 | 0 | 0 | 0 | 8 |
+| crash | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
+| gate | 5 | 11 | 2 | 3 | 0 | 0 | 0 | 1 | 22 |
+| test-gap | 0 | 0 | 0 | 3 | 5 | 5 | 1 | 1 | 15 |
+| docs | 0 | 0 | 0 | 4 | 2 | 1 | 1 | 0 | 8 |
+| other | 5 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
+| **confirmed** | **57** | **47** | **10** | **22** | **13** | **14** | **3** | **7** | **173** |
 <!-- ledger-summary:kinds:end -->
 
-The table counts confirmed rows only; pending rows are not classified as findings until reproduced.
+The table counts confirmed rows only; a pending row would not be classified as a finding until reproduced (none is pending now).
 
 Three observations, each with the caveat that the slices differ between rounds and the numbers are small:
 

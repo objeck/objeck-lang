@@ -2,13 +2,101 @@
 
 > **Benchmark results and cross-language comparisons**
 
-**The numbers on this page are for v2026.11.3** (run 2026-11-22). A v2026.11.4 rerun replaces them after the release testing is finished. The recipe is [`perf-results/docker/Dockerfile`](../perf-results/docker/Dockerfile) with [`run_all_benchmarks.sh`](../perf-results/docker/run_all_benchmarks.sh) (3 runs per benchmark, `BENCH_RUNS`); see [Measurement conditions and limits](#measurement-conditions-and-limits).
+**The first section below is the v2026.11.4 run (2026-11-29); every other number on this page is from the v2026.11.3 run (2026-11-22).** The two runs used the same box and method. The recipe is [`perf-results/docker/Dockerfile`](../perf-results/docker/Dockerfile) with [`run_all_benchmarks.sh`](../perf-results/docker/run_all_benchmarks.sh) (3 runs per benchmark, `BENCH_RUNS`); see [Measurement conditions and limits](#measurement-conditions-and-limits).
+
+---
+
+## v2026.11.4 run (2026-11-29)
+
+This section is the v2026.11.4 measurement. **Every table below it on this page, from the test environment to the optimization history, is the earlier v2026.11.3 run (2026-11-22) and is labelled as such.** Both runs used the same box and the same method (the Docker recipe above, 3 runs per benchmark, median), so the columns here can be compared with each other.
+
+| | |
+|---|---|
+| **Commit** | `7b4e2db006` (a fresh worktree, `git rev-parse HEAD` checked), the committed `core/lib/*.obl`, `-opt s3` |
+| **Image** | `objeck-bench` built from that worktree (`perf-results/docker/Dockerfile`, `ubuntu:24.04`) |
+| **Host** | AMD Ryzen 9 7950X3D, Windows 11, Docker Desktop (WSL2): 32 CPUs and 62.58 GiB visible to the engine, no container limits |
+| **Method** | `run_all_benchmarks.sh`, `BENCH_RUNS=3`, median |
+| **Load** | CPU load 3 to 8% before the start (three samples) and 4% after; it was not sampled during the 2-hour run |
+| **Baseline** | the 2026-11-22 run (v2026.11.3), same box and method |
+
+Between this commit and the frozen code `5421163c71` there are three pull requests: #1942 (a flag-test tool), #1943 (documentation) and #1944 (a compiler change to the parse of a unary minus before a name; the code it emits for ordinary arithmetic is unchanged in 4,442 of 4,444 compiled pairs, per its description). The figures are for `7b4e2db006`.
+
+**The box ran about 4% slower than on 2026-11-22.** Python, Ruby and LuaJIT run unchanged code, and they were 1 to 10% slower (median about +4%). Read the Objeck rows against that: a flag on a peer is machine drift, not a change in the peer.
+
+**Two regressions are real and small.** `bench_tco` went from 0.11 s to 0.15 s (+36%, five confirmation runs of 0.15 to 0.16 s), and `fasta` from 6.86 s to 7.25 s (+5.7% in five confirmation runs, median 7.25 s; about +2 to 3% once the 4% machine drift seen on the peers is allowed for). The other flagged rows were checked and are noise: `bench_strength_ext` (0.04 s against 0.05 s, 0.01 s timer resolution; five runs gave 0.04 s), `bench_method_dispatch` (+3%) and `fannkuchredux` (+0.8% in its median).
+
+**The Java rows of the main run are invalid and are not used.** At this commit `run_all_benchmarks.sh` has a literal backslash-n in its `javac` line, so the classes were never compiled and every Java row shows 0.04 s. That is a bug in the harness, not in Java or in Objeck, and the harness was not changed. Java was re-run separately, 3 runs, `javac` fixed, in the same image; the Java column below is that re-run. Java's binarytrees varies from 0.25 to 0.42 s because of JVM start-up, so its percentage is noise.
+
+### CLBG, `-opt s3` (v2026.11.4 against v2026.11.3)
+
+| Benchmark | Input | v2026.11.3 (s) | v2026.11.4 (s) | Change | Peak RSS 11.3 / 11.4 (MB) |
+|---|---|---:|---:|---:|---|
+| **nbody** | 50M | 8.15 | 5.62 | -31.0% | 8.2 / 8.5 |
+| **spectralnorm** | 5500 | 2.91 | 2.36 | -18.9% | 8.8 / 9.2 |
+| **binarytrees** | 17 | 2.03 | 1.81 | -10.8% | 177.2 / 177.5 |
+| **mandelbrot** | 4000 | 0.77 | 0.49 | -36.4% | 10.2 / 10.8 |
+| **fannkuchredux** | 12 | 33.24 | 33.57 | +1.0% (+0.8% in the confirmation median) | 8.0 / 8.8 |
+| **fasta** | 25M | 6.86 | 7.26 | +5.8% (see above) | 8.5 / 8.8 |
+
+### Micro-benchmarks (v2026.11.4 against v2026.11.3)
+
+Rows under 0.1 s are at the 0.01 s resolution of the timer, so a step of 0.01 s is 10 to 25% and is noise unless a confirmation says otherwise.
+
+| Benchmark | v2026.11.3 (s) | v2026.11.4 (s) | Change | Peak RSS 11.3 / 11.4 (MB) |
+|---|---:|---:|---:|---|
+| bench_loop_invariant | 0.01 | 0.01 | 0% | 8.0 / 8.5 |
+| bench_cse | 0.01 | 0.01 | 0% | 7.8 / 8.5 |
+| bench_strength_ext | 0.04 | 0.05 | +25% (noise: five runs gave 0.04) | 7.8 / 8.2 |
+| bench_gc_churn | 0.14 | 0.14 | 0% | 136.1 / 136.5 |
+| bench_gc_large_heap | 0.02 | 0.02 | 0% | 42.2 / 43.8 |
+| bench_array_intensive | 0.08 | 0.08 | 0% | 8.2 / 8.5 |
+| bench_matrix_multiply | 0.28 | 0.16 | -42.9% | 15.4 / 14.2 |
+| bench_method_dispatch | 0.30 | 0.31 | +3.3% (noise) | 8.0 / 8.5 |
+| bench_copy_prop | 0.04 | 0.04 | 0% | 8.0 / 8.5 |
+| bench_dead_code | 0.04 | 0.04 | 0% | 8.0 / 8.5 |
+| bench_tco | 0.11 | 0.15 (0.16 in the first run) | +36% (real) | 7.8 / 8.5 |
+| bench_spectralnorm_native | 0.38 | 0.25 | -34.2% | 8.0 / 8.2 |
+
+### Cross-language (wall seconds, includes start-up), v2026.11.4 run
+
+The peers ran unchanged code, so the Change column is the drift of the box (and, for Java, of the re-run), not a change in the peers. Objeck's own medians are in the CLBG table above.
+
+| Language | Benchmark | v2026.11.3 | v2026.11.4 | Change |
+|---|---|---:|---:|---:|
+| Python 3.12 | nbody | 144.46 | 148.55 | +2.8% |
+| Python 3.12 | binarytrees | 3.55 | 3.83 | +7.8% |
+| Python 3.12 | spectralnorm | 126.57 | 130.61 | +3.2% |
+| Python 3.12 | fannkuchredux | 422.92 | 439.98 | +4.0% |
+| Python 3.12 | mandelbrot | 33.20 | 34.20 | +3.0% |
+| Python 3.12 | fasta | 31.31 | 32.41 | +3.5% |
+| Ruby 3.2 | nbody | 203.60 | 223.39 | +9.7% |
+| Ruby 3.2 | binarytrees | 3.46 | 3.76 | +8.5% |
+| Ruby 3.2 | spectralnorm | 85.13 | 90.33 | +6.1% |
+| Ruby 3.2 | fannkuchredux | 1148.69 | 1211.89 | +5.5% |
+| Ruby 3.2 | mandelbrot | 34.58 | 35.02 | +1.3% |
+| Ruby 3.2 | fasta | 31.65 | 32.70 | +3.3% |
+| LuaJIT 2.1 | nbody | 4.29 | 4.49 | +4.7% |
+| LuaJIT 2.1 | binarytrees | 3.53 | 3.80 | +7.9% |
+| LuaJIT 2.1 | spectralnorm | 1.12 | 1.13 | +1.2% |
+| LuaJIT 2.1 | fannkuchredux | 116.46 | 122.51 | +5.2% |
+| LuaJIT 2.1 | mandelbrot | 0.73 | 0.75 | +1.9% |
+| LuaJIT 2.1 | fasta | 6.90 | 7.01 | +1.7% |
+| Java 21 (re-run) | nbody | 2.29 | 2.42 | +5.5% |
+| Java 21 (re-run) | binarytrees | 0.24 | 0.29 | +20.1% (JVM start-up, noise) |
+| Java 21 (re-run) | spectralnorm | 1.18 | 1.20 | +1.4% |
+| Java 21 (re-run) | fannkuchredux | 20.50 | 21.53 | +5.0% |
+| Java 21 (re-run) | mandelbrot | 0.70 | 0.71 | +2.3% |
+| Java 21 (re-run) | fasta | 3.48 | 3.49 | +0.4% |
+
+The v2026.11.3 mandelbrot and fasta figures in the CLBG table above are those of the earlier page's CLBG table (0.77 s and 6.86 s); its cross-language table has different Objeck figures for those two (0.98 s on three threads, 6.77 s) from a separate pass, which is why the two tables of that page differ.
+
+The raw files of this run (the CSVs, the confirmation runs, the Java supplement and the load samples) are kept outside the repository; the figures above are those of the run's `results.md`. As with the v2026.11.3 tables, treat differences under about 10% between two rows as ties (see [Measurement conditions and limits](#measurement-conditions-and-limits)).
 
 ---
 
 ## Benchmark Results
 
-### Test Environment
+### Test Environment (v2026.11.3 run)
 
 | | |
 |---|---|
@@ -22,7 +110,7 @@
 
 > All tables below come from a **single unified Docker run** (`perf-results/docker/Dockerfile`) on the box above, so the single-language and cross-language numbers are directly comparable. Note Docker's virtualized backend runs Objeck's **interpreter**-bound benchmarks ~30–50% slower than a native (bare-metal/WSL2) build, while JIT/`native` code is nearly unaffected — so the interpreter rows here are conservative.
 
-> **Not re-measured on v2026.11.4.** Every table on this page is from the v2026.11.3 run above (the committed copy is `perf-results/runs/2026-11-22/`). The JIT, optimizer and compiler changes in v2026.11.4 (see the CHANGELOG, Performance) were each measured against their parent commit, with the figures given there, and the unified Docker run has not been repeated since. Treat these tables as the v2026.11.3 baseline.
+> **The tables from here to the optimization history are the v2026.11.3 run** (the committed copy is `perf-results/runs/2026-11-22/`). The v2026.11.4 figures are in the section above this one; the v2026.11.4 run's own files are not committed. Treat the tables below as the v2026.11.3 baseline.
 
 ### Measurement conditions and limits
 

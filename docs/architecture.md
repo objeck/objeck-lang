@@ -947,12 +947,12 @@ the ceiling problem for a slower build.
 
 ### Regression Test Suite
 
-1,266 tests under `programs/regression/` when this was last edited (the generated `TESTS.md` is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
+1,290 tests under `programs/regression/` when this was last edited (the generated `TESTS.md` is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
 
 ```mermaid
 mindmap
     root((Regression Tests
-    812 total))
+    1290 total))
         Language core
             core_*
                 Arithmetic, arrays, classes, generics, strings
