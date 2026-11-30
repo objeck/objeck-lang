@@ -25,7 +25,7 @@ Objeck is a compiler (`obc`), a virtual machine with an interpreter and a JIT fo
 
 **What is claimed.** That the release candidate has been exercised, at one pinned commit, on all five targets (Windows x64, Windows ARM64, Linux x64, Linux ARM64, macOS arm64), by checks that were each shown able to fail; and that a second AI reviewer, from a different vendor than the author agents, read the candidate in rounds, with each of its reports reproduced or refuted before anything was changed.
 
-At the time of writing the gate at the frozen code `5421163c71` has a recorded result on Windows x64, Linux x64, Linux ARM64 and macOS arm64; the Windows ARM64 gate, the ARM64 and macOS soaks and the nightly run have none yet (section 7), so the claim above is not complete until they do.
+At the time of writing the gate at the frozen code `5421163c71` has a recorded result on all five targets (Windows ARM64 at `0ea4980ede`, whose code is identical); the nightly run passed; the x64 soak passed 8 hours, the macOS soak stopped at 1 hour 36 minutes on a timing-bound check, and the Linux ARM64 soak was still running at the time of writing; there is no independent tester round yet (section 7).
 
 **How it is verified.** Each gate records `commit=<sha>` and a verdict in a result file; a summary job fails unless every platform reports `PASS` at the same commit. Reviewer findings are kept as rows, each with a pull request. Nothing is claimed about the absence of bugs (section 8).
 
@@ -148,7 +148,7 @@ Each is a short account of what was found, by whom, how it was reproduced, and t
 | Windows x64 regression under `OBJECK_GC_VERIFY=1` | 5421163c71 | PASS on the rerun | 1,274 passed, 0 failed. A first run had one failure, `udp_host_names` (a `::1` bind refused with `WSAENOBUFS`) while other jobs ran on the machine; the test then passed 60 times run alone and a full rerun was clean |
 | Windows x64 loops | 5421163c71 | all pass | |
 | Windows x64, A/B of the socket test | 0ea4980ede | 200 / 200, old and new | the test before and after #1945 |
-| Windows ARM64 `verify_platform` | | pending | |
+| Windows ARM64 `verify_platform` | 0ea4980ede | PASS | all 12 phases PASS, no `uncovered` count. Loops at the time of writing: post checks, TLS Select loops (80 / 80) and the network block (13 tests, default and forced JIT) clean; the thread-fault loops were still running |
 | Linux x64 `verify_platform` | 5421163c71 | PASS | regression 1,281 / 9 / 0 in both modes and in four stress variants |
 | Linux x64 ThreadSanitizer, thread tests | 5421163c71 | 214 of 215 pass | 0 reports against the VM |
 | Linux x64 libraries rebuilt from source | 5421163c71 | identical | 64 of 64 rebuilt identically, twice |
@@ -164,20 +164,20 @@ Each is a short account of what was found, by whom, how it was reproduced, and t
 | macOS arm64 loops | 5421163c71 | pass, with one failure explained | `socket_line_cr_select` failed once in 600 default runs; see below |
 | macOS arm64, delta | 0ea4980ede | clean | the four fixed tests 200 / 200 in both modes; flag sections 20 / 20 with `Uncovered: 0` |
 | Editor tooling | 5421163c71 | PASS | formatter 160 / 0; language-server tests 417 / 0; API index agrees (783 classes); VS Code extension compiles and lints; formatter corpus 1,290 / 1,290 and 252 / 252 |
-| Release dry run from a branch (cannot publish) | not recorded | 12 of 12 jobs succeeded | branch `release-dryrun/2026.11.4`; nothing was published |
+| Release dry run from a branch (cannot publish) | 2b88a46980 | 12 of 12 jobs succeeded | branch `release-dryrun/2026.11.4`; nothing was published |
 | Coverity Scan | 2b88a46980 | 0 new, 0 outstanding, 4 eliminated | defect density 0.00; a scan of `master`, which has the same code as the candidate |
 | 8-hour soak, x64, third run | ec46ed0a54 | PASS, 8 h 14 min | 11 regression cycles in each of 5 modes (14,091 passed in each); 168 to 176 loop runs each; 0 failures; memory flat |
-| Linux ARM64 soak | | pending | |
-| macOS soak | | pending | |
-| Nightly hardening on the candidate | | pending | |
+| Linux ARM64 soak | ec46ed0a54 | running at the time of writing | started on the Windows ARM64 laptop's WSL2; no result recorded yet |
+| macOS soak | ec46ed0a54 | stopped at 1 h 36 min of 8 h | one failure: `agent_deadline_clock_test` requires a run to return within 60 ms of its 400 ms deadline and returned at 628 ms while the host's load average was 17 to 28 on 14 cores; 180 single-test reruns passed, 80 of them under comparable load; the rest of the run was clean (regression passes, 15 repeat loops over 4 cycles, 19 probe cycles, leak watch OK). Not restarted |
+| Nightly hardening on the candidate | 2b88a46980 | PASS | run 46426692943 dispatched from `master` against the latest successful CI build; 7 of 7 jobs succeeded |
 | Independent tester round | | pending | |
 
 What the table does not say, and the stories behind the rows that have one:
 
 - **macOS `socket_line_cr_select`.** One failure in 600 default runs. A program that listens on the wildcard with port 0 can be handed a port that another program holds on `127.0.0.1` (kernel behavior); a probe of 100,000 binds found 6 such ports, and the stray byte the test read was a TLS alert from that other program. The test, not the VM, was at fault: #1945 makes the four line-end tests listen on `127.0.0.1`, and they then passed 200 of 200 in both modes at `0ea4980ede`. The limit is stated in the CHANGELOG.
 - **The first soak run** stopped at 47 minutes because `query_index_concurrent` under `--jit=off` ran longer than the 180 second limit of the regression run, on efficiency cores while burner processes ran (it takes 85 to 97 seconds alone); the limit is now 400 seconds. **The second** stopped at 1 hour 43 minutes on a race in the test `http_client_reuse`, not in the VM (fixed in #1947: it reproduced 1 in 2,000 runs, 10% on two cores, and 0 of 1,000 after the fix). **The third** passed.
-- The soak has a recorded result for x64 only; the ARM64 and macOS soaks, the Windows ARM64 gate and the nightly run have none.
-- The dry run built every artifact and published nothing; this page does not record the commit the branch was cut at, so the row has none.
+- A full 8-hour soak has a recorded result for x64 only. The macOS soak stopped early on a timing-bound check (above) and the Linux ARM64 soak had no result when this page was written.
+- The dry run built every artifact and published nothing; its branch was cut from `master` at `2b88a46980`, whose code is the candidate's.
 
 ### The earlier candidate `dc6a63375f`
 
