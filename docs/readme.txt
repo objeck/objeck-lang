@@ -1,4 +1,4 @@
-v2026.11.4 (November 25, 2026)
+v2026.11.4 (November 30, 2026)
 ===
 A release for programs that use AI models: an agent loop that runs on a hosted or a local model, MCP servers declared from doc comments, actors, retrieval and telemetry libraries, ONNX on the GPU, richer editor and debugger support, thread-fault isolation, and faster generated code.
 

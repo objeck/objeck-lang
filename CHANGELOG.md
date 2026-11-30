@@ -2,7 +2,7 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [v2026.11.4] - 2026-11-25
+## [v2026.11.4] - 2026-11-30
 
 ### Behavior changes
 
