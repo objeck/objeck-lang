@@ -42,7 +42,7 @@ Measured on this tree:
 
 ## What builds a library
 
-- `core/compiler/build_libs.sh <obc>` is the ordered list: 51 libraries, each `obc -src lib_src/X.obs
+- `core/compiler/build_libs.sh <obc>` is the ordered list: 63 libraries, each `obc -src lib_src/X.obs
   -lib <deps> -tar lib -dest ../lib/X.obl`. It is the single copy; `update_version.sh` and CI call it.
 - `lang.obl` is not in that list. It is compiled by the bootstrap compiler `sys_obc` (the same sources built
   with `-D_SYSTEM`, `make -f make/Makefile.sys.amd64`), because `obc` cannot compile anything without
@@ -149,7 +149,7 @@ file. It is the smallest change that deletes most of the churn; it does not remo
 by `tools/cicd/obl_from_source.sh`:
 
 1. Save the committed `core/lib/*.obl` aside, then delete every one. The tree now has no compiled library.
-2. `core/compiler/update_version.sh`: sys_obc, `lang.obl`, obc, all 51 libraries from `build_libs.sh`.
+2. `core/compiler/update_version.sh`: sys_obc, `lang.obl`, obc, all 63 libraries from `build_libs.sh`.
    It fails if the committed set has a library the build did not produce.
 3. `core/release/deploy_posix.sh x64` (the same deploy script CI runs), then the full regression suite
    (`run_regression.sh x64`) against that tree.
