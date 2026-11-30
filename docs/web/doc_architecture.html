@@ -850,10 +850,10 @@
     <p><strong>The 10 GB ceiling is the constraint that matters.</strong> Actions caches are capped per repository, and past the cap GitHub evicts the oldest entries -- which is how a release build lost its dependency caches and gained about forty minutes. The families that grow without bound are the ones whose key embeds something that changes: CodeQL writes a ~460 MB TRAP cache per analysed <em>commit</em>, and the dependency caches re-key whenever their input hash moves. A superseded entry can never be hit again, because the key names it.</p>
     <p>A <code>prune-caches</code> job in <code>codeql.yml</code> therefore keeps only the newest few of each family, taking <code>&lt;prefix&gt;:&lt;keep&gt;</code> pairs -- currently <code>codeql-trap:3 macOS-brew-downloads:2 Linux-x64-apt:2 Linux-arm64-apt:2</code>. It keeps several rather than one because these actions restore by key <em>prefix</em>, so a recent entry still warm-starts a new run; pruning to exactly one would trade the ceiling problem for a slower build.</p>
     <h3 id="regression-test-suite">Regression Test Suite</h3>
-    <p>1,266 tests under <code>programs/regression/</code> when this was last edited (the generated <code>TESTS.md</code> is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
+    <p>1,290 tests under <code>programs/regression/</code> when this was last edited (the generated <code>TESTS.md</code> is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
 <pre class="mermaid">mindmap
     root((Regression Tests
-    812 total))
+    1290 total))
         Language core
             core_*
                 Arithmetic, arrays, classes, generics, strings

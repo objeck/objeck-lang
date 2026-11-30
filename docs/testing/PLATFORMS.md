@@ -70,7 +70,7 @@ The native-library check once accepted the target's own PIE executable renamed t
 
 ## Release dry run
 
-[release-build.yml](../../.github/workflows/release-build.yml) run from a branch builds every artifact and cannot publish. For v2026.11.4 the dry run at `dc6a63375f` (run 46145408263) passed all 12 jobs: prepare, libraries, API docs, LSP package, the five platform builds, two macOS install tests (`macos-15` and `macos-26`) and the summary. A dry run at an earlier candidate, `c4cfb088ab`, also passed; the result that counts is the one at the final commit.
+[release-build.yml](../../.github/workflows/release-build.yml) run from a branch builds every artifact and cannot publish. For v2026.11.4 the dry run at `dc6a63375f` (run 46145408263) passed all 12 jobs: prepare, libraries, API docs, LSP package, the five platform builds, two macOS install tests (`macos-15` and `macos-26`) and the summary. A dry run at an earlier candidate, `c4cfb088ab`, also passed. For the frozen code `5421163c71` the dry run was made from the branch `release-dryrun/2026.11.4`: 12 of 12 jobs succeeded and nothing was published (this page does not record the commit that branch was cut at).
 
 ## Limits specific to platforms
 

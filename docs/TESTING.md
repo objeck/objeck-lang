@@ -1,8 +1,8 @@
 # How Objeck is tested (release v2026.11.4)
 
-This page says how an Objeck release is tested, by whom and by what, what has been found so far, and what the evidence does not show. It is written so that a reader can check each claim: every number cites a pull request, a commit, a file in this repository, or a workflow run, and a number the repository does not record is marked as not recorded. It is a working document for the v2026.11.4 release; rows that are not in yet say `pending`.
+This page says how an Objeck release is tested, by whom and by what, what has been found so far, and what the evidence does not show. It is written so that a reader can check each claim: every number cites a pull request, a commit, a file in this repository, or a workflow run, and a number the repository does not record is marked as not recorded. It is a working document for the v2026.11.4 release; rows with no recorded result yet say `pending`.
 
-- **First frozen candidate:** `dc6a63375f99b6a6c11b80bc3ba9169f757f5708`. The results in section 7 are for that commit. It is an earlier candidate, not the commit that will be tagged, and every row is re-run on the final one.
+- **Frozen code:** `5421163c71`. The results in section 7 are for that commit, or for a later commit that changes tests, tooling or documentation only (the commit column says which). The earlier candidate `dc6a63375f99b6a6c11b80bc3ba9169f757f5708` has its own table.
 - **Detail pages** (all in [docs/testing](testing/README.md)): [MECHANISMS.md](testing/MECHANISMS.md) (every kind of check), [PLATFORMS.md](testing/PLATFORMS.md) (the five targets and their gates), [REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md) (the review rounds), [CASE_STUDIES.md](testing/CASE_STUDIES.md) (eight defects followed from report to test) and the data file [review_ledger.csv](testing/review_ledger.csv).
 - **Related pages:** [SECURITY_MODEL.md](SECURITY_MODEL.md) (what the VM trusts), [TESTING_AND_ASSURANCE.md](TESTING_AND_ASSURANCE.md) (an older catalogue whose counts drift), [CI_CD.md](CI_CD.md) and [release_process.md](release_process.md) (the pipeline).
 
@@ -24,6 +24,8 @@ This page says how an Objeck release is tested, by whom and by what, what has be
 Objeck is a compiler (`obc`), a virtual machine with an interpreter and a JIT for AMD64 and ARM64 (`obr`), a generational garbage collector, and a standard library about half of which is written in Objeck itself. Most of the code in this release was written with the help of AI agents. That is the reason for the design of the testing: the author and its assistants are not trusted to find their own mistakes.
 
 **What is claimed.** That the release candidate has been exercised, at one pinned commit, on all five targets (Windows x64, Windows ARM64, Linux x64, Linux ARM64, macOS arm64), by checks that were each shown able to fail; and that a second AI reviewer, from a different vendor than the author agents, read the candidate in rounds, with each of its reports reproduced or refuted before anything was changed.
+
+At the time of writing the gate at the frozen code `5421163c71` has a recorded result on Windows x64, Linux x64, Linux ARM64 and macOS arm64; the Windows ARM64 gate, the ARM64 and macOS soaks and the nightly run have none yet (section 7), so the claim above is not complete until they do.
 
 **How it is verified.** Each gate records `commit=<sha>` and a verdict in a result file; a summary job fails unless every platform reports `PASS` at the same commit. Reviewer findings are kept as rows, each with a pull request. Nothing is claimed about the absence of bugs (section 8).
 
@@ -84,7 +86,7 @@ The five release targets are Windows x64, Windows ARM64, Linux x64, Linux ARM64 
 
 ## 5. Independent review ledger
 
-A second reviewer, OpenAI Codex, has read the release candidate in four rounds so far. Review by the author and by the assistants that helped write a change is not independent; the value of this one is that a reader with different training disagreed with the author, and each disagreement was then reproduced or refuted. Full detail and sources: [REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md); data: [review_ledger.csv](testing/review_ledger.csv).
+A second reviewer, OpenAI Codex, has read the release candidate in six rounds and a final fix review. Review by the author and by the assistants that helped write a change is not independent; the value of this one is that a reader with different training disagreed with the author, and each disagreement was then reproduced or refuted. Full detail and sources: [REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md); data: [review_ledger.csv](testing/review_ledger.csv).
 
 | Round | Pinned commit | Slices | Reported | Confirmed by reproduction | Refuted | Documented limit | Fixed |
 |---|---|---|---|---|---|---|---|
@@ -92,8 +94,10 @@ A second reviewer, OpenAI Codex, has read the release candidate in four rounds s
 | 2 | `c4cfb088ab` | 8 | 58 IDs | 57 | 1 | 0 | 57 (70 commits) |
 | 3, first pass | not recorded | 7 | 47 IDs with fixes | 47 | not recorded | not recorded | 47 (50 commits) |
 | 3, second pass | `dc6a63375f` | 7 | 11 | 11 | 0 | 1 | 10, all merged as of `cf80c37b2e` (#1908, #1910, #1912) |
-| 4 | `cf80c37b2e` (the frozen pin of the second look; the first look of slices 3 and 4 was against the merged round-3 fixes) | 4 | 35 (14 first look in slices 3 and 4, 21 more from slices 1 and 2 and a second look at 3 and 4) | 14 | 0 | 0 | 14 merged (#1913, #1914); 21 pending |
-| 5, third look | `f17ef0098c` | 2 so far | 9 | 0 so far | 0 | 0 | 0 (all pending) |
+| 4 | `cf80c37b2e` (the frozen pin of the second look; the first look of slices 3 and 4 was against the merged round-3 fixes) | 4 | 35 (14 first look in slices 3 and 4, 21 more from slices 1 and 2 and a second look at 3 and 4) | 35 | 0 | 0 | 35 merged (#1913, #1914, #1919 to #1924) |
+| 5, third look | `f17ef0098c` | 3 (slices 2, 3 and 4) | 14 | 14 | 0 | 0 | 14 merged (#1927 to #1930) |
+| 6 | `7b4e2db006` | the unary-minus change (#1941) and #1939 | 5 | 3 | 1 | 1 | 3 merged (#1942, #1944) |
+| Final fix review | `82c1d5bd33` | compiler, MCP and agents, VM, tooling | 9 | 7 | 0 | 2 | 7 merged (#1933, #1935, #1936, #1937) |
 
 Status of every row of [review_ledger.csv](testing/review_ledger.csv), generated by [summarize_ledger.py](testing/summarize_ledger.py) (round 4 pass 1 is the first look at slices 3 and 4 and the first reports of slices 1 and 2; pass 2 the later second look; round 5 pass 3 the third look):
 
@@ -103,17 +107,19 @@ Status of every row of [review_ledger.csv](testing/review_ledger.csv), generated
 | 2 | 58 | 57 | 1 | 0 | 0 | 57 | 0 |
 | 3, pass 1 | 47 | 47 | 0 | 0 | 0 | 47 | 0 |
 | 3, pass 2 | 11 | 10 | 0 | 1 | 0 | 10 | 0 |
-| 4, pass 1 | 22 | 14 | 0 | 0 | 8 | 14 | 0 |
-| 4, pass 2 | 13 | 0 | 0 | 0 | 13 | 0 | 0 |
-| 5, pass 3 | 9 | 0 | 0 | 0 | 9 | 0 | 0 |
-| **all** | **160** | **128** | **1** | **1** | **30** | **128** | **0** |
+| 4, pass 1 | 22 | 22 | 0 | 0 | 0 | 22 | 0 |
+| 4, pass 2 | 13 | 13 | 0 | 0 | 0 | 13 | 0 |
+| 5, pass 3 | 14 | 14 | 0 | 0 | 0 | 14 | 0 |
+| 6 | 5 | 3 | 1 | 1 | 0 | 3 | 0 |
+| final | 9 | 7 | 0 | 2 | 0 | 7 | 0 |
+| **all** | **179** | **173** | **2** | **4** | **0** | **173** | **0** |
 <!-- ledger-summary:status:end -->
 
 What the rows show, and what they do not:
 
 - Most confirmed reports are wrong results in the compiler and the libraries (the largest kind in the generated tables of [REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md)). Crashes are rare in the ledger because other tools find them.
 - Of the first 14 round-4 items (slices 3 and 4, first look), 10 are about checks, tests or documentation rather than product code, and 4 are defects in code that the round-3 fixes added. One would have failed every macOS gate ([case 5](testing/CASE_STUDIES.md#5-a-bash-32-bug-that-would-have-failed-every-macos-gate)).
-- Refutation is under-recorded: a report dismissed without a commit leaves no trace. One refutation and one limit in 130 rows is a lower bound on false positives, not an estimate.
+- Refutation is under-recorded: a report dismissed without a commit leaves no trace. Two refutations and four limits in 179 rows is a lower bound on false positives, not an estimate.
 - Round 3 has two rows because the repository labels two separate sets of findings as round 3, with overlapping IDs ([REVIEW_LEDGER.md](testing/REVIEW_LEDGER.md#the-rounds)).
 - No cost per finding is given; tokens and time are not tracked per finding.
 
@@ -132,38 +138,75 @@ Each is a short account of what was found, by whom, how it was reproduced, and t
 
 ## 7. Results for v2026.11.4
 
-**These are results for the earlier candidate `dc6a63375f`, not for the commit that will be tagged.** `master` has moved since, with compiler and library fixes (#1908, #1910, #1912, #1914, #1916). As of `cf80c37b2e`, `git rev-list --count dc6a63375f..cf80c37b2e` counts 57 commits (merges included); the count keeps growing, so run that command against the commit you care about. Every row below is re-run on the final commit, and a later pass fills this table from the evidence files (`rc-results/2026.11.4/<platform>.txt` and the workflow run records). A row is filled only from a recorded result at a named commit.
+**The code is frozen at `5421163c71`.** The commits after it (#1945, #1946, #1947, the weekly download-statistics snapshot and this documentation) change tests, tooling or documentation only: `git diff 5421163c71 origin/master --stat -- core` is empty, and under `programs/regression` only five test programs differ (`http_client_reuse`, `line_feed_mark_after_close`, `socket_line_cr_reply`, `socket_line_cr_select`, `socket_select_reader_race`). The commit column below says which commit each result was recorded at: a result at `0ea4980ede`, `3c00a6a1df` or `ec46ed0a54` is a result for a commit that differs from `5421163c71` by those test and tooling changes, and the tests that changed are rerun there (the delta rows). A row is filled only from a recorded result at a named commit; a row with no recorded result is `pending`. The results of the earlier candidate `dc6a63375f` are kept in a second table, because they are the record of what that commit passed, not of the commit that will be tagged.
 
-`Counts` for regression are passed / skipped / failed, the same in the default and the `OBJECK_JIT_THRESHOLD=1` pass unless stated. The skips are the declared ones (an API key, a model server, a GPU, a display, a native library).
+`Counts` for regression are passed / skipped / failed, the same in the default and the `OBJECK_JIT_THRESHOLD=1` pass unless stated. The skips are the declared ones (an API key, a model server, a GPU, a display, a native library); the Linux suites count more tests than the Windows and macOS ones because they also run the Linux-only tests.
+
+| Check | Commit | Result | Counts |
+|---|---|---|---|
+| Windows x64 `verify_platform` | 5421163c71 | PASS | regression 1,274 / 16 / 0, default and forced JIT |
+| Windows x64 regression under `OBJECK_GC_VERIFY=1` | 5421163c71 | PASS on the rerun | 1,274 passed, 0 failed. A first run had one failure, `udp_host_names` (a `::1` bind refused with `WSAENOBUFS`) while other jobs ran on the machine; the test then passed 60 times run alone and a full rerun was clean |
+| Windows x64 loops | 5421163c71 | all pass | |
+| Windows x64, A/B of the socket test | 0ea4980ede | 200 / 200, old and new | the test before and after #1945 |
+| Windows ARM64 `verify_platform` | | pending | |
+| Linux x64 `verify_platform` | 5421163c71 | PASS | regression 1,281 / 9 / 0 in both modes and in four stress variants |
+| Linux x64 ThreadSanitizer, thread tests | 5421163c71 | 214 of 215 pass | 0 reports against the VM |
+| Linux x64 libraries rebuilt from source | 5421163c71 | identical | 64 of 64 rebuilt identically, twice |
+| Linux x64 portable archive and 8-distro smoke | 5421163c71 | PASS | |
+| Linux x64 differential run | 5421163c71 | 0 divergent | |
+| Linux x64 crash replay | 5421163c71 | PASS | 15 accepted, 0 not seen |
+| Linux x64 loops | 5421163c71 | 0 failures | 2,180 runs |
+| Linux x64 EMI, seeds 1 to 5 | 3c00a6a1df | all exit 0 | after the mutator fix (#1946: a name declared more than once is never an identity site); seed 4 had a false positive before it |
+| Linux ARM64 `verify_platform` | 5421163c71 | PASS | regression 1,276 / 14 / 0 in both modes |
+| Linux ARM64 loops | 5421163c71 | 0 failures | 83 loop sets |
+| Linux ARM64, delta | 0ea4980ede | clean | the four changed tests 100 / 100 in both modes; flag sections 20 / 20 with `Uncovered: 0`; `bad_bitwise_float_operand` 7 of 7 |
+| macOS arm64 `verify_platform` | 5421163c71 | PASS | regression 1,274 / 16 / 0 in both modes |
+| macOS arm64 loops | 5421163c71 | pass, with one failure explained | `socket_line_cr_select` failed once in 600 default runs; see below |
+| macOS arm64, delta | 0ea4980ede | clean | the four fixed tests 200 / 200 in both modes; flag sections 20 / 20 with `Uncovered: 0` |
+| Editor tooling | 5421163c71 | PASS | formatter 160 / 0; language-server tests 417 / 0; API index agrees (783 classes); VS Code extension compiles and lints; formatter corpus 1,290 / 1,290 and 252 / 252 |
+| Release dry run from a branch (cannot publish) | not recorded | 12 of 12 jobs succeeded | branch `release-dryrun/2026.11.4`; nothing was published |
+| Coverity Scan | 2b88a46980 | 0 new, 0 outstanding, 4 eliminated | defect density 0.00; a scan of `master`, which has the same code as the candidate |
+| 8-hour soak, x64, third run | ec46ed0a54 | PASS, 8 h 14 min | 11 regression cycles in each of 5 modes (14,091 passed in each); 168 to 176 loop runs each; 0 failures; memory flat |
+| Linux ARM64 soak | | pending | |
+| macOS soak | | pending | |
+| Nightly hardening on the candidate | | pending | |
+| Independent tester round | | pending | |
+
+What the table does not say, and the stories behind the rows that have one:
+
+- **macOS `socket_line_cr_select`.** One failure in 600 default runs. A program that listens on the wildcard with port 0 can be handed a port that another program holds on `127.0.0.1` (kernel behavior); a probe of 100,000 binds found 6 such ports, and the stray byte the test read was a TLS alert from that other program. The test, not the VM, was at fault: #1945 makes the four line-end tests listen on `127.0.0.1`, and they then passed 200 of 200 in both modes at `0ea4980ede`. The limit is stated in the CHANGELOG.
+- **The first soak run** stopped at 47 minutes because `query_index_concurrent` under `--jit=off` ran longer than the 180 second limit of the regression run, on efficiency cores while burner processes ran (it takes 85 to 97 seconds alone); the limit is now 400 seconds. **The second** stopped at 1 hour 43 minutes on a race in the test `http_client_reuse`, not in the VM (fixed in #1947: it reproduced 1 in 2,000 runs, 10% on two cores, and 0 of 1,000 after the fix). **The third** passed.
+- The soak has a recorded result for x64 only; the ARM64 and macOS soaks, the Windows ARM64 gate and the nightly run have none.
+- The dry run built every artifact and published nothing; this page does not record the commit the branch was cut at, so the row has none.
+
+### The earlier candidate `dc6a63375f`
+
+These results are for an earlier candidate and say nothing about later commits.
 
 | Check | Commit | Result | Counts |
 |---|---|---|---|
 | Windows x64 `verify_platform` | dc6a63375f | PASS | regression 1,250 / 16 / 0, default and forced JIT |
 | Windows x64 loops (100 runs of each timing-sensitive test) | dc6a63375f | 0 failures | `thread_fault_join_many` x100 in each of 3 JIT modes; `dtls_close_races` x100 alone and x6 in parallel; four more tests, counts not recorded here |
-| Windows ARM64 `verify_platform` | dc6a63375f | PASS | counts pending |
-| Windows ARM64 loops | | pending | |
-| Linux x64 `verify_platform` | | pending | |
+| Windows ARM64 `verify_platform` | dc6a63375f | PASS | counts not recorded |
 | Linux ARM64 `verify_platform` | dc6a63375f | PASS | regression 1,252 / 14 / 0, default and forced JIT |
 | Linux ARM64 loops (18-test set) | dc6a63375f | 0 failures | 30 runs, 3 modes: 54/54 (18 tests x 3 modes) |
 | macOS arm64 `verify_platform` | dc6a63375f | PASS | regression 1,250 / 16 / 0, default and forced JIT |
-| macOS arm64 loops | dc6a63375f | 0 failures | counts pending |
+| macOS arm64 loops | dc6a63375f | 0 failures | counts not recorded |
 | Release dry run from a branch (cannot publish) | dc6a63375f | PASS | all 12 jobs, including two macOS install tests; run 46145408263 |
 | Per-push CI Build on `master` (all legs, tools, libs) | dc6a63375f | success | run 46125153530 |
 | CodeQL on `master` | dc6a63375f | success | run 46125153485 |
 | Secret scan on `master` | dc6a63375f | success | run 46125153505 |
 | Coverity Scan | dc6a63375f | final scan analysed; all items classified or fixed | 6 new items in the final scan ([MECHANISMS.md](testing/MECHANISMS.md#5-static-analysis-and-supply-chain)) |
-| Nightly hardening on the candidate | | pending | |
-| Codex round 3, second pass | dc6a63375f | 11 findings: 10 fixed and merged, 1 limit | section 5 |
-| Codex round 4 | cf80c37b2e | 35 findings: 14 fixed and merged, 21 pending | section 5 |
-| Independent tester round | | pending | |
+
+The independent review rounds are in section 5: every finding in the ledger is reproduced and has a merged fix, a refutation or a stated limit.
 
 How to read this table:
 
-- **A row is a statement about one commit.** The commit column is the commit the result was recorded at. A pass at an earlier commit says nothing about a later one; that is why the final commit's rows are separate.
+- **A row is a statement about one commit.** The commit column is the commit the result was recorded at. A pass at an earlier commit says nothing about a later one; that is why the delta rows exist.
 - **PASS in a platform row is the gate's verdict**, which fails on any phase that is not `PASS` (the one exception is `build=SKIPPED`, recorded under `--skip-build`, which tests an existing tree), any skip outside the allowlist, and counts that disagree with the tests named ([PLATFORMS.md](testing/PLATFORMS.md)). It is not the suite's own summary line.
 - **A loop result is a bound, not a proof.** "0 failures in n runs" bounds a failure rate at about 3/n (the rule of three), not at zero; 100 runs bounds it at about 3 in 100.
 - **`pending` means no recorded result**, not a failure and not a pass.
-- If the final commit differs from `dc6a63375f` by test-only or documentation-only commits, that is stated here; any code change restarts the affected gates.
+- **Test-only commits after the frozen code** (#1945, #1946, #1947 and documentation) do not restart a code gate; any change under `core/` would.
 
 ## 8. Threats to validity and limits
 
