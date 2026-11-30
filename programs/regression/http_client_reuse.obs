@@ -193,10 +193,13 @@ class HttpClientReuse {
 	}
 
 	# whether the server saw the client close a connection since it had seen 'before' closes;
-	# the server's thread notices the close a moment after the client makes it
+	# the server's thread notices the close a moment after the client makes it. Waits while the
+	# count is at or BELOW 'before': a caller that expects two closes passes one more than it
+	# last saw, and neither may have been counted yet when it asks (waiting only while the count
+	# was equal ended that wait before it began, and reported a close as missing)
 	function : ClosedSince(seen : Seen, before : Int) ~ Bool {
 		waited := 0;
-		while(seen->GetClosed() = before & waited < 5000) {
+		while(seen->GetClosed() <= before & waited < 5000) {
 			Thread->Sleep(10);
 			waited += 10;
 		};
@@ -297,7 +300,8 @@ class HttpClientReuse {
 		Check("a POST is answered", post <> Nil & post->GetCode() = 200);
 		Check("  on a connection of its own ({$(seen->GetConnections() - connections)})", seen->GetConnections() - connections = 1);
 		# two closes: the waiting connection's, before the POST connects, and the POST's own
-		Check("  after closing the waiting connection", ClosedSince(seen, closed + 1));
+		both := ClosedSince(seen, closed + 1);
+		Check("  after closing the waiting connection ({$(seen->GetClosed() - closed)} of 2 closes seen)", both);
 
 		# CloseIdleConnections, and WebServer->Stop, close the waiting connections
 		Get(url);
