@@ -4578,6 +4578,18 @@ Statement* Parser::ParseStatement(int depth, bool semi_colon)
       NextToken();
       break;
 
+    case STRING_EQUALS:
+      statement = TreeFactory::Instance()->MakeSystemStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(),
+                                                               instructions::STRING_EQUALS);
+      NextToken();
+      break;
+
+    case STRING_COMPARE:
+      statement = TreeFactory::Instance()->MakeSystemStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(),
+                                                               instructions::STRING_COMPARE);
+      NextToken();
+      break;
+
     case UNCOMPRESS_ZLIB_TRY:
       statement = TreeFactory::Instance()->MakeSystemStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(),
                                                                instructions::UNCOMPRESS_ZLIB_TRY);

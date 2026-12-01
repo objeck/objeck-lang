@@ -376,6 +376,11 @@ namespace instructions {
     // this side's sending (FIN, after a TLS close_notify) and leaves the socket
     // open for reading, so a peer that reads until the connection ends sees the
     // end at once instead of waiting for the close
-    SOCK_TCP_SHUTDOWN_SEND
+    SOCK_TCP_SHUTDOWN_SEND,
+    // String->Equals(rhs) and String->Compare(rhs): the comparison loops run in the
+    // VM (a trap call is ~16 ns; the Objeck loop was ~56 ns for 5 characters and
+    // ~570 ns for 71), with exactly the answers, edge cases and errors of the loops
+    STRING_EQUALS,
+    STRING_COMPARE
   };
 }
