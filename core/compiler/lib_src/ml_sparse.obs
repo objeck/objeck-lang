@@ -1,0 +1,586 @@
+#~~
+# Objeck machine learning library: sparse matrices
+# Copyright (c) 2026 Randy Hollines
+#
+# The storage and the kernels are native (libobjk_ml, core/lib/matrix/sparse.h).
+~~#
+
+use Collection;
+
+bundle System.ML {
+	#~
+	A sparse matrix in compressed sparse row (CSR) form, held in native memory: 64-bit row pointers, 32-bit
+	column indices, float64 values. Within a row the columns are sorted and unique, and no zero is stored.
+	Bag-of-words and TF-IDF matrices are 99% zeros, and the products here cost the nonzeros, not rows x columns.
+
+	The matrix lives in the native library, not in the Objeck heap, and the VM has no finalizers: call Close()
+	when done with one (safe to call twice; IsOpen() says whether it is alive). Every method that makes a matrix
+	returns a new one, which must be closed as well. An unclosed matrix is freed when the library unloads.
+
+	Dense matrices are Objeck's Float[,]. Nothing here ends the program on bad input: a method answers Nil
+	(or false, or -1) for a closed matrix, a Nil argument, a negative size or a shape that does not fit, and
+	GetLastError() says why.
+
+```
+use System.ML;
+
+rows := [0, 0, 1, 2, 2];
+cols := [0, 3, 1, 0, 2];
+vals := [1.0, 2.0, 3.0, 4.0, 5.0];
+S := SparseMatrix->FromTriplets(3, 4, rows, cols, vals);
+v := S->MultiplyVector([1.0, 1.0, 1.0, 1.0]);   # row sums: [3.0, 3.0, 9.0]
+S->Close();
+```
+	~#
+	class SparseMatrix {
+		@handle : Int;
+
+		New : private (handle : Int) {
+			@handle := handle;
+		}
+
+		#~
+		Builds a matrix from (row, column, value) triplets. Entries at the same position are added, and a sum of
+		zero is not stored.
+		@param rows number of rows (0 or more)
+		@param cols number of columns (0 to 2147483647)
+		@param r row of each entry
+		@param c column of each entry
+		@param v value of each entry
+		@return the matrix, or Nil when an index is outside the matrix, the arrays differ in length or a size is negative
+		~#
+		function : FromTriplets(rows : Int, cols : Int, r : Int[], c : Int[], v : Float[]) ~ SparseMatrix {
+			if(r = Nil | c = Nil | v = Nil | rows < 0 | cols < 0) {
+				SetNote("negative size or Nil triplet array");
+				return Nil;
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(rows);
+			array_args[2] := IntRef->New(cols);
+			array_args[3] := IntArrayRef->New(r);
+			array_args[4] := IntArrayRef->New(c);
+			array_args[5] := FloatArrayRef->New(v);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_from_triplets", array_args);
+
+			return Made(array_args[0]->As(IntRef)->Get());
+		}
+
+		#~
+		Builds a matrix from CSR arrays: row i holds the entries indptr[i] to indptr[i + 1] - 1 of indices and values.
+		The columns of a row may come in any order and repeat (repeats are added).
+		@param rows number of rows
+		@param cols number of columns
+		@param indptr rows + 1 offsets, starting at 0 and not decreasing
+		@param indices column of each entry
+		@param values value of each entry
+		@return the matrix, or Nil when the arrays are inconsistent
+		~#
+		function : FromCsr(rows : Int, cols : Int, indptr : Int[], indices : Int[], values : Float[]) ~ SparseMatrix {
+			if(indptr = Nil | indices = Nil | values = Nil | rows < 0 | cols < 0) {
+				SetNote("negative size or Nil CSR array");
+				return Nil;
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(rows);
+			array_args[2] := IntRef->New(cols);
+			array_args[3] := IntArrayRef->New(indptr);
+			array_args[4] := IntArrayRef->New(indices);
+			array_args[5] := FloatArrayRef->New(values);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_from_csr", array_args);
+
+			return Made(array_args[0]->As(IntRef)->Get());
+		}
+
+		#~
+		Builds a matrix from a dense one, keeping the nonzero entries.
+		@param dense rows x columns
+		@return the matrix, or Nil for Nil
+		~#
+		function : FromDense(dense : Float[,]) ~ SparseMatrix {
+			if(dense = Nil) {
+				SetNote("the matrix is Nil");
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			array_args[0] := IntRef->New();
+			array_args[1] := FloatMatrixRef->New(dense);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_from_dense", array_args);
+
+			return Made(array_args[0]->As(IntRef)->Get());
+		}
+
+		#~
+		Builds a matrix from one dictionary per row, column -> value.
+		@param rows the dictionaries; a Nil entry is an empty row
+		@param cols number of columns
+		@return the matrix, or Nil when a column is outside 0 to cols - 1
+		~#
+		function : FromRows(rows : Hash[]<IntRef, FloatRef>, cols : Int) ~ SparseMatrix {
+			if(rows = Nil | cols < 0) {
+				SetNote("negative size or Nil row array");
+				return Nil;
+			};
+
+			n := rows->Size();
+			indptr := Int->New[n + 1];
+			total := 0;
+			each(i : n) {
+				if(rows[i] <> Nil) {
+					total += rows[i]->Size();
+				};
+				indptr[i + 1] := total;
+			};
+
+			indices := Int->New[total];
+			values := Float->New[total];
+			at := 0;
+			each(i : n) {
+				if(rows[i] <> Nil) {
+					row := rows[i];
+					keys := row->GetKeys()<IntRef>;
+					each(k : keys) {
+						key := keys->Get(k);
+						indices[at] := key->Get();
+						values[at] := row->Find(key)->Get();
+						at += 1;
+					};
+				};
+			};
+
+			return FromCsr(n, cols, indptr, indices, values);
+		}
+
+		#~
+		Why the last call that answered Nil, 0 or false was refused.
+		@return the reason (process-wide, the last refusal of any matrix)
+		~#
+		function : GetLastError() ~ String {
+			array_args := Base->New[1];
+			array_args[0] := Nil;
+			Proxy->GetDllProxy()->CallFunction("ml_sp_text", array_args);
+			text := array_args[0]->As(String);
+
+			return text = Nil ? "" : text;
+		}
+
+		#~
+		The number of sparse matrices not yet closed, in the whole process. A test can compare it before and after a
+		piece of code to find a matrix that was not closed.
+		@return the count
+		~#
+		function : LiveCount() ~ Int {
+			return Info(0, 3);
+		}
+
+		function : Info(handle : Int, what : Int) ~ Int {
+			array_args := Base->New[3];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(handle);
+			array_args[2] := IntRef->New(what);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_info", array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		# a refusal found in Objeck, before the native call, joins the native one
+		function : SetNote(text : String) ~ Nil {
+			array_args := Base->New[2];
+			array_args[0] := Nil;
+			array_args[1] := text;
+			Proxy->GetDllProxy()->CallFunction("ml_sp_note", array_args);
+		}
+
+		function : Made(handle : Int) ~ SparseMatrix {
+			if(handle = 0) {
+				return Nil;
+			};
+
+			return SparseMatrix->New(handle);
+		}
+
+		#~
+		Is the matrix alive: created and not yet closed?
+		@return true if open
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @handle <> 0;
+		}
+
+		#~
+		Number of rows.
+		@return rows, or -1 for a closed matrix
+		~#
+		method : public : Rows() ~ Int {
+			return @handle = 0 ? -1 : Info(@handle, 0);
+		}
+
+		#~
+		Number of columns.
+		@return columns, or -1 for a closed matrix
+		~#
+		method : public : Cols() ~ Int {
+			return @handle = 0 ? -1 : Info(@handle, 1);
+		}
+
+		#~
+		Number of stored (nonzero) entries.
+		@return entries, or -1 for a closed matrix
+		~#
+		method : public : NonZeros() ~ Int {
+			return @handle = 0 ? -1 : Info(@handle, 2);
+		}
+
+		#~
+		Frees the native memory. The matrix is not usable afterwards; every method answers as for an invalid one.
+		~#
+		method : public : Close() ~ Nil {
+			if(@handle <> 0) {
+				array_args := Base->New[2];
+				array_args[0] := Nil;
+				array_args[1] := IntRef->New(@handle);
+				Proxy->GetDllProxy()->CallFunction("ml_sp_release", array_args);
+				@handle := 0;
+			};
+		}
+
+		# a new matrix made by ml_sp_derive
+		method : Derive(op : Int, rows : Int[]) ~ SparseMatrix {
+			if(@handle = 0) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(op);
+			array_args[3] := IntArrayRef->New(rows);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_derive", array_args);
+
+			return Made(array_args[0]->As(IntRef)->Get());
+		}
+
+		#~
+		A copy.
+		@return a new matrix, or Nil for a closed one
+		~#
+		method : public : Copy() ~ SparseMatrix {
+			return Derive(0, Nil);
+		}
+
+		#~
+		The transpose, columns x rows.
+		@return a new matrix, or Nil for a closed one
+		~#
+		method : public : Transpose() ~ SparseMatrix {
+			return Derive(1, Nil);
+		}
+
+		#~
+		The given rows, in the given order (a row may be listed more than once): a minibatch, a train / test split.
+		@param rows row numbers, each in 0 to Rows() - 1
+		@return a new matrix of rows->Size() rows, or Nil for a closed matrix, a Nil list or a row out of range
+		~#
+		method : public : Slice(rows : Int[]) ~ SparseMatrix {
+			if(rows = Nil) {
+				return Nil;
+			};
+
+			return Derive(2, rows);
+		}
+
+		#~
+		Rows start to start + count - 1.
+		@param start first row
+		@param count number of rows
+		@return a new matrix, or Nil when the range is outside the matrix
+		~#
+		method : public : SliceRange(start : Int, count : Int) ~ SparseMatrix {
+			if(start < 0 | count < 0 | @handle = 0 | start + count > Rows()) {
+				return Nil;
+			};
+
+			rows := Int->New[count];
+			each(i : count) {
+				rows[i] := start + i;
+			};
+
+			return Derive(2, rows);
+		}
+
+		#~
+		Every row scaled to unit L2 length; an all-zero row stays zero.
+		@return a new matrix, or Nil for a closed one
+		~#
+		method : public : NormalizeRows() ~ SparseMatrix {
+			return Derive(3, Nil);
+		}
+
+		# a new matrix made by ml_sp_scale
+		method : Scaled(axis : Int, factors : Float[]) ~ SparseMatrix {
+			if(@handle = 0 | factors = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(axis);
+			array_args[3] := FloatArrayRef->New(factors);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_scale", array_args);
+
+			return Made(array_args[0]->As(IntRef)->Get());
+		}
+
+		#~
+		Column j multiplied by factors[j] (the IDF weighting of a count matrix).
+		@param factors one per column
+		@return a new matrix, or Nil when the length is not Cols()
+		~#
+		method : public : ScaleColumns(factors : Float[]) ~ SparseMatrix {
+			return Scaled(0, factors);
+		}
+
+		#~
+		Row i multiplied by factors[i].
+		@param factors one per row
+		@return a new matrix, or Nil when the length is not Rows()
+		~#
+		method : public : ScaleRows(factors : Float[]) ~ SparseMatrix {
+			return Scaled(1, factors);
+		}
+
+		# a dense result of ml_sp_mul: mode 0 S B, 1 S' B, 2 B S
+		method : Product(mode : Int, b : Float[,]) ~ Float[,] {
+			if(@handle = 0 | b = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			holder := FloatMatrixRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(mode);
+			array_args[3] := FloatMatrixRef->New(b);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_mul", array_args);
+
+			return holder->Get();
+		}
+
+		#~
+		This matrix times a dense one, S B. Multi-threaded.
+		@param b Cols() x n
+		@return Rows() x n, or Nil when the shapes do not fit
+		~#
+		method : public : Multiply(b : Float[,]) ~ Float[,] {
+			return Product(0, b);
+		}
+
+		#~
+		The transpose of this matrix times a dense one, S' B: the gradient of a layer fed by this matrix. Multi-threaded.
+		@param b Rows() x n
+		@return Cols() x n, or Nil when the shapes do not fit
+		~#
+		method : public : TransposeMultiply(b : Float[,]) ~ Float[,] {
+			return Product(1, b);
+		}
+
+		#~
+		A dense matrix times this one, A S. Multi-threaded.
+		@param a m x Rows()
+		@return m x Cols(), or Nil when the shapes do not fit
+		~#
+		method : public : MultiplyLeft(a : Float[,]) ~ Float[,] {
+			return Product(2, a);
+		}
+
+		# a vector result of ml_sp_vec
+		method : VectorOp(op : Int, v : Float[]) ~ Float[] {
+			if(@handle = 0 | (op < 2 & v = Nil)) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			holder := FloatArrayRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(op);
+			array_args[3] := FloatArrayRef->New(v);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_vec", array_args);
+
+			return holder->Get();
+		}
+
+		#~
+		This matrix times a vector, S v.
+		@param v Cols() values
+		@return Rows() values, or Nil when the length is wrong
+		~#
+		method : public : MultiplyVector(v : Float[]) ~ Float[] {
+			return VectorOp(0, v);
+		}
+
+		#~
+		The transpose of this matrix times a vector, S' v.
+		@param v Rows() values
+		@return Cols() values, or Nil when the length is wrong
+		~#
+		method : public : TransposeMultiplyVector(v : Float[]) ~ Float[] {
+			return VectorOp(1, v);
+		}
+
+		#~
+		The sum of each column.
+		@return Cols() values
+		~#
+		method : public : ColumnSums() ~ Float[] {
+			return VectorOp(2, Nil);
+		}
+
+		#~
+		The sum of each row.
+		@return Rows() values
+		~#
+		method : public : RowSums() ~ Float[] {
+			return VectorOp(3, Nil);
+		}
+
+		#~
+		The dense matrix (for tests and small matrices): refused above 268 million values.
+		@return Rows() x Cols(), or Nil
+		~#
+		method : public : ToDense() ~ Float[,] {
+			if(@handle = 0) {
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			holder := FloatMatrixRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_to_dense", array_args);
+
+			return holder->Get();
+		}
+
+		#~
+		The columns of the stored entries of one row, ascending.
+		@param row row number
+		@return the columns, or Nil for a bad row
+		~#
+		method : public : GetRowIndices(row : Int) ~ Int[] {
+			if(@handle = 0) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			holder := IntArrayRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(row);
+			array_args[3] := IntRef->New(0);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_row", array_args);
+
+			return holder->Get();
+		}
+
+		#~
+		The stored values of one row, in column order.
+		@param row row number
+		@return the values, or Nil for a bad row
+		~#
+		method : public : GetRowValues(row : Int) ~ Float[] {
+			if(@handle = 0) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			holder := FloatArrayRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(row);
+			array_args[3] := IntRef->New(1);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_row", array_args);
+
+			return holder->Get();
+		}
+
+		#~
+		Fits a logistic regression on the rows of this matrix. Minimises the mean cross-entropy plus 0.5 * l2 * |w|^2
+		(the bias is not penalised), the objective LogisticRegression's gradient descent minimises. Used by
+		LogisticRegression->Fit; the result is [bias, loss, objective, largest gradient entry, iterations, converged (1 or 0),
+		w0, w1, ...].
+		@param y one label per row, 0.0 or 1.0
+		@param l2 penalty (1 / rows matches scikit-learn's C = 1)
+		@param solver 0 L-BFGS, 1 gradient descent
+		@param iterations most iterations
+		@param rate gradient descent step (unused by L-BFGS)
+		@param tol L-BFGS stops when the largest gradient entry is below this
+		@return the result, or Nil when refused
+		~#
+		method : public : SolveLogistic(y : Float[], l2 : Float, solver : Int, iterations : Int, rate : Float, tol : Float) ~ Float[] {
+			if(@handle = 0 | y = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[8];
+			holder := FloatArrayRef->New();
+			array_args[0] := holder;
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := FloatArrayRef->New(y);
+			array_args[3] := FloatRef->New(l2);
+			array_args[4] := IntRef->New(solver);
+			array_args[5] := IntRef->New(iterations);
+			array_args[6] := FloatRef->New(rate);
+			array_args[7] := FloatRef->New(tol);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_logreg", array_args);
+
+			return holder->Get();
+		}
+	}
+
+	#~
+	Native kernels on dense matrices that the models share.
+	~#
+	class DenseKernels {
+		#~
+		One Adam update of a parameter matrix, in place: m = b1 m + (1 - b1) g, v = b2 v + (1 - b2) g^2,
+		param = param - step m / (sqrt(v) / bias2 + eps), with step = rate / (1 - b1^t) and bias2 = sqrt(1 - b2^t).
+		Multi-threaded; the same arithmetic as the Objeck loop in DenseNetwork.
+		@param param the parameters, updated
+		@param grad the gradient
+		@param m first moment, updated
+		@param v second moment, updated
+		@param step learning rate over the first-moment bias correction
+		@param beta1 first-moment decay
+		@param beta2 second-moment decay
+		@param bias2 square root of the second-moment bias correction
+		@param epsilon denominator guard
+		@return false when a matrix is Nil or the shapes differ
+		~#
+		function : Adam(param : Float[,], grad : Float[,], m : Float[,], v : Float[,], step : Float, beta1 : Float, beta2 : Float, bias2 : Float, epsilon : Float) ~ Bool {
+			if(param = Nil | grad = Nil | m = Nil | v = Nil) {
+				return false;
+			};
+
+			array_args := Base->New[10];
+			array_args[0] := IntRef->New();
+			array_args[1] := FloatMatrixRef->New(param);
+			array_args[2] := FloatMatrixRef->New(grad);
+			array_args[3] := FloatMatrixRef->New(m);
+			array_args[4] := FloatMatrixRef->New(v);
+			array_args[5] := FloatRef->New(step);
+			array_args[6] := FloatRef->New(beta1);
+			array_args[7] := FloatRef->New(beta2);
+			array_args[8] := FloatRef->New(bias2);
+			array_args[9] := FloatRef->New(epsilon);
+			Proxy->GetDllProxy()->CallFunction("ml_sp_adam", array_args);
+
+			return array_args[0]->As(IntRef)->Get() = 1;
+		}
+	}
+}

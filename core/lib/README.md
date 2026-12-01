@@ -29,6 +29,7 @@ Each library typically consists of:
 - **onnx.obs** - ONNX Runtime for cross-platform ML inference (`API.Onnx`); build order puts `models` before it
 - **inference.obs** - Client for model servers over HTTP (KServe v2 / Triton, TensorFlow Serving) (`API.Inference`)
 - **ml_core.obs** - ML core: NeuralNetwork, DenseNetwork, Matrix2D, Random, MatrixReader
+- **ml_sparse.obs** - Sparse matrices (`System.ML.SparseMatrix`): native CSR (float64 values, int32 columns) with slicing, transpose, sparse x dense products, row normalisation and column sums; part of `ml.obl`, kernels in `core/lib/matrix/sparse.h`
 - **ml_linear.obs** - Linear models: LinearRegression, Ridge, Lasso, ElasticNet, LogisticRegression, Perceptron, SVM
 - **ml_tree.obs** - Tree models: DecisionTree, RandomForest, AdaBoost, RegressionTree, GradientBoostedTrees
 - **ml_bayes.obs** - Bayesian classifiers: NaiveBayes, GaussianNaiveBayes
@@ -102,7 +103,7 @@ Each library typically consists of:
 ### Diagnostics
 - **diags.obs** - Static analysis and language-server support (diagnostics, symbols, completions)
 
-Several `.obs` files are compiled together into one library: `ml.obl` holds `ml_core`, `ml_linear`, `ml_tree`, `ml_bayes`, `ml_neighbors`, `ml_cluster`, `ml_data`, `ml_svm`, `ml_outlier` and `ml_embed`; `ai.obl` holds `ai_search`, `ai_game`, `ai_optimize` and `ai_rl`; `net.obl` holds `net_common`, `net` and `net_secure`. The exact recipe, with each library's dependencies, is `core/compiler/build_libs.sh`.
+Several `.obs` files are compiled together into one library: `ml.obl` holds `ml_core`, `ml_sparse`, `ml_linear`, `ml_tree`, `ml_bayes`, `ml_neighbors`, `ml_cluster`, `ml_data`, `ml_svm`, `ml_outlier` and `ml_embed`; `ai.obl` holds `ai_search`, `ai_game`, `ai_optimize` and `ai_rl`; `net.obl` holds `net_common`, `net` and `net_secure`. The exact recipe, with each library's dependencies, is `core/compiler/build_libs.sh`.
 
 ## Building Libraries
 

@@ -1,0 +1,476 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+System.ML.SparseMatrix against a dense reference: construction (triplets with duplicates, CSR, dense,
+row dictionaries), slicing, transpose, the three products, vectors, sums, normalisation and scaling on seeded
+random matrices (including empty rows, 1 x 1, 0 x n, n x 0 and a matrix with two billion columns), and the
+refusals: Nil, negative sizes, bad indices, mismatched shapes, a closed matrix. Nothing may end the program.
+~#
+use System.ML;
+use Collection;
+
+class MlSparseMatrix {
+	@failures : static : Int;
+	@rand : static : Random;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : RandomMatrix(rows : Int, cols : Int, density : Float) ~ Float[,] {
+		m := Float->New[rows, cols];
+		each(i : rows) {
+			each(j : cols) {
+				if(@rand->NextReal() < density) {
+					m[i, j] := (@rand->NextInt(2001) - 1000)->As(Float) / 100.0;
+				};
+			};
+		};
+		return m;
+	}
+
+	function : Dense(S : SparseMatrix) ~ Float[,] {
+		return S->ToDense();
+	}
+
+	function : MaxDiff(a : Float[,], b : Float[,]) ~ Float {
+		if(a = Nil | b = Nil) {
+			return 1000000.0;
+		};
+		ad := a->Size();
+		bd := b->Size();
+		if(ad[0] <> bd[0] | ad[1] <> bd[1]) {
+			return 1000000.0;
+		};
+		worst := 0.0;
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				d := Float->Abs(a[i, j] - b[i, j]);
+				if(d > worst) {
+					worst := d;
+				};
+			};
+		};
+		return worst;
+	}
+
+	function : MaxDiffV(a : Float[], b : Float[]) ~ Float {
+		if(a = Nil | b = Nil | a->Size() <> b->Size()) {
+			return 1000000.0;
+		};
+		worst := 0.0;
+		each(i : a) {
+			d := Float->Abs(a[i] - b[i]);
+			if(d > worst) {
+				worst := d;
+			};
+		};
+		return worst;
+	}
+
+	function : Multiply(a : Float[,], b : Float[,]) ~ Float[,] {
+		ad := a->Size();
+		bd := b->Size();
+		c := Float->New[ad[0], bd[1]];
+		each(i : ad[0]) {
+			each(j : bd[1]) {
+				s := 0.0;
+				each(k : ad[1]) {
+					s += a[i, k] * b[k, j];
+				};
+				c[i, j] := s;
+			};
+		};
+		return c;
+	}
+
+	function : TransposeOf(a : Float[,]) ~ Float[,] {
+		ad := a->Size();
+		t := Float->New[ad[1], ad[0]];
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				t[j, i] := a[i, j];
+			};
+		};
+		return t;
+	}
+
+	function : Count(a : Float[,]) ~ Int {
+		ad := a->Size();
+		n := 0;
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				if(a[i, j] <> 0.0) {
+					n += 1;
+				};
+			};
+		};
+		return n;
+	}
+
+	# the nonzero entries as triplets, in a shuffled order, each cut in two (a + (v - a)) so that every entry is a duplicate
+	function : Triplets(a : Float[,], r : Int[], c : Int[], v : Float[]) ~ Int {
+		ad := a->Size();
+		n := 0;
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				if(a[i, j] <> 0.0) {
+					half := a[i, j] / 4.0;
+					r[n] := i; c[n] := j; v[n] := half; n += 1;
+					r[n] := i; c[n] := j; v[n] := a[i, j] - half; n += 1;
+				};
+			};
+		};
+		for(i := n - 1; i > 0; i -= 1;) {
+			k := @rand->NextInt(i + 1);
+			t := r[i]; r[i] := r[k]; r[k] := t;
+			t := c[i]; c[i] := c[k]; c[k] := t;
+			f := v[i]; v[i] := v[k]; v[k] := f;
+		};
+		return n;
+	}
+
+	function : OneShape(rows : Int, cols : Int, density : Float, tag : String) ~ Nil {
+		A := RandomMatrix(rows, cols, density);
+		nnz := Count(A);
+		tr := Int->New[nnz * 2];
+		tc := Int->New[nnz * 2];
+		tv := Float->New[nnz * 2];
+		Triplets(A, tr, tc, tv);
+
+		S := SparseMatrix->FromTriplets(rows, cols, tr, tc, tv);
+		Check(S <> Nil, "{$tag}: FromTriplets");
+		if(S = Nil) {
+			return;
+		};
+		Check(S->Rows() = rows & S->Cols() = cols, "{$tag}: shape");
+		Check(S->NonZeros() = nnz, "{$tag}: nonzeros {$S->NonZeros()} vs {$nnz}");
+		Check(MaxDiff(S->ToDense(), A) < 0.000000000001, "{$tag}: ToDense from triplets");
+
+		D := SparseMatrix->FromDense(A);
+		Check(D <> Nil & D->NonZeros() = nnz & MaxDiff(D->ToDense(), A) = 0.0, "{$tag}: FromDense");
+
+		# transpose
+		T := S->Transpose();
+		Check(T <> Nil & T->Rows() = cols & T->Cols() = rows, "{$tag}: transpose shape");
+		Check(MaxDiff(T->ToDense(), TransposeOf(A)) < 0.000000000001, "{$tag}: transpose values");
+		TT := T->Transpose();
+		Check(MaxDiff(TT->ToDense(), A) < 0.000000000001, "{$tag}: transpose twice");
+
+		# products with dense matrices of a few widths
+		widths := [1, 3, 17];
+		each(wi : widths) {
+			w := widths[wi];
+			B := RandomMatrix(cols, w, 1.0);
+			Check(MaxDiff(S->Multiply(B), Multiply(A, B)) < 0.000000001, "{$tag}: S B (width {$w})");
+			E := RandomMatrix(rows, w, 1.0);
+			Check(MaxDiff(S->TransposeMultiply(E), Multiply(TransposeOf(A), E)) < 0.000000001, "{$tag}: S' B (width {$w})");
+			L := RandomMatrix(w, rows, 1.0);
+			Check(MaxDiff(S->MultiplyLeft(L), Multiply(L, A)) < 0.000000001, "{$tag}: B S (height {$w})");
+		};
+
+		# vectors and sums
+		v := Float->New[cols];
+		each(j : cols) {
+			v[j] := (j % 7)->As(Float) - 3.0;
+		};
+		u := Float->New[rows];
+		each(i : rows) {
+			u[i] := (i % 5)->As(Float) - 2.0;
+		};
+		Av := Multiply(A, VectorToColumn(v));
+		got := S->MultiplyVector(v);
+		Check(got <> Nil & MaxDiffV(got, ColumnToVector(Av, rows)) < 0.000000001, "{$tag}: S v");
+		Atu := Multiply(TransposeOf(A), VectorToColumn(u));
+		got := S->TransposeMultiplyVector(u);
+		Check(got <> Nil & MaxDiffV(got, ColumnToVector(Atu, cols)) < 0.000000001, "{$tag}: S' v");
+
+		cs := Float->New[cols];
+		rs := Float->New[rows];
+		each(i : rows) {
+			each(j : cols) {
+				cs[j] += A[i, j];
+				rs[i] += A[i, j];
+			};
+		};
+		Check(MaxDiffV(S->ColumnSums(), cs) < 0.000000001, "{$tag}: column sums");
+		Check(MaxDiffV(S->RowSums(), rs) < 0.000000001, "{$tag}: row sums");
+
+		# rows: reversed, with a repeat
+		if(rows > 0) {
+			order := Int->New[rows + 1];
+			each(i : rows) {
+				order[i] := rows - 1 - i;
+			};
+			order[rows] := 0;
+			P := S->Slice(order);
+			slice_rows := rows + 1;
+			ref := Float->New[slice_rows, cols];
+			each(i : slice_rows) {
+				each(j : cols) {
+					ref[i, j] := A[order[i], j];
+				};
+			};
+			Check(P <> Nil & MaxDiff(P->ToDense(), ref) < 0.000000000001, "{$tag}: Slice");
+			if(P <> Nil) {
+				P->Close();
+			};
+			R := S->SliceRange(0, rows);
+			Check(R <> Nil & MaxDiff(R->ToDense(), A) < 0.000000000001, "{$tag}: SliceRange");
+			if(R <> Nil) {
+				R->Close();
+			};
+		};
+
+		# normalisation and scaling
+		N := S->NormalizeRows();
+		nref := Float->New[rows, cols];
+		each(i : rows) {
+			sq := 0.0;
+			each(j : cols) {
+				sq += A[i, j] * A[i, j];
+			};
+			each(j : cols) {
+				if(sq > 0.0) {
+					nref[i, j] := A[i, j] / Float->Sqrt(sq);
+				};
+			};
+		};
+		Check(N <> Nil & MaxDiff(N->ToDense(), nref) < 0.000000000001, "{$tag}: NormalizeRows");
+
+		cf := Float->New[cols];
+		each(j : cols) {
+			cf[j] := j % 3 = 0 ? 0.0 : 1.5;
+		};
+		sref := Float->New[rows, cols];
+		each(i : rows) {
+			each(j : cols) {
+				sref[i, j] := A[i, j] * cf[j];
+			};
+		};
+		C := S->ScaleColumns(cf);
+		Check(C <> Nil & MaxDiff(C->ToDense(), sref) < 0.000000000001, "{$tag}: ScaleColumns (a factor of zero drops entries)");
+		Check(C <> Nil & C->NonZeros() = Count(sref), "{$tag}: ScaleColumns keeps no stored zero");
+		rf := Float->New[rows];
+		each(i : rows) {
+			rf[i] := (i + 1)->As(Float);
+		};
+		sref := Float->New[rows, cols];
+		each(i : rows) {
+			each(j : cols) {
+				sref[i, j] := A[i, j] * rf[i];
+			};
+		};
+		RS := S->ScaleRows(rf);
+		Check(RS <> Nil & MaxDiff(RS->ToDense(), sref) < 0.000000000001, "{$tag}: ScaleRows");
+
+		# rows come back sorted, and the entries match
+		ok := true;
+		each(i : rows) {
+			idx := S->GetRowIndices(i);
+			val := S->GetRowValues(i);
+			if(idx = Nil | val = Nil | idx->Size() <> val->Size()) {
+				ok := false;
+			}
+			else {
+				each(k : idx) {
+					if(k > 0 & idx[k] <= idx[k - 1]) {
+						ok := false;
+					};
+					if(Float->Abs(A[i, idx[k]] - val[k]) > 0.000000000001) {
+						ok := false;
+					};
+				};
+			};
+		};
+		Check(ok, "{$tag}: GetRowIndices / GetRowValues");
+
+		Closed(S); Closed(D); Closed(T); Closed(TT); Closed(N); Closed(C); Closed(RS);
+	}
+
+	function : Closed(m : SparseMatrix) ~ Nil {
+		if(m <> Nil) {
+			m->Close();
+		};
+	}
+
+	function : VectorToColumn(v : Float[]) ~ Float[,] {
+		m := Float->New[v->Size(), 1];
+		each(i : v) {
+			m[i, 0] := v[i];
+		};
+		return m;
+	}
+
+	function : ColumnToVector(m : Float[,], n : Int) ~ Float[] {
+		v := Float->New[n];
+		each(i : n) {
+			v[i] := m[i, 0];
+		};
+		return v;
+	}
+
+	function : Shapes() ~ Nil {
+		OneShape(1, 1, 1.0, "1x1");
+		OneShape(1, 1, 0.0, "1x1 empty");
+		OneShape(1, 40, 0.3, "1x40");
+		OneShape(40, 1, 0.3, "40x1");
+		OneShape(30, 25, 0.0, "all zero");
+		OneShape(30, 25, 0.05, "5%");
+		OneShape(64, 50, 0.1, "10%");
+		OneShape(200, 120, 0.02, "2% (many empty rows)");
+		OneShape(40, 33, 0.9, "dense");
+	}
+
+	function : Csr() ~ Nil {
+		# rows: [ (3:2, 1:5), (), (0:1) ] in CSR with unsorted columns, a duplicate and a zero
+		S := SparseMatrix->FromCsr(3, 4, [0, 3, 3, 4], [3, 1, 3, 0], [2.0, 5.0, -2.0, 1.0]);
+		Check(S <> Nil, "FromCsr");
+		if(S <> Nil) {
+			Check(S->NonZeros() = 2, "FromCsr: a duplicate summing to zero is dropped, got {$S->NonZeros()}");
+			idx := S->GetRowIndices(0);
+			Check(idx <> Nil & idx->Size() = 1 & idx[0] = 1, "FromCsr: row 0 is {1}");
+			Check(S->GetRowIndices(1)->Size() = 0, "FromCsr: an empty row");
+			S->Close();
+		};
+
+		d := Hash->New[2]<IntRef, FloatRef>;
+		d[0] := Hash->New()<IntRef, FloatRef>;
+		d[0]->Insert(IntRef->New(2), FloatRef->New(4.5));
+		d[0]->Insert(IntRef->New(0), FloatRef->New(-1.0));
+		R := SparseMatrix->FromRows(d, 3);
+		Check(R <> Nil & R->Rows() = 2 & R->Cols() = 3 & R->NonZeros() = 2, "FromRows");
+		if(R <> Nil) {
+			dense := R->ToDense();
+			Check(dense[0, 0] = -1.0 & dense[0, 2] = 4.5 & dense[1, 1] = 0.0, "FromRows values");
+			R->Close();
+		};
+		Check(SparseMatrix->FromRows(d, 2) = Nil, "FromRows: a column past the width is refused");
+	}
+
+	function : Huge() ~ Nil {
+		cols := 2000000000;
+		S := SparseMatrix->FromTriplets(3, cols, [0, 1, 1, 2], [0, 1999999999, 5, 1999999999], [1.0, 2.0, 3.0, 4.0]);
+		Check(S <> Nil & S->Cols() = cols & S->NonZeros() = 4, "huge: built");
+		if(S = Nil) {
+			return;
+		};
+		idx := S->GetRowIndices(1);
+		Check(idx[0] = 5 & idx[1] = 1999999999, "huge: row 1 sorted");
+		N := S->NormalizeRows();
+		Check(N <> Nil & Float->Abs(N->GetRowValues(0)[0] - 1.0) < 0.0000001, "huge: NormalizeRows");
+		Check(S->ToDense() = Nil, "huge: ToDense refused");
+		Check(S->Transpose() = Nil, "huge: Transpose refused");
+		Check(S->ColumnSums() = Nil, "huge: ColumnSums refused");
+		sums := S->RowSums();
+		Check(sums <> Nil & sums[1] = 5.0 & sums[2] = 4.0, "huge: RowSums");
+		P := S->Slice([2, 0]);
+		Check(P <> Nil & P->Rows() = 2 & P->NonZeros() = 2, "huge: Slice");
+		if(P <> Nil) {
+			P->Close();
+		};
+		if(N <> Nil) {
+			N->Close();
+		};
+		S->Close();
+		Check(SparseMatrix->FromTriplets(2, 2147483648, [0], [0], [1.0]) = Nil, "huge: more than 2^31 - 1 columns refused");
+		Check(SparseMatrix->FromTriplets(2, 2147483647, [0], [2147483647], [1.0]) = Nil, "huge: last column + 1 refused");
+	}
+
+	function : Refusals() ~ Nil {
+		live := SparseMatrix->LiveCount();
+		Check(SparseMatrix->FromTriplets(2, 2, Nil, [0], [1.0]) = Nil, "Nil row array");
+		Check(SparseMatrix->FromTriplets(2, 2, [0], Nil, [1.0]) = Nil, "Nil column array");
+		Check(SparseMatrix->FromTriplets(2, 2, [0], [0], Nil) = Nil, "Nil value array");
+		Check(SparseMatrix->FromTriplets(-1, 2, [0], [0], [1.0]) = Nil, "negative rows");
+		Check(SparseMatrix->FromTriplets(2, -3, [0], [0], [1.0]) = Nil, "negative columns");
+		Check(SparseMatrix->FromTriplets(2, 2, [0, 1], [0], [1.0]) = Nil, "arrays of different lengths");
+		Check(SparseMatrix->FromTriplets(2, 2, [2], [0], [1.0]) = Nil, "row out of range");
+		Check(SparseMatrix->FromTriplets(2, 2, [-1], [0], [1.0]) = Nil, "negative row index");
+		Check(SparseMatrix->FromTriplets(2, 2, [0], [2], [1.0]) = Nil, "column out of range");
+		Check(SparseMatrix->GetLastError()->Size() > 0, "an error text is kept");
+		Check(SparseMatrix->FromCsr(2, 2, [0, 1], [0], [1.0]) = Nil, "indptr of the wrong length");
+		Check(SparseMatrix->FromCsr(2, 2, [1, 1, 1], [0], [1.0]) = Nil, "indptr not starting at 0");
+		Check(SparseMatrix->FromCsr(2, 2, [0, 2, 1], [0, 1], [1.0, 1.0]) = Nil, "decreasing indptr");
+		Check(SparseMatrix->FromCsr(2, 2, [0, 1, 3], [0, 1], [1.0, 1.0]) = Nil, "indptr past the entries");
+		Check(SparseMatrix->FromCsr(1, 2, [0, 1], [5], [1.0]) = Nil, "CSR column out of range");
+		Check(SparseMatrix->FromCsr(1, 2, Nil, [5], [1.0]) = Nil, "Nil indptr");
+		Check(SparseMatrix->FromDense(Nil) = Nil, "FromDense Nil");
+		Check(SparseMatrix->FromRows(Nil, 3) = Nil, "FromRows Nil");
+
+		S := SparseMatrix->FromTriplets(3, 4, [0, 2], [1, 3], [1.0, 2.0]);
+		Check(S->Multiply(Float->New[3, 2]) = Nil, "S B with B too short");
+		Check(S->Multiply(Float->New[5, 2]) = Nil, "S B with B too tall");
+		Check(S->Multiply(Nil) = Nil, "S Nil");
+		Check(S->TransposeMultiply(Float->New[4, 2]) = Nil, "S' B with the wrong height");
+		Check(S->MultiplyLeft(Float->New[2, 4]) = Nil, "B S with the wrong width");
+		Check(S->MultiplyVector(Float->New[3]) = Nil, "S v with the wrong length");
+		Check(S->MultiplyVector(Nil) = Nil, "S Nil vector");
+		Check(S->TransposeMultiplyVector(Float->New[4]) = Nil, "S' v with the wrong length");
+		Check(S->Slice(Nil) = Nil, "Slice Nil");
+		Check(S->Slice([0, 3]) = Nil, "Slice past the end");
+		Check(S->Slice([-1]) = Nil, "Slice negative");
+		Check(S->SliceRange(2, 2) = Nil, "SliceRange past the end");
+		Check(S->SliceRange(-1, 1) = Nil, "SliceRange negative");
+		Check(S->ScaleColumns(Float->New[3]) = Nil, "ScaleColumns with the wrong length");
+		Check(S->ScaleRows(Float->New[4]) = Nil, "ScaleRows with the wrong length");
+		Check(S->ScaleRows(Nil) = Nil, "ScaleRows Nil");
+		Check(S->GetRowIndices(3) = Nil & S->GetRowValues(-1) = Nil, "row out of range");
+		empty := S->SliceRange(1, 0);
+		Check(empty <> Nil & empty->Rows() = 0 & empty->Cols() = 4 & empty->NonZeros() = 0, "an empty slice");
+		if(empty <> Nil) {
+			empty->Close();
+		};
+
+		S->Close();
+		S->Close();
+		Check(<>S->IsOpen() & S->Rows() = -1 & S->Cols() = -1 & S->NonZeros() = -1, "a closed matrix reports -1");
+		Check(S->Transpose() = Nil & S->ToDense() = Nil & S->Multiply(Float->New[4, 1]) = Nil & S->ColumnSums() = Nil, "a closed matrix answers Nil");
+		Check(S->Slice([0]) = Nil & S->NormalizeRows() = Nil & S->Copy() = Nil, "a closed matrix derives nothing");
+		Check(SparseMatrix->LiveCount() = live, "no handle leaked by the refusals: {$SparseMatrix->LiveCount()} vs {$live}");
+	}
+
+	function : Empty() ~ Nil {
+		# a zero-row and a zero-column matrix are legal
+		Z := SparseMatrix->FromTriplets(0, 5, Int->New[0], Int->New[0], Float->New[0]);
+		Check(Z <> Nil & Z->Rows() = 0 & Z->Cols() = 5 & Z->NonZeros() = 0, "0 x 5");
+		if(Z <> Nil) {
+			Check(Z->MultiplyVector(Float->New[5])->Size() = 0, "0 x 5 times a vector");
+			sums := Z->ColumnSums();
+			Check(sums->Size() = 5 & sums[0] = 0.0, "0 x 5 column sums");
+			Z->Close();
+		};
+		W := SparseMatrix->FromTriplets(4, 0, Int->New[0], Int->New[0], Float->New[0]);
+		Check(W <> Nil & W->Rows() = 4 & W->Cols() = 0, "4 x 0");
+		if(W <> Nil) {
+			Check(W->RowSums()->Size() = 4, "4 x 0 row sums");
+			W->Close();
+		};
+		A := RandomMatrix(5, 4, 0.5);
+		E := SparseMatrix->FromDense(A);
+		E2 := E->Copy();
+		Check(MaxDiff(E->ToDense(), E2->ToDense()) = 0.0, "Copy");
+		E->Close();
+		Check(E2->IsOpen(), "closing one matrix leaves its copy open");
+		E2->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@rand := Random->New(20261201);
+		live := SparseMatrix->LiveCount();
+
+		Shapes();
+		Csr();
+		Huge();
+		Refusals();
+		Empty();
+
+		Check(SparseMatrix->LiveCount() = live, "every matrix was closed: {$SparseMatrix->LiveCount()} live vs {$live}");
+		if(@failures = 0) {
+			"ALL PASSED"->PrintLine();
+		};
+	}
+}
