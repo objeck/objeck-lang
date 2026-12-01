@@ -2904,7 +2904,10 @@ void JitAmd64::ProcessStore(StackInstr* instr) {
   if(addr_holder) {
     // Generational write barrier on instance-field reference stores (not static
     // class memory, which has no GC header).
-    if(instr->GetOperand2() != CLS) {
+    // a Float store holds no reference, so it needs no barrier (the interpreter's
+    // ProcessStoreFloat has none either); the barrier call spilled every live
+    // register around each setter in a numeric loop
+    if(instr->GetOperand2() != CLS && instr->GetType() != STOR_FLOAT_VAR && instr->GetType() != COPY_FLOAT_VAR) {
       EmitWriteBarrier(dest);
     }
     ReleaseRegister(addr_holder);
@@ -2984,7 +2987,10 @@ void JitAmd64::ProcessCopy(StackInstr* instr) {
     dest = holder->GetRegister();
     // Generational write barrier on instance-field reference stores (not static
     // class memory). Emitted while 'holder' still pins the destination object.
-    if(instr->GetOperand2() != CLS) {
+    // a Float store holds no reference, so it needs no barrier (the interpreter's
+    // ProcessStoreFloat has none either); the barrier call spilled every live
+    // register around each setter in a numeric loop
+    if(instr->GetOperand2() != CLS && instr->GetType() != STOR_FLOAT_VAR && instr->GetType() != COPY_FLOAT_VAR) {
       EmitWriteBarrier(dest);
     }
     ReleaseRegister(holder);
