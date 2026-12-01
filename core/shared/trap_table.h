@@ -312,72 +312,102 @@ OBJK_TRAP(HTTP2_REQUEST_HDRS, PARSED, CUSTOM, "")
 OBJK_TRAP(HTTP3_REQUEST_HDRS, PARSED, CUSTOM, "")
 // Float->ToString(v, precision) as printf's %.*f, exact at any
 // magnitude (#1173)
+// emits: function : ToString(value : Float, precision : Int) ~ Char[] -- value, precision
 OBJK_TRAP(FLOAT_TO_STR_PREC, PARSED, RTRN, "fi")
 // a whole line, however long, from a FileReader (#1180)
+// emits: method : ReadLineChars() ~ Char[] -- the reader instance
 OBJK_TRAP(FILE_IN_LINE, PARSED, RTRN, "S")
 // System.Concurrency.Condition: a condition variable that waits on a
 // ThreadMutex (#1186)
+// emits: function : Create() ~ Int -- a new native condition variable
 OBJK_TRAP(COND_NEW, PARSED, RTRN, "")
+// emits: method : WaitNative(mutex : ThreadMutex, millis : Int) ~ Bool -- the condition, mutex, millis
 OBJK_TRAP(COND_WAIT, PARSED, RTRN, "Sii")
+// emits: method : SignalNative(all : Bool) ~ Nil -- the condition, all
 OBJK_TRAP(COND_SIGNAL, PARSED, TRAP, "Si")
 // the error a Try() region last recovered from (#1247)
+// emits: function : GetErrorNative() ~ String -- the message of the error a Try() last recovered from (#1247)
 OBJK_TRAP(RUNTIME_GET_ERROR, PARSED, RTRN, "")
+// emits: function : GetErrorKindNative() ~ Int -- its kind
 OBJK_TRAP(RUNTIME_GET_ERROR_KIND, PARSED, RTRN, "")
+// emits: function : ClearError() ~ Nil
 OBJK_TRAP(RUNTIME_CLEAR_ERROR, PARSED, TRAP, "")
 // raising an Error, and the Error last recovered from (#1247, phase 1)
+// emits: function : RaiseNative(e : Error, message : String) ~ Nil -- never returns (#1247)
 OBJK_TRAP(RUNTIME_RAISE, PARSED, TRAP, "ii")
+// emits: function : GetLastError() ~ Error
 OBJK_TRAP(RUNTIME_GET_LAST_ERROR, PARSED, RTRN, "")
 // Int/Float/Byte/Char->Copy(dest, dest_offset, src, src_offset, count)
 // and ->Fill(array, value, offset, count): bounds-checked bulk moves that
 // raise an IndexError instead of failing quietly
+// emits: function : CopyNative(dest : T[], dest_offset : Int, src : T[], src_offset : Int, count : Int, kind : Int) ~ Nil
 OBJK_TRAP(ARY_COPY, PARSED, TRAP, "iiiiii")
+// emits: function : FillNative(array : Int[]/Byte[]/Char[], value, offset : Int, count : Int, kind : Int) ~ Nil
 OBJK_TRAP(ARY_FILL_INT, PARSED, TRAP, "iiiii")
+// emits: function : FillNative(array : Float[], value : Float, offset : Int, count : Int) ~ Nil
 OBJK_TRAP(ARY_FILL_FLOAT, PARSED, TRAP, "ifii")
 // Float->ToShortString(value): the shortest text that reads back as the
 // same value
+// emits: function : FormatShort(value : Float) ~ Char[]
 OBJK_TRAP(FLOAT_TO_STR_SHORT, PARSED, RTRN, "f")
 // Deserializer->ReadBoolArray(): a Bool[] is a byte array; also reads
 // the Int[] encoding Write(Bool[]) used to produce
+// emits: method : ReadBoolArray() ~ Bool[] -- as DESERL_BYTE_ARY
 OBJK_TRAP(DESERL_BOOL_ARY, PARSED, TRAP, "")
 // Int/Float->ToBytes and Byte->ToInts/ToFloats: raw little-endian
 // conversion between numeric arrays and bytes
+// emits: function : ToBytesNative(values : T[], offset : Int, count : Int, kind : Int) ~ Byte[]
 OBJK_TRAP(ARY_TO_BYTES, PARSED, RTRN, "iiii")
+// emits: function : IntsNative/FloatsNative(bytes : Byte[], offset : Int, count : Int, kind : Int) ~ Int[]/Float[]
 OBJK_TRAP(BYTES_TO_ARY, PARSED, RTRN, "iiii")
 // Byte->CompressZlib(input, level), and Serializer->Serialize at the
 // default level: COMPRESS_ZLIB_BYTES always used level 9
+// emits: function : CompressZlib(input : Byte[], level : Int) ~ Byte[]
 OBJK_TRAP(COMPRESS_ZLIB_LEVEL, PARSED, RTRN, "ii")
 // File->CreateNew(name): creates a file only if none exists, atomically
 // (O_EXCL, CREATE_NEW), the primitive a lock file needs
+// emits: function : CreateNew(n : String) ~ Bool
 OBJK_TRAP(FILE_CREATE_NEW, PARSED, RTRN, "i")
 // Runtime->GetProcessId() and Runtime->IsProcessAlive(pid): a lock names
 // its holder, and a lock whose holder has gone is stale
+// emits: function : GetProcessId() ~ Int
 OBJK_TRAP(PROCESS_ID, PARSED, RTRN, "")
+// emits: function : IsProcessAlive(pid : Int) ~ Bool
 OBJK_TRAP(PROCESS_ALIVE, PARSED, RTRN, "i")
 // Byte->UncompressDeflate(input, limit) and UncompressGzip(input, limit):
 // inflate at most 'limit' bytes, answering Nil past it, so a zip bomb is
 // stopped at the caller's bound rather than the VM's 512 MB buffer limit
+// emits: function : UncompressDeflate(input : Byte[], limit : Int) ~ Byte[]
 OBJK_TRAP(UNCOMPRESS_DEFLATE_LIMIT, PARSED, RTRN, "ii")
+// emits: function : UncompressGzip(input : Byte[], limit : Int) ~ Byte[]
 OBJK_TRAP(UNCOMPRESS_GZIP_LIMIT, PARSED, RTRN, "ii")
 // TCPSocketServer->New(address, port) and a TCPSecureSocketServer given
 // an address: bind one local address instead of the wildcard
+// emits: TCPSocketServer->New(address : String, port : Int): binds one address
 OBJK_TRAP(SOCK_TCP_BIND_ADDR, PARSED, TRAP, "Sii")
+// emits: TCPSecureSocketServer: method : ListenAddress(address : String) ~ Bool
 OBJK_TRAP(SOCK_TCP_SSL_LISTEN_ADDR, PARSED, TRAP, "Si")
 // a DTLSSocketServer given an address: binds that one address
+// emits: DTLSSocketServer: method : ListenAddress(address : String) ~ Bool
 OBJK_TRAP(SOCK_DTLS_LISTEN_ADDR, PARSED, TRAP, "Si")
 // Thread->GetCurrentId() and Thread->IsAlive(id): a number naming the
 // calling thread, never reused in the process, and whether the thread a
 // number names is still running, so state kept per thread can be found
 // and dropped once its thread ends
+// emits: function : GetCurrentId() ~ Int
 OBJK_TRAP(THREAD_CURRENT_ID, PARSED, RTRN, "")
+// emits: function : IsAlive(id : Int) ~ Bool
 OBJK_TRAP(THREAD_IS_ALIVE, PARSED, RTRN, "i")
 // Base->GetInstanceID(): a number assigned to the object once, not its
 // address, which a minor collection changes when it moves the object
 OBJK_TRAP(INST_STABLE_ID, HIDDEN, NONE, "")
 // Runtime->TestAddressOf(o): the object's current address, for the collector's
 // regression tests; 0 unless OBJECK_GC_TEST_HOOKS=1
+// emits: function : TestAddressOf(o : Base) ~ Int
 OBJK_TRAP(GC_TEST_ADDRESS, PARSED, RTRN, "i")
 // Byte->TryUncompressZlib(input): UncompressZlib that answers Nil for a
 // Nil, damaged, truncated or oversized stream instead of ending the program
+// emits: function : TryUncompressZlib(input : Byte[]) ~ Byte[]
 OBJK_TRAP(UNCOMPRESS_ZLIB_TRY, PARSED, RTRN, "i")
 // TCPSocket->SetDeadline(ms) and TCPSecureSocket->SetDeadline(ms): the
 // socket's reads fail once ms milliseconds, counted from the call, have
