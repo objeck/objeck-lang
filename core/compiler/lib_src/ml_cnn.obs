@@ -67,31 +67,64 @@ bundle System.ML.Cnn {
 			return array_args[0]->As(IntRef)->Get();
 		}
 
-		function : Kernels(mode : Int) ~ Bool {
+		function : Level(level : Int) ~ Int {
 			array_args := Base->New[2];
 			array_args[0] := IntRef->New();
-			array_args[1] := IntRef->New(mode);
-			if(@fn_ml_cnn_kernels = Nil) { @fn_ml_cnn_kernels := "ml_cnn_kernels"; };
+			array_args[1] := IntRef->New(level);
+			if(@fn_ml_cnn_kernels = Nil) { @fn_ml_cnn_kernels := "ml_cnn_level"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_kernels, array_args);
 
-			return array_args[0]->As(IntRef)->Get() = 1;
+			return array_args[0]->As(IntRef)->Get();
 		}
 
 		#~
-		Chooses the matrix-product kernels of the convolution and dense layers: AVX2 + FMA (about 1.4x faster per training step) when the library was built with them and the CPU and operating system support them, which is the default, or the SSE2 ones that every x86-64 CPU runs. The environment variable OBJECK_ML_NOAVX2=1 forces SSE2 for the whole process. The two agree to float32 rounding, not bit for bit (FMA rounds once and the sums are added in another order); within one choice a run repeats bit for bit at a fixed thread count. Process-wide; call it between batches, not during one.
-		@param avx2 true to allow AVX2 + FMA (the default), false to force SSE2
-		@return true when AVX2 + FMA is now in use
+		Chooses the matrix-product kernels of the convolution and dense layers: 0 = SSE2 (NEON on arm64), which every CPU runs, 1 = AVX2 + FMA (about 1.4x faster per training step), 2 = AVX-512. The library picks the highest level the build carries and the CPU and operating system run, at start; AVX-512 is chosen by itself only when the build says it measured faster, otherwise the environment variable OBJECK_ML_AVX512=1 opts in. OBJECK_ML_NOAVX512=1 caps the level at AVX2 and OBJECK_ML_NOAVX2=1 forces level 0 for the whole process. The levels agree to float32 rounding, not bit for bit (FMA rounds once, wider vectors add in another order); within one level a run repeats bit for bit at a fixed thread count. Process-wide; call it between batches, not during one.
+		@param level 0, 1 or 2 (clamped to what the CPU runs), or 9 for the automatic choice
+		@return the level now in use
+		~#
+		function : SetLevel(level : Int) ~ Int {
+			return Level(level);
+		}
+
+		#~
+		The matrix-product kernel level in use: 0 = SSE2 / NEON, 1 = AVX2 + FMA, 2 = AVX-512.
+		@return the level
+		~#
+		function : GetLevel() ~ Int {
+			return Level(-1);
+		}
+
+		#~
+		The name of the kernel level in use.
+		@return "SSE2/NEON", "AVX2+FMA" or "AVX-512"
+		~#
+		function : GetLevelName() ~ String {
+			level := Level(-1);
+			if(level = 2) {
+				return "AVX-512";
+			};
+			if(level = 1) {
+				return "AVX2+FMA";
+			};
+
+			return "SSE2/NEON";
+		}
+
+		#~
+		Allows (true, the automatic choice) or forbids (false: level 0) the AVX2 and AVX-512 kernels.
+		@param avx2 true for the automatic choice, false to force level 0
+		@return true when a vector level above 0 is now in use
 		~#
 		function : SetAvx2(avx2 : Bool) ~ Bool {
-			return Kernels(avx2 ? 0 : 1);
+			return Level(avx2 ? 9 : 0) > 0;
 		}
 
 		#~
-		Are the AVX2 + FMA kernels in use?
+		Is a level above 0 (AVX2 + FMA or AVX-512) in use?
 		@return true if so
 		~#
 		function : IsAvx2() ~ Bool {
-			return Kernels(-1);
+			return Level(-1) > 0;
 		}
 
 		#~

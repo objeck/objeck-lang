@@ -23,6 +23,9 @@ const KernelSet* KernelsDefault();  // matrix.cpp
 #ifdef OBJK_CNN_HAVE_AVX2
 const KernelSet* KernelsAvx2();     // cnn_kernels_avx2.cpp: called once, and only on a CPU that has AVX2 + FMA
 #endif
+#ifdef OBJK_CNN_HAVE_AVX512
+const KernelSet* KernelsAvx512();   // cnn_kernels_avx512.cpp: likewise, only on a CPU with AVX-512 F, VL, DQ and BW
+#endif
 
 }  // namespace objk_cnn
 

@@ -1,0 +1,52 @@
+#~
+Training-step timing of the Lab 2 chapter 5 network (BatchNorm, 3 x Conv/ReLU/MaxPool/BatchNorm, GlobalAvgPool, Dense) on
+random 64-image batches, at every matrix-product kernel level the CPU runs, interleaved. Used by native_ml_check.sh/.cmd.
+
+  obr native_ml_bench.obe SIZE THREADS STEPS REPS     (for example 64 8 5 9)
+
+Prints one line per level: the median of REPS timings of STEPS steps, in ms per step.
+~#
+
+use System.ML.Cnn;
+use System.Time;
+use Collection;
+class Levels {
+	function : Main(args : String[]) ~ Nil {
+		size := args[0]->ToInt();
+		threads := args[1]->ToInt();
+		steps := args[2]->ToInt();
+		reps := args[3]->ToInt();
+		CnnRuntime->SetThreads(threads);
+		n := 64;
+		per := 3 * size * size;
+		x := Float->New[n * per];
+		each(i : x) { x[i] := ((i * 7919) % 1000)->As(Float) / 1000.0; };
+		y := Float->New[n];
+		each(i : n) { y[i] := (i % 2)->As(Float); };
+		model := CnnModel->New(3, size, size, 1);
+		model->AddBatchNorm(0.00001, 0.1);
+		f := 16;
+		for(b := 0; b < 3; b += 1;) { model->AddConv(f, 3, 1, Padding->SAME); model->AddReLU(); model->AddMaxPool(2); model->AddBatchNorm(); if(b >= 1) { model->AddDropout(0.1); }; f *= 2; };
+		model->AddGlobalAvgPool(); model->AddDense(1); model->Compile(0.001);
+		highest := CnnRuntime->SetLevel(2);
+		CnnRuntime->SetThreads(threads);
+		res := Float->New[3, reps];
+		for(l := 0; l <= highest; l += 1;) { CnnRuntime->SetLevel(l); each(w : 2) { model->TrainBatch(x, y); }; };
+		for(r := 0; r < reps; r += 1;) {
+			for(l := 0; l <= highest; l += 1;) {
+				CnnRuntime->SetLevel(l);
+				t := Timer->New(); t->Start();
+				each(s : steps) { model->TrainBatch(x, y); };
+				t->End();
+				res[l, r] := t->GetElapsedTime() * 1000.0 / steps->As(Float);
+			};
+		};
+		for(l := 0; l <= highest; l += 1;) {
+			v := Float->New[reps];
+			each(r : reps) { v[r] := res[l, r]; };
+			# sort
+			for(i := 0; i < reps; i += 1;) { for(j := i + 1; j < reps; j += 1;) { if(v[j] < v[i]) { tmp := v[i]; v[i] := v[j]; v[j] := tmp; }; }; };
+			"BENCH level {$l} size {$size} threads {$threads}: median {$v[reps / 2]} ms/step, min {$v[0]}, max {$v[reps - 1]}"->PrintLine();
+		};
+	}
+}

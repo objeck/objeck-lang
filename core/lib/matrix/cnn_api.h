@@ -1415,14 +1415,16 @@ OBJK_CNN_EXPORT void ml_cnn_threads(VMContext& context) {
   APITools_SetIntValue(context, 0, (size_t)Pool::Instance().Threads());
 }
 
-// ml_cnn_kernels(ret Int; mode) mode 0 = automatic (AVX2 + FMA when the build and the CPU have it), 1 = force the
-// default SSE2 kernels, -1 = just report; returns 1 when the AVX2 kernels are in use, else 0
-OBJK_CNN_EXPORT void ml_cnn_kernels(VMContext& context) {
-  const int mode = IntArg(context, 1);
-  if(mode == 0 || mode == 1) {
-    SetKernelMode(mode);
+// ml_cnn_level(ret Int; level) the matrix-product kernel level (see cnn_kernels.h): -1 = just report, 0 = SSE2/NEON, 1 = AVX2 + FMA,
+// 2 = AVX-512 (clamped to what the CPU and the build run), 9 = automatic; returns the level in use
+OBJK_CNN_EXPORT void ml_cnn_level(VMContext& context) {
+  const int level = IntArg(context, 1);
+  if(level >= 0 && level <= 2) {
+    SetKernelLevel(level);
+  } else if(level == 9) {
+    SetKernelLevel(-1);
   }
-  APITools_SetIntValue(context, 0, std::strcmp(ActiveKernels()->name, "AVX2+FMA") == 0 ? 1 : 0);
+  APITools_SetIntValue(context, 0, (size_t)ActiveLevel());
 }
 
 // ml_cnn_permutation(ret Int[]; n, seed) a seeded shuffle of 0..n-1
