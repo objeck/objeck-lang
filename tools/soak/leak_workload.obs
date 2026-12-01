@@ -1,0 +1,183 @@
+#~
+Long-lived mixed workload for the soak's leak watch (tools/soak/soak.sh).
+
+One process, one loop, forever (until the stop file appears): each iteration allocates and
+drops arrays, strings and maps (so the collector runs), starts and joins threads, opens a
+loopback TCP connection and echoes a line, and creates an MCP service, an in-process client
+and the tool bridge, calls a tool and closes it all. Nothing is kept from one iteration to
+the next, so a steady process has a flat resident size, descriptor count, thread count and
+mapping count; soak.sh samples all four from /proc and fails on monotonic growth.
+
+    obr leak_workload.obe <stop-file> [pause-ms-per-iteration]
+
+A line "iter N" goes to stderr (unbuffered) every 100 iterations. Exit 0 when the stop file exists, 1 on
+a wrong answer (a failed echo, a wrong tool result): the soak treats either as the end.
+~#
+use System.Concurrency, System.IO.Net, System.IO.Filesystem, API.MCP, Collection;
+
+class Spinner from Thread {
+	@n : Int;
+	@sum : Int;
+
+	New(n : Int) {
+		Parent("soak-spinner");
+		@n := n;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		for(i := 0; i < 2000; i += 1;) {
+			@sum += i * @n;
+		};
+	}
+
+	method : public : GetSum() ~ Int {
+		return @sum;
+	}
+}
+
+class Echoer from Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("soak-echoer");
+		@server := server;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			client->SetRecvTimeout(10000);
+			line := client->ReadLine();
+			if(line <> Nil) {
+				client->WriteString("{$line}\n");
+			};
+			client->Close();
+		};
+	}
+}
+
+class LeakWorkload {
+	@failed : static : Int;
+
+	function : Add(call : McpCall) ~ McpToolResult {
+		sum := call->GetInt("a", 0) + call->GetInt("b", 0);
+		return McpToolResult->Text("{$sum}");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		stop := "";
+		pause := 0;
+		if(args->Size() > 0) {
+			stop := args[0];
+		};
+		if(args->Size() > 1) {
+			pause := args[1]->ToInt();
+		};
+		if(stop->Size() = 0) {
+			"usage: leak_workload <stop-file> [pause-ms]"->ErrorLine();
+			Runtime->Exit(2);
+		};
+
+		iter := 0;
+		while(<>File->Exists(stop)) {
+			Allocate(iter);
+			Threads();
+			Sockets(iter);
+			Mcp(iter);
+
+			if(@failed > 0) {
+				"FAIL: workload check failed at iteration {$iter}"->ErrorLine();
+				Runtime->Exit(1);
+			};
+			iter += 1;
+			if(iter % 100 = 0) {
+				"iter {$iter}"->ErrorLine();
+			};
+			if(pause > 0) {
+				Thread->Sleep(pause);
+			};
+		};
+		"stopped at iteration {$iter}"->PrintLine();
+	}
+
+	function : Allocate(iter : Int) ~ Nil {
+		rows := Vector->New()<IntRef>;
+		for(i := 0; i < 64; i += 1;) {
+			row := Int->New[2048];
+			row[0] := i + iter;
+			rows->AddBack(IntRef->New(row[0]));
+		};
+		text := String->New();
+		for(i := 0; i < 200; i += 1;) {
+			text->Append("soak-{$i}-");
+		};
+		map := Map->New()<IntRef, String>;
+		for(i := 0; i < 100; i += 1;) {
+			map->Insert(IntRef->New(i), "value-{$i}");
+		};
+		if(map->Size() <> 100 | rows->Size() <> 64) {
+			@failed += 1;
+		};
+	}
+
+	function : Threads() ~ Nil {
+		workers := Spinner->New[6];
+		each(i : workers) {
+			workers[i] := Spinner->New(i + 1);
+			workers[i]->Execute(Nil);
+		};
+		each(i : workers) {
+			workers[i]->Join();
+			# sum of 0..1999 times (i+1)
+			if(workers[i]->GetSum() <> 1999000 * (i + 1)) {
+				@failed += 1;
+			};
+		};
+	}
+
+	function : Sockets(iter : Int) ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			@failed += 1;
+			return;
+		};
+		echoer := Echoer->New(server);
+		echoer->Execute(Nil);
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		if(<>client->IsOpen()) {
+			@failed += 1;
+			server->Close();
+			echoer->Join();
+			return;
+		};
+		client->SetRecvTimeout(10000);
+		client->WriteString("hello-{$iter}\n");
+		reply := client->ReadLine();
+		if(reply = Nil | <>reply->Equals("hello-{$iter}")) {
+			@failed += 1;
+		};
+		client->Close();
+		echoer->Join();
+		server->Close();
+	}
+
+	function : Mcp(iter : Int) ~ Nil {
+		server := McpService->New("soak", "1.0");
+		server->AddTool("add", "Add two integers", "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"required\":[\"a\",\"b\"]}", Func2Ref->New(LeakWorkload->Add(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		client := McpClient->InProcess(server);
+		if(<>client->Initialize("soak-client", "1.0")) {
+			@failed += 1;
+			return;
+		};
+		bridge := McpToolBridge->New(client);
+		if(bridge->GetTools()->Size() <> 1) {
+			@failed += 1;
+		};
+		result := client->CallTool("add", "{\"a\":20,\"b\":{$iter}}");
+		expected := 20 + iter;
+		if(result = Nil | <>result->GetText()->Equals("{$expected}")) {
+			@failed += 1;
+		};
+		client->Close();
+	}
+}
