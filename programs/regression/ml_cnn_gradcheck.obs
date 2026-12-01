@@ -47,6 +47,9 @@ class MlCnnGradCheck {
 		Case("maxpool 3 stride 2 (overlapping)", 2, 9, 8, 2, ["conv 2 3 1 same", "maxpool 3 2"], false, 0);
 		Case("dense + relu", 3, 4, 4, 5, ["flatten", "dense 6", "relu"], false, 0);
 		Case("dropout 0.5 (training mode)", 1, 4, 4, 3, ["flatten", "dense 8", "relu", "dropout 0.5"], true, 0);
+		Case("batchnorm + relu (training mode)", 3, 6, 6, 4, ["batchnorm", "relu", "conv 3 3 1 same", "batchnorm"], true, 0);
+		Case("batchnorm (evaluation mode, running statistics)", 2, 5, 5, 3, ["conv 3 3 1 same", "batchnorm"], false, 0);
+		Case("global average pooling", 3, 6, 7, 3, ["conv 4 3 1 same", "relu", "gap"], false, 0);
 		Case("batch of 1", 3, 8, 8, 1, ["conv 4 3 1 same", "relu", "maxpool 2 2"], false, 0);
 
 		# a whole network: three conv blocks, Dense, dropout, Dense(1), at 24 x 24
@@ -107,6 +110,12 @@ class MlCnnGradCheck {
 			}
 			else if(t[0]->Equals("dense")) {
 				ok := ok & model->AddDense(t[1]->ToInt());
+			}
+			else if(t[0]->Equals("batchnorm")) {
+				ok := ok & model->AddBatchNorm();
+			}
+			else if(t[0]->Equals("gap")) {
+				ok := ok & model->AddGlobalAvgPool();
 			}
 			else if(t[0]->Equals("dropout")) {
 				ok := ok & model->AddDropout(t[1]->ToFloat());

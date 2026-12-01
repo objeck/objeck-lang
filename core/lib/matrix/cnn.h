@@ -850,6 +850,176 @@ class Dropout : public Layer<T> {
   }
 };
 
+//
+// Batch normalization over the channels of an NCHW batch (PyTorch BatchNorm2d / Keras BatchNormalization):
+// training normalizes with the batch statistics and updates the running mean and variance with the given
+// momentum; evaluation uses the running ones. The trainable parameters are gamma then beta (2 x channels);
+// the running statistics are state, not parameters, so they are not part of GetWeights / SetWeights.
+//
+template<class T>
+class BatchNorm : public Layer<T> {
+  double eps_, momentum_;
+  int c_, hw_;
+  std::vector<T> gamma_, beta_, ggamma_, gbeta_;
+  std::vector<double> run_mean_, run_var_, mean_, invstd_;
+  bool batch_stats_;  // the last Forward normalized with the batch statistics (training), not the running ones
+
+ public:
+  BatchNorm(double eps, double momentum) : eps_(eps), momentum_(momentum), c_(0), hw_(0), batch_stats_(true) {}
+  std::string Describe() const { return "BatchNorm(" + std::to_string(c_) + ")"; }
+
+  bool Setup(const Shape& in, Shape& out, std::string& err) {
+    if(!(eps_ > 0.0) || !(momentum_ > 0.0 && momentum_ <= 1.0)) {
+      err = "BatchNorm epsilon must be above 0 and momentum in (0, 1]";
+      return false;
+    }
+    c_ = in.c;
+    hw_ = in.h * in.w;
+    gamma_.assign(c_, (T)1);
+    beta_.assign(c_, (T)0);
+    ggamma_.assign(c_, (T)0);
+    gbeta_.assign(c_, (T)0);
+    run_mean_.assign(c_, 0.0);
+    run_var_.assign(c_, 1.0);
+    mean_.assign(c_, 0.0);
+    invstd_.assign(c_, 1.0);
+    out = in;
+    return true;
+  }
+
+  void Init(Rng&, int) {
+    gamma_.assign(c_, (T)1);
+    beta_.assign(c_, (T)0);
+    run_mean_.assign(c_, 0.0);
+    run_var_.assign(c_, 1.0);
+  }
+
+  void Params(std::vector<ParamRef<T>>& list) {
+    ParamRef<T> g = { gamma_.data(), ggamma_.data(), (size_t)c_ };
+    ParamRef<T> b = { beta_.data(), gbeta_.data(), (size_t)c_ };
+    list.push_back(g);
+    list.push_back(b);
+  }
+
+  size_t ParamCount() { return (size_t)c_ * 2; }
+
+  void Forward(const T* in, T* out, int n, bool training, Pool& pool) {
+    const double m = (double)n * hw_;
+    batch_stats_ = training;
+    pool.For(c_, [&](long c, int) {
+      double mean, var;
+      if(training) {
+        double sum = 0.0;
+        for(int i = 0; i < n; ++i) {
+          const T* x = in + ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            sum += x[k];
+          }
+        }
+        mean = sum / m;
+        double sq = 0.0;
+        for(int i = 0; i < n; ++i) {
+          const T* x = in + ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            const double d = x[k] - mean;
+            sq += d * d;
+          }
+        }
+        var = sq / m;
+        const double unbiased = m > 1.0 ? var * m / (m - 1.0) : var;
+        run_mean_[c] = (1.0 - momentum_) * run_mean_[c] + momentum_ * mean;
+        run_var_[c] = (1.0 - momentum_) * run_var_[c] + momentum_ * unbiased;
+      }
+      else {
+        mean = run_mean_[c];
+        var = run_var_[c];
+      }
+      const double inv = 1.0 / std::sqrt(var + eps_);
+      mean_[c] = mean;
+      invstd_[c] = inv;
+      const double g = gamma_[c], b = beta_[c];
+      for(int i = 0; i < n; ++i) {
+        const T* x = in + ((size_t)i * c_ + c) * hw_;
+        T* y = out + ((size_t)i * c_ + c) * hw_;
+        for(int k = 0; k < hw_; ++k) {
+          y[k] = (T)((x[k] - mean) * inv * g + b);
+        }
+      }
+    });
+  }
+
+  // uses the statistics of the last Forward: the batch ones in training, the running ones in evaluation
+  void Backward(const T* in, const T*, const T* gout, T* gin, int n, Pool& pool) {
+    const double m = (double)n * hw_;
+    pool.For(c_, [&](long c, int) {
+      const double mean = mean_[c], inv = invstd_[c], g = gamma_[c];
+      double sdy = 0.0, sdyx = 0.0;
+      for(int i = 0; i < n; ++i) {
+        const size_t off = ((size_t)i * c_ + c) * hw_;
+        for(int k = 0; k < hw_; ++k) {
+          const double dy = gout[off + k], xh = (in[off + k] - mean) * inv;
+          sdy += dy;
+          sdyx += dy * xh;
+        }
+      }
+      ggamma_[c] = (T)sdyx;
+      gbeta_[c] = (T)sdy;
+      if(gin) {
+        const double scale = g * inv / m;
+        for(int i = 0; i < n; ++i) {
+          const size_t off = ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            if(batch_stats_) {
+              const double xh = (in[off + k] - mean) * inv;
+              gin[off + k] = (T)(scale * (m * gout[off + k] - sdy - xh * sdyx));
+            }
+            else {
+              gin[off + k] = (T)(g * inv * gout[off + k]);  // evaluation: the statistics are constants
+            }
+          }
+        }
+      }
+    });
+  }
+};
+
+//
+// Global average pooling: the mean of each channel's plane, so a C x H x W input becomes C x 1 x 1.
+//
+template<class T>
+class GlobalAvgPool : public Layer<T> {
+  int c_, hw_;
+
+ public:
+  GlobalAvgPool() : c_(0), hw_(0) {}
+  std::string Describe() const { return "GlobalAvgPool"; }
+  bool Setup(const Shape& in, Shape& out, std::string&) { c_ = in.c; hw_ = in.h * in.w; out = Shape(c_, 1, 1); return true; }
+
+  void Forward(const T* in, T* out, int n, bool, Pool& pool) {
+    pool.For((long)n * c_, [&](long j, int) {
+      const T* x = in + (size_t)j * hw_;
+      double sum = 0.0;
+      for(int k = 0; k < hw_; ++k) {
+        sum += x[k];
+      }
+      out[j] = (T)(sum / hw_);
+    });
+  }
+
+  void Backward(const T*, const T*, const T* gout, T* gin, int n, Pool& pool) {
+    if(!gin) {
+      return;
+    }
+    pool.For((long)n * c_, [&](long j, int) {
+      const T v = (T)(gout[j] / hw_);
+      T* gi = gin + (size_t)j * hw_;
+      for(int k = 0; k < hw_; ++k) {
+        gi[k] = v;
+      }
+    });
+  }
+};
+
 enum OptimizerKind { OPT_SGD = 0, OPT_ADAM = 1 };
 
 //
@@ -949,6 +1119,8 @@ class Sequential {
   bool AddMaxPool(int size, int stride) { return Add(new MaxPool2D<T>(size, stride)) != nullptr; }
   bool AddReLU() { return Add(new ReLU<T>()) != nullptr; }
   bool AddFlatten() { return Add(new Flatten<T>()) != nullptr; }
+  bool AddBatchNorm(double eps, double momentum) { return Add(new BatchNorm<T>(eps, momentum)) != nullptr; }
+  bool AddGlobalAvgPool() { return Add(new GlobalAvgPool<T>()) != nullptr; }
   bool AddDense(int units) { return Add(new Dense<T>(units)) != nullptr; }
   bool AddDropout(double rate) {
     // each dropout layer draws its own stream from the model seed

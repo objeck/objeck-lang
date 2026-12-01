@@ -537,6 +537,32 @@ probabilities := model->Predict(images);
 		}
 
 		#~
+		Adds batch normalization over the channels (PyTorch BatchNorm2d, Keras BatchNormalization): in training each channel is normalized with the batch mean and variance, in evaluation with running estimates, then scaled and shifted by learned gamma and beta (2 x channels parameters; the running estimates are state, not parameters, and are not part of the weights). CPU only: a model on a GPU device refuses it. Epsilon 0.001 and momentum 0.1.
+		@return true if added
+		~#
+		method : public : AddBatchNorm() ~ Bool {
+			return AddBatchNorm(0.001, 0.1);
+		}
+
+		#~
+		Adds batch normalization with chosen constants.
+		@param epsilon added to the variance, above 0
+		@param momentum weight of the newest batch in the running estimates, in (0, 1]
+		@return true if added
+		~#
+		method : public : AddBatchNorm(epsilon : Float, momentum : Float) ~ Bool {
+			return AddLayer(6, (momentum * 1000000.0)->As(Int), 0, 0, 0, epsilon);
+		}
+
+		#~
+		Adds global average pooling: each channel's plane becomes its mean, so channels x height x width become channels values per image. CPU only.
+		@return true if added
+		~#
+		method : public : AddGlobalAvgPool() ~ Bool {
+			return AddLayer(7, 0, 0, 0, 0, 0.0);
+		}
+
+		#~
 		Chooses how the weights start. Call it before Compile; it has no effect afterwards.
 		@param init GLOROT (the default) or KAIMING
 		~#

@@ -224,6 +224,8 @@ class ModelBase {
   virtual bool AddFlatten() = 0;
   virtual bool AddDense(int units) = 0;
   virtual bool AddDropout(double rate) = 0;
+  virtual bool AddBatchNorm(double eps, double momentum) = 0;
+  virtual bool AddGlobalAvgPool() = 0;
   virtual bool Compile(int opt, double lr, double b1, double b2, double eps, double momentum, int init) = 0;
   virtual void SetLearningRate(double lr) = 0;
   virtual void SetTraining(bool t) = 0;
@@ -466,6 +468,17 @@ class ModelImpl : public ModelBase {
     const unsigned long long layer_seed = Mix64(seed_ ^ (0xD20D0000ULL + net_.Layers()));
     LayerSpec spec = { 5, 0, 0, 0, 0, rate, layer_seed };
     return AddLayer(net_.AddDropout(rate), spec);
+  }
+  // CPU only: the GPU backend has no kernel for these layers, so a model on the GPU refuses them
+  bool AddBatchNorm(double eps, double momentum) {
+    LayerSpec spec = { 6, 0, 0, 0, 0, eps, 0 };
+    if(gpu_) { error = "BatchNorm is not available on the GPU backend"; return false; }
+    return AddLayer(net_.AddBatchNorm(eps, momentum), spec);
+  }
+  bool AddGlobalAvgPool() {
+    LayerSpec spec = { 7, 0, 0, 0, 0, 0.0, 0 };
+    if(gpu_) { error = "GlobalAvgPool is not available on the GPU backend"; return false; }
+    return AddLayer(net_.AddGlobalAvgPool(), spec);
   }
   bool Compile(int opt, double lr, double b1, double b2, double eps, double momentum, int init) {
     if(!Check(net_.Compile(opt, lr, b1, b2, eps, momentum, init))) {
@@ -937,7 +950,7 @@ OBJK_CNN_EXPORT void ml_cnn_release(VMContext& context) {
 }
 
 // ml_cnn_add(ret Int ok; id, kind, a, b, c, d)  kind: 0 conv(filters,kernel,stride,same) 1 maxpool(size,stride)
-// 2 relu 3 flatten 4 dense(units) 5 dropout(rate as Float in arg 6)
+// 2 relu 3 flatten 4 dense(units) 5 dropout(rate as Float in arg 6) 6 batchnorm(momentum*1e6 in a, epsilon as Float in arg 6) 7 global average pool
 OBJK_CNN_EXPORT void ml_cnn_add(VMContext& context) {
   const size_t id = APITools_GetIntValue(context, 1);
   const int kind = IntArg(context, 2), a = IntArg(context, 3), b = IntArg(context, 4), c = IntArg(context, 5), d = IntArg(context, 6);
@@ -958,6 +971,8 @@ OBJK_CNN_EXPORT void ml_cnn_add(VMContext& context) {
     case 3: ok = m->AddFlatten(); break;
     case 4: ok = m->AddDense(a); break;
     case 5: ok = m->AddDropout(rate); break;
+    case 6: ok = m->AddBatchNorm(rate, a > 0 ? a / 1000000.0 : 0.1); break;
+    case 7: ok = m->AddGlobalAvgPool(); break;
     default: m->error = "unknown layer kind"; break;
     }
   } catch(...) {
