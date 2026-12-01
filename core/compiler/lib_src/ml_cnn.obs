@@ -43,6 +43,7 @@ bundle System.ML.Cnn {
 	~#
 	class CnnRuntime {
 		@fn_ml_cnn_threads : static : String;
+		@fn_ml_cnn_kernels : static : String;
 		@fn_ml_cnn_permutation : static : String;
 		@fn_ml_cnn_cuda : static : String;
 		@fn_ml_cnn_cuda_text : static : String;
@@ -64,6 +65,33 @@ bundle System.ML.Cnn {
 			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_threads, array_args);
 
 			return array_args[0]->As(IntRef)->Get();
+		}
+
+		function : Kernels(mode : Int) ~ Bool {
+			array_args := Base->New[2];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(mode);
+			if(@fn_ml_cnn_kernels = Nil) { @fn_ml_cnn_kernels := "ml_cnn_kernels"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_kernels, array_args);
+
+			return array_args[0]->As(IntRef)->Get() = 1;
+		}
+
+		#~
+		Chooses the matrix-product kernels of the convolution and dense layers: AVX2 + FMA (about 1.4x faster per training step) when the library was built with them and the CPU and operating system support them, which is the default, or the SSE2 ones that every x86-64 CPU runs. The environment variable OBJECK_ML_NOAVX2=1 forces SSE2 for the whole process. The two agree to float32 rounding, not bit for bit (FMA rounds once and the sums are added in another order); within one choice a run repeats bit for bit at a fixed thread count. Process-wide; call it between batches, not during one.
+		@param avx2 true to allow AVX2 + FMA (the default), false to force SSE2
+		@return true when AVX2 + FMA is now in use
+		~#
+		function : SetAvx2(avx2 : Bool) ~ Bool {
+			return Kernels(avx2 ? 0 : 1);
+		}
+
+		#~
+		Are the AVX2 + FMA kernels in use?
+		@return true if so
+		~#
+		function : IsAvx2() ~ Bool {
+			return Kernels(-1);
 		}
 
 		#~

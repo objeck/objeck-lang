@@ -1398,6 +1398,16 @@ OBJK_CNN_EXPORT void ml_cnn_threads(VMContext& context) {
   APITools_SetIntValue(context, 0, (size_t)Pool::Instance().Threads());
 }
 
+// ml_cnn_kernels(ret Int; mode) mode 0 = automatic (AVX2 + FMA when the build and the CPU have it), 1 = force the
+// default SSE2 kernels, -1 = just report; returns 1 when the AVX2 kernels are in use, else 0
+OBJK_CNN_EXPORT void ml_cnn_kernels(VMContext& context) {
+  const int mode = IntArg(context, 1);
+  if(mode == 0 || mode == 1) {
+    SetKernelMode(mode);
+  }
+  APITools_SetIntValue(context, 0, std::strcmp(ActiveKernels()->name, "AVX2+FMA") == 0 ? 1 : 0);
+}
+
 // ml_cnn_permutation(ret Int[]; n, seed) a seeded shuffle of 0..n-1
 OBJK_CNN_EXPORT void ml_cnn_permutation(VMContext& context) {
   const long long n = (long long)APITools_GetIntValue(context, 1);

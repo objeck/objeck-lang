@@ -67,15 +67,7 @@
 #include <chrono>
 #endif
 
-#ifdef _WIN32
-#ifdef _MSYS2
-#include <Eigen/Dense>
-#else
-#include <eigen-3.4.0/Eigen/Dense>
-#endif
-#else
-#include <Eigen/Dense>
-#endif
+#include "cnn_kernels.h"
 
 namespace objk_cnn {
 
@@ -301,13 +293,6 @@ class Layer {
 
 typedef long long i64;
 
-template<class T>
-struct Mat {
-  typedef Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> RM;
-  typedef Eigen::Map<RM> Map;
-  typedef Eigen::Map<const RM> CMap;
-};
-
 // weight initializer: bound of the uniform distribution
 static inline double InitLimit(int mode, double fan_in, double fan_out) {
   if(mode == INIT_KAIMING) {
@@ -329,7 +314,6 @@ static inline double InitLimit(int mode, double fan_in, double fan_out) {
 //
 template<class T>
 class Conv2D : public Layer<T> {
-  typedef Mat<T> M;
   int filters_, k_, stride_;
   bool same_;
   int c_, h_, w_, oh_, ow_, pad_top_, pad_left_;
@@ -466,8 +450,7 @@ class Conv2D : public Layer<T> {
     pool.For(n, [&](long i, int tid) {
       T* col = col_[tid].data();
       Im2Col(in + i * in_size, col);
-      typename M::Map o(out + i * out_size, filters_, P);
-      o.noalias() = typename M::CMap(w_data_.data(), filters_, CKK) * typename M::CMap(col, CKK, P);
+      Gemm(out + i * out_size, P, w_data_.data(), CKK, false, col, P, false, filters_, P, CKK, false);
       for(int f = 0; f < filters_; ++f) {
         T* r = out + i * out_size + (size_t)f * P;
         const T b = b_data_[f];
@@ -490,9 +473,8 @@ class Conv2D : public Layer<T> {
     pool.For(n, [&](long i, int tid) {
       T* col = col_[tid].data();
       Im2Col(in + i * in_size, col);
-      typename M::CMap go(gout + i * out_size, filters_, P);
-      typename M::Map gw(tgw_[tid].data(), filters_, CKK);
-      gw.noalias() += go * typename M::CMap(col, CKK, P).transpose();
+      const T* go = gout + i * out_size;
+      Gemm(tgw_[tid].data(), CKK, go, P, false, col, P, true, filters_, CKK, P, true);
       T* gb = tgb_[tid].data();
       for(int f = 0; f < filters_; ++f) {
         const T* r = gout + i * out_size + (size_t)f * P;
@@ -507,8 +489,7 @@ class Conv2D : public Layer<T> {
         if(gc.size() < (size_t)CKK * P) {
           gc.resize((size_t)CKK * P);
         }
-        typename M::Map gcm(gc.data(), CKK, P);
-        gcm.noalias() = typename M::CMap(w_data_.data(), filters_, CKK).transpose() * go;
+        Gemm(gc.data(), P, w_data_.data(), CKK, true, go, P, false, CKK, P, filters_, false);
         T* gx = gin + i * in_size;
         std::fill(gx, gx + in_size, (T)0);
         Col2Im(gc.data(), gx);
@@ -677,7 +658,6 @@ class Flatten : public Layer<T> {
 //
 template<class T>
 class Dense : public Layer<T> {
-  typedef Mat<T> M;
   int units_, inputs_;
   std::vector<T> w_data_, b_data_, gw_, gb_;
 
@@ -720,12 +700,11 @@ class Dense : public Layer<T> {
       if(u0 >= u1) {
         return;
       }
-      typename M::CMap x(in, n, inputs_);
-      typename M::CMap w(w_data_.data() + (size_t)u0 * inputs_, u1 - u0, inputs_);
-      Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> y = x * w.transpose();
+      std::vector<T> y((size_t)n * (u1 - u0));
+      Gemm(y.data(), u1 - u0, in, inputs_, false, w_data_.data() + (size_t)u0 * inputs_, inputs_, true, n, u1 - u0, inputs_, false);
       for(int i = 0; i < n; ++i) {
         for(int u = u0; u < u1; ++u) {
-          out[(size_t)i * units_ + u] = y(i, u - u0) + b_data_[u];
+          out[(size_t)i * units_ + u] = y[(size_t)i * (u1 - u0) + (u - u0)] + b_data_[u];
         }
       }
     });
@@ -734,16 +713,14 @@ class Dense : public Layer<T> {
   void Backward(const T* in, const T*, const T* gout, T* gin, int n, Pool& pool) {
     const int tasks = std::min(pool.Threads(), units_);
     const int block = (units_ + tasks - 1) / tasks;
-    typename M::CMap go(gout, n, units_);
+    const T* go = gout;
     pool.For(tasks, [&](long t, int) {
       const int u0 = (int)t * block, u1 = std::min(units_, u0 + block);
       if(u0 >= u1) {
         return;
       }
       // gW rows u0..u1: gout[:, u0..u1]^T * x
-      Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> gb_cols = go.middleCols(u0, u1 - u0);
-      typename M::Map gw(gw_.data() + (size_t)u0 * inputs_, u1 - u0, inputs_);
-      gw.noalias() = gb_cols.transpose() * typename M::CMap(in, n, inputs_);
+      Gemm(gw_.data() + (size_t)u0 * inputs_, inputs_, go + u0, units_, true, in, inputs_, false, u1 - u0, inputs_, n, false);
       for(int u = u0; u < u1; ++u) {
         T s = 0;
         for(int i = 0; i < n; ++i) {
@@ -761,8 +738,7 @@ class Dense : public Layer<T> {
         if(r0 >= r1) {
           return;
         }
-        typename M::Map g(gin + (size_t)r0 * inputs_, r1 - r0, inputs_);
-        g.noalias() = go.middleRows(r0, r1 - r0) * typename M::CMap(w_data_.data(), units_, inputs_);
+        Gemm(gin + (size_t)r0 * inputs_, inputs_, go + (size_t)r0 * units_, units_, false, w_data_.data(), inputs_, false, r1 - r0, inputs_, units_, false);
       });
     }
   }
