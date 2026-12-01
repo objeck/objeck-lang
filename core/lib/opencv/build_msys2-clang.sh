@@ -22,5 +22,5 @@ if [ -z "$OPENCV_PC" ]; then
   exit 1
 fi
 
-clang++ -O3 -std=c++20 -Wall -fPIC -c $(pkg-config --cflags "$OPENCV_PC") *$1.cpp -Wno-unused-function -Wno-deprecated-declarations -D_MSYS2_CLANG
+clang++ -O3 -std=c++23 -Wall -fPIC -c $(pkg-config --cflags "$OPENCV_PC") *$1.cpp -Wno-unused-function -Wno-deprecated-declarations -D_MSYS2_CLANG
 clang++ -O3 -shared -Wl,-undefined,dynamic_lookup -o $1.dll *.o $(pkg-config --libs "$OPENCV_PC")

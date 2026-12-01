@@ -62,7 +62,7 @@ echo "== libobjk_ml =="
 ML_OK=0
 cd "$WORK/src/core/lib/matrix"
 rm -f ./*.o ./*.so
-if g++ -I lib/eigen-3.4.0 -O3 -std=c++17 -fPIC -c matrix.cpp -Wno-unused-function \
+if g++ -I lib/eigen-3.4.0 -O3 -std=c++23 -fPIC -c matrix.cpp -Wno-unused-function \
 	-Wno-deprecated-declarations -Wno-maybe-uninitialized &&
    g++ -O3 -shared -static-libstdc++ -static-libgcc -Wl,-soname,matrix.so.1 -o matrix.so ./*.o \
 	"$DEPS/lib/libmbedtls.a" "$DEPS/lib/libmbedx509.a" "$DEPS/lib/libmbedcrypto.a" -lpthread; then

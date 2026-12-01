@@ -12,7 +12,7 @@ QUIC_LIBS=$(OBJECK_DEPS)/lib/libnghttp2.a $(OBJECK_DEPS)/lib/libngtcp2_crypto_bo
 # LSE atomics available at run time on the CPUs that have them. For a local build
 # tuned to this machine: make ARM64_CPU=-mcpu=native
 ARM64_CPU ?= -march=armv8-a -moutline-atomics
-ARGS=-O3 -flto=auto $(ARM64_CPU) -Wall -std=c++20 -D_ARM64 -D_OBJECK_NATIVE_LIB_PATH -DOBJECK_HAS_NGHTTP2 -DOBJECK_HAS_NGTCP2 -I$(OBJECK_DEPS)/include -Wno-unused-variable -Wno-unused-function -Wno-int-to-pointer-cast -Wno-unused-variable -MMD -MP
+ARGS=-O3 -flto=auto $(ARM64_CPU) -Wall -std=c++23 -D_ARM64 -D_OBJECK_NATIVE_LIB_PATH -DOBJECK_HAS_NGHTTP2 -DOBJECK_HAS_NGTCP2 -I$(OBJECK_DEPS)/include -Wno-unused-variable -Wno-unused-function -Wno-int-to-pointer-cast -Wno-unused-variable -MMD -MP
 
 SRC=common.o dispatch.o interpreter.o loader.o vm.o posix_main.o 
 OBJ_LIBS= jit_arm_a64.a memory.a

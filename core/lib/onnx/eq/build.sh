@@ -171,7 +171,7 @@ EXTRA_INCLUDE=""
 #
 # onnxruntime_c_api.h defines ORT_API_CALL as `_stdcall` whenever _WIN32 is
 # defined -- the MSVC spelling. GCC accepts only `__stdcall`, and recognises
-# that spelling solely with GNU extensions on, which -std=c++17 turns OFF. So
+# that spelling solely with GNU extensions on, which -std=c++23 turns OFF. So
 # under MSYS2 the very first use, OrtAllocator at line 322, fails with
 #
 #   error: expected ')' before '*' token
@@ -186,9 +186,9 @@ EXTRA_INCLUDE=""
 # Not patched in the header: it is vendored upstream and a re-vendor would undo
 # it. Not applied everywhere either: on Linux and macOS _WIN32 is undefined,
 # ORT_API_CALL expands to nothing, and c++17 is correct.
-CXX_STD="-std=c++17"
+CXX_STD="-std=c++23"
 case "$(uname -s)" in
-	MINGW*|MSYS*|CYGWIN*) CXX_STD="-std=gnu++17" ;;
+	MINGW*|MSYS*|CYGWIN*) CXX_STD="-std=gnu++23" ;;
 esac
 
 $CXX -O3 $CXX_STD -Wall -fPIC $EP_DEFINE $ORT_INCLUDE $EXTRA_INCLUDE \
