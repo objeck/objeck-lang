@@ -48,7 +48,7 @@
 
 #include <stddef.h>
 
-#define OBJK_CUDA_ABI 2
+#define OBJK_CUDA_ABI 3
 
 #ifdef _WIN32
 #define OBJK_CUDA_EXPORT __declspec(dllexport)
@@ -65,6 +65,9 @@
 //   2 gradients only (left in the net), 3 forward only (y may be null)
 // optimizers of objk_cuda_net_compile: 0 SGD, 1 Adam
 //
+// datasets (ds_*): unsigned bytes kept on the GPU, `count` images of `per` bytes (planar channels x height x width) and one label
+// byte each. objk_cuda_net_run_indexed runs a mode of objk_cuda_net_run on the images idx[0..n) of a dataset, scaled by 1/255,
+// gathered on the device, so a batch costs n integers of traffic instead of n images.
 // state (get_state / set_state): the batch norm running statistics, which are not trained: per batch norm
 // layer the running mean then the running variance, as floats.
 // parameters (set_params / get_params / get_grads) are laid out as the CPU engine does, layer by
@@ -92,6 +95,11 @@
   X(size_t, objk_cuda_net_device_bytes, (void* net)) \
   X(size_t, objk_cuda_net_state_size, (void* net)) \
   X(int, objk_cuda_net_get_state, (void* net, float* values, size_t count)) \
-  X(int, objk_cuda_net_set_state, (void* net, const float* values, size_t count))
+  X(int, objk_cuda_net_set_state, (void* net, const float* values, size_t count)) \
+  X(int, objk_cuda_ds_create, (void* net, size_t count, size_t per)) \
+  X(int, objk_cuda_ds_write, (void* net, int ds, size_t offset, const unsigned char* bytes, size_t count)) \
+  X(int, objk_cuda_ds_write_labels, (void* net, int ds, size_t offset, const unsigned char* labels, size_t count)) \
+  X(int, objk_cuda_ds_free, (void* net, int ds)) \
+  X(int, objk_cuda_net_run_indexed, (void* net, int mode, int ds, const int* idx, int n, int training, int want_input_grad, double* loss, int* correct, float* logits))
 
 #endif

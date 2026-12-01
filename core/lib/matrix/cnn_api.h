@@ -248,6 +248,14 @@ class ModelBase {
   virtual bool Save(FILE* file, const std::string& name) = 0;
   virtual bool Load(FILE* file, const std::string& name) = 0;
   virtual int LastCorrect() = 0;
+  // datasets that stay in the model's memory (the GPU's, or the host's for a CPU model): count images of per bytes, one label byte each.
+  // DsCreate answers the dataset number or -1; RunIndexed runs mode 0 train, 1 evaluate, 3 predict (logits into `logits`) on images idx[0 .. n)
+  virtual int DsCreate(size_t count, size_t per) = 0;
+  virtual bool DsWrite(int ds, size_t offset, const unsigned char* bytes, size_t count) = 0;
+  virtual bool DsWriteLabels(int ds, size_t offset, const unsigned char* labels, size_t count) = 0;
+  virtual bool DsFree(int ds) = 0;
+  virtual double RunIndexed(int mode, int ds, const long long* idx, int n, std::vector<double>* logits) = 0;
+  virtual int DsOpen() = 0;
   virtual bool Compiled() = 0;
   virtual bool IsDouble() = 0;
   // the device the model runs on: 0 = CPU (always possible), 1 = CUDA (needs the optional GPU library)
@@ -751,11 +759,145 @@ class ModelImpl : public ModelBase {
   }
 
   int LastCorrect() { return gpu_ ? gpu_correct_ : net_.LastCorrect(); }
+
+  // ---- resident datasets ----
+  std::vector<std::vector<unsigned char>> host_px_, host_lbl_;
+  std::vector<bool> host_open_;
+  std::vector<int> gpu_open_;  // 1 while the GPU dataset of that number is alive
+  int DsOpen() {
+    int open = 0;
+    for(size_t i = 0; i < host_open_.size(); ++i) { open += host_open_[i] ? 1 : 0; }
+    for(size_t i = 0; i < gpu_open_.size(); ++i) { open += gpu_open_[i] ? 1 : 0; }
+    return open;
+  }
+
+  int DsCreate(size_t count, size_t per) {
+    if(count < 1 || per < 1 || per != input.Size()) {
+      error = "a dataset needs images of the model's input size (" + std::to_string(input.Size()) + " values)";
+      return -1;
+    }
+    if(gpu_) {
+      const int ds = cuda_->objk_cuda_ds_create(gpu_, count, per);
+      if(ds < 0) {
+        GpuFail();
+        return -1;
+      }
+      if((size_t)ds >= gpu_open_.size()) { gpu_open_.resize((size_t)ds + 1, 0); }
+      gpu_open_[(size_t)ds] = 1;
+      return ds;
+    }
+    host_px_.emplace_back(count * per);
+    host_lbl_.emplace_back(count);
+    host_open_.push_back(true);
+    return (int)host_open_.size() - 1;
+  }
+
+  bool DsWrite(int ds, size_t offset, const unsigned char* bytes, size_t count) {
+    if(gpu_) {
+      return cuda_->objk_cuda_ds_write(gpu_, ds, offset, bytes, count) ? true : GpuFail();
+    }
+    if(ds < 0 || ds >= (int)host_open_.size() || !host_open_[(size_t)ds] || offset + count > host_px_[(size_t)ds].size()) {
+      error = "no such dataset, or a write past its end";
+      return false;
+    }
+    std::memcpy(host_px_[(size_t)ds].data() + offset, bytes, count);
+    return true;
+  }
+
+  bool DsWriteLabels(int ds, size_t offset, const unsigned char* labels, size_t count) {
+    if(gpu_) {
+      return cuda_->objk_cuda_ds_write_labels(gpu_, ds, offset, labels, count) ? true : GpuFail();
+    }
+    if(ds < 0 || ds >= (int)host_open_.size() || !host_open_[(size_t)ds] || offset + count > host_lbl_[(size_t)ds].size()) {
+      error = "no such dataset, or a write past its end";
+      return false;
+    }
+    std::memcpy(host_lbl_[(size_t)ds].data() + offset, labels, count);
+    return true;
+  }
+
+  bool DsFree(int ds) {
+    if(gpu_) {
+      if(ds < 0 || ds >= (int)gpu_open_.size() || !gpu_open_[(size_t)ds]) {
+        error = "no such dataset";
+        return false;
+      }
+      gpu_open_[(size_t)ds] = 0;
+      return cuda_->objk_cuda_ds_free(gpu_, ds) ? true : GpuFail();
+    }
+    if(ds < 0 || ds >= (int)host_open_.size() || !host_open_[(size_t)ds]) {
+      error = "no such dataset";
+      return false;
+    }
+    host_open_[(size_t)ds] = false;
+    std::vector<unsigned char>().swap(host_px_[(size_t)ds]);
+    std::vector<unsigned char>().swap(host_lbl_[(size_t)ds]);
+    return true;
+  }
+
+  double RunIndexed(int mode, int ds, const long long* idx, int n, std::vector<double>* logits) {
+    if(!net_.Compiled()) {
+      error = "the model is not compiled";
+      return -1.0;
+    }
+    if(n < 1) {
+      error = "an empty batch";
+      return -1.0;
+    }
+    if(gpu_) {
+      std::vector<int> i32((size_t)n);
+      for(int i = 0; i < n; ++i) {
+        i32[(size_t)i] = (int)idx[i];
+      }
+      double loss = 0.0;
+      int correct = 0;
+      std::vector<float> z;
+      const int train = mode == 0 ? 1 : (mode == 1 ? 0 : (net_.Training() ? 1 : 0));
+      if(mode == 3) { z.resize((size_t)n); }
+      if(!cuda_->objk_cuda_net_run_indexed(gpu_, mode == 3 ? 3 : (mode == 0 ? 0 : 1), ds, i32.data(), n, train, 0, &loss, &correct, mode == 3 ? z.data() : nullptr)) {
+        GpuFail();
+        return -1.0;
+      }
+      if(mode == 0) { host_stale_ = true; }
+      if(mode != 3) { gpu_correct_ = correct; }
+      if(mode == 3 && logits) {
+        logits->resize((size_t)n);
+        for(int i = 0; i < n; ++i) { (*logits)[(size_t)i] = (double)z[(size_t)i]; }
+      }
+      return loss;
+    }
+    if(ds < 0 || ds >= (int)host_open_.size() || !host_open_[(size_t)ds]) {
+      error = "no such dataset";
+      return -1.0;
+    }
+    const size_t per = input.Size(), count = host_lbl_[(size_t)ds].size();
+    std::vector<double> xs((size_t)n * per), ys((size_t)n);
+    for(int i = 0; i < n; ++i) {
+      if(idx[i] < 0 || (size_t)idx[i] >= count) {
+        error = "a batch index is outside the dataset";
+        return -1.0;
+      }
+      const unsigned char* src = host_px_[(size_t)ds].data() + (size_t)idx[i] * per;
+      double* dst = xs.data() + (size_t)i * per;
+      for(size_t j = 0; j < per; ++j) { dst[j] = (double)src[j] / 255.0; }
+      ys[(size_t)i] = (double)host_lbl_[(size_t)ds][(size_t)idx[i]];
+    }
+    if(mode == 0) { return Train(xs.data(), ys.data(), n); }
+    if(mode == 1) { return Eval(xs.data(), ys.data(), n); }
+    std::vector<double> out;
+    if(!Predict(xs.data(), n, true, out)) { return -1.0; }
+    if(logits) { *logits = out; }
+    return 0.0;
+  }
   bool Compiled() { return net_.Compiled(); }
   bool IsDouble() { return sizeof(T) == sizeof(double); }
 
   // 0 = cpu, 1 = cuda. Moving a trained model keeps its weights (not the Adam moments: they restart from zero).
   bool SetDevice(int kind, int index, bool tf32) {
+    if(DsOpen() > 0 && !((kind == 0 && !gpu_) || (kind != 0 && gpu_ && gpu_index_ == index && tf32_ == tf32))) {
+      error = "release the resident datasets before moving the model to another device";
+      return false;
+    }
     if(kind == 0) {
       if(gpu_ && !SyncToHost()) {
         return false;
@@ -1425,6 +1567,184 @@ OBJK_CNN_EXPORT void ml_cnn_level(VMContext& context) {
     SetKernelLevel(-1);
   }
   APITools_SetIntValue(context, 0, (size_t)ActiveLevel());
+}
+
+static bool IntArrArg(VMContext& context, size_t index, const long long*& data, size_t& size) {
+  size_t* array = nullptr;
+  if(!ArrayArg(context, index, array, size)) {
+    return false;
+  }
+  data = (const long long*)(array + 3);
+  return true;
+}
+
+// ml_cnn_ds_load(ret Int ds; id, String pixel_path, String label_path, count, per) reads a raw file of count images of per bytes
+// (planar channels x height x width) and a file of count label bytes straight into a resident dataset: the GPU's for a model on a GPU,
+// else the host's. Answers the dataset number, or -1 with the reason in the model's error
+OBJK_CNN_EXPORT void ml_cnn_ds_load(VMContext& context) {
+  const size_t id = APITools_GetIntValue(context, 1);
+  const wchar_t* px_path = APITools_GetStringValue(context, 2);
+  const wchar_t* lb_path = APITools_GetStringValue(context, 3);
+  const size_t count = (size_t)APITools_GetIntValue(context, 4), per = (size_t)APITools_GetIntValue(context, 5);
+  APITools_SetIntValue(context, 0, (size_t)-1);
+  std::shared_ptr<ModelBase> m = Find(id);
+  if(!m) {
+    return;
+  }
+  if(!px_path || !*px_path || !lb_path || !*lb_path || count < 1 || count > 100000000 || per < 1) {
+    m->error = "a Nil path or a bad count";
+    return;
+  }
+  std::string px_narrow, lb_narrow;
+  UnicodeToBytes(std::wstring(px_path), px_narrow);
+  UnicodeToBytes(std::wstring(lb_path), lb_narrow);
+#ifdef _WIN32
+  FILE* fp = nullptr;
+  FILE* fl = nullptr;
+  if(_wfopen_s(&fp, px_path, L"rb") != 0) { fp = nullptr; }
+  if(_wfopen_s(&fl, lb_path, L"rb") != 0) { fl = nullptr; }
+#else
+  FILE* fp = fopen(px_narrow.c_str(), "rb");
+  FILE* fl = fopen(lb_narrow.c_str(), "rb");
+#endif
+  int ds = -1;
+  try {
+    APITools_Parked parked(context);
+    if(!fp || !fl) {
+      m->error = std::string("cannot open ") + (fp ? lb_narrow : px_narrow);
+    } else {
+      ds = m->DsCreate(count, per);
+      if(ds >= 0) {
+        bool ok = true;
+        std::vector<unsigned char> chunk(std::max<size_t>(per, (size_t)64 << 20));
+        const size_t total = count * per;
+        for(size_t done = 0; ok && done < total;) {
+          const size_t want = std::min(chunk.size(), total - done);
+          if(fread(chunk.data(), 1, want, fp) != want) {
+            m->error = px_narrow + " is shorter than " + std::to_string(count) + " images of " + std::to_string(per) + " bytes";
+            ok = false;
+            break;
+          }
+          ok = m->DsWrite(ds, done, chunk.data(), want);
+          done += want;
+        }
+        if(ok) {
+          std::vector<unsigned char> lab(count);
+          if(fread(lab.data(), 1, count, fl) != count) {
+            m->error = lb_narrow + " has fewer than " + std::to_string(count) + " labels";
+            ok = false;
+          } else {
+            ok = m->DsWriteLabels(ds, 0, lab.data(), count);
+          }
+        }
+        if(!ok) {
+          m->DsFree(ds);
+          ds = -1;
+        }
+      }
+    }
+  } catch(...) {
+    m->error = "out of memory";
+    ds = -1;
+  }
+  if(fp) { fclose(fp); }
+  if(fl) { fclose(fl); }
+  APITools_SetIntValue(context, 0, (size_t)(long long)ds);
+}
+
+// ml_cnn_ds_create(ret Int ds; id, Byte[] pixels, Byte[] labels, per) the same from arrays already in memory
+OBJK_CNN_EXPORT void ml_cnn_ds_create(VMContext& context) {
+  const size_t id = APITools_GetIntValue(context, 1);
+  const unsigned char *px = nullptr, *lb = nullptr;
+  size_t pn = 0, ln = 0;
+  const size_t per = (size_t)APITools_GetIntValue(context, 4);
+  APITools_SetIntValue(context, 0, (size_t)-1);
+  std::shared_ptr<ModelBase> m = Find(id);
+  if(!m) {
+    return;
+  }
+  if(!ByteArg(context, 2, px, pn) || !ByteArg(context, 3, lb, ln) || per < 1 || ln < 1 || pn != ln * per) {
+    m->error = "Nil pixels or labels, or pixels that are not labels x per bytes";
+    return;
+  }
+  int ds = -1;
+  try {
+    APITools_Parked parked(context);
+    ds = m->DsCreate(ln, per);
+    if(ds >= 0 && !(m->DsWrite(ds, 0, px, pn) && m->DsWriteLabels(ds, 0, lb, ln))) {
+      m->DsFree(ds);
+      ds = -1;
+    }
+  } catch(...) {
+    m->error = "out of memory";
+    ds = -1;
+  }
+  APITools_SetIntValue(context, 0, (size_t)(long long)ds);
+}
+
+// ml_cnn_ds_free(ret Int ok; id, ds)
+OBJK_CNN_EXPORT void ml_cnn_ds_free(VMContext& context) {
+  const size_t id = APITools_GetIntValue(context, 1);
+  const int ds = IntArg(context, 2);
+  APITools_SetIntValue(context, 0, 0);
+  std::shared_ptr<ModelBase> m = Find(id);
+  if(m) {
+    bool ok = false;
+    try { ok = m->DsFree(ds); } catch(...) { m->error = "out of memory"; }
+    APITools_SetIntValue(context, 0, ok ? 1 : 0);
+  }
+}
+
+// ml_cnn_ds_step(ret Float loss; id, mode, ds, Int[] idx) mode 0 train step, 1 evaluate; -1.0 when refused
+OBJK_CNN_EXPORT void ml_cnn_ds_step(VMContext& context) {
+  const size_t id = APITools_GetIntValue(context, 1);
+  const int mode = IntArg(context, 2), ds = IntArg(context, 3);
+  const long long* idx = nullptr;
+  size_t n = 0;
+  APITools_SetFloatValue(context, 0, -1.0);
+  std::shared_ptr<ModelBase> m = Find(id);
+  if(!m) {
+    return;
+  }
+  if(!IntArrArg(context, 4, idx, n) || n < 1 || n > 1000000 || (mode != 0 && mode != 1)) {
+    m->error = "Nil or empty indexes, or an unknown mode";
+    return;
+  }
+  double loss = -1.0;
+  try {
+    APITools_Parked parked(context);
+    loss = m->RunIndexed(mode, ds, idx, (int)n, nullptr);
+  } catch(...) {
+    m->error = "out of memory";
+  }
+  APITools_SetFloatValue(context, 0, loss);
+}
+
+// ml_cnn_ds_predict(ret Float[]; id, ds, Int[] idx) the logits of the images idx, in evaluation mode unless SetTraining was called
+OBJK_CNN_EXPORT void ml_cnn_ds_predict(VMContext& context) {
+  const size_t id = APITools_GetIntValue(context, 1);
+  const int ds = IntArg(context, 2);
+  const long long* idx = nullptr;
+  size_t n = 0;
+  std::shared_ptr<ModelBase> m = Find(id);
+  if(!m || !IntArrArg(context, 3, idx, n) || n < 1 || n > 1000000) {
+    if(m) { m->error = "Nil or empty indexes"; }
+    Nothing(context);
+    return;
+  }
+  std::vector<double> out;
+  double r = -1.0;
+  try {
+    APITools_Parked parked(context);
+    r = m->RunIndexed(3, ds, idx, (int)n, &out);
+  } catch(...) {
+    m->error = "out of memory";
+  }
+  if(r < 0.0 || out.size() != n) {
+    Nothing(context);
+    return;
+  }
+  ReturnFloats(context, out);
 }
 
 // ml_cnn_permutation(ret Int[]; n, seed) a seeded shuffle of 0..n-1

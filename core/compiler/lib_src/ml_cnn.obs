@@ -357,6 +357,11 @@ probabilities := model->Predict(images);
 		@fn_ml_cnn_stage : static : String;
 		@fn_ml_cnn_staged : static : String;
 		@fn_ml_cnn_staged_predict : static : String;
+		@fn_ml_cnn_ds_load : static : String;
+		@fn_ml_cnn_ds_create : static : String;
+		@fn_ml_cnn_ds_free : static : String;
+		@fn_ml_cnn_ds_step : static : String;
+		@fn_ml_cnn_ds_predict : static : String;
 		@handle : Int;
 		@channels : Int;
 		@height : Int;
@@ -1146,6 +1151,133 @@ probabilities := model->Predict(images);
 		~#
 		method : public : GetDeviceMemory() ~ Int {
 			return Info(6);
+		}
+
+		#~
+		Reads a dataset from two raw files into memory the model keeps: on the GPU for a model moved there with SetDevice (so a batch costs a few integers of traffic, not its images), else in host memory. The pixel file holds count images one after another, each channels x height x width unsigned bytes (planar, 0 to 255, scaled by 1/255 when a batch is taken), and the label file holds count bytes, 0 or 1. Move the model to its device BEFORE loading, and release the datasets before moving it again. The file is read in 64 MB pieces, so a dataset larger than the Objeck heap is fine; the GPU needs count x channels x height x width bytes free.
+		@param pixel_path the image file
+		@param label_path the label file
+		@param count number of images
+		@return the dataset number for TrainIndexed and the others, or -1 (GetError says why)
+		~#
+		method : public : LoadDataset(pixel_path : String, label_path : String, count : Int) ~ Int {
+			if(@handle = 0 | pixel_path = Nil | label_path = Nil) {
+				return -1;
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := pixel_path;
+			array_args[3] := label_path;
+			array_args[4] := IntRef->New(count);
+			array_args[5] := IntRef->New(@channels * @height * @width);
+			if(@fn_ml_cnn_ds_load = Nil) { @fn_ml_cnn_ds_load := "ml_cnn_ds_load"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_load, array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Makes a resident dataset (see LoadDataset) from arrays already in memory.
+		@param pixels count x channels x height x width unsigned bytes
+		@param labels count bytes, 0 or 1
+		@return the dataset number, or -1
+		~#
+		method : public : AddDataset(pixels : Byte[], labels : Byte[]) ~ Int {
+			if(@handle = 0 | pixels = Nil | labels = Nil) {
+				return -1;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := ByteArrayRef->New(pixels);
+			array_args[3] := ByteArrayRef->New(labels);
+			array_args[4] := IntRef->New(@channels * @height * @width);
+			if(@fn_ml_cnn_ds_create = Nil) { @fn_ml_cnn_ds_create := "ml_cnn_ds_create"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_create, array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Gives back the memory of a resident dataset.
+		@param dataset the dataset number
+		@return true if released
+		~#
+		method : public : ReleaseDataset(dataset : Int) ~ Bool {
+			if(@handle = 0) {
+				return false;
+			};
+
+			array_args := Base->New[3];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(dataset);
+			if(@fn_ml_cnn_ds_free = Nil) { @fn_ml_cnn_ds_free := "ml_cnn_ds_free"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_free, array_args);
+
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		method : DatasetStep(mode : Int, dataset : Int, indices : Int[]) ~ Float {
+			if(@handle = 0 | indices = Nil) {
+				return -1.0;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := FloatRef->New(-1.0);
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(mode);
+			array_args[3] := IntRef->New(dataset);
+			array_args[4] := IntArrayRef->New(indices);
+			if(@fn_ml_cnn_ds_step = Nil) { @fn_ml_cnn_ds_step := "ml_cnn_ds_step"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_step, array_args);
+
+			return array_args[0]->As(FloatRef)->Get();
+		}
+
+		#~
+		One training step (forward, loss, backward, optimizer) on the images of a resident dataset named by their positions: the same step as TrainBatch on those images and their labels.
+		@param dataset the dataset number
+		@param indices the positions of the batch's images in the dataset
+		@return the mean loss, or -1.0 if refused
+		~#
+		method : public : TrainIndexed(dataset : Int, indices : Int[]) ~ Float {
+			return DatasetStep(0, dataset, indices);
+		}
+
+		#~
+		Loss of the images of a resident dataset in evaluation mode, like EvaluateBatch; GetCorrect then counts the right ones.
+		@param dataset the dataset number
+		@param indices the positions of the images
+		@return the mean loss, or -1.0 if refused
+		~#
+		method : public : EvaluateIndexed(dataset : Int, indices : Int[]) ~ Float {
+			return DatasetStep(1, dataset, indices);
+		}
+
+		#~
+		The logits of the images of a resident dataset (positive means class 1), like PredictLogits.
+		@param dataset the dataset number
+		@param indices the positions of the images
+		@return one logit per index, or Nil if refused
+		~#
+		method : public : PredictLogitsIndexed(dataset : Int, indices : Int[]) ~ Float[] {
+			if(@handle = 0 | indices = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(dataset);
+			array_args[3] := IntArrayRef->New(indices);
+			if(@fn_ml_cnn_ds_predict = Nil) { @fn_ml_cnn_ds_predict := "ml_cnn_ds_predict"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_predict, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
 		}
 
 		#~
