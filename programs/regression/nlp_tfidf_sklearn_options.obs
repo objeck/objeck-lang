@@ -1,0 +1,59 @@
+# EXTRA_LIBS: nlp,gen_collect
+#~
+System.NLP TF_IDF sublinear_tf and sk_tokens options, checked against scikit-learn
+(TfidfVectorizer(sublinear_tf=True), default token_pattern): one-letter words are dropped,
+apostrophes and hyphens split words ("don't" -> "don", "state-of-the-art" -> state, of, the, art),
+and a term counted twice weighs 1 + ln(2) before the unit-length scaling. Vocabulary size 14 and
+the transform of the first document (entries below) are scikit-learn's values.
+~#
+use System.NLP, Collection;
+
+class NlpTfidfSklearnOptions {
+	@failures : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+		}
+		else {
+			@failures += 1;
+			"FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : At(tf : TF_IDF, v : Float[], term : String) ~ Float {
+		idx := tf->GetVocabulary()->Find(term);
+		if(idx = Nil) {
+			return -1.0;
+		};
+		return v[idx->Get()];
+	}
+
+	function : Near(a : Float, b : Float) ~ Bool {
+		return Float->Abs(a - b) < 0.00001;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		docs := ["the cat sat on the cat mat", "don't stop the state-of-the-art cat", "a dog ran in the park"];
+		tf := TF_IDF->New(sublinear_tf : true, sk_tokens : true);
+		Check(tf->Fit(docs), "fit");
+		Check(tf->GetVocabularySize() = 14, "vocabulary size 14");
+		Check(tf->GetVocabulary()->Has("don") & tf->GetVocabulary()->Has("art"), "apostrophe and hyphen split words");
+		Check(<>tf->GetVocabulary()->Has("a") & <>tf->GetVocabulary()->Has("t"), "one-letter words dropped");
+		v := tf->Transform(docs[0]);
+		Check(Near(At(tf, v, "cat"), 0.541343), "sublinear weight of a repeated term");
+		Check(Near(At(tf, v, "mat"), 0.420401), "single-count term");
+		Check(Near(At(tf, v, "the"), 0.420401), "sublinear the");
+
+		stock := TF_IDF->New();
+		stock->Fit(docs);
+		Check(stock->GetVocabulary()->Has("a"), "default tokenizer unchanged");
+
+		if(@failures > 0) {
+			"FAILURES: {$@failures}"->PrintLine();
+		}
+		else {
+			"ALL PASSED"->PrintLine();
+		};
+	}
+}

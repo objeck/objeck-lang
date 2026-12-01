@@ -88,6 +88,40 @@ each(w in words) {
 		}
 
 		#~
+		Tokenizes text the way scikit-learn's default token_pattern does: a word is a run of two
+		or more letters, digits or underscores. There are no joiners, so "don't" gives "don" and
+		"state-of-the-art" gives "state", "of", "the" and "art"; a one-character word is dropped.
+		Case is kept.
+		@param text input text to tokenize
+		@return array of word tokens
+		~#
+		function : SimpleWordTokenize(text : String) ~ String[] {
+			if(text = Nil | text->IsEmpty()) {
+				return String->New[0];
+			};
+
+			tokens := Vector->New()<String>;
+			n := text->Size();
+			i := 0;
+			while(i < n) {
+				if(IsWordChar(text->Get(i)) | text->Get(i) = '_') {
+					start := i;
+					while(i < n & (IsWordChar(text->Get(i)) | text->Get(i) = '_')) {
+						i += 1;
+					};
+					if(i - start >= 2) {
+						tokens->AddBack(text->SubString(start, i - start));
+					};
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return tokens->ToArray();
+		}
+
+		#~
 		Tokenizes text into sentences. A sentence ends at a run of '.', '!' or '?' (so "..." and
 		"?!" are one boundary), with any closing quotes or brackets, followed by whitespace or the
 		end of the text. A '.' after a known abbreviation (Dr, Mrs, e.g, U.S, Jan ...) or a single
@@ -904,6 +938,8 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 		@fit_error : String;
 		@fitted : Bool;
 		@max_dense_bytes : Int;
+		@sublinear_tf : Bool;
+		@sk_tokens : Bool;
 
 		#~
 		Constructor. The last four parameters are optional and default to what this class always
@@ -916,8 +952,10 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 		@param max_n longest term in words, as the second number of ngram_range; (1, 2) is words and word pairs, (1, 3) adds triples
 		@param min_df keep only terms found in at least this many documents
 		@param max_features keep only this many terms, those most frequent across the corpus (ties go to the term seen first); 0 keeps all
+		@param sublinear_tf weigh a term by 1 + ln(count) rather than by its share of the document, as TfidfVectorizer(sublinear_tf=True)
+		@param sk_tokens split words as TfidfVectorizer's default token_pattern does: runs of two or more letters, digits or underscores, with no apostrophe, hyphen or number joiners, so the vocabulary has the same words
 		~#
-		New(smooth_idf : Bool := true, l2_normalize : Bool := true, remove_stopwords : Bool := false, stem : Bool := false, min_n : Int := 1, max_n : Int := 1, min_df : Int := 1, max_features : Int := 0) {
+		New(smooth_idf : Bool := true, l2_normalize : Bool := true, remove_stopwords : Bool := false, stem : Bool := false, min_n : Int := 1, max_n : Int := 1, min_df : Int := 1, max_features : Int := 0, sublinear_tf : Bool := false, sk_tokens : Bool := false) {
 			@vocabulary := Hash->New()<String, IntRef>;
 			@idf := Float->New[0];
 			@document_count := 0;
@@ -930,6 +968,8 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 			@min_df := min_df;
 			@max_features := max_features;
 			@max_dense_bytes := 2147483648;
+			@sublinear_tf := sublinear_tf;
+			@sk_tokens := sk_tokens;
 
 			if(min_n < 1) {
 				@error := "min_n must be at least 1";
@@ -1237,12 +1277,23 @@ vec := tfidf->Transform("the cat chased the dog");
 				return tfidf;
 			};
 
-			# term frequency, as a share of the document's terms
+			# term frequency, as a share of the document's terms (or, sublinear, 1 + ln(count))
 			share := 1.0 / terms->Size()->As(Float);
+			if(@sublinear_tf) {
+				share := 1.0;
+			};
 			each(term := terms) {
 				idx := @vocabulary->Find(term);
 				if(idx <> Nil) {
 					tfidf[idx->Get()] += share;
+				};
+			};
+
+			if(@sublinear_tf) {
+				each(i : vocab_size) {
+					if(tfidf[i] > 0.0) {
+						tfidf[i] := 1.0 + Float->Log(tfidf[i]);
+					};
 				};
 			};
 
@@ -1265,7 +1316,7 @@ vec := tfidf->Transform("the cat chased the dog");
 		# a document's terms: lowercased words, optionally without stopwords and stemmed, then the
 		# word n-grams of min_n to max_n words, shortest first, as scikit-learn orders them
 		method : Terms(document : String) ~ String[] {
-			tokens := Tokenizer->WordTokenize(document);
+			tokens := @sk_tokens ? Tokenizer->SimpleWordTokenize(document) : Tokenizer->WordTokenize(document);
 			if(@remove_stopwords) {
 				tokens := TextPreprocessor->RemoveStopwords(tokens);
 			};

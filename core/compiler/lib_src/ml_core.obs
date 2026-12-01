@@ -2211,8 +2211,11 @@ Y_hat := net->Predict(X);
 			each(i : rows) {
 				each(k : inner) {
 					a := A[i, k];
-					each(j : cols) {
-						C[i, j] := C[i, j] + a * B[k, j];
+					# a zero contributes nothing: bag-of-words and ReLU activations are mostly zero
+					if(a <> 0.0) {
+						each(j : cols) {
+							C[i, j] := C[i, j] + a * B[k, j];
+						};
 					};
 				};
 			};
@@ -2231,8 +2234,10 @@ Y_hat := net->Predict(X);
 			each(r : rows) {
 				each(i : left) {
 					a := A[r, i];
-					each(j : right) {
-						C[i, j] := C[i, j] + a * B[r, j];
+					if(a <> 0.0) {
+						each(j : right) {
+							C[i, j] := C[i, j] + a * B[r, j];
+						};
 					};
 				};
 			};
