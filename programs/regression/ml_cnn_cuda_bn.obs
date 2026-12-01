@@ -1,0 +1,178 @@
+# SKIP_ALLOWED: no CUDA device
+# EXTRA_LIBS: ml_cnn,ml,ml_lab,opencv,csv,gen_collect
+#~
+BatchNorm and GlobalAvgPool of System.ML.Cnn on the GPU (the optional CUDA backend), against the CPU engine.
+
+The Lab 2 chapter 5 network (BatchNorm, 3 x [Conv same, ReLU, MaxPool, BatchNorm, Dropout], GlobalAvgPool, Dense(1)) is built
+twice, once on the CPU and once moved to the GPU, with the same weights and the same batch. Checked, each as max |a - b| over
+max |b| (relative to the tensor's scale; all float32, summed in different orders, FMA on the GPU):
+
+  * evaluation mode (running statistics 0 / 1): the loss, every parameter gradient and the input gradient agree to 2e-5 (measured under 4e-7);
+  * training mode (batch statistics, dropout off): the loss and the gradients agree to 1e-4 (measured under 5e-7);
+  * 20 Adam steps on the same batches from the same weights: the loss of every step agrees to 5e-4 and the evaluation
+    loss after them (the running statistics the GPU kept) to 5e-4 (measured 2.5e-7);
+  * moving the trained model back to the CPU (SetDevice cpu) carries the running statistics: the CPU evaluation loss
+    equals the GPU's to 1e-4;
+  * Save on the GPU model and Load into a fresh CPU model reproduces its evaluation loss to 1e-4.
+
+The gradients of the CPU engine are themselves checked against finite differences in float64 (ml_cnn_gradcheck); the GPU holds float32 only, so it
+is compared with the CPU engine rather than differenced. The test prints SKIP and exits 0 when there is no CUDA library or device.
+~#
+
+use System.ML.Cnn;
+use System.IO.Filesystem;
+
+class MlCnnCudaBn {
+	@state : static : Int;
+	@fail : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>CnnRuntime->HasCuda()) {
+			"SKIP: no CUDA device ({$CnnRuntime->CudaStatus()})"->PrintLine();
+			return;
+		};
+		@state := 31337;
+		@fail := false;
+
+		size := 32;
+		n := 16;
+		per := 3 * size * size;
+		x := Float->New[n * per];
+		each(i : x) {
+			x[i] := Rand();
+		};
+		y := Float->New[n];
+		each(i : n) {
+			y[i] := (i % 2)->As(Float);
+		};
+
+		cpu := Book(size, 0.0, 0.01, 5);
+		gpu := Book(size, 0.0, 0.01, 5);
+		if(gpu->SetDevice("cuda") = false) {
+			"FAIL: cannot move the model to the GPU: {$gpu->GetError()}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		# the same, non-trivial weights on both
+		w := cpu->GetWeights();
+		each(i : w) {
+			w[i] := w[i] + (Rand() - 0.5) * 0.1;
+		};
+		cpu->SetWeights(w);
+		gpu->SetWeights(w);
+		Report("parameter count {$gpu->GetParameterCount()}", gpu->GetParameterCount() = cpu->GetParameterCount());
+
+		# evaluation mode
+		lc := cpu->GradientsWithInput(x, y);
+		lg := gpu->GradientsWithInput(x, y);
+		Check("eval loss", lc, lg, 2.0e-5);
+		Compare("eval gradients", cpu->GetGradients(), gpu->GetGradients(), 2.0e-5);
+		Compare("eval input gradient", cpu->GetInputGradient(), gpu->GetInputGradient(), 2.0e-5);
+
+		# training mode: batch statistics
+		lc := cpu->GradientsTraining(x, y);
+		lg := gpu->GradientsTraining(x, y);
+		Check("training loss", lc, lg, 1.0e-4);
+		Compare("training gradients", cpu->GetGradients(), gpu->GetGradients(), 1.0e-4);
+
+		# 20 Adam steps on the same batches
+		cpu2 := Book(size, 0.0, 0.01, 5);
+		gpu2 := Book(size, 0.0, 0.01, 5);
+		gpu2->SetDevice("cuda");
+		worst := 0.0;
+		for(s := 0; s < 20; s += 1;) {
+			xb := Float->New[n * per];
+			each(i : xb) {
+				xb[i] := Rand();
+			};
+			a := cpu2->TrainBatch(xb, y);
+			b := gpu2->TrainBatch(xb, y);
+			worst := Float->Max(worst, Float->Abs(a - b) / Float->Max(Float->Abs(a), 1.0e-6));
+		};
+		Report("20 training steps agree: worst relative loss difference {$worst} ({$(worst * 1.0e6)} ppm)", worst < 5.0e-4);
+		ec := cpu2->EvaluateBatch(x, y);
+		eg := gpu2->EvaluateBatch(x, y);
+		Check("evaluation loss after training (running statistics)", ec, eg, 5.0e-4);
+
+		# the running statistics travel with the model
+		gpu2->SetDevice("cpu");
+		ec2 := gpu2->EvaluateBatch(x, y);
+		Check("GPU model moved to the CPU", eg, ec2, 2.0e-5);
+		path := "ml_cnn_cuda_bn.tmp";
+		gpu3 := Book(size, 0.0, 0.01, 5);
+		gpu3->SetDevice("cuda");
+		for(s := 0; s < 5; s += 1;) {
+			gpu3->TrainBatch(x, y);
+		};
+		eg3 := gpu3->EvaluateBatch(x, y);
+		saved := gpu3->Save(path);
+		fresh := Book(size, 0.0, 0.01, 99);
+		loaded := fresh->Load(path);
+		File->Delete(path);
+		Report("save and load", saved & loaded);
+		Check("loaded model evaluates like the GPU one", eg3, fresh->EvaluateBatch(x, y), 2.0e-5);
+
+		if(@fail) {
+			Runtime->Exit(1);
+		};
+		"ml_cnn_cuda_bn: ok"->PrintLine();
+	}
+
+	function : Report(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@fail := true;
+		};
+	}
+
+	function : Check(name : String, a : Float, b : Float, tol : Float) ~ Nil {
+		rel := Float->Abs(a - b) / Float->Max(Float->Abs(a), 1.0e-6);
+		Report("{$name}: {$a} vs {$b} (relative {$rel}, {$(rel * 1.0e6)} ppm, bound {$tol})", rel <= tol);
+	}
+
+	function : Compare(name : String, a : Float[], b : Float[], tol : Float) ~ Nil {
+		if(a = Nil | b = Nil | a->Size() <> b->Size()) {
+			Report("{$name}: missing or different sizes", false);
+			return;
+		};
+		scale := 0.0;
+		worst := 0.0;
+		each(i : a) {
+			scale := Float->Max(scale, Float->Abs(a[i]));
+			worst := Float->Max(worst, Float->Abs(a[i] - b[i]));
+		};
+		rel := worst / Float->Max(scale, 1.0e-12);
+		Report("{$name}: worst difference {$worst} of largest {$scale} (relative {$rel}, {$(rel * 1.0e6)} ppm, bound {$tol})", rel <= tol);
+	}
+
+	function : Rand() ~ Float {
+		@state := (@state * 1103515245 + 12345) % 2147483648;
+		return @state->As(Float) / 2147483648.0;
+	}
+
+	function : Book(size : Int, dropout : Float, lr : Float, seed : Int) ~ CnnModel {
+		model := CnnModel->New(3, size, size, seed);
+		ok := model->AddBatchNorm(0.00001, 0.1);
+		filters := 16;
+		for(b := 0; b < 3; b += 1;) {
+			ok := ok & model->AddConv(filters, 3, 1, Padding->SAME);
+			ok := ok & model->AddReLU();
+			ok := ok & model->AddMaxPool(2);
+			ok := ok & model->AddBatchNorm();
+			if(b >= 1 & dropout > 0.0) {
+				ok := ok & model->AddDropout(dropout);
+			};
+			filters *= 2;
+		};
+		ok := ok & model->AddGlobalAvgPool();
+		ok := ok & model->AddDense(1);
+		ok := ok & model->Compile(lr);
+		if(ok = false) {
+			Runtime->Exit(1);
+		};
+
+		return model;
+	}
+}

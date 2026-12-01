@@ -289,6 +289,10 @@ class Layer {
   virtual void Params(std::vector<ParamRef<T>>& list) { (void)list; }
   virtual void ResetRng() {}
   virtual size_t ParamCount() { return 0; }
+  // state that is not trained but belongs to the model (BatchNorm's running statistics): count, read, write
+  virtual size_t StateCount() { return 0; }
+  virtual void GetState(double* out) { (void)out; }
+  virtual void SetState(const double* in) { (void)in; }
 };
 
 typedef long long i64;
@@ -879,6 +883,21 @@ class BatchNorm : public Layer<T> {
 
   size_t ParamCount() { return (size_t)c_ * 2; }
 
+  // the running mean then the running variance
+  size_t StateCount() { return (size_t)c_ * 2; }
+  void GetState(double* out) {
+    for(int c = 0; c < c_; ++c) {
+      out[c] = run_mean_[c];
+      out[c_ + c] = run_var_[c];
+    }
+  }
+  void SetState(const double* in) {
+    for(int c = 0; c < c_; ++c) {
+      run_mean_[c] = in[c];
+      run_var_[c] = in[c_ + c];
+    }
+  }
+
   void Forward(const T* in, T* out, int n, bool training, Pool& pool) {
     const double m = (double)n * hw_;
     batch_stats_ = training;
@@ -1351,6 +1370,37 @@ class Sequential {
     return true;
   }
 
+  // the layers' non-trained state (BatchNorm running statistics), in layer order
+  size_t StateCount() const {
+    size_t total = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      total += layers_[i]->StateCount();
+    }
+    return total;
+  }
+
+  void GetState(std::vector<double>& out) const {
+    out.assign(StateCount(), 0.0);
+    size_t off = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      layers_[i]->GetState(out.data() + off);
+      off += layers_[i]->StateCount();
+    }
+  }
+
+  bool SetState(const double* in, size_t count) {
+    if(count != StateCount()) {
+      error_ = "state count " + std::to_string(count) + " does not match the model's " + std::to_string(StateCount());
+      return false;
+    }
+    size_t off = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      layers_[i]->SetState(in + off);
+      off += layers_[i]->StateCount();
+    }
+    return true;
+  }
+
   bool GetGrads(std::vector<double>& out) const {
     out.clear();
     for(size_t p = 0; p < params_.size(); ++p) {
@@ -1421,6 +1471,13 @@ class Sequential {
     for(size_t p = 0; ok && p < params_.size(); ++p) {
       ok = std::fwrite(params_[p].value, sizeof(T), params_[p].size, file) == params_[p].size;
     }
+    // BatchNorm's running statistics follow the weights (nothing when the model has no such layer)
+    std::vector<double> state;
+    GetState(state);
+    for(size_t j = 0; ok && j < state.size(); ++j) {
+      const T v = (T)state[j];
+      ok = std::fwrite(&v, sizeof(T), 1, file) == 1;
+    }
     ok = (std::fclose(file) == 0) && ok;
     if(!ok) {
       error_ = "write to " + path + " failed";
@@ -1456,6 +1513,8 @@ class Sequential {
     // read everything first so a truncated file leaves the model untouched
     std::vector<T> values((size_t)count);
     ok = std::fread(values.data(), sizeof(T), (size_t)count, file) == (size_t)count;
+    std::vector<T> state_values(StateCount());
+    ok = ok && std::fread(state_values.data(), sizeof(T), state_values.size(), file) == state_values.size();
     std::fclose(file);
     if(!ok) {
       error_ = path + " is truncated";
@@ -1465,6 +1524,10 @@ class Sequential {
     for(size_t p = 0; p < params_.size(); ++p) {
       std::memcpy(params_[p].value, values.data() + k, sizeof(T) * params_[p].size);
       k += params_[p].size;
+    }
+    if(!state_values.empty()) {
+      const std::vector<double> state(state_values.begin(), state_values.end());
+      SetState(state.data(), state.size());
     }
     return true;
   }

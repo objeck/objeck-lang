@@ -45,7 +45,6 @@ class MlCnnKernels {
 		# same weights, one forward pass and one gradient, under each path
 		CnnRuntime->SetAvx2(false);
 		a := Book(size, 0.0, 0.001, 9);
-		w := a->GetWeights();
 		loss_a := a->Gradients(x, y);
 		grad_a := a->GetGradients();
 		CnnRuntime->SetAvx2(true);

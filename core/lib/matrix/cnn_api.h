@@ -354,12 +354,22 @@ class ModelImpl : public ModelBase {
       error = net_.Error();
       return false;
     }
+    const size_t scount = net_.StateCount();
+    if(scount > 0) {
+      std::vector<float> st(scount);
+      if(!cuda_->objk_cuda_net_get_state(gpu_, st.data(), scount)) {
+        return GpuFail();
+      }
+      std::vector<double> sd(st.begin(), st.end());
+      net_.SetState(sd.data(), scount);
+    }
     host_stale_ = false;
     return true;
   }
 
   // the CPU shadow's weights to the GPU
-  bool UploadWeights() {
+  // with_state: also the BatchNorm running statistics (a SetWeights call leaves the GPU's own alone)
+  bool UploadWeights(bool with_state = true) {
     if(!gpu_ || !net_.Compiled()) {
       return true;
     }
@@ -371,6 +381,16 @@ class ModelImpl : public ModelBase {
     }
     if(!cuda_->objk_cuda_net_set_params(gpu_, w.data(), w.size())) {
       return GpuFail();
+    }
+    std::vector<double> sd;
+    if(with_state) {
+      net_.GetState(sd);
+    }
+    if(!sd.empty()) {
+      std::vector<float> st(sd.begin(), sd.end());
+      if(!cuda_->objk_cuda_net_set_state(gpu_, st.data(), st.size())) {
+        return GpuFail();
+      }
     }
     host_stale_ = false;
     return true;
@@ -469,15 +489,12 @@ class ModelImpl : public ModelBase {
     LayerSpec spec = { 5, 0, 0, 0, 0, rate, layer_seed };
     return AddLayer(net_.AddDropout(rate), spec);
   }
-  // CPU only: the GPU backend has no kernel for these layers, so a model on the GPU refuses them
   bool AddBatchNorm(double eps, double momentum) {
-    LayerSpec spec = { 6, 0, 0, 0, 0, eps, 0 };
-    if(gpu_) { error = "BatchNorm is not available on the GPU backend"; return false; }
+    LayerSpec spec = { 6, (int)(momentum * 1000000.0 + 0.5), 0, 0, 0, eps, 0 };
     return AddLayer(net_.AddBatchNorm(eps, momentum), spec);
   }
   bool AddGlobalAvgPool() {
     LayerSpec spec = { 7, 0, 0, 0, 0, 0.0, 0 };
-    if(gpu_) { error = "GlobalAvgPool is not available on the GPU backend"; return false; }
     return AddLayer(net_.AddGlobalAvgPool(), spec);
   }
   bool Compile(int opt, double lr, double b1, double b2, double eps, double momentum, int init) {
@@ -669,7 +686,7 @@ class ModelImpl : public ModelBase {
     if(!Check(net_.SetWeights(in, count))) {
       return false;
     }
-    return !gpu_ || UploadWeights();
+    return !gpu_ || UploadWeights(false);
   }
 
   bool GetGrads(std::vector<double>& out) {

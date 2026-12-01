@@ -273,6 +273,156 @@ __global__ void k_dropout_bwd(const float* go, float* gi, size_t total, u64 key,
   }
 }
 
+//
+// batch normalization over the channels of an NCHW batch, and global average pooling
+//
+static const int BN_SLICES = 32;  // blocks per channel in the statistics kernels: the batch of one channel is split over them
+
+// per (slice, channel) block: the sum and the sum of squares of the channel's values, in double, summed in a fixed order
+__global__ void k_bn_partial(const float* x, double* part, int n, int C, int HW) {
+  __shared__ double sh[2][256];
+  const int c = blockIdx.y, s = blockIdx.x, S = gridDim.x;
+  double sum = 0.0, sq = 0.0;
+  const size_t total = (size_t)n * HW;
+  for(size_t e = (size_t)s * blockDim.x + threadIdx.x; e < total; e += (size_t)S * blockDim.x) {
+    const size_t i = e / HW, k = e % HW;
+    const double v = (double)x[((size_t)i * C + c) * HW + k];
+    sum += v;
+    sq += v * v;
+  }
+  sh[0][threadIdx.x] = sum;
+  sh[1][threadIdx.x] = sq;
+  __syncthreads();
+  for(int stride = 128; stride > 0; stride >>= 1) {
+    if((int)threadIdx.x < stride) {
+      sh[0][threadIdx.x] += sh[0][threadIdx.x + stride];
+      sh[1][threadIdx.x] += sh[1][threadIdx.x + stride];
+    }
+    __syncthreads();
+  }
+  if(threadIdx.x == 0) {
+    part[((size_t)c * S + s) * 2] = sh[0][0];
+    part[((size_t)c * S + s) * 2 + 1] = sh[1][0];
+  }
+}
+
+// one thread per channel: the batch mean and variance (training) or the running ones, the running estimates update
+// (unbiased variance, as PyTorch), and aux = [mean C][1/sqrt(var + eps) C]. run = [running mean C][running variance C]
+__global__ void k_bn_finalize(const double* part, int S, double m, double eps, double momentum, float* run, int C, float* aux, int training) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if(c >= C) {
+    return;
+  }
+  double mean, var;
+  if(training) {
+    double sum = 0.0, sq = 0.0;
+    for(int s = 0; s < S; ++s) {
+      sum += part[((size_t)c * S + s) * 2];
+      sq += part[((size_t)c * S + s) * 2 + 1];
+    }
+    mean = sum / m;
+    var = sq / m - mean * mean;
+    if(var < 0.0) {
+      var = 0.0;
+    }
+    const double unbiased = m > 1.0 ? var * m / (m - 1.0) : var;
+    run[c] = (float)((1.0 - momentum) * (double)run[c] + momentum * mean);
+    run[C + c] = (float)((1.0 - momentum) * (double)run[C + c] + momentum * unbiased);
+  } else {
+    mean = (double)run[c];
+    var = (double)run[C + c];
+  }
+  aux[c] = (float)mean;
+  aux[C + c] = (float)(1.0 / sqrt(var + eps));
+}
+
+__global__ void k_bn_apply(const float* x, float* y, const float* aux, const float* gamma, const float* beta, size_t total, int C, int HW) {
+  GRID_LOOP(j, total) {
+    const int c = (int)((j / HW) % C);
+    y[j] = (x[j] - aux[c]) * aux[C + c] * gamma[c] + beta[c];
+  }
+}
+
+// the sums of dy and dy * xhat per channel
+__global__ void k_bn_bwd_partial(const float* go, const float* x, const float* aux, double* part, int n, int C, int HW) {
+  __shared__ double sh[2][256];
+  const int c = blockIdx.y, s = blockIdx.x, S = gridDim.x;
+  const double mean = (double)aux[c], inv = (double)aux[C + c];
+  double sdy = 0.0, sdyx = 0.0;
+  const size_t total = (size_t)n * HW;
+  for(size_t e = (size_t)s * blockDim.x + threadIdx.x; e < total; e += (size_t)S * blockDim.x) {
+    const size_t i = e / HW, k = e % HW;
+    const size_t idx = ((size_t)i * C + c) * HW + k;
+    const double dy = (double)go[idx], xh = ((double)x[idx] - mean) * inv;
+    sdy += dy;
+    sdyx += dy * xh;
+  }
+  sh[0][threadIdx.x] = sdy;
+  sh[1][threadIdx.x] = sdyx;
+  __syncthreads();
+  for(int stride = 128; stride > 0; stride >>= 1) {
+    if((int)threadIdx.x < stride) {
+      sh[0][threadIdx.x] += sh[0][threadIdx.x + stride];
+      sh[1][threadIdx.x] += sh[1][threadIdx.x + stride];
+    }
+    __syncthreads();
+  }
+  if(threadIdx.x == 0) {
+    part[((size_t)c * S + s) * 2] = sh[0][0];
+    part[((size_t)c * S + s) * 2 + 1] = sh[1][0];
+  }
+}
+
+// auxd = [sum dy C][sum dy*xhat C]; the gradients of beta and gamma
+__global__ void k_bn_bwd_final(const double* part, int S, int C, double* auxd, float* ggamma, float* gbeta) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if(c >= C) {
+    return;
+  }
+  double sdy = 0.0, sdyx = 0.0;
+  for(int s = 0; s < S; ++s) {
+    sdy += part[((size_t)c * S + s) * 2];
+    sdyx += part[((size_t)c * S + s) * 2 + 1];
+  }
+  auxd[c] = sdy;
+  auxd[C + c] = sdyx;
+  ggamma[c] = (float)sdyx;
+  gbeta[c] = (float)sdy;
+}
+
+// batch statistics (training): g * inv / m * (m * dy - sum dy - xhat * sum dy*xhat); running statistics (evaluation): g * inv * dy
+__global__ void k_bn_bwd_apply(const float* go, const float* x, const float* aux, const double* auxd, const float* gamma, float* gin, size_t total, int C,
+                               int HW, double m, int batch_stats) {
+  GRID_LOOP(j, total) {
+    const int c = (int)((j / HW) % C);
+    const double inv = (double)aux[C + c], g = (double)gamma[c];
+    if(batch_stats) {
+      const double xh = ((double)x[j] - (double)aux[c]) * inv;
+      gin[j] = (float)(g * inv / m * (m * (double)go[j] - auxd[c] - xh * auxd[C + c]));
+    } else {
+      gin[j] = (float)(g * inv * (double)go[j]);
+    }
+  }
+}
+
+// one thread per (sample, channel): the mean of the plane
+__global__ void k_gap_fwd(const float* x, float* y, size_t planes, int HW) {
+  GRID_LOOP(j, planes) {
+    const float* p = x + j * HW;
+    double sum = 0.0;
+    for(int k = 0; k < HW; ++k) {
+      sum += (double)p[k];
+    }
+    y[j] = (float)(sum / HW);
+  }
+}
+
+__global__ void k_gap_bwd(const float* go, float* gi, size_t total, int HW) {
+  GRID_LOOP(j, total) {
+    gi[j] = go[j / HW] / (float)HW;
+  }
+}
+
 // the stable BCE on logits, in double like the CPU engine: per-sample loss, hit flag and dloss/dlogit
 __global__ void k_loss(const float* logits, const float* y, double* loss, int* hit, float* grad, int n, int want_grad) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -337,8 +487,11 @@ struct Layer {
   bool active;
   // parameters: offsets into the parameter buffer
   size_t w_off, w_size, b_off, b_size;
+  // batch norm: offsets into the state and aux buffers; whether the last forward used batch statistics
+  size_t st_off, aux_off;
+  bool bn_batch;
   Layer() : kind(0), F(0), K(0), S(0), padt(0), padl(0), OH(0), OW(0), size(0), rate(0), seed(0), step(0), key(0), active(false),
-            w_off(0), w_size(0), b_off(0), b_size(0) {}
+            w_off(0), w_size(0), b_off(0), b_size(0), st_off(0), aux_off(0), bn_batch(false) {}
 };
 
 #ifdef OBJK_CUDA_PROFILE
@@ -366,6 +519,9 @@ struct Net {
   u64 steps;
   size_t total;
   float *params, *grads, *m, *v;
+  float *state, *bnaux;     // batch norm: running statistics (mean, variance per layer); the last mean and 1/std
+  double *bnauxd, *bnpart;  // sums of dy and dy*xhat per channel; per-slice partial sums
+  size_t st_total, bn_channels;
   // per batch
   int cap_n, last_n;
   std::vector<float*> acts, gacts;
@@ -383,7 +539,7 @@ struct Net {
 #endif
 
   Net() : dev(0), blas(nullptr), blas_ok(false), compiled(false), opt(1), lr(1e-3), beta1(0.9), beta2(0.999), eps(1e-8), momentum(0.0),
-          steps(0), total(0), params(nullptr), grads(nullptr), m(nullptr), v(nullptr), cap_n(0), last_n(0), d_x(nullptr), d_y(nullptr),
+          steps(0), total(0), params(nullptr), grads(nullptr), m(nullptr), v(nullptr), state(nullptr), bnaux(nullptr), bnauxd(nullptr), bnpart(nullptr), st_total(0), bn_channels(0), cap_n(0), last_n(0), d_x(nullptr), d_y(nullptr),
           d_ginput(nullptr), scratch(nullptr), partial(nullptr), bias_part(nullptr), d_loss(nullptr), d_hit(nullptr), want_input_grad(false), device_bytes(0) {}
 
   Shape Current() const { return layers.empty() ? input : layers.back().out; }
@@ -553,6 +709,19 @@ struct Net {
       l.seed = seed;
       l.out = in;
       break;
+    case 6:
+      if(!(rate > 0.0) || a < 1 || a > 1000000) {
+        return Fail("BatchNorm epsilon must be above 0 and momentum in (0, 1]");
+      }
+      l.rate = rate;  // epsilon
+      l.F = a;        // momentum in millionths
+      l.out = in;
+      l.w_size = (size_t)in.c;
+      l.b_size = (size_t)in.c;
+      break;
+    case 7:
+      l.out = Shape(in.c, 1, 1);
+      break;
     default:
       return Fail("unknown layer kind");
     }
@@ -589,6 +758,36 @@ struct Net {
     if(!Cuda(cudaMemset(params, 0, total * 4), "cudaMemset") || !Cuda(cudaMemset(grads, 0, total * 4), "cudaMemset") ||
        (m && !Cuda(cudaMemset(m, 0, total * 4), "cudaMemset")) || (v && !Cuda(cudaMemset(v, 0, total * 4), "cudaMemset"))) {
       return false;
+    }
+    // batch norm: the running statistics start at mean 0, variance 1 (the caller sets them from the CPU shadow as well)
+    size_t max_c = 0;
+    st_total = 0;
+    bn_channels = 0;
+    for(size_t i = 0; i < layers.size(); ++i) {
+      Layer& l = layers[i];
+      if(l.kind == 6) {
+        l.st_off = st_total;
+        l.aux_off = bn_channels * 2;
+        st_total += (size_t)l.in.c * 2;
+        bn_channels += (size_t)l.in.c;
+        max_c = std::max(max_c, (size_t)l.in.c);
+      }
+    }
+    if(st_total > 0) {
+      std::vector<float> init(st_total, 0.0f);
+      for(size_t i = 0; i < layers.size(); ++i) {
+        if(layers[i].kind == 6) {
+          for(int c = 0; c < layers[i].in.c; ++c) {
+            init[layers[i].st_off + (size_t)layers[i].in.c + c] = 1.0f;
+          }
+        }
+      }
+      if(!Alloc(&state, st_total, true, "the batch norm state") || !Alloc(&bnaux, bn_channels * 2, true, "the batch norm statistics") ||
+         !AllocBytes((void**)&bnauxd, bn_channels * 2 * 8, true, "the batch norm sums") ||
+         !AllocBytes((void**)&bnpart, max_c * BN_SLICES * 2 * 8, true, "the batch norm partial sums") ||
+         !Cuda(cudaMemcpy(state, init.data(), st_total * 4, cudaMemcpyHostToDevice), "cudaMemcpy")) {
+        return false;
+      }
     }
     steps = 0;
     compiled = true;
@@ -670,6 +869,12 @@ struct Net {
     k_bias_final<<<(F + 127) / 128, 128>>>(bias_part, gb, F, slices);
   }
 
+  // blocks per channel of the batch norm statistics: enough work per block, at most BN_SLICES
+  static int BnSlices(int n, int HW) {
+    const size_t total = (size_t)n * HW;
+    return (int)std::min<size_t>(BN_SLICES, std::max<size_t>(1, total / 2048));
+  }
+
   bool Forward(int n, bool training) {
     for(size_t i = 0; i < layers.size(); ++i) {
       Layer& l = layers[i];
@@ -709,6 +914,21 @@ struct Net {
         k_add_bias<<<Blocks(out_total), 256>>>(out, params + l.b_off, U, 1, out_total);
         break;
       }
+      case 6: {
+        const int C = l.in.c, HW = l.in.h * l.in.w;
+        const int S = BnSlices(n, HW);
+        l.bn_batch = training;
+        if(training) {
+          k_bn_partial<<<dim3(S, C), 256>>>(in, bnpart, n, C, HW);
+        }
+        k_bn_finalize<<<(C + 127) / 128, 128>>>(bnpart, S, (double)n * HW, l.rate, (double)l.F / 1000000.0, state + l.st_off, C, bnaux + l.aux_off,
+                                               training ? 1 : 0);
+        k_bn_apply<<<Blocks(out_total), 256>>>(in, out, bnaux + l.aux_off, params + l.w_off, params + l.b_off, out_total, C, HW);
+        break;
+      }
+      case 7:
+        k_gap_fwd<<<Blocks((size_t)n * l.in.c), 256>>>(in, out, (size_t)n * l.in.c, l.in.h * l.in.w);
+        break;
       case 5:
         l.active = training && l.rate != 0.0;
         if(l.active) {
@@ -789,6 +1009,23 @@ struct Net {
         }
         break;
       }
+      case 6: {
+        const int C = l.in.c, HW = l.in.h * l.in.w;
+        const int S = BnSlices(n, HW);
+        const float* aux = bnaux + l.aux_off;
+        double* auxd = bnauxd + l.aux_off;
+        k_bn_bwd_partial<<<dim3(S, C), 256>>>(go, in, aux, bnpart, n, C, HW);
+        k_bn_bwd_final<<<(C + 127) / 128, 128>>>(bnpart, S, C, auxd, grads + l.w_off, grads + l.b_off);
+        if(gin) {
+          k_bn_bwd_apply<<<Blocks(in_total), 256>>>(go, in, aux, auxd, params + l.w_off, gin, in_total, C, HW, (double)n * HW, l.bn_batch ? 1 : 0);
+        }
+        break;
+      }
+      case 7:
+        if(gin) {
+          k_gap_bwd<<<Blocks(in_total), 256>>>(go, gin, in_total, l.in.h * l.in.w);
+        }
+        break;
       case 5:
         if(gin) {
           if(l.active) {
@@ -1027,6 +1264,27 @@ OBJK_CUDA_EXPORT int objk_cuda_net_get_params(void* p, float* values, size_t cou
     return 0;
   }
   return net->Copy(values, net->params, count * 4, cudaMemcpyDeviceToHost, "reading the parameters") ? 1 : 0;
+}
+
+OBJK_CUDA_EXPORT size_t objk_cuda_net_state_size(void* p) {
+  Net* net = AsNet(p);
+  return net && net->compiled ? net->st_total : 0;
+}
+
+OBJK_CUDA_EXPORT int objk_cuda_net_get_state(void* p, float* values, size_t count) {
+  Net* net = AsNet(p);
+  if(!net || !net->compiled || !values || count != net->st_total) {
+    return 0;
+  }
+  return count == 0 || net->Copy(values, net->state, count * 4, cudaMemcpyDeviceToHost, "reading the state") ? 1 : 0;
+}
+
+OBJK_CUDA_EXPORT int objk_cuda_net_set_state(void* p, const float* values, size_t count) {
+  Net* net = AsNet(p);
+  if(!net || !net->compiled || (count > 0 && !values) || count != net->st_total) {
+    return 0;
+  }
+  return count == 0 || net->Copy(net->state, values, count * 4, cudaMemcpyHostToDevice, "uploading the state") ? 1 : 0;
 }
 
 OBJK_CUDA_EXPORT int objk_cuda_net_get_grads(void* p, float* values, size_t count) {

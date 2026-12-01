@@ -48,7 +48,7 @@
 
 #include <stddef.h>
 
-#define OBJK_CUDA_ABI 1
+#define OBJK_CUDA_ABI 2
 
 #ifdef _WIN32
 #define OBJK_CUDA_EXPORT __declspec(dllexport)
@@ -58,12 +58,15 @@
 
 // layer kinds of objk_cuda_net_add, the same numbers as ml_cnn_add
 //   0 conv (a = filters, b = kernel, c = stride, d = 1 for 'same'), 1 maxpool (a = size, b = stride),
-//   2 relu, 3 flatten, 4 dense (a = units), 5 dropout (rate, seed)
+//   2 relu, 3 flatten, 4 dense (a = units), 5 dropout (rate, seed), 6 batch norm (a = momentum in millionths,
+//   rate = epsilon), 7 global average pooling
 //
 // objk_cuda_net_run modes: 0 train step (forward, loss, backward, optimizer), 1 loss only,
 //   2 gradients only (left in the net), 3 forward only (y may be null)
 // optimizers of objk_cuda_net_compile: 0 SGD, 1 Adam
 //
+// state (get_state / set_state): the batch norm running statistics, which are not trained: per batch norm
+// layer the running mean then the running variance, as floats.
 // parameters (set_params / get_params / get_grads) are laid out as the CPU engine does, layer by
 // layer, each weight tensor then its bias, so a vector can be moved between the two as it is.
 #define OBJK_CUDA_FUNCTIONS(X) \
@@ -86,6 +89,9 @@
   X(int, objk_cuda_net_get_activation, (void* net, int layer, float* values, size_t count)) \
   X(size_t, objk_cuda_net_input_grad_size, (void* net)) \
   X(int, objk_cuda_net_get_input_grad, (void* net, float* values, size_t count)) \
-  X(size_t, objk_cuda_net_device_bytes, (void* net))
+  X(size_t, objk_cuda_net_device_bytes, (void* net)) \
+  X(size_t, objk_cuda_net_state_size, (void* net)) \
+  X(int, objk_cuda_net_get_state, (void* net, float* values, size_t count)) \
+  X(int, objk_cuda_net_set_state, (void* net, const float* values, size_t count))
 
 #endif
