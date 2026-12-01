@@ -3,13 +3,19 @@
 		"string": "@VERSION@",
 		"year": @YEAR@
 	},
-	"title": "v2026.11.4",
+	"title": "v2026.12.0",
 	"files": {
 		"html_template": "readme.in.html",
 		"html_out": "readme.html",
 		"markdown_out": "readme.md"
 	},
 	"features": [
+		{
+			"version": "v2026.12.0",
+			"items": [
+				"Codebase cleanup release: behavior-preserving refactors, warnings and dead code removed, tests for the JIT literal paths, and a clearer repository layout. Release notes are written when the release is cut."
+			]
+		},
 		{
 			"version": "v2026.11.4",
 			"items": [
