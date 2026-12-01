@@ -1,0 +1,545 @@
+#~
+Lab 2, Chapter 6, data generation in Objeck: GPT-2 large text generation (temperature, top-p sampling) on an ONNX
+export that maps [batch, sequence] token ids to the next-token logits. The sampling loop, the GPT-2 byte-level BPE
+tokenizer (System.NLP.BpeTokenizer) and the decoding are Objeck; only the one-time model export was done in Python.
+
+  obc -src ch6_gen.obs -lib nlp,onnx,models,opencv,cipher,json,gen_collect,ml,csv -dest ch6_gen.obe
+  obr ch6_gen.obe <data dir> <stage> [args]
+
+Stages
+  tok                           compare token ids and decoding with Hugging Face's (gpt2/tokref.tsv)
+  logits                        compare one forward pass with PyTorch's (gpt2/ref_logits.csv)
+  gen <first> <count> <temp> <out>   generate <count> articles for fake rows starting at <first> of news6full.tsv
+                                (rows in the file's order; the prompt of each is its 'prompt' column), 340 new
+                                tokens, top-p 0.9; write label/category/prompt/text lines to <out>
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.ML;
+use System.NLP;
+use API.Models;
+use API.Onnx;
+use Data.JSON;
+
+class Ch6Gen {
+	@batch : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		dir := args[0];
+		stage := args[1];
+		tok := LoadTokenizer("{$dir}/gpt2");
+		if(tok = Nil) {
+			return;
+		};
+
+		if(stage->Equals("tok")) {
+			TokTest(dir, tok);
+			return;
+		};
+
+		provider := "dml";
+		if(args->Size() > 6) {
+			provider := args[6];
+		};
+		if(args->Size() > 7) {
+			@batch := args[7]->ToInt();
+		};
+		cfg := Map->New()<String, String>;
+		cfg->Insert("ep", provider);
+		t := System.Time.Timer->New();
+		t->Start();
+		session := Session->New("{$dir}/gpt2/gpt2l_fp16.onnx", cfg);
+		t->End();
+		if(<>session->IsOpen()) {
+			"model did not open"->PrintLine();
+			return;
+		};
+		"model opened in {$t->GetElapsedTime()} s on {$provider}"->PrintLine();
+
+		if(stage->Equals("logits")) {
+			LogitsTest(dir, session);
+		}
+		else if(stage->Equals("gen")) {
+			first := args[2]->ToInt();
+			count := args[3]->ToInt();
+			temp := args[4]->ToFloat();
+			Generate(dir, session, tok, first, count, temp, args[5]);
+		};
+	}
+
+	# ----------------------------------------------------------- tokenizer
+	function : LoadTokenizer(dir : String) ~ BpeTokenizer {
+		text := FileReader->ReadFile("{$dir}/vocab.json");
+		root := JsonParser->TextToElement(text);
+		names := root->GetNames();
+		tokens := String->New[root->Size()];
+		each(n in names) {
+			tokens[root->Get(n)->GetInt()] := n;
+		};
+
+		merges := Vector->New()<String>;
+		reader := FileReader->New("{$dir}/merges.txt");
+		line := reader->ReadLine();
+		while(line <> Nil) {
+			if(line->Size() > 0 & <>line->StartsWith("#version")) {
+				merges->AddBack(line);
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+
+		tok := BpeTokenizer->New(tokens, merges->ToArray(), false, false, "<|endoftext|>", "<|endoftext|>", "<|endoftext|>", Nil);
+		if(<>tok->IsLoaded()) {
+			"tokenizer: {$tok->GetError()}"->PrintLine();
+			return Nil;
+		};
+		return tok;
+	}
+
+	# ids of a text, no special tokens (Encode wraps the text in <s> ... </s> and pads)
+	function : Ids(tok : BpeTokenizer, text : String) ~ Int[] {
+		e := tok->Encode(text, 4000);
+		n := e->GetLength();
+		all := e->GetIds();
+		ids := Int->New[n - 2];
+		each(i : ids) {
+			ids[i] := all[i + 1];
+		};
+		return ids;
+	}
+
+	function : TokTest(dir : String, tok : BpeTokenizer) ~ Nil {
+		rows := Vector->New()<String>;
+		r := FileReader->New("{$dir}/gpt2/tokref.tsv");
+		l := r->ReadLine();
+		while(l <> Nil) {
+			rows->AddBack(l);
+			l := r->ReadLine();
+		};
+		r->Close();
+
+		fake := FakeRows(dir);
+		t := System.Time.Timer->New();
+		t->Start();
+		bad := 0;
+		texts := 0;
+		bad_text := 0;
+		bad_decode := 0;
+		each(i : rows->Size()) {
+			parts := rows->Get(i)->Split("\t");
+			want := parts[1];
+			if(parts[0]->Equals("P")) {
+				got := Join(Ids(tok, fake->Get(i)->Prompt()));
+				if(<>got->Equals(want)) {
+					bad += 1;
+				};
+			}
+			else {
+				texts += 1;
+				k := i - 950;
+				src := Text(fake, dir, k);
+				ids := Ids(tok, src);
+				if(<>Join(ids)->Equals(want)) {
+					bad_text += 1;
+				}
+				else {
+					back := tok->Decode(ids)->ReplaceAll("\n", "\\n");
+					if(<>back->Equals(parts[2])) {
+						bad_decode += 1;
+					};
+				};
+			};
+		};
+		t->End();
+		"tokenizer: {$bad} of 950 prompts differ; {$bad_text} of {$texts} article encodings differ; {$bad_decode} decodings differ ({$t->GetElapsedTime()} s)"->PrintLine();
+	}
+
+	# the k-th article text of the reference list: the first 40 fake rows, then the first 10 real rows
+	function : Text(fake : Vector<Row>, dir : String, k : Int) ~ String {
+		if(k < 40) {
+			return fake->Get(k)->Body();
+		};
+		real := RealRows(dir);
+		return real->Get(k - 40)->Body();
+	}
+
+	function : Join(ids : Int[]) ~ String {
+		s := String->New();
+		each(i : ids) {
+			if(i > 0) {
+				s->Append(' ');
+			};
+			s->Append(ids[i]->ToString());
+		};
+		return s;
+	}
+
+	function : Unescape(s : String) ~ String {
+		out := String->New();
+		n := s->Size();
+		i := 0;
+		while(i < n) {
+			c := s->Get(i);
+			if(c = '\\' & i + 1 < n) {
+				d := s->Get(i + 1);
+				if(d = 'n') {
+					out->Append('\n');
+				}
+				else if(d = 't') {
+					out->Append('\t');
+				}
+				else if(d = 'r') {
+					out->Append('\r');
+				}
+				else {
+					out->Append(d);
+				};
+				i += 2;
+			}
+			else {
+				out->Append(c);
+				i += 1;
+			};
+		};
+		return out;
+	}
+
+	# rows of news6full.tsv with a label: each [category, prompt, text], unescaped
+	function : Rows(dir : String, lab : String) ~ Vector<Row> {
+		rows := Vector->New()<Row>;
+		r := FileReader->New("{$dir}/news6full.tsv");
+		l := r->ReadLine();
+		while(l <> Nil) {
+			p := l->Split("\t");
+			if(p[0]->Equals(lab)) {
+				rows->AddBack(Row->New(p[1], Unescape(p[2]), Unescape(p[3])));
+			};
+			l := r->ReadLine();
+		};
+		r->Close();
+		return rows;
+	}
+
+	function : FakeRows(dir : String) ~ Vector<Row> {
+		return Rows(dir, "1");
+	}
+
+	function : RealRows(dir : String) ~ Vector<Row> {
+		return Rows(dir, "0");
+	}
+
+	# ------------------------------------------------------------- forward
+	function : LogitsTest(dir : String, session : Session) ~ Nil {
+		ids := [521, 544, 290, 374, 31269, 287, 2568, 6130, 773, 544, 290, 374, 31269, 389, 284, 670,
+			50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 50256, 31373];
+		mask := Int->New[32];
+		each(i : 16) {
+			mask[i] := 1;
+		};
+		mask[31] := 1;
+		inputs := Vector->New()<Tensor>;
+		inputs->AddBack(Tensor->New("input_ids", [2, 16], ids));
+		inputs->AddBack(Tensor->New("attention_mask", [2, 16], mask));
+		out := session->Run(inputs, ["logits"]);
+		if(out = Nil | out->IsEmpty()) {
+			"run failed: {$EndPoint->GetLastError()}"->PrintLine();
+			return;
+		};
+		v := out->Get(0)->GetFloats();
+		"logits shape {$out->Get(0)->GetShape()->Size()} dims, {$v->Size()} values"->PrintLine();
+		ref := Vector->New()<String>;
+		r := FileReader->New("{$dir}/gpt2/ref_logits.csv");
+		l := r->ReadLine();
+		while(l <> Nil) {
+			ref->AddBack(l);
+			l := r->ReadLine();
+		};
+		worst := 0.0;
+		each(row : 2) {
+			p := ref->Get(row)->Split(",");
+			each(j : p->Size()) {
+				d := Float->Abs(v[row * 50257 + j] - p[j]->ToFloat());
+				if(d > worst) {
+					worst := d;
+				};
+			};
+		};
+		"max abs logit difference vs PyTorch fp16: {$worst}"->PrintLine();
+	}
+
+	# --------------------------------------------------------------- sampling
+	# one token from a row of logits: temperature, then nucleus (top-p) sampling.
+	# p and cand are scratch arrays of vocabulary size.
+	function : Sample(v : Float[], off : Int, temp : Float, top_p : Float, rand : Random, p : Float[], cand : Int[]) ~ Int {
+		n := 50257;
+		best := v[off];
+		each(i : n) {
+			if(v[off + i] > best) {
+				best := v[off + i];
+			};
+		};
+		z := 0.0;
+		nc := 0;
+		each(i : n) {
+			e := Float->Exp((v[off + i] - best) / temp);
+			p[i] := e;
+			z += e;
+			# a token under 1e-7 of the best one's weight can never be inside the nucleus
+			if(e >= 0.0000001) {
+				cand[nc] := i;
+				nc += 1;
+			};
+		};
+		target := top_p * z;
+
+		# the largest cut-off t with (sum of the p[i] >= t) >= target: the smallest set with mass top_p
+		lo := 0.0;
+		hi := 1.0;
+		each(it : 36) {
+			mid := (lo + hi) / 2.0;
+			s := 0.0;
+			each(c : nc) {
+				e := p[cand[c]];
+				if(e >= mid) {
+					s += e;
+				};
+			};
+			if(s >= target) {
+				lo := mid;
+			}
+			else {
+				hi := mid;
+			};
+		};
+
+		s := 0.0;
+		each(c : nc) {
+			e := p[cand[c]];
+			if(e >= lo) {
+				s += e;
+			};
+		};
+		u := rand->NextReal() * s;
+		acc := 0.0;
+		pick := cand[0];
+		each(c : nc) {
+			e := p[cand[c]];
+			if(e >= lo) {
+				acc += e;
+				pick := cand[c];
+				if(acc >= u) {
+					return pick;
+				};
+			};
+		};
+		return pick;
+	}
+
+	function : Env_Batch() ~ Int {
+		return @batch;
+	}
+
+	function : Generate(dir : String, session : Session, tok : BpeTokenizer, first : Int, count : Int, temp : Float, out_path : String) ~ Nil {
+		fake := FakeRows(dir);
+		batch_size := 25;
+		if(Env_Batch() > 0) {
+			batch_size := Env_Batch();
+		};
+		rand := Random->New(42 + first);
+		p := Float->New[50257];
+		cand := Int->New[50257];
+		writer := FileWriter->New(out_path);
+		total := System.Time.Timer->New();
+		total->Start();
+		done := 0;
+		while(done < count) {
+			b := batch_size;
+			if(done + b > count) {
+				b := count - done;
+			};
+			prompts := Vector->New()<IntArr>;
+			longest := 0;
+			each(k : b) {
+				ids := Ids(tok, fake->Get(first + done + k)->Prompt());
+				prompts->AddBack(IntArr->New(ids));
+				if(ids->Size() > longest) {
+					longest := ids->Size();
+				};
+			};
+
+			new_tokens := 340;
+			width := longest + new_tokens;
+			seq := Int->New[b * width];
+			mask := Int->New[b * width];
+			finished := Bool->New[b];
+			each(k : b) {
+				ids := prompts->Get(k)->Get();
+				pad := longest - ids->Size();
+				each(j : pad) {
+					seq[k * width + j] := 50256;
+				};
+				each(j : ids->Size()) {
+					seq[k * width + pad + j] := ids[j];
+					mask[k * width + pad + j] := 1;
+				};
+			};
+
+			step_t := System.Time.Timer->New();
+			step_t->Start();
+			step := 0;
+			stop := false;
+			while(step < new_tokens & <>stop) {
+				len := longest + step;
+				ids := Int->New[b * len];
+				mk := Int->New[b * len];
+				each(k : b) {
+					each(j : len) {
+						ids[k * len + j] := seq[k * width + j];
+						mk[k * len + j] := mask[k * width + j];
+					};
+				};
+				inputs := Vector->New()<Tensor>;
+				inputs->AddBack(Tensor->New("input_ids", [b, len], ids));
+				inputs->AddBack(Tensor->New("attention_mask", [b, len], mk));
+				outs := session->Run(inputs, ["logits"]);
+				if(outs = Nil | outs->IsEmpty()) {
+					"generation failed at step {$step}: {$EndPoint->GetLastError()}"->PrintLine();
+					return;
+				};
+				v := outs->Get(0)->GetFloats();
+				each(k : b) {
+					next := 50256;
+					if(<>finished[k]) {
+						next := Sample(v, k * 50257, temp, 0.9, rand, p, cand);
+						if(next = 50256) {
+							finished[k] := true;
+						};
+					};
+					seq[k * width + len] := next;
+					mask[k * width + len] := 1;
+				};
+				all_done := true;
+				each(k : b) {
+					if(<>finished[k]) {
+						all_done := false;
+					};
+				};
+				if(all_done) {
+					stop := true;
+				};
+				step += 1;
+			};
+			step_t->End();
+
+			each(k : b) {
+				toks := Vector->New()<IntRef>;
+				each(j : width) {
+					if(mask[k * width + j] = 1) {
+						toks->AddBack(IntRef->New(seq[k * width + j]));
+					};
+				};
+				arr := Int->New[toks->Size()];
+				each(j : arr) {
+					arr[j] := toks->Get(j)->Get();
+				};
+				text := Clip(tok->Decode(arr), 250);
+				row := fake->Get(first + done + k);
+				writer->WriteString("1\t{$row->Category()}\t{$Escape(row->Prompt())}\t{$Escape(text)}\n");
+			};
+			done += b;
+			"batch of {$b} done: {$step_t->GetElapsedTime()} s ({$(step_t->GetElapsedTime() / b->As(Float))} s/article); {$done} of {$count}"->PrintLine();
+		};
+		writer->Close();
+		total->End();
+		"generated {$count} articles in {$total->GetElapsedTime()} s ({$(total->GetElapsedTime() / count->As(Float))} s/article), temperature {$temp}"->PrintLine();
+	}
+
+	# the first n whitespace-separated words, joined by single spaces
+	function : Clip(text : String, n : Int) ~ String {
+		out := String->New();
+		count := 0;
+		i := 0;
+		size := text->Size();
+		while(i < size & count < n) {
+			while(i < size & IsSpace(text->Get(i))) {
+				i += 1;
+			};
+			start := i;
+			while(i < size & <>IsSpace(text->Get(i))) {
+				i += 1;
+			};
+			if(i > start) {
+				if(count > 0) {
+					out->Append(' ');
+				};
+				out->Append(text->SubString(start, i - start));
+				count += 1;
+			};
+		};
+		return out;
+	}
+
+	function : IsSpace(c : Char) ~ Bool {
+		v := c->As(Int);
+		return v = 32 | (v >= 9 & v <= 13) | (v >= 28 & v <= 31) | v = 133 | v = 160;
+	}
+
+	function : Escape(s : String) ~ String {
+		out := String->New();
+		each(i : s->Size()) {
+			c := s->Get(i);
+			if(c = '\\') {
+				out->Append("\\\\");
+			}
+			else if(c = '\n') {
+				out->Append("\\n");
+			}
+			else if(c = '\t') {
+				out->Append("\\t");
+			}
+			else if(c = '\r') {
+				out->Append("\\r");
+			}
+			else {
+				out->Append(c);
+			};
+		};
+		return out;
+	}
+}
+
+class Row {
+	@category : String;
+	@prompt : String;
+	@body : String;
+
+	New(category : String, prompt : String, body : String) {
+		@category := category;
+		@prompt := prompt;
+		@body := body;
+	}
+
+	method : public : Category() ~ String {
+		return @category;
+	}
+
+	method : public : Prompt() ~ String {
+		return @prompt;
+	}
+
+	method : public : Body() ~ String {
+		return @body;
+	}
+}
+
+class IntArr {
+	@values : Int[];
+
+	New(values : Int[]) {
+		@values := values;
+	}
+
+	method : public : Get() ~ Int[] {
+		return @values;
+	}
+}

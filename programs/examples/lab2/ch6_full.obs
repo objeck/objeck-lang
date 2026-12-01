@@ -1,0 +1,707 @@
+#~
+Lab 2, Chapter 6 end to end in Objeck, from the raw articles: handcrafted features, the four classifiers,
+TF-IDF + MLP and BERT + MLP (baseline), Experiment 2 (feature ablation) and Experiment 4 (TF-IDF n-grams), on
+the sparse matrix, native TF-IDF and L-BFGS code, with the exact 1425/475 split of ch6.py.
+
+Data directory (default C:/Users/objec/lab2_local/ch6):
+  news6full.tsv  label TAB category TAB prompt TAB text (backslash, newline, tab, CR escaped); a 3rd argument names another file
+  split6.csv     row index, 1 for a test row (scikit-learn's split)
+  stop6.txt      the NLTK English stopword list (the function words)
+  bert/model.onnx, bert/vocab.txt   bert-base-uncased exported with its last hidden layers
+
+  obc -src ch6_full.obs -lib ml,nlp,nlp_onnx,onnx,models,opencv,cipher,json,gen_collect,csv -dest ch6_full.obe
+  obr ch6_full.obe <dir> full [data file]
+
+Stages: full (everything), base, exp2, exp4, bert, detect <data file> <generated file>... (how many of each
+file's articles the classifiers trained on the training split call GPT-2 generated).
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.ML;
+use System.NLP;
+use System.NLP.Onnx;
+use API.Onnx;
+
+class Ch6Full {
+	@texts : static : String[];
+	@labels : static : Bool[];
+	@is_test : static : Bool[];
+	@func : static : Hash<String, BoolRef>;
+	@punct : static : String;
+	@tr : static : Int[];
+	@te : static : Int[];
+	@F : static : Float[,];
+	@text_lr : static : Float;
+	@text_iters : static : Int;
+	@text_configs : static : Int;
+	@mlp_epochs : static : Int;
+	@text_tol : static : Float;
+	@data_file : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		dir := "C:/Users/objec/lab2_local/ch6";
+		stage := "all";
+		if(args->Size() > 0) {
+			dir := args[0];
+		};
+		if(args->Size() > 1) {
+			stage := args[1];
+		};
+
+		data := "news6full.tsv";
+		if(args->Size() > 2) {
+			data := args[2];
+		};
+		@data_file := data;
+
+		timer := System.Time.Timer->New();
+		timer->Start();
+		Load(dir);
+		timer->End();
+		"load_s={$timer->GetElapsedTime()} n={$@texts->Size()} train={$@tr->Size()} test={$@te->Size()}"->PrintLine();
+
+		timer->Start();
+		Features(dir);
+		timer->End();
+		"feature_extraction_s={$timer->GetElapsedTime()} ({$(timer->GetElapsedTime() * 1000.0 / @texts->Size()->As(Float))} ms/article)"->PrintLine();
+
+		total := System.Time.Timer->New();
+		total->Start();
+		if(stage->Equals("base") | stage->Equals("full")) {
+			Baseline();
+		};
+		if(stage->Equals("bert") | stage->Equals("full")) {
+			BertBaseline(dir);
+		};
+		if(stage->Equals("exp2") | stage->Equals("full")) {
+			Exp2();
+		};
+		if(stage->Equals("exp4") | stage->Equals("full")) {
+			Exp4Full();
+		};
+		if(stage->Equals("detect")) {
+			Detect(dir, args);
+		};
+		total->End();
+		"TOTAL stage time {$total->GetElapsedTime()} s"->PrintLine();
+	}
+
+	# ---------------------------------------------------------------- data
+	function : Unescape(s : String) ~ String {
+		out := String->New();
+		n := s->Size();
+		i := 0;
+		while(i < n) {
+			c := s->Get(i);
+			if(c = '\\' & i + 1 < n) {
+				d := s->Get(i + 1);
+				if(d = 'n') {
+					out->Append('\n');
+				}
+				else if(d = 't') {
+					out->Append('\t');
+				}
+				else if(d = 'r') {
+					out->Append('\r');
+				}
+				else {
+					out->Append(d);
+				};
+				i += 2;
+			}
+			else {
+				out->Append(c);
+				i += 1;
+			};
+		};
+		return out;
+	}
+
+	function : Load(dir : String) ~ Nil {
+		texts := Vector->New()<String>;
+		labels := Vector->New()<BoolRef>;
+		reader := FileReader->New("{$dir}/{$@data_file}");
+		line := reader->ReadLine();
+		while(line <> Nil) {
+			p := line->Split("	");
+			labels->AddBack(BoolRef->New(p[0]->ToInt() = 1));
+			texts->AddBack(Unescape(p[3]));
+			line := reader->ReadLine();
+		};
+		reader->Close();
+
+		n := texts->Size();
+		@texts := texts->ToArray();
+		@labels := Bool->New[n];
+		each(i : n) {
+			@labels[i] := labels->Get(i)->Get();
+		};
+
+		@is_test := Bool->New[n];
+		reader := FileReader->New("{$dir}/split6.csv");
+		line := reader->ReadLine();
+		trv := IntVector->New();
+		tev := IntVector->New();
+		while(line <> Nil) {
+			comma := line->Find(',');
+			idx := line->SubString(comma)->ToInt();
+			if(line->SubString(comma + 1, line->Size() - comma - 1)->ToInt() = 1) {
+				tev->AddBack(idx);
+				@is_test[idx] := true;
+			}
+			else {
+				trv->AddBack(idx);
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		@tr := trv->ToArray();
+		@te := tev->ToArray();
+
+		@func := Hash->New()<String, BoolRef>;
+		reader := FileReader->New("{$dir}/stop6.txt");
+		line := reader->ReadLine();
+		while(line <> Nil) {
+			if(line->Size() > 0) {
+				@func->Insert(line, BoolRef->New(true));
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+
+		@punct := "!\"#\$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+	}
+
+	# ------------------------------------------------- handcrafted features
+	# Python str.split(): runs of whitespace separate words
+	function : Words(t : String) ~ String[] {
+		words := Vector->New()<String>;
+		n := t->Size();
+		i := 0;
+		while(i < n) {
+			while(i < n & IsSpace(t->Get(i))) {
+				i += 1;
+			};
+			start := i;
+			while(i < n & <>IsSpace(t->Get(i))) {
+				i += 1;
+			};
+			if(i > start) {
+				words->AddBack(t->SubString(start, i - start));
+			};
+		};
+		return words->ToArray();
+	}
+
+	function : IsSpace(c : Char) ~ Bool {
+		v := c->As(Int);
+		return v = 32 | (v >= 9 & v <= 13) | (v >= 28 & v <= 31) | v = 133 | v = 160;
+	}
+
+	function : IsPunct(c : Char) ~ Bool {
+		return @punct->Find(c) >= 0;
+	}
+
+	function : Strip(w : String) ~ String {
+		s := 0;
+		e := w->Size();
+		while(s < e & IsPunct(w->Get(s))) {
+			s += 1;
+		};
+		while(e > s & IsPunct(w->Get(e - 1))) {
+			e -= 1;
+		};
+		return w->SubString(s, e - s);
+	}
+
+	# function-word rate: share of whitespace words (lowercased, punctuation stripped) in the stopword list
+	function : FuncRate(t : String) ~ Float {
+		w := Words(t->ToLower());
+		hits := 0;
+		each(x in w) {
+			if(@func->Has(Strip(x))) {
+				hits += 1;
+			};
+		};
+		d := w->Size();
+		if(d < 1) {
+			d := 1;
+		};
+		return hits->As(Float) / d->As(Float);
+	}
+
+	# punctuation characters per word
+	function : PuncRate(t : String) ~ Float {
+		c := 0;
+		each(i : t->Size()) {
+			if(IsPunct(t->Get(i))) {
+				c += 1;
+			};
+		};
+		d := Words(t)->Size();
+		if(d < 1) {
+			d := 1;
+		};
+		return c->As(Float) / d->As(Float);
+	}
+
+	# Automated Readability Index: 4.71 * chars/word + 0.5 * words/sentence - 21.43
+	function : Ari(t : String) ~ Float {
+		w := Words(t);
+		s := 0;
+		each(i : t->Size()) {
+			c := t->Get(i);
+			if(c = '.' | c = '!' | c = '?') {
+				s += 1;
+			};
+		};
+		if(s < 1) {
+			s := 1;
+		};
+		ch := 0;
+		each(x in w) {
+			ch += x->Size();
+		};
+		n := w->Size();
+		d := n;
+		if(d < 1) {
+			d := 1;
+		};
+		return 4.71 * ch->As(Float) / d->As(Float) + 0.5 * n->As(Float) / s->As(Float) - 21.43;
+	}
+
+	# a feature as an integer count of 1e-12 units (Float printing keeps only 6 decimals)
+	function : Micro(x : Float) ~ Int {
+		return (x * 1000000000000.0)->Round();
+	}
+
+	function : Features(dir : String) ~ Nil {
+		n := @texts->Size();
+		@F := Float->New[n, 3];
+		each(i : n) {
+			@F[i, 0] := FuncRate(@texts[i]);
+			@F[i, 1] := PuncRate(@texts[i]);
+			@F[i, 2] := Ari(@texts[i]);
+		};
+
+		out := FileWriter->New("{$dir}/features_objeck.csv");
+		each(i : n) {
+			out->WriteString("{$Micro(@F[i, 0])},{$Micro(@F[i, 1])},{$Micro(@F[i, 2])}\n");
+		};
+		out->Close();
+
+		names := ["function_words", "punctuation", "ARI"];
+		each(k : 3) {
+			sr := 0.0;
+			sf := 0.0;
+			nr := 0;
+			nf := 0;
+			each(i : n) {
+				if(@labels[i]) {
+					sf += @F[i, k];
+					nf += 1;
+				}
+				else {
+					sr += @F[i, k];
+					nr += 1;
+				};
+			};
+			"feature_mean {$names[k]}: real={$(sr / nr->As(Float))} fake={$(sf / nf->As(Float))}"->PrintLine();
+		};
+	}
+
+	# ------------------------------------------------------------ helpers
+	function : Rows(src : Float[,], idx : Int[], cols : Int[]) ~ Float[,] {
+		out := Float->New[idx->Size(), cols->Size()];
+		each(r : idx) {
+			each(c : cols) {
+				out[r, c] := src[idx[r], cols[c]];
+			};
+		};
+		return out;
+	}
+
+	function : Lab(idx : Int[]) ~ Bool[] {
+		out := Bool->New[idx->Size()];
+		each(i : idx) {
+			out[i] := @labels[idx[i]];
+		};
+		return out;
+	}
+
+	function : Targets(y : Bool[]) ~ Float[,] {
+		out := Float->New[y->Size(), 1];
+		each(i : y) {
+			out[i, 0] := y[i] ? 1.0 : 0.0;
+		};
+		return out;
+	}
+
+	function : Threshold(p : Float[,]) ~ Bool[] {
+		out := Bool->New[p->Size()[0]];
+		each(i : out) {
+			out[i] := p[i, 0] >= 0.5;
+		};
+		return out;
+	}
+
+	function : Fmt(x : Float) ~ String {
+		return ((x * 10000.0)->Round()->As(Float) / 10000.0)->ToString();
+	}
+
+	function : Row(name : String, pred : Bool[], truth : Bool[], train_s : Float, infer_ms : Float) ~ Nil {
+		"RESULT {$name} | acc={$Fmt(Metrics->Accuracy(pred, truth))} prec={$Fmt(Metrics->Precision(pred, truth))} rec={$Fmt(Metrics->Recall(pred, truth))} f1={$Fmt(Metrics->F1Score(pred, truth))} | train_s={$train_s} infer_ms_per_doc={$infer_ms}"->PrintLine();
+	}
+
+	function : MeanOf(v : Float[]) ~ Float {
+		s := 0.0;
+		each(x in v) {
+			s += x;
+		};
+		return s / v->Size()->As(Float);
+	}
+
+	function : SdOf(v : Float[]) ~ Float {
+		m := MeanOf(v);
+		s := 0.0;
+		each(x in v) {
+			s += (x - m) * (x - m);
+		};
+		return Float->Sqrt(s / v->Size()->As(Float));
+	}
+
+	# ---- model runners. Each returns [accuracy, f1, train_s, infer_ms_per_doc, precision, recall]
+	function : RunLogReg(A : Float[,], B : Float[,], ytr : Bool[], yte : Bool[], name : String, report : Bool, scale : Bool, lr : Float, iters : Int) ~ Float[] {
+		Az := A;
+		Bz := B;
+		if(scale) {
+			scaler := FeatureScaler->New();
+			scaler->Fit(A);
+			Az := scaler->Transform(A);
+			Bz := scaler->Transform(B);
+		};
+		n := A->Size()[0];
+		# scikit-learn C=1 minimises 0.5|w|^2 + C*sum(loss); per-row that is mean loss + (1/n)/2 |w|^2
+		model := LogisticRegression->New(lr, iters, 1.0 / n->As(Float));
+		t := System.Time.Timer->New();
+		t->Start();
+		model->Fit(Az, ytr);
+		t->End();
+		train_s := t->GetElapsedTime();
+		"  logreg final loss={$model->GetLoss()} bias={$model->GetBias()}"->PrintLine();
+		t->Start();
+		pred := model->PredictClass(Bz);
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		if(report) {
+			Row(name, pred, yte, train_s, infer_ms);
+		};
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte)];
+	}
+
+	function : RunMlp(A : Float[,], B : Float[,], ytr : Bool[], yte : Bool[], hidden : Int[], epochs : Int, seed : Int, scale : Bool, name : String, report : Bool) ~ Float[] {
+		Az := A;
+		Bz := B;
+		if(scale) {
+			scaler := FeatureScaler->New();
+			scaler->Fit(A);
+			Az := scaler->Transform(A);
+			Bz := scaler->Transform(B);
+		};
+		sizes := Int->New[hidden->Size() + 2];
+		sizes[0] := A->Size()[1];
+		each(i : hidden) {
+			sizes[i + 1] := hidden[i];
+		};
+		sizes[sizes->Size() - 1] := 1;
+		net := DenseNetwork->New(sizes, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, seed);
+		net->SetBatchSize(200);
+		net->SetCrossEntropy(true);
+		t := System.Time.Timer->New();
+		t->Start();
+		net->Fit(Az, Targets(ytr), epochs);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := Threshold(net->Predict(Bz));
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		if(report) {
+			Row(name, pred, yte, train_s, infer_ms);
+		};
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte)];
+	}
+
+	# ------------------------------------------------------------ baseline
+	function : Baseline() ~ Nil {
+		"=== BASELINE: 3 handcrafted features ==="->PrintLine();
+		cols := [0, 1, 2];
+		A := Rows(@F, @tr, cols);
+		B := Rows(@F, @te, cols);
+		ytr := Lab(@tr);
+		yte := Lab(@te);
+
+		RunLogReg(A, B, ytr, yte, "handcrafted / Logistic regression", true, true, 1.0, 4000);
+
+		rf := RandomForestClassifier->New(100, -1, 1, 123);
+		t := System.Time.Timer->New();
+		t->Start();
+		rf->Fit(A, ytr);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := rf->Predict(B);
+		t->End();
+		Row("handcrafted / Random forest", pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float));
+
+		RunMlp(A, B, ytr, yte, [50, 25, 10], 300, 123, true, "handcrafted / MLP (50,25,10)", true);
+
+		scaler := FeatureScaler->New();
+		scaler->Fit(A);
+		svm := KernelSVM->New(SvmKernel->LINEAR, 1.0);
+		t->Start();
+		svm->Fit(scaler->Transform(A), ytr);
+		t->End();
+		train_s := t->GetElapsedTime();
+		Bz := scaler->Transform(B);
+		t->Start();
+		pred := svm->PredictClass(Bz);
+		t->End();
+		Row("handcrafted / Linear SVM", pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float));
+
+		# TF-IDF (default TfidfVectorizer: unigrams, no min_df, raw tf) + MLP (300,200,100), 100 epochs
+		docs_tr := Docs(@tr);
+		docs_te := Docs(@te);
+		tf := TF_IDF->New(sk_tokens : true);
+		t->Start();
+		pa := tf->FitTransformCsr(docs_tr);
+		pb := tf->TransformCsr(docs_te);
+		t->End();
+		"TFIDF baseline vocab={$tf->GetVocabularySize()} vectorize_s={$t->GetElapsedTime()}"->PrintLine();
+		SA := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
+		SB := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+		m := RunMlpSparse(SA, SB, ytr, yte, [300, 200, 100], 100, 123);
+		"RESULT TF-IDF / MLP (300,200,100) | acc={$Fmt(m[0])} prec={$Fmt(m[4])} rec={$Fmt(m[5])} f1={$Fmt(m[1])} | train_s={$m[2]} infer_ms_per_doc={$m[3]}"->PrintLine();
+		SA->Close();
+		SB->Close();
+	}
+
+	function : Docs(idx : Int[]) ~ String[] {
+		d := String->New[idx->Size()];
+		each(i : idx) {
+			d[i] := @texts[idx[i]];
+		};
+		return d;
+	}
+
+	# BERT bert-base-uncased (ONNX, DirectML), last layer, mean pooled over 256 tokens, MLP (1000,700,500,200)
+	function : BertBaseline(dir : String) ~ Nil {
+		"=== BASELINE: BERT last layer + MLP ==="->PrintLine();
+		cfg := Map->New()<String, String>;
+		cfg->Insert("ep", "dml");
+		emb := BertEmbedder->New("{$dir}/bert/model.onnx", WordPieceTokenizer->New("{$dir}/bert/vocab.txt"), 256, cfg);
+		if(<>emb->IsOpen()) {
+			"BERT FAILED: {$emb->GetError()}"->PrintLine();
+			return;
+		};
+		emb->SetPooling(BertEmbedder->Pooling->MEAN);
+		t := System.Time.Timer->New();
+		t->Start();
+		X := emb->Embed(@texts);
+		t->End();
+		if(X = Nil) {
+			"BERT embed failed: {$emb->GetError()}"->PrintLine();
+			return;
+		};
+		embed_s := t->GetElapsedTime();
+		cols := [0];
+		xd := X->Size();
+		cols := Int->New[xd[1]];
+		each(i : cols) {
+			cols[i] := i;
+		};
+		A := Rows(X, @tr, cols);
+		B := Rows(X, @te, cols);
+		r := RunMlp(A, B, Lab(@tr), Lab(@te), [1000, 700, 500, 200], 100, 123, false, "BERT", false);
+		"RESULT BERT last layer / MLP (1000,700,500,200) | acc={$Fmt(r[0])} prec={$Fmt(r[4])} rec={$Fmt(r[5])} f1={$Fmt(r[1])} | train_s={$r[2]} infer_ms_per_doc={$r[3]} feature_extract_s={$embed_s}"->PrintLine();
+	}
+
+	# --------------------------------------------------- Experiment 4
+	function : Exp4Full() ~ Nil {
+		"=== EXP4: TF-IDF n-grams (min_df 2, sublinear tf), MLP (300,200,100) 3 seeds + logistic regression ==="->PrintLine();
+		docs_tr := Docs(@tr);
+		docs_te := Docs(@te);
+		ytr := Lab(@tr);
+		yte := Lab(@te);
+		names := ["unigram", "uni+bigram", "uni+trigram"];
+		each(c : 3) {
+			tf := TF_IDF->New(min_n : 1, max_n : c + 1, min_df : 2, sublinear_tf : true, sk_tokens : true);
+			t := System.Time.Timer->New();
+			t->Start();
+			pa := tf->FitTransformCsr(docs_tr);
+			pb := tf->TransformCsr(docs_te);
+			t->End();
+			A := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
+			B := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+			accs := Float->New[3];
+			f1s := Float->New[3];
+			last := Float->New[6];
+			each(seed : 3) {
+				last := RunMlpSparse(A, B, ytr, yte, [300, 200, 100], 100, 200 + seed);
+				accs[seed] := last[0];
+				f1s[seed] := last[1];
+			};
+			lr := RunLogRegSparse(A, B, ytr, yte, 200, false);
+			"EXP4 {$names[c]} | vocab={$tf->GetVocabularySize()} vectorize_s={$t->GetElapsedTime()} | mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))} f1={$Fmt(MeanOf(f1s))} prec={$Fmt(last[4])} rec={$Fmt(last[5])} train_s={$last[2]} infer_ms={$last[3]} | logreg acc={$Fmt(lr[0])} f1={$Fmt(lr[1])} train_s={$lr[2]} iters={$lr[6]}"->PrintLine();
+			A->Close();
+			B->Close();
+		};
+	}
+
+	# --------------------------------------------------- Experiment 2
+	function : Exp2() ~ Nil {
+		"=== EXP2: feature ablation ==="->PrintLine();
+		names := ["function_words", "punctuation", "ARI"];
+		subsets := [[0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]];
+		ytr := Lab(@tr);
+		yte := Lab(@te);
+		each(s : subsets) {
+			sub := subsets[s];
+			key := "";
+			each(i : sub) {
+				if(i > 0) {
+					key += " + ";
+				};
+				key += names[sub[i]];
+			};
+			A := Rows(@F, @tr, sub);
+			B := Rows(@F, @te, sub);
+			lr := RunLogReg(A, B, ytr, yte, key, false, true, 1.0, 4000);
+			accs := Float->New[5];
+			f1s := Float->New[5];
+			last := Float->New[6];
+			each(seed : 5) {
+				last := RunMlp(A, B, ytr, yte, [50, 25, 10], 300, 100 + seed, true, key, false);
+				accs[seed] := last[0];
+				f1s[seed] := last[1];
+			};
+			"EXP2 {$key} | logreg acc={$Fmt(lr[0])} f1={$Fmt(lr[1])} prec={$Fmt(lr[4])} rec={$Fmt(lr[5])} train_s={$lr[2]} infer_ms={$lr[3]} | mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))} f1={$Fmt(MeanOf(f1s))} prec={$Fmt(last[4])} rec={$Fmt(last[5])} train_s={$last[2]} infer_ms={$last[3]}"->PrintLine();
+		};
+	}
+
+	# scikit-learn C=1 is l2 = 1 / rows; L-BFGS, so the iteration count is only a ceiling
+	function : RunLogRegSparse(A : SparseMatrix, B : SparseMatrix, ytr : Bool[], yte : Bool[], iters : Int, gd : Bool) ~ Float[] {
+		n := A->Rows();
+		model := LogisticRegression->New(0.1, iters, 1.0 / n->As(Float));
+		model->SetTolerance(0.000001);
+		t := System.Time.Timer->New();
+		t->Start();
+		model->Fit(A, ytr);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := model->PredictClass(B);
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte), model->GetIterations()->As(Float)];
+	}
+
+	function : RunMlpSparse(A : SparseMatrix, B : SparseMatrix, ytr : Bool[], yte : Bool[], hidden : Int[], epochs : Int, seed : Int) ~ Float[] {
+		sizes := Int->New[hidden->Size() + 2];
+		sizes[0] := A->Cols();
+		each(i : hidden) {
+			sizes[i + 1] := hidden[i];
+		};
+		sizes[sizes->Size() - 1] := 1;
+		net := DenseNetwork->New(sizes, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, seed);
+		net->SetBatchSize(200);
+		net->SetCrossEntropy(true);
+		t := System.Time.Timer->New();
+		t->Start();
+		net->Fit(A, Targets(ytr), epochs);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := Threshold(net->Predict(B));
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte)];
+	}
+
+	# classifiers trained on the training rows; the share of each generated file's articles they call fake
+	function : Detect(dir : String, args : String[]) ~ Nil {
+		"=== DETECT: handcrafted logistic regression and TF-IDF(1,2) logistic regression ==="->PrintLine();
+		cols := [0, 1, 2];
+		A := Rows(@F, @tr, cols);
+		ytr := Lab(@tr);
+		scaler := FeatureScaler->New();
+		scaler->Fit(A);
+		hand := LogisticRegression->New(1.0, 4000, 1.0 / @tr->Size()->As(Float));
+		hand->Fit(scaler->Transform(A), ytr);
+
+		tf := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2, sublinear_tf : true, sk_tokens : true);
+		pa := tf->FitTransformCsr(Docs(@tr));
+		SA := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
+		text := LogisticRegression->New(0.1, 200, 1.0 / @tr->Size()->As(Float));
+		text->Fit(SA, ytr);
+
+		# reference: the Python-generated articles of the test split
+		fake_te := IntVector->New();
+		each(i : @te) {
+			if(@labels[@te[i]]) {
+				fake_te->AddBack(@te[i]);
+			};
+		};
+		Report("Python-generated test articles ({$fake_te->Size()})", Texts(fake_te->ToArray()), scaler, hand, tf, text);
+
+		for(a := 3; a < args->Size(); a += 1;) {
+			texts := Vector->New()<String>;
+			reader := FileReader->New("{$dir}/{$args[a]}");
+			line := reader->ReadLine();
+			while(line <> Nil) {
+				p := line->Split("	");
+				texts->AddBack(Unescape(p[3]));
+				line := reader->ReadLine();
+			};
+			reader->Close();
+			Report("{$args[a]} ({$texts->Size()})", texts->ToArray(), scaler, hand, tf, text);
+		};
+		SA->Close();
+	}
+
+	function : Texts(idx : Int[]) ~ String[] {
+		d := String->New[idx->Size()];
+		each(i : idx) {
+			d[i] := @texts[idx[i]];
+		};
+		return d;
+	}
+
+	function : Report(name : String, docs : String[], scaler : FeatureScaler, hand : LogisticRegression, tf : TF_IDF, text : LogisticRegression) ~ Nil {
+		n := docs->Size();
+		X := Float->New[n, 3];
+		words := 0;
+		each(i : n) {
+			X[i, 0] := FuncRate(docs[i]);
+			X[i, 1] := PuncRate(docs[i]);
+			X[i, 2] := Ari(docs[i]);
+			words += Words(docs[i])->Size();
+		};
+		hp := hand->PredictClass(scaler->Transform(X));
+		pb := tf->TransformCsr(docs);
+		SB := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+		tp := text->PredictClass(SB);
+		SB->Close();
+		h := 0;
+		t := 0;
+		each(i : n) {
+			if(hp[i]) {
+				h += 1;
+			};
+			if(tp[i]) {
+				t += 1;
+			};
+		};
+		"DETECT {$name}: mean words {$(words->As(Float) / n->As(Float))}, handcrafted logreg calls {$Fmt(h->As(Float) / n->As(Float))} fake, TF-IDF logreg calls {$Fmt(t->As(Float) / n->As(Float))} fake"->PrintLine();
+	}
+}
