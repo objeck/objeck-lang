@@ -25,7 +25,7 @@ Evidence is in [TESTING.md](TESTING.md).
 
 ## Performance
 
-- `bench_tco` measured +36% and `fasta` +2 to 3% against 11.3 in one run. Unconfirmed: `bench_tco` runs about 0.11 s, so startup may account for much of it. Measure both with the 11.3 and 11.4 release toolchains (20 runs each, startup separated), then bisect if it holds.
+- `bench_tco` +36% (11.4 versus 11.3) did NOT reproduce: built from source with identical toolchains and run 20 alternating times, Linux x64 is a tie (0.112 s both) and Windows x64 is 24% faster in 11.4. Treat it as JIT code-placement noise (entries are now 32-byte aligned, PR #1961). `fasta` +2 to 3% is inside that noise and unconfirmed.
 
 ## Code
 
@@ -41,3 +41,15 @@ Evidence is in [TESTING.md](TESTING.md).
 - `docs/api.zip` is gitignored; `deploy_website.sh --api-only` needs a zip built from a release archive.
 - The playground's `/opt/playground/deploy/update.sh` is an old copy; use the repo's
   `programs/web-playground/deploy/update.sh <bare version>`.
+
+## Register allocation: decided not to build (2026-12-01)
+
+The AMD64 JIT already pins each eligible loop's hottest locals (3 Int in R13-R15, 4 Float in XMM6-XMM9). A counter of
+depth-weighted loop-local traffic that misses those pins (Windows x64, CLBG and perf benchmarks): Int miss 46% in
+`fannkuchredux`, 22% in `mandelbrot`; Float miss 27% in `mandelbrot`, 22% in `nbody`; everything else under 20%.
+Pin count versus time (`OBJECK_JIT_PIN_MAX` 0 to 3, median of 5): `fannkuchredux` -5% in total from three Int pins,
+`binarytrees` -1%, `mandelbrot` -20%, `nbody` -31%, `spectralnorm` -17% (the last three are mostly the Float pins).
+Each added pin pays less than the one before, so more registers or a linear-scan allocator would bring well under
+the 10% bar the 2026-11-25 decision set, and an earlier 8-Float-register trial moved `mandelbrot` +4% and `nbody` -4%.
+Revisit only with a measured Int-heavy workload that spills, or for non-loop code and calls (about 120 to 135
+instructions per compiled-to-compiled call), which is where the larger costs are.
