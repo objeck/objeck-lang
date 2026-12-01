@@ -2079,16 +2079,93 @@ Y_hat := net->Predict(X);
 		}
 
 		#~
+		Trains on a sparse X -> dense Y: the same as Fit(Float[,], Float[,], Integer), but the input layer is a sparse
+		x dense product and its weight gradient a sparse-transposed x dense product, so an epoch costs the nonzeros of
+		X, not rows x columns. A bag-of-words or TF-IDF input of 60,000 columns is never made dense. The matrix is
+		not checked for NaN (a dense input is); a NaN stored in it spreads through the weights.
+		@param X rows x input units, a SparseMatrix
+		@param Y rows x output units
+		@param epochs passes over the data
+		@return the last epoch's mean squared error, or -1.0 on bad input (GetError says why)
+		~#
+		method : public : Fit(X : SparseMatrix, Y : Float[,], epochs : Int) ~ Float {
+			if(<>CheckSparsePair(X, Y)) {
+				return -1.0;
+			};
+
+			if(epochs < 1) {
+				@error := "epochs must be >= 1";
+				return -1.0;
+			};
+
+			rows := X->Rows();
+			order := Int->New[rows];
+			each(i : rows) {
+				order[i] := i;
+			};
+
+			loss := 0.0;
+			each(e : epochs) {
+				# Fisher-Yates from the end
+				for(i := rows - 1; i > 0; i -= 1;) {
+					k := @rand->NextInt(i + 1);
+					tmp := order[i];
+					order[i] := order[k];
+					order[k] := tmp;
+				};
+
+				total := 0.0;
+				start := 0;
+				while(start < rows) {
+					count := @batch;
+					if(start + count > rows) {
+						count := rows - start;
+					};
+
+					picked := Int->New[count];
+					each(i : count) {
+						picked[i] := order[start + i];
+					};
+					Xb := X->Slice(picked);
+					if(Xb = Nil) {
+						@error := "the sparse matrix refused a batch: {$SparseMatrix->GetLastError()}";
+						return -1.0;
+					};
+
+					total += Step(Nil, Xb, Gather(Y, order, start, count));
+					Xb->Close();
+					start += count;
+				};
+
+				loss := total / (rows * @sizes[@sizes->Size() - 1])->As(Float);
+			};
+
+			return loss;
+		}
+
+		#~
 		One Adam step on one minibatch.
 		@param Xb batch inputs
 		@param Yb batch targets
 		@return the batch's summed squared error
 		~#
 		method : public : TrainBatch(Xb : Float[,], Yb : Float[,]) ~ Float {
+			return Step(Xb, Nil, Yb);
+		}
+
+		# One Adam step; the batch is the dense Xb, or, when Xs is not Nil, the sparse Xs (Xb is then unused)
+		method : Step(Xb : Float[,], Xs : SparseMatrix, Yb : Float[,]) ~ Float {
 			layers := @w->Size();
 			acts := FloatMatrixRef->New[layers + 1];
-			acts[0] := FloatMatrixRef->New(Xb);
-			each(l : layers) {
+			if(Xs = Nil) {
+				acts[0] := FloatMatrixRef->New(Xb);
+				acts[1] := FloatMatrixRef->New(Layer(acts[0]->Get(), 0));
+			}
+			else {
+				# the first layer reads the nonzeros only; its product never goes through Multiply
+				acts[1] := FloatMatrixRef->New(Finish(Xs->Multiply(@w[0]->Get()), 0));
+			};
+			for(l := 1; l < layers; l += 1;) {
 				acts[l + 1] := FloatMatrixRef->New(Layer(acts[l]->Get(), l));
 			};
 
@@ -2119,7 +2196,12 @@ Y_hat := net->Predict(X);
 				if(<>(@cross_entropy & l = layers - 1)) {
 					ApplyDerivative(delta, acts[l + 1]->Get(), Kind(l));
 				};
-				grads_w[l] := FloatMatrixRef->New(MultiplyTransposeLeft(acts[l]->Get(), delta));
+				if(l = 0 & Xs <> Nil) {
+					grads_w[l] := FloatMatrixRef->New(Xs->TransposeMultiply(delta));
+				}
+				else {
+					grads_w[l] := FloatMatrixRef->New(MultiplyTransposeLeft(acts[l]->Get(), delta));
+				};
 				grads_b[l] := FloatMatrixRef->New(ColumnSums(delta));
 				if(l > 0) {
 					delta := MultiplyTransposeRight(delta, @w[l]->Get());
@@ -2143,6 +2225,11 @@ Y_hat := net->Predict(X);
 			rows := dims[0];
 			cols := dims[1];
 			step := @rate / bias1;
+			# a large matrix (a bag-of-words input layer is 10,000 x 300) is updated in native code, the same arithmetic
+			if(rows * cols >= 65536 & DenseKernels->Adam(param, grad, m, v, step, @beta1, @beta2, bias2, @epsilon)) {
+				return;
+			};
+
 			each(i : rows) {
 				each(j : cols) {
 					g := grad[i, j];
@@ -2165,7 +2252,11 @@ Y_hat := net->Predict(X);
 
 		# act(A W + b) for layer l
 		method : Layer(A : Float[,], l : Int) ~ Float[,] {
-			Z := Multiply(A, @w[l]->Get());
+			return Finish(Multiply(A, @w[l]->Get()), l);
+		}
+
+		# adds layer l's bias to Z = A W and applies the activation, in place
+		method : Finish(Z : Float[,], l : Int) ~ Float[,] {
 			bias := @b[l]->Get();
 			kind := Kind(l);
 			dims := Z->Size();
@@ -2368,6 +2459,60 @@ Y_hat := net->Predict(X);
 			return true;
 		}
 
+		# units of the input layer, 0 when construction failed
+		method : Units() ~ Int {
+			if(@sizes = Nil) {
+				return 0;
+			};
+
+			return @sizes[0];
+		}
+
+		# a sparse input: alive, at least one row, as many columns as the first layer has units
+		method : CheckSparse(X : SparseMatrix, cols : Int) ~ Bool {
+			if(@w = Nil) {
+				if(@error = Nil | @error->IsEmpty()) {
+					@error := "the network was not constructed";
+				};
+				return false;
+			};
+
+			if(X = Nil) {
+				@error := "input is Nil";
+				return false;
+			};
+
+			if(<>X->IsOpen()) {
+				@error := "the sparse matrix is closed";
+				return false;
+			};
+
+			if(X->Rows() < 1 | X->Cols() <> cols) {
+				given := X->Cols();
+				@error := "input has {$given} columns; the layer has {$cols} units";
+				return false;
+			};
+
+			return true;
+		}
+
+		method : CheckSparsePair(X : SparseMatrix, Y : Float[,]) ~ Bool {
+			if(<>CheckSparse(X, Units()) | @sizes = Nil) {
+				return false;
+			};
+
+			if(<>CheckInput(Y, @sizes[@sizes->Size() - 1])) {
+				return false;
+			};
+
+			if(X->Rows() <> Y->Size()[0]) {
+				@error := "X and Y have different row counts";
+				return false;
+			};
+
+			return true;
+		}
+
 		method : CheckPair(X : Float[,], Y : Float[,]) ~ Bool {
 			if(@w = Nil) {
 				return CheckInput(X, 0);
@@ -2404,6 +2549,81 @@ Y_hat := net->Predict(X);
 			};
 
 			return A;
+		}
+
+		#~
+		Network outputs for each row of a sparse matrix, computed in chunks of 2,048 rows so the dense activations stay small.
+		@param X rows x input units
+		@return rows x output units, or Nil on bad input
+		~#
+		method : public : Predict(X : SparseMatrix) ~ Float[,] {
+			if(<>CheckSparse(X, Units())) {
+				return Nil;
+			};
+
+			rows := X->Rows();
+			outs := @sizes[@sizes->Size() - 1];
+			result := Float->New[rows, outs];
+			layers := @w->Size();
+			start := 0;
+			while(start < rows) {
+				count := 2048;
+				if(start + count > rows) {
+					count := rows - start;
+				};
+
+				Xb := X->SliceRange(start, count);
+				if(Xb = Nil) {
+					@error := "the sparse matrix refused a chunk: {$SparseMatrix->GetLastError()}";
+					return Nil;
+				};
+
+				A := Finish(Xb->Multiply(@w[0]->Get()), 0);
+				Xb->Close();
+				for(l := 1; l < layers; l += 1;) {
+					A := Layer(A, l);
+				};
+
+				each(i : count) {
+					each(j : outs) {
+						result[start + i, j] := A[i, j];
+					};
+				};
+
+				start += count;
+			};
+
+			return result;
+		}
+
+		#~
+		Mean squared error over rows and outputs, for a sparse X.
+		@param X rows x input units
+		@param Y rows x output units
+		@return the error, or -1.0 on bad input
+		~#
+		method : public : Loss(X : SparseMatrix, Y : Float[,]) ~ Float {
+			if(<>CheckSparsePair(X, Y)) {
+				return -1.0;
+			};
+
+			P := Predict(X);
+			if(P = Nil) {
+				return -1.0;
+			};
+
+			dims := Y->Size();
+			rows := dims[0];
+			cols := dims[1];
+			total := 0.0;
+			each(i : rows) {
+				each(j : cols) {
+					d := P[i, j] - Y[i, j];
+					total += d * d;
+				};
+			};
+
+			return total / (rows * cols)->As(Float);
 		}
 
 		#~
