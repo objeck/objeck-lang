@@ -1,0 +1,186 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+DenseNetwork fed a SparseMatrix: the input layer is a sparse x dense product and its gradient a sparse-
+transposed x dense product, so training must give the dense path's network (same seed, same batches) to
+rounding, with squared error and with cross-entropy, with the small (Objeck) and the large (native) Adam, and
+with deeper layers large enough to take the native Eigen product. Also DenseKernels->Adam against the Objeck
+formula, and the refusals: Nil, closed, a wrong width, a wrong row count, no epochs.
+~#
+use System.ML;
+
+class MlSparseNetwork {
+	@failures : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Diff(a : Float[,], b : Float[,]) ~ Float {
+		if(a = Nil | b = Nil) {
+			return 1000000.0;
+		};
+		ad := a->Size();
+		bd := b->Size();
+		if(ad[0] <> bd[0] | ad[1] <> bd[1]) {
+			return 1000000.0;
+		};
+		worst := 0.0;
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				d := Float->Abs(a[i, j] - b[i, j]);
+				if(d > worst) {
+					worst := d;
+				};
+			};
+		};
+		return worst;
+	}
+
+	function : Data(rows : Int, cols : Int, seed : Int, X : Float[,], Y : Float[,]) ~ Nil {
+		rand := Random->New(seed);
+		each(i : rows) {
+			positive := i % 2 = 0;
+			base := positive ? 0 : cols / 2;
+			each(k : 6) {
+				X[i, base + rand->NextInt(cols / 2)] := rand->NextReal() + 0.2;
+			};
+			X[i, cols - 1] := 0.3;
+			Y[i, 0] := positive ? 1.0 : 0.0;
+		};
+	}
+
+	function : Compare(sizes : Int[], rows : Int, epochs : Int, batch : Int, cross_entropy : Bool, tag : String) ~ Nil {
+		cols := sizes[0];
+		X := Float->New[rows, cols];
+		Y := Float->New[rows, 1];
+		Data(rows, cols, 5, X, Y);
+		S := SparseMatrix->FromDense(X);
+
+		dense := DenseNetwork->New(sizes, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 42);
+		sparse := DenseNetwork->New(sizes, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 42);
+		dense->SetBatchSize(batch);
+		sparse->SetBatchSize(batch);
+		if(cross_entropy) {
+			Check(dense->SetCrossEntropy(true) & sparse->SetCrossEntropy(true), "{$tag}: cross-entropy accepted");
+		};
+
+		ld := dense->Fit(X, Y, epochs);
+		ls := sparse->Fit(S, Y, epochs);
+		Check(ld >= 0.0 & ls >= 0.0, "{$tag}: both fits ran ({$ld}, {$ls})");
+		Check(Float->Abs(ld - ls) < 0.000000000001, "{$tag}: last epoch loss {$ld} vs {$ls}");
+		layers := sizes->Size() - 1;
+		each(l : layers) {
+			Check(Diff(dense->GetWeights(l), sparse->GetWeights(l)) < 0.000000000001, "{$tag}: layer {$l} weights differ by {$Diff(dense->GetWeights(l), sparse->GetWeights(l))}");
+			Check(Diff(dense->GetBiases(l), sparse->GetBiases(l)) < 0.000000000001, "{$tag}: layer {$l} biases");
+		};
+
+		pd := dense->Predict(X);
+		ps := sparse->Predict(S);
+		Check(Diff(pd, ps) < 0.000000000001, "{$tag}: Predict dense vs sparse input");
+		Check(Diff(pd, dense->Predict(S)) < 0.000000000001, "{$tag}: one network, dense and sparse input");
+		Check(Float->Abs(dense->Loss(X, Y) - dense->Loss(S, Y)) < 0.000000000001, "{$tag}: Loss");
+		# the network learned something
+		correct := 0;
+		each(i : rows) {
+			if((ps[i, 0] >= 0.5) = (Y[i, 0] > 0.5)) {
+				correct += 1;
+			};
+		};
+		if(cols >= 300) {
+			Check(correct * 10 >= rows * 9, "{$tag}: learned {$correct} of {$rows}");
+		};
+		S->Close();
+	}
+
+	function : AdamKernel() ~ Nil {
+		rows := 37;
+		cols := 29;
+		rand := Random->New(3);
+		p := Float->New[rows, cols];
+		g := Float->New[rows, cols];
+		m := Float->New[rows, cols];
+		v := Float->New[rows, cols];
+		each(i : rows) {
+			each(j : cols) {
+				p[i, j] := rand->NextReal() - 0.5;
+				g[i, j] := rand->NextReal() - 0.5;
+				m[i, j] := (rand->NextReal() - 0.5) * 0.1;
+				v[i, j] := rand->NextReal() * 0.01;
+			};
+		};
+		rp := Float->New[rows, cols];
+		rm := Float->New[rows, cols];
+		rv := Float->New[rows, cols];
+		step := 0.0012;
+		b1 := 0.9;
+		b2 := 0.999;
+		bias2 := 0.31;
+		eps := 0.00000001;
+		each(i : rows) {
+			each(j : cols) {
+				mi := b1 * m[i, j] + (1.0 - b1) * g[i, j];
+				vi := b2 * v[i, j] + (1.0 - b2) * g[i, j] * g[i, j];
+				rm[i, j] := mi;
+				rv[i, j] := vi;
+				rp[i, j] := p[i, j] - step * mi / (Float->Sqrt(vi) / bias2 + eps);
+			};
+		};
+		Check(DenseKernels->Adam(p, g, m, v, step, b1, b2, bias2, eps), "Adam kernel runs");
+		Check(Diff(p, rp) < 0.000000000000001 & Diff(m, rm) < 0.000000000000001 & Diff(v, rv) < 0.000000000000001, "Adam kernel equals the Objeck formula: {$Diff(p, rp)}");
+		Check(<>DenseKernels->Adam(p, g, m, Float->New[rows, cols - 1], step, b1, b2, bias2, eps), "Adam kernel refuses different shapes");
+		nothing : Float[,];
+		Check(<>DenseKernels->Adam(nothing, g, m, v, step, b1, b2, bias2, eps), "Adam kernel refuses Nil");
+	}
+
+	function : Refusals() ~ Nil {
+		net := DenseNetwork->New([6, 4, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 1);
+		Y := Float->New[5, 1];
+		S := SparseMatrix->FromDense(Float->New[5, 6]);
+		nil_s : SparseMatrix;
+		Check(net->Fit(nil_s, Y, 2) < 0.0 & net->GetError()->Size() > 0, "Fit with a Nil matrix: {$net->GetError()}");
+		Check(net->Fit(S, Y, 0) < 0.0, "Fit with no epochs");
+		nothing : Float[,];
+		Check(net->Fit(S, nothing, 2) < 0.0, "Fit with Nil targets");
+		Check(net->Fit(S, Float->New[4, 1], 2) < 0.0, "Fit with the wrong number of target rows");
+		Check(net->Fit(S, Float->New[5, 2], 2) < 0.0, "Fit with the wrong number of outputs");
+		wide := SparseMatrix->FromDense(Float->New[5, 7]);
+		Check(net->Fit(wide, Y, 2) < 0.0, "Fit with the wrong width");
+		Check(net->Predict(wide) = Nil, "Predict with the wrong width");
+		Check(net->Loss(wide, Y) < 0.0, "Loss with the wrong width");
+		wide->Close();
+		closed := S->Copy();
+		closed->Close();
+		Check(net->Fit(closed, Y, 2) < 0.0 & net->Predict(closed) = Nil, "a closed matrix");
+		empty := SparseMatrix->FromTriplets(0, 6, Int->New[0], Int->New[0], Float->New[0]);
+		Check(net->Fit(empty, Float->New[0, 1], 2) < 0.0, "no rows");
+		empty->Close();
+		broken := DenseNetwork->New(Nil, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 1);
+		Check(broken->Fit(S, Y, 2) < 0.0 & broken->Predict(S) = Nil, "a network whose construction failed");
+		Check(net->Fit(S, Y, 1) >= 0.0, "the network still trains after the refusals");
+		S->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		live := SparseMatrix->LiveCount();
+		Compare([30, 8, 4, 1], 40, 25, 10, false, "small, squared error");
+		Compare([30, 8, 4, 1], 40, 25, 10, true, "small, cross-entropy");
+		Compare([40, 1], 30, 10, 7, false, "one layer");
+		# 300 x 256 = 76,800 weights: the native Adam; 256 x 100 x 200 rows = 5.1M: the native product
+		Compare([300, 256, 100, 1], 200, 6, 200, false, "large layers, squared error");
+		Compare([300, 256, 100, 1], 200, 6, 64, true, "large layers, cross-entropy");
+		AdamKernel();
+		Refusals();
+		Check(SparseMatrix->LiveCount() = live, "no matrix leaked: {$SparseMatrix->LiveCount()} vs {$live}");
+		if(@failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			"{$@failures} FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

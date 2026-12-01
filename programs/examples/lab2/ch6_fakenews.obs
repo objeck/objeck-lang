@@ -7,7 +7,8 @@ Data, in one directory (default C:/Users/objec/lab2_local/ch6):
                train_test_split(test_size=.25, random_state=42, stratify=category_label) split)
   stop6.txt    the NLTK English stopword list, one word per line (the function words)
 
-Stages (second argument): feat, base, exp2, exp4, all.
+Stages (second argument): feat, base, exp2, exp4, exp4sparse, all. exp4sparse is exp4 (scikit-learn-matched
+options) on SparseMatrix: native TF-IDF counting, L-BFGS logistic regression and a sparse input layer for the MLP.
 
   obc -src ch6_fakenews.obs -lib ml,nlp,gen_collect -dest ch6_fakenews.obe
   obr ch6_fakenews.obe C:/Users/objec/lab2_local/ch6 all
@@ -30,6 +31,7 @@ class Ch6 {
 	@text_iters : static : Int;
 	@text_configs : static : Int;
 	@mlp_epochs : static : Int;
+	@text_tol : static : Float;
 
 	function : Main(args : String[]) ~ Nil {
 		dir := "C:/Users/objec/lab2_local/ch6";
@@ -45,6 +47,10 @@ class Ch6 {
 		@text_iters := 200;
 		@text_configs := 3;
 		@mlp_epochs := 0;
+		@text_tol := 0.000001;
+		if(args->Size() > 6) {
+			@text_tol := args[6]->ToFloat();
+		};
 		if(args->Size() > 5) {
 			@mlp_epochs := args[5]->ToInt();
 		};
@@ -76,6 +82,12 @@ class Ch6 {
 		};
 		if(stage->Equals("exp4sk")) {
 			Exp4(true);
+		};
+		if(stage->Equals("exp4sparse")) {
+			Exp4Sparse(false);
+		};
+		if(stage->Equals("exp4sparse_gd")) {
+			Exp4Sparse(true);
 		};
 	}
 
@@ -529,5 +541,87 @@ class Ch6 {
 				"EXP4 {$names[c]} | mlp({$@mlp_epochs} epochs, 1 seed) acc={$Fmt(m[0])} f1={$Fmt(m[1])} prec={$Fmt(m[4])} rec={$Fmt(m[5])} train_s={$m[2]} infer_ms={$m[3]}"->PrintLine();
 			};
 		};
+	}
+
+	# ---------------------------------------- Experiment 4 on sparse matrices
+	function : Exp4Sparse(gd : Bool) ~ Nil {
+		"=== EXP4 sparse: TF-IDF n-grams (min_df 2), sklearn-matched options ==="->PrintLine();
+		docs_tr := String->New[@tr->Size()];
+		each(i : @tr) {
+			docs_tr[i] := @texts[@tr[i]];
+		};
+		docs_te := String->New[@te->Size()];
+		each(i : @te) {
+			docs_te[i] := @texts[@te[i]];
+		};
+		ytr := Lab(@tr);
+		yte := Lab(@te);
+
+		names := ["unigram", "uni+bigram", "uni+trigram"];
+		each(c : @text_configs) {
+			tf := TF_IDF->New(min_n : 1, max_n : c + 1, min_df : 2, sublinear_tf : true, sk_tokens : true);
+			t := System.Time.Timer->New();
+			t->Start();
+			pa := tf->FitTransformCsr(docs_tr);
+			pb := tf->TransformCsr(docs_te);
+			t->End();
+			if(pa = Nil | pb = Nil) {
+				"EXP4S {$names[c]} FAILED: {$tf->GetError()}"->PrintLine();
+				return;
+			};
+			A := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
+			B := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+			"EXP4S {$names[c]} vocab={$tf->GetVocabularySize()} nnz={$A->NonZeros()} vectorize_s={$t->GetElapsedTime()}"->PrintLine();
+
+			lr := RunLogRegSparse(A, B, ytr, yte, @text_iters, gd);
+			"EXP4S {$names[c]} | logreg acc={$Fmt(lr[0])} f1={$Fmt(lr[1])} prec={$Fmt(lr[4])} rec={$Fmt(lr[5])} train_s={$lr[2]} infer_ms={$lr[3]} iters={$lr[6]}"->PrintLine();
+			if(@mlp_epochs > 0) {
+				m := RunMlpSparse(A, B, ytr, yte, [300, 200, 100], @mlp_epochs, 200);
+				"EXP4S {$names[c]} | mlp({$@mlp_epochs} epochs, 1 seed) acc={$Fmt(m[0])} f1={$Fmt(m[1])} prec={$Fmt(m[4])} rec={$Fmt(m[5])} train_s={$m[2]} infer_ms={$m[3]}"->PrintLine();
+			};
+			A->Close();
+			B->Close();
+		};
+	}
+
+	# scikit-learn C=1 is l2 = 1 / rows; L-BFGS, so the iteration count is only a ceiling
+	function : RunLogRegSparse(A : SparseMatrix, B : SparseMatrix, ytr : Bool[], yte : Bool[], iters : Int, gd : Bool) ~ Float[] {
+		n := A->Rows();
+		model := LogisticRegression->New(gd ? @text_lr : 0.1, iters, 1.0 / n->As(Float));
+		if(gd) {
+			model->SetSolver(LogisticRegression->Solver->GRADIENT_DESCENT);
+		};
+		model->SetTolerance(@text_tol);
+		t := System.Time.Timer->New();
+		t->Start();
+		model->Fit(A, ytr);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := model->PredictClass(B);
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte), model->GetIterations()->As(Float)];
+	}
+
+	function : RunMlpSparse(A : SparseMatrix, B : SparseMatrix, ytr : Bool[], yte : Bool[], hidden : Int[], epochs : Int, seed : Int) ~ Float[] {
+		sizes := Int->New[hidden->Size() + 2];
+		sizes[0] := A->Cols();
+		each(i : hidden) {
+			sizes[i + 1] := hidden[i];
+		};
+		sizes[sizes->Size() - 1] := 1;
+		net := DenseNetwork->New(sizes, DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, seed);
+		net->SetBatchSize(200);
+		t := System.Time.Timer->New();
+		t->Start();
+		net->Fit(A, Targets(ytr), epochs);
+		t->End();
+		train_s := t->GetElapsedTime();
+		t->Start();
+		pred := Threshold(net->Predict(B));
+		t->End();
+		infer_ms := t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float);
+		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte)];
 	}
 }
