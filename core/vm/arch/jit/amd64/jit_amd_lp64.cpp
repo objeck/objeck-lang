@@ -1102,6 +1102,13 @@ void JitAmd64::ProcessInstructions() {
             << aval_regs.size() << L"," << aux_regs.size() << std::endl;
       assert(instr->GetOperand());
 #endif      
+      // GetClassID(): the receiver, then the trap id. Two loads and a nil test, no call.
+      if(instr->GetOperand() == 2 && working_stack.size() >= 2 &&
+         working_stack[0]->GetType() == IMM_INT && working_stack[0]->GetOperand() == instructions::LOAD_CLS_INST_ID &&
+         (working_stack[1]->GetType() == REG_INT || working_stack[1]->GetType() == MEM_INT)) {
+        EmitLoadClsInstId();
+        break;
+      }
       ProcessStackCallback(TRAP_RTRN, instr, instr_index, instr->GetOperand());
       ProcessReturnParameters(INT_TYPE);
       break;
@@ -3292,6 +3299,67 @@ void JitAmd64::ProcessStackCallback(long instr_id, StackInstr* instr, long &inst
     }
     native_result_taken = true;
   }
+}
+
+/**
+ * LOAD_CLS_INST_ID inline (the receiver is the second working-stack entry, the trap id the
+ * first). The same answer as TrapProcessor::LoadClsInstId / MemoryManager::GetObjectID:
+ * -1 for a Nil receiver or a word that is not an object instance (mem[TYPE] != NIL_TYPE),
+ * else the class id read through the class word (mem[SIZE_OR_CLS] -> StackClass::id, a
+ * long: 32 bits on Windows, sign-extended as the interpreter's PushInt does). No call, no
+ * allocation and no safepoint, so the receiver in a register cannot go stale.
+ */
+void JitAmd64::EmitLoadClsInstId() {
+  RegInstr* id_instr = working_stack.front();
+  working_stack.pop_front();
+  delete id_instr;
+  RegInstr* recv = working_stack.front();
+  working_stack.pop_front();
+
+  RegisterHolder* holder = nullptr;
+  if(recv->GetType() == REG_INT) {
+    holder = recv->GetRegister();
+  }
+  else {
+    holder = GetRegister();
+    move_mem_reg((long)recv->GetOperand(), RBP, holder->GetRegister());
+  }
+  delete recv;
+  recv = nullptr;
+  const Register reg = holder->GetRegister();
+
+  std::vector<long> neg_patches;
+  cmp_imm_reg(0, reg);
+  AddMachineCode(0x0f);
+  AddMachineCode(0x84);          // je neg: Nil
+  neg_patches.push_back(code_index);
+  AddImm(0);
+  cmp_imm_mem(TYPE * (long)sizeof(size_t), reg, instructions::NIL_TYPE);
+  AddMachineCode(0x0f);
+  AddMachineCode(0x85);          // jne neg: not an object instance
+  neg_patches.push_back(code_index);
+  AddImm(0);
+  move_mem_reg(SIZE_OR_CLS * (long)sizeof(size_t), reg, reg);   // the StackClass
+  const long id_offset = (long)StackClass::IdOffset();
+  if(sizeof(long) == 4) {
+    // movsxd reg, dword [reg + id_offset]
+    AddMachineCode(RXB(reg, reg));
+    AddMachineCode(0x63);
+    EmitModRMDisp(ModRM(reg, reg), id_offset);
+  }
+  else {
+    move_mem_reg(id_offset, reg, reg);
+  }
+  AddMachineCode(0xe9);          // jmp done
+  const long done_patch = code_index;
+  AddImm(0);
+  for(size_t i = 0; i < neg_patches.size(); ++i) {
+    PatchForwardJump(neg_patches[i]);
+  }
+  move_imm_reg(-1, reg);
+  PatchForwardJump(done_patch);
+
+  working_stack.push_front(new RegInstr(holder));
 }
 
 /**

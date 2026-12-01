@@ -2006,6 +2006,21 @@ class StackClass {
     return id;
   }
 
+  // Byte offset of the class id inside a StackClass, for compiled code that reads it
+  // straight from an object's class word (LOAD_CLS_INST_ID, JIT inline). StackClass is not
+  // standard-layout (it holds a std::wstring and maps), which offsetof only conditionally
+  // supports; MSVC, gcc and clang all give the real offset.
+  static size_t IdOffset() {
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+    return offsetof(StackClass, id);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+  }
+
   bool IsDebug() {
     return is_debug;
   }
