@@ -387,9 +387,10 @@ static inline void NormalizeRows(Csr& s) {
         sq += s.data[p] * s.data[p];
       }
       if(sq > 0.0) {
-        const double inv = 1.0 / std::sqrt(sq);
+        // divides, as TF_IDF's dense path does, so the two give the same bits
+        const double norm = std::sqrt(sq);
         for(int64_t p = s.indptr[i]; p < s.indptr[i + 1]; ++p) {
-          s.data[p] *= inv;
+          s.data[p] /= norm;
         }
       }
     }
