@@ -1,0 +1,9 @@
+label                  mode      median       min       max   spread%  n,reps
+alloc_char8            default     110.4     109.1     111.8        2%  1000,2951
+alloc_char8            nojit      191.2     182.0     193.8        6%  1000,1928
+alloc_intref           default      48.6      47.7      49.8        4%  1000,6917
+alloc_intref           nojit      173.5     162.8     179.3       10%  1000,2294
+alloc_string_empty     default     152.2     146.1     152.8        4%  1000,2246
+alloc_string_empty     nojit      298.3     267.5     311.6       15%  1000,1193
+alloc_string_chars8    default     311.7     307.4     315.3        3%  1000,1273
+alloc_string_chars8    nojit    1269.7    1226.0    1324.5        8%  1000,422
