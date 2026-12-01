@@ -61,7 +61,7 @@ state at every label, jump and call. Instrumented count over 684 programs that c
 benchmarks), state discarded while it still held something: `ConstantProp` 2,758 at labels (9 with a single
 predecessor), 1,529 at calls, 12 at jumps (9 conditional); `CSE` none anywhere. That is about four lost facts per
 program, nearly all at merge points that would need a dataflow meet, so rewriting the two passes onto the graph would
-not move runtime. Not worth doing for speed; the shared graph is still the safer base for any future pass. Open
-question: `CSE` never held live state at a reset, which suggests it rarely fires at all; check what it removes before
-relying on it.
-
+not move runtime. Not worth doing for speed; the shared graph is still the safer base for any future pass. `CSE` changes nothing: all 684 programs compile to byte-identical `.obe` files with it switched off
+(`OBJECK_NO_CSE`, temporary patch), so it has no runtime effect to measure. Either its patterns never occur in
+compiler output (earlier passes already remove them) or it is broken; decide with a test that should trigger it
+(`bench_cse.obs` does not), then fix or delete the pass.
