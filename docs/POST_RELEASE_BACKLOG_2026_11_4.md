@@ -25,7 +25,7 @@ Evidence is in [TESTING.md](TESTING.md).
 
 ## Performance
 
-- `bench_tco` is 36% slower than 11.3; `fasta` 2 to 3% slower (results in the 11.4 benchmark run).
+- `bench_tco` measured +36% and `fasta` +2 to 3% against 11.3 in one run. Unconfirmed: `bench_tco` runs about 0.11 s, so startup may account for much of it. Measure both with the 11.3 and 11.4 release toolchains (20 runs each, startup separated), then bisect if it holds.
 
 ## Code
 
