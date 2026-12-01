@@ -557,4 +557,6 @@ OBJK_SPARSE_EXPORT void ml_sp_adam(VMContext& context) {
 
 }  // extern "C"
 
+#include "textvec_api.h"
+
 #endif

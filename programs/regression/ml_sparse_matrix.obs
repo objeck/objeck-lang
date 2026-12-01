@@ -471,6 +471,10 @@ class MlSparseMatrix {
 		Check(SparseMatrix->LiveCount() = live, "every matrix was closed: {$SparseMatrix->LiveCount()} live vs {$live}");
 		if(@failures = 0) {
 			"ALL PASSED"->PrintLine();
+		}
+		else {
+			"{$@failures} FAILED"->PrintLine();
+			Runtime->Exit(1);
 		};
 	}
 }

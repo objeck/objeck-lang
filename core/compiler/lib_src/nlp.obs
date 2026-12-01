@@ -901,6 +901,77 @@ each(s in stemmed) {
 		}
 	}
 
+	# the native library the term counter lives in (core/lib/matrix/textvec.h)
+	class : private : TextProxy {
+		@lib_proxy : static : System.API.DllProxy;
+
+		function : GetDllProxy() ~ System.API.DllProxy {
+			@lib_proxy := @lib_proxy ?? System.API.DllProxy->New("libobjk_ml");
+
+			return @lib_proxy;
+		}
+	}
+
+	#~
+	Compressed sparse rows: what TF_IDF->TransformCsr returns. Row i holds the entries indptr[i] to indptr[i + 1] - 1
+	of indices (columns, ascending) and values. System.ML.SparseMatrix->FromCsr takes the three arrays.
+	~#
+	class CsrMatrix {
+		@rows : Int;
+		@cols : Int;
+		@indptr : Int[];
+		@indices : Int[];
+		@values : Float[];
+
+		New(rows : Int, cols : Int, indptr : Int[], indices : Int[], values : Float[]) {
+			@rows := rows;
+			@cols := cols;
+			@indptr := indptr;
+			@indices := indices;
+			@values := values;
+		}
+
+		#~
+		Number of rows (documents).
+		@return rows
+		~#
+		method : public : GetRows() ~ Int {
+			return @rows;
+		}
+
+		#~
+		Number of columns (vocabulary size).
+		@return columns
+		~#
+		method : public : GetCols() ~ Int {
+			return @cols;
+		}
+
+		#~
+		The row offsets: rows + 1 values, the first 0.
+		@return the offsets
+		~#
+		method : public : GetIndptr() ~ Int[] {
+			return @indptr;
+		}
+
+		#~
+		The column of each stored entry.
+		@return the columns
+		~#
+		method : public : GetIndices() ~ Int[] {
+			return @indices;
+		}
+
+		#~
+		The value of each stored entry.
+		@return the values
+		~#
+		method : public : GetValues() ~ Float[] {
+			return @values;
+		}
+	}
+
 	#~
 	Term Frequency-Inverse Document Frequency (TF-IDF) vectorizer for document analysis. By
 	default IDF is smoothed as scikit-learn's is, ln((1 + N) / (1 + df)) + 1, and vectors are
@@ -940,6 +1011,8 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 		@max_dense_bytes : Int;
 		@sublinear_tf : Bool;
 		@sk_tokens : Bool;
+		@native : Bool;
+		@terms_text : String;
 
 		#~
 		Constructor. The last four parameters are optional and default to what this class always
@@ -970,6 +1043,7 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 			@max_dense_bytes := 2147483648;
 			@sublinear_tf := sublinear_tf;
 			@sk_tokens := sk_tokens;
+			@native := true;
 
 			if(min_n < 1) {
 				@error := "min_n must be at least 1";
@@ -1071,6 +1145,10 @@ bigrams->GetVocabulary()->Has("the cat")->PrintLine();
 			};
 
 			@document_count := documents->Size();
+
+			if(UsesNative(documents)) {
+				return FitNative(documents);
+			};
 
 			# terms in first-seen order, the number of documents holding each, and its total count
 			order := Vector->New()<String>;
@@ -1204,6 +1282,22 @@ X := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2)->FitTransform(texts);
 
 			width := @vocabulary->Size();
 			out := Float->New[documents->Size(), width];
+			if(UsesNative(documents)) {
+				rows := TransformNative(documents);
+				if(rows <> Nil) {
+					indptr := rows->GetIndptr();
+					indices := rows->GetIndices();
+					values := rows->GetValues();
+					each(r : documents) {
+						for(p := indptr[r]; p < indptr[r + 1]; p += 1;) {
+							out[r, indices[p]] := values[p];
+						};
+					};
+
+					return out;
+				};
+			};
+
 			each(r : documents) {
 				if(documents[r] = Nil) {
 					@fit_error := "document {$r} is Nil";
@@ -1217,6 +1311,113 @@ X := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2)->FitTransform(texts);
 			};
 
 			return out;
+		}
+
+		#~
+		Fits on a corpus and transforms the same corpus into compressed sparse rows (see TransformCsr).
+		@param documents the documents
+		@return the rows, or Nil when Fit fails (see GetError)
+
+```
+parts := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2)->FitTransformCsr(texts);
+X := SparseMatrix->FromCsr(parts->GetRows(), parts->GetCols(), parts->GetIndptr(), parts->GetIndices(), parts->GetValues());
+```
+		~#
+		method : public : FitTransformCsr(documents : String[]) ~ CsrMatrix {
+			if(<>Fit(documents)) {
+				return Nil;
+			};
+
+			return TransformCsr(documents);
+		}
+
+		#~
+		Transforms documents into compressed sparse rows, a row per document: the values TransformAll puts in a dense
+		matrix, bit for bit, but only the nonzero ones are stored, so a corpus of any size needs no dense limit (20,000
+		terms over 40,000 documents is 6.4 GB dense). Hand the result to System.ML.SparseMatrix->FromCsr. (This class
+		cannot return a SparseMatrix itself: that would make every program that links nlp link ml as well.)
+		@param documents the documents
+		@return the rows, or Nil when not fitted or a document is Nil (see GetError)
+		~#
+		method : public : TransformCsr(documents : String[]) ~ CsrMatrix {
+			@fit_error := Nil;
+			if(<>@fitted) {
+				@fit_error := "the vectorizer is not fitted";
+				return Nil;
+			};
+			if(documents = Nil) {
+				@fit_error := "no documents";
+				return Nil;
+			};
+
+			if(UsesNative(documents)) {
+				native_rows := TransformNative(documents);
+				if(native_rows <> Nil) {
+					return native_rows;
+				};
+			};
+
+			width := @vocabulary->Size();
+			count := documents->Size();
+			indptr := Int->New[count + 1];
+			cols := IntVector->New();
+			vals := FloatVector->New();
+			acc := Float->New[width];
+			each(r : count) {
+				if(documents[r] = Nil) {
+					@fit_error := "document {$r} is Nil";
+					return Nil;
+				};
+
+				terms := Terms(documents[r]);
+				terms_n := terms->Size();
+				if(terms_n > 0) {
+					# the same arithmetic as Transform: a share added per occurrence, or the count for sublinear_tf
+					share := 1.0 / terms_n->As(Float);
+					if(@sublinear_tf) {
+						share := 1.0;
+					};
+					touched := IntVector->New();
+					each(k : terms_n) {
+						idx := @vocabulary->Find(terms[k]);
+						if(idx <> Nil) {
+							j := idx->Get();
+							if(acc[j] = 0.0) {
+								touched->AddBack(j);
+							};
+							acc[j] += share;
+						};
+					};
+
+					# in column order, so the norm adds up in the order Transform adds it
+					touched->Sort();
+					row_start := vals->Size();
+					norm := 0.0;
+					each(k : touched) {
+						j := touched->Get(k);
+						v := acc[j];
+						if(@sublinear_tf) {
+							v := 1.0 + Float->Log(v);
+						};
+						v *= @idf[j];
+						cols->AddBack(j);
+						vals->AddBack(v);
+						norm += v * v;
+						acc[j] := 0.0;
+					};
+
+					if(@l2_normalize & norm > 0.0) {
+						norm := Float->Sqrt(norm);
+						each(k : touched) {
+							vals->Set(vals->Get(row_start + k) / norm, row_start + k);
+						};
+					};
+				};
+
+				indptr[r + 1] := cols->Size();
+			};
+
+			return CsrMatrix->New(count, width, indptr, cols->ToArray(), vals->ToArray());
 		}
 
 		#~
@@ -1311,6 +1512,138 @@ vec := tfidf->Transform("the cat chased the dog");
 			};
 
 			return tfidf;
+		}
+
+		#~
+		Counts terms in native code (libobjk_ml) instead of Objeck: the same tokens, terms, vocabulary, idf and values,
+		bit for bit, in a fraction of the time. On by default. It is used unless the stemmer or the stopword filter is on
+		(they stay in Objeck) or a document is Nil. SetNative(false) forces the Objeck code; the tests compare the two.
+		@param on true for native counting
+		~#
+		method : public : SetNative(on : Bool) ~ Nil {
+			@native := on;
+		}
+
+		#~
+		Whether native counting is switched on (it is still skipped when a stemmer or the stopword filter is on).
+		@return true if on
+		~#
+		method : public : IsNative() ~ Bool {
+			return @native;
+		}
+
+		method : UsesNative(documents : String[]) ~ Bool {
+			if(<>@native | @stem | @remove_stopwords | documents = Nil) {
+				return false;
+			};
+
+			each(i : documents) {
+				if(documents[i] = Nil) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# Fit in native code; fills the vocabulary, idf and fitted state as the Objeck loop does
+		method : FitNative(documents : String[]) ~ Bool {
+			array_args := Base->New[8];
+			array_args[0] := Nil;
+			df_holder := IntArrayRef->New();
+			array_args[1] := df_holder;
+			array_args[2] := StringArrayRef->New(documents);
+			array_args[3] := IntRef->New(@sk_tokens ? 1 : 0);
+			array_args[4] := IntRef->New(@min_n);
+			array_args[5] := IntRef->New(@max_n);
+			array_args[6] := IntRef->New(@min_df);
+			array_args[7] := IntRef->New(@max_features);
+			TextProxy->GetDllProxy()->CallFunction("ml_tf_fit", array_args);
+			text := array_args[0]->As(String);
+			dfs := df_holder->Get();
+			if(text = Nil | dfs = Nil) {
+				@fit_error := "the native term counter refused the documents";
+				return false;
+			};
+
+			count := dfs->Size();
+			terms := String->New[0];
+			if(count > 0) {
+				terms := text->Split("\n");
+			};
+
+			n := @document_count->As(Float);
+			@idf := Float->New[count];
+			each(i : count) {
+				@vocabulary->Insert(terms[i], IntRef->New(i));
+				df := dfs[i]->As(Float);
+				if(@smooth_idf) {
+					@idf[i] := Float->Log((1.0 + n) / (1.0 + df)) + 1.0;
+				}
+				else {
+					@idf[i] := Float->Log(n / df);
+				};
+			};
+			@terms_text := text;
+
+			if(@vocabulary->IsEmpty()) {
+				@fit_error := "no term is left: the documents have no words, or min_df is above every term's document count";
+				return false;
+			};
+
+			@fitted := true;
+			return true;
+		}
+
+		# the vocabulary as one string, a term per line in index order
+		method : TermsText() ~ String {
+			if(@terms_text <> Nil) {
+				return @terms_text;
+			};
+
+			ordered := String->New[@vocabulary->Size()];
+			keys := @vocabulary->GetKeys()<String>;
+			each(k : keys) {
+				key := keys->Get(k);
+				ordered[@vocabulary->Find(key)->Get()] := key;
+			};
+
+			text := "";
+			each(i : ordered) {
+				if(i > 0) {
+					text->Append('\n');
+				};
+				text->Append(ordered[i]);
+			};
+
+			@terms_text := text;
+			return text;
+		}
+
+		# TransformCsr in native code; Nil when the native counter refuses
+		method : TransformNative(documents : String[]) ~ CsrMatrix {
+			array_args := Base->New[12];
+			array_args[0] := IntRef->New();
+			indptr := IntArrayRef->New();
+			indices := IntArrayRef->New();
+			values := FloatArrayRef->New();
+			array_args[1] := indptr;
+			array_args[2] := indices;
+			array_args[3] := values;
+			array_args[4] := StringArrayRef->New(documents);
+			array_args[5] := TermsText();
+			array_args[6] := FloatArrayRef->New(@idf);
+			array_args[7] := IntRef->New(@sk_tokens ? 1 : 0);
+			array_args[8] := IntRef->New(@min_n);
+			array_args[9] := IntRef->New(@max_n);
+			array_args[10] := IntRef->New(@sublinear_tf ? 1 : 0);
+			array_args[11] := IntRef->New(@l2_normalize ? 1 : 0);
+			TextProxy->GetDllProxy()->CallFunction("ml_tf_transform", array_args);
+			if(array_args[0]->As(IntRef)->Get() <> 1 | indptr->Get() = Nil | indices->Get() = Nil | values->Get() = Nil) {
+				return Nil;
+			};
+
+			return CsrMatrix->New(documents->Size(), @vocabulary->Size(), indptr->Get(), indices->Get(), values->Get());
 		}
 
 		# a document's terms: lowercased words, optionally without stopwords and stemmed, then the
