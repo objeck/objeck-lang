@@ -1,0 +1,303 @@
+#~
+Lab 2, Chapter 6, BERT part: sentence embeddings of the news articles from an ONNX bert-base-uncased
+(exported with its last four hidden layers as outputs), then the book's MLP on them.
+
+  obc -src ch6_bert.obs -lib ml,nlp,nlp_onnx,onnx,models,opencv,cipher,json,gen_collect,csv -dest ch6_bert.obe
+  obr ch6_bert.obe <data dir> <stage> [provider] [epochs]
+
+Stages: providers, verify (5 articles against PyTorch values in bert/ref.csv), embed (all articles,
+three layer choices, written to bert/emb_*.csv), mlp (train and score from those files), speed
+(time <epochs> articles; the last argument is then an article count).
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.ML;
+use System.NLP;
+use System.NLP.Onnx;
+use API.Onnx;
+
+class Ch6Bert {
+	@texts : static : String[];
+	@labels : static : Bool[];
+	@tr : static : Int[];
+	@te : static : Int[];
+
+	function : Main(args : String[]) ~ Nil {
+		dir := args[0];
+		stage := args[1];
+		provider := "";
+		if(args->Size() > 2) {
+			provider := args[2];
+		};
+		epochs := 30;
+		if(args->Size() > 3) {
+			epochs := args[3]->ToInt();
+		};
+
+		if(stage->Equals("providers")) {
+			ps := OnnxRuntime->GetProviders();
+			each(p in ps) {
+				"provider {$p}"->PrintLine();
+			};
+			has_cuda := OnnxRuntime->HasProvider("cuda");
+			"default={$OnnxRuntime->GetDefaultProvider()} cuda={$has_cuda}"->PrintLine();
+			return;
+		};
+
+		Load(dir);
+		if(stage->Equals("verify") | stage->Equals("embed") | stage->Equals("speed")) {
+			emb := Open(dir, provider);
+			if(emb = Nil) {
+				return;
+			};
+			if(stage->Equals("verify")) {
+				Verify(dir, emb);
+			}
+			else if(stage->Equals("speed")) {
+				Speed(emb, epochs);
+			}
+			else {
+				Embed(dir, emb);
+			};
+		}
+		else if(stage->Equals("mlp")) {
+			Mlp(dir, epochs, provider->Equals("ce"));
+		};
+	}
+
+	function : Open(dir : String, provider : String) ~ BertEmbedder {
+		t := System.Time.Timer->New();
+		t->Start();
+		emb : BertEmbedder;
+		if(provider->Size() > 0) {
+			cfg := Map->New()<String, String>;
+			cfg->Insert("ep", provider);
+			emb := BertEmbedder->New("{$dir}/bert/model.onnx", WordPieceTokenizer->New("{$dir}/bert/vocab.txt"), 256, cfg);
+		}
+		else {
+			emb := BertEmbedder->New("{$dir}/bert/model.onnx", "{$dir}/bert/vocab.txt", 256);
+		};
+		t->End();
+		if(<>emb->IsOpen()) {
+			"OPEN FAILED: {$emb->GetError()}"->PrintLine();
+			return Nil;
+		};
+		emb->SetPooling(BertEmbedder->Pooling->MEAN);
+		"opened in {$t->GetElapsedTime()} s, provider='{$provider}', hidden={$emb->GetHiddenSize()} hasHidden={$emb->HasHiddenLayers()} cpu_fallback={$emb->IsCpuFallback()}"->PrintLine();
+		return emb;
+	}
+
+	function : Verify(dir : String, emb : BertEmbedder) ~ Nil {
+		ref := Vector->New()<String>;
+		r := FileReader->New("{$dir}/bert/ref.csv");
+		l := r->ReadLine();
+		while(l <> Nil) {
+			ref->AddBack(l);
+			l := r->ReadLine();
+		};
+		r->Close();
+		sub := String->New[5];
+		each(i : 5) {
+			sub[i] := @texts[i];
+		};
+		emb->SetLayers(BertEmbedder->Layers->LAST);
+		X := emb->Embed(sub);
+		if(X = Nil) {
+			"embed failed: {$emb->GetError()}"->PrintLine();
+			return;
+		};
+		worst := 0.0;
+		each(i : 5) {
+			parts := ref->Get(i)->Split(",");
+			each(j : parts->Size()) {
+				d := Float->Abs(X[i, j] - parts[j]->ToFloat());
+				if(d > worst) {
+					worst := d;
+				};
+			};
+		};
+		"verify: max abs diff of last-layer mean-pooled vector vs PyTorch over 5 articles = {$worst}"->PrintLine();
+	}
+
+	function : Embed(dir : String, emb : BertEmbedder) ~ Nil {
+		layers := [BertEmbedder->Layers->LAST, BertEmbedder->Layers->SUM_LAST_4, BertEmbedder->Layers->CONCAT_LAST_4];
+		names := ["last", "sum4", "cat4"];
+		each(k : 3) {
+			t := System.Time.Timer->New();
+			t->Start();
+			X := emb->Embed(@texts, BertEmbedder->Pooling->MEAN, layers[k]);
+			t->End();
+			if(X = Nil) {
+				"embed {$names[k]} failed: {$emb->GetError()}"->PrintLine();
+				return;
+			};
+			xd := X->Size();
+			"embed {$names[k]}: {$t->GetElapsedTime()} s for {$@texts->Size()} articles, dims={$xd[1]}"->PrintLine();
+			w := FileWriter->New("{$dir}/bert/emb_{$names[k]}.csv");
+			each(i : xd[0]) {
+				line := String->New();
+				each(j : xd[1]) {
+					if(j > 0) {
+						line->Append(',');
+					};
+					line->Append(X[i, j]->ToString());
+				};
+				line->Append('\n');
+				w->WriteString(line);
+			};
+			w->Close();
+		};
+	}
+
+	# time n articles on this provider (after one warm-up pass)
+	function : Speed(emb : BertEmbedder, n : Int) ~ Nil {
+		sub := String->New[n];
+		each(i : n) {
+			sub[i] := @texts[i];
+		};
+		emb->Embed(sub);
+		t := System.Time.Timer->New();
+		t->Start();
+		X := emb->Embed(sub);
+		t->End();
+		"speed: {$n} articles in {$t->GetElapsedTime()} s ({$(t->GetElapsedTime() * 1000.0 / n->As(Float))} ms/article), ok={$(X <> Nil)}"->PrintLine();
+	}
+
+	function : ReadMatrix(path : String) ~ Float[,] {
+		rows := Vector->New()<String>;
+		r := FileReader->New(path);
+		l := r->ReadLine();
+		while(l <> Nil) {
+			rows->AddBack(l);
+			l := r->ReadLine();
+		};
+		r->Close();
+		cols := rows->Get(0)->Split(",")->Size();
+		X := Float->New[rows->Size(), cols];
+		each(i : rows->Size()) {
+			p := rows->Get(i)->Split(",");
+			each(j : cols) {
+				X[i, j] := p[j]->ToFloat();
+			};
+		};
+		return X;
+	}
+
+	function : Pick(X : Float[,], idx : Int[]) ~ Float[,] {
+		xd := X->Size();
+		cols := xd[1];
+		out := Float->New[idx->Size(), cols];
+		each(r : idx) {
+			each(c : cols) {
+				out[r, c] := X[idx[r], c];
+			};
+		};
+		return out;
+	}
+
+	function : Mlp(dir : String, epochs : Int, cross_entropy : Bool) ~ Nil {
+		names := ["last", "sum4", "cat4"];
+		ytr := Bool->New[@tr->Size()];
+		each(i : @tr) {
+			ytr[i] := @labels[@tr[i]];
+		};
+		yte := Bool->New[@te->Size()];
+		each(i : @te) {
+			yte[i] := @labels[@te[i]];
+		};
+		Y := Float->New[ytr->Size(), 1];
+		each(i : ytr) {
+			Y[i, 0] := ytr[i] ? 1.0 : 0.0;
+		};
+		each(k : 3) {
+			X := ReadMatrix("{$dir}/bert/emb_{$names[k]}.csv");
+			A := Pick(X, @tr);
+			B := Pick(X, @te);
+			xd := X->Size();
+			cols := xd[1];
+			net := DenseNetwork->New([cols, 1000, 700, 500, 200, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 123);
+			net->SetBatchSize(200);
+			net->SetCrossEntropy(cross_entropy);
+			t := System.Time.Timer->New();
+			t->Start();
+			net->Fit(A, Y, epochs);
+			t->End();
+			train_s := t->GetElapsedTime();
+			t->Start();
+			P := net->Predict(B);
+			t->End();
+			pred := Bool->New[yte->Size()];
+			each(i : pred) {
+				pred[i] := P[i, 0] >= 0.5;
+			};
+			"MLP {$names[k]} ({$cols} dims, {$epochs} epochs, cross_entropy={$cross_entropy}) | acc={$Metrics->Accuracy(pred, yte)} prec={$Metrics->Precision(pred, yte)} rec={$Metrics->Recall(pred, yte)} f1={$Metrics->F1Score(pred, yte)} | train_s={$train_s} infer_ms_per_doc={$(t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float))}"->PrintLine();
+		};
+	}
+
+	function : Unescape(s : String) ~ String {
+		out := String->New();
+		n := s->Size();
+		i := 0;
+		while(i < n) {
+			c := s->Get(i);
+			if(c = '\\' & i + 1 < n) {
+				d := s->Get(i + 1);
+				if(d = 'n') {
+					out->Append('\n');
+				}
+				else if(d = 't') {
+					out->Append('\t');
+				}
+				else if(d = 'r') {
+					out->Append('\r');
+				}
+				else {
+					out->Append(d);
+				};
+				i += 2;
+			}
+			else {
+				out->Append(c);
+				i += 1;
+			};
+		};
+		return out;
+	}
+
+	function : Load(dir : String) ~ Nil {
+		texts := Vector->New()<String>;
+		labels := Vector->New()<BoolRef>;
+		reader := FileReader->New("{$dir}/news6.tsv");
+		line := reader->ReadLine();
+		while(line <> Nil) {
+			tab := line->Find('\t');
+			labels->AddBack(BoolRef->New(line->SubString(tab)->ToInt() = 1));
+			texts->AddBack(Unescape(line->SubString(tab + 1, line->Size() - tab - 1)));
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		@texts := texts->ToArray();
+		@labels := Bool->New[@texts->Size()];
+		each(i : @texts->Size()) {
+			@labels[i] := labels->Get(i)->Get();
+		};
+		trv := IntVector->New();
+		tev := IntVector->New();
+		reader := FileReader->New("{$dir}/split6.csv");
+		line := reader->ReadLine();
+		while(line <> Nil) {
+			comma := line->Find(',');
+			idx := line->SubString(comma)->ToInt();
+			if(line->SubString(comma + 1, line->Size() - comma - 1)->ToInt() = 1) {
+				tev->AddBack(idx);
+			}
+			else {
+				trv->AddBack(idx);
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		@tr := trv->ToArray();
+		@te := tev->ToArray();
+	}
+}
