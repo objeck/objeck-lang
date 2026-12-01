@@ -75,6 +75,7 @@ set -o pipefail
   "$SRC/misc.obs" \
   "$SRC/diags.obs" \
   "$SRC/ml_core.obs" \
+  "$SRC/ml_sparse.obs" \
   "$SRC/ml_linear.obs" \
   "$SRC/ml_tree.obs" \
   "$SRC/ml_bayes.obs" \

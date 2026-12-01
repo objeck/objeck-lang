@@ -76,6 +76,7 @@ if %ERRORLEVEL% NEQ 0 (
 	%LIB_SRC%\misc.obs ^
 	%LIB_SRC%\diags.obs ^
 	%LIB_SRC%\ml_core.obs ^
+	%LIB_SRC%\ml_sparse.obs ^
 	%LIB_SRC%\ml_linear.obs ^
 	%LIB_SRC%\ml_tree.obs ^
 	%LIB_SRC%\ml_bayes.obs ^
