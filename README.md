@@ -14,7 +14,7 @@ Tools, agents, MCP and local models are built in. Object-oriented, functional an
   <a href="https://scan.coverity.com/projects/objeck"><img src="https://scan.coverity.com/projects/10314/badge.svg" alt="Coverity Scan Build Status"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml/badge.svg" alt="CI Build"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml/badge.svg" alt="Release Build"></a>
-  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.11.3-blue" alt="Latest Release"></a>
+  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.11.4-blue" alt="Latest Release"></a>
 </p>
 
 <p align="center">
@@ -93,12 +93,12 @@ AI/ML prototyping • Computer vision • Web services • Real-time application
 
 ```bash
 # Ubuntu and Debian: one package (-arm64 for ARM)
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.3/objeck-ubuntu24.04-x64_2026.11.3.deb
-sudo apt install ./objeck-ubuntu24.04-x64_2026.11.3.deb
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.4/objeck-ubuntu24.04-x64_2026.11.4.deb
+sudo apt install ./objeck-ubuntu24.04-x64_2026.11.4.deb
 
 # Other Linux (see Platform support below), or macOS: the archive
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.3/objeck-linux-x64_2026.11.3.tgz
-tar xzf objeck-linux-x64_2026.11.3.tgz
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.4/objeck-linux-x64_2026.11.4.tgz
+tar xzf objeck-linux-x64_2026.11.4.tgz
 # Linux, optional: the system libraries the SDL2/OpenGL, OpenCV, ODBC and
 # LAME bindings use. Everything else runs without it. --check only reports.
 ./objeck-lang/install_deps.sh
@@ -538,7 +538,7 @@ More: [all the guides](docs/guides/README.md), the 53 numbered programs in [`pro
 
 Full details for every release are in the [CHANGELOG](CHANGELOG.md).
 
-### v2026.11.4
+### v2026.11.4 ✅
   * **A toolkit for AI agents** &mdash; `API.Agent` is a provider-neutral tool-use loop for Claude, OpenAI, Gemini and Ollama with cancellation, budgets, bounded tool calls and a trace; `mcp` is a Model Context Protocol server and client over stdio and streamable HTTP; `System.Actor` adds actors with supervision; and `llm_util`, `rag` and `System.Telemetry` add prompt templates and JSON Schema checks, a retrieval-augmented generation kit and inference timing, all in Objeck.
   * **Functions become MCP tools** &mdash; a `@tool`, `@resource` or `@prompt` line in a function's doc comment is the whole declaration: the compiler writes the name, the JSON Schema and the argument checks. `obr --mcp prog.obe` serves it on standard input and output and `obr --mcp-http=8080 prog.obe` over HTTP. `mcp_stubs` writes a typed client and `--check` fails the build when a server's tools change, and the `@readonly` and `@destructive` hints tell an agent which calls to ask about. See the [MCP walkthrough](docs/MCP_WALKTHROUGH.md).
   * **Scoped agent limits** &mdash; `AgentScope->Run(scope, Work() ~ Nil)` applies one step, token, tool-call and time budget, a cancel switch and a trace to every agent run in the block; a run that finds nothing left is not started.
@@ -609,7 +609,7 @@ result := agent->Run("What is 17 plus 25? Use the add tool.");
 
 ## Downloads
 
-**Latest Release:** [v2026.11.3](https://github.com/objeck/objeck-lang/releases/latest)
+**Latest Release:** [v2026.11.4](https://github.com/objeck/objeck-lang/releases/latest)
 
 | Platform | Architecture | Download |
 |----------|--------------|----------|
