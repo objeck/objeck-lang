@@ -2693,6 +2693,8 @@ IntermediateBlock* ItermediateOptimizer::CSE(IntermediateBlock* inputs)
   };
 
   std::unordered_map<CSEKey, long, CSEKeyHash> cse_map;
+  CSEKey pending_key = { ADD_INT, -1, -1 };
+  bool has_pending = false;
 
   std::vector<IntermediateInstruction*> input_instrs = inputs->GetInstructions();
   std::deque<IntermediateInstruction*> working_stack;
@@ -2757,11 +2759,15 @@ IntermediateBlock* ItermediateOptimizer::CSE(IntermediateBlock* inputs)
             outputs->AddInstruction(right_instr);
             outputs->AddInstruction(instr);
 
-            // if the result gets stored to a local var immediately, track it
+            // if the result gets stored to a local var immediately, remember it; the store
+            // records it once it has dropped the entries that store makes stale (recording
+            // here let that same store erase it, so CSE never found anything)
+            has_pending = false;
             if(i + 1 < input_instrs.size()) {
               IntermediateInstruction* next = input_instrs[i + 1];
               if((next->GetType() == STOR_INT_VAR || next->GetType() == STOR_FLOAT_VAR) && next->GetOperand2() == LOCL) {
-                cse_map[key] = next->GetOperand();
+                pending_key = key;
+                has_pending = true;
               }
             }
           }
@@ -2805,7 +2811,11 @@ IntermediateBlock* ItermediateOptimizer::CSE(IntermediateBlock* inputs)
             ++it;
           }
         }
+        if(has_pending && instr->GetOperand() != pending_key.left_slot && instr->GetOperand() != pending_key.right_slot) {
+          cse_map[pending_key] = instr->GetOperand();
+        }
       }
+      has_pending = false;
       break;
 
     // invalidate everything on control flow / calls
@@ -2828,6 +2838,10 @@ IntermediateBlock* ItermediateOptimizer::CSE(IntermediateBlock* inputs)
         working_stack.pop_back();
       }
       outputs->AddInstruction(instr);
+      // an instruction CSE does not model (COPY_*, STOR_LOCL_*, a native call, ...) can write
+      // any local: forget everything rather than reuse a stale result
+      cse_map.clear();
+      has_pending = false;
       break;
     }
   }

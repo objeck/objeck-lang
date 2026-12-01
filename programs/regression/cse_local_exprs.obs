@@ -1,0 +1,111 @@
+#~
+# Common subexpression elimination over local variables
+# a + b computed again reuses the first result only while a, b and that result are untouched.
+# Every case below reuses or must NOT reuse a result; the sums are checked against values
+# worked out by hand. Before the fix CSE found nothing (it erased its own entry).
+~#
+
+class CseLocalExprs {
+  @fails : static : Int;
+
+  function : Check(name : String, got : Int, want : Int) ~ Nil {
+    if(got <> want) {
+      "  FAIL: {$name}: got {$got}, expected {$want}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : CheckF(name : String, got : Float, want : Float) ~ Nil {
+    if(got <> want) {
+      "  FAIL: {$name}: got {$got}, expected {$want}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : Noop() ~ Nil {
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    a := 7;
+    b := 13;
+
+    # reuse: nothing changes between the two
+    x := a + b;
+    y := a + b;
+    z := a + b;
+    Check("reuse", x + y + z, 60);
+
+    # an operand is stored: no reuse
+    x := a + b;
+    a := a + 1;
+    y := a + b;
+    Check("operand stored", y, 21);
+
+    # the result variable is overwritten: no reuse
+    a := 7;
+    x := a + b;
+    x := 100;
+    y := a + b;
+    Check("result overwritten", y, 20);
+
+    # the store overwrites an operand: x := x + y, then x + y again
+    p := 3;
+    q := 4;
+    p := p + q;
+    r := p + q;
+    Check("store over operand", r, 11);
+
+    # compound assignment between the two
+    a := 7;
+    x := a + b;
+    b += 5;
+    y := a + b;
+    Check("compound assignment", y, 25);
+
+    # across a call
+    a := 7;
+    b := 13;
+    x := a + b;
+    Noop();
+    y := a + b;
+    Check("across call", x + y, 40);
+
+    # different operator, same operands
+    x := a + b;
+    y := a - b;
+    z := a * b;
+    Check("different operators", x + y + z, 20 + -6 + 91);
+
+    # Float
+    fa := 1.5;
+    fb := 2.25;
+    fx := fa + fb;
+    fy := fa + fb;
+    CheckF("float reuse", fx + fy, 7.5);
+    fa := 2.0;
+    fy := fa + fb;
+    CheckF("float operand stored", fy, 4.25);
+
+    # a loop whose operands change every pass
+    sum := 0;
+    a := 7;
+    b := 13;
+    for(i := 0; i < 10; i += 1;) {
+      x := a + b;
+      y := a + b;
+      z := a + b;
+      sum += x + y + z;
+      a += 1;
+      b += 1;
+    };
+    Check("loop", sum, 3 * (20 * 10 + 2 * 45));
+
+    if(@fails = 0) {
+      "PASS: CSE over local expressions"->PrintLine();
+    }
+    else {
+      "FAIL: CSE over local expressions"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}
