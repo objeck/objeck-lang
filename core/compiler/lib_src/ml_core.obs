@@ -1881,6 +1881,7 @@ Y_hat := net->Predict(X);
 		@step : Int;
 		@rand : Random;
 		@error : String;
+		@cross_entropy : Bool;
 
 		#~
 		Unit activations.
@@ -1908,6 +1909,7 @@ Y_hat := net->Predict(X);
 			@epsilon := 0.00000001;
 			@batch := 32;
 			@step := 0;
+			@cross_entropy := false;
 			@error := "";
 			@rand := Random->New(seed);
 
@@ -1988,6 +1990,25 @@ Y_hat := net->Predict(X);
 			@beta1 := beta1;
 			@beta2 := beta2;
 			@epsilon := epsilon;
+			return true;
+		}
+
+		#~
+		Trains on binary cross-entropy instead of mean squared error, as scikit-learn's
+		MLPClassifier does. A sigmoid unit under squared error has almost no gradient once it
+		saturates on the wrong side, so a network fed large inputs can stick at one answer;
+		cross-entropy keeps a gradient of (output - target). Fit's return value stays the
+		mean squared error.
+		@param on true for cross-entropy; false (the default) for squared error
+		@return false, and nothing changes, when the output activation is not SIGMOID
+		~#
+		method : public : SetCrossEntropy(on : Bool) ~ Bool {
+			if(on & @output <> DenseNetwork->Activation->SIGMOID) {
+				@error := "cross-entropy needs a SIGMOID output";
+				return false;
+			};
+
+			@cross_entropy := on;
 			return true;
 		}
 
@@ -2079,6 +2100,10 @@ Y_hat := net->Predict(X);
 			# d(mean squared error)/d(output): 2 (y_hat - y) / (rows x outputs)
 			sse := 0.0;
 			scale := 2.0 / (count * outs)->As(Float);
+			if(@cross_entropy) {
+				# d(mean cross-entropy)/d(pre-activation) = (output - target) / (rows x outputs)
+				scale := 1.0 / (count * outs)->As(Float);
+			};
 			delta := Float->New[count, outs];
 			each(i : count) {
 				each(j : outs) {
@@ -2091,7 +2116,9 @@ Y_hat := net->Predict(X);
 			grads_w := FloatMatrixRef->New[layers];
 			grads_b := FloatMatrixRef->New[layers];
 			for(l := layers - 1; l >= 0; l -= 1;) {
-				ApplyDerivative(delta, acts[l + 1]->Get(), Kind(l));
+				if(<>(@cross_entropy & l = layers - 1)) {
+					ApplyDerivative(delta, acts[l + 1]->Get(), Kind(l));
+				};
 				grads_w[l] := FloatMatrixRef->New(MultiplyTransposeLeft(acts[l]->Get(), delta));
 				grads_b[l] := FloatMatrixRef->New(ColumnSums(delta));
 				if(l > 0) {
@@ -2207,6 +2234,11 @@ Y_hat := net->Predict(X);
 			rows := a_dims[0];
 			inner := a_dims[1];
 			cols := b_dims[1];
+			if(rows * inner * cols >= 1000000) {
+				# a large product goes to the native (Eigen) matrix multiply
+				return Matrix2D->DotProduct(A, B);
+			};
+
 			C := Float->New[rows, cols];
 			each(i : rows) {
 				each(k : inner) {
@@ -2230,6 +2262,10 @@ Y_hat := net->Predict(X);
 			rows := a_dims[0];
 			left := a_dims[1];
 			right := b_dims[1];
+			if(rows * left * right >= 1000000) {
+				return Matrix2D->DotProduct(Matrix2D->Transpose(A), B);
+			};
+
 			C := Float->New[left, right];
 			each(r : rows) {
 				each(i : left) {
@@ -2252,6 +2288,10 @@ Y_hat := net->Predict(X);
 			rows := a_dims[0];
 			inner := a_dims[1];
 			cols := b_dims[0];
+			if(rows * inner * cols >= 1000000) {
+				return Matrix2D->DotProduct(A, Matrix2D->Transpose(B));
+			};
+
 			C := Float->New[rows, cols];
 			each(i : rows) {
 				each(j : cols) {
