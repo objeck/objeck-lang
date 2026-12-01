@@ -65,3 +65,25 @@ not move runtime. Not worth doing for speed; the shared graph is still the safer
 (`OBJECK_NO_CSE`, temporary patch), so it has no runtime effect to measure. Either its patterns never occur in
 compiler output (earlier passes already remove them) or it is broken; decide with a test that should trigger it
 (`bench_cse.obs` does not), then fix or delete the pass.
+
+## Optimizer pass ablation (2026-12-01, Windows x64, `-opt s3`, with the CSE fix of PR #1963)
+
+Each pass switched off in turn (temporary `OBJECK_OPT_SKIP`), 685 programs compiled, 14 benchmarks timed (median of 5).
+Programs that change when a pass is off: `InlineSettersGetters`, `ConstantProp`, `LICM`, `StrengthReduction` and
+`InstructionReplacement` change all 685 (the library classes compiled into every program); `RemoveUselessInstructions`,
+`DeadStore` and `FoldIntConstants` 88; `TailCallOpt` 54; `FoldFloatConstants` 11; `DeadCodeElim` 10; `DeadBlockElimination` 9;
+`CleanJumps`, `PeepholeOptimize` and `CSE` 3 each. Slower WITHOUT the pass (above the +-3% noise):
+
+| Pass | Where it earns its keep |
+|---|---|
+| `InlineSettersGetters` | `nbody` 16x slower without it, `method_dispatch` +89% |
+| `InstructionReplacement` | `copy_prop` +21% |
+| `DeadStore` | `dead_code` +18% |
+| `CSE` | `bench_cse` +10% (and nothing else) |
+| `DeadCodeElim`, `RemoveUselessInstructions`, `CleanJumps`, `ConstantProp` | `mandelbrot` +7 to +9% |
+| `TailCallOpt` | required for correctness: without it `bench_tco` overflows the stack (the "-85%" is a crash) |
+
+No pass slows any benchmark by more than the noise when on. `LICM`, `StrengthReduction`, `PeepholeOptimize` and
+`FoldFloatConstants` show no benchmark benefit here, and affect few programs (peephole 3, fold-float 11), so they are
+candidates for a closer look (does each pattern occur in real code; does a test prove it fires) rather than for removal.
+
