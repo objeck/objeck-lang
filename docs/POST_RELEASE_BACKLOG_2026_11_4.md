@@ -53,3 +53,15 @@ Each added pin pays less than the one before, so more registers or a linear-scan
 the 10% bar the 2026-11-25 decision set, and an earlier 8-Float-register trial moved `mandelbrot` +4% and `nbody` -4%.
 Revisit only with a measured Int-heavy workload that spills, or for non-loop code and calls (about 120 to 135
 instructions per compiled-to-compiled call), which is where the larger costs are.
+
+## Compiler control flow graph: moving ConstantProp and CSE onto it (2026-12-01)
+
+Only `DeadStore` (liveness) and `LICM` (loops, preheaders) use the shared `Cfg`; `ConstantProp` and `CSE` forget their
+state at every label, jump and call. Instrumented count over 684 programs that compile at `-opt s3` (regression,
+benchmarks), state discarded while it still held something: `ConstantProp` 2,758 at labels (9 with a single
+predecessor), 1,529 at calls, 12 at jumps (9 conditional); `CSE` none anywhere. That is about four lost facts per
+program, nearly all at merge points that would need a dataflow meet, so rewriting the two passes onto the graph would
+not move runtime. Not worth doing for speed; the shared graph is still the safer base for any future pass. Open
+question: `CSE` never held live state at a reset, which suggests it rarely fires at all; check what it removes before
+relying on it.
+
