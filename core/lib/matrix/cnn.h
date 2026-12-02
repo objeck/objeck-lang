@@ -67,15 +67,7 @@
 #include <chrono>
 #endif
 
-#ifdef _WIN32
-#ifdef _MSYS2
-#include <Eigen/Dense>
-#else
-#include <eigen-3.4.0/Eigen/Dense>
-#endif
-#else
-#include <Eigen/Dense>
-#endif
+#include "cnn_kernels.h"
 
 namespace objk_cnn {
 
@@ -297,16 +289,13 @@ class Layer {
   virtual void Params(std::vector<ParamRef<T>>& list) { (void)list; }
   virtual void ResetRng() {}
   virtual size_t ParamCount() { return 0; }
+  // state that is not trained but belongs to the model (BatchNorm's running statistics): count, read, write
+  virtual size_t StateCount() { return 0; }
+  virtual void GetState(double* out) { (void)out; }
+  virtual void SetState(const double* in) { (void)in; }
 };
 
 typedef long long i64;
-
-template<class T>
-struct Mat {
-  typedef Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> RM;
-  typedef Eigen::Map<RM> Map;
-  typedef Eigen::Map<const RM> CMap;
-};
 
 // weight initializer: bound of the uniform distribution
 static inline double InitLimit(int mode, double fan_in, double fan_out) {
@@ -329,7 +318,6 @@ static inline double InitLimit(int mode, double fan_in, double fan_out) {
 //
 template<class T>
 class Conv2D : public Layer<T> {
-  typedef Mat<T> M;
   int filters_, k_, stride_;
   bool same_;
   int c_, h_, w_, oh_, ow_, pad_top_, pad_left_;
@@ -466,8 +454,7 @@ class Conv2D : public Layer<T> {
     pool.For(n, [&](long i, int tid) {
       T* col = col_[tid].data();
       Im2Col(in + i * in_size, col);
-      typename M::Map o(out + i * out_size, filters_, P);
-      o.noalias() = typename M::CMap(w_data_.data(), filters_, CKK) * typename M::CMap(col, CKK, P);
+      Gemm(out + i * out_size, P, w_data_.data(), CKK, false, col, P, false, filters_, P, CKK, false);
       for(int f = 0; f < filters_; ++f) {
         T* r = out + i * out_size + (size_t)f * P;
         const T b = b_data_[f];
@@ -490,9 +477,8 @@ class Conv2D : public Layer<T> {
     pool.For(n, [&](long i, int tid) {
       T* col = col_[tid].data();
       Im2Col(in + i * in_size, col);
-      typename M::CMap go(gout + i * out_size, filters_, P);
-      typename M::Map gw(tgw_[tid].data(), filters_, CKK);
-      gw.noalias() += go * typename M::CMap(col, CKK, P).transpose();
+      const T* go = gout + i * out_size;
+      Gemm(tgw_[tid].data(), CKK, go, P, false, col, P, true, filters_, CKK, P, true);
       T* gb = tgb_[tid].data();
       for(int f = 0; f < filters_; ++f) {
         const T* r = gout + i * out_size + (size_t)f * P;
@@ -507,8 +493,7 @@ class Conv2D : public Layer<T> {
         if(gc.size() < (size_t)CKK * P) {
           gc.resize((size_t)CKK * P);
         }
-        typename M::Map gcm(gc.data(), CKK, P);
-        gcm.noalias() = typename M::CMap(w_data_.data(), filters_, CKK).transpose() * go;
+        Gemm(gc.data(), P, w_data_.data(), CKK, true, go, P, false, CKK, P, filters_, false);
         T* gx = gin + i * in_size;
         std::fill(gx, gx + in_size, (T)0);
         Col2Im(gc.data(), gx);
@@ -677,7 +662,6 @@ class Flatten : public Layer<T> {
 //
 template<class T>
 class Dense : public Layer<T> {
-  typedef Mat<T> M;
   int units_, inputs_;
   std::vector<T> w_data_, b_data_, gw_, gb_;
 
@@ -720,12 +704,11 @@ class Dense : public Layer<T> {
       if(u0 >= u1) {
         return;
       }
-      typename M::CMap x(in, n, inputs_);
-      typename M::CMap w(w_data_.data() + (size_t)u0 * inputs_, u1 - u0, inputs_);
-      Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> y = x * w.transpose();
+      std::vector<T> y((size_t)n * (u1 - u0));
+      Gemm(y.data(), u1 - u0, in, inputs_, false, w_data_.data() + (size_t)u0 * inputs_, inputs_, true, n, u1 - u0, inputs_, false);
       for(int i = 0; i < n; ++i) {
         for(int u = u0; u < u1; ++u) {
-          out[(size_t)i * units_ + u] = y(i, u - u0) + b_data_[u];
+          out[(size_t)i * units_ + u] = y[(size_t)i * (u1 - u0) + (u - u0)] + b_data_[u];
         }
       }
     });
@@ -734,16 +717,14 @@ class Dense : public Layer<T> {
   void Backward(const T* in, const T*, const T* gout, T* gin, int n, Pool& pool) {
     const int tasks = std::min(pool.Threads(), units_);
     const int block = (units_ + tasks - 1) / tasks;
-    typename M::CMap go(gout, n, units_);
+    const T* go = gout;
     pool.For(tasks, [&](long t, int) {
       const int u0 = (int)t * block, u1 = std::min(units_, u0 + block);
       if(u0 >= u1) {
         return;
       }
       // gW rows u0..u1: gout[:, u0..u1]^T * x
-      Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> gb_cols = go.middleCols(u0, u1 - u0);
-      typename M::Map gw(gw_.data() + (size_t)u0 * inputs_, u1 - u0, inputs_);
-      gw.noalias() = gb_cols.transpose() * typename M::CMap(in, n, inputs_);
+      Gemm(gw_.data() + (size_t)u0 * inputs_, inputs_, go + u0, units_, true, in, inputs_, false, u1 - u0, inputs_, n, false);
       for(int u = u0; u < u1; ++u) {
         T s = 0;
         for(int i = 0; i < n; ++i) {
@@ -761,8 +742,7 @@ class Dense : public Layer<T> {
         if(r0 >= r1) {
           return;
         }
-        typename M::Map g(gin + (size_t)r0 * inputs_, r1 - r0, inputs_);
-        g.noalias() = go.middleRows(r0, r1 - r0) * typename M::CMap(w_data_.data(), units_, inputs_);
+        Gemm(gin + (size_t)r0 * inputs_, inputs_, go + (size_t)r0 * units_, units_, false, w_data_.data(), inputs_, false, r1 - r0, inputs_, units_, false);
       });
     }
   }
@@ -847,6 +827,191 @@ class Dropout : public Layer<T> {
     for(size_t j = 0; j < total; ++j) {
       gin[j] = gout[j] * mask_[j];
     }
+  }
+};
+
+//
+// Batch normalization over the channels of an NCHW batch (PyTorch BatchNorm2d / Keras BatchNormalization):
+// training normalizes with the batch statistics and updates the running mean and variance with the given
+// momentum; evaluation uses the running ones. The trainable parameters are gamma then beta (2 x channels);
+// the running statistics are state, not parameters, so they are not part of GetWeights / SetWeights.
+//
+template<class T>
+class BatchNorm : public Layer<T> {
+  double eps_, momentum_;
+  int c_, hw_;
+  std::vector<T> gamma_, beta_, ggamma_, gbeta_;
+  std::vector<double> run_mean_, run_var_, mean_, invstd_;
+  bool batch_stats_;  // the last Forward normalized with the batch statistics (training), not the running ones
+
+ public:
+  BatchNorm(double eps, double momentum) : eps_(eps), momentum_(momentum), c_(0), hw_(0), batch_stats_(true) {}
+  std::string Describe() const { return "BatchNorm(" + std::to_string(c_) + ")"; }
+
+  bool Setup(const Shape& in, Shape& out, std::string& err) {
+    if(!(eps_ > 0.0) || !(momentum_ > 0.0 && momentum_ <= 1.0)) {
+      err = "BatchNorm epsilon must be above 0 and momentum in (0, 1]";
+      return false;
+    }
+    c_ = in.c;
+    hw_ = in.h * in.w;
+    gamma_.assign(c_, (T)1);
+    beta_.assign(c_, (T)0);
+    ggamma_.assign(c_, (T)0);
+    gbeta_.assign(c_, (T)0);
+    run_mean_.assign(c_, 0.0);
+    run_var_.assign(c_, 1.0);
+    mean_.assign(c_, 0.0);
+    invstd_.assign(c_, 1.0);
+    out = in;
+    return true;
+  }
+
+  void Init(Rng&, int) {
+    gamma_.assign(c_, (T)1);
+    beta_.assign(c_, (T)0);
+    run_mean_.assign(c_, 0.0);
+    run_var_.assign(c_, 1.0);
+  }
+
+  void Params(std::vector<ParamRef<T>>& list) {
+    ParamRef<T> g = { gamma_.data(), ggamma_.data(), (size_t)c_ };
+    ParamRef<T> b = { beta_.data(), gbeta_.data(), (size_t)c_ };
+    list.push_back(g);
+    list.push_back(b);
+  }
+
+  size_t ParamCount() { return (size_t)c_ * 2; }
+
+  // the running mean then the running variance
+  size_t StateCount() { return (size_t)c_ * 2; }
+  void GetState(double* out) {
+    for(int c = 0; c < c_; ++c) {
+      out[c] = run_mean_[c];
+      out[c_ + c] = run_var_[c];
+    }
+  }
+  void SetState(const double* in) {
+    for(int c = 0; c < c_; ++c) {
+      run_mean_[c] = in[c];
+      run_var_[c] = in[c_ + c];
+    }
+  }
+
+  void Forward(const T* in, T* out, int n, bool training, Pool& pool) {
+    const double m = (double)n * hw_;
+    batch_stats_ = training;
+    pool.For(c_, [&](long c, int) {
+      double mean, var;
+      if(training) {
+        double sum = 0.0;
+        for(int i = 0; i < n; ++i) {
+          const T* x = in + ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            sum += x[k];
+          }
+        }
+        mean = sum / m;
+        double sq = 0.0;
+        for(int i = 0; i < n; ++i) {
+          const T* x = in + ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            const double d = x[k] - mean;
+            sq += d * d;
+          }
+        }
+        var = sq / m;
+        const double unbiased = m > 1.0 ? var * m / (m - 1.0) : var;
+        run_mean_[c] = (1.0 - momentum_) * run_mean_[c] + momentum_ * mean;
+        run_var_[c] = (1.0 - momentum_) * run_var_[c] + momentum_ * unbiased;
+      }
+      else {
+        mean = run_mean_[c];
+        var = run_var_[c];
+      }
+      const double inv = 1.0 / std::sqrt(var + eps_);
+      mean_[c] = mean;
+      invstd_[c] = inv;
+      const double g = gamma_[c], b = beta_[c];
+      for(int i = 0; i < n; ++i) {
+        const T* x = in + ((size_t)i * c_ + c) * hw_;
+        T* y = out + ((size_t)i * c_ + c) * hw_;
+        for(int k = 0; k < hw_; ++k) {
+          y[k] = (T)((x[k] - mean) * inv * g + b);
+        }
+      }
+    });
+  }
+
+  // uses the statistics of the last Forward: the batch ones in training, the running ones in evaluation
+  void Backward(const T* in, const T*, const T* gout, T* gin, int n, Pool& pool) {
+    const double m = (double)n * hw_;
+    pool.For(c_, [&](long c, int) {
+      const double mean = mean_[c], inv = invstd_[c], g = gamma_[c];
+      double sdy = 0.0, sdyx = 0.0;
+      for(int i = 0; i < n; ++i) {
+        const size_t off = ((size_t)i * c_ + c) * hw_;
+        for(int k = 0; k < hw_; ++k) {
+          const double dy = gout[off + k], xh = (in[off + k] - mean) * inv;
+          sdy += dy;
+          sdyx += dy * xh;
+        }
+      }
+      ggamma_[c] = (T)sdyx;
+      gbeta_[c] = (T)sdy;
+      if(gin) {
+        const double scale = g * inv / m;
+        for(int i = 0; i < n; ++i) {
+          const size_t off = ((size_t)i * c_ + c) * hw_;
+          for(int k = 0; k < hw_; ++k) {
+            if(batch_stats_) {
+              const double xh = (in[off + k] - mean) * inv;
+              gin[off + k] = (T)(scale * (m * gout[off + k] - sdy - xh * sdyx));
+            }
+            else {
+              gin[off + k] = (T)(g * inv * gout[off + k]);  // evaluation: the statistics are constants
+            }
+          }
+        }
+      }
+    });
+  }
+};
+
+//
+// Global average pooling: the mean of each channel's plane, so a C x H x W input becomes C x 1 x 1.
+//
+template<class T>
+class GlobalAvgPool : public Layer<T> {
+  int c_, hw_;
+
+ public:
+  GlobalAvgPool() : c_(0), hw_(0) {}
+  std::string Describe() const { return "GlobalAvgPool"; }
+  bool Setup(const Shape& in, Shape& out, std::string&) { c_ = in.c; hw_ = in.h * in.w; out = Shape(c_, 1, 1); return true; }
+
+  void Forward(const T* in, T* out, int n, bool, Pool& pool) {
+    pool.For((long)n * c_, [&](long j, int) {
+      const T* x = in + (size_t)j * hw_;
+      double sum = 0.0;
+      for(int k = 0; k < hw_; ++k) {
+        sum += x[k];
+      }
+      out[j] = (T)(sum / hw_);
+    });
+  }
+
+  void Backward(const T*, const T*, const T* gout, T* gin, int n, Pool& pool) {
+    if(!gin) {
+      return;
+    }
+    pool.For((long)n * c_, [&](long j, int) {
+      const T v = (T)(gout[j] / hw_);
+      T* gi = gin + (size_t)j * hw_;
+      for(int k = 0; k < hw_; ++k) {
+        gi[k] = v;
+      }
+    });
   }
 };
 
@@ -949,6 +1114,8 @@ class Sequential {
   bool AddMaxPool(int size, int stride) { return Add(new MaxPool2D<T>(size, stride)) != nullptr; }
   bool AddReLU() { return Add(new ReLU<T>()) != nullptr; }
   bool AddFlatten() { return Add(new Flatten<T>()) != nullptr; }
+  bool AddBatchNorm(double eps, double momentum) { return Add(new BatchNorm<T>(eps, momentum)) != nullptr; }
+  bool AddGlobalAvgPool() { return Add(new GlobalAvgPool<T>()) != nullptr; }
   bool AddDense(int units) { return Add(new Dense<T>(units)) != nullptr; }
   bool AddDropout(double rate) {
     // each dropout layer draws its own stream from the model seed
@@ -1203,6 +1370,37 @@ class Sequential {
     return true;
   }
 
+  // the layers' non-trained state (BatchNorm running statistics), in layer order
+  size_t StateCount() const {
+    size_t total = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      total += layers_[i]->StateCount();
+    }
+    return total;
+  }
+
+  void GetState(std::vector<double>& out) const {
+    out.assign(StateCount(), 0.0);
+    size_t off = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      layers_[i]->GetState(out.data() + off);
+      off += layers_[i]->StateCount();
+    }
+  }
+
+  bool SetState(const double* in, size_t count) {
+    if(count != StateCount()) {
+      error_ = "state count " + std::to_string(count) + " does not match the model's " + std::to_string(StateCount());
+      return false;
+    }
+    size_t off = 0;
+    for(size_t i = 0; i < layers_.size(); ++i) {
+      layers_[i]->SetState(in + off);
+      off += layers_[i]->StateCount();
+    }
+    return true;
+  }
+
   bool GetGrads(std::vector<double>& out) const {
     out.clear();
     for(size_t p = 0; p < params_.size(); ++p) {
@@ -1273,6 +1471,13 @@ class Sequential {
     for(size_t p = 0; ok && p < params_.size(); ++p) {
       ok = std::fwrite(params_[p].value, sizeof(T), params_[p].size, file) == params_[p].size;
     }
+    // BatchNorm's running statistics follow the weights (nothing when the model has no such layer)
+    std::vector<double> state;
+    GetState(state);
+    for(size_t j = 0; ok && j < state.size(); ++j) {
+      const T v = (T)state[j];
+      ok = std::fwrite(&v, sizeof(T), 1, file) == 1;
+    }
     ok = (std::fclose(file) == 0) && ok;
     if(!ok) {
       error_ = "write to " + path + " failed";
@@ -1308,6 +1513,8 @@ class Sequential {
     // read everything first so a truncated file leaves the model untouched
     std::vector<T> values((size_t)count);
     ok = std::fread(values.data(), sizeof(T), (size_t)count, file) == (size_t)count;
+    std::vector<T> state_values(StateCount());
+    ok = ok && std::fread(state_values.data(), sizeof(T), state_values.size(), file) == state_values.size();
     std::fclose(file);
     if(!ok) {
       error_ = path + " is truncated";
@@ -1317,6 +1524,10 @@ class Sequential {
     for(size_t p = 0; p < params_.size(); ++p) {
       std::memcpy(params_[p].value, values.data() + k, sizeof(T) * params_[p].size);
       k += params_[p].size;
+    }
+    if(!state_values.empty()) {
+      const std::vector<double> state(state_values.begin(), state_values.end());
+      SetState(state.data(), state.size());
     }
     return true;
   }

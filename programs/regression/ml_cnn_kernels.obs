@@ -1,0 +1,149 @@
+# EXTRA_LIBS: ml_cnn,ml,ml_lab,opencv,csv,gen_collect
+#~
+The matrix-product kernel levels of System.ML.Cnn (SSE2/NEON, AVX2 + FMA, AVX-512) agree.
+
+The convolution and dense layers multiply matrices with Eigen, built once per instruction level: SSE2 (NEON on arm64), AVX2 + FMA
+and AVX-512 on x86-64, chosen when the library starts from CPUID (CnnRuntime->SetLevel forces a level, OBJECK_ML_NOAVX2=1 and
+OBJECK_ML_NOAVX512=1 do it for a whole process). FMA rounds a product and a sum once and wider vectors add in another order, so
+the levels agree to float32 rounding, not bit for bit. The test asks for the highest level the CPU runs, then, for every level
+from 1 up to it, runs the same seeded network (BatchNorm, conv, dropout, global average pooling, dense) at level 0 and at that
+level, and checks, with the same weights and batch:
+
+  * the loss of a forward pass agrees to 1e-5 relative;
+  * every parameter gradient agrees to 1e-3 of the largest gradient (float32 sums of a few thousand terms);
+  * five Adam steps from the same seed end at losses within 2e-3, and the probabilities within 1e-2;
+  * each level repeats itself exactly (the same seed gives the same loss twice).
+
+On a CPU without AVX2, on arm64, or in a build without the vector kernels there is only level 0 and nothing is compared; the
+output says which level ran. CI also runs the whole ml_cnn suite with OBJECK_ML_NOAVX2=1.
+~#
+
+use System.ML.Cnn;
+
+class MlCnnKernels {
+	@state : static : Int;
+	@fail : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		@state := 4242;
+		@fail := false;
+
+		auto := CnnRuntime->GetLevelName();
+		highest := CnnRuntime->SetLevel(2);
+		"kernel level by default: {$auto}; highest this CPU and build run: {$highest}"->PrintLine();
+
+		size := 32;
+		n := 16;
+		per := 3 * size * size;
+		x := Float->New[n * per];
+		each(i : x) {
+			x[i] := Rand();
+		};
+		y := Float->New[n];
+		each(i : n) {
+			y[i] := (i % 2)->As(Float);
+		};
+
+		# every level the CPU runs against level 0
+		for(level := 1; level <= highest; level += 1;) {
+			CompareLevel(level, x, y, size);
+		};
+		if(highest = 0) {
+			"only level 0 here (no AVX2 or no vector kernels in the build): nothing to compare"->PrintLine();
+		};
+		CnnRuntime->SetLevel(9);
+
+		if(@fail) {
+			Runtime->Exit(1);
+		};
+		"ml_cnn_kernels: ok"->PrintLine();
+	}
+
+	function : CompareLevel(level : Int, x : Float[], y : Float[], size : Int) ~ Nil {
+		"-- level {$level} against level 0"->PrintLine();
+		# same weights, one forward pass and one gradient, under each level
+		CnnRuntime->SetLevel(0);
+		a := Book(size, 0.0, 0.001, 9);
+		loss_a := a->Gradients(x, y);
+		grad_a := a->GetGradients();
+		CnnRuntime->SetLevel(level);
+		loss_b := a->Gradients(x, y);
+		grad_b := a->GetGradients();
+		Report("forward loss agrees: {$loss_a} vs {$loss_b}", Float->Abs(loss_a - loss_b) <= 1.0e-5 * Float->Abs(loss_a));
+		biggest := 0.0;
+		each(i : grad_a) {
+			biggest := Float->Max(biggest, Float->Abs(grad_a[i]));
+		};
+		worst := 0.0;
+		each(i : grad_a) {
+			worst := Float->Max(worst, Float->Abs(grad_a[i] - grad_b[i]));
+		};
+		Report("gradients agree: worst difference {$worst} of largest {$biggest}", worst <= 1.0e-3 * biggest);
+		a->Close();
+
+		# five training steps from the same seed
+		CnnRuntime->SetLevel(0);
+		base := Train(x, y, size, 5);
+		base2 := Train(x, y, size, 5);
+		CnnRuntime->SetLevel(level);
+		fast := Train(x, y, size, 5);
+		fast2 := Train(x, y, size, 5);
+		Report("level 0 repeats itself ({$base[0]})", base[0] = base2[0] & base[1] = base2[1]);
+		Report("level {$level} repeats itself ({$fast[0]})", fast[0] = fast2[0] & fast[1] = fast2[1]);
+		Report("training loss after 5 steps: level 0 {$base[0]}, level {$level} {$fast[0]}", Float->Abs(base[0] - fast[0]) <= 2.0e-3);
+		Report("probability of image 0: level 0 {$base[1]}, level {$level} {$fast[1]}", Float->Abs(base[1] - fast[1]) <= 1.0e-2);
+	}
+
+	function : Report(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@fail := true;
+		};
+	}
+
+	function : Rand() ~ Float {
+		@state := (@state * 1103515245 + 12345) % 2147483648;
+		return @state->As(Float) / 2147483648.0;
+	}
+
+	function : Book(size : Int, dropout : Float, lr : Float, seed : Int) ~ CnnModel {
+		model := CnnModel->New(3, size, size, seed);
+		ok := model->AddBatchNorm(0.00001, 0.1);
+		filters := 16;
+		for(b := 0; b < 3; b += 1;) {
+			ok := ok & model->AddConv(filters, 3, 1, Padding->SAME);
+			ok := ok & model->AddReLU();
+			ok := ok & model->AddMaxPool(2);
+			ok := ok & model->AddBatchNorm();
+			if(b >= 1 & dropout > 0.0) {
+				ok := ok & model->AddDropout(dropout);
+			};
+			filters *= 2;
+		};
+		ok := ok & model->AddGlobalAvgPool();
+		ok := ok & model->AddDense(1);
+		ok := ok & model->Compile(lr);
+		if(ok = false) {
+			Runtime->Exit(1);
+		};
+
+		return model;
+	}
+
+	# the mean loss of the last of `steps` Adam steps, and the probability of the first image
+	function : Train(x : Float[], y : Float[], size : Int, steps : Int) ~ Float[] {
+		model := Book(size, 0.1, 0.01, 11);
+		last := 0.0;
+		for(s := 0; s < steps; s += 1;) {
+			last := model->TrainBatch(x, y);
+		};
+		p := model->Predict(x);
+		result := [last, p[0]];
+		model->Close();
+
+		return result;
+	}
+}

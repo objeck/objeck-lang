@@ -150,6 +150,17 @@
    "reason": "no CUDA device"
   },
   {
+   "test": "ml_cnn_cuda_bn",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "no CUDA device"
+  },
+  {
    "test": "ml_cnn_cuda_fallback",
    "class": "skip_allowed",
    "platforms": [
