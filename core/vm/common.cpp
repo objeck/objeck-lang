@@ -3666,7 +3666,10 @@ bool TrapProcessor::StringEquals(StackProgram* program, size_t* inst, size_t*& o
   if(equal && lhs != rhs && size) {
     const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
-    equal = !memcmp(lhs_chars, rhs_chars, size * sizeof(wchar_t));
+    // the last and the first character first (the old two-ended loop's early exits), then
+    // the rest as one block: memcmp on raw wchar_t is exact for equality at any width
+    equal = lhs_chars[size - 1] == rhs_chars[size - 1] && lhs_chars[0] == rhs_chars[0] &&
+            (size < 3 || !memcmp(lhs_chars + 1, rhs_chars + 1, (size - 2) * sizeof(wchar_t)));
   }
 
   PushInt(equal ? 1 : 0, op_stack, stack_pos);
@@ -3702,7 +3705,21 @@ bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& 
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
 
     const size_t common = lhs_size < rhs_size ? lhs_size : rhs_size;
+    // ONE pass: skip equal 32-byte blocks (raw integer compares are exact for equality at any
+    // wchar_t width), then step element by element from the first differing block. The order
+    // is decided below from that one pair of wchar_t values, as the character loop did
     size_t i = 0;
+    const size_t block = 32 / sizeof(wchar_t);
+    while(i + block <= common) {
+      uint64_t x[4], y[4];
+      memcpy(x, lhs_chars + i, 32);
+      memcpy(y, rhs_chars + i, 32);
+      if(((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) != 0) {
+        break;
+      }
+      i += block;
+    }
+
     while(i < common && lhs_chars[i] == rhs_chars[i]) {
       i++;
     }
