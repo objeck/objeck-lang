@@ -2800,6 +2800,12 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case STRING_HASH_ID:
     return HashStringId(program, inst, op_stack, stack_pos, frame);
 
+  case STRING_EQUALS:
+    return StringEquals(program, inst, op_stack, stack_pos, frame);
+
+  case STRING_COMPARE:
+    return StringCompare(program, inst, op_stack, stack_pos, frame);
+
   case LOAD_NEW_OBJ_INST:
     return LoadNewObjInst(program, inst, op_stack, stack_pos, frame);
 
@@ -3640,6 +3646,90 @@ bool TrapProcessor::HashStringId(StackProgram* program, size_t* inst, size_t*& o
   const size_t hash = HashString(char_ary, char_ary_pos);
   PushInt(hash, op_stack, stack_pos);
 
+  return true;
+}
+
+// String->Equals(rhs): the two-ended Objeck loop it replaced answered false for a
+// different size, then compared the characters of the first @pos positions. A Nil
+// on either side was a Nil dereference (the loop reads the size of both), as here.
+// Characters past the size, in a backing array that is longer, are never read.
+bool TrapProcessor::StringEquals(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  const size_t* rhs = (size_t*)PopInt(op_stack, stack_pos);
+  const size_t* lhs = (size_t*)PopInt(op_stack, stack_pos);
+  if(!lhs || !lhs[0] || !rhs || !rhs[0]) {
+    return NilInstanceError();
+  }
+
+  const size_t size = lhs[2];
+  bool equal = (lhs == rhs) || (size == rhs[2]);
+  if(equal && lhs != rhs && size) {
+    const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
+    const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
+    equal = !memcmp(lhs_chars, rhs_chars, size * sizeof(wchar_t));
+  }
+
+  PushInt(equal ? 1 : 0, op_stack, stack_pos);
+  return true;
+}
+
+// String->Compare(rhs : System.Compare): what the Objeck method answered, edge case
+// for edge case. The two class ids are compared first and a Nil has the id -1, so a
+// Nil on ONE side (or an object of another class) is -1, never an error; a Nil on
+// BOTH sides reads the receiver's size and is the Nil dereference. Then the characters
+// of the first lhs size positions are compared as wchar_t values (what loading a Char
+// is), a position past the end of rhs reading as ' ' (String->Get), and last the
+// sizes. The answer is only ever -1, 0 or 1.
+bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  size_t* rhs = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* lhs = (size_t*)PopInt(op_stack, stack_pos);
+
+  if(MemoryManager::GetObjectID(lhs) != MemoryManager::GetObjectID(rhs)) {
+    PushInt(-1, op_stack, stack_pos);
+    return true;
+  }
+
+  if(!lhs || !lhs[0] || !rhs || !rhs[0]) {
+    return NilInstanceError();
+  }
+
+  INT64_VALUE result = 0;
+  if(lhs != rhs) {
+    const size_t lhs_size = lhs[2];
+    const size_t rhs_size = rhs[2];
+    const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
+    const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
+
+    const size_t common = lhs_size < rhs_size ? lhs_size : rhs_size;
+    size_t i = 0;
+    while(i < common && lhs_chars[i] == rhs_chars[i]) {
+      i++;
+    }
+
+    if(i < common) {
+      result = lhs_chars[i] > rhs_chars[i] ? 1 : -1;
+    }
+    else {
+      // the rest of lhs against the ' ' that String->Get answers past rhs's end
+      for(; i < lhs_size; i++) {
+        if(lhs_chars[i] > 0) {
+          result = 1;
+          break;
+        }
+        else if(lhs_chars[i] < 0) {
+          result = -1;
+          break;
+        }
+      }
+
+      if(!result) {
+        result = lhs_size > rhs_size ? 1 : (lhs_size < rhs_size ? -1 : 0);
+      }
+    }
+  }
+
+  PushInt(result, op_stack, stack_pos);
   return true;
 }
 

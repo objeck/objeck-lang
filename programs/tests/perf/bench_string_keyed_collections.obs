@@ -1,0 +1,67 @@
+#~
+String-keyed Hash (HashID + Equals) and Map (Compare) insert and find loops.
+Prints "name ns_per_op". Usage: obr bench_string_keyed_collections.obe [keys]
+~#
+use Collection;
+use System.Time;
+
+class BenchStringKeyedCollections {
+	function : Main(args : String[]) ~ Nil {
+		n := 100000;
+		if(args->Size() > 0) {
+			n := args[0]->ToInt();
+		};
+
+		keys := Vector->New()<String>;
+		for(i := 0; i < n; i += 1;) {
+			keys->AddBack("customer_record_key_{$i}");
+		};
+
+		timer := Timer->New();
+		rounds := 3;
+
+		hash := Hash->New()<String, IntRef>;
+		timer->Start();
+		for(i := 0; i < n; i += 1;) {
+			hash->Insert(keys->Get(i), IntRef->New(i));
+		};
+		timer->End();
+		ns := timer->GetElapsedTime() * 1000000000.0 / n->As(Float);
+		"Hash_insert {$ns}"->PrintLine();
+
+		sum := 0;
+		timer->Start();
+		for(r := 0; r < rounds; r += 1;) {
+			for(i := 0; i < n; i += 1;) {
+				sum += hash->Find(keys->Get(i))->Get();
+			};
+		};
+		timer->End();
+		ns := timer->GetElapsedTime() * 1000000000.0 / (n * rounds)->As(Float);
+		"Hash_find {$ns}"->PrintLine();
+
+		map := Map->New()<String, IntRef>;
+		timer->Start();
+		for(i := 0; i < n; i += 1;) {
+			map->Insert(keys->Get(i), IntRef->New(i));
+		};
+		timer->End();
+		ns := timer->GetElapsedTime() * 1000000000.0 / n->As(Float);
+		"Map_insert {$ns}"->PrintLine();
+
+		timer->Start();
+		for(r := 0; r < rounds; r += 1;) {
+			for(i := 0; i < n; i += 1;) {
+				sum += map->Find(keys->Get(i))->Get();
+			};
+		};
+		timer->End();
+		ns := timer->GetElapsedTime() * 1000000000.0 / (n * rounds)->As(Float);
+		"Map_find {$ns}"->PrintLine();
+
+		# the check value, so nothing is dead
+		if(sum <> 3 * (n * (n - 1) / 2) * 2) {
+			"WRONG SUM {$sum}"->PrintLine();
+		};
+	}
+}

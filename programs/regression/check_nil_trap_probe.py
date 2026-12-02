@@ -50,6 +50,7 @@ NIL_MESSAGE = "Attempting to dereference a 'Nil' memory"
 VALUES = {
     "Int": "1", "Float": "1.0", "Bool": "true", "Char": "'a'", "Byte": "1",
     "String": '"nil_probe"', "Base": '"nil_probe"', "Error": 'Error->New("nil_probe")',
+    "System.Compare": '"nil_probe"',
     "Number->Format": "Number->Format->DEC",
     "Pipe->Mode": "System.IO.Pipe->Mode->OPEN",
     "ThreadMutex": 'System.Concurrency.ThreadMutex->New("nil_probe")',

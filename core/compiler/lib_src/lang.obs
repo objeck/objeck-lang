@@ -7927,31 +7927,7 @@ each(i : cities) {
 		```
 		~#
 		method : public : native : Equals(rhs : String) ~ Bool {
-			if(@pos <> rhs->Size()) {
-				return false;
-			};
-
-			start := 0;
-			end := @pos - 1;
-
-			while(start <= end) {
-				l := @string[start];
-				r := rhs->Get(start);
-				if(l <> r) {
-					return false;
-				}
-
-				l := @string[end];
-				r := rhs->Get(end);
-				if(l <> r) {
-					return false;
-				}
-
-				start += 1;
-				end -= 1;
-			};
-
-			return true;
+			STRING_EQUALS;
 		}
 
 		#~
@@ -8031,35 +8007,7 @@ each(i : cities) {
 		@return 0 if equal, -1 if right-hand side i greater, 1 if left-hand side is greater
 		~#
 		method : public : Compare(rhs : System.Compare) ~ Int {
-			# check class type
-			if(GetClassID() <> rhs->GetClassID()) {
-				return -1;
-			};
-
-			# check each character
-			right_string := rhs->As(String);
-			for(i := 0; i < @pos; i += 1;) {
-				left := @string[i];
-				right := right_string->Get(i);
-				if(left > right) {
-					return 1;
-				}
-				else if(left < right) {
-					return -1;
-				};
-			};
-
-			# check length
-			if(@pos > right_string->Size()) {
-				return 1;
-			};
-
-			if(@pos < right_string->Size()) {
-				return -1;
-			};
-
-			# equal
-			return 0;
+			STRING_COMPARE;
 		}
 
 		#~

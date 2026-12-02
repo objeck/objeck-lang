@@ -1978,11 +1978,12 @@ jobs:
       - name: JIT opt-outs are directives with a stated reason
         run: python3 tools/cicd/check_jit_optouts.py
 
-      # An intrinsic is wired through traps.h, the scanner, the parser, the code
-      # generator and the VM's ProcessTrap, and nothing connected them: a missing
-      # ProcessTrap case builds, links, and kills the first program that runs the
-      # trap, and an edit to the dead second copy of the parser (deleted in this
-      # change) changed nothing. Enumerators with no VM case need a written reason.
+      # An intrinsic is declared once, in the trap table (core/shared/trap_table.h:
+      # the enum, scanner, parser, code generator and loader range are generated from
+      # it) and handled once, in the VM's ProcessTrap, and nothing connected the two:
+      # a missing ProcessTrap case builds, links, and kills the first program that runs
+      # the trap. Entries with no VM case need a written reason, and the table is
+      # append-only (tools/cicd/trap_ids_pinned.txt): ids are in every compiled .obl.
       # The --test run mutates the real sources and fails unless each break is caught.
       - name: Every VM trap has a handler and every intrinsic is parsed
         run: |
