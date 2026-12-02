@@ -1104,7 +1104,7 @@ void JitAmd64::ProcessInstructions() {
 #endif      
       // GetClassID(): the receiver, then the trap id. Two loads and a nil test, no call.
       if(instr->GetOperand() == 2 && working_stack.size() >= 2 &&
-         working_stack[0]->GetType() == IMM_INT && working_stack[0]->GetOperand() == instructions::LOAD_CLS_INST_ID &&
+         working_stack[0]->GetType() == IMM_INT && working_stack[0]->GetOperand() == (size_t)instructions::LOAD_CLS_INST_ID &&
          (working_stack[1]->GetType() == REG_INT || working_stack[1]->GetType() == MEM_INT)) {
         EmitLoadClsInstId();
         break;
