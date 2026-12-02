@@ -151,13 +151,11 @@ class MemoryManager {
   static_assert(size_class::MIN_SIZE >= sizeof(size_t),
                 "the free-list link needs one usable word in a cached block");
   static size_t* free_buckets[FREE_POOL_COUNT];
-  // Mutated only under 'free_memory_cache_lock', but read without it by the sweep
-  // (CollectMemory, under 'allocated_lock') to decide whether the cache is oversized.
-  // Atomic so that read is not a data race; relaxed everywhere, since the lock still
-  // orders the mutations and the sweep's use is a heuristic threshold that tolerates
-  // a value one cycle stale. Not taking the lock for that read also keeps it from
-  // having to be released again for the ClearFreeMemory call it guards.
-  static std::atomic<size_t> free_memory_cache_size;
+  // The lists and both counts below are guarded by 'free_memory_cache_lock'.
+  static size_t free_memory_cache_size;
+  // Bytes of cacheable blocks asked for since the last major collection, hits and
+  // misses alike: what the sweep weighs the cache against (CollectMemory).
+  static size_t free_memory_cache_demand;
 
   // Young generation: contiguous bump-allocated region. YOUNG_REGION_SIZE bytes are
   // always reserved, and on Windows only young_region_size of that is committed
@@ -247,21 +245,22 @@ class MemoryManager {
   //   pending_thread_root_lock       the mid-spawn and raised-error roots
   //   jit_frame_lock               the compiled frames gathered by the mark phase
   //   allocated_lock               old_generation and the allocation counters
-  //   instance_ids_lock,           leaves: nothing is taken inside them
-  //   free_memory_cache_lock
+  //   instance_ids_lock            taken by the sweep inside allocated_lock
+  //   free_memory_cache_lock       a leaf: nothing is taken inside it
   //
   // stw_lock (the park handshake) is released before any lock below
   // marked_sweep_lock is taken -- the stall watchdog only TRIES pda_monitor_lock
   // inside it -- and gc_stats_lock is a leaf. Who nests what:
   //   - the mark threads hold a root-set lock while they walk it and take
-  //     jit_frame_lock (CheckPdaRoots) or allocated_lock (IsAllocated, in
-  //     CheckPdaRoots, CheckPendingThreadRoots and CheckObject) inside it;
-  //     CheckJitRoots holds jit_frame_lock and takes allocated_lock inside it;
+  //     jit_frame_lock (CheckPdaRoots) inside it. They read old_generation
+  //     (IsAllocated) without allocated_lock: see IsAllocated;
   //   - the sweep in CollectMemory takes the three root-set locks, in the order
   //     above, and then allocated_lock, and holds all four across the promotion,
   //     the sweep and FixupRoots, which therefore takes none itself;
   //   - a mutator takes one at a time (Add/RemovePdaMethodRoot,
   //     Add/RemovePendingThreadRoot, an allocation's allocated_lock).
+  // The sweep takes free_memory_cache_lock once, around its loop over the old
+  // generation, inside the locks above; an allocation takes it alone (GetFreeMemory).
   // The sweep once took allocated_lock first and the root-set locks inside it. That
   // could not deadlock only because marking and sweeping never overlap, which
   // ThreadSanitizer and Coverity (CID 1677214) cannot know and a later change could
@@ -284,6 +283,38 @@ class MemoryManager {
   static pthread_mutex_t free_memory_cache_lock;
 #endif
     
+  // A sample of the old-generation allocations since the last major collection,
+  // and how many of the sample found allocated_lock held and had to wait for it:
+  // how the sweep tells a program whose threads allocate at once (see the free
+  // cache rule in CollectMemory). Both are guarded by allocated_lock.
+  static size_t old_allocation_probes;
+  static size_t old_allocation_waits;
+
+  // Takes allocated_lock to register a new old-generation block. Every sixteenth
+  // call of a thread tries the lock first and records whether it was held; the
+  // others just lock, so a thread that does wait pays for the extra try rarely.
+  static inline void LockForOldAllocation() {
+#ifndef _GC_SERIAL
+    static thread_local unsigned calls = 0;
+    if((++calls & 15) != 0) {
+      MUTEX_LOCK(&allocated_lock);
+      return;
+    }
+#ifdef _WIN32
+    if(!TryEnterCriticalSection(&allocated_lock)) {
+      EnterCriticalSection(&allocated_lock);
+      ++old_allocation_waits;
+    }
+#else
+    if(pthread_mutex_trylock(&allocated_lock)) {
+      pthread_mutex_lock(&allocated_lock);
+      ++old_allocation_waits;
+    }
+#endif
+    ++old_allocation_probes;
+#endif
+  }
+
   // allocation_size is bumped lock-free on the young fast path (AllocateObject and
   // the JIT inline allocator) and under 'allocated_lock' on the old-gen path, so it
   // must be atomic to avoid lost updates that would skew the major-GC trigger (H3).
@@ -423,6 +454,14 @@ class MemoryManager {
   static inline bool IsAllocated(size_t* mem) {
     // The old-generation branch is an exact set lookup, so it cannot alias the
     // way a range test can and needs no extra guard.
+    //
+    // Called only by the mark phase and the verifier, with the world stopped, and
+    // takes no lock: old_generation changes only in an allocation (a mutator, and
+    // every mutator is parked) and in the sweep (the collecting thread, after the
+    // mark threads have joined), so the mark threads read a set nobody writes. Each
+    // caller used to take allocated_lock around this test, twice per reference for
+    // an array, and the three mark threads spent their time handing that one lock
+    // to each other (docs/ARRAY_ALLOCATION.md).
     return IsYoungCandidate(mem) || old_generation.count(mem);
   }
 
@@ -592,21 +631,12 @@ class MemoryManager {
       return nullptr;
     }
 
-#ifndef _GC_SERIAL
-    MUTEX_LOCK(&allocated_lock);
-#endif
-    const bool found = IsAllocated(mem);
-    if(found && mem[TYPE] == instructions::MemoryType::NIL_TYPE) {
-#ifndef _GC_SERIAL
-      MUTEX_UNLOCK(&allocated_lock);
-#endif
+    // mark phase only: see IsAllocated for why no lock is taken
+    if(IsAllocated(mem) && mem[TYPE] == instructions::MemoryType::NIL_TYPE) {
       // A young candidate's class word is unverified; return only a real class (G5)
       StackClass* cls = (StackClass*)mem[SIZE_OR_CLS];
       return IsClassPointer(cls) ? cls : nullptr;
     }
-#ifndef _GC_SERIAL
-    MUTEX_UNLOCK(&allocated_lock);
-#endif
 
     return nullptr;
   }

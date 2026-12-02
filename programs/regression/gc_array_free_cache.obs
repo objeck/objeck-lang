@@ -1,0 +1,188 @@
+#~
+Arrays are allocated in the old generation, and a dead one is found by a major collection,
+which puts its block on a free list by size; the next array of that size takes the block back.
+This test runs that cycle the ways the allocator has to get right:
+
+  1. one size, many majors: each array is written, read back and dropped, so every cycle
+     allocates from the blocks the cycle before freed;
+  2. a second size: the blocks cached for the first are not drawn on, and the cache is freed;
+  3. the first size again, after the cache was freed;
+  4. four threads allocating both sizes at once while each keeps a ring of live arrays, so the
+     block lists and the old-generation set are taken from several threads between collections.
+
+A block handed out twice, a block reused while still referenced, or a count that drifts shows
+as an array whose contents changed. The sweep used to free the whole cache at nearly every major
+collection; it now keeps the blocks a program with one allocating thread is drawing on, and
+falls back to the old rule when threads queue to allocate (docs/ARRAY_ALLOCATION.md).
+~#
+
+use System.Concurrency;
+
+class ArrayWorker from Thread {
+	@id : Int;
+	@rounds : Int;
+	@errors : Int;
+
+	New(id : Int, rounds : Int) {
+		Parent("gc-array-worker");
+		@id := id;
+		@rounds := rounds;
+		@errors := 0;
+	}
+
+	method : public : Errors() ~ Int {
+		return @errors;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		# a ring of live arrays: each slot is checked just before it is replaced
+		ring := Int->New[64, 8];
+		tags := Int->New[64];
+		each(i : 64) {
+			tags[i] := -1;
+		};
+		texts := String->New[64];
+
+		for(i := 0; i < @rounds; i += 1;) {
+			chars := Char->New[8];
+			each(k : 8) {
+				chars[k] := 'a' + (i + k + @id) % 26;
+			};
+
+			ints := Int->New[24];
+			each(k : 24) {
+				ints[k] := i * 31 + k + @id;
+			};
+
+			slot := i % 64;
+			if(tags[slot] >= 0) {
+				was := tags[slot];
+				each(k : 8) {
+					if(ring[slot, k] <> was * 7 + k + @id) {
+						@errors += 1;
+					};
+				};
+				if(texts[slot]->Size() <> 8 | texts[slot]->Get(0) <> 'a' + (was + @id) % 26) {
+					@errors += 1;
+				};
+			};
+			each(k : 8) {
+				ring[slot, k] := i * 7 + k + @id;
+			};
+			tags[slot] := i;
+			texts[slot] := String->New(chars);
+
+			each(k : 8) {
+				if(chars[k] <> 'a' + (i + k + @id) % 26) {
+					@errors += 1;
+				};
+			};
+			each(k : 24) {
+				if(ints[k] <> i * 31 + k + @id) {
+					@errors += 1;
+				};
+			};
+		};
+	}
+}
+
+class GcArrayFreeCache {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@failures += 1;
+			"  FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : Majors() ~ Int {
+		return Runtime->GetProperty("runtime.gc.major")->ToInt();
+	}
+
+	# 'count' Char[8], each filled, read back and dropped; returns how many read back wrong
+	function : ChurnChars(count : Int) ~ Int {
+		bad := 0;
+		for(i := 0; i < count; i += 1;) {
+			chars := Char->New[8];
+			each(k : 8) {
+				chars[k] := 'a' + (i + k) % 26;
+			};
+			each(k : 8) {
+				if(chars[k] <> 'a' + (i + k) % 26) {
+					bad += 1;
+				};
+			};
+		};
+		return bad;
+	}
+
+	# the same with Int[48], a different size class
+	function : ChurnInts(count : Int) ~ Int {
+		bad := 0;
+		for(i := 0; i < count; i += 1;) {
+			ints := Int->New[48];
+			each(k : 48) {
+				ints[k] := i + k;
+			};
+			if(ints[0] <> i | ints[47] <> i + 47 | ints[i % 48] <> i + i % 48) {
+				bad += 1;
+			};
+		};
+		return bad;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		start := Majors();
+		Check("small Char arrays reused across major collections stay intact", ChurnChars(500000) = 0);
+		first := Majors() - start;
+		Check("the first size ran major collections ({$first})", first >= 2);
+
+		start := Majors();
+		Check("Int arrays of another size stay intact", ChurnInts(120000) = 0);
+		second := Majors() - start;
+		Check("the second size ran major collections ({$second})", second >= 2);
+
+		Check("the first size again, after its cached blocks were freed", ChurnChars(200000) = 0);
+
+		workers := ArrayWorker->New[4];
+		each(i : workers) {
+			workers[i] := ArrayWorker->New(i + 1, 60000);
+		};
+		each(i : workers) {
+			workers[i]->Execute(Nil);
+		};
+		errors := 0;
+		each(i : workers) {
+			workers[i]->Join();
+			errors += workers[i]->Errors();
+		};
+		Check("arrays allocated by four threads at once stay intact ({$errors} wrong)", errors = 0);
+
+		Check("a new array is zeroed", ZeroedAfterChurn());
+
+		if(@failures = 0) {
+			"PASS: old-generation array blocks are reused intact"->PrintLine();
+		}
+		else {
+			"FAIL: old-generation array blocks are reused intact ({$@failures} checks)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# a reused block carries the last array's contents until the allocator clears it
+	function : ZeroedAfterChurn() ~ Bool {
+		for(i := 0; i < 50000; i += 1;) {
+			ints := Int->New[48];
+			each(k : 48) {
+				if(ints[k] <> 0) {
+					return false;
+				};
+				ints[k] := -1;
+			};
+		};
+		return true;
+	}
+}

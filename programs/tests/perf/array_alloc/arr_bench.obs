@@ -1,0 +1,133 @@
+#~
+Array allocation micro-benchmarks (docs/ARRAY_ALLOCATION.md).
+  obc -src arr_bench.obs -dest arr_bench.obe
+  obr arr_bench.obe <test> <n> <repetitions>
+Each test allocates n arrays, objects or strings per repetition and prints a checksum.
+Run it with 0 repetitions for the fixed cost and subtract (arr_run.py does).
+~#
+# an object of the same block size as a Char[8] on Linux (132 payload bytes): what a
+# nursery-allocated small array would cost, at best
+class Blob17 {
+	@a0 : Int; @a1 : Int; @a2 : Int; @a3 : Int; @a4 : Int; @a5 : Int; @a6 : Int; @a7 : Int;
+	@a8 : Int; @a9 : Int; @a10 : Int; @a11 : Int; @a12 : Int; @a13 : Int; @a14 : Int; @a15 : Int;
+	@a16 : Int;
+
+	New() { }
+
+	method : public : Get() ~ Int { return 8; }
+}
+
+class ArrBench {
+	function : native : LoopBlob17(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Blob17->New(); t += a->Get(); };
+		return t;
+	}
+
+	function : native : LoopChar8(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Char->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopByte8(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Byte->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopInt8(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Int->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopFloat8(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Float->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopObj8(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Base->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopChar256(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Char->New[256]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopIntRef(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := IntRef->New(i); t += a->Get() and 1; };
+		return t;
+	}
+
+	function : native : LoopLiteral(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := "abcdefgh"; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopStringNew(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := String->New(); t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopConcat(n : Int, a : String, b : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { c := a + b; t += c->Size(); };
+		return t;
+	}
+
+	function : native : LoopIntToString(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { s := i->ToString(); t += s->Size(); };
+		return t;
+	}
+
+	# every 16th string is kept, so some of each batch survives a collection
+	function : native : LoopKeep(n : Int, keep : String[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) {
+			a := String->New();
+			if((i and 15) = 0) { keep[(i / 16) % keep->Size()] := a; };
+			t += a->Size() + 1;
+		};
+		return t;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: arr_bench <test> <n> <repetitions>"->ErrorLine();
+			Runtime->Exit(2);
+		};
+		test := args[0];
+		n := args[1]->ToInt();
+		reps := args[2]->ToInt();
+		left := "left-"; right := "right";
+		keep := String->New[4096];
+		check := 0;
+		for(r := 0; r < reps; r += 1;) {
+			if(test->Equals("char8")) { check += LoopChar8(n); }
+			else if(test->Equals("byte8")) { check += LoopByte8(n); }
+			else if(test->Equals("int8")) { check += LoopInt8(n); }
+			else if(test->Equals("float8")) { check += LoopFloat8(n); }
+			else if(test->Equals("obj8")) { check += LoopObj8(n); }
+			else if(test->Equals("char256")) { check += LoopChar256(n); }
+			else if(test->Equals("blob17")) { check += LoopBlob17(n); }
+			else if(test->Equals("intref")) { check += LoopIntRef(n); }
+			else if(test->Equals("literal")) { check += LoopLiteral(n); }
+			else if(test->Equals("string_new")) { check += LoopStringNew(n); }
+			else if(test->Equals("concat")) { check += LoopConcat(n, left, right); }
+			else if(test->Equals("int_tostring")) { check += LoopIntToString(n); }
+			else if(test->Equals("keep")) { check += LoopKeep(n, keep); }
+			else { "unknown test"->ErrorLine(); Runtime->Exit(2); };
+		};
+		check->PrintLine();
+	}
+}

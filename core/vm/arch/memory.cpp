@@ -198,7 +198,10 @@ std::unordered_set<size_t**> MemoryManager::pending_thread_roots;
 std::vector<StackFrame*> MemoryManager::jit_frames;
 
 size_t* MemoryManager::free_buckets[MemoryManager::FREE_POOL_COUNT];
-std::atomic<size_t> MemoryManager::free_memory_cache_size;
+size_t MemoryManager::free_memory_cache_size;
+size_t MemoryManager::free_memory_cache_demand;
+size_t MemoryManager::old_allocation_probes;
+size_t MemoryManager::old_allocation_waits;
 
 bool MemoryManager::initialized;
 std::atomic<size_t> MemoryManager::allocation_size;
@@ -302,7 +305,9 @@ void MemoryManager::Initialize(StackProgram* p, size_t m)
   mem_fixed_threshold = m;
   mem_max_size = mem_fixed_size ? m : MEM_START_MAX;
   allocation_size = 0;
-  free_memory_cache_size.store(0, std::memory_order_relaxed);
+  free_memory_cache_size = 0;
+  free_memory_cache_demand = 0;
+  old_allocation_probes = old_allocation_waits = 0;
   memset(free_buckets, 0, sizeof(free_buckets));
 
   // Young generation bump allocator. YOUNG_REGION_SIZE is RESERVED so the address
@@ -929,13 +934,7 @@ void MemoryManager::CheckPendingThreadRoots()
   for(auto iter = pending_thread_roots.begin(); iter != pending_thread_roots.end(); ++iter) {
     size_t* obj = **iter;
     if(obj) {
-#ifndef _GC_SERIAL
-      MUTEX_LOCK(&allocated_lock);
-#endif
       const bool found = IsAllocated(obj);
-#ifndef _GC_SERIAL
-      MUTEX_UNLOCK(&allocated_lock);
-#endif
       if(found) {
         CheckObject(obj, false, 1);
       }
@@ -1106,9 +1105,7 @@ size_t* MemoryManager::AllocateObject(const long obj_id, size_t* op_stack, size_
     mem[EXTRA_BUF_SIZE + SIZE_OR_CLS] = (size_t)cls;
     mem += EXTRA_BUF_SIZE;
     mem[MARKED_FLAG] |= GC_OLD_BIT;
-#ifndef _GC_SERIAL
-    MUTEX_LOCK(&allocated_lock);
-#endif
+    LockForOldAllocation();
     allocation_size += size;
     old_allocation_size += size;
     old_generation.insert(mem);
@@ -1182,9 +1179,7 @@ size_t* MemoryManager::AllocateArray(const size_t size, const MemoryType type, s
   mem[EXTRA_BUF_SIZE + SIZE_OR_CLS] = calc_size;
   mem += EXTRA_BUF_SIZE;
   mem[MARKED_FLAG] |= GC_OLD_BIT;
-#ifndef _GC_SERIAL
-  MUTEX_LOCK(&allocated_lock);
-#endif
+  LockForOldAllocation();
   allocation_size += calc_size;
   old_allocation_size += calc_size;
   old_generation.insert(mem);
@@ -1228,6 +1223,8 @@ size_t* MemoryManager::GetMemory(size_t size) {
   return raw_mem + 1;
 }
 
+// Caches a block the sweep freed. The caller holds free_memory_cache_lock: the
+// sweep takes it once for all the blocks it frees, not once per block.
 void MemoryManager::AddFreeMemory(size_t* raw_mem) {
   const size_t size = raw_mem[0];
   if(size < size_class::MIN_SIZE || size > ALIGN_POOL_MAX) {
@@ -1235,31 +1232,28 @@ void MemoryManager::AddFreeMemory(size_t* raw_mem) {
     return;
   }
 
-#ifndef _GC_SERIAL
-  MUTEX_LOCK(&free_memory_cache_lock);
-#endif
-  free_memory_cache_size.fetch_add(size, std::memory_order_relaxed);
+  free_memory_cache_size += size;
 
   // Push onto the list of the largest class the block can serve: word [0] keeps
   // the block's usable size, word [1] becomes the next-free link.
   const size_t index = size_class::Floor(size);
   raw_mem[1] = (size_t)free_buckets[index];
   free_buckets[index] = raw_mem;
-#ifndef _GC_SERIAL
-  MUTEX_UNLOCK(&free_memory_cache_lock);
-#endif
 }
 
 // Pops a cached block of class 'index', or nullptr. Every block on the list is at
-// least the class's size, so the head always fits.
+// least the class's size, so the head always fits. Hit or miss, the request counts
+// toward what the program asked the cache for since the last major collection
+// (see the sweep's use of free_memory_cache_demand in CollectMemory).
 size_t* MemoryManager::GetFreeMemory(size_t index) {
 #ifndef _GC_SERIAL
   MUTEX_LOCK(&free_memory_cache_lock);
 #endif
+  free_memory_cache_demand += size_class::Size(index);
   size_t* raw_mem = free_buckets[index];
   if(raw_mem) {
     free_buckets[index] = (size_t*)raw_mem[1];
-    free_memory_cache_size.fetch_sub(raw_mem[0], std::memory_order_relaxed);
+    free_memory_cache_size -= raw_mem[0];
   }
 #ifndef _GC_SERIAL
   MUTEX_UNLOCK(&free_memory_cache_lock);
@@ -1280,7 +1274,7 @@ void MemoryManager::ClearFreeMemory() {
     size_t* raw_mem = free_buckets[i];
     while(raw_mem) {
       size_t* next = (size_t*)raw_mem[1];
-      free_memory_cache_size.fetch_sub(raw_mem[0], std::memory_order_relaxed);
+      free_memory_cache_size -= raw_mem[0];
       free(raw_mem);
       raw_mem = next;
     }
@@ -1614,9 +1608,7 @@ void* MemoryManager::CollectMemory(void* arg)
   // needed here since MarkMemory uses lock-free CAS.
   //
   // LOCK ORDER (see the declarations in memory.h): the root-set locks come
-  // BEFORE allocated_lock, as the mark threads take them (CheckPdaRoots and
-  // CheckPendingThreadRoots hold a root-set lock and take allocated_lock inside
-  // it for each IsAllocated). The fixup below walks the same root sets under
+  // BEFORE allocated_lock. The fixup below walks the root sets under
   // allocated_lock, so the three locks it needs are taken here, first, and
   // FixupRoots takes none itself.
   //
@@ -1704,12 +1696,14 @@ void* MemoryManager::CollectMemory(void* arg)
     }
     else {
       // Dead young object
-      allocation_size -= mem_size;
       dead_young_size += mem_size;
     }
 
     scan_ptr += total;
   }
+  // One atomic subtraction for the walk, not one per dead object: the world is
+  // stopped, so nothing reads the count in between.
+  allocation_size -= dead_young_size;
 
   // instance IDs follow promoted objects and drop dead young ones (forwarding words
   // are in place, and the nursery has not been reset)
@@ -1722,6 +1716,7 @@ void* MemoryManager::CollectMemory(void* arg)
 
   // --- Sweep old generation (major GC only) ---
   size_t dead_old_count = 0;
+  size_t dead_old_size = 0;
   [[maybe_unused]] const size_t prev_old_size = old_generation.size();
 
   if(!minor_gc_mode.load(std::memory_order_acquire)) {
@@ -1729,6 +1724,11 @@ void* MemoryManager::CollectMemory(void* arg)
     // whole sweep (ForgetInstanceId needs it): every mutator is parked, and none parks
     // holding it, so it is never contended and costs nothing per object.
     std::lock_guard<std::mutex> instance_ids_guard(instance_ids_lock);
+    // One hold of the free-list lock for every block this sweep caches. AddFreeMemory
+    // used to take it per block: a lock and an unlock for each dead array.
+#ifndef _GC_SERIAL
+    MUTEX_LOCK(&free_memory_cache_lock);
+#endif
     for(auto iter = old_generation.begin(); iter != old_generation.end(); ) {
       size_t* mem = *iter;
       if(mem[MARKED_FLAG] & GC_MARK_BIT) {
@@ -1744,8 +1744,7 @@ void* MemoryManager::CollectMemory(void* arg)
         else {
           mem_size = mem[SIZE_OR_CLS];
         }
-        allocation_size -= mem_size;
-        old_allocation_size -= mem_size;
+        dead_old_size += mem_size;
         dead_old_count++;
 
         ForgetInstanceId(mem);
@@ -1760,6 +1759,12 @@ void* MemoryManager::CollectMemory(void* arg)
         iter = old_generation.erase(iter);
       }
     }
+#ifndef _GC_SERIAL
+    MUTEX_UNLOCK(&free_memory_cache_lock);
+#endif
+    // once for the sweep, not once per dead object (allocation_size is atomic)
+    allocation_size -= dead_old_size;
+    old_allocation_size -= dead_old_size;
   }
   else {
     // Minor GC: just clear mark bits on old objects
@@ -1885,11 +1890,48 @@ void* MemoryManager::CollectMemory(void* arg)
     }
   }
 
-  // clear free memory cache if oversized. Read unlocked on purpose -- see the
-  // declaration in memory.h; it is a heuristic threshold, and ClearFreeMemory
-  // takes free_memory_cache_lock itself.
-  if(free_memory_cache_size.load(std::memory_order_relaxed) > mem_max_size) {
-    ClearFreeMemory();
+  // Clear the free memory cache if oversized: when it holds more than the heap
+  // threshold, unless the program is drawing on it and is not contending for it.
+  //
+  // The threshold alone was the old rule, and it compares unlike things: the cache
+  // counts whole blocks (header words and size-class rounding included) while the
+  // threshold counts payload, so a program that allocates one threshold's worth of
+  // small arrays between majors frees more than a threshold's worth of blocks. A
+  // loop of Char[8] (132 payload bytes in a 160-byte block) had its whole cache
+  // freed at every major and then called calloc for every array until the next: a
+  // quarter of its time was malloc and free (docs/ARRAY_ALLOCATION.md). What the
+  // program asked for in the last cycle is what it is likely to ask for in the
+  // next, so a cache of up to twice that is kept. A cache that the next cycle does
+  // not draw on is freed by the major after it, one cycle later than before.
+  //
+  // Not when threads are queueing to allocate, though: then the old rule applies.
+  // With 4 to 16 threads doing nothing but allocating arrays, keeping the cache
+  // cost up to 8% more time and 26% more CPU than clearing it. (The likely reason,
+  // not established: the cache hands blocks back in the order the sweep found them,
+  // so threads allocating at once get neighbours and write to the same cache
+  // lines, where the C allocator gives each thread memory of its own.) An
+  // allocation that had to wait for allocated_lock is the sign of such a program:
+  // none does with one allocating thread, and 28% to 52% of those sampled did in
+  // that test. The line is drawn at one in sixteen (LockForOldAllocation).
+  //
+  // Only a major collection sweeps the old generation, so only a major adds to the
+  // cache or ends a cycle of demand; a minor leaves all of it alone.
+  if(!minor_gc_mode.load(std::memory_order_acquire)) {
+    // allocated_lock, which guards the two counts, is held
+    const bool contended = old_allocation_waits * 16 > old_allocation_probes;
+    old_allocation_probes = old_allocation_waits = 0;
+#ifndef _GC_SERIAL
+    MUTEX_LOCK(&free_memory_cache_lock);
+#endif
+    const size_t cached = free_memory_cache_size;
+    const size_t demand = free_memory_cache_demand;
+    free_memory_cache_demand = 0;
+#ifndef _GC_SERIAL
+    MUTEX_UNLOCK(&free_memory_cache_lock);
+#endif
+    if(cached > mem_max_size && (contended || cached / 2 > demand)) {
+      ClearFreeMemory();
+    }
   }
 
 #ifndef _GC_SERIAL
@@ -1972,13 +2014,7 @@ void* MemoryManager::CheckStack(void* arg)
       continue;
     }
     size_t* check_mem = (size_t*)info->op_stack[info->stack_pos--];
-#ifndef _GC_SERIAL
-    MUTEX_LOCK(&allocated_lock);
-#endif
     const bool found = IsAllocated(check_mem);
-#ifndef _GC_SERIAL
-    MUTEX_UNLOCK(&allocated_lock);
-#endif
     if(found) {
       CheckObject(check_mem, false, 1);
     }
@@ -2283,13 +2319,7 @@ void* MemoryManager::CheckJitRoots([[maybe_unused]] void* arg)
 void MemoryManager::CheckUntypedSlot(size_t* slot)
 {
   size_t* check_mem = (size_t*)*slot;
-#ifndef _GC_SERIAL
-  MUTEX_LOCK(&allocated_lock);
-#endif
   const bool found = IsAllocated(check_mem);
-#ifndef _GC_SERIAL
-  MUTEX_UNLOCK(&allocated_lock);
-#endif
   if(found) {
     CheckObject(check_mem, false, 1);
   }
@@ -2339,9 +2369,8 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
 #endif 
   
   // ------
-  // LOCK ORDER: this holds pda_monitor_lock and takes allocated_lock inside the
-  // IsAllocated loop below: root-set lock first, allocated_lock inside it, the
-  // order the sweep in CollectMemory follows too (see the declarations in memory.h).
+  // This holds pda_monitor_lock across the IsAllocated loop below, which takes no
+  // lock of its own (see IsAllocated in memory.h).
 #ifndef _GC_SERIAL
   MUTEX_LOCK(&pda_monitor_lock);
 #endif
@@ -2433,13 +2462,7 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
           continue;
         }
         size_t* check_mem = (size_t*)mon_op_stack[i];
-#ifndef _GC_SERIAL
-        MUTEX_LOCK(&allocated_lock);
-#endif
         const bool found = IsAllocated(check_mem);
-#ifndef _GC_SERIAL
-        MUTEX_UNLOCK(&allocated_lock);
-#endif
         if(found) {
           CheckObject(check_mem, false, 1);
         }
@@ -3283,13 +3306,7 @@ void MemoryManager::MarkChildren(size_t* mem, StackClass* cls)
 
 void MemoryManager::CheckObject(size_t* mem, bool is_obj, [[maybe_unused]] long depth)
 {
-#ifndef _GC_SERIAL
-  MUTEX_LOCK(&allocated_lock);
-#endif
   const bool is_allocated = IsAllocated(mem);
-#ifndef _GC_SERIAL
-  MUTEX_UNLOCK(&allocated_lock);
-#endif
   if(is_allocated) {
     // A nursery address from a conservative scan (operand stacks, JIT temp windows,
     // monitor stacks) may be stale or point into an object; the checks below keep

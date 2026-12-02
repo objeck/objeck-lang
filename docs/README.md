@@ -105,6 +105,7 @@ Written before the work, and kept afterwards as the record of why it looks the w
 | | Status |
 |---|---|
 | [GC_ROOTS_DESIGN.md](GC_ROOTS_DESIGN.md): a precise root model for the interpreter and both JITs | **built**, phases 0 to 6 are merged; read the status block at the top, not the opening paragraph, which predates the work. Open: typing the words no map covers, and the closure capture block's tag |
+| [ARRAY_ALLOCATION.md](ARRAY_ALLOCATION.md): why arrays are allocated in the old generation, what that path cost and what was changed | **built** (the allocation-path fixes); moving small arrays into the nursery is **not planned**, the page says why |
 | [JIT_CALLING_CONVENTION_DESIGN.md](JIT_CALLING_CONVENTION_DESIGN.md): native entries and inline caches (F7) | **built** on AMD64 and ARM64 |
 | [JIT_ENTRY_COMPILE_DESIGN.md](JIT_ENTRY_COMPILE_DESIGN.md): compile a method with a loop on its first call | **built** on both backends |
 | [JIT_SELECT_TABLES_DESIGN.md](JIT_SELECT_TABLES_DESIGN.md): dense `select` as a jump table (F8) | **built** on both backends |

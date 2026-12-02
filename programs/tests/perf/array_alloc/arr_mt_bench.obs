@@ -1,0 +1,56 @@
+#~
+Array allocation from several threads at once (docs/ARRAY_ALLOCATION.md).
+  obc -src arr_mt_bench.obs -dest arr_mt_bench.obe
+  obr arr_mt_bench.obe <threads> <arrays per thread>
+Each thread allocates Char[8] and Int[16] alternately; prints the total of their sizes.
+~#
+use System.Concurrency;
+
+class ArrMtWorker from Thread {
+	@count : Int;
+	@total : Int;
+
+	New(count : Int) {
+		Parent("arr-mt-worker");
+		@count := count;
+		@total := 0;
+	}
+
+	method : public : Total() ~ Int {
+		return @total;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		t := 0;
+		for(i := 0; i < @count; i += 1;) {
+			a := Char->New[8];
+			b := Int->New[16];
+			t += a->Size() + b->Size();
+		};
+		@total := t;
+	}
+}
+
+class ArrMtBench {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 2) {
+			"usage: arr_mt_bench <threads> <arrays per thread>"->ErrorLine();
+			Runtime->Exit(2);
+		};
+		threads := args[0]->ToInt();
+		count := args[1]->ToInt();
+		workers := ArrMtWorker->New[threads];
+		each(i : workers) {
+			workers[i] := ArrMtWorker->New(count);
+		};
+		each(i : workers) {
+			workers[i]->Execute(Nil);
+		};
+		total := 0;
+		each(i : workers) {
+			workers[i]->Join();
+			total += workers[i]->Total();
+		};
+		total->PrintLine();
+	}
+}

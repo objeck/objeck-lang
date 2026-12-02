@@ -1,0 +1,17 @@
+# label  elements-per-repetition  program  args (ITER = repetitions)
+char8        1000 arr_bench.obe char8 1000 ITER
+byte8        1000 arr_bench.obe byte8 1000 ITER
+int8         1000 arr_bench.obe int8 1000 ITER
+float8       1000 arr_bench.obe float8 1000 ITER
+obj8         1000 arr_bench.obe obj8 1000 ITER
+char256      1000 arr_bench.obe char256 1000 ITER
+intref       1000 arr_bench.obe intref 1000 ITER
+blob17       1000 arr_bench.obe blob17 1000 ITER
+literal      1000 arr_bench.obe literal 1000 ITER
+string_new   1000 arr_bench.obe string_new 1000 ITER
+concat       1000 arr_bench.obe concat 1000 ITER
+int_tostring 1000 arr_bench.obe int_tostring 1000 ITER
+keep         1000 arr_bench.obe keep 1000 ITER
+json_parse   1    json_bench.obe parse /home/objeck/tcocmp/ops/big.json 1
+xml_parse    1    xml_bench.obe parse /home/objeck/tcocmp/ops/big.xml 1
+binarytrees  1    binarytrees.obe 16

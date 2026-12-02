@@ -1,0 +1,4 @@
+mt1_2M         1    arr_mt_bench.obe 1 2000000
+mt4_1M         1    arr_mt_bench.obe 4 1000000
+mt8_500k       1    arr_mt_bench.obe 8 500000
+mt16_250k      1    arr_mt_bench.obe 16 250000
