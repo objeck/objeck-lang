@@ -12,7 +12,7 @@ Data directory (default C:/Users/objec/lab2_local/ch6):
   obc -src ch6_full.obs -lib ml,nlp,nlp_onnx,onnx,models,opencv,cipher,json,gen_collect,csv -dest ch6_full.obe
   obr ch6_full.obe <dir> full [data file]
 
-Stages: full (everything), base, exp2, exp4, bert, detect <data file> <generated file>... (how many of each
+Stages: merge <data file> <out file> <generated file>... (the data file with its GPT-2 rows replaced, in order, by the generated ones), full (everything), base, exp2, exp4, bert, detect <data file> <generated file>... (how many of each
 file's articles the classifiers trained on the training split call GPT-2 generated).
 ~#
 use Collection;
@@ -78,6 +78,9 @@ class Ch6Full {
 		};
 		if(stage->Equals("exp4") | stage->Equals("full")) {
 			Exp4Full();
+		};
+		if(stage->Equals("merge")) {
+			Merge(dir, args);
 		};
 		if(stage->Equals("detect")) {
 			Detect(dir, args);
@@ -703,5 +706,42 @@ class Ch6Full {
 			};
 		};
 		"DETECT {$name}: mean words {$(words->As(Float) / n->As(Float))}, handcrafted logreg calls {$Fmt(h->As(Float) / n->As(Float))} fake, TF-IDF logreg calls {$Fmt(t->As(Float) / n->As(Float))} fake"->PrintLine();
+	}
+
+	# args: dir merge <data file> <out file> <generated files...>
+	function : Merge(dir : String, args : String[]) ~ Nil {
+		generated := Vector->New()<String>;
+		for(a := 4; a < args->Size(); a += 1;) {
+			reader := FileReader->New("{$dir}/{$args[a]}");
+			line := reader->ReadLine();
+			while(line <> Nil) {
+				generated->AddBack(line);
+				line := reader->ReadLine();
+			};
+			reader->Close();
+		};
+		writer := FileWriter->New("{$dir}/{$args[3]}");
+		reader := FileReader->New("{$dir}/{$@data_file}");
+		line := reader->ReadLine();
+		next := 0;
+		while(line <> Nil) {
+			if(line->StartsWith("1	")) {
+				if(next >= generated->Size()) {
+					"not enough generated articles ({$generated->Size()})"->PrintLine();
+					return;
+				};
+				writer->WriteString("{$generated->Get(next)}
+");
+				next += 1;
+			}
+			else {
+				writer->WriteString("{$line}
+");
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		writer->Close();
+		"merged {$next} generated articles into {$args[3]}"->PrintLine();
 	}
 }
