@@ -19,6 +19,7 @@ use Collection;
 use System.IO.Filesystem;
 use System.ML;
 use System.NLP;
+use Data.JSON;
 use System.NLP.Onnx;
 use API.Onnx;
 
@@ -78,6 +79,9 @@ class Ch6Full {
 
 		total := System.Time.Timer->New();
 		total->Start();
+		if(stage->Equals("svg")) {
+			SvgFromJson(args);
+		};
 		if(stage->Equals("results")) {
 			Results(dir, args);
 		};
@@ -782,38 +786,86 @@ class Ch6Full {
 		WriteSvg(args[4]);
 	}
 
+	# three decimals, e.g. 0.723
+	function : Fmt3(x : Float) ~ String {
+		r := (x * 1000.0)->Round()->As(Int);
+		frac := r % 1000;
+		pad := "";
+		if(frac < 10) {
+			pad := "00";
+		}
+		else if(frac < 100) {
+			pad := "0";
+		};
+		return "{$(r / 1000)}.{$pad}{$frac}";
+	}
+
+	# stage svg: dir svg <data file (unused)> <json in> <svg out>: redraw the chart from a results JSON, numbers untouched
+	function : SvgFromJson(args : String[]) ~ Nil {
+		root := JsonParser->TextToElement(FileReader->ReadFile(args[3]));
+		names := ["function_words", "punctuation", "ARI", "function_words + punctuation", "function_words + ARI", "punctuation + ARI", "function_words + punctuation + ARI"];
+		@exp2_names := names;
+		@exp2_acc := Float->New[7];
+		@exp2_sd := Float->New[7];
+		each(i : 7) {
+			m := root->Get("exp2")->Get(names[i])->Get("mlp");
+			@exp2_acc[i] := m->Get("accuracy")->GetFloat();
+			@exp2_sd[i] := m->Get("accuracy_sd")->GetFloat();
+		};
+		labels := ["unigram", "uni+bigram", "uni+trigram"];
+		@exp4_acc := Float->New[3];
+		@exp4_sd := Float->New[3];
+		each(i : 3) {
+			e := root->Get("exp4")->Get(labels[i]);
+			@exp4_acc[i] := e->Get("mlp_accuracy")->GetFloat();
+			@exp4_sd[i] := e->Get("mlp_accuracy_sd")->GetFloat();
+		};
+		WriteSvg(args[4]);
+	}
+
 	# exp.svg: left, feature-ablation MLP accuracy bars with sd; right, TF-IDF n-gram MLP accuracy bars with sd
 	function : WriteSvg(path : String) ~ Nil {
 		s := String->New();
-		s->Append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 360\" font-family=\"sans-serif\" font-size=\"12\">\n");
-		s->Append("<rect width=\"1000\" height=\"360\" fill=\"#ffffff\"/>\n");
-		s->Append("<text x=\"10\" y=\"20\" font-size=\"14\">Exp 2: handcrafted-feature ablation (MLP accuracy, sd over 5 seeds)</text>\n");
+		s->Append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 380\" font-family=\"sans-serif\" font-size=\"12\">\n");
+		s->Append("<rect width=\"1000\" height=\"380\" fill=\"#ffffff\"/>\n");
+		s->Append("<text x=\"10\" y=\"20\" font-size=\"14\">Exp 2: feature ablation (MLP accuracy)</text>\n");
+		s->Append("<text x=\"10\" y=\"36\" fill=\"#555\">error bars: sd over 5 seeds</text>\n");
 		# left panel: x from 0.4 to 1.0 over 330 px starting at 230
 		each(i : 7) {
-			y := 40 + i * 42;
+			y := 48 + i * 40;
 			w := (@exp2_acc[i] - 0.4) / 0.6 * 330.0;
 			sdw := @exp2_sd[i] / 0.6 * 330.0;
 			s->Append("<text x=\"225\" y=\"{$(y + 18)}\" text-anchor=\"end\">{$@exp2_names[i]}</text>\n");
 			s->Append("<rect x=\"230\" y=\"{$y}\" width=\"{$w}\" height=\"26\" fill=\"#3b78c4\"/>\n");
 			s->Append("<line x1=\"{$(230.0 + w - sdw)}\" x2=\"{$(230.0 + w + sdw)}\" y1=\"{$(y + 13)}\" y2=\"{$(y + 13)}\" stroke=\"#111\" stroke-width=\"2\"/>\n");
-			s->Append("<text x=\"{$(236.0 + w + sdw)}\" y=\"{$(y + 18)}\">{$Fmt(@exp2_acc[i])}</text>\n");
+			s->Append("<text x=\"{$(236.0 + w + sdw)}\" y=\"{$(y + 18)}\">{$Fmt3(@exp2_acc[i])}</text>\n");
 		};
-		s->Append("<line x1=\"230\" x2=\"230\" y1=\"34\" y2=\"336\" stroke=\"#888\"/>\n");
-		s->Append("<text x=\"230\" y=\"352\" text-anchor=\"middle\">0.4</text><text x=\"560\" y=\"352\" text-anchor=\"middle\">1.0</text>\n");
+		s->Append("<line x1=\"230\" x2=\"560\" y1=\"332\" y2=\"332\" stroke=\"#888\"/><line x1=\"230\" x2=\"230\" y1=\"44\" y2=\"332\" stroke=\"#888\"/>\n");
+		ticks := ["0.4", "0.6", "0.8", "1.0"];
+		each(i : 4) {
+			x := 230 + i * 110;
+			s->Append("<line x1=\"{$x}\" x2=\"{$x}\" y1=\"332\" y2=\"338\" stroke=\"#888\"/><text x=\"{$x}\" y=\"352\" text-anchor=\"middle\">{$ticks[i]}</text>\n");
+		};
 		# right panel: y from 0.8 to 1.0 over 260 px, baseline at 330
-		s->Append("<text x=\"640\" y=\"20\" font-size=\"14\">Exp 4: TF-IDF n-grams (MLP accuracy, sd over 3 seeds)</text>\n");
+		s->Append("<text x=\"640\" y=\"20\" font-size=\"14\">Exp 4: TF-IDF n-grams (MLP accuracy)</text>\n");
+		s->Append("<text x=\"640\" y=\"36\" fill=\"#555\">error bars: sd over 3 seeds</text>\n");
 		labels := ["unigram", "uni+bigram", "uni+trigram"];
 		each(i : 3) {
-			x := 660 + i * 110;
+			x := 680 + i * 100;
 			h := (@exp4_acc[i] - 0.8) / 0.2 * 260.0;
 			sdh := @exp4_sd[i] / 0.2 * 260.0;
 			top := 330.0 - h;
 			s->Append("<rect x=\"{$x}\" y=\"{$top}\" width=\"80\" height=\"{$h}\" fill=\"#d9822b\"/>\n");
 			s->Append("<line x1=\"{$(x + 40)}\" x2=\"{$(x + 40)}\" y1=\"{$(top - sdh)}\" y2=\"{$(top + sdh)}\" stroke=\"#111\" stroke-width=\"2\"/>\n");
-			s->Append("<text x=\"{$(x + 40)}\" y=\"{$(top - sdh - 6.0)}\" text-anchor=\"middle\">{$Fmt(@exp4_acc[i])}</text>\n");
-			s->Append("<text x=\"{$(x + 40)}\" y=\"348\" text-anchor=\"middle\">{$labels[i]}</text>\n");
+			s->Append("<text x=\"{$(x + 40)}\" y=\"{$(top - sdh - 6.0)}\" text-anchor=\"middle\">{$Fmt3(@exp4_acc[i])}</text>\n");
+			s->Append("<text x=\"{$(x + 40)}\" y=\"350\" text-anchor=\"middle\">{$labels[i]}</text>\n");
 		};
-		s->Append("<line x1=\"650\" x2=\"650\" y1=\"60\" y2=\"330\" stroke=\"#888\"/><text x=\"645\" y=\"334\" text-anchor=\"end\">0.80</text><text x=\"645\" y=\"74\" text-anchor=\"end\">1.00</text>\n");
+		s->Append("<line x1=\"660\" x2=\"660\" y1=\"70\" y2=\"330\" stroke=\"#888\"/><line x1=\"660\" x2=\"990\" y1=\"330\" y2=\"330\" stroke=\"#888\"/>\n");
+		yt := ["0.80", "0.85", "0.90", "0.95", "1.00"];
+		each(i : 5) {
+			y := 330 - i * 65;
+			s->Append("<line x1=\"654\" x2=\"660\" y1=\"{$y}\" y2=\"{$y}\" stroke=\"#888\"/><text x=\"650\" y=\"{$(y + 4)}\" text-anchor=\"end\">{$yt[i]}</text>\n");
+		};
 		s->Append("</svg>\n");
 		w := FileWriter->New(path);
 		w->WriteString(s);
