@@ -125,7 +125,7 @@ if (-not (Test-Path "$LibDir\ml_cnn.obl")) { Fail 'ml_cnn.obl did not build (is 
 $Libs = 'ml_cnn,ml,ml_lab,opencv,csv,gen_collect,json,cipher'
 $TD = Join-Path $Scratch 't'
 New-Item -ItemType Directory -Force -Path $TD | Out-Null
-$tests = 'gradcheck', 'batchnorm', 'kernels', 'parity', 'parity64', 'edges', 'train', 'cuda', 'cuda_fallback', 'cuda_bn'
+$tests = 'gradcheck', 'batchnorm', 'kernels', 'parity', 'parity64', 'edges', 'train', 'resident', 'cuda', 'cuda_fallback', 'cuda_bn'
 $level = ''
 Set-Location "$Root\programs\regression"   # the parity tests read data\cnn_parity from here
 foreach ($tn in $tests) {

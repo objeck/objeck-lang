@@ -111,7 +111,7 @@ echo "== rebuild ml_cnn.obl"
 # ---- the tests ----
 LIBS="ml_cnn,ml,ml_lab,opencv,csv,gen_collect,json,cipher"
 mkdir -p "$SCRATCH/t"
-TESTS="gradcheck batchnorm kernels parity parity64 edges train cuda cuda_fallback cuda_bn"
+TESTS="gradcheck batchnorm kernels parity parity64 edges train resident cuda cuda_fallback cuda_bn"
 LEVEL=""
 cd "$ROOT/programs/regression" || exit 1   # the parity tests read data/cnn_parity from here
 for t in $TESTS; do
