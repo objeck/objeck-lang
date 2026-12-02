@@ -357,7 +357,10 @@ static inline void Transform(const std::vector<Str>& docs, const Vocab& vocab, c
         }
         v *= idf[(size_t)touched[k]];
         rv.push_back(v);
-        norm += v * v;
+        // rounded square, then the add: the Objeck path rounds both, and a compiler
+        // that fuses them (aarch64 GCC and clang do by default) differs in the last bit
+        volatile double square = v * v;
+        norm += square;
       }
       if(l2 && norm > 0.0) {
         norm = std::sqrt(norm);
