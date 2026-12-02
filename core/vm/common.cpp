@@ -3705,16 +3705,23 @@ bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& 
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
 
     const size_t common = lhs_size < rhs_size ? lhs_size : rhs_size;
-    // equality over the common range is a block compare; only a difference needs the
-    // loop, which orders by wchar_t value (memcmp's byte order would not)
+    // ONE pass: skip equal 32-byte blocks (raw integer compares are exact for equality at any
+    // wchar_t width), then step element by element from the first differing block. The order
+    // is decided below from that one pair of wchar_t values, as the character loop did
     size_t i = 0;
-    if(common && memcmp(lhs_chars, rhs_chars, common * sizeof(wchar_t)) == 0) {
-      i = common;
-    }
-    else {
-      while(i < common && lhs_chars[i] == rhs_chars[i]) {
-        i++;
+    const size_t block = 32 / sizeof(wchar_t);
+    while(i + block <= common) {
+      uint64_t x[4], y[4];
+      memcpy(x, lhs_chars + i, 32);
+      memcpy(y, rhs_chars + i, 32);
+      if(((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) != 0) {
+        break;
       }
+      i += block;
+    }
+
+    while(i < common && lhs_chars[i] == rhs_chars[i]) {
+      i++;
     }
 
     if(i < common) {
