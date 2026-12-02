@@ -3666,7 +3666,10 @@ bool TrapProcessor::StringEquals(StackProgram* program, size_t* inst, size_t*& o
   if(equal && lhs != rhs && size) {
     const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
-    equal = !memcmp(lhs_chars, rhs_chars, size * sizeof(wchar_t));
+    // the last and the first character first (the old two-ended loop's early exits), then
+    // the rest as one block: memcmp on raw wchar_t is exact for equality at any width
+    equal = lhs_chars[size - 1] == rhs_chars[size - 1] && lhs_chars[0] == rhs_chars[0] &&
+            (size < 3 || !memcmp(lhs_chars + 1, rhs_chars + 1, (size - 2) * sizeof(wchar_t)));
   }
 
   PushInt(equal ? 1 : 0, op_stack, stack_pos);
@@ -3702,9 +3705,16 @@ bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& 
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
 
     const size_t common = lhs_size < rhs_size ? lhs_size : rhs_size;
+    // equality over the common range is a block compare; only a difference needs the
+    // loop, which orders by wchar_t value (memcmp's byte order would not)
     size_t i = 0;
-    while(i < common && lhs_chars[i] == rhs_chars[i]) {
-      i++;
+    if(common && memcmp(lhs_chars, rhs_chars, common * sizeof(wchar_t)) == 0) {
+      i = common;
+    }
+    else {
+      while(i < common && lhs_chars[i] == rhs_chars[i]) {
+        i++;
+      }
     }
 
     if(i < common) {
