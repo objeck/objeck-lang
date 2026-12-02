@@ -1,0 +1,406 @@
+# EXTRA_LIBS: gen_collect
+#~
+String->Equals and String->Compare edge cases: nil receiver and argument, empty
+strings, the same object, different lengths, a difference at the start, the
+middle and the end, embedded NUL characters, non-ASCII characters, characters
+above 0x7FFF (a signed 16-bit read would order them before 'a'), a string whose
+backing array holds stale characters past its size (after Pop), a backing array
+longer than the size, a Compare argument that is not a String, and the sign and
+value range of Compare (only -1, 0 and 1).
+
+Equals and Compare are written here a second time, as plain loops over Size and
+Get (RefEquals, RefCompare: the library's own loops from before they became VM
+traps), and every pair of the table below must agree with them. A few results
+are also written out by hand, so the test does not only compare the library with
+itself. Run it interpreted, compiled (OBJECK_JIT_THRESHOLD=1) and with --jit=off.
+~#
+use Collection;
+
+class CoreStringEqualsCompareEdges {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		"Testing String->Equals and String->Compare edge cases..."->PrintLine();
+
+		strings := Table();
+		count := strings->Size();
+
+		# every ordered pair, including each string against itself and against a copy
+		for(i := 0; i < count; i += 1;) {
+			a := strings->Get(i);
+			for(j := 0; j < count; j += 1;) {
+				b := strings->Get(j);
+				CheckPair(a, b, i, j);
+				# a distinct object with the same contents
+				CheckPair(a, Copy(b), i, j);
+				CheckPair(Copy(a), b, i, j);
+			};
+		};
+
+		HandWritten();
+		NotAString();
+		NilCases();
+		ArrayOverload();
+
+		if(@failures = 0) {
+			"PASS: {$@checks} checks"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Table() ~ Vector<String> {
+		t := Vector->New()<String>;
+		t->AddBack("");
+		t->AddBack("a");
+		t->AddBack("b");
+		t->AddBack("A");
+		t->AddBack("ab");
+		t->AddBack("abc");
+		t->AddBack("abd");
+		t->AddBack("abcd");
+		t->AddBack("hello");
+		t->AddBack("hellp");
+		t->AddBack("Hello");
+		t->AddBack("hell");
+		t->AddBack("hello world, the quick brown fox jumps over the lazy dog 0123456789 abcdefghijkl");
+		t->AddBack("hello world, the quick brown fox jumps over the lazy dog 0123456789 abcdefghijkm");
+		t->AddBack("jello world, the quick brown fox jumps over the lazy dog 0123456789 abcdefghijkl");
+		t->AddBack("héllo");
+		t->AddBack("hèllo");
+		t->AddBack("日本語");
+		t->AddBack("日本");
+		t->AddBack("日札語");
+
+		# characters either side of the 16-bit sign bit and the top of the range
+		t->AddBack(Make('a', 0x7fff, 'z'));
+		t->AddBack(Make('a', 0x8000, 'z'));
+		t->AddBack(Make('a', 0xffff, 'z'));
+		t->AddBack(Make('a', 0xfffe, 'z'));
+		t->AddBack(Make(0x7fff, 0x8000, 0xffff));
+
+		# embedded NUL characters: not a terminator, ordered like any character
+		t->AddBack(Make('a', 0, 'b'));
+		t->AddBack(Make('a', 0, 'c'));
+		t->AddBack(Make('a', 0));
+		t->AddBack(Make('a', 0, 0));
+		t->AddBack(Make(0));
+		t->AddBack(Make(0, 0));
+
+		# 5, 20, 71 and 500 characters: equal prefix, then a difference at the end, middle, start
+		for(k := 0; k < 4; k += 1;) {
+			n := 5;
+			if(k = 1) { n := 20; }
+			else if(k = 2) { n := 71; }
+			else if(k = 3) { n := 500; };
+			t->AddBack(Fill(n, 0, -1));
+			t->AddBack(Fill(n, n - 1, 'Z'));
+			t->AddBack(Fill(n, n / 2, 'Z'));
+			t->AddBack(Fill(n, 0, 'Z'));
+			t->AddBack(Fill(n, n - 1, 'A'));
+		};
+
+		# a backing array with stale characters past the size
+		popped := String->New("abcd");
+		popped->Pop();
+		t->AddBack(popped);
+		popped2 := String->New("abcdefghijklmnopqrstuvwxyz");
+		while(popped2->Size() > 3) {
+			popped2->Pop();
+		};
+		t->AddBack(popped2);
+		t->AddBack(String->New("abc"));
+
+		# built by appending, so the array is larger than the size
+		grown := String->New();
+		for(g := 0; g < 40; g += 1;) {
+			grown->Append('x');
+		};
+		t->AddBack(grown);
+		grown2 := String->New();
+		for(g := 0; g < 5; g += 1;) {
+			grown2->Append("xxxxxxxx");
+		};
+		t->AddBack(grown2);
+
+		return t;
+	}
+
+	# n characters of 'a'..'z' repeating, with the one at 'at' replaced by 'c' (when c > -1)
+	function : Fill(n : Int, at : Int, c : Int) ~ String {
+		s := String->New();
+		for(i := 0; i < n; i += 1;) {
+			if(i = at & c > -1) {
+				s->Append(c->As(Char));
+			}
+			else {
+				s->Append(('a'->As(Int) + i % 26)->As(Char));
+			};
+		};
+
+		return s;
+	}
+
+	function : Make(a : Int, b : Int, c : Int) ~ String {
+		s := Make(a, b);
+		s->Append(c->As(Char));
+		return s;
+	}
+
+	function : Make(a : Int, b : Int) ~ String {
+		s := Make(a);
+		s->Append(b->As(Char));
+		return s;
+	}
+
+	function : Make(a : Int) ~ String {
+		s := String->New();
+		s->Append(a->As(Char));
+		return s;
+	}
+
+	function : Copy(s : String) ~ String {
+		c := String->New();
+		for(i := 0; i < s->Size(); i += 1;) {
+			c->Append(s->Get(i));
+		};
+
+		return c;
+	}
+
+	# the library's loops from before the traps
+	function : RefEquals(l : String, rhs : String) ~ Bool {
+		if(l->Size() <> rhs->Size()) {
+			return false;
+		};
+
+		start := 0;
+		end := l->Size() - 1;
+		while(start <= end) {
+			if(l->Get(start) <> rhs->Get(start)) {
+				return false;
+			};
+
+			if(l->Get(end) <> rhs->Get(end)) {
+				return false;
+			};
+
+			start += 1;
+			end -= 1;
+		};
+
+		return true;
+	}
+
+	function : RefCompare(l : String, right : String) ~ Int {
+		for(i := 0; i < l->Size(); i += 1;) {
+			left_char := l->Get(i);
+			right_char := right->Get(i);
+			if(left_char > right_char) {
+				return 1;
+			}
+			else if(left_char < right_char) {
+				return -1;
+			};
+		};
+
+		if(l->Size() > right->Size()) {
+			return 1;
+		};
+
+		if(l->Size() < right->Size()) {
+			return -1;
+		};
+
+		return 0;
+	}
+
+	function : CheckPair(a : String, b : String, i : Int, j : Int) ~ Nil {
+		expect_eq := RefEquals(a, b);
+		got_eq := a->Equals(b);
+		if(got_eq <> expect_eq) {
+			Fail("Equals({$i},{$j}) = {$got_eq}, expected {$expect_eq}");
+		}
+		else {
+			@checks += 1;
+		};
+
+		expect_cmp := RefCompare(a, b);
+		got_cmp := a->Compare(b);
+		if(got_cmp <> expect_cmp) {
+			Fail("Compare({$i},{$j}) = {$got_cmp}, expected {$expect_cmp}");
+		}
+		else {
+			@checks += 1;
+		};
+
+		# through the interface, as a sorted collection calls it
+		cmp : System.Compare := b;
+		got_if := a->Compare(cmp);
+		if(got_if <> expect_cmp) {
+			Fail("Compare via interface ({$i},{$j}) = {$got_if}, expected {$expect_cmp}");
+		}
+		else {
+			@checks += 1;
+		};
+
+		# Equals agrees with Compare = 0 and the sign is only -1, 0 or 1
+		if((expect_cmp = 0) <> expect_eq) {
+			Fail("reference disagrees with itself at ({$i},{$j})");
+		};
+
+		if(got_cmp < -1 | got_cmp > 1) {
+			Fail("Compare({$i},{$j}) = {$got_cmp}, outside -1..1");
+		};
+	}
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			@checks += 1;
+		}
+		else {
+			Fail(what);
+		};
+	}
+
+	function : Fail(what : String) ~ Nil {
+		"  FAIL: {$what}"->PrintLine();
+		@failures += 1;
+	}
+
+	function : HandWritten() ~ Nil {
+		Check("\"hello\" equals \"hello\"", "hello"->Equals("hello"));
+		Check("\"hello\" not equals \"hellp\"", "hello"->Equals("hellp") = false);
+		Check("\"hello\" not equals \"hell\"", "hello"->Equals("hell") = false);
+		Check("\"hell\" not equals \"hello\"", "hell"->Equals("hello") = false);
+		Check("empty equals empty", ""->Equals(""));
+		Check("empty not equals \"a\"", ""->Equals("a") = false);
+		Check("\"a\" not equals empty", "a"->Equals("") = false);
+		Check("same object equals itself", Same());
+		Check("\"abc\" < \"abd\"", "abc"->Compare("abd") = -1);
+		Check("\"abd\" > \"abc\"", "abd"->Compare("abc") = 1);
+		Check("\"abc\" = \"abc\"", "abc"->Compare("abc") = 0);
+		Check("\"ab\" < \"abc\" (a prefix is smaller)", "ab"->Compare("abc") = -1);
+		Check("\"abc\" > \"ab\"", "abc"->Compare("ab") = 1);
+		Check("empty < \"a\"", ""->Compare("a") = -1);
+		Check("\"a\" > empty", "a"->Compare("") = 1);
+		Check("empty = empty", ""->Compare("") = 0);
+		Check("\"B\" < \"a\" (code point order)", "B"->Compare("a") = -1);
+
+		# a character above 0x7FFF is greater than 'z', not negative
+		hi := Make('a', 0x8000, 'z');
+		lo := Make('a', 'z', 'z');
+		Check("0x8000 sorts after 'z'", hi->Compare(lo) = 1 & lo->Compare(hi) = -1);
+
+		# an embedded NUL is a character: "a\0b" is longer than "a" and differs from "a\0c"
+		Check("\"a\\0b\" > \"a\"", Make('a', 0, 'b')->Compare(Make('a')) = 1);
+		Check("\"a\\0\" > \"a\" (NUL is not a terminator)", Make('a', 0)->Compare(Make('a')) = 1);
+		Check("\"a\\0\" not equals \"a\"", Make('a', 0)->Equals(Make('a')) = false);
+		Check("\"a\\0b\" < \"a\\0c\"", Make('a', 0, 'b')->Compare(Make('a', 0, 'c')) = -1);
+		Check("\"a\\0b\" not equals \"a\\0c\"", Make('a', 0, 'b')->Equals(Make('a', 0, 'c')) = false);
+
+		# stale characters past the size do not count
+		p := String->New("abcd");
+		p->Pop();
+		Check("popped \"abcd\" equals \"abc\"", p->Equals("abc") & "abc"->Equals(p));
+		Check("popped \"abcd\" compares 0 with \"abc\"", p->Compare("abc") = 0 & "abc"->Compare(p) = 0);
+		Check("popped \"abcd\" < \"abd\"", p->Compare("abd") = -1);
+
+		# non-ASCII
+		Check("accented e differs from e", "héllo"->Equals("hello") = false);
+		Check("accented e sorts after e", "héllo"->Compare("hello") = 1);
+		Check("CJK equal", "日本語"->Equals("日本語"));
+	}
+
+	function : Same() ~ Bool {
+		s := String->New("same object");
+		return s->Equals(s) & s->Compare(s) = 0;
+	}
+
+	# Compare takes System.Compare: another class is -1 (as the library always answered)
+	function : NotAString() ~ Nil {
+		s := String->New("5");
+		n : System.Compare := IntRef->New(5);
+		Check("Compare with an IntRef is -1", s->Compare(n) = -1);
+		f : System.Compare := FloatRef->New(5.0);
+		Check("Compare with a FloatRef is -1", s->Compare(f) = -1);
+		Check("empty Compare with an IntRef is -1", String->New()->Compare(n) = -1);
+	}
+
+	# What Compare answers for a Nil receiver or argument. The class ids of the two
+	# sides are compared first and Nil has the id -1, so a Nil on one side only is
+	# "different class" (-1) and not an error; a Nil on both sides reads the
+	# receiver and is a NilError (99). 98 is any other error.
+	function : NilCompare(what : Int) ~ Int {
+		s : String;
+		cmp : System.Compare;
+		good := String->New("abc");
+		empty := String->New();
+		result := 0;
+		try {
+			if(what = 0) { result := s->Compare(good); }
+			else if(what = 1) { result := good->Compare(cmp); }
+			else if(what = 2) { result := s->Compare(cmp); }
+			else if(what = 3) { result := empty->Compare(cmp); }
+			else if(what = 4) { result := s->Compare(empty); };
+		}
+		on(e : NilError) {
+			return 99;
+		}
+		on(e : Error) {
+			return 98;
+		};
+
+		return result;
+	}
+
+	# 1 when a try block caught the NilError, 0 when the call returned, -1 for another error
+	function : NilEquals(what : Int) ~ Int {
+		s : String;
+		t : String;
+		good := String->New("abc");
+		empty := String->New();
+		try {
+			if(what = 0) { s->Equals(good); }
+			else if(what = 1) { good->Equals(t); }
+			else if(what = 2) { s->Equals(t); }
+			else if(what = 3) { empty->Equals(t); }
+			else if(what = 4) { s->Equals(empty); };
+		}
+		on(e : NilError) {
+			return 1;
+		}
+		on(e : Error) {
+			return -1;
+		};
+
+		return 0;
+	}
+
+	function : NilCases() ~ Nil {
+		names := ["nil receiver", "nil argument", "both nil", "empty receiver, nil argument", "nil receiver, empty argument"];
+		for(k := 0; k < 5; k += 1;) {
+			kind := NilEquals(k);
+			name := names[k];
+			Check("Equals, {$name}: a NilError, got {$kind}", kind = 1);
+		};
+
+		expected := [-1, -1, 99, -1, -1];
+		for(k := 0; k < 5; k += 1;) {
+			got := NilCompare(k);
+			name := names[k];
+			want := expected[k];
+			Check("Compare, {$name}: {$want} expected, got {$got}", got = want);
+		};
+	}
+
+	function : ArrayOverload() ~ Nil {
+		list := ["x", "abc", "hello"];
+		Check("Equals(String[]) finds a member", "abc"->Equals(list));
+		Check("Equals(String[]) rejects a non-member", "abd"->Equals(list) = false);
+		Check("Equals(String[]) on an empty array", "abc"->Equals(String->New[0]) = false);
+	}
+}

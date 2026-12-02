@@ -1,0 +1,74 @@
+use System.Time;
+
+#~
+Micro-benchmark for String->Equals and String->Compare: strings of 5, 20, 71 and
+500 characters, equal / differing at the end / at the start / in the middle.
+Prints one "name ns_per_call" line per case (the cost of the bare loop, measured
+with String->Size, is subtracted). Usage: obr bench_string_eq_compare.obe [scale]
+~#
+class BenchStringEqCompare {
+	function : Make(n : Int, at : Int) ~ String {
+		s := String->New();
+		for(i := 0; i < n; i += 1;) {
+			if(i = at) {
+				s->Append('#');
+			}
+			else {
+				s->Append(('a'->As(Int) + i % 26)->As(Char));
+			};
+		};
+
+		return s;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		scale := 1;
+		if(args->Size() > 0) {
+			scale := args[0]->ToInt();
+		};
+
+		lens := [5, 20, 71, 500];
+		for(k := 0; k < lens->Size(); k += 1;) {
+			n := lens[k];
+			iters := 1500000 * scale;
+			if(n = 71) { iters := 600000 * scale; }
+			else if(n = 500) { iters := 150000 * scale; };
+
+			a := Make(n, -1);
+			cases := [Make(n, -1), Make(n, n - 1), Make(n, 0), Make(n, n / 2)];
+			names := ["equal", "diff_end", "diff_start", "diff_mid"];
+
+			# the bare loop
+			timer := Timer->New();
+			timer->Start();
+			sink := 0;
+			for(i := 0; i < iters; i += 1;) {
+				sink += a->Size();
+			};
+			timer->End();
+			base := timer->GetElapsedTime() * 1000000000.0 / iters->As(Float);
+
+			for(c := 0; c < cases->Size(); c += 1;) {
+				b := cases[c];
+				timer->Start();
+				hits := 0;
+				for(i := 0; i < iters; i += 1;) {
+					if(a->Equals(b)) {
+						hits += 1;
+					};
+				};
+				timer->End();
+				ns := timer->GetElapsedTime() * 1000000000.0 / iters->As(Float) - base;
+				"Equals_{$n}_{$names[c]} {$ns}"->PrintLine();
+
+				timer->Start();
+				for(i := 0; i < iters; i += 1;) {
+					hits += a->Compare(b);
+				};
+				timer->End();
+				ns := timer->GetElapsedTime() * 1000000000.0 / iters->As(Float) - base;
+				"Compare_{$n}_{$names[c]} {$ns}"->PrintLine();
+			};
+		};
+	}
+}

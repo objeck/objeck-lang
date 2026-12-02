@@ -53,6 +53,17 @@ typedef Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor> O
 void objk_cnn_shutdown(); // cnn_api.h
 void objk_sparse_shutdown(); // sparse_api.h
 
+// the default (SSE2, or NEON) matrix-product kernels of the CNN layers; the AVX2 ones are in cnn_kernels_avx2.cpp
+#include "cnn_kernels.h"
+#define OBJK_KERNEL_NS objk_kernels_default
+#include "cnn_kernels_impl.h"
+namespace objk_cnn {
+const KernelSet* KernelsDefault() {
+  static KernelSet set = { &objk_kernels_default::GemmImpl<float>, &objk_kernels_default::GemmImpl<double>, "default" };
+  return &set;
+}
+}
+
 //
 // Fixes the cache sizes Eigen cuts its matrix products into blocks by, so that a product gives
 // the same bits in every process, whichever core it starts on.

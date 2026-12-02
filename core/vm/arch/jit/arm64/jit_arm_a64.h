@@ -501,6 +501,7 @@ namespace Runtime {
     void EmitNativeCall(long self_offset, Register entry, std::vector<long>& slow_patches, long& error_patch, long& done_patch);
     void EmitBridgeCall(long instr_id, StackInstr* instr, long instr_index);
     void PatchBranch(long from, long to);
+    void EmitLoadClsInstId();
     void ReleaseVirtualSites();
     void EmitFrameAdjust(long size, bool is_sub);
 

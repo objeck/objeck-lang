@@ -28,6 +28,15 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\matrix.cpp" />
+    <!-- the AVX2 + FMA matrix-product kernels: x86-64 only, the rest of the library stays SSE2 and picks these at run time -->
+    <ClCompile Include="..\cnn_kernels_avx2.cpp">
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='x64'">AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <ExcludedFromBuild Condition="'$(Platform)'!='x64'">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\cnn_kernels_avx512.cpp">
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='x64'">AdvancedVectorExtensions512</EnableEnhancedInstructionSet>
+      <ExcludedFromBuild Condition="'$(Platform)'!='x64'">true</ExcludedFromBuild>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\matrix.h" />
@@ -37,6 +46,10 @@
     <ClInclude Include="..\sparse_api.h" />
     <ClInclude Include="..\textvec.h" />
     <ClInclude Include="..\textvec_api.h" />
+    <ClInclude Include="..\cnn_kernels.h" />
+    <ClInclude Include="..\cnn_kernels_types.h" />
+    <ClInclude Include="..\cnn_kernels_impl.h" />
+    <ClInclude Include="..\cnn_gemm_neon.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{202D9657-DFF5-45E9-A8E5-9968EEB1DB86}</ProjectGuid>
@@ -260,6 +273,12 @@
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+  </ItemDefinitionGroup>
+  <!-- x86-64 builds carry the AVX2 + FMA kernels (cnn_kernels_avx2.cpp); the library itself stays SSE2 -->
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>OBJK_CNN_HAVE_AVX2;OBJK_CNN_HAVE_AVX512;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

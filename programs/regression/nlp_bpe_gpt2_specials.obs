@@ -1,0 +1,45 @@
+# EXTRA_LIBS: nlp,gen_collect
+#~
+BpeTokenizer with the caller's special tokens, as GPT-2 needs: its vocabulary has the single
+special <|endoftext|> (no <s>, </s> or <pad>). The tokenizer must load when that one token is
+named for cls, sep and pad, encode "ab" as [cls] a b [sep], decode ids back to text and skip the
+special, and the default constructor must still refuse a vocabulary without <s> and </s>.
+~#
+use System.NLP;
+
+class NlpBpeGpt2Specials {
+	function : Main(args : String[]) ~ Nil {
+		failures := 0;
+		tokens := ["a", "b", "ab", "<|endoftext|>"];
+		t := BpeTokenizer->New(tokens, ["a b"], false, false, "<|endoftext|>", "<|endoftext|>", "<|endoftext|>", Nil);
+		if(<>t->IsLoaded()) {
+			"FAIL: GPT-2 style vocabulary did not load: {$t->GetError()}"->PrintLine();
+			failures += 1;
+		}
+		else {
+			e := t->Encode("ab", 8);
+			ids := e->GetIds();
+			if(e->GetLength() <> 3 | ids[0] <> 3 | ids[1] <> 2 | ids[2] <> 3) {
+				"FAIL: encoding of ab: length {$e->GetLength()}"->PrintLine();
+				failures += 1;
+			};
+			if(<>t->Decode([3, 2, 0, 3])->Equals("aba")) {
+				"FAIL: decode skipping the special"->PrintLine();
+				failures += 1;
+			};
+		};
+
+		bare := BpeTokenizer->New(tokens, ["a b"], false, false);
+		if(bare->IsLoaded()) {
+			"FAIL: the default constructor accepted a vocabulary without <s>"->PrintLine();
+			failures += 1;
+		};
+
+		if(failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

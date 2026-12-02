@@ -4300,6 +4300,26 @@ encoding->GetTokens()->Size()->PrintLine();   # 8: <s> Hello Ġworld </s> <pad> 
 		@param trim_offsets whether a token's offsets leave out the space it carries
 		~#
 		New(tokens : String[], merges : String[], add_prefix_space : Bool, trim_offsets : Bool) {
+			Init(tokens, merges, add_prefix_space, trim_offsets, "<s>", "</s>", "<pad>", "<unk>");
+		}
+
+		#~
+		Builds a tokenizer from a vocabulary and its merges, with special tokens of the caller's
+		choosing: GPT-2's vocabulary has only <|endoftext|>, which stands for all of them.
+		@param tokens the vocabulary, each token's index its id (byte-level strings, e.g. "G-dot-word")
+		@param merges the merges in rank order, each "left right"
+		@param add_prefix_space whether a space is put before text that does not start with one
+		@param trim_offsets whether a token's offsets leave out the space it carries
+		@param cls the token that starts a text
+		@param sep the token that ends one
+		@param pad the padding token
+		@param unk the token for what the vocabulary lacks; may be Nil
+		~#
+		New(tokens : String[], merges : String[], add_prefix_space : Bool, trim_offsets : Bool, cls : String, sep : String, pad : String, unk : String) {
+			Init(tokens, merges, add_prefix_space, trim_offsets, cls, sep, pad, unk);
+		}
+
+		method : Init(tokens : String[], merges : String[], add_prefix_space : Bool, trim_offsets : Bool, cls : String, sep : String, pad : String, unk : String) ~ Nil {
 			@add_prefix_space := add_prefix_space;
 			@trim_offsets := trim_offsets;
 			@added := Vector->New()<BpeAdded>;
@@ -4332,7 +4352,7 @@ encoding->GetTokens()->Size()->PrintLine();   # 8: <s> Hello Ġworld </s> <pad> 
 				};
 			};
 
-			if(<>SetSpecialTokens("<s>", "</s>", "<pad>", "<unk>")) {
+			if(<>SetSpecialTokens(cls, sep, pad, unk)) {
 				@load_error := @error;
 			};
 		}

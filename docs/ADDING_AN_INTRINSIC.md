@@ -7,76 +7,79 @@ An *intrinsic* is a bare keyword that only the library sources may use, such as
 the operating system. A user program cannot write one: the keywords exist only in the
 bootstrap compiler, `sys_obc`, which is built with `-D_SYSTEM` and compiles `lang.obs`.
 
-This page lists every site a new intrinsic touches, in the order to touch them, with
-`Runtime->TestAddressOf` (PR #1483, commit `e5b6a177da`, trap `GC_TEST_ADDRESS`) as the
-worked example, and what each omission looks like. `python3 tools/cicd/check_trap_handlers.py`
-checks the sites marked **[checked]**; CI runs it in the `tools` job and
-`tools/cicd/local_ci.py` runs it on your machine in under a second.
+A trap is **declared once**, as one line of the trap table, `core/shared/trap_table.h`, and
+**implemented once**, as a `case` in the VM. The enum, the scanner keyword, the parser case,
+the compiler's code for the call and the loader's id range are all generated from that line
+at compile time (an X-macro list; no generator and no build step); there is nothing to copy
+between files. `python3 tools/cicd/check_trap_handlers.py` checks what is left (CI runs it in
+the `tools` job and `tools/cicd/local_ci.py` runs it on your machine in under a second).
 
-Sites are named by function, not line number, because line numbers rot.
+**Status:** the procedure is the one in use, and the throwaway trap in the worked example at the
+end was built and run with it. `python3 tools/cicd/check_trap_handlers.py` passes (273 traps, 270
+handled by `ProcessTrap`, 3 allowlisted; 319 intrinsics, 240 of them emitted from a table shape).
 
-**Status:** the procedure is the one in use; every site below was re-checked against master (`3042a96eee`), and `python3 tools/cicd/check_trap_handlers.py` passes on it (268 traps, 265 handled by `ProcessTrap`, 3 allowlisted; 315 intrinsics scanned, parsed and lowered). **How to check** a claim in the failure table: make the omission on a scratch branch and run that script (`--test` runs its own negative controls).
+## The steps
 
-## The sites
+| # | File | What to do |
+|---|------|------------|
+| 1 | `core/shared/trap_table.h` | **append** one `OBJK_TRAP(NAME, PARSED, RTRN, "Si")` line at the end **[checked]** |
+| 2 | `core/vm/common.cpp` | a `case NAME:` in `TrapProcessor::ProcessTrap`, with the handler **[checked]** |
+| 3 | `core/compiler/lib_src/lang.obs` (or another `lib_src` file) | the library method whose body is the bare keyword, with a doc comment |
+| 4 | `core/lib/lang.obl` (or the other `.obl` you changed) | rebuild and commit it |
+| 5 | `core/shared/trap_signatures.h` | regenerate: the loader's row for the trap **[checked]** |
+| 6 | `programs/regression/` | a test that calls the new method |
 
-| # | File | What to add | `TestAddressOf` |
-|---|------|-------------|-----------------|
-| 1 | `core/shared/traps.h` | an enumerator at the **end** of `enum Traps` | `GC_TEST_ADDRESS` after `INST_STABLE_ID` |
-| 2 | `core/compiler/scanner.h` | the token, inside the `#ifdef _SYSTEM` part of `ScannerTokenType` | `GC_TEST_ADDRESS,` after `THREAD_IS_ALIVE` |
-| 3 | `core/compiler/scanner.cpp` | `ident_map[L"NAME"] = NAME;` in `Scanner::LoadKeywords`, inside its `#ifdef _SYSTEM` block **[checked]** | `ident_map[L"GC_TEST_ADDRESS"] = GC_TEST_ADDRESS;` |
-| 4 | `core/compiler/parser.cpp` | a `case NAME:` in `Parser::ParseStatement` that builds `MakeSystemStatement(..., instructions::NAME)`, then `NextToken()` **[checked]** | the new case after `THREAD_IS_ALIVE` |
-| 5 | `core/compiler/intermediate.cpp` | a `case instructions::NAME:` in `IntermediateEmitter::EmitSystemDirective` **[checked]** | loads the argument, writes the id, `TRAP_RTRN, 2L` |
-| 6 | `core/vm/common.cpp` | a `case NAME:` in `TrapProcessor::ProcessTrap` **[checked]** | the handler, which pops the argument and pushes the result |
-| 7 | `core/compiler/lib_src/lang.obs` (or another `lib_src` file) | the library method whose body is the bare keyword, with a doc comment | `function : TestAddressOf(o : Base) ~ Int { GC_TEST_ADDRESS; }` |
-| 8 | `core/lib/lang.obl` (or the other `.obl` you changed) | rebuild and commit it | 31 bytes larger |
-| 9 | `programs/regression/` | a test that calls the new method | `vm_flag_fixtures/gc_address_int_pending.obs`, run by section 28 of `run_vm_flag_tests.py` |
+Only if the handler reads the interpreter's frame or instruction pointer: also add the trap to
+`HasFrameDependentTrap()` in `core/vm/arch/jit/jit_common.h` (see step 2).
 
-### 1. `traps.h`: append, never insert
+### 1. The table entry
 
-Only the first enumerator of `enum Traps` has an explicit value (`LOAD_CLS_INST_ID = -4000`); the rest count up from it, so an enumerator's position **is** its wire id, and
-that id is written into every compiled `.obl` and `.obe`. Insert one in the middle and
-every trap after it silently changes meaning. Put the new one last (after the comment
-that says so) and give it a comment naming the method. Never delete one either: that
-renumbers the rest. The two dead enumerators `LOAD_CLS_BY_NAME` and `FILE_LOGGER_DIR`
-are still there for that reason.
+```
+OBJK_TRAP(GC_TEST_ADDRESS, PARSED, RTRN, "i")
+```
 
-### 2 and 3. The scanner
+The line says everything the compiler needs, and its **position is the wire id**: the first
+entry is `-4000` and each next one is one more. That id is written into every compiled `.obl`
+and `.obe`, so **only ever append** at the end of the file (before the closing `#undef` lines, with
+a comment naming the method), and never delete, reorder or insert one. `check_trap_handlers.py`
+fails if you do: `tools/cicd/trap_ids_pinned.txt` lists the order the last release shipped and
+the table must begin with exactly those names. (After a release, `check_trap_handlers.py --pin`
+adds the new ones.) The two dead entries `LOAD_CLS_BY_NAME` and `FILE_LOGGER_DIR` are still
+there for that reason.
 
-The token enum and the keyword map are separate lists, and the map is the authority:
-a word that is missing from `ident_map` scans as an ordinary identifier. Keep the
-spelling in the map identical to the enumerator's name, which is what lets every other
-site be found with one `grep`.
+The columns, which the header of the table also explains:
 
-### 4. The parser
+* **kw**: `PARSED` for an ordinary intrinsic: it gets a scanner token and `ident_map` entry
+  (`Scanner::LoadKeywords`), and a `case NAME:` in `Parser::ParseStatement` that builds the
+  `SystemStatement` for the same name. `SCANNED` is a keyword without a parser case, so no
+  program can reach it (`SOCK_TCP_SSL_SRV_CERT`; it needs a reason in `NOT_PARSED_INTRINSICS`).
+  `HIDDEN` is not a keyword at all (the compiler writes the id itself).
+* **emit** and **shape**: what `IntermediateEmitter::EmitSystemDirective` writes for the call.
+  The shape is fixed: push each argument, then the trap id, then `TRAP, n` or `TRAP_RTRN, n`,
+  where `n` counts the values pushed **including the id** (a trap with one argument is `2L`). The
+  shape string lists the pushed words in order: `S` is the method's instance (`LOAD_INST_MEM`,
+  for `@self` in an instance method), `i` the next Int or object parameter (`LOAD_INT_VAR n,
+  LOCL`) and `f` the next Float parameter (`LOAD_FLOAT_VAR n, LOCL`); `n` counts the `i` and `f`
+  words from 0, in the order the handler pops them in reverse. `"Si"` is the instance and one
+  parameter; `"fi"` is a Float and then an Int. `RTRN` writes `TRAP_RTRN` (the handler pushes a
+  result word: use it for any trap that returns a value); `TRAP` writes `TRAP` (it pushes
+  nothing). The JIT and the reference-map verifier (`core/vm/arch/ref_map.h`) model a plain
+  `TRAP` as pushing nothing, so a value-returning trap written as `TRAP` is only safe as the last
+  thing a method does before its return. Several older traps do exactly that; for a new one use
+  `RTRN`.
+* A trap whose arguments are not a plain list of the method's parameters (it loads a field, a
+  constant, builds an array, or branches on `is_lib`: `HTTP2_REQUEST`, `SERL_INT` and 22 more
+  today) is `CUSTOM`: leave the shape `""` and write a `case instructions::NAME:` in
+  `EmitSystemDirective`, as before. A shaped trap must not also have one (the hand-written case
+  would win; the check fails).
 
-`ParseStatement` has a long `#ifdef _SYSTEM` run of cases, one per intrinsic. Copy a
-neighbour and change **both** names: the `case` label and the `instructions::NAME`
-argument. A copy that keeps the neighbour's argument parses cleanly and then runs the
-neighbour's trap **[checked]**.
-
-### 5. The emitter
-
-`EmitSystemDirective` turns the statement into instructions. The shape is fixed:
-
-1. push each argument, `LOAD_INT_VAR n, LOCL` (or `LOAD_FLOAT_VAR`, or `LOAD_INST_MEM`
-   for `@self` when the method is an instance method), in the order the handler pops
-   them in reverse;
-2. `MakeIntLitInstruction(..., instructions::NAME)`, the trap id;
-3. `TRAP, n` or `TRAP_RTRN, n`, where `n` counts the values pushed **including the id**
-   (`TestAddressOf` pushes one argument and the id: `2L`).
-
-`TRAP_RTRN` is the form for a handler that pushes a result word; `TRAP` is for one that
-pushes nothing. The JIT and the reference-map verifier (`core/vm/arch/ref_map.h`) model
-a plain `TRAP` as pushing nothing, so a value-returning trap written as `TRAP` is only
-safe as the last thing a method does before its return. Several older cases do exactly
-that; for a new one use `TRAP_RTRN`.
-
-### 6. The VM handler
+### 2. The VM handler
 
 `ProcessTrap` pops the id, then switches on it. It has **no `default:`**: an id with no
 case falls out of the switch and returns false, `Handle_TRAP` (`core/vm/dispatch.cpp`)
-unwinds the stack and the process exits with status 1. The handler pops its arguments
-in reverse order of pushing and pushes the result. Remember:
+unwinds the stack and the process exits with status 1. The handler is either the body of the
+`case` or a call to a `TrapProcessor` method (declared in `core/vm/common.h`); it pops its
+arguments in reverse order of pushing and pushes the result. Remember:
 
 * anything that reads or writes the interpreter's `frame`, or the instruction pointer
   `inst`, is a *frame-dependent* trap. Compiled code calls `ProcessTrap` with
@@ -92,17 +95,19 @@ in reverse order of pushing and pushes the result. Remember:
 const bool hooks` reads the variable once. A test-only trap should be gated like this
 so ordinary programs cannot reach it.
 
-### 7. The library method
+### 3. The library method
 
-The method body is nothing but the keyword, with a trailing semicolon. Give it a doc
+The method body is nothing but the keyword, with a trailing semicolon:
+`function : TestAddressOf(o : Base) ~ Int { GC_TEST_ADDRESS; }`. Give it a doc
 comment (`#~ ... ~#`, ending any code fence it opens: `check_doc_fences.py` enforces
 that). A new public method also changes the editor API index; `tools/cicd/check_api_index.py`
 (run by CI against a built tree) fails when `tools/lsp/server/objk_apis.json` is stale,
 so regenerate it with `tools/lsp/server/doc_json/gen_json.sh`.
 
-### 8. Rebuild `lang.obl` and commit it
+### 4. Rebuild `lang.obl` and commit it
 
-The library is compiled by `sys_obc`, which only builds on Linux (use WSL2 on Windows):
+The library is compiled by `sys_obc`. On Windows `core/compiler/build_lang_windows.cmd` builds it
+(the Release-Sys configuration); on Linux or macOS:
 
 ```
 cd core/compiler && ./update_version.sh        # sys_obc, then lang.obl, then every other .obl
@@ -114,75 +119,104 @@ commit there, but the windows-x64 leg links the committed file: it fails (or, wo
 passes with a library that lacks the method) if you did not commit the rebuilt one.
 For the same reason a local deploy tree may be stale: `cp core/lib/*.obl core/release/deploy*/lib/`.
 
-### 9. A test
+### 5. The signature row (the loader's table)
+
+The loader refuses a trap that is not written as its row in `core/shared/trap_signatures.h`
+says (the instruction, the count, the kind of each word: the verifier needs the *types*, which
+only the library method that holds the directive knows), so a new trap needs its row, or every
+program that uses it is refused at load with "a trap id the compiler does not write". The header
+is generated: build the toolchain and the libraries, compile a corpus of programs that link them
+(`python3 tools/fuzz/adhoc/obe_corpus_gate.py <tree> <deploy> <out>`), and run
+`python3 tools/cicd/gen_trap_signatures.py <out>/cover <out>/img`. It types a trap's words from
+the library method the directive is written in, so the library has to hold the new directive
+first (steps 3 and 4). `gen_trap_signatures.py --check` runs in CI beside
+`check_trap_handlers.py` and fails when a row's instruction or count is not what the table's
+shape says (or what a `CUSTOM` case writes), or a trap has no row. A trap whose handler pushes a
+result its wrapper does not return, or reads its caller's frame, is the case to look at by hand
+(`OVERRIDES` in the generator). Rebuild the VM and `obc` afterwards: both include the header.
+
+### 6. A test
 
 A regression test (`programs/regression/*.obs`, exit code 0 passes) or, for something
 that needs flags, a fixture and a section in `programs/regression/run_vm_flag_tests.py`.
 Run it interpreted and with `OBJECK_JIT_THRESHOLD=1`.
 
-## What goes wrong when a site is forgotten
+## What goes wrong when a step is forgotten
 
 | Forgotten | What you see |
 |-----------|--------------|
-| `traps.h` | does not compile, which is the kind one |
-| `traps.h`, inserted mid-enum | **nothing now**; every library built before the change misbehaves or exits |
-| scanner token / `ident_map` | the keyword scans as an identifier: a parse error naming the line in `lang.obs` |
-| parser case | the same parse error. The scanner and emitter are fine, so it looks as if the scanner were at fault. `SOCK_TCP_SSL_SRV_CERT` is in this state today: it has a scanner token, an emitter case and a VM handler, but the parser cannot build it, so no program can reach it **[checked]** |
-| parser case names the wrong `instructions::` | the method silently runs another trap **[checked]** |
-| emitter case | `EmitSystemDirective` falls to its `default:`, which stops the build with "internal error: no code emitted for system directive N" (it used to compile to nothing: all 18 `SOCK_DTLS_*` traps were dead that way) **[checked]** |
+| the table entry | the keyword scans as an identifier: a parse error naming the line in `lang.obs` |
+| the entry inserted or moved, not appended | **nothing at run time**; every library built before the change misbehaves or exits. `check_trap_handlers.py` fails (the pinned order) |
+| a wrong shape | the method pushes the wrong words: the loader's verifier or `--check` reports the count, or the handler pops the wrong values. The count is derived from the shape, so only the words themselves can be wrong |
+| `RTRN` where the handler pushes nothing, or `TRAP` where it pushes a result | the interpreter may work; the JIT or the verifier reports a missing or extra return value |
 | `ProcessTrap` case | builds, links, passes every test that does not call it, then kills the program with exit status 1 and a stack unwind the first time it runs **[checked]** |
+| `CUSTOM` with no emitter case | `EmitSystemDirective` falls to its generic code, finds no shape, and stops the build with "internal error: no code emitted for system directive N" **[checked]** |
 | `lang.obl` not rebuilt | the new method does not exist in the shipped library; windows-x64 CI fails or the call is a compile error |
+| the signature row | every program that calls the method is refused at load, "a trap id the compiler does not write" **[checked]** |
 | `HasFrameDependentTrap` | a JIT-compiled method crashes on a null frame, only when hot, only under `--jit` |
-| `TRAP` where `TRAP_RTRN` belongs | the interpreter works; the JIT or the verifier reports a missing return value |
 
-The most expensive entry used to be an edit in the wrong place. `Parser` once carried a
-second copy of the whole intrinsic switch, `Parser::ParseSystemStatement`, about 1,900
-lines that nothing called. The live cases are the inline `#ifdef _SYSTEM` run inside
-`ParseStatement`; a patch to the dead copy compiled, changed nothing, and printed no
-error. It was deleted when this page was written. If you find a second copy of any of
-these lists, assume one of them is dead and prove which before editing.
-
-## The loader's table: `trap_signatures.h`
-
-The loader refuses a trap that is not written as its row in
-`core/shared/trap_signatures.h` says (the instruction, the count, the kind of
-each word), so a new or changed trap needs its row, or every program that uses
-it is refused at load with "a trap id the compiler does not write". The header
-is generated: build the toolchain and the libraries, compile the corpus
-(`python3 tools/fuzz/adhoc/obe_corpus_gate.py <tree> <deploy> <out>`), and run
-`python3 tools/cicd/gen_trap_signatures.py <out>/cover <out>/img`. It types a
-trap's words from the library method the directive is written in, so the
-library has to hold the new directive first. `gen_trap_signatures.py --check`
-runs in CI beside `check_trap_handlers.py` and fails when a row's instruction
-or count is not what `EmitSystemDirective` writes, or a trap has no row. A trap
-whose handler pushes a result its wrapper does not return, or reads its
-caller's frame, is the case to look at by hand (`OVERRIDES` in the generator).
+Before the table, a trap was declared in nine places (`traps.h`, the scanner's token enum and
+`ident_map`, a `case` in `ParseStatement`, a `case` in `EmitSystemDirective`, `LAST_TRAP` in the
+loader, and the three above). `Parser` once also carried a second copy of the whole intrinsic
+switch, about 1,900 lines that nothing called, and a patch to the dead copy compiled, changed
+nothing and printed no error. If you find a second copy of any of these lists, assume one of
+them is dead and prove which before editing.
 
 ## What `check_trap_handlers.py` does and does not cover
 
-It parses `traps.h`, `scanner.cpp`, `ParseStatement`, `EmitSystemDirective` and
-`ProcessTrap` and fails when:
+It parses the trap table, `scanner.cpp`, `ParseStatement`, `EmitSystemDirective`, `ProcessTrap` and
+the loader, and fails when:
 
-* a `Traps` enumerator has no `case` in `ProcessTrap` and is not on its allowlist
-  (`NOT_VM_TRAPS`, each entry with a written reason: *dead* or *pseudo-op*);
-* an allowlist entry has gone stale (it gained a handler, the compiler started to emit it,
-  something started to mention a "dead" one);
-* a `_SYSTEM` keyword has no parser case, or its parser case builds a different
-  intrinsic, or it has no emitter case (`NOT_PARSED_INTRINSICS` is the allowlist);
+* the table is malformed: an entry does not parse, a name is twice, a column has an unknown
+  value, a shape has an unknown word or sits on a `CUSTOM` trap, a keyword has `emit` `NONE`,
+  or the order differs from the pinned one;
+* a trap has no `case` in `ProcessTrap` and is not on its allowlist (`NOT_VM_TRAPS`, each entry
+  with a written reason: *dead* or *pseudo-op*), or an allowlist entry has gone stale (it gained
+  a handler, the compiler started to emit it, something started to mention a "dead" one);
+* a `CUSTOM` keyword has no emitter case, or a shaped one also has a hand-written case or parser
+  case; a `SCANNED` one has no reason in `NOT_PARSED_INTRINSICS`;
+* the macros that expand the table (the enum, the scanner, the parser, the emitter, the loader's
+  bounds) were edited so they no longer do what the check assumes;
+* a keyword still written by hand (`S2I`, `CPY_BYTE_ARY`, `SET_SIGNAL`, ...) lacks its `ident_map`
+  entry, parser case, or emitter case, or a parser case builds a neighbour's statement;
 * the emitter writes a trap id the VM has no `case` for.
 
 Run `python3 tools/cicd/check_trap_handlers.py --test` to see the negative controls: the
 script mutates the real sources, one site at a time, and fails unless each break is
 reported.
 
-It does **not** check: that the handler pops as many values as the emitter pushes, the
-`TRAP` operand count, `HasFrameDependentTrap`, the `lang.obs` method, or that `lang.obl`
-was rebuilt. Those are on you, and the regression suite is the oracle for the rest.
+It does **not** check: that the handler pops as many values as the shape pushes, `HasFrameDependentTrap`,
+the `lang.obs` method, or that `lang.obl` was rebuilt. Those are on you, and the regression suite is the
+oracle for the rest. `python3 tools/cicd/dump_trap_mapping.py` prints every trap's id, keyword, parser
+case, emitted code, handler and signature row, one line each, from the sources: diff its output
+before and after any change that moves where a trap is declared.
+
+## Worked example: a trap from one table line and a handler
+
+The throwaway `DUMMY_ADD_ONE` (an `Int` in, that `Int` plus one out), built in a scratch copy
+and never committed:
+
+```
+// core/shared/trap_table.h: the last entry
+OBJK_TRAP(DUMMY_ADD_ONE, PARSED, RTRN, "i")
+
+// core/vm/common.cpp, in TrapProcessor::ProcessTrap
+  case DUMMY_ADD_ONE: {
+    const size_t v = PopInt(op_stack, stack_pos);
+    PushInt(v + 1, op_stack, stack_pos);
+    return true;
+  }
+```
+
+with `function : DummyAddOne(x : Int) ~ Int { DUMMY_ADD_ONE; }` in the `Thread` class of `lang.obs`.
+No other C++ file changed: `sys_obc` compiled `lang.obs` with the new keyword, the generator
+wrote the row `DUMMY_ADD_ONE, true, 2, 1, { W_INT }, { { W_INT } }`, and `Thread->DummyAddOne(41)`
+printed 42 under the interpreter and with `OBJECK_JIT_THRESHOLD=1`.
 
 ## A new VM *instruction* is a different, larger job
 
 An opcode such as `LOAD_ARY_SIZE` or `F2S` lives in `core/shared/instrs.h`
-(`enum InstructionType`) rather than `traps.h`, and also needs the interpreter
+(`enum InstructionType`) rather than the trap table, and also needs the interpreter
 (`core/vm/dispatch.cpp`), both JIT back ends, the loader (`core/vm/loader.cpp`), the
 assembler listing (`core/compiler/emit.cpp`) and the reference-map verifier. Prefer a
 trap unless the operation must be as cheap as a machine instruction.

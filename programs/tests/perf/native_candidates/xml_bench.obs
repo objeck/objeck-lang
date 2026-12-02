@@ -1,0 +1,26 @@
+#~
+XML parse/serialize: xml_bench <parse|ser> <file> <iterations>   (0 iterations = fixed part only)
+~#
+use Data.XML, System.IO.Filesystem;
+
+class XmlBench {
+	function : Main(args : String[]) ~ Nil {
+		text := FileReader->ReadFile(args[1]);
+		iterations := args[2]->ToInt();
+		check := text->Size();
+		if(args[0]->Equals("parse")) {
+			for(i := 0; i < iterations; i += 1;) {
+				parser := XmlParser->New(text);
+				if(parser->Parse()) { check += 1; };
+			};
+		} else {
+			parser := XmlParser->New(text);
+			parser->Parse();
+			root := parser->GetRoot();
+			for(i := 0; i < iterations; i += 1;) {
+				check += root->ToString()->Size();
+			};
+		};
+		check->PrintLine();
+	}
+}
