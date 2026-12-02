@@ -15,8 +15,8 @@ changing what the collector marks, moves or frees, and without changing how an a
 3. the three mark threads took one shared lock around every membership test.
 
 Measured on Linux x64 (section 4): `Char[8]` 136 to 72 ns, a string literal 528 to 338 ns, the
-5 MB JSON parse 1.10 to 1.02 s, the 5 MB XML parse 1.94 to 1.76 s, binarytrees 2 to 3% faster,
-4 to 16 threads allocating arrays at once 6 to 10% faster. Moving small arrays into the nursery
+5 MB JSON parse 1.10 to 1.02 s, the 5 MB XML parse 1.94 to 1.76 s, binarytrees unchanged (2 to 3%
+faster, inside its spread), 4 to 16 threads allocating arrays at once 6 to 10% faster in wall time. Moving small arrays into the nursery
 is **not** done; section 5 says why and what it would take.
 
 ## 1. What the code does
