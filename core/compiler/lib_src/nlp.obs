@@ -994,6 +994,13 @@ System.NLP.TextSimilarity->CosineSimilarity(a, b)->PrintLine();
 ```
 	~#
 	class TF_IDF {
+		# Native entry-point names, held rather than written at each call
+		# site: a string literal is materialised into a fresh String every
+		# time it is evaluated, which on a hot path is an allocation and a
+		# copy per call. Static because these are class-wide constants and a
+		# static function cannot read an instance field.
+		@fn_ml_tf_fit : static : String;
+		@fn_ml_tf_transform : static : String;
 		@vocabulary : Hash<String, IntRef>;
 		@idf : Float[];
 		@document_count : Int;
@@ -1558,7 +1565,8 @@ vec := tfidf->Transform("the cat chased the dog");
 			array_args[5] := IntRef->New(@max_n);
 			array_args[6] := IntRef->New(@min_df);
 			array_args[7] := IntRef->New(@max_features);
-			TextProxy->GetDllProxy()->CallFunction("ml_tf_fit", array_args);
+			if(@fn_ml_tf_fit = Nil) { @fn_ml_tf_fit := "ml_tf_fit"; };
+			TextProxy->GetDllProxy()->CallFunction(@fn_ml_tf_fit, array_args);
 			text := array_args[0]->As(String);
 			dfs := df_holder->Get();
 			if(text = Nil | dfs = Nil) {
@@ -1638,7 +1646,8 @@ vec := tfidf->Transform("the cat chased the dog");
 			array_args[9] := IntRef->New(@max_n);
 			array_args[10] := IntRef->New(@sublinear_tf ? 1 : 0);
 			array_args[11] := IntRef->New(@l2_normalize ? 1 : 0);
-			TextProxy->GetDllProxy()->CallFunction("ml_tf_transform", array_args);
+			if(@fn_ml_tf_transform = Nil) { @fn_ml_tf_transform := "ml_tf_transform"; };
+			TextProxy->GetDllProxy()->CallFunction(@fn_ml_tf_transform, array_args);
 			if(array_args[0]->As(IntRef)->Get() <> 1 | indptr->Get() = Nil | indices->Get() = Nil | values->Get() = Nil) {
 				return Nil;
 			};

@@ -33,6 +33,25 @@ S->Close();
 ```
 	~#
 	class SparseMatrix {
+		# Native entry-point names, held rather than written at each call
+		# site: a string literal is materialised into a fresh String every
+		# time it is evaluated, which on a hot path is an allocation and a
+		# copy per call. Static because these are class-wide constants and a
+		# static function cannot read an instance field.
+		@fn_ml_sp_derive : static : String;
+		@fn_ml_sp_from_csr : static : String;
+		@fn_ml_sp_from_dense : static : String;
+		@fn_ml_sp_from_triplets : static : String;
+		@fn_ml_sp_info : static : String;
+		@fn_ml_sp_logreg : static : String;
+		@fn_ml_sp_mul : static : String;
+		@fn_ml_sp_note : static : String;
+		@fn_ml_sp_release : static : String;
+		@fn_ml_sp_row : static : String;
+		@fn_ml_sp_scale : static : String;
+		@fn_ml_sp_text : static : String;
+		@fn_ml_sp_to_dense : static : String;
+		@fn_ml_sp_vec : static : String;
 		@handle : Int;
 
 		New : private (handle : Int) {
@@ -62,7 +81,8 @@ S->Close();
 			array_args[3] := IntArrayRef->New(r);
 			array_args[4] := IntArrayRef->New(c);
 			array_args[5] := FloatArrayRef->New(v);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_from_triplets", array_args);
+			if(@fn_ml_sp_from_triplets = Nil) { @fn_ml_sp_from_triplets := "ml_sp_from_triplets"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_from_triplets, array_args);
 
 			return Made(array_args[0]->As(IntRef)->Get());
 		}
@@ -90,7 +110,8 @@ S->Close();
 			array_args[3] := IntArrayRef->New(indptr);
 			array_args[4] := IntArrayRef->New(indices);
 			array_args[5] := FloatArrayRef->New(values);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_from_csr", array_args);
+			if(@fn_ml_sp_from_csr = Nil) { @fn_ml_sp_from_csr := "ml_sp_from_csr"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_from_csr, array_args);
 
 			return Made(array_args[0]->As(IntRef)->Get());
 		}
@@ -109,7 +130,8 @@ S->Close();
 			array_args := Base->New[2];
 			array_args[0] := IntRef->New();
 			array_args[1] := FloatMatrixRef->New(dense);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_from_dense", array_args);
+			if(@fn_ml_sp_from_dense = Nil) { @fn_ml_sp_from_dense := "ml_sp_from_dense"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_from_dense, array_args);
 
 			return Made(array_args[0]->As(IntRef)->Get());
 		}
@@ -162,7 +184,8 @@ S->Close();
 		function : GetLastError() ~ String {
 			array_args := Base->New[1];
 			array_args[0] := Nil;
-			Proxy->GetDllProxy()->CallFunction("ml_sp_text", array_args);
+			if(@fn_ml_sp_text = Nil) { @fn_ml_sp_text := "ml_sp_text"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_text, array_args);
 			text := array_args[0]->As(String);
 
 			return text = Nil ? "" : text;
@@ -182,7 +205,8 @@ S->Close();
 			array_args[0] := IntRef->New();
 			array_args[1] := IntRef->New(handle);
 			array_args[2] := IntRef->New(what);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_info", array_args);
+			if(@fn_ml_sp_info = Nil) { @fn_ml_sp_info := "ml_sp_info"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_info, array_args);
 
 			return array_args[0]->As(IntRef)->Get();
 		}
@@ -192,7 +216,8 @@ S->Close();
 			array_args := Base->New[2];
 			array_args[0] := Nil;
 			array_args[1] := text;
-			Proxy->GetDllProxy()->CallFunction("ml_sp_note", array_args);
+			if(@fn_ml_sp_note = Nil) { @fn_ml_sp_note := "ml_sp_note"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_note, array_args);
 		}
 
 		function : Made(handle : Int) ~ SparseMatrix {
@@ -243,7 +268,8 @@ S->Close();
 				array_args := Base->New[2];
 				array_args[0] := Nil;
 				array_args[1] := IntRef->New(@handle);
-				Proxy->GetDllProxy()->CallFunction("ml_sp_release", array_args);
+				if(@fn_ml_sp_release = Nil) { @fn_ml_sp_release := "ml_sp_release"; };
+				Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_release, array_args);
 				@handle := 0;
 			};
 		}
@@ -259,7 +285,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(op);
 			array_args[3] := IntArrayRef->New(rows);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_derive", array_args);
+			if(@fn_ml_sp_derive = Nil) { @fn_ml_sp_derive := "ml_sp_derive"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_derive, array_args);
 
 			return Made(array_args[0]->As(IntRef)->Get());
 		}
@@ -331,7 +358,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(axis);
 			array_args[3] := FloatArrayRef->New(factors);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_scale", array_args);
+			if(@fn_ml_sp_scale = Nil) { @fn_ml_sp_scale := "ml_sp_scale"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_scale, array_args);
 
 			return Made(array_args[0]->As(IntRef)->Get());
 		}
@@ -366,7 +394,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(mode);
 			array_args[3] := FloatMatrixRef->New(b);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_mul", array_args);
+			if(@fn_ml_sp_mul = Nil) { @fn_ml_sp_mul := "ml_sp_mul"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_mul, array_args);
 
 			return holder->Get();
 		}
@@ -410,7 +439,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(op);
 			array_args[3] := FloatArrayRef->New(v);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_vec", array_args);
+			if(@fn_ml_sp_vec = Nil) { @fn_ml_sp_vec := "ml_sp_vec"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_vec, array_args);
 
 			return holder->Get();
 		}
@@ -462,7 +492,8 @@ S->Close();
 			holder := FloatMatrixRef->New();
 			array_args[0] := holder;
 			array_args[1] := IntRef->New(@handle);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_to_dense", array_args);
+			if(@fn_ml_sp_to_dense = Nil) { @fn_ml_sp_to_dense := "ml_sp_to_dense"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_to_dense, array_args);
 
 			return holder->Get();
 		}
@@ -483,7 +514,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(row);
 			array_args[3] := IntRef->New(0);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_row", array_args);
+			if(@fn_ml_sp_row = Nil) { @fn_ml_sp_row := "ml_sp_row"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_row, array_args);
 
 			return holder->Get();
 		}
@@ -504,7 +536,8 @@ S->Close();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(row);
 			array_args[3] := IntRef->New(1);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_row", array_args);
+			if(@fn_ml_sp_row = Nil) { @fn_ml_sp_row := "ml_sp_row"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_row, array_args);
 
 			return holder->Get();
 		}
@@ -537,7 +570,8 @@ S->Close();
 			array_args[5] := IntRef->New(iterations);
 			array_args[6] := FloatRef->New(rate);
 			array_args[7] := FloatRef->New(tol);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_logreg", array_args);
+			if(@fn_ml_sp_logreg = Nil) { @fn_ml_sp_logreg := "ml_sp_logreg"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_logreg, array_args);
 
 			return holder->Get();
 		}
@@ -547,6 +581,12 @@ S->Close();
 	Native kernels on dense matrices that the models share.
 	~#
 	class DenseKernels {
+		# Native entry-point names, held rather than written at each call
+		# site: a string literal is materialised into a fresh String every
+		# time it is evaluated, which on a hot path is an allocation and a
+		# copy per call. Static because these are class-wide constants and a
+		# static function cannot read an instance field.
+		@fn_ml_sp_adam : static : String;
 		#~
 		One Adam update of a parameter matrix, in place: m = b1 m + (1 - b1) g, v = b2 v + (1 - b2) g^2,
 		param = param - step m / (sqrt(v) / bias2 + eps), with step = rate / (1 - b1^t) and bias2 = sqrt(1 - b2^t).
@@ -578,7 +618,8 @@ S->Close();
 			array_args[7] := FloatRef->New(beta2);
 			array_args[8] := FloatRef->New(bias2);
 			array_args[9] := FloatRef->New(epsilon);
-			Proxy->GetDllProxy()->CallFunction("ml_sp_adam", array_args);
+			if(@fn_ml_sp_adam = Nil) { @fn_ml_sp_adam := "ml_sp_adam"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_sp_adam, array_args);
 
 			return array_args[0]->As(IntRef)->Get() = 1;
 		}
