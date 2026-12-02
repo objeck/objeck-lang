@@ -53,6 +53,9 @@ class MlDenseCrossEntropy {
 
 		if(failures = 0) {
 			"ALL PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
 		};
 	}
 }

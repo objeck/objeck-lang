@@ -51,6 +51,7 @@ class NlpTfidfSklearnOptions {
 
 		if(@failures > 0) {
 			"FAILURES: {$@failures}"->PrintLine();
+			Runtime->Exit(1);
 		}
 		else {
 			"ALL PASSED"->PrintLine();
