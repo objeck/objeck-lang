@@ -37,6 +37,17 @@ class Ch6Full {
 	@mlp_epochs : static : Int;
 	@text_tol : static : Float;
 	@data_file : static : String;
+	@j_feat : static : String;
+	@j_base : static : String;
+	@j_exp2 : static : String;
+	@j_exp4 : static : String;
+	@j_bert : static : String;
+	@j_exp1 : static : String;
+	@exp2_names : static : String[];
+	@exp2_acc : static : Float[];
+	@exp2_sd : static : Float[];
+	@exp4_acc : static : Float[];
+	@exp4_sd : static : Float[];
 
 	function : Main(args : String[]) ~ Nil {
 		dir := "C:/Users/objec/lab2_local/ch6";
@@ -67,16 +78,16 @@ class Ch6Full {
 
 		total := System.Time.Timer->New();
 		total->Start();
-		if(stage->Equals("base") | stage->Equals("full")) {
+		if(stage->Equals("results")) {
+			Results(dir, args);
+		};
+		if(stage->Equals("base")) {
 			Baseline();
 		};
-		if(stage->Equals("bert") | stage->Equals("full")) {
-			BertBaseline(dir);
-		};
-		if(stage->Equals("exp2") | stage->Equals("full")) {
+		if(stage->Equals("exp2")) {
 			Exp2();
 		};
-		if(stage->Equals("exp4") | stage->Equals("full")) {
+		if(stage->Equals("exp4")) {
 			Exp4Full();
 		};
 		if(stage->Equals("merge")) {
@@ -293,6 +304,7 @@ class Ch6Full {
 		};
 		out->Close();
 
+		@j_feat := String->New();
 		names := ["function_words", "punctuation", "ARI"];
 		each(k : 3) {
 			sr := 0.0;
@@ -310,6 +322,10 @@ class Ch6Full {
 				};
 			};
 			"feature_mean {$names[k]}: real={$(sr / nr->As(Float))} fake={$(sf / nf->As(Float))}"->PrintLine();
+			if(k > 0) {
+				@j_feat->Append(", ");
+			};
+			@j_feat->Append("\"{$names[k]}\": {\"real\": {$N(sr / nr->As(Float))}, \"fake\": {$N(sf / nf->As(Float))}}");
 		};
 	}
 
@@ -435,16 +451,40 @@ class Ch6Full {
 		return [Metrics->Accuracy(pred, yte), Metrics->F1Score(pred, yte), train_s, infer_ms, Metrics->Precision(pred, yte), Metrics->Recall(pred, yte)];
 	}
 
+	# ------------------------------------------------------------ JSON helpers
+	function : N(x : Float) ~ String {
+		return x->ToString();
+	}
+
+	# [accuracy, f1, train_s, infer_ms, precision, recall] as Python's results.json fields
+	function : MetricsJson(r : Float[]) ~ String {
+		return "\"accuracy\": {$N(r[0])}, \"precision\": {$N(r[4])}, \"recall\": {$N(r[5])}, \"f1\": {$N(r[1])}, \"train_s\": {$N(r[2])}, \"infer_ms_per_doc\": {$N(r[3])}";
+	}
+
+	function : Arr(pred : Bool[], truth : Bool[], train_s : Float, infer_ms : Float) ~ Float[] {
+		return [Metrics->Accuracy(pred, truth), Metrics->F1Score(pred, truth), train_s, infer_ms, Metrics->Precision(pred, truth), Metrics->Recall(pred, truth)];
+	}
+
+	function : AddBase(name : String, r : Float[], extra : String) ~ Nil {
+		if(@j_base->Size() > 0) {
+			@j_base->Append(",\n  ");
+		};
+		mj := MetricsJson(r);
+		@j_base->Append("\"{$name}\": {{$mj}{$extra}}");
+		"RESULT {$name} | acc={$Fmt(r[0])} prec={$Fmt(r[4])} rec={$Fmt(r[5])} f1={$Fmt(r[1])} | train_s={$r[2]} infer_ms_per_doc={$r[3]}"->PrintLine();
+	}
+
 	# ------------------------------------------------------------ baseline
 	function : Baseline() ~ Nil {
-		"=== BASELINE: 3 handcrafted features ==="->PrintLine();
+		"=== BASELINE ==="->PrintLine();
+		@j_base := String->New();
 		cols := [0, 1, 2];
 		A := Rows(@F, @tr, cols);
 		B := Rows(@F, @te, cols);
 		ytr := Lab(@tr);
 		yte := Lab(@te);
 
-		RunLogReg(A, B, ytr, yte, "handcrafted / Logistic regression", true, true, 1.0, 4000);
+		AddBase("handcrafted / Logistic regression", RunLogReg(A, B, ytr, yte, "lr", false, true, 1.0, 4000), "");
 
 		rf := RandomForestClassifier->New(100, -1, 1, 123);
 		t := System.Time.Timer->New();
@@ -455,9 +495,9 @@ class Ch6Full {
 		t->Start();
 		pred := rf->Predict(B);
 		t->End();
-		Row("handcrafted / Random forest", pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float));
+		AddBase("handcrafted / Random forest", Arr(pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float)), "");
 
-		RunMlp(A, B, ytr, yte, [50, 25, 10], 300, 123, true, "handcrafted / MLP (50,25,10)", true);
+		AddBase("handcrafted / MLP (50,25,10)", RunMlp(A, B, ytr, yte, [50, 25, 10], 300, 123, true, "mlp", false), "");
 
 		scaler := FeatureScaler->New();
 		scaler->Fit(A);
@@ -470,21 +510,15 @@ class Ch6Full {
 		t->Start();
 		pred := svm->PredictClass(Bz);
 		t->End();
-		Row("handcrafted / Linear SVM", pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float));
+		AddBase("handcrafted / Linear SVM", Arr(pred, yte, train_s, t->GetElapsedTime() * 1000.0 / yte->Size()->As(Float)), "");
 
 		# TF-IDF (default TfidfVectorizer: unigrams, no min_df, raw tf) + MLP (300,200,100), 100 epochs
-		docs_tr := Docs(@tr);
-		docs_te := Docs(@te);
 		tf := TF_IDF->New(sk_tokens : true);
-		t->Start();
-		pa := tf->FitTransformCsr(docs_tr);
-		pb := tf->TransformCsr(docs_te);
-		t->End();
-		"TFIDF baseline vocab={$tf->GetVocabularySize()} vectorize_s={$t->GetElapsedTime()}"->PrintLine();
+		pa := tf->FitTransformCsr(Docs(@tr));
+		pb := tf->TransformCsr(Docs(@te));
 		SA := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
 		SB := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
-		m := RunMlpSparse(SA, SB, ytr, yte, [300, 200, 100], 100, 123);
-		"RESULT TF-IDF / MLP (300,200,100) | acc={$Fmt(m[0])} prec={$Fmt(m[4])} rec={$Fmt(m[5])} f1={$Fmt(m[1])} | train_s={$m[2]} infer_ms_per_doc={$m[3]}"->PrintLine();
+		AddBase("TF-IDF / MLP (300,200,100)", RunMlpSparse(SA, SB, ytr, yte, [300, 200, 100], 100, 123), "");
 		SA->Close();
 		SB->Close();
 	}
@@ -497,9 +531,10 @@ class Ch6Full {
 		return d;
 	}
 
-	# BERT bert-base-uncased (ONNX, DirectML), last layer, mean pooled over 256 tokens, MLP (1000,700,500,200)
+	# BERT (ONNX, DirectML), 256 tokens, mean pooled; last layer, sum of the last four, concat of the last four; MLP (1000,700,500,200) 100 epochs
 	function : BertBaseline(dir : String) ~ Nil {
-		"=== BASELINE: BERT last layer + MLP ==="->PrintLine();
+		"=== BERT ==="->PrintLine();
+		@j_bert := String->New();
 		cfg := Map->New()<String, String>;
 		cfg->Insert("ep", "dml");
 		emb := BertEmbedder->New("{$dir}/bert/model.onnx", WordPieceTokenizer->New("{$dir}/bert/vocab.txt"), 256, cfg);
@@ -508,25 +543,37 @@ class Ch6Full {
 			return;
 		};
 		emb->SetPooling(BertEmbedder->Pooling->MEAN);
-		t := System.Time.Timer->New();
-		t->Start();
-		X := emb->Embed(@texts);
-		t->End();
-		if(X = Nil) {
-			"BERT embed failed: {$emb->GetError()}"->PrintLine();
-			return;
+		layers := [BertEmbedder->Layers->LAST, BertEmbedder->Layers->SUM_LAST_4, BertEmbedder->Layers->CONCAT_LAST_4];
+		names := ["last", "sum4", "concat4"];
+		each(k : 3) {
+			t := System.Time.Timer->New();
+			t->Start();
+			X := emb->Embed(@texts, BertEmbedder->Pooling->MEAN, layers[k]);
+			t->End();
+			if(X = Nil) {
+				"BERT embed failed: {$emb->GetError()}"->PrintLine();
+				return;
+			};
+			embed_s := t->GetElapsedTime();
+			xd := X->Size();
+			dims := xd[1];
+			cols := Int->New[dims];
+			each(i : cols) {
+				cols[i] := i;
+			};
+			A := Rows(X, @tr, cols);
+			B := Rows(X, @te, cols);
+			r := RunMlp(A, B, Lab(@tr), Lab(@te), [1000, 700, 500, 200], 100, 123, false, "BERT", false);
+			mj := MetricsJson(r);
+			"BERT {$names[k]} ({$dims} dims): embed_s={$embed_s} {$mj}"->PrintLine();
+			if(k > 0) {
+				@j_bert->Append(",\n  ");
+			};
+			@j_bert->Append("\"{$names[k]}\": {{$mj}, \"dims\": {$dims}, \"embed_s\": {$N(embed_s)}, \"mlp_train_s\": {$N(r[2])}}");
+			if(k = 0) {
+				AddBase("BERT last layer / MLP (1000,700,500,200)", r, ", \"feature_extract_s\": {$N(embed_s)}");
+			};
 		};
-		embed_s := t->GetElapsedTime();
-		cols := [0];
-		xd := X->Size();
-		cols := Int->New[xd[1]];
-		each(i : cols) {
-			cols[i] := i;
-		};
-		A := Rows(X, @tr, cols);
-		B := Rows(X, @te, cols);
-		r := RunMlp(A, B, Lab(@tr), Lab(@te), [1000, 700, 500, 200], 100, 123, false, "BERT", false);
-		"RESULT BERT last layer / MLP (1000,700,500,200) | acc={$Fmt(r[0])} prec={$Fmt(r[4])} rec={$Fmt(r[5])} f1={$Fmt(r[1])} | train_s={$r[2]} infer_ms_per_doc={$r[3]} feature_extract_s={$embed_s}"->PrintLine();
 	}
 
 	# --------------------------------------------------- Experiment 4
@@ -537,6 +584,9 @@ class Ch6Full {
 		ytr := Lab(@tr);
 		yte := Lab(@te);
 		names := ["unigram", "uni+bigram", "uni+trigram"];
+		@j_exp4 := String->New();
+		@exp4_acc := Float->New[3];
+		@exp4_sd := Float->New[3];
 		each(c : 3) {
 			tf := TF_IDF->New(min_n : 1, max_n : c + 1, min_df : 2, sublinear_tf : true, sk_tokens : true);
 			t := System.Time.Timer->New();
@@ -555,7 +605,14 @@ class Ch6Full {
 				f1s[seed] := last[1];
 			};
 			lr := RunLogRegSparse(A, B, ytr, yte, 200, false);
-			"EXP4 {$names[c]} | vocab={$tf->GetVocabularySize()} vectorize_s={$t->GetElapsedTime()} | mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))} f1={$Fmt(MeanOf(f1s))} prec={$Fmt(last[4])} rec={$Fmt(last[5])} train_s={$last[2]} infer_ms={$last[3]} | logreg acc={$Fmt(lr[0])} f1={$Fmt(lr[1])} train_s={$lr[2]} iters={$lr[6]}"->PrintLine();
+			@exp4_acc[c] := MeanOf(accs);
+			@exp4_sd[c] := SdOf(accs);
+			if(c > 0) {
+				@j_exp4->Append(",\n  ");
+			};
+			vocab := tf->GetVocabularySize();
+			@j_exp4->Append("\"{$names[c]}\": {\"vocab\": {$vocab}, \"vectorize_s\": {$N(t->GetElapsedTime())}, \"mlp_accuracy\": {$N(MeanOf(accs))}, \"mlp_accuracy_sd\": {$N(SdOf(accs))}, \"mlp_f1\": {$N(MeanOf(f1s))}, \"mlp_precision\": {$N(last[4])}, \"mlp_recall\": {$N(last[5])}, \"mlp_train_s\": {$N(last[2])}, \"mlp_infer_ms_per_doc\": {$N(last[3])}, \"logreg_accuracy\": {$N(lr[0])}, \"logreg_f1\": {$N(lr[1])}, \"logreg_train_s\": {$N(lr[2])}, \"logreg_iterations\": {$N(lr[6])}}");
+			"EXP4 {$names[c]} | vocab={$vocab} mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))} logreg acc={$Fmt(lr[0])}"->PrintLine();
 			A->Close();
 			B->Close();
 		};
@@ -568,6 +625,10 @@ class Ch6Full {
 		subsets := [[0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]];
 		ytr := Lab(@tr);
 		yte := Lab(@te);
+		@j_exp2 := String->New();
+		@exp2_names := String->New[7];
+		@exp2_acc := Float->New[7];
+		@exp2_sd := Float->New[7];
 		each(s : subsets) {
 			sub := subsets[s];
 			key := "";
@@ -588,8 +649,176 @@ class Ch6Full {
 				accs[seed] := last[0];
 				f1s[seed] := last[1];
 			};
-			"EXP2 {$key} | logreg acc={$Fmt(lr[0])} f1={$Fmt(lr[1])} prec={$Fmt(lr[4])} rec={$Fmt(lr[5])} train_s={$lr[2]} infer_ms={$lr[3]} | mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))} f1={$Fmt(MeanOf(f1s))} prec={$Fmt(last[4])} rec={$Fmt(last[5])} train_s={$last[2]} infer_ms={$last[3]}"->PrintLine();
+			@exp2_names[s] := key;
+			@exp2_acc[s] := MeanOf(accs);
+			@exp2_sd[s] := SdOf(accs);
+			if(s > 0) {
+				@j_exp2->Append(",\n  ");
+			};
+			lj := MetricsJson(lr);
+			@j_exp2->Append("\"{$key}\": {\"logreg\": {{$lj}}, \"mlp\": {\"accuracy\": {$N(MeanOf(accs))}, \"accuracy_sd\": {$N(SdOf(accs))}, \"f1\": {$N(MeanOf(f1s))}, \"train_s\": {$N(last[2])}, \"infer_ms_per_doc\": {$N(last[3])}, \"precision\": {$N(last[4])}, \"recall\": {$N(last[5])}}}");
+			"EXP2 {$key} | logreg acc={$Fmt(lr[0])} | mlp acc={$Fmt(MeanOf(accs))} sd={$Fmt(SdOf(accs))}"->PrintLine();
 		};
+	}
+
+	# --------------------------------------------------- Experiment 1: generation temperature
+	# files: "T:file" pairs; classifiers trained on this corpus's training split judge each file's articles
+	function : Exp1(dir : String, specs : Vector<String>) ~ Nil {
+		"=== EXP1: temperature ==="->PrintLine();
+		@j_exp1 := String->New();
+		cols := [0, 1, 2];
+		A := Rows(@F, @tr, cols);
+		B := Rows(@F, @te, cols);
+		ytr := Lab(@tr);
+		yte := Lab(@te);
+		scaler := FeatureScaler->New();
+		scaler->Fit(A);
+		hand := LogisticRegression->New(1.0, 4000, 1.0 / @tr->Size()->As(Float));
+		hand->Fit(scaler->Transform(A), ytr);
+		hand_acc := Metrics->Accuracy(hand->PredictClass(scaler->Transform(B)), yte);
+
+		tf := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2, sublinear_tf : true, sk_tokens : true);
+		pa := tf->FitTransformCsr(Docs(@tr));
+		pb := tf->TransformCsr(Docs(@te));
+		SA := SparseMatrix->FromCsr(pa->GetRows(), pa->GetCols(), pa->GetIndptr(), pa->GetIndices(), pa->GetValues());
+		SB := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+		text := LogisticRegression->New(0.1, 200, 1.0 / @tr->Size()->As(Float));
+		text->Fit(SA, ytr);
+		text_acc := Metrics->Accuracy(text->PredictClass(SB), yte);
+		SA->Close();
+		SB->Close();
+		@j_exp1->Append("\"classifier_accuracy_T0.8\": {\"handcrafted_logreg\": {$N(hand_acc)}, \"tfidf_bigram_logreg\": {$N(text_acc)}}");
+
+		# the corpus's own GPT-2 articles of the test split are the T=0.8 reference
+		fake_te := IntVector->New();
+		each(i : @te) {
+			if(@labels[@te[i]]) {
+				fake_te->AddBack(@te[i]);
+			};
+		};
+		Exp1Row("0.8", Texts(fake_te->ToArray()), scaler, hand, tf, text);
+		each(i : specs->Size()) {
+			parts := specs->Get(i)->Split(":");
+			texts := Vector->New()<String>;
+			reader := FileReader->New("{$dir}/{$parts[1]}");
+			line := reader->ReadLine();
+			while(line <> Nil) {
+				p := line->Split("\t");
+				texts->AddBack(Unescape(p[3]));
+				line := reader->ReadLine();
+			};
+			reader->Close();
+			Exp1Row(parts[0], texts->ToArray(), scaler, hand, tf, text);
+		};
+	}
+
+	function : Exp1Row(temp : String, docs : String[], scaler : FeatureScaler, hand : LogisticRegression, tf : TF_IDF, text : LogisticRegression) ~ Nil {
+		n := docs->Size();
+		X := Float->New[n, 3];
+		words := 0;
+		each(i : n) {
+			X[i, 0] := FuncRate(docs[i]);
+			X[i, 1] := PuncRate(docs[i]);
+			X[i, 2] := Ari(docs[i]);
+			words += Words(docs[i])->Size();
+		};
+		hp := hand->PredictClass(scaler->Transform(X));
+		pb := tf->TransformCsr(docs);
+		SB := SparseMatrix->FromCsr(pb->GetRows(), pb->GetCols(), pb->GetIndptr(), pb->GetIndices(), pb->GetValues());
+		tp := text->PredictClass(SB);
+		SB->Close();
+		h := 0;
+		t := 0;
+		each(i : n) {
+			if(hp[i]) {
+				h += 1;
+			};
+			if(tp[i]) {
+				t += 1;
+			};
+		};
+		hs := h->As(Float) / n->As(Float);
+		ts := t->As(Float) / n->As(Float);
+		@j_exp1->Append(",\n  \"{$temp}\": {\"n\": {$n}, \"mean_words\": {$N(words->As(Float) / n->As(Float))}, \"handcrafted_logreg_share_generated\": {$N(hs)}, \"tfidf_bigram_logreg_share_generated\": {$N(ts)}}");
+		"EXP1 T={$temp} n={$n} handcrafted={$Fmt(hs)} tfidf={$Fmt(ts)}"->PrintLine();
+	}
+
+	# --------------------------------------------------- results: everything, as Python's results.json
+	# args: dir results <data file> <json out> <svg out> [T:file ...]
+	function : Results(dir : String, args : String[]) ~ Nil {
+		specs := Vector->New()<String>;
+		for(a := 5; a < args->Size(); a += 1;) {
+			specs->AddBack(args[a]);
+		};
+		Baseline();
+		BertBaseline(dir);
+		Exp2();
+		Exp4Full();
+		Exp1(dir, specs);
+
+		wr := 0.0;
+		wf := 0.0;
+		nr := 0;
+		nf := 0;
+		each(i : @texts->Size()) {
+			w := Words(@texts[i])->Size()->As(Float);
+			if(@labels[i]) {
+				wf += w;
+				nf += 1;
+			}
+			else {
+				wr += w;
+				nr += 1;
+			};
+		};
+		n := @texts->Size();
+		ntr := @tr->Size();
+		nte := @te->Size();
+		json := "{\n\"n\": {$n}, \"n_train\": {$ntr}, \"n_test\": {$nte}, \"words_real\": {$N(wr / nr->As(Float))}, \"words_fake\": {$N(wf / nf->As(Float))},\n \"corpus\": \"{$@data_file}\",\n \"feature_means\": {{$@j_feat}},\n \"baseline\": {\n  {$@j_base}},\n \"exp2\": {\n  {$@j_exp2}},\n \"exp4\": {\n  {$@j_exp4}},\n \"bert_variants\": {\n  {$@j_bert}},\n \"exp1_temperature\": {\n  {$@j_exp1}}\n}\n";
+		w := FileWriter->New(args[3]);
+		w->WriteString(json);
+		w->Close();
+		"wrote {$args[3]}"->PrintLine();
+		WriteSvg(args[4]);
+	}
+
+	# exp.svg: left, feature-ablation MLP accuracy bars with sd; right, TF-IDF n-gram MLP accuracy bars with sd
+	function : WriteSvg(path : String) ~ Nil {
+		s := String->New();
+		s->Append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 360\" font-family=\"sans-serif\" font-size=\"12\">\n");
+		s->Append("<rect width=\"1000\" height=\"360\" fill=\"#ffffff\"/>\n");
+		s->Append("<text x=\"10\" y=\"20\" font-size=\"14\">Exp 2: handcrafted-feature ablation (MLP accuracy, sd over 5 seeds)</text>\n");
+		# left panel: x from 0.4 to 1.0 over 330 px starting at 230
+		each(i : 7) {
+			y := 40 + i * 42;
+			w := (@exp2_acc[i] - 0.4) / 0.6 * 330.0;
+			sdw := @exp2_sd[i] / 0.6 * 330.0;
+			s->Append("<text x=\"225\" y=\"{$(y + 18)}\" text-anchor=\"end\">{$@exp2_names[i]}</text>\n");
+			s->Append("<rect x=\"230\" y=\"{$y}\" width=\"{$w}\" height=\"26\" fill=\"#3b78c4\"/>\n");
+			s->Append("<line x1=\"{$(230.0 + w - sdw)}\" x2=\"{$(230.0 + w + sdw)}\" y1=\"{$(y + 13)}\" y2=\"{$(y + 13)}\" stroke=\"#111\" stroke-width=\"2\"/>\n");
+			s->Append("<text x=\"{$(236.0 + w + sdw)}\" y=\"{$(y + 18)}\">{$Fmt(@exp2_acc[i])}</text>\n");
+		};
+		s->Append("<line x1=\"230\" x2=\"230\" y1=\"34\" y2=\"336\" stroke=\"#888\"/>\n");
+		s->Append("<text x=\"230\" y=\"352\" text-anchor=\"middle\">0.4</text><text x=\"560\" y=\"352\" text-anchor=\"middle\">1.0</text>\n");
+		# right panel: y from 0.8 to 1.0 over 260 px, baseline at 330
+		s->Append("<text x=\"640\" y=\"20\" font-size=\"14\">Exp 4: TF-IDF n-grams (MLP accuracy, sd over 3 seeds)</text>\n");
+		labels := ["unigram", "uni+bigram", "uni+trigram"];
+		each(i : 3) {
+			x := 660 + i * 110;
+			h := (@exp4_acc[i] - 0.8) / 0.2 * 260.0;
+			sdh := @exp4_sd[i] / 0.2 * 260.0;
+			top := 330.0 - h;
+			s->Append("<rect x=\"{$x}\" y=\"{$top}\" width=\"80\" height=\"{$h}\" fill=\"#d9822b\"/>\n");
+			s->Append("<line x1=\"{$(x + 40)}\" x2=\"{$(x + 40)}\" y1=\"{$(top - sdh)}\" y2=\"{$(top + sdh)}\" stroke=\"#111\" stroke-width=\"2\"/>\n");
+			s->Append("<text x=\"{$(x + 40)}\" y=\"{$(top - sdh - 6.0)}\" text-anchor=\"middle\">{$Fmt(@exp4_acc[i])}</text>\n");
+			s->Append("<text x=\"{$(x + 40)}\" y=\"348\" text-anchor=\"middle\">{$labels[i]}</text>\n");
+		};
+		s->Append("<line x1=\"650\" x2=\"650\" y1=\"60\" y2=\"330\" stroke=\"#888\"/><text x=\"645\" y=\"334\" text-anchor=\"end\">0.80</text><text x=\"645\" y=\"74\" text-anchor=\"end\">1.00</text>\n");
+		s->Append("</svg>\n");
+		w := FileWriter->New(path);
+		w->WriteString(s);
+		w->Close();
+		"wrote {$path}"->PrintLine();
 	}
 
 	# scikit-learn C=1 is l2 = 1 / rows; L-BFGS, so the iteration count is only a ceiling
