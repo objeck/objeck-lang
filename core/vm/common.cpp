@@ -3757,7 +3757,13 @@ bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& 
     }
   }
 
-  PushInt(result, op_stack, stack_pos);
+  // -1 is pushed as the constant every other trap uses; 0 and 1 are never negative
+  if(result < 0) {
+    PushInt(-1, op_stack, stack_pos);
+  }
+  else {
+    PushInt(result, op_stack, stack_pos);
+  }
   return true;
 }
 
