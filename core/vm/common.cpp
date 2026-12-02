@@ -3649,6 +3649,26 @@ bool TrapProcessor::HashStringId(StackProgram* program, size_t* inst, size_t*& o
   return true;
 }
 
+// The characters a String's size claims are there. A String whose size is 0 never
+// touches its buffer; otherwise the buffer must exist (Nil dereference) and be at
+// least size long (index out of bounds). The old Objeck loops reached these errors
+// through String->Get, so a deserialized String with a size longer than its buffer,
+// or with no buffer at all, must not be read past the end here.
+static bool StringCharsReadable(const size_t* str, const size_t count)
+{
+  if(count) {
+    const size_t* buffer = (size_t*)str[0];
+    if(!buffer) {
+      return NilInstanceError();
+    }
+    if(count > buffer[0]) {
+      return TrapError(Runtime::StackInterpreter::RECOVERED_INDEX_OUT_OF_BOUNDS,
+                       L"Index out of bounds: " + std::to_wstring(count - 1) + L"," + std::to_wstring(buffer[0]));
+    }
+  }
+  return true;
+}
+
 // String->Equals(rhs): the two-ended Objeck loop it replaced answered false for a
 // different size, then compared the characters of the first @pos positions. A Nil
 // on either side was a Nil dereference (the loop reads the size of both), as here.
@@ -3657,12 +3677,15 @@ bool TrapProcessor::StringEquals(StackProgram* program, size_t* inst, size_t*& o
 {
   const size_t* rhs = (size_t*)PopInt(op_stack, stack_pos);
   const size_t* lhs = (size_t*)PopInt(op_stack, stack_pos);
-  if(!lhs || !lhs[0] || !rhs || !rhs[0]) {
+  if(!lhs || !rhs) {
     return NilInstanceError();
   }
 
   const size_t size = lhs[2];
-  bool equal = (lhs == rhs) || (size == rhs[2]);
+  bool equal = (size == rhs[2]);
+  if(equal && (!StringCharsReadable(lhs, size) || !StringCharsReadable(rhs, size))) {
+    return false;
+  }
   if(equal && lhs != rhs && size) {
     const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
@@ -3690,14 +3713,19 @@ bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& 
     return true;
   }
 
-  if(!lhs || !lhs[0] || !rhs || !rhs[0]) {
+  if(!lhs || !rhs) {
     return NilInstanceError();
+  }
+
+  // the loops below read lhs_size characters of lhs and the common prefix of rhs
+  const size_t lhs_size = lhs[2];
+  const size_t rhs_size = rhs[2];
+  if(!StringCharsReadable(lhs, lhs_size) || !StringCharsReadable(rhs, lhs_size < rhs_size ? lhs_size : rhs_size)) {
+    return false;
   }
 
   INT64_VALUE result = 0;
   if(lhs != rhs) {
-    const size_t lhs_size = lhs[2];
-    const size_t rhs_size = rhs[2];
     const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
     const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
 
