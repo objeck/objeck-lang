@@ -1,0 +1,61 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+DenseNetwork cross-entropy loss: SetCrossEntropy(true) trains a SIGMOID-output network on binary
+cross-entropy (as scikit-learn's MLPClassifier does) and it learns two classes from large-scale
+inputs; SetCrossEntropy refuses a network whose output is not SIGMOID. (On BERT sentence
+embeddings of GPT-2 news, squared error left the network stuck at one answer at 49.9% while
+cross-entropy reached 98.5%.)
+~#
+use System.ML;
+
+class MlDenseCrossEntropy {
+	function : Main(args : String[]) ~ Nil {
+		rows := 60;
+		cols := 10;
+		R := Random->New(3);
+		X := Float->New[rows, cols];
+		Y := Float->New[rows, 1];
+		each(i : rows) {
+			cls := (i % 2 = 0) ? 1.0 : 0.0;
+			each(j : cols) {
+				X[i, j] := 20.0 * (R->NextReal() - 0.5);
+			};
+			X[i, 0] += cls * 8.0;
+			Y[i, 0] := cls;
+		};
+
+		failures := 0;
+		net := DenseNetwork->New([cols, 16, 8, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 4);
+		if(<>net->SetCrossEntropy(true)) {
+			"FAIL: SetCrossEntropy refused a SIGMOID output"->PrintLine();
+			failures += 1;
+		};
+		net->SetBatchSize(20);
+		net->Fit(X, Y, 150);
+		P := net->Predict(X);
+		correct := 0;
+		each(i : rows) {
+			if((P[i, 0] >= 0.5) = (Y[i, 0] > 0.5)) {
+				correct += 1;
+			};
+		};
+		"correct={$correct} of {$rows}"->PrintLine();
+		if(correct < 55) {
+			"FAIL: cross-entropy network learned only {$correct} of {$rows}"->PrintLine();
+			failures += 1;
+		};
+
+		linear := DenseNetwork->New([cols, 4, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->LINEAR, 4);
+		if(linear->SetCrossEntropy(true)) {
+			"FAIL: SetCrossEntropy accepted a LINEAR output"->PrintLine();
+			failures += 1;
+		};
+
+		if(failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

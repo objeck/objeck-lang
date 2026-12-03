@@ -1785,6 +1785,7 @@ jobs:
           ../../../compiler/lib_src/misc.obs \
           ../../../compiler/lib_src/diags.obs \
           ../../../compiler/lib_src/ml_core.obs \
+          ../../../compiler/lib_src/ml_sparse.obs \
           ../../../compiler/lib_src/ml_linear.obs \
           ../../../compiler/lib_src/ml_tree.obs \
           ../../../compiler/lib_src/ml_bayes.obs \

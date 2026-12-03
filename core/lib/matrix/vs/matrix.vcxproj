@@ -42,6 +42,10 @@
     <ClInclude Include="..\matrix.h" />
     <ClInclude Include="..\cnn.h" />
     <ClInclude Include="..\cnn_api.h" />
+    <ClInclude Include="..\sparse.h" />
+    <ClInclude Include="..\sparse_api.h" />
+    <ClInclude Include="..\textvec.h" />
+    <ClInclude Include="..\textvec_api.h" />
     <ClInclude Include="..\cnn_kernels.h" />
     <ClInclude Include="..\cnn_kernels_types.h" />
     <ClInclude Include="..\cnn_kernels_impl.h" />

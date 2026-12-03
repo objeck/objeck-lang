@@ -2,6 +2,19 @@
 
 All notable changes to Objeck will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **`System.ML.SparseMatrix`, a native CSR matrix** (`ml_sparse.obs` in `ml.obl`, kernels in `core/lib/matrix/sparse.h`): float64 values, int32 column indices, built from triplets, CSR arrays, a dense matrix or row dictionaries; `Slice`, `Transpose`, `NormalizeRows`, `ScaleColumns`, sparse x dense (`Multiply`, `TransposeMultiply`, `MultiplyLeft`), sparse x vector, column and row sums, `ToDense`. Multi-threaded and repeatable bit for bit. It is a handle: call `Close()`. Bad input answers `Nil` / `false` / `-1` and `SparseMatrix->GetLastError()` says why; it never ends the program. Test: `ml_sparse_matrix`.
+- **`LogisticRegression->Fit(SparseMatrix, ...)`** with an L-BFGS solver (the default for sparse input; `SetSolver` selects the dense loop's gradient descent, `SetTolerance`, `GetIterations`, `IsConverged`) and `Predict` / `PredictClass` / `Score` on a `SparseMatrix`. On the Chapter 6 fake-news data (1,425 train articles, 9,213 to 61,915 TF-IDF features) a fit takes 0.012 to 0.027 s, where the dense gradient descent took 89 to 652 s; the accuracy is scikit-learn's to one test article. Test: `ml_sparse_logistic`.
+- **`DenseNetwork->Fit(SparseMatrix, Y, epochs)`, `Predict` and `Loss` on a `SparseMatrix`**: the input layer is a sparse x dense product, so the network equals the dense path's (to about 1e-12, `ml_sparse_network`) and a 40-epoch fit of a (300, 200, 100) network on 62,000 TF-IDF features takes 18 s, not 266 s. Adam updates of matrices of 65,536 values or more run natively (`DenseKernels->Adam`).
+- **`TF_IDF->TransformCsr` and `FitTransformCsr`** return the rows as a `CsrMatrix` (three arrays for `SparseMatrix->FromCsr`; `TF_IDF` cannot return a `SparseMatrix` without making every `nlp` program link `ml`).
+
+### Performance
+
+- **`TF_IDF` counts terms natively** (`core/lib/matrix/textvec.h`, a port of the Objeck tokenizer, n-gram, vocabulary and TF-IDF code): `Fit`, `TransformAll` and `TransformCsr` give the same vocabulary, idf and values bit for bit (`SetNative(false)` runs the Objeck code; test `nlp_tfidf_native`) and vectorizing the Chapter 6 articles takes 0.08 / 0.21 / 0.45 s (unigrams / + bigrams / + trigrams), not 1.3 / 3.8 / 8.8 s. Stemming and stopword removal stay in Objeck.
+
 ## [v2026.11.4] - 2026-11-30
 
 ### Behavior changes

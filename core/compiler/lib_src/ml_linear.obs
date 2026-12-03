@@ -1358,6 +1358,10 @@ labels[0]->PrintLine();
 		@l2 : Float;
 		@loss : Float;
 		@is_fitted : Bool;
+		@solver : LogisticRegression->Solver;
+		@tolerance : Float;
+		@iterations_run : Int;
+		@converged : Bool;
 
 		#~
 		Constructor
@@ -1373,6 +1377,8 @@ model := LogisticRegression->New(0.01, 500);
 			@iterations := iterations;
 			@l2 := 0.0;
 			@is_fitted := false;
+			@solver := LogisticRegression->Solver->LBFGS;
+			@tolerance := 0.000001;
 		}
 
 		#~
@@ -1386,6 +1392,8 @@ model := LogisticRegression->New(0.01, 500);
 			@iterations := iterations;
 			@l2 := l2;
 			@is_fitted := false;
+			@solver := LogisticRegression->Solver->LBFGS;
+			@tolerance := 0.000001;
 		}
 
 		New : private (learning_rate : Float, iterations : Int, l2 : Float, weights : Float[], bias : Float, loss : Float) {
@@ -1396,6 +1404,213 @@ model := LogisticRegression->New(0.01, 500);
 			@bias := bias;
 			@loss := loss;
 			@is_fitted := true;
+			@solver := LogisticRegression->Solver->LBFGS;
+			@tolerance := 0.000001;
+		}
+
+		#~
+		The solvers Fit uses on a SparseMatrix.
+		~#
+		enum Solver {
+			LBFGS,
+			GRADIENT_DESCENT
+		}
+
+		#~
+		Chooses the solver for fits on a SparseMatrix (default LBFGS). LBFGS is what scikit-learn's default
+		LogisticRegression uses: it converges to the minimum of the penalised loss in tens of iterations, so
+		learning_rate is unused and iterations is only a ceiling. GRADIENT_DESCENT is the loop of the dense Fit,
+		on the sparse rows. Fits on a dense matrix always use gradient descent.
+		@param solver the solver
+		~#
+		method : public : SetSolver(solver : LogisticRegression->Solver) ~ Nil {
+			@solver := solver;
+		}
+
+		#~
+		Sets how small the largest entry of the gradient must get for LBFGS to stop (default 0.000001).
+		@param tolerance a value of 0 or more
+		@return false (unchanged) for a negative or NaN value
+		~#
+		method : public : SetTolerance(tolerance : Float) ~ Bool {
+			if(tolerance < 0.0 | tolerance <> tolerance) {
+				return false;
+			};
+
+			@tolerance := tolerance;
+			return true;
+		}
+
+		#~
+		Iterations the last sparse fit ran.
+		@return the count, 0 before a sparse fit
+		~#
+		method : public : GetIterations() ~ Int {
+			return @iterations_run;
+		}
+
+		#~
+		Whether the last sparse fit with LBFGS reached the tolerance (gradient descent never reports it).
+		@return true if it did
+		~#
+		method : public : IsConverged() ~ Bool {
+			return @converged;
+		}
+
+		#~
+		Fits the model to the rows of a sparse matrix, which are never made dense: the cost of an iteration is the
+		number of nonzeros. The objective is the dense Fit's: the mean binary cross-entropy plus 0.5 * l2 * |w|^2, the
+		bias not penalised (l2 = 1 / rows is scikit-learn's C = 1). With the default LBFGS solver a bag-of-words
+		problem of 1,425 rows and 62,000 columns fits in under a second.
+		@param X rows x features
+		@param y one label per row, true for the positive class
+		@return true if fitting succeeded; false for a closed or Nil matrix, a label count that differs from the rows, or no rows or columns
+
+```
+X := TF_IDF->New()->FitTransformCsr(texts);
+S := SparseMatrix->FromCsr(X->GetRows(), X->GetCols(), X->GetIndptr(), X->GetIndices(), X->GetValues());
+model := LogisticRegression->New(0.1, 200, 1.0 / texts->Size()->As(Float));
+model->Fit(S, labels);
+```
+		~#
+		method : public : Fit(X : SparseMatrix, y : Bool[]) ~ Bool {
+			if(X = Nil | y = Nil | <>X->IsOpen()) {
+				return false;
+			};
+
+			labels := Float->New[y->Size()];
+			each(i : y) {
+				labels[i] := y[i] ? 1.0 : 0.0;
+			};
+
+			return FitSparse(X, labels);
+		}
+
+		#~
+		Fits on a sparse matrix, the labels a rows x 1 matrix of 0.0 and 1.0 like the dense Fit's.
+		@param X rows x features
+		@param y rows x 1 targets
+		@return true if fitting succeeded
+		~#
+		method : public : Fit(X : SparseMatrix, y : Float[,]) ~ Bool {
+			if(X = Nil | y = Nil | <>X->IsOpen()) {
+				return false;
+			};
+
+			dims := y->Size();
+			if(dims[1] <> 1) {
+				return false;
+			};
+
+			labels := Float->New[dims[0]];
+			each(i : dims[0]) {
+				labels[i] := y[i, 0];
+			};
+
+			return FitSparse(X, labels);
+		}
+
+		method : FitSparse(X : SparseMatrix, labels : Float[]) ~ Bool {
+			if(X->Rows() < 1 | X->Cols() < 1 | labels->Size() <> X->Rows() | @iterations < 1) {
+				return false;
+			};
+
+			solver := 0;
+			if(@solver = LogisticRegression->Solver->GRADIENT_DESCENT) {
+				solver := 1;
+			};
+
+			result := X->SolveLogistic(labels, @l2, solver, @iterations, @learning_rate, @tolerance);
+			if(result = Nil) {
+				return false;
+			};
+
+			cols := X->Cols();
+			@weights := Float->New[cols];
+			each(j : cols) {
+				@weights[j] := result[6 + j];
+			};
+			@bias := result[0];
+			@loss := result[1];
+			@iterations_run := result[4]->As(Int);
+			@converged := result[5] > 0.5;
+			@is_fitted := true;
+			return true;
+		}
+
+		#~
+		Predicts probabilities for the rows of a sparse matrix.
+		@param X rows x features, as many features as the model was fitted on
+		@return probability array, or Nil for an unfitted model or a different number of features
+		~#
+		method : public : Predict(X : SparseMatrix) ~ Float[] {
+			if(<>@is_fitted | X = Nil | <>X->IsOpen()) {
+				return Nil;
+			};
+			if(X->Cols() <> @weights->Size()) {
+				return Nil;
+			};
+
+			z := X->MultiplyVector(@weights);
+			if(z = Nil) {
+				return Nil;
+			};
+
+			each(i : z) {
+				z[i] := LogSigmoid(z[i] + @bias);
+			};
+
+			return z;
+		}
+
+		#~
+		Scores the rows of a sparse matrix (the same as Predict).
+		@param X rows x features
+		@return one score per row, or Nil
+		~#
+		method : public : PredictScore(X : SparseMatrix) ~ Float[] {
+			return Predict(X);
+		}
+
+		#~
+		Predicts class labels for the rows of a sparse matrix (threshold 0.5).
+		@param X rows x features
+		@return boolean class predictions, or Nil
+		~#
+		method : public : PredictClass(X : SparseMatrix) ~ Bool[] {
+			probs := Predict(X);
+			if(probs = Nil) {
+				return Nil;
+			};
+
+			result := Bool->New[probs->Size()];
+			each(i : probs) {
+				result[i] := probs[i] >= 0.5;
+			};
+
+			return result;
+		}
+
+		#~
+		Classification accuracy on a sparse matrix.
+		@param X rows x features
+		@param y true labels
+		@return the fraction right, or 0.0 for bad input
+		~#
+		method : public : Score(X : SparseMatrix, y : Bool[]) ~ Float {
+			preds := PredictClass(X);
+			if(preds = Nil | y = Nil | y->Size() <> preds->Size() | preds->Size() = 0) {
+				return 0.0;
+			};
+
+			correct := 0;
+			each(i : preds) {
+				if(preds[i] = y[i]) {
+					correct += 1;
+				};
+			};
+
+			return correct->As(Float) / preds->Size()->As(Float);
 		}
 
 		#~
