@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Objeck Performance — Objeck Language</title>
-  <meta name="description" content="The first section below is the v2026.11.4 run (2026-11-29); every other number on this page is from the v2026.11.3 run (2026-11-22). The two runs used the same box and method. The recipe is perf-results/docker/Dockerfile with run_all_benchm">
+  <meta name="description" content="The first section below is a native comparison of master with v2026.11.4 (2026-12-03). After it, the v2026.11.4 run (2026-11-29) is the next section; every other number on this page is from the v2026.11.3 run (2026-11-22). The two runs used">
   <meta name="color-scheme" content="dark light">
   <link rel="canonical" href="https://www.objeck.org/doc_performance.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Objeck">
   <meta property="og:title" content="Objeck Performance — Objeck Language">
-  <meta property="og:description" content="The first section below is the v2026.11.4 run (2026-11-29); every other number on this page is from the v2026.11.3 run (2026-11-22). The two runs used the same box and method. The recipe is perf-results/docker/Dockerfile with run_all_benchm">
+  <meta property="og:description" content="The first section below is a native comparison of master with v2026.11.4 (2026-12-03). After it, the v2026.11.4 run (2026-11-29) is the next section; every other number on this page is from the v2026.11.3 run (2026-11-22). The two runs used">
   <meta property="og:url" content="https://www.objeck.org/doc_performance.html">
   <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
   <meta property="og:image:width" content="1200">
@@ -60,9 +60,60 @@
 <!-- content:start -->
     <h1 class="page-title">Objeck Performance</h1>
     <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/performance.md" target="_blank" rel="noopener">View docs/performance.md on GitHub</a></p>
-    <p class="page-lead"><strong>The first section below is the v2026.11.4 run (2026-11-29); every other number on this page is from the v2026.11.3 run (2026-11-22).</strong> The two runs used the same box and method. The recipe is <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/Dockerfile" target="_blank" rel="noopener"><code>perf-results/docker/Dockerfile</code></a> with <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/run_all_benchmarks.sh" target="_blank" rel="noopener"><code>run_all_benchmarks.sh</code></a> (3 runs per benchmark, <code>BENCH_RUNS</code>); see <a href="#measurement-conditions-and-limits">Measurement conditions and limits</a>.</p>
+    <p class="page-lead"><strong>The first section below is a native comparison of master with v2026.11.4 (2026-12-03). After it, the v2026.11.4 run (2026-11-29) is the next section; every other number on this page is from the v2026.11.3 run (2026-11-22).</strong> The two runs used the same box and method. The recipe is <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/Dockerfile" target="_blank" rel="noopener"><code>perf-results/docker/Dockerfile</code></a> with <a href="https://github.com/objeck/objeck-lang/blob/master/perf-results/docker/run_all_benchmarks.sh" target="_blank" rel="noopener"><code>run_all_benchmarks.sh</code></a> (3 runs per benchmark, <code>BENCH_RUNS</code>); see <a href="#measurement-conditions-and-limits">Measurement conditions and limits</a>.</p>
 
     <div class="note"><strong>Benchmark results and cross-language comparisons</strong></div>
+    <hr class="section-end">
+    <h2 id="since-v2026114-string-traps-and-the-class-id-inline-2026-12-03">Since v2026.11.4: string traps and the class-id inline (2026-12-03)</h2>
+    <p>This section compares the current master, <code>155415dcac</code>, with the v2026.11.4 tag (<code>9556d52</code>). It is a different measurement from the Docker runs below, so <strong>do not compare its seconds with theirs</strong>; compare the two columns here with each other.</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th></th><th></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label=""><strong>Host</strong></td><td data-label=""><code>objeck-ubuntu-server</code>: Ubuntu 26.04, 32 threads, 61 GB, native (no container)</td></tr>
+      <tr><td data-label=""><strong>Build</strong></td><td data-label="">each tree built with <code>deploy_posix.sh x64</code>, each benchmark compiled with that tree's own <code>obc -opt s3</code> from the same source</td></tr>
+      <tr><td data-label=""><strong>Method</strong></td><td data-label=""><a href="https://github.com/objeck/objeck-lang/blob/master/tools/perf/bench_cmp.py" target="_blank" rel="noopener"><code>tools/perf/bench_cmp.py</code></a>: both trees run alternately, pinned to one core with <code>taskset</code>, 5 runs each after one warm-up, median wall time. CLBG inputs are smaller than in the Docker runs so that every row finishes quickly (binarytrees 16, nbody 5M, fannkuchredux 10, spectralnorm 1500, mandelbrot 2000, fasta 2.5M)</td></tr>
+      <tr><td data-label=""><strong>Load</strong></td><td data-label="">the box was otherwise idle (load average about 1); nothing else was started during the run</td></tr>
+      <tr><td data-label=""><strong>Scope</strong></td><td data-label="">AMD64 only. ARM64 was not timed</td></tr>
+     </tbody>
+    </table>
+    <p>The same commit passed <code>tools/cicd/verify_platform.sh 2026.12.0</code> on that machine: build, regression (1,295 passed, 10 skipped, 0 failed) in the default and in the <code>OBJECK_JIT_THRESHOLD=1</code> mode, VM flag tests, debugger and DAP.</p>
+    <h3 id="what-changed">What changed</h3>
+    <ul>
+     <li><strong><code>String-&gt;Equals</code> and <code>String-&gt;Compare</code> are native VM traps</strong> (#1966, #1967). They check the last and first character before comparing, and <code>Compare</code> finds the first difference in one 32-byte block pass. #1973 restored the bounds and Nil-buffer errors the Objeck loops gave, and the numbers below include those checks.</li>
+     <li><strong>The JIT inlines <code>LOAD_CLS_INST_ID</code></strong> (the class-id load, #1968) on AMD64 instead of calling a trap. The PR reported 2.3x per call.</li>
+    </ul>
+    <h3 id="results-v2026114-against-master">Results (v2026.11.4 against master)</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Benchmark</th><th>v2026.11.4 (s)</th><th>master (s)</th><th>Change</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Benchmark"><strong>bench_string_eq_compare</strong></td><td data-label="v2026.11.4 (s)">6.972</td><td data-label="master (s)">1.052</td><td data-label="Change"><strong>-84.9%</strong> (6.6x)</td></tr>
+      <tr><td data-label="Benchmark"><strong>bench_string_keyed_collections</strong></td><td data-label="v2026.11.4 (s)">2.385</td><td data-label="master (s)">0.907</td><td data-label="Change"><strong>-62.0%</strong> (2.6x)</td></tr>
+      <tr><td data-label="Benchmark">bench_gc_churn</td><td data-label="v2026.11.4 (s)">0.346</td><td data-label="master (s)">0.321</td><td data-label="Change">-7.3% (not traced to a change)</td></tr>
+      <tr><td data-label="Benchmark">binarytrees</td><td data-label="v2026.11.4 (s)">1.482</td><td data-label="master (s)">1.485</td><td data-label="Change">+0.2%</td></tr>
+      <tr><td data-label="Benchmark">nbody</td><td data-label="v2026.11.4 (s)">1.585</td><td data-label="master (s)">1.585</td><td data-label="Change">0%</td></tr>
+      <tr><td data-label="Benchmark">fannkuchredux</td><td data-label="v2026.11.4 (s)">0.323</td><td data-label="master (s)">0.320</td><td data-label="Change">-0.9%</td></tr>
+      <tr><td data-label="Benchmark">spectralnorm</td><td data-label="v2026.11.4 (s)">0.220</td><td data-label="master (s)">0.220</td><td data-label="Change">+0.1%</td></tr>
+      <tr><td data-label="Benchmark">mandelbrot</td><td data-label="v2026.11.4 (s)">0.941</td><td data-label="master (s)">0.942</td><td data-label="Change">0%</td></tr>
+      <tr><td data-label="Benchmark">fasta</td><td data-label="v2026.11.4 (s)">0.854</td><td data-label="master (s)">0.854</td><td data-label="Change">+0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_array_intensive</td><td data-label="v2026.11.4 (s)">0.095</td><td data-label="master (s)">0.095</td><td data-label="Change">+0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_copy_prop</td><td data-label="v2026.11.4 (s)">0.045</td><td data-label="master (s)">0.045</td><td data-label="Change">-0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_cse</td><td data-label="v2026.11.4 (s)">0.013</td><td data-label="master (s)">0.013</td><td data-label="Change">+0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_dead_code</td><td data-label="v2026.11.4 (s)">0.049</td><td data-label="master (s)">0.050</td><td data-label="Change">+0.5%</td></tr>
+      <tr><td data-label="Benchmark">bench_gc_large_heap</td><td data-label="v2026.11.4 (s)">0.040</td><td data-label="master (s)">0.039</td><td data-label="Change">-0.8%</td></tr>
+      <tr><td data-label="Benchmark">bench_loop_invariant</td><td data-label="v2026.11.4 (s)">0.015</td><td data-label="master (s)">0.015</td><td data-label="Change">+1.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_matrix_multiply</td><td data-label="v2026.11.4 (s)">0.212</td><td data-label="master (s)">0.211</td><td data-label="Change">-0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_method_dispatch</td><td data-label="v2026.11.4 (s)">0.377</td><td data-label="master (s)">0.376</td><td data-label="Change">-0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_spectralnorm_native</td><td data-label="v2026.11.4 (s)">1.066</td><td data-label="master (s)">1.066</td><td data-label="Change">0%</td></tr>
+      <tr><td data-label="Benchmark">bench_strength_ext</td><td data-label="v2026.11.4 (s)">0.063</td><td data-label="master (s)">0.063</td><td data-label="Change">-0.1%</td></tr>
+      <tr><td data-label="Benchmark">bench_tco</td><td data-label="v2026.11.4 (s)">0.111</td><td data-label="master (s)">0.111</td><td data-label="Change">-0.1%</td></tr>
+     </tbody>
+    </table>
+    <p>The two string benchmarks are the change. Every other row is within 1.1% and is noise, except <code>bench_gc_churn</code>. Rows under 0.1 s are near the timer's resolution, so their percentages mean little.</p>
+    <p><strong>Limits.</strong> One machine, one architecture, one core. The two string benchmarks are <code>programs/tests/perf/bench_string_eq_compare.obs</code> and <code>bench_string_keyed_collections.obs</code>, which were written to exercise exactly these paths, so they show the best case: code that does not compare strings does not change. The earlier <code>bench_tco</code> regression (+36% in the Docker run below) does not appear here (-0.1%), which fits its being a code-placement effect rather than a code change, but this run does not prove that.</p>
     <hr class="section-end">
     <h2 id="v2026114-run-2026-11-29">v2026.11.4 run (2026-11-29)</h2>
     <p>This section is the v2026.11.4 measurement. <strong>Every table below it on this page, from the test environment to the optimization history, is the earlier v2026.11.3 run (2026-11-22) and is labelled as such.</strong> Both runs used the same box and the same method (the Docker recipe above, 3 runs per benchmark, median), so the columns here can be compared with each other.</p>
@@ -551,7 +602,7 @@ python tools/perf/instr_profile_report.py all.txt --top 20         # names come 
    </div>
    <nav class="toc" aria-label="On this page">
     <p class="nav-title">On this page</p>
-    <ul><li><a href="#v2026114-run-2026-11-29">v2026.11.4 run (2026-11-29)</a></li><li><a href="#benchmark-results">Benchmark Results</a></li><li><a href="#cross-language-comparison">Cross-Language Comparison</a></li><li><a href="#the-native-keyword">The <code>native</code> Keyword</a></li><li><a href="#micro-benchmarks">Micro-Benchmarks</a></li><li><a href="#optimization-history">Optimization History</a></li><li><a href="#what-we-tried-and-reverted">What We Tried and Reverted</a></li><li><a href="#speedup-roadmap">Speedup Roadmap</a></li></ul>
+    <ul><li><a href="#since-v2026114-string-traps-and-the-class-id-inline-2026-12-03">Since v2026.11.4: string traps and the class-id inline (2026-12-03)</a></li><li><a href="#v2026114-run-2026-11-29">v2026.11.4 run (2026-11-29)</a></li><li><a href="#benchmark-results">Benchmark Results</a></li><li><a href="#cross-language-comparison">Cross-Language Comparison</a></li><li><a href="#the-native-keyword">The <code>native</code> Keyword</a></li><li><a href="#micro-benchmarks">Micro-Benchmarks</a></li><li><a href="#optimization-history">Optimization History</a></li><li><a href="#what-we-tried-and-reverted">What We Tried and Reverted</a></li><li><a href="#speedup-roadmap">Speedup Roadmap</a></li></ul>
    </nav>
   </div>
   </main>

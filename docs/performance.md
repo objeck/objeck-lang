@@ -2,7 +2,57 @@
 
 > **Benchmark results and cross-language comparisons**
 
-**The first section below is the v2026.11.4 run (2026-11-29); every other number on this page is from the v2026.11.3 run (2026-11-22).** The two runs used the same box and method. The recipe is [`perf-results/docker/Dockerfile`](../perf-results/docker/Dockerfile) with [`run_all_benchmarks.sh`](../perf-results/docker/run_all_benchmarks.sh) (3 runs per benchmark, `BENCH_RUNS`); see [Measurement conditions and limits](#measurement-conditions-and-limits).
+**The first section below is a native comparison of master with v2026.11.4 (2026-12-03). After it, the v2026.11.4 run (2026-11-29) is the next section; every other number on this page is from the v2026.11.3 run (2026-11-22).** The two runs used the same box and method. The recipe is [`perf-results/docker/Dockerfile`](../perf-results/docker/Dockerfile) with [`run_all_benchmarks.sh`](../perf-results/docker/run_all_benchmarks.sh) (3 runs per benchmark, `BENCH_RUNS`); see [Measurement conditions and limits](#measurement-conditions-and-limits).
+
+---
+
+## Since v2026.11.4: string traps and the class-id inline (2026-12-03)
+
+This section compares the current master, `155415dcac`, with the v2026.11.4 tag (`9556d52`). It is a different measurement from the Docker runs below, so **do not compare its seconds with theirs**; compare the two columns here with each other.
+
+| | |
+|---|---|
+| **Host** | `objeck-ubuntu-server`: Ubuntu 26.04, 32 threads, 61 GB, native (no container) |
+| **Build** | each tree built with `deploy_posix.sh x64`, each benchmark compiled with that tree's own `obc -opt s3` from the same source |
+| **Method** | [`tools/perf/bench_cmp.py`](../tools/perf/bench_cmp.py): both trees run alternately, pinned to one core with `taskset`, 5 runs each after one warm-up, median wall time. CLBG inputs are smaller than in the Docker runs so that every row finishes quickly (binarytrees 16, nbody 5M, fannkuchredux 10, spectralnorm 1500, mandelbrot 2000, fasta 2.5M) |
+| **Load** | the box was otherwise idle (load average about 1); nothing else was started during the run |
+| **Scope** | AMD64 only. ARM64 was not timed |
+
+The same commit passed `tools/cicd/verify_platform.sh 2026.12.0` on that machine: build, regression (1,295 passed, 10 skipped, 0 failed) in the default and in the `OBJECK_JIT_THRESHOLD=1` mode, VM flag tests, debugger and DAP.
+
+### What changed
+
+- **`String->Equals` and `String->Compare` are native VM traps** (#1966, #1967). They check the last and first character before comparing, and `Compare` finds the first difference in one 32-byte block pass. #1973 restored the bounds and Nil-buffer errors the Objeck loops gave, and the numbers below include those checks.
+- **The JIT inlines `LOAD_CLS_INST_ID`** (the class-id load, #1968) on AMD64 instead of calling a trap. The PR reported 2.3x per call.
+
+### Results (v2026.11.4 against master)
+
+| Benchmark | v2026.11.4 (s) | master (s) | Change |
+|---|---:|---:|---:|
+| **bench_string_eq_compare** | 6.972 | 1.052 | **-84.9%** (6.6x) |
+| **bench_string_keyed_collections** | 2.385 | 0.907 | **-62.0%** (2.6x) |
+| bench_gc_churn | 0.346 | 0.321 | -7.3% (not traced to a change) |
+| binarytrees | 1.482 | 1.485 | +0.2% |
+| nbody | 1.585 | 1.585 | 0% |
+| fannkuchredux | 0.323 | 0.320 | -0.9% |
+| spectralnorm | 0.220 | 0.220 | +0.1% |
+| mandelbrot | 0.941 | 0.942 | 0% |
+| fasta | 0.854 | 0.854 | +0.1% |
+| bench_array_intensive | 0.095 | 0.095 | +0.1% |
+| bench_copy_prop | 0.045 | 0.045 | -0.1% |
+| bench_cse | 0.013 | 0.013 | +0.1% |
+| bench_dead_code | 0.049 | 0.050 | +0.5% |
+| bench_gc_large_heap | 0.040 | 0.039 | -0.8% |
+| bench_loop_invariant | 0.015 | 0.015 | +1.1% |
+| bench_matrix_multiply | 0.212 | 0.211 | -0.1% |
+| bench_method_dispatch | 0.377 | 0.376 | -0.1% |
+| bench_spectralnorm_native | 1.066 | 1.066 | 0% |
+| bench_strength_ext | 0.063 | 0.063 | -0.1% |
+| bench_tco | 0.111 | 0.111 | -0.1% |
+
+The two string benchmarks are the change. Every other row is within 1.1% and is noise, except `bench_gc_churn`. Rows under 0.1 s are near the timer's resolution, so their percentages mean little.
+
+**Limits.** One machine, one architecture, one core. The two string benchmarks are `programs/tests/perf/bench_string_eq_compare.obs` and `bench_string_keyed_collections.obs`, which were written to exercise exactly these paths, so they show the best case: code that does not compare strings does not change. The earlier `bench_tco` regression (+36% in the Docker run below) does not appear here (-0.1%), which fits its being a code-placement effect rather than a code change, but this run does not prove that.
 
 ---
 
