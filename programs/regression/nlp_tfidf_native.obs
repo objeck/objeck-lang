@@ -168,6 +168,31 @@ class NlpTfidfNative {
 		st := TF_IDF->New(stem : true, remove_stopwords : true);
 		Check(st->Fit(train) & st->TransformAll(test) <> Nil, "stemming and stopwords still fit");
 
+		# a String whose buffer holds text after a NUL: the native counter reads @pos characters (it
+		# once copied @max, past the text) and must agree with the Objeck counter
+		buffer := Char->New[7];  # buffer[3] stays 0: a NUL between the words
+		buffer[0] := 'c'; buffer[1] := 'a'; buffer[2] := 't'; buffer[4] := 'd'; buffer[5] := 'o'; buffer[6] := 'g';
+		nul_docs := String->New[1];
+		nul_docs[0] := String->New(buffer, false);
+		nul_fast := TF_IDF->New();
+		nul_slow := TF_IDF->New();
+		nul_slow->SetNative(false);
+		Check(nul_fast->Fit(nul_docs) & nul_slow->Fit(nul_docs), "a String with text after a NUL fits");
+		Check(nul_fast->GetVocabularySize() = nul_slow->GetVocabularySize(), "native and Objeck agree on a String holding a NUL: {$nul_fast->GetVocabularySize()} / {$nul_slow->GetVocabularySize()}");
+
+		# an n-gram size above what the native counter holds (1000) stays in Objeck and answers as before:
+		# a document of exactly 1000 words has no term of 1001 words, so the fit is refused alike (the native
+		# counter once clamped 1001 to 1000, found one term and reported success)
+		huge_fast := TF_IDF->New(min_n : 1001, max_n : 1001);
+		huge_slow := TF_IDF->New(min_n : 1001, max_n : 1001);
+		huge_slow->SetNative(false);
+		thousand := "";
+		each(i : 1000) {
+			thousand->Append("ab ");
+		};
+		one_doc := [thousand];
+		Check(<>huge_fast->Fit(one_doc) & <>huge_slow->Fit(one_doc), "an n-gram size of 1001 is refused alike");
+
 		# a vocabulary fitted in Objeck transforms natively
 		x := TF_IDF->New(min_n : 1, max_n : 2);
 		x->SetNative(false);

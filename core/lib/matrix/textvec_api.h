@@ -39,7 +39,10 @@ static bool Docs(VMContext& context, size_t index, std::vector<objk_text::Str>& 
     if(!chars) {
       docs.push_back(objk_text::Str());
     } else {
-      docs.push_back(objk_text::Str((const wchar_t*)(chars + ARRAY_HEADER_OFFSET), (size_t)str[1]));
+      // the text is the first @pos characters (str[2]), as String->Size() answers; @max (str[1]) is the
+      // capacity and can hold more after a NUL. Never past the backing array either
+      const size_t length = std::min<size_t>((size_t)str[2], (size_t)chars[0]);
+      docs.push_back(objk_text::Str((const wchar_t*)(chars + ARRAY_HEADER_OFFSET), length));
     }
   }
   return true;

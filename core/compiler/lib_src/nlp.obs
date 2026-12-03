@@ -1540,7 +1540,8 @@ vec := tfidf->Transform("the cat chased the dog");
 		}
 
 		method : UsesNative(documents : String[]) ~ Bool {
-			if(<>@native | @stem | @remove_stopwords | documents = Nil) {
+			# the native counter holds n-gram sizes up to 1000; a larger request stays in Objeck, unchanged
+			if(<>@native | @stem | @remove_stopwords | documents = Nil | @min_n > 1000 | @max_n > 1000) {
 				return false;
 			};
 

@@ -847,6 +847,11 @@ class ModelImpl : public ModelBase {
     if(gpu_) {
       std::vector<int> i32((size_t)n);
       for(int i = 0; i < n; ++i) {
+        // check the 64-bit index before it is narrowed: 4294967296 must not become row 0
+        if(idx[i] < 0 || idx[i] > 2147483647LL) {
+          error = "a batch index is outside the dataset";
+          return -1.0;
+        }
         i32[(size_t)i] = (int)idx[i];
       }
       double loss = 0.0;
@@ -1645,6 +1650,9 @@ OBJK_CNN_EXPORT void ml_cnn_ds_load(VMContext& context) {
     }
   } catch(...) {
     m->error = "out of memory";
+    if(ds >= 0) {
+      try { m->DsFree(ds); } catch(...) {}
+    }
     ds = -1;
   }
   if(fp) { fclose(fp); }

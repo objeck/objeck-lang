@@ -57,6 +57,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <algorithm>
 #include <cmath>
@@ -129,6 +130,7 @@ class Pool {
   int finished_;
   bool stop_;
   std::atomic<int> threads_;  // read without a lock by For and Threads; written under call_mutex_
+  std::exception_ptr error_;  // the first exception a call of the job threw, under mutex_; For rethrows it
 
   // Static partition: thread `tid` runs a fixed contiguous block of the indexes. Dynamic
   // scheduling would balance better, but which thread runs which sample would change from run
@@ -138,9 +140,18 @@ class Pool {
   void Work(int tid) {
     const long threads = threads_;
     const long lo = total_ * tid / threads, hi = total_ * (tid + 1) / threads;
-    for(long i = lo; i < hi; ++i) {
-      // coverity[missing_lock] job_ was published under mutex_ before the generation_ bump this thread woke on
-      (*job_)(i, tid);
+    // An exception must not leave a worker thread (std::terminate), and must not leave the caller
+    // while workers still run the job: it is kept and For rethrows it once every thread is done.
+    try {
+      for(long i = lo; i < hi; ++i) {
+        // coverity[missing_lock] job_ was published under mutex_ before the generation_ bump this thread woke on
+        (*job_)(i, tid);
+      }
+    } catch(...) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if(!error_) {
+        error_ = std::current_exception();
+      }
     }
   }
 
@@ -239,13 +250,20 @@ class Pool {
       job_ = &f;
       total_ = n;
       finished_ = 0;
+      error_ = nullptr;
       generation_++;
     }
     work_cv_.notify_all();
     Work(0);
+    std::exception_ptr error;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       done_cv_.wait(lock, [&] { return finished_ == (int)workers_.size(); });
+      error = error_;
+      error_ = nullptr;
+    }
+    if(error) {
+      std::rethrow_exception(error);
     }
   }
 
