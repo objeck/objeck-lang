@@ -25,6 +25,10 @@ class CseLocalExprs {
   function : Noop() ~ Nil {
   }
 
+  function : Pick(v : Int) ~ Int {
+    return v;
+  }
+
   function : Main(args : String[]) ~ Nil {
     a := 7;
     b := 13;
@@ -99,6 +103,24 @@ class CseLocalExprs {
       b += 1;
     };
     Check("loop", sum, 3 * (20 * 10 + 2 * 45));
+
+    # an operand is reassigned on only one side of a branch: the join must not reuse the result
+    # (the branch is taken or not at run time, so both outcomes are checked)
+    for(t := 0; t < 2; t += 1;) {
+      a := 7;
+      b := 13;
+      x := a + b;
+      if(Pick(t) = 1) {
+        a := 100;
+      };
+      y := a + b;
+      if(t = 1) {
+        Check("branch join taken", y, 113);
+      }
+      else {
+        Check("branch join not taken", y, 20);
+      };
+    };
 
     if(@fails = 0) {
       "PASS: CSE over local expressions"->PrintLine();

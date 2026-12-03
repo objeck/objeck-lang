@@ -786,9 +786,17 @@ class ModelImpl : public ModelBase {
       gpu_open_[(size_t)ds] = 1;
       return ds;
     }
-    host_px_.emplace_back(count * per);
-    host_lbl_.emplace_back(count);
-    host_open_.push_back(true);
+    // the three tables grow together; if a later one cannot, undo the earlier ones so the next
+    // dataset id still names its own pixels and labels
+    try {
+      host_px_.emplace_back(count * per);
+      host_lbl_.emplace_back(count);
+      host_open_.push_back(true);
+    } catch(...) {
+      host_px_.resize(host_open_.size());
+      host_lbl_.resize(host_open_.size());
+      throw;
+    }
     return (int)host_open_.size() - 1;
   }
 
