@@ -28,6 +28,12 @@ All notable changes to Objeck will be documented in this file.
 - **The VM trap table is the single source of truth** (`core/shared/trap_table.h`): the `Traps` enum, the scanner's trap keywords, the parser's trap cases, the loader's id range and the checkers all read it. `docs/ADDING_AN_INTRINSIC.md` describes the one-entry procedure.
 - **Regression tests exit non-zero on failure**, so a failing test can no longer pass by printing `FAIL` (`dc69cfd742`).
 
+### Fixed
+
+- **`TF_IDF` reads a String's `@pos` characters, not `@max`** in the native counter, so a buffer longer than its text no longer leaks past the text. N-gram sizes above 1000 stay in Objeck instead of being clamped to 1000 by the native counter, which reported success on a fit it should have refused.
+- **A throwing CNN pool worker no longer terminates the process**: the first exception is captured and rethrown on the calling thread. A batch index outside the dataset is refused before it narrows to `int` on the GPU path, and a failed dataset load frees its dataset.
+- **Coverity (12.0 scan)**: moves instead of copies in `LogRegFit` and the text fit, and the dataset-load failure value is returned as a constant. The Eigen and GCC-header findings were reviewed and dismissed as false positives.
+
 ## [v2026.11.4] - 2026-11-30
 
 ### Behavior changes
