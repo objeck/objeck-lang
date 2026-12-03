@@ -1,0 +1,194 @@
+# EXTRA_LIBS: ml_cnn,ml,ml_lab,opencv,csv,gen_collect
+#~
+Resident datasets of System.ML.Cnn: pixels kept in the model's memory (the GPU's for a model moved there, the host's otherwise) and
+batches taken by index.
+
+For a small network on 16 x 16 RGB images the test builds the same model twice and trains both for 6 steps, one with TrainBatch on
+Float[] batches built in Objeck (pixel / 255) and one with TrainIndexed on a resident dataset made with AddDataset and, in a second
+round, LoadDataset from raw files, then compares:
+
+  * the loss of every step: equal to 1e-6 relative on the CPU (the same doubles reach the same code), 2e-4 on the GPU (the device
+    scales a byte by a float 1/255 where the host divides a double, one float rounding apart, and the layers add in another order);
+  * EvaluateIndexed and GetCorrect against EvaluateBatch, and PredictLogitsIndexed against PredictLogits (1e-4 relative of the
+    largest logit);
+  * refusals: an index outside the dataset, a released dataset, a model moved to another device while a dataset is open, a file that is
+    shorter than count images; none ends the program and each leaves the model working.
+
+It runs on the CPU always and on the GPU when there is one (the GPU part is skipped otherwise, and says so).
+~#
+
+use System.ML.Cnn;
+use System.IO.Filesystem;
+
+class MlCnnResident {
+	@state : static : Int;
+	@fail : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		@state := 2468;
+		@fail := false;
+
+		Round("CPU", false, 1.0e-6);
+		if(CnnRuntime->HasCuda()) {
+			Round("GPU", true, 2.0e-4);
+		}
+		else {
+			"  (no CUDA device: GPU round skipped)"->PrintLine();
+		};
+
+		if(@fail) {
+			Runtime->Exit(1);
+		};
+		"ml_cnn_resident: ok"->PrintLine();
+	}
+
+	function : Report(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@fail := true;
+		};
+	}
+
+	function : Rand() ~ Int {
+		@state := (@state * 1103515245 + 12345) % 2147483648;
+		return @state;
+	}
+
+	function : Build(seed : Int, gpu : Bool) ~ CnnModel {
+		model := CnnModel->New(3, 16, 16, seed);
+		ok := model->AddBatchNorm(0.00001, 0.1);
+		ok := ok & model->AddConv(8, 3, 1, Padding->SAME);
+		ok := ok & model->AddReLU();
+		ok := ok & model->AddMaxPool(2);
+		ok := ok & model->AddBatchNorm();
+		ok := ok & model->AddGlobalAvgPool();
+		ok := ok & model->AddDense(1);
+		ok := ok & model->Compile(0.01);
+		if(ok = false) {
+			Runtime->Exit(1);
+		};
+		if(gpu & model->SetDevice("cuda") = false) {
+			"cannot use the GPU: {$model->GetError()}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		return model;
+	}
+
+	function : Batch(pixels : Byte[], labels : Byte[], idx : Int[], per : Int, x : Float[], y : Float[]) ~ Nil {
+		each(i : idx) {
+			each(j : per) {
+				x[i * per + j] := pixels[idx[i] * per + j]->As(Float) / 255.0;
+			};
+			y[i] := labels[idx[i]]->As(Float);
+		};
+	}
+
+	function : Rel(a : Float, b : Float) ~ Float {
+		return Float->Abs(a - b) / Float->Max(Float->Abs(a), 1.0e-6);
+	}
+
+	function : Round(name : String, gpu : Bool, tol : Float) ~ Nil {
+		"-- {$name}"->PrintLine();
+		per := 3 * 16 * 16;
+		count := 320;
+		pixels := Byte->New[count * per];
+		labels := Byte->New[count];
+		each(i : count) {
+			labels[i] := (i % 2)->As(Byte);
+			each(j : per) {
+				pixels[i * per + j] := (((Rand() / 65536) % 120) + (i % 2) * 100)->As(Byte);
+			};
+		};
+
+		a := Build(7, gpu);
+		b := Build(7, gpu);
+		ds := b->AddDataset(pixels, labels);
+		Report("AddDataset answers a dataset number", ds >= 0);
+
+		worst := 0.0;
+		x := Float->New[16 * per];
+		y := Float->New[16];
+		for(s := 0; s < 6; s += 1;) {
+			idx := Int->New[16];
+			each(i : 16) {
+				idx[i] := (Rand() / 4096) % count;
+			};
+			Batch(pixels, labels, idx, per, x, y);
+			la := a->TrainBatch(x, y);
+			lb := b->TrainIndexed(ds, idx);
+			worst := Float->Max(worst, Rel(la, lb));
+		};
+		Report("6 training steps agree: worst relative loss difference {$worst}", worst <= tol);
+
+		# more than 256 images: the labels of a large batch are gathered by more than one block
+		idx := Int->New[300];
+		each(i : 300) {
+			idx[i] := (i * 7) % count;
+		};
+		xe := Float->New[300 * per];
+		ye := Float->New[300];
+		Batch(pixels, labels, idx, per, xe, ye);
+		ea := a->EvaluateBatch(xe, ye);
+		ca := a->GetCorrect();
+		eb := b->EvaluateIndexed(ds, idx);
+		cb := b->GetCorrect();
+		Report("evaluation loss {$ea} vs {$eb}", Rel(ea, eb) <= tol * 5.0);
+		Report("correct count {$ca} vs {$cb}", Int->Abs(ca - cb) <= 1);
+		za := a->PredictLogits(xe);
+		zb := b->PredictLogitsIndexed(ds, idx);
+		big := 1.0e-6;
+		each(i : za) {
+			big := Float->Max(big, Float->Abs(za[i]));
+		};
+		diff := 0.0;
+		each(i : za) {
+			diff := Float->Max(diff, Float->Abs(za[i] - zb[i]));
+		};
+		Report("logits agree: worst difference {$diff} of largest {$big}", zb <> Nil & zb->Size() = 300 & diff <= tol * 20.0 * big);
+
+		# refusals
+		bad := [0, 5, count];
+		Report("an index outside the dataset is refused", b->TrainIndexed(ds, bad) < 0.0);
+		Report("... and the model still trains", b->TrainIndexed(ds, idx) >= 0.0);
+		spare := Build(8, gpu);
+		Report("a model moved to another device with a dataset open is refused", b->SetDevice(gpu ? "cpu" : "cuda") = false | CnnRuntime->HasCuda() = false);
+		spare->Close();
+
+		# the same from raw files
+		dir := "ml_cnn_resident_tmp";
+		px_path := "{$dir}.img";
+		lb_path := "{$dir}.lbl";
+		writer := FileWriter->New(px_path);
+		writer->WriteBuffer(0, pixels->Size(), pixels);
+		writer->Close();
+		writer := FileWriter->New(lb_path);
+		writer->WriteBuffer(0, labels->Size(), labels);
+		writer->Close();
+		c := Build(7, gpu);
+		d := Build(7, gpu);
+		fds := d->LoadDataset(px_path, lb_path, count);
+		Report("LoadDataset answers a dataset number", fds >= 0);
+		worst := 0.0;
+		for(s := 0; s < 4; s += 1;) {
+			idx2 := Int->New[16];
+			each(i : 16) {
+				idx2[i] := (Rand() / 4096) % count;
+			};
+			Batch(pixels, labels, idx2, per, x, y);
+			worst := Float->Max(worst, Rel(c->TrainBatch(x, y), d->TrainIndexed(fds, idx2)));
+		};
+		Report("training from a file-loaded dataset agrees: {$worst}", worst <= tol);
+		Report("a file shorter than count images is refused", d->LoadDataset(px_path, lb_path, count + 10) < 0);
+		Report("release", d->ReleaseDataset(fds) & d->TrainIndexed(fds, idx) < 0.0);
+		File->Delete(px_path);
+		File->Delete(lb_path);
+		a->Close();
+		b->Close();
+		c->Close();
+		d->Close();
+	}
+}

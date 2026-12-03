@@ -310,6 +310,8 @@ namespace trap_signatures {
     { instructions::UNCOMPRESS_ZLIB_TRY, L"UNCOMPRESS_ZLIB_TRY", true, 2, 1, { W_BYTE_ARY, nullptr }, { { W_BYTE_ARY, nullptr } }, nullptr, false },
     { instructions::SOCK_TCP_SET_DEADLINE, L"SOCK_TCP_SET_DEADLINE", false, 3, 0, { W_ANY, nullptr }, { { W_OBJ, L"System.IO.Net.TCPSecureSocket|System.IO.Net.TCPSocket" }, { W_INT, nullptr } }, nullptr, false },
     { instructions::SOCK_TCP_SHUTDOWN_SEND, L"SOCK_TCP_SHUTDOWN_SEND", false, 2, 0, { W_ANY, nullptr }, { { W_OBJ, L"System.IO.Net.TCPSecureSocket|System.IO.Net.TCPSocket" } }, nullptr, false },
+    { instructions::STRING_EQUALS, L"STRING_EQUALS", true, 3, 1, { W_INT, nullptr }, { { W_OBJ, L"System.String" }, { W_OBJ, L"System.String" } }, nullptr, false },
+    { instructions::STRING_COMPARE, L"STRING_COMPARE", true, 3, 1, { W_INT, nullptr }, { { W_OBJ, L"System.String" }, { W_OBJ, nullptr } }, nullptr, false },
     { instructions::SET_SIGNAL, L"SET_SIGNAL", false, 3, 0, { W_ANY, nullptr }, { { W_INT, nullptr }, { W_ANY, nullptr } }, nullptr, false },
     { instructions::RAISE_SIGNAL, L"RAISE_SIGNAL", false, 2, 0, { W_ANY, nullptr }, { { W_INT, nullptr } }, nullptr, false },
   };

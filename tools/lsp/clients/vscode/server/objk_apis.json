@@ -453,7 +453,7 @@
 			}
 		},
 		"API.Agent.AgentScope": {
-			"description": "Limits for every agent run inside a block of code, with cleanup on every exit path. Make a scope, set its limits, and run a function under it (a function reference, `Name() ~ Nil`); the example is at the end.\n\nRules:\n* The limits are totals for the block, not per run: what a run used (steps = model replies, tokens, tool calls) is subtracted, the next run gets only what is left, and a run that finds nothing left is not started: it returns a result halted with `budget_steps`, `budget_tokens`, `budget_tool_calls` or `deadline`. The wall-clock limit counts the time spent inside agent runs. A model reply is checked after it arrives, so a run can pass a token limit by the size of one reply.\n* Use is charged as it happens: a step is taken from the scope before the model is asked (and given back when no reply arrives), a tool call before it starts, the tokens of a reply when it arrives. A run started from inside another run (a tool or an observer that runs an agent) is therefore admitted against what is left at that moment, and the outer run stops with the budget's stop reason when it finds the scope spent. A call that was answered as skipped did not run and is not charged. A run that ends by raising has still paid for what it did, and counts as a run halted with `error`.\n* An agent's own budget still applies; the smaller limit wins. A scope never loosens anything.\n* Nesting: a scope run inside another is limited by both (every limit in the chain is checked and charged), so an inner scope can only tighten. Its cancellation token is a child of the outer one.\n* Cancellation: `scope->Cancel(reason)` (any thread) stops the running agent at its next checkpoint and every later run in the scope; the agent's own token is honoured as well. The stop reason is `cancelled`.\n* Exit: the scope is left whether the body returns, returns early or raises (`finally`); an exception goes on to the caller. The trace (`SetTrace(true)`, read with `GetTrace()`) holds the events of every run, and `SetPrintTrace(true)` prints a one-line summary when the block exits.\n* Threads and actors: the scope applies to agent runs made on the thread that called Run, and to nothing else; a new thread or actor does not inherit it. To bring a worker under the limits, hand it `scope->Child()` and have it call `AgentScope->Run(child, ...)`: the child's runs are charged to the parent too. A step or a tool call is checked and taken in one move, so parallel children never pass the parent's step or tool call limit; they can pass its token limit by the model replies already in flight. Call `AgentScope->Init()` once before starting threads that may enter their first scope at the same time. A child may also be entered on the parent's own thread; when it is left the thread is back in the scope it was in before.\n* A child entered inside a scope that is not its parent is limited by both: its parent (and what the parent is inside) and the scope around it (and what that is inside). Each scope is checked and charged once, and cancelling any of them stops the child's runs.\n* A child's parent need not be entered: its counters then simply add up over the children (they start from zero only when the parent is entered). The child is tied to the parent's cancellation only when the parent is entered at the moment the child is; a token left over from an earlier entry of the parent is never used.\n* A scope may not be entered by two threads at once (use Child); running it again afterwards starts its counters from zero. A scope may not be entered inside its own child either (it would be limited by itself): that raises, like entering it twice.",
+			"description": "Limits for every agent run inside a block of code, with cleanup on every exit path. Make a scope, set its limits, and run a function under it (a function reference, `Name() ~ Nil`); the example is at the end.\n\nRules:\n* The limits are totals for the block, not per run: what a run used (steps = model replies, tokens, tool calls) is subtracted, the next run gets only what is left, and a run that finds nothing left is not started: it returns a result halted with `budget_steps`, `budget_tokens`, `budget_tool_calls` or `deadline`. The wall-clock limit counts the time spent inside agent runs. A model reply is checked after it arrives, so a run can pass a token limit by the size of one reply.\n* Use is charged as it happens: a step is taken from the scope before the model is asked (and given back when no reply arrives), a tool call before it starts, the tokens of a reply when it arrives. A run started from inside another run (a tool or an observer that runs an agent) is therefore admitted against what is left at that moment, and the outer run stops with the budget's stop reason when it finds the scope spent. A call that was answered as skipped did not run and is not charged. A run that ends by raising has still paid for what it did, and counts as a run halted with `error`.\n* An agent's own budget still applies; the smaller limit wins. A scope never loosens anything.\n* Nesting: a scope run inside another is limited by both (every limit in the chain is checked and charged), so an inner scope can only tighten. Its cancellation token is a child of the outer one.\n* Cancellation: `scope->Cancel(reason)` (any thread) stops the running agent at its next checkpoint and every later run in the scope; the agent's own token is honoured as well. The stop reason is `cancelled`.\n* Exit: the scope is left whether the body returns, returns early or raises (`finally`); an exception goes on to the caller. The trace (`SetTrace(true)`, read with `GetTrace()`) holds the events of every run, and `SetPrintTrace(true)` prints a one-line summary when the block exits.\n* Threads and actors: the scope applies to agent runs made on the thread that called Run, and to nothing else; a new thread or actor does not inherit it. To bring a worker under the limits, hand it `scope->Child()` and have it call `AgentScope->Run(child, ...)`: the child's runs are charged to the parent too. A step or a tool call is checked and taken in one move, so parallel children never pass the parent's step or tool call limit; they can pass its token limit by the model replies already in flight. Call `AgentScope->Init()` once before starting threads that may enter their first scope at the same time. A child may also be entered on the parent's own thread; when it is left the thread is back in the scope it was in before. The worker threads an agent starts itself (a BOUNDED_THREAD tool, a model call under SetBoundedModelCalls) are the exception: they run inside a child of the run's scope, so an agent such a tool runs is limited and charged as it is when the tool runs on the loop's own thread.\n* A child entered inside a scope that is not its parent is limited by both: its parent (and what the parent is inside) and the scope around it (and what that is inside). Each scope is checked and charged once, and cancelling any of them stops the child's runs.\n* A child's parent need not be entered: its counters then simply add up over the children (they start from zero only when the parent is entered). The child is tied to the parent's cancellation only when the parent is entered at the moment the child is; a token left over from an earlier entry of the parent is never used.\n* A child that outlives the scopes above it (it is still at work on another thread when they are left) stays limited by them: the scopes that limit a scope are fixed when it is entered and kept until it is left, and they go on being checked and charged. A scope further up that is entered again in the meantime is a new block with counters of its own; the child neither charges it nor is limited by it (its own parent it is always charged to, as above). What that parent is entered inside later, a scope that was never above the child, does not limit the child and is not charged by it.\n* A scope may not be entered by two threads at once (use Child); running it again afterwards starts its counters from zero. A scope may not be entered inside its own child either (it would be limited by itself): that raises, like entering it twice.",
 			"functions": {
 				"Cancel": {
 					"descriptions": ["**Cancels the scope: the running agent stops at its next checkpoint and later runs do not start**\n\n```method : public : Cancel(reason:String) ~ Nil```\n\n\n\nreason: String\n\nreturn: Nil"]
@@ -466,6 +466,9 @@
 				},
 				"Current": {
 					"descriptions": ["**Gets the scope the calling thread is inside**\n\n```function : Current() ~ AgentScope```\n\n\n\nreturn: AgentScope"]
+				},
+				"DeadlineAt": {
+					"descriptions": ["**The point on the steady clock at which this much time has passed on this clock, as Ms() counts it: the one deadline of a run, which the loop's checks and its token both use**\n\n```method : public : DeadlineAt(millis:Int) ~ Int```\n\n\n\nmillis: Int\n\nreturn: Int"]
 				},
 				"ForModel": {
 					"descriptions": ["**Sets the worker up to make a model call**\n\n```method : public : ForModel(backend:ChatBackend, conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentWorker```\n\n\n\nbackend: ChatBackend\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentWorker"]
@@ -510,7 +513,10 @@
 					"descriptions": ["**Reads the clock**\n\n```method : public : Ms() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"New": {
-					"descriptions": ["**Constructor: no limits**\n\n```New()```\n\n", "**Constructor; starts the timer**\n\n```New()```\n\n", "**Constructor; the slot starts empty, not done and not abandoned**\n\n```New()```\n\n", "**Constructor**\n\n```New(slot:AgentSlot)```\n\n\n\nslot: AgentSlot"]
+					"descriptions": ["**Constructor: no limits**\n\n```New()```\n\n", "**Constructor; notes the time**\n\n```New()```\n\n", "**Constructor; the slot starts empty, not done and not abandoned**\n\n```New()```\n\n", "**Constructor**\n\n```New(slot:AgentSlot)```\n\n\n\nslot: AgentSlot"]
+				},
+				"Now": {
+					"descriptions": ["**Reads the steady clock**\n\n```function : Now() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Run": {
 					"descriptions": ["**Runs a function under a scope. The scope is left on every exit path.**\n\n```function : Run(scope:AgentScope, body:()~Nil) ~ Nil```\n\n\n\nscope: AgentScope\n\nbody: ()~Nil\n\nreturn: Nil", "**Runs the call on the worker thread and puts the outcome, or the error that was raised, in the slot**\n\n```method : public : Run(param:System.Base) ~ Nil```\n\n\n\nparam: System.Base\n\nreturn: Nil"]
@@ -532,6 +538,9 @@
 				},
 				"SetTrace": {
 					"descriptions": ["**Collects the trace events of every run in the scope**\n\n```method : public : SetTrace(on:Bool) ~ AgentScope```\n\n\n\non: Bool\n\nreturn: AgentScope"]
+				},
+				"Under": {
+					"descriptions": ["**Puts the worker under the scope of the run it works for. A thread does not inherit a scope, so the worker enters a Child() of it around the call: an agent the tool (or the backend) runs is then limited and charged as it is when the call is made on the loop's own thread**\n\n```method : public : Under(scope:AgentScope) ~ AgentWorker```\n\n\n\nscope: AgentScope\n\nreturn: AgentWorker"]
 				},
 				"WaitDone": {
 					"descriptions": ["**Waits until the worker has completed or the time runs out**\n\n```method : public : WaitDone(millis:Int) ~ Bool```\n\n\n\nmillis: Int\n\nreturn: Bool"]
@@ -749,7 +758,7 @@
 					"descriptions": ["**Finds the first event of one kind**\n\n```method : public : First(kind:String) ~ AgentEvent```\n\n\n\nkind: String\n\nreturn: AgentEvent"]
 				},
 				"GetEvents": {
-					"descriptions": ["**Gets the events**\n\n```method : public : GetEvents() ~ Vector&lt;AgentEvent&gt;```\n\n\n\nreturn: Vector&lt;AgentEvent&gt;"]
+					"descriptions": ["**Gets the events: a copy taken under the lock, so a reader is not disturbed by a thread still adding**\n\n```method : public : GetEvents() ~ Vector&lt;AgentEvent&gt;```\n\n\n\nreturn: Vector&lt;AgentEvent&gt;"]
 				},
 				"Kinds": {
 					"descriptions": ["**Lists the kinds in order**\n\n```method : public : Kinds() ~ String```\n\n\n\nreturn: String"]
@@ -758,7 +767,7 @@
 					"descriptions": ["**Constructor**\n\n```New()```\n\n"]
 				},
 				"OnEvent": {
-					"descriptions": ["**Receives an event as it happens**\n\n```method : public : OnEvent(event:AgentEvent) ~ Nil```\n\n\n\nevent: AgentEvent\n\nreturn: Nil"]
+					"descriptions": ["**Receives an event as it happens (safe from any thread)**\n\n```method : public : OnEvent(event:AgentEvent) ~ Nil```\n\n\n\nevent: AgentEvent\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -3161,7 +3170,7 @@
 					"descriptions": ["**Sets how many tool calls the stdio transport runs at once (16 unless set); further calls wait in the order they arrived, and a cancellation still reaches a call that is waiting. Call it before ServeStdio()**\n\n```method : public : SetMaxWorkers(count:Int) ~ Nil```\n\n\n\ncount: Int\n\nreturn: Nil"]
 				},
 				"SetSessions": {
-					"descriptions": ["**Turns on or off the \"Mcp-Session-Id\" session the HTTP transport hands out at initialize and then requires (on by default)**\n\n```method : public : SetSessions(on:Bool) ~ Nil```\n\n\n\non: Bool\n\nreturn: Nil"]
+					"descriptions": ["**Turns on or off the \"Mcp-Session-Id\" session the HTTP transport hands out at initialize and then requires (on by default). Cancellation is keyed by the session: with sessions off nothing reliable tells one client from another, so a notifications/cancelled is accepted (202) and ignored, calls of different clients under one request id are kept apart, and the initialize result says so in _meta (\"org.objeck/cancellation\")**\n\n```method : public : SetSessions(on:Bool) ~ Nil```\n\n\n\non: Bool\n\nreturn: Nil"]
 				},
 				"SetTitle": {
 					"descriptions": ["**Sets a human-readable server title**\n\n```method : public : SetTitle(title:String) ~ Nil```\n\n\n\ntitle: String\n\nreturn: Nil"]
@@ -3323,10 +3332,10 @@
 					"descriptions": ["**Gets the server's tools: name, description and input schema of each, in the shape of a tool definition**\n\n```method : public : GetTools() ~ Vector&lt;McpTool&gt;```\n\n\n\nreturn: Vector&lt;McpTool&gt;"]
 				},
 				"Invoke": {
-					"descriptions": ["**Calls the tool named in the key through the client it was registered with**\n\n```function : Invoke(key:String, input:JsonElement) ~ JsonElement```\n\n\n\nkey: String\n\ninput: JsonElement\n\nreturn: JsonElement"]
+					"descriptions": ["**Calls a tool through the client the function was made with**\n\n```function : Invoke(client:McpClient, name:String, input:JsonElement) ~ JsonElement```\n\n\n\nclient: McpClient\n\nname: String\n\ninput: JsonElement\n\nreturn: JsonElement"]
 				},
 				"Make": {
-					"descriptions": ["**Makes a function that calls a tool through a client. The client is kept under a key so the lambda only has to carry the key**\n\n```function : Make(client:McpClient, name:String) ~ Func2Ref&lt;JsonElement,JsonElement&gt;```\n\n\n\nclient: McpClient\n\nname: String\n\nreturn: Func2Ref&lt;JsonElement,JsonElement&gt;"]
+					"descriptions": ["**Makes a function that calls a tool through a client. The function holds the client and the name, so it is complete when it is returned and no state is shared between callers of Make**\n\n```function : Make(client:McpClient, name:String) ~ Func2Ref&lt;JsonElement,JsonElement&gt;```\n\n\n\nclient: McpClient\n\nname: String\n\nreturn: Func2Ref&lt;JsonElement,JsonElement&gt;"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; lists the server's tools**\n\n```New(client:McpClient)```\n\n\n\nclient: McpClient"]
@@ -3704,7 +3713,7 @@
 					"descriptions": ["**Parses a /api/tags or /api/ps response body.**\n\n```function : ParseModelList(body:String) ~ Vector&lt;Model&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;Model&gt;"]
 				},
 				"ParseShowResponse": {
-					"descriptions": ["**Parses a /api/show response body.**\n\n```function : ParseShowResponse(body:String) ~ Model```\n\n\n\nbody: String\n\nreturn: Model"]
+					"descriptions": ["**Parses a /api/show response body. It is a show record if it is an object with at least one of the fields the endpoint documents: modelfile, parameters, template, details, model_info, capabilities, license or system.**\n\n```function : ParseShowResponse(body:String) ~ Model```\n\n\n\nbody: String\n\nreturn: Model"]
 				},
 				"ParseStatusResponse": {
 					"descriptions": ["**Parses a {\"status\": ...} response body (pull, create).**\n\n```function : ParseStatusResponse(body:String) ~ Bool```\n\n\n\nbody: String\n\nreturn: Bool"]
@@ -5307,7 +5316,7 @@
 					"descriptions": ["**Get the arguments as the JSON text the model wrote**\n\n```method : public : GetArguments() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetArgumentsJson": {
-					"descriptions": ["**Parses the arguments, which the model writes as text and may get wrong**\n\n```method : public : GetArgumentsJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+					"descriptions": ["**Parses the arguments, which the model writes as text and may get wrong. The text has to be one JSON object by the grammar of RFC 8259: a missing or trailing comma, a bare word, a number such as 01 or 1., a raw control character in a string, anything after the closing brace and nesting deeper than the JSON parser reads (64 levels) are all Nil.**\n\n```method : public : GetArgumentsJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetId": {
 					"descriptions": ["**Get the call ID, to pass to Completion->ToolResultMessage**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
@@ -7742,7 +7751,7 @@
 					"descriptions": ["**Gets the float value**\n\n```method : public : GetFloat() ~ Float```\n\n\n\nreturn: Float\n\n```\nroot := Data.JSON.JsonParser->TextToElement(\"{\\\"pi\\\":3.14}\");\npi := root->Get(\"pi\");   # Nil for a missing member\nif(pi <> Nil) {\n  pi->GetFloat()->PrintLine();  # 3.14\n};\n```"]
 				},
 				"GetInt": {
-					"descriptions": ["**Gets the integer value. A number written with a fraction or an exponent (2.5, 1e5) is truncated toward zero.**\n\n```method : public : GetInt() ~ Int```\n\n\n\nreturn: Int\n\n```\nroot := Data.JSON.JsonParser->TextToElement(\"{\\\"port\\\":8080}\");\nport := root->Get(\"port\");   # Nil for a missing member\nif(port <> Nil) {\n  port->GetInt()->PrintLine();  # 8080\n};\n```"]
+					"descriptions": ["**Gets the integer value. A number written with a fraction or an exponent (2.5, 1e5) is truncated toward zero, from its digits as written and not through a Float: 9007199254740993.0 is 9007199254740993 and 1.9 is 1. A value that does not fit a 64-bit integer (1e19, 1e400) is 0, as it is for a number written without them.**\n\n```method : public : GetInt() ~ Int```\n\n\n\nreturn: Int\n\n```\nroot := Data.JSON.JsonParser->TextToElement(\"{\\\"port\\\":8080}\");\nport := root->Get(\"port\");   # Nil for a missing member\nif(port <> Nil) {\n  port->GetInt()->PrintLine();  # 8080\n};\n```"]
 				},
 				"GetNames": {
 					"descriptions": ["**Gets the names of object attributes**\n\n```method : public : GetNames() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
@@ -18125,11 +18134,19 @@
 				}
 			}
 		},
+		"System.ML.DenseKernels": {
+			"description": "Native kernels on dense matrices that the models share.",
+			"functions": {
+				"Adam": {
+					"descriptions": ["**One Adam update of a parameter matrix, in place: m = b1 m + (1 - b1) g, v = b2 v + (1 - b2) g^2, param = param - step m / (sqrt(v) / bias2 + eps), with step = rate / (1 - b1^t) and bias2 = sqrt(1 - b2^t). Multi-threaded; the same arithmetic as the Objeck loop in DenseNetwork.**\n\n```function : Adam(param:Float[,], grad:Float[,], m:Float[,], v:Float[,], step:Float, beta1:Float, beta2:Float, bias2:Float, epsilon:Float) ~ Bool```\n\n\n\nparam: Float[,]\n\ngrad: Float[,]\n\nm: Float[,]\n\nv: Float[,]\n\nstep: Float\n\nbeta1: Float\n\nbeta2: Float\n\nbias2: Float\n\nepsilon: Float\n\nreturn: Bool"]
+				}
+			}
+		},
 		"System.ML.DenseNetwork": {
 			"description": "A multi-layer dense (fully connected) network trained by minibatch Adam on mean squared error.\n\nNeuralNetwork above has one hidden layer of sigmoid units and answers Bool; this is the general case: any number of layers of any size, a hidden activation and an output activation (LINEAR, RELU, SIGMOID, TANH), real-valued outputs. Each layer computes act(A W + b). Weights start Glorot-uniform from the seed, biases at 0. Every epoch visits the rows in a seeded shuffle, in minibatches (default 32; the last may be shorter). The loss is the mean over rows and outputs of the squared error, as Keras's and PyTorch's MSE. Adam follows PyTorch: lr 0.001, beta1 0.9, beta2 0.999, eps 1e-8, w -= (lr / (1 - beta1^t)) m / (sqrt(v) / sqrt(1 - beta2^t) + eps).\n\nDeterministic: the same seed and data train the same weights.",
 			"functions": {
 				"Fit": {
-					"descriptions": ["**Trains on X -> Y.**\n\n```method : public : Fit(X:Float[,], Y:Float[,], epochs:Int) ~ Float```\n\n\n\nX: Float[,]\n\nY: Float[,]\n\nepochs: Int\n\nreturn: Float"]
+					"descriptions": ["**Trains on X -> Y.**\n\n```method : public : Fit(X:Float[,], Y:Float[,], epochs:Int) ~ Float```\n\n\n\nX: Float[,]\n\nY: Float[,]\n\nepochs: Int\n\nreturn: Float", "**Trains on a sparse X -> dense Y: the same as Fit(Float[,], Float[,], Integer), but the input layer is a sparse x dense product and its weight gradient a sparse-transposed x dense product, so an epoch costs the nonzeros of X, not rows x columns. A bag-of-words or TF-IDF input of 60,000 columns is never made dense. The matrix is not checked for NaN (a dense input is); a NaN stored in it spreads through the weights.**\n\n```method : public : Fit(X:SparseMatrix, Y:Float[,], epochs:Int) ~ Float```\n\n\n\nX: SparseMatrix\n\nY: Float[,]\n\nepochs: Int\n\nreturn: Float"]
 				},
 				"GetBiases": {
 					"descriptions": ["**A layer's biases (1 x outputs); the live matrix, not a copy.**\n\n```method : public : GetBiases(layer:Int) ~ Float[,]```\n\n\n\nlayer: Int\n\nreturn: Float[,]"]
@@ -18144,13 +18161,13 @@
 					"descriptions": ["**A layer's weights (inputs x outputs); the live matrix, not a copy.**\n\n```method : public : GetWeights(layer:Int) ~ Float[,]```\n\n\n\nlayer: Int\n\nreturn: Float[,]"]
 				},
 				"Loss": {
-					"descriptions": ["**Mean squared error over rows and outputs.**\n\n```method : public : Loss(X:Float[,], Y:Float[,]) ~ Float```\n\n\n\nX: Float[,]\n\nY: Float[,]\n\nreturn: Float"]
+					"descriptions": ["**Mean squared error over rows and outputs, for a sparse X.**\n\n```method : public : Loss(X:SparseMatrix, Y:Float[,]) ~ Float```\n\n\n\nX: SparseMatrix\n\nY: Float[,]\n\nreturn: Float", "**Mean squared error over rows and outputs.**\n\n```method : public : Loss(X:Float[,], Y:Float[,]) ~ Float```\n\n\n\nX: Float[,]\n\nY: Float[,]\n\nreturn: Float"]
 				},
 				"New": {
 					"descriptions": ["**Constructor.**\n\n```New(sizes:Int[], hidden:DenseNetwork-&gt;Activation, output:DenseNetwork-&gt;Activation, seed:Int)```\n\n\n\nsizes: Int[]\n\nhidden: DenseNetwork-&gt;Activation\n\noutput: DenseNetwork-&gt;Activation\n\nseed: Int"]
 				},
 				"Predict": {
-					"descriptions": ["**Network outputs for each row.**\n\n```method : public : Predict(X:Float[,]) ~ Float[,]```\n\n\n\nX: Float[,]\n\nreturn: Float[,]"]
+					"descriptions": ["**Network outputs for each row.**\n\n```method : public : Predict(X:Float[,]) ~ Float[,]```\n\n\n\nX: Float[,]\n\nreturn: Float[,]", "**Network outputs for each row of a sparse matrix, computed in chunks of 2,048 rows so the dense activations stay small.**\n\n```method : public : Predict(X:SparseMatrix) ~ Float[,]```\n\n\n\nX: SparseMatrix\n\nreturn: Float[,]"]
 				},
 				"SetAdam": {
 					"descriptions": ["**Sets Adam's moment decay rates and epsilon (defaults 0.9, 0.999, 1e-8).**\n\n```method : public : SetAdam(beta1:Float, beta2:Float, epsilon:Float) ~ Bool```\n\n\n\nbeta1: Float\n\nbeta2: Float\n\nepsilon: Float\n\nreturn: Bool"]
@@ -18160,6 +18177,9 @@
 				},
 				"SetBiases": {
 					"descriptions": ["**Replaces a layer's biases (copied).**\n\n```method : public : SetBiases(layer:Int, biases:Float[,]) ~ Bool```\n\n\n\nlayer: Int\n\nbiases: Float[,]\n\nreturn: Bool"]
+				},
+				"SetCrossEntropy": {
+					"descriptions": ["**Trains on binary cross-entropy instead of mean squared error, as scikit-learn's MLPClassifier does. A sigmoid unit under squared error has almost no gradient once it saturates on the wrong side, so a network fed large inputs can stick at one answer; cross-entropy keeps a gradient of (output - target). Fit's return value stays the mean squared error.**\n\n```method : public : SetCrossEntropy(on:Bool) ~ Bool```\n\n\n\non: Bool\n\nreturn: Bool"]
 				},
 				"SetLearningRate": {
 					"descriptions": ["**Sets the Adam learning rate (default 0.001).**\n\n```method : public : SetLearningRate(rate:Float) ~ Bool```\n\n\n\nrate: Float\n\nreturn: Bool"]
@@ -18998,16 +19018,22 @@
 			"description": "Logistic regression using gradient descent with sigmoid activation. Binary classification only.",
 			"functions": {
 				"Fit": {
-					"descriptions": ["**Fits the model to training data using gradient descent.**\n\n```method : public : Fit(X:Float[,], y:Float[,]) ~ Bool```\n\n\n\nX: Float[,]\n\ny: Float[,]\n\nreturn: Bool\n\n```\nX := [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];\ny := [[0.0], [0.0], [1.0]];\nmodel := LogisticRegression->New(0.1, 200);\nmodel->Fit(X, y);\n```", "**Fits on one Bool per row, which is what ScoreModel and every classifier in this bundle take.\n\nThe Float[,] overload above is the original shape and is kept. This one exists so CrossValidation->Evaluate can take a logistic regression at all: the tree classifiers implement ScoreModel and this did not, so a linear baseline -- the model you most want to compare against -- could not go through the same evaluation path unless the caller wrote an adapter.**\n\n```method : public : Fit(X:Float[,], y:Bool[]) ~ Bool```\n\n\n\nX: Float[,]\n\ny: Bool[]\n\nreturn: Bool"]
+					"descriptions": ["**Fits the model to the rows of a sparse matrix, which are never made dense: the cost of an iteration is the number of nonzeros. The objective is the dense Fit's: the mean binary cross-entropy plus 0.5 * l2 * |w|^2, the bias not penalised (l2 = 1 / rows is scikit-learn's C = 1). With the default LBFGS solver a bag-of-words problem of 1,425 rows and 62,000 columns fits in under a second.**\n\n```method : public : Fit(X:SparseMatrix, y:Bool[]) ~ Bool```\n\n\n\nX: SparseMatrix\n\ny: Bool[]\n\nreturn: Bool\n\n```\nX := TF_IDF->New()->FitTransformCsr(texts);\nS := SparseMatrix->FromCsr(X->GetRows(), X->GetCols(), X->GetIndptr(), X->GetIndices(), X->GetValues());\nmodel := LogisticRegression->New(0.1, 200, 1.0 / texts->Size()->As(Float));\nmodel->Fit(S, labels);\n```", "**Fits on a sparse matrix, the labels a rows x 1 matrix of 0.0 and 1.0 like the dense Fit's.**\n\n```method : public : Fit(X:SparseMatrix, y:Float[,]) ~ Bool```\n\n\n\nX: SparseMatrix\n\ny: Float[,]\n\nreturn: Bool", "**Fits the model to training data using gradient descent.**\n\n```method : public : Fit(X:Float[,], y:Float[,]) ~ Bool```\n\n\n\nX: Float[,]\n\ny: Float[,]\n\nreturn: Bool\n\n```\nX := [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]];\ny := [[0.0], [0.0], [1.0]];\nmodel := LogisticRegression->New(0.1, 200);\nmodel->Fit(X, y);\n```", "**Fits on one Bool per row, which is what ScoreModel and every classifier in this bundle take.\n\nThe Float[,] overload above is the original shape and is kept. This one exists so CrossValidation->Evaluate can take a logistic regression at all: the tree classifiers implement ScoreModel and this did not, so a linear baseline -- the model you most want to compare against -- could not go through the same evaluation path unless the caller wrote an adapter.**\n\n```method : public : Fit(X:Float[,], y:Bool[]) ~ Bool```\n\n\n\nX: Float[,]\n\ny: Bool[]\n\nreturn: Bool"]
 				},
 				"GetBias": {
 					"descriptions": ["**Gets the learned bias / intercept term.**\n\n```method : public : GetBias() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetIterations": {
+					"descriptions": ["**Iterations the last sparse fit ran.**\n\n```method : public : GetIterations() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetLoss": {
 					"descriptions": ["**Gets the final binary cross-entropy loss recorded at the end of training. Note: batch gradient descent assumes roughly comparable feature scales -- apply FeatureScaler (e.g. StandardScaler) to inputs for reliable convergence.**\n\n```method : public : GetLoss() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"GetWeights": {
 					"descriptions": ["**Gets the learned weights.**\n\n```method : public : GetWeights() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"IsConverged": {
+					"descriptions": ["**Whether the last sparse fit with LBFGS reached the tolerance (gradient descent never reports it).**\n\n```method : public : IsConverged() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsFitted": {
 					"descriptions": ["**Whether the model has been fitted.**\n\n```method : public : IsFitted() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -19022,13 +19048,22 @@
 					"descriptions": ["**Constructor**\n\n```New(learning_rate:Float, iterations:Int)```\n\n\n\nlearning_rate: Float\n\niterations: Int\n\n```\nmodel := LogisticRegression->New(0.01, 500);\n```", "**Constructor with L2 (ridge) regularization.**\n\n```New(learning_rate:Float, iterations:Int, l2:Float)```\n\n\n\nlearning_rate: Float\n\niterations: Int\n\nl2: Float"]
 				},
 				"Predict": {
-					"descriptions": ["**Predicts probabilities for input data.**\n\n```method : public : Predict(X:Float[,]) ~ Float[]```\n\n\n\nX: Float[,]\n\nreturn: Float[]\n\n```\nprobs := model->Predict([[2.0, 3.0]]);\n\"Probability: {$probs[0]}\"->PrintLine();\n```"]
+					"descriptions": ["**Predicts probabilities for the rows of a sparse matrix.**\n\n```method : public : Predict(X:SparseMatrix) ~ Float[]```\n\n\n\nX: SparseMatrix\n\nreturn: Float[]", "**Predicts probabilities for input data.**\n\n```method : public : Predict(X:Float[,]) ~ Float[]```\n\n\n\nX: Float[,]\n\nreturn: Float[]\n\n```\nprobs := model->Predict([[2.0, 3.0]]);\n\"Probability: {$probs[0]}\"->PrintLine();\n```"]
+				},
+				"PredictClass": {
+					"descriptions": ["**Predicts class labels for the rows of a sparse matrix (threshold 0.5).**\n\n```method : public : PredictClass(X:SparseMatrix) ~ Bool[]```\n\n\n\nX: SparseMatrix\n\nreturn: Bool[]"]
 				},
 				"PredictScore": {
-					"descriptions": ["**Scores each row; higher means more positive. Satisfies ScoreModel.\n\nThe same values Predict returns -- sigmoid outputs in (0,1). Named for the interface, because a score and a decision are different things: the point of scoring is that the operating point is not yet fixed.**\n\n```method : public : PredictScore(X:Float[,]) ~ Float[]```\n\n\n\nX: Float[,]\n\nreturn: Float[]"]
+					"descriptions": ["**Scores the rows of a sparse matrix (the same as Predict).**\n\n```method : public : PredictScore(X:SparseMatrix) ~ Float[]```\n\n\n\nX: SparseMatrix\n\nreturn: Float[]", "**Scores each row; higher means more positive. Satisfies ScoreModel.\n\nThe same values Predict returns -- sigmoid outputs in (0,1). Named for the interface, because a score and a decision are different things: the point of scoring is that the operating point is not yet fixed.**\n\n```method : public : PredictScore(X:Float[,]) ~ Float[]```\n\n\n\nX: Float[,]\n\nreturn: Float[]"]
 				},
 				"Score": {
-					"descriptions": ["**Computes classification accuracy on the given data.**\n\n```method : public : Score(X:Float[,], y:Float[,]) ~ Float```\n\n\n\nX: Float[,]\n\ny: Float[,]\n\nreturn: Float"]
+					"descriptions": ["**Classification accuracy on a sparse matrix.**\n\n```method : public : Score(X:SparseMatrix, y:Bool[]) ~ Float```\n\n\n\nX: SparseMatrix\n\ny: Bool[]\n\nreturn: Float", "**Computes classification accuracy on the given data.**\n\n```method : public : Score(X:Float[,], y:Float[,]) ~ Float```\n\n\n\nX: Float[,]\n\ny: Float[,]\n\nreturn: Float"]
+				},
+				"SetSolver": {
+					"descriptions": ["**Chooses the solver for fits on a SparseMatrix (default LBFGS). LBFGS is what scikit-learn's default LogisticRegression uses: it converges to the minimum of the penalised loss in tens of iterations, so learning_rate is unused and iterations is only a ceiling. GRADIENT_DESCENT is the loop of the dense Fit, on the sparse rows. Fits on a dense matrix always use gradient descent.**\n\n```method : public : SetSolver(solver:LogisticRegression-&gt;Solver) ~ Nil```\n\n\n\nsolver: LogisticRegression-&gt;Solver\n\nreturn: Nil"]
+				},
+				"SetTolerance": {
+					"descriptions": ["**Sets how small the largest entry of the gradient must get for LBFGS to stop (default 0.000001).**\n\n```method : public : SetTolerance(tolerance:Float) ~ Bool```\n\n\n\ntolerance: Float\n\nreturn: Bool"]
 				},
 				"Store": {
 					"descriptions": ["**Saves the fitted model (weights, bias, hyperparameters and final loss) to a file.**\n\n```method : public : Store(filename:String) ~ Bool```\n\n\n\nfilename: String\n\nreturn: Bool"]
@@ -19792,6 +19827,98 @@
 				}
 			}
 		},
+		"System.ML.SparseMatrix": {
+			"description": "A sparse matrix in compressed sparse row (CSR) form, held in native memory: 64-bit row pointers, 32-bit column indices, float64 values. Within a row the columns are sorted and unique, and no zero is stored. Bag-of-words and TF-IDF matrices are 99% zeros, and the products here cost the nonzeros, not rows x columns.\n\nThe matrix lives in the native library, not in the Objeck heap, and the VM has no finalizers: call Close() when done with one (safe to call twice; IsOpen() says whether it is alive). Every method that makes a matrix returns a new one, which must be closed as well. An unclosed matrix is freed when the library unloads.\n\nDense matrices are Objeck's Float[,]. Nothing here ends the program on bad input: a method answers Nil (or false, or -1) for a closed matrix, a Nil argument, a negative size or a shape that does not fit, and GetLastError() says why.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the native memory. The matrix is not usable afterwards; every method answers as for an invalid one.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Cols": {
+					"descriptions": ["**Number of columns.**\n\n```method : public : Cols() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ColumnSums": {
+					"descriptions": ["**The sum of each column.**\n\n```method : public : ColumnSums() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"Copy": {
+					"descriptions": ["**A copy.**\n\n```method : public : Copy() ~ SparseMatrix```\n\n\n\nreturn: SparseMatrix"]
+				},
+				"FromCsr": {
+					"descriptions": ["**Builds a matrix from CSR arrays: row i holds the entries indptr[i] to indptr[i + 1] - 1 of indices and values. The columns of a row may come in any order and repeat (repeats are added).**\n\n```function : FromCsr(rows:Int, cols:Int, indptr:Int[], indices:Int[], values:Float[]) ~ SparseMatrix```\n\n\n\nrows: Int\n\ncols: Int\n\nindptr: Int[]\n\nindices: Int[]\n\nvalues: Float[]\n\nreturn: SparseMatrix"]
+				},
+				"FromDense": {
+					"descriptions": ["**Builds a matrix from a dense one, keeping the nonzero entries.**\n\n```function : FromDense(dense:Float[,]) ~ SparseMatrix```\n\n\n\ndense: Float[,]\n\nreturn: SparseMatrix"]
+				},
+				"FromRows": {
+					"descriptions": ["**Builds a matrix from one dictionary per row, column -> value.**\n\n```function : FromRows(rows:Hash[]&lt;IntRef,FloatRef&gt;, cols:Int) ~ SparseMatrix```\n\n\n\nrows: Hash[]&lt;IntRef,FloatRef&gt;\n\ncols: Int\n\nreturn: SparseMatrix"]
+				},
+				"FromTriplets": {
+					"descriptions": ["**Builds a matrix from (row, column, value) triplets. Entries at the same position are added, and a sum of zero is not stored.**\n\n```function : FromTriplets(rows:Int, cols:Int, r:Int[], c:Int[], v:Float[]) ~ SparseMatrix```\n\n\n\nrows: Int\n\ncols: Int\n\nr: Int[]\n\nc: Int[]\n\nv: Float[]\n\nreturn: SparseMatrix"]
+				},
+				"GetLastError": {
+					"descriptions": ["**Why the last call that answered Nil, 0 or false was refused.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRowIndices": {
+					"descriptions": ["**The columns of the stored entries of one row, ascending.**\n\n```method : public : GetRowIndices(row:Int) ~ Int[]```\n\n\n\nrow: Int\n\nreturn: Int[]"]
+				},
+				"GetRowValues": {
+					"descriptions": ["**The stored values of one row, in column order.**\n\n```method : public : GetRowValues(row:Int) ~ Float[]```\n\n\n\nrow: Int\n\nreturn: Float[]"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Is the matrix alive: created and not yet closed?**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"LiveCount": {
+					"descriptions": ["**The number of sparse matrices not yet closed, in the whole process. A test can compare it before and after a piece of code to find a matrix that was not closed.**\n\n```function : LiveCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Multiply": {
+					"descriptions": ["**This matrix times a dense one, S B. Multi-threaded.**\n\n```method : public : Multiply(b:Float[,]) ~ Float[,]```\n\n\n\nb: Float[,]\n\nreturn: Float[,]"]
+				},
+				"MultiplyLeft": {
+					"descriptions": ["**A dense matrix times this one, A S. Multi-threaded.**\n\n```method : public : MultiplyLeft(a:Float[,]) ~ Float[,]```\n\n\n\na: Float[,]\n\nreturn: Float[,]"]
+				},
+				"MultiplyVector": {
+					"descriptions": ["**This matrix times a vector, S v.**\n\n```method : public : MultiplyVector(v:Float[]) ~ Float[]```\n\n\n\nv: Float[]\n\nreturn: Float[]"]
+				},
+				"NonZeros": {
+					"descriptions": ["**Number of stored (nonzero) entries.**\n\n```method : public : NonZeros() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"NormalizeRows": {
+					"descriptions": ["**Every row scaled to unit L2 length; an all-zero row stays zero.**\n\n```method : public : NormalizeRows() ~ SparseMatrix```\n\n\n\nreturn: SparseMatrix"]
+				},
+				"RowSums": {
+					"descriptions": ["**The sum of each row.**\n\n```method : public : RowSums() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"Rows": {
+					"descriptions": ["**Number of rows.**\n\n```method : public : Rows() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ScaleColumns": {
+					"descriptions": ["**Column j multiplied by factors[j] (the IDF weighting of a count matrix).**\n\n```method : public : ScaleColumns(factors:Float[]) ~ SparseMatrix```\n\n\n\nfactors: Float[]\n\nreturn: SparseMatrix"]
+				},
+				"ScaleRows": {
+					"descriptions": ["**Row i multiplied by factors[i].**\n\n```method : public : ScaleRows(factors:Float[]) ~ SparseMatrix```\n\n\n\nfactors: Float[]\n\nreturn: SparseMatrix"]
+				},
+				"Slice": {
+					"descriptions": ["**The given rows, in the given order (a row may be listed more than once): a minibatch, a train / test split.**\n\n```method : public : Slice(rows:Int[]) ~ SparseMatrix```\n\n\n\nrows: Int[]\n\nreturn: SparseMatrix"]
+				},
+				"SliceRange": {
+					"descriptions": ["**Rows start to start + count - 1.**\n\n```method : public : SliceRange(start:Int, count:Int) ~ SparseMatrix```\n\n\n\nstart: Int\n\ncount: Int\n\nreturn: SparseMatrix"]
+				},
+				"SolveLogistic": {
+					"descriptions": ["**Fits a logistic regression on the rows of this matrix. Minimises the mean cross-entropy plus 0.5 * l2 * |w|^2 (the bias is not penalised), the objective LogisticRegression's gradient descent minimises. Used by LogisticRegression->Fit; the result is [bias, loss, objective, largest gradient entry, iterations, converged (1 or 0), w0, w1, ...].**\n\n```method : public : SolveLogistic(y:Float[], l2:Float, solver:Int, iterations:Int, rate:Float, tol:Float) ~ Float[]```\n\n\n\ny: Float[]\n\nl2: Float\n\nsolver: Int\n\niterations: Int\n\nrate: Float\n\ntol: Float\n\nreturn: Float[]"]
+				},
+				"ToDense": {
+					"descriptions": ["**The dense matrix (for tests and small matrices): refused above 268 million values.**\n\n```method : public : ToDense() ~ Float[,]```\n\n\n\nreturn: Float[,]"]
+				},
+				"Transpose": {
+					"descriptions": ["**The transpose, columns x rows.**\n\n```method : public : Transpose() ~ SparseMatrix```\n\n\n\nreturn: SparseMatrix"]
+				},
+				"TransposeMultiply": {
+					"descriptions": ["**The transpose of this matrix times a dense one, S' B: the gradient of a layer fed by this matrix. Multi-threaded.**\n\n```method : public : TransposeMultiply(b:Float[,]) ~ Float[,]```\n\n\n\nb: Float[,]\n\nreturn: Float[,]"]
+				},
+				"TransposeMultiplyVector": {
+					"descriptions": ["**The transpose of this matrix times a vector, S' v.**\n\n```method : public : TransposeMultiplyVector(v:Float[]) ~ Float[]```\n\n\n\nv: Float[]\n\nreturn: Float[]"]
+				}
+			}
+		},
 		"System.ML.SweepResult": {
 			"description": "A sensitivity sweep's table: per setting, its name and value, the confusion counts, and the AUC of the scores at that setting (-1.0 when undefined).",
 			"functions": {
@@ -20303,8 +20430,14 @@
 		"System.ML.Cnn.CnnModel": {
 			"description": "A convolutional network for binary classification: a stack of layers, in NCHW float32, ending in one logit per image, trained with binary cross-entropy on logits and the Adam or SGD optimizer. Build it with the Add methods, then Compile.\n\nLayers: Conv (stride, VALID or SAME padding, bias; im2col and a matrix multiply), MaxPool, ReLU, Flatten, Dense and Dropout (inverted: the survivors are scaled by 1 / (1 - rate) in training, and evaluation is the identity). The last layer must give one value per image, so a model ends in AddDense(1). Predict returns sigmoid of that logit, the probability of class 1.\n\nImages are Float[] of whole images laid end to end, each channels x height x width (planes, not interleaved) with values in 0 .. 1; labels are 0.0 or 1.0. Nothing here ends the program on bad input: a method answers false, -1.0 or Nil (or 0 for a count), and GetError() says why.\n\nA model holds native memory, so call Close() when done with it (it is safe to call twice, and IsOpen() says whether the model is still alive). Not thread-safe: one thread at a time per model; the layers use the process-wide pool of CnnRuntime, whose thread count also decides whether a run repeats bit for bit.",
 			"functions": {
+				"AddBatchNorm": {
+					"descriptions": ["**Adds batch normalization over the channels (PyTorch BatchNorm2d, Keras BatchNormalization): in training each channel is normalized with the batch mean and variance, in evaluation with running estimates, then scaled and shifted by learned gamma and beta (2 x channels parameters; the running estimates are state, not parameters, and are not part of the weights). CPU only: a model on a GPU device refuses it. Epsilon 0.001 and momentum 0.1.**\n\n```method : public : AddBatchNorm() ~ Bool```\n\n\n\nreturn: Bool", "**Adds batch normalization with chosen constants.**\n\n```method : public : AddBatchNorm(epsilon:Float, momentum:Float) ~ Bool```\n\n\n\nepsilon: Float\n\nmomentum: Float\n\nreturn: Bool"]
+				},
 				"AddConv": {
 					"descriptions": ["**Adds a 2D convolution (cross-correlation) with a square kernel and a bias per filter.**\n\n```method : public : AddConv(filters:Int, kernel:Int, stride:Int, padding:Padding) ~ Bool```\n\n\n\nfilters: Int\n\nkernel: Int\n\nstride: Int\n\npadding: Padding\n\nreturn: Bool", "**Adds a convolution with stride 1 and no padding.**\n\n```method : public : AddConv(filters:Int, kernel:Int) ~ Bool```\n\n\n\nfilters: Int\n\nkernel: Int\n\nreturn: Bool"]
+				},
+				"AddDataset": {
+					"descriptions": ["**Makes a resident dataset (see LoadDataset) from arrays already in memory.**\n\n```method : public : AddDataset(pixels:Byte[], labels:Byte[]) ~ Int```\n\n\n\npixels: Byte[]\n\nlabels: Byte[]\n\nreturn: Int"]
 				},
 				"AddDense": {
 					"descriptions": ["**Adds a fully connected layer. Any input shape is read as one flat vector per image.**\n\n```method : public : AddDense(units:Int) ~ Bool```\n\n\n\nunits: Int\n\nreturn: Bool"]
@@ -20314,6 +20447,9 @@
 				},
 				"AddFlatten": {
 					"descriptions": ["**Adds a flatten layer: channels x height x width become one vector per image.**\n\n```method : public : AddFlatten() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"AddGlobalAvgPool": {
+					"descriptions": ["**Adds global average pooling: each channel's plane becomes its mean, so channels x height x width become channels values per image. CPU only.**\n\n```method : public : AddGlobalAvgPool() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"AddMaxPool": {
 					"descriptions": ["**Adds max pooling over size x size windows that step by the window size.**\n\n```method : public : AddMaxPool(size:Int) ~ Bool```\n\n\n\nsize: Int\n\nreturn: Bool", "**Adds max pooling.**\n\n```method : public : AddMaxPool(size:Int, stride:Int) ~ Bool```\n\n\n\nsize: Int\n\nstride: Int\n\nreturn: Bool"]
@@ -20338,6 +20474,9 @@
 				},
 				"EvaluateBatch": {
 					"descriptions": ["**The mean loss of a batch in evaluation mode, without changing the model.**\n\n```method : public : EvaluateBatch(images:Float[], labels:Float[]) ~ Float```\n\n\n\nimages: Float[]\n\nlabels: Float[]\n\nreturn: Float"]
+				},
+				"EvaluateIndexed": {
+					"descriptions": ["**Loss of the images of a resident dataset in evaluation mode, like EvaluateBatch; GetCorrect then counts the right ones.**\n\n```method : public : EvaluateIndexed(dataset:Int, indices:Int[]) ~ Float```\n\n\n\ndataset: Int\n\nindices: Int[]\n\nreturn: Float"]
 				},
 				"EvaluateStaged": {
 					"descriptions": ["**EvaluateBatch on the staged images.**\n\n```method : public : EvaluateStaged(labels:Float[]) ~ Float```\n\n\n\nlabels: Float[]\n\nreturn: Float"]
@@ -20402,6 +20541,9 @@
 				"Load": {
 					"descriptions": ["**Reads weights back into this model, which must be compiled and have the same architecture and scalar type as the one that wrote the file. A file from another architecture, a truncated file or a file that is not a weights file is refused and leaves the model unchanged.**\n\n```method : public : Load(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
+				"LoadDataset": {
+					"descriptions": ["**Reads a dataset from two raw files into memory the model keeps: on the GPU for a model moved there with SetDevice (so a batch costs a few integers of traffic, not its images), else in host memory. The pixel file holds count images one after another, each channels x height x width unsigned bytes (planar, 0 to 255, scaled by 1/255 when a batch is taken), and the label file holds count bytes, 0 or 1. Move the model to its device BEFORE loading, and release the datasets before moving it again. The file is read in 64 MB pieces, so a dataset larger than the Objeck heap is fine; the GPU needs count x channels x height x width bytes free.**\n\n```method : public : LoadDataset(pixel_path:String, label_path:String, count:Int) ~ Int```\n\n\n\npixel_path: String\n\nlabel_path: String\n\ncount: Int\n\nreturn: Int"]
+				},
 				"New": {
 					"descriptions": ["**Creates an empty float32 model.**\n\n```New(channels:Int, height:Int, width:Int, seed:Int)```\n\n\n\nchannels: Int\n\nheight: Int\n\nwidth: Int\n\nseed: Int"]
 				},
@@ -20414,8 +20556,14 @@
 				"PredictLogits": {
 					"descriptions": ["**The raw logit for each image of a batch.**\n\n```method : public : PredictLogits(images:Float[]) ~ Float[]```\n\n\n\nimages: Float[]\n\nreturn: Float[]"]
 				},
+				"PredictLogitsIndexed": {
+					"descriptions": ["**The logits of the images of a resident dataset (positive means class 1), like PredictLogits.**\n\n```method : public : PredictLogitsIndexed(dataset:Int, indices:Int[]) ~ Float[]```\n\n\n\ndataset: Int\n\nindices: Int[]\n\nreturn: Float[]"]
+				},
 				"PredictStaged": {
 					"descriptions": ["**Predicts the staged images.**\n\n```method : public : PredictStaged(count:Int, logits:Bool) ~ Float[]```\n\n\n\ncount: Int\n\nlogits: Bool\n\nreturn: Float[]"]
+				},
+				"ReleaseDataset": {
+					"descriptions": ["**Gives back the memory of a resident dataset.**\n\n```method : public : ReleaseDataset(dataset:Int) ~ Bool```\n\n\n\ndataset: Int\n\nreturn: Bool"]
 				},
 				"ResetDropout": {
 					"descriptions": ["**Restarts the dropout masks, so the next forward pass draws the same masks as the first one did. Gradient checks need this to evaluate one loss twice with one mask.**\n\n```method : public : ResetDropout() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -20444,6 +20592,9 @@
 				"TrainBatch": {
 					"descriptions": ["**One optimizer step on a batch: forward pass in training mode (dropout on), loss, backward pass, update.**\n\n```method : public : TrainBatch(images:Float[], labels:Float[]) ~ Float```\n\n\n\nimages: Float[]\n\nlabels: Float[]\n\nreturn: Float"]
 				},
+				"TrainIndexed": {
+					"descriptions": ["**One training step (forward, loss, backward, optimizer) on the images of a resident dataset named by their positions: the same step as TrainBatch on those images and their labels.**\n\n```method : public : TrainIndexed(dataset:Int, indices:Int[]) ~ Float```\n\n\n\ndataset: Int\n\nindices: Int[]\n\nreturn: Float"]
+				},
 				"TrainStaged": {
 					"descriptions": ["**TrainBatch on the staged images.**\n\n```method : public : TrainStaged(labels:Float[]) ~ Float```\n\n\n\nlabels: Float[]\n\nreturn: Float"]
 				}
@@ -20464,14 +20615,29 @@
 				"GetDevices": {
 					"descriptions": ["**The devices a model can be placed on, as the names SetDevice takes: \"cpu\", then \"cuda:0\", \"cuda:1\" ... with the GPU's name and memory.**\n\n```function : GetDevices() ~ String[]```\n\n\n\nreturn: String[]"]
 				},
+				"GetLevel": {
+					"descriptions": ["**The matrix-product kernel level in use: 0 = SSE2 / NEON, 1 = AVX2 + FMA, 2 = AVX-512.**\n\n```function : GetLevel() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLevelName": {
+					"descriptions": ["**The name of the kernel level in use.**\n\n```function : GetLevelName() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetThreads": {
 					"descriptions": ["**The number of threads the layers use.**\n\n```function : GetThreads() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"HasCuda": {
 					"descriptions": ["**Is there a CUDA device a model can run on?**\n\n```function : HasCuda() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"IsAvx2": {
+					"descriptions": ["**Is a level above 0 (AVX2 + FMA or AVX-512) in use?**\n\n```function : IsAvx2() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"Permutation": {
 					"descriptions": ["**A seeded shuffle of 0 .. n - 1 (Fisher-Yates), the same on every platform.**\n\n```function : Permutation(n:Int, seed:Int) ~ Int[]```\n\n\n\nn: Int\n\nseed: Int\n\nreturn: Int[]"]
+				},
+				"SetAvx2": {
+					"descriptions": ["**Allows (true, the automatic choice) or forbids (false: level 0) the AVX2 and AVX-512 kernels.**\n\n```function : SetAvx2(avx2:Bool) ~ Bool```\n\n\n\navx2: Bool\n\nreturn: Bool"]
+				},
+				"SetLevel": {
+					"descriptions": ["**Chooses the matrix-product kernels of the convolution and dense layers: 0 = SSE2 (NEON on arm64), which every CPU runs, 1 = AVX2 + FMA (about 1.4x faster per training step), 2 = AVX-512. The library picks the highest level the build carries and the CPU and operating system run, at start; AVX-512 is chosen by itself only when the build says it measured faster, otherwise the environment variable OBJECK_ML_AVX512=1 opts in. OBJECK_ML_NOAVX512=1 caps the level at AVX2 and OBJECK_ML_NOAVX2=1 forces level 0 for the whole process. The levels agree to float32 rounding, not bit for bit (FMA rounds once, wider vectors add in another order); within one level a run repeats bit for bit at a fixed thread count. Process-wide; call it between batches, not during one.**\n\n```function : SetLevel(level:Int) ~ Int```\n\n\n\nlevel: Int\n\nreturn: Int"]
 				},
 				"SetThreads": {
 					"descriptions": ["**Sets how many threads the layers use (the batch is spread over them, one sample per task). The setting is process-wide: every model, on every Objeck thread, shares the one pool. The default is the number of hardware threads, at most 8, which differs between machines; a run repeats bit for bit only at a fixed thread count, so set it (to 1 or any fixed number) for a result that must be the same on another machine.**\n\n```function : SetThreads(count:Int) ~ Int```\n\n\n\ncount: Int\n\nreturn: Int"]
@@ -22942,13 +23108,33 @@
 					"descriptions": ["**Whether the vocabulary and specials loaded.**\n\n```method : public : IsLoaded() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Builds a tokenizer from a vocabulary and its merges, with RoBERTa's specials: <s>, </s>, <pad> and <unk>.**\n\n```New(tokens:String[], merges:String[], add_prefix_space:Bool, trim_offsets:Bool)```\n\n\n\ntokens: String[]\n\nmerges: String[]\n\nadd_prefix_space: Bool\n\ntrim_offsets: Bool"]
+					"descriptions": ["**Builds a tokenizer from a vocabulary and its merges, with RoBERTa's specials: <s>, </s>, <pad> and <unk>.**\n\n```New(tokens:String[], merges:String[], add_prefix_space:Bool, trim_offsets:Bool)```\n\n\n\ntokens: String[]\n\nmerges: String[]\n\nadd_prefix_space: Bool\n\ntrim_offsets: Bool", "**Builds a tokenizer from a vocabulary and its merges, with special tokens of the caller's choosing: GPT-2's vocabulary has only <|endoftext|>, which stands for all of them.**\n\n```New(tokens:String[], merges:String[], add_prefix_space:Bool, trim_offsets:Bool, cls:String, sep:String, pad:String, unk:String)```\n\n\n\ntokens: String[]\n\nmerges: String[]\n\nadd_prefix_space: Bool\n\ntrim_offsets: Bool\n\ncls: String\n\nsep: String\n\npad: String\n\nunk: String"]
 				},
 				"SetSpecialTokens": {
 					"descriptions": ["**Sets the special tokens, for a vocabulary that does not use RoBERTa's names.**\n\n```method : public : SetSpecialTokens(cls:String, sep:String, pad:String, unk:String) ~ Bool```\n\n\n\ncls: String\n\nsep: String\n\npad: String\n\nunk: String\n\nreturn: Bool"]
 				},
 				"Tokenize": {
 					"descriptions": ["**The pieces a text becomes, before special tokens are added: byte-level strings, a leading \u0120 for a space.**\n\n```method : public : Tokenize(text:String) ~ String[]```\n\n\n\ntext: String\n\nreturn: String[]"]
+				}
+			}
+		},
+		"System.NLP.CsrMatrix": {
+			"description": "Compressed sparse rows: what TF_IDF->TransformCsr returns. Row i holds the entries indptr[i] to indptr[i + 1] - 1 of indices (columns, ascending) and values. System.ML.SparseMatrix->FromCsr takes the three arrays.",
+			"functions": {
+				"GetCols": {
+					"descriptions": ["**Number of columns (vocabulary size).**\n\n```method : public : GetCols() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetIndices": {
+					"descriptions": ["**The column of each stored entry.**\n\n```method : public : GetIndices() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
+				"GetIndptr": {
+					"descriptions": ["**The row offsets: rows + 1 values, the first 0.**\n\n```method : public : GetIndptr() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
+				"GetRows": {
+					"descriptions": ["**Number of rows (documents).**\n\n```method : public : GetRows() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetValues": {
+					"descriptions": ["**The value of each stored entry.**\n\n```method : public : GetValues() ~ Float[]```\n\n\n\nreturn: Float[]"]
 				}
 			}
 		},
@@ -23074,6 +23260,9 @@
 				"FitTransform": {
 					"descriptions": ["**Fits on a corpus and transforms the same corpus: one row per document.**\n\n```method : public : FitTransform(documents:String[]) ~ Float[,]```\n\n\n\ndocuments: String[]\n\nreturn: Float[,]\n\n```\nX := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2)->FitTransform(texts);\n```"]
 				},
+				"FitTransformCsr": {
+					"descriptions": ["**Fits on a corpus and transforms the same corpus into compressed sparse rows (see TransformCsr).**\n\n```method : public : FitTransformCsr(documents:String[]) ~ CsrMatrix```\n\n\n\ndocuments: String[]\n\nreturn: CsrMatrix\n\n```\nparts := TF_IDF->New(min_n : 1, max_n : 2, min_df : 2)->FitTransformCsr(texts);\nX := SparseMatrix->FromCsr(parts->GetRows(), parts->GetCols(), parts->GetIndptr(), parts->GetIndices(), parts->GetValues());\n```"]
+				},
 				"GetError": {
 					"descriptions": ["**Why the vectorizer is not valid, or why the last Fit or TransformAll failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -23098,20 +23287,29 @@
 				"IsFitted": {
 					"descriptions": ["**Whether the last Fit built a vocabulary.**\n\n```method : public : IsFitted() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"IsNative": {
+					"descriptions": ["**Whether native counting is switched on (it is still skipped when a stemmer or the stopword filter is on).**\n\n```method : public : IsNative() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"IsValid": {
 					"descriptions": ["**Whether the settings given to the constructor make sense: an n-gram range of min_n >= 1 and max_n >= min_n, a min_df of at least 1 and a max_features of at least 0. An invalid vectorizer does not crash and does not fit quietly: Fit returns false, GetError says why, the vocabulary stays empty and Transform gives empty vectors.**\n\n```method : public : IsValid() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor. The last four parameters are optional and default to what this class always did: single words, every word kept.**\n\n```New(smooth_idf:Bool, l2_normalize:Bool, remove_stopwords:Bool, stem:Bool, min_n:Int, max_n:Int, min_df:Int, max_features:Int)```\n\n\n\nsmooth_idf: Bool\n\nl2_normalize: Bool\n\nremove_stopwords: Bool\n\nstem: Bool\n\nmin_n: Int\n\nmax_n: Int\n\nmin_df: Int\n\nmax_features: Int"]
+					"descriptions": ["**Constructor. The last four parameters are optional and default to what this class always did: single words, every word kept.**\n\n```New(smooth_idf:Bool, l2_normalize:Bool, remove_stopwords:Bool, stem:Bool, min_n:Int, max_n:Int, min_df:Int, max_features:Int, sublinear_tf:Bool, sk_tokens:Bool)```\n\n\n\nsmooth_idf: Bool\n\nl2_normalize: Bool\n\nremove_stopwords: Bool\n\nstem: Bool\n\nmin_n: Int\n\nmax_n: Int\n\nmin_df: Int\n\nmax_features: Int\n\nsublinear_tf: Bool\n\nsk_tokens: Bool"]
 				},
 				"SetMaxDenseBytes": {
 					"descriptions": ["**Sets the largest dense matrix TransformAll will build.**\n\n```method : public : SetMaxDenseBytes(bytes:Int) ~ Bool```\n\n\n\nbytes: Int\n\nreturn: Bool"]
+				},
+				"SetNative": {
+					"descriptions": ["**Counts terms in native code (libobjk_ml) instead of Objeck: the same tokens, terms, vocabulary, idf and values, bit for bit, in a fraction of the time. On by default. It is used unless the stemmer or the stopword filter is on (they stay in Objeck) or a document is Nil. SetNative(false) forces the Objeck code; the tests compare the two.**\n\n```method : public : SetNative(on:Bool) ~ Nil```\n\n\n\non: Bool\n\nreturn: Nil"]
 				},
 				"Transform": {
 					"descriptions": ["**Transforms a document into a TF-IDF vector, one entry per vocabulary word; words the fit did not see are ignored**\n\n```method : public : Transform(document:String) ~ Float[]```\n\n\n\ndocument: String\n\nreturn: Float[]\n\n```\nvec := tfidf->Transform(\"the cat chased the dog\");\n\"Vector length: {$vec->Size()}\"->PrintLine();\n```"]
 				},
 				"TransformAll": {
 					"descriptions": ["**Transforms documents into one matrix, a row per document, so no study writes the loop. The matrix is dense: 8 bytes times the vocabulary times the documents (20,000 terms for 40,000 documents is 6.4 GB). Past the limit (SetMaxDenseBytes, 2 GiB by default) this returns Nil rather than exhausting memory; set max_features or min_df, or transform in batches.**\n\n```method : public : TransformAll(documents:String[]) ~ Float[,]```\n\n\n\ndocuments: String[]\n\nreturn: Float[,]"]
+				},
+				"TransformCsr": {
+					"descriptions": ["**Transforms documents into compressed sparse rows, a row per document: the values TransformAll puts in a dense matrix, bit for bit, but only the nonzero ones are stored, so a corpus of any size needs no dense limit (20,000 terms over 40,000 documents is 6.4 GB dense). Hand the result to System.ML.SparseMatrix->FromCsr. (This class cannot return a SparseMatrix itself: that would make every program that links nlp link ml as well.)**\n\n```method : public : TransformCsr(documents:String[]) ~ CsrMatrix```\n\n\n\ndocuments: String[]\n\nreturn: CsrMatrix"]
 				}
 			}
 		},
@@ -23242,6 +23440,9 @@
 				},
 				"SentenceTokenize": {
 					"descriptions": ["**Tokenizes text into sentences. A sentence ends at a run of '.', '!' or '?' (so \"...\" and \"?!\" are one boundary), with any closing quotes or brackets, followed by whitespace or the end of the text. A '.' after a known abbreviation (Dr, Mrs, e.g, U.S, Jan ...) or a single capital initial does not end a sentence, and neither does a '.' inside a number (3.50).**\n\n```function : SentenceTokenize(text:String) ~ String[]```\n\n\n\ntext: String\n\nreturn: String[]\n\n```\nsents := Tokenizer->SentenceTokenize(\"Dr. Smith paid $3.50. Wait... really?! Yes.\");\neach(s in sents) {\n  s->PrintLine();\n};\n```"]
+				},
+				"SimpleWordTokenize": {
+					"descriptions": ["**Tokenizes text the way scikit-learn's default token_pattern does: a word is a run of two or more letters, digits or underscores. There are no joiners, so \"don't\" gives \"don\" and \"state-of-the-art\" gives \"state\", \"of\", \"the\" and \"art\"; a one-character word is dropped. Case is kept.**\n\n```function : SimpleWordTokenize(text:String) ~ String[]```\n\n\n\ntext: String\n\nreturn: String[]"]
 				},
 				"WordNGrams": {
 					"descriptions": ["**Generates word-level n-grams from tokenized text**\n\n```function : WordNGrams(tokens:String[], n:Int) ~ String[]```\n\n\n\ntokens: String[]\n\nn: Int\n\nreturn: String[]\n\n```\nwords := Tokenizer->WordTokenize(\"the quick brown fox\");\nbigrams := Tokenizer->WordNGrams(words, 2);\neach(g in bigrams) {\n  g->PrintLine();\n};\n```"]
@@ -24810,7 +25011,7 @@
 					"descriptions": ["**Sets up an empty estimator. Fewer than 2 retained samples becomes 2.**\n\n```method : private : Init(retained:Int) ~ Nil```\n\n\n\nretained: Int\n\nreturn: Nil"]
 				},
 				"JoulesBetween": {
-					"descriptions": ["**Estimated energy between two times, from the retained samples with the end points interpolated. Past the last sample the last reading is held, which is what lets a call that has just returned be priced before the next sample arrives.**\n\n```method : public : JoulesBetween(t_from:Float, t_to:Float) ~ Float```\n\n\n\nt_from: Float\n\nt_to: Float\n\nreturn: Float"]
+					"descriptions": ["**Estimated energy between two times, from the retained samples with the end points interpolated. Past the last sample the last reading is held, which is what lets a call that has just returned be priced before the next sample arrives. Where samples share a time the power stepped: an interval that starts there starts at the last of them, and one that ends there ends at the first.**\n\n```method : public : JoulesBetween(t_from:Float, t_to:Float) ~ Float```\n\n\n\nt_from: Float\n\nt_to: Float\n\nreturn: Float"]
 				},
 				"New": {
 					"descriptions": ["**Constructor that retains 4096 samples**\n\n```New()```\n\n", "**Constructor**\n\n```New(retained:Int)```\n\n\n\nretained: Int"]
@@ -26201,6 +26402,12 @@
 				"GetIssuer": {
 					"descriptions": ["**Gets the socket's X.509 certificate issuer name**\n\n```method : public : GetIssuer() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetPingTimeout": {
+					"descriptions": ["**Gets how long PingSocket() waits for the Pong**\n\n```method : public : GetPingTimeout() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetReceiveTimeout": {
+					"descriptions": ["**Gets the receive timeout of the connection**\n\n```method : public : GetReceiveTimeout() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetStatusCode": {
 					"descriptions": ["**Gets the last status code**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int"]
 				},
@@ -26224,6 +26431,12 @@
 				},
 				"RemoveHeader": {
 					"descriptions": ["**Removes a HTTPS request header**\n\n```method : public : RemoveHeader(name:String) ~ Nil```\n\n\n\nname: String\n\nreturn: Nil"]
+				},
+				"SetPingTimeout": {
+					"descriptions": ["**Sets how long PingSocket() waits for the Pong, in all**\n\n```method : public : SetPingTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
+				},
+				"SetReceiveTimeout": {
+					"descriptions": ["**Sets the receive timeout of the connection: how long a read waits for the peer, starting again with every byte**\n\n```method : public : SetReceiveTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
 				},
 				"WriteSocket": {
 					"descriptions": ["**Writes binary output to the web socket**\n\n```method : public : WriteSocket(data:Byte[], fragment:Bool) ~ Bool```\n\n\n\ndata: Byte[]\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  payload := Byte->New[4];\n  payload[0] := 0xDE; payload[1] := 0xAD; payload[2] := 0xBE; payload[3] := 0xEF;\n  client->WriteSocket(payload);\n  echo := client->ReadSocketBinary();\n  echo->ToHexString()->PrintLine();  # deadbeef\n  client->CloseSocket();\n};\n```", "**Writes text to the web socket**\n\n```method : public : WriteSocket(message:String, fragment:Bool) ~ Bool```\n\n\n\nmessage: String\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  client->WriteSocket(\"ping\");\n  reply := client->ReadSocketText();\n  reply->PrintLine();   # ping\n  client->CloseSocket();\n};\n```"]
@@ -26315,6 +26528,12 @@
 				"GetIssuer": {
 					"descriptions": ["**Gets the socket's X.509 certificate issuer name**\n\n```method : public : GetIssuer() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetPingTimeout": {
+					"descriptions": ["**Gets how long PingSocket() waits for the Pong**\n\n```method : public : GetPingTimeout() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetReceiveTimeout": {
+					"descriptions": ["**Gets the receive timeout of the connection**\n\n```method : public : GetReceiveTimeout() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetStatusCode": {
 					"descriptions": ["**Gets the last status code**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nws->Connect();\nws->GetStatusCode()->PrintLine();  # 101\n```"]
 				},
@@ -26338,6 +26557,12 @@
 				},
 				"RemoveHeader": {
 					"descriptions": ["**Removes a HTTPS request header**\n\n```method : public : RemoveHeader(name:String) ~ Nil```\n\n\n\nname: String\n\nreturn: Nil"]
+				},
+				"SetPingTimeout": {
+					"descriptions": ["**Sets how long PingSocket() waits for the Pong, in all**\n\n```method : public : SetPingTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
+				},
+				"SetReceiveTimeout": {
+					"descriptions": ["**Sets the receive timeout of the connection: how long a read waits for the peer, starting again with every byte**\n\n```method : public : SetReceiveTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
 				},
 				"WriteSocket": {
 					"descriptions": ["**Writes binary output to the web socket**\n\n```method : public : WriteSocket(data:Byte[], fragment:Bool) ~ Bool```\n\n\n\ndata: Byte[]\n\nfragment: Bool\n\nreturn: Bool\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  ws->WriteSocket(\"ping\"->ToByteArray(), false);\n  ws->CloseSocket();\n};\n```", "**Writes text to the web socket**\n\n```method : public : WriteSocket(message:String, fragment:Bool) ~ Bool```\n\n\n\nmessage: String\n\nfragment: Bool\n\nreturn: Bool\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  ws->WriteSocket(\"Hello, WebSocket!\");\n  ws->ReadSocketText()->PrintLine();\n  ws->CloseSocket();\n};\n```"]
@@ -30268,6 +30493,12 @@
 				"file": "ml_core.obl"
 			}
 		],
+		"DenseKernels": [
+			{
+				"bundle": "System.ML",
+				"file": "ml_core.obl"
+			}
+		],
 		"DenseNetwork": [
 			{
 				"bundle": "System.ML",
@@ -30545,6 +30776,12 @@
 			}
 		],
 		"SensitivitySweep": [
+			{
+				"bundle": "System.ML",
+				"file": "ml_core.obl"
+			}
+		],
+		"SparseMatrix": [
 			{
 				"bundle": "System.ML",
 				"file": "ml_core.obl"
@@ -31121,6 +31358,12 @@
 			}
 		],
 		"BpeTokenizer": [
+			{
+				"bundle": "System.NLP",
+				"file": "nlp.obl"
+			}
+		],
+		"CsrMatrix": [
 			{
 				"bundle": "System.NLP",
 				"file": "nlp.obl"
@@ -33716,6 +33959,17 @@
 				{ "name": "SGD", "value": "1", "description": "Plain minibatch stochastic gradient descent." }
 			]
 		},
+		"System.ML.LogisticRegression#Solver": {
+			"name": "Solver",
+			"bundle": "System.ML",
+			"class": "System.ML.LogisticRegression",
+			"kind": "enum",
+			"description": "The solvers Fit uses on a SparseMatrix.",
+			"items": [
+				{ "name": "LBFGS", "value": "0", "description": "" },
+				{ "name": "GRADIENT_DESCENT", "value": "1", "description": "" }
+			]
+		},
 		"System.ML.SvmKernel": {
 			"name": "SvmKernel",
 			"bundle": "System.ML",
@@ -33990,6 +34244,32 @@
 				{ "name": "CONNECT_TIMEOUT", "value": "1", "description": "" },
 				{ "name": "READ_TIMEOUT", "value": "2", "description": "" },
 				{ "name": "DEADLINE_EXCEEDED", "value": "3", "description": "" }
+			]
+		},
+		"Web.HTTP.SecureWebSocket#PingLimits": {
+			"name": "PingLimits",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.SecureWebSocket",
+			"kind": "consts",
+			"description": "Limits of PingSocket(). RECV_MS is the receive timeout every TCP connection starts with, which PingSocket puts back. DEFAULT_MS is how long it waits for the Pong that echoes its Ping, as a read on an HTTP connection waits for its peer. MAX_FRAMES and MAX_BYTES bound what it keeps of the messages that arrive meanwhile: more than that and it fails the connection (status 1009) instead of growing.",
+			"items": [
+				{ "name": "DEFAULT_MS", "value": "30000", "description": "" },
+				{ "name": "RECV_MS", "value": "30000", "description": "" },
+				{ "name": "MAX_FRAMES", "value": "256", "description": "" },
+				{ "name": "MAX_BYTES", "value": "8388608", "description": "" }
+			]
+		},
+		"Web.HTTP.WebSocket#PingLimits": {
+			"name": "PingLimits",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.WebSocket",
+			"kind": "consts",
+			"description": "Limits of PingSocket(). RECV_MS is the receive timeout every TCP connection starts with, which PingSocket puts back. DEFAULT_MS is how long it waits for the Pong that echoes its Ping, as a read on an HTTP connection waits for its peer. MAX_FRAMES and MAX_BYTES bound what it keeps of the messages that arrive meanwhile: more than that and it fails the connection (status 1009) instead of growing.",
+			"items": [
+				{ "name": "DEFAULT_MS", "value": "30000", "description": "" },
+				{ "name": "RECV_MS", "value": "30000", "description": "" },
+				{ "name": "MAX_FRAMES", "value": "256", "description": "" },
+				{ "name": "MAX_BYTES", "value": "8388608", "description": "" }
 			]
 		},
 		"Web.HTTP.Server.Response#Compression": {

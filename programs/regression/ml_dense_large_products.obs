@@ -1,0 +1,56 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+DenseNetwork with matrix products big enough (rows x inner x columns >= 1,000,000) to take the
+native multiply path. The trained network's output sum must agree with the value the plain loops
+gave (to 1e-6: the two sum in a different order) and the network must still learn the classes.
+~#
+use System.ML;
+
+class MlDenseLargeProducts {
+	function : Main(args : String[]) ~ Nil {
+		rows := 100;
+		cols := 200;
+		R := Random->New(5);
+		X := Float->New[rows, cols];
+		Y := Float->New[rows, 1];
+		each(i : rows) {
+			each(j : cols) {
+				X[i, j] := R->NextReal() - 0.5;
+			};
+			cls := (i % 2 = 0) ? 1.0 : 0.0;
+			X[i, 3] += cls * 1.5;
+			X[i, 17] -= cls * 1.5;
+			Y[i, 0] := cls;
+		};
+
+		net := DenseNetwork->New([cols, 64, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 11);
+		net->SetBatchSize(100);
+		net->Fit(X, Y, 40);
+		P := net->Predict(X);
+		correct := 0;
+		total := 0.0;
+		each(i : rows) {
+			total += P[i, 0];
+			if((P[i, 0] >= 0.5) = (Y[i, 0] > 0.5)) {
+				correct += 1;
+			};
+		};
+		"correct={$correct} total={$total} nano={$(total * 1000000000.0)->Round()}"->PrintLine();
+
+		failures := 0;
+		if(correct < 98) {
+			"FAIL: learned only {$correct} of {$rows}"->PrintLine();
+			failures += 1;
+		};
+		if(Float->Abs(total - 50.489768885) > 0.000001) {
+			"FAIL: output sum {$total} differs from the loop result"->PrintLine();
+			failures += 1;
+		};
+		if(failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

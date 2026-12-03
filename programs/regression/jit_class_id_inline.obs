@@ -1,0 +1,183 @@
+#~
+# GetClassID() is the LOAD_CLS_INST_ID instruction. The AMD64 JIT inlines it (two
+# loads and a nil test, no trap call), the interpreter and the ARM64 JIT call the
+# trap. Both must answer the same thing:
+#
+#   * the receiver's own class id, for an object of any class: user classes, a
+#     subclass (the object's class, not the declaring class), generic classes,
+#     library classes (String, IntRef, Vector, Hash), a lambda's closure class;
+#   * -1 for a Nil receiver. `a->GetClassID()` on a Nil reference does not fail:
+#     the call reaches the method with a Nil self, which answered -1 before the
+#     inline form and must still.
+#
+# The first call of each probe runs before the method is compiled and its answer is
+# recorded; the hot loop then compares every later call (compiled code) against it,
+# with garbage allocated between calls so minor collections move the young objects
+# and promote the kept ones to the old generation, and the id read after the
+# collections must be unchanged. Hash<String,..> and Map<String,..> call
+# GetClassID in their hot paths (Hash probe, String.Compare), so a lookup that
+# misses its key would show a wrong id there too. Exits 1 on any mismatch.
+~#
+use Collection;
+
+class Alpha { @a : Int; New() { @a := 1; } }
+class Beta { @b : Float; @c : Alpha; New() { @b := 2.0; @c := Alpha->New(); } }
+class Gamma from Alpha { @g : Int; New() { Parent(); @g := 3; } }
+class Delta from Gamma { New() { Parent(); } }
+class Empty { New() {} }
+class Box<T> { @v : T; New(v : T) { @v := v; } method : public : Get() ~ T { return @v; } }
+
+class Probe {
+  function : Cls(o : Base) ~ Int {
+    return o->GetClassID();
+  }
+
+  function : Twice(o : Base) ~ Int {
+    # two calls in one expression: both operands of the add are inline results
+    return o->GetClassID() + o->GetClassID();
+  }
+
+  function : Same(a : Base, b : Base) ~ Bool {
+    return a->GetClassID() = b->GetClassID();
+  }
+}
+
+class Main {
+  @fails : static : Int;
+
+  function : Check(ok : Bool, what : String) ~ Nil {
+    if(<>ok) {
+      "FAIL: "->Print();
+      what->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    objs := Base->New[8];
+    objs[0] := Alpha->New();
+    objs[1] := Beta->New();
+    objs[2] := Gamma->New();
+    objs[3] := Delta->New();
+    objs[4] := Empty->New();
+    objs[5] := String->New("text");
+    objs[6] := IntRef->New(5);
+    objs[7] := FloatRef->New(1.5);
+
+    # the first answers, from cold code
+    first := Int->New[8];
+    each(i : objs) {
+      first[i] := Probe->Cls(objs[i]);
+    };
+
+    # distinct classes have distinct ids; ids are not negative for an instance
+    each(i : objs) {
+      Check(first[i] >= 0, "id of object {$i} is not negative");
+      each(j : objs) {
+        if(i <> j) {
+          Check(first[i] <> first[j], "objects {$i} and {$j} share an id");
+        };
+      };
+    };
+    Check(Probe->Same(objs[2], Gamma->New()), "two Gammas");
+    Check(<>Probe->Same(objs[2], objs[3]), "Gamma and Delta");
+
+    # generic classes and library collections, called on the typed reference
+    b1 := Box->New(IntRef->New(1))<IntRef>;
+    b2 := Box->New("x")<String>;
+    v1 := Vector->New()<IntRef>;
+    b1id := b1->GetClassID();
+    b2id := b2->GetClassID();
+    v1id := v1->GetClassID();
+    Check(b1id >= 0 & b2id >= 0 & v1id >= 0, "generic ids not negative");
+    Check(v1id <> first[0] & b1id <> first[0], "generic ids differ from Alpha");
+
+    # nil
+    n : Base;
+    Check(Probe->Cls(n) = -1, "nil, cold");
+    Check(Probe->Twice(n) = -2, "nil twice, cold");
+    Check(Probe->Same(n, n), "nil same as nil");
+    Check(<>Probe->Same(n, objs[0]), "nil differs from Alpha");
+
+    # a lambda's closure class
+    k := 7;
+    f : FuncRef<IntRef> := \() => IntRef->New(k);
+    fid := f->GetClassID();
+
+    # hot loop: compiled code against the cold answers, garbage between, objects kept
+    # in a vector that survives the collections
+    keep := Vector->New()<Base>;
+    garbage : Base;
+    for(r := 0; r < 300000; r += 1;) {
+      i := r % 8;
+      if(Probe->Cls(objs[i]) <> first[i]) {
+        Check(false, "hot id of object {$i} at round {$r}");
+        r := 300000;
+      };
+      if(Probe->Twice(objs[i]) <> 2 * first[i]) {
+        Check(false, "hot Twice of object {$i} at round {$r}");
+        r := 300000;
+      };
+      if(objs[i]->GetClassID() <> first[i]) {
+        Check(false, "hot direct id of object {$i} at round {$r}");
+        r := 300000;
+      };
+      if(Probe->Cls(n) <> -1) {
+        Check(false, "hot nil at round {$r}");
+        r := 300000;
+      };
+      if(b1->GetClassID() <> b1id | b2->GetClassID() <> b2id | v1->GetClassID() <> v1id) {
+        Check(false, "hot generic ids at round {$r}");
+        r := 300000;
+      };
+      # young garbage; every 1000th survives into a vector so objects get promoted
+      garbage := Delta->New();
+      if(r % 1000 = 0) {
+        keep->AddBack(garbage);
+      };
+      if(Probe->Cls(garbage) <> first[3]) {
+        Check(false, "hot id of fresh Delta at round {$r}");
+        r := 300000;
+      };
+    };
+
+    # the kept objects, now moved or promoted, still answer their class
+    each(i : keep) {
+      Check(keep->Get(i)->GetClassID() = first[3], "kept Delta {$i} after collections");
+    };
+    Check(b1->GetClassID() = b1id & v1->GetClassID() = v1id, "generic ids after collections");
+    each(i : objs) {
+      Check(objs[i]->GetClassID() = first[i], "object {$i} after collections");
+    };
+    Check(f->GetClassID() = fid, "closure class after collections");
+
+    # string-keyed collections: GetClassID runs inside Hash probe and String.Compare
+    h := Hash->New()<String, IntRef>;
+    m := Map->New()<String, IntRef>;
+    for(i := 0; i < 2000; i += 1;) {
+      key := i->ToString();
+      h->Insert(key, IntRef->New(i));
+      m->Insert(key, IntRef->New(i));
+    };
+    ok := true;
+    for(r := 0; r < 20; r += 1;) {
+      for(i := 0; i < 2000; i += 1;) {
+        key := i->ToString();
+        hv := h->Find(key);
+        mv := m->Find(key);
+        if(hv = Nil | mv = Nil | hv->Get() <> i | mv->Get() <> i) {
+          ok := false;
+        };
+      };
+    };
+    Check(ok, "Hash and Map lookups by String key");
+    Check(h->Find("not there") = Nil, "Hash miss");
+    Check(m->Find("not there") = Nil, "Map miss");
+
+    if(@fails <> 0) {
+      "FAILED: {$@fails}"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "OK"->PrintLine();
+  }
+}

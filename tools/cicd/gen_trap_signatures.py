@@ -131,8 +131,19 @@ def enum_values(path, enum):
     return out
 
 
+def table_ids(path):
+    """name -> wire id of every trap in the trap table: the first is -4000, each entry is one more."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = re.sub(r"//[^\n]*", "", f.read())
+    out, value = {}, -4000
+    for m in re.finditer(r"^\s*OBJK_TRAP(?:_FIRST)?\(\s*(\w+)\s*,", text, flags=re.M):
+        out[m.group(1)] = value
+        value += 1
+    return out
+
+
 def trap_ids():
-    ids = enum_values(os.path.join(TREE, "core", "shared", "traps.h"), "Traps")
+    ids = table_ids(os.path.join(TREE, "core", "shared", "trap_table.h"))
     instrs = enum_values(os.path.join(TREE, "core", "shared", "instrs.h"), "InstructionType")
     for name in ("SET_SIGNAL", "RAISE_SIGNAL"):
         ids[name] = instrs[name]

@@ -1256,6 +1256,7 @@ namespace Runtime {
     void dec_mem32(long offset, Register dest);
     // a forward jump's rel32 placeholder, patched to land here
     void PatchForwardJump(long patch_index);
+    void EmitLoadClsInstId();
     // A native call site (the calling convention's register-argument entry):
     // the call's values into this frame's outgoing area, then a bound
     // callee's entry, or a cached site's record (the receiver's class or the

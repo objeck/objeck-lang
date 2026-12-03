@@ -1,0 +1,56 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+DenseNetwork on mostly-zero input (a bag-of-words shape). The matrix products skip zero entries,
+which must not change the result: the trained network's output sum is compared with the value
+computed by the unskipped loops, and the network must still learn which of two word groups
+marks the positive class.
+~#
+use System.ML;
+
+class MlDenseSparseInputs {
+	function : Main(args : String[]) ~ Nil {
+		rows := 40;
+		cols := 30;
+		X := Float->New[rows, cols];
+		Y := Float->New[rows, 1];
+		each(i : rows) {
+			# positive rows use words 0-4, negative rows words 5-9, each with one shared word 20
+			base := (i % 2 = 0) ? 0 : 5;
+			X[i, base + (i % 5)] := 1.0;
+			X[i, base + ((i + 2) % 5)] := 0.5;
+			X[i, 20] := 0.25;
+			Y[i, 0] := (i % 2 = 0) ? 1.0 : 0.0;
+		};
+
+		net := DenseNetwork->New([cols, 8, 4, 1], DenseNetwork->Activation->RELU, DenseNetwork->Activation->SIGMOID, 7);
+		net->SetBatchSize(10);
+		net->Fit(X, Y, 60);
+		P := net->Predict(X);
+
+		correct := 0;
+		total := 0.0;
+		each(i : rows) {
+			total += P[i, 0];
+			if((P[i, 0] >= 0.5) = (Y[i, 0] > 0.5)) {
+				correct += 1;
+			};
+		};
+		"correct={$correct} total={$total} nano={$(total * 1000000000.0)->Round()}"->PrintLine();
+
+		failures := 0;
+		if(correct < 38) {
+			"FAIL: learned only {$correct} of {$rows}"->PrintLine();
+			failures += 1;
+		};
+		if(Float->Abs(total - 27.464944226) > 0.00000001) {
+			"FAIL: output sum {$total} differs from the unskipped result"->PrintLine();
+			failures += 1;
+		};
+		if(failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

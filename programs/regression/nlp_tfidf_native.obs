@@ -1,0 +1,213 @@
+# EXTRA_LIBS: ml,nlp,gen_collect,csv
+#~
+TF_IDF counts terms in native code (core/lib/matrix/textvec.h) and in Objeck (SetNative(false)): both must
+give the same vocabulary, the same idf and, bit for bit, the same values, over both tokenizers, n-gram
+ranges, min_df, max_features, sublinear_tf, smooth_idf and l2_normalize, on text with accents, joiners,
+digits, underscores, one-letter words, empty documents and documents with no known word. TransformCsr must
+hold exactly the nonzero entries of the dense matrix.
+~#
+use Collection;
+use System.ML;
+use System.NLP;
+
+class NlpTfidfNative {
+	@failures : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Corpus(seed : Int, docs : Int) ~ String[] {
+		pool := ["the", "The", "cat", "cats", "don't", "state-of-the-art", "3.14", "1,000", "a", "I", "x2", "snake_case", "__init__",
+			"café", "naïve", "مرحبا", "日本語", "COVID-19", "it’s", "U.S.", "e-mail", "dog", "dogs",
+			"ran", "run", "running", "over", "fence", "!", "?!", "...", "--", "$5", "50%", "and", "or", "of", "¡hola!", "—", "b2b"];
+		rand := Random->New(seed);
+		texts := String->New[docs];
+		each(d : docs) {
+			len := rand->NextInt(40);
+			if(d = 3) {
+				len := 0;
+			};
+			text := "";
+			each(i : len) {
+				word := pool[rand->NextInt(pool->Size())];
+				if(i > 0) {
+					text->Append(rand->NextInt(7) = 0 ? "  \t\n" : " ");
+				};
+				text->Append(word);
+			};
+			texts[d] := text;
+		};
+		texts[1] := "";
+		texts[2] := "!!! ??? ... a b c";
+		return texts;
+	}
+
+	function : SameMatrix(a : Float[,], b : Float[,]) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return a = Nil & b = Nil;
+		};
+		ad := a->Size();
+		bd := b->Size();
+		if(ad[0] <> bd[0] | ad[1] <> bd[1]) {
+			return false;
+		};
+		each(i : ad[0]) {
+			each(j : ad[1]) {
+				if(a[i, j] <> b[i, j]) {
+					return false;
+				};
+			};
+		};
+		return true;
+	}
+
+	function : Compare(sk : Bool, max_n : Int, min_df : Int, max_features : Int, sublinear : Bool, smooth : Bool, l2 : Bool, train : String[], test : String[]) ~ Nil {
+		tag := "sk={$sk} n=1..{$max_n} min_df={$min_df} max_features={$max_features} sublinear={$sublinear} smooth={$smooth} l2={$l2}";
+		fast := TF_IDF->New(smooth, l2, false, false, 1, max_n, min_df, max_features, sublinear, sk);
+		slow := TF_IDF->New(smooth, l2, false, false, 1, max_n, min_df, max_features, sublinear, sk);
+		slow->SetNative(false);
+		Check(fast->IsNative() & <>slow->IsNative(), "{$tag}: the switch");
+
+		ok_fast := fast->Fit(train);
+		ok_slow := slow->Fit(train);
+		Check(ok_fast = ok_slow, "{$tag}: Fit agrees on success ({$ok_fast} vs {$ok_slow})");
+		if(<>ok_fast | <>ok_slow) {
+			return;
+		};
+
+		va := fast->GetVocabulary();
+		vb := slow->GetVocabulary();
+		Check(va->Size() = vb->Size(), "{$tag}: vocabulary size {$va->Size()} vs {$vb->Size()}");
+		keys := vb->GetKeys()<String>;
+		same := va->Size() = vb->Size();
+		each(k : keys) {
+			key := keys->Get(k);
+			ia := va->Find(key);
+			if(ia = Nil | ia->Get() <> vb->Find(key)->Get()) {
+				same := false;
+			};
+		};
+		Check(same, "{$tag}: same terms at the same columns");
+
+		ia := fast->GetIdf();
+		ib := slow->GetIdf();
+		idf_same := ia->Size() = ib->Size();
+		if(idf_same) {
+			each(i : ia) {
+				if(ia[i] <> ib[i]) {
+					idf_same := false;
+				};
+			};
+		};
+		Check(idf_same, "{$tag}: idf");
+
+		each(set : 2) {
+			docs := set = 0 ? train : test;
+			a := fast->TransformAll(docs);
+			b := slow->TransformAll(docs);
+			Check(SameMatrix(a, b), "{$tag}: TransformAll bit for bit (set {$set})");
+
+			csr_fast := fast->TransformCsr(docs);
+			csr_slow := slow->TransformCsr(docs);
+			sparse_fast := SparseMatrix->FromCsr(csr_fast->GetRows(), csr_fast->GetCols(), csr_fast->GetIndptr(), csr_fast->GetIndices(), csr_fast->GetValues());
+			sparse_slow := SparseMatrix->FromCsr(csr_slow->GetRows(), csr_slow->GetCols(), csr_slow->GetIndptr(), csr_slow->GetIndices(), csr_slow->GetValues());
+			Check(sparse_fast <> Nil & sparse_slow <> Nil, "{$tag}: CSR builds");
+			if(sparse_fast <> Nil & sparse_slow <> Nil) {
+				Check(SameMatrix(sparse_fast->ToDense(), a), "{$tag}: native CSR equals dense (set {$set})");
+				Check(SameMatrix(sparse_slow->ToDense(), a), "{$tag}: Objeck CSR equals dense (set {$set})");
+				nonzero := 0;
+				dims := a->Size();
+				each(i : dims[0]) {
+					each(j : dims[1]) {
+						if(a[i, j] <> 0.0) {
+							nonzero += 1;
+						};
+					};
+				};
+				Check(sparse_fast->NonZeros() = nonzero & sparse_slow->NonZeros() = nonzero, "{$tag}: CSR holds exactly the nonzeros ({$sparse_fast->NonZeros()}, {$sparse_slow->NonZeros()} vs {$nonzero})");
+				sparse_fast->Close();
+				sparse_slow->Close();
+			};
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		train := Corpus(11, 60);
+		test := Corpus(12, 25);
+		live := SparseMatrix->LiveCount();
+
+		flags := [false, true];
+		each(s : 2) {
+			each(max_n : 3) {
+				each(f : 2) {
+					each(sub : 2) {
+						Compare(flags[s], max_n + 1, f + 1, f * 25, flags[sub], flags[1 - sub], flags[f], train, test);
+					};
+				};
+			};
+		};
+		# min_df high enough to leave nothing: both refuse
+		a := TF_IDF->New(min_df : 1000);
+		b := TF_IDF->New(min_df : 1000);
+		b->SetNative(false);
+		Check(<>a->Fit(train) & <>b->Fit(train) & a->GetError()->Equals(b->GetError()), "an empty vocabulary is refused alike: {$a->GetError()} / {$b->GetError()}");
+
+		# a Nil document falls back to the Objeck code (which counts it as empty)
+		with_nil := String->New[3];
+		with_nil[0] := "the cat sat";
+		with_nil[2] := "the dog ran";
+		n := TF_IDF->New();
+		Check(n->Fit(with_nil) & n->TransformAll(with_nil) = Nil, "a Nil document is refused by TransformAll, as before");
+
+		# the stemmer and the stopword filter still work (they run in Objeck)
+		st := TF_IDF->New(stem : true, remove_stopwords : true);
+		Check(st->Fit(train) & st->TransformAll(test) <> Nil, "stemming and stopwords still fit");
+
+		# a String whose buffer holds text after a NUL: the native counter reads @pos characters (it
+		# once copied @max, past the text) and must agree with the Objeck counter
+		buffer := Char->New[7];  # buffer[3] stays 0: a NUL between the words
+		buffer[0] := 'c'; buffer[1] := 'a'; buffer[2] := 't'; buffer[4] := 'd'; buffer[5] := 'o'; buffer[6] := 'g';
+		nul_docs := String->New[1];
+		nul_docs[0] := String->New(buffer, false);
+		nul_fast := TF_IDF->New();
+		nul_slow := TF_IDF->New();
+		nul_slow->SetNative(false);
+		Check(nul_fast->Fit(nul_docs) & nul_slow->Fit(nul_docs), "a String with text after a NUL fits");
+		Check(nul_fast->GetVocabularySize() = nul_slow->GetVocabularySize(), "native and Objeck agree on a String holding a NUL: {$nul_fast->GetVocabularySize()} / {$nul_slow->GetVocabularySize()}");
+
+		# an n-gram size above what the native counter holds (1000) stays in Objeck and answers as before:
+		# a document of exactly 1000 words has no term of 1001 words, so the fit is refused alike (the native
+		# counter once clamped 1001 to 1000, found one term and reported success)
+		huge_fast := TF_IDF->New(min_n : 1001, max_n : 1001);
+		huge_slow := TF_IDF->New(min_n : 1001, max_n : 1001);
+		huge_slow->SetNative(false);
+		thousand := "";
+		each(i : 1000) {
+			thousand->Append("ab ");
+		};
+		one_doc := [thousand];
+		Check(<>huge_fast->Fit(one_doc) & <>huge_slow->Fit(one_doc), "an n-gram size of 1001 is refused alike");
+
+		# a vocabulary fitted in Objeck transforms natively
+		x := TF_IDF->New(min_n : 1, max_n : 2);
+		x->SetNative(false);
+		Check(x->Fit(train), "Objeck fit");
+		first := x->TransformAll(test);
+		x->SetNative(true);
+		Check(SameMatrix(first, x->TransformAll(test)), "an Objeck-fitted vocabulary transforms the same natively");
+
+		Check(SparseMatrix->LiveCount() = live, "no sparse matrix left open");
+		if(@failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			"{$@failures} FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
