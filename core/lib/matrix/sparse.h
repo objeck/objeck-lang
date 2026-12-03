@@ -660,7 +660,7 @@ static inline bool LogRegFit(const Csr& x, const double* y, const LogRegOptions&
         if(best_t.empty()) {
           break; // no progress possible
         }
-        tnew = best_t; gnew = best_g; fnew = best_f; cenew = best_ce;
+        tnew = std::move(best_t); gnew = std::move(best_g); fnew = best_f; cenew = best_ce;
       }
       Vec s(dim), yv(dim);
       for(size_t i = 0; i < dim; ++i) {
@@ -672,7 +672,7 @@ static inline bool LogRegFit(const Csr& x, const double* y, const LogRegOptions&
         if((int)S.size() == m) {
           S.erase(S.begin()); Y.erase(Y.begin()); rho.erase(rho.begin());
         }
-        S.push_back(s); Y.push_back(yv); rho.push_back(1.0 / sy);
+        S.push_back(std::move(s)); Y.push_back(std::move(yv)); rho.push_back(1.0 / sy);
       }
       const double decrease = f - fnew;
       theta = tnew; grad = gnew; f = fnew; ce = cenew;

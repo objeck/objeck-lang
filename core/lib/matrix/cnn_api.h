@@ -1657,7 +1657,8 @@ OBJK_CNN_EXPORT void ml_cnn_ds_load(VMContext& context) {
   }
   if(fp) { fclose(fp); }
   if(fl) { fclose(fl); }
-  APITools_SetIntValue(context, 0, (size_t)(long long)ds);
+  // -1 is the "failed" answer; say it as a constant so a negative value is never cast to an unsigned size
+  APITools_SetIntValue(context, 0, ds < 0 ? (size_t)-1 : (size_t)ds);
 }
 
 // ml_cnn_ds_create(ret Int ds; id, Byte[] pixels, Byte[] labels, per) the same from arrays already in memory
@@ -1687,7 +1688,8 @@ OBJK_CNN_EXPORT void ml_cnn_ds_create(VMContext& context) {
     m->error = "out of memory";
     ds = -1;
   }
-  APITools_SetIntValue(context, 0, (size_t)(long long)ds);
+  // -1 is the "failed" answer; say it as a constant so a negative value is never cast to an unsigned size
+  APITools_SetIntValue(context, 0, ds < 0 ? (size_t)-1 : (size_t)ds);
 }
 
 // ml_cnn_ds_free(ret Int ok; id, ds)

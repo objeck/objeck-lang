@@ -241,7 +241,7 @@ static inline bool Fit(const std::vector<Str>& docs, const Options& opt, FitResu
         }
         term += dict_words[id];
       }
-      out.terms.push_back(term);
+      out.terms.push_back(std::move(term));
       out.df.push_back(st.df);
     }
   }
