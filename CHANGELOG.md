@@ -10,10 +10,23 @@ All notable changes to Objeck will be documented in this file.
 - **`LogisticRegression->Fit(SparseMatrix, ...)`** with an L-BFGS solver (the default for sparse input; `SetSolver` selects the dense loop's gradient descent, `SetTolerance`, `GetIterations`, `IsConverged`) and `Predict` / `PredictClass` / `Score` on a `SparseMatrix`. On the Chapter 6 fake-news data (1,425 train articles, 9,213 to 61,915 TF-IDF features) a fit takes 0.012 to 0.027 s, where the dense gradient descent took 89 to 652 s; the accuracy is scikit-learn's to one test article. Test: `ml_sparse_logistic`.
 - **`DenseNetwork->Fit(SparseMatrix, Y, epochs)`, `Predict` and `Loss` on a `SparseMatrix`**: the input layer is a sparse x dense product, so the network equals the dense path's (to about 1e-12, `ml_sparse_network`) and a 40-epoch fit of a (300, 200, 100) network on 62,000 TF-IDF features takes 18 s, not 266 s. Adam updates of matrices of 65,536 values or more run natively (`DenseKernels->Adam`).
 - **`TF_IDF->TransformCsr` and `FitTransformCsr`** return the rows as a `CsrMatrix` (three arrays for `SparseMatrix->FromCsr`; `TF_IDF` cannot return a `SparseMatrix` without making every `nlp` program link `ml`).
+- **`System.ML.Cnn`: `BatchNorm` and `GlobalAvgPool` layers**, `Initializer->PYTORCH` (uniform in +/-1/sqrt(fan_in), the PyTorch default), resident datasets (host or GPU) trained and evaluated by index batches, and a kernel-level API (`native_ml_check.sh` / `.cmd` check the native paths on a machine). The AVX-512 level is opt-in: it measured slower than AVX2 on Zen 4.
+- **`BpeTokenizer` constructor with special tokens**, with a regression test (`nlp_bpe_gpt2_specials`).
+- **`TF_IDF` options `sublinear_tf` and `sk_tokens`** (scikit-learn style tokens).
+- **`DenseNetwork`: a cross-entropy option**, native multiply for large products, and native Adam for large matrices.
 
 ### Performance
 
 - **`TF_IDF` counts terms natively** (`core/lib/matrix/textvec.h`, a port of the Objeck tokenizer, n-gram, vocabulary and TF-IDF code): `Fit`, `TransformAll` and `TransformCsr` give the same vocabulary, idf and values bit for bit (`SetNative(false)` runs the Objeck code; test `nlp_tfidf_native`) and vectorizing the Chapter 6 articles takes 0.08 / 0.21 / 0.45 s (unigrams / + bigrams / + trigrams), not 1.3 / 3.8 / 8.8 s. Stemming and stopword removal stay in Objeck.
+- **`String->Equals` and `String->Compare` are native VM traps** (#1966, #1967). They compare the last and first character first, then the rest as one block; `Compare` finds the first difference in one 32-byte block pass. The bounds and Nil-buffer errors of the Objeck loops are kept (#1973). On AMD64, `bench_string_eq_compare` went from 6.97 s to 1.05 s and `bench_string_keyed_collections` from 2.39 s to 0.91 s; a 500-character `Compare` that differs only at the end went from 3,840 ns to 65.5 ns (Mac). See `docs/performance.md`.
+- **The JIT inlines `LOAD_CLS_INST_ID`** (the class-id load behind `GetClassID`) on AMD64 and ARM64 instead of calling a trap: 2.3x per call on AMD64. The ARM64 inline mirrors it and is exercised by the CI ARM64 legs, not timed.
+- **`System.ML.Cnn` kernels**: matrix products are chosen at run time (AVX2 + FMA, SSE2 fallback; 1.2 to 1.5x), a hand-written NEON `Gemm` for MSVC ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread and from 101.5 ms to 22.4 ms on 12), direct 3x3 CUDA kernels, and resident datasets (a CUDA step went from 46 ms to 24 ms).
+- **`DenseNetwork` skips zero entries in matrix products** (32x on bag-of-words input).
+
+### Changed
+
+- **The VM trap table is the single source of truth** (`core/shared/trap_table.h`): the `Traps` enum, the scanner's trap keywords, the parser's trap cases, the loader's id range and the checkers all read it. `docs/ADDING_AN_INTRINSIC.md` describes the one-entry procedure.
+- **Regression tests exit non-zero on failure**, so a failing test can no longer pass by printing `FAIL` (`dc69cfd742`).
 
 ## [v2026.11.4] - 2026-11-30
 
