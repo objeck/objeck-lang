@@ -98,6 +98,8 @@ namespace Runtime {
     bool client_supports_variable_paging;
     bool client_supports_progress;
     bool client_supports_invalidated;
+    // the client asked for integers in hexadecimal (the `format` argument of variables and evaluate)
+    bool format_hex;
 
     // Requests are read by a thread of their own (see Inbox in dap.cpp) so that a
     // 'cancel' is noticed while an earlier request is still being answered. The
@@ -235,6 +237,9 @@ namespace Runtime {
 
     // Variable formatting helpers
     std::string FormatVariableType(StackDclr& dclr);
+    // a variable's value as the client asked for it: FormatVariableValue, with Int slots in hex when format_hex
+    std::string ClientValue(StackDclr& dclr, size_t* mem, int index);
+    static std::string HexText(size_t value);
 
     // Variable drill-down. Handles live only for the duration of one stop.
     std::vector<VarHandle> var_handles;

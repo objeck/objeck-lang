@@ -5060,6 +5060,11 @@ Expression* Parser::ParseExpression(int depth)
 Expression* Parser::ParseLogic(int depth)
 {
   CheckDepth(depth);
+  // the '&' or '|' just before this chain, handed over by the call that parsed it (0 at the start of
+  // one); read and cleared first so a nested expression never sees it. A member, not a parameter: the
+  // nesting guard (CheckDepth) measures real stack use, and a second function here would move it.
+  const int parent_op = logic_parent_op;
+  logic_parent_op = 0;
   const int line_num = GetLineNumber();
   const int line_pos = GetLinePosition();
   const std::wstring file_name = GetFileName();
@@ -5097,8 +5102,15 @@ Expression* Parser::ParseLogic(int depth)
     default:
       break;
     }
+
+    // a chain that was not parenthesized and changes operator here (`a & b | c`); the token is still
+    // the operator, so its position is the hint's
+    if(expression && parent_op != 0 && (int)expression->GetExpressionType() != parent_op) {
+      expression->SetMixedLogic(GetLineNumber(), GetLinePosition());
+    }
     NextToken();
 
+    logic_parent_op = expression ? (int)expression->GetExpressionType() : 0;
     Expression* right = ParseLogic(depth + 1);
     if(expression) {
       expression->SetLeft(right);

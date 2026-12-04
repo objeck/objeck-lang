@@ -1135,6 +1135,9 @@ namespace frontend {
     ExpressionType type;
     Expression* left;
     Expression* right;
+    // where an '&' / '|' chain with no parentheses switches to the other operator (0 = it does not)
+    int mixed_logic_line = 0;
+    int mixed_logic_pos = 0;
 
     CalculatedExpression(const std::wstring& file_name, const int line_num, const int line_pos, ExpressionType t) : Expression(file_name, line_num, line_pos) {
       left = right = nullptr;
@@ -1153,6 +1156,25 @@ namespace frontend {
   public:
     ExpressionType GetExpressionType() {
       return type;
+    }
+
+    // '&' and '|' have one precedence and group from the right (the opposite of C): `a & b | c` is
+    // `a & (b | c)`. The parser records the operator where such a chain switches, for the editor's hint.
+    void SetMixedLogic(const int line, const int pos) {
+      mixed_logic_line = line;
+      mixed_logic_pos = pos;
+    }
+
+    bool HasMixedLogic() const {
+      return mixed_logic_line > 0;
+    }
+
+    int GetMixedLogicLine() const {
+      return mixed_logic_line;
+    }
+
+    int GetMixedLogicPosition() const {
+      return mixed_logic_pos;
     }
 
     void SetLeft(Expression* l) {
