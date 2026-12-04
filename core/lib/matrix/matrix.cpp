@@ -51,6 +51,18 @@
 typedef Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor> ObjkMatrix;
 
 void objk_cnn_shutdown(); // cnn_api.h
+void objk_sparse_shutdown(); // sparse_api.h
+
+// the default (SSE2, or NEON) matrix-product kernels of the CNN layers; the AVX2 ones are in cnn_kernels_avx2.cpp
+#include "cnn_kernels.h"
+#define OBJK_KERNEL_NS objk_kernels_default
+#include "cnn_kernels_impl.h"
+namespace objk_cnn {
+const KernelSet* KernelsDefault() {
+  static KernelSet set = { &objk_kernels_default::GemmImpl<float>, &objk_kernels_default::GemmImpl<double>, "default" };
+  return &set;
+}
+}
 
 //
 // Fixes the cache sizes Eigen cuts its matrix products into blocks by, so that a product gives
@@ -98,6 +110,7 @@ extern "C" {
 #endif
   void unload_lib() {
     objk_cnn_shutdown();
+    objk_sparse_shutdown();
   }
 
   //
@@ -597,3 +610,8 @@ size_t* MatrixToPtr(Eigen::MatrixXd& matrix, size_t* matrix_data_ptr, VMContext&
 // library's existing build files compile it without new entries.
 //
 #include "cnn_api.h"
+
+//
+// Sparse matrices (System.ML.SparseMatrix), header-only like the layers above.
+//
+#include "sparse_api.h"

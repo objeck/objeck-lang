@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What the compiler writes for each system directive that ends in a trap.
 
-Reads IntermediateEmitter::EmitSystemDirective (core/compiler/intermediate.cpp) and
+Reads the TRAP and RTRN entries of the trap table (core/shared/trap_table.h), whose shape
+EmitSystemDirective writes generically, and the hand-written cases of
+IntermediateEmitter::EmitSystemDirective (core/compiler/intermediate.cpp), and
 returns, per trap id name, the instructions written before the trap and the trap
 itself: {name: {"op": "TRAP"|"TRAP_RTRN", "count": n, "args": [...], "after": [...]}}.
 An argument is ("local", k), ("flocal", k), ("self",), ("field", k), ("lit",) or
@@ -12,6 +14,7 @@ import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EMITTER = os.path.normpath(os.path.join(HERE, "..", "..", "core", "compiler", "intermediate.cpp"))
+TABLE = os.path.normpath(os.path.join(HERE, "..", "..", "core", "shared", "trap_table.h"))
 
 _MAKE = re.compile(r"Make(IntLit)?Instruction\(statement, cur_line_num, ([^;]*)\)\);")
 
@@ -22,7 +25,34 @@ def directive_body(text):
     return text[start:end]
 
 
-def shapes(path=EMITTER):
+def table_shapes(path=TABLE):
+    """The traps the table gives a shape (emit TRAP or RTRN): what the generic code of
+    EmitSystemDirective writes for each, in the form shapes() returns."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = re.sub(r"//[^\n]*", "", f.read())
+    for m in re.finditer(r'^\s*OBJK_TRAP(?:_FIRST)?\(\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*"([^"]*)"\s*\)', text, flags=re.M):
+        name, emit, shape = m.group(1), m.group(3), m.group(4)
+        if emit not in ("TRAP", "RTRN"):
+            continue
+        args, k = [], 0
+        for word in shape:
+            if word == "S":
+                args.append(("self",))
+            elif word == "i":
+                args.append(("local", k))
+                k += 1
+            elif word == "f":
+                args.append(("flocal", k))
+                k += 1
+        out[name] = {"op": "TRAP_RTRN" if emit == "RTRN" else "TRAP", "count": len(shape) + 1, "args": args,
+                     "after": [], "labels": [name]}
+    return out
+
+
+def shapes(path=EMITTER, table=TABLE):
     with open(path, encoding="utf-8", errors="replace") as f:
         body = directive_body(f.read())
     out = {}
@@ -85,6 +115,10 @@ def shapes(path=EMITTER):
                     problems.append("%s: written two ways" % trap)
                 out[trap] = row
         labels = []
+    for trap, row in table_shapes(table).items():
+        if trap in out:
+            problems.append("%s: has a shape in the trap table and a hand-written case in EmitSystemDirective" % trap)
+        out[trap] = row
     return out, problems
 
 

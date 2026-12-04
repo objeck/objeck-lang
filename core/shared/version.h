@@ -73,5 +73,5 @@
 // linker say so and say to rebuild, instead of calling it an unknown file.
 #define IS_IMAGE_MAGIC(magic) (((magic) & ~0xff) == 0xff00)
 
-#define VER_NUM 2026114
-#define VERSION_STRING L"2026.11.4"
+#define VER_NUM 2026120
+#define VERSION_STRING L"2026.12.0"

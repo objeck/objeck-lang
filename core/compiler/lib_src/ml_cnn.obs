@@ -43,6 +43,7 @@ bundle System.ML.Cnn {
 	~#
 	class CnnRuntime {
 		@fn_ml_cnn_threads : static : String;
+		@fn_ml_cnn_kernels : static : String;
 		@fn_ml_cnn_permutation : static : String;
 		@fn_ml_cnn_cuda : static : String;
 		@fn_ml_cnn_cuda_text : static : String;
@@ -64,6 +65,66 @@ bundle System.ML.Cnn {
 			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_threads, array_args);
 
 			return array_args[0]->As(IntRef)->Get();
+		}
+
+		function : Level(level : Int) ~ Int {
+			array_args := Base->New[2];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(level);
+			if(@fn_ml_cnn_kernels = Nil) { @fn_ml_cnn_kernels := "ml_cnn_level"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_kernels, array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Chooses the matrix-product kernels of the convolution and dense layers: 0 = SSE2 (NEON on arm64), which every CPU runs, 1 = AVX2 + FMA (about 1.4x faster per training step), 2 = AVX-512. The library picks the highest level the build carries and the CPU and operating system run, at start; AVX-512 is chosen by itself only when the build says it measured faster, otherwise the environment variable OBJECK_ML_AVX512=1 opts in. OBJECK_ML_NOAVX512=1 caps the level at AVX2 and OBJECK_ML_NOAVX2=1 forces level 0 for the whole process. The levels agree to float32 rounding, not bit for bit (FMA rounds once, wider vectors add in another order); within one level a run repeats bit for bit at a fixed thread count. Process-wide; call it between batches, not during one.
+		@param level 0, 1 or 2 (clamped to what the CPU runs), or 9 for the automatic choice
+		@return the level now in use
+		~#
+		function : SetLevel(level : Int) ~ Int {
+			return Level(level);
+		}
+
+		#~
+		The matrix-product kernel level in use: 0 = SSE2 / NEON, 1 = AVX2 + FMA, 2 = AVX-512.
+		@return the level
+		~#
+		function : GetLevel() ~ Int {
+			return Level(-1);
+		}
+
+		#~
+		The name of the kernel level in use.
+		@return "SSE2/NEON", "AVX2+FMA" or "AVX-512"
+		~#
+		function : GetLevelName() ~ String {
+			level := Level(-1);
+			if(level = 2) {
+				return "AVX-512";
+			};
+			if(level = 1) {
+				return "AVX2+FMA";
+			};
+
+			return "SSE2/NEON";
+		}
+
+		#~
+		Allows (true, the automatic choice) or forbids (false: level 0) the AVX2 and AVX-512 kernels.
+		@param avx2 true for the automatic choice, false to force level 0
+		@return true when a vector level above 0 is now in use
+		~#
+		function : SetAvx2(avx2 : Bool) ~ Bool {
+			return Level(avx2 ? 9 : 0) > 0;
+		}
+
+		#~
+		Is a level above 0 (AVX2 + FMA or AVX-512) in use?
+		@return true if so
+		~#
+		function : IsAvx2() ~ Bool {
+			return Level(-1) > 0;
 		}
 
 		#~
@@ -296,6 +357,11 @@ probabilities := model->Predict(images);
 		@fn_ml_cnn_stage : static : String;
 		@fn_ml_cnn_staged : static : String;
 		@fn_ml_cnn_staged_predict : static : String;
+		@fn_ml_cnn_ds_load : static : String;
+		@fn_ml_cnn_ds_create : static : String;
+		@fn_ml_cnn_ds_free : static : String;
+		@fn_ml_cnn_ds_step : static : String;
+		@fn_ml_cnn_ds_predict : static : String;
 		@handle : Int;
 		@channels : Int;
 		@height : Int;
@@ -534,6 +600,32 @@ probabilities := model->Predict(images);
 		~#
 		method : public : AddDropout(rate : Float) ~ Bool {
 			return AddLayer(5, 0, 0, 0, 0, rate);
+		}
+
+		#~
+		Adds batch normalization over the channels (PyTorch BatchNorm2d, Keras BatchNormalization): in training each channel is normalized with the batch mean and variance, in evaluation with running estimates, then scaled and shifted by learned gamma and beta (2 x channels parameters; the running estimates are state, not parameters, and are not part of the weights). CPU only: a model on a GPU device refuses it. Epsilon 0.001 and momentum 0.1.
+		@return true if added
+		~#
+		method : public : AddBatchNorm() ~ Bool {
+			return AddBatchNorm(0.001, 0.1);
+		}
+
+		#~
+		Adds batch normalization with chosen constants.
+		@param epsilon added to the variance, above 0
+		@param momentum weight of the newest batch in the running estimates, in (0, 1]
+		@return true if added
+		~#
+		method : public : AddBatchNorm(epsilon : Float, momentum : Float) ~ Bool {
+			return AddLayer(6, (momentum * 1000000.0)->As(Int), 0, 0, 0, epsilon);
+		}
+
+		#~
+		Adds global average pooling: each channel's plane becomes its mean, so channels x height x width become channels values per image. CPU only.
+		@return true if added
+		~#
+		method : public : AddGlobalAvgPool() ~ Bool {
+			return AddLayer(7, 0, 0, 0, 0, 0.0);
 		}
 
 		#~
@@ -1059,6 +1151,133 @@ probabilities := model->Predict(images);
 		~#
 		method : public : GetDeviceMemory() ~ Int {
 			return Info(6);
+		}
+
+		#~
+		Reads a dataset from two raw files into memory the model keeps: on the GPU for a model moved there with SetDevice (so a batch costs a few integers of traffic, not its images), else in host memory. The pixel file holds count images one after another, each channels x height x width unsigned bytes (planar, 0 to 255, scaled by 1/255 when a batch is taken), and the label file holds count bytes, 0 or 1. Move the model to its device BEFORE loading, and release the datasets before moving it again. The file is read in 64 MB pieces, so a dataset larger than the Objeck heap is fine; the GPU needs count x channels x height x width bytes free.
+		@param pixel_path the image file
+		@param label_path the label file
+		@param count number of images
+		@return the dataset number for TrainIndexed and the others, or -1 (GetError says why)
+		~#
+		method : public : LoadDataset(pixel_path : String, label_path : String, count : Int) ~ Int {
+			if(@handle = 0 | pixel_path = Nil | label_path = Nil) {
+				return -1;
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := pixel_path;
+			array_args[3] := label_path;
+			array_args[4] := IntRef->New(count);
+			array_args[5] := IntRef->New(@channels * @height * @width);
+			if(@fn_ml_cnn_ds_load = Nil) { @fn_ml_cnn_ds_load := "ml_cnn_ds_load"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_load, array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Makes a resident dataset (see LoadDataset) from arrays already in memory.
+		@param pixels count x channels x height x width unsigned bytes
+		@param labels count bytes, 0 or 1
+		@return the dataset number, or -1
+		~#
+		method : public : AddDataset(pixels : Byte[], labels : Byte[]) ~ Int {
+			if(@handle = 0 | pixels = Nil | labels = Nil) {
+				return -1;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := ByteArrayRef->New(pixels);
+			array_args[3] := ByteArrayRef->New(labels);
+			array_args[4] := IntRef->New(@channels * @height * @width);
+			if(@fn_ml_cnn_ds_create = Nil) { @fn_ml_cnn_ds_create := "ml_cnn_ds_create"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_create, array_args);
+
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Gives back the memory of a resident dataset.
+		@param dataset the dataset number
+		@return true if released
+		~#
+		method : public : ReleaseDataset(dataset : Int) ~ Bool {
+			if(@handle = 0) {
+				return false;
+			};
+
+			array_args := Base->New[3];
+			array_args[0] := IntRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(dataset);
+			if(@fn_ml_cnn_ds_free = Nil) { @fn_ml_cnn_ds_free := "ml_cnn_ds_free"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_free, array_args);
+
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		method : DatasetStep(mode : Int, dataset : Int, indices : Int[]) ~ Float {
+			if(@handle = 0 | indices = Nil) {
+				return -1.0;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := FloatRef->New(-1.0);
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(mode);
+			array_args[3] := IntRef->New(dataset);
+			array_args[4] := IntArrayRef->New(indices);
+			if(@fn_ml_cnn_ds_step = Nil) { @fn_ml_cnn_ds_step := "ml_cnn_ds_step"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_step, array_args);
+
+			return array_args[0]->As(FloatRef)->Get();
+		}
+
+		#~
+		One training step (forward, loss, backward, optimizer) on the images of a resident dataset named by their positions: the same step as TrainBatch on those images and their labels.
+		@param dataset the dataset number
+		@param indices the positions of the batch's images in the dataset
+		@return the mean loss, or -1.0 if refused
+		~#
+		method : public : TrainIndexed(dataset : Int, indices : Int[]) ~ Float {
+			return DatasetStep(0, dataset, indices);
+		}
+
+		#~
+		Loss of the images of a resident dataset in evaluation mode, like EvaluateBatch; GetCorrect then counts the right ones.
+		@param dataset the dataset number
+		@param indices the positions of the images
+		@return the mean loss, or -1.0 if refused
+		~#
+		method : public : EvaluateIndexed(dataset : Int, indices : Int[]) ~ Float {
+			return DatasetStep(1, dataset, indices);
+		}
+
+		#~
+		The logits of the images of a resident dataset (positive means class 1), like PredictLogits.
+		@param dataset the dataset number
+		@param indices the positions of the images
+		@return one logit per index, or Nil if refused
+		~#
+		method : public : PredictLogitsIndexed(dataset : Int, indices : Int[]) ~ Float[] {
+			if(@handle = 0 | indices = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := IntRef->New(@handle);
+			array_args[2] := IntRef->New(dataset);
+			array_args[3] := IntArrayRef->New(indices);
+			if(@fn_ml_cnn_ds_predict = Nil) { @fn_ml_cnn_ds_predict := "ml_cnn_ds_predict"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_ml_cnn_ds_predict, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
 		}
 
 		#~

@@ -52,6 +52,10 @@ PERF_BENCHMARKS[bench_tco]="1000000"
 # Valid for comparing one build against another, but never read it as an
 # interpreter measurement -- it is the control row, not an interpreter row.
 PERF_BENCHMARKS[bench_spectralnorm_native]="2000"
+# String->Equals / Compare cost by string length and where the strings differ; default scale
+PERF_BENCHMARKS[bench_string_eq_compare]=""
+# String-keyed Map/Hash/Set operations; default size
+PERF_BENCHMARKS[bench_string_keyed_collections]=""
 
 CLBG_DIR="$(cd "$(dirname "$0")" && pwd)/../programs/tests/clbg"
 PERF_DIR="$(cd "$(dirname "$0")" && pwd)/../programs/tests/perf"

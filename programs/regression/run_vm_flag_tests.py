@@ -2151,7 +2151,7 @@ def build_callback_library(out_dir, name="libobjk_callback_test", defines=()):
             return None, "no C++ compiler"
         ext = ".dylib" if sys.platform == "darwin" else ".so"
         out = os.path.join(out_dir, name + ext)
-        cmd = [cxx, "-std=c++17", "-O2", "-fPIC", "-shared"] + ["-D" + d for d in defines] + ["-o", out, src]
+        cmd = [cxx, "-std=c++23", "-O2", "-fPIC", "-shared"] + ["-D" + d for d in defines] + ["-o", out, src]
         if sys.platform == "darwin":
             cmd[1:1] = ["-undefined", "dynamic_lookup"]
             # lib_api.h includes the VM's headers, which include mbedtls's

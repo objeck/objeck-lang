@@ -1,0 +1,111 @@
+# EXTRA_LIBS: ml_cnn,ml,ml_lab,opencv,csv,gen_collect
+#~
+System.ML.Cnn BatchNorm and GlobalAvgPool (the layers of the Lab 2 chapter 5 network).
+
+  * the book's network (BatchNorm, 3 x [Conv same, ReLU, MaxPool, BatchNorm, Dropout], GlobalAvgPool, Dense(1)) has
+    6 + 448 + 32 + 4,640 + 64 + 18,496 + 128 + 65 = 23,879 parameters at any image size, the PyTorch count (gamma and beta
+    are trainable, the running statistics are not);
+  * bad epsilon and momentum are refused;
+  * a small network with these layers learns a separable problem (loss falls, accuracy reaches 1.0);
+  * the gradients are checked against finite differences in ml_cnn_gradcheck.
+~#
+
+use System.ML.Cnn;
+
+class MlCnnBatchNorm {
+	@state : static : Int;
+	@fail : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		@state := 99;
+		@fail := false;
+
+		sizes := [64, 224, 32];
+		each(i : sizes) {
+			m := Book(sizes[i], 0.1, 0.001, 3);
+			Report("book network at {$sizes[i]}x{$sizes[i]}: 23,879 parameters", m <> Nil & m->GetParameterCount() = 23879);
+			if(m <> Nil) {
+				w := m->GetWeights();
+				Report("  GetWeights holds one value per parameter", w <> Nil & w->Size() = 23879);
+				m->Close();
+			};
+		};
+
+		Report("bad epsilon refused", CnnModel->New(3, 8, 8, 1)->AddBatchNorm(0.0, 0.1) = false);
+		Report("bad momentum refused", CnnModel->New(3, 8, 8, 1)->AddBatchNorm(0.001, 1.5) = false);
+
+		Learns();
+
+		if(@fail) {
+			Runtime->Exit(1);
+		};
+		"ml_cnn_batchnorm: ok"->PrintLine();
+	}
+
+	function : Report(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@fail := true;
+		};
+	}
+
+	function : Rand() ~ Float {
+		@state := (@state * 1103515245 + 12345) % 2147483648;
+		return @state->As(Float) / 2147483648.0;
+	}
+
+	function : Book(size : Int, dropout : Float, lr : Float, seed : Int) ~ CnnModel {
+		model := CnnModel->New(3, size, size, seed);
+		ok := model->AddBatchNorm(0.00001, 0.1);
+		filters := 16;
+		for(b := 0; b < 3; b += 1;) {
+			ok := ok & model->AddConv(filters, 3, 1, Padding->SAME);
+			ok := ok & model->AddReLU();
+			ok := ok & model->AddMaxPool(2);
+			ok := ok & model->AddBatchNorm();
+			if(b >= 1) {
+				ok := ok & model->AddDropout(dropout);
+			};
+			filters *= 2;
+		};
+		ok := ok & model->AddGlobalAvgPool();
+		ok := ok & model->AddDense(1);
+		ok := ok & model->Compile(lr);
+		if(ok = false) {
+			return Nil;
+		};
+
+		return model;
+	}
+
+	# class 1 images are brighter than class 0 ones; both sit far from zero so normalization matters
+	function : Learns() ~ Nil {
+		size := 16;
+		n := 64;
+		x := Float->New[n * 3 * size * size];
+		y := Float->New[n];
+		per := 3 * size * size;
+		each(i : n) {
+			cls := i % 2;
+			y[i] := cls->As(Float);
+			base := cls = 1 ? 0.7 : 0.3;
+			for(j := 0; j < per; j += 1;) {
+				x[i * per + j] := base + (Rand() - 0.5) * 0.2;
+			};
+		};
+
+		model := Book(size, 0.1, 0.01, 5);
+		first := model->EvaluateBatch(x, y);
+		for(s := 0; s < 60; s += 1;) {
+			model->TrainBatch(x, y);
+		};
+		last := model->EvaluateBatch(x, y);
+		correct := model->GetCorrect();
+		Report("loss falls from {$first} to {$last}", last < first * 0.5);
+		Report("accuracy {$correct} of {$n}", correct = n);
+		model->Close();
+	}
+}

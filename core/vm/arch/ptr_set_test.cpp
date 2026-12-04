@@ -2,7 +2,7 @@
  * Unit tests for PtrSet, the old generation's membership structure.
  *
  * Build and run:
- *   g++ -O2 -std=c++17 -Wall -o ptr_set_test ptr_set_test.cpp && ./ptr_set_test
+ *   g++ -O2 -std=c++23 -Wall -o ptr_set_test ptr_set_test.cpp && ./ptr_set_test
  *
  * This is the collector's membership test, so a fault here is a use-after-free
  * or a lost object rather than a wrong answer. Each case below is a property

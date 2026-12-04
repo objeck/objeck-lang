@@ -1,0 +1,4 @@
+alloc_char8        nc_bench3 l_newchar8 1000
+alloc_intref       nc_bench3 l_newintref 1000
+alloc_string_empty nc_bench3 l_newstring 1000
+alloc_string_chars8 nc_bench3 l_newstringfromchars 1000

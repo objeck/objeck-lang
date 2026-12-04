@@ -2,7 +2,7 @@
  * Unit tests for the JIT's division-by-a-constant numbers (magic_div.h).
  *
  * Build and run:
- *   g++ -O2 -std=c++17 -Wall -Wextra -o magic_div_test magic_div_test.cpp && ./magic_div_test
+ *   g++ -O2 -std=c++23 -Wall -Wextra -o magic_div_test magic_div_test.cpp && ./magic_div_test
  *
  * Both backends replace n / d and n % d for a constant d with a multiply by
  * the pair MagicSigned64 returns. This runs the sequence they emit, in C++,

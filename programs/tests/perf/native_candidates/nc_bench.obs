@@ -1,0 +1,358 @@
+#~
+Native-candidate microbenchmarks (see docs/NATIVE_CANDIDATES.md): nc_bench <test> <n> <repetitions>
+Complements ../suite/coll_bench.obs (same convention: work proportional to n, <repetitions> times,
+0 repetitions runs only the fixed part so the driver can subtract it). Every body is a 'native'
+function so the default mode measures compiled code and --jit=off the interpreter.
+Compile with: obc -src nc_bench.obs -lib gen_collect,regex,csv,cipher
+~#
+use Collection, Query.RegEx, Data.CSV, Cipher;
+
+class NcBench {
+	function : native : StrTrim(n : Int, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += s->Trim()->Size(); };
+		return t;
+	}
+
+	function : native : StrStartsWith(n : Int, s : String, needle : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { if(s->StartsWith(needle)) { t += 1; }; };
+		return t;
+	}
+
+	function : native : StrContains(n : Int, s : String, needle : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { if(s->Contains(needle)) { t += 1; }; };
+		return t;
+	}
+
+	function : native : StrToFloat(n : Int, text : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += text->ToFloat()->As(Int); };
+		return t;
+	}
+
+	function : native : FloatToString(n : Int) ~ Int {
+		t := 0;
+		f := 3.14159;
+		for(i := 0; i < n; i += 1;) { t += f->ToString()->Size(); };
+		return t;
+	}
+
+	function : native : StrToLower(n : Int, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += s->ToLower()->Size(); };
+		return t;
+	}
+
+	function : native : StrReverse(n : Int, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += s->Reverse()->Size(); };
+		return t;
+	}
+
+	function : native : StrLines(n : Int, text : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += text->Lines()->Size(); };
+		return t;
+	}
+
+	function : native : StrJoin(n : Int, parts : String[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += String->Join(parts, ",")->Size(); };
+		return t;
+	}
+
+	function : native : StrStartsChar(n : Int, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { if(s->StartsWith(' ')) { t += 1; }; };
+		return t;
+	}
+
+	function : native : StrToCharArray(n : Int, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += s->ToCharArray()->Size(); };
+		return t;
+	}
+
+	function : native : StrConcat3(n : Int) ~ Int {
+		t := 0;
+		a := "alpha"; b := "beta";
+		for(i := 0; i < n; i += 1;) { t += (a + "-" + b)->Size(); };
+		return t;
+	}
+
+	function : native : IntRefHash(n : Int) ~ Int {
+		t := 0;
+		a := IntRef->New(3);
+		for(i := 0; i < n; i += 1;) { t += a->HashID() and 1; };
+		return t;
+	}
+
+	function : native : IntRefCompare(n : Int) ~ Int {
+		t := 0;
+		a := IntRef->New(3); b := IntRef->New(4);
+		for(i := 0; i < n; i += 1;) { t += a->Compare(b) + 2; };
+		return t;
+	}
+
+	function : native : CsvParse(n : Int, text : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) {
+			table := CsvTable->New(text);
+			t += table->Size();
+		};
+		return t;
+	}
+
+	function : native : Base64Enc(n : Int, data : Byte[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += Encrypt->Base64(data)->Size(); };
+		return t;
+	}
+
+	function : native : Base64Dec(n : Int, enc : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += Decrypt->Base64(enc)->Size(); };
+		return t;
+	}
+
+	function : native : RegexMatchExact(n : Int, re : RegEx, s : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { if(re->MatchExact(s)) { t += 1; }; };
+		return t;
+	}
+
+	function : native : RegexFindAll(n : Int, re : RegEx, text : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += re->Find(text)->Size(); };
+		return t;
+	}
+
+	function : native : RegexReplaceAll(n : Int, re : RegEx, text : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += re->ReplaceAll(text, "#")->Size(); };
+		return t;
+	}
+
+
+	# ---- looped single-call tests: n calls per repetition, so the dispatch below costs nothing per call ----
+	function : native : LoopEquals(n : Int, a : String, b : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { if(a->Equals(b)) { t += 1; }; };
+		return t;
+	}
+
+	function : native : LoopCompare(n : Int, a : String, b : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->Compare(b) + 2; };
+		return t;
+	}
+
+	function : native : LoopHash(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->HashID() and 1; };
+		return t;
+	}
+
+	function : native : LoopFindStr(n : Int, a : String, needle : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->Find(needle) and 1; };
+		return t;
+	}
+
+	function : native : LoopFindChar(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->Find('X') and 1; };
+		return t;
+	}
+
+	function : native : LoopSubString(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->SubString(10, 5)->Size(); };
+		return t;
+	}
+
+	function : native : LoopReplaceAll(n : Int, a : String, f : String, r : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->ReplaceAll(f, r)->Size(); };
+		return t;
+	}
+
+	function : native : LoopSplitChar(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->Split(',')->Size(); };
+		return t;
+	}
+
+	function : native : LoopSplitStr(n : Int, a : String, d : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->Split(d)->Size(); };
+		return t;
+	}
+
+	function : native : LoopToUpper(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->ToUpper()->Size(); };
+		return t;
+	}
+
+	function : native : LoopToInt(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->ToInt() and 1; };
+		return t;
+	}
+
+	function : native : LoopIntToString(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += i->ToString()->Size(); };
+		return t;
+	}
+
+	function : native : LoopAppendStr(n : Int, a : String) ~ Int {
+		t := 0;
+		sb := String->New();
+		for(i := 0; i < n; i += 1;) {
+			sb->Append(a);
+			if(sb->Size() > 4000) { t += sb->Size(); sb->Clear(); };
+		};
+		return t + sb->Size();
+	}
+
+	function : native : LoopLiteral(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += "abcdefgh"->Size(); };
+		return t;
+	}
+
+	function : native : LoopClassId(n : Int, a : String) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += a->GetClassID() and 1; };
+		return t;
+	}
+
+	function : native : LoopB64Tiny(n : Int, data : Byte[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += Encrypt->Base64(data)->Size(); };
+		return t;
+	}
+
+	function : native : LoopSha1Tiny(n : Int, data : Byte[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { t += Cipher.Hash->SHA1(data)->Size(); };
+		return t;
+	}
+
+	function : native : LoopNewChars(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := Char->New[8]; t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopNewIntRef(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := IntRef->New(i); t += a->Get() and 1; };
+		return t;
+	}
+
+	function : native : LoopNewString(n : Int) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := String->New(); t += a->Size(); };
+		return t;
+	}
+
+	function : native : LoopNewStringFromChars(n : Int, chars : Char[]) ~ Int {
+		t := 0;
+		for(i := 0; i < n; i += 1;) { a := String->New(chars); t += a->Size(); };
+		return t;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: nc_bench <test> <n> <repetitions>"->ErrorLine();
+			Runtime->Exit(2);
+		};
+		test := args[0];
+		n := args[1]->ToInt();
+		reps := args[2]->ToInt();
+		check := 0;
+
+		padded := "  hello world, the quick brown fox  ";
+		hay := String->New();
+		for(i := 0; i < 20; i += 1;) { hay->Append("lorem ipsum dolor sit amet "); };
+		hay->Append("needle");
+		prose := String->New();
+		for(i := 0; i < 2000; i += 1;) { prose->Append("line number {$i} with some text\n"); };
+		csv := String->New();
+		csv->Append("id,name,price,flag\n");
+		for(i := 0; i < 2000; i += 1;) { csv->Append("{$i},item-{$i},{$i}.5,true\n"); };
+		parts := String->New[100];
+		for(i := 0; i < 100; i += 1;) { parts[i] := "part{$i}"; };
+		bytes := Byte->New[3000];
+		for(i := 0; i < 3000; i += 1;) { bytes[i] := (i * 7 and 255)->As(Byte); };
+		enc := Encrypt->Base64(bytes);
+		re_id := RegEx->New("[a-z]+[0-9]+");
+		re_word := RegEx->New("[0-9]+");
+		words := String->New();
+		for(i := 0; i < 2000; i += 1;) { words->Append("abc{$i} text {$i}x "); };
+
+		eq_a := String->New(); eq_b := String->New();
+		for(i := 0; i < 64; i += 1;) { eq_a->Append(('a' + i % 20)->As(Char)); eq_b->Append(('a' + i % 20)->As(Char)); };
+		short_a := "hello"; short_b := "hellp";
+		x64 := String->New();
+		for(i := 0; i < 61; i += 1;) { x64->Append(('a' + i % 20)->As(Char)); };
+		x64->Append("XYZ");
+		cats := "the cat sat on the mat with a cat and no dog at all";
+		fields := "alpha,beta,gamma,delta,epsilon,zeta,eta,theta";
+		fields2 := "alpha, beta, gamma, delta, epsilon, zeta, eta, theta";
+		tiny := Byte->New[3]; tiny[0] := 65->As(Byte); tiny[1] := 66->As(Byte); tiny[2] := 67->As(Byte);
+
+		for(r := 0; r < reps; r += 1;) {
+			if(test->Equals("str_trim")) { check += StrTrim(n, padded); }
+			else if(test->Equals("str_startswith")) { check += StrStartsWith(n, padded, "  hello"); }
+			else if(test->Equals("str_startschar")) { check += StrStartsChar(n, padded); }
+			else if(test->Equals("str_contains")) { check += StrContains(n, hay, "needle"); }
+			else if(test->Equals("str_to_float")) { check += StrToFloat(n, "3.14159"); }
+			else if(test->Equals("float_to_string")) { check += FloatToString(n); }
+			else if(test->Equals("str_tolower")) { check += StrToLower(n, padded); }
+			else if(test->Equals("str_reverse")) { check += StrReverse(n, padded); }
+			else if(test->Equals("str_lines")) { check += StrLines(n, prose); }
+			else if(test->Equals("str_join")) { check += StrJoin(n, parts); }
+			else if(test->Equals("str_tochararray")) { check += StrToCharArray(n, hay); }
+			else if(test->Equals("str_concat3")) { check += StrConcat3(n); }
+			else if(test->Equals("intref_hash")) { check += IntRefHash(n); }
+			else if(test->Equals("intref_compare")) { check += IntRefCompare(n); }
+			else if(test->Equals("csv_parse")) { check += CsvParse(n, csv); }
+			else if(test->Equals("b64_enc")) { check += Base64Enc(n, bytes); }
+			else if(test->Equals("b64_dec")) { check += Base64Dec(n, enc); }
+			else if(test->Equals("re_match_exact")) { check += RegexMatchExact(n, re_id, "abc12345"); }
+			else if(test->Equals("re_find_all")) { check += RegexFindAll(n, re_word, words); }
+			else if(test->Equals("re_replace_all")) { check += RegexReplaceAll(n, re_word, words); }
+			else if(test->Equals("l_newchar8")) { check += LoopNewChars(n); }
+			else if(test->Equals("l_newintref")) { check += LoopNewIntRef(n); }
+			else if(test->Equals("l_newstring")) { check += LoopNewString(n); }
+			else if(test->Equals("l_newstringfromchars")) { check += LoopNewStringFromChars(n, "abcdefgh"->ToCharArray()); }
+			else if(test->Equals("l_equals64")) { check += LoopEquals(n, eq_a, eq_b); }
+			else if(test->Equals("l_equals5")) { check += LoopEquals(n, short_a, short_b); }
+			else if(test->Equals("l_compare64")) { check += LoopCompare(n, eq_a, eq_b); }
+			else if(test->Equals("l_compare5")) { check += LoopCompare(n, short_a, short_b); }
+			else if(test->Equals("l_hash64")) { check += LoopHash(n, eq_a); }
+			else if(test->Equals("l_hash5")) { check += LoopHash(n, short_a); }
+			else if(test->Equals("l_findstr64")) { check += LoopFindStr(n, x64, "XYZ"); }
+			else if(test->Equals("l_findchar64")) { check += LoopFindChar(n, x64); }
+			else if(test->Equals("l_substring")) { check += LoopSubString(n, eq_a); }
+			else if(test->Equals("l_replaceall")) { check += LoopReplaceAll(n, cats, "cat", "doggo"); }
+			else if(test->Equals("l_splitchar")) { check += LoopSplitChar(n, fields); }
+			else if(test->Equals("l_splitstr")) { check += LoopSplitStr(n, fields2, ", "); }
+			else if(test->Equals("l_toupper64")) { check += LoopToUpper(n, eq_a); }
+			else if(test->Equals("l_toint")) { check += LoopToInt(n, "1234567"); }
+			else if(test->Equals("l_inttostring")) { check += LoopIntToString(n); }
+			else if(test->Equals("l_appendstr8")) { check += LoopAppendStr(n, "abcdefgh"); }
+			else if(test->Equals("l_literal")) { check += LoopLiteral(n); }
+			else if(test->Equals("l_classid")) { check += LoopClassId(n, eq_a); }
+			else if(test->Equals("l_b64tiny")) { check += LoopB64Tiny(n, tiny); }
+			else if(test->Equals("l_sha1tiny")) { check += LoopSha1Tiny(n, tiny); };
+		};
+		check->PrintLine();
+	}
+}

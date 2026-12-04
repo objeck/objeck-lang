@@ -1,0 +1,5 @@
+# label @ program args... ITER   (ns per iteration = per parse / serialize of the whole file)
+json_parse_5MB   @ json_bench parse /home/objeck/tcocmp/ops/big.json ITER
+json_ser_5MB     @ json_bench ser /home/objeck/tcocmp/ops/big.json ITER
+xml_parse_5MB    @ xml_bench parse /home/objeck/tcocmp/ops/big.xml ITER
+xml_ser_5MB      @ xml_bench ser /home/objeck/tcocmp/ops/big.xml ITER

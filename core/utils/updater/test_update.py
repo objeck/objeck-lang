@@ -168,7 +168,7 @@ def build(workdir):
         proc = subprocess.run([script], capture_output=True, text=True)
     else:
         cxx = os.environ.get("CXX") or "c++"
-        # Compiled separately: -std=c++17 is not valid for a C file, and "-x c"
+        # Compiled separately: -std=c++23 is not valid for a C file, and "-x c"
         # is how the C++ driver is told to treat it as C without this needing a
         # CC of its own. -w because the project does not police upstream style.
         vendor_obj = os.path.join(workdir, "tweetnacl.o")
@@ -178,7 +178,7 @@ def build(workdir):
             print("BUILD FAILED (vendored tweetnacl, exit %d)\n%s\n%s"
                   % (proc.returncode, proc.stdout, proc.stderr))
             sys.exit(1)
-        proc = subprocess.run([cxx, "-std=c++17", "-O2", "-Wall", "-Wextra",
+        proc = subprocess.run([cxx, "-std=c++23", "-O2", "-Wall", "-Wextra",
                                "-DOBU_TEST_HOOKS", "-o", out, SOURCE, vendor_obj],
                               capture_output=True, text=True)
     if proc.returncode != 0 or not os.path.exists(out):

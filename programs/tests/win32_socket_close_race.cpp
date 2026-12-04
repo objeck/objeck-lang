@@ -13,7 +13,7 @@
  *
  * Build:
  *   Windows   cl /nologo /EHsc /O2 /std:c++17 win32_socket_close_race.cpp
- *   Linux     g++ -O2 -std=c++17 -pthread win32_socket_close_race.cpp -o race
+ *   Linux     g++ -O2 -std=c++23 -pthread win32_socket_close_race.cpp -o race
  *
  * Run:
  *   race        reproduce: the sequence the VM uses today

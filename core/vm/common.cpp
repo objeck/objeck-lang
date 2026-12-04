@@ -2800,6 +2800,12 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case STRING_HASH_ID:
     return HashStringId(program, inst, op_stack, stack_pos, frame);
 
+  case STRING_EQUALS:
+    return StringEquals(program, inst, op_stack, stack_pos, frame);
+
+  case STRING_COMPARE:
+    return StringCompare(program, inst, op_stack, stack_pos, frame);
+
   case LOAD_NEW_OBJ_INST:
     return LoadNewObjInst(program, inst, op_stack, stack_pos, frame);
 
@@ -3640,6 +3646,141 @@ bool TrapProcessor::HashStringId(StackProgram* program, size_t* inst, size_t*& o
   const size_t hash = HashString(char_ary, char_ary_pos);
   PushInt(hash, op_stack, stack_pos);
 
+  return true;
+}
+
+// The characters a String's size claims are there. A String whose size is 0 never
+// touches its buffer; otherwise the buffer must exist (Nil dereference) and be at
+// least size long (index out of bounds). The old Objeck loops reached these errors
+// through String->Get, so a deserialized String with a size longer than its buffer,
+// or with no buffer at all, must not be read past the end here.
+static bool StringCharsReadable(const size_t* str, const size_t count)
+{
+  if(count) {
+    const size_t* buffer = (size_t*)str[0];
+    if(!buffer) {
+      return NilInstanceError();
+    }
+    if(count > buffer[0]) {
+      return TrapError(Runtime::StackInterpreter::RECOVERED_INDEX_OUT_OF_BOUNDS,
+                       L"Index out of bounds: " + std::to_wstring(count - 1) + L"," + std::to_wstring(buffer[0]));
+    }
+  }
+  return true;
+}
+
+// String->Equals(rhs): the two-ended Objeck loop it replaced answered false for a
+// different size, then compared the characters of the first @pos positions. A Nil
+// on either side was a Nil dereference (the loop reads the size of both), as here.
+// Characters past the size, in a backing array that is longer, are never read.
+bool TrapProcessor::StringEquals(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  const size_t* rhs = (size_t*)PopInt(op_stack, stack_pos);
+  const size_t* lhs = (size_t*)PopInt(op_stack, stack_pos);
+  if(!lhs || !rhs) {
+    return NilInstanceError();
+  }
+
+  const size_t size = lhs[2];
+  bool equal = (size == rhs[2]);
+  if(equal && (!StringCharsReadable(lhs, size) || !StringCharsReadable(rhs, size))) {
+    return false;
+  }
+  if(equal && lhs != rhs && size) {
+    const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
+    const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
+    // the last and the first character first (the old two-ended loop's early exits), then
+    // the rest as one block: memcmp on raw wchar_t is exact for equality at any width
+    equal = lhs_chars[size - 1] == rhs_chars[size - 1] && lhs_chars[0] == rhs_chars[0] &&
+            (size < 3 || !memcmp(lhs_chars + 1, rhs_chars + 1, (size - 2) * sizeof(wchar_t)));
+  }
+
+  PushInt(equal ? 1 : 0, op_stack, stack_pos);
+  return true;
+}
+
+// String->Compare(rhs : System.Compare): what the Objeck method answered, edge case
+// for edge case. The two class ids are compared first and a Nil has the id -1, so a
+// Nil on ONE side (or an object of another class) is -1, never an error; a Nil on
+// BOTH sides reads the receiver's size and is the Nil dereference. Then the characters
+// of the first lhs size positions are compared as wchar_t values (what loading a Char
+// is), a position past the end of rhs reading as ' ' (String->Get), and last the
+// sizes. The answer is only ever -1, 0 or 1.
+bool TrapProcessor::StringCompare(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  size_t* rhs = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* lhs = (size_t*)PopInt(op_stack, stack_pos);
+
+  if(MemoryManager::GetObjectID(lhs) != MemoryManager::GetObjectID(rhs)) {
+    PushInt(-1, op_stack, stack_pos);
+    return true;
+  }
+
+  if(!lhs || !rhs) {
+    return NilInstanceError();
+  }
+
+  // the loops below read lhs_size characters of lhs and the common prefix of rhs
+  const size_t lhs_size = lhs[2];
+  const size_t rhs_size = rhs[2];
+  if(!StringCharsReadable(lhs, lhs_size) || !StringCharsReadable(rhs, lhs_size < rhs_size ? lhs_size : rhs_size)) {
+    return false;
+  }
+
+  INT64_VALUE result = 0;
+  if(lhs != rhs) {
+    const wchar_t* lhs_chars = (wchar_t*)((size_t*)lhs[0] + 3);
+    const wchar_t* rhs_chars = (wchar_t*)((size_t*)rhs[0] + 3);
+
+    const size_t common = lhs_size < rhs_size ? lhs_size : rhs_size;
+    // ONE pass: skip equal 32-byte blocks (raw integer compares are exact for equality at any
+    // wchar_t width), then step element by element from the first differing block. The order
+    // is decided below from that one pair of wchar_t values, as the character loop did
+    size_t i = 0;
+    const size_t block = 32 / sizeof(wchar_t);
+    while(i + block <= common) {
+      uint64_t x[4], y[4];
+      memcpy(x, lhs_chars + i, 32);
+      memcpy(y, rhs_chars + i, 32);
+      if(((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) != 0) {
+        break;
+      }
+      i += block;
+    }
+
+    while(i < common && lhs_chars[i] == rhs_chars[i]) {
+      i++;
+    }
+
+    if(i < common) {
+      result = lhs_chars[i] > rhs_chars[i] ? 1 : -1;
+    }
+    else {
+      // the rest of lhs against the ' ' that String->Get answers past rhs's end
+      for(; i < lhs_size; i++) {
+        if(lhs_chars[i] > 0) {
+          result = 1;
+          break;
+        }
+        else if(lhs_chars[i] < 0) {
+          result = -1;
+          break;
+        }
+      }
+
+      if(!result) {
+        result = lhs_size > rhs_size ? 1 : (lhs_size < rhs_size ? -1 : 0);
+      }
+    }
+  }
+
+  // -1 is pushed as the constant every other trap uses; 0 and 1 are never negative
+  if(result < 0) {
+    PushInt(-1, op_stack, stack_pos);
+  }
+  else {
+    PushInt(result, op_stack, stack_pos);
+  }
   return true;
 }
 

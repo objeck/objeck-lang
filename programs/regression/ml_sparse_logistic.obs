@@ -1,0 +1,164 @@
+# EXTRA_LIBS: ml,gen_collect,csv
+#~
+LogisticRegression on a SparseMatrix against the dense path. Both minimise the same objective (mean
+cross-entropy + 0.5 l2 |w|^2, bias unpenalised): the sparse gradient descent must agree with the dense loop to
+rounding (1e-9), and the sparse L-BFGS solver must reach the same minimum as a long dense gradient descent
+(weights within 1e-5). Also: the refusals (Nil, closed matrix, wrong label count, wrong width), prediction on a
+sparse matrix against the dense prediction, and the iteration / convergence accessors.
+~#
+use System.ML;
+
+class MlSparseLogistic {
+	@failures : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : MaxDiff(a : Float[], b : Float[]) ~ Float {
+		if(a = Nil | b = Nil | a->Size() <> b->Size()) {
+			return 1000000.0;
+		};
+		worst := 0.0;
+		each(i : a) {
+			d := Float->Abs(a[i] - b[i]);
+			if(d > worst) {
+				worst := d;
+			};
+		};
+		return worst;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		rand := Random->New(77);
+		rows := 80;
+		cols := 12;
+		X := Float->New[rows, cols];
+		y := Bool->New[rows];
+		truth := [1.5, -2.0, 0.0, 0.7, 0.0, 0.0, -1.1, 2.2, 0.0, 0.4, 0.0, -0.8];
+		each(i : rows) {
+			z := -0.2;
+			each(k : 4) {
+				j := rand->NextInt(cols);
+				v := rand->NextReal() + 0.1;
+				X[i, j] := v;
+			};
+			each(j : cols) {
+				z += X[i, j] * truth[j];
+			};
+			# a little label noise keeps the problem from being separable
+			p := 1.0 / (1.0 + Float->Exp(0.0 - z));
+			y[i] := rand->NextReal() < p;
+		};
+		l2 := 0.1;
+		S := SparseMatrix->FromDense(X);
+		live := SparseMatrix->LiveCount();
+
+		# dense gradient descent, a long run: the reference minimum
+		dense := LogisticRegression->New(2.0, 4000, l2);
+		Check(dense->Fit(X, y), "dense Fit");
+
+		# sparse gradient descent: the same loop on the sparse rows
+		gd := LogisticRegression->New(2.0, 4000, l2);
+		gd->SetSolver(LogisticRegression->Solver->GRADIENT_DESCENT);
+		Check(gd->Fit(S, y), "sparse gradient descent Fit");
+		Check(MaxDiff(gd->GetWeights(), dense->GetWeights()) < 0.000000001, "sparse GD weights match the dense loop: {$MaxDiff(gd->GetWeights(), dense->GetWeights())}");
+		Check(Float->Abs(gd->GetBias() - dense->GetBias()) < 0.000000001, "sparse GD bias");
+		Check(Float->Abs(gd->GetLoss() - dense->GetLoss()) < 0.00000001, "sparse GD loss {$gd->GetLoss()} vs {$dense->GetLoss()}");
+
+		# sparse L-BFGS reaches the same minimum
+		lb := LogisticRegression->New(2.0, 200, l2);
+		Check(lb->Fit(S, y), "sparse L-BFGS Fit");
+		Check(lb->IsConverged(), "L-BFGS converged in {$lb->GetIterations()} iterations");
+		Check(lb->GetIterations() < 60, "L-BFGS needed {$lb->GetIterations()} iterations");
+		Check(MaxDiff(lb->GetWeights(), dense->GetWeights()) < 0.00001, "L-BFGS weights match the dense minimum: {$MaxDiff(lb->GetWeights(), dense->GetWeights())}");
+		Check(Float->Abs(lb->GetBias() - dense->GetBias()) < 0.00001, "L-BFGS bias {$lb->GetBias()} vs {$dense->GetBias()}");
+
+		# prediction: the sparse and dense paths of one model agree, and so do the two models
+		pd := lb->Predict(X);
+		ps := lb->Predict(S);
+		Check(MaxDiff(pd, ps) < 0.000000000001, "Predict dense vs sparse");
+		cd := lb->PredictClass(X);
+		cs := lb->PredictClass(S);
+		same := true;
+		each(i : rows) {
+			if(cd[i] <> cs[i]) {
+				same := false;
+			};
+		};
+		Check(same, "PredictClass dense vs sparse");
+		Check(Float->Abs(lb->Score(S, y) - lb->Score(X, y2d(y))) < 0.0000001, "Score dense vs sparse");
+		Check(MaxDiff(lb->PredictScore(S), ps) = 0.0, "PredictScore");
+		Check(MaxDiff(dense->Predict(S), dense->Predict(X)) < 0.000000000001, "a dense-fitted model predicts on a sparse matrix");
+
+		# labels as a rows x 1 matrix
+		lm := LogisticRegression->New(2.0, 200, l2);
+		Check(lm->Fit(S, y2d(y)), "Fit with a Float[,] label matrix");
+		Check(MaxDiff(lm->GetWeights(), lb->GetWeights()) = 0.0, "Float[,] labels give the same model");
+
+		# no penalty on a separable problem still returns (the iteration ceiling stops it)
+		sep := LogisticRegression->New(1.0, 25, 0.0);
+		Check(sep->Fit(S, y), "Fit without a penalty");
+		Check(sep->GetIterations() <= 25, "iteration ceiling");
+
+		# refusals: nothing ends the program
+		fresh := LogisticRegression->New(1.0, 50, 0.1);
+		Check(fresh->Predict(S) = Nil & fresh->PredictClass(S) = Nil, "an unfitted model predicts Nil");
+		nil_s : SparseMatrix;
+		Check(<>fresh->Fit(nil_s, y), "Fit with a Nil matrix");
+		Check(<>fresh->Fit(S, Bool->New[rows - 1]), "Fit with the wrong number of labels");
+		bad : Bool[];
+		Check(<>fresh->Fit(S, bad), "Fit with Nil labels");
+		Check(<>fresh->Fit(S, Float->New[rows, 2]), "Fit with a two-column label matrix");
+		closed := S->Copy();
+		closed->Close();
+		Check(<>fresh->Fit(closed, y), "Fit with a closed matrix");
+		Check(lb->Predict(closed) = Nil, "Predict with a closed matrix");
+		narrow := SparseMatrix->FromDense(Float->New[3, cols - 1]);
+		Check(lb->Predict(narrow) = Nil, "Predict with the wrong number of columns");
+		narrow->Close();
+		empty := SparseMatrix->FromTriplets(0, cols, Int->New[0], Int->New[0], Float->New[0]);
+		Check(<>fresh->Fit(empty, Bool->New[0]), "Fit with no rows");
+		empty->Close();
+		bad_rate := LogisticRegression->New(1.0, 0, 0.1);
+		Check(<>bad_rate->Fit(S, y), "Fit with zero iterations");
+		Check(<>fresh->SetTolerance(-1.0), "a negative tolerance is refused");
+		Check(<>fresh->IsFitted(), "still unfitted after the refusals");
+
+		# an all-zero matrix: the bias alone
+		zero := SparseMatrix->FromDense(Float->New[rows, cols]);
+		zm := LogisticRegression->New(1.0, 100, 0.1);
+		Check(zm->Fit(zero, y), "Fit on an all-zero matrix");
+		ones := 0;
+		each(i : rows) {
+			if(y[i]) {
+				ones += 1;
+			};
+		};
+		share := ones->As(Float) / rows->As(Float);
+		Check(Float->Abs(1.0 / (1.0 + Float->Exp(0.0 - zm->GetBias())) - share) < 0.0001, "the bias of an all-zero fit is the label rate");
+		zero->Close();
+
+		S->Close();
+		Check(SparseMatrix->LiveCount() = live - 1, "no matrix leaked: {$SparseMatrix->LiveCount()} vs {$live}");
+		if(@failures = 0) {
+			"ALL PASSED"->PrintLine();
+		}
+		else {
+			"{$@failures} FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : y2d(y : Bool[]) ~ Float[,] {
+		m := Float->New[y->Size(), 1];
+		each(i : y) {
+			m[i, 0] := y[i] ? 1.0 : 0.0;
+		};
+		return m;
+	}
+}

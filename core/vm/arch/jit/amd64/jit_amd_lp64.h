@@ -234,8 +234,18 @@ namespace Runtime {
       buffer = nullptr;
     }
 
+    // Each method starts on a 32-byte boundary, so where a method lands no longer
+    // depends on the size of the one before it. Unaligned entries and loop heads made
+    // identical code run up to 24% apart (bench_tco) and the benchmark gate noisy.
+    static const int32_t CODE_ALIGN = 32;
+
+    inline int32_t Padding() const {
+      const uintptr_t addr = reinterpret_cast<uintptr_t>(buffer) + index;
+      return static_cast<int32_t>((CODE_ALIGN - (addr & (CODE_ALIGN - 1))) & (CODE_ALIGN - 1));
+    }
+
     inline bool CanAddCode(int32_t size) {
-      if(available - size > 0) {
+      if(available - size - Padding() > 0) {
         return true;
       }
 
@@ -243,6 +253,13 @@ namespace Runtime {
     }
 
     inline unsigned char* AddCode(unsigned char* code, int32_t size) {
+      const int32_t pad = Padding();
+      if(pad) {
+        memset(buffer + index, 0xCC, pad);  // int3: never executed, traps if reached
+        index += pad;
+        available -= pad;
+      }
+
       unsigned char* temp = buffer + index;
       memcpy(temp, code, size);
       index += size;
@@ -1239,6 +1256,7 @@ namespace Runtime {
     void dec_mem32(long offset, Register dest);
     // a forward jump's rel32 placeholder, patched to land here
     void PatchForwardJump(long patch_index);
+    void EmitLoadClsInstId();
     // A native call site (the calling convention's register-argument entry):
     // the call's values into this frame's outgoing area, then a bound
     // callee's entry, or a cached site's record (the receiver's class or the
