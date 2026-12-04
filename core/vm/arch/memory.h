@@ -283,7 +283,7 @@ class MemoryManager {
   static pthread_mutex_t marked_sweep_lock;
   static pthread_mutex_t free_memory_cache_lock;
 #endif
-    
+
   // allocation_size is bumped lock-free on the young fast path (AllocateObject and
   // the JIT inline allocator) and under 'allocated_lock' on the old-gen path, so it
   // must be atomic to avoid lost updates that would skew the major-GC trigger (H3).
@@ -565,18 +565,18 @@ class MemoryManager {
   static ofstream mem_logger;
   static long mem_cycle;
 #endif
-  
+
 #ifdef _WIN32
   // mark memory
   static unsigned int WINAPI CheckStatic(LPVOID arg);
   static unsigned int WINAPI CheckStack(LPVOID arg);
   static unsigned int WINAPI CheckPdaRoots(LPVOID arg);
   static unsigned int WINAPI CheckJitRoots(LPVOID arg);
-  
+
   // recover memory
   static void CollectAllMemory(size_t* op_stack, size_t stack_pos);
   static unsigned int WINAPI CollectMemory(LPVOID arg);
-#else  
+#else
   // mark memory
   static void* CheckStatic(void* arg);
   static void* CheckStack(void* arg);
@@ -586,7 +586,7 @@ class MemoryManager {
   static void CollectAllMemory(size_t* op_stack, size_t stack_pos);
   static void* CollectMemory(void* arg);
 #endif
-    
+
   static inline StackClass* GetClassMapping(size_t* mem) {
     if(!mem) {
       return nullptr;
@@ -615,7 +615,7 @@ class MemoryManager {
   static void AddFreeMemory(size_t* raw_mem);
   static size_t* GetFreeMemory(size_t index);
   static void ClearFreeMemory();
-  
+
  public:
   static void Initialize(StackProgram* p, size_t m);
   // VmExit (common.h): end the process with 'status' from any VM thread.
@@ -748,7 +748,7 @@ class MemoryManager {
 
     initialized = false;
   }
-  
+
   // add and remove pda roots
   static void AddPdaMethodRoot(StackFrame** frame);
   static void RemovePdaMethodRoot(StackFrame** frame);
@@ -760,20 +760,20 @@ class MemoryManager {
   static void RemovePendingThreadRoot(size_t** root);
   static void CheckPendingThreadRoots();   // mark phase
   static void FixupPendingThreadRoots();   // fixup phase
-  
+
   static void CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, const long depth);
   static void CheckObject(size_t* mem, bool is_obj, const long depth);
   static void MarkChildren(size_t* mem, StackClass* cls);
   static void MarkChildrenNow(size_t* mem, StackClass* cls);
   // marks what an untyped frame word (a JIT temporary, the and/or slot) names, if it is a heap address
   static void CheckUntypedSlot(size_t* slot);
-  
+
   static size_t* AllocateObject(const wchar_t* obj_name, size_t* op_stack, size_t stack_pos, bool collect = true) {
     StackClass* cls = prgm->GetClass(obj_name);
     if(cls) {
       return AllocateObject(cls->GetId(), op_stack, stack_pos, collect);
     }
-    
+
     return nullptr;
   }
 
@@ -852,13 +852,13 @@ class MemoryManager {
   // JIT inlines the fast-path test (skip when the holder is young or already tracked)
   // and only calls this for the rare slow path that records the holder in the rset.
   static void JitWriteBarrier(size_t* target_obj);
-  
+
   // object verification
   static size_t* ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces);
 
   // an object's instance ID: stable for its lifetime, unique among objects, never 0
   static INT64_VALUE GetInstanceId(size_t* mem);
-  
+
   //
   // returns the class reference for an object instance
   //
@@ -877,7 +877,7 @@ class MemoryManager {
     if(klass) {
       return klass->GetId();
     }
-    
+
     return -1;
   }
 

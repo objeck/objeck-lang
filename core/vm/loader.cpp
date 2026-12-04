@@ -147,7 +147,7 @@ void Loader::LoadImage()
     const int float_string_length = ReadCount();
     verify.float_lengths.push_back(float_string_length);
     FLOAT_VALUE* float_string = float_strings[i] = new FLOAT_VALUE[float_string_length];
-    // copy string    
+    // copy string
 #ifdef _DEBUG
     std::wcout << L"Loaded static float string[" << i << L"]: '";
 #endif
@@ -172,7 +172,7 @@ void Loader::LoadImage()
     const int bool_string_length = ReadCount();
     verify.bool_lengths.push_back(bool_string_length);
     bool* bool_string = bool_strings[i] = new bool[bool_string_length];
-    // copy string    
+    // copy string
 #ifdef _DEBUG
     std::wcout << L"Loaded static bool string[" << i << L"]: '";
 #endif
@@ -198,7 +198,7 @@ void Loader::LoadImage()
     const int byte_string_length = ReadCount();
     verify.byte_lengths.push_back(byte_string_length);
     char* byte_string = byte_strings[i] = new char[byte_string_length];
-    // copy string    
+    // copy string
 #ifdef _DEBUG
     std::wcout << L"Loaded static byte string[" << i << L"]: '";
 #endif
@@ -223,7 +223,7 @@ void Loader::LoadImage()
     const int int_string_length = ReadCount();
     verify.int_lengths.push_back(int_string_length);
     INT64_VALUE* int_string = int_strings[i] = new INT64_VALUE[int_string_length];
-    // copy string    
+    // copy string
 #ifdef _DEBUG
     std::wcout << L"Loaded static int string[" << i << L"]: '";
 #endif
@@ -237,7 +237,7 @@ void Loader::LoadImage()
     std::wcout << L"'" << std::endl;
 #endif
   }
-  
+
   //
   // read char strings
   //
@@ -277,7 +277,7 @@ void Loader::LoadImage()
 #ifdef _DEBUG
   std::wcout << L"=======================================" << std::endl;
 #endif
-  
+
   // read start class and method ids
   start_class_id = static_cast<int>(ReadInt());
   start_method_id = static_cast<int>(ReadInt());
@@ -290,7 +290,7 @@ void Loader::LoadImage()
     SelectMcpEntry();
   }
   Verify();
-  
+
   const std::wstring name = L"$Initialization$:";
   StackDclr** dclrs = new StackDclr*[1];
   dclrs[0] = new StackDclr;
@@ -1225,7 +1225,7 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
       mthd_instrs[i] = StackInstr(line_num, LOAD_CHAR_ARY_ELM, dim, mem_context);
     }
       break;
-      
+
     case LOAD_INT_ARY_ELM: {
       const long dim = ReadInt();
       const MemoryContext mem_context = (MemoryContext)ReadInt();

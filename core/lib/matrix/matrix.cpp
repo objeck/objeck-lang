@@ -8,7 +8,7 @@
  * modification, are permitted provided that the following conditions are met:
  *
  *
- * - Redistributions of source code must retain the above copyright 
+ * - Redistributions of source code must retain the above copyright
  * notice, this list of conditions and the following disclaimer.
  * - Redistributions in binary form must reproduce the above copyright
  * notice, this list of conditions and the following disclaimer in
@@ -37,7 +37,7 @@
 
 #ifdef _WIN32
 // MSYS2
-#ifdef _MSYS2 
+#ifdef _MSYS2
 #include <Eigen/Dense>
 #else
 // Windows
@@ -292,7 +292,7 @@ extern "C" {
     size_t* result_obj = MatrixToPtr(result, lhs_data_ptr, context);
     APITools_SetObjectValue(context, 0, result_obj);
   }
-  
+
   //
   // Multiply
   //
@@ -440,7 +440,7 @@ extern "C" {
     APITools_SetObjectValue(context, 0, result_obj);
   }
 
-  // 
+  //
   // Transpose
   //
 #ifdef _WIN32
@@ -468,15 +468,15 @@ extern "C" {
       APITools_SetObjectValue(context, 0, result_obj);
     }
     catch(std::exception& e) {
-#ifdef _WIN32      
+#ifdef _WIN32
       UNREFERENCED_PARAMETER(e);
-#endif      
+#endif
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
   }
 
-  // 
+  //
   // Inverse
   //
 #ifdef _WIN32
@@ -510,7 +510,7 @@ extern "C" {
     APITools_SetObjectValue(context, 0, result_obj);
   }
 
-  // 
+  //
   // Inverse
   //
 #ifdef _WIN32
@@ -546,11 +546,11 @@ extern "C" {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
-    
+
     // Eigen::VectorXd  coeffs = lhs_matrix.colPivHouseholderQr().solve(rhs_matrix);
     Eigen::BDCSVD<Eigen::MatrixXd> bdcSvd(lhs_matrix, Eigen::ComputeFullU | Eigen::ComputeFullV);
     Eigen::VectorXd coeffs = bdcSvd.solve(rhs_matrix);
-    
+
     size_t* rtrn_array = APITools_MakeFloatArray(context, coeffs.size());
     double* rtrn_ptr = (double*)(rtrn_array + 3);
 

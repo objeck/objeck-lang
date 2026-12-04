@@ -139,7 +139,7 @@ class LibraryInstr {
   int GetLineNumber() {
     return line_num;
   }
-  
+
   void SetType(instructions::InstructionType t) {
     type = t;
   }
@@ -220,9 +220,9 @@ class LibraryMethod {
   // where the method's own type parameters stand in its signature (#1242)
   std::vector<std::pair<std::wstring, std::wstring> > generic_marks;
   backend::IntermediateDeclarations* entries;
-  
+
   void ParseDeclarations();
-  
+
   void ParseReturn() {
     rtrn_type = frontend::TypeParser::ParseType(rtrn_name);
   }
@@ -239,7 +239,7 @@ class LibraryMethod {
   std::wstring EncodeUserType(frontend::Type* type);
 
   void EncodeUserName();
-  
+
  public:
   void SetParameters(const std::vector<std::wstring> &n, const std::vector<bool> &d) {
     param_names = n;
@@ -424,11 +424,11 @@ class LibraryMethod {
   frontend::MethodType GetMethodType() {
     return type;
   }
-  
+
   std::vector<frontend::Type*> GetDeclarationTypes() {
     return declarations;
   }
-  
+
   int GetSpace() {
     return mem_size;
   }
@@ -440,7 +440,7 @@ class LibraryMethod {
   backend::IntermediateDeclarations* GetEntries() {
     return entries;
   }
-  
+
   bool IsNative() {
     return is_native;
   }
@@ -622,11 +622,11 @@ class LibraryClass {
      library = nullptr;
      cls_entries= inst_entries = nullptr;
    }
-   
-   LibraryClass(const std::wstring& n, const std::wstring& p, const std::vector<std::wstring> i, bool is, bool ip, const std::vector<std::wstring> g, 
-                bool v, const int cs, const int in, backend::IntermediateDeclarations* ce, backend::IntermediateDeclarations* ie, 
+
+   LibraryClass(const std::wstring& n, const std::wstring& p, const std::vector<std::wstring> i, bool is, bool ip, const std::vector<std::wstring> g,
+                bool v, const int cs, const int in, backend::IntermediateDeclarations* ce, backend::IntermediateDeclarations* ie,
                 std::map<std::wstring, backend::IntermediateDeclarations*> le, Library* l, const std::wstring &fn, bool d);
-   
+
   ~LibraryClass() {
     // clean up
     for(auto& pair : methods) {
@@ -655,7 +655,7 @@ class LibraryClass {
       inst_entries = nullptr;
     }
   }
-  
+
   void SetId(int i) {
     id = i;
   }
@@ -679,7 +679,7 @@ class LibraryClass {
   const std::wstring &GetFileName() const {
     return file_name;
   }
-  
+
   int GetId() {
     return id;
   }
@@ -696,7 +696,7 @@ class LibraryClass {
 
     return L"Default";
   }
-  
+
   std::vector<std::wstring> GetInterfaceNames() {
     return interface_names;
   }
@@ -704,7 +704,7 @@ class LibraryClass {
   std::vector<int> GetInterfaceIds() {
     return interface_ids;
   }
-  
+
   void AddInterfaceId(int id) {
     interface_ids.push_back(id);
   }
@@ -801,7 +801,7 @@ class LibraryClass {
   backend::IntermediateDeclarations* GetClassEntries() {
     return cls_entries;
   }
-  
+
   backend::IntermediateDeclarations* GetInstanceEntries() {
     return inst_entries;
   }
@@ -813,7 +813,7 @@ class LibraryClass {
 
     return CopyClosureEntries();
   }
-  
+
   LibraryMethod* GetMethod(const std::wstring &name) {
     std::map<const std::wstring, LibraryMethod*>::iterator result = methods.find(name);
     if(result != methods.end()) {
@@ -910,7 +910,7 @@ class Library {
   std::vector<IntStringInstruction*> int_strings;
   std::vector<FloatStringInstruction*> float_strings;
   std::vector<std::wstring> bundle_names;
-  
+
   // a truncated or corrupt library must end in a clear error, never an out-of-bounds read
   // or an allocation sized by a garbage length (the VM's Loader::ReadCount is the model)
   [[noreturn]] void Truncated() const {
@@ -997,7 +997,7 @@ class Library {
 
     return out;
   }
-  
+
   inline std::wstring ReadString() {
     const int size = ReadInt();
     if(size < 0) {
@@ -1005,8 +1005,8 @@ class Library {
     }
     Need(size);
     std::string in(buffer, size);
-    buffer += size;    
-   
+    buffer += size;
+
     std::wstring out;
     if(!BytesToUnicode(in, out)) {
       throw CompilerFatal(L">>> Unable to read unicode std::string <<<");
@@ -1055,11 +1055,11 @@ class Library {
     aliases.insert(std::pair<std::wstring, LibraryAlias*>(a->GetName(), a));
     aliases_list.push_back(a);
   }
-  
+
   void AddClass(LibraryClass* cls) {
     if(cls->GetName() == L"System.wstring") {
       cls->SetCalled(true);
-    }    
+    }
     named_classes.insert(std::pair<std::wstring, LibraryClass*>(cls->GetName(), cls));
     class_list.push_back(cls);
   }
@@ -1079,7 +1079,7 @@ class Library {
     return entries;
   }
 
-  
+
   // loading functions
   void LoadFile(const std::wstring &file_name);
   void LoadLambdas();
@@ -1167,7 +1167,7 @@ class Library {
       alloc_buffer = nullptr;
     }
   }
-  
+
   bool HasBundleName(const std::wstring &name) {
     std::vector<std::wstring>::iterator found = find(bundle_names.begin(), bundle_names.end(), name);
     return found != bundle_names.end();
@@ -1231,7 +1231,7 @@ class Library {
   std::vector<IntStringInstruction*> GetIntStringInstructions() {
     return int_strings;
   }
-  
+
   std::vector<FloatStringInstruction*> GetFloatStringInstructions() {
     return float_strings;
   }
@@ -1269,7 +1269,7 @@ class Linker {
     str << v;
     return str.str();
   }
-  
+
   // parse ini file
   std::map<std::wstring, std::vector<std::pair<std::wstring, std::wstring>>> ParseIni(const std::wstring& filename);
   const std::wstring TrimNameValue(const std::wstring& name_value);

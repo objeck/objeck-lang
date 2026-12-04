@@ -235,7 +235,7 @@ void ObjeckLang::Execute() {
 //
 // Errors
 //
-std::vector<std::wstring> ObjeckLang::GetErrors() 
+std::vector<std::wstring> ObjeckLang::GetErrors()
 {
   return errors;
 }

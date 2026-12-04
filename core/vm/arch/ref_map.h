@@ -871,7 +871,7 @@
         return entry.related;
       }
 
-      bool CheckClasses();      
+      bool CheckClasses();
       // a local's loads and stores, met after the pass: a local is typed by its
       // declaration alone, so what was stored says what a load can be
       struct LocalUse { long id; int value; long ip; };

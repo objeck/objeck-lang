@@ -123,10 +123,10 @@ namespace frontend {
       line_num = l;
       line_pos = p;
     }
-    
+
     virtual ~ParseNode() {
     }
-    
+
     inline std::wstring GetFileName() {
       return file_name;
     }
@@ -182,7 +182,7 @@ namespace frontend {
   /****************************
    * Method types
    ****************************/
-  enum MethodCallType {    
+  enum MethodCallType {
     ENUM_CALL = -6000,
     NEW_INST_CALL,
     NEW_ARRAY_CALL,
@@ -239,7 +239,7 @@ namespace frontend {
         class_generic = t->class_generic;
       }
     }
-    
+
     Type(EntryType t, const std::wstring &n, const std::wstring& f, int l, int p) {
       type = t;
       class_name = n;
@@ -249,7 +249,7 @@ namespace frontend {
       dimension = 0;
       func_rtrn = nullptr;
       func_param_count = -1;
-      
+
       is_resolved = false;
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
@@ -267,7 +267,7 @@ namespace frontend {
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
     }
-    
+
     Type(std::vector<Type*>& p, Type* r) {
       type = FUNC_TYPE;
       dimension = 0;
@@ -280,7 +280,7 @@ namespace frontend {
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
     }
-    
+
     ~Type() {
     }
 
@@ -425,11 +425,11 @@ namespace frontend {
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
     }
-    
+
     void SetResolved(bool r) {
       is_resolved = r;
     }
-    
+
     bool IsResolved() {
       return is_resolved;
     }
@@ -465,7 +465,7 @@ namespace frontend {
 
       return func_param_count;
     }
-    
+
     void SetFunctionParameterCount(int c) {
       func_param_count = c;
 
@@ -473,7 +473,7 @@ namespace frontend {
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
     }
-    
+
     Type* GetFunctionReturn() {
       return func_rtrn;
     }
@@ -485,7 +485,7 @@ namespace frontend {
       klass_cache_ptr = nullptr;
       lib_klass_cache_ptr = nullptr;
     }
-    
+
     int GetDimension() {
       return dimension;
     }
@@ -595,13 +595,13 @@ namespace frontend {
       types.push_back(tmp);
       return tmp;
     }
-    
+
     Type* MakeType(std::vector<Type*>& func_params, Type* rtrn_type) {
       Type* tmp = new Type(func_params, rtrn_type);
       types.push_back(tmp);
       return tmp;
     }
-    
+
     Type* MakeType(Type* type) {
       Type* tmp = new Type(type);
       types.push_back(tmp);
@@ -626,13 +626,13 @@ namespace frontend {
     static frontend::Type* ParseType(const std::wstring& type_name);
     static std::vector<frontend::Type*> ParseGenerics(size_t& index, const std::wstring& param_str);
   };
-  
+
   // static array holders
   struct IntStringHolder {
     INT64_VALUE* value;
     int length;
   };
-  
+
   struct FloatStringHolder {
     FLOAT_VALUE* value;
     int length;
@@ -778,7 +778,7 @@ namespace backend {
   public:
     IntermediateDeclarations() {
     }
-  
+
     ~IntermediateDeclarations() {
       while(!declarations.empty()) {
         IntermediateDeclaration* tmp = declarations.back();
@@ -815,55 +815,55 @@ namespace backend {
           GetLogger() << L"  0: INT_PARM" << std::endl;
         }
 
-        for(size_t i = 0; i < declarations.size(); ++i, ++index) {   
-          IntermediateDeclaration* entry = declarations[i];   
-    
-          switch(entry->GetType()) {  
-          case instructions::CHAR_PARM:   
-            GetLogger() << L"  " << index << L": CHAR_PARM" << std::endl;   
-            break;
-      
-          case instructions::INT_PARM:   
-            GetLogger() << L"  " << index << L": INT_PARM" << std::endl;   
-            break;   
-    
-          case instructions::FLOAT_PARM:   
-            GetLogger() << L"  " << index << L": FLOAT_PARM" << std::endl;   
-            break;   
-    
-          case instructions::BYTE_ARY_PARM:   
-            GetLogger() << L"  " << index << L": BYTE_ARY_PARM" << std::endl;   
-            break;   
-    
-          case instructions::CHAR_ARY_PARM:   
-            GetLogger() << L"  " << index << L": CHAR_ARY_PARM" << std::endl;   
+        for(size_t i = 0; i < declarations.size(); ++i, ++index) {
+          IntermediateDeclaration* entry = declarations[i];
+
+          switch(entry->GetType()) {
+          case instructions::CHAR_PARM:
+            GetLogger() << L"  " << index << L": CHAR_PARM" << std::endl;
             break;
 
-          case instructions::INT_ARY_PARM:   
-            GetLogger() << L"  " << index << L": INT_ARY_PARM" << std::endl;   
-            break;   
-    
-          case instructions::FLOAT_ARY_PARM:   
-            GetLogger() << L"  " << index << L": FLOAT_ARY_PARM" << std::endl;   
-            break;   
-    
-          case instructions::OBJ_PARM:   
-            GetLogger() << L"  " << index << L": OBJ_PARM" << std::endl;   
+          case instructions::INT_PARM:
+            GetLogger() << L"  " << index << L": INT_PARM" << std::endl;
             break;
-       
-          case instructions::OBJ_ARY_PARM:   
-            GetLogger() << L"  " << index << L": OBJ_ARY_PARM" << std::endl;   
+
+          case instructions::FLOAT_PARM:
+            GetLogger() << L"  " << index << L": FLOAT_PARM" << std::endl;
             break;
-      
-          case instructions::FUNC_PARM:   
-            GetLogger() << L"  " << index << L": FUNC_PARM" << std::endl;   
+
+          case instructions::BYTE_ARY_PARM:
+            GetLogger() << L"  " << index << L": BYTE_ARY_PARM" << std::endl;
             break;
-    
-          default:   
-            break;   
-          }   
-        }   
-      }  
+
+          case instructions::CHAR_ARY_PARM:
+            GetLogger() << L"  " << index << L": CHAR_ARY_PARM" << std::endl;
+            break;
+
+          case instructions::INT_ARY_PARM:
+            GetLogger() << L"  " << index << L": INT_ARY_PARM" << std::endl;
+            break;
+
+          case instructions::FLOAT_ARY_PARM:
+            GetLogger() << L"  " << index << L": FLOAT_ARY_PARM" << std::endl;
+            break;
+
+          case instructions::OBJ_PARM:
+            GetLogger() << L"  " << index << L": OBJ_PARM" << std::endl;
+            break;
+
+          case instructions::OBJ_ARY_PARM:
+            GetLogger() << L"  " << index << L": OBJ_ARY_PARM" << std::endl;
+            break;
+
+          case instructions::FUNC_PARM:
+            GetLogger() << L"  " << index << L": FUNC_PARM" << std::endl;
+            break;
+
+          default:
+            break;
+          }
+        }
+      }
       else {
         GetLogger() << L"memory types: none" << std::endl;
       }

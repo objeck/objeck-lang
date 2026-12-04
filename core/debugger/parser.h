@@ -48,7 +48,7 @@ class Parser {
   std::vector<std::wstring> errors;
   // a quiet parser keeps its errors for GetErrors() instead of printing them
   bool quiet;
-  
+
   inline void NextToken() {
     scanner->NextToken();
   }
@@ -67,7 +67,7 @@ class Parser {
     }
     std::wcout << msg << std::endl;
   }
-  
+
   inline std::wstring ToString(int v) {
     std::wostringstream str;
     str << v;
@@ -105,15 +105,15 @@ class Parser {
   Reference* ParseReference(int depth);
   Reference* ParseReference(const std::wstring &ident, int depth);
   void ParseReference(Reference* reference, int depth);
-  
+
  public:
   Parser(bool q = false) : quiet(q) {
     LoadErrorCodes();
   }
-  
+
   ~Parser() {
   }
-  
+
   Command* Parse(const std::wstring &line);
 
   const std::vector<std::wstring>& GetErrors() const {

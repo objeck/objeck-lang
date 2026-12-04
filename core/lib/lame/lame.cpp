@@ -3,7 +3,7 @@
 #include <vector>
 #include <algorithm>
 
-#include <lame/lame.h> 
+#include <lame/lame.h>
 
 #include "../../vm/lib_api.h"
 

@@ -216,7 +216,7 @@ void Usage()
   std::wcerr << usage << std::endl;
 }
 
-void SetEnv() 
+void SetEnv()
 {
 #ifdef _WIN32
 #ifdef _MSYS2_CLANG
@@ -256,7 +256,7 @@ void SetEnv()
   std::setlocale(LC_ALL, locale);
   std::wcout.imbue(lollocale);
   std::setlocale(LC_ALL, "en_US.utf8");
-#else    
+#else
   setlocale(LC_ALL, "en_US.utf8");
 #endif
 #endif

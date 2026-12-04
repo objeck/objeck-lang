@@ -104,7 +104,7 @@ std::vector<frontend::Type*> TypeParser::ParseParameters(const std::wstring& par
       size_t start = index;
 
       ParseFuncStr(param_str, index);
-      
+
       const std::wstring name = param_str.substr(start, index - start);
       type = frontend::TypeFactory::Instance()->MakeType(frontend::FUNC_TYPE, name);
       SetFuncType(type);
@@ -202,7 +202,7 @@ std::vector<frontend::Type*> TypeParser::ParseGenerics(size_t &index, const std:
       type->SetGenerics(ParseGenerics(index, generic_str));
     }
     generic_types.push_back(type);
-  } 
+  }
   while(index < generic_str.size() && generic_str[index] != L'>');
 
   return generic_types;

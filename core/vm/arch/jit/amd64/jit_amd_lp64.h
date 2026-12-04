@@ -117,7 +117,7 @@ namespace Runtime {
     int64_t operand;
 #ifdef _WIN64
     size_t operand2;
-#endif  
+#endif
     RegisterHolder* holder;
     StackInstr* instr;
 
@@ -135,11 +135,11 @@ namespace Runtime {
 
     RegInstr(double* da) {
       type = IMM_FLOAT;
-#ifdef _WIN64    
+#ifdef _WIN64
       operand2 = (size_t)da;
 #else
       operand = (int64_t)da;
-#endif    
+#endif
       holder = nullptr;
       instr = nullptr;
     }
@@ -186,7 +186,7 @@ namespace Runtime {
     size_t GetOperand2() {
       return operand2;
     }
-#endif  
+#endif
   };
 
   /**
@@ -204,8 +204,8 @@ namespace Runtime {
         factor = size / PAGE_SIZE + 1;
       }
       available = factor * PAGE_SIZE;
-    
-#ifdef _WIN64    
+
+#ifdef _WIN64
       buffer = (unsigned char*)VirtualAlloc(nullptr, available, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
       if(!buffer) {
         std::wcerr << L"Unable to allocate JIT memory!" << std::endl;
@@ -220,17 +220,17 @@ namespace Runtime {
         std::wcerr << L"Unable to mprotect" << std::endl;
         VmExit(1);
       }
-#endif    
+#endif
     }
 
     PageHolder();
 
     ~PageHolder() {
-#ifdef _WIN64  
+#ifdef _WIN64
       VirtualFree(buffer, 0, MEM_RELEASE);
 #else
       munmap(buffer, PAGE_SIZE);
-#endif    
+#endif
       buffer = nullptr;
     }
 
@@ -282,7 +282,7 @@ namespace Runtime {
 
     unsigned char* GetPage(unsigned char* code, int32_t size);
   };
-  
+
   /**
    * JIT compiler class for AMD64
    */
@@ -495,7 +495,7 @@ namespace Runtime {
     RegInstr* ProcessIntFold(int64_t left_imm, int64_t right_imm, InstructionType type);
     void ProcessIntCalculation(StackInstr* instruction);
     void ProcessFloatCalculation(StackInstr* instruction);
-    
+
     void ProcessFloatOperation(StackInstr* instruction);
     void ProcessFloatSquareRoot(StackInstr* instruction);
     void ProcessFloatRound(StackInstr* instruction, wchar_t mode);
@@ -563,21 +563,21 @@ namespace Runtime {
     /**
      * Encodes and writes out 64-bit integer values
      */
-#ifdef _WIN64   
+#ifdef _WIN64
     inline void AddImm64(size_t imm) {
       unsigned char buffer[sizeof(size_t)];
       ByteEncode64(buffer, imm);
       for(size_t i = 0; i < sizeof(size_t); ++i) {
         AddMachineCode(buffer[i]);
       }
-  }  
+  }
 #else
     inline void AddImm64(long imm) {
       unsigned char buffer[sizeof(int64_t)];
       ByteEncode64(buffer, imm);
       for(size_t i = 0; i < sizeof(int64_t); ++i) {
         AddMachineCode(buffer[i]);
-      }    
+      }
     }
 #endif
 
@@ -767,7 +767,7 @@ namespace Runtime {
   inline void ByteEncode64(unsigned char buffer[], long value) {
       memcpy(buffer, &value, sizeof(int64_t));
     }
-#endif      
+#endif
 
     /**
      * Encodes an array with the binary ID of a register
@@ -861,7 +861,7 @@ namespace Runtime {
       AddImm(0);
       // jump to exit
     }
-  
+
     /**
      * Checks array bounds
      */
@@ -1160,11 +1160,11 @@ namespace Runtime {
     void move_mem_reg32(long offset, Register src, Register dest);
     void move_imm_memx(RegInstr* instr, long offset, Register dest);
     void move_imm_mem(int64_t imm, long offset, Register dest);
-#ifdef _WIN64  
+#ifdef _WIN64
     void move_imm_reg(int64_t imm, Register reg);
 #else
     void move_imm_reg(long imm, Register reg);
-#endif  
+#endif
     void move_imm_xreg(RegInstr* instr, Register reg);
     void move_mem_xreg(long offset, Register src, Register dest);
     void move_xreg_mem(Register src, long offset, Register dest);
@@ -1331,7 +1331,7 @@ namespace Runtime {
     bool cond_jmp(InstructionType type);
     void loop(long offset);
 
-    // Calculates array element offset. 
+    // Calculates array element offset.
     // Note: this code must match up with the interpreter's 'ArrayIndex' method.
     RegisterHolder* ArrayIndex(StackInstr* instr, MemoryType type);
 
@@ -1383,12 +1383,12 @@ namespace Runtime {
    */
   class JitRuntime {
     static StackProgram* program;
-    
+
   public:
     static void Initialize(StackProgram* p);
 
     // Executes machine code
-    long Execute(StackMethod* method, size_t* inst, size_t* op_stack, size_t* stack_pos, 
+    long Execute(StackMethod* method, size_t* inst, size_t* op_stack, size_t* stack_pos,
                  StackFrame** call_stack, long* call_stack_pos, StackFrame* frame);
   };
 }

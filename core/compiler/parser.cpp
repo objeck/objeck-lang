@@ -745,7 +745,7 @@ void Parser::ParseBundle(int depth)
   lib_uses.push_back(L"System.Introspection");
   const size_t initial_uses_size = lib_uses.size();
 
-  // parse 'use' type declarations 
+  // parse 'use' type declarations
   std::vector<Type*> static_uses;
   while(Match(TOKEN_USE_ID)) {
     NextToken();
@@ -867,7 +867,7 @@ void Parser::ParseBundle(int depth)
         else {
           lib_uses.push_back(bundle_name);
         }
-        
+
         ParsedBundle* bundle = program->GetBundle(bundle_name);
         if(bundle) {
           symbol_table = bundle->GetSymbolTableManager();
@@ -951,7 +951,7 @@ void Parser::ParseBundle(int depth)
         RejectToolDoc(L"a class, enum or other declaration");
       }
       std::wstring bundle_name = L"";
-      
+
       ParsedBundle* bundle = program->GetBundle(bundle_name);
       if(bundle) {
         symbol_table = bundle->GetSymbolTableManager();
@@ -1308,7 +1308,7 @@ void Parser::CalculateConst(Expression* expression, std::stack<INT64_VALUE>& val
       CalculateConst(calc_expr->GetLeft(), values, depth + 1);
       CalculateConst(calc_expr->GetRight(), values, depth + 1);
     }
-    
+
     if(values.size() > 1) {
       const INT64_VALUE right = values.top();
       values.pop();
@@ -2081,7 +2081,7 @@ Lambda* Parser::ParseLambda(int depth, Type* block_type) {
   const std::wstring lambda_name = L"#{L" + ToString(current_class->NextLambda()) + L"}#";
   const std::wstring method_name = current_class->GetName() + L':' + lambda_name;
   Method* method = TreeFactory::Instance()->MakeMethod(file_name, line_num, line_pos, -1, -1, method_name);
-  
+
   // declarations
   Method* outter_method = current_method;
   current_method = method;
@@ -2188,7 +2188,7 @@ Lambda* Parser::ParseLambda(int depth, Type* block_type) {
 
   symbol_table->PreviousParseScope(method->GetParsedName());
   current_method = outter_method;
-  
+
   return TreeFactory::Instance()->MakeLambda(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), type, alias_name, method, parameter_list);
 }
 
@@ -2308,7 +2308,7 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
       ProcessError(L"Expected ':'", TOKEN_COLON);
     }
     NextToken();
-    
+
     // detect method attributes
     // key:
     // 0: error state
@@ -2418,7 +2418,7 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
         break;
 
         // 2: private
-      case 2: 
+      case 2:
         if(method_attribs[2]) {
           method_type = PRIVATE_METHOD;
         }
@@ -2438,13 +2438,13 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
           is_native = true;
         }
         break;
-        
+
         // should never happen
       default:
         break;
       }
     }
-    
+
     // identifier
     if(!Match(TOKEN_IDENT)) {
       ProcessError(TOKEN_IDENT);
@@ -4619,7 +4619,7 @@ frontend::Declaration* Parser::AddDeclaration(IdentifierContext& context, Type* 
 
   // add entry
   const std::wstring scope_name = GetScopeName(ident);
-  SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, scope_name, 
+  SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, scope_name,
                                                                 type, is_static, current_method != nullptr);
 
 #ifdef _DEBUG
@@ -5141,7 +5141,7 @@ Expression* Parser::ParseMathLogic(int depth)
 #ifdef _DEBUG
   Debug(L"Boolean math", depth);
 #endif
-  
+
   Expression* left = ParseTerm(depth + 1);
   if(GetToken() >= TOKEN_LES && GetToken() <= TOKEN_NEQL) {
     CalculatedExpression* expression = nullptr;
@@ -5633,7 +5633,7 @@ Expression* Parser::ParseSimpleExpression(int depth)
     calc_expr->SetLeft(ParseSimpleExpression(depth + 1));
     expression = calc_expr;
   }
-  // negation 
+  // negation
   else if(Match(TOKEN_SUB)) {
     NextToken();
 
@@ -5957,7 +5957,7 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
         int end_pos = 0;
         ExpressionList* exprs = ParseCallArguments(end_pos, depth + 1, method_ident);
 
-        method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos, 
+        method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos,
                                                               GetLineNumber(), end_pos, ident, method_ident, exprs);
         // function
         if(Match(TOKEN_TILDE)) {
@@ -5967,14 +5967,14 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
         }
         // anonymous class
         else if(Match(TOKEN_LES) && Match(TOKEN_IDENT, SECOND_INDEX) &&
-                (Match(TOKEN_LES, THIRD_INDEX) || Match(TOKEN_GTR, THIRD_INDEX) || 
+                (Match(TOKEN_LES, THIRD_INDEX) || Match(TOKEN_GTR, THIRD_INDEX) ||
                  Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) {
           std::vector<Type*> generic_dclrs = ParseGenericTypes(depth);
           method_call->SetConcreteTypes(generic_dclrs);
         }
       }
       else {
-        method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, 
+        method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
                                                               GetLineNumber(), GetLinePosition(), ident, method_ident);
       }
     }
@@ -6096,7 +6096,7 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
     }
   }
   else {
-    method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, 
+    method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
                                                           GetLineNumber(), GetLinePosition(), ident, L"");
   }
 
@@ -6532,7 +6532,7 @@ void Parser::ParseAnonymousClass(MethodCall* method_call, int depth)
   symbol_table->NewParseScope();
 
   // add '@self' entry
-  SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(GetScopeName(SELF_ID), 
+  SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(GetScopeName(SELF_ID),
                                                                 TypeFactory::Instance()->MakeType(CLASS_TYPE, cls_name, file_name, line_num, line_pos),
                                                                 false, false, true);
 
@@ -6587,7 +6587,7 @@ void Parser::ParseAnonymousClass(MethodCall* method_call, int depth)
     default_new->SetStatements(TreeFactory::Instance()->MakeStatementList());
     default_new->SetReturn(TypeFactory::Instance()->MakeType(CLASS_TYPE, klass->GetName(), file_name, line_num, line_pos));
     symbol_table->PreviousParseScope(default_new->GetParsedName());
-    
+
     // guarded by !HasDefaultNew() above, so a collision should be unreachable --
     // checked anyway to match the other AddMethod call sites, and so that a future
     // change to that guard cannot lose the synthesized New silently
@@ -7469,7 +7469,7 @@ CriticalSection* Parser::ParseCritical(int depth)
   // initialization statement
   if(!Match(TOKEN_IDENT)) {
     ProcessError(TOKEN_IDENT);
-  } 
+  }
   const std::wstring ident = scanner->GetToken()->GetIdentifier();
   const int line_num = GetLineNumber();
   const int line_pos = GetLinePosition();
@@ -7534,10 +7534,10 @@ For* Parser::ParseEach(bool reverse, int depth)
   if(is_bound) {
     bound_ident = count_ident;
     count_ident = L'#' + count_ident + L"_index";
-    
+
     const std::wstring bind_scope_name = GetScopeName(bound_ident);
     Type* bind_left_type = TypeFactory::Instance()->MakeType(VAR_TYPE);
-    SymbolEntry* bind_entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, bind_scope_name, 
+    SymbolEntry* bind_entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, bind_scope_name,
                                                                        bind_left_type, false, current_method != nullptr);
 #ifdef _DEBUG
     Debug(L"Adding bind variable: '" + bind_scope_name + L"'", depth + 2);
@@ -7546,7 +7546,7 @@ For* Parser::ParseEach(bool reverse, int depth)
       ProcessError(L"Variable already defined in this scope: '" + bound_ident + L"'");
     }
     Variable* bind_left_var = TreeFactory::Instance()->MakeVariable(file_name, line_num, line_pos, bound_ident);
-    bind_assign = TreeFactory::Instance()->MakeAssignment(file_name, line_num, line_pos, GetLineNumber(), 
+    bind_assign = TreeFactory::Instance()->MakeAssignment(file_name, line_num, line_pos, GetLineNumber(),
                                                           GetLinePosition(), bind_left_var, nullptr);
   }
 
@@ -7584,7 +7584,7 @@ For* Parser::ParseEach(bool reverse, int depth)
   if(!count_type) {
     count_type = TypeFactory::Instance()->MakeType(INT_TYPE);
   }
-  SymbolEntry* count_entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, count_scope_name, 
+  SymbolEntry* count_entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, count_scope_name,
                                                                       count_type, false, current_method != nullptr);
 
 #ifdef _DEBUG
@@ -7600,7 +7600,7 @@ For* Parser::ParseEach(bool reverse, int depth)
   CalculatedExpression* cond_expr = nullptr;
   StatementList* statements = nullptr;
 
-  // reverse iteration 
+  // reverse iteration
   if(reverse) {
     Expression* left_pre_count = nullptr;
     switch(GetToken()) {
@@ -7661,7 +7661,7 @@ For* Parser::ParseEach(bool reverse, int depth)
     // update statement
     Variable* update_left = TreeFactory::Instance()->MakeVariable(file_name, line_num, line_pos - (int)count_ident.size(), count_ident);
     Expression* update_right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
-    update_stmts->AddStatement(TreeFactory::Instance()->MakeOperationAssignment(file_name, line_num, line_pos, 
+    update_stmts->AddStatement(TreeFactory::Instance()->MakeOperationAssignment(file_name, line_num, line_pos,
                                GetLineNumber(), GetLinePosition(), update_left, update_right, SUB_ASSIGN_STMT));
     if(!Match(TOKEN_CLOSED_PAREN)) {
       ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
@@ -7673,7 +7673,7 @@ For* Parser::ParseEach(bool reverse, int depth)
     symbol_table->CurrentParseScope()->PreviousParseScope();
     symbol_table->CurrentParseScope()->PreviousParseScope();
   }
-  // forward iterator 
+  // forward iterator
   else {
     Expression* left_pre_count = nullptr;
     switch(GetToken()) {
@@ -7778,7 +7778,7 @@ For* Parser::ParseEach(bool reverse, int depth)
     // update statement
     Variable* update_left = TreeFactory::Instance()->MakeVariable(file_name, line_num, 1, count_ident);
     Expression* update_right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
-    update_stmts->AddStatement(TreeFactory::Instance()->MakeOperationAssignment(file_name, line_num, line_pos, 
+    update_stmts->AddStatement(TreeFactory::Instance()->MakeOperationAssignment(file_name, line_num, line_pos,
                                GetLineNumber(), GetLinePosition(), update_left, update_right, ADD_ASSIGN_STMT));
     if(!Match(TOKEN_CLOSED_PAREN)) {
       ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
@@ -7848,7 +7848,7 @@ For* Parser::ParseFor(int depth)
     ProcessError(L"Expected '('", TOKEN_OPEN_PAREN);
   }
   NextToken();
-  
+
   // pre-statement
   StatementList* pre_statements = TreeFactory::Instance()->MakeStatementList();
   while(Match(TOKEN_IDENT) && !is_semi_colon) {
@@ -7868,7 +7868,7 @@ For* Parser::ParseFor(int depth)
   }
   NextToken();
   symbol_table->CurrentParseScope()->NewParseScope();
-  
+
   // update statement
   StatementList* update_stmts = TreeFactory::Instance()->MakeStatementList();
   while(Match(TOKEN_IDENT) && !is_semi_colon) {
@@ -7885,13 +7885,13 @@ For* Parser::ParseFor(int depth)
     ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
   }
   NextToken();
-  
+
   // statement list
   StatementList* statements = ParseStatementList(depth + 1);
   symbol_table->CurrentParseScope()->PreviousParseScope();
   symbol_table->CurrentParseScope()->PreviousParseScope();
 
-  return TreeFactory::Instance()->MakeFor(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), pre_statements, 
+  return TreeFactory::Instance()->MakeFor(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), pre_statements,
                                           cond_expr, update_stmts, statements);
 }
 
@@ -7956,7 +7956,7 @@ Select* Parser::ParseSelect(int depth)
         }
         is_other_label = true;
         NextToken();
-        
+
         if(Match(TOKEN_COLON)) {
           NextToken();
         }
@@ -7982,7 +7982,7 @@ Select* Parser::ParseSelect(int depth)
       statement_map.insert(std::pair<ExpressionList*, StatementList*>(labels, statements));
     }
 
-    // note: order matters during contextual analysis due 
+    // note: order matters during contextual analysis due
     // to the way the nested symbol table manages scope
     statement_lists.push_back(statements);
   }

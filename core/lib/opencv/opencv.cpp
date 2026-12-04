@@ -192,7 +192,7 @@ extern "C" {
          APITools_SetIntValue(context, 0, opened);
       }
    }
-   
+
    // Read in image
 #ifdef _WIN32
    __declspec(dllexport)
@@ -207,8 +207,8 @@ extern "C" {
             APITools_Parked parked(context);
             capture->read(image);
          }
-         
-         size_t* image_obj = opencv_raw_write(image, context);                  
+
+         size_t* image_obj = opencv_raw_write(image, context);
          APITools_SetObjectValue(context, 0, image_obj);
       }
    }
@@ -488,7 +488,7 @@ extern "C" {
 #endif
    void opencv_is_empty_image(VMContext& context) {
       size_t* image_obj = APITools_GetObjectValue(context, 1);
-      
+
       cv::Mat image = opencv_raw_read(image_obj, context);
       APITools_SetIntValue(context, 0, image.empty());
    }

@@ -35,7 +35,7 @@
 #include "types.h"
 #include "tree.h"
 
-#define SYSTEM_BASE_NAME L"System.Base" 
+#define SYSTEM_BASE_NAME L"System.Base"
 // The longest String literal copied from the operand stack; a longer one is built an
 // element at a time (ContextAnalyzer::AnalyzeStaticArray).
 //
@@ -67,7 +67,7 @@ using namespace frontend;
 class LibraryMethodCallSelection {
   LibraryMethod* method;
   std::vector<Expression*> boxed_params;
-  std::vector<int> parm_matches; 
+  std::vector<int> parm_matches;
 
  public:
   LibraryMethodCallSelection(LibraryMethod* m, std::vector<Expression*>& b) {
@@ -77,7 +77,7 @@ class LibraryMethodCallSelection {
 
   ~LibraryMethodCallSelection() {
   }
-  
+
   bool IsValid() {
     for(size_t i = 0; i < parm_matches.size(); ++i) {
       if(parm_matches[i] < 0) {
@@ -87,7 +87,7 @@ class LibraryMethodCallSelection {
 
     return true;
   }
-  
+
   void AddParameterMatch(int p) {
     parm_matches.push_back(p);
   }
@@ -175,7 +175,7 @@ class LibraryMethodCallSelector {
     matches = m;
     is_ambiguous = false;
 
-    // weed out invalid matches     
+    // weed out invalid matches
     for(size_t i = 0; i < matches.size(); ++i) {
       if(matches[i]->IsValid()) {
         valid_matches.push_back(matches[i]);
@@ -219,7 +219,7 @@ class LibraryMethodCallSelector {
 
   std::vector<std::wstring> GetAlternativeMethodNames() {
     std::vector<std::wstring> alt_names;
-    
+
     for(size_t i = 0; i < matches.size(); ++i) {
       alt_names.push_back(matches[i]->GetLibraryMethod()->GetUserName());
     }
@@ -236,7 +236,7 @@ class LibraryMethodCallSelector {
 class MethodCallSelection {
   Method* method;
   std::vector<Expression*> boxed_params;
-  std::vector<int> parm_matches; 
+  std::vector<int> parm_matches;
 
  public:
   MethodCallSelection(Method* m, std::vector<Expression*> &b) {
@@ -457,7 +457,7 @@ std::vector<std::wstring> alt_error_method_names;
   int expression_depth;
   int nested_call_depth;
   std::set<std::wstring> range_names;
-  
+
 #if defined(_DIAG_LIB) || defined(_MODULE)
   std::vector<Diagnostic> error_diagnostics;
 #ifdef _DIAG_LIB
@@ -519,7 +519,7 @@ std::vector<std::wstring> alt_error_method_names;
   // returns true if method static context is not valid
   bool InvalidStatic(MethodCall* method_call, Method* method);
   bool InvalidStatic(MethodCall* method_call, LibraryMethod* lib_method);
-  
+
   // returns a symbol table entry by name
   SymbolEntry* GetEntry(std::wstring name, bool is_parent = false);
   SymbolEntry* ResolveCaptureEntry(const std::wstring& name, size_t frame_index);
@@ -551,19 +551,19 @@ std::vector<std::wstring> alt_error_method_names;
 
   // formats a class type string
   std::wstring FormatTypeString(const std::wstring name);
-  
+
   // resolves type reference for class or enum
   bool ResolveClassEnumType(Type* type, Class* context_klass);
 
   // helper function for method call method matching
   bool IsClassEnumParameterMatch(Type* calling_type, Type* method_type);
-  
+
   // resolve enum reference
   void ResolveEnumCall(LibraryEnum* lib_eenum, const std::wstring &item_name, MethodCall* method_call);
 
   // get the enum for an expression
   Enum* GetExpressionEnum(Type* type, Expression* expression, int depth);
-  
+
   // validate character string
   void AnalyzeCharacterStringVariable(SymbolEntry* entry, CharacterString* char_str, const InterpolationPlace& at, int depth);
 
@@ -585,7 +585,7 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsComplexExpression(const std::wstring& token);
   bool IsInterpolatedLiteral(const std::wstring& token);
 
-  // checks for sting concatenation  
+  // checks for sting concatenation
   StringConcat* AnalyzeStringConcat(Expression* expression, int depth);
 
   // validate variable cast
@@ -615,7 +615,7 @@ std::vector<std::wstring> alt_error_method_names;
   void ValidateGenericConcreteMapping(const std::vector<Type*> concrete_types, Class* klass, ParseNode* node, Class* scope = nullptr);
 
   void ValidateConcretes(Type* from_concrete_type, Type* to_concrete_type, MethodCall* method_call);
-  
+
   // validates the backing class for a generic deceleration
   void ValidateGenericBacking(Type* type, const std::wstring backing_inf_name, Expression * expression);
 
@@ -714,7 +714,7 @@ std::vector<std::wstring> alt_error_method_names;
     }
     type_name.pop_back();
   }
-  
+
   // helper function for program enum searches
   inline bool HasProgramOrLibraryEnum(const std::wstring &n) {
     return SearchProgramEnums(n) || SearchLibraryEnums(n, program->GetLibUses(current_class->GetFileName()));
@@ -762,10 +762,10 @@ std::vector<std::wstring> alt_error_method_names;
     std::unordered_set<std::wstring>::const_iterator result = holder_types.find(n);
     return result != holder_types.end();
   }
-  
+
   // maps lambda decelerations to parameter list
   ExpressionList* MapLambdaDeclarations(DeclarationList* declarations);
-  
+
   // error processing
   void ProcessError(const std::wstring& fn, int ln, int lp, const std::wstring& msg);
   void ProcessError(ParseNode* n, const std::wstring& msg);
@@ -801,9 +801,9 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeMethods(Class* klass, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, Class* lib_parent, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, LibraryClass* lib_parent, const int depth);
-  void AnalyzeVirtualMethod(Class* impl_class, MethodType impl_mthd_type, Type* impl_return, 
+  void AnalyzeVirtualMethod(Class* impl_class, MethodType impl_mthd_type, Type* impl_return,
                             bool impl_is_static, bool impl_is_virtual, Method* virtual_method);
-  void AnalyzeVirtualMethod(Class* impl_class, MethodType impl_mthd_type, Type* impl_return, 
+  void AnalyzeVirtualMethod(Class* impl_class, MethodType impl_mthd_type, Type* impl_return,
                             bool impl_is_static, bool impl_is_virtual, LibraryMethod* virtual_method);
   bool AnalyzeReturnPaths(StatementList* statement_list, const int depth);
   bool AnalyzeDeadReturns(StatementList* statement_list, const int depth);
@@ -944,7 +944,7 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeCurriedCall(Expression* expression, MethodCall* method_call, const int depth);
   void AnalyzeFunctionReference(Class* klass, MethodCall* method_call, std::wstring &encoding, const int depth);
   void AnalyzeFunctionReference(LibraryClass* klass, MethodCall* method_call, std::wstring &encoding, const int depth);
-  
+
  public:
   ContextAnalyzer(ParsedProgram* p, std::wstring lib_path, bool l) {
     program = p;
@@ -998,7 +998,7 @@ std::vector<std::wstring> alt_error_method_names;
     delete linker;
     linker = nullptr;
   }
-  
+
   bool Analyze() {
     return Analyze(false);
   }
@@ -1012,9 +1012,9 @@ std::vector<std::wstring> alt_error_method_names;
   // diagnostics operations
   //
 #ifdef _DIAG_LIB
-  
 
-  bool GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str, 
+
+  bool GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str,
                      const int line_num, const int line_pos, std::vector<std::pair<int, std::wstring> >& found_completion);
 
   void GetCompletionMethods(MethodCall* mthd_call, const std::wstring mthd_str, std::set<std::wstring> unique_names, std::vector<std::pair<int, std::wstring> >& found_completion);
@@ -1032,11 +1032,11 @@ std::vector<std::wstring> alt_error_method_names;
   Declaration* FindDeclaration(Class* klass, const int line_num, const int line_pos);
 
   bool GetDeclaration(Method* method, const int line_num, const int line_pos, std::wstring& found_name, int& found_line, int& found_start_pos, int& found_end_pos);
-  
+
   bool GetHover(Method* method, const int line_num, const int line_pos, std::wstring& found_name, int& found_line, int& found_start_pos, int& found_end_pos,
                 Expression* &found_expression, SymbolEntry* &found_entry);
 
-  bool GetDefinition(Method* &method, const int line_num, const int line_pos, std::wstring& found_name, int& found_line, int& found_start_pos, int& found_end_pos,  
+  bool GetDefinition(Method* &method, const int line_num, const int line_pos, std::wstring& found_name, int& found_line, int& found_start_pos, int& found_end_pos,
                      Class*& klass, Enum*& eenum, EnumItem*& eenum_item);
   bool GetDefinition(Class* klass, const int line_num, const int line_pos, Class*& found_klass);
 

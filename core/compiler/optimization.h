@@ -79,7 +79,7 @@ class ItermediateOptimizer {
   int cur_line_num;
   bool is_lib;
   int jump_inline_offset;
-  
+
   std::vector<IntermediateBlock*> OptimizeMethod(std::vector<IntermediateBlock*> input);
   std::vector<IntermediateBlock*> InlineMethod(std::vector<IntermediateBlock*> inputs);
   std::vector<IntermediateBlock*> CleanLabelsLocation(std::vector<IntermediateBlock*> inputs);
@@ -123,7 +123,7 @@ class ItermediateOptimizer {
   // float constant folding
   IntermediateBlock* FoldFloatConstants(IntermediateBlock* input);
   void CalculateFloatFold(IntermediateInstruction* instr, std::deque<IntermediateInstruction*> &calc_stack, IntermediateBlock* outputs);
-  
+
   // strength reduction
   IntermediateBlock* StrengthReduction(IntermediateBlock* inputs);
   void CalculateReduction(IntermediateInstruction* instr, std::deque<IntermediateInstruction*> &calc_stack, IntermediateBlock* outputs);
@@ -131,9 +131,9 @@ class ItermediateOptimizer {
   void ApplyReduction(IntermediateInstruction* test, IntermediateInstruction* instr, IntermediateInstruction* top_instr,
                       std::deque<IntermediateInstruction*> &calc_stack, IntermediateBlock* outputs);
 
-  void AddBackReduction(IntermediateInstruction* instr, IntermediateInstruction* top_instr, 
+  void AddBackReduction(IntermediateInstruction* instr, IntermediateInstruction* top_instr,
                         std::deque<IntermediateInstruction*> &calc_stack, IntermediateBlock* outputs);
-  
+
   // instruction replacement
   IntermediateBlock* InstructionReplacement(IntermediateBlock* inputs);
   void ReplacementInstruction(IntermediateInstruction* instr, std::deque<IntermediateInstruction*> &calc_stack, IntermediateBlock* outputs);
@@ -151,17 +151,17 @@ class ItermediateOptimizer {
 
   int InlinedAndOrType(IntermediateMethod* mthd_called);
   bool CanInlineMethod(IntermediateMethod* mthd_called, std::set<IntermediateMethod*> &inlined_mthds, std::set<int> &lbl_jmp_offsets);
-  
+
   int CanInlineSetterGetter(IntermediateMethod* mthd_called);
 
   bool StartsWith(std::wstring const& str, std::wstring const& start)
   {
     return str.rfind(start, 0) == 0;
   }
-  
+
  public:
    ItermediateOptimizer(IntermediateProgram* p, int u, std::wstring o, bool l, bool d);
-  
+
   ~ItermediateOptimizer() {
   }
 

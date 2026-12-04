@@ -41,9 +41,9 @@ using namespace instructions;
 
 namespace backend {
   class IntermediateClass;
-  
+
   std::wstring ReplaceSubstring(std::wstring s, const std::wstring &f, const std::wstring &r);
-  
+
   /****************************
    * Intermediate class
    ****************************/
@@ -237,7 +237,7 @@ namespace backend {
     void SetOperand(long o1) {
       operand = o1;
     }
-    
+
     void SetOperand3(long o3) {
       operand3 = o3;
     }
@@ -590,7 +590,7 @@ namespace backend {
       param_names = lib_method->GetParameterNames();
       param_defaults = lib_method->GetParameterDefaults();
       generic_marks = lib_method->GetGenericMarks();
-      
+
       // process instructions
       IntermediateBlock* block = new IntermediateBlock;
       std::vector<LibraryInstr*> lib_instructions = lib_method->GetInstructions();
@@ -636,11 +636,11 @@ namespace backend {
     int GetId() {
       return id;
     }
-    
+
     IntermediateDeclarations* GetEntries() {
       return entries;
     }
-    
+
     IntermediateClass* GetClass() {
       return klass;
     }
@@ -739,10 +739,10 @@ namespace backend {
     bool is_virtual;
     bool is_debug;
     std::wstring file_name;
-    
+
   public:
     IntermediateClass(int i, const std::wstring &n, int pi, const std::wstring &p, std::vector<int> infs, std::vector<std::wstring> in, bool is_inf, bool is_pub,
-                      std::vector<std::wstring> gen, bool is_vrtl, int cs, int is, IntermediateDeclarations* ce, IntermediateDeclarations* ie, 
+                      std::vector<std::wstring> gen, bool is_vrtl, int cs, int is, IntermediateDeclarations* ce, IntermediateDeclarations* ie,
                       const std::wstring &fn, bool d) {
       id = i;
       name = n;
@@ -762,7 +762,7 @@ namespace backend {
       is_debug = d;
       file_name = fn;
     }
-    
+
     IntermediateClass(LibraryClass* lib_klass, int pi) {
       // set attributes
       id = lib_klass->GetId();
@@ -803,7 +803,7 @@ namespace backend {
         delete tmp;
         tmp = nullptr;
       }
-      
+
       // clean up
       while(!methods.empty()) {
         IntermediateMethod* tmp = methods.front();
@@ -888,19 +888,19 @@ namespace backend {
     }
 
     void Write(bool emit_lib, OutputStream& out_stream);
-    
+
     void Debug() {
       GetLogger() << L"=========================================================" << std::endl;
       GetLogger() << L"Class: id=" << id << L"; name='" << name << L"'; parent='" << parent_name
-            << L"'; pid=" << pid << L";\n interface=" << (is_interface ? L"true" : L"false") 
-            << L"; virtual=" << is_virtual << L"; num_generics=" << generic_classes.size() 
-            << L"; num_methods=" << methods.size() << L"; class_mem_size=" << cls_space 
-            << L";\n instance_mem_size=" << inst_space << L"; is_debug=" 
-            << (is_debug  ? L"true" : L"false") << std::endl;      
+            << L"'; pid=" << pid << L";\n interface=" << (is_interface ? L"true" : L"false")
+            << L"; virtual=" << is_virtual << L"; num_generics=" << generic_classes.size()
+            << L"; num_methods=" << methods.size() << L"; class_mem_size=" << cls_space
+            << L";\n instance_mem_size=" << inst_space << L"; is_debug="
+            << (is_debug  ? L"true" : L"false") << std::endl;
       GetLogger() << std::endl << "Interfaces:" << std::endl;
       for(size_t i = 0; i < interface_names.size(); ++i) {
         GetLogger() << L"\t" << interface_names[i] << std::endl;
-      }      
+      }
       GetLogger() << L"=========================================================" << std::endl;
       cls_entries->Debug(false);
       GetLogger() << L"---------------------------------------------------------" << std::endl;
@@ -1199,7 +1199,7 @@ namespace backend {
 
     std::string ReplaceExt(const std::string &org, const std::string &ext) {
       std::string str(org);
-      
+
       size_t i = str.rfind('.', str.size());
       if(i != std::string::npos) {
         str.replace(i + 1, ext.size(), ext);

@@ -382,7 +382,7 @@ namespace Runtime {
 #ifdef _DEBUGGER
     Debugger* debugger;
 #endif
-    
+
     // (GetStackFrame declared in public section)
 
     //
@@ -430,7 +430,7 @@ namespace Runtime {
       *call_stack_pos = pos;
       return call_stack[pos];
     }
-    
+
     //
     // is call stack empty?
     //
@@ -693,7 +693,7 @@ namespace Runtime {
       return op_stack[--(*stack_pos)];
 #endif
     }
-    
+
     //
     // pushes an integer onto the calculation stack.  this code
     // in normally inlined and there's a macro version available.
@@ -717,7 +717,7 @@ namespace Runtime {
       *((FLOAT_VALUE*)(&op_stack[(*stack_pos)])) = v;
       (*stack_pos)++;
     }
-  
+
     //
     // swaps two integers on the calculation stack
     //
@@ -726,7 +726,7 @@ namespace Runtime {
       op_stack[(*stack_pos) - 2] = op_stack[(*stack_pos) - 1];
       op_stack[(*stack_pos) - 1] = v;
     }
-    
+
     //
     // pops a double from the calculation stack
     //
@@ -742,7 +742,7 @@ namespace Runtime {
 
       return *((FLOAT_VALUE*)(&op_stack[(*stack_pos)]));
     }
-    
+
     //
     // peeks at the integer on the top of the execution stack.
     //
@@ -756,20 +756,20 @@ namespace Runtime {
       return op_stack[(*stack_pos) - 1];
 #endif
     }
-    
+
     //
     // peeks at the double on the top of the execution stack.
     //
     inline FLOAT_VALUE TopFloat(size_t* op_stack, size_t* stack_pos) {
       const size_t index = (*stack_pos) - 1;
-      
+
 #ifdef _DEBUG
       FLOAT_VALUE v = *((FLOAT_VALUE*)(&op_stack[index]));
       std::wcout << L"  [top_f: stack_pos=" << (*stack_pos) << L"; value=" << v
             << L"]; frame=" << (*stack_frame) << L"; call_pos=" << (*call_stack_pos) << std::endl;
       return v;
 #endif
-      
+
       return *((FLOAT_VALUE*)(&op_stack[index]));
     }
 
@@ -777,12 +777,12 @@ namespace Runtime {
     // calculates an array offset
     //
     INT64_VALUE ArrayIndex(StackInstr* instr, size_t* array, const int64_t size, size_t* &op_stack, size_t* &stack_pos);
-        
+
     //
     // creates a string object instance
-    // 
+    //
     size_t* CreateStringObject(const std::wstring &value_str, size_t* &op_stack, size_t* &stack_pos);
-    
+
     void StorLoclIntVar(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void StorClsInstIntVar(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void CopyLoclIntVar(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
@@ -917,7 +917,7 @@ namespace Runtime {
     inline static bool IsBinaryStdio() {
       return is_stdio_binary;
     }
-#else 
+#else
     inline static bool IsBinaryStdio() {
       return false;
     }
@@ -929,12 +929,12 @@ namespace Runtime {
 #else
       pthread_mutex_lock(&intpr_threads_mutex);
 #endif
-      
+
       intpr_threads.insert(i);
       if(halting_threads) {
         i->Halt();
       }
-      
+
 #ifdef _WIN32
       LeaveCriticalSection(&intpr_threads_cs);
 #else
@@ -948,23 +948,23 @@ namespace Runtime {
 #else
       pthread_mutex_lock(&intpr_threads_mutex);
 #endif
-      
+
       intpr_threads.erase(i);
-      
+
 #ifdef _WIN32
       LeaveCriticalSection(&intpr_threads_cs);
 #else
       pthread_mutex_unlock(&intpr_threads_mutex);
 #endif
     }
-    
+
     static void HaltAll() {
 #ifdef _WIN32
       EnterCriticalSection(&intpr_threads_cs);
 #else
       pthread_mutex_lock(&intpr_threads_mutex);
 #endif
-      
+
       std::set<StackInterpreter*>::iterator iter;
       for(iter = intpr_threads.begin(); iter != intpr_threads.end(); ++iter) {
         (*iter)->Halt();
@@ -1163,7 +1163,7 @@ namespace Runtime {
       return program->output_buffer;
     }
 #endif
-  
+
 #ifdef _DEBUGGER
     StackInterpreter(StackProgram* p, Debugger* d) {
       Initialize(p, 0);
@@ -1192,7 +1192,7 @@ namespace Runtime {
       MemoryManager::AddPdaMethodRoot(stack_frame_monitor);
     }
 #endif
-    
+
     ~StackInterpreter() {
       if(stack_frame_monitor) {
         MemoryManager::RemovePdaMethodRoot(stack_frame_monitor);

@@ -63,7 +63,7 @@ namespace frontend {
     bool IsError() {
       return is_error;
     }
-  };  
+  };
 
   /****************************
   * ExpressionType enum
@@ -101,7 +101,7 @@ namespace frontend {
     size_t int_value2;
     double float_value;
 
-  protected:    
+  protected:
     Expression() : ParseNode() {
       int_value = 0;
       float_value = 0.0;
@@ -209,7 +209,7 @@ namespace frontend {
   class Command : public ParseNode {
     friend class TreeFactory;
 
-  public:    
+  public:
     Command() : ParseNode() {
     }
 

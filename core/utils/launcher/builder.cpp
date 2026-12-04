@@ -67,7 +67,7 @@ static int BuilderMain(int argc, const char* argv[])
     wcout << GetUsage() << endl;
     exit(1);
   }
-  
+
   wstring runtime_base_dir = GetCommandParameter(L"tool_dir", cmd_params, argument_options, true);
   wstring to_base_dir = GetCommandParameter(L"to_dir", cmd_params, argument_options);
   const wstring to_name = GetCommandParameter(L"to_name", cmd_params, argument_options);
@@ -93,7 +93,7 @@ static int BuilderMain(int argc, const char* argv[])
       runtime_base_dir += L"..";
     }
   }
-  
+
   // check command line parameters
   if(!EndsWith(src_obe_file, L".obe")) {
     wcout << GetUsage() << endl;
@@ -127,7 +127,7 @@ static int BuilderMain(int argc, const char* argv[])
       }
 
       if(!CheckInstallDir(runtime_base_dir)) {
-        wcerr << ">>> Invalid Objeck toolchain directory: '" << runtime_base_dir << L"'" << endl; 
+        wcerr << ">>> Invalid Objeck toolchain directory: '" << runtime_base_dir << L"'" << endl;
 				wcout<<  "  Please add optional parameter `-tool_dir` or set environment variable `OBJECK_LIB_PATH` <<<" << endl;
         is_ok = false;
       }
@@ -135,10 +135,10 @@ static int BuilderMain(int argc, const char* argv[])
       if(!is_ok) {
         exit(1);
       }
-      
+
       // create target directory
       fs::create_directory(to_base_dir);
-      
+
       fs::path to_runtime_path(to_base_dir);
       to_runtime_path += fs::path::preferred_separator;
       to_runtime_path += L"runtime";
@@ -146,20 +146,20 @@ static int BuilderMain(int argc, const char* argv[])
 
       fs::path to_app_path(to_base_dir);
       to_app_path += fs::path::preferred_separator;
-      to_app_path += L"app";      
+      to_app_path += L"app";
       fs::create_directory(to_app_path);
 
       // copy 'bin' directory
       fs::path runtime_bin_path(runtime_base_dir);
       runtime_bin_path += fs::path::preferred_separator;
-      runtime_bin_path += L"bin";      
+      runtime_bin_path += L"bin";
       fs::path from_bin_path(runtime_bin_path);
 
       fs::path to_bin_path(to_base_dir);
       to_bin_path += fs::path::preferred_separator;
-      to_bin_path += L"runtime";    
+      to_bin_path += L"runtime";
       to_bin_path += fs::path::preferred_separator;
-      to_bin_path += L"bin";      
+      to_bin_path += L"bin";
 
       fs::copy(from_bin_path, to_bin_path, fs::copy_options::overwrite_existing | fs::copy_options::recursive);
 
@@ -201,15 +201,15 @@ static int BuilderMain(int argc, const char* argv[])
       from_lib_path += fs::path::preferred_separator;
       from_lib_path += L"lib";
 
-      fs::path to_lib_path(to_base_dir);      
+      fs::path to_lib_path(to_base_dir);
       to_lib_path += fs::path::preferred_separator;
       to_lib_path += L"runtime";
       to_lib_path += fs::path::preferred_separator;
       to_lib_path += L"lib";
-      
+
       fs::copy(from_lib_path, to_lib_path, fs::copy_options::overwrite_existing | fs::copy_options::recursive);
 
-      // delete unneeded Objeck library files 
+      // delete unneeded Objeck library files
       DeleteAllFileTypes(to_lib_path, L".obl");
 
       // copy launch executable and configuration file
@@ -224,7 +224,7 @@ static int BuilderMain(int argc, const char* argv[])
 
       fs::path dest_lib_misc_path_obn(to_base_dir);
       dest_lib_misc_path_obn += fs::path::preferred_separator;
-      
+
 #ifdef _WIN32
       src_lib_misc_path_obn += L"obn.exe";
       dest_lib_misc_path_obn += L"obn.exe";
@@ -232,7 +232,7 @@ static int BuilderMain(int argc, const char* argv[])
       src_lib_misc_path_obn += L"obn";
       dest_lib_misc_path_obn += L"obn";
 #endif
-      fs::copy(src_lib_misc_path_obn, dest_lib_misc_path_obn);      
+      fs::copy(src_lib_misc_path_obn, dest_lib_misc_path_obn);
 
       fs::path src_lib_misc_path_prop(runtime_base_dir);
       src_lib_misc_path_prop += fs::path::preferred_separator;
@@ -272,7 +272,7 @@ static int BuilderMain(int argc, const char* argv[])
 #ifdef _WIN32
       from_exe_file += L".exe";
 #endif
-      
+
       fs::path to_exe_file(to_base_dir);
       to_exe_file += fs::path::preferred_separator;
       to_exe_file += to_name;
@@ -294,11 +294,11 @@ static int BuilderMain(int argc, const char* argv[])
     wcout << GetUsage() << endl;
     exit(1);
   }
-  
+
   return 0;
 }
 
-bool CheckInstallDir(const wstring& install_dir) 
+bool CheckInstallDir(const wstring& install_dir)
 {
   // sanity check
   fs::path readme_path(install_dir);

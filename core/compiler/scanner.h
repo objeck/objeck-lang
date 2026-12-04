@@ -482,7 +482,7 @@ class Scanner {
   // where the token being scanned starts (1-based), for errors that belong at its first character
   int tok_line = 1;
   int tok_pos = 1;
-  
+
   // marks a token the scanner cannot read, saying why (and where, if not at the token)
   void Reject(int index, const std::wstring& msg, int line = 0, int pos = 0);
   // the text of the number being scanned, from its first character to the current one
