@@ -319,16 +319,20 @@ install_vim() {
     # Locate the syntax files. Prefer the bundled clients/vim/ copy if
     # the release ships it, otherwise fall back to the objeck-lang docs
     # tree if the user is running from a source checkout.
-    SYNTAX_DIR=""
+    # The two trees are laid out differently: clients/vim/ keeps the syntax file in a syntax/
+    # folder (as a Vim runtime does), docs/syntax/vim/ keeps it beside ftdetect/.
+    SYNTAX_FILE=""
+    FTDETECT_FILE=""
     if [ -f "$RELEASE_DIR/clients/vim/syntax/objeck.vim" ]; then
-        SYNTAX_DIR="$RELEASE_DIR/clients/vim"
+        SYNTAX_FILE="$RELEASE_DIR/clients/vim/syntax/objeck.vim"
+        FTDETECT_FILE="$RELEASE_DIR/clients/vim/ftdetect/objeck.vim"
     elif [ -f "$RELEASE_DIR/../objeck-lang/docs/syntax/vim/objeck.vim" ]; then
-        SYNTAX_DIR="$RELEASE_DIR/../objeck-lang/docs/syntax/vim"
+        SYNTAX_FILE="$RELEASE_DIR/../objeck-lang/docs/syntax/vim/objeck.vim"
+        FTDETECT_FILE="$RELEASE_DIR/../objeck-lang/docs/syntax/vim/ftdetect/objeck.vim"
     fi
 
-    if [ -n "$SYNTAX_DIR" ]; then
-        cp "$SYNTAX_DIR/objeck.vim" "$VIM_DIR/syntax/" 2>/dev/null || true
-        cp "$SYNTAX_DIR/ftdetect/objeck.vim" "$VIM_DIR/ftdetect/" 2>/dev/null || true
+    # no `|| true`: a copy that fails (it did, silently, for every release) must say so
+    if [ -n "$SYNTAX_FILE" ] && cp "$SYNTAX_FILE" "$VIM_DIR/syntax/" && cp "$FTDETECT_FILE" "$VIM_DIR/ftdetect/"; then
         echo "   Syntax + ftdetect installed."
     else
         echo "   WARNING: vim syntax files not found in release."
