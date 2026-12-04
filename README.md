@@ -122,10 +122,10 @@ obc hello && obr hello
 
 | Platform | Install with | Notes |
 |---|---|---|
-| Windows (x64, ARM64) | `.msi` or `.zip` | Nothing else needed |
+| macOS (arm64: M1 and later) | `.pkg`, `.tgz` or `.zip` | macOS 13.3 or newer; nothing else needed |
 | macOS (Apple silicon) | `.pkg`, `.tgz` or `.zip` | Nothing else needed |
 | Ubuntu 22.04+, Debian 12+ (x64, ARM64) | `.deb` | Nothing else needed |
-| Other Linux (x64, ARM64) | `.tgz` | glibc 2.28 or newer; nothing else needed |
+| Other Linux (x64; arm64 incl. Raspberry Pi 4 or later) | `.tgz` | glibc 2.28 or newer; nothing else needed |
 
 <details>
 <summary>Which Linux distributions, and what about v2026.11.3?</summary>

@@ -493,11 +493,11 @@ jobs:
 
           ### Linux
           - **x64**: `tar -xzf objeck-linux-x64_$VERSION.tgz`
-          - **ARM64**: `tar -xzf objeck-linux-arm64_$VERSION.tgz`
+          - **ARM64 (Raspberry Pi 4 or later, any 64-bit arm64)**: `tar -xzf objeck-linux-arm64_$VERSION.tgz`
 
           ### macOS
-          - **ARM64 (M1/M2/M3) Installer**: Download `objeck-macos-arm64_$VERSION.pkg` and run
-          - **ARM64 (M1/M2/M3) Archive**: `unzip objeck-macos-arm64_$VERSION.zip`
+          - **arm64 (M1 and later) Installer**: Download `objeck-macos-arm64_$VERSION.pkg` and run
+          - **arm64 (M1 and later) Archive**: `unzip objeck-macos-arm64_$VERSION.zip`
 
             The `.zip` is notarized by Apple; the `.pkg` and it are the two supported
             downloads. A `.tgz` is also published for one release so that older copies
