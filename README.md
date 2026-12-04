@@ -122,7 +122,7 @@ obc hello && obr hello
 
 | Platform | Install with | Notes |
 |---|---|---|
-| macOS (Apple silicon: M1 and every later chip, including M4) | `.pkg`, `.tgz` or `.zip` | macOS 13.3 or newer; nothing else needed |
+| macOS (arm64: M1 and later) | `.pkg`, `.tgz` or `.zip` | macOS 13.3 or newer; nothing else needed |
 | macOS (Apple silicon) | `.pkg`, `.tgz` or `.zip` | Nothing else needed |
 | Ubuntu 22.04+, Debian 12+ (x64, ARM64) | `.deb` | Nothing else needed |
 | Other Linux (x64, ARM64) | `.tgz` | glibc 2.28 or newer; nothing else needed |
