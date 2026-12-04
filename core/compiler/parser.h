@@ -227,6 +227,7 @@ class Parser {
   static const int MAX_CHAIN_OPERATORS = 2000;
   // operators chained in the statement being parsed ('a + b + c ...' builds a tree as deep as it is long)
   int chain_operators = 0;
+  int logic_parent_op = 0;  // see ParseLogic
   struct NestingTooDeep {};
   // each statement counts its own chained operators (a lambda's body is a statement too)
   struct ChainScope {

@@ -14,6 +14,9 @@ All notable changes to Objeck will be documented in this file.
 - **`BpeTokenizer` constructor with special tokens**, with a regression test (`nlp_bpe_gpt2_specials`).
 - **`TF_IDF` options `sublinear_tf` and `sk_tokens`** (scikit-learn style tokens).
 - **`DenseNetwork`: a cross-entropy option**, native multiply for large products, and native Adam for large matrices.
+- **Editor hint for mixed `&` and `|`** (language server): `a & b | c` is `a & (b | c)` because the two share one precedence and group from the right, the opposite of C. The editor now shows a warning on the operator where an unparenthesized chain switches. It exists only in the diagnostics library, so `obc` output is unchanged (compile equality over 2,295 sources: identical).
+- **Debug adapter: integers in hexadecimal on request** (`format: {hex: true}` on `variables` and `evaluate`, advertised as `supportsValueFormattingOptions`), and `supportsDelayedStackTraceLoading` and `supportsVariableType`, which were implemented but never declared, so clients did not use them.
+- **`tools/cicd/compile_equality.py`**: compiles every source with two compilers and reports any difference in exit status, diagnostics or `.obe` bytes (the check the cleanup release uses for every compiler change).
 
 ### Performance
 

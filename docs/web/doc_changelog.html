@@ -73,6 +73,9 @@
      <li><strong><code>BpeTokenizer</code> constructor with special tokens</strong>, with a regression test (<code>nlp_bpe_gpt2_specials</code>).</li>
      <li><strong><code>TF_IDF</code> options <code>sublinear_tf</code> and <code>sk_tokens</code></strong> (scikit-learn style tokens).</li>
      <li><strong><code>DenseNetwork</code>: a cross-entropy option</strong>, native multiply for large products, and native Adam for large matrices.</li>
+     <li><strong>Editor hint for mixed <code>&amp;</code> and <code>|</code></strong> (language server): <code>a &amp; b | c</code> is <code>a &amp; (b | c)</code> because the two share one precedence and group from the right, the opposite of C. The editor now shows a warning on the operator where an unparenthesized chain switches. It exists only in the diagnostics library, so <code>obc</code> output is unchanged (compile equality over 2,295 sources: identical).</li>
+     <li><strong>Debug adapter: integers in hexadecimal on request</strong> (<code>format: {hex: true}</code> on <code>variables</code> and <code>evaluate</code>, advertised as <code>supportsValueFormattingOptions</code>), and <code>supportsDelayedStackTraceLoading</code> and <code>supportsVariableType</code>, which were implemented but never declared, so clients did not use them.</li>
+     <li><strong><code>tools/cicd/compile_equality.py</code></strong>: compiles every source with two compilers and reports any difference in exit status, diagnostics or <code>.obe</code> bytes (the check the cleanup release uses for every compiler change).</li>
     </ul>
     <h3 id="performance">Performance</h3>
     <ul>

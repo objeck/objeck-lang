@@ -11029,6 +11029,15 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
   Expression* left = expression->GetLeft();
   Expression* right = expression->GetRight();
 
+#ifdef _DIAG_LIB
+  // an editor hint only (the compiler's output is unchanged): '&' and '|' share one precedence and
+  // group from the right, so `a & b | c` means `a & (b | c)`, the opposite of C and Java
+  if(expression->HasMixedLogic()) {
+    diagnostics.Warning(expression->GetFileName(), expression->GetMixedLogicLine(), expression->GetMixedLogicPosition(),
+                        L"'&' and '|' have the same precedence and group from the right; add parentheses to show the grouping");
+  }
+#endif
+
   if(left && right) {
     // Each operand is analyzed once, here: AnalyzeExpression dispatches a
     // calculated operand back into AnalyzeCalculation. This used to recurse

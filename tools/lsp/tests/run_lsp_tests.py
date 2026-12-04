@@ -396,6 +396,42 @@ def check_formatting_literals(c):
     c.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
 
 
+def check_mixed_logic_hint(c):
+    """`a & b | c` groups from the right (a & (b | c)), the opposite of C: the editor says so.
+
+    A warning (severity 2) at the operator where an unparenthesized chain switches between '&'
+    and '|'; parenthesized and single-operator code gets none. The compiler's own output is
+    unchanged (the hint exists only in the diagnostics library).
+    """
+    n = chr(10)
+    text = ("class MixedLogic {" + n +
+            "  function : Main(args : String[]) ~ Nil {" + n +
+            "    a := true; b := false; c := true;" + n +
+            "    x := a & b | c;" + n +
+            "    y := a | b & c;" + n +
+            "    z := (a & b) | c;" + n +
+            "    w := a & b & c;" + n +
+            "    v := a | (b & c) | a;" + n +
+            "    (x & y & z & w & v)->PrintLine();" + n +
+            "  }" + n +
+            "}" + n)
+    uri = path_to_uri(os.path.join(TESTS_DIR, "lsp_mixed_logic.obs"))
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+    diags = c.diagnostics_for(uri, timeout=60) or []
+    hints = [d for d in diags if "same precedence" in str(d.get("message", ""))]
+    lines = text.split(n)
+    got = sorted(d["range"]["start"]["line"] for d in hints)
+    log_result("mixed & and | without parentheses are hinted, once per switch, on the right lines",
+               got == [3, 4], f"got lines {got}, diagnostics {diags}")
+    on_op = all(lines[d["range"]["start"]["line"]][d["range"]["start"]["character"]] in "&|" for d in hints)
+    log_result("the hint sits on the operator that switches", on_op and len(hints) == 2,
+               str([d["range"]["start"] for d in hints]))
+    log_result("the hint is a warning, not an error",
+               all(d.get("severity") == 2 for d in hints), str([d.get("severity") for d in hints]))
+    c.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+
 def check_escaped_text(c):
     """Quotes, backslashes and line breaks cross the wire decoded exactly once.
 
@@ -3640,6 +3676,7 @@ def main():
         check_formatting_applies(fmt, probe_text, "lsp_probe.obs")
         check_formatting_literals(c)
         check_escaped_text(c)
+        check_mixed_logic_hint(c)
         check_formatting_unterminated(c)
         log_result("textDocument/foldingRange", non_empty(c.request(
             "textDocument/foldingRange", {"textDocument": {"uri": probe_uri}})))
