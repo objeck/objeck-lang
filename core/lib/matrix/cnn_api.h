@@ -899,7 +899,7 @@ class ModelImpl : public ModelBase {
     if(mode == 1) { return Eval(xs.data(), ys.data(), n); }
     std::vector<double> out;
     if(!Predict(xs.data(), n, true, out)) { return -1.0; }
-    if(logits) { *logits = out; }
+    if(logits) { *logits = std::move(out); }
     return 0.0;
   }
   bool Compiled() { return net_.Compiled(); }
