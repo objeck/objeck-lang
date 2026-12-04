@@ -1,4 +1,4 @@
-# Objeck for Vim 9.2+ / gvim
+# Objeck for Vim 9.0+ / gvim
 
 Adds syntax highlighting, LSP (autocomplete / go-to-def / hover / diagnostics), and DAP debugging to plain Vim and gvim. Requires Vim 9.0+ with `+python3` (the gvim Huge build has it).
 
@@ -15,7 +15,7 @@ scripts\install.cmd "C:\Program Files\Objeck" vim
 ```
 
 The script:
-- Copies syntax + ftdetect from `objeck-lang/docs/syntax/vim/` into `~/vimfiles/syntax/` and `~/vimfiles/ftdetect/` (POSIX: `~/.vim/`)
+- Copies syntax + ftdetect from the release's `clients/vim/` (or `objeck-lang/docs/syntax/vim/` in a source checkout) into `~/vimfiles/syntax/` and `~/vimfiles/ftdetect/` (POSIX: `~/.vim/`)
 - Clones [yegappan/lsp](https://github.com/yegappan/lsp) into `~/vimfiles/pack/objeck/start/lsp/`
 - Clones [puremourning/vimspector](https://github.com/puremourning/vimspector) into `~/vimfiles/pack/objeck/start/vimspector/`
 - Drops `objeck_vimrc.vim` into `~/vimfiles/plugin/objeck.vim` so it auto-loads

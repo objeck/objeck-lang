@@ -72,8 +72,7 @@ namespace {
       return;
     }
     std::ofstream out(path.c_str(), std::ios::app);
-    const std::wstring wname = method->GetName();
-    const std::string name(wname.begin(), wname.end());
+    const std::string name = UnicodeToBytes(method->GetName());
     if(blocks.size() != 1) {
       out << "X " << name << " blocks=" << blocks.size() << std::endl;
       return;
@@ -203,7 +202,7 @@ void ItermediateOptimizer::Optimize()
       }
     }
   }
-  
+
   if(optimization_level > 1) {
     klasses = program->GetClasses();
     for(size_t i = 0; i < klasses.size(); ++i) {
@@ -478,7 +477,7 @@ IntermediateBlock* ItermediateOptimizer::RemoveUselessInstructions(IntermediateB
 {
   IntermediateBlock* outputs = new IntermediateBlock;
   std::deque<IntermediateInstruction*> working_stack;
-  
+
   std::vector<IntermediateInstruction*> input_instrs = inputs->GetInstructions();
   for(size_t i = 0; i < input_instrs.size(); ++i) {
     IntermediateInstruction* instr = input_instrs[i];
@@ -496,9 +495,9 @@ IntermediateBlock* ItermediateOptimizer::RemoveUselessInstructions(IntermediateB
         outputs->AddInstruction(instr);
       }
       break;
-      
+
     case STOR_INT_VAR:
-      if(instr->GetOperand2() == LOCL && !working_stack.empty() && 
+      if(instr->GetOperand2() == LOCL && !working_stack.empty() &&
          working_stack.front()->GetType() == LOAD_INT_VAR) {
         if(instr->GetOperand() == working_stack.front()->GetOperand()) {
           working_stack.pop_front();
@@ -519,7 +518,7 @@ IntermediateBlock* ItermediateOptimizer::RemoveUselessInstructions(IntermediateB
         outputs->AddInstruction(instr);
       }
       break;
-     
+
     default:
       while(!working_stack.empty()) {
         outputs->AddInstruction(working_stack.back());
@@ -529,8 +528,8 @@ IntermediateBlock* ItermediateOptimizer::RemoveUselessInstructions(IntermediateB
       break;
     }
   }
-  
-  return outputs; 
+
+  return outputs;
 }
 
 IntermediateBlock* ItermediateOptimizer::CleanJumps(IntermediateBlock* inputs)
@@ -589,7 +588,7 @@ IntermediateBlock* ItermediateOptimizer::CleanJumps(IntermediateBlock* inputs)
 IntermediateBlock* ItermediateOptimizer::InlineSettersGetters(IntermediateBlock* inputs)
 {
   IntermediateBlock* outputs = new IntermediateBlock;
-  
+
   std::vector<IntermediateInstruction*> input_instrs = inputs->GetInstructions();
   for(size_t i = 0; i < input_instrs.size(); ++i) {
     IntermediateInstruction* instr = input_instrs[i];
@@ -641,7 +640,7 @@ IntermediateBlock* ItermediateOptimizer::InlineSettersGetters(IntermediateBlock*
       outputs->AddInstruction(instr);
     }
   }
-  
+
   return outputs;
 }
 
@@ -680,7 +679,7 @@ IntermediateBlock* ItermediateOptimizer::InstructionReplacement(IntermediateBloc
         working_stack.push_front(instr);
       }
       break;
-      
+
     default:
       // order matters...
       while(!working_stack.empty()) {
@@ -709,13 +708,13 @@ void ItermediateOptimizer::ReplacementInstruction(IntermediateInstruction* instr
        instr->GetOperand2() == top_instr->GetOperand2()) {
       outputs->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, COPY_INT_VAR, top_instr->GetOperand(), top_instr->GetOperand2()));
       working_stack.pop_front();
-    } 
+    }
     else if(top_instr->GetType() == STOR_FLOAT_VAR && instr->GetType() == LOAD_FLOAT_VAR &&
             instr->GetOperand() == top_instr->GetOperand() &&
             instr->GetOperand2() == top_instr->GetOperand2()) {
       outputs->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, COPY_FLOAT_VAR, top_instr->GetOperand(), top_instr->GetOperand2()));
       working_stack.pop_front();
-    } 
+    }
     else {
       // order matters...
       while(!working_stack.empty()) {
@@ -724,7 +723,7 @@ void ItermediateOptimizer::ReplacementInstruction(IntermediateInstruction* instr
       }
       outputs->AddInstruction(instr);
     }
-  } 
+  }
   else {
     outputs->AddInstruction(instr);
   }
@@ -858,7 +857,7 @@ bool ItermediateOptimizer::CanInlineMethod(IntermediateMethod* mthd_called, [[ma
     case instructions::LIB_OBJ_INST_CAST:
     case instructions::LIB_FUNC_DEF:
       return false;
-      
+
     case instructions::LOAD_CLS_MEM:
       if(mthd_called->GetClass() != current_method->GetClass()) {
         return false;
@@ -1385,23 +1384,23 @@ void ItermediateOptimizer::CalculateReduction(IntermediateInstruction* instr, st
     if(top_instr->GetType() == LOAD_INT_LIT) {
       if(working_stack.front()->GetType() == LOAD_INT_VAR && top_instr->GetOperand2() == LOCL) {
         ApplyReduction(top_instr, instr, top_instr, working_stack, outputs);
-      } 
+      }
       else {
         AddBackReduction(instr, top_instr, working_stack, outputs);
       }
-    } 
+    }
     else if(working_stack.front()->GetType() == LOAD_INT_LIT) {
       if(top_instr->GetType() == LOAD_INT_VAR && top_instr->GetOperand2() == LOCL) {
         ApplyReduction(working_stack.front(), instr, top_instr, working_stack, outputs);
-      } 
+      }
       else {
         AddBackReduction(instr, top_instr, working_stack, outputs);
       }
-    } 
+    }
     else {
       AddBackReduction(instr, top_instr, working_stack, outputs);
     }
-  } 
+  }
   else {
     // order matters...
     while(!working_stack.empty()) {
@@ -1731,7 +1730,7 @@ IntermediateBlock* ItermediateOptimizer::CleanLabelsLocation(IntermediateBlock* 
 
   // track groups of redundant labls
   std::map<long, IntermediateInstruction*> lbl_ids;
-  
+
   int new_label_id = unconditional_label;
   IntermediateInstruction* new_label_instr = nullptr;
   for(size_t i = 0; i < input_instrs.size(); ++i) {
@@ -1794,7 +1793,7 @@ IntermediateBlock* ItermediateOptimizer::CleanLabelsLocation(IntermediateBlock* 
       }
     }
   }
-  
+
   return outputs;
 }
 
@@ -1837,7 +1836,7 @@ IntermediateBlock* ItermediateOptimizer::JumpToLocation(IntermediateBlock* input
       break;
     }
   }
-  
+
   for(size_t i = 0; i < input_instrs.size(); ++i) {
     IntermediateInstruction* instr = input_instrs[i];
     switch(instr->GetType()) {
@@ -2463,7 +2462,7 @@ void ItermediateOptimizer::CalculateIntFold(IntermediateInstruction* instr, std:
     outputs->AddInstruction(working_stack.front());
     working_stack.pop_front();
     outputs->AddInstruction(instr);
-  } 
+  }
   else if(working_stack.size() > 1) {
     IntermediateInstruction* left = working_stack.front();
     working_stack.pop_front();
@@ -2536,7 +2535,7 @@ void ItermediateOptimizer::CalculateIntFold(IntermediateInstruction* instr, std:
       working_stack.push_front(IntermediateFactory::Instance()->MakeIntLitInstruction(cur_line_num, value));
     }
       break;
-      
+
     case BIT_AND_INT: {
       const INT64_VALUE value = left->GetOperand7() & right->GetOperand7();
       working_stack.push_front(IntermediateFactory::Instance()->MakeIntLitInstruction(cur_line_num, value));
@@ -2558,7 +2557,7 @@ void ItermediateOptimizer::CalculateIntFold(IntermediateInstruction* instr, std:
     default:
       break;
     }
-  } 
+  }
   else {
     outputs->AddInstruction(instr);
   }
@@ -2610,7 +2609,7 @@ void ItermediateOptimizer::CalculateFloatFold(IntermediateInstruction* instr, st
     outputs->AddInstruction(working_stack.front());
     working_stack.pop_front();
     outputs->AddInstruction(instr);
-  } 
+  }
   else if(working_stack.size() > 1) {
     IntermediateInstruction* left = working_stack.front();
     working_stack.pop_front();
@@ -2636,7 +2635,7 @@ void ItermediateOptimizer::CalculateFloatFold(IntermediateInstruction* instr, st
       working_stack.push_front(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, LOAD_FLOAT_LIT, value));
     }
       break;
-    
+
     case DIV_FLOAT: {
       // as DIV_INT: the VM raises "Divide by zero" for a Float divisor too, so
       // a zero divisor is left to trap at runtime. Folding it to inf made

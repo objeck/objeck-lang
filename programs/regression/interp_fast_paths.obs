@@ -1,0 +1,167 @@
+#~
+The interpreter's fast loop runs Float variable, instance-field and class-memory instructions
+inline, keeps the stack position, frame memory and instruction position in locals, and polls the
+GC safepoint on jumps and calls. Every value below is exactly representable, so each check is an
+exact comparison. The cases that matter most for the cached state are the calls and returns (the
+frame, and with it the frame memory, changes under the loop), a loop that allocates on another
+thread while this one only computes (the safepoint is polled at jumps), and a Float instance field
+read and written through `this`.
+~#
+use System.Concurrency;
+
+class Particle {
+  @x : Float;
+  @y : Float;
+  @n : Int;
+  @sum : static : Float;
+  @calls : static : Int;
+
+  New(x : Float, y : Float) {
+    @x := x;
+    @y := y;
+    @n := 0;
+  }
+
+  method : public : Step() ~ Nil {
+    @x += @y * 2.0;
+    @y -= 0.25;
+    @n += 1;
+  }
+
+  method : public : GetX() ~ Float { return @x; }
+  method : public : GetY() ~ Float { return @y; }
+  method : public : GetN() ~ Int { return @n; }
+
+  # chained assignment through two instance fields, then a class (static) field
+  method : public : Chain(v : Float) ~ Float {
+    @x := @y := v;
+    @sum += @x + @y;
+    return @x;
+  }
+
+  function : Add(v : Float) ~ Nil {
+    @sum += v;
+    @calls += 1;
+  }
+
+  function : GetSum() ~ Float { return @sum; }
+  function : GetCalls() ~ Int { return @calls; }
+
+  # recursion with locals of both kinds: the callee's frame memory is not the caller's
+  function : Mix(n : Int, f : Float) ~ Float {
+    if(n <= 0) {
+      return f;
+    };
+    a := n * 2;
+    g := f + 0.5;
+    r := Mix(n - 1, g);
+    return r + a->As(Float) - n->As(Float) * 2.0 + g - f;
+  }
+}
+
+class Churn from Thread {
+  @done : Int;
+
+  New() {
+    Parent("churn");
+    @done := 0;
+  }
+
+  # allocates the whole time: the collector runs while the main thread only computes
+  method : public : Run(param : System.Base) ~ Nil {
+    each(i : 20000) {
+      s := "item-{$i}";
+      a := Int->New[16];
+      a[0] := s->Size();
+      @done += 1;
+    };
+  }
+
+  method : public : GetDone() ~ Int { return @done; }
+}
+
+class InterpFastPaths {
+  @fails : static : Int;
+
+  function : CheckF(name : String, got : Float, want : Float) ~ Nil {
+    if(got <> want) {
+      "  FAIL: {$name}: got {$got}, expected {$want}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : CheckI(name : String, got : Int, want : Int) ~ Nil {
+    if(got <> want) {
+      "  FAIL: {$name}: got {$got}, expected {$want}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    # Float locals: load, store, copy and literal
+    f := 0.0;
+    g := 0.25;
+    for(i := 0; i < 1000; i += 1;) {
+      f += g;
+    };
+    CheckF("float local loop", f, 250.0);
+
+    h := f := g;
+    CheckF("float local chained assignment", h + f, 0.5);
+
+    # Float instance fields through this, in a loop of calls
+    p := Particle->New(1.0, 2.0);
+    for(i := 0; i < 8; i += 1;) {
+      p->Step();
+    };
+    # y: 2.0, 1.75, ... ; x grows by 2y each step: sum of 2*(2.0 - 0.25 i), i = 0..7
+    CheckF("instance float field x", p->GetX(), 1.0 + 2.0 * (16.0 - 0.25 * 28.0));
+    CheckF("instance float field y", p->GetY(), 2.0 - 0.25 * 8.0);
+    CheckI("instance int field", p->GetN(), 8);
+
+    CheckF("chained instance assignment", p->Chain(3.25), 3.25);
+    CheckF("chained instance assignment x", p->GetX(), 3.25);
+    CheckF("chained instance assignment y", p->GetY(), 3.25);
+
+    # class (static) memory: a float and an int through functions
+    base := Particle->GetSum();
+    for(i := 0; i < 100; i += 1;) {
+      Particle->Add(1.5);
+    };
+    CheckF("static float", Particle->GetSum() - base, 150.0);
+    CheckI("static int", Particle->GetCalls(), 100);
+
+    # calls and returns change the frame memory under the loop; the caller's locals must survive
+    keep := 7.5;
+    total := 0.0;
+    for(i := 0; i < 50; i += 1;) {
+      total += Particle->Mix(6, 1.0);
+    };
+    CheckF("caller local survives calls", keep, 7.5);
+    # Mix(n, f) = Mix(n - 1, f + 0.5) + 0.5 (the int and float locals cancel), so Mix(6, 1.0) = 4.0 + 3.0
+    CheckF("recursion result", Particle->Mix(6, 1.0), 7.0);
+    CheckF("recursion with int and float locals, summed", total, 350.0);
+
+    # a loop that only computes while another thread allocates and collects
+    churn := Churn->New();
+    churn->Execute(Nil);
+    acc := 0;
+    x := 0.0;
+    for(i := 0; i < 3000000; i += 1;) {
+      acc += i;
+      x += 0.5;
+    };
+    churn->Join();
+    CheckI("compute loop beside an allocating thread", acc, 3000000 * 2999999 / 2);
+    CheckF("float compute loop beside an allocating thread", x, 1500000.0);
+    CheckI("the allocating thread finished", churn->GetDone(), 20000);
+
+    if(@fails = 0) {
+      "PASS: interpreter fast paths"->PrintLine();
+    }
+    else {
+      "FAIL: interpreter fast paths"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}

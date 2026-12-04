@@ -18,6 +18,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <share.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <windows.h>
@@ -65,6 +66,7 @@ DapAdapter::DapAdapter()
   client_supports_variable_paging = false;
   client_supports_progress = false;
   client_supports_invalidated = false;
+  format_hex = false;
   current_request_seq = 0;
   startup_progress_open = false;
   stopped_frame = nullptr;
@@ -274,7 +276,10 @@ void DapAdapter::RedirectProgramStdio()
   // starve the adapter of them. Point fd 0 at the null device instead: the
   // program sees end-of-input and the protocol stream is only ever read by us.
 #ifdef _WIN32
-  const int null_in_fd = _open("NUL", _O_RDONLY | _O_BINARY);
+  int null_in_fd = -1;
+  if(_sopen_s(&null_in_fd, "NUL", _O_RDONLY | _O_BINARY, _SH_DENYNO, 0) != 0) {
+    null_in_fd = -1;
+  }
 #else
   const int null_in_fd = open("/dev/null", O_RDONLY);
 #endif
@@ -771,6 +776,12 @@ void DapAdapter::HandleInitialize(int request_seq, const json& args)
   capabilities["supportsGotoTargetsRequest"] = true;
   capabilities["supportsCancelRequest"] = true;
   capabilities["supportsDisassembleRequest"] = true;
+  // implemented (the stackTrace request pages with startFrame/levels/totalFrames and every variable
+  // carries its type), but clients only use them when told
+  capabilities["supportsDelayedStackTraceLoading"] = true;
+  capabilities["supportsVariableType"] = true;
+  // integers in hexadecimal on request (`format: {hex: true}` on variables and evaluate)
+  capabilities["supportsValueFormattingOptions"] = true;
 
   // Offer completions as soon as a word or an instance-variable sigil starts.
   capabilities["completionTriggerCharacters"] = json::array({"@", "."});
@@ -1356,6 +1367,23 @@ void DapAdapter::AnnotateChildCount(json& var, ParamType type, size_t raw_value)
 }
 
 
+// An integer slot as 0x... (two's complement, 64 bits): what a client asks for with format.hex
+std::string DapAdapter::HexText(size_t value)
+{
+  char text[32];
+  snprintf(text, sizeof(text), "0x%llx", (unsigned long long)value);
+  return text;
+}
+
+std::string DapAdapter::ClientValue(StackDclr& dclr, size_t* mem, int index)
+{
+  if(format_hex && dclr.type == INT_PARM && mem && index >= 0) {
+    return HexText(mem[index]);
+  }
+
+  return FormatVariableValue(dclr, mem, index);
+}
+
 // Builds one child entry, giving it its own handle when it is expandable.
 json DapAdapter::MakeChildVariable(const std::string& name, ParamType type, size_t* mem, int index, int depth)
 {
@@ -1366,7 +1394,7 @@ json DapAdapter::MakeChildVariable(const std::string& name, ParamType type, size
 
   json var;
   var["name"] = name;
-  var["value"] = FormatVariableValue(dclr, mem, index);
+  var["value"] = ClientValue(dclr, mem, index);
   var["type"] = FormatVariableType(dclr);
   var["variablesReference"] = MakeChildRef(type, mem[index], depth);
   AnnotateChildCount(var, type, mem[index]);
@@ -1401,7 +1429,7 @@ void DapAdapter::ExpandObjectFields(size_t* obj_mem, StackClass* klass, int dept
 
     json var;
     var["name"] = name;
-    var["value"] = FormatVariableValue(*dclr, obj_mem, mem_index);
+    var["value"] = ClientValue(*dclr, obj_mem, mem_index);
     var["type"] = FormatVariableType(*dclr);
     var["variablesReference"] = MakeChildRef(dclr->type, obj_mem[mem_index], depth);
     variables.push_back(var);
@@ -1712,6 +1740,7 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
 
   std::lock_guard<std::mutex> lock(mtx);
 
+  format_hex = args.contains("format") && args["format"].is_object() && args["format"].value("hex", false);
   int ref = args.value("variablesReference", 0);
   json variables = json::array();
 
@@ -1783,6 +1812,9 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
         json var;
         var["name"] = name;
         var["value"] = FormatVariableValue(*dclr, frame, mem_index + offset);
+        if(format_hex && dclr->type == INT_PARM && frame && frame->mem && var["value"].get<std::string>().rfind("<", 0) != 0) {
+          var["value"] = HexText(frame->mem[mem_index + offset]);
+        }
         var["type"] = FormatVariableType(*dclr);
 
         // Read the slot before advancing past it.
@@ -1833,7 +1865,7 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
 
           json var;
           var["name"] = name;
-          var["value"] = FormatVariableValue(*dclr, inst_mem, mem_index);
+          var["value"] = ClientValue(*dclr, inst_mem, mem_index);
           var["type"] = FormatVariableType(*dclr);
           var["variablesReference"] = MakeChildRef(dclr->type, inst_mem[mem_index], 0);
           variables.push_back(var);
@@ -1875,7 +1907,7 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
 
           json var;
           var["name"] = name;
-          var["value"] = FormatVariableValue(*dclr, cls_mem, mem_index);
+          var["value"] = ClientValue(*dclr, cls_mem, mem_index);
           var["type"] = FormatVariableType(*dclr);
           var["variablesReference"] = MakeChildRef(dclr->type, cls_mem[mem_index], 0);
           variables.push_back(var);
@@ -2501,8 +2533,15 @@ void DapAdapter::HandleEvaluate(int request_seq, const json& args)
     }
   }
 
+  // format.hex: an Int result in hexadecimal
+  std::string result_text = UnicodeToBytes(result);
+  if(args.contains("format") && args["format"].is_object() && args["format"].value("hex", false) &&
+     result != L"<error>" && !result.empty() && result.find_first_not_of(L"-0123456789") == std::wstring::npos) {
+    result_text = HexText((size_t)std::stoll(result));
+  }
+
   json body;
-  body["result"] = UnicodeToBytes(result);
+  body["result"] = result_text;
   body["variablesReference"] = child_ref;
   SendResponse(request_seq, "evaluate", body);
 }

@@ -1778,7 +1778,7 @@ class System {
          _wremove(tmp_file_name.c_str());
        }
      }
-     
+
      return output;
    }
 
@@ -1845,7 +1845,7 @@ class System {
     return FALSE;
   }
 
-  
+
   //
   // Chuck Walbourn
   // https://github.com/walbourn/walbourn.github.io

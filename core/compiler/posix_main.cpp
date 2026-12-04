@@ -75,7 +75,7 @@ static int objeck_main(int argc, const char* argv[])
   usage += L"  obc -src file1.obs,file2.obs --debug\n";
   usage += L"\nVersion: ";
   usage += VERSION_STRING;
-  
+
 #if defined(_WIN64) && defined(_WIN32) && defined(_M_ARM64)
   usage += L" (arm64 Windows)";
 #elif defined(_WIN64) && defined(_WIN32)
@@ -122,7 +122,7 @@ static int objeck_main(int argc, const char* argv[])
     for(std::map<const std::wstring, std::wstring>::iterator intr = cmd_options.begin(); intr != cmd_options.end(); ++intr) {
       argument_optionals.push_back(intr->first);
     }
-    
+
 #ifdef _DEBUG
     OpenLogger("debug.log");
 #endif
@@ -150,7 +150,7 @@ static int objeck_main(int argc, const char* argv[])
 #ifdef _DEBUG
     CloseLogger();
 #endif
-  } 
+  }
   else {
     std::wcerr << usage << std::endl;
     status = USAGE_ERROR;

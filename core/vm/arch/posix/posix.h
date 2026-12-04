@@ -1,5 +1,5 @@
 /***************************************************************************
- * Provides runtime support for POSIX compliant systems i.e 
+ * Provides runtime support for POSIX compliant systems i.e
  * Linux, OS X, etc.
  *
  * Copyright (c) 2008-2013, Randy Hollines
@@ -82,16 +82,16 @@ class File {
     if(!realpath(name.c_str(), buffer)) {
       return "";
     }
-    
+
     return buffer;
   }
-  
+
   static long FileSize(const char* name) {
     struct stat buf;
     if(stat(name, &buf)) {
       return -1;
     }
-    
+
     return buf.st_size;
   }
 
@@ -104,10 +104,10 @@ class File {
     // mkstemp returns an open descriptor; only the name is wanted here, and
     // every CommandOutput() call leaked one fd.
     close(fd);
-    
+
     return buffer;
   }
-  
+
   static bool FileExists(const char* name) {
     struct stat buf;
     if(stat(name, &buf)) {
@@ -116,20 +116,20 @@ class File {
 
     return S_IFREG & buf.st_mode;
   }
-  
+
   static bool FileReadOnly(const char* name) {
     if(!access(name, R_OK) && access(name, W_OK) == EACCES) {
       return true;
     }
-    
+
     return false;
   }
-  
+
   static bool FileWriteOnly(const char* name) {
     if(!access(name, W_OK) && access(name, R_OK) == EACCES) {
       return true;
     }
-    
+
     return false;
   }
 
@@ -184,16 +184,16 @@ class File {
       struct passwd* account = getpwuid(info.st_uid);
       return account ? BytesToUnicode(account->pw_name) : L"";
     }
-        
+
     struct group * group = getgrgid(info.st_gid);
     return group ? BytesToUnicode(group->gr_name) : L"";
   }
-  
+
   static bool MakeDir(const char* name) {
     if(mkdir(name, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) < 0) {
       return false;
     }
-    
+
     return true;
   }
 
@@ -202,7 +202,7 @@ class File {
     if(stat(name, &buf)) {
       return false;
     }
-    
+
     return S_IFDIR & buf.st_mode;
   }
 
@@ -239,26 +239,26 @@ public:
     }
 
     unlink(name);
-    
+
     struct sockaddr_un server_addr;
     memset(&server_addr, 0, sizeof(struct sockaddr_un));
-    server_addr.sun_family = AF_UNIX;   
+    server_addr.sun_family = AF_UNIX;
     strncpy(server_addr.sun_path, name, sizeof(server_addr.sun_path) - 1);
-    
+
     const int len = sizeof(server_addr);
     if(bind(server_pipe, (struct sockaddr*) &server_addr, len) < 0) {
       close(server_pipe);
       return false;
     }
 
-    if(listen(server_pipe, 4) < 0){ 
+    if(listen(server_pipe, 4) < 0){
       close(server_pipe);
       return false;
     }
-    
+
     struct sockaddr_un client_addr;
     memset(&client_addr, 0, sizeof(struct sockaddr_un));
-    
+
     socklen_t client_len = 0;
     client_pipe = accept(server_pipe, (struct sockaddr*)&client_addr, &client_len);
     if(client_pipe < 0) {
@@ -267,30 +267,30 @@ public:
       return false;
     }
     close(server_pipe);
-    
+
     return true;
   }
-  
+
   static bool Open(const char* name, int& client_pipe) {
     client_pipe = socket(AF_UNIX, SOCK_STREAM, 0);
     if(client_pipe < 0) {
       return false;
     }
-    
+
     struct sockaddr_un client_addr;
     memset(&client_addr, 0, sizeof(struct sockaddr_un));
-    client_addr.sun_family = AF_UNIX;   
+    client_addr.sun_family = AF_UNIX;
     strncpy(client_addr.sun_path, name, sizeof(client_addr.sun_path) - 1);
-    
+
     const int len = sizeof(client_addr);
     if(connect(client_pipe, (struct sockaddr*)&client_addr, len) < 0) {
 		close(client_pipe);
       return false;
     }
-    
+
     return true;
   }
-  
+
   static void Close(int pipe) {
     // the number may be handed out again: the next stream to have it starts clean
     DeferredLineFeed::Closing((size_t)pipe);
@@ -379,14 +379,14 @@ public:
   static size_t WriteByteArray(const char* buffer, size_t offset, size_t num, int pipe) {
     return send(pipe, buffer + offset, num, 0);
   }
-  
+
   static bool WriteByte(char value, int pipe) {
     // send() returns -1 on failure, which converted to bool is TRUE, so a
     // failed write reported success straight onto the Objeck stack. Windows
     // returns written == 1; match it.
     return send(pipe, &value, 1, 0) == 1;
   }
-  
+
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn)
   static std::string ReadString(int pipe, bool& ended_at_return) {
     ended_at_return = false;
@@ -409,7 +409,7 @@ public:
       else {
         done = true;
       }
-    } 
+    }
     while(!done && buffer_index < MID_BUFFER_MAX - 1);
     buffer[buffer_index] = '\0';
 
@@ -462,7 +462,7 @@ public:
     freeaddrinfo(result);
     return addresses;
   }
-  
+
   //
   // Readies the process for sockets and pipes, once: when the VM starts
   // (StackInterpreter::Initialize, which obr, obd, obi and an embedding host
@@ -796,10 +796,10 @@ public:
     if(listen(server, backlog) < 0) {
       return false;
     }
-    
+
     return true;
   }
-  
+
   static SOCKET Accept(SOCKET server, char* client_address, int &client_port) {
     struct sockaddr_storage pin;
     socklen_t addrlen = sizeof(pin);
@@ -810,7 +810,7 @@ public:
       client_port = -1;
       return -1;
     }
-    
+
     // Same default receive timeout Open() gives a connected socket. An
     // accepted socket had none, so a read on it blocked forever -- harmless
     // while a handler served one request and closed, but a server that holds
@@ -828,14 +828,14 @@ public:
 
     return client;
   }
-  
+
   // Writes, reads: error is the call's errno, or 0 when it worked
   static int WriteByte(const char value, SOCKET sock, int& error) {
     const int status = static_cast<int>(send(sock, &value, 1, 0));
     error = status < 0 ? errno : 0;
     return status;
   }
-  
+
   static int WriteBytes(const char* values, int len, SOCKET sock, int& error) {
     // send() on a blocking socket is only obliged to accept SOME of the buffer.
     // Once the kernel send buffer fills it returns a short count, and a single
@@ -866,7 +866,7 @@ public:
 
     return total;
   }
-  
+
   //
   // Waits until sock can be read, no longer than the deadline (an instant on the
   // SocketNowMs clock, 0 for none) and read_ms (the longest wait for the peer, 0
@@ -1982,7 +1982,7 @@ class System {
        str_cmd += " 2>&1";
 
        status = std::system(str_cmd.c_str());
-       
+
        // read file output
        std::ifstream file_out(tmp_file_name.c_str());
        if(file_out.is_open()) {
@@ -2003,7 +2003,7 @@ class System {
   static std::string GetPlatform() {
     std::string platform;
     struct utsname uts;
-    
+
     if(uname(&uts) < 0) {
       platform = "Unknown";
     }
@@ -2014,7 +2014,7 @@ class System {
       platform += ", ";
       platform += uts.machine;
     }
-    
+
     return platform;
   }
 };

@@ -4,7 +4,7 @@
 
 int main(void) {
 	CObjL* lang = CObjL_new("lang.obl");
-	
+
 	char file[] = "hello_0.obs";
 	FILE *source_file;
 	char *source;
@@ -24,7 +24,7 @@ int main(void) {
 
 	fread(source, sizeof(char), numbytes, source_file);
 	fclose(source_file);
-	
+
 	CObjL_compile(lang, file, source, "s2");
 	CObjL_execute(lang);
 	CObjL_destroy(lang);

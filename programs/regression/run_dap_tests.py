@@ -155,6 +155,9 @@ def run_core_scenarios(obd, src_obs, obe, source_dir, bin_dir):
                caps.get("supportsFunctionBreakpoints") and
                caps.get("supportsRestartRequest") and
                caps.get("supportsLogPoints") and
+               caps.get("supportsValueFormattingOptions") and
+               caps.get("supportsDelayedStackTraceLoading") and
+               caps.get("supportsVariableType") and
                "exceptionBreakpointFilters" in caps,
                str(caps))
 
@@ -206,6 +209,22 @@ def run_core_scenarios(obd, src_obs, obe, source_dir, bin_dir):
     nval = next((x["value"] for x in (v or {}).get("body", {}).get("variables", [])
                  if x["name"] == "n"), None)
     log_result("variables (n == 3)", nval == "3", f"got {nval}")
+
+    # format.hex: an Int in hexadecimal, and decimal again once the client stops asking
+    c.send("variables", {"variablesReference": locref, "format": {"hex": True}})
+    vh = c.wait_response("variables")
+    hval = next((x["value"] for x in (vh or {}).get("body", {}).get("variables", [])
+                 if x["name"] == "n"), None)
+    log_result("variables format.hex shows an Int in hexadecimal", hval == "0x3", f"got {hval}")
+    c.send("variables", {"variablesReference": locref})
+    vd = c.wait_response("variables")
+    dval = next((x["value"] for x in (vd or {}).get("body", {}).get("variables", [])
+                 if x["name"] == "n"), None)
+    log_result("variables without format.hex is decimal again", dval == "3", f"got {dval}")
+    c.send("evaluate", {"expression": "n", "frameId": fid, "context": "watch", "format": {"hex": True}})
+    eh = c.wait_response("evaluate")
+    log_result("evaluate format.hex shows an Int in hexadecimal",
+               (eh or {}).get("body", {}).get("result") == "0x3", f"got {(eh or {}).get('body')}")
 
     c.send("setVariable", {"variablesReference": locref, "name": "n", "value": "9"})
     sv = c.wait_response("setVariable")

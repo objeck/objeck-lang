@@ -672,7 +672,7 @@ void StackProgram::InitializeProprieties()
 {
   // install directory
 #ifdef _DEBUG
-#ifdef _WIN32  
+#ifdef _WIN32
   char install_path[MAX_PATH];
   DWORD status = GetModuleFileNameA(nullptr, install_path, sizeof(install_path));
   if(status > 0) {
@@ -704,7 +704,7 @@ void StackProgram::InitializeProprieties()
   }
 #endif
 #else
-#ifdef _WIN32  
+#ifdef _WIN32
   // the W API: the A one answers in the ANSI code page, which was then decoded as UTF-8
   wchar_t install_path[MAX_PATH];
   DWORD status = GetModuleFileNameW(nullptr, install_path, MAX_PATH);
@@ -748,11 +748,11 @@ void StackProgram::InitializeProprieties()
   }
 #endif
 #endif
-   
+
    properties_map.insert(std::pair<std::wstring, std::wstring>(L"lib_dir", GetLibraryPath()));
 
   // user and temp directories
-#ifdef _WIN32  
+#ifdef _WIN32
   wchar_t user_dir[MAX_PATH];
   if(GetUserDirectory(user_dir, MAX_PATH)) {
     std::wstring user_dir_value(user_dir);
@@ -1060,7 +1060,7 @@ void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
       const INT_VALUE cls_name_size = (INT_VALUE)cls_name.size();
       SerializeInt(cls_name_size);
       SerializeBytes(cls_name.c_str(), cls_name_size);
-      
+
       if(!WasSerialized(mem)) {
 #ifdef _DEBUG
         std::wcout << L"\t----- SERIALIZING object: cls_id=" << cls->GetId() << L", name='" << cls->GetName() << L"', mem_id="
@@ -1236,7 +1236,7 @@ void ObjectSerializer::CheckMemory(size_t* mem, StackDclr** dclrs, const long dc
             SerializeInt(array_size);
             SerializeInt((INT_VALUE)array[1]);
             SerializeInt(array_size);
-            
+
             // values
             SerializeBytes(buffer.c_str(), array_size);
           }
@@ -1374,13 +1374,13 @@ size_t* ObjectDeserializer::DeserializeObject() {
   // clean up
   delete[] temp;
   temp = nullptr;
-  
+
   cls = Loader::GetProgram()->GetClass(cls_name);
   if(cls) {
 #ifdef _DEBUG
     std::wcout << L"--- DESERIALIZING object: name='" << cls_name << L"' ---" << std::endl;
 #endif
-    
+
     INT_VALUE mem_id = DeserializeInt32();
     if(read_error) {
       return nullptr;
@@ -2033,7 +2033,7 @@ size_t* TrapProcessor::CreateStringObject(const std::wstring &value_str, StackPr
   // create character array
   const long char_array_size = (long)value_str.size();
   const long char_array_dim = 1;
-  size_t* char_array = MemoryManager::AllocateArray(char_array_size + 1 + ((char_array_dim + 2) * sizeof(size_t)), 
+  size_t* char_array = MemoryManager::AllocateArray(char_array_size + 1 + ((char_array_dim + 2) * sizeof(size_t)),
                                                     CHAR_ARY_TYPE, op_stack, *stack_pos, false);
   char_array[0] = char_array_size;
   char_array[1] = char_array_dim;
@@ -2407,7 +2407,7 @@ void TrapProcessor::ProcessVersion(StackProgram* program, size_t* &op_stack, siz
 
 //
 // deserializes an array of objects
-// 
+//
 inline size_t* TrapProcessor::DeserializeArray(ParamType type, size_t* inst, size_t* &op_stack, size_t* &stack_pos) {
   if(!DeserializeByte(inst)) {
     return nullptr;
@@ -2580,7 +2580,7 @@ void TrapProcessor::SerializeChar(wchar_t value, size_t* inst, size_t*& op_stack
   const long src_buffer_size = (long)out.size();
   SerializeInt((INT_VALUE)out.size(), inst, op_stack, stack_pos);
 
-  // prepare copy   
+  // prepare copy
   size_t* dest_buffer = (size_t*)inst[0];
   if(dest_buffer) {
     const long dest_pos = (long)inst[1];
@@ -2853,25 +2853,25 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case STD_OUT_FLOAT:
     return StdOutFloat(program, inst, op_stack, stack_pos, frame);
-      
+
   case STD_INT_FMT:
     return StdOutIntFrmt(program, inst, op_stack, stack_pos, frame);
-    
+
   case STD_FLOAT_FMT:
     return StdOutFloatFrmt(program, inst, op_stack, stack_pos, frame);
-    
+
   case STD_FLOAT_PER:
     return StdOutFloatPer(program, inst, op_stack, stack_pos, frame);
-    
+
   case STD_WIDTH:
     return StdOutWidth(program, inst, op_stack, stack_pos, frame);
-    
+
   case STD_FILL:
     return StdOutFill(program, inst, op_stack, stack_pos, frame);
 
   case STD_OUT_STRING:
     return StdOutString(program, inst, op_stack, stack_pos, frame);
-    
+
   case STD_IN_BYTE_ARY_LEN:
     return StdInByteAryLen(program, inst, op_stack, stack_pos, frame);
 
@@ -2889,7 +2889,7 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case STD_FLUSH:
     return StdFlush(program, inst, op_stack, stack_pos, frame);
-      
+
   case STD_ERR_BOOL:
     return StdErrBool(program, inst, op_stack, stack_pos, frame);
 
@@ -2916,7 +2916,7 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case STD_ERR_FLUSH:
     return StdErrFlush(program, inst, op_stack, stack_pos, frame);
-      
+
   case ASSERT_TRUE:
     return AssertTrue(program, inst, op_stack, stack_pos, frame);
 
@@ -3081,7 +3081,7 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case SOCK_TCP_SSL_SRV_CERT:
     return SockTcpSslCertSrv(program, inst, op_stack, stack_pos, frame);
-  
+
   case SOCK_TCP_SSL_SRV_CLOSE:
     return SockTcpSslCloseSrv(program, inst, op_stack, stack_pos, frame);
 
@@ -3853,7 +3853,7 @@ bool TrapProcessor::ConvertBytesToUnicode(StackProgram* program, size_t* inst, s
   // create character array
   const long char_array_size = (long)out.size();
   const long char_array_dim = 1;
-  size_t* char_array = MemoryManager::AllocateArray(char_array_size + 1 + ((char_array_dim + 2) * sizeof(size_t)), 
+  size_t* char_array = MemoryManager::AllocateArray(char_array_size + 1 + ((char_array_dim + 2) * sizeof(size_t)),
                                                     CHAR_ARY_TYPE, op_stack, *stack_pos, false);
   char_array[0] = char_array_size;
   char_array[1] = char_array_dim;
@@ -3887,7 +3887,7 @@ bool TrapProcessor::ConvertUnicodeToBytes(StackProgram* program, size_t* inst, s
   size_t* byte_array = MemoryManager::AllocateArray(byte_array_size + 1 + ((byte_array_dim + 2) * sizeof(size_t)),
                                                     BYTE_ARY_TYPE, op_stack, *stack_pos, false);
   byte_array[0] = byte_array_size;
-  byte_array[1] = byte_array_dim;                                                                                                                                                       
+  byte_array[1] = byte_array_dim;
   byte_array[2] = byte_array_size;
 
   // copy bytes
@@ -3897,7 +3897,7 @@ bool TrapProcessor::ConvertUnicodeToBytes(StackProgram* program, size_t* inst, s
 #else
   strncpy(byte_array_ptr, out.c_str(), byte_array_size);
 #endif
-  
+
   // push result
   PushInt((size_t)byte_array, op_stack, stack_pos);
 
@@ -4093,7 +4093,7 @@ bool TrapProcessor::StdOutBool(StackProgram* program, size_t* inst, size_t* &op_
 #ifdef _DEBUG
   std::wcout << L"  STD_OUT_BOOL" << std::endl;
 #endif
-  
+
 #ifdef _MODULE_STDIO
   program->output_buffer << ((PopInt(op_stack, stack_pos) == 0) ? L"false" : L"true");
 #else
@@ -4807,7 +4807,7 @@ bool TrapProcessor::StdErrFlush(StackProgram* program, size_t* inst, size_t* &op
 #ifdef _DEBUG
   std::wcout << L"  STD_ERR_FLUSH" << std::endl;
 #endif
-  
+
   fflush(stderr);
   return true;
 }
@@ -4911,7 +4911,7 @@ bool TrapProcessor::StdErrFloat(StackProgram* program, size_t* inst, size_t* &op
   else {
     std::wcerr << std::setprecision(6) << value;
   }
-  
+
   return true;
 }
 
@@ -4989,7 +4989,7 @@ bool TrapProcessor::AssertTrue(StackProgram* program, size_t* inst, size_t* &op_
   if(!PopInt(op_stack, stack_pos)) {
     return TrapError(Runtime::StackInterpreter::RECOVERED_OTHER, L"Assert failed!");
   }
-  
+
   return true;
 }
 
@@ -5037,7 +5037,7 @@ bool TrapProcessor::SetSignal(StackProgram* program, size_t* inst, size_t*& op_s
   if(signal_mthd) {
     return program->AddSignalHandler(signal_id, signal_mthd);
   }
-  
+
   return false;
 }
 
@@ -5143,7 +5143,7 @@ bool TrapProcessor::SysCmdOut(StackProgram* program, size_t* inst, size_t*& op_s
     MemoryManager::BeginBlocking();
     std::vector<std::string> output_lines = System::CommandOutput(cmd.c_str(), status);
     MemoryManager::EndBlocking();
-    
+
     // create 'System.String' object array
     const long str_obj_array_size = (long)output_lines.size();
     const long str_obj_array_dim = 1;
@@ -5920,7 +5920,7 @@ bool TrapProcessor::SockTcpHostName(StackProgram* program, size_t* inst, size_t*
     // get host name
     char buffer[SMALL_BUFFER_MAX] = {0};
     if(!gethostname(buffer, SMALL_BUFFER_MAX - 1)) {
-      // copy name   
+      // copy name
       long i = 0;
       for(; buffer[i] != L'\0' && i < size; ++i) {
         str[i] = buffer[i];
@@ -6410,7 +6410,7 @@ bool TrapProcessor::SockTcpSelect(StackProgram* program, size_t* inst, size_t*& 
       PushInt(ready, op_stack, stack_pos);
       return true;
    }
-   
+
    PushInt(-1, op_stack, stack_pos);
    return true;
 }
@@ -6476,7 +6476,7 @@ bool TrapProcessor::SockTcpClose(StackProgram* program, size_t* inst, size_t* &o
     SOCKET sock = (SOCKET)handle;
 #ifdef _DEBUG
     std::wcout << L"# socket close: addr=" << sock << L"(" << (long)sock << L") #" << std::endl;
-#endif  
+#endif
     // -1, not 0: every socket guard in this file tests `SocketHandle(instance) > -1`,
     // and the open path already stores INVALID_SOCKET/-1 on failure. Writing 0
     // here left a closed socket reading as *open*, so IsConnected() answered
@@ -6499,7 +6499,7 @@ bool TrapProcessor::SockTcpOutString(StackProgram* program, size_t* inst, size_t
 #ifdef _DEBUG
     std::wcout << L"# socket write std::string: instance=" << instance << L"(" << (size_t)instance << L")"
       << L"; array=" << array << L"(" << (size_t)array << L")" << std::endl;
-#endif        
+#endif
     const std::string data = UnicodeToBytes((wchar_t*)(array + 3));
     // send() can block on a full buffer; park (data is C heap, safe across a park)
     int error;
@@ -10023,7 +10023,7 @@ bool TrapProcessor::CompressZlibArray(size_t* array, int level, size_t* &op_stac
   memcpy(byte_array_ptr, out, byte_array_size);
   free(out);
   out = nullptr;
-    
+
   PushInt((size_t)byte_array, op_stack, stack_pos);
   return true;
 }
@@ -10562,7 +10562,7 @@ bool TrapProcessor::FileInString(StackProgram* program, size_t* inst, size_t* &o
       else {
         buffer[0] = '\0';
       }
-      
+
       // copy and remove file BOM UTF (8, 16, 32)
       std::wstring in = BytesToUnicode(buffer);
       if(in.size() > 0 && IsByteOrderMark(in[0])) {
@@ -11363,7 +11363,7 @@ bool TrapProcessor::FileRewind(StackProgram* program, size_t* inst, size_t* &op_
 }
 
 // pipe operations
-bool TrapProcessor::PipeCreate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeCreate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const int mode = (int)PopInt(op_stack, stack_pos);
   (void)mode;
@@ -11392,11 +11392,11 @@ bool TrapProcessor::PipeCreate(StackProgram* program, size_t* inst, size_t*& op_
       instance[0] = (size_t)pipe;
     }
   }
-  
+
   return true;
 }
 
-bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const int mode = (int)PopInt(op_stack, stack_pos);
   (void)mode;
@@ -11433,7 +11433,7 @@ bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_st
   return true;
 }
 
-bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* fram) 
+bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* fram)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if(instance) {
@@ -11469,7 +11469,7 @@ bool TrapProcessor::PipeInByte(StackProgram* program, size_t* inst, size_t*& op_
 #else
     int pipe = (int)instance[0];
 #endif
-    
+
     char value = '\0';
 
     // blocking read; park so a stop-the-world collection elsewhere can proceed
@@ -11490,7 +11490,7 @@ bool TrapProcessor::PipeInByte(StackProgram* program, size_t* inst, size_t*& op_
   return true;
 }
 
-bool TrapProcessor::PipeOutByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeOutByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const int value = (int)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
@@ -11614,7 +11614,7 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
   return true;
 }
 
-bool TrapProcessor::PipeOutByteAry(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeOutByteAry(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const INT64_VALUE num = (INT64_VALUE)PopInt(op_stack, stack_pos);
@@ -11644,7 +11644,7 @@ bool TrapProcessor::PipeOutByteAry(StackProgram* program, size_t* inst, size_t*&
   return true;
 }
 
-bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const INT64_VALUE num = (INT64_VALUE)PopInt(op_stack, stack_pos);
@@ -11675,7 +11675,7 @@ bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*&
   return true;
 }
 
-bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
@@ -11709,7 +11709,7 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       const bool unchecked = NativeTestFault("line-end-mark-unchecked");
       DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || SocketWord(word) == handle; });
     }
-    
+
     if(!buffer.empty()) {
       // copy content
       std::wstring in = BytesToUnicode(buffer);
@@ -11720,11 +11720,11 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       StoreCharArrayText(array, 0, in);
     }
   }
-  
+
   return true;
 }
 
-bool TrapProcessor::PipeOutString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::PipeOutString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
@@ -14548,7 +14548,7 @@ bool TrapProcessor::FileSize(StackProgram* program, size_t* inst, size_t* &op_st
   return true;
 }
 
-bool TrapProcessor::FileTempName(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) 
+bool TrapProcessor::FileTempName(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   // the receiver word the bytecode pushes (TRAP args=2, with the id), unused
   // here but this trap's to take (#1457, see SockUdpClose)
@@ -14932,7 +14932,7 @@ bool TrapProcessor::DirCopy(StackProgram* program, size_t* inst, size_t*& op_sta
   else {
     PushInt(0, op_stack, stack_pos);
   }
-  
+
   return true;
 }
 
@@ -15034,7 +15034,7 @@ bool TrapProcessor::FileAccessedTime(StackProgram* program, size_t* inst, size_t
 
 bool TrapProcessor::DirSlash(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
-#ifdef _WIN32  
+#ifdef _WIN32
   PushInt('\\', op_stack, stack_pos);
 #else
   PushInt('/', op_stack, stack_pos);
@@ -15363,7 +15363,7 @@ void TrapProcessor::SerializeArray(const size_t* array, ParamType type, size_t* 
       // convert
       wchar_t* array_ptr = (wchar_t*)(array + 3);
       const std::string buffer = UnicodeToBytes(array_ptr);
-      // write metadata  
+      // write metadata
       SerializeInt((INT_VALUE)buffer.size(), inst, op_stack, stack_pos);
       SerializeInt((INT_VALUE)array[1], inst, op_stack, stack_pos);
       SerializeInt((INT_VALUE)buffer.size(), inst, op_stack, stack_pos);
@@ -15494,7 +15494,7 @@ void TrapProcessor::ReadSerializedBytes(size_t* dest_array, const size_t* src_ar
 }
 
 /********************************
- * Routines to format method 
+ * Routines to format method
  * signatures
  ********************************/
 std::wstring MethodFormatter::Format(const std::wstring method_sig)

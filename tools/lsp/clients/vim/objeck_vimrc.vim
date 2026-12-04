@@ -1,4 +1,4 @@
-" Objeck integration for Vim 9.2+
+" Objeck integration for Vim 9.0+
 " -------------------------------
 " Drop this into your `_vimrc` (Windows) or `.vimrc` (POSIX), or source
 " it: `source <path>/objeck_vimrc.vim`. The Objeck installer can also

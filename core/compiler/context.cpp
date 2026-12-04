@@ -2003,7 +2003,7 @@ bool ContextAnalyzer::AnalyzeVirtualMethods(Class* impl_class, Class* virtual_cl
       }
     }
   }
-  
+
   const bool success = error_msg.empty();
   if(!success) {
     ProcessError(impl_class, L"Virtual methods/functions from '" + virtual_class->GetName() +
@@ -2901,13 +2901,13 @@ Type* ContextAnalyzer::ResolveAlias(const std::wstring& name, const std::wstring
         ProcessError(fn, ln, lp, L"Undefined alias: '" + FormatTypeString(name) + L"'");
       }
     }
-  }  
+  }
 
   if(alias_type && alias_type->GetType() == ALIAS_TYPE) {
     ProcessError(fn, ln, lp, L"Invalid nested alias reference");
     return nullptr;
   }
-  
+
   return alias_type;
 }
 
@@ -3025,7 +3025,7 @@ LibraryMethod*ContextAnalyzer::DerivedLambdaFunction(std::vector<LibraryMethod*>
       }
       // set return
       Type* inferred_type_rtrn = ResolveGenericType(alt_mthd_type->GetFunctionReturn(), lambda_inferred_call, NULL, alt_mthd->GetLibraryClass());
-      
+
       Type* inferred_type = TypeFactory::Instance()->MakeType(FUNC_TYPE);
       inferred_type->SetFunctionParameters(inferred_type_params);
       inferred_type->SetFunctionReturn(inferred_type_rtrn);
@@ -3173,7 +3173,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
       const std::wstring method_name = full_method_name.substr(offset + 1);
 
       // create method call
-      MethodCall* method_call = TreeFactory::Instance()->MakeMethodCall(method->GetFileName(), method->GetLineNumber(), method->GetLinePosition(), 
+      MethodCall* method_call = TreeFactory::Instance()->MakeMethodCall(method->GetFileName(), method->GetLineNumber(), method->GetLinePosition(),
                                                                         -1, -1, method->GetEndLineNumber(), method->GetEndLinePosition(),
                                                                         current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list));
       method_call->SetFunctionalReturn(method->GetReturn());
@@ -3191,7 +3191,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
 }
 
 /****************************
- * maps lambda decelerations 
+ * maps lambda decelerations
  * to parameter std::list
  ****************************/
 ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations)
@@ -3275,7 +3275,7 @@ ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarat
 }
 
 /****************************
- * Check to determine if lambda 
+ * Check to determine if lambda
  * concrete types are inferred
  ****************************/
 bool ContextAnalyzer::HasInferredLambdaTypes(const std::wstring lambda_name)
@@ -3396,7 +3396,7 @@ bool ContextAnalyzer::AnalyzeReturnPaths(StatementList* statement_list, const in
       std::vector<Statement*>::reverse_iterator rev_iter = statements.rbegin();
       while(rev_iter != statements.rend() && (*rev_iter)->GetStatementType() == EMPTY_STMT) {
         ++rev_iter;
-      } 
+      }
 
       if(rev_iter == statements.rend()) {
         return false;
@@ -4213,7 +4213,7 @@ void ContextAnalyzer::AnalyzeCharacterString(CharacterString* char_str, const in
       if(str[i] == L'{' && i + 1 < str.size() && str[i + 1] == L'$') {
         var_start = (int)i;
         const std::wstring token = str.substr(str_start, i - str_start);
-        
+
         if(!char_str->AddSegment(token)) {
           ProcessError(char_str, L"Invalid character sequence");
         }
@@ -4239,7 +4239,7 @@ void ContextAnalyzer::AnalyzeCharacterString(CharacterString* char_str, const in
       else if(i + 1 == str.size()) {
         var_start = (int)i;
         const std::wstring token = str.substr(str_start, i - str_start + 1);
-        
+
         if(!char_str->AddSegment(token)) {
           ProcessError(char_str, L"Invalid character sequence");
         }
@@ -5156,7 +5156,7 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
       }
 
       AnalyzeVariable(method_call->GetVariable(), depth + 1);
-      
+
       Type* type_of = method_call->GetTypeOf();
       if(SearchProgramClasses(type_of->GetName())) {
         Class* klass = SearchProgramClasses(type_of->GetName());
@@ -5523,8 +5523,8 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
 void ContextAnalyzer::ValidateConcretes(Type* from_concrete_type, Type* to_concrete_type, MethodCall* method_call)
 {
   if(from_concrete_type->GetName() != to_concrete_type->GetName()) {
-    ProcessError(static_cast<Expression*>(method_call), L"Invalid generic to concrete type mismatch '" + 
-                 FormatTypeString(from_concrete_type->GetName()) + 
+    ProcessError(static_cast<Expression*>(method_call), L"Invalid generic to concrete type mismatch '" +
+                 FormatTypeString(from_concrete_type->GetName()) +
                  L"' to '" + FormatTypeString(to_concrete_type->GetName()) + L"'");
   }
 }
@@ -5861,7 +5861,7 @@ void ContextAnalyzer::AnalyzeNewArrayCall(MethodCall* method_call, const int dep
   else if(expressions.size() > 8) {
     ProcessError(static_cast<Expression*>(method_call), L"Array dimensions cannot exceed 8");
   }
-  
+
   // TODO: check for dimension size of 1, looking at type
   // a copy of an array: an indexed variable is a size, not a source (IsArrayCopySource)
   else if(method_call->GetEvalType() && expressions.size() == 1 && IsArrayCopySource(expressions[0]) && expressions[0]->GetEvalType()->GetDimension() == 1) {
@@ -6381,7 +6381,7 @@ void ContextAnalyzer::UnboxedArgument(MethodCall* method_call, const size_t inde
 /*********************************
  * Resolve method call parameter
  *********************************/
-int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* method_type, Class* klass, 
+int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* method_type, Class* klass,
                                            LibraryClass* lib_klass, const int depth)
 {
   // get calling type
@@ -7782,7 +7782,7 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
   }
 
 #ifdef _DEBUG
-  GetLogger() << L"Checking program class call: |" << klass->GetName() << L':' 
+  GetLogger() << L"Checking program class call: |" << klass->GetName() << L':'
     << (method_call->GetMethodName().size() > 0 ? method_call->GetMethodName() : method_call->GetVariableName())
     << L"|" << std::endl;
 #endif
@@ -7870,7 +7870,7 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
               AnalyzeMethodCall(static_klass, method_call, is_expr, encoding, depth + 1);
               use_static_check = false;
             }
-            
+
             // found, exit
             if(method_call->GetMethod()) {
               return;
@@ -7886,7 +7886,7 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
                 encoding + EncodeMethodCall(method_call->GetCallingParameters(), depth);
               LibraryMethod* method = static_lib_klass->GetMethod(encoded_name);
               if(method) {
-                AnalyzeMethodCall(static_lib_klass, method_call, is_expr, encoding, true, depth + 1); 
+                AnalyzeMethodCall(static_lib_klass, method_call, is_expr, encoding, true, depth + 1);
               }
 
               use_static_check = false;
@@ -8006,7 +8006,7 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
         }
       }
     }
-    
+
     // check private class scope
     const std::wstring bundle_name = klass->GetBundleName();
     if(!klass->IsPublic() && current_class->GetBundleName() != bundle_name) {
@@ -8018,18 +8018,18 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
       ProcessError(static_cast<Expression*>(method_call), L"Cannot reference an instance method from this context" +
                    std::wstring(current_method && current_method->IsLambda() ? L"\n\tIn a lambda, call it through the instance: @self->" + method_call->GetMethodName() + L"(..)" : L""));
     }
-    
+
     // cannot create an instance of a virtual class
     if((method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) &&
        klass->IsVirtual() && current_class->GetParent() != klass) {
       ProcessError(static_cast<Expression*>(method_call), L"Cannot create an instance of a virtual class or interface, check the constructor");
     }
-    
+
     // associate method
     klass->SetCalled(true);
     method_call->SetOriginalClass(klass);
     method_call->SetMethod(method);
-    
+
     // map Generic to concrete types
     const bool is_new = method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD;
     // the return type is written in the callee's class, so it is resolved in
@@ -8040,7 +8040,7 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
       same_cls_return = ClassEquals(method->GetReturn()->GetName(), klass, nullptr);
     }
     if((is_new || same_cls_return) && klass->HasGenerics()) {
-      const std::vector<Class*> class_generics = klass->GetGenericClasses();      
+      const std::vector<Class*> class_generics = klass->GetGenericClasses();
       std::vector<Type*> concrete_types = GetConcreteTypes(method_call);
       if(class_generics.size() != concrete_types.size()) {
         ProcessError(static_cast<Expression*>(method_call), L"Generic type mismatch for class '" + klass->GetName() +
@@ -8565,7 +8565,7 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
  * is method call within a linked
  * library
  ****************************/
-void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_call, bool is_expr, 
+void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_call, bool is_expr,
                                         std::wstring &encoding, bool is_parent, const int depth)
 {
   if(diag_parent_walk && diag_call == method_call) {
@@ -8722,7 +8722,7 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryMethod* lib_method, MethodCall* m
         case METHOD_CALL_EXPR: {
           MethodCall* prev_method_call = static_cast<MethodCall*>(pre_expr);
           if(prev_method_call->GetCallType() != NEW_INST_CALL && prev_method_call->GetLibraryMethod() &&
-             !prev_method_call->GetLibraryMethod()->IsStatic() && !prev_method_call->GetEntry() && 
+             !prev_method_call->GetLibraryMethod()->IsStatic() && !prev_method_call->GetEntry() &&
              !prev_method_call->GetVariable()) {
             ProcessError(static_cast<Expression*>(method_call), L"Cannot reference a method from this context");
           }
@@ -8747,13 +8747,13 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryMethod* lib_method, MethodCall* m
         ProcessError(static_cast<Expression*>(method_call), L"Cannot reference a method from this context");
       }
     }
-    
+
     // static check
     if(InvalidStatic(method_call, lib_method)) {
       ProcessError(static_cast<Expression*>(method_call), L"Cannot reference an instance method from this context" +
                    std::wstring(current_method && current_method->IsLambda() ? L"\n\tIn a lambda, call it through the instance: @self->" + method_call->GetMethodName() + L"(..)" : L""));
     }
-    
+
     // cannot create an instance of a virtual class
     if((lib_method->GetMethodType() == NEW_PUBLIC_METHOD || lib_method->GetMethodType() == NEW_PRIVATE_METHOD) && is_virtual) {
       ProcessError(static_cast<Expression*>(method_call), L"Cannot create an instance of a virtual class or interface, check the constructor");
@@ -8785,7 +8785,7 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryMethod* lib_method, MethodCall* m
     if(lib_method->GetReturn()->GetType() == NIL_TYPE && method_call->GetCastType() && !IsReceiverCast(method_call)) {
       ProcessError(static_cast<Expression*>(method_call), L"Cannot cast a Nil return value");
     }
-    
+
     // map Generic to concrete types
     LibraryClass* lib_klass = lib_method->GetLibraryClass();
     const bool is_new = lib_method->GetMethodType() == NEW_PUBLIC_METHOD || lib_method->GetMethodType() == NEW_PRIVATE_METHOD;
@@ -8921,7 +8921,7 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
 
   // track rouge return
   ++nested_call_depth;
-  
+
   // generate parameter strings
   Type* type = entry->GetType();
   AnalyzeVariableFunctionParameters(type, static_cast<Expression*>(method_call));
@@ -8972,7 +8972,7 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
     }
     dyn_func_params_str += L',';
   }
-  
+
   // method call parameters. This count becomes the DYN_MTHD_CALL operand,
   // which the JIT reads as the number of operand-stack WORDS holding the
   // arguments (it marshals operand + 2 entries with the func-ref's own two
@@ -9019,7 +9019,7 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
 
   // next call
   AnalyzeExpressionMethodCall(method_call, depth + 1);
-  
+
   // check for rouge return
   --nested_call_depth;
   RogueReturn(method_call);
@@ -9182,7 +9182,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
   Method* method = klass->GetMethod(encoded_name);
   if(method) {
     const std::wstring func_type_id = L"m.(" + func_encoding + L")~" + method->GetEncodedReturn();
-    
+
     Type* type = TypeParser::ParseType(func_type_id);
     type->SetFunctionParameterCount((int)method_call->GetCallingParameters()->GetExpressions().size());
     type->SetFunctionReturn(method->GetReturn());
@@ -9357,7 +9357,7 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
       ProcessError(expression, L"Invalid 'TypeOf' check, only allowed for complex classes");
     }
 
-    if(expression->GetExpressionType() == METHOD_CALL_EXPR && 
+    if(expression->GetExpressionType() == METHOD_CALL_EXPR &&
        (static_cast<MethodCall*>(expression)->GetCallType() == NEW_INST_CALL || static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {
       ProcessError(expression, L"Invalid 'TypeOf' check during object instantiation");
     }
@@ -9408,7 +9408,7 @@ void ContextAnalyzer::AnalyzeIndices(ExpressionList* indices, const int depth)
   // it eight: 'a[a[a[...]]]' took twice as long for every level (20 levels 1.7 s, 30
   // about half an hour), and anything analysis does once per visit was done twice.
   for(size_t i = 0; i < expressions.size(); ++i) {
-    Expression* expression = expressions[i];    
+    Expression* expression = expressions[i];
     // What the index pushes is the value the expression ends in: for a call chain, what
     // its last call returns, not its head. Reading the first call's type refused
     // 'a[order->Line()->Count()]' (an object is not an index), '"ab"->Size()' and
@@ -9516,7 +9516,7 @@ void ContextAnalyzer::AnalyzeSimpleStatement(SimpleStatement* simple, const int 
     else {
       AnalyzeExpressionMethodCall(expression, depth);
     }
-    
+
     // ensure it's a valid statement
     if(!expression->GetMethodCall()) {
       ProcessError(expression, L"Invalid statement");
@@ -9640,7 +9640,7 @@ void ContextAnalyzer::AnalyzeSelect(Select* select_stmt, const int depth)
       }
       else if(IsStringConstant(expression)) {
         const CharacterString* char_str_expr = static_cast<CharacterString*>(expression);
-        expression = TreeFactory::Instance()->MakeIntegerLiteral(select_stmt->GetFileName(), select_stmt->GetLineNumber(), 
+        expression = TreeFactory::Instance()->MakeIntegerLiteral(select_stmt->GetFileName(), select_stmt->GetLineNumber(),
                                                                  select_stmt->GetLinePosition(), HashString(char_str_expr->GetString().c_str()));
         select_stmt->GetAssignment()->SetExpression(expression);
       }
@@ -9681,7 +9681,7 @@ void ContextAnalyzer::AnalyzeSelect(Select* select_stmt, const int depth)
   if(statements.size() < 1) {
     ProcessError(select_stmt, L"Select statement must have at least one label");
   }
-  
+
   // duplicate value vector
   INT64_VALUE value = 0;
   std::map<INT64_VALUE, StatementList*> label_statements;
@@ -10112,7 +10112,7 @@ void ContextAnalyzer::AnalyzeCritical(CriticalSection* mutex, const int depth)
 void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
 {
   current_table->NewScope();
-  
+
   bool is_range = false;
 
   // A range or 'each' loop always has a '<' condition (the parser builds
@@ -10241,7 +10241,7 @@ void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
       AnalyzeStatement(update_stmt, depth + 1);
     }
   }
-  
+
   // statements
   in_loop++;
   StatementList* statements = for_stmt->GetStatements();
@@ -10266,7 +10266,7 @@ void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
       if(!mthd_call_entry && mthd_call_expr->GetVariable()) {
         mthd_call_entry = mthd_call_expr->GetVariable()->GetEntry();
       }
-      
+
       Expression* right_expr = nullptr;
       if(mthd_call_entry && mthd_call_entry->GetType()) {
         // array variable
@@ -10280,7 +10280,7 @@ void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
             ExpressionList* indices = TreeFactory::Instance()->MakeExpressionList();
             indices->AddExpression(static_cast<CalculatedExpression*>(for_stmt->GetExpression())->GetLeft());
             variable->SetIndices(indices);
-          
+
             // bind new variable
             AnalyzeVariable(variable, mthd_call_entry, depth + 1);
             right_expr = variable;
@@ -10296,10 +10296,10 @@ void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
 
             ExpressionList* params = TreeFactory::Instance()->MakeExpressionList();
             params->AddExpression(static_cast<CalculatedExpression*>(for_stmt->GetExpression())->GetLeft());
-            MethodCall* right_mthd_call = TreeFactory::Instance()->MakeMethodCall(for_stmt->GetFileName(), for_stmt->GetLineNumber(), 
-                                                                                  for_stmt->GetLinePosition(), for_stmt->GetEndLineNumber(), 
+            MethodCall* right_mthd_call = TreeFactory::Instance()->MakeMethodCall(for_stmt->GetFileName(), for_stmt->GetLineNumber(),
+                                                                                  for_stmt->GetLinePosition(), for_stmt->GetEndLineNumber(),
                                                                                   for_stmt->GetEndLinePosition(), -1, -1, var_name, ident, params);
-            
+
             // bind new method call
             AnalyzeMethodCall(right_mthd_call, depth);
             right_expr = right_mthd_call;
@@ -10459,7 +10459,7 @@ void ContextAnalyzer::AnalyzeReturn(Return* rtrn, const int depth)
       rtrn->SetExpression(boxed_call);
       expression = boxed_call;
     }
-    
+
     if(is_nil_lambda_expr && expression->GetExpressionType() == METHOD_CALL_EXPR) {
       MethodCall* mthd_call = static_cast<MethodCall*>(expression);
       if(mthd_call->GetMethod()) {
@@ -11028,6 +11028,15 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
   Type* cls_type = nullptr;
   Expression* left = expression->GetLeft();
   Expression* right = expression->GetRight();
+
+#ifdef _DIAG_LIB
+  // an editor hint only (the compiler's output is unchanged): '&' and '|' share one precedence and
+  // group from the right, so `a & b | c` means `a & (b | c)`, the opposite of C and Java
+  if(expression->HasMixedLogic()) {
+    diagnostics.Warning(expression->GetFileName(), expression->GetMixedLogicLine(), expression->GetMixedLogicPosition(),
+                        L"'&' and '|' have the same precedence and group from the right; add parentheses to show the grouping");
+  }
+#endif
 
   if(left && right) {
     // Each operand is analyzed once, here: AnalyzeExpression dispatches a
@@ -11879,7 +11888,7 @@ MethodCall* ContextAnalyzer::BoxUnboxingReturn(Type* to_type, Expression* from_e
         if(IsHolderType(to_type->GetName())) {
           ExpressionList* box_expressions = TreeFactory::Instance()->MakeExpressionList();
           box_expressions->AddExpression(from_expr);
-          MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(), 
+          MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(),
                                                                                 -1, -1, NEW_INST_CALL, to_type->GetName(), box_expressions);
           AnalyzeMethodCall(box_method_call, depth);
           return box_method_call;
@@ -11956,7 +11965,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       switch(right->GetType()) {
       case ALIAS_TYPE:
         break;
-          
+
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: Var and Var");
         break;
@@ -11985,7 +11994,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: Nil and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12030,7 +12039,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: System.Byte and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12087,7 +12096,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: System.Char and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12122,7 +12131,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
             return unboxed_expresion;
           }
           else {
-            ProcessError(expression, L"Invalid cast with classes: System.Char and " +  
+            ProcessError(expression, L"Invalid cast with classes: System.Char and " +
                          FormatTypeString(right->GetName()));
          }
         }
@@ -12144,7 +12153,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: Var and Int");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12201,7 +12210,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: Nil and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12258,7 +12267,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         ProcessError(expression, L"Invalid cast with classes: " +
                      FormatTypeString(left->GetName()) + L" and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12325,7 +12334,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         break;
       }
       break;
-      
+
     case BOOLEAN_TYPE:
       // BOOLEAN
       switch(right->GetType()) {
@@ -12336,7 +12345,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: System.Bool and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12375,7 +12384,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
           }
         }
         break;
-        
+
       case BOOLEAN_TYPE:
         break;
       }
@@ -12399,7 +12408,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case VAR_TYPE:
         ProcessError(expression, L"Invalid operation using classes: function reference and Var");
         break;
-          
+
       case ALIAS_TYPE:
         break;
 
@@ -12675,15 +12684,15 @@ Expression* ContextAnalyzer::UnboxingExpression(Type* to_type, Expression* from_
   if(!to_type || !from_expr) {
     return nullptr;
   }
-  
+
   Type* from_type = GetExpressionType(from_expr, depth);
   if(!from_type) {
     return nullptr;
   }
-  
+
   ResolveClassEnumType(to_type);
   ResolveClassEnumType(from_type);
-  
+
   if(to_type->GetType() == CLASS_TYPE && (from_type->GetType() != CLASS_TYPE || is_cast)) {
     if(from_expr->GetExpressionType() == VAR_EXPR && IsHolderType(to_type->GetName())) {
       MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(),
@@ -12728,10 +12737,10 @@ Expression* ContextAnalyzer::BoxExpression(Type* to_type, Expression* from_expr,
   }
 
   if(to_type->GetType() == CLASS_TYPE && (is_enum ||
-     from_type->GetType() == BOOLEAN_TYPE || 
-     from_type->GetType() == BYTE_TYPE || 
-     from_type->GetType() == CHAR_TYPE || 
-     from_type->GetType() == INT_TYPE || 
+     from_type->GetType() == BOOLEAN_TYPE ||
+     from_type->GetType() == BYTE_TYPE ||
+     from_type->GetType() == CHAR_TYPE ||
+     from_type->GetType() == INT_TYPE ||
      from_type->GetType() == FLOAT_TYPE)) {
     if(IsHolderType(to_type->GetName())) {
       // only into a holder the value converts to: an Int is not boxed as a
@@ -12743,7 +12752,7 @@ Expression* ContextAnalyzer::BoxExpression(Type* to_type, Expression* from_expr,
       }
       ExpressionList* box_expressions = TreeFactory::Instance()->MakeExpressionList();
       box_expressions->AddExpression(from_expr);
-      MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(), 
+      MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(),
                                                                             -1, -1, NEW_INST_CALL, to_type->GetName(), box_expressions);
       AnalyzeMethodCall(box_method_call, depth);
       return box_method_call;
@@ -12855,7 +12864,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
   Class* left_class = nullptr;
   LibraryEnum* left_lib_enum = nullptr;
   LibraryClass* left_lib_class = nullptr;
-  
+
   if(left && right) {
     if(current_class->HasGenerics() || left->HasGenerics() || right->HasGenerics()) {
       CheckGenericEqualTypes(left, right, expression);
@@ -13149,7 +13158,7 @@ bool ContextAnalyzer::CheckGenericEqualTypes(Type* left, Type* right, Expression
             left_generic_type = ResolveGenericType(left_generic_type, expression, left_klass, lib_left_klass);
           }
         }
-        
+
         // process rhs
         Type* right_generic_type = right_generic_types[i];
         ResolveClassEnumType(right_generic_type);
@@ -13330,7 +13339,7 @@ void ContextAnalyzer::AnalyzeDeclaration(Declaration * declaration, Class* klass
 void ContextAnalyzer::AnalyzeExpressions(ExpressionList* parameters, const int depth)
 {
   std::vector<Expression*> expressions = parameters->GetExpressions();
-  
+
   for(size_t i = 0; i < expressions.size(); ++i) {
     Expression* expression = expressions[i];
     if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
@@ -13340,7 +13349,7 @@ void ContextAnalyzer::AnalyzeExpressions(ExpressionList* parameters, const int d
         expression = wrapped;
       }
     }
-    AnalyzeExpression(expression, depth);    
+    AnalyzeExpression(expression, depth);
     if(expression->GetPreviousExpression() && expression->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
       parameters->SetExpression(expression->GetPreviousExpression(), i);
     }
@@ -13789,7 +13798,7 @@ bool ContextAnalyzer::InvalidStatic(MethodCall* method_call, Method* method)
 
   // same class, calling method static and called method not static,
   // called method not new, called method not from a variable
-  if(current_method->IsStatic() && !method->IsStatic() && 
+  if(current_method->IsStatic() && !method->IsStatic() &&
      method->GetMethodType() != NEW_PUBLIC_METHOD && method->GetMethodType() != NEW_PRIVATE_METHOD) {
     // a receiver captured by a lambda is loaded from closure memory, so an
     // instance call on it is valid even though the lambda itself is static
@@ -13808,7 +13817,7 @@ bool ContextAnalyzer::InvalidStatic(MethodCall* method_call, Method* method)
 
     return true;
   }
-  else if(!method_call->GetEntry() && !method_call->GetVariable() && !method->IsStatic() && 
+  else if(!method_call->GetEntry() && !method_call->GetVariable() && !method->IsStatic() &&
           method->GetMethodType() != NEW_PUBLIC_METHOD && method->GetMethodType() != NEW_PRIVATE_METHOD) {
     Class* method_class = method->GetClass();
     Class* parent = current_method->GetClass();
@@ -13898,7 +13907,7 @@ SymbolEntry* ContextAnalyzer::GetEntry(std::wstring name, bool is_parent)
           if(entry) {
             return entry;
           }
-          // get next parent    
+          // get next parent
           if(bundle_name.size() > 0) {
             parent = bundle->GetClass(bundle_name + L"." + parent->GetParentName());
           }
@@ -14083,7 +14092,7 @@ Type* ContextAnalyzer::GetExpressionType(Expression* expression, int depth)
       }
 
       mthd_call = mthd_call->GetMethodCall();
-    } 
+    }
     while(mthd_call);
   }
   else {
@@ -14366,7 +14375,7 @@ const std::wstring ContextAnalyzer::EncodeType(Type* type)
     case VAR_TYPE:
       encoded_name += 'v';
       break;
-        
+
     case ALIAS_TYPE:
       break;
 
@@ -14388,7 +14397,7 @@ const std::wstring ContextAnalyzer::EncodeType(Type* type)
       }
     }
       break;
-      
+
     case FUNC_TYPE:
       if(type->GetName().size() == 0) {
         type->SetName(EncodeFunctionType(type->GetFunctionParameters(), type->GetFunctionReturn()));
@@ -14797,7 +14806,7 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
         SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(scope_name, type, false, true);
         current_table->AddEntry(entry, true);
         str_concat->SetConcat(entry);
-        
+
         return str_concat;
       }
     }
@@ -15251,10 +15260,14 @@ void ContextAnalyzer::AnalyzeCharacterStringFormat(const std::wstring& expr_text
     wrapped = L"(" + wrapped + L")->PadTo(" + std::to_wstring(fs.width) + L", '" + std::wstring(1, pad) + L"', " + is_left + L")";
   }
 
+  std::wstring wrapped_reason;
   Expression* expr_node = Parser::ParseExpressionText(wrapped, char_str->GetFileName(),
-                                                      at.line, at.pos, current_class);
+                                                      at.line, at.pos, current_class, &wrapped_reason);
   if(!expr_node) {
-    ProcessError(char_str, at, L"Invalid format expression in string interpolation: '" + shown + L":" + spec_text + L"'");
+    // the wrapper adds a few levels to the expression, so nesting the plain parse allowed can be too deep here:
+    // say that, not just that the format is invalid
+    ProcessError(char_str, at, L"Invalid format expression in string interpolation: '" + shown + L":" + spec_text + L"'" +
+                 (wrapped_reason.empty() ? L"" : L"\n\t" + wrapped_reason));
     return;
   }
 
@@ -16213,7 +16226,7 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
         }
       }
     }
-    
+
     // instance and class variables
     SymbolTable* cls_sym_table = context_klass ? context_klass->GetSymbolTable() : nullptr;
     entries = cls_sym_table ? cls_sym_table->GetEntries() : std::vector<SymbolEntry*>();
@@ -16571,7 +16584,7 @@ bool ContextAnalyzer::GetSignature(Method* method, const std::wstring var_str, c
       }
     }
   }
-  
+
   return false;
 }
 
@@ -16792,7 +16805,7 @@ bool ContextAnalyzer::GetDefinition(Method* &method, const int line_num, const i
 //
 // declarations
 //
-bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int line_pos, 
+bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int line_pos,
                                std::wstring& found_name, int& found_line, int& found_start_pos, int& found_end_pos,
                                Expression* &found_expression, SymbolEntry* &found_entry)
 {
@@ -17118,7 +17131,7 @@ void ContextAnalyzer::GetMethodCallExpressions(const int line_num, const int lin
   }
 }
 
-bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const int line_pos, Expression*& found_expression, 
+bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const int line_pos, Expression*& found_expression,
                                        std::wstring& found_name, bool &is_alt, std::vector<Expression*>& all_expressions)
 {
   // get all expressions
@@ -17148,7 +17161,7 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
       all_expressions.push_back(variables[j]);
     }
   }
-  
+
   // class declarations
   std::vector<Expression*> class_dclrs = method->GetClass()->GetExpressions();
   for(size_t i = 0; i < class_dclrs.size(); ++i) {

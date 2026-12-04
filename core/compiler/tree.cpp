@@ -221,7 +221,7 @@ TreeFactory* TreeFactory::Instance()
 /****************************
  * SymbolEntry class
  ****************************/
-SymbolEntry* SymbolEntry::Copy() 
+SymbolEntry* SymbolEntry::Copy()
 {
   SymbolEntry* copy = TreeFactory::Instance()->MakeSymbolEntry(name, type, is_static, is_local, is_self);
   copy->SetReference(is_reference);
@@ -346,7 +346,7 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
           for(size_t i = 0; !prgm_enum && i < uses.size(); ++i) {
             prgm_enum = program->GetEnum(uses[i] + L"." + type_klass_name);
           }
-          
+
           if(prgm_enum) {
             name += prgm_enum->GetName();
           }
@@ -359,8 +359,8 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
           }
         }
       }
-      
-      // search libraries      
+
+      // search libraries
       if(name == L"o.") {
         prgm_klass = klass->GetGenericClass(type_klass_name);
         if(prgm_klass) {
@@ -368,12 +368,12 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
         }
       }
 
-      // search libraries      
+      // search libraries
       if(name == L"o.") {
         LibraryClass* lib_klass = linker->SearchClassLibraries(type_klass_name, uses);
         if(lib_klass) {
           name += lib_klass->GetName();
-        } 
+        }
         else {
           LibraryEnum* lib_enum = linker->SearchEnumLibraries(type_klass_name, uses);
           if(lib_enum) {
@@ -387,13 +387,13 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
             }
           }
         }
-      } 
+      }
 #ifdef _DEBUG
 //      assert(name != L"o.");
 #endif
     }
       break;
-      
+
     case FUNC_TYPE:  {
       name = L"m.";
       if(type->GetName().size() == 0) {
@@ -405,7 +405,7 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
       }
     }
       break;
-        
+
     case ALIAS_TYPE:
       break;
     }
@@ -448,14 +448,14 @@ std::wstring Method::EncodeGenerics(Type* type)
   return name;
 }
 
-std::wstring Method::EncodeFunctionType(std::vector<Type*> &func_params, Type* func_rtrn, Class* klass, ParsedProgram* program, Linker* linker) 
-{                                     
+std::wstring Method::EncodeFunctionType(std::vector<Type*> &func_params, Type* func_rtrn, Class* klass, ParsedProgram* program, Linker* linker)
+{
   std::wstring encoded_name = L"(";
   for(size_t i = 0; i < func_params.size(); ++i) {
     // encode params
     encoded_name += EncodeType(func_params[i], klass, program, linker);
 
-    // encode dimension   
+    // encode dimension
     for(int j = 0; j < func_params[i]->GetDimension(); ++j) {
       encoded_name += L'*';
     }
@@ -510,7 +510,7 @@ std::wstring Method::EncodeType(Type* type) {
     case FUNC_TYPE:
       name = L'm';
       break;
-        
+
     case ALIAS_TYPE:
       break;
     }
@@ -591,7 +591,7 @@ std::wstring Method::EncodeUserType(Type* type) {
       name += EncodeUserType(type->GetFunctionReturn());
     }
       break;
-        
+
     case ALIAS_TYPE:
       break;
     }
@@ -813,7 +813,7 @@ std::vector<int> StaticArray::GetSizes() {
  ****************************/
 Variable* Variable::Copy() {
   Variable* v = TreeFactory::Instance()->MakeVariable(file_name, line_num, line_pos, name);
-  
+
   v->entry = entry;
   v->pre_operation = pre_operation;
   v->checked_pre_operation = checked_pre_operation;
@@ -841,7 +841,7 @@ Declaration* Declaration::Copy() {
  * MethodCall class
  ****************************/
 MethodCall::MethodCall(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
-                       MethodCallType t, const std::wstring& v, ExpressionList* e) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos), Expression(file_name, line_num, line_pos) 
+                       MethodCallType t, const std::wstring& v, ExpressionList* e) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos), Expression(file_name, line_num, line_pos)
 {
   mid_line_num = mid_line_pos = -1;
   variable_name = v;
@@ -1020,7 +1020,7 @@ bool Class::HasDefaultNew()
       return true;
     }
   }
-  
+
   return false;
 }
 
@@ -1094,7 +1094,7 @@ std::wstring Alias::EncodeType(Type* type, ParsedProgram* program, Linker* linke
         }
       }
 
-      // search libraries      
+      // search libraries
       if(name == L"o.") {
         LibraryClass* lib_klass = linker->SearchClassLibraries(type_klass_name, uses);
         if(lib_klass) {
@@ -1120,7 +1120,7 @@ std::wstring Alias::EncodeType(Type* type, ParsedProgram* program, Linker* linke
       }
     }
       break;
-        
+
     case ALIAS_TYPE:
       break;
     }
@@ -1149,7 +1149,7 @@ std::wstring Alias::EncodeFunctionType(std::vector<Type*> func_params, Type* fun
     // encode params
     encoded_name += EncodeType(func_params[i], program, linker);
 
-    // encode dimension   
+    // encode dimension
     for(int j = 0; j < func_params[i]->GetDimension(); ++j) {
       encoded_name += L'*';
     }

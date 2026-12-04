@@ -73,6 +73,9 @@
      <li><strong><code>BpeTokenizer</code> constructor with special tokens</strong>, with a regression test (<code>nlp_bpe_gpt2_specials</code>).</li>
      <li><strong><code>TF_IDF</code> options <code>sublinear_tf</code> and <code>sk_tokens</code></strong> (scikit-learn style tokens).</li>
      <li><strong><code>DenseNetwork</code>: a cross-entropy option</strong>, native multiply for large products, and native Adam for large matrices.</li>
+     <li><strong>Editor hint for mixed <code>&amp;</code> and <code>|</code></strong> (language server): <code>a &amp; b | c</code> is <code>a &amp; (b | c)</code> because the two share one precedence and group from the right, the opposite of C. The editor now shows a warning on the operator where an unparenthesized chain switches. It exists only in the diagnostics library, so <code>obc</code> output is unchanged (compile equality over 2,295 sources: identical).</li>
+     <li><strong>Debug adapter: integers in hexadecimal on request</strong> (<code>format: {hex: true}</code> on <code>variables</code> and <code>evaluate</code>, advertised as <code>supportsValueFormattingOptions</code>), and <code>supportsDelayedStackTraceLoading</code> and <code>supportsVariableType</code>, which were implemented but never declared, so clients did not use them.</li>
+     <li><strong><code>tools/cicd/compile_equality.py</code></strong>: compiles every source with two compilers and reports any difference in exit status, diagnostics or <code>.obe</code> bytes (the check the cleanup release uses for every compiler change).</li>
     </ul>
     <h3 id="performance">Performance</h3>
     <ul>
@@ -81,6 +84,7 @@
      <li><strong>The JIT inlines <code>LOAD_CLS_INST_ID</code></strong> (the class-id load behind <code>GetClassID</code>) on AMD64 and ARM64 instead of calling a trap: 2.3x per call on AMD64. The ARM64 inline mirrors it and is exercised by the CI ARM64 legs, not timed.</li>
      <li><strong><code>System.ML.Cnn</code> kernels</strong>: matrix products are chosen at run time (AVX2 + FMA, SSE2 fallback; 1.2 to 1.5x), a hand-written NEON <code>Gemm</code> for MSVC ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread and from 101.5 ms to 22.4 ms on 12), direct 3x3 CUDA kernels, and resident datasets (a CUDA step went from 46 ms to 24 ms).</li>
      <li><strong><code>DenseNetwork</code> skips zero entries in matrix products</strong> (32x on bag-of-words input).</li>
+     <li><strong>Faster interpreter loop</strong> (<code>interpreter.cpp</code>): the stack position, frame memory and instruction position are held in locals (they were reloaded after every op-stack store because they all alias <code>size_t</code> stores), the GC safepoint and halt flag are polled on jumps and calls instead of every instruction, and the Float variable, instance-field and class-memory instructions run inline (about 31% of dispatches took the slow function-pointer path). Interpreted code (<code>--jit=off</code>, cold code and startup) runs <strong>18 to 41% fewer cycles</strong> on the benchmarks (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%) and 23 to 60% fewer instructions; <code>query_index_concurrent</code> under <code>--jit=off</code> 102 s to 73 s. Compiled code is unchanged. The debugger build keeps the old loop.</li>
     </ul>
     <h3 id="changed">Changed</h3>
     <ul>

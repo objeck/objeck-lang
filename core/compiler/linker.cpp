@@ -221,7 +221,7 @@ void Linker::ResloveExternalClass(LibraryClass* klass)
             lib_klass->SetCalled(true);
             ResloveExternalClass(lib_klass);
           }
-        } 
+        }
         else {
           ReportUnresolvedClass(instr->GetOperand5());
         }
@@ -660,7 +660,7 @@ void Linker::Load([[maybe_unused]] bool is_lib)
   const std::wstring lib_path = GetLibraryPath();
   const std::wstring config_file_path = lib_path + L"configobjk.ini";;
   std::map<std::wstring, std::vector<std::pair<std::wstring, std::wstring>>> lib_aliases = ParseIni(config_file_path);
-  
+
   // parses library path
   if(master_path.size() > 0) {
     size_t offset = 0;
@@ -669,7 +669,7 @@ void Linker::Load([[maybe_unused]] bool is_lib)
       // load library
       std::wstring file_ref = master_path.substr(offset, index - offset);
       if(!file_ref.empty()) {
-        // check for alias 
+        // check for alias
         // No '!is_lib' here. The guard that used to sit on this branch made an
         // alias expand or not depending on its POSITION: the final-entry path a
         // few lines below never had it, so with -tar lib '@std' worked alone and
@@ -728,7 +728,7 @@ void Linker::Load([[maybe_unused]] bool is_lib)
     const std::wstring file_ref = master_path.substr(offset, master_path.size());
     if(!file_ref.empty()) {
       std::wstring file_path = lib_path + file_ref;
-      
+
       const bool is_alias = file_ref[0] == L'@';
       if(is_alias && !lib_aliases.empty()) {
         auto lib_section_aliases = lib_aliases.find(file_ref);
@@ -778,7 +778,7 @@ std::map<std::wstring, std::vector<std::pair<std::wstring, std::wstring>>> Linke
     std::wstring line;
     while(std::getline(file_reader, line)) {
       line = TrimNameValue(line);
-      
+
       if(!line.empty() && line[0] != '#') {
         if(line.front() == L'[' && line.back() == L']') {
           if(!section_names_values.empty()) {
@@ -850,8 +850,8 @@ const std::wstring Linker::TrimNameValue(const std::wstring& name_value) {
 /****************************
  * LibraryClass class
  ****************************/
-LibraryClass::LibraryClass(const std::wstring& n, const std::wstring& p, const std::vector<std::wstring> i, bool is, bool ip, const std::vector<std::wstring> g, 
-                           bool v, const int cs, const int in, backend::IntermediateDeclarations* ce, backend::IntermediateDeclarations* ie, 
+LibraryClass::LibraryClass(const std::wstring& n, const std::wstring& p, const std::vector<std::wstring> i, bool is, bool ip, const std::vector<std::wstring> g,
+                           bool v, const int cs, const int in, backend::IntermediateDeclarations* ce, backend::IntermediateDeclarations* ie,
                            std::map<std::wstring, backend::IntermediateDeclarations*> le, Library* l, const std::wstring& fn, bool d)
 {
   id = -1;
@@ -1417,7 +1417,7 @@ void Library::LoadClasses()
     hierarchies.insert(std::pair<const std::wstring, const std::wstring>(name, parent_name));
 
 #ifdef _DEBUG
-    const std::wstring &msg = L"[class: name='" + name + L"'; parent='" + parent_name + 
+    const std::wstring &msg = L"[class: name='" + name + L"'; parent='" + parent_name +
       L"'; interface=" + Linker::ToString(is_interface) + L"'; is_public=" + Linker::ToString(is_public) +
       L"; virtual=" + Linker::ToString(is_virtual) + L"; class_mem_size=" + Linker::ToString(cls_space) +
       L"; instance_mem_size=" + Linker::ToString(inst_space) + L"; is_debug=" + Linker::ToString(is_debug) + L"]";
@@ -1548,11 +1548,11 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case LOAD_INT_LIT:
       emit(line_num, LOAD_INT_LIT, ReadInt64());
       break;
-      
+
     case LOAD_CHAR_LIT:
       emit(line_num, LOAD_CHAR_LIT, (int)ReadChar());
       break;
-      
+
     case SHL_INT:
       emit(line_num, SHL_INT);
       break;
@@ -1645,10 +1645,10 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case NEW_CHAR_ARY: {
       const int dim = ReadInt();
       emit(line_num, NEW_CHAR_ARY, dim);
-      
+
     }
       break;
-      
+
     case NEW_OBJ_INST: {
       const int obj_id = ReadInt();
       emit(line_num, NEW_OBJ_INST, obj_id);
@@ -1708,7 +1708,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
       emit(line_num, LIB_NEW_OBJ_INST, cls_name);
     }
       break;
-      
+
     case LIB_OBJ_TYPE_OF: {
       const std::wstring &cls_name = operand_string();
 #ifdef _DEBUG
@@ -1718,7 +1718,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
       emit(line_num, LIB_OBJ_TYPE_OF, cls_name);
     }
       break;
-      
+
     case LIB_MTHD_CALL: {
       const INT_VALUE is_native = ReadInt();
       const std::wstring &cls_name = operand_string();
@@ -1795,7 +1795,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
       emit(line_num, STOR_CHAR_ARY_ELM, dim, mem_context);
     }
       break;
-      
+
     case STOR_INT_ARY_ELM: {
       const INT_VALUE dim = ReadInt();
       MemoryContext mem_context = (MemoryContext)ReadInt();
@@ -1885,15 +1885,15 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case CPY_BYTE_ARY:
       emit(line_num, CPY_BYTE_ARY);
       break;
-      
+
     case LOAD_ARY_SIZE:
       emit(line_num, LOAD_ARY_SIZE);
       break;
-      
+
     case CPY_CHAR_ARY:
       emit(line_num, CPY_CHAR_ARY);
       break;
-      
+
     case CPY_INT_ARY:
       emit(line_num, CPY_INT_ARY);
       break;
@@ -1957,7 +1957,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case CBRT_FLOAT:
       emit(line_num, CBRT_FLOAT);
       break;
-      
+
     case ATAN2_FLOAT:
       emit(line_num, ATAN2_FLOAT);
       break;
@@ -1989,7 +1989,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case MOD_FLOAT:
       emit(line_num, MOD_FLOAT);
       break;
-      
+
     case ROUND_FLOAT:
       emit(line_num, ROUND_FLOAT);
       break;
@@ -2061,7 +2061,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case S2F:
       emit(line_num, S2F);
       break;
-      
+
     case I2S:
       emit(line_num, I2S);
       break;
@@ -2069,7 +2069,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
     case F2S:
       emit(line_num, F2S);
       break;
-      
+
     case LOAD_CLS_MEM:
       emit(line_num, LOAD_CLS_MEM);
       break;
@@ -2249,7 +2249,7 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
       throw CompilerFatal(L">>> unknown instruction: " + std::to_wstring(static_cast<int>(type)) + L" <<<");
     }
       break;
-    }    
+    }
   }
   method->AddInstructions(instrs);
 }
@@ -2330,7 +2330,7 @@ std::wstring LibraryMethod::EncodeUserType(frontend::Type* type)
       name += EncodeUserType(type->GetFunctionReturn());
     }
       break;
-        
+
     case frontend::ALIAS_TYPE:
       break;
     }

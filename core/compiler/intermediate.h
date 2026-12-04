@@ -48,7 +48,7 @@ class IntermediateEmitter;
  * identifies basic blocks
  * for optimization.
  ****************************/
-class IntermediateEmitter {  
+class IntermediateEmitter {
   ParsedProgram* parsed_program;
   ParsedBundle* parsed_bundle;
   IntermediateBlock* imm_block;
@@ -65,10 +65,10 @@ class IntermediateEmitter {
   bool is_debug;
   friend class SelectArrayTree;
   bool is_new_inst;
-  // NOTE: used to determine if two instantiated 
-  // objects instances need to be swapped as 
+  // NOTE: used to determine if two instantiated
+  // objects instances need to be swapped as
   // method parameters
-  int new_char_str_count; 
+  int new_char_str_count;
   int cur_line_num;
   LibraryClass*  string_cls;
   long string_cls_id;
@@ -150,7 +150,7 @@ class IntermediateEmitter {
   bool IsEnumType(Type* type);
   long guarded_float_temp = -1;
   long GuardedFloatTemp();
-  
+
   // emit operations
   void EmitStrings();
   void EmitLibraries(Linker* linker);
@@ -226,7 +226,7 @@ class IntermediateEmitter {
   void EmitSystemDirective(SystemStatement* statement);
   int CalculateEntrySpace(SymbolTable* table, int &index, IntermediateDeclarations* parameters, bool is_static);
   int CalculateEntrySpace(IntermediateDeclarations* parameters, bool is_static);
-  
+
   // emits class cast checks
   // whole_expression: the expression, call chain included, has already been emitted
   void EmitClassCast(Expression* expression, bool whole_expression = false);
@@ -314,11 +314,11 @@ class IntermediateEmitter {
 
     return true;
   }
-  
+
   void EmitOperatorVariable(Variable* variable, MemoryContext mem_context);
-  
+
  public:
-  IntermediateEmitter(ParsedProgram* p, bool l, bool d) {      
+  IntermediateEmitter(ParsedProgram* p, bool l, bool d) {
     parsed_program = p;
     is_lib = l;
     is_debug = d;

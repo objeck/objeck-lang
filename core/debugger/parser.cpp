@@ -30,6 +30,14 @@
  ***************************************************************************/
 
 #include "parser.h"
+#include <climits>
+
+// the scanner reads a 64-bit literal; the debugger's line numbers, ids and counts are ints, so an
+// out-of-range literal is held at the edge of the range instead of wrapping
+static int ClampToInt(const int64_t value)
+{
+  return value > INT_MAX ? INT_MAX : (value < INT_MIN ? INT_MIN : static_cast<int>(value));
+}
 
  /****************************
   * Loads parsing error codes.
@@ -368,7 +376,7 @@ Command* Parser::ParseList([[maybe_unused]] int depth) {
     NextToken();
     // line number
     if(Match(TOKEN_INT_LIT)) {
-      line_num = scanner->GetToken()->GetIntLit();
+      line_num = ClampToInt(scanner->GetToken()->GetIntLit());
     }
     else {
       ProcessError(L"Expected line number");
@@ -386,7 +394,7 @@ Command* Parser::ParseList([[maybe_unused]] int depth) {
     NextToken();
     // line number
     if(Match(TOKEN_INT_LIT)) {
-      line_num = scanner->GetToken()->GetIntLit();
+      line_num = ClampToInt(scanner->GetToken()->GetIntLit());
     }
     else {
       ProcessError(L"Expected line number");
@@ -432,7 +440,7 @@ Command* Parser::ParseBreakDelete(CommandType cmd_type, int depth) {
   // ProcessDelete then resolved to the CURRENT line: 'delete 2' silently
   // removed a different breakpoint and reported success.
   if(cmd_type == DELETE_COMMAND && Match(TOKEN_INT_LIT)) {
-    const int break_id = scanner->GetToken()->GetIntLit();
+    const int break_id = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
     return TreeFactory::Instance()->MakeNumCommand(DELETE_ID_COMMAND, break_id, 0);
   }
@@ -465,7 +473,7 @@ Command* Parser::ParseBreakDelete(CommandType cmd_type, int depth) {
       NextToken();
 
       if(Match(TOKEN_INT_LIT)) {
-        line_num = scanner->GetToken()->GetIntLit();
+        line_num = ClampToInt(scanner->GetToken()->GetIntLit());
         NextToken();
       }
       else {
@@ -556,7 +564,7 @@ Command* Parser::ParseFrame([[maybe_unused]] int depth) {
   // optional frame number: frame N
   int frame_num = -1;
   if(Match(TOKEN_INT_LIT)) {
-    frame_num = scanner->GetToken()->GetIntLit();
+    frame_num = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 
@@ -600,14 +608,14 @@ Command* Parser::ParseNumCommand(CommandType type, [[maybe_unused]] int depth) {
 
   int id = -1;
   if(Match(TOKEN_INT_LIT)) {
-    id = scanner->GetToken()->GetIntLit();
+    id = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 
   // ignore <id> <count>
   int count = 0;
   if(type == IGNORE_COMMAND && Match(TOKEN_INT_LIT)) {
-    count = scanner->GetToken()->GetIntLit();
+    count = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 
@@ -627,7 +635,7 @@ Command* Parser::ParseUntil([[maybe_unused]] int depth) {
     }
   }
   if(Match(TOKEN_INT_LIT)) {
-    line_num = scanner->GetToken()->GetIntLit();
+    line_num = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 
@@ -646,7 +654,7 @@ Command* Parser::ParseUnwatch([[maybe_unused]] int depth) {
 
   int id = -1;
   if(Match(TOKEN_INT_LIT)) {
-    id = scanner->GetToken()->GetIntLit();
+    id = ClampToInt(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 

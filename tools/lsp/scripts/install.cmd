@@ -313,9 +313,12 @@ REM sibling objeck-lang source checkout.
 SET VIM_SYNTAX_SRC=
 if exist "%RELEASE_DIR%\clients\vim\syntax\objeck.vim" SET VIM_SYNTAX_SRC=%RELEASE_DIR%\clients\vim
 if not defined VIM_SYNTAX_SRC if exist "%RELEASE_DIR%\..\objeck-lang\docs\syntax\vim\objeck.vim" SET VIM_SYNTAX_SRC=%RELEASE_DIR%\..\objeck-lang\docs\syntax\vim
+REM clients\vim keeps the syntax file in a syntax\ folder, docs\syntax\vim keeps it beside ftdetect\
+SET VIM_SYNTAX_FILE=%VIM_SYNTAX_SRC%\objeck.vim
+if exist "%VIM_SYNTAX_SRC%\syntax\objeck.vim" SET VIM_SYNTAX_FILE=%VIM_SYNTAX_SRC%\syntax\objeck.vim
 if defined VIM_SYNTAX_SRC (
-    copy /y "%VIM_SYNTAX_SRC%\objeck.vim" "%VIM_DIR%\syntax\" >nul 2>nul
-    copy /y "%VIM_SYNTAX_SRC%\ftdetect\objeck.vim" "%VIM_DIR%\ftdetect\" >nul 2>nul
+    copy /y "%VIM_SYNTAX_FILE%" "%VIM_DIR%\syntax\" >nul
+    copy /y "%VIM_SYNTAX_SRC%\ftdetect\objeck.vim" "%VIM_DIR%\ftdetect\" >nul
     echo    Syntax + ftdetect installed.
 ) else (
     echo    WARNING: vim syntax files not found.

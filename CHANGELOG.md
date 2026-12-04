@@ -14,6 +14,9 @@ All notable changes to Objeck will be documented in this file.
 - **`BpeTokenizer` constructor with special tokens**, with a regression test (`nlp_bpe_gpt2_specials`).
 - **`TF_IDF` options `sublinear_tf` and `sk_tokens`** (scikit-learn style tokens).
 - **`DenseNetwork`: a cross-entropy option**, native multiply for large products, and native Adam for large matrices.
+- **Editor hint for mixed `&` and `|`** (language server): `a & b | c` is `a & (b | c)` because the two share one precedence and group from the right, the opposite of C. The editor now shows a warning on the operator where an unparenthesized chain switches. It exists only in the diagnostics library, so `obc` output is unchanged (compile equality over 2,295 sources: identical).
+- **Debug adapter: integers in hexadecimal on request** (`format: {hex: true}` on `variables` and `evaluate`, advertised as `supportsValueFormattingOptions`), and `supportsDelayedStackTraceLoading` and `supportsVariableType`, which were implemented but never declared, so clients did not use them.
+- **`tools/cicd/compile_equality.py`**: compiles every source with two compilers and reports any difference in exit status, diagnostics or `.obe` bytes (the check the cleanup release uses for every compiler change).
 
 ### Performance
 
@@ -22,6 +25,7 @@ All notable changes to Objeck will be documented in this file.
 - **The JIT inlines `LOAD_CLS_INST_ID`** (the class-id load behind `GetClassID`) on AMD64 and ARM64 instead of calling a trap: 2.3x per call on AMD64. The ARM64 inline mirrors it and is exercised by the CI ARM64 legs, not timed.
 - **`System.ML.Cnn` kernels**: matrix products are chosen at run time (AVX2 + FMA, SSE2 fallback; 1.2 to 1.5x), a hand-written NEON `Gemm` for MSVC ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread and from 101.5 ms to 22.4 ms on 12), direct 3x3 CUDA kernels, and resident datasets (a CUDA step went from 46 ms to 24 ms).
 - **`DenseNetwork` skips zero entries in matrix products** (32x on bag-of-words input).
+- **Faster interpreter loop** (`interpreter.cpp`): the stack position, frame memory and instruction position are held in locals (they were reloaded after every op-stack store because they all alias `size_t` stores), the GC safepoint and halt flag are polled on jumps and calls instead of every instruction, and the Float variable, instance-field and class-memory instructions run inline (about 31% of dispatches took the slow function-pointer path). Interpreted code (`--jit=off`, cold code and startup) runs **18 to 41% fewer cycles** on the benchmarks (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%) and 23 to 60% fewer instructions; `query_index_concurrent` under `--jit=off` 102 s to 73 s. Compiled code is unchanged. The debugger build keeps the old loop.
 
 ### Changed
 

@@ -59,7 +59,7 @@ namespace Runtime {
 #define MAX_CODE_WORDS 262143
 
 #define B_INSTR 0x14000000
-  
+
   // register type
   enum RegType {
     IMM_INT = -4000,
@@ -69,7 +69,7 @@ namespace Runtime {
     REG_FLOAT,
     MEM_FLOAT,
   };
-  
+
   // general and float registers
   enum Register {
     X0 = 0,
@@ -142,7 +142,7 @@ namespace Runtime {
     Register GetRegister() {
       return reg;
     }
-    
+
     inline bool IsDouble() {
       return is_float;
     }
@@ -187,7 +187,7 @@ namespace Runtime {
           type = IMM_INT;
           operand = si->GetInt64Operand();
           break;
-          
+
       case LOAD_CHAR_LIT:
         type = IMM_INT;
         operand = si->GetOperand();
@@ -253,7 +253,7 @@ namespace Runtime {
       return operand;
     }
   };
-  
+
   /**
    * Manage executable buffers of memory
    */
@@ -268,7 +268,7 @@ namespace Runtime {
       const uint32_t byte_size = size * sizeof(uint32_t);
       int factor = byte_size / PAGE_SIZE + 1;
       const uint32_t alloc_size = PAGE_SIZE * factor;
-      
+
 #if defined(_M_ARM64)
       buffer = (uint32_t*)VirtualAlloc(nullptr, alloc_size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
       if(!buffer) {
@@ -276,19 +276,19 @@ namespace Runtime {
         VmExit(1);
       }
 #elif defined(_OSX)
-      buffer = (uint32_t*)mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, 0, 0);      
+      buffer = (uint32_t*)mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, 0, 0);
       if(buffer == MAP_FAILED) {
         cerr << "unable to mmap!" << endl;
         VmExit(1);
       }
 #else
-      buffer = (uint32_t*)mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);  
+      buffer = (uint32_t*)mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
       if(buffer == MAP_FAILED) {
         cerr << "unable to mmap!" << endl;
         VmExit(1);
       }
 #endif
-      
+
       available = alloc_size;
       total_alloc_size = alloc_size;
     }
@@ -307,23 +307,23 @@ namespace Runtime {
       if(size_diff > 0) {
         return true;
       }
-      
+
       return false;
     }
-    
+
     uint32_t* AddCode(uint32_t* code, int32_t size);
   };
-  
+
   class PageManager {
     vector<PageHolder*> holders;
-    
+
   public:
     PageManager();
     ~PageManager();
 
     uint32_t* GetPage(uint32_t* code, int32_t size);
   };
-  
+
   /**
    * JitArm64 class
    */
@@ -541,7 +541,7 @@ namespace Runtime {
     void ProcessJumpTable(StackInstr* instr);
     void ProcessFloatToInt(StackInstr* instr);
     void ProcessIntToFloat(StackInstr* instr);
-    
+
     // Add byte code to buffer
     inline void AddMachineCode(uint32_t i) {
       if(code_index * sizeof(uint32_t) >= (uint32_t)code_buf_max) {
@@ -554,12 +554,12 @@ namespace Runtime {
       }
       code[code_index++] = i;
     }
-    
+
     // Encodes and writes out a 32-bit integer value
     inline void AddImm(int32_t imm) {
       AddMachineCode(imm);
     }
-    
+
     // Returns the name of a register
     wstring GetRegisterName(Register reg);
 
@@ -610,8 +610,8 @@ namespace Runtime {
  #endif
       deref_offsets.push_back(code_index);
       AddMachineCode(0x54000000);
-      
-      
+
+
       // jump to exit
       // ...
     }
@@ -628,8 +628,8 @@ namespace Runtime {
  #endif
       div_by_zero_offsets.push_back(code_index);
       AddMachineCode(0x54000000);
-      
-      
+
+
       // jump to exit
       // ...
     }
@@ -637,18 +637,18 @@ namespace Runtime {
     inline void CheckFloatDivideByZero(Register reg) {
       // less than zero
       cmp_imm_freg((size_t)(&float_consts[0]), reg);
-      
+
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"  " << (++instr_count) << L": [b.eq]" << std::endl;
 #endif
       div_by_zero_offsets.push_back(code_index);
       AddMachineCode(0x54000000);
-      
-      
+
+
       // jump to exit
       // ...
     }
-    
+
     /**
      * Checks array bounds
      */
@@ -662,7 +662,7 @@ namespace Runtime {
       AddMachineCode(0x5400000B);
       // jump to exit
       // ...
-      
+
       // greater-equal than max
       cmp_reg_reg(max_reg, reg);
 #ifdef _DEBUG_JIT_JIT
@@ -671,11 +671,11 @@ namespace Runtime {
       const long greater_index = code_index;
       AddMachineCode(0x5400000A);
       bounds_sites.push_back({ less_index, greater_index, reg, max_reg });
-      
+
       // jump to exit
       // ...
     }
-    
+
     // Fails the compile. The first reason, with the instruction being
     // translated, is what OBJECK_JIT_REPORT=1 prints for the method: a bare
     // "compile failed" said nothing about which resource or shape gave out.
@@ -948,7 +948,7 @@ namespace Runtime {
     void math_mem_reg(long offset, Register reg, InstructionType type);
     void math_mem_freg(long offset, RegisterHolder *&reg, InstructionType type);
     void math_freg_freg(Register src, RegisterHolder *&dest, InstructionType type);
-    
+
     // logical
     void and_imm_reg(int64_t imm, Register reg);
     void and_reg_reg(Register src, Register dest);
@@ -991,13 +991,13 @@ namespace Runtime {
     void msub_reg_reg_reg(Register a, Register b, Register minuend, Register dest);
     void div_reg_reg(Register src, Register dest, bool is_mod = false, bool src_nonzero = false);
     void div_mem_reg(long offset, Register src, Register dest, bool is_mod = false);
-    
+
     // operations
     void round_freg_freg(Register src, Register dest);
     void floor_freg_freg(Register src, Register dest);
     void ceil_freg_freg(Register src, Register dest);
     void sqrt_freg_freg(Register src, Register dest);
-    
+
     // compare instructions
     void cmp_reg_reg(Register src, Register dest);
     void cmp_mem_reg(long offset, Register src, Register dest);
@@ -1028,7 +1028,7 @@ namespace Runtime {
     void cmp_freg_freg(Register src, Register dest);
     void cmp_mem_freg(long offset, Register src, Register dest);
     void cmp_imm_freg(size_t addr, Register reg);
-    
+
     void cmov_reg(Register reg, InstructionType oper);
 
     // inc/dec instructions
@@ -1061,11 +1061,11 @@ namespace Runtime {
 
     // function call instruction
     void call_reg(Register reg);
-    
+
     // generates a conditional jump
     bool cond_jmp(InstructionType type);
     void loop(long offset);
-     
+
     // Calculates array element offset.
     // Note: this code must match up
     // with the interpreter's 'ArrayIndex'
@@ -1151,8 +1151,8 @@ namespace Runtime {
   typedef long (*jit_fun_ptr)(long cls_id, long mthd_id, size_t* cls_mem, size_t *inst,
                               size_t *op_stack, size_t*stack_pos, StackFrame **call_stack,
                               long *call_stack_pos, size_t **jit_mem, long *offset, int64_t*ints);
-  
-  
+
+
   /**
    * JIT runtime wrapper class
    */
@@ -1161,7 +1161,7 @@ namespace Runtime {
 
   public:
     static void Initialize(StackProgram* p);
-    
+
     // Executes machine code
     long Execute(StackMethod* method, size_t* inst, size_t* op_stack, size_t* stack_pos,
                  StackFrame** call_stack, long* call_stack_pos, StackFrame* frame);

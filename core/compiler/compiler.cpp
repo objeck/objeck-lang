@@ -143,7 +143,7 @@ int OptionsCompile(std::map<const std::wstring, std::wstring>& arguments, std::l
 {
   // set UTF-8 environment
 #ifdef _WIN32
-#ifndef _MSYS2_CLANG  
+#ifndef _MSYS2_CLANG
   if(_setmode(_fileno(stdin), _O_U8TEXT) < 0) {
     std::wcerr << "Unable to initialize I/O subsystem" << std::endl;
     exit(1);
@@ -153,7 +153,7 @@ int OptionsCompile(std::map<const std::wstring, std::wstring>& arguments, std::l
     std::wcerr << "Unable to initialize I/O subsystem" << std::endl;
     exit(1);
   }
-#endif  
+#endif
 #else
   setlocale(LC_ALL, "");
   // Source files are UTF-8, and the scanner decodes them with mbstowcs(), which
@@ -170,7 +170,7 @@ int OptionsCompile(std::map<const std::wstring, std::wstring>& arguments, std::l
     setlocale(LC_CTYPE, "en_US.utf8");     // last-resort spelling
   }
 #endif
-  
+
   // Check for version flag (support --version, -ver, -v)
   if(HasCommandLineArgumentWithAliases(arguments, {L"version", L"ver", L"v"})) {
 
@@ -230,7 +230,7 @@ int OptionsCompile(std::map<const std::wstring, std::wstring>& arguments, std::l
     argument_options.remove(L"src");
     argument_options.remove(L"s");
     src_files = src_value;
-    
+
     // parse file name w/o extension
     if(!frontend::EndsWith(src_files, L".obs")) {
       src_files += L".obs";
@@ -298,14 +298,14 @@ int OptionsCompile(std::map<const std::wstring, std::wstring>& arguments, std::l
     std::wcerr << usage << std::endl;
     return COMMAND_ERROR;
   }
-  
+
   if((target.empty() || target == L"exe") && !frontend::EndsWith(dest_file, L".obe")) {
     dest_file += L".obe";
   }
   else if(target == L"lib" && !frontend::EndsWith(dest_file, L".obl")) {
     dest_file += L".obl";
   }
-    
+
   // Check program libraries path and 'strict' usage (support --strict flag)
   std::wstring sys_lib_path;
   if(HasCommandLineArgumentWithAliases(arguments, {L"strict"})) {

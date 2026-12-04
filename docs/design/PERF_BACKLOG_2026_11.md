@@ -23,7 +23,7 @@ the risk. What the pass did change is listed at the end, so the two can be told 
 | Operation | Instructions | Note |
 | --- | ---: | --- |
 | empty loop iteration, compiled | 15 | |
-| empty loop iteration in `Main` | 466 | `Main` is entered once and the VM does not replace a running frame, so a loop in `Main` (or in any method entered once) is interpreted for good, with or without `OBJECK_JIT_THRESHOLD=1` |
+| empty loop iteration in `Main`, interpreted (`--jit=off`) | about 400 | 14 dispatches at about 29 instructions each before the 2026-12 interpreter loop work. By default a method with a backward jump is compiled before its first instruction runs (`CountAutoJitCall`, interpreter.cpp), so `Main` with a loop runs at the compiled cost above: a 200M-iteration loop took 0.12 s by default and 3.46 s with the JIT off |
 | getter call (inlined by obc at s3) | 17 | |
 | call of a compiled function from compiled code | 132 | about 117 over the loop; `String->Get(i)` 152, `Char->IsDigit()` 144, `Vector->Get(i)` 153 |
 | virtual call | 131 | |
@@ -139,12 +139,18 @@ the threshold instead would save most of that, but a `native` method entered onc
 would then be interpreted for good (no on-stack replacement), about 20 times slower. Not
 recommended without on-stack replacement.
 
-### 2.8 Loops in a method entered once are never compiled (owner: JIT)
+### 2.8 Loops in a method entered once (corrected 2026-12-04: this is not a problem)
 
-`Main` is compiled when its back-edge counter trips and the compiled code is never used, because
-the frame that is running is not replaced: 466 instructions per iteration of an empty loop against
-15. A benchmark or a script with its loop in `Main` measures the interpreter. On-stack replacement
-at a loop header is the fix; until then the documented advice is to put a hot loop in a method.
+This section used to say that `Main` is compiled when its back-edge counter trips but the running
+frame is not replaced, so a loop in `Main` was interpreted for good (466 instructions per iteration
+against 15) and that on-stack replacement was the fix. That has not been true since commit
+32612e2137 (2026-09-09): a method that contains a backward jump is compiled before its first
+instruction runs, on its first call and on entry for `Main` or a thread's `Run`
+(`interpreter.cpp`, `CountAutoJitCall` and the entry check). `OBJECK_JIT_REPORT=1` shows it
+(`pinned 2 local(s) in loop ... compiled`); a 200M-iteration loop in `Main` runs in 0.12 s with the
+JIT and 3.46 s with `--jit=off`. There is no back-edge counter in `core/vm`, and on-stack
+replacement would solve nothing here. The loops that stay interpreted are in methods the JIT
+refuses (try regions, `?->`): counting those across the suite is the next measurement.
 
 ### 2.9 Thread virtual size: 72 MB per thread (not worth changing)
 

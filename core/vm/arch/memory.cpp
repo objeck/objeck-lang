@@ -830,7 +830,7 @@ void MemoryManager::AddPdaMethodRoot(StackFrame** frame)
   MUTEX_LOCK(&pda_frame_lock);
 #endif
   pda_frames.insert(frame);
-  
+
 #ifndef _GC_SERIAL
   MUTEX_UNLOCK(&pda_frame_lock);
 #endif
@@ -841,7 +841,7 @@ void MemoryManager::RemovePdaMethodRoot(StackFrame** frame)
 #ifdef _DEBUG_GC
   std::wcout << L"removing PDA frame: addr=" << frame << std::endl;
 #endif
-  
+
 #ifndef _GC_SERIAL
   MUTEX_LOCK(&pda_frame_lock);
 #endif
@@ -861,7 +861,7 @@ void MemoryManager::AddPdaMethodRoot(StackFrameMonitor* monitor)
   MUTEX_LOCK(&pda_monitor_lock);
 #endif
   pda_monitors.insert(monitor);
-  
+
 #ifndef _GC_SERIAL
   MUTEX_UNLOCK(&pda_monitor_lock);
 #endif
@@ -1340,7 +1340,7 @@ void MemoryManager::RekeyInstanceIds()
 
 size_t* MemoryManager::ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces)
 {
-  // invalid array cast  
+  // invalid array cast
   long id = GetObjectID(mem);
   if(id < 0) {
     return nullptr;
@@ -1502,11 +1502,11 @@ void* MemoryManager::CollectMemory(void* arg)
 #ifdef _DEBUG_GC
   size_t start = allocation_size;
   std::wcout << std::dec << std::endl << L"=========================================" << std::endl;
-#ifdef _WIN32  
+#ifdef _WIN32
   std::wcout << L"Starting Garbage Collection; thread=" << GetCurrentThread() << std::endl;
 #else
   std::wcout << L"Starting Garbage Collection; thread=" << pthread_self() << std::endl;
-#endif  
+#endif
   std::wcout << L"=========================================" << std::endl;
   std::wcout << L"## Marking memory ##" << std::endl;
 #endif
@@ -1547,7 +1547,7 @@ void* MemoryManager::CollectMemory(void* arg)
   pthread_attr_t attrs;
   pthread_attr_init(&attrs);
   pthread_attr_setdetachstate(&attrs, PTHREAD_CREATE_JOINABLE);
-  
+
   pthread_t static_thread;
   if(pthread_create(&static_thread, &attrs, CheckStatic, (void*)info)) {
     std::wcerr << L"Unable to create garbage collection thread!" << std::endl;
@@ -1565,9 +1565,9 @@ void* MemoryManager::CollectMemory(void* arg)
     std::wcerr << L"Unable to create garbage collection thread!" << std::endl;
     VmExit(-1);
   }
-  
+
   pthread_attr_destroy(&attrs);
-  
+
   // join all of the mark threads
   void *status;
 
@@ -1575,7 +1575,7 @@ void* MemoryManager::CollectMemory(void* arg)
     std::wcerr << L"Unable to join garbage collection threads!" << std::endl;
     VmExit(-1);
   }
-  
+
   if(pthread_join(stack_thread, &status)) {
     std::wcerr << L"Unable to join garbage collection threads!" << std::endl;
     VmExit(-1);
@@ -1585,7 +1585,7 @@ void* MemoryManager::CollectMemory(void* arg)
     std::wcerr << L"Unable to join garbage collection threads!" << std::endl;
     VmExit(-1);
   }
-#endif  
+#endif
 #else
   CheckStatic(nullptr);
   CheckStack(info);
@@ -1603,7 +1603,7 @@ void* MemoryManager::CollectMemory(void* arg)
   std::wcout << std::dec << L"Mark time: " << (double)(end - start) / CLOCKS_PER_SEC << L" second(s)." << std::endl;
   start = clock();
 #endif
-  
+
   // sweep memory
 #ifdef _DEBUG_GC
   std::wcout << L"## Sweeping memory ##" << std::endl;
@@ -1957,12 +1957,12 @@ void* MemoryManager::CheckStack(void* arg)
 {
   CollectionInfo* info = (CollectionInfo*)arg;
 #ifdef _DEBUG_GC
-  std::wcout << L"----- Marking Stack: stack: pos=" << info->stack_pos 
-#ifdef _WIN32  
+  std::wcout << L"----- Marking Stack: stack: pos=" << info->stack_pos
+#ifdef _WIN32
         << L"; thread=" << GetCurrentThread() << L" -----" << std::endl;
 #else
         << L"; thread=" << pthread_self() << L" -----" << std::endl;
-#endif    
+#endif
 #endif
 
   const std::vector<bool>* non_refs = StackNonRefs(info->op_stack);
@@ -1984,8 +1984,8 @@ void* MemoryManager::CheckStack(void* arg)
     }
   }
 
-    
-  return 0;  
+
+  return 0;
 }
 
 #ifdef _WIN32
@@ -1996,7 +1996,7 @@ void* MemoryManager::CheckJitRoots([[maybe_unused]] void* arg)
 {
 #ifndef _GC_SERIAL
   MUTEX_LOCK(&jit_frame_lock);
-#endif  
+#endif
 
 #ifdef _DEBUG_GC
   std::wcout << L"---- Marking JIT method root(s): num=" << jit_frames.size()
@@ -2004,10 +2004,10 @@ void* MemoryManager::CheckJitRoots([[maybe_unused]] void* arg)
         << L"; thread=" << GetCurrentThread() << L" ------" << std::endl;
 #else
         << L"; thread=" << pthread_self() << L" ------" << std::endl;
-#endif    
+#endif
   std::wcout << L"memory types: " << std::endl;
 #endif
-  
+
   for(size_t i = 0; i < jit_frames.size(); ++i) {
     StackFrame* frame = jit_frames[i];
     StackMethod* method = frame->method;
@@ -2030,7 +2030,7 @@ void* MemoryManager::CheckJitRoots([[maybe_unused]] void* arg)
 #ifdef JIT_LAYOUT_ARM64
       size_t* start = mem - 1;
 #endif
-      
+
       // check self
       if(!method->IsLambda()) {
         CheckObject(self, true, 1);
@@ -2308,12 +2308,12 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
 #endif
 
 #ifdef _DEBUG_GC
-  std::wcout << L"----- PDA frames(s): num=" << pda_frames.size() 
-#ifdef _WIN32  
+  std::wcout << L"----- PDA frames(s): num=" << pda_frames.size()
+#ifdef _WIN32
         << L"; thread=" << GetCurrentThread()<< L" -----" << std::endl;
 #else
         << L"; thread=" << pthread_self() << L" -----" << std::endl;
-#endif    
+#endif
   std::wcout << L"memory types:" <<  std::endl;
 #endif
 
@@ -2336,8 +2336,8 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
   }
 #ifndef _GC_SERIAL
   MUTEX_UNLOCK(&pda_frame_lock);
-#endif 
-  
+#endif
+
   // ------
   // LOCK ORDER: this holds pda_monitor_lock and takes allocated_lock inside the
   // IsAllocated loop below: root-set lock first, allocated_lock inside it, the
@@ -2347,12 +2347,12 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
 #endif
 
 #ifdef _DEBUG_GC
-  std::wcout << L"----- PDA method root(s): num=" << pda_monitors.size() 
-#ifdef _WIN32  
+  std::wcout << L"----- PDA method root(s): num=" << pda_monitors.size()
+#ifdef _WIN32
         << L"; thread=" << GetCurrentThread()<< L" -----" << std::endl;
 #else
         << L"; thread=" << pthread_self()<< L" -----" << std::endl;
-#endif    
+#endif
   std::wcout << L"memory types:" <<  std::endl;
 #endif
 
@@ -2463,7 +2463,7 @@ void* MemoryManager::CheckPdaRoots([[maybe_unused]] void* arg)
   pthread_attr_t attrs;
   pthread_attr_init(&attrs);
   pthread_attr_setdetachstate(&attrs, PTHREAD_CREATE_JOINABLE);
-  
+
   pthread_t jit_thread;
   if(pthread_create(&jit_thread, &attrs, CheckJitRoots, nullptr)) {
     std::wcerr << L"Unable to create garbage collection thread!" << std::endl;
@@ -2591,7 +2591,7 @@ void MemoryManager::CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_
     case CHAR_ARY_PARM:
 #ifdef _DEBUG_GC
       std::wcout << L"\t" << i << L": CHAR_ARY_PARM: addr=" << (size_t*)(*mem) << L"("
-            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0) 
+            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0)
             << L" byte(s)" << std::endl;
 #endif
       // mark data
@@ -2603,7 +2603,7 @@ void MemoryManager::CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_
     case INT_ARY_PARM:
 #ifdef _DEBUG_GC
       std::wcout << L"\t" << i << L": INT_ARY_PARM: addr=" << (size_t*)(*mem) << L"("
-            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0) 
+            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0)
             << L" byte(s)" << std::endl;
 #endif
       // mark data
@@ -2615,7 +2615,7 @@ void MemoryManager::CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_
     case FLOAT_ARY_PARM:
 #ifdef _DEBUG_GC
       std::wcout << L"\t" << i << L": FLOAT_ARY_PARM: addr=" << (size_t*)(*mem) << L"("
-            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0) 
+            << (size_t)(*mem) << L"), size=" << ((*mem) ? ((size_t*)(*mem))[SIZE_OR_CLS] : 0)
             << L" byte(s)" << std::endl;
 #endif
       // mark data
@@ -3327,7 +3327,7 @@ void MemoryManager::CheckObject(size_t* mem, bool is_obj, [[maybe_unused]] long 
       if(MarkMemory(mem)) {
         MarkChildren(mem, cls);
       }
-    } 
+    }
     else {
       // NOTE: this happens when we are trying to mark unidentified memory
       // segments. these segments may be parts of that stack or temp for

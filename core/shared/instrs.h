@@ -92,7 +92,7 @@ namespace instructions {
     GTR_FLOAT,
     LES_EQL_FLOAT,
     GTR_EQL_FLOAT,
-    // integer operations 
+    // integer operations
     AND_INT,
     OR_INT,
     ADD_INT,

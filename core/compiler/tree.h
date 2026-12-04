@@ -350,13 +350,13 @@ namespace frontend {
 
     int GetDepth() {
       int count = 0;
-      
+
       ScopeTable* tmp = iter_ptr;
       while(tmp) {
         count++;
         tmp = tmp->GetParent();
       }
-      
+
       return count;
     }
   };
@@ -708,7 +708,7 @@ namespace frontend {
         expressions[i] = e;
         return true;
       }
-      
+
       return false;
     }
 
@@ -1037,7 +1037,7 @@ namespace frontend {
       is_lit = l;
     }
 
-    ~CharacterString() {      
+    ~CharacterString() {
       while(!segments.empty()) {
         CharacterStringSegment* tmp = segments.back();
         segments.pop_back();
@@ -1107,11 +1107,11 @@ namespace frontend {
 
     void AddSegment(SymbolEntry* e) {
       e->WasLoaded();
-      segments.push_back(new CharacterStringSegment(e)); 
+      segments.push_back(new CharacterStringSegment(e));
     }
 
     void AddSegment(SymbolEntry* e, Method* m) {
-      segments.push_back(new CharacterStringSegment(e, m)); 
+      segments.push_back(new CharacterStringSegment(e, m));
     }
 
     void AddSegment(SymbolEntry* e, LibraryMethod* m) {
@@ -1135,6 +1135,9 @@ namespace frontend {
     ExpressionType type;
     Expression* left;
     Expression* right;
+    // where an '&' / '|' chain with no parentheses switches to the other operator (0 = it does not)
+    int mixed_logic_line = 0;
+    int mixed_logic_pos = 0;
 
     CalculatedExpression(const std::wstring& file_name, const int line_num, const int line_pos, ExpressionType t) : Expression(file_name, line_num, line_pos) {
       left = right = nullptr;
@@ -1153,6 +1156,25 @@ namespace frontend {
   public:
     ExpressionType GetExpressionType() {
       return type;
+    }
+
+    // '&' and '|' have one precedence and group from the right (the opposite of C): `a & b | c` is
+    // `a & (b | c)`. The parser records the operator where such a chain switches, for the editor's hint.
+    void SetMixedLogic(const int line, const int pos) {
+      mixed_logic_line = line;
+      mixed_logic_pos = pos;
+    }
+
+    bool HasMixedLogic() const {
+      return mixed_logic_line > 0;
+    }
+
+    int GetMixedLogicLine() const {
+      return mixed_logic_line;
+    }
+
+    int GetMixedLogicPosition() const {
+      return mixed_logic_pos;
     }
 
     void SetLeft(Expression* l) {
@@ -1181,7 +1203,7 @@ namespace frontend {
     SymbolEntry* concat;
     std::unordered_map<Expression*, Method*> method_to_string;
     std::unordered_map<Expression*, LibraryMethod*> lib_method_to_string;
-    
+
     StringConcat(std::list<Expression*> e, std::unordered_map<Expression*, Method*> ms, std::unordered_map<Expression*, LibraryMethod*> ls) : Expression(L"", -1, -1) {
       concat_exprs = e;
       method_to_string = ms;
@@ -1220,7 +1242,7 @@ namespace frontend {
       return lib_method_to_string[e];
     }
   };
-  
+
   /****************************
    * Variable class
    ****************************/
@@ -1643,8 +1665,8 @@ namespace frontend {
   class Leaving : public Statement {
     friend class TreeFactory;
     StatementList* statements;
-    
-    Leaving(const std::wstring& file_name, const int line_num, const int line_pos, 
+
+    Leaving(const std::wstring& file_name, const int line_num, const int line_pos,
             const int end_line_num, const int end_line_pos, StatementList* s) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       statements = s;
     }
@@ -1693,7 +1715,7 @@ namespace frontend {
     StatementList* else_statements;
     If* next;
 
-    If(const std::wstring& file_name, const int line_num, const int line_pos, 
+    If(const std::wstring& file_name, const int line_num, const int line_pos,
        const int end_line_num, const int end_line_pos, Expression* e, StatementList* s, If* n = nullptr) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       expression = e;
       if_statements = s;
@@ -1749,10 +1771,10 @@ namespace frontend {
       id = -1;
       eenum = e;
     }
-    
+
     ~EnumItem() {
     }
-    
+
   public:
     const std::wstring GetName() const {
       return name;
@@ -1867,7 +1889,7 @@ namespace frontend {
       index = offset = -1;
       is_consts = true;
     }
-    
+
     ~Enum() {
     }
 
@@ -1892,12 +1914,12 @@ namespace frontend {
       if(GetItem(e->GetName())) {
         return false;
       }
-      
+
       e->SetId(index++);
       items.insert(std::pair<const std::wstring, EnumItem*>(e->GetName(), e));
       return true;
     }
-    
+
     bool AddItem(EnumItem* e, INT64_VALUE value) {
       if(GetItem(e->GetName())) {
         return false;
@@ -1907,7 +1929,7 @@ namespace frontend {
       items.insert(std::pair<const std::wstring, EnumItem*>(e->GetName(), e));
       return true;
     }
-    
+
     EnumItem* GetItem(const std::wstring &i) {
       std::map<const std::wstring, EnumItem*>::iterator result = items.find(i);
       if(result != items.end()) {
@@ -1928,7 +1950,7 @@ namespace frontend {
     std::map<const std::wstring, EnumItem*> GetItems() {
       return items;
     }
-    
+
     // Not 'offset < 0': an enum may be numbered from a negative value
     // ('enum Level := -20 { .. }'), and was then taken for a consts group.
     bool IsConsts() {
@@ -1958,7 +1980,7 @@ namespace frontend {
     // item, so some arm is always taken (AnalyzeSelectCoverage)
     bool is_exhaustive = false;
 
-    Select(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+    Select(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
            Assignment* e, std::map<ExpressionList*, StatementList*> &s, std::vector<StatementList*> &sl, StatementList* o) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       eval_assignment = e;
       statement_map = s;
@@ -2202,7 +2224,7 @@ namespace frontend {
     StatementList* statements;
     bool is_range;
     SymbolEntry* range_entry;
-    
+
     For(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
         StatementList* pre, Expression* cond, StatementList* updates, Assignment* bind_assignment, StatementList* stmts) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       pre_stmts = pre;
@@ -2214,7 +2236,7 @@ namespace frontend {
       range_entry = nullptr;
     }
 
-    For(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+    For(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
         StatementList* pre, Expression* cond, StatementList* updates, StatementList* stmts) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       pre_stmts = pre;
       cond_expr = cond;
@@ -2287,12 +2309,12 @@ namespace frontend {
     Expression* expression;
     StatementList* statements;
 
-  DoWhile(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+  DoWhile(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
           Expression* e, StatementList* s) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       expression = e;
       statements = s;
     }
-    
+
     ~DoWhile() {
     }
 
@@ -2357,7 +2379,7 @@ namespace frontend {
     friend class TreeFactory;
     int id;
 
-    SystemStatement(const std::wstring& file_name, const int line_num, const int line_pos, 
+    SystemStatement(const std::wstring& file_name, const int line_num, const int line_pos,
                     const int end_line_num, const int end_line_pos, int i) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       id = i;
     }
@@ -2413,10 +2435,10 @@ namespace frontend {
   public:
     EmptyStatement(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
     }
-    
+
     ~EmptyStatement() {
     }
-      
+
     StatementType GetStatementType() {
       return EMPTY_STMT;
     }
@@ -2431,15 +2453,15 @@ namespace frontend {
     Assignment* child;
     Variable* variable;
     Expression* expression;
-    
-    Assignment(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+
+    Assignment(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
                Assignment* c, Variable* v, Expression* e) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       child = c;
       variable = v;
       expression = e;
     }
 
-    Assignment(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+    Assignment(const std::wstring& file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
                Variable* v, Expression* e) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       child = nullptr;
       variable = v;
@@ -2479,7 +2501,7 @@ namespace frontend {
     StatementType stmt_type;
     bool is_string_concat;
 
-    OperationAssignment(const std::wstring& file_name, const int line_num, const int line_pos, 
+    OperationAssignment(const std::wstring& file_name, const int line_num, const int line_pos,
                         const int end_line_num, const int end_line_pos, Variable* v, Expression* e, StatementType t) : Assignment(file_name, line_num, line_pos, end_line_num, end_line_pos, v, e) {
       stmt_type = t;
       is_string_concat = false;
@@ -2720,7 +2742,7 @@ namespace frontend {
 
       return s;
     }
-    
+
   public:
     // the one temporary the method's interpolations use to test an object for Nil: each
     // holds it only between storing a value and loading it back
@@ -2790,7 +2812,7 @@ namespace frontend {
     void SetEndLinePosition(int ep) {
       end_line_pos = ep;
     }
-    
+
     void EncodeSignature() {
       // return type
       parsed_return = EncodeType(return_type);
@@ -2870,7 +2892,7 @@ namespace frontend {
     Method* GetOriginal() {
       return original;
     }
-    
+
     bool IsStatic() {
       return is_static;
     }
@@ -2942,11 +2964,11 @@ namespace frontend {
     Leaving* GetLeaving() {
       return leaving;
     }
-    
+
     void SetLeaving(Leaving* l) {
       leaving = l;
     }
-    
+
     void SetClass(Class* k) {
       klass = k;
     }
@@ -3030,7 +3052,7 @@ namespace frontend {
       parent = nullptr;
       lib_parent = nullptr;
       interface_names = e;
-      generic_classes = g;      
+      generic_classes = g;
       is_virtual = is_generic = was_called = false;
       is_record = is_readonly_record = false;
       anonymous_call = nullptr;
@@ -3051,14 +3073,14 @@ namespace frontend {
       next_method_id = -1;
       interface_names = e;
       parent = nullptr;
-      lib_parent = nullptr;      
+      lib_parent = nullptr;
       is_virtual = is_generic = was_called = false;
       is_record = is_readonly_record = false;
       anonymous_call = nullptr;
       symbol_table = nullptr;
       generic_interface = nullptr;
     }
-    
+
     Class(const std::wstring& f, const int l, const int p, const int el, const int ep, const std::wstring& n, bool g) : ParseNode(f, l, p) {
       end_line_num = el;
       end_line_pos = ep;
@@ -3069,7 +3091,7 @@ namespace frontend {
       lambda_id = 0;
       next_method_id = -1;
       parent = nullptr;
-      lib_parent = nullptr;       
+      lib_parent = nullptr;
       is_virtual = was_called = false;
       is_generic = g;
       is_record = is_readonly_record = false;
@@ -3079,7 +3101,7 @@ namespace frontend {
     }
 
     ~Class() {
-    } 
+    }
 
   public:
     inline int GetEndLineNumber() {
@@ -3183,15 +3205,15 @@ namespace frontend {
     SymbolTable* GetSymbolTable() {
       return symbol_table;
     }
-    
+
     void SetAnonymousCall(MethodCall* c) {
       anonymous_call = c;
     }
-    
+
     MethodCall* GetAnonymousCall() {
       return anonymous_call;
     }
-    
+
     bool AddMethod(Method* m) {
       // Indexed, not scanned. This walked every method already added and
       // compared parsed names, and GetParsedName() returns by VALUE -- so a
@@ -3499,7 +3521,7 @@ namespace frontend {
                const int end_line_pos, MethodCallType t, const std::wstring &v, ExpressionList* e);
 
     MethodCall(const std::wstring& file_name, const int line_num, const int line_pos, const int ml, const int mp,
-               const int end_line_num, const int end_line_pos, const std::wstring& v, const std::wstring& m, 
+               const int end_line_num, const int end_line_pos, const std::wstring& v, const std::wstring& m,
                ExpressionList* e) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos), Expression(file_name, line_num, line_pos) {
       mid_line_num = ml;
       mid_line_pos = mp;
@@ -3686,7 +3708,7 @@ namespace frontend {
 
     instructions::MemoryType GetRougeReturn() {
       return is_rouge_return;
-    } 
+    }
 
     MethodCallType GetCallType() {
       return call_type;
@@ -3883,7 +3905,7 @@ namespace frontend {
     ExpressionList* parameters;
     MethodCall* method_call;
     std::vector<std::pair<SymbolEntry*, SymbolEntry*> > copies;
-    
+
   public:
     Lambda(const std::wstring& file_name, const int line_num, const int line_pos, const int el, const int ep, Type* t, const std::wstring &n, Method* m, ExpressionList* p) : Expression(file_name, line_num, line_pos) {
       end_line_num = el;
@@ -3941,7 +3963,7 @@ namespace frontend {
     void SetMethodCall(MethodCall* c) {
       method_call = c;
     }
-    
+
     void AddClosure(SymbolEntry* var_entry, SymbolEntry* capture_entry) {
       copies.push_back(std::pair<SymbolEntry*, SymbolEntry*>(var_entry, capture_entry));
     }
@@ -4097,7 +4119,7 @@ namespace frontend {
       nodes.push_back(tmp);
       return tmp;
     }
-    
+
     EnumItem* MakeEnumItem(const std::wstring &file_name, const int line_num, const int line_pos, const std::wstring &name, Enum* e) {
       EnumItem* tmp = new EnumItem(file_name, line_num, line_pos, name, e);
       nodes.push_back(tmp);
@@ -4123,7 +4145,7 @@ namespace frontend {
       nodes.push_back(tmp);
       return tmp;
     }
-    
+
     Method* MakeMethod(const std::wstring &file_name, const int line_num, const int line_pos, const int mid_line_num, const int mid_line_pos, const std::wstring &name,
                        MethodType type, bool is_function, bool is_native) {
       Method* tmp = new Method(file_name, line_num, line_pos, mid_line_num, mid_line_pos, name, type, is_function, is_native);
@@ -4160,7 +4182,7 @@ namespace frontend {
       expression_lists.push_back(tmp);
       return tmp;
     }
-    
+
     SystemStatement* MakeSystemStatement(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, instructions::InstructionType instr) {
       SystemStatement* tmp = new SystemStatement(file_name, line_num, line_pos, end_line_num, end_line_pos, instr);
       statements.push_back(tmp);
@@ -4190,7 +4212,7 @@ namespace frontend {
       expressions.push_back(tmp);
       return tmp;
     }
-    
+
     Variable* MakeVariable(const std::wstring &file_name, const int line_num, const int line_pos, const std::wstring &name) {
       Variable* tmp = new Variable(file_name, line_num, line_pos, name);
       expressions.push_back(tmp);
@@ -4265,7 +4287,7 @@ namespace frontend {
       return tmp;
     }
 
-    CharacterString* MakeCharacterString(const std::wstring &file_name, const int line_num, const int line_pos, 
+    CharacterString* MakeCharacterString(const std::wstring &file_name, const int line_num, const int line_pos,
                                          const std::wstring &char_string, const bool is_lit) {
       CharacterString* tmp = new CharacterString(file_name, line_num, line_pos, char_string, is_lit);
       expressions.push_back(tmp);
@@ -4284,7 +4306,7 @@ namespace frontend {
       return tmp;
     }
 
-    MethodCall* MakeMethodCall(const std::wstring &file_name, const int line_num, const int line_pos, 
+    MethodCall* MakeMethodCall(const std::wstring &file_name, const int line_num, const int line_pos,
                                const int end_line_num, const int end_line_pos, MethodCallType type,
                                const std::wstring &value, ExpressionList* exprs) {
       MethodCall* tmp = new MethodCall(file_name, line_num, line_pos, end_line_num, end_line_pos, type, value, exprs);
@@ -4292,9 +4314,9 @@ namespace frontend {
       return tmp;
     }
 
-    MethodCall* MakeMethodCall(const std::wstring& file_name, const int line_num, const int line_pos, 
+    MethodCall* MakeMethodCall(const std::wstring& file_name, const int line_num, const int line_pos,
                                const int mid_line_num, const int mid_line_pos,
-                               const int end_line_num, const int end_line_pos, 
+                               const int end_line_num, const int end_line_pos,
                                const std::wstring& v, const std::wstring& m, ExpressionList* e) {
       MethodCall* tmp = new MethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos, end_line_num, end_line_pos, v, m, e);
       calls.push_back(tmp);
@@ -4310,8 +4332,8 @@ namespace frontend {
       return tmp;
     }
 
-    MethodCall* MakeMethodCall(const std::wstring& file_name, const int line_num, const int line_pos, 
-                               const int end_line_num, const int end_line_pos, 
+    MethodCall* MakeMethodCall(const std::wstring& file_name, const int line_num, const int line_pos,
+                               const int end_line_num, const int end_line_pos,
                                const std::wstring& v, const std::wstring& m) {
       MethodCall* tmp = new MethodCall(file_name, line_num, line_pos, end_line_num, end_line_pos, v, m);
       calls.push_back(tmp);
@@ -4325,7 +4347,7 @@ namespace frontend {
       return tmp;
     }
 
-    If* MakeIf(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, 
+    If* MakeIf(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
                Expression* expression, StatementList* if_statements, If* next = nullptr) {
       If* tmp = new If(file_name, line_num, line_pos, end_line_num, end_line_pos, expression, if_statements, next);
       statements.push_back(tmp);
@@ -4399,13 +4421,13 @@ namespace frontend {
       statements.push_back(tmp);
       return tmp;
     }
-    
+
     Leaving* MakeLeaving(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, StatementList* stmts) {
       Leaving* tmp = new Leaving(file_name, line_num, line_pos, end_line_num, end_line_pos, stmts);
       statements.push_back(tmp);
       return tmp;
     }
-    
+
     Assignment* MakeAssignment(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos,
                                Assignment* child, Variable* variable, Expression* expression) {
       Assignment* tmp = new Assignment(file_name, line_num, line_pos, end_line_num, end_line_pos, child, variable, expression);
@@ -4413,28 +4435,28 @@ namespace frontend {
       return tmp;
     }
 
-    Assignment* MakeAssignment(const std::wstring &file_name, const int line_num, const int line_pos, 
+    Assignment* MakeAssignment(const std::wstring &file_name, const int line_num, const int line_pos,
                                const int end_line_num, const int end_line_pos, Variable* variable, Expression* expression) {
       Assignment* tmp = new Assignment(file_name, line_num, line_pos, end_line_num, end_line_pos, variable, expression);
       statements.push_back(tmp);
       return tmp;
     }
 
-    OperationAssignment* MakeOperationAssignment(const std::wstring &file_name, const int line_num, const int line_pos, 
-                                                 const int end_line_num, const int end_line_pos, Variable* variable, 
+    OperationAssignment* MakeOperationAssignment(const std::wstring &file_name, const int line_num, const int line_pos,
+                                                 const int end_line_num, const int end_line_pos, Variable* variable,
                                                  Expression* expression, StatementType stmt_type) {
       OperationAssignment* tmp = new OperationAssignment(file_name, line_num, line_pos, end_line_num, end_line_pos, variable, expression, stmt_type);
       statements.push_back(tmp);
       return tmp;
     }
 
-    SymbolEntry* MakeSymbolEntry(const std::wstring& file_name, const int line_num, const int line_pos, 
+    SymbolEntry* MakeSymbolEntry(const std::wstring& file_name, const int line_num, const int line_pos,
                                  const std::wstring& n, Type* t, bool s, bool c, bool e = false) {
       SymbolEntry* tmp = new SymbolEntry(file_name, line_num, line_pos, n, t, s, c, e);
       entries.push_back(tmp);
       return tmp;
     }
-    
+
     SymbolEntry* MakeSymbolEntry(const std::wstring &n, Type* t, bool s, bool c, bool e = false) {
       SymbolEntry* tmp = new SymbolEntry(t ? t->GetFileName() : L"", t ? t->GetLineNumber() : -1, t ? t->GetLinePosition() : -1, n, t, s, c, e);
       entries.push_back(tmp);
@@ -4447,7 +4469,7 @@ namespace frontend {
    ****************************/
   class ParsedBundle : public ParseNode {
     std::wstring name;
-    int line_num; 
+    int line_num;
     int line_pos;
     int end_line_num;
     int end_line_pos;
@@ -4478,7 +4500,7 @@ namespace frontend {
       delete symbol_table;
       symbol_table = nullptr;
     }
-    
+
     inline int GetEndLineNumber() {
       return end_line_num;
     }
@@ -4503,7 +4525,7 @@ namespace frontend {
       enums.insert(std::pair<std::wstring, Enum*>(e->GetName(), e));
       enum_list.push_back(e);
     }
-    
+
     Enum* GetEnum(const std::wstring &e) {
       std::unordered_map<std::wstring, Enum*>::iterator result = enums.find(e);
       if(result != enums.end()) {
@@ -4622,7 +4644,7 @@ namespace frontend {
 
     std::map<std::wstring, int> char_string_ids;
     std::vector<std::wstring> char_strings;
-    
+
     std::map<std::wstring, std::vector<std::wstring>> lib_use_mapping;
     std::vector<std::wstring> lib_use_names;
     std::vector<std::wstring> tiered_use_names;
@@ -4721,12 +4743,12 @@ namespace frontend {
     bool FindMethodOrClass(const std::wstring uri, const int line_num, Class* &found_klass, Method* &found_method, SymbolTable*& table);
 
 #endif
-    
+
     std::wstring GetFileName() const {
       if(lib_use_mapping.size() > 0) {
         return lib_use_mapping.begin()->first;
       }
-      
+
       return L"unknown";
     }
 
@@ -4808,7 +4830,7 @@ namespace frontend {
       std::map<IntStringHolder*, int, int_string_comp>::iterator result = int_string_ids.find(holder);
       if(result != int_string_ids.end()) {
         delete[] holder->value;
-        holder->value = nullptr;  
+        holder->value = nullptr;
         delete holder;
         holder = nullptr;
 
@@ -4964,7 +4986,7 @@ namespace frontend {
       std::map<FloatStringHolder*, int, float_string_comp>::iterator result = float_string_ids.find(holder);
       if(result != float_string_ids.end()) {
         delete[] holder->value;
-        holder->value = nullptr;  
+        holder->value = nullptr;
         delete holder;
         holder = nullptr;
 
@@ -4972,7 +4994,7 @@ namespace frontend {
       }
 
       delete[] holder->value;
-      holder->value = nullptr;    
+      holder->value = nullptr;
       delete holder;
       holder = nullptr;
 
