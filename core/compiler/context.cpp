@@ -15260,10 +15260,14 @@ void ContextAnalyzer::AnalyzeCharacterStringFormat(const std::wstring& expr_text
     wrapped = L"(" + wrapped + L")->PadTo(" + std::to_wstring(fs.width) + L", '" + std::wstring(1, pad) + L"', " + is_left + L")";
   }
 
+  std::wstring wrapped_reason;
   Expression* expr_node = Parser::ParseExpressionText(wrapped, char_str->GetFileName(),
-                                                      at.line, at.pos, current_class);
+                                                      at.line, at.pos, current_class, &wrapped_reason);
   if(!expr_node) {
-    ProcessError(char_str, at, L"Invalid format expression in string interpolation: '" + shown + L":" + spec_text + L"'");
+    // the wrapper adds a few levels to the expression, so nesting the plain parse allowed can be too deep here:
+    // say that, not just that the format is invalid
+    ProcessError(char_str, at, L"Invalid format expression in string interpolation: '" + shown + L":" + spec_text + L"'" +
+                 (wrapped_reason.empty() ? L"" : L"\n\t" + wrapped_reason));
     return;
   }
 
