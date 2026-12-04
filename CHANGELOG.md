@@ -26,17 +26,24 @@ All notable changes to Objeck will be documented in this file.
 - **`System.ML.Cnn` kernels**: matrix products are chosen at run time (AVX2 + FMA, SSE2 fallback; 1.2 to 1.5x), a hand-written NEON `Gemm` for MSVC ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread and from 101.5 ms to 22.4 ms on 12), direct 3x3 CUDA kernels, and resident datasets (a CUDA step went from 46 ms to 24 ms).
 - **`DenseNetwork` skips zero entries in matrix products** (32x on bag-of-words input).
 - **Faster interpreter loop** (`interpreter.cpp`): the stack position, frame memory and instruction position are held in locals (they were reloaded after every op-stack store because they all alias `size_t` stores), the GC safepoint and halt flag are polled on jumps and calls instead of every instruction, and the Float variable, instance-field and class-memory instructions run inline (about 31% of dispatches took the slow function-pointer path). Interpreted code (`--jit=off`, cold code and startup) runs **18 to 41% fewer cycles** on the benchmarks (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%) and 23 to 60% fewer instructions; `query_index_concurrent` under `--jit=off` 102 s to 73 s. Compiled code is unchanged. The debugger build keeps the old loop.
+- **JIT method entries are aligned on AMD64** (`jit_amd_lp64.h`): code placement no longer swings benchmark times by up to 24% from one build to the next; the padding is never executed.
+- **Common-subexpression elimination now fires** (`optimization.cpp`): a repeated `a + b` over locals reuses the first result while neither operand nor the result variable is written (it found nothing before, because the store erased its own entry). Covered by `cse_local_exprs` including a branch-join case.
 
 ### Changed
 
 - **The VM trap table is the single source of truth** (`core/shared/trap_table.h`): the `Traps` enum, the scanner's trap keywords, the parser's trap cases, the loader's id range and the checkers all read it. `docs/ADDING_AN_INTRINSIC.md` describes the one-entry procedure.
 - **Regression tests exit non-zero on failure**, so a failing test can no longer pass by printing `FAIL` (`dc69cfd742`).
+- **Built as C++23** (`-std=c++23` in every makefile and Visual Studio project, the Tech Stack note in the README).
+- **Trailing whitespace is gone from the first-party C++ sources** (75 files, whitespace only; vendored code is untouched).
+- **The release notes and the README name the platforms plainly**: macOS is arm64 "M1 and later" (the old text said M1/M2/M3, though the build is not tied to a chip and was proven on an M4), Linux ARM64 is Raspberry Pi 4 or later.
 
 ### Fixed
 
 - **`TF_IDF` reads a String's `@pos` characters, not `@max`** in the native counter, so a buffer longer than its text no longer leaks past the text. N-gram sizes above 1000 stay in Objeck instead of being clamped to 1000 by the native counter, which reported success on a fit it should have refused.
 - **A throwing CNN pool worker no longer terminates the process**: the first exception is captured and rethrown on the calling thread. A batch index outside the dataset is refused before it narrows to `int` on the GPU path, and a failed dataset load frees its dataset.
 - **Coverity (12.0 scan)**: moves instead of copies in `LogRegFit` and the text fit, and the dataset-load failure value is returned as a constant. The Eigen and GCC-header findings were reviewed and dismissed as false positives.
+- **A deeply nested formatted interpolation says why it was refused** (`'{$((((...1)))):8}'`): the wrapper parse dropped its reason, so the error read "Invalid format expression" instead of "Nesting is too deep" (#1989).
+- **Coverity**: the three `INTEGER_OVERFLOW` reports in the debug adapter's variable expansion (the child index is an `int` clamped to 256), and the earlier 12.0 batch (#1990).
 
 ## [v2026.11.4] - 2026-11-30
 
