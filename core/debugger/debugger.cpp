@@ -95,7 +95,7 @@ static int objeck_main(int argc, const char* argv[])
   usage += L" (ARMv7 Linux)";
 #else
   usage += L" (x86 Linux)";
-#endif 
+#endif
 
   usage += L"\nWeb: https://www.objeck.org";
 
@@ -951,7 +951,7 @@ void Runtime::Debugger::OnRuntimeError(StackFrame** call_stack, long call_stack_
 }
 
 
-void Runtime::Debugger::ProcessSrc(Load* load) 
+void Runtime::Debugger::ProcessSrc(Load* load)
 {
   if(interpreter) {
     std::wcout << L"unable to modify source path while program is running." << std::endl;
@@ -1524,7 +1524,7 @@ void Runtime::Debugger::ProcessPrint(Print* print) {
         case OBJ_ARY_PARM:
           if(reference->GetIndices()) {
             StackClass* klass = MemoryManager::GetClass((size_t*)reference->GetIntValue());
-            if(klass) {        
+            if(klass) {
               size_t* instance = (size_t*)reference->GetIntValue();
               if(instance) {
                 if(klass->GetName() == L"System.String") {
@@ -2045,7 +2045,7 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
         found = ref_klass->GetInstanceDeclaration(reference->GetVariableName(), dclr_value);
       }
       else {
-        found = ref_klass->GetClassDeclaration(reference->GetVariableName(), dclr_value);  
+        found = ref_klass->GetClassDeclaration(reference->GetVariableName(), dclr_value);
       }
 
       // set reference
@@ -4103,7 +4103,7 @@ Command* Runtime::Debugger::ProcessCommand(const std::wstring &line) {
             }
           }
         }
-        
+
 
       }
       else {
@@ -4339,7 +4339,7 @@ void Runtime::Debugger::ClearProgram(bool clear_loader) {
     delete loader;
     loader = nullptr;
   }
-  
+
   if(interpreter) {
     // Deregister before deleting. obr builds one interpreter and keeps it to
     // process exit; obd builds a fresh one per run, so leaving the old pointer

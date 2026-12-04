@@ -6,7 +6,7 @@
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are met:
- * 
+ *
  * - Redistributions of source code must retain the above copyright
  * notice, this list of conditions and the following disclaimer.
  * - Redistributions in binary form must reproduce the above copyright
@@ -138,7 +138,7 @@ void StackInterpreter::Initialize(StackProgram* p, size_t m)
   // on POSIX, Winsock started on Windows), whichever host started it: obr,
   // obd, obi or an embedding program. See IPSocket::Startup.
   IPSocket::Startup();
-    
+
 #ifdef _WIN32
   InitializeCriticalSection(&intpr_threads_cs);
 #endif
@@ -160,7 +160,7 @@ void StackInterpreter::Initialize(StackProgram* p, size_t m)
 }
 
 /********************************
- * Main VM execution loop. Method 
+ * Main VM execution loop. Method
  * also used for C API callbacks.
  ********************************/
 void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, StackMethod* method, size_t* instance, bool jit_called)
@@ -184,7 +184,7 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     std::atomic_thread_fence(std::memory_order_release);
     (*call_stack_pos) = 0;
   }
-  
+
 #ifdef _DEBUG
   std::wcout << L"creating frame=" << (*stack_frame) << std::endl;
 #endif
@@ -275,9 +275,9 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
 #endif
 
 #ifdef _DEBUG
-  std::wcout << L"\n---------- Executing Interpreted Code: id=" 
+  std::wcout << L"\n---------- Executing Interpreted Code: id="
         << (((*stack_frame)->method->GetClass()) ? (*stack_frame)->method->GetClass()->GetId() : -1) << L","
-        << (*stack_frame)->method->GetId() << L"; method_name='" << (*stack_frame)->method->GetName() 
+        << (*stack_frame)->method->GetId() << L"; method_name='" << (*stack_frame)->method->GetName()
         << L"' ---------\n" << std::endl;
 #endif
 
@@ -832,7 +832,7 @@ void StackInterpreter::Str2Float(size_t* &op_stack, size_t* &stack_pos)
 #ifdef _DEBUG
   std::wcout << L"stack oper: S2F; call_pos=" << (*call_stack_pos) << std::endl;
 #endif
-  
+
   size_t* str_ptr = (size_t*)PopInt(op_stack, stack_pos);
   if(str_ptr) {
     const wchar_t* str = (wchar_t*)(str_ptr + 3);
@@ -860,7 +860,7 @@ void StackInterpreter::Int2Str(size_t* &op_stack, size_t* &stack_pos)
     wchar_t* str = (wchar_t*)(str_ptr + 3);
     const size_t base = PopInt(op_stack, stack_pos);
     const INT64_VALUE value = (INT64_VALUE)PopInt(op_stack, stack_pos);
-    
+
     std::wstring conv;
     std::wstringstream formatter;
 
@@ -915,7 +915,7 @@ void StackInterpreter::Float2Str(size_t* &op_stack, size_t* &stack_pos)
   if(str_ptr) {
     wchar_t* str = (wchar_t*)(str_ptr + 3);
     const FLOAT_VALUE value = PopFloat(op_stack, stack_pos);
-		
+
     std::wstringstream formatter;
     std::wstring conv;
 
@@ -936,7 +936,7 @@ void StackInterpreter::Float2Str(size_t* &op_stack, size_t* &stack_pos)
         formatter << std::hexfloat;
       }
       formatter << std::setprecision(precision);
-      
+
       formatter << value;
       conv = formatter.str();
     }
@@ -1020,7 +1020,7 @@ void StackInterpreter::LoadClsInstIntVar(StackInstr* instr, size_t* &op_stack, s
 {
 #ifdef _DEBUG
   std::wcout << L"stack oper: LOAD_CLS_INST_INT_VAR; index=" << instr->GetOperand() << std::endl;
-#endif      
+#endif
   size_t* cls_inst_mem = (size_t*)op_stack[(*stack_pos) - 1];
   if(!cls_inst_mem) {
     if(TryErrorRecovery(stack_pos, RECOVERED_NIL_DEREFERENCE, L"Attempting to dereference a 'Nil' memory instance")) {
@@ -1318,7 +1318,7 @@ void StackInterpreter::EqlInt(size_t* &op_stack, size_t* &stack_pos)
   op_stack[sp - 2] = left == right;
   *stack_pos = sp - 1;
 }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               
+
 void StackInterpreter::NeqlInt(size_t* &op_stack, size_t* &stack_pos)
 {
 #ifdef _DEBUG
@@ -1917,7 +1917,7 @@ void StackInterpreter::CriticalStart(size_t* &op_stack, size_t* &stack_pos)
     return;
 #else
     VmExit(1);
-#endif        
+#endif
   }
   ThreadMutexLock(instance);
 }
@@ -1957,7 +1957,7 @@ void StackInterpreter::ProcessLoadFunctionVar(StackInstr* instr, size_t* &op_sta
     size_t* mem = (*stack_frame)->mem;
     PushInt(mem[instr->GetOperand() + 2], op_stack, stack_pos);
     PushInt(mem[instr->GetOperand() + 1], op_stack, stack_pos);
-  } 
+  }
   else {
     size_t* cls_inst_mem = (size_t*)PopInt(op_stack, stack_pos);
     if(!cls_inst_mem) {
@@ -2025,7 +2025,7 @@ void StackInterpreter::ProcessStoreFunctionVar(StackInstr* instr, size_t* &op_st
     size_t* mem = (*stack_frame)->mem;
     mem[instr->GetOperand() + 1] = PopInt(op_stack, stack_pos);
     mem[instr->GetOperand() + 2] = PopInt(op_stack, stack_pos);
-  } 
+  }
   else {
     size_t* cls_inst_mem = (size_t*)PopInt(op_stack, stack_pos);
     if(!cls_inst_mem) {
@@ -2064,7 +2064,7 @@ void StackInterpreter::ProcessStoreFloat(StackInstr* instr, size_t* &op_stack, s
     const FLOAT_VALUE value = PopFloat(op_stack, stack_pos);
     size_t* mem = (*stack_frame)->mem;
     *((FLOAT_VALUE*)(&mem[instr->GetOperand() + 1])) = value;
-  } 
+  }
   else {
     size_t* cls_inst_mem = (size_t*)PopInt(op_stack, stack_pos);
     if(!cls_inst_mem) {
@@ -2283,7 +2283,7 @@ void StackInterpreter::ProcessNewCharArray(StackInstr* instr, size_t* &op_stack,
 }
 
 /********************************
- * Processes a return instruction, 
+ * Processes a return instruction,
  * this modifies the call std::stack.
  ********************************/
 void StackInterpreter::ProcessReturn(StackInstr* &instrs, long &ip)
@@ -2296,15 +2296,15 @@ void StackInterpreter::ProcessReturn(StackInstr* &instrs, long &ip)
 #ifdef _DEBUG
   std::wcout << L"removing frame=" << (*stack_frame) << std::endl;
 #endif
-  
+
   ReleaseStackFrame(*stack_frame);
-  
+
   // restore previous frame
   if(!StackEmpty()) {
     (*stack_frame) = PopFrame();
     instrs = (*stack_frame)->method->GetInstructions();
     ip = (*stack_frame)->ip;
-  } 
+  }
   else {
     (*stack_frame) = nullptr;
     halt = true;
@@ -2387,7 +2387,7 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
   }
 #endif
 #endif
-  
+
   // assign thread ID
   if(!instance) {
     std::wcerr << L">>> Internal error: Unable to create runtime thread! <<<" << std::endl;
@@ -2611,7 +2611,7 @@ void* StackInterpreter::AsyncMethodCall(void* arg)
 #ifdef _DEBUG
   std::wcout << L"# final std::stack: pos=" << (*thread_stack_pos) << L", thread=" << pthread_self() << L" #" << std::endl;
 #endif
-  
+
   // clean up — ORDER MATTERS. Remove this thread's GC roots (its monitor, via
   // ~StackInterpreter -> RemovePdaMethodRoot) BEFORE freeing the op/stack memory
   // those roots point to. RemovePdaMethodRoot takes pda_monitor_lock, which the
@@ -3209,7 +3209,7 @@ void StackInterpreter::ProcessInterpretedMethodCall(StackMethod* called, size_t*
 #ifdef _DEBUG
   std::wcout << L"=== MTHD_CALL: id=" << called->GetClass()->GetId() << L","
         << called->GetId() << L"; name='" << called->GetName() << L"' ===" << std::endl;
-#endif  
+#endif
   (*stack_frame) = GetStackFrame(called, instance);
   instrs = (*stack_frame)->method->GetInstructions();
   ip = 0;
@@ -3275,7 +3275,7 @@ void StackInterpreter::ProcessStoreIntArrayElement(StackInstr* instr, size_t* &o
     VmExit(1);
 #endif
   }
-  
+
   const INT64_VALUE size = (long)array[0];
   array += 2;
   const INT64_VALUE index = ArrayIndex(instr, array, size, op_stack, stack_pos);
@@ -3569,7 +3569,7 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
     VmExit(1);
 #endif
   }
-  
+
   std::wstring path_str;
   const std::wstring pre_path = GetLibraryPath();
 #ifdef _OBJECK_NATIVE_LIB_PATH
@@ -3598,7 +3598,7 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
   size_t* array = (size_t*)str_obj[0];
   const std::wstring post_path_str((wchar_t*)(array + 3));
   path_str += post_path_str;
-  
+
   std::string dll_string = UnicodeToBytes(path_str);
   if(dll_string.size() == 0) {
     std::wcerr << L">>> Name of runtime shared library was not specified! <<<" << std::endl;
@@ -3610,12 +3610,12 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
   }
 
 #ifdef _WIN32
-  dll_string += ".dll";  
+  dll_string += ".dll";
 #elif _OSX
   dll_string += ".dylib";
 #else
   dll_string += ".so";
-#endif 
+#endif
 
   // load shared library
 #ifdef _WIN32

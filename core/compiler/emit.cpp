@@ -38,7 +38,7 @@ std::wstring backend::ReplaceSubstring(std::wstring s, const std::wstring &f, co
   if(index != std::string::npos) {
     s.replace(index, f.size(), r);
   }
-  
+
   return s;
 }
 
@@ -64,8 +64,8 @@ void FileEmitter::Emit()
 #ifdef _DEBUG
   show_asm = true;
 #endif
- 
-#ifndef _SYSTEM 
+
+#ifndef _SYSTEM
   if(show_asm) {
     GetLogger() << L"\n--------- Emitting Target Code ---------" << std::endl;
     program->Debug();
@@ -84,13 +84,13 @@ void FileEmitter::Emit()
       throw CompilerFatal(L"Error: Executables must end in '.obe'");
     }
   }
-  
+
   OutputStream out_stream(file_name);
   program->Write(emit_lib, is_debug, out_stream, false);
   // a library at the best level, an executable at the default one (OutputStream::WriteFile)
   if(out_stream.WriteFile(emit_lib ? Z_BEST_COMPRESSION : Z_DEFAULT_COMPRESSION)) {
     std::wcout << L"Wrote target file: '" << file_name << L"'";
-    
+
     if(show_asm) {
       std::wcout << L" with assembly output";
     }
@@ -152,7 +152,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
       WriteDouble(holder->value[j], out_stream);
     }
   }
-  
+
   // write boolean strings
   WriteInt((int)bool_strings.size(), out_stream);
   for(size_t i = 0; i < bool_strings.size(); ++i) {
@@ -182,7 +182,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
       WriteInt64(holder->value[j], out_stream);
     }
   }
-  
+
   // write char strings
   WriteInt((int)char_strings.size(), out_stream);
   for(size_t i = 0; i < char_strings.size(); ++i) {
@@ -208,7 +208,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
     WriteInt(class_id, out_stream);
     WriteInt(method_id, out_stream);
   }
-  
+
   // program enums
   if(emit_lib) {
     WriteInt((int)enums.size(), out_stream);
@@ -216,7 +216,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
       enums[i]->Write(out_stream);
     }
   }
-  
+
   // program classes
   WriteInt((int)classes.size(), out_stream);
   for(size_t i = 0; i < classes.size(); ++i) {
@@ -228,7 +228,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
     }
     classes[i]->Write(emit_lib, out_stream);
   }
-  
+
   if(!mute) {
     std::wcout << L"Compiled " << num_src_classes << (num_src_classes > 1 ? L" classes" : L" class");
     if(is_debug) {
@@ -257,7 +257,7 @@ void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
   for(size_t i = 0; i < interface_ids.size(); ++i) {
     WriteInt(interface_ids[i], out_stream);
   }
-  
+
   if(emit_lib) {
     // interface names
     WriteInt((int)interface_names.size(), out_stream);
@@ -273,7 +273,7 @@ void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
       WriteString(generic_classes[i], out_stream);
     }
   }
-  
+
   WriteByte(is_virtual, out_stream);
   WriteByte(is_debug, out_stream);
   if(is_debug) {
@@ -329,17 +329,17 @@ void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
 void IntermediateMethod::Write(bool emit_lib, bool is_debug, OutputStream& out_stream) {
   // write attributes
   WriteInt(id, out_stream);
-  
+
   if(emit_lib) {
     WriteInt(type, out_stream);
   }
-  
+
   WriteByte(is_virtual, out_stream);
   // a library also says what the and/or temporary holds, for the program that
   // inlines the method (LibraryMethod::EncodeAndOr); an executable keeps the plain flag
   WriteByte(emit_lib ? LibraryMethod::EncodeAndOr(has_and_or, and_or_temp_type) : (has_and_or ? 1 : 0), out_stream);
   WriteByte(is_lambda, out_stream);
-  
+
   if(emit_lib) {
     WriteByte(is_native, out_stream);
   }
@@ -349,7 +349,7 @@ void IntermediateMethod::Write(bool emit_lib, bool is_debug, OutputStream& out_s
   // name's shape (Loader::SelectMcpEntry), and refuses any other value.
   WriteByte(is_function ? 1 : 0, out_stream);
   WriteByte(is_mcp_entry ? 1 : 0, out_stream);
-  
+
   WriteString(name, out_stream);
   WriteString(rtrn_name, out_stream);
 
@@ -568,7 +568,7 @@ void IntermediateInstruction::Debug(size_t i) {
   case DYN_MTHD_CALL: {
     const long cls_id = (operand >> (16 * (1))) & 0xFFFF;
     const long mthd_id = (operand >> (16 * (0))) & 0xFFFF;
-     
+
     GetLogger() << L"  " << std::left << std::setw(6) << i << L"DYN_MTHD_CALL: cls_id=" << cls_id << L", mthd_id=" << mthd_id;
     switch(operand2) {
     case NIL_TYPE:
@@ -1089,7 +1089,7 @@ void IntermediateInstruction::Debug(size_t i) {
     GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_INST_CAST: to='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << std::endl;
   }
     break;
-    
+
   case OBJ_TYPE_OF: {
     IntermediateClass* klass = IntermediateProgram::Instance()->GetClass(static_cast<int>(operand));
     GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_TYPE_OF: check='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << std::endl;

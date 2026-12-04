@@ -1,5 +1,5 @@
 /***************************************************************************
- * Native executable launcher 
+ * Native executable launcher
  *
  * Copyright (c) 2023, Randy Hollines
  * All rights reserved.
@@ -271,7 +271,7 @@ void FreeEnviromentVariables(char** env_ptrs)
   env_ptrs = nullptr;
 }
 
-const string BuildObjeckLibVariable(const string& working_dir) 
+const string BuildObjeckLibVariable(const string& working_dir)
 {
   return "OBJECK_LIB_PATH=" + working_dir + "/runtime/lib";
 }
@@ -291,12 +291,12 @@ const string BuildPathVariable(const string& working_dir) {
   return "";
 }
 
-const string GetExecutablePath(const string working_dir) 
+const string GetExecutablePath(const string working_dir)
 {
   return working_dir + "/runtime/bin/obr";
 }
 
-char** BuildArguments(const string& spawn_str, int argc, char* argv[]) 
+char** BuildArguments(const string& spawn_str, int argc, char* argv[])
 {
   if(argc < 1) {
     return nullptr;
@@ -318,7 +318,7 @@ char** BuildArguments(const string& spawn_str, int argc, char* argv[])
   return spawn_args;
 }
 
-const string GetWorkingDirectory() 
+const string GetWorkingDirectory()
 {
   // Resolve the directory containing this executable (mirrors the Windows
   // GetModuleFileName branch). The old getcwd() approach depended on how the
@@ -355,7 +355,7 @@ const string GetWorkingDirectory()
   return "";
 }
 
-int Spawn(const char* spawn_path, char** spawn_args, char** spawn_env) 
+int Spawn(const char* spawn_path, char** spawn_args, char** spawn_env)
 {
   const int result = execve(spawn_path, spawn_args, spawn_env);
 

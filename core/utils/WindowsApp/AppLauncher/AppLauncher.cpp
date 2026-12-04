@@ -17,7 +17,7 @@ using namespace Gdiplus;
 
 #define MAX_LOADSTRING 256
 #define CMD_BUTTON 201
-#define API_BUTTON 202 
+#define API_BUTTON 202
 #define EXAMPLE_BUTTON 203
 #define README_BUTTON 204
 #define EDITOR_BUTTON 205

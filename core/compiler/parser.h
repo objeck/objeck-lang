@@ -61,7 +61,7 @@ public:
     line_num = c.line_num;
     line_pos = c.line_pos;
   }
-  
+
   IdentifierContext(const std::wstring i, int l, int p) {
     ident = i;
     line_num = l;
@@ -299,7 +299,7 @@ class Parser {
       syntax_quiet = false;
     }
   }
-  // returns true of scanner token matches 
+  // returns true of scanner token matches
   // expected token, false otherwise
   inline bool Match(ScannerTokenType type, int index = 0) {
     return scanner->GetToken(index)->GetType() == type;

@@ -99,18 +99,18 @@ SelectNode* SelectArrayTree::Divide(int start, int end)
     if(size % 2 == 0) {
       SelectNode* left = Divide(start, middle - 1);
       SelectNode* right = Divide(middle, end);
-      node = new SelectNode(++emitter->conditional_label, 
+      node = new SelectNode(++emitter->conditional_label,
                             values[middle], left, right);
     }
     else {
       SelectNode* left = Divide(start, middle - 1);
       SelectNode* right = Divide(middle + 1, end);
-      node = new SelectNode(++emitter->conditional_label, values[middle], 
+      node = new SelectNode(++emitter->conditional_label, values[middle],
                             values[middle], left, right);
     }
 
     return node;
-  }  
+  }
 }
 
 /****************************
@@ -119,7 +119,7 @@ SelectNode* SelectArrayTree::Divide(int start, int end)
 void SelectArrayTree::Emit()
 {
   emitter->cur_line_num = select->GetLineNumber();
-      
+
   emitter->EmitExpression(select->GetAssignment()->GetExpression());
   // the selector, an Int, Char or enum, waits in the and/or temporary
   // the subject's 'i++' runs before the dispatch, on the way to every arm; and
@@ -172,7 +172,7 @@ void SelectArrayTree::Emit(SelectNode* node, int end_label)
   if(node != nullptr) {
     SelectNode* left = node->GetLeft();
     SelectNode* right = node->GetRight();
-    
+
     emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(emitter->cur_line_num, LBL, (long)node->GetId()));
     if(node->GetOperation() == CASE_LESS) {
       const INT64_VALUE value = node->GetValue();
@@ -180,7 +180,7 @@ void SelectArrayTree::Emit(SelectNode* node, int end_label)
       emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(emitter->cur_line_num, value));
       emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(emitter->cur_line_num, LOAD_INT_VAR, 0, LOCL));
       emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(emitter->cur_line_num, LES_INT));
-    } 
+    }
     else if(node->GetOperation() == CASE_EQUAL) {
       const INT64_VALUE value = node->GetValue();
       // evaluate equal to
@@ -192,11 +192,11 @@ void SelectArrayTree::Emit(SelectNode* node, int end_label)
       // false
       if(select->GetOther()) {
         emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(emitter->cur_line_num, JMP, other_label, -1));
-      } 
+      }
       else {
         emitter->imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(emitter->cur_line_num, JMP, end_label, -1));
       }
-    } 
+    }
     else {
       // evaluate equal to
       const INT64_VALUE value = node->GetValue();
@@ -229,11 +229,11 @@ void IntermediateEmitter::Translate()
 {
   parsed_program->GetLinker()->ResloveExternalClasses();
   int class_id = 0;
-  
+
 #ifndef _SYSTEM
   std::vector<LibraryClass*> lib_classes = parsed_program->GetLinker()->GetAllClasses();
   for(size_t i = 0; i < lib_classes.size(); ++i) {
-    LibraryClass* lib_class = lib_classes[i];    
+    LibraryClass* lib_class = lib_classes[i];
     // find "System.String"
     if(string_cls_id < 0 && lib_class->GetName() == L"System.String") {
       string_cls = lib_class;
@@ -242,7 +242,7 @@ void IntermediateEmitter::Translate()
     // assign class ids
     if(is_lib || lib_class->GetCalled()) {
       lib_class->SetId(class_id++);
-    }    
+    }
   }
 
   // resolve referenced interfaces: against the program's uses and the class's own bundle,
@@ -265,7 +265,7 @@ void IntermediateEmitter::Translate()
     }
   }
 #endif
-  
+
   // process bundles
   std::vector<ParsedBundle*> bundles = parsed_program->GetBundles();
   for(size_t i = 0; i < bundles.size(); ++i) {
@@ -274,20 +274,20 @@ void IntermediateEmitter::Translate()
       classes[j]->SetId(class_id++);
     }
   }
-  
+
   // emit strings
   EmitStrings();
   // emit libraries
   EmitLibraries(parsed_program->GetLinker());
   // emit program
   EmitBundles();
-  
+
   imm_program->SetStringClassId(static_cast<int>(string_cls_id));
 
   Class* start_class = parsed_program->GetStartClass();
   Method* start_method = parsed_program->GetStartMethod();
   imm_program->SetStartIds((start_class ? start_class->GetId() : -1), (start_method ? start_method->GetId() : -1));
-  
+
 #ifdef _DEBUG
   assert(break_labels.empty());
 #endif
@@ -327,11 +327,11 @@ void IntermediateEmitter::EmitStrings()
   std::vector<BoolStringHolder*> bool_string_values = parsed_program->GetBoolStrings();
   std::vector<ByteStringHolder*> byte_string_values = parsed_program->GetByteStrings();
   std::vector<FloatStringHolder*> float_string_values = parsed_program->GetFloatStrings();
-  
+
   Linker* linker = parsed_program->GetLinker();
   if(linker && !is_lib) {
     std::vector<Library*> libraries = linker->GetAllUsedLibraries();
-    
+
     // create master list of library strings
     std::vector<std::wstring> lib_char_string_values;
     std::vector<IntStringHolder*> lib_int_string_values;
@@ -441,7 +441,7 @@ void IntermediateEmitter::EmitStrings()
         bool_string_values.push_back(lib_bool_string_values[i]);
       }
     }
-    
+
     // byte string processing
     for(size_t i = 0; i < lib_byte_string_values.size(); ++i) {
       // check for duplicates
@@ -456,7 +456,7 @@ void IntermediateEmitter::EmitStrings()
         byte_string_values.push_back(lib_byte_string_values[i]);
       }
     }
-    
+
     // char string processing
     for(size_t i = 0; i < lib_char_string_values.size(); ++i) {
       // check for duplicates
@@ -501,7 +501,7 @@ void IntermediateEmitter::EmitStrings()
         float_string_values.push_back(lib_float_string_values[i]);
       }
     }
-    
+
     // update indices
     for(size_t i = 0; i < libraries.size(); ++i) {
       Library* library = libraries[i];
@@ -614,7 +614,7 @@ void IntermediateEmitter::EmitBundles()
 IntermediateEnum* IntermediateEmitter::EmitEnum(Enum* eenum)
 {
   cur_line_num = eenum->GetLineNumber();
-  
+
   IntermediateEnum* imm_eenum = new IntermediateEnum(eenum->GetName(), eenum->GetOffset(), eenum->IsConsts());
   std::map<const std::wstring, EnumItem*>items =  eenum->GetItems();
   // copy items
@@ -633,12 +633,12 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
 {
   cur_line_num = klass->GetLineNumber();
   imm_klass = nullptr;
-  
+
   current_class = klass;
   current_table = current_class->GetSymbolTable();
   current_method = nullptr;
   current_statement = nullptr;
-  
+
   // entries
 #ifdef _DEBUG
   GetLogger() << L"---------- Intermediate ---------" << std::endl;
@@ -646,13 +646,13 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
 #endif
   IntermediateDeclarations* cls_entries = new IntermediateDeclarations;
   int cls_space = CalculateEntrySpace(cls_entries, true);
-  
+
 #ifdef _DEBUG
   GetLogger() << L"Class variables (instance): name=" << klass->GetName() << std::endl;
 #endif
   IntermediateDeclarations* inst_entries = new IntermediateDeclarations;
   int inst_space = CalculateEntrySpace(inst_entries, false);
-  
+
   // set parent id
   std::wstring parent_name;
   int pid = -1;
@@ -660,7 +660,7 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
   if(parent) {
     pid = parent->GetId();
     parent_name = parent->GetName();
-  } 
+  }
   else {
     LibraryClass* lib_parent = current_class->GetLibraryParent();
     if(lib_parent) {
@@ -700,13 +700,13 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
   else {
     short_file_name = file_name.substr(offset + 1);
   }
-  
+
   imm_klass = new IntermediateClass(current_class->GetId(), current_class->GetName(),  pid, parent_name, interface_ids, interface_names,
-                                    current_class->IsInterface(), current_class->IsPublic(), current_class->GetGenericStrings(),  current_class->IsVirtual(), 
+                                    current_class->IsInterface(), current_class->IsPublic(), current_class->GetGenericStrings(),  current_class->IsVirtual(),
                                     cls_space, inst_space, cls_entries, inst_entries, short_file_name, is_debug);
   // block
   NewBlock();
-  
+
   // declarations
   std::vector<Statement*> statements = klass->GetStatements();
   for(size_t i = 0; i < statements.size(); ++i) {
@@ -730,7 +730,7 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
 IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 {
   cur_line_num = method->GetLineNumber();
-  
+
   current_method = method;
   current_table = current_method->GetSymbolTable();
   active_criticals.clear();
@@ -745,8 +745,8 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 #endif
   int space = CalculateEntrySpace(entries, false);
   if(space > LOCAL_SIZE) {
-    const std::wstring error_msg =  current_method->GetFileName() + L':' + 
-      ToString(current_method->GetLineNumber()) + L": Local space has been exceeded by " + 
+    const std::wstring error_msg =  current_method->GetFileName() + L':' +
+      ToString(current_method->GetLineNumber()) + L": Local space has been exceeded by " +
       ToString(space - LOCAL_SIZE) + L" bytes.";
     throw CompilerFatal(error_msg);
   }
@@ -761,9 +761,9 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
       num_params++;
     }
   }
-  imm_method = new IntermediateMethod(method->GetId(), method->GetEncodedName(), method->IsVirtual(), 
-                                      method->HasAndOr(), method->IsLambda(), method->GetEncodedReturn(),  
-                                      method->GetMethodType(), method->IsNative(), method->IsStatic(), 
+  imm_method = new IntermediateMethod(method->GetId(), method->GetEncodedName(), method->IsVirtual(),
+                                      method->HasAndOr(), method->IsLambda(), method->GetEncodedReturn(),
+                                      method->GetMethodType(), method->IsNative(), method->IsStatic(),
                                       space, num_params, entries, imm_klass);
   imm_method->SetMcpEntry(method->IsMcpEntry());
 
@@ -810,12 +810,12 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
         case frontend::FLOAT_TYPE:
           if(entry->GetType()->GetDimension() > 0) {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, STOR_INT_VAR, entry->GetId(), LOCL));
-          } 
+          }
           else {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, STOR_FLOAT_VAR, entry->GetId(), LOCL));
           }
           break;
-    
+
         case frontend::FUNC_TYPE:
           imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, STOR_FUNC_VAR, entry->GetId(), LOCL));
           break;
@@ -953,7 +953,7 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(cur_line_num, RTRN));
     }
   }
-  
+
   ClassifyAndOrTemp();
 
   current_method = nullptr;
@@ -1464,7 +1464,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
   cur_line_num = statement->GetLineNumber();
 
   current_statement = statement;
-  
+
   switch(statement->GetStatementType()) {
   case DECLARATION_STMT: {
     Declaration* declaration = static_cast<Declaration*>(statement);
@@ -1486,13 +1486,13 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
     }
   }
     break;
-    
+
   case METHOD_CALL_STMT:
     EmitMethodCallStatement(static_cast<MethodCall*>(statement));
     break;
 
   case ADD_ASSIGN_STMT:
-    if(static_cast<OperationAssignment*>(statement)->IsStringConcat()) {  
+    if(static_cast<OperationAssignment*>(statement)->IsStringConcat()) {
       EmitStringConcat(static_cast<OperationAssignment*>(statement));
       new_char_str_count = 0;
     }
@@ -1500,7 +1500,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
       EmitAssignment(static_cast<Assignment*>(statement));
     }
     break;
-    
+
   case ASSIGN_STMT: {
     Assignment* assignment = static_cast<Assignment*>(statement);
     if(assignment->GetChild()) {
@@ -1527,11 +1527,11 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
   case DIV_ASSIGN_STMT:
     EmitAssignment(static_cast<Assignment*>(statement));
     break;
-    
+
   case SIMPLE_STMT:
     EmitSimpleStatement(static_cast<SimpleStatement*>(statement));
     break;
-    
+
   case RETURN_STMT: {
     Expression* expression = static_cast<Return*>(statement)->GetExpression();
     if(expression) {
@@ -1566,7 +1566,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
     new_char_str_count = 0;
   }
     break;
-    
+
   case IF_STMT:
     EmitIf(static_cast<If*>(statement));
     break;
@@ -1578,7 +1578,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
   case DO_WHILE_STMT:
     EmitDoWhile(static_cast<DoWhile*>(statement));
     break;
-    
+
   case WHILE_STMT:
     EmitWhile(static_cast<While*>(statement));
     break;
@@ -1612,7 +1612,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
   case USING_STMT:
     EmitUsing(static_cast<Using*>(statement));
     break;
-    
+
   case SYSTEM_STMT:
     EmitSystemDirective(static_cast<SystemStatement*>(statement));
     break;
@@ -1620,11 +1620,11 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
   case LEAVING_STMT:
   case EMPTY_STMT:
     break;
-    
+
   default:
     throw CompilerFatal(L"internal error");
   }
-  
+
   // Every postfix update the statement queued runs here. One was emitted per
   // statement: with two in a statement ('k := i++ + j++;') the second stayed
   // queued and ran after the NEXT statement, so that statement still read the
@@ -1635,7 +1635,7 @@ void IntermediateEmitter::EmitStatement(Statement* statement)
 }
 
 /****************************
- * Translates a nested method 
+ * Translates a nested method
  * call
  ****************************/
 // What the last call of a '?->' chain leaves as the chain's value:
@@ -1874,21 +1874,21 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
     SymbolEntry* entry = method_call->GetFunctionalEntry();
     if(entry->IsLocal()) {
       mem_context = LOCL;
-    } 
+    }
     else if(entry->IsStatic()) {
       mem_context = CLS;
-    } 
+    }
     else {
       mem_context = INST;
     }
-    
+
     // emit the correct self variable
     if(mem_context == INST) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(static_cast<Statement*>(method_call), cur_line_num, LOAD_INST_MEM));
-    } 
+    }
     else if(mem_context == CLS) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(static_cast<Statement*>(method_call), cur_line_num, LOAD_CLS_MEM));
-    }      
+    }
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(static_cast<Statement*>(method_call), cur_line_num, LOAD_FUNC_VAR, entry->GetId(), mem_context));
 
     // Determine the func-ref's ACTUAL return type for the DYN_MTHD_CALL operand2.
@@ -1959,7 +1959,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       // subscript on the call result: GetItems()[0]
       EmitCallIndices(method_call);
       EmitCast(method_call);
-      
+
       // pop return value if not used
       if(!method_call->GetMethodCall()) {
         switch(method_call->GetRougeReturn()) {
@@ -1984,7 +1984,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
         if(method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -1992,15 +1992,15 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
-      } 
+      }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
         if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -2008,16 +2008,16 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
-      } 
+      }
       else {
         is_nested = FunctionValueReturnsObject(method_call);
       }
       method_call = method_call->GetMethodCall();
-    } 
+    }
   }
   else if(ChainHasTryIntrinsic(method_call)) {
     // `t?->Show();` as a statement. This path emitted each link as a plain
@@ -2075,7 +2075,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       // subscript on the call result: GetItems()[0]
       EmitCallIndices(method_call);
       EmitCast(method_call);
-      
+
       // pop return value if not used
       if(!method_call->GetMethodCall()) {
         switch(method_call->GetRougeReturn()) {
@@ -2101,7 +2101,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
         if(method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -2109,7 +2109,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
@@ -2117,7 +2117,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
         if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -2125,23 +2125,23 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
-      } 
+      }
       else {
         is_nested = FunctionValueReturnsObject(method_call);
       }
-      
+
       // class cast
       if(CastsCallResult(method_call)) {
         EmitClassCast(method_call);
       }
-      
+
       // update
       method_call = method_call->GetMethodCall();
-    } 
+    }
     while(method_call);
   }
 }
@@ -2154,10 +2154,10 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
 void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
 {
   cur_line_num = statement->GetLineNumber();
-  
+
   switch(statement->GetId()) {
-    
-    
+
+
     //----------- copy instructions -----------
   case CPY_BYTE_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
@@ -2176,7 +2176,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 4, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CPY_CHAR_ARY));
     break;
-    
+
   case CPY_INT_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 1, LOCL));
@@ -2185,7 +2185,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 4, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CPY_INT_ARY));
     break;
-    
+
   case CPY_FLOAT_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 1, LOCL));
@@ -2214,7 +2214,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, ZERO_FLOAT_ARY));
     break;
-    
+
     //----------- math instructions -----------
   case instructions::S2I:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
@@ -2222,7 +2222,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, INST));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, S2I));
     break;
-    
+
   case instructions::S2F:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INST_MEM));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, INST));
@@ -2235,7 +2235,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 2, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, I2S));
     break;
-    
+
   case instructions::F2S:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 1, LOCL));
@@ -2248,17 +2248,17 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, instructions::INST_STABLE_ID));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 2L));
     break;
-    
+
   case instructions::LOAD_ARY_SIZE:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_ARY_SIZE));
     break;
-    
+
   case instructions::FLOR_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, FLOR_FLOAT));
     break;
-    
+
   case instructions::CEIL_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CEIL_FLOAT));
@@ -2307,27 +2307,27 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, SIN_FLOAT));
     break;
-    
+
   case instructions::COS_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, COS_FLOAT));
     break;
-    
+
   case instructions::TAN_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TAN_FLOAT));
     break;
-    
+
   case instructions::ASIN_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, ASIN_FLOAT));
     break;
-    
+
   case instructions::ACOS_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, ACOS_FLOAT));
     break;
-    
+
   case instructions::ATAN_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, ATAN_FLOAT));
@@ -2342,7 +2342,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CBRT_FLOAT));
     break;
-    
+
   case instructions::ATAN2_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 1, LOCL));
@@ -2384,7 +2384,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 1, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, MOD_FLOAT));
     break;
-    
+
   case instructions::LOG_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOG_FLOAT));
@@ -2408,17 +2408,17 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
   case instructions::RAND_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, RAND_FLOAT));
     break;
-    
+
   case instructions::POW_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, 1, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, POW_FLOAT));
     break;
-        
+
   case ASYNC_MTHD_CALL:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, ASYNC_MTHD_CALL, -1, 1L, -1L));
     break;
-    
+
   case EXT_LIB_LOAD:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, EXT_LIB_LOAD));
     break;
@@ -2426,66 +2426,66 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
   case EXT_LIB_UNLOAD:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, EXT_LIB_UNLOAD));
     break;
-    
+
   case EXT_LIB_FUNC_CALL:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, EXT_LIB_FUNC_CALL));
     break;
-    
+
   case THREAD_MUTEX:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, THREAD_MUTEX));
     break;
-    
+
   case THREAD_JOIN:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, THREAD_JOIN));
     break;
-    
+
   case THREAD_SLEEP:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, 0, LOCL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, THREAD_SLEEP));
     break;
-    
+
   case CRITICAL_START:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CRITICAL_START));
     break;
-    
+
   case CRITICAL_END:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CRITICAL_END));
     break;
-    
+
     /////////////////////////////////////////
     // -------------- traps -------------- //
     /////////////////////////////////////////
-    
-    
 
-    
 
-    
-    
-    
-    
-    
 
-    
-    
 
-    
-    
-    
 
-    
-    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     // -------------- standard i/o --------------
 
-    
 
-    
+
+
 
     // -------------- standard error i/o --------------
 
-    
 
-    
+
+
     //----------- ip socket methods -----------
   case instructions::SOCK_TCP_HOST_NAME: {
     // copy and create Char[]
@@ -2502,53 +2502,53 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
       string_cls_id = klass->GetId();
     }
 #endif
-    
+
     // create 'System.String' instance
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LIB_NEW_OBJ_INST, L"System.String"));
-    } 
+    }
     else {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, NEW_OBJ_INST, (long)string_cls_id));
     }
     // note: method ID is position dependent
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String", L"System.String:New:c*,"));
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, MTHD_CALL, string_cls_id, 2L, 0L)); 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, MTHD_CALL, string_cls_id, 2L, 0L));
     }
-        
-  }    
+
+  }
     break;
-   
-  
-    
 
-    
 
-  
 
-    
-    
 
-    
 
-    
 
-    
-    //----------- secure ip socket methods -----------  
-      
 
-    
 
-    
-    
 
-    
-    
 
-    
+
+
+
+
+
+
+    //----------- secure ip socket methods -----------
+
+
+
+
+
+
+
+
+
+
+
     //----------- DTLS socket methods -----------
 
     //----------- socket option methods -----------
@@ -2601,85 +2601,85 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 7L));
     break;
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
 
- 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
     //----------- serialization methods -----------
   case SERL_CHAR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_CHAR));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_INT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_INT));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_FLOAT));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_OBJ_INST:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_OBJ_INST));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_BYTE_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_BYTE_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
@@ -2689,17 +2689,17 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_CHAR_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_INT_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_INT_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_OBJ_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_OBJ_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case SERL_FLOAT_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, SERL_FLOAT_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
@@ -2709,7 +2709,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, DESERL_CHAR));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case DESERL_INT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, DESERL_INT));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
@@ -2717,7 +2717,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
 
   case DESERL_FLOAT:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, DESERL_FLOAT));
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));   
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
 
   case DESERL_OBJ_INST:
@@ -2744,7 +2744,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, DESERL_OBJ_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
     break;
-    
+
   case DESERL_FLOAT_ARY:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, DESERL_FLOAT_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 1L));
@@ -2752,29 +2752,29 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
 
     //----------- compression methods -----------
 
- 
 
-    
+
+
     //----------- file methods -----------
 
-    
 
-    
 
-    
-    
+
+
+
+
 
     //----------- file functions -----------
-  
-      
 
-    
 
-    
-    
-    
-    
-    
+
+
+
+
+
+
+
+
 
     //----------- pipe functions -----------
 
@@ -2792,7 +2792,7 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, instructions::RAISE_SIGNAL));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, TRAP, 2L));
     break;
- 
+
   default: {
     // The traps whose emitted code is a plain list of loads, the trap id and a TRAP: the
     // shape is stated in core/shared/trap_table.h (see the column notes there) and written
@@ -3474,7 +3474,7 @@ void IntermediateEmitter::EmitDoWhile(DoWhile* do_while_stmt)
   const long break_label = ++unconditional_label;
   break_labels.push(std::pair<int, int>(break_label, unconditional_continue));
   break_critical_depth.push(active_criticals.size());
-  
+
   // conditional expression
   const long conditional = ++conditional_label;
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(do_while_stmt, cur_line_num, LBL, conditional));
@@ -3486,7 +3486,7 @@ void IntermediateEmitter::EmitDoWhile(DoWhile* do_while_stmt)
   }
 
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(do_while_stmt, cur_line_num, LBL, unconditional_continue));
-  
+
   // conditional: back to the top while it holds
   //
   // A postfix update in the condition ('while(n-- > 0)') runs between the test
@@ -3537,11 +3537,11 @@ void IntermediateEmitter::EmitConditionBranch(Expression* expression, long targe
 void IntermediateEmitter::EmitWhile(While* while_stmt)
 {
   cur_line_num = while_stmt->GetLineNumber();
-  
+
   // conditional expression
   const long unconditional = ++unconditional_label;
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(while_stmt, cur_line_num, LBL, unconditional));
-  
+
   const int break_label = ++conditional_label;
   break_labels.push(std::pair<int, int>(break_label, unconditional));
   break_critical_depth.push(active_criticals.size());
@@ -3554,10 +3554,10 @@ void IntermediateEmitter::EmitWhile(While* while_stmt)
   }
 
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(while_stmt, cur_line_num, JMP, unconditional, -1));
-  
+
   std::pair<int, int> break_continue_label = break_labels.top();
   break_labels.pop();
-  break_critical_depth.pop();  
+  break_critical_depth.pop();
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(while_stmt, cur_line_num, LBL, (long)break_continue_label.first));
 }
 
@@ -3597,7 +3597,7 @@ void IntermediateEmitter::EmitFor(For* for_stmt)
       EmitMethodCallParameters(mthd_call);
       EmitMethodCall(mthd_call, false);
       range_id = for_stmt->GetRangeEntry()->GetId();
-      
+
       if(mthd_call->GetLibraryMethod() && mthd_call->GetLibraryMethod()->GetLibraryClass()) {
         LibraryClass* bar = mthd_call->GetLibraryMethod()->GetLibraryClass();
         const std::wstring range_type_name = bar->GetName();
@@ -3753,7 +3753,7 @@ void IntermediateEmitter::EmitFor(For* for_stmt)
 void IntermediateEmitter::EmitIf(If* if_stmt)
 {
   cur_line_num = static_cast<Statement*>(if_stmt)->GetLineNumber();
-  
+
   long end_label = ++unconditional_label;
   EmitIf(if_stmt, ++conditional_label, static_cast<int>(end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(if_stmt, cur_line_num, LBL, end_label));
@@ -3778,17 +3778,17 @@ void IntermediateEmitter::EmitIf(If* if_stmt, int next_label, int end_label)
     else {
       EmitConditionBranch(if_stmt->GetExpression(), end_label, false);
     }
-    
+
     // statements
     std::vector<Statement*> if_statements = if_stmt->GetIfStatements()->GetStatements();
     for(size_t i = 0; i < if_statements.size(); ++i) {
       EmitStatement(if_statements[i]);
     }
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(if_stmt, cur_line_num, JMP, end_label, -1));
-    
+
     // edge case for empty 'if' statements
     if(if_statements.size() == 0 && !if_stmt->GetNext()) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(if_stmt, cur_line_num, POP_INT)); 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(if_stmt, cur_line_num, POP_INT));
     }
 
     // if-else
@@ -4113,7 +4113,7 @@ void IntermediateEmitter::EmitTry(Try* try_stmt)
 void IntermediateEmitter::EmitExpression(Expression* expression)
 {
   cur_line_num = expression->GetLineNumber();
-  
+
   switch(expression->GetExpressionType()) {
   case LAMBDA_EXPR:
     EmitLambda(static_cast<Lambda*>(expression));
@@ -4126,7 +4126,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
   case STMT_SEQ_EXPR:
     EmitSequence(static_cast<SequenceExpression*>(expression));
     break;
-    
+
   case CHAR_STR_EXPR:
     EmitCharacterString(static_cast<CharacterString*>(expression));
     break;
@@ -4168,11 +4168,11 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
   case STR_CONCAT_EXPR:
     EmitStringConcat(static_cast<StringConcat*>(expression));
     break;
-    
+
   case METHOD_CALL_EXPR:
     EmitMethodCallExpression(static_cast<MethodCall*>(expression));
     break;
-    
+
   case BOOLEAN_LIT_EXPR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, expression, cur_line_num, (long)static_cast<BooleanLiteral*>(expression)->GetValue()));
     break;
@@ -4212,7 +4212,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
     EmitExpression(static_cast<CalculatedExpression*>(expression)->GetLeft());
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, BIT_NOT_INT));
     break;
-    
+
   case EQL_EXPR:
   case NEQL_EXPR:
   case LES_EXPR:
@@ -4262,9 +4262,9 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
   if(expression->GetExpressionType() != METHOD_CALL_EXPR && expression->GetExpressionType() != VAR_EXPR) {
     // method call
     MethodCall* method_call = expression->GetMethodCall();
-    
-    // note: this is not clean. literals are considered 
-    // expressions and turned into instances of 'System.String' 
+
+    // note: this is not clean. literals are considered
+    // expressions and turned into instances of 'System.String'
     // objects are considered nested if a method call is present
     // a concatenation leaves its String on the stack just as a literal does:
     // `("a" + b)->ToUpper()` (the chain moves to the concatenation node in analysis)
@@ -4432,7 +4432,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_FUNC_DEF, -1,
                                                                                    method_call->GetMethod()->GetClass()->GetName(),
                                                                                    method_call->GetMethod()->GetEncodedName()));
-                       
+
       }
       else {
         const INT64_VALUE method_cls_id = PackFunctionValue((int)(method_call->GetMethod()->GetClass()->GetId()), (int)(method_call->GetMethod()->GetId()));
@@ -4460,7 +4460,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     while(tail->GetMethodCall()) {
       tail = tail->GetMethodCall();
     }
-      
+
     // emit parameters for nested call
     MethodCall* temp = tail;
     while(temp) {
@@ -4484,10 +4484,10 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     SymbolEntry* entry = method_call->GetFunctionalEntry();
     if(entry->IsLocal()) {
       mem_context = LOCL;
-    } 
+    }
     else if(entry->IsStatic()) {
       mem_context = CLS;
-    } 
+    }
     else {
       mem_context = INST;
     }
@@ -4495,12 +4495,12 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     //
     if(mem_context == INST) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
-    } 
+    }
     else if(mem_context == CLS) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_CLS_MEM));
-    }      
+    }
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_FUNC_VAR, entry->GetId(), mem_context));
-    
+
     // operand2 = the func-ref's ACTUAL return type (GetRougeReturn() is NIL in
     // assignment/expression context, but the JIT needs the real type to marshal
     // the result; the interpreter ignores operand2). POP-discard logic below
@@ -4574,12 +4574,12 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       if(CastsCallResult(method_call)) {
         EmitClassCast(method_call);
       }
-      
+
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
         if(method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -4587,15 +4587,15 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
-      } 
+      }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
         if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
-          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) || 
+          bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
             is_nested = true;
@@ -4603,16 +4603,16 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
           else {
             is_nested = false;
           }
-        } 
+        }
         else {
           is_nested = false;
         }
-      } 
+      }
       else {
         is_nested = FunctionValueReturnsObject(method_call);
       }
       method_call = method_call->GetMethodCall();
-    } 
+    }
   }
   else {
     // rewind calling parameters
@@ -4965,17 +4965,17 @@ void IntermediateEmitter::EmitStaticArray(StaticArray* array) {
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, LOAD_INT_VAR, tmp_id, LOCL));
     return;
   }
-  
+
   if(array->GetType() != frontend::CLASS_TYPE) {
     // emit dimensions
     std::vector<int> sizes = array->GetSizes();
-    for(int i = (int)sizes.size() - 1; i > -1; i--) {      
+    for(int i = (int)sizes.size() - 1; i > -1; i--) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, sizes[i]));
     }
-    
+
     // write copy instructions
     switch(array->GetType()) {
-    case frontend::INT_TYPE:    
+    case frontend::INT_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, NEW_INT_ARY, (long)array->GetDimension()));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, array->GetId()));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, instructions::CPY_INT_STR_ARY));
@@ -5002,7 +5002,7 @@ void IntermediateEmitter::EmitStaticArray(StaticArray* array) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, instructions::CPY_FLOAT_STR_ARY));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, TRAP_RTRN, 3L));
       break;
-    
+
     case frontend::CHAR_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, NEW_CHAR_ARY, (long)array->GetDimension()));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, array->GetId()));
@@ -5063,7 +5063,7 @@ void IntermediateEmitter::EmitStaticArray(StaticArray* array) {
     for(int i = (int)sizes.size() - 1; i > -1; i--) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, sizes[i]));
     }
-    
+
     // create string array
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, NEW_OBJ_ARY, (long)array->GetDimension()));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, array, cur_line_num, instructions::CPY_CHAR_STR_ARYS));
@@ -5657,15 +5657,15 @@ void IntermediateEmitter::EmitCharacterString(CharacterString* char_str)
 void IntermediateEmitter::EmitAppendCharacterStringSegment(CharacterStringSegment* segment, CharacterString* char_str)
 {
   cur_line_num = char_str->GetLineNumber();
-  
+
   SymbolEntry* concat_entry = char_str->GetConcat();
-  if(segment->GetType() == STRING) {    
+  if(segment->GetType() == STRING) {
     EmitCharacterStringSegment(segment, nullptr);
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, 
-                                                                               concat_entry->GetId(), LOCL));    
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR,
+                                                                               concat_entry->GetId(), LOCL));
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0, 
-                                                                                 L"System.String", 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0,
+                                                                                 L"System.String",
                                                                                  L"System.String:Append:o.System.String,"));
     }
     else {
@@ -5673,9 +5673,9 @@ void IntermediateEmitter::EmitAppendCharacterStringSegment(CharacterStringSegmen
 #ifdef _DEBUG
       assert(string_append_method);
 #endif
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
-                                                                                 string_append_method->GetId(), 0L)); 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
+                                                                                 string_append_method->GetId(), 0L));
     }
   }
   else if(segment->GetType() == ENTRY) {
@@ -5683,22 +5683,22 @@ void IntermediateEmitter::EmitAppendCharacterStringSegment(CharacterStringSegmen
     MemoryContext mem_context;
     if(var_entry->IsLocal()) {
       mem_context = LOCL;
-    } 
+    }
     else if(var_entry->IsStatic()) {
       mem_context = CLS;
-    } 
+    }
     else {
       mem_context = INST;
     }
-    
+
     // emit the correct context
     if(mem_context == INST) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INST_MEM));
-    } 
+    }
     else if(mem_context == CLS) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_CLS_MEM));
-    } 
-    
+    }
+
     switch(var_entry->GetType()->GetType()) {
     case frontend::BOOLEAN_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR,
@@ -6064,7 +6064,7 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
     string_cls_id = klass->GetId();
   }
 #endif
-  
+
   if(segment->GetString().size() > 0) {
     // copy and create Char[]
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, segment->GetString().size()));
@@ -6072,41 +6072,41 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, segment->GetId()));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, instructions::CPY_CHAR_STR_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, TRAP_RTRN, 3L));
-  
+
     // create 'System.String' instance
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_NEW_OBJ_INST, L"System.String"));
-    } 
+    }
     else {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, NEW_OBJ_INST, string_cls_id));
     }
     // note: method ID is position dependent
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0L, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0L,
                                                                                  L"System.String", L"System.String:New:c*,"));
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, 2L, 0L)); 
-    }    
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, 2L, 0L));
+    }
   }
   else {
     // create 'System.String' instance
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_NEW_OBJ_INST, L"System.String"));
-    } 
+    }
     else {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, NEW_OBJ_INST, string_cls_id));
     }
     // note: method ID is position dependent
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0L, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0L,
                                                                                  L"System.String", L"System.String:New:"));
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, 0L, 0L)); 
-    }    
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, 0L, 0L));
+    }
   }
-  
+
   if(char_str && char_str->GetConcat()) {
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, STOR_INT_VAR, char_str->GetConcat()->GetId(), LOCL));
   }
@@ -6303,21 +6303,21 @@ static bool IsScalarFloat(frontend::Expression* e)
 void IntermediateEmitter::EmitCalculation(CalculatedExpression* expression)
 {
   cur_line_num = expression->GetLineNumber();
-  
+
   Expression* right = expression->GetRight();
   // EmitExpression emits an operand's whole attached call chain, with the calls'
   // arguments, casts and Try()/Otherwise() handling. A nested calculation used to
   // be emitted here by hand, with only its FIRST attached call, so
   // '(a * b)->Sin()->Abs()->Log() * 2.0' silently dropped Abs() and Log().
   EmitExpression(right);
-  
+
   Expression* left = expression->GetLeft();
   // EmitExpression emits an operand's whole attached call chain, with the calls'
   // arguments, casts and Try()/Otherwise() handling. A nested calculation used to
   // be emitted here by hand, with only its FIRST attached call, so
   // '(a * b)->Sin()->Abs()->Log() * 2.0' silently dropped Abs() and Log().
   EmitExpression(left);
-  
+
   EntryType eval_type = expression->GetEvalType()->GetType();
   switch(expression->GetExpressionType()) {
   case EQL_EXPR:
@@ -6419,22 +6419,22 @@ void IntermediateEmitter::EmitCalculation(CalculatedExpression* expression)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SHL_INT));
     EmitCast(expression);
     break;
-    
+
   case SHR_EXPR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SHR_INT));
     EmitCast(expression);
     break;
-    
+
   case BIT_AND_EXPR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, BIT_AND_INT));
     EmitCast(expression);
     break;
-    
+
   case BIT_OR_EXPR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, BIT_OR_INT));
     EmitCast(expression);
     break;
-    
+
   case BIT_XOR_EXPR:
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, BIT_XOR_INT));
     EmitCast(expression);
@@ -6512,7 +6512,7 @@ bool IntermediateEmitter::IsByteNarrowed(Expression* expression)
 void IntermediateEmitter::EmitCast(Expression* expression)
 {
   cur_line_num = expression->GetLineNumber();
-  
+
   if(expression->GetCastType()) {
     frontend::Type* cast_type = expression->GetCastType();
     Type* base_type;
@@ -6523,14 +6523,14 @@ void IntermediateEmitter::EmitCast(Expression* expression)
       }
       else if(call->GetMethod()) {
         base_type = call->GetMethod()->GetReturn();
-      } 
+      }
       else if(call->GetLibraryMethod()) {
         base_type = call->GetLibraryMethod()->GetReturn();
-      } 
+      }
       else {
         base_type = expression->GetBaseType();
       }
-    } 
+    }
     else {
       base_type = expression->GetBaseType();
     }
@@ -6687,7 +6687,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
   if(!receiver_is_first_param) {
     emit_attached_call_parameters();
   }
-  
+
   // self: the instance, then whatever is attached to it. `@self->TypeOf(T)` and
   // `@self->As(T)->M()` used to stop at the instance: the test and the cast were
   // never emitted, so `if(@self->TypeOf(T))` was always taken and the chain
@@ -6707,7 +6707,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     }
     return;
   }
-  
+
   // pre-statement
   // '++a[F()]' writes the element and then reads it: one element, so its
   // subscripts are evaluated once, by the write (BeginIndexCapture)
@@ -6723,7 +6723,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
   // statement: the subscripts evaluated for the read are kept for the write
   OperationAssignment* post_stmt = variable->GetPostStatement();
   const bool post_capture = post_stmt && BeginIndexCapture(variable, true);
-  
+
   // indices
   ExpressionList* indices = variable->GetIndices();
 
@@ -6772,12 +6772,12 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_BYTE_ARY_ELM, dimension, mem_context));
         break;
-      
+
       case frontend::CHAR_TYPE:
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_CHAR_ARY_ELM, dimension, mem_context));
         break;
-      
+
       case frontend::INT_TYPE:
       case frontend::CLASS_TYPE:
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
@@ -6846,7 +6846,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_FLOAT_VAR, variable->GetId(), mem_context));
       }
       break;
-      
+
     case frontend::FUNC_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_FUNC_VAR, variable->GetId(), mem_context));
       break;
@@ -6878,7 +6878,7 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     default:
       EmitClassCast(variable);
       break;
-    }    
+    }
     EmitMethodCallExpression(static_cast<MethodCall*>(variable->GetMethodCall()), true);
 
     // set cast type
@@ -6942,10 +6942,10 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
   // memory context
   if(variable->GetEntry()->IsLocal()) {
     mem_context = LOCL;
-  } 
+  }
   else if(variable->GetEntry()->IsStatic()) {
     mem_context = CLS;
-  } 
+  }
   else {
     mem_context = INST;
   }
@@ -6956,43 +6956,43 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
     const bool index_capture = assignment->GetStatementType() != ASSIGN_STMT && BeginIndexCapture(variable, false);
 
     // operation assignment
-    EntryType eval_type = variable->GetEvalType()->GetType();      
+    EntryType eval_type = variable->GetEvalType()->GetType();
     switch(assignment->GetStatementType()) {
     case ADD_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ADD_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ADD_INT));
       }
       break;
-      
+
     case SUB_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, SUB_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, SUB_INT));
       }
       break;
-      
+
     case MUL_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MUL_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MUL_INT));
-      }      
+      }
       break;
-      
+
     case DIV_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, DIV_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, DIV_INT));
       }
@@ -7001,7 +7001,7 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
     default:
       break;
     }
-    
+
     // the element a read of this statement settled (BeginIndexCapture)
     if(index_captures.find(variable) != index_captures.end()) {
       EmitCapturedElement(variable, mem_context, false);
@@ -7054,7 +7054,7 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_CHAR_ARY_ELM, dimension, mem_context));
         break;
-      
+
       case frontend::INT_TYPE:
       case frontend::CLASS_TYPE:
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
@@ -7081,19 +7081,19 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
     if(mem_context == INST) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
       if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-    } 
+    }
     else if(mem_context == CLS) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
     }
-    
+
     // operation assignment
-    EntryType eval_type = variable->GetEvalType()->GetType();      
+    EntryType eval_type = variable->GetEvalType()->GetType();
     switch(assignment->GetStatementType()) {
     case ADD_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ADD_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, ADD_INT));
       }
@@ -7104,17 +7104,17 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       if(mem_context == INST) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
         if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-      } 
+      }
       else if(mem_context == CLS) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
       }
       break;
-      
+
     case SUB_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, SUB_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, SUB_INT));
       }
@@ -7125,20 +7125,20 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       if(mem_context == INST) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
         if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-      } 
+      }
       else if(mem_context == CLS) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
       }
       break;
-      
+
     case MUL_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MUL_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MUL_INT));
-      }      
+      }
       if(narrow_byte) {
         EmitByteNarrowing();
       }
@@ -7146,17 +7146,17 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       if(mem_context == INST) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
         if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-      } 
+      }
       else if(mem_context == CLS) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
       }
       break;
-      
+
     case DIV_ASSIGN_STMT:
       EmitOperatorVariable(variable, mem_context);
       if(eval_type == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, DIV_FLOAT));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, DIV_INT));
       }
@@ -7167,7 +7167,7 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
       if(mem_context == INST) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INST_MEM));
         if(variable->GetLambdaSelf()) { imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_INT_VAR, variable->GetLambdaSelf()->GetId(), INST)); }
-      } 
+      }
       else if(mem_context == CLS) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LOAD_CLS_MEM));
       }
@@ -7189,7 +7189,7 @@ void IntermediateEmitter::EmitAssignment(Assignment* assignment)
     case frontend::FLOAT_TYPE:
       if(variable->GetEntry()->GetType()->GetDimension() > 0) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_INT_VAR, variable->GetId(), mem_context));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, STOR_FLOAT_VAR, variable->GetId(), mem_context));
       }
@@ -7220,114 +7220,114 @@ void IntermediateEmitter::EmitStringConcat(OperationAssignment* assignment)
   while(expression->GetMethodCall()) {
     expression = expression->GetMethodCall();
   }
-  
-  // append 'Char'  
+
+  // append 'Char'
   if(expression->GetEvalType()->GetType() == CHAR_TYPE) {
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:c,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
 
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
   }
-  // append 'Byte'  
+  // append 'Byte'
   else if(expression->GetEvalType()->GetType() == BYTE_TYPE) {
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:b,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
 
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
   }
-  // append 'Int'  
+  // append 'Int'
   else if(expression->GetEvalType()->GetType() == frontend::INT_TYPE) {
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:i,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
 
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
   }
-  // append 'Float'  
+  // append 'Float'
   else if(expression->GetEvalType()->GetType() == frontend::FLOAT_TYPE) {
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:f,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
 
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
   }
-  // append 'Bool'  
+  // append 'Bool'
   else if(expression->GetEvalType()->GetType() == BOOLEAN_TYPE) {
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:l,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
 
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
   }
   // append string
   else {
     is_str_array = true;
-    
+
     LibraryMethod* string_append_method = string_cls->GetMethod(L"System.String:Append:o.System.String,");
 #ifdef _DEBUG
     assert(string_append_method);
 #endif
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0, 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, LIB_MTHD_CALL, 0,
                                                                                  L"System.String",
                                                                                  string_append_method->GetName()));
-      
+
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL, 
-                                                                                 (INT_VALUE)string_cls->GetId(), 
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(assignment, cur_line_num, MTHD_CALL,
+                                                                                 (INT_VALUE)string_cls->GetId(),
                                                                                  string_append_method->GetId(), 1L));
     }
     is_str_array = false;
@@ -7630,7 +7630,7 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
   // new array
   if(method_call->GetCallType() == NEW_ARRAY_CALL) {
     std::vector<Expression*> expressions = method_call->GetCallingParameters()->GetExpressions();
-    
+
     for(size_t i = 0; i < expressions.size(); ++i) {
       EmitExpression(expressions[i]);
       EmitClassCast(expressions[i], true);
@@ -7650,11 +7650,11 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
       if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::FLOAT_TYPE) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, I2F));
       }
-    } 
+    }
     else {
       // '@self' or '@parent' reference
       if(method_call->GetVariable()) {
-        EmitVariable(method_call->GetVariable());  
+        EmitVariable(method_call->GetVariable());
       }
       else if(method_call->GetLibraryEnumItem()) {
         const INT64_VALUE value = method_call->GetLibraryEnumItem()->GetId();
@@ -7678,18 +7678,18 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
     if(method) {
       if(is_lib) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, method->GetClass()->GetName()));
-      } 
+      }
       else {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, (long)method->GetClass()->GetId()));
       }
-    } 
+    }
     else {
       LibraryMethod* lib_method = method_call->GetLibraryMethod();
 
       if(is_lib) {
         const std::wstring &klass_name = lib_method->GetLibraryClass()->GetName();
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, klass_name));
-      } 
+      }
       else {
         long klass_id = lib_method->GetLibraryClass()->GetId();
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, klass_id));
@@ -7840,7 +7840,7 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
     EmitCurriedCall(method_call);
     return;
   }
-  
+
   // new array
   if(method_call->GetCallType() == NEW_ARRAY_CALL) {
     std::vector<Expression*> expressions = method_call->GetCallingParameters()->GetExpressions();
@@ -7966,7 +7966,7 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
         break;
       }
     }
-  } 
+  }
   else {
     // literal and variable method calls
     Variable* variable = method_call->GetVariable();
@@ -7980,7 +7980,7 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
       entry = variable->GetEntry();
       is_index_size = true;
     }
-    
+
     if(variable && method_call->GetCallType() == METHOD_CALL) {
       // emit variable, then the receiver's own 'As' cast; any other class cast
       // on the call converts its result and follows the call (CastsCallResult)
@@ -8012,14 +8012,14 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
       MemoryContext mem_context;
       if(entry->IsLocal()) {
         mem_context = LOCL;
-      } 
+      }
       else if(entry->IsStatic()) {
         mem_context = CLS;
-      } 
+      }
       else {
         mem_context = INST;
       }
-      
+
       if(entry->GetType()->GetDimension() > 0 && entry->GetType()->GetType() == CLASS_TYPE) {
         // load instance or class memory
         if(mem_context == INST) {
@@ -8050,19 +8050,19 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
           // load instance or class memory
           if(mem_context == INST) {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
-          } 
+          }
           else if(mem_context == CLS) {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_CLS_MEM));
           }
 
           if(entry->GetType()->GetDimension() > 0) {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INT_VAR, entry->GetId(), mem_context));
-          } 
+          }
           else {
             imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_FLOAT_VAR, entry->GetId(), mem_context));
           }
           break;
-    
+
         case frontend::FUNC_TYPE:
           // load instance or class memory
           if(mem_context == INST) {
@@ -8157,7 +8157,7 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
         }
       }
       else if((current_method->GetMethodType() == NEW_PUBLIC_METHOD || current_method->GetMethodType() == NEW_PRIVATE_METHOD) &&
-              (method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) && !is_new_inst) {       
+              (method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) && !is_new_inst) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
       }
     }
@@ -8207,13 +8207,13 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
         else if(is_nested && !array_receiver_loaded && lib_method->GetLibraryClass()->GetName() == BASE_ARRAY_CLASS_ID) {
           imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
         }
-      } 
-      else if((current_method->GetMethodType() == NEW_PUBLIC_METHOD || current_method->GetMethodType() == NEW_PRIVATE_METHOD) && 
-              (lib_method->GetMethodType() == NEW_PUBLIC_METHOD || lib_method->GetMethodType() == NEW_PRIVATE_METHOD) && !is_new_inst) {        
+      }
+      else if((current_method->GetMethodType() == NEW_PUBLIC_METHOD || current_method->GetMethodType() == NEW_PRIVATE_METHOD) &&
+              (lib_method->GetMethodType() == NEW_PUBLIC_METHOD || lib_method->GetMethodType() == NEW_PRIVATE_METHOD) && !is_new_inst) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
       }
-    }    
-    
+    }
+
     // program method call
     if(method_call->GetMethod()) {
       Method* method = method_call->GetMethod();
@@ -8240,8 +8240,8 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, MTHD_CALL, klass_id, method_id, lib_method->IsNative()));
       }
     }
-  }  
-            
+  }
+
   new_char_str_count = 0;
   is_new_inst = false;
 }
@@ -8266,7 +8266,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
   if(table) {
     int var_space = 0;
     std::vector<SymbolEntry*> entries = table->GetEntries();
-        
+
     for(size_t i = 0; i < entries.size(); ++i) {
       SymbolEntry* entry = entries[i];
       if(entry->IsClosureEntry()) {
@@ -8282,7 +8282,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
       << L", dim=" << entry->GetType()->GetDimension() << std::endl;
 #endif
             declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-          } 
+          }
           else {
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
@@ -8299,7 +8299,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
             GetLogger() << L"\t" << index << L": BYTE_ARY_PARM: name=" << entry->GetName() << std::endl;
 #endif
             declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-          } 
+          }
           else {
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
@@ -8317,7 +8317,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
       << L", dim=" << entry->GetType()->GetDimension() << std::endl;
 #endif
             declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-          } 
+          }
           else {
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
@@ -8334,7 +8334,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
             GetLogger() << L"\t" << index << L": CHAR_ARY_PARM: name=" << entry->GetName() << std::endl;
 #endif
             declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), CHAR_ARY_PARM));
-          } 
+          }
           else {
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": CHAR_PARM: name=" << entry->GetName() << std::endl;
@@ -8353,13 +8353,13 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
               GetLogger() << L"\t" << index << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
 #endif
               declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_ARY_PARM));
-            } 
+            }
             else if(SearchProgramEnums(entry->GetType()->GetName())) {
 #ifdef _DEBUG
               GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
 #endif
               declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-            } 
+            }
             else if(SearchProgramEnums(current_class->GetName() + L"#" + entry->GetType()->GetName())) {
 #ifdef _DEBUG
               GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
@@ -8371,7 +8371,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
               GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
 #endif
               declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-            } 
+            }
             else {
 #ifdef _DEBUG
               GetLogger() << L"\t" << index << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
@@ -8386,7 +8386,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
               GetLogger() << L"\t" << index << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
 #endif
               declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_PARM));
-            } 
+            }
             else if(SearchProgramEnums(entry->GetType()->GetName())) {
 #ifdef _DEBUG
               GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
@@ -8404,7 +8404,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
               GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
 #endif
               declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-            } 
+            }
             else {
 #ifdef _DEBUG
               GetLogger() << L"\t" << index << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
@@ -8424,7 +8424,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
             declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), FLOAT_ARY_PARM));
             entry->SetId(index++);
             var_space++;
-          } 
+          }
           else {
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": FLOAT_PARM: name=" << entry->GetName() << std::endl;
@@ -8434,8 +8434,8 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
             var_space++;
           }
           break;
-    
-        case frontend::FUNC_TYPE:          
+
+        case frontend::FUNC_TYPE:
 #ifdef _DEBUG
           GetLogger() << L"\t" << index << L": FUNC_PARM: name=" << entry->GetName() << std::endl;
 #endif
@@ -8450,7 +8450,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
         }
       }
     }
-    
+
     return var_space * sizeof(INT64_VALUE);
   }
 
@@ -8477,7 +8477,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
       if(parent) {
         parents.push(parent);
 
-        // next        
+        // next
         lib_parent = parent->GetLibraryParent();
         parent = parent->GetParent();
       }
@@ -8485,7 +8485,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         break;
       }
     }
-    
+
     // emit derived library dependencies
     if(lib_parent) {
       if(is_static) {
@@ -8522,7 +8522,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
       }
       size += CalculateEntrySpace(table, index, declarations, is_static);
     }
-    
+
     // emit current class
     size += CalculateEntrySpace(current_table, index, declarations, is_static);
   }

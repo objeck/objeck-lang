@@ -100,7 +100,7 @@ struct VMContext {
   size_t* op_stack;
   size_t* stack_pos;
   // managed allocation routines
-  APITools_AllocateArray_Ptr alloc_managed_array;  
+  APITools_AllocateArray_Ptr alloc_managed_array;
   APITools_AllocateObject_Ptr alloc_managed_obj;
   // method call routines
   APITools_MethodCallByName_Ptr call_method_by_name;
@@ -237,12 +237,12 @@ inline size_t* APITools_GetArray(VMContext &context, size_t index) {
     data_array += ARRAY_HEADER_OFFSET;
     return (size_t*)data_array[index];
   }
-  
+
   return nullptr;
 }
 
 //
-// Gets an array 
+// Gets an array
 //
 inline size_t* APITools_GetArray(size_t* data_array) {
   if(data_array) {
@@ -326,7 +326,7 @@ inline size_t* APITools_MakeFloatMatrix(VMContext& context, const size_t rows, c
 
   size_t* float_array = (size_t*)context.alloc_managed_array(float_array_size + float_array_dim + 2, instructions::FLOAT_TYPE,
     context.op_stack, *context.stack_pos, false);
-  
+
   float_array[0] = float_array_size;
   float_array[1] = float_array_dim;
   float_array[2] = cols;
@@ -555,7 +555,7 @@ inline double APITools_GetFloatValue(VMContext& context, size_t index) {
 
 #ifdef _DEBUG
     assert(value_holder);
-#endif    
+#endif
     return *value_holder;
   }
 
@@ -573,7 +573,7 @@ inline wchar_t APITools_GetCharValue(VMContext& context, size_t index) {
 
 #ifdef _DEBUG
     assert(value_holder);
-#endif    
+#endif
     return *value_holder;
   }
 
@@ -591,7 +591,7 @@ inline unsigned char APITools_GetByteValue(VMContext& context, size_t index) {
 
 #ifdef _DEBUG
     assert(value_holder);
-#endif    
+#endif
     return *value_holder;
   }
 
@@ -767,7 +767,7 @@ inline size_t* APITools_CreateStringObject(VMContext& context, const std::wstrin
 }
 
 //
-// Gets the C++ string value from an Objeck reference 
+// Gets the C++ string value from an Objeck reference
 //
 inline const wchar_t* APITools_GetStringValue(size_t* str_obj, size_t index) {
   if(str_obj && index < str_obj[0]) {

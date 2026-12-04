@@ -96,7 +96,7 @@ bool Document::LoadFile(const std::wstring& file)
 
     return true;
   }
-  
+
   return false;
 }
 
@@ -406,7 +406,7 @@ void Editor::Edit(std::wstring input, std::wstring libs, std::wstring opt, int m
       compiler_libs = libs;
     }
 
-    // set optimizations 
+    // set optimizations
     if(!opt.empty()) {
       compiler_opt_level = opt;
     }
@@ -1108,7 +1108,7 @@ bool Editor::DoDeleteLine(std::wstring& in)
               return false;
             }
           }
-          
+
           std::wcout << L"=> Removed lines " << start_line_pos << L" through " << end_line_pos << L'.' << std::endl;
           if(start_line_pos < (int)doc.Size()) {
             cur_pos = start_line_pos - 1;

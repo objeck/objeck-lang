@@ -199,10 +199,10 @@ public:
 
   // net change in brace depth for a line, ignoring string/char literals and '#' comments
   static int BraceDelta(const std::wstring& line);
-  
+
   static inline void LeftTrim(std::wstring& str) {
     str.erase(str.begin(), std::find_if(str.begin(), str.end(), [] (wchar_t ch) {
-      return !std::isspace(ch);     
+      return !std::isspace(ch);
     }));
   }
 
@@ -213,7 +213,7 @@ public:
   }
 
   static inline std::wstring& Trim(std::wstring& str) {
-    LeftTrim(str); 
+    LeftTrim(str);
     RightTrim(str);
     return str;
   }

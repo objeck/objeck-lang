@@ -67,7 +67,7 @@ namespace Runtime {
   class DapAdapter;
 
   enum class DebugMode { CLI, DAP };
-  
+
   typedef struct _UserBreak {
     int id;
     int line_num;
@@ -390,7 +390,7 @@ namespace Runtime {
 
     // prints declarations
     void PrintDeclarations(StackDclr** dclrs, int dclrs_num);
-  
+
     void ClearProgram(bool clear_loader = true);
     void DoLoad();
     void ClearReload() {

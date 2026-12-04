@@ -69,7 +69,7 @@ static int objeck_main(const int argc, const char* argv[])
 
     // enable UTF-8 environment (vm.cpp)
     InitUtf8Console();
-    
+
     //
     // Note: OBJECK_STDIO not needed for POSIX-like environments, ignore for MSYS2
     //

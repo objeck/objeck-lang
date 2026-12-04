@@ -225,13 +225,13 @@ inline bool BytesToUnicode(const std::string &in, std::wstring &out) {
     buffer = nullptr;
     return false;
   }
-  
+
   // create string
   out.append(buffer, static_cast<std::basic_string<wchar_t, std::char_traits<wchar_t>, std::allocator<wchar_t>>::size_type>(wsize) - 1);
 
   // clean up
   delete[] buffer;
-  buffer = nullptr;  
+  buffer = nullptr;
 #else
   // Locale-independent UTF-8 decode (mbstowcs honors LC_CTYPE and fails outside
   // a UTF-8 locale, e.g. when LANG is unset).
@@ -258,7 +258,7 @@ inline bool BytesToCharacter(const std::string &in, wchar_t &out) {
   if(!BytesToUnicode(in, buffer)) {
     return false;
   }
-  
+
   if(buffer.size() != 1) {
 #if defined(_ARM64) && defined(_OSX)
     // Decode the UTF-8 input as a single code point. Replaces the deprecated
@@ -299,8 +299,8 @@ inline bool BytesToCharacter(const std::string &in, wchar_t &out) {
     return false;
 #endif
   }
-  
-  out = buffer[0];  
+
+  out = buffer[0];
   return true;
 }
 
@@ -315,7 +315,7 @@ inline bool UnicodeToBytes(const std::wstring &in, std::string &out) {
     return false;
   }
   char* buffer = new char[size];
-  
+
   // convert string
   const int check = WideCharToMultiByte(CP_UTF8, 0, in.c_str(), -1, buffer, size, nullptr, nullptr);
   if(check == 0) {
@@ -323,7 +323,7 @@ inline bool UnicodeToBytes(const std::wstring &in, std::string &out) {
     buffer = nullptr;
     return false;
   }
-  
+
   // append output
   out.append(buffer, static_cast<std::basic_string<char, std::char_traits<char>, std::allocator<char>>::size_type>(size) - 1);
 
@@ -355,7 +355,7 @@ inline bool CharacterToBytes(wchar_t in, std::string &out) {
   if(in == L'\0') {
     return true;
   }
-  
+
   wchar_t buffer[2];
   buffer[0] = in;
   buffer[1] = L'\0';
@@ -1121,7 +1121,7 @@ inline wchar_t* LoadFileBuffer(const std::wstring &filename, size_t& buffer_size
       in.close();
       return nullptr;
     }
-  
+
     in.read(buffer, buffer_size);
     in.close();
   }

@@ -53,10 +53,10 @@ Scanner::Scanner(std::wstring f, bool a, const std::wstring c)
   for(int i = 0; i < LOOK_AHEAD; ++i) {
     tokens[i] = new Token;
   }
-  
+
   // load identifiers into map
   LoadKeywords();
-  
+
   // read file into memory
   if(!c.empty()) {
     filename = f;
@@ -69,7 +69,7 @@ Scanner::Scanner(std::wstring f, bool a, const std::wstring c)
 #else
     wcscpy(buffer, c.c_str());
 #endif
-    
+
 #ifdef _DEBUG
     GetLogger() << L"---------- Source (inline) ---------" << std::endl;
     GetLogger() << buffer << std::endl;
@@ -943,7 +943,7 @@ void Scanner::NextToken()
       ParseToken(i);
     }
     is_first_token = false;
-  } 
+  }
   else {
     int i = 1;
     for(; i < LOOK_AHEAD; ++i) {
@@ -1300,7 +1300,7 @@ void Scanner::NextChar()
       line_nbr++;
       line_pos = 1;
     }
-    // current character    
+    // current character
     line_pos++;
     cur_char = buffer[buffer_pos++];
     // next character
@@ -1446,7 +1446,7 @@ void Scanner::ParseToken(int index)
     tokens[index]->SetType(TOKEN_NO_INPUT);
     return;
   }
-  
+
   // ignore white space
   Whitespace();
 
@@ -1861,7 +1861,7 @@ void Scanner::ParseToken(int index)
       }
       else if(double_state == 2 && (cur_char == L'+' || cur_char == L'-')) {
         double_state++;
-      }      
+      }
       // hex integer
       else if(cur_char == L'x' || cur_char == L'X') {
         // error
@@ -1952,14 +1952,14 @@ void Scanner::ParseToken(int index)
     tokens[index]->SetFileName(filename);
     tokens[index]->SetLineNbr(line_nbr);
     tokens[index]->SetLinePos((int)(line_pos - 1));
-      
+
     switch(cur_char) {
     case L':':
       if(nxt_char == L'=') {
         NextChar();
         tokens[index]->SetType(TOKEN_ASSIGN);
         NextChar();
-      } 
+      }
       else {
         tokens[index]->SetType(TOKEN_COLON);
         NextChar();
@@ -1971,7 +1971,7 @@ void Scanner::ParseToken(int index)
         NextChar();
         tokens[index]->SetType(TOKEN_ASSESSOR);
         NextChar();
-      } 
+      }
       else if(nxt_char == L'-') {
         NextChar();
         tokens[index]->SetType(TOKEN_SUB_SUB);
@@ -1981,13 +1981,13 @@ void Scanner::ParseToken(int index)
         NextChar();
         tokens[index]->SetType(TOKEN_SUB_ASSIGN);
         NextChar();
-      } 
+      }
       else {
         tokens[index]->SetType(TOKEN_SUB);
         NextChar();
       }
       break;
-        
+
     case L'!':
       if(alt_syntax && nxt_char == L'=') {
         NextChar();
@@ -2003,7 +2003,7 @@ void Scanner::ParseToken(int index)
         NextChar();
       }
       break;
-        
+
     case L'{':
       tokens[index]->SetType(TOKEN_OPEN_BRACE);
       NextChar();
@@ -2075,7 +2075,7 @@ void Scanner::ParseToken(int index)
         NextChar();
       }
       break;
-        
+
     case L'|':
       if(alt_syntax && nxt_char == L'|') {
         NextChar();
@@ -2147,14 +2147,14 @@ void Scanner::ParseToken(int index)
           tokens[index]->SetType(TOKEN_NEQL);
           NextChar();
         }
-      } 
+      }
       else if(nxt_char == L'=') {
         NextChar();
         tokens[index]->SetType(TOKEN_LEQL);
         NextChar();
-      } 
+      }
       else if(nxt_char == L'<') {
-        NextChar();          
+        NextChar();
         tokens[index]->SetType(TOKEN_SHL);
         NextChar();
       }
@@ -2217,7 +2217,7 @@ void Scanner::ParseToken(int index)
         NextChar();
       }
       break;
-        
+
     case L'/':
       if(nxt_char == L'=') {
         NextChar();
@@ -2234,7 +2234,7 @@ void Scanner::ParseToken(int index)
       tokens[index]->SetType(TOKEN_MOD);
       NextChar();
       break;
-        
+
       // L'≠':
     case 0x2260:
       tokens[index]->SetType(TOKEN_NEQL);

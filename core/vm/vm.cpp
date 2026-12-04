@@ -228,7 +228,7 @@ int Execute(int argc, const char* argv[], size_t gc_threshold)
     }
     assert(!(*stack_pos));
 #endif
-    
+
 
     Runtime::StackInterpreter::RemoveThread(intpr);
     Runtime::StackInterpreter::HaltAll();
@@ -244,8 +244,8 @@ int Execute(int argc, const char* argv[], size_t gc_threshold)
 
     delete stack_pos;
     stack_pos = nullptr;
-    
-#ifdef _TIMING    
+
+#ifdef _TIMING
     clock_t end = clock();
     std::wcout << L"---------------------------" << std::endl;
     std::wcout << L"CPU Time: " << (double)(end - start) / CLOCKS_PER_SEC << L" second(s)." << std::endl;
@@ -301,7 +301,7 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
         file_line_params.push_back(BytesToUnicode(line));
       }
       file_in.close();
-      
+
       // rebuilt command line with file parameters
       wide_args = new wchar_t*[file_line_params.size() + ARG_OFFSET];
       wide_args[0] = vm_name;
@@ -475,7 +475,7 @@ void SetEnv() {
   std::setlocale(LC_ALL, locale);
   std::wcout.imbue(lollocale);
   std::setlocale(LC_ALL, "en_US.utf8");
-#else    
+#else
   setlocale(LC_ALL, "en_US.utf8");
 #endif
 #endif

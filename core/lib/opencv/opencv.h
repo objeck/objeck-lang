@@ -71,7 +71,7 @@ std::vector<unsigned char> convert_image_bytes(cv::Mat &image, size_t output_for
 
   default:
     return std::vector<unsigned char>();
-  }  
+  }
 
   // Special handling for HDR JPEG (tone map to 8-bit)
   if(output_format == ImageFormat::JPEG && image.depth() == CV_32F) {

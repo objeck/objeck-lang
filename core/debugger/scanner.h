@@ -159,7 +159,7 @@ class Token {
     ident = token->GetIdentifier();
     token_type = token->GetType();
   }
-  
+
   inline void  SetIntLit(INT64_VALUE i) {
     int_lit = i;
   }

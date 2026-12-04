@@ -131,7 +131,7 @@ void UnloadNativeLibrariesAtExit();
 #include <cstring>
 #include <bcrypt.h>
 #elif _OSX
-#include <sys/random.h> 
+#include <sys/random.h>
 #include <mach-o/dyld.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -141,7 +141,7 @@ void UnloadNativeLibrariesAtExit();
 #include <unistd.h>
 #include <sys/types.h>
 #else
-#include <sys/random.h> 
+#include <sys/random.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <fcntl.h>
@@ -1182,7 +1182,7 @@ inline const std::wstring IntToString(int v)
 /********************************
  * StackDclr struct
  ********************************/
-struct StackDclr 
+struct StackDclr
 {
   std::wstring name;
   ParamType type;
@@ -1283,7 +1283,7 @@ class StackInstr
   }
 
   ~StackInstr() {
-  }  
+  }
 
   inline InstructionType GetType() const {
     return type;
@@ -1498,7 +1498,7 @@ class NativeCode {
   inline uint32_t* GetCode() const {
     return code;
   }
-  
+
   inline int64_t* GetInts() const {
     return ints;
   }
@@ -1507,7 +1507,7 @@ class NativeCode {
     return code;
   }
 #endif
-  
+
   inline long GetSize() {
     return size;
   }
@@ -1655,11 +1655,11 @@ class StackMethod {
       int index = 0;
       for(int i = 0; i < num_dclrs; i++, index++) {
         StackDclr* dclr = dclrs[i];
-        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);       
+        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
-          found.id = index;    
+          found.id = index;
           return true;
         }
 
@@ -1819,7 +1819,7 @@ class StackClass {
   long inst_num_dclrs;
   size_t* cls_mem;
   bool is_debug;
-  
+
   // The override each virtual declaration reaches for a receiver of this class, filled
   // in as calls resolve (ResolveVirtualTarget). Every thread making a virtual call reads
   // it and the first call through each declaration adds to it. It was a std::unordered_map
@@ -1911,7 +1911,7 @@ class StackClass {
   std::atomic<VirtualMethodTable*> virtual_methods{nullptr};
   std::mutex virtual_methods_lock;
   std::vector<VirtualMethodTable*> retired_virtual_methods;
-  
+
   long InitializeClassMemory(long size) {
     if(size > 0) {
       cls_mem = (size_t*)calloc(size, sizeof(char));
@@ -2189,7 +2189,7 @@ class StackClass {
       int index = 0;
       for(int i = 0; i < inst_num_dclrs; i++, index++) {
         StackDclr* dclr = inst_dclrs[i];
-        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);       
+        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
@@ -2214,7 +2214,7 @@ class StackClass {
       int index = 0;
       for(int i = 0; i < cls_num_dclrs; i++, index++) {
         StackDclr* dclr = cls_dclrs[i];
-        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);       
+        const std::wstring &dclr_name = dclr->name.substr(dclr->name.find_last_of(L':') + 1);
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
@@ -2297,7 +2297,7 @@ class StackProgram {
   StackMethod* init_method;
   static std::map<std::wstring, std::wstring> properties_map;
 	static std::unordered_map<long, StackMethod*> signal_handler_func;
-  
+
   FLOAT_VALUE** float_strings;
   int num_float_strings;
 
@@ -2443,7 +2443,7 @@ class StackProgram {
     if(properties_map.size() == 0) {
       InitializeProprieties();
     }
-    
+
     std::map<std::wstring, std::wstring>::iterator find = properties_map.find(key);
     if(find != properties_map.end()) {
       value = find->second;
@@ -2483,13 +2483,13 @@ class StackProgram {
 #else
   static std::wstring GetProperty(const std::wstring& key) {
     std::wstring value;
-    
+
     pthread_mutex_lock(&prop_mutex);
-    
+
     if(properties_map.size() == 0) {
       InitializeProprieties();
     }
-    
+
     std::map<std::wstring, std::wstring>::iterator find = properties_map.find(key);
     if(find != properties_map.end()) {
       value = find->second;
@@ -2525,7 +2525,7 @@ class StackProgram {
   static bool WaitSignalDispatchIdle(int timeout_ms);
 
   static void InitializeProprieties();
-  
+
   void SetInitializationMethod(StackMethod* i) {
     init_method = i;
   }
@@ -2652,7 +2652,7 @@ class StackProgram {
     byte_strings = s;
     num_byte_strings = n;
   }
-  
+
   void SetIntStrings(INT64_VALUE** s, int n) {
     int_strings = s;
     num_int_strings = n;
@@ -2661,7 +2661,7 @@ class StackProgram {
   void SetCharStrings(wchar_t** s, int n) {
     char_strings = s;
     num_char_strings = n;
-  }  
+  }
 
   FLOAT_VALUE** GetFloatStrings() const {
     return float_strings;
@@ -2689,7 +2689,7 @@ class StackProgram {
 
     for(int i = 0; i < num; ++i) {
       const std::wstring &name = clss[i]->GetName();
-      if(name.size() > 0) {  
+      if(name.size() > 0) {
         cls_map.insert(std::pair<std::wstring, StackClass*>(name, clss[i]));
       }
     }
@@ -2720,7 +2720,7 @@ class StackProgram {
 
   inline long** GetInterfaces() const {
     return cls_interfaces;
-  }  
+  }
 
   inline StackClass* GetClass(long id) const {
     if(id > -1 && id < class_num) {
@@ -2776,7 +2776,7 @@ class MethodFormatter {
   static std::wstring FormatParameters(const std::wstring &param_str);
   static std::wstring FormatType(const std::wstring &type_str, size_t &index);
   static std::wstring FormatFunctionalType(const std::wstring &func_str, size_t &index);
-  
+
  public:
   static std::wstring Format(const std::wstring method_sig);
 };
@@ -2784,13 +2784,13 @@ class MethodFormatter {
 /********************************
  * ObjectSerializer class
  ********************************/
-class ObjectSerializer 
+class ObjectSerializer
 {
   std::vector<char> values;
   std::map<size_t*, long> serial_ids;
   long next_id;
   long cur_id;
-  
+
   void CheckObject(size_t* mem, bool is_obj, long depth);
   void CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, long depth);
   void Serialize(size_t* inst);
@@ -2823,7 +2823,7 @@ class ObjectSerializer
     CharacterToBytes(v, out);
     SerializeInt((INT_VALUE)out.size());
     for(size_t i = 0; i < out.size(); ++i) {
-      values.push_back(out[i]); 
+      values.push_back(out[i]);
     }
   }
 
@@ -2876,7 +2876,7 @@ class ObjectSerializer
 /********************************
  *  ObjectDeserializer class
  ********************************/
-class ObjectDeserializer 
+class ObjectDeserializer
 {
   const char* buffer;
   long buffer_offset;
@@ -3015,7 +3015,7 @@ class ObjectDeserializer
     instance_pos = 0;
   }
 
-  ~ObjectDeserializer() {    
+  ~ObjectDeserializer() {
   }
 
   inline long GetOffset() const {
@@ -3483,7 +3483,7 @@ class TrapProcessor {
   // pops an integer from the calculation stack.  this code
   // in normally inlined and there's a macro version available.
   //
-  static inline size_t PopInt(size_t* op_stack, size_t* stack_pos) {    
+  static inline size_t PopInt(size_t* op_stack, size_t* stack_pos) {
 #ifdef _DEBUG
     size_t v = op_stack[--(*stack_pos)];
     std::wcout << L"  [pop_i: stack_pos=" << (*stack_pos) << L"; value=" << v << L"(" << (size_t*)v << L")]" << std::endl;
@@ -3761,7 +3761,7 @@ class TrapProcessor {
   static bool FileInString(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool FileOutString(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool FileRewind(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
-  
+
   static bool PipeCreate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool PipeOpen(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool PipeInByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
@@ -3773,7 +3773,7 @@ class TrapProcessor {
   static bool PipeInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool PipeOutString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool PipeClose(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* fram);
-  
+
   static bool SockTcpIsConnected(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool SockTcpInByte(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool SockTcpInByteAry(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
@@ -3851,28 +3851,28 @@ class TrapProcessor {
   static bool SymLinkLoc(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool SymLinkExists(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool HardLinkCreate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
-  
+
   //
   // writes out serialized objects
-  // 
+  //
   static void WriteSerializedBytes(const char* array, const long src_buffer_size, size_t* inst,
             size_t* &op_stack, size_t* &stack_pos);
-  
+
   //
   // serializes an array
-  // 
+  //
   static void SerializeArray(const size_t* array, ParamType type, size_t* inst,
             size_t* &op_stack, size_t* &stack_pos);
 
   //
   // reads a serialized array
-  // 
+  //
   static void ReadSerializedBytes(size_t* dest_array, const size_t* src_array,
            ParamType type, size_t* inst);
 
   //
   // deserializes an array of objects
-  // 
+  //
   static inline size_t* DeserializeArray(ParamType type, size_t* inst, size_t* &op_stack, size_t* &stack_pos);
 
   //
@@ -3880,54 +3880,54 @@ class TrapProcessor {
   //
   static size_t* ExpandSerialBuffer(const long src_buffer_size, size_t* dest_buffer, size_t* inst,
           size_t* &op_stack, size_t* &stack_pos);
-  
-  // 
+
+  //
   // serializes a byte
-  // 
+  //
   static void SerializeByte(char value, size_t* inst, size_t* &op_stack, size_t* &stack_pos);
 
-  // 
+  //
   // a read that finds the stream short, or an array that declares more than the
   // stream holds, answers its zero value and clears the Deserializer's third field,
   // @is_ok (buffer, position, is_ok), so IsOk() can tell a damaged stream from a real zero
-  // 
+  //
   static void DeserializeFailed(size_t* inst) {
     inst[2] = 0;
   }
 
-  // 
+  //
   // deserializes a byte
-  // 
+  //
   static char DeserializeByte(size_t* inst);
 
-  // 
+  //
   // serializes a char
-  // 
+  //
   static void SerializeChar(wchar_t value, size_t* inst, size_t* &op_stack, size_t* &stack_pos);
 
-  // 
+  //
   // deserializes a char
-  // 
+  //
   static wchar_t DeserializeChar(size_t* inst);
 
-  // 
+  //
   // serializes an int
-  // 
+  //
   static void SerializeInt(INT64_VALUE value, size_t* inst, size_t* &op_stack, size_t* &stack_pos);
 
-  // 
+  //
   // deserializes an int
-  // 
+  //
   static INT64_VALUE DeserializeInt(size_t* inst);
 
-  // 
+  //
   // serializes a float
-  // 
+  //
   static void SerializeFloat(FLOAT_VALUE value, size_t* inst, size_t* &op_stack, size_t* &stack_pos);
 
-  // 
+  //
   // deserializes a float
-  // 
+  //
   static FLOAT_VALUE DeserializeFloat(size_t* inst);
 
   //
@@ -3946,19 +3946,19 @@ class TrapProcessor {
   static inline void ProcessTimerStart(size_t* &op_stack, size_t* &stack_pos);
   static inline void ProcessTimerEnd(size_t* &op_stack, size_t* &stack_pos);
   static inline void ProcessTimerElapsed(size_t* &op_stack, size_t* &stack_pos);
-  
-  // 
+
+  //
   // platform string
   //
   static inline void ProcessPlatform(StackProgram* program, size_t* &op_stack, size_t* &stack_pos);
 
-  // 
+  //
   // platform string
   //
   static inline void ProcessFileOwner(const wchar_t* name, bool is_account,
                                       StackProgram* program, size_t* &op_stack, size_t* &stack_pos);
-  
-  // 
+
+  //
   // version string
   //
   static inline void ProcessVersion(StackProgram* program, size_t* &op_stack, size_t* &stack_pos);
@@ -3971,7 +3971,7 @@ class TrapProcessor {
   //
   // creates a new class instance
   //
-  static inline void CreateClassObject(StackClass* cls, size_t* cls_obj, size_t* &op_stack, 
+  static inline void CreateClassObject(StackClass* cls, size_t* cls_obj, size_t* &op_stack,
                size_t* &stack_pos, StackProgram* program);
 
   //
@@ -4015,9 +4015,9 @@ size_t ThreadMutexReleaseAll();
 /********************************
  * Call back for DLL method calls
  ********************************/
-void APITools_MethodCall(size_t* op_stack, size_t *stack_pos, size_t* instance, 
+void APITools_MethodCall(size_t* op_stack, size_t *stack_pos, size_t* instance,
                          const wchar_t* cls_id, const wchar_t* mthd_id);
-void APITools_MethodCallId(size_t* op_stack, size_t *stack_pos, size_t* instance, 
+void APITools_MethodCallId(size_t* op_stack, size_t *stack_pos, size_t* instance,
                            const int cls_id, const int mthd_id);
 
 /********************************

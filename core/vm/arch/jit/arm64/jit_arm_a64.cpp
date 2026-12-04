@@ -251,20 +251,20 @@ void JitArm64::Epilog() {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [<epilog>]" << std::endl;
 #endif
-  
+
   epilog_index = code_index;
-  
+
   // nominal
   uint32_t op_code = B_INSTR;
   op_code |= 9;
   AddMachineCode(op_code);
-  
+
   // nullptr deref
   move_imm_reg(-1, X0);
   op_code = B_INSTR;
   op_code |= 8;
   AddMachineCode(op_code);
-  
+
   // under bounds
   move_imm_reg(-2, X0);
   op_code = B_INSTR;
@@ -282,7 +282,7 @@ void JitArm64::Epilog() {
   op_code = B_INSTR;
   op_code |= 2;
   AddMachineCode(op_code);
-  
+
   move_imm_reg(0, X0);
 
   // This method's own frame record comes off the call stack here, if it pushed
@@ -361,13 +361,13 @@ void JitArm64::RegisterRoot() {
 #endif
     offset += sizeof(size_t);
   }
-  
+
   RegisterHolder* holder = GetRegister();
   RegisterHolder* mem_holder = GetRegister();
- 
+
   move_sp_reg(holder->GetRegister());
   add_imm_reg(mem_offset, holder->GetRegister());
-  
+
   // set JIT memory pointer to stack
   move_mem_reg(JIT_MEM, SP, mem_holder->GetRegister());
   move_reg_mem(holder->GetRegister(), 0, mem_holder->GetRegister());
@@ -379,7 +379,7 @@ void JitArm64::RegisterRoot() {
   // clean up
   ReleaseRegister(mem_holder);
   ReleaseRegister(holder);
-    
+
   // Zero the frame: the reference spill slots TMP_REF_0..5, the RED_ZONE
   // word and the locals through zero_end (local_space + 8, or + 16 when the
   // frame was realigned: the bound the loop had), which the layout makes one
@@ -602,7 +602,7 @@ void JitArm64::ProcessInstructions() {
     if(safepoint_lbl_indices.find(instr_index - 1) != safepoint_lbl_indices.end()) {
       EmitJitSafePoint();
     }
-    
+
     switch(instr->GetType()) {
       // load literal
     case LOAD_CHAR_LIT:
@@ -663,7 +663,7 @@ void JitArm64::ProcessInstructions() {
       working_stack.push_front(new RegInstr(instr));
     }
       break;
-      
+
       // load variable
     case LOAD_LOCL_INT_VAR:
     case LOAD_CLS_INST_INT_VAR:
@@ -675,7 +675,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessLoad(instr);
       break;
-    
+
       // store value
     case STOR_LOCL_INT_VAR:
     case STOR_CLS_INST_INT_VAR:
@@ -698,7 +698,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessCopy(instr);
       break;
-      
+
       // mathematical
     case AND_INT:
     case OR_INT:
@@ -725,7 +725,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessIntCalculation(instr);
       break;
-      
+
     case ADD_FLOAT:
     case SUB_FLOAT:
     case MUL_FLOAT:
@@ -735,7 +735,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessFloatCalculation(instr);
       break;
-    
+
     case SIN_FLOAT:
     case COS_FLOAT:
     case TAN_FLOAT:
@@ -760,35 +760,35 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessFloatOperation(instr);
       break;
-        
+
     case ROUND_FLOAT:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"FLOAT ROUND: regs=" << aval_regs.size() << endl;
 #endif
       ProcessFloatRound(instr, L'r');
       break;
-        
+
     case FLOR_FLOAT:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"FLOAT FLOR: regs=" << aval_regs.size() << endl;
 #endif
       ProcessFloatRound(instr, L'f');
       break;
-        
+
     case CEIL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"FLOAT CEIL: regs=" << aval_regs.size() << endl;
 #endif
       ProcessFloatRound(instr, L'c');
       break;
-        
+
     case SQRT_FLOAT:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"FLOAT SQRT: regs=" << aval_regs.size() << endl;
 #endif
       ProcessFloatSquareRoot(instr);
       break;
-      
+
     case ATAN2_FLOAT:
     case POW_FLOAT:
     case MOD_FLOAT:
@@ -797,7 +797,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessFloatOperation2(instr);
       break;
-      
+
     case LES_FLOAT:
     case GTR_FLOAT:
     case LES_EQL_FLOAT:
@@ -810,7 +810,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessFloatCalculation(instr);
       break;
-      
+
     case RTRN:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"RTRN: regs=" << aval_regs.size() << endl;
@@ -854,7 +854,7 @@ void JitArm64::ProcessInstructions() {
         Epilog();
       }
       break;
-      
+
     case MTHD_CALL:
     case MTHD_CALL_JIT: {
       StackMethod* called_method = program->GetClass(instr->GetOperand())->GetMethod(instr->GetOperand2());
@@ -886,7 +886,7 @@ void JitArm64::ProcessInstructions() {
       }
     }
       break;
-      
+
     // DYN_MTHD_CALL_JIT is the same call: PatchCallSites rewrites a site whose
     // operands match a method that compiles. The pre-scan accepted it and this
     // switch had no case, so compiling a method holding one ended the process.
@@ -910,7 +910,7 @@ void JitArm64::ProcessInstructions() {
       native_result_taken = false;
     }
       break;
-      
+
     case NEW_BYTE_ARY:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"NEW_BYTE_ARY: dim=" << instr->GetOperand() << L" regs=" << aval_regs.size()
@@ -919,7 +919,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(NEW_BYTE_ARY, instr, instr_index, instr->GetOperand());
       ProcessReturnParameters(INT_TYPE);
       break;
-      
+
     case NEW_CHAR_ARY:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"NEW_CHAR_ARY: dim=" << instr->GetOperand() << L" regs=" << aval_regs.size()
@@ -951,7 +951,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(NEW_FLOAT_ARY, instr, instr_index, instr->GetOperand());
       ProcessReturnParameters(INT_TYPE);
       break;
-      
+
     case NEW_OBJ_INST: {
 #ifdef _DEBUG_JIT_JIT
       StackClass* called_klass = program->GetClass(instr->GetOperand());
@@ -963,7 +963,7 @@ void JitArm64::ProcessInstructions() {
       ProcessReturnParameters(INT_TYPE);
     }
       break;
-     
+
     case THREAD_JOIN: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"THREAD_JOIN: regs=" << aval_regs.size() << endl;
@@ -979,7 +979,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(THREAD_SLEEP, instr, instr_index, 1);
     }
       break;
-      
+
     case CRITICAL_START: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"CRITICAL_START: regs=" << aval_regs.size() << endl;
@@ -987,7 +987,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(CRITICAL_START, instr, instr_index, 1);
     }
       break;
-      
+
     case CRITICAL_END: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"CRITICAL_END: regs=" << aval_regs.size() << endl;
@@ -995,7 +995,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(CRITICAL_END, instr, instr_index, 1);
     }
       break;
-      
+
     case CPY_BYTE_ARY: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"CPY_BYTE_ARY: regs=" << aval_regs.size() << endl;
@@ -1011,7 +1011,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(CPY_CHAR_ARY, instr, instr_index, 5);
     }
       break;
-      
+
     case CPY_INT_ARY: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"CPY_INT_ARY: regs=" << aval_regs.size() << endl;
@@ -1059,7 +1059,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(ZERO_FLOAT_ARY, instr, instr_index, 5);
     }
       break;
- 
+
     case TRAP:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"TRAP: regs=" << aval_regs.size() << endl;
@@ -1083,7 +1083,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(TRAP_RTRN, instr, instr_index, instr->GetOperand());
       ProcessReturnParameters(INT_TYPE);
       break;
-      
+
     case STOR_BYTE_ARY_ELM:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"STOR_BYTE_ARY_ELM: regs=" << aval_regs.size() << endl;
@@ -1097,7 +1097,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessStoreCharElement(instr);
       break;
-      
+
     case STOR_INT_ARY_ELM:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"STOR_INT_ARY_ELM: regs=" << aval_regs.size() << endl;
@@ -1150,7 +1150,7 @@ void JitArm64::ProcessInstructions() {
       }
     }
       break;
-      
+
     case F2I:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"F2I: regs=" << aval_regs.size() << endl;
@@ -1171,14 +1171,14 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessStackCallback(I2S, instr, instr_index, 3);
       break;
-      
+
     case F2S:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"F2S: regs=" << aval_regs.size() << endl;
 #endif
       ProcessStackCallback(F2S, instr, instr_index, 2);
       break;
-      
+
     case S2F:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"S2F: regs=" << aval_regs.size() << endl;
@@ -1194,7 +1194,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(RAND_FLOAT, instr, instr_index, 0);
       ProcessReturnParameters(FLOAT_TYPE);
       break;
-      
+
     case S2I:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"S2I: regs=" << aval_regs.size() << endl;
@@ -1202,7 +1202,7 @@ void JitArm64::ProcessInstructions() {
       ProcessStackCallback(S2I, instr, instr_index, 2);
       ProcessReturnParameters(INT_TYPE);
       break;
-      
+
     case OBJ_TYPE_OF: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"OBJ_TYPE_OF: regs=" << aval_regs.size() << endl;
@@ -1211,7 +1211,7 @@ void JitArm64::ProcessInstructions() {
       ProcessReturnParameters(INT_TYPE);
     }
       break;
-      
+
     case OBJ_INST_CAST: {
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"OBJ_INST_CAST: regs=" << aval_regs.size() << endl;
@@ -1255,7 +1255,7 @@ void JitArm64::ProcessInstructions() {
       working_stack.push_front(new RegInstr(holder));
     }
       break;
-      
+
     case LOAD_BYTE_ARY_ELM:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"LOAD_BYTE_ARY_ELM: regs=" << aval_regs.size() << endl;
@@ -1269,7 +1269,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessLoadCharElement(instr);
       break;
-      
+
     case LOAD_INT_ARY_ELM:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"LOAD_INT_ARY_ELM: regs=" << aval_regs.size() << endl;
@@ -1290,7 +1290,7 @@ void JitArm64::ProcessInstructions() {
 #endif
       ProcessNot(instr);
       break;
-      
+
     case JMP:
       ProcessJump(instr);
       break;
@@ -1302,7 +1302,7 @@ void JitArm64::ProcessInstructions() {
     case JMP_TABLE_SLOT:
       // read by the table that precedes it; emits nothing of its own
       break;
-      
+
     case LBL:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"LBL: id=" << instr->GetOperand() << endl;
@@ -1316,7 +1316,7 @@ void JitArm64::ProcessInstructions() {
       // a label to the index of the next instruction, so keying on the LBL's
       // own index never matched and no loop was polled.
       break;
-      
+
     default: {
       InstructionType error = (InstructionType)instr->GetType();
       wcerr << L"Unknown instruction: " << error << L"!" << std::endl;
@@ -1446,10 +1446,10 @@ void JitArm64::ProcessLoad(StackInstr* instr) {
   else {
     RegInstr* left = working_stack.front();
     working_stack.pop_front();
-    
+
     RegisterHolder* holder = LoadObjectReference(left);
     CheckNilDereference(holder->GetRegister());
-    
+
     // int value
     if(instr->GetType() == LOAD_LOCL_INT_VAR ||
        instr->GetType() == LOAD_CLS_INST_INT_VAR) {
@@ -1461,7 +1461,7 @@ void JitArm64::ProcessLoad(StackInstr* instr) {
       RegisterHolder* holder2 = GetRegister();
       move_mem_reg(instr->GetOperand3() + sizeof(size_t), holder->GetRegister(), holder2->GetRegister());
       working_stack.push_front(new RegInstr(holder2));
-      
+
       move_mem_reg(instr->GetOperand3(), holder->GetRegister(), holder->GetRegister());
       working_stack.push_front(new RegInstr(holder));
     }
@@ -1617,7 +1617,7 @@ void JitArm64::ProcessJump(StackInstr* instr) {
         ReleaseRegister(holder);
       }
         break;
-        
+
       case REG_INT:
         cmp_imm_reg(instr->GetOperand2(), left->GetRegister()->GetRegister());
         ReleaseRegister(left->GetRegister());
@@ -1642,12 +1642,12 @@ void JitArm64::ProcessJump(StackInstr* instr) {
       std::wcout << L"  " << (++instr_count) << L": [b.eq]" << std::endl;
 #endif
       AddMachineCode(0x54000000);
-      
+
       // clean up
       delete left;
       left = nullptr;
     }
-    
+
     // store update index
     jump_table.insert(pair<long, StackInstr*>(code_index, instr));
   }
@@ -1732,7 +1732,7 @@ void JitArm64::ProcessStoreByteElement(StackInstr* instr) {
   RegisterHolder* elem_holder = ArrayIndex(instr, BYTE_ARY_TYPE);
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   switch(left->GetType()) {
   case IMM_INT:
     move_imm_mem8((int8_t)left->GetOperand(), 0, elem_holder->GetRegister());
@@ -1759,7 +1759,7 @@ void JitArm64::ProcessStoreByteElement(StackInstr* instr) {
   default:
     break;
   }
-  
+
   delete left;
   left = nullptr;
 }
@@ -1768,7 +1768,7 @@ void JitArm64::ProcessStoreCharElement(StackInstr* instr) {
   RegisterHolder* elem_holder = ArrayIndex(instr, CHAR_ARY_TYPE);
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   switch(left->GetType()) {
   case IMM_INT: {
     // A character is 16 bits on Windows and 32 elsewhere, as in the two cases
@@ -1812,9 +1812,9 @@ void JitArm64::ProcessStoreCharElement(StackInstr* instr) {
   default:
     break;
   }
-  
+
   ReleaseRegister(elem_holder);
-  
+
   delete left;
   left = nullptr;
 }
@@ -1881,7 +1881,7 @@ void JitArm64::ProcessStoreFloatElement(StackInstr* instr) {
   RegisterHolder* elem_holder = ArrayIndex(instr, FLOAT_TYPE);
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   switch(left->GetType()) {
   case IMM_FLOAT:
     move_imm_memf(left, 0, elem_holder->GetRegister());
@@ -1907,7 +1907,7 @@ void JitArm64::ProcessStoreFloatElement(StackInstr* instr) {
     break;
   }
   ReleaseRegister(elem_holder);
-  
+
   delete left;
   left = nullptr;
 }
@@ -1915,13 +1915,13 @@ void JitArm64::ProcessStoreFloatElement(StackInstr* instr) {
 void JitArm64::ProcessFloatToInt(StackInstr* instr) {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   RegisterHolder* holder = GetRegister();
   switch(left->GetType()) {
   case IMM_FLOAT:
     vcvt_imm_reg(left, holder->GetRegister());
     break;
-    
+
   case MEM_FLOAT:
   case MEM_INT:
     vcvt_mem_reg((long)left->GetOperand(), SP, holder->GetRegister());
@@ -1944,13 +1944,13 @@ void JitArm64::ProcessFloatToInt(StackInstr* instr) {
 void JitArm64::ProcessIntToFloat(StackInstr* instr) {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   RegisterHolder* holder = GetFpRegister();
   switch(left->GetType()) {
   case IMM_INT:
     vcvt_imm_freg(left, holder->GetRegister());
     break;
-    
+
   case MEM_INT:
     vcvt_mem_freg((long)left->GetOperand(),
      SP, holder->GetRegister());
@@ -2395,7 +2395,7 @@ void JitArm64::ProcessCopy(StackInstr* instr) {
     left = nullptr;
   }
     break;
-    
+
   case REG_FLOAT: {
     RegisterHolder* holder = left->GetRegister();
     move_freg_mem(holder->GetRegister(), instr->GetOperand3(), dest);
@@ -2579,11 +2579,11 @@ void JitArm64::ProcessStackCallback(long instr_id, StackInstr* instr, long &inst
   else {
     non_params = static_cast<int>(static_cast<int>(working_stack.size()) - params);
   }
-  
+
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"Return: params=" << params << L", non-params=" << non_params << endl;
 #endif
-  
+
   // The values that stay pending across the call (everything under the
   // arguments) go to the typed spill slots: SpillPending. The map's index is
   // the instruction ProcessInstructions is emitting; a callback for any other
@@ -2627,7 +2627,7 @@ void JitArm64::ProcessStackCallback(long instr_id, StackInstr* instr, long &inst
       fmov_freg_reg(D0, result_holder->GetRegister());
     }
   }
-  
+
   // restore register values; a reference slot is cleared once reloaded
   ReloadPending(spilled_regs, spilled_fregs, parked_fp);
 
@@ -2724,7 +2724,7 @@ void JitArm64::EmitBridgeCall(long instr_id, StackInstr* instr, long instr_index
   move_imm_mem(instr_index - 1, 8, SP);
   move_mem_reg(CALL_STACK_POS, SP, X10);
   move_reg_mem(X10, 0, SP);
-  
+
   move_mem_reg(CALL_STACK, SP, X7);
   move_mem_reg(OP_STACK_POS, SP, X6);
   move_mem_reg(OP_STACK, SP, X5);
@@ -3595,7 +3595,7 @@ void JitArm64::ProcessReturn(long params) {
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"Return: params=" << params << L", non-params=" << non_params << endl;
 #endif
-    
+
     int32_t i = 0;
     long disp = 0;
     for(deque<RegInstr*>::reverse_iterator iter = working_stack.rbegin(); iter != working_stack.rend(); ++iter) {
@@ -3610,7 +3610,7 @@ void JitArm64::ProcessReturn(long params) {
           move_imm_mem((int64_t)left->GetOperand(), disp, top);
           disp += sizeof(size_t);
           break;
-  
+
         case MEM_INT: {
             RegisterHolder* temp_holder = GetRegister();
             move_mem_reg((long)left->GetOperand(), SP, temp_holder->GetRegister());
@@ -3619,17 +3619,17 @@ void JitArm64::ProcessReturn(long params) {
             ReleaseRegister(temp_holder);
           }
           break;
-  
+
         case REG_INT:
           move_reg_mem(left->GetRegister()->GetRegister(), disp, top);
           disp += sizeof(size_t);
           break;
-  
+
         case IMM_FLOAT:
           move_imm_memf(left, disp, top);
           disp += sizeof(double);
           break;
-  
+
         case MEM_FLOAT: {
             RegisterHolder* temp_holder = GetFpRegister();
             move_mem_freg((long)left->GetOperand(), SP, temp_holder->GetRegister());
@@ -3638,7 +3638,7 @@ void JitArm64::ProcessReturn(long params) {
             ReleaseFpRegister(temp_holder);
           }
           break;
-  
+
         case REG_FLOAT:
           move_freg_mem(left->GetRegister()->GetRegister(), disp, top);
           disp += sizeof(double);
@@ -3652,7 +3652,7 @@ void JitArm64::ProcessReturn(long params) {
     }
     ReleaseRegister(stack_pos_holder);
     ReleaseRegister(top_holder);
-    
+
     // clean up working stack
     if(params < 0) {
       params = (long)working_stack.size();
@@ -3674,7 +3674,7 @@ void JitArm64::ProcessReturn(long params) {
       default:
         break;
       }
-      
+
       // clean up
       delete left;
       left = nullptr;
@@ -3691,7 +3691,7 @@ RegInstr* JitArm64::ProcessIntFold(int64_t left_imm, int64_t right_imm, Instruct
   case OR_INT:
     // Bug fix: Use bitwise OR (|), not logical OR (||)
     return new RegInstr(IMM_INT, left_imm | right_imm);
-    
+
   // shared/int_ops.h: the interpreter's semantics, so a fold cannot differ
   case ADD_INT:
     return new RegInstr(IMM_INT, objeck_int::Add(left_imm, right_imm));
@@ -3715,34 +3715,34 @@ RegInstr* JitArm64::ProcessIntFold(int64_t left_imm, int64_t right_imm, Instruct
 
   case SHR_INT:
     return new RegInstr(IMM_INT, objeck_int::Sar(left_imm, right_imm));
-    
+
   case BIT_AND_INT:
     return new RegInstr(IMM_INT, left_imm & right_imm);
-    
+
   case BIT_OR_INT:
     return new RegInstr(IMM_INT, left_imm | right_imm);
-    
+
   case BIT_XOR_INT:
     return new RegInstr(IMM_INT, left_imm ^ right_imm);
-    
+
   case LES_INT:
     return new RegInstr(IMM_INT, left_imm < right_imm);
-    
+
   case GTR_INT:
     return new RegInstr(IMM_INT, left_imm > right_imm);
-    
+
   case EQL_INT:
     return new RegInstr(IMM_INT, left_imm == right_imm);
-    
+
   case NEQL_INT:
     return new RegInstr(IMM_INT, left_imm != right_imm);
-    
+
   case LES_EQL_INT:
     return new RegInstr(IMM_INT, left_imm <= right_imm);
-    
+
   case GTR_EQL_INT:
     return new RegInstr(IMM_INT, left_imm >= right_imm);
-    
+
   default:
     return nullptr;
   }
@@ -3783,7 +3783,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       RegisterHolder* holder = right->GetRegister();
 
       math_reg_reg(holder->GetRegister(), imm_holder->GetRegister(), instruction->GetType());
-      
+
       ReleaseRegister(holder);
       working_stack.push_front(new RegInstr(imm_holder));
     }
@@ -3797,7 +3797,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       move_imm_reg(left->GetOperand(), imm_holder->GetRegister());
 
       math_reg_reg(holder->GetRegister(), imm_holder->GetRegister(), instruction->GetType());
-      
+
       ReleaseRegister(holder);
       working_stack.push_front(new RegInstr(imm_holder));
     }
@@ -3890,7 +3890,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
 
   delete left;
   left = nullptr;
-    
+
   delete right;
   right = nullptr;
 }
@@ -3898,7 +3898,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
  void JitArm64::ProcessFloatCalculation(StackInstr* instruction) {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   RegInstr* right = working_stack.front();
   working_stack.pop_front();
 
@@ -3910,20 +3910,20 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
     case IMM_FLOAT: {
       RegisterHolder* left_holder = GetFpRegister();
       move_imm_freg(left, left_holder->GetRegister());
-      
+
       RegisterHolder* right_holder = GetFpRegister();
       move_imm_freg(right, right_holder->GetRegister());
-      
+
       math_freg_freg(right_holder->GetRegister(), left_holder, instruction->GetType());
       ReleaseFpRegister(right_holder);
       working_stack.push_front(new RegInstr(left_holder));
     }
       break;
-      
+
     case REG_FLOAT: {
       RegisterHolder* imm_holder = GetFpRegister();
       move_imm_freg(left, imm_holder->GetRegister());
-      
+
       math_freg_freg(right->GetRegister()->GetRegister(), imm_holder, type);
       ReleaseFpRegister(right->GetRegister());
       working_stack.push_front(new RegInstr(imm_holder));
@@ -3960,7 +3960,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       RegisterHolder* left_holder = left->GetRegister();
       RegisterHolder* right_holder = GetFpRegister();
       move_imm_freg(right, right_holder->GetRegister());
-      
+
       math_freg_freg(right_holder->GetRegister(), left_holder, instruction->GetType());
       ReleaseFpRegister(right_holder);
       working_stack.push_front(new RegInstr(left_holder));
@@ -3975,7 +3975,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       ReleaseFpRegister(holder);
     }
       break;
-      
+
     case MEM_FLOAT:
     case MEM_INT: {
       RegisterHolder* holder = left->GetRegister();
@@ -3999,7 +3999,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
     case IMM_FLOAT: {
       RegisterHolder* holder = GetFpRegister();
       move_mem_freg((long)left->GetOperand(), SP, holder->GetRegister());
-      
+
       RegisterHolder* imm_holder = GetFpRegister();
       move_imm_freg(right, imm_holder->GetRegister());
       math_freg_freg(imm_holder->GetRegister(), holder, type);
@@ -4007,7 +4007,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       working_stack.push_front(new RegInstr(holder));
     }
       break;
-      
+
     case REG_FLOAT: {
       RegisterHolder* holder = right->GetRegister();
       RegisterHolder* right_holder = GetFpRegister();
@@ -4017,7 +4017,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
       working_stack.push_front(new RegInstr(right_holder));
     }
       break;
-      
+
     case MEM_FLOAT:
     case MEM_INT: {
       RegisterHolder* left_holder = GetFpRegister();
@@ -4047,7 +4047,7 @@ void JitArm64::ProcessIntCalculation(StackInstr* instruction) {
 
   delete left;
   left = nullptr;
-    
+
   delete right;
   right = nullptr;
 }
@@ -4060,7 +4060,7 @@ void JitArm64::move_sp_reg(Register dest) {
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"  " << (++instr_count) << L": [sub " << GetRegisterName(dest)<< L", sp, #0]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0xD10003E0;
   op_code |= dest;
   AddMachineCode(op_code);
@@ -4073,14 +4073,14 @@ void JitArm64::move_reg_reg(Register src, Register dest) {
     std::wcout << L"  " << (++instr_count) << L": [mov " << GetRegisterName(dest)
     << L", " << GetRegisterName(src) << L"]" << std::endl;
 #endif
-    
+
     uint32_t op_code = 0xAA0003E0;
-    
+
     op_code |= dest;
-    
+
     const uint32_t op_offset = src << 16;
     op_code |= op_offset;
-    
+
     // encode
     AddMachineCode(op_code);
   }
@@ -4240,11 +4240,11 @@ void JitArm64::add_reg_reg(Register src, Register dest) {
   << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x8B000000;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -4267,16 +4267,16 @@ void JitArm64::add_imm_reg(int64_t imm, Register reg) {
         << GetRegisterName(reg)  << L", #" << imm << L"]" << std::endl;
 #endif
     uint32_t op_code = 0x91000000;
-      
+
     uint32_t op_src = reg << 5;
     op_code |= op_src;
-    
+
     uint32_t op_dest = reg;
     op_code |= op_dest;
-    
+
     uint32_t op_imm = static_cast<uint32_t>(imm) << 10;
     op_code |= op_imm;
-    
+
     // encode
     AddMachineCode(op_code);
   }
@@ -4313,10 +4313,10 @@ void JitArm64::sub_reg_reg(Register src, Register dest) {
   << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0xEB000000;
-  
+
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
 
@@ -4342,17 +4342,17 @@ void JitArm64::sub_imm_reg(int64_t imm, Register reg) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [sub " << GetRegisterName(reg) << L", " << GetRegisterName(reg)  << L", #" << imm << L"]" << std::endl;
 #endif
-  
+
     uint32_t op_code = 0xF1000000;
-    
+
     uint32_t op_src = reg << 5;
     op_code |= op_src;
-    
+
     uint32_t op_dest = reg;
     op_code |= op_dest;
-    
+
     op_code |= imm << 10;
-    
+
     // encode
     AddMachineCode(op_code);
   }
@@ -4523,11 +4523,11 @@ void JitArm64::mul_reg_reg(Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [mul " << GetRegisterName(dest) << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9B007C00;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -4649,33 +4649,33 @@ void JitArm64::div_reg_reg(Register src, Register dest, bool is_mod, bool src_no
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [sdiv " << GetRegisterName(dest) << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   // an immediate divisor is known non-zero at compile time; no runtime check
   if(!src_nonzero) {
     CheckIntDivideByZero(src);
   }
-  
+
   uint32_t op_code = 0x9AC00C00;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
-  
+
   if(is_mod) {
     RegisterHolder* holder = GetRegister();
-    
+
     op_code |= holder->GetRegister();
     AddMachineCode(op_code);
     mul_reg_reg(src, holder->GetRegister());
     sub_reg_reg(holder->GetRegister(), dest);
-    
+
     ReleaseRegister(holder);
   }
-  else {    
+  else {
     op_dest = dest;
     op_code |= op_dest;
     AddMachineCode(op_code);
@@ -4686,12 +4686,12 @@ void JitArm64::shl_imm_reg(int64_t value, Register dest) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [lsl " << GetRegisterName(dest) << L", " << GetRegisterName(dest) << L", #" << value << L"]" << std::endl;
 #endif
-                                 
+
   uint32_t op_code = 0xD3400000;
-  
+
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
-  
+
   uint32_t op_src = dest;
   op_code |= op_src;
 
@@ -4704,7 +4704,7 @@ void JitArm64::shl_imm_reg(int64_t value, Register dest) {
 
   const uint32_t immr = (64 - shift) & 63;
   op_code |= immr << 16;
-  
+
   // encode
   AddMachineCode(op_code);
 }
@@ -4723,11 +4723,11 @@ void JitArm64::shl_reg_reg(Register src, Register dest)
   std::wcout << L"  " << (++instr_count) << L": [lsl " << GetRegisterName(dest) << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9AC02000;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -4743,17 +4743,17 @@ void JitArm64::shr_imm_reg(int64_t value, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [asr $" << value << L", %" << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9340FC00;
-  
+
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
-  
+
   uint32_t op_src = dest;
   op_code |= op_src;
-  
+
   // asr #n is SBFM immr=n, imms=63; the count is taken modulo 64 (S2): abs()
   // turned `x >> -1` into `x >> 1`, and a count past 63 overwrote opcode bits
   op_code |= (uint32_t)(value & 63) << 16;
-  
+
   AddMachineCode(op_code);
 }
 
@@ -4771,11 +4771,11 @@ void JitArm64::shr_reg_reg(Register src, Register dest)
   std::wcout << L"  " << (++instr_count) << L": [asr " << GetRegisterName(dest) << L", " << GetRegisterName(src) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9AC02800;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -4791,13 +4791,13 @@ void JitArm64::call_reg(Register reg) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [blr %" << GetRegisterName(reg) << L"]" << std::endl;
 #endif
-  
+
   move_reg_mem(LR, TMP_LR, SP);
 
   uint32_t op_code = 0xD63F0000;
   op_code |= reg << 5;
   AddMachineCode(op_code);
-  
+
   move_mem_reg(TMP_LR, SP, LR);
 }
 
@@ -4807,11 +4807,11 @@ void JitArm64::and_reg_reg(Register src, Register dest) {
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x8A000000;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -4841,11 +4841,11 @@ void JitArm64::not_reg(Register reg) {
   std::wcout << L"  " << (++instr_count) << L": [not " << GetRegisterName(reg) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0xAA2003E0;
-  
+
   // rn <- src
   uint32_t op_src = reg << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = reg << 5;
   op_code |= op_dest;
@@ -4862,11 +4862,11 @@ void JitArm64::or_reg_reg(Register src, Register dest) {
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0xAA000000;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5091,10 +5091,10 @@ void JitArm64::cmp_reg_reg(Register src, Register dest) {
        << L", " << GetRegisterName(src) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0xEB00001F;
-  
+
   op_code |= dest << 5;
   op_code |= src << 16;
-  
+
   AddMachineCode(op_code);
 }
 
@@ -5103,7 +5103,7 @@ void JitArm64::move_mem_freg(long offset, Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [f.ldr " << offset << L"(%"
         << GetRegisterName(src) << L"), %" << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   emit_ldst_imm(0xFD400000, sizeof(size_t), offset, src, dest);
 }
 
@@ -5136,13 +5136,13 @@ void JitArm64::add_freg_freg(Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [fadd " << GetRegisterName(dest)
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E602800;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5158,13 +5158,13 @@ void JitArm64::sub_freg_freg(Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [fsub " << GetRegisterName(dest)
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E603800;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5180,13 +5180,13 @@ void JitArm64::mul_freg_freg(Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [fmul " << GetRegisterName(dest)
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E600800;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5204,13 +5204,13 @@ void JitArm64::div_freg_freg(Register src, Register dest) {
 #endif
 
   CheckFloatDivideByZero(src);
-  
+
   uint32_t op_code = 0x1e601800;
-  
+
   // rn <- src
   uint32_t op_src = src << 16;
   op_code |= op_src;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5225,9 +5225,9 @@ void JitArm64::round_freg_freg(Register src, Register dest) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [frinta " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E664000;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5242,9 +5242,9 @@ void JitArm64::floor_freg_freg(Register src, Register dest) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [frintm " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E654000;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5259,9 +5259,9 @@ void JitArm64::ceil_freg_freg(Register src, Register dest) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [frintp " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E64C000;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5276,9 +5276,9 @@ void JitArm64::sqrt_freg_freg(Register src, Register dest) {
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"  " << (++instr_count) << L": [fsqrt " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E61C000;
-  
+
   // rm=rd <- dest
   uint32_t op_dest = dest << 5;
   op_code |= op_dest;
@@ -5311,10 +5311,10 @@ void JitArm64::vcvt_reg_freg(Register src, Register dest) {
         << L", %" << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9E620000;
-  
+
   op_code |= dest;
   op_code |= src << 5;
-  
+
   AddMachineCode(op_code);
 }
 
@@ -5331,10 +5331,10 @@ void JitArm64::vcvt_freg_reg(Register src, Register dest) {
         << L", %" << GetRegisterName(dest) << L"]" << std::endl;
 #endif
   uint32_t op_code = 0x9E780000;
-  
+
   op_code |= dest;
   op_code |= src << 5;
-  
+
   AddMachineCode(op_code);
 }
 
@@ -5404,7 +5404,7 @@ void JitArm64::math_freg_freg(Register src, RegisterHolder *&dest, InstructionTy
   case DIV_FLOAT:
     div_freg_freg(src, dest->GetRegister());
     break;
-    
+
   case LES_FLOAT:
   case LES_EQL_FLOAT:
   case GTR_FLOAT:
@@ -5418,7 +5418,7 @@ void JitArm64::math_freg_freg(Register src, RegisterHolder *&dest, InstructionTy
       cmov_reg(dest->GetRegister(), type);
     }
     break;
-    
+
   default:
     break;
   }
@@ -5459,7 +5459,7 @@ void JitArm64::math_imm_reg(int64_t imm, Register reg, InstructionType type) {
   case OR_INT:
     or_imm_reg(imm, reg);
     break;
-    
+
   case ADD_INT:
     add_imm_reg(imm, reg);
     break;
@@ -5487,19 +5487,19 @@ void JitArm64::math_imm_reg(int64_t imm, Register reg, InstructionType type) {
   case SHR_INT:
     shr_imm_reg(imm, reg);
     break;
-    
+
   case BIT_AND_INT:
     and_imm_reg(imm, reg);
     break;
-    
+
   case BIT_OR_INT:
     or_imm_reg(imm, reg);
     break;
-    
+
   case BIT_XOR_INT:
     xor_imm_reg(imm, reg);
     break;
-    
+
   case LES_INT:
   case GTR_INT:
   case EQL_INT:
@@ -5534,7 +5534,7 @@ void JitArm64::math_reg_reg(Register src, Register dest, InstructionType type) {
   case OR_INT:
     or_reg_reg(src, dest);
     break;
-    
+
   case ADD_INT:
     add_reg_reg(src, dest);
     break;
@@ -5566,7 +5566,7 @@ void JitArm64::math_reg_reg(Register src, Register dest, InstructionType type) {
   case BIT_XOR_INT:
     xor_reg_reg(src, dest);
     break;
-    
+
   case LES_INT:
   case GTR_INT:
   case EQL_INT:
@@ -5593,7 +5593,7 @@ void JitArm64::math_mem_reg(long offset, Register reg, InstructionType type) {
   case SHR_INT:
     shr_mem_reg(offset, SP, reg);
     break;
-    
+
   case AND_INT:
     and_mem_reg(offset, SP, reg);
     break;
@@ -5601,7 +5601,7 @@ void JitArm64::math_mem_reg(long offset, Register reg, InstructionType type) {
   case OR_INT:
     or_mem_reg(offset, SP, reg);
     break;
-    
+
   case ADD_INT:
     add_mem_reg(offset, SP, reg);
     break;
@@ -5617,7 +5617,7 @@ void JitArm64::math_mem_reg(long offset, Register reg, InstructionType type) {
   case DIV_INT:
     div_mem_reg(offset, SP, reg, false);
     break;
-    
+
   case MOD_INT:
     div_mem_reg(offset, SP, reg, true);
     break;
@@ -5633,7 +5633,7 @@ void JitArm64::math_mem_reg(long offset, Register reg, InstructionType type) {
   case BIT_XOR_INT:
     xor_mem_reg(offset, SP, reg);
     break;
-    
+
   case LES_INT:
   case LES_EQL_INT:
   case GTR_INT:
@@ -5689,12 +5689,12 @@ void JitArm64::cmp_freg_freg(Register src, Register dest) {
   std::wcout << L"  " << (++instr_count) << L": [fcmp " << GetRegisterName(dest)
         << L", " << GetRegisterName(src) << L", " << GetRegisterName(dest) << L"]" << std::endl;
 #endif
-  
+
   uint32_t op_code = 0x1E602000;
-  
+
   op_code |= src << 16;
   op_code |= dest << 5;
-  
+
   // encode
   AddMachineCode(op_code);
 }
@@ -5733,7 +5733,7 @@ bool JitArm64::cond_jmp(InstructionType type) {
   if(instr_index >= method->GetInstructionCount()) {
     return false;
   }
-  
+
   StackInstr* next_instr = method->GetInstruction(instr_index);
   if(next_instr->GetType() == JMP && next_instr->GetOperand2() > -1) {
     // the jump ends the block: what stays on the working stack must be in a
@@ -5811,7 +5811,7 @@ bool JitArm64::cond_jmp(InstructionType type) {
 #endif
         AddMachineCode(0x54000009);
         break;
-        
+
       case GTR_EQL_INT:
       case GTR_EQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5819,7 +5819,7 @@ bool JitArm64::cond_jmp(InstructionType type) {
 #endif
         AddMachineCode(0x5400000A);
         break;
-        
+
       default:
         break;
       }
@@ -5852,7 +5852,7 @@ bool JitArm64::cond_jmp(InstructionType type) {
 #endif
         AddMachineCode(0x5400000D);
         break;
-          
+
       case EQL_INT:
       case EQL_FLOAT:
         // OPTIMIZATION: Use CBNZ for zero comparisons (jump if NOT equal to zero)
@@ -5896,7 +5896,7 @@ bool JitArm64::cond_jmp(InstructionType type) {
 #endif
         AddMachineCode(0x54000008);
         break;
-        
+
       case GTR_EQL_INT:
       case GTR_EQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5904,26 +5904,26 @@ bool JitArm64::cond_jmp(InstructionType type) {
 #endif
         AddMachineCode(0x5400000B);
         break;
-        
+
       default:
         break;
       }
     }
     // store update index
     jump_table.insert(pair<long, StackInstr*>(code_index, next_instr));
-    
+
     // temp offset
     skip_jump = true;
     return true;
   }
-  
+
   return false;
 }
 
 void JitArm64::cmov_reg(Register reg, InstructionType oper)
 {
   uint32_t op_code;
-  
+
   switch (oper) {
   case LES_INT:
 #ifdef _DEBUG_JIT_JIT
@@ -5931,14 +5931,14 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 #endif
     AddMachineCode(0x1A9FA7E9);
     break;
-      
+
   case LES_FLOAT:
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"  " << (++instr_count) << L": [cset  w9, mi]" << std::endl;
 #endif
     AddMachineCode(0x1A9F57E9);
     break;
-    
+
   case GTR_INT:
   case GTR_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5946,7 +5946,7 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 #endif
     AddMachineCode(0x1A9FD7E9);
     break;
-    
+
   case EQL_INT:
   case EQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5954,7 +5954,7 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 #endif
     AddMachineCode(0x1A9F17E9);
     break;
-      
+
   case NEQL_INT:
   case NEQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5962,21 +5962,21 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 #endif
     AddMachineCode(0x1A9F07E9);
     break;
-    
+
   case LES_EQL_INT:
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"  " << (++instr_count) << L": [cset  w9, le]" << std::endl;
 #endif
     AddMachineCode(0x1A9FC7E9);
     break;
-    
+
   case LES_EQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"  " << (++instr_count) << L": [cset  w9, ls]" << std::endl;
 #endif
     AddMachineCode(0X1A9F87E9);
     break;
-    
+
   case GTR_EQL_INT:
   case GTR_EQL_FLOAT:
 #ifdef _DEBUG_JIT_JIT
@@ -5988,7 +5988,7 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
   default:
     break;
   }
-  
+
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"  " << (++instr_count) << L": [and x8, x0, #0x1]" << std::endl;
 #endif
@@ -6060,7 +6060,7 @@ void JitArm64::ProcessFloatOperation(StackInstr* instruction)
   case SIN_FLOAT:
     func_ptr = sin;
     break;
-    
+
   case COS_FLOAT:
     func_ptr = cos;
     break;
@@ -6112,7 +6112,7 @@ void JitArm64::ProcessFloatOperation(StackInstr* instruction)
   case LOG10_FLOAT:
     func_ptr = log10;
     break;
-    
+
   case TRUNC_FLOAT:
     func_ptr = trunc;
     break;
@@ -6132,12 +6132,12 @@ void JitArm64::ProcessFloatOperation(StackInstr* instruction)
   case CBRT_FLOAT:
     func_ptr = cbrt;
     break;
-     
+
   default:
     throw runtime_error("Invalid function call!");
     break;
   }
-  
+
   // call function (X9 is scratch across it: a never-scanned slot)
   move_reg_mem(X9, TMP_SCR_0, SP);
   move_imm_reg((size_t)func_ptr, X9);
@@ -6168,11 +6168,11 @@ void JitArm64::ProcessFloatRound(StackInstr* instruction, const wchar_t mode)
 {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
 #ifdef _DEBUG_JIT_JIT
   assert(left->GetType() == MEM_FLOAT || left->GetType() == REG_FLOAT);
 #endif
-  
+
   // frintm/frintp/frintn are freg->freg with no libc call, so round in place. A
   // cached local arrives as REG_FLOAT (already in a float reg); a slot or constant
   // arrives as MEM_FLOAT. The old code always did move_mem_freg(operand) into D0,
@@ -6208,11 +6208,11 @@ void JitArm64::ProcessFloatSquareRoot(StackInstr* instruction)
 {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
 #ifdef _DEBUG_JIT_JIT
   assert(left->GetType() == MEM_FLOAT || left->GetType() == REG_FLOAT);
 #endif
-  
+
   // fsqrt is freg->freg with no libc call, so take the square root in place.
   // REG_FLOAT = cached local (already in a float reg); MEM_FLOAT = slot/constant.
   // The old code always did move_mem_freg(operand), reading a cached operand's
@@ -6238,7 +6238,7 @@ void JitArm64::ProcessFloatOperation2(StackInstr* instruction)
 {
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
-  
+
   RegInstr* right = working_stack.front();
   working_stack.pop_front();
 
@@ -6298,7 +6298,7 @@ void JitArm64::ProcessFloatOperation2(StackInstr* instruction)
     case ATAN2_FLOAT:
       func_ptr = atan2;
       break;
-    
+
     case POW_FLOAT:
       func_ptr = pow;
       break;
@@ -6306,12 +6306,12 @@ void JitArm64::ProcessFloatOperation2(StackInstr* instruction)
     case MOD_FLOAT:
       func_ptr = fmod;
       break;
-      
+
     default:
       throw runtime_error("Invalid function call!");
       break;
   }
-  
+
   // call function (X9 is scratch across it: a never-scanned slot)
   move_reg_mem(X9, TMP_SCR_0, SP);
   move_imm_reg((size_t)func_ptr, X9);
@@ -6378,52 +6378,52 @@ std::wstring JitArm64::GetRegisterName(Register reg)
 
   case X3:
     return L"X3/D3";
-    
+
   case X4:
     return L"X4/D4";
-  
+
   case X5:
     return L"X5/D5";
-    
+
   case X6:
     return L"X6/D6";
-    
+
   case X7:
     return L"X7/D7";
-    
+
   case XS0:
     return L"XS0/D8";
-      
+
   case X9:
     return L"X9/D9";
-        
+
   case X10:
     return L"X10/D10";
-      
+
   case X11:
     return L"X11/D11";
-    
+
   case X12:
     return L"X12/D12";
-      
+
   case X13:
     return L"X13/D13";
-      
+
   case X14:
     return L"X14/D14";
 
   case X15:
     return L"X14/D15";
-    
+
   case XS1:
     return L"XS1/D16";
-      
+
   case XS2:
     return L"XS2/D17";
-    
+
   case XS3:
     return L"XS3/D18";
-      
+
   case X19:
     return L"X19/D19";
 
@@ -6463,7 +6463,7 @@ std::wstring JitArm64::GetRegisterName(Register reg)
   case SP:
     return L"SP/D31";
   }
-  
+
   return L"unknown";
 }
 
@@ -6497,7 +6497,7 @@ RegisterHolder* JitArm64::ArrayIndex(StackInstr* instr, MemoryType type)
     break;
   }
   CheckNilDereference(array_holder->GetRegister());
-  
+
   /* Algorithm:
      int32_t index = PopInt();
      const int32_t dim = instr->GetOperand();
@@ -6636,7 +6636,7 @@ void JitArm64::ProcessIndices()
       break;
     }
   }
-  
+
   // Lay the frame out from the declarations, not from the references: one
   // slot per declaration in id order (two for a func-ref), after the and/or
   // temp at id 0 when the method has one. The collector walks a JIT frame by
@@ -6734,7 +6734,7 @@ void JitArm64::ProcessIndices()
     local_space += sizeof(size_t);
     realign_stack = true;
   }
-  
+
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"Local space required: " << local_space << L" byte(s)" << std::endl;
 #endif
@@ -7035,10 +7035,10 @@ bool JitArm64::Compile(StackMethod* cm)
 
     code = (uint32_t*)malloc(BUFFER_SIZE);
     code_buf_max = BUFFER_SIZE;
-    
+
     ints = new int64_t[MAX_INTS];
     float_consts = new double[MAX_DBLS];
-    
+
     local_space = floats_index = instr_index = code_index = epilog_index = instr_count = 0;
     float_consts[floats_index++] = 0.0;
 
@@ -7047,7 +7047,7 @@ bool JitArm64::Compile(StackMethod* cm)
     ref_map = RefMap::Build(program, method);
     ref_map_ip = -1;
     spill_sites = spill_refs = spill_vals = spill_unknown = spill_mismatch = spill_andor = 0;
-    
+
     // General-purpose pool, handed out from the back: X0-X7 first, then
     // X12-X15 (F4 on ARM64). All twelve are caller-saved, and every path that
     // calls out spills whatever pool register the working stack holds
@@ -7071,8 +7071,8 @@ bool JitArm64::Compile(StackMethod* cm)
     aval_regs.push_back(new RegisterHolder(X2, false));
     aval_regs.push_back(new RegisterHolder(X1, false));
     aval_regs.push_back(new RegisterHolder(X0, false));
-    
-    
+
+
     // floating point registers
     // D8-D15 are callee-saved (will be saved/restored in prolog/epilog)
     aval_fregs.push_back(new RegisterHolder(D15, true));
@@ -7097,7 +7097,7 @@ bool JitArm64::Compile(StackMethod* cm)
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"Compiling code for AArch64 architecture..." << std::endl;
 #endif
-    
+
     // process offsets
     ProcessIndices();
 
@@ -7312,7 +7312,7 @@ bool JitArm64::Compile(StackMethod* cm)
         }
       }
       const long offset = dest_offset - src_offset;
-      
+
       // unconditional jump
       if(code[src_offset] == B_INSTR) {
         if(offset < 0) {
@@ -7334,12 +7334,12 @@ bool JitArm64::Compile(StackMethod* cm)
           code[src_offset] |= offset << 5;
         }
       }
-      
+
 #ifdef _DEBUG_JIT_JIT
       std::wcout << L"jump update: src=" << src_offset << L"; dest=" << dest_offset << endl;
 #endif
     }
-    
+
     // F8: each table entry is the target's byte offset relative to its table
     for(const TableEntry& entry : table_entries) {
       const long dest_offset = method->GetInstruction(entry.target_index)->GetOffset();
@@ -7353,7 +7353,7 @@ bool JitArm64::Compile(StackMethod* cm)
       const long offset = epilog_index - index + 1;
       code[index] |= (offset & 0x7FFFF) << 5;  // imm19 (bits 23:5); mask so a backward (negative) branch doesn't corrupt the opcode/cond bits
     }
-    
+
     for(size_t i = 0; i < div_by_zero_offsets.size(); ++i) {
       const long index = div_by_zero_offsets[i];
       const long offset = epilog_index - index + 7;
@@ -7372,7 +7372,7 @@ bool JitArm64::Compile(StackMethod* cm)
       const long offset = epilog_index - index + 10;
       code[index] |= (offset & 0x7FFFF) << 5;  // imm19 (bits 23:5), as above
     }
-    
+
     // update consts pools
     int ints_index = 0;
     unordered_map<size_t, size_t> int_pool_cache;
@@ -7380,12 +7380,12 @@ bool JitArm64::Compile(StackMethod* cm)
     for(; int_pool_iter != const_int_pool.end(); ++int_pool_iter) {
       const int64_t const_value = int_pool_iter->first;
       const int64_t src_offset = int_pool_iter->second;
-      
+
       // 12-bit max for ldr offset
       if(ints_index >= MAX_INTS) {
         free(code);
         code = nullptr;
-        
+
         delete[] ints;
         ints = nullptr;
 
@@ -7395,11 +7395,11 @@ bool JitArm64::Compile(StackMethod* cm)
         ReleaseVirtualSites();
         return false;
       }
-      
+
 #ifdef _DEBUG_JIT_JIT
       assert(ints_index < MAX_INTS);
 #endif
-      
+
       unordered_map<size_t, size_t>::iterator int_pool_found = int_pool_cache.find(const_value);
       if(int_pool_found != int_pool_cache.end()) {
         code[src_offset] |= int_pool_found->second << 10;
@@ -7410,14 +7410,14 @@ bool JitArm64::Compile(StackMethod* cm)
         ints[ints_index++] = const_value;
       }
     }
-        
+
 #ifdef _DEBUG_JIT_JIT
     std::wcout << L"------------------------" << std::endl;
     std::wcout << L"int const pool: size=" << int_pool_cache.size() << L" ["
           << int_pool_cache.size() * sizeof(size_t) << L" of " << sizeof(size_t) * MAX_INTS << L" byte(s)]" << std::endl;
     std::wcout << L"Caching JIT code: actual=" << code_index << L", buffer=" << code_buf_max << L" byte(s)" << std::endl;
 #endif
-    
+
     // OBJECK_JIT_REPORT: what the spill sites did with the map (GC roots
     // phase 4). "mismatch" counts sites where the map and the working stack
     // did not line up and every value went to a reference slot.
@@ -7434,10 +7434,10 @@ bool JitArm64::Compile(StackMethod* cm)
     NativeCode* native_code = new NativeCode(page_manager->GetPage(code, static_cast<int>(code_index)), code_index, ints, float_consts, native_entry_offset);
     native_code->SetVirtualSites(virtual_sites);
     method->SetNativeCode(native_code);
-    
+
     free(code);
     code = nullptr;
-    
+
     compile_success = true;
   }
 
@@ -7471,11 +7471,11 @@ long JitRuntime::Execute(StackMethod* method, size_t* inst, size_t* op_stack, si
         << code_size << L" ===" << std::endl;
   assert((*stack_pos) >= method->GetParamCount());
 #endif
-  
+
   // create function
   uint32_t* code = native_code->GetCode();
   jit_fun_ptr jit_fun = (jit_fun_ptr)code;
-  
+
   // execute
   const long rtrn_value = jit_fun(cls_id, mthd_id, method->GetClass()->GetClassMemory(), inst, op_stack, stack_pos,
                                   call_stack, call_stack_pos, &(frame->jit_mem), &(frame->jit_offset), int_consts);
@@ -7483,7 +7483,7 @@ long JitRuntime::Execute(StackMethod* method, size_t* inst, size_t* op_stack, si
 #ifdef _DEBUG_JIT_JIT
   std::wcout << L"JIT return: " << rtrn_value << endl;
 #endif
-   
+
    return rtrn_value;
 }
 
@@ -7543,14 +7543,14 @@ uint32_t* PageManager::GetPage(uint32_t* code, int32_t size)
 uint32_t* PageHolder::AddCode(uint32_t* code, int32_t size) {
   // get index into buffer
   uint32_t* temp = buffer + index;
-  
+
   // copy and flush instruction cache
   const uint32_t byte_size = size * sizeof(uint32_t);
-  
+
 #ifdef _OSX
-  pthread_jit_write_protect_np(false);			  
+  pthread_jit_write_protect_np(false);
 #endif
-  
+
   memcpy(temp, code, byte_size);
 
 #if defined(_OSX)
@@ -7563,11 +7563,11 @@ uint32_t* PageHolder::AddCode(uint32_t* code, int32_t size) {
 #else
   __builtin___clear_cache((char*)temp, (char*)temp + byte_size);
 #endif
-  
+
 #ifdef _OSX
   pthread_jit_write_protect_np(true);
 #endif
-  
+
   index += size;
   available -= byte_size;
 
