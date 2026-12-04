@@ -496,8 +496,8 @@ jobs:
           - **ARM64**: `tar -xzf objeck-linux-arm64_$VERSION.tgz`
 
           ### macOS
-          - **ARM64 (M1/M2/M3) Installer**: Download `objeck-macos-arm64_$VERSION.pkg` and run
-          - **ARM64 (M1/M2/M3) Archive**: `unzip objeck-macos-arm64_$VERSION.zip`
+          - **Apple silicon (M1 and later, including M4) Installer**: Download `objeck-macos-arm64_$VERSION.pkg` and run
+          - **Apple silicon (M1 and later, including M4) Archive**: `unzip objeck-macos-arm64_$VERSION.zip`
 
             The `.zip` is notarized by Apple; the `.pkg` and it are the two supported
             downloads. A `.tgz` is also published for one release so that older copies
