@@ -1467,9 +1467,10 @@ void DapAdapter::ExpandArrayElements(size_t* array, int elem_type, int depth, js
     return;
   }
 
-  const long shown = size < MAX_CHILDREN ? size : MAX_CHILDREN;
+  // at most MAX_CHILDREN, so the index and its (int) cast cannot overflow
+  const int shown = size < 0 ? 0 : (size < MAX_CHILDREN ? (int)size : MAX_CHILDREN);
 
-  for(long i = 0; i < shown; ++i) {
+  for(int i = 0; i < shown; ++i) {
     variables.push_back(MakeChildVariable(ElementName(i), element_type, data, (int)i, depth));
   }
 
@@ -1510,12 +1511,11 @@ void DapAdapter::ExpandVector(size_t* obj, StackClass* klass, int depth, json& v
     return;
   }
 
-  long shown = size < capacity ? size : capacity;
-  if(shown > MAX_CHILDREN) {
-    shown = MAX_CHILDREN;
-  }
+  const long wanted = size < capacity ? size : capacity;
+  // at most MAX_CHILDREN, so the index and its (int) cast cannot overflow
+  const int shown = wanted < 0 ? 0 : (wanted < MAX_CHILDREN ? (int)wanted : MAX_CHILDREN);
 
-  for(long i = 0; i < shown; ++i) {
+  for(int i = 0; i < shown; ++i) {
     variables.push_back(MakeChildVariable(ElementName(i), OBJ_PARM, data, (int)i, depth));
   }
 }
@@ -1611,12 +1611,11 @@ void DapAdapter::ExpandPrimitiveVector(size_t* obj, StackClass* klass, int depth
   }
 
   const ParamType element_type = ClassLeafName(klass) == L"FloatVector" ? FLOAT_PARM : INT_PARM;
-  long shown = size < capacity ? size : capacity;
-  if(shown > MAX_CHILDREN) {
-    shown = MAX_CHILDREN;
-  }
+  const long wanted = size < capacity ? size : capacity;
+  // at most MAX_CHILDREN, so the index and its (int) cast cannot overflow
+  const int shown = wanted < 0 ? 0 : (wanted < MAX_CHILDREN ? (int)wanted : MAX_CHILDREN);
 
-  for(long i = 0; i < shown; ++i) {
+  for(int i = 0; i < shown; ++i) {
     variables.push_back(MakeChildVariable(ElementName(i), element_type, data, (int)i, depth));
   }
 }
