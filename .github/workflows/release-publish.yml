@@ -493,7 +493,7 @@ jobs:
 
           ### Linux
           - **x64**: `tar -xzf objeck-linux-x64_$VERSION.tgz`
-          - **ARM64**: `tar -xzf objeck-linux-arm64_$VERSION.tgz`
+          - **ARM64 (Raspberry Pi 4 or later, any 64-bit arm64)**: `tar -xzf objeck-linux-arm64_$VERSION.tgz`
 
           ### macOS
           - **arm64 (M1 and later) Installer**: Download `objeck-macos-arm64_$VERSION.pkg` and run
