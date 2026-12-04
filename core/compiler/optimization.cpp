@@ -72,8 +72,7 @@ namespace {
       return;
     }
     std::ofstream out(path.c_str(), std::ios::app);
-    const std::wstring wname = method->GetName();
-    const std::string name(wname.begin(), wname.end());
+    const std::string name = UnicodeToBytes(method->GetName());
     if(blocks.size() != 1) {
       out << "X " << name << " blocks=" << blocks.size() << std::endl;
       return;
