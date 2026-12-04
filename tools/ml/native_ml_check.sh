@@ -75,7 +75,7 @@ EIGEN="$M/lib/eigen-3.4.0"
 CXX="${CXX:-}"
 if [ -z "$CXX" ]; then if [ "$OS" = Darwin ]; then CXX=clang++; else CXX=g++; fi; fi
 echo "   compiler: $($CXX --version 2>&1 | head -1)"
-CXXF="-O3 -std=c++17 -fPIC -I$EIGEN -Wno-unused-function -Wno-deprecated-declarations"
+CXXF="-O3 -std=c++23 -fPIC -I$EIGEN -Wno-unused-function -Wno-deprecated-declarations"
 MBED="${OBJECK_DEPS:-$HOME/objeck-deps/darwin-arm64}/macos-bundle/mbedtls/include"
 [ -d "$MBED" ] && CXXF="$CXXF -I$MBED"
 OBJS=""

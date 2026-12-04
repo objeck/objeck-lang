@@ -21,8 +21,8 @@ ifeq ($(shell command -v $(firstword $(CXX)) >/dev/null 2>&1 && echo ok),)
 CXX := c++
 endif
 
-ARGS=-O3 -Wall -Wno-unused-function -std=c++17 -mavx2 -MMD -MP
-# The same flags without -std=c++17, which is not valid for a C compile and
+ARGS=-O3 -Wall -Wno-unused-function -std=c++23 -mavx2 -MMD -MP
+# The same flags without -std=c++23, which is not valid for a C compile and
 # which gcc rejects outright rather than ignoring.
 CARGS=-O3 -Wall -Wno-unused-function -mavx2 -MMD -MP
 

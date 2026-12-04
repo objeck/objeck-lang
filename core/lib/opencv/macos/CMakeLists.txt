@@ -42,7 +42,7 @@ set(MBEDTLS_INCLUDE "${BUNDLE}/mbedtls/include")
 
 add_library(objk_opencv SHARED "${REPO}/core/lib/opencv/opencv.cpp")
 set_target_properties(objk_opencv PROPERTIES
-  CXX_STANDARD 20 CXX_EXTENSIONS ON
+  CXX_STANDARD 23 CXX_EXTENSIONS ON
   PREFIX "lib" SUFFIX ".dylib"
   INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_NAME_DIR ON SKIP_BUILD_RPATH ON)
 target_include_directories(objk_opencv PRIVATE "${MBEDTLS_INCLUDE}")
@@ -50,7 +50,7 @@ target_link_libraries(objk_opencv PRIVATE ${OpenCV_LIBS})
 
 add_library(objk_onnx SHARED "${REPO}/core/lib/onnx/eq/onnx.cpp")
 set_target_properties(objk_onnx PROPERTIES
-  CXX_STANDARD 17
+  CXX_STANDARD 23
   PREFIX "lib" SUFFIX ".dylib"
   INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_NAME_DIR ON
   BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")

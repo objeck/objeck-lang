@@ -1,7 +1,7 @@
 /***************************************************************************
  * Unit tests for sample_token (phi3_sampling.h). Pure logic, no ONNX Runtime
  * or model needed. Build+run:
- *   c++ -std=c++17 -Wall -Wextra test_phi3_sampling.cpp -o t && ./t
+ *   c++ -std=c++23 -Wall -Wextra test_phi3_sampling.cpp -o t && ./t
  *
  * Copyright (c) 2026, Randy Hollines
  ***************************************************************************/

@@ -1,7 +1,7 @@
 // Standalone check of NATIVE_GUARD / APITools_Guard (lib_api.h). Not part of any
 // build; compile and run by hand from core/vm:
 //
-//   g++ -std=c++17 -I. lib_api_guard_test.cpp -o guard_test && ./guard_test
+//   g++ -std=c++23 -I. lib_api_guard_test.cpp -o guard_test && ./guard_test
 //
 // Exits non-zero if an exception escapes the guard, if the last-error message is not
 // recorded, or if the non-error path is disturbed.

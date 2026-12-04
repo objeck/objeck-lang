@@ -1483,7 +1483,7 @@ jobs:
     - name: Old-generation set unit tests
       if: runner.os != 'Windows'
       run: |
-        g++ -O2 -std=c++17 -Wall -Wextra -o /tmp/ptr_set_test core/vm/arch/ptr_set_test.cpp
+        g++ -O2 -std=c++23 -Wall -Wextra -o /tmp/ptr_set_test core/vm/arch/ptr_set_test.cpp
         /tmp/ptr_set_test
 
     # The old generation's free-block cache hands out the head of a size class's
@@ -1493,7 +1493,7 @@ jobs:
     - name: Free-block size class unit tests
       if: runner.os != 'Windows'
       run: |
-        g++ -O2 -std=c++17 -Wall -Wextra -o /tmp/size_class_test core/vm/arch/size_class_test.cpp
+        g++ -O2 -std=c++23 -Wall -Wextra -o /tmp/size_class_test core/vm/arch/size_class_test.cpp
         /tmp/size_class_test
 
     # Both JIT backends divide by a constant with a multiply by a "magic" pair
@@ -1503,7 +1503,7 @@ jobs:
     - name: JIT constant-division unit tests
       if: runner.os != 'Windows'
       run: |
-        g++ -O2 -std=c++17 -Wall -Wextra -o /tmp/magic_div_test core/vm/arch/jit/magic_div_test.cpp
+        g++ -O2 -std=c++23 -Wall -Wextra -o /tmp/magic_div_test core/vm/arch/jit/magic_div_test.cpp
         /tmp/magic_div_test
 
     # Pure-logic unit test for the phi3 token sampler (no ONNX Runtime/model).
@@ -1511,7 +1511,7 @@ jobs:
       if: matrix.platform == 'linux-x64'
       shell: bash
       run: |
-        g++ -std=c++17 -Wall -Wextra -O2 \
+        g++ -std=c++23 -Wall -Wextra -O2 \
           core/lib/onnx/eq/test/test_phi3_sampling.cpp -o /tmp/test_phi3_sampling
         /tmp/test_phi3_sampling
 
@@ -1525,7 +1525,7 @@ jobs:
       if: matrix.platform == 'linux-x64'
       shell: bash
       run: |
-        g++ -std=c++17 -Wall -Wextra -O2 \
+        g++ -std=c++23 -Wall -Wextra -O2 \
           core/lib/onnx/eq/test/test_scrfd_decode.cpp -o /tmp/test_scrfd_decode
         /tmp/test_scrfd_decode
 

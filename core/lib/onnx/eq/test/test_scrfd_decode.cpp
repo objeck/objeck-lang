@@ -1,7 +1,7 @@
 /***************************************************************************
  * Unit tests for scrfd_decode_candidates (scrfd_decode.h). Pure logic, no
  * ONNX Runtime, no OpenCV, no model. Build+run:
- *   c++ -std=c++17 -Wall -Wextra test_scrfd_decode.cpp -o t && ./t
+ *   c++ -std=c++23 -Wall -Wextra test_scrfd_decode.cpp -o t && ./t
  *
  * These exist because face detection returned zero results for every image at
  * every threshold from v2026.5.3 through v2026.8.1: the stride guard compared

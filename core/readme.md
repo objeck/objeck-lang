@@ -132,7 +132,7 @@ graph TB
 | **Debugger** | Interactive debugger with breakpoints | [core/debugger](debugger/) |
 | **REPL** | Interactive shell with a full-screen editor | [core/repl](repl/) |
 
-**Tech Stack:** C++20 (`-std=c++20` in the Makefiles, `stdcpp20` in the Visual Studio projects), x64/ARM64 machine-code emitters, GNU Make / Visual Studio / Xcode
+**Tech Stack:** C++23 (`-std=c++23` in the Makefiles, `stdcpplatest` in the Visual Studio projects), x64/ARM64 machine-code emitters, GNU Make / Visual Studio / Xcode
 
 ---
 

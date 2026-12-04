@@ -9,5 +9,5 @@ rm -rf *.so
 # -Wno-deprecated-enum-enum-conversion would have hidden the same mistake in
 # opencv.cpp too. --libs is dropped: this is a compile-only line.
 OPENCV_CFLAGS=`pkg-config --cflags opencv4 | sed 's/-I/-isystem /g'`
-g++ -O3 -std=c++20 -Wall -fPIC -c $OPENCV_CFLAGS *$1.cpp -Wno-unused-function -Wno-deprecated-declarations
+g++ -O3 -std=c++23 -Wall -fPIC -c $OPENCV_CFLAGS *$1.cpp -Wno-unused-function -Wno-deprecated-declarations
 g++ -O3 -shared -Wl,-soname,$1.so.1 -o $1.so *.o `pkg-config --libs opencv4` -lmbedtls -lmbedx509 -lmbedcrypto

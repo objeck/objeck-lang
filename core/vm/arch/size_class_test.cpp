@@ -2,7 +2,7 @@
  * Unit tests for the free-block cache's size classes.
  *
  * Build and run:
- *   g++ -O2 -std=c++17 -Wall -o size_class_test size_class_test.cpp && ./size_class_test
+ *   g++ -O2 -std=c++23 -Wall -o size_class_test size_class_test.cpp && ./size_class_test
  *
  * The cache hands out the head of a class's list without looking at it, so the
  * two rounding rules ARE its correctness: a request must map to a class no

@@ -6,7 +6,7 @@
 # LSE atomics available at run time on the CPUs that have them. For a local build
 # tuned to this machine: make ARM64_CPU=-mcpu=native
 ARM64_CPU ?= -march=armv8-a -moutline-atomics
-ARGS=-O3 -flto=auto $(ARM64_CPU) -D_ARM64 -Wall -Wno-unused-function -std=c++20 -Wno-deprecated-declarations -MMD -MP
+ARGS=-O3 -flto=auto $(ARM64_CPU) -D_ARM64 -Wall -Wno-unused-function -std=c++23 -Wno-deprecated-declarations -MMD -MP
 
 AR=gcc-ar
 COMMON_LIBS=jit_common.a
