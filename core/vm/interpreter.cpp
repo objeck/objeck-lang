@@ -300,6 +300,7 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
   unsigned safepoint_ticks = 0;
 
   // execute using dispatch table
+#ifdef _DEBUGGER
   do {
     if((++safepoint_ticks & 0x3FF) == 0) {
       // parked between instructions: the next one has not started
@@ -315,7 +316,6 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     InstrProfile::Count(instrs, (long)(ip - 1), (int)instr->GetType());
 #endif
 
-#ifdef _DEBUGGER
     // Null only when no debugger exists in the process (a plain obr build with
     // _DEBUGGER defined but no Debugger constructed). Spawned threads attach to
     // the active debugger now, so breakpoints inside a thread body fire.
@@ -338,228 +338,6 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     if(result == DispatchResult::HALT) {
       break;
     }
-#else
-    // Inline hot opcodes for performance — these use 'continue' to skip
-    // the recovery check (they can't trigger errors or change instrs).
-    // The default dispatch path falls through to the recovery check below.
-    switch(instr->GetType()) {
-    case LOAD_INT_LIT:
-      op_stack[(*stack_pos)++] = (size_t)instr->GetInt64Operand();
-      continue;
-
-    case LOAD_LOCL_INT_VAR:
-      op_stack[(*stack_pos)++] = (*stack_frame)->mem[instr->GetOperand() + 1];
-      continue;
-
-    case STOR_LOCL_INT_VAR:
-      (*stack_frame)->mem[instr->GetOperand() + 1] = op_stack[--(*stack_pos)];
-      continue;
-
-    case COPY_LOCL_INT_VAR:
-      (*stack_frame)->mem[instr->GetOperand() + 1] = op_stack[(*stack_pos) - 1];
-      continue;
-
-    // integer semantics (wrapping, masked shifts) live in shared/int_ops.h
-    case ADD_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)objeck_int::Add((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    case SUB_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)objeck_int::Sub((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    case MUL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)objeck_int::Mul((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    case LOAD_CHAR_LIT:
-      op_stack[(*stack_pos)++] = (size_t)instr->GetOperand();
-      continue;
-
-    // integer comparisons (pop 2, push 0/1)
-    case EQL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] == (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case NEQL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] != (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case LES_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] < (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case GTR_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] > (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case LES_EQL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] <= (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case GTR_EQL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] >= (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    // logical ops
-    case AND_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] && (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case OR_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] || (INT64_VALUE)op_stack[sp - 2];
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    // bitwise ops
-    case BIT_AND_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] & (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case BIT_OR_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] | (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case BIT_XOR_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] ^ (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    // shift ops
-    case SHL_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)objeck_int::Shl((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case SHR_INT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = (size_t)objeck_int::Sar((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    // float arithmetic (operands bit-stored in op_stack slots; left=sp-1, right=sp-2,
-    // matching AddFloat/SubFloat/MulFloat). DIV_FLOAT is NOT inlined — its
-    // divide-by-zero path needs the recovery check below, same as DIV_INT/MOD_INT.
-    case ADD_FLOAT: {
-      const size_t sp = *stack_pos;
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) + *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case SUB_FLOAT: {
-      const size_t sp = *stack_pos;
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) - *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case MUL_FLOAT: {
-      const size_t sp = *stack_pos;
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) * *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    // float comparisons (pop 2, push 0/1)
-    case LES_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) < *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case GTR_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) > *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case LES_EQL_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) <= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case GTR_EQL_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) >= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case EQL_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) == *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-    case NEQL_FLOAT: {
-      const size_t sp = *stack_pos;
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) != *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
-      *stack_pos = sp - 1;
-      continue;
-    }
-
-    case LBL:
-      continue;
-
-    case JMP:
-      if(instr->GetOperand2() < 0) {
-        ip = instr->JumpTargetIndex();
-      }
-      else if((INT64_VALUE)op_stack[--(*stack_pos)] == instr->GetOperand2()) {
-        ip = instr->JumpTargetIndex();
-      }
-      continue;
-
-    default: {
-      // every instruction that can collect comes here (the cases above cannot)
-      (*stack_frame)->cur_ip = ip;
-      DispatchResult result = instr_dispatch[instr->GetType()](ctx);
-      if(result == DispatchResult::RETURN_JIT) {
-        return;
-      }
-      if(result == DispatchResult::HALT) {
-        goto loop_exit;
-      }
-    }
-    }
-    // Only reached by default dispatch path (inlined opcodes skip via continue)
-#endif
     // check for try error recovery
     long recovery_ip = CheckTryRecovery();
     if(recovery_ip == THREAD_FAULT_IP) {
@@ -580,10 +358,342 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     instrs = ctx.instrs;
   }
   while(!halt.load(std::memory_order_relaxed));
-#ifndef _DEBUGGER
-loop_exit: ;
+
+#else
+  // Hot state lives in locals. `ip` (its address is in ctx), `*stack_pos` and `(*stack_frame)->mem`
+  // are memory the compiler must reload after every op-stack store, because all of them are
+  // `size_t`/`long` stores that may alias; copies in locals never escape, so they stay in registers.
+  // They are written back (`ip`, `*stack_pos`) before anything that can read them -- a safepoint, a
+  // slow handler -- and read again after, since a call or a return changes all three.
+  static_assert(sizeof(FLOAT_VALUE) == sizeof(size_t), "a float occupies one op-stack slot");
+  size_t sp = *stack_pos;
+  long pc = ip;
+  size_t* fmem = (*stack_frame)->mem;
+  TryHandlerState& try_state = TryState();
+  StackInstr* instr = nullptr;
+
+  for(;;) {
+    // the fast instructions: no polling, no write-back
+    for(;;) {
+      instr = &instrs[pc++];
+#ifdef OBJECK_CFG_TRACE
+      CfgTrace::Step(*stack_frame, pc - 1);
+#endif
+#ifdef OBJECK_INSTR_PROFILE
+      InstrProfile::Count(instrs, (long)(pc - 1), (int)instr->GetType());
 #endif
 
+    switch(instr->GetType()) {
+    case LOAD_INT_LIT:
+      op_stack[sp++] = (size_t)instr->GetInt64Operand();
+      continue;
+
+    case LOAD_LOCL_INT_VAR:
+      op_stack[sp++] = fmem[instr->GetOperand() + 1];
+      continue;
+
+    case STOR_LOCL_INT_VAR:
+      fmem[instr->GetOperand() + 1] = op_stack[--sp];
+      continue;
+
+    case COPY_LOCL_INT_VAR:
+      fmem[instr->GetOperand() + 1] = op_stack[sp - 1];
+      continue;
+
+    // integer semantics (wrapping, masked shifts) live in shared/int_ops.h
+    case ADD_INT: {
+      op_stack[sp - 2] = (size_t)objeck_int::Add((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    case SUB_INT: {
+      op_stack[sp - 2] = (size_t)objeck_int::Sub((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    case MUL_INT: {
+      op_stack[sp - 2] = (size_t)objeck_int::Mul((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    case LOAD_CHAR_LIT:
+      op_stack[sp++] = (size_t)instr->GetOperand();
+      continue;
+
+    // integer comparisons (pop 2, push 0/1)
+    case EQL_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] == (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case NEQL_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] != (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case LES_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] < (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case GTR_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] > (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case LES_EQL_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] <= (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case GTR_EQL_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] >= (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+
+    // logical ops
+    case AND_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] && (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+    case OR_INT: {
+      op_stack[sp - 2] = (INT64_VALUE)op_stack[sp - 1] || (INT64_VALUE)op_stack[sp - 2];
+      --sp;
+      continue;
+    }
+
+    // bitwise ops
+    case BIT_AND_INT: {
+      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] & (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case BIT_OR_INT: {
+      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] | (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case BIT_XOR_INT: {
+      op_stack[sp - 2] = (size_t)((INT64_VALUE)op_stack[sp - 1] ^ (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    // shift ops
+    case SHL_INT: {
+      op_stack[sp - 2] = (size_t)objeck_int::Shl((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case SHR_INT: {
+      op_stack[sp - 2] = (size_t)objeck_int::Sar((INT64_VALUE)op_stack[sp - 1], (INT64_VALUE)op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    // float arithmetic (operands bit-stored in op_stack slots; left=sp-1, right=sp-2,
+    // matching AddFloat/SubFloat/MulFloat). DIV_FLOAT is NOT inlined — its
+    // divide-by-zero path needs the recovery check below, same as DIV_INT/MOD_INT.
+    case ADD_FLOAT: {
+      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
+        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) + *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case SUB_FLOAT: {
+      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
+        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) - *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case MUL_FLOAT: {
+      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
+        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) * *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    // float comparisons (pop 2, push 0/1)
+    case LES_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) < *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case GTR_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) > *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case LES_EQL_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) <= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case GTR_EQL_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) >= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case EQL_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) == *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+    case NEQL_FLOAT: {
+      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) != *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      --sp;
+      continue;
+    }
+
+    case LBL:
+      continue;
+
+    case JMP:
+      if(instr->GetOperand2() < 0) {
+        pc = instr->JumpTargetIndex();
+      }
+      else if((INT64_VALUE)op_stack[--sp] == instr->GetOperand2()) {
+        pc = instr->JumpTargetIndex();
+      }
+      // Every loop passes through a jump and every call through the slow path below, so the
+      // safepoint and the halt flag are polled here instead of on every instruction.
+      if((++safepoint_ticks & 0x3FF) == 0) {
+        *stack_pos = sp;
+        (*stack_frame)->cur_ip = -(pc + 2);  // parked between instructions: the next one has not started
+        MemoryManager::SafePoint();
+      }
+      if(halt.load(std::memory_order_relaxed)) {
+        *stack_pos = sp;
+        ip = pc;
+        goto loop_exit;
+      }
+      continue;
+
+    // The same variable operations on floats and on instance fields as the integer ones above. A
+    // local needs no check; an instance field reads through a pointer, and a Nil one is left to the
+    // slow path (`break`), which reports it, before anything has been touched.
+    case LOAD_FLOAT_LIT:
+      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp++]) = instr->GetFloatOperand();
+      continue;
+
+    case LOAD_FLOAT_VAR:
+      if(instr->GetOperand2() == LOCL) {
+        op_stack[sp++] = fmem[instr->GetOperand() + 1];
+        continue;
+      }
+      else {
+        const size_t* cls_inst_mem = (const size_t*)op_stack[sp - 1];
+        if(cls_inst_mem) {
+          op_stack[sp - 1] = cls_inst_mem[instr->GetOperand()];
+          continue;
+        }
+      }
+      break;
+
+    case STOR_FLOAT_VAR:
+      if(instr->GetOperand2() == LOCL) {
+        fmem[instr->GetOperand() + 1] = op_stack[--sp];
+        continue;
+      }
+      else {
+        size_t* cls_inst_mem = (size_t*)op_stack[sp - 1];
+        if(cls_inst_mem) {
+          cls_inst_mem[instr->GetOperand()] = op_stack[sp - 2];
+          sp -= 2;
+          continue;
+        }
+      }
+      break;
+
+    case COPY_FLOAT_VAR:
+      if(instr->GetOperand2() == LOCL) {
+        fmem[instr->GetOperand() + 1] = op_stack[sp - 1];
+        continue;
+      }
+      else {
+        size_t* cls_inst_mem = (size_t*)op_stack[sp - 1];
+        if(cls_inst_mem) {
+          cls_inst_mem[instr->GetOperand()] = op_stack[sp - 2];
+          --sp;
+          continue;
+        }
+      }
+      break;
+
+    case LOAD_INST_MEM:
+      op_stack[sp++] = fmem[0];
+      continue;
+
+    case LOAD_CLS_MEM:
+      op_stack[sp++] = (size_t)(*stack_frame)->method->GetClass()->GetClassMemory();
+      continue;
+
+    case LOAD_CLS_INST_INT_VAR: {
+      const size_t* cls_inst_mem = (const size_t*)op_stack[sp - 1];
+      if(cls_inst_mem) {
+        op_stack[sp - 1] = cls_inst_mem[instr->GetOperand()];
+        continue;
+      }
+      break;
+    }
+
+    default:
+      break;
+    }
+      break;
+    }
+
+    // a slow instruction: anything that can collect, call, return or fail
+    if((++safepoint_ticks & 0x3FF) == 0) {
+      *stack_pos = sp;
+      (*stack_frame)->cur_ip = -((pc - 1) + 2);  // parked between instructions: this one has not started
+      MemoryManager::SafePoint();
+    }
+    ip = pc;
+    *stack_pos = sp;
+    ctx.instr = instr;
+    (*stack_frame)->cur_ip = ip;
+    DispatchResult result = instr_dispatch[instr->GetType()](ctx);
+    if(result == DispatchResult::RETURN_JIT) {
+      return;
+    }
+    if(result == DispatchResult::HALT) {
+      goto loop_exit;
+    }
+
+    // check for try error recovery (CheckTryRecovery, with the thread's state looked up once)
+    long recovery_ip = try_state.recovery_ip;
+    try_state.recovery_ip = -1;
+    if(recovery_ip == THREAD_FAULT_IP) {
+      // the error went to the thread's sentinel: nothing is left to run. The
+      // thread body (ExecuteThreadBody) takes the fault and releases the frames.
+      halt = true;
+      goto loop_exit;
+    }
+    if(recovery_ip >= 0) {
+      ip = recovery_ip;
+#ifdef OBJECK_CFG_TRACE
+      CfgTrace::Trap(*stack_frame, recovery_ip);
+#endif
+      ctx.instrs = (*stack_frame)->method->GetInstructions();
+    }
+
+    // instrs may have changed from method calls; so may the frame, the position and the stack
+    instrs = ctx.instrs;
+    if(halt.load(std::memory_order_relaxed)) {
+      goto loop_exit;
+    }
+    pc = ip;
+    sp = *stack_pos;
+    fmem = (*stack_frame)->mem;
+  }
+loop_exit: ;
+#endif
   // A bridge that left an error to its compiled caller stopped on its entry
   // frame; release it as the return to compiled code does (#1171)
   if(bridge_deferred && *stack_frame) {
