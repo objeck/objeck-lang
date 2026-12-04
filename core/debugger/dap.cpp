@@ -18,6 +18,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <share.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <windows.h>
@@ -275,7 +276,10 @@ void DapAdapter::RedirectProgramStdio()
   // starve the adapter of them. Point fd 0 at the null device instead: the
   // program sees end-of-input and the protocol stream is only ever read by us.
 #ifdef _WIN32
-  const int null_in_fd = _open("NUL", _O_RDONLY | _O_BINARY);
+  int null_in_fd = -1;
+  if(_sopen_s(&null_in_fd, "NUL", _O_RDONLY | _O_BINARY, _SH_DENYNO, 0) != 0) {
+    null_in_fd = -1;
+  }
 #else
   const int null_in_fd = open("/dev/null", O_RDONLY);
 #endif
