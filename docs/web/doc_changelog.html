@@ -85,17 +85,24 @@
      <li><strong><code>System.ML.Cnn</code> kernels</strong>: matrix products are chosen at run time (AVX2 + FMA, SSE2 fallback; 1.2 to 1.5x), a hand-written NEON <code>Gemm</code> for MSVC ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread and from 101.5 ms to 22.4 ms on 12), direct 3x3 CUDA kernels, and resident datasets (a CUDA step went from 46 ms to 24 ms).</li>
      <li><strong><code>DenseNetwork</code> skips zero entries in matrix products</strong> (32x on bag-of-words input).</li>
      <li><strong>Faster interpreter loop</strong> (<code>interpreter.cpp</code>): the stack position, frame memory and instruction position are held in locals (they were reloaded after every op-stack store because they all alias <code>size_t</code> stores), the GC safepoint and halt flag are polled on jumps and calls instead of every instruction, and the Float variable, instance-field and class-memory instructions run inline (about 31% of dispatches took the slow function-pointer path). Interpreted code (<code>--jit=off</code>, cold code and startup) runs <strong>18 to 41% fewer cycles</strong> on the benchmarks (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%) and 23 to 60% fewer instructions; <code>query_index_concurrent</code> under <code>--jit=off</code> 102 s to 73 s. Compiled code is unchanged. The debugger build keeps the old loop.</li>
+     <li><strong>JIT method entries are aligned on AMD64</strong> (<code>jit_amd_lp64.h</code>): code placement no longer swings benchmark times by up to 24% from one build to the next; the padding is never executed.</li>
+     <li><strong>Common-subexpression elimination now fires</strong> (<code>optimization.cpp</code>): a repeated <code>a + b</code> over locals reuses the first result while neither operand nor the result variable is written (it found nothing before, because the store erased its own entry). Covered by <code>cse_local_exprs</code> including a branch-join case.</li>
     </ul>
     <h3 id="changed">Changed</h3>
     <ul>
      <li><strong>The VM trap table is the single source of truth</strong> (<code>core/shared/trap_table.h</code>): the <code>Traps</code> enum, the scanner's trap keywords, the parser's trap cases, the loader's id range and the checkers all read it. <code>docs/ADDING_AN_INTRINSIC.md</code> describes the one-entry procedure.</li>
      <li><strong>Regression tests exit non-zero on failure</strong>, so a failing test can no longer pass by printing <code>FAIL</code> (<code>dc69cfd742</code>).</li>
+     <li><strong>Built as C++23</strong> (<code>-std=c++23</code> in every makefile and Visual Studio project, the Tech Stack note in the README).</li>
+     <li><strong>Trailing whitespace is gone from the first-party C++ sources</strong> (75 files, whitespace only; vendored code is untouched).</li>
+     <li><strong>The release notes and the README name the platforms plainly</strong>: macOS is arm64 "M1 and later" (the old text said M1/M2/M3, though the build is not tied to a chip and was proven on an M4), Linux ARM64 is Raspberry Pi 4 or later.</li>
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
      <li><strong><code>TF_IDF</code> reads a String's <code>@pos</code> characters, not <code>@max</code></strong> in the native counter, so a buffer longer than its text no longer leaks past the text. N-gram sizes above 1000 stay in Objeck instead of being clamped to 1000 by the native counter, which reported success on a fit it should have refused.</li>
      <li><strong>A throwing CNN pool worker no longer terminates the process</strong>: the first exception is captured and rethrown on the calling thread. A batch index outside the dataset is refused before it narrows to <code>int</code> on the GPU path, and a failed dataset load frees its dataset.</li>
      <li><strong>Coverity (12.0 scan)</strong>: moves instead of copies in <code>LogRegFit</code> and the text fit, and the dataset-load failure value is returned as a constant. The Eigen and GCC-header findings were reviewed and dismissed as false positives.</li>
+     <li><strong>A deeply nested formatted interpolation says why it was refused</strong> (<code>'{$((((...1)))):8}'</code>): the wrapper parse dropped its reason, so the error read "Invalid format expression" instead of "Nesting is too deep" (#1989).</li>
+     <li><strong>Coverity</strong>: the three <code>INTEGER_OVERFLOW</code> reports in the debug adapter's variable expansion (the child index is an <code>int</code> clamped to 256), and the earlier 12.0 batch (#1990).</li>
     </ul>
     <h2 id="v2026114---2026-11-30">[v2026.11.4] - 2026-11-30</h2>
     <h3 id="behavior-changes">Behavior changes</h3>
