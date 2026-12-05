@@ -2,7 +2,7 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [Unreleased]
+## [v2026.12.0] - 2026-12-06
 
 ### Added
 
