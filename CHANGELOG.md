@@ -39,6 +39,8 @@ All notable changes to Objeck will be documented in this file.
 
 ### Fixed
 
+- **Interpreter Float slots are read and written with `memcpy`, not through a `FLOAT_VALUE` pointer** (`interpreter.cpp`): the fast loop's Float literal and arithmetic wrote a double into a `size_t` operand-stack slot, which is undefined behavior under strict aliasing (no wrong result seen on any compiler; found in review).
+- **Debugger: a line number that does not fit an int is an error** (`list`, `until`, `break`/`delete` line forms). It was clamped to `INT_MAX`, so `until 4294967296` resumed a paused program toward a line it cannot reach. `list file:2147483647` no longer overflows the window arithmetic before the line is checked against the file.
 - **`TF_IDF` reads a String's `@pos` characters, not `@max`** in the native counter, so a buffer longer than its text no longer leaks past the text. N-gram sizes above 1000 stay in Objeck instead of being clamped to 1000 by the native counter, which reported success on a fit it should have refused.
 - **A throwing CNN pool worker no longer terminates the process**: the first exception is captured and rethrown on the calling thread. A batch index outside the dataset is refused before it narrows to `int` on the GPU path, and a failed dataset load frees its dataset.
 - **Coverity (12.0 scan)**: moves instead of copies in `LogRegFit` and the text fit, and the dataset-load failure value is returned as a constant. The Eigen and GCC-header findings were reviewed and dismissed as false positives.
