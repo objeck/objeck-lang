@@ -61,23 +61,60 @@ class Particle {
 
 class Churn from Thread {
   @done : Int;
+  @started : Int;
+  @stop : Int;
 
   New() {
     Parent("churn");
     @done := 0;
+    @started := 0;
+    @stop := 0;
   }
 
-  # allocates the whole time: the collector runs while the main thread only computes
+  # allocates until the main thread says stop (and at least 20000 times), so the collector is
+  # certain to run while the main thread only computes; the cap keeps a stuck flag from hanging
   method : public : Run(param : System.Base) ~ Nil {
-    each(i : 20000) {
+    @started := 1;
+    i := 0;
+    while((@stop = 0 | @done < 20000) & @done < 20000000) {
       s := "item-{$i}";
       a := Int->New[16];
       a[0] := s->Size();
       @done += 1;
+      i += 1;
     };
   }
 
   method : public : GetDone() ~ Int { return @done; }
+  method : public : GetStarted() ~ Int { return @started; }
+  method : public : Stop() ~ Nil { @stop := 1; }
+}
+
+# a Float field declared in a base class, read and written through a derived instance
+class Base {
+  @v : Float;
+
+  New() {
+    @v := 1.5;
+  }
+
+  method : public : Bump() ~ Nil { @v += 0.25; }
+  method : public : GetV() ~ Float { return @v; }
+}
+
+class Derived from Base {
+  @w : Float;
+
+  New() {
+    Parent();
+    @w := 2.0;
+  }
+
+  method : public : Both() ~ Float {
+    Bump();
+    @w += GetV();
+    return @w;
+  }
 }
 
 class InterpFastPaths {
@@ -145,16 +182,26 @@ class InterpFastPaths {
     # a loop that only computes while another thread allocates and collects
     churn := Churn->New();
     churn->Execute(Nil);
+    while(churn->GetStarted() = 0) {
+      Thread->Sleep(0);
+    };
     acc := 0;
     x := 0.0;
     for(i := 0; i < 3000000; i += 1;) {
       acc += i;
       x += 0.5;
     };
+    done_during := churn->GetDone();
+    churn->Stop();
     churn->Join();
     CheckI("compute loop beside an allocating thread", acc, 3000000 * 2999999 / 2);
     CheckF("float compute loop beside an allocating thread", x, 1500000.0);
-    CheckI("the allocating thread finished", churn->GetDone(), 20000);
+    CheckI("the allocating thread finished at least its quota", churn->GetDone() >= 20000, 1);
+    CheckI("the allocating thread was running during the compute loop", done_during > 0, 1);
+
+    derived := Derived->New();
+    CheckF("inherited float field, first use", derived->Both(), 3.75);
+    CheckF("inherited float field, second use", derived->Both(), 3.75 + 2.0 + 0.0);
 
     if(@fails = 0) {
       "PASS: interpreter fast paths"->PrintLine();

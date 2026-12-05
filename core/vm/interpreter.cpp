@@ -36,6 +36,21 @@
 #include "instr_profile.h"
 #include "cfg_trace.h"
 
+namespace {
+  // A Float lives in an op-stack slot that is typed size_t. Reading or writing it through a
+  // FLOAT_VALUE pointer is undefined behavior (strict aliasing); a memcpy of the same eight
+  // bytes compiles to the same move.
+  inline FLOAT_VALUE LoadFloat(const size_t& slot) {
+    FLOAT_VALUE value;
+    memcpy(&value, &slot, sizeof(value));
+    return value;
+  }
+
+  inline void StoreFloat(size_t& slot, const FLOAT_VALUE value) {
+    memcpy(&slot, &value, sizeof(value));
+  }
+}
+
 // IEEE comparison semantics for this translation unit.
 //
 // core/vm/vs/vm.vcxproj builds the VM with <FloatingPointModel>Fast</...>,
@@ -500,52 +515,49 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     // matching AddFloat/SubFloat/MulFloat). DIV_FLOAT is NOT inlined — its
     // divide-by-zero path needs the recovery check below, same as DIV_INT/MOD_INT.
     case ADD_FLOAT: {
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) + *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      StoreFloat(op_stack[sp - 2], LoadFloat(op_stack[sp - 1]) + LoadFloat(op_stack[sp - 2]));
       --sp;
       continue;
     }
     case SUB_FLOAT: {
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) - *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      StoreFloat(op_stack[sp - 2], LoadFloat(op_stack[sp - 1]) - LoadFloat(op_stack[sp - 2]));
       --sp;
       continue;
     }
     case MUL_FLOAT: {
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]) =
-        *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) * *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      StoreFloat(op_stack[sp - 2], LoadFloat(op_stack[sp - 1]) * LoadFloat(op_stack[sp - 2]));
       --sp;
       continue;
     }
 
     // float comparisons (pop 2, push 0/1)
     case LES_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) < *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) < LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
     case GTR_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) > *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) > LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
     case LES_EQL_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) <= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) <= LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
     case GTR_EQL_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) >= *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) >= LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
     case EQL_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) == *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) == LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
     case NEQL_FLOAT: {
-      op_stack[sp - 2] = *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 1]) != *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp - 2]);
+      op_stack[sp - 2] = LoadFloat(op_stack[sp - 1]) != LoadFloat(op_stack[sp - 2]);
       --sp;
       continue;
     }
@@ -562,6 +574,9 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
       }
       // Every loop passes through a jump and every call through the slow path below, so the
       // safepoint and the halt flag are polled here instead of on every instruction.
+      // Straight-line code between two polls is bounded by the length of one method body (no jump, call
+      // or other slow instruction in it), a few microseconds even for thousands of inline instructions;
+      // polling inside that run would cost every instruction to bound a wait that is already short.
       if((++safepoint_ticks & 0x3FF) == 0) {
         *stack_pos = sp;
         (*stack_frame)->cur_ip = -(pc + 2);  // parked between instructions: the next one has not started
@@ -578,7 +593,7 @@ void StackInterpreter::Execute(size_t* op_stack, size_t* stack_pos, long i, Stac
     // local needs no check; an instance field reads through a pointer, and a Nil one is left to the
     // slow path (`break`), which reports it, before anything has been touched.
     case LOAD_FLOAT_LIT:
-      *reinterpret_cast<FLOAT_VALUE*>(&op_stack[sp++]) = instr->GetFloatOperand();
+      StoreFloat(op_stack[sp++], instr->GetFloatOperand());
       continue;
 
     case LOAD_FLOAT_VAR:
