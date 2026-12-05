@@ -1,3 +1,15 @@
+v2026.12.0 (December 6, 2026)
+===
+A performance and machine-learning release: interpreted code runs 18 to 41% fewer cycles, repeated expressions are computed once, sparse matrices and a native TF-IDF speed up text models, the CNN library gains layers and faster kernels, and the editor and debugger get fixes. The code is built as C++23.
+
+v2026.12.0
+- Faster interpreter and generated code: interpreted code (--jit=off, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated a + b over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; String->Equals and String->Compare are native VM traps.
+- Sparse machine learning: System.ML.SparseMatrix is a native CSR matrix; LogisticRegression fits it with an L-BFGS solver; DenseNetwork trains and predicts on it (equal to the dense path to about 1e-12) and skips zero entries in matrix products (32x on bag-of-words input); TF_IDF counts terms natively, gives bit-identical results and returns rows as a CsrMatrix.
+- A fuller CNN library: BatchNorm and GlobalAvgPool layers, the PyTorch default initializer, datasets resident on the host or the GPU, matrix products chosen at run time (AVX2 + FMA with an SSE2 fallback, 1.2 to 1.5x) and a hand-written NEON Gemm for Windows ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread); a throwing pool worker no longer terminates the process.
+- Editor and debugger: the language server warns on a & b | c, which is a & (b | c) because the two operators share one precedence and group from the right, the opposite of C; the debug adapter shows integers in hexadecimal on request; a debugger line number that does not fit an int is an error instead of a clamped line; a deeply nested formatted interpolation says why it was refused.
+- A cleaner build: built as C++23 in every makefile and Visual Studio project; the VM trap table is the single source of truth for the trap enum, scanner, parser and loader; regression tests exit non-zero on failure; the Float operations of the interpreter's fast loop no longer rely on undefined behavior.
+- Platforms stated plainly: macOS builds run on every Apple silicon Mac (arm64, M1 and later, proven on an M4) and the Linux ARM64 build runs on Raspberry Pi 4 or later.
+
 v2026.11.4 (November 30, 2026)
 ===
 A release for programs that use AI models: an agent loop that runs on a hosted or a local model, MCP servers declared from doc comments, actors, retrieval and telemetry libraries, ONNX on the GPU, richer editor and debugger support, thread-fault isolation, and faster generated code.
