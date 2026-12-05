@@ -4961,6 +4961,11 @@ void Runtime::Debugger::Debug() {
 bool Runtime::SourceFile::Print(int start)
 {
   const int window = 5;
+  // checked before any window arithmetic: start + window * 2 overflows an int near INT_MAX
+  if(start > (int)lines.size()) {
+    return false;
+  }
+
   int end = start + window * 2;
   start--;
 

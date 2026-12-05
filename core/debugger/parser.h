@@ -78,6 +78,7 @@ class Parser {
   void LoadErrorCodes();
   void ProcessError(const enum TokenType type);
   void ProcessError(const std::wstring &msg);
+  int ReadLineNumber(const int64_t value);
   bool CheckErrors();
 
   // parsing operations

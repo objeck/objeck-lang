@@ -998,8 +998,12 @@ With multiple threads running, a collection cannot begin until every other
 thread has reached a known-safe point. Objeck uses a **cooperative**
 stop-the-world scheme rather than OS thread suspension:
 
-- **Safepoints.** The interpreter polls a safepoint every 1,024 instructions of
-  its dispatch loop, and every allocation polls too. When a collection is
+- **Safepoints.** The interpreter polls a safepoint on every 1,024th jump or
+  slow instruction (a call, a return, anything that can collect or fail; the
+  inline fast opcodes in between do not poll, so a run of straight-line code is
+  bounded by one method body), and every allocation polls too. The loop keeps
+  the stack position, frame memory and instruction position in locals and
+  writes them back before a poll, so the collector always sees the exact stack. When a collection is
   requested, threads observe the request at their next safepoint and **park**
   until it completes. The AMD64 and ARM64 JITs emit the same poll at every loop
   header, so JIT-compiled code parks just as promptly; a compiled loop that
