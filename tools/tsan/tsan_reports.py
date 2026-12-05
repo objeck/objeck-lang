@@ -35,6 +35,31 @@ import sys
 # The top frame of an access made by a field instruction on the program's behalf.
 FIELD_ACCESS = re.compile(
     r"Runtime::StackInterpreter::(Load|Stor|Copy)ClsInst\w*Var\(|\bHandle_(LOAD|STOR|COPY)_\w*VAR\b")
+# Since the interpreter loop change (#1986) a load or store of an instance field made through the
+# fast path is inlined in StackInterpreter::Execute, so the top frame is Execute and not a
+# ...ClsInst...Var function. Execute touches shared memory only through those inline cases (its
+# stack and frame memory belong to the thread), so an Execute frame counts as a field access when the
+# source line it names reads or writes through `cls_inst_mem`. A frame whose file cannot be read
+# does not count: the report stays a VM report.
+EXECUTE_FRAME = re.compile(r"Runtime::StackInterpreter::Execute\(.* (\S+interpreter\.cpp):(\d+)")
+
+
+def is_field_access(top):
+    if FIELD_ACCESS.search(top):
+        return True
+    m = EXECUTE_FRAME.search(top)
+    if not m:
+        return False
+    try:
+        with open(m.group(1), encoding="utf-8", errors="replace") as source:
+            for number, text in enumerate(source, 1):
+                if number == int(m.group(2)):
+                    return "cls_inst_mem" in text
+    except OSError:
+        pass
+    return False
+
+
 ACCESS = re.compile(r"^\s+(Previous )?(atomic )?(read|write) of size \d+", re.IGNORECASE)
 FRAME0 = re.compile(r"^\s+#0 (.*)$")
 SUMMARY = re.compile(r"^SUMMARY: ThreadSanitizer: (.*)$")
@@ -66,7 +91,7 @@ def classify(lines):
                 tops.append(m.group(1))
             want_frame = False
     is_race = any("ThreadSanitizer: data race" in line for line in lines)
-    if is_race and len(tops) == 2 and all(FIELD_ACCESS.search(top) for top in tops):
+    if is_race and len(tops) == 2 and all(is_field_access(top) for top in tops):
         return "program", summary
     return "vm", summary
 
