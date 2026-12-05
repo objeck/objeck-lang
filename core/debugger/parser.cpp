@@ -59,6 +59,21 @@ void Parser::LoadErrorCodes()
 }
 
 /****************************
+ * Reads a line number. One that does not fit an int is an error, not a clamped value:
+ * INT_MAX would be accepted as a real line (an 'until' that resumes toward a line the
+ * program cannot reach).
+ ****************************/
+int Parser::ReadLineNumber(const int64_t value)
+{
+  if(value < INT_MIN || value > INT_MAX) {
+    ProcessError(L"Line number out of range");
+    return -1;
+  }
+
+  return static_cast<int>(value);
+}
+
+/****************************
  * Emits parsing error.
  ****************************/
 void Parser::ProcessError(enum TokenType type)
@@ -376,7 +391,7 @@ Command* Parser::ParseList([[maybe_unused]] int depth) {
     NextToken();
     // line number
     if(Match(TOKEN_INT_LIT)) {
-      line_num = ClampToInt(scanner->GetToken()->GetIntLit());
+      line_num = ReadLineNumber(scanner->GetToken()->GetIntLit());
     }
     else {
       ProcessError(L"Expected line number");
@@ -394,7 +409,7 @@ Command* Parser::ParseList([[maybe_unused]] int depth) {
     NextToken();
     // line number
     if(Match(TOKEN_INT_LIT)) {
-      line_num = ClampToInt(scanner->GetToken()->GetIntLit());
+      line_num = ReadLineNumber(scanner->GetToken()->GetIntLit());
     }
     else {
       ProcessError(L"Expected line number");
@@ -473,7 +488,7 @@ Command* Parser::ParseBreakDelete(CommandType cmd_type, int depth) {
       NextToken();
 
       if(Match(TOKEN_INT_LIT)) {
-        line_num = ClampToInt(scanner->GetToken()->GetIntLit());
+        line_num = ReadLineNumber(scanner->GetToken()->GetIntLit());
         NextToken();
       }
       else {
@@ -635,7 +650,7 @@ Command* Parser::ParseUntil([[maybe_unused]] int depth) {
     }
   }
   if(Match(TOKEN_INT_LIT)) {
-    line_num = ClampToInt(scanner->GetToken()->GetIntLit());
+    line_num = ReadLineNumber(scanner->GetToken()->GetIntLit());
     NextToken();
   }
 
