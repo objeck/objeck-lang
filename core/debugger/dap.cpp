@@ -408,10 +408,12 @@ void DapAdapter::OutputReaderLoop(int fd, const std::string& category)
 #endif
       CLOSE(fd);
       {
+        // notify with the lock held: whoever waits for readers_running == 0 may destroy the
+        // condition variable the moment it sees the count, so the notify must be finished by then
         std::lock_guard<std::mutex> lock(reader_mtx);
         readers_running--;
+        reader_cv.notify_all();
       }
-      reader_cv.notify_all();
       return;
     }
 
@@ -735,6 +737,27 @@ void DapAdapter::Run()
     DUP2(dap_out_fd, FILENO(stdout));
     fflush(stderr);
     DUP2(dap_out_fd, FILENO(stderr));
+  }
+
+  // The output readers are detached threads that use this object (its lock, its condition
+  // variable, the message writer). The adapter is a local of the caller, so it is destroyed as
+  // soon as Run() returns, and a reader still sending the program's last bytes would then run
+  // against freed members while the process exits: an intermittent access violation at exit
+  // (#1984, about 1 run in 60 with 131072 lines of output). The restore above closed the pipes'
+  // last write ends, so each reader reaches end-of-file; wait for them. A child process the
+  // program left behind can hold a write end open: two seconds is the most this waits, and then
+  // the process ends without running destructors, like the halt watchdog does.
+  bool readers_done;
+  {
+    std::unique_lock<std::mutex> lock(reader_mtx);
+    readers_done = reader_cv.wait_for(lock, std::chrono::seconds(2), [this]() { return readers_running == 0; });
+  }
+  if(!readers_done) {
+    std::cout.flush();
+    std::wcout.flush();
+    fflush(stdout);
+    fflush(stderr);
+    _exit(0);
   }
 }
 
