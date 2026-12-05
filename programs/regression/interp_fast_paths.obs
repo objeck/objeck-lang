@@ -91,7 +91,7 @@ class Churn from Thread {
 }
 
 # a Float field declared in a base class, read and written through a derived instance
-class Base {
+class FloatBase {
   @v : Float;
 
   New() {
@@ -102,7 +102,7 @@ class Base {
   method : public : GetV() ~ Float { return @v; }
 }
 
-class Derived from Base {
+class FloatDerived from FloatBase {
   @w : Float;
 
   New() {
@@ -123,6 +123,13 @@ class InterpFastPaths {
   function : CheckF(name : String, got : Float, want : Float) ~ Nil {
     if(got <> want) {
       "  FAIL: {$name}: got {$got}, expected {$want}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : CheckB(name : String, got : Bool) ~ Nil {
+    if(<>got) {
+      "  FAIL: {$name}"->PrintLine();
       @fails += 1;
     };
   }
@@ -196,10 +203,10 @@ class InterpFastPaths {
     churn->Join();
     CheckI("compute loop beside an allocating thread", acc, 3000000 * 2999999 / 2);
     CheckF("float compute loop beside an allocating thread", x, 1500000.0);
-    CheckI("the allocating thread finished at least its quota", churn->GetDone() >= 20000, 1);
-    CheckI("the allocating thread was running during the compute loop", done_during > 0, 1);
+    CheckB("the allocating thread finished at least its quota", churn->GetDone() >= 20000);
+    CheckB("the allocating thread was running during the compute loop", done_during > 0);
 
-    derived := Derived->New();
+    derived := FloatDerived->New();
     CheckF("inherited float field, first use", derived->Both(), 3.75);
     CheckF("inherited float field, second use", derived->Both(), 3.75 + 2.0 + 0.0);
 
