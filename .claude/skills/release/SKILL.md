@@ -570,7 +570,7 @@ Zero-touch alternative, for a release nobody is watching: the user runs
 `powershell -ExecutionPolicy Bypass -File tools/cicd/auto_sign.ps1 -Install` ONCE (a scheduled
 task every 30 minutes; it signs only a published, complete, unsigned release whose tag is on
 master and whose installers match the CI manifest, and it never retries after a signing failure).
-Installing a standing task is the user's call; never install it yourself. `auto_sign.ps1 -DryRun
+The task is installed on the release machine (2026-12-06, at the user's word: zero-touch signing, the user arms the key by plugging the token in, which is the control). `sign_release.cmd` writes `%USERPROFILE%/.objeck/signed_<V>.txt` on success so the task never re-signs a release you signed through `release_finish.sh`; if you sign by any other route, write that marker yourself. Installing or removing the task stays the user's call. `auto_sign.ps1 -DryRun
 -Version <V>` is read-only and shows what it would do.
 
 **Run `release_finish.sh`, do not hand-run its steps.** At v2026.12.0 the steps were done by hand
