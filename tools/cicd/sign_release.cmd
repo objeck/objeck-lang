@@ -158,7 +158,7 @@ if errorlevel 1 (
 REM Cleanup
 rmdir /s /q %STAGING%
 
-REM Tell tools\cicduto_sign.ps1 (the scheduled task) that this release is signed, so it does not sign it again.
+REM Tell tools\cicd\auto_sign.ps1 (the scheduled task) that this release is signed, so it does not sign it again.
 if not exist "%USERPROFILE%\.objeck" mkdir "%USERPROFILE%\.objeck"
 echo %DATE% %TIME% signed by sign_release.cmd> "%USERPROFILE%\.objeck\signed_%VERSION%.txt"
 
