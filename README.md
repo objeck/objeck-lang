@@ -620,7 +620,7 @@ result := agent->Run("What is 17 plus 25? Use the add tool.");
 
 📦 **Alternative:** [Sourceforge](https://sourceforge.net/projects/objeck-lang/files/) • 📚 **API Docs:** [objeck.org/api/latest](https://www.objeck.org/api/latest/)
 
-> **Note:** Windows installers are signed and timestamped (`CN=Randy Hollines`, Sectigo); the macOS `.pkg` is signed and notarized. Signing uses a hardware token and therefore happens locally after publication, so verify rather than assume — `Get-AuthenticodeSignature <file>.msi` reports `Valid` only when it really is signed. Check any download against the release's `SHA256SUMS`, which is regenerated after signing. Builds are automated on GitHub Actions runners.
+> **Note:** Windows installers are signed and timestamped (`CN=Randy Hollines`, Sectigo); the macOS `.pkg` is signed and notarized. Signing uses a hardware token and therefore happens locally after publication, so verify rather than assume — `Get-AuthenticodeSignature <file>.msi` reports `Valid` only when it really is signed. Check any download against the release's `SHA256SUMS`, which is regenerated after signing. The executables and DLLs inside the portable Windows `.zip` archives are not individually signed (see [SIGNING.md](SIGNING.md)), so Windows SmartScreen may ask before running them; the signed `SHA256SUMS` is how to confirm they are the published bytes. Builds are automated on GitHub Actions runners.
 
 ### Verifying a download
 
