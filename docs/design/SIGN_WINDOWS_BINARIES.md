@@ -120,7 +120,7 @@ resume does not sign twice.
 3. First live use on the next release, with the token armed by the maintainer, running through
    `release_finish.sh`; keep today's MSI-only path as `--msi-only` until one release has gone through.
 
-## Open questions for the maintainer
+## Decisions and open questions
 
 - ~~Is the Sectigo certificate EV or OV?~~ Answered from the signed v2026.12.0 MSI: it is a standard
   (OV, individual-validated) code-signing certificate, `CN=Randy Hollines, O=Randy Hollines, S=Colorado, C=US`,
@@ -128,7 +128,7 @@ resume does not sign twice.
   policy; EV would show `2.23.140.1.3`), valid 2025-05-25 to 2028-05-25. SmartScreen reputation therefore
   builds up over time and a prompt can persist for a while after signing; an EV certificate would remove
   it at once. Renewal is due before 2028-05-25 (update `THUMBPRINT` in `sign_release.cmd`).
-- Should the portable zip also carry a `signing.txt` naming the certificate thumbprint, so users can
-  check the publisher without trusting the OS dialog?
-- Is a once-per-release rehearsal with the token acceptable, or should the repack be exercised only
-  by CI against a throwaway self-signed certificate until the first live release?
+- **Decided (maintainer, 2026-12-06): yes.** The portable zip carries a `signing.txt` naming the
+  certificate subject, issuer and thumbprint, so a user can check the publisher without relying on the OS dialog.
+- **Decided (maintainer, 2026-12-06): yes.** One rehearsal with the real token and certificate before the first
+  live release is acceptable; the maintainer arms the key for it.
