@@ -14,7 +14,7 @@ Tools, agents, MCP and local models are built in. Object-oriented, functional an
   <a href="https://scan.coverity.com/projects/objeck"><img src="https://scan.coverity.com/projects/10314/badge.svg" alt="Coverity Scan Build Status"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml/badge.svg" alt="CI Build"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml/badge.svg" alt="Release Build"></a>
-  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.11.4-blue" alt="Latest Release"></a>
+  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.12.0-blue" alt="Latest Release"></a>
 </p>
 
 <p align="center">
@@ -93,12 +93,12 @@ AI/ML prototyping • Computer vision • Web services • Real-time application
 
 ```bash
 # Ubuntu and Debian: one package (-arm64 for ARM)
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.4/objeck-ubuntu24.04-x64_2026.11.4.deb
-sudo apt install ./objeck-ubuntu24.04-x64_2026.11.4.deb
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.0/objeck-ubuntu24.04-x64_2026.12.0.deb
+sudo apt install ./objeck-ubuntu24.04-x64_2026.12.0.deb
 
 # Other Linux (see Platform support below), or macOS: the archive
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.11.4/objeck-linux-x64_2026.11.4.tgz
-tar xzf objeck-linux-x64_2026.11.4.tgz
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.0/objeck-linux-x64_2026.12.0.tgz
+tar xzf objeck-linux-x64_2026.12.0.tgz
 # Linux, optional: the system libraries the SDL2/OpenGL, OpenCV, ODBC and
 # LAME bindings use. Everything else runs without it. --check only reports.
 ./objeck-lang/install_deps.sh
@@ -532,13 +532,13 @@ Monte Carlo takes 2 of 10 stones
 
 </details>
 
-More: [all the guides](docs/guides/README.md), the 53 numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.11.4](#whats-new).
+More: [all the guides](docs/guides/README.md), the 53 numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.0](#whats-new).
 
 ## What's New
 
 Full details for every release are in the [CHANGELOG](CHANGELOG.md).
 
-### v2026.12.0
+### v2026.12.0 ✅
   * **Faster interpreter and generated code** &mdash; interpreted code (`--jit=off`, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated `a + b` over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; `String->Equals` and `String->Compare` are native VM traps.
   * **Sparse machine learning** &mdash; `System.ML.SparseMatrix` is a native CSR matrix; `LogisticRegression` fits it with an L-BFGS solver; `DenseNetwork` trains and predicts on it (equal to the dense path to about 1e-12) and skips zero entries in matrix products (32x on bag-of-words input); `TF_IDF` counts terms natively, gives bit-identical results and returns rows as a `CsrMatrix`.
   * **A fuller CNN library** &mdash; `BatchNorm` and `GlobalAvgPool` layers, the PyTorch default initializer, datasets resident on the host or the GPU, matrix products chosen at run time (AVX2 + FMA with an SSE2 fallback, 1.2 to 1.5x) and a hand-written NEON `Gemm` for Windows ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread); a throwing pool worker no longer terminates the process.
@@ -607,7 +607,7 @@ result := agent->Run("What is 17 plus 25? Use the add tool.");
 
 ## Downloads
 
-**Latest Release:** [v2026.11.4](https://github.com/objeck/objeck-lang/releases/latest)
+**Latest Release:** [v2026.12.0](https://github.com/objeck/objeck-lang/releases/latest)
 
 | Platform | Architecture | Download |
 |----------|--------------|----------|
