@@ -597,7 +597,7 @@ result := agent->Run("What is 17 plus 25? Use the add tool.");
 # answer: The sum of 17 and 25 is **42**.
 ```
 
-### v2026.11.3 ✅
+### v2026.11.3 
   * **Regular expressions are 4.5 to 27 times faster** &mdash; `RegEx` finds where the longest match ends with a lazily built DFA, one table lookup per character, and skips start positions that cannot begin a match. On 680 KB of text a class-first search went from 0.55 s to 0.043 s and an alternation with a group from 0.99 s to 0.09 s. Patterns with `\b` or `\B`, or that need more than 1,024 states, run on the NFA as before; capture groups are unchanged. A `RegEx` can now be shared by threads (matching on one instance is serialized).
   * **RegEx bugs fixed** &mdash; `{n}` was read as `{n,}`, so `a{2}` matched `aaa`; it now means exactly n, and `{n,}` is accepted. `ReplaceAll` matched against text it had already rewritten (`\bx` on `xx` with `-` gave `--`); it now works in one pass over the original. `^a`, `^a+`, `^a$` and `^$` were rejected; they compile. Unknown letter or digit escapes, including the backreference `\1`, were silently read as the literal character; they and a trailing backslash are now an error.
   * **Parallel vector search** &mdash; `VectorIndex->SetThreads(n)` splits a search over a large index into n parts on their own threads and merges them in the same order a single scan uses, so ids, scores and ties are identical. 100,000 vectors of 128 values, L2, top 10: 66 queries/s on one thread, 315 on sixteen.
