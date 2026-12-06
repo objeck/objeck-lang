@@ -122,8 +122,12 @@ resume does not sign twice.
 
 ## Open questions for the maintainer
 
-- Is the Sectigo certificate an EV or an OV one? EV gives immediate SmartScreen reputation; an OV
-  certificate builds it over time, so the prompt may persist for a while after signing.
+- ~~Is the Sectigo certificate EV or OV?~~ Answered from the signed v2026.12.0 MSI: it is a standard
+  (OV, individual-validated) code-signing certificate, `CN=Randy Hollines, O=Randy Hollines, S=Colorado, C=US`,
+  issued by `Sectigo Public Code Signing CA R36`, policy `2.23.140.1.4.1` (the baseline code-signing
+  policy; EV would show `2.23.140.1.3`), valid 2025-05-25 to 2028-05-25. SmartScreen reputation therefore
+  builds up over time and a prompt can persist for a while after signing; an EV certificate would remove
+  it at once. Renewal is due before 2028-05-25 (update `THUMBPRINT` in `sign_release.cmd`).
 - Should the portable zip also carry a `signing.txt` naming the certificate thumbprint, so users can
   check the publisher without trusting the OS dialog?
 - Is a once-per-release rehearsal with the token acceptable, or should the repack be exercised only
