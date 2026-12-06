@@ -4,8 +4,12 @@ Status: scripts landed, opt-in (`sign_release.cmd <V> --binaries`), not yet rehe
 Landed: `package_windows.ps1` (shared MSI and zip recipe, called by `deploy_windows.cmd`),
 `signing_manifest.txt`, `signing_thirdparty.txt`, `signing_lists.py` and its CI test, `sign_tree.ps1`,
 `repack_signed.ps1`, `sign_with_saved_pin.ps1 -Tree`, and `check_release_signatures.ps1 -Binaries`.
-Still to do: install WiX (and a .NET SDK) on the release machine, run one rehearsal with the token armed
-(step 2 of Rollout), then make `--binaries` the default and update SIGNING.md, the release skill and README.
+Rehearsed 2026-12-06 on the release machine with the real token, locally and without uploading: the published
+v2026.12.0 x64 zip was verified against `SHA256SUMS`, 16 executables were signed and verified (Valid, CN=Randy
+Hollines, timestamped), third-party DLLs stayed unsigned, and the MSI and zip were rebuilt in 155 s with only the
+signed files and `signing.txt` changed. Not yet rehearsed: ARM64, signing the rebuilt MSI, the upload, and
+SHA256SUMS regeneration (all outward-facing; they need a throwaway release or the first live use).
+Still to do: make `--binaries` the default and update SIGNING.md, the release skill and README.
 
 ## The gap
 
