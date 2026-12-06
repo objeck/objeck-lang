@@ -1,6 +1,11 @@
 # Signing the Windows executables, not just the installers
 
-Status: design, for the release after v2026.12.0. Nothing here is built yet.
+Status: scripts landed, opt-in (`sign_release.cmd <V> --binaries`), not yet rehearsed with the real token.
+Landed: `package_windows.ps1` (shared MSI and zip recipe, called by `deploy_windows.cmd`),
+`signing_manifest.txt`, `signing_thirdparty.txt`, `signing_lists.py` and its CI test, `sign_tree.ps1`,
+`repack_signed.ps1`, `sign_with_saved_pin.ps1 -Tree`, and `check_release_signatures.ps1 -Binaries`.
+Still to do: install WiX (and a .NET SDK) on the release machine, run one rehearsal with the token armed
+(step 2 of Rollout), then make `--binaries` the default and update SIGNING.md, the release skill and README.
 
 ## The gap
 

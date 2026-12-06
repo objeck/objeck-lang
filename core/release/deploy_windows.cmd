@@ -1221,15 +1221,16 @@ if [%2] NEQ [deploy] goto end
 		set WIX_OUTPUT=%OBJECK_BUILD%\release-x64\objeck-windows-x64_%OBJECK_VERSION%.msi
 	)
 
-	wix build -arch %WIX_ARCH% -o %WIX_OUTPUT% ^
-		-d Platform=%WIX_ARCH% -d Version=%MSI_VERSION% -d DisplayVersion=%OBJECK_VERSION% ^
-		-d SourceDir=%WIX_SOURCEDIR% ^
-		-ext WixToolset.UI.wixext -ext WixToolset.Util.wixext ^
-		..\utils\setup\objeck.wxs
+	REM The MSI and the zip come from tools\cicd\package_windows.ps1, the one recipe shared with the local
+	REM repack that signs the executables first (docs/design/SIGN_WINDOWS_BINARIES.md). Windows PowerShell 5.1
+	REM on purpose: Compress-Archive lays a zip out differently in PowerShell 7.
+	powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\..\tools\cicd\package_windows.ps1" ^
+		-Arch %WIX_ARCH% -Tree "%WIX_SOURCEDIR%" -OutDir "%OBJECK_BUILD%\release-%WIX_ARCH%" ^
+		-Version %OBJECK_VERSION% -MsiVersion %MSI_VERSION% -Wxs "%~dp0..\utils\setup\objeck.wxs"
 	if errorlevel 1 (
 		echo.
 		echo ============================================================
-		echo  ERROR: WiX MSI build failed - aborting deploy
+		echo  ERROR: packaging the MSI and ZIP failed - aborting deploy
 		echo ============================================================
 		exit /b 1
 	)
@@ -1240,21 +1241,6 @@ if [%2] NEQ [deploy] goto end
 		echo Warning: Code signing failed or no certificate available - continuing with unsigned MSI
 	) else (
 		echo MSI signed successfully
-	)
-
-	REM Create ZIP
-	if [%1] == [arm64] (
-		powershell -Command "Compress-Archive -Path '..\..\Objeck-Build\release-arm64\%INSTALL_TARGET%' -DestinationPath '..\..\Objeck-Build\release-arm64\objeck-windows-arm64_%OBJECK_VERSION%.zip' -Force"
-	)
-	if [%1] == [x64] (
-		powershell -Command "Compress-Archive -Path '..\..\Objeck-Build\release-x64\%INSTALL_TARGET%' -DestinationPath '..\..\Objeck-Build\release-x64\objeck-windows-x64_%OBJECK_VERSION%.zip' -Force"
-	)
-	if errorlevel 1 (
-		echo.
-		echo ============================================================
-		echo  ERROR: ZIP creation failed - aborting deploy
-		echo ============================================================
-		exit /b 1
 	)
 @call "%~dp0ui.cmd" :ui_ok "deploy complete, packaged"
 :end

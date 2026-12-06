@@ -20,6 +20,11 @@
 .PARAMETER Quiet
   Report only; no beep, notification or push.
 
+.PARAMETER Binaries
+  Also download each portable zip, extract it, and require every first-party executable named in
+  signing_manifest.txt to be Authenticode-Valid, by our certificate, timestamped. Releases up to
+  v2026.12.0 fail this (their zips are unsigned); use it from the first release signed by repack_signed.ps1.
+
 .EXAMPLE
   .\check_release_signatures.ps1 2026.8.2
 
@@ -31,7 +36,8 @@
 param(
   [Parameter(Mandatory = $true, Position = 0)]
   [string]$Version,
-  [switch]$Quiet
+  [switch]$Quiet,
+  [switch]$Binaries
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,6 +118,28 @@ foreach ($m in $msis) {
   else {
     Write-Host "  UNSIGNED $($m.Name)  -> status=$($sig.Status)"
     $unsigned += $m.Name
+  }
+}
+
+if ($Binaries) {
+  & gh release download "v$Version" --pattern "objeck-windows-*.zip" --dir $staging 2>&1 | Out-Null
+  $zips = Get-ChildItem "$staging\objeck-windows-*.zip" -ErrorAction SilentlyContinue
+  if (-not $zips) { Write-Host "ERROR: no portable zips on release v$Version"; exit 2 }
+  $py = (Get-Command python).Source
+  foreach ($z in $zips) {
+    $dest = Join-Path $staging ([IO.Path]::GetFileNameWithoutExtension($z.Name))
+    Expand-Archive -LiteralPath $z.FullName -DestinationPath $dest
+    $tree = (Get-ChildItem -LiteralPath $dest -Directory | Select-Object -First 1).FullName
+    $files = @(& $py -I (Join-Path $PSScriptRoot 'signing_lists.py') $tree --print)
+    if ($LASTEXITCODE -ne 0) { Write-Host "  ERROR   $($z.Name): $($files -join '; ')"; $unsigned += $z.Name; continue }
+    $bad = 0
+    foreach ($rel in $files) {
+      $sig = Get-AuthenticodeSignature (Join-Path $tree $rel)
+      if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notlike 'CN=Randy Hollines*') {
+        Write-Host "  UNSIGNED $($z.Name):$rel  status=$($sig.Status)"; $bad++
+      }
+    }
+    if ($bad -eq 0) { Write-Host "  OK       $($z.Name)  -> $($files.Count) executables signed" } else { $unsigned += $z.Name }
   }
 }
 
