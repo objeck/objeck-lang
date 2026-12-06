@@ -9,7 +9,7 @@ Fully automate an Objeck release end-to-end. This skill is an **orchestrator**: 
 
 ## Overview
 
-Objeck releases are triggered by pushing a git tag `v<YYYY.M.R>`. GitHub Actions does parallel builds for Windows x64/ARM64 (MSI + ZIP), Linux x64/ARM64 (TGZ), macOS ARM64 (.pkg, signed + notarized), plus the LSP package. `release-publish.yml` auto-runs on success and handles GitHub Release creation + upload, Sourceforge upload, and API docs deployment to objeck.org. It does NOT sign: the certificate is on a SafeNet eToken, so signing is a local post-publish step (`tools\cicd\sign_release.cmd`).
+Objeck releases are triggered by pushing a git tag `v<YYYY.M.R>`. GitHub Actions does parallel builds for Windows x64/ARM64 (MSI + ZIP), Linux x64/ARM64 (TGZ), macOS ARM64 (.pkg, signed + notarized), plus the LSP package. `release-publish.yml` auto-runs on success and handles GitHub Release creation + upload, Sourceforge upload, and API docs deployment to objeck.org. It does NOT sign in the cloud: the certificate is on a SafeNet eToken, so signing is a local post-publish step (`tools\cicd\sign_release.cmd`) that runs with NO prompt when the token password is saved (`tools\cicd\token_pin.ps1 -Set`, DPAPI-protected) and the token is plugged in. Run it through `tools/cicd/release_finish.sh`, never by hand.
 
 This skill's job is pure **orchestration** — it runs on any machine (Windows, macOS, Linux) with git, `gh`, and SSH. It does zero compiling and zero platform-specific work. Builds, API doc generation and artifact packaging happen in the cloud; SIGNING does not — it needs the physical token and is run afterwards.
 
@@ -556,23 +556,36 @@ reports were wrong.
 
 ### 10-11b. Post-publish: ONE command
 
-**Signing is initiated by you, not requested by the user.** The moment
-`release-publish.yml` is green and the assets are on the release, send a
-`PushNotification` telling them to plug the eToken in, then RUN the signing.
-Do not report "ready to sign" and wait to be asked -- at v2026.9.0 the user had
-to say "you'll need to kick off the process of signing the binaries" after
-being told twice that it was ready. Reporting readiness is not the deliverable;
-a signed release is. The user's only part is typing the token password into
-SafeNet's own dialog, which appears on their desktop when `signtool` runs.
+**Signing is initiated by you, not requested by the user, and it is automatic.** The moment
+`release-publish.yml` is green and the assets are on the release, run
+`tools/cicd/release_finish.sh <VERSION> --body FILE` (below). With the token plugged in and the
+password saved (`tools/cicd/token_pin.ps1 -Set`, run once by the user; nobody types a PIN, and you
+never read the file) it signs, verifies, re-uploads the MSIs and re-signs the manifest with no
+prompt (v2026.12.0 signed in under a minute). The user's only part is the token being plugged in:
+send a `PushNotification` asking for that, and check `%USERPROFILE%/.objeck/token_pin.dpapi`
+exists (test the path only). If it does not exist, signing falls back to SafeNet's own dialog and
+the user must be at the machine. Do not report "ready to sign" and wait to be asked (v2026.9.0).
+
+Zero-touch alternative, for a release nobody is watching: the user runs
+`powershell -ExecutionPolicy Bypass -File tools/cicd/auto_sign.ps1 -Install` ONCE (a scheduled
+task every 30 minutes; it signs only a published, complete, unsigned release whose tag is on
+master and whose installers match the CI manifest, and it never retries after a signing failure).
+Installing a standing task is the user's call; never install it yourself. `auto_sign.ps1 -DryRun
+-Version <V>` is read-only and shows what it would do.
+
+**Run `release_finish.sh`, do not hand-run its steps.** At v2026.12.0 the steps were done by hand
+and the stale API docs (`api/latest` still on the previous version although the publish job's
+"Deploy API Documentation" was green) and the unflipped playground were only found by
+`release_finish.sh --dry-run` / `post_release.sh` gate 7. If you did go by hand, finish by running
+`tools/cicd/release_finish.sh <VERSION> --dry-run` and fix every FAIL.
 
 The sequence, without pausing between:
 
 1. Publish goes green -> verify the assets exist (query the RELEASE, not the job
    colours) and that both MSIs are present.
-2. `PushNotification`: token needed now.
-3. Run the signing (below). Warn in-band that the SafeNet dialog is about to
-   appear, once per MSI unless single-logon is on.
-4. Verify signatures on the **published** files and re-prove `SHA256SUMS`.
+2. `PushNotification`: token must be plugged in.
+3. `release_finish.sh` signs (unattended with the saved password), runs the gates, deploys.
+4. Verify signatures on the **published** files and re-prove `SHA256SUMS` (the gates do this).
 
 **Use `post_release.sh --sign`, not `sign_release.cmd` directly.** Signing rewrites the
 MSIs, so a manifest left alone describes pre-signing bytes and every user's
