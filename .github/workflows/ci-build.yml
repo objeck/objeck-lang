@@ -2074,6 +2074,11 @@ jobs:
       - name: The Windows shard verdict can still detect a bad run
         run: python3 tools/cicd/test_check_windows_shards.py
 
+      # Which Windows PE files a release signs: first-party ones are listed in signing_manifest.txt, other
+      # people's in signing_thirdparty.txt, and a PE on neither list is an error (docs/design/SIGN_WINDOWS_BINARIES.md).
+      - name: The Windows signing lists refuse an unlisted PE
+        run: python3 tools/cicd/test_signing_lists.py
+
       # Every gate has to prove its cases ran. gate_manifest.py builds the per-test manifest the
       # release gates (verify_platform.sh/.cmd) record and compare against the previous gate's;
       # skip_allowlist.json is the one reviewed list of skips a gate accepts, kept in step with the

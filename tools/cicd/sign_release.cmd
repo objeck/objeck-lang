@@ -4,8 +4,13 @@ setlocal enabledelayedexpansion
 REM ============================================
 REM Sign Windows MSI Release Artifacts
 REM ============================================
-REM Usage: sign_release.cmd <version>
+REM Usage: sign_release.cmd <version> [--binaries]
 REM Example: sign_release.cmd 2026.2.0
+REM
+REM Signs the first-party executables inside the portable zips (rebuilding the zips and MSIs from the signed
+REM tree, tools\cicd\repack_signed.ps1), then the MSIs, then uploads both. That is opt-in (--binaries) until one
+REM rehearsal with the real token has passed; without it only the installer containers are signed, as before.
+REM See docs/design/SIGN_WINDOWS_BINARIES.md.
 REM
 REM Prerequisites:
 REM   - SafeNet eToken USB plugged in
@@ -20,6 +25,8 @@ if [%1]==[] (
 )
 
 set VERSION=%1
+set MSI_ONLY=1
+if /i "%~2"=="--binaries" set MSI_ONLY=0
 set STAGING=sign-staging
 set SIGNTOOL="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe"
 set GH="C:\Program Files\GitHub CLI\gh.exe"
@@ -64,6 +71,27 @@ echo Downloaded files:
 dir /b %STAGING%\*.msi
 echo.
 
+REM Rebuild both packages from a tree whose executables are signed. This runs BEFORE anything is uploaded, so
+REM a failure here (token, WiX, a file-list mismatch) leaves the published release exactly as it was.
+if "%MSI_ONLY%"=="1" goto after_repack
+%GH% release download v%VERSION% --pattern SHA256SUMS --pattern "*.zip" --dir %STAGING%
+if errorlevel 1 (
+    echo ERROR: could not download the zips and SHA256SUMS; nothing was signed or uploaded.
+    exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0repack_signed.ps1" -Version %VERSION% -Staging "%STAGING%"
+if errorlevel 1 (
+    echo.
+    echo ERROR: repacking with signed executables failed. The release was not touched. The message above says why;
+    echo        fix it and rerun, or drop --binaries to sign just the installers.
+    exit /b 1
+)
+for %%a in (x64 arm64) do (
+    copy /y "%STAGING%\repack\%%a\out\objeck-windows-%%a_%VERSION%.msi" "%STAGING%\" >nul
+    if errorlevel 1 ( echo ERROR: no repacked %%a MSI & exit /b 1 )
+)
+:after_repack
+
 REM How to sign. If tools\cicd\token_pin.ps1 -Set was run, the token password is read from its
 REM DPAPI-protected file and signing needs no one at the keyboard (sign_with_saved_pin.ps1 also checks the
 REM installers against the CI-built SHA256SUMS first). Otherwise fall back to the interactive prompt.
@@ -95,7 +123,10 @@ if errorlevel 1 (
     echo ERROR: could not download SHA256SUMS to check the installers against; not signing unattended.
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sign_with_saved_pin.ps1" -Dir "%STAGING%" -ManifestFile "%STAGING%\SHA256SUMS"
+REM A repacked MSI is not what CI built, so it cannot match SHA256SUMS; the zip it came from was checked against it.
+set MANIFEST_ARG=-ManifestFile "%STAGING%\SHA256SUMS"
+if "%MSI_ONLY%"=="0" set MANIFEST_ARG=
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sign_with_saved_pin.ps1" -Dir "%STAGING%" %MANIFEST_ARG%
 if errorlevel 1 (
     echo.
     echo ERROR: unattended signing did not complete. The message above says why.
@@ -118,6 +149,16 @@ for %%f in (%STAGING%\*.msi) do (
 
 REM Upload signed MSI back to release
 echo Uploading signed MSI files to release v%VERSION%...
+if "%MSI_ONLY%"=="0" (
+    for %%a in (x64 arm64) do (
+        %GH% release upload v%VERSION% "%STAGING%\repack\%%a\out\objeck-windows-%%a_%VERSION%.zip" --clobber
+        if errorlevel 1 (
+            echo ERROR: Failed to upload the %%a zip
+            exit /b 1
+        )
+        echo Uploaded: objeck-windows-%%a_%VERSION%.zip
+    )
+)
 for %%f in (%STAGING%\*.msi) do (
     %GH% release upload v%VERSION% "%%f" --clobber
     if errorlevel 1 (
@@ -134,7 +175,7 @@ REM which is what v2026.8.3 shipped, because this step lived only in a human's
 REM memory and in post_release.sh's gate 4. Signing is not finished until the
 REM manifest describes the signed bytes.
 echo.
-echo Regenerating SHA256SUMS for the signed installers...
+echo Regenerating SHA256SUMS for the signed installers and zips...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update_sha256sums.ps1" %VERSION%
 if errorlevel 1 (
     echo.

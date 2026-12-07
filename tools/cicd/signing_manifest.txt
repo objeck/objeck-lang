@@ -1,0 +1,16 @@
+# First-party PE files the release signs with the maintainer's certificate.
+# One pattern per line, relative to the package tree (objeck-lang-<arch>/), '/' separators.
+# A pattern with a '/' matches the whole relative path; one without matches the file name in any folder.
+# '*' and '?' are wildcards (fnmatch). Blank lines and lines starting with '#' are ignored.
+# Every PE (.exe .dll .sys .ocx) in a tree must be listed here or in signing_thirdparty.txt:
+#   python tools/cicd/check_signing_manifest.py <tree>
+# Never list a file we did not build: signing it claims authorship.
+bin/obc.exe
+bin/obr.exe
+bin/obd.exe
+bin/obi.exe
+bin/obb.exe
+bin/obu.exe
+app/ObLauncher.exe
+lib/native/misc/obn.exe
+lib/native/libobjk_*.dll
