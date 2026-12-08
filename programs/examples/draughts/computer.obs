@@ -1,11 +1,11 @@
 #~
-# The computer player: alpha-beta search with captures followed to the end, seven levels, and
+# The computer player: alpha-beta search with captures followed to the end, nine levels, and
 # a thread so that it can think while the board keeps moving.
 ~#
 
 use System.Concurrency;
 
-# alpha-beta search with captures followed to the end; seven levels
+# alpha-beta search with captures followed to the end; nine levels
 class DrPlayer {
   @level : Int;
   @nodes : Int;
@@ -23,7 +23,7 @@ class DrPlayer {
   }
 
   function : Levels() ~ Int {
-    return 7;
+    return 9;
   }
 
   # how strong a level is, from 0.0 (the first) to 1.0 (the last), along a logistic
@@ -35,7 +35,8 @@ class DrPlayer {
 
   function : Logistic(level : Int) ~ Float {
     middle := (Levels() + 1)->As(Float) / 2.0;
-    return 1.0 / (1.0 + (middle - level->As(Float))->Exp());
+    # the same S-shape however many levels there are: it runs from -3 to +3
+    return 1.0 / (1.0 + (3.0 * (middle - level->As(Float)) / (middle - 1.0))->Exp());
   }
 
   method : public : Nodes() ~ Int {
@@ -66,6 +67,13 @@ class DrPlayer {
     @nodes := 0;
     @out := false;
     best := moves->Get((Float->Random() * (count->As(Float) - 0.001))->As(Int));
+    # the first levels go further and hand you pieces: a move that lets you capture
+    if(Float->Random() < 0.8 - 4.0 * strength) {
+      gift := Offer(pos, moves);
+      if(gift <> Nil) {
+        return gift;
+      };
+    };
     # for beginners: level 1 always plays any legal move, the next few often do
     if(Float->Random() < careless) {
       return best;
@@ -110,6 +118,29 @@ class DrPlayer {
       depth += 1;
     };
     return best;
+  }
+
+  # a random move after which the other side has something to capture, or Nil
+  method : Offer(pos : DrPos, moves : DrList) ~ DrMove {
+    count := moves->Count();
+    gifts := DrMove->New[count];
+    found := 0;
+    replies := DrList->New();
+    undo := Int->New[32];
+    each(i : count) {
+      move := moves->Get(i);
+      pos->Make(move, undo);
+      pos->Generate(replies);
+      if(replies->Count() > 0 & replies->Get(0)->IsCapture()) {
+        gifts[found] := move;
+        found += 1;
+      };
+      pos->Unmake(move, undo);
+    };
+    if(found = 0) {
+      return Nil;
+    };
+    return gifts[(Float->Random() * (found->As(Float) - 0.001))->As(Int)];
   }
 
   # how good was `played` from this position? 2 brilliant (clearly the only good move),

@@ -314,7 +314,7 @@ class Screens {
     hint := "";
     if(phase = Phase->SPLASH) {
       head := "DRAUGHTS ARENA";
-      sub := "International 10 x 10  -  flying kings  -  seven champions to beat";
+      sub := "International 10 x 10  -  flying kings  -  nine champions to beat";
       hint := "Press Enter or click to begin";
     }
     else if(phase = Phase->CHOOSING) {
@@ -411,7 +411,8 @@ class Screens {
     @overlay->Text(line, 22, 16);
     level := @settings->Level();
     name := ArenaSettings->LevelName(level);
-    @overlay->Text("{$name} ({$level}/7)   You took {$red}   Computer took {$white}", 22, 46);
+    top := DrPlayer->Levels();
+    @overlay->Text("{$name} ({$level}/{$top})   You took {$red}   Computer took {$white}", 22, 46);
     # fighting-game health bars: an army's health is the pieces it has left
     wide := (@window->GetWidth() - 480) / 2;
     each(i : 2) {

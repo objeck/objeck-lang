@@ -105,7 +105,7 @@ class ArenaSettings {
   }
 
   function : LevelName(level : Int) ~ String {
-    names := ["Novice", "Pupil", "Squire", "Knight", "Champion", "Warlord", "Grandmaster"];
+    names := ["Beginner", "Novice", "Pupil", "Squire", "Knight", "Champion", "Warlord", "Master", "Grandmaster"];
     return names[level - 1];
   }
 

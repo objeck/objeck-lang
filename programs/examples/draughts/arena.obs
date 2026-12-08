@@ -1,6 +1,6 @@
 #~
 # Draughts Arena: international 10 x 10 draughts (flying kings) in 3D with OpenGL, with
-# fighting pieces in four armies, seven levels and finishing moves. This file is the game
+# fighting pieces in four armies, nine levels and finishing moves. This file is the game
 # itself: the frame loop, the flow from screen to screen, and input.
 #
 # run: play.cmd (Windows) or ./play.sh

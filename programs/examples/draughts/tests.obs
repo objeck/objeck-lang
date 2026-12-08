@@ -79,15 +79,15 @@ class DrTests {
     Check(pos->Cell(25) = 1, "no crown in passing");
 
     # every level answers with a legal move
-    each(i : 7) {
+    each(i : 9) {
       player := DrPlayer->New(i + 1);
       level := i + 1;
       Check(player->Choose(DrPos->New()) <> Nil, "level {$level} moves");
     };
 
     # the levels climb a logistic curve from nothing to full strength, never downhill
-    Check(DrPlayer->Strength(1) = 0.0 & DrPlayer->Strength(7) = 1.0, "curve ends");
-    each(i : 6) {
+    Check(DrPlayer->Strength(1) = 0.0 & DrPlayer->Strength(9) = 1.0, "curve ends");
+    each(i : 8) {
       step := DrPlayer->Strength(i + 2) - DrPlayer->Strength(i + 1);
       Check(step > 0.0, "curve climbs");
     };
