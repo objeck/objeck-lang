@@ -935,6 +935,7 @@ class DrTests {
     }
     else {
       "FAILED: {$@failures}"->PrintLine();
+      System.Runtime->Exit(1);
     };
   }
 }
