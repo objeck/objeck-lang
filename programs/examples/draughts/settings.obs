@@ -1,0 +1,175 @@
+#~
+# Settings and progress.
+~#
+
+use System.IO.Filesystem;
+
+# what the player chose and how far they got, kept in ~/.draughts_arena
+class ArenaSettings {
+  @level : Int;
+  @style : Int;
+  @music_style : Int;
+  @music_volume : Int;
+  @effects_volume : Int;
+  @sound_on : Bool;
+  @voice : Int;               # the announcer's voice
+  @saved : String;            # what the settings file last held
+
+  New() {
+    @level := 1;
+    @sound_on := true;
+    @music_style := 7;
+    @music_volume := 70;
+    @effects_volume := 90;
+  }
+
+  method : public : Level() ~ Int {
+    return @level;
+  }
+
+  method : public : Style() ~ Int {
+    return @style;
+  }
+
+  method : public : MusicStyle() ~ Int {
+    return @music_style;
+  }
+
+  method : public : MusicVolume() ~ Int {
+    return @music_volume;
+  }
+
+  method : public : EffectsVolume() ~ Int {
+    return @effects_volume;
+  }
+
+  method : public : SoundOn() ~ Bool {
+    return @sound_on;
+  }
+
+  method : public : Voice() ~ Int {
+    return @voice;
+  }
+
+  method : public : NextVoice(by : Int) ~ Nil {
+    @voice := (@voice + by) % WahVoice->Count();
+  }
+
+  # back to the first champion; the other choices stay as they are
+  method : public : StartOver() ~ Nil {
+    @level := 1;
+  }
+
+  # a win earns the next level
+  method : public : Promote() ~ Nil {
+    if(@level < DrPlayer->Levels()) {
+      @level += 1;
+    };
+  }
+
+  method : public : SetStyle(style : Int) ~ Nil {
+    @style := style;
+  }
+
+  method : public : NextStyle(by : Int) ~ Nil {
+    @style := (@style + by) % 4;
+  }
+
+  method : public : ToggleSound() ~ Nil {
+    @sound_on := <>@sound_on;
+  }
+
+  method : public : TurnMusic(delta : Int) ~ Nil {
+    @music_volume := Clamp(@music_volume + delta);
+  }
+
+  method : public : TurnEffects(delta : Int) ~ Nil {
+    @effects_volume := Clamp(@effects_volume + delta);
+  }
+
+  # Rock, Metal, Hip-hop, Battle, Techno, Reggae, Classical, Off
+  method : public : NextMusic() ~ Nil {
+    order := [7, 8, 0, 6, 3, 2, 4, 5];
+    at := 0;
+    each(i : 8) {
+      if(order[i] = @music_style) {
+        at := i;
+      };
+    };
+    @music_style := order[(at + 1) % 8];
+  }
+
+  # the computer never wears what you wear, and changes costume from level to level
+  method : public : FoeStyle() ~ Int {
+    return (@style + 1 + (@level - 1) % 3) % 4;
+  }
+
+  function : LevelName(level : Int) ~ String {
+    names := ["Novice", "Pupil", "Squire", "Knight", "Champion", "Warlord", "Grandmaster"];
+    return names[level - 1];
+  }
+
+  function : MusicName(style : Int) ~ String {
+    names := ["Hip-hop", "Modern beats", "Reggae", "Techno", "Classical", "Off", "Battle", "Rock", "Metal"];
+    return names[style];
+  }
+
+  function : StyleName(style : Int) ~ String {
+    names := ["Warriors", "Wizards", "Robots", "Ninjas"];
+    return names[style];
+  }
+
+  function : ProgressPath() ~ String {
+    return System.Runtime->GetUserDir() + System.IO.Filesystem.Directory->GetSlash() + ".draughts_arena";
+  }
+
+  # level, army, music, music volume, effects volume, sound on, announcer voice
+  method : Text() ~ String {
+    on := 0;
+    if(@sound_on) {
+      on := 1;
+    };
+    return "{$@level},{$@style},{$@music_style},{$@music_volume},{$@effects_volume},{$on},{$@voice}";
+  }
+
+  # a missing or damaged file leaves the defaults
+  method : public : Load() ~ Nil {
+    text := System.IO.Filesystem.FileReader->ReadFile(ProgressPath());
+    if(text <> Nil) {
+      parts := text->Trim()->Split(",");
+      # files written before there was a choice of voice have six fields
+      if(parts->Size() = 6 | parts->Size() = 7) {
+        @level := Within(parts[0]->ToInt(), 1, DrPlayer->Levels(), @level);
+        @style := Within(parts[1]->ToInt(), 0, 3, @style);
+        @music_style := Within(parts[2]->ToInt(), 0, 8, @music_style);
+        @music_volume := Within(parts[3]->ToInt(), 0, 100, @music_volume);
+        @effects_volume := Within(parts[4]->ToInt(), 0, 100, @effects_volume);
+        @sound_on := parts[5]->ToInt() <> 0;
+        if(parts->Size() = 7) {
+          @voice := Within(parts[6]->ToInt(), 0, WahVoice->Count() - 1, @voice);
+        };
+      };
+    };
+    @saved := Text();
+  }
+
+  # written only when something changed
+  method : public : Save() ~ Nil {
+    text := Text();
+    if(<>text->Equals(@saved)) {
+      @saved := text;
+      System.IO.Filesystem.FileWriter->WriteFile(ProgressPath(), text);
+    };
+  }
+
+  function : Within(value : Int, low : Int, high : Int, fallback : Int) ~ Int {
+    if(value < low | value > high) {
+      return fallback;
+    };
+    return value;
+  }
+
+  function : Clamp(value : Int) ~ Int {
+    return value->Max(0)->Min(100);
+  }
+}

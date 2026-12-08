@@ -1,0 +1,452 @@
+#~
+# Menus, the rules page, the title screens and the head-up display.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+# which screen is up
+enum Phase {
+  CHOOSING,
+  PLAYING,
+  INTERLUDE,
+  SPLASH
+}
+
+# everything drawn flat over the arena, and the clicks on it
+class Screens {
+  @window : GLWindow;
+  @overlay : Overlay;
+  @big : Overlay;
+  @settings : ArenaSettings;
+  @sound : SoundBox;
+  @army : Army;
+  @settings_open : Bool;
+  @rules_open : Bool;
+  @confirm_open : Bool;       # asking whether to throw away the progress
+  @msg : String;
+  @msg_left : Float;
+
+  New(window : GLWindow, settings : ArenaSettings, sound : SoundBox, army : Army) {
+    @window := window;
+    @settings := settings;
+    @sound := sound;
+    @army := army;
+    @msg := "";
+    @overlay := OpenFont(20);
+    @big := OpenFont(72);
+  }
+
+  # the default font path is relative to where the game was started; fall back to the install
+  method : OpenFont(size : Int) ~ Overlay {
+    overlay := @window->Own(Overlay->WithDefaultFont(@window, size))->As(Overlay);
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(<>overlay->HasFont() & lib <> Nil & lib->Size() > 0) {
+      font := Font->New("{$lib}/sdl/fonts/lato.ttf", size);
+      if(font <> Nil & <>font->IsNull()) {
+        overlay->SetFont(font);
+        overlay->OwnFont(font);
+      };
+    };
+    return overlay;
+  }
+
+  method : public : Overlay() ~ Overlay {
+    return @overlay;
+  }
+
+  method : public : Big() ~ Overlay {
+    return @big;
+  }
+
+  method : public : SettingsOpen() ~ Bool {
+    return @settings_open;
+  }
+
+  method : public : RulesOpen() ~ Bool {
+    return @rules_open;
+  }
+
+  method : public : ToggleSettings() ~ Nil {
+    @settings_open := <>@settings_open;
+  }
+
+  method : public : ToggleRules() ~ Nil {
+    @rules_open := <>@rules_open;
+  }
+
+  method : public : ConfirmOpen() ~ Bool {
+    return @confirm_open;
+  }
+
+  method : public : AskStartOver() ~ Nil {
+    @confirm_open := true;
+    @settings_open := false;
+    @rules_open := false;
+  }
+
+  method : public : DropStartOver() ~ Nil {
+    @confirm_open := false;
+  }
+
+  method : public : CloseSettings() ~ Nil {
+    @settings_open := false;
+  }
+
+  method : public : OverSettingsButton(playing : Bool) ~ Bool {
+    return OverButton(@window->GetWidth() - 170, ButtonY(playing), 160, 34);
+  }
+
+  method : public : OverRulesButton(playing : Bool) ~ Bool {
+    return OverButton(@window->GetWidth() - 340, ButtonY(playing), 160, 34);
+  }
+
+  # a short message near the bottom of the screen
+  method : public : Say(text : String, seconds : Float) ~ Nil {
+    @msg := text;
+    @msg_left := seconds;
+  }
+
+  method : public : Hush() ~ Nil {
+    @msg_left := 0.0;
+  }
+
+  method : public : Step(dt : Float) ~ Nil {
+    if(@msg_left > 0.0) {
+      @msg_left -= dt;
+    };
+  }
+
+  # under the health bars in a match, and clear of the big headline on the other screens
+  function : ButtonY(playing : Bool) ~ Int {
+    if(playing) {
+      return 76;
+    };
+    return 240;
+  }
+
+  method : OverButton(x : Int, y : Int, wide : Int, high : Int) ~ Bool {
+    mx := @window->GetMouseX();
+    my := @window->GetMouseY();
+    return mx >= x & my >= y & mx < x + wide & my < y + high;
+  }
+
+  # rows of the panel: 0 music, 1 music volume, 2 effects volume, 3 army, 4 announcer,
+  # 5 sound, 6 start over, 7 close
+  method : public : ClickSettings(human : Int) ~ Nil {
+    left := @window->GetWidth() / 2 - 250;
+    top := @window->GetHeight() / 2 - 228;
+    voiced := false;
+    each(row : 8) {
+      y := top + 60 + row * 48;
+      less := OverButton(left + 220, y, 44, 36);
+      more := OverButton(left + 436, y, 44, 36);
+      whole := OverButton(left + 220, y, 260, 36);
+      if(row = 0 & whole) {
+        # one back is seven forward around the eight styles
+        steps := 1;
+        if(less) {
+          steps := 7;
+        };
+        each(i : steps) {
+          @settings->NextMusic();
+        };
+      }
+      else if(row = 1 & (less | more)) {
+        delta := 10;
+        if(less) {
+          delta := -10;
+        };
+        @settings->TurnMusic(delta);
+      }
+      else if(row = 2 & (less | more)) {
+        delta := 10;
+        if(less) {
+          delta := -10;
+        };
+        @settings->TurnEffects(delta);
+        @sound->Play(11);
+      }
+      else if(row = 3 & whole) {
+        delta := 1;
+        if(less) {
+          delta := 3;
+        };
+        @settings->NextStyle(delta);
+        @army->Dress(human, @settings->Style(), @settings->FoeStyle());
+      }
+      else if(row = 4 & whole) {
+        delta := 1;
+        if(less) {
+          delta := WahVoice->Count() - 1;
+        };
+        @settings->NextVoice(delta);
+        voiced := true;
+      }
+      else if(row = 5 & whole) {
+        @settings->ToggleSound();
+      }
+      else if(row = 6 & whole) {
+        AskStartOver();
+      }
+      else if(row = 7 & OverButton(left + 170, y, 160, 36)) {
+        @settings_open := false;
+      };
+    };
+    @sound->Apply(@settings);
+    if(voiced) {
+      # let them hear what they picked
+      @sound->Opening();
+    };
+  }
+
+  method : Panel(x : Int, y : Int, wide : Int, high : Int, text : String) ~ Nil {
+    @overlay->SetTint(0.32, 0.08, 0.08, 0.95);
+    @overlay->Rect(x, y, wide, high);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    width := @overlay->MeasureWidth(text);
+    @overlay->Text(text, x + wide / 2 - width / 2, y + 6);
+  }
+
+  method : DrawRules() ~ Nil {
+    lines := [
+      "Play is on the dark squares. You move first, up the board.",
+      "A man steps one square diagonally forward.",
+      "A man captures by jumping an enemy next to it, forward OR backward.",
+      "Capturing is compulsory.",
+      "If there is a choice, you must take the MOST pieces.",
+      "After a jump, keep jumping while you can. Taken pieces leave at the end.",
+      "A man is crowned only if its move ENDS on the far row.",
+      "A king flies: any distance along a diagonal, and captures from afar,",
+      "landing on any empty square beyond the piece it takes.",
+      "Win by taking every enemy piece, or leaving them no move.",
+      "",
+      "Green rings show your pieces that may move.  Click anywhere to close."];
+    left := @window->GetWidth() / 2 - 390;
+    top := @window->GetHeight() / 2 - 230;
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.93);
+    @overlay->Rect(left, top, 780, 460);
+    @overlay->SetTint(1.0, 0.84, 0.28, 1.0);
+    @overlay->Text("INTERNATIONAL DRAUGHTS", left + 24, top + 18);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    count := lines->Size();
+    each(i : count) {
+      if(lines[i]->Size() > 0) {
+        @overlay->Text(lines[i], left + 24, top + 62 + i * 32);
+      };
+    };
+  }
+
+  method : public : DrawMenus(playing : Bool) ~ Nil {
+    @overlay->Begin();
+    Panel(@window->GetWidth() - 170, ButtonY(playing), 160, 34, "Settings (O)");
+    Panel(@window->GetWidth() - 340, ButtonY(playing), 160, 34, "Rules (R)");
+    if(@rules_open) {
+      DrawRules();
+    };
+    if(@settings_open) {
+      left := @window->GetWidth() / 2 - 250;
+      top := @window->GetHeight() / 2 - 228;
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.93);
+      @overlay->Rect(left, top, 500, 456);
+      @overlay->SetTint(1.0, 0.84, 0.28, 1.0);
+      @overlay->Text("SETTINGS", left + 20, top + 16);
+      labels := ["Music", "Music volume", "Effects volume", "Your army", "Announcer", "Sound"];
+      each(row : 6) {
+        y := top + 60 + row * 48;
+        @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+        @overlay->Text(labels[row], left + 20, y + 6);
+        if(row < 5) {
+          Panel(left + 220, y, 44, 36, "<");
+          Panel(left + 436, y, 44, 36, ">");
+        };
+        if(row = 0) {
+          Panel(left + 270, y, 160, 36, ArenaSettings->MusicName(@settings->MusicStyle()));
+        }
+        else if(row = 1 | row = 2) {
+          value := @settings->MusicVolume();
+          if(row = 2) {
+            value := @settings->EffectsVolume();
+          };
+          @overlay->SetTint(0.2, 0.2, 0.2, 1.0);
+          @overlay->Rect(left + 270, y + 10, 160, 16);
+          @overlay->SetTint(0.95, 0.75, 0.1, 1.0);
+          @overlay->Rect(left + 270, y + 10, 160 * value / 100, 16);
+        }
+        else if(row = 3) {
+          Panel(left + 270, y, 160, 36, ArenaSettings->StyleName(@settings->Style()));
+        }
+        else if(row = 4) {
+          Panel(left + 270, y, 160, 36, WahVoice->Name(@settings->Voice()));
+        }
+        else {
+          state := "Off";
+          if(@settings->SoundOn()) {
+            state := "On";
+          };
+          Panel(left + 220, y, 260, 36, state);
+        };
+      };
+      Panel(left + 220, top + 348, 260, 36, "Start over");
+      @overlay->Text("Progress", left + 20, top + 354);
+      Panel(left + 170, top + 396, 160, 36, "Close");
+    };
+    if(@confirm_open) {
+      left := @window->GetWidth() / 2 - 260;
+      top := @window->GetHeight() / 2 - 70;
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.95);
+      @overlay->Rect(left, top, 520, 140);
+      Panel(left + 20, top + 20, 480, 44, "Start over at level 1?");
+      Panel(left + 20, top + 76, 480, 44, "Press Y to confirm, any click or N to keep playing");
+    };
+    @overlay->End();
+  }
+
+  method : DrawCentered(overlay : Overlay, text : String, y : Int) ~ Nil {
+    width := overlay->MeasureWidth(text);
+    overlay->Text(text, @window->GetWidth() / 2 - width / 2, y);
+  }
+
+  # the splash page, the army picker and the between-games screen
+  method : public : DrawScreen(phase : Phase, result : Int, cleared : Int, phase_time : Float, flawless : Bool) ~ Nil {
+    head := "";
+    sub := "";
+    hint := "";
+    if(phase = Phase->SPLASH) {
+      head := "DRAUGHTS ARENA";
+      sub := "International 10 x 10  -  flying kings  -  seven champions to beat";
+      hint := "Press Enter or click to begin";
+    }
+    else if(phase = Phase->CHOOSING) {
+      head := "CHOOSE YOUR FIGHTER";
+      sub := "1 Warriors    2 Wizards    3 Robots    4 Ninjas";
+      army := ArenaSettings->StyleName(@settings->Style());
+      music := ArenaSettings->MusicName(@settings->MusicStyle());
+      voice := WahVoice->Name(@settings->Voice());
+      hint := "{$army}  -  M: music ({$music})  -  V: announcer ({$voice})  -  Enter to fight";
+    }
+    else {
+      level := @settings->Level();
+      if(result = 1) {
+        if(cleared >= DrPlayer->Levels()) {
+          head := "CHAMPION!";
+          sub := "You beat the Grandmaster.";
+          hint := "Press Enter or click to play it again";
+        }
+        else {
+          head := "VICTORY!";
+          if(flawless) {
+            head := "FLAWLESS VICTORY";
+          };
+          beaten := ArenaSettings->LevelName(cleared);
+          next := ArenaSettings->LevelName(level);
+          sub := "Level {$cleared} - {$beaten} - defeated";
+          hint := "Press Enter or click to face the {$next}";
+        };
+      }
+      else if(result = -1) {
+        head := "YOU LOSE";
+        sub := "Level {$level} stands";
+        hint := "Press Enter or click to try again";
+      }
+      else {
+        head := "DRAW";
+        sub := "Level {$level}";
+        hint := "Press Enter or click to try again";
+      };
+    };
+    top := 40;
+    @overlay->Begin();
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(0, top - 10, @window->GetWidth(), 190);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    DrawCentered(@overlay, sub, top + 100);
+    if(phase <> Phase->INTERLUDE | phase_time > 1.5) {
+      DrawCentered(@overlay, hint, top + 135);
+    };
+    @overlay->End();
+
+    # the headline drops in from above
+    drop := 0;
+    if(phase = Phase->INTERLUDE & phase_time < 0.5) {
+      drop := ((0.5 - phase_time) * 300.0)->As(Int);
+    };
+    @big->Begin();
+    @big->SetColor(255, 214, 70);
+    @big->SetTint(1.0, 1.0, 1.0, 1.0);
+    DrawCentered(@big, head, top - drop);
+    @big->End();
+  }
+
+  method : public : DrawHud(game : DrGame, human : Int) ~ Nil {
+    status := game->Status();
+    line := "";
+    if(status = 1) {
+      line := "Red wins!";
+    }
+    else if(status = 2) {
+      line := "White wins!";
+    }
+    else if(status = 3) {
+      line := "A draw.";
+    }
+    else if(game->Side() = human) {
+      line := "Your move";
+      if(game->Legal()->Count() > 0 & game->Legal()->Get(0)->IsCapture()) {
+        most := game->Legal()->Get(0)->Legs();
+        line := "You must capture {$most}!";
+      };
+    }
+    else {
+      line := "The computer is thinking...";
+    };
+    red := game->Lost(1);
+    white := game->Lost(0);
+
+    @overlay->Begin();
+    @overlay->SetColor(255, 255, 255);
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(10, 10, 430, 74);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->Text(line, 22, 16);
+    level := @settings->Level();
+    name := ArenaSettings->LevelName(level);
+    @overlay->Text("{$name} ({$level}/7)   You took {$red}   Computer took {$white}", 22, 46);
+    # fighting-game health bars: an army's health is the pieces it has left
+    wide := (@window->GetWidth() - 480) / 2;
+    each(i : 2) {
+      owner := human;
+      title := "YOU";
+      if(i = 1) {
+        owner := 1 - human;
+        title := ArenaSettings->StyleName(@settings->FoeStyle())->ToUpper();
+      };
+      left := 460 + i * (wide + 10);
+      health := 20 - game->Lost(owner);
+      fill := wide * health / 20;
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.7);
+      @overlay->Rect(left, 14, wide, 24);
+      if(health > 6) {
+        @overlay->SetTint(0.95, 0.75, 0.1, 1.0);
+      }
+      else {
+        @overlay->SetTint(0.9, 0.12, 0.08, 1.0);
+      };
+      @overlay->Rect(left + 2, 16, fill, 20);
+      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      @overlay->Text(title, left, 44);
+    };
+    if(@msg_left > 0.0) {
+      w := @overlay->MeasureWidth(@msg);
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+      @overlay->Rect(@window->GetWidth() / 2 - w / 2 - 14, @window->GetHeight() - 106, w + 28, 36);
+      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      @overlay->Text(@msg, @window->GetWidth() / 2 - w / 2, @window->GetHeight() - 100);
+    };
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(10, @window->GetHeight() - 54, 1120, 40);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->Text("drag: spin board   wheel: zoom   Space: auto-spin   S: sound   R: rules   O: settings   M: music   N: restart   U: undo   C: style", 20, @window->GetHeight() - 46);
+    @overlay->End();
+  }
+}

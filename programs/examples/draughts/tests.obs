@@ -1,0 +1,118 @@
+#~
+# Headless tests of the rules and the computer player. The headline check counts every line of
+# play from the opening; the counts for 10 x 10 draughts are published.
+#
+# compile: obc -src rules.obs,computer.obs,tests.obs -dest tests.obe
+# run:     obr tests.obe
+~#
+
+class DrTests {
+  @failures : static : Int;
+
+  function : Check(ok : Bool, what : String) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "  FAIL: {$what}"->PrintLine();
+    };
+  }
+
+  function : Perft(pos : DrPos, depth : Int) ~ Int {
+    list := DrList->New();
+    pos->Generate(list);
+    count := list->Count();
+    if(depth = 1) {
+      return count;
+    };
+    total := 0;
+    undo := Int->New[32];
+    each(i : count) {
+      move := list->Get(i);
+      pos->Make(move, undo);
+      total += Perft(pos, depth - 1);
+      pos->Unmake(move, undo);
+    };
+    return total;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    counts := [9, 81, 658, 4265, 27117, 167140, 1049442];
+    each(i : 7) {
+      got := Perft(DrPos->New(), i + 1);
+      depth := i + 1;
+      Check(got = counts[i], "perft {$depth}: got {$got}, want {$(counts[i])}");
+    };
+
+    list := DrList->New();
+
+    # a man captures backwards
+    pos := DrPos->New();
+    pos->Clear(0);
+    pos->Put(4, 3, 1);
+    pos->Put(5, 4, 2);
+    pos->Generate(list);
+    Check(list->Count() = 1 & list->Get(0)->To() = 65, "backward capture");
+
+    # a flying king takes from a distance and picks its landing square
+    pos->Clear(0);
+    pos->Put(9, 0, 3);
+    pos->Put(6, 3, 2);
+    pos->Generate(list);
+    Check(list->Count() = 6 & list->Get(0)->IsCapture(), "flying king landings");
+
+    # the longest capture is compulsory
+    pos->Clear(0);
+    pos->Put(7, 2, 1);
+    pos->Put(6, 1, 2);
+    pos->Put(6, 3, 2);
+    pos->Put(4, 5, 2);
+    pos->Generate(list);
+    Check(list->Count() = 1 & list->Get(0)->Legs() = 2, "majority capture");
+
+    # passing the far row in the middle of a capture does not crown
+    pos->Clear(0);
+    pos->Put(2, 1, 1);
+    pos->Put(1, 2, 2);
+    pos->Put(1, 4, 2);
+    pos->Generate(list);
+    undo := Int->New[32];
+    pos->Make(list->Get(0), undo);
+    Check(pos->Cell(25) = 1, "no crown in passing");
+
+    # every level answers with a legal move
+    each(i : 7) {
+      player := DrPlayer->New(i + 1);
+      level := i + 1;
+      Check(player->Choose(DrPos->New()) <> Nil, "level {$level} moves");
+    };
+
+    # the levels climb a logistic curve from nothing to full strength, never downhill
+    Check(DrPlayer->Strength(1) = 0.0 & DrPlayer->Strength(7) = 1.0, "curve ends");
+    each(i : 6) {
+      step := DrPlayer->Strength(i + 2) - DrPlayer->Strength(i + 1);
+      Check(step > 0.0, "curve climbs");
+    };
+
+    # the announcer's judgement: stepping into a capture is a blunder
+    pos->Clear(0);
+    pos->Put(7, 2, 1);
+    pos->Put(9, 8, 1);
+    pos->Put(5, 2, 2);
+    pos->Put(0, 1, 2);
+    pos->Generate(list);
+    judge := DrPlayer->New(4);
+    count := list->Count();
+    each(i : count) {
+      move := list->Get(i);
+      if(move->From() = 72 & move->To() = 63) {
+        Check(judge->Rate(pos, move) = -1, "a blunder is called a blunder");
+      };
+    };
+
+    if(@failures = 0) {
+      "PASS: draughts"->PrintLine();
+    }
+    else {
+      "FAILED: {$@failures}"->PrintLine();
+    };
+  }
+}

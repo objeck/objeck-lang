@@ -229,7 +229,7 @@ class CheckersApp {
       @win_h := 700;
     };
     @lay := CkLayout->New(@win_w, @win_h);
-    @mlay := CkMenuLayout->New(@lay->W(), @lay->H(), CkChars->SetCount(), 12);
+    @mlay := CkMenuLayout->New(@lay->W(), @lay->H(), CkChars->SetCount(), 13);
 
     @fw := GameFramework->New(Width(), Height(), "Checkers");
     @r := @fw->GetRenderer();
@@ -489,6 +489,7 @@ class CheckersApp {
   method : StartGame() ~ Nil {
     @generation += 1;
     @game->Reset();
+    @game->SetOptionalJumps(<>@settings->MustJump());
     human := @settings->Human();
     @ctl->SetHuman(human);
     flip := @settings->Flip();
@@ -956,6 +957,10 @@ class CheckersApp {
         PlaySound(1);
       };
     }
+    else if(id = 323) {
+      @settings->SetMustJump(<>@settings->MustJump());
+      @game->SetOptionalJumps(<>@settings->MustJump());
+    }
     else if(id = 318) {
       @settings->SetShake(<>@settings->Shake());
     }
@@ -1151,6 +1156,7 @@ class CheckersApp {
     views := ["View: flat", "View: slanted"];
     Btn(319, views[@settings->View()], rx, m->RowY(10), rw, rh, @settings->View() > 0);
     Btn(317, "Save song (.mid)", rx, m->RowY(11), rw, rh, false);
+    Btn(323, OnOff("Must jump", @settings->MustJump()), rx, m->RowY(12), rw, rh, @settings->MustJump());
 
     Btn(320, "Play", m->PlayX(), m->PlayY(), m->PlayW(), m->PlayH(), true);
     Btn(321, "Quit", 18, m->PlayY(), 120, m->PlayH(), false);
@@ -1328,7 +1334,8 @@ class CheckersApp {
           cx := CenterX(sq);
           cy := CenterY(sq);
           unit := (size->As(Float) * @view->Ratio(CkController->ScreenRow(sq, flip)->As(Float) + 0.5))->As(Int);
-          if(@game->Legal()->Caps(0) <> 0) {
+          jump_idx := @game->Legal()->Find(selected, sq);
+          if(jump_idx >= 0 & @game->Legal()->Caps(jump_idx) <> 0) {
             @r->FilledCircleColor(cx, cy, unit / 6, Color->New(220, 60, 50, 170));
             @r->AACircleColor(cx, cy, unit / 6, Color->New(120, 20, 20, 220));
           }

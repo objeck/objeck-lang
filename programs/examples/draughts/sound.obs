@@ -1,0 +1,197 @@
+#~
+# Music and effects, using the synthesizer shared with ../checkers.
+~#
+
+# The announcer's muted-trombone voices. Each syllable is a buzzy tone whose muffle opens
+# and shuts, so it says "wah" without saying anything. A voice is only a pitch, a pace
+# and a wobble.
+class WahVoice {
+  function : Count() ~ Int {
+    return 4;
+  }
+
+  function : Name(voice : Int) ~ String {
+    names := ["Official", "Squeaky", "Ringmaster", "Drawler"];
+    return names[voice];
+  }
+
+  # an ordinary remark: syllables of uneven length, the last one drawling and falling
+  function : Remark(voice : Int, syllables : Int) ~ Float[] {
+    secs := Float->New[syllables];
+    low_hz := Float->New[syllables];
+    high_hz := Float->New[syllables];
+    each(i : syllables) {
+      secs[i] := 0.11 + Float->Random() * 0.12;
+      low_hz[i] := 150.0 + Float->Random() * 90.0;
+      high_hz[i] := low_hz[i];
+    };
+    last := syllables - 1;
+    secs[last] := 0.36;
+    low_hz[last] := low_hz[last] * 0.9;
+    high_hz[last] := low_hz[last] * 0.82;
+    return Speak(voice, secs, low_hz, high_hz);
+  }
+
+  # "LET'S... GET... REA-DY... TO... RUMMMMM-BLE": every word higher than the last, a hush,
+  # then the big one rolled, held and swelling
+  function : Opening(voice : Int) ~ Float[] {
+    secs := [0.42, 0.36, 0.55, 0.3, 0.5, 2.8, 0.6];
+    low_hz := [140.0, 160.0, 205.0, 190.0, 175.0, 150.0, 250.0];
+    high_hz := [150.0, 175.0, 235.0, 180.0, 185.0, 300.0, 120.0];
+    return Speak(voice, secs, low_hz, high_hz);
+  }
+
+  function : Speak(voice : Int, secs : Float[], low_hz : Float[], high_hz : Float[]) ~ Float[] {
+    pitches := [1.0, 1.9, 0.55, 0.72];
+    paces := [1.0, 0.75, 1.35, 1.8];
+    wobbles := [0.012, 0.035, 0.03, 0.008];
+    rate := 22050;
+    count := secs->Size();
+    gap := rate / 40;
+    total := 0;
+    # anything held over a second is a showpiece, with a hush before it
+    hush := rate * 2 / 5;
+    each(s : count) {
+      total += (secs[s] * paces[voice] * rate->As(Float))->As(Int) + gap;
+      if(secs[s] > 1.0) {
+        total += hush;
+      };
+    };
+    out := Float->New[total];
+    at := 0;
+    each(s : count) {
+      long := secs[s] * paces[voice];
+      held := secs[s] > 1.0;
+      if(held) {
+        at += hush;
+      };
+      n := (long * rate->As(Float))->As(Int);
+      phase := 0.0;
+      low := 0.0;
+      lower := 0.0;
+      each(i : n) {
+        u := i->As(Float) / n->As(Float);
+        bend := 1.0 + 0.07 * (u * Float->Pi())->Sin() + wobbles[voice] * (u * long * 38.0)->Sin();
+        phase += (low_hz[s] + (high_hz[s] - low_hz[s]) * u) * pitches[voice] * bend / rate->As(Float);
+        open := 0.04 + 0.3 * (u * Float->Pi())->Sin();
+        low := low + (CkWave->Value(3, phase) - low) * open;
+        lower := lower + (low - lower) * open;
+        env := 1.0;
+        if(u < 0.12) {
+          env := u / 0.12;
+        }
+        else if(u > 0.7) {
+          env := (1.0 - u) / 0.3;
+        };
+        loud := 1.1;
+        if(held) {
+          t := u * long;
+          # the rolled R, then a throbbing swell
+          if(t < 0.5) {
+            env := env * (0.55 + 0.45 * (t * 160.0)->Sin());
+          };
+          env := env * (0.9 + 0.1 * (t * 44.0)->Sin());
+          loud := 0.8 + 0.7 * u;
+        };
+        out[at + i] := lower * env * loud;
+      };
+      at += n + gap;
+    };
+    return out;
+  }
+}
+
+# the sound card behind a few safe calls; every one does nothing until Open has run
+class SoundBox {
+  @audio : CkAudio;
+  @over_played : Bool;
+  @voice : Int;               # which announcer voice
+
+  New() {
+  }
+
+  method : public : Open(settings : ArenaSettings) ~ Nil {
+    @audio := CkAudio->New(4242, settings->MusicStyle());
+    Apply(settings);
+  }
+
+  # style, on or off, and the two volumes
+  method : public : Apply(settings : ArenaSettings) ~ Nil {
+    @voice := settings->Voice();
+    if(@audio <> Nil) {
+      @audio->SetStyle(settings->MusicStyle());
+      @audio->SetMusic(settings->SoundOn());
+      @audio->SetEffects(settings->SoundOn());
+      @audio->SetLevels(settings->MusicVolume(), settings->EffectsVolume());
+    };
+  }
+
+  method : public : Play(kind : Int) ~ Nil {
+    if(@audio <> Nil) {
+      @audio->Play(kind);
+    };
+  }
+
+  # the announcer, in the chosen voice
+  method : public : Remark(syllables : Int) ~ Nil {
+    if(@audio <> Nil) {
+      @audio->PlaySamples(WahVoice->Remark(@voice, syllables));
+    };
+  }
+
+  # returns how many seconds it takes to say
+  method : public : Opening() ~ Float {
+    samples := WahVoice->Opening(@voice);
+    if(@audio <> Nil) {
+      @audio->PlaySamples(samples);
+    };
+    return samples->Size()->As(Float) / 22050.0;
+  }
+
+  method : public : Close() ~ Nil {
+    if(@audio <> Nil) {
+      @audio->Close();
+    };
+  }
+
+  # the music follows the game: calmer at the start, busier as pieces fall, a jump threatens
+  method : public : Follow(game : DrGame, human : Int, moving : Bool, style : Int) ~ Nil {
+    if(@audio = Nil) {
+      return;
+    };
+    mood := 0;
+    lost := game->Lost(0) + game->Lost(1);
+    intensity := 0.25 + 0.025 * lost->As(Float);
+    if(game->Legal()->Count() > 0 & game->Legal()->Get(0)->IsCapture()) {
+      mood := 1;
+      intensity += 0.3;
+    };
+    status := game->Status();
+    if(status = 1 | status = 2) {
+      mood := 2;
+      intensity := 0.8;
+      if(status - 1 <> human) {
+        mood := 3;
+        intensity := 0.2;
+      };
+      if(<>@over_played) {
+        @over_played := true;
+        Play(5 + mood - 2);
+      };
+    }
+    else {
+      @over_played := false;
+    };
+    if(moving) {
+      intensity += 0.3;
+    };
+    if(intensity > 1.0) {
+      intensity := 1.0;
+    };
+    if(style >= 6 & intensity < 0.6) {
+      intensity := 0.6;
+    };
+    @audio->SetMood(mood, intensity);
+    @audio->Pump();
+  }
+}

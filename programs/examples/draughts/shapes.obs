@@ -1,0 +1,151 @@
+#~
+# Meshes made from code: a lathe turns a profile around the Y axis.
+~#
+
+use Game.OpenGL;
+
+class GlShapes {
+  function : Lathe(profile : Float[], radius : Float, height : Float, segs : Int) ~ Mesh {
+    n := profile->Size() / 4;
+    cols := segs + 1;
+    verts := Float->New[n * cols * 8];
+    at := 0;
+    each(p : n) {
+      pr := profile[p * 4];
+      py := profile[p * 4 + 1];
+      nr := profile[p * 4 + 2];
+      ny := profile[p * 4 + 3];
+      each(j : cols) {
+        a := 2.0 * Float->Pi() * j->As(Float) / segs->As(Float);
+        ca := a->Cos();
+        sa := a->Sin();
+        verts[at] := pr * radius * ca;
+        verts[at + 1] := py * height;
+        verts[at + 2] := pr * radius * sa;
+        verts[at + 3] := nr * ca;
+        verts[at + 4] := ny;
+        verts[at + 5] := nr * sa;
+        verts[at + 6] := j->As(Float) / segs->As(Float);
+        verts[at + 7] := p->As(Float) / (n - 1)->As(Float);
+        at += 8;
+      };
+    };
+    rows := n - 1;
+    idx := Int->New[rows * segs * 6];
+    k := 0;
+    each(i : rows) {
+      each(j : segs) {
+        a := i * cols + j;
+        b := a + 1;
+        c := a + cols;
+        d := c + 1;
+        idx[k] := a;
+        idx[k + 1] := c;
+        idx[k + 2] := b;
+        idx[k + 3] := b;
+        idx[k + 4] := c;
+        idx[k + 5] := d;
+        k += 6;
+      };
+    };
+    return Mesh->New(verts, idx, Mesh->PositionNormalTexcoord());
+  }
+
+  # a chunky checker: a rounded rim and a dished top
+  function : Checker(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      0.93, 0.0, 0.0, -1.0,
+      0.93, 0.0, 0.57, -0.82,
+      1.0, 0.1, 1.0, -0.1,
+      1.0, 0.76, 1.0, 0.1,
+      0.92, 0.94, 0.6, 0.8,
+      0.84, 1.0, 0.2, 0.98,
+      0.64, 1.0, 0.0, 1.0,
+      0.58, 0.93, -0.5, 0.86,
+      0.52, 0.93, 0.0, 1.0,
+      0.0, 0.93, 0.0, 1.0];
+    return Lathe(p, radius, height, 40);
+  }
+
+  # a crown for a king: a short band with a flared top
+  function : Crown(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      0.9, 0.0, 0.0, -1.0,
+      0.9, 0.0, 0.8, -0.6,
+      0.95, 0.15, 1.0, 0.0,
+      0.95, 0.7, 1.0, 0.2,
+      1.1, 1.0, 0.6, 0.8,
+      0.7, 1.0, 0.0, 1.0,
+      0.0, 1.0, 0.0, 1.0];
+    return Lathe(p, radius, height, 24);
+  }
+
+  # a cone for cat ears
+  function : Cone(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.9, 0.4,
+      0.0, 1.0, 0.45, 0.9];
+    return Lathe(p, radius, height, 16);
+  }
+
+  # a flat disc lying on the board: shadows and move markers
+  function : Disc(radius : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, 1.0,
+      1.0, 0.0, 0.0, 1.0];
+    return Lathe(p, radius, 1.0, 32);
+  }
+}
+
+# the meshes everything in the arena is built from; the window frees them
+class Meshes {
+  @cube : Mesh;
+  @checker : Mesh;
+  @crown : Mesh;
+  @disc : Mesh;
+  @ball : Mesh;
+  @cone : Mesh;
+
+  New(window : GLWindow) {
+    @cube := Mesh->Cube();
+    @checker := GlShapes->Checker(0.39, 0.2);
+    @crown := GlShapes->Crown(0.19, 0.07);
+    @disc := GlShapes->Disc(0.4);
+    @ball := Mesh->Sphere(28, 16);
+    @cone := GlShapes->Cone(0.1, 0.22);
+    window->Own(@cube);
+    window->Own(@checker);
+    window->Own(@crown);
+    window->Own(@disc);
+    window->Own(@ball);
+    window->Own(@cone);
+  }
+
+  method : public : Cube() ~ Mesh {
+    return @cube;
+  }
+
+  method : public : Checker() ~ Mesh {
+    return @checker;
+  }
+
+  method : public : Crown() ~ Mesh {
+    return @crown;
+  }
+
+  method : public : Disc() ~ Mesh {
+    return @disc;
+  }
+
+  method : public : Ball() ~ Mesh {
+    return @ball;
+  }
+
+  method : public : Cone() ~ Mesh {
+    return @cone;
+  }
+}

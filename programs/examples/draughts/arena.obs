@@ -1,0 +1,681 @@
+#~
+# Draughts Arena: international 10 x 10 draughts (flying kings) in 3D with OpenGL, with
+# fighting pieces in four armies, seven levels and finishing moves. This file is the game
+# itself: the frame loop, the flow from screen to screen, and input.
+#
+# run: play.cmd (Windows) or ./play.sh
+#
+# An argument previews one part: kings, win, lose, finish, or auto (the computer plays both).
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class DraughtsArena {
+  @window : GLWindow;
+  @scene : Scene;
+  @rig : LightRig;
+  @camera : OrbitCamera;
+  @settings : ArenaSettings;
+  @sound : SoundBox;
+  @announcer : Announcer;
+  @introduce : Bool;          # the opening call is still to be made
+  @effects : Effects;
+  @crowd : Crowd;
+  @army : Army;
+  @screens : Screens;
+
+  @game : DrGame;
+  @ctl : DrController;
+  @ai : DrPlayer[];
+  @thinker : DrThinker;
+  @think_wait : Float;
+  @generation : Int;          # bumped when the board is reset, so a late answer is ignored
+  @human : Int;
+
+  @phase : Phase;
+  @phase_time : Float;
+  @over_time : Float;
+  @result : Int;              # of the last game: 1 won, -1 lost, 0 drawn
+  @cleared : Int;             # the level of the game just finished
+  @confetti : Float;
+  @intro : Float;             # time until the round's FIGHT! is called
+  @finish_called : Bool;      # FINISH THEM! has been called this round
+  @combo : Int;
+  @now : Float;
+
+  @all_kings : Bool;
+  @show_finisher : Bool;
+  @auto_play : Bool;          # the computer plays both sides
+  @preview_status : Int;      # nonzero: open on the interlude, as if the game ended this way
+  @previewing : Bool;         # a preview never touches the saved progress
+
+  function : Main(args : String[]) ~ Nil {
+    arena := DraughtsArena->New();
+    if(args->Size() > 0) {
+      arena->Preview(args[0]);
+    };
+    arena->Run();
+  }
+
+  New() {
+    @generation := 1;
+    @settings := ArenaSettings->New();
+    @sound := SoundBox->New();
+    @game := DrGame->New();
+    @ai := DrPlayer->New[2];
+  }
+
+  method : public : Preview(what : String) ~ Nil {
+    @previewing := true;
+    select(what) {
+      label "kings": {
+        @all_kings := true;
+      }
+
+      label "win": {
+        @preview_status := 1;
+      }
+
+      label "lose": {
+        @preview_status := 2;
+      }
+
+      label "finish": {
+        @show_finisher := true;
+      }
+
+      label "auto": {
+        @auto_play := true;
+      }
+    };
+  }
+
+  method : public : Run() ~ Nil {
+    @window := GLWindow->New("Draughts Arena (10x10)", 1180, 800, 4, true);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+    leaving {
+      @sound->Close();
+      @window->Free();
+    };
+    if(<>Build()) {
+      return;
+    };
+    Open();
+
+    while(<>@window->PollEvents()) {
+      @window->BeginFrame();
+      dt := @window->GetDelta();
+      if(dt > 0.1) {
+        dt := 0.1;
+      };
+      @now += dt;
+      Input();
+      dt := @effects->Hold(dt);
+      @camera->Turn(@effects->StepFinisher(dt));
+      if(@effects->IsFinishing()) {
+        dt := dt * 0.35;
+      };
+      Update(dt);
+      @crowd->Step(dt, @now);
+      @announcer->Step(dt, @phase = Phase->PLAYING & <>@game->IsOver() & <>@army->Moving());
+      if(<>@previewing) {
+        @settings->Save();
+      };
+      @sound->Follow(@game, @human, @army->Moving(), @settings->MusicStyle());
+      Draw();
+      @window->EndFrame();
+    };
+    GL->ReportErrors("the run");
+  }
+
+  # ---- setup ----
+
+  method : Build() ~ Bool {
+    GL->ClearColor(0.09, 0.015, 0.02, 1.0);
+    shader := Shader->LitTextured();
+    if(<>shader->IsOk()) {
+      shader->GetLog()->ErrorLine();
+      return false;
+    };
+    @window->Own(shader);
+    meshes := Meshes->New(@window);
+
+    @rig := LightRig->New();
+    @rig->SetAmbient(0.3, 0.22, 0.22);
+    @rig->SetSpecular(40.0, 0.55);
+    sun := Light->Directional(Vector3->New(-0.45, 1.0, 0.55));
+    sun->SetColor(1.0, 0.96, 0.9);
+    sun->SetIntensity(0.75);
+    @rig->Add(sun);
+    lamp := Light->Point(Vector3->New(2.5, 6.0, 3.0), 22.0);
+    lamp->SetColor(1.0, 0.5, 0.25);
+    lamp->SetIntensity(0.7);
+    @rig->Add(lamp);
+
+    @scene := Scene->New(meshes->Cube(), shader);
+    @scene->SetLightRig(@rig);
+    @camera := OrbitCamera->New(@window);
+
+    stage := Stage->New(@window, @scene, meshes);
+    BuildBoard(stage);
+    @effects := Effects->New(stage, @sound);
+    @crowd := Crowd->New(stage);
+    @announcer := Announcer->New(stage, @sound);
+    @army := Army->New(stage, @sound, @announcer);
+    @screens := Screens->New(@window, @settings, @sound, @army);
+    return true;
+  }
+
+  # the marble floor, the frame and the hundred squares
+  method : BuildBoard(stage : Stage) ~ Nil {
+    cube := stage->Meshes()->Cube();
+    table := stage->Add(cube, stage->MarbleMat());
+    table->GetTransform()->SetPosition(0.0, -0.62, 0.0);
+    table->GetTransform()->SetScale(11.0, 0.5, 11.0);
+    frame := stage->Add(cube, stage->Mat(Paint->WOOD));
+    frame->GetTransform()->SetPosition(0.0, -0.22, 0.0);
+    frame->GetTransform()->SetScale(5.55, 0.2, 5.55);
+    each(sq : 100) {
+      mat := stage->Mat(Paint->LIGHT);
+      if((sq / 10 + sq % 10) % 2 = 1) {
+        mat := stage->Mat(Paint->DARK);
+      };
+      square := stage->Add(cube, mat);
+      square->GetTransform()->SetPosition(Army->X(sq), -0.08, Army->Z(sq));
+      square->GetTransform()->SetScale(0.5, 0.08, 0.5);
+    };
+  }
+
+  # load the settings, set the board behind the splash page, and honour any preview
+  method : Open() ~ Nil {
+    @settings->Load();
+    @sound->Open(@settings);
+    NewGame();
+    @phase := Phase->SPLASH;
+    @effects->ClearBanner();
+    @intro := 0.0;
+    @army->SetCheer(1);
+    if(@preview_status <> 0) {
+      StartInterlude();
+    };
+    if(@auto_play) {
+      NewGame();
+    };
+    if(@show_finisher) {
+      @phase := Phase->PLAYING;
+      @effects->StartFinisher(0.0, 0.0);
+    };
+  }
+
+  # ---- games ----
+
+  method : NewGame() ~ Nil {
+    @generation += 1;
+    @game->Reset();
+    @ctl := DrController->New(@game, @human);
+    @thinker := Nil;
+    @ai[0] := Nil;
+    @ai[1] := Nil;
+    @ai[1 - @human] := DrPlayer->New(@settings->Level());
+    if(@auto_play) {
+      @ai[@human] := DrPlayer->New(4);
+    };
+    @army->NewGame();
+    Reset();
+    @phase := Phase->PLAYING;
+    @over_time := 0.0;
+    StartRound();
+  }
+
+  # put every piece where the position says, in its army's costume
+  method : Reset() ~ Nil {
+    @army->Snap(@game, @all_kings);
+    Dress();
+  }
+
+  method : Dress() ~ Nil {
+    @army->Dress(@human, @settings->Style(), @settings->FoeStyle());
+  }
+
+  # the gong and the round number; the ring introduction and FIGHT! follow
+  method : StartRound() ~ Nil {
+    @finish_called := false;
+    @effects->Reset();
+    @crowd->Welcome();
+    @intro := 6.8;
+    @introduce := true;
+    level := @settings->Level();
+    name := ArenaSettings->LevelName(level)->ToUpper();
+    @effects->Announce("ROUND {$level}: {$name}", 1.3);
+    @sound->Play(14);
+  }
+
+  method : StepRound(dt : Float) ~ Nil {
+    if(@phase <> Phase->PLAYING) {
+      return;
+    };
+    if(@introduce) {
+      # here, not in StartRound, so nothing is said while the title page is up
+      @introduce := false;
+      @announcer->Opening();
+    };
+    if(@intro > 0.0) {
+      @intro -= dt;
+      if(@intro <= 0.0) {
+        @effects->Announce("FIGHT!", 1.0);
+        @sound->Play(15);
+      };
+    };
+    foe := 1 - @human;
+    if(<>@finish_called & @game->Lost(foe) = 19 & <>@game->IsOver() & <>@army->Moving()) {
+      @finish_called := true;
+      @effects->Announce("FINISH THEM!", 1.8);
+      @sound->Play(14);
+    };
+  }
+
+  # the game is over: the winners dance and the losers slump
+  method : StartInterlude() ~ Nil {
+    status := @game->Status();
+    if(@preview_status <> 0) {
+      status := @preview_status;
+      @preview_status := 0;
+    };
+    @result := 0;
+    winner := -1;
+    if(status = 1 | status = 2) {
+      winner := status - 1;
+      if(winner = @human) {
+        @result := 1;
+      }
+      else {
+        @result := -1;
+      };
+    };
+    if(winner >= 0) {
+      each(i : @army->Count()) {
+        if(i / 20 = winner) {
+          @army->Piece(i)->SetCheer(1);
+        }
+        else {
+          @army->Piece(i)->SetCheer(2);
+        };
+      };
+    };
+    # a win earns the next level at once, so quitting on this screen keeps it
+    @cleared := @settings->Level();
+    if(@result = 1 & <>@auto_play) {
+      @settings->Promote();
+    };
+    @army->Deselect();
+    @phase := Phase->INTERLUDE;
+    @phase_time := 0.0;
+    @effects->ClearBanner();
+    @screens->Hush();
+    if(winner >= 0) {
+      @crowd->Cheer(winner, 600.0);
+    };
+    select(@result) {
+      label 1: {
+        @announcer->CallOut(["THE WINNER, BY UNANIMOUS WAH!"]);
+        @announcer->Appear(2.6);
+        @sound->Play(14);
+        @sound->Play(16);
+        @sound->Play(5);
+      }
+
+      label -1: {
+        @announcer->CallOut(["BETTER LUCK NEXT ROUND."]);
+        @announcer->Appear(2.6);
+        @sound->Play(14);
+        @sound->Play(6);
+      }
+
+      other: {
+        @announcer->CallOut(["A DRAW. EVERYBODY GO HOME."]);
+        @announcer->Appear(2.6);
+        @sound->Play(14);
+      }
+    };
+  }
+
+  method : StepInterlude(dt : Float) ~ Nil {
+    @phase_time += dt;
+    @camera->Turn(dt * 0.5);
+    if(@result = 1) {
+      # fireworks over the board
+      @confetti -= dt;
+      if(@confetti <= 0.0) {
+        @confetti := 0.25;
+        @effects->SpawnSparks(Float->Random() * 9.0 - 4.5, Float->Random() * 9.0 - 4.5);
+      };
+    };
+  }
+
+  # show the move just played
+  method : Show(move : DrMove) ~ Nil {
+    @combo := 0;
+    @army->Animate(move, @game);
+  }
+
+  # the blow that lands with a power jump: the piece it jumped is thrown away, sparks fly, the
+  # board shakes and a ring of light spreads from the point of impact
+  method : Impact(pc : GlPiece) ~ Nil {
+    landing := pc->TakeLanding();
+    if(landing < 0) {
+      return;
+    };
+    origin := pc->LandedFrom();
+    victim := pc->LandedCap();
+    if(pc->LastLeg()) {
+      if(@combo >= 2) {
+        @announcer->CallOut(["OUTRAGEOUS!", "SOMEBODY STOP THAT PIECE!", "A MULTIPLE CAPTURE, DULY NOTED."]);
+      }
+      else if(Float->Random() < 0.5) {
+        @announcer->CallOut(["OOF!", "THAT IS GOING TO LEAVE A MARK.", "CAPTURE CONFIRMED.", "BRUTAL, YET LEGAL.", "RIGHT IN THE DRAUGHTS!"]);
+      };
+    };
+    @crowd->Cheer(pc->Side(), 1.6);
+    @effects->Blow();
+    @combo += 1;
+    style := pc->Style();
+    select(style) {
+      label 1: {
+        @sound->Play(7);
+      }
+
+      label 2: {
+        @sound->Play(11);
+        @sound->Play(8);
+      }
+
+      other: {
+        @sound->Play(12);
+        @sound->Play(11);
+      }
+    };
+    if(@combo >= 2) {
+      @sound->Play(16);
+    };
+    word := "COMBO x{$@combo}!";
+    if(@combo = 1) {
+      words := ["SLASH!", "ZAP!", "CRUSH!", "STRIKE!"];
+      word := words[style];
+    }
+    else if(@combo = 2) {
+      word := "DOUBLE HIT!";
+    };
+    @effects->Announce(word, 0.9);
+    x := Army->X(landing);
+    z := Army->Z(landing);
+    @effects->SpawnSlash(x, z);
+    @effects->SpawnWave(x, z);
+    if(victim >= 0) {
+      thrown := @army->TakeDoomed(victim);
+      if(thrown <> Nil) {
+        thrown->Die((x - Army->X(origin)) * 0.7, (z - Army->Z(origin)) * 0.7);
+        @effects->SpawnSparks(Army->X(victim), Army->Z(victim));
+        if(@game->IsOver() & pc->LastLeg()) {
+          thrown->Launch();
+          @effects->StartFinisher(Army->X(victim), Army->Z(victim));
+        };
+      };
+    };
+    @effects->SpawnSparks(x, z);
+  }
+
+  # ---- input ----
+
+  method : Input() ~ Nil {
+    @camera->Steer();
+    enter := @window->WasPressed(Scancode->SDL_SCANCODE_RETURN);
+    released := @window->MouseReleased(MouseButtonValue->SDL_BUTTON_LEFT) & <>@camera->IsDragging();
+    playing := @phase = Phase->PLAYING;
+
+    # while the question is up nothing else listens, and only Y throws the progress away
+    if(@screens->ConfirmOpen()) {
+      if(@window->WasPressed(Scancode->SDL_SCANCODE_Y)) {
+        @screens->DropStartOver();
+        @settings->StartOver();
+        NewGame();
+      }
+      else if(released | enter | @window->WasPressed(Scancode->SDL_SCANCODE_N)) {
+        @screens->DropStartOver();
+      };
+      return;
+    };
+    shift := @window->KeyHeld(Scancode->SDL_SCANCODE_LSHIFT) | @window->KeyHeld(Scancode->SDL_SCANCODE_RSHIFT);
+    if(shift & @window->WasPressed(Scancode->SDL_SCANCODE_N)) {
+      @screens->AskStartOver();
+      return;
+    };
+
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
+      @screens->ToggleRules();
+    };
+    if(released & @screens->OverRulesButton(playing)) {
+      @screens->ToggleRules();
+      @screens->CloseSettings();
+      return;
+    };
+    if(@screens->RulesOpen()) {
+      if(released | enter) {
+        @screens->ToggleRules();
+      };
+      return;
+    };
+
+    # the settings button and, while it is open, the panel take the mouse
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_O)) {
+      @screens->ToggleSettings();
+    };
+    if(released & @screens->OverSettingsButton(playing)) {
+      @screens->ToggleSettings();
+      @sound->Play(1);
+      return;
+    };
+    if(@screens->SettingsOpen()) {
+      if(released) {
+        @screens->ClickSettings(@human);
+      };
+      return;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M)) {
+      @settings->NextMusic();
+      @sound->Apply(@settings);
+      music := ArenaSettings->MusicName(@settings->MusicStyle());
+      @screens->Say("Music: {$music}", 2.0);
+    };
+
+    select(@phase) {
+      label Phase->SPLASH: {
+        if(enter | released) {
+          @phase := Phase->CHOOSING;
+          Reset();
+          @sound->Play(14);
+        };
+      }
+
+      label Phase->CHOOSING: {
+        PickArmy();
+        if(@window->WasPressed(Scancode->SDL_SCANCODE_V)) {
+          @settings->NextVoice(1);
+          @sound->Apply(@settings);
+          @sound->Opening();
+        };
+        if(enter | released) {
+          @phase := Phase->PLAYING;
+          StartRound();
+        };
+      }
+
+      label Phase->INTERLUDE: {
+        if((enter | released) & @phase_time > 1.5) {
+          NewGame();
+        };
+      }
+
+      other: {
+        PlayKeys();
+        if(released & <>@army->Moving()) {
+          sq := @camera->Pick(@window->GetMouseX(), @window->GetMouseY());
+          if(sq >= 0) {
+            Click(sq);
+          };
+        };
+      }
+    };
+  }
+
+  method : PickArmy() ~ Nil {
+    picks := [Scancode->SDL_SCANCODE_1, Scancode->SDL_SCANCODE_2, Scancode->SDL_SCANCODE_3, Scancode->SDL_SCANCODE_4];
+    each(i : 4) {
+      if(@window->WasPressed(picks[i])) {
+        @settings->SetStyle(i);
+        Dress();
+        @sound->Play(1);
+      };
+    };
+  }
+
+  method : PlayKeys() ~ Nil {
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_SPACE)) {
+      @camera->ToggleSpin();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_S)) {
+      @settings->ToggleSound();
+      @sound->Apply(@settings);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_C)) {
+      @settings->NextStyle(1);
+      Dress();
+      army := ArenaSettings->StyleName(@settings->Style());
+      @screens->Say("Your army: {$army}", 2.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_N)) {
+      NewGame();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_U) & @game->UndoTurn(@human)) {
+      @generation += 1;
+      @thinker := Nil;
+      @army->Forget();
+      @ctl->Clear();
+      Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_F)) {
+      @camera->Turn(Float->Pi());
+    };
+  }
+
+  method : Click(sq : Int) ~ Nil {
+    if(@game->IsOver()) {
+      return;
+    };
+    before := @game->Pos()->Copy();
+    select(@ctl->ClickSquare(sq)) {
+      label DrClick->MOVED: {
+        Show(@game->LastMove());
+        @announcer->Review(before, @game->LastMove());
+      }
+
+      label DrClick->SELECTED: {
+        @sound->Play(1);
+        @army->Select(sq);
+      }
+
+      label DrClick->DESELECTED: {
+        @army->Deselect();
+      }
+
+      label DrClick->MUST_CAPTURE: {
+        @sound->Play(3);
+        @screens->Say("You must capture, taking the most pieces: use a ringed piece", 3.5);
+      }
+    };
+  }
+
+  # ---- per frame ----
+
+  method : Update(dt : Float) ~ Nil {
+    @army->Step(dt, @now);
+    each(i : @army->Count()) {
+      Impact(@army->Piece(i));
+    };
+    @effects->Step(dt);
+    @effects->Torches(@now);
+    StepRound(dt);
+    @screens->Step(dt);
+
+    select(@phase) {
+      label Phase->INTERLUDE: {
+        StepInterlude(dt);
+      }
+
+      label Phase->SPLASH: {
+        @camera->Turn(dt * 0.25);
+      }
+
+      label Phase->PLAYING: {
+        StepPlay(dt);
+      }
+    };
+  }
+
+  # the end of the game, or the computer's turn once everything has stopped moving
+  method : StepPlay(dt : Float) ~ Nil {
+    if(@game->IsOver() & <>@army->Moving() & <>@effects->IsFinishing()) {
+      @over_time += dt;
+      if(@over_time > 1.2) {
+        StartInterlude();
+      };
+    };
+    if(@game->IsOver() | @army->Moving()) {
+      return;
+    };
+    player := @ai[@game->Side()];
+    if(player = Nil) {
+      return;
+    };
+    if(@thinker = Nil) {
+      @thinker := DrThinker->New(player, @game->Pos()->Copy(), @generation);
+      @think_wait := 0.0;
+      @thinker->Execute(Nil);
+      return;
+    };
+    @think_wait += dt;
+    if(@thinker->IsDone() & @think_wait >= 0.35) {
+      move := @thinker->Move();
+      stale := @thinker->Tag() <> @generation;
+      @thinker := Nil;
+      if(<>stale & move <> Nil) {
+        if(@game->Play(move)) {
+          Show(@game->LastMove());
+        };
+      };
+    };
+  }
+
+  method : Draw() ~ Nil {
+    eye := @camera->Place(@now, @effects->Shake(), @effects->Punch());
+    playing := @phase = Phase->PLAYING;
+    @army->ShowMarkers(@game, @ctl, playing & @game->Side() = @human);
+    @rig->SetViewPosition(eye);
+    @scene->SetEye(eye);
+    @announcer->Pose(eye);
+    @scene->Draw(@camera->ViewProjection());
+
+    if(playing) {
+      @screens->DrawHud(@game, @human);
+      @announcer->Draw(@screens->Overlay(), @window);
+      @effects->Draw(@screens->Overlay(), @screens->Big(), @window);
+    }
+    else {
+      @screens->DrawScreen(@phase, @result, @cleared, @phase_time, @game->Lost(@human) = 0);
+    };
+    @screens->DrawMenus(playing);
+  }
+}

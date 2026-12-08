@@ -2148,6 +2148,9 @@ jobs:
       - name: Checkers regression test matches the example sources
         run: python3 programs/examples/checkers/make_regression_test.py --check
 
+      - name: Draughts regression test matches the example sources
+        run: python3 programs/examples/draughts/make_regression_test.py --check
+
       # Same class of guard. Every Windows deploy starts by regenerating tracked
       # files from their .in templates (update_version.ps1), so an edit made to a
       # generated file instead of its template is thrown away by every build that

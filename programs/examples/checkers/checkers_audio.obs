@@ -57,6 +57,8 @@ class CkAudio {
   @mood : Int;
   @intensity : Float;
   @volume : Float;
+  @music_level : Float;
+  @effect_level : Float;
   @music_on : Bool;
   @sfx_on : Bool;
   @voices : CkVoice[];
@@ -69,6 +71,8 @@ class CkAudio {
     @rate := 22050;
     @seed := seed;
     @volume := 0.7;
+    @music_level := 1.0;
+    @effect_level := 1.0;
     @music_on := true;
     @sfx_on := true;
     @intensity := 0.25;
@@ -123,6 +127,12 @@ class CkAudio {
     @volume := percent->As(Float) / 100.0;
   }
 
+  # separate sliders for the music and the effects, 0 .. 100, on top of the main volume
+  method : public : SetLevels(music : Int, effects : Int) ~ Nil {
+    @music_level := music->As(Float) / 100.0;
+    @effect_level := effects->As(Float) / 100.0;
+  }
+
   method : public : SetMusic(on : Bool) ~ Nil {
     @music_on := on;
   }
@@ -155,6 +165,15 @@ class CkAudio {
     @nvoices += 1;
   }
 
+  # an effect the caller made itself, such as an announcer's voice
+  method : public : PlaySamples(samples : Float[]) ~ Nil {
+    if(<>@ok | <>@sfx_on | @volume <= 0.0 | @nvoices >= 8) {
+      return;
+    };
+    @voices[@nvoices] := CkVoice->New(samples);
+    @nvoices += 1;
+  }
+
   # call once a frame
   method : public : Pump() ~ Nil {
     if(<>@ok) {
@@ -179,18 +198,28 @@ class CkAudio {
   method : Fill(chunk : Float[]) ~ Nil {
     each(i : chunk->Size()) {
       v := 0.0;
-      if(@music_on & @style < 2) {
+      if(@music_on & @style <> CkStyle->OffIndex()) {
         if(@bar = Nil | @bar_at >= @bar_len) {
           NextBar();
         };
         v += CkSynth->At(@bar, @bpm, @bar_at->As(Float) / @rate->As(Float), 0) * 0.32;
+        # rock and metal run the band through an overdrive for a guitar's grit
+        if(@style = 7 | @style = 8) {
+          drive := v * 6.0;
+          size := drive;
+          if(size < 0.0) {
+            size := 0.0 - size;
+          };
+          v := drive / (1.0 + size) * 0.38;
+        };
         @bar_at += 1;
+        v := v * @music_level;
       };
 
       j := 0;
       while(j < @nvoices) {
         voice := @voices[j];
-        v += voice->Next() * 0.5;
+        v += voice->Next() * 0.5 * @effect_level;
         if(voice->Done()) {
           # drop it by moving the last voice into its place
           @nvoices -= 1;

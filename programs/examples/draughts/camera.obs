@@ -1,0 +1,143 @@
+#~
+# The camera orbits the middle of the board: dragging, flinging, zooming and picking a square.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class OrbitCamera {
+  @window : GLWindow;
+  @camera : Camera;
+  @yaw : Float;
+  @yaw_v : Float;
+  @pitch : Float;
+  @dist : Float;
+  @auto_spin : Bool;
+  @dragging : Bool;
+  @press_x : Int;
+  @press_y : Int;
+  @seen_generation : Int;
+
+  New(window : GLWindow) {
+    @window := window;
+    @yaw := 0.75;
+    @pitch := 0.95;
+    @dist := 18.0;
+    @seen_generation := -1;
+    @camera := Camera->New(Vector3->New(0.0, 8.0, 8.0));
+    @camera->SetPerspective(Float->Pi() / 4.0, window->GetAspect(), 0.1, 100.0);
+  }
+
+  method : public : Turn(by : Float) ~ Nil {
+    @yaw += by;
+  }
+
+  method : public : ToggleSpin() ~ Nil {
+    @auto_spin := <>@auto_spin;
+  }
+
+  # true while the left button has moved far enough that its release is not a click
+  method : public : IsDragging() ~ Bool {
+    return @dragging;
+  }
+
+  # drag with either mouse button and let go to fling; arrows and the wheel work too
+  method : public : Steer() ~ Nil {
+    right := @window->MouseHeld(MouseButtonValue->SDL_BUTTON_RIGHT);
+    held := right | @window->MouseHeld(MouseButtonValue->SDL_BUTTON_LEFT);
+    if(@window->MousePressed(MouseButtonValue->SDL_BUTTON_LEFT)) {
+      @press_x := @window->GetMouseX();
+      @press_y := @window->GetMouseY();
+      @dragging := false;
+    };
+    if(held) {
+      dx := @window->GetMouseDeltaX();
+      dy := @window->GetMouseDeltaY();
+      moved := (@window->GetMouseX() - @press_x)->Abs();
+      far := (@window->GetMouseY() - @press_y)->Abs();
+      if(right | moved > 6 | far > 6) {
+        @dragging := true;
+      };
+      if(@dragging) {
+        @yaw -= dx * 0.008;
+        @pitch += dy * 0.006;
+        @yaw_v := 0.0 - dx * 0.008 * 60.0;
+      };
+    }
+    else {
+      @yaw += @yaw_v * 0.016;
+      @yaw_v := @yaw_v * 0.94;
+      if(@yaw_v < 0.02 & @yaw_v > -0.02) {
+        @yaw_v := 0.0;
+      };
+    };
+    if(@auto_spin & <>held) {
+      @yaw += 0.006;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_LEFT)) {
+      @yaw -= 0.03;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_RIGHT)) {
+      @yaw += 0.03;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_UP)) {
+      @pitch += 0.02;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_DOWN)) {
+      @pitch -= 0.02;
+    };
+    @dist -= @window->GetWheelY()->As(Float) * 0.6;
+    if(@dist < 7.0) {
+      @dist := 7.0;
+    };
+    if(@dist > 25.0) {
+      @dist := 25.0;
+    };
+    if(@pitch < 0.35) {
+      @pitch := 0.35;
+    };
+    if(@pitch > 1.5) {
+      @pitch := 1.5;
+    };
+  }
+
+  # where the eye is this frame, with the shake and the zoom punch of a blow
+  method : public : Place(now : Float, shake : Float, punch : Float) ~ Vector3 {
+    dist := @dist;
+    if(punch > 0.0) {
+      dist := @dist - 0.9 * punch;
+    };
+    cp := @pitch->Cos();
+    pos := Vector3->New(dist * cp * @yaw->Sin(), dist * @pitch->Sin(), dist * cp * @yaw->Cos());
+    if(shake > 0.0) {
+      k := shake * 0.12;
+      pos := Vector3->New(pos->GetX() + k * (now * 61.0)->Sin(), pos->GetY() + k * (now * 47.0)->Sin(), pos->GetZ() + k * (now * 53.0)->Cos());
+    };
+    @camera->PlaceLookingAt(pos, Vector3->New(0.0, 0.0, 0.0));
+    if(@seen_generation <> @window->GetDrawableGeneration()) {
+      @seen_generation := @window->GetDrawableGeneration();
+      @camera->SetAspect(@window->GetAspect());
+    };
+    return pos;
+  }
+
+  method : public : ViewProjection() ~ Float[] {
+    return @camera->GetViewProjection();
+  }
+
+  # the board square under a pixel, or -1
+  method : public : Pick(mx : Int, my : Int) ~ Int {
+    dir := @camera->ScreenRay(mx, my, @window->GetWidth(), @window->GetHeight());
+    eye := @camera->GetPosition();
+    if(dir->GetY() >= -0.0001) {
+      return -1;
+    };
+    t := (0.0 - eye->GetY()) / dir->GetY();
+    x := eye->GetX() + dir->GetX() * t + 5.0;
+    z := eye->GetZ() + dir->GetZ() * t + 5.0;
+    if(x < 0.0 | z < 0.0 | x >= 10.0 | z >= 10.0) {
+      return -1;
+    };
+    return z->As(Int) * 10 + x->As(Int);
+  }
+}

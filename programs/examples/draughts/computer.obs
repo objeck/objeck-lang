@@ -1,0 +1,260 @@
+#~
+# The computer player: alpha-beta search with captures followed to the end, seven levels, and
+# a thread so that it can think while the board keeps moving.
+~#
+
+use System.Concurrency;
+
+# alpha-beta search with captures followed to the end; seven levels
+class DrPlayer {
+  @level : Int;
+  @nodes : Int;
+  @budget : Int;
+  @out : Bool;          # the node budget ran out
+  @lists : DrList[];
+  @undos : Int[];
+
+  New(level : Int) {
+    @level := level;
+    @lists := DrList->New[64];
+    each(i : 64) {
+      @lists[i] := DrList->New();
+    };
+  }
+
+  function : Levels() ~ Int {
+    return 7;
+  }
+
+  # how strong a level is, from 0.0 (the first) to 1.0 (the last), along a logistic
+  # curve: gentle steps for a learner, the big ones in the middle, level again at the top
+  function : Strength(level : Int) ~ Float {
+    low := Logistic(1);
+    return (Logistic(level) - low) / (Logistic(Levels()) - low);
+  }
+
+  function : Logistic(level : Int) ~ Float {
+    middle := (Levels() + 1)->As(Float) / 2.0;
+    return 1.0 / (1.0 + (middle - level->As(Float))->Exp());
+  }
+
+  method : public : Nodes() ~ Int {
+    return @nodes;
+  }
+
+  method : public : Choose(pos : DrPos) ~ DrMove {
+    moves := DrList->New();
+    pos->Generate(moves);
+    count := moves->Count();
+    if(count = 0) {
+      return Nil;
+    };
+    if(count = 1) {
+      return moves->Get(0);
+    };
+    # everything that makes a level follows from its place on the curve: how far it
+    # looks (1 to 12 moves), how many positions it may visit (2,000 to 500,000), how
+    # much it misjudges, and how often it does not bother to look at all
+    strength := Strength(@level);
+    deepest := 1 + (11.0 * strength * strength->Sqrt() + 0.5)->As(Int);
+    @budget := (2000.0 * (strength * 250.0->Log())->Exp())->As(Int);
+    noise := 0;
+    if(strength < 0.7) {
+      noise := (120.0 * (1.0 - strength) * (1.0 - strength))->As(Int);
+    };
+    careless := 1.0 - strength / 0.8;
+    @nodes := 0;
+    @out := false;
+    best := moves->Get((Float->Random() * (count->As(Float) - 0.001))->As(Int));
+    # for beginners: level 1 always plays any legal move, the next few often do
+    if(Float->Random() < careless) {
+      return best;
+    };
+    # equal moves vary between games because they are tried in a shuffled order. Do not
+    # nudge scores for that: a move that fails low scores exactly the best so far
+    order := DrMove->New[count];
+    each(i : count) {
+      order[i] := moves->Get(i);
+    };
+    each(i : count) {
+      j := (Float->Random() * (count->As(Float) - 0.001))->As(Int);
+      swap := order[i];
+      order[i] := order[j];
+      order[j] := swap;
+    };
+    depth := 1;
+    while(depth <= deepest & <>@out) {
+      alpha := -100000;
+      found := Nil->As(DrMove);
+      each(i : count) {
+        move := order[i];
+        undo := Int->New[32];
+        pos->Make(move, undo);
+        floor := alpha;
+        if(noise > 0) {
+          floor := -100000;
+        };
+        score := 0 - Search(pos, depth - 1, 1, -100000, 0 - floor);
+        pos->Unmake(move, undo);
+        if(noise > 0) {
+          score += (Float->Random() * noise->As(Float))->As(Int);
+        };
+        if(score > alpha) {
+          alpha := score;
+          found := move;
+        };
+      };
+      if(found <> Nil & (<>@out | depth = 1)) {
+        best := found;
+      };
+      depth += 1;
+    };
+    return best;
+  }
+
+  # how good was `played` from this position? 2 brilliant (clearly the only good move),
+  # 1 good, 0 ordinary or forced, -1 a blunder that gives away about a man or more
+  method : public : Rate(pos : DrPos, played : DrMove) ~ Int {
+    moves := DrList->New();
+    pos->Generate(moves);
+    count := moves->Count();
+    if(count < 2) {
+      return 0;
+    };
+    @budget := 60000;
+    @nodes := 0;
+    @out := false;
+    best := -100000;
+    second := -100000;
+    mine := -100000;
+    undo := Int->New[32];
+    each(i : count) {
+      move := moves->Get(i);
+      pos->Make(move, undo);
+      score := 0 - Search(pos, 3, 1, -100000, 100000);
+      pos->Unmake(move, undo);
+      if(move->From() = played->From() & move->To() = played->To()) {
+        mine := score;
+      };
+      if(score > best) {
+        second := best;
+        best := score;
+      }
+      else if(score > second) {
+        second := score;
+      };
+    };
+    if(@out) {
+      return 0;
+    };
+    if(best - mine >= 80) {
+      return -1;
+    };
+    if(best = mine & best - second >= 60) {
+      return 2;
+    };
+    if(best - mine <= 3) {
+      return 1;
+    };
+    return 0;
+  }
+
+  method : Search(pos : DrPos, depth : Int, ply : Int, alpha : Int, beta : Int) ~ Int {
+    @nodes += 1;
+    if(@nodes > @budget) {
+      @out := true;
+    };
+    if(ply >= 60) {
+      return Score(pos);
+    };
+    list := @lists[ply];
+    pos->Generate(list);
+    count := list->Count();
+    if(count = 0) {
+      return ply - 90000;
+    };
+    if((depth <= 0 & <>list->Get(0)->IsCapture()) | @out) {
+      return Score(pos);
+    };
+    undo := Int->New[32];
+    each(i : count) {
+      move := list->Get(i);
+      pos->Make(move, undo);
+      score := 0 - Search(pos, depth - 1, ply + 1, 0 - beta, 0 - alpha);
+      pos->Unmake(move, undo);
+      if(score >= beta) {
+        return score;
+      };
+      if(score > alpha) {
+        alpha := score;
+      };
+    };
+    return alpha;
+  }
+
+  # from the side to move: material, how far the men have come, the centre and the back row
+  method : Score(pos : DrPos) ~ Int {
+    total := 0;
+    each(sq : 100) {
+      piece := pos->Cell(sq);
+      if(piece <> 0) {
+        row := sq / 10;
+        col := sq % 10;
+        value := 330;
+        if(piece <= 2) {
+          advance := row;
+          if(piece = 1) {
+            advance := 9 - row;
+          };
+          value := 100 + advance * 3;
+          if(advance = 0) {
+            value += 9;
+          };
+        };
+        if(col > 1 & col < 8 & row > 2 & row < 7) {
+          value += 5;
+        };
+        if((piece - 1) % 2 = pos->Side()) {
+          total += value;
+        }
+        else {
+          total -= value;
+        };
+      };
+    };
+    return total;
+  }
+}
+
+# the computer thinks on its own thread so the board keeps animating
+class DrThinker from System.Concurrency.Thread {
+  @player : DrPlayer;
+  @pos : DrPos;
+  @move : DrMove;
+  @done : Bool;
+  @tag : Int;
+
+  New(player : DrPlayer, pos : DrPos, tag : Int) {
+    Parent("draughts thinker");
+    @player := player;
+    @pos := pos;
+    @tag := tag;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    @move := @player->Choose(@pos);
+    @done := true;
+  }
+
+  method : public : IsDone() ~ Bool {
+    return @done;
+  }
+
+  method : public : Move() ~ DrMove {
+    return @move;
+  }
+
+  method : public : Tag() ~ Int {
+    return @tag;
+  }
+}
