@@ -1,0 +1,286 @@
+#~
+# The fighters on the board: setting them up, animating a move and showing what may move.
+~#
+
+use Game.OpenGL;
+
+# The forty fighters, which square each stands on, and the rings that mark moves.
+class Army {
+  @stage : Stage;
+  @sound : SoundBox;
+  @announcer : Announcer;
+  @pieces : GlPiece[];
+  @at : GlPiece[];            # the piece on each square
+  @doomed : GlPiece[];        # captured pieces waiting for the blow that sends them flying
+  @dests : Prop[];            # move markers
+  @marks : Prop[];            # last-move markers
+  @selected_piece : GlPiece;
+  @last_from : Int;
+  @last_to : Int;
+
+  # each fighter has a base, a crown and a blob shadow, hidden until a game places them
+  New(stage : Stage, sound : SoundBox, announcer : Announcer) {
+    @stage := stage;
+    @sound := sound;
+    @announcer := announcer;
+    @last_from := -1;
+    @last_to := -1;
+    meshes := stage->Meshes();
+    @pieces := GlPiece->New[40];
+    each(i : 40) {
+      mat := stage->Mat(Paint->RED);
+      if(i >= 20) {
+        mat := stage->Mat(Paint->WHITE);
+      };
+      body := stage->Hidden(meshes->Checker(), mat);
+      crown := stage->Hidden(meshes->Crown(), stage->Mat(Paint->CROWN));
+      shadow := stage->Hidden(meshes->Disc(), stage->Mat(Paint->SHADOW));
+      @pieces[i] := GlPiece->New(body, crown, shadow);
+      Costumes->Dress(stage, @pieces[i], body, mat, i >= 20, i->As(Float) * 0.9);
+    };
+    @at := GlPiece->New[100];
+    @doomed := GlPiece->New[100];
+
+    @dests := Prop->New[40];
+    each(i : 40) {
+      @dests[i] := stage->Hidden(meshes->Disc(), stage->Mat(Paint->DEST));
+      @dests[i]->GetTransform()->SetScale(0.55, 1.0, 0.55);
+    };
+    @marks := Prop->New[2];
+    each(i : 2) {
+      @marks[i] := stage->Hidden(meshes->Disc(), stage->Mat(Paint->LAST));
+      @marks[i]->GetTransform()->SetScale(1.15, 1.0, 1.15);
+    };
+  }
+
+  method : public : Piece(i : Int) ~ GlPiece {
+    return @pieces[i];
+  }
+
+  method : public : Count() ~ Int {
+    return @pieces->Size();
+  }
+
+  method : public : Step(dt : Float, now : Float) ~ Nil {
+    each(piece in @pieces) {
+      piece->Step(dt, now);
+    };
+  }
+
+  method : public : SetCheer(cheer : Int) ~ Nil {
+    each(piece in @pieces) {
+      piece->SetCheer(cheer);
+    };
+  }
+
+  # the first twenty pieces are side 0's
+  method : public : Dress(human : Int, mine : Int, theirs : Int) ~ Nil {
+    each(i : 40) {
+      if(i / 20 = human) {
+        @pieces[i]->SetStyle(mine);
+      }
+      else {
+        @pieces[i]->SetStyle(theirs);
+      };
+    };
+  }
+
+  method : public : NewGame() ~ Nil {
+    @last_from := -1;
+    @last_to := -1;
+    @selected_piece := Nil;
+  }
+
+  # forget the picked piece without touching it, for when the board is about to be reset
+  method : public : Forget() ~ Nil {
+    @selected_piece := Nil;
+  }
+
+  method : public : Select(sq : Int) ~ Nil {
+    ClearSelectedMaterial();
+    if(@selected_piece <> Nil) {
+      @selected_piece->SetLift(0.0);
+    };
+    @selected_piece := @at[sq];
+    if(@selected_piece <> Nil) {
+      @selected_piece->SetLift(0.22);
+      if(@selected_piece->Side() = 0) {
+        @selected_piece->SetMats(@stage->Mat(Paint->RED_LIT));
+      }
+      else {
+        @selected_piece->SetMats(@stage->Mat(Paint->WHITE_LIT));
+      };
+    };
+  }
+
+  method : public : Deselect() ~ Nil {
+    if(@selected_piece <> Nil) {
+      @selected_piece->SetLift(0.0);
+      ClearSelectedMaterial();
+      @selected_piece := Nil;
+    };
+  }
+
+  # the captured piece waiting on a square, handed over once
+  method : public : TakeDoomed(sq : Int) ~ GlPiece {
+    victim := @doomed[sq];
+    @doomed[sq] := Nil;
+    return victim;
+  }
+
+  # ---- board geometry: square 0 is the top left as side 0 sees it; side 0 sits at +z ----
+
+  function : X(sq : Int) ~ Float {
+    return (sq % 10)->As(Float) - 4.5;
+  }
+
+  function : Z(sq : Int) ~ Float {
+    return (sq / 10)->As(Float) - 4.5;
+  }
+
+  # put every piece where the position says, without animation
+  method : public : Snap(game : DrGame, all_kings : Bool) ~ Nil {
+    each(i : 100) {
+      @at[i] := Nil;
+      @doomed[i] := Nil;
+    };
+    each(i : 40) {
+      @pieces[i]->Remove();
+    };
+    used := Int->New[2];
+    pos := game->Pos();
+    each(sq : 100) {
+      side := pos->Owner(sq);
+      if(side >= 0 & used[side] < 20) {
+        pc := @pieces[side * 20 + used[side]];
+        used[side] := used[side] + 1;
+        pc->SetGold(@stage->Mat(Paint->GOLD));
+        pc->Place(sq, side, pos->IsKing(sq) | all_kings, X(sq), Z(sq));
+        if(side = 0) {
+          pc->SetMats(@stage->Mat(Paint->RED));
+        }
+        else {
+          pc->SetMats(@stage->Mat(Paint->WHITE));
+        };
+        @at[sq] := pc;
+      };
+    };
+  }
+
+  # show the move just played: the mover hops, captured pieces shrink away, a crowning adds a crown
+  method : public : Animate(m : DrMove, game : DrGame) ~ Nil {
+    if(m = Nil) {
+      return;
+    };
+    if(<>m->IsCapture()) {
+      @sound->Play(0);
+    };
+    src := m->From();
+    to := m->To();
+    pc := @at[src];
+    @at[src] := Nil;
+    legs := m->Legs();
+    each(i : legs) {
+      sq := m->Cap(i);
+      if(sq >= 0) {
+        @doomed[sq] := @at[sq];
+        @at[sq] := Nil;
+      };
+    };
+    if(pc <> Nil) {
+      if(m->IsCapture()) {
+        squares := Int->New[legs];
+        taken := Int->New[legs];
+        xs := Float->New[legs];
+        zs := Float->New[legs];
+        each(i : legs) {
+          squares[i] := m->Landing(i);
+          taken[i] := m->Cap(i);
+          xs[i] := X(squares[i]);
+          zs[i] := Z(squares[i]);
+        };
+        pc->Chain(legs, squares, taken, xs, zs);
+      }
+      else {
+        pc->Hop(to, X(to), Z(to));
+      };
+      @at[to] := pc;
+      if(game->Pos()->IsKing(to) & <>pc->IsKing()) {
+        pc->SetKing(true);
+        @sound->Play(4);
+        @announcer->CallOut(["LONG LIVE THE KING!", "WE HAVE A CORONATION.", "THAT KING CAN FLY."]);
+      };
+    };
+    @last_from := src;
+    @last_to := to;
+    Deselect();
+  }
+
+  method : ClearSelectedMaterial() ~ Nil {
+    if(@selected_piece <> Nil) {
+      if(@selected_piece->Side() = 0) {
+        @selected_piece->SetMats(@stage->Mat(Paint->RED));
+      }
+      else {
+        @selected_piece->SetMats(@stage->Mat(Paint->WHITE));
+      };
+    };
+  }
+
+  method : public : Moving() ~ Bool {
+    each(i : 40) {
+      if(@pieces[i]->IsMoving()) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # green discs on the squares the picked piece may reach, a gold ring on the last move
+  method : public : ShowMarkers(game : DrGame, ctl : DrController, hints : Bool) ~ Nil {
+    each(i : 40) {
+      @dests[i]->SetVisible(false);
+    };
+    each(i : 40) {
+      @dests[i]->GetTransform()->SetScale(0.55, 1.0, 0.55);
+    };
+    if(ctl->Selection() < 0 & hints & <>game->IsOver() & <>Moving()) {
+      legal := game->Legal();
+      moves := legal->Count();
+      n := 0;
+      each(i : moves) {
+        if(n < 40) {
+          sq := legal->Get(i)->From();
+          @dests[n]->SetVisible(true);
+          @dests[n]->GetTransform()->SetPosition(X(sq), 0.02, Z(sq));
+          @dests[n]->GetTransform()->SetScale(1.22, 1.0, 1.22);
+          n += 1;
+        };
+      };
+    };
+    if(ctl->Selection() >= 0 & <>game->IsOver()) {
+      dest := ctl->Destinations();
+      n := 0;
+      each(sq : 100) {
+        if(dest[sq] & n < 40) {
+          @dests[n]->SetVisible(true);
+          @dests[n]->GetTransform()->SetPosition(X(sq), 0.02, Z(sq));
+          n += 1;
+        };
+      };
+    };
+    each(i : 2) {
+      sq := @last_from;
+      if(i = 1) {
+        sq := @last_to;
+      };
+      if(sq >= 0) {
+        @marks[i]->SetVisible(true);
+        @marks[i]->GetTransform()->SetPosition(X(sq), 0.008, Z(sq));
+      }
+      else {
+        @marks[i]->SetVisible(false);
+      };
+    };
+  }
+}

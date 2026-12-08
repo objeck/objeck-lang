@@ -24,9 +24,11 @@ class CkSettings {
   @music : Int;         # music style: 0 hip-hop, 1 modern beats, 2 off
   @shake : Bool;        # screen shake on
   @view : Int;          # camera: 0 flat, 1 slanted (see CkView)
+  @must_jump : Bool;    # true: a jump is compulsory (the traditional rule); off by default
   @deep : Bool;         # deep bass: the bass line an octave lower and louder
 
   New() {
+    @must_jump := true;
     @piece_set := 8;
     @level := 4;
     @human := 0;
@@ -129,6 +131,14 @@ class CkSettings {
     @shake := v;
   }
 
+  method : public : MustJump() ~ Bool {
+    return @must_jump;
+  }
+
+  method : public : SetMustJump(v : Bool) ~ Nil {
+    @must_jump := v;
+  }
+
   method : public : DeepBass() ~ Bool {
     return @deep;
   }
@@ -185,6 +195,7 @@ class CkSettings {
     text += "  \"sound\": {$@sound},\n";
     text += "  \"volume\": {$@volume},\n";
     text += "  \"music_style\": {$@music},\n";
+    text += "  \"must_jump\": {$@must_jump},\n";
     text += "  \"deep_bass\": {$@deep},\n";
     text += "  \"shake\": {$@shake},\n";
     text += "  \"view\": {$@view}\n";
@@ -212,6 +223,7 @@ class CkSettings {
     SetFun(ReadInt(root, "fun", @fun));
     SetVolume(ReadInt(root, "volume", @volume));
     SetMusicStyle(ReadInt(root, "music_style", @music));
+    @must_jump := ReadBool(root, "must_jump", @must_jump);
     @deep := ReadBool(root, "deep_bass", @deep);
     SetView(ReadInt(root, "view", @view));
     @flip := ReadBool(root, "flip", @flip);
@@ -377,6 +389,9 @@ class CkController {
 
   # is the next move for the side to move a compulsory jump?
   method : public : JumpIsForced() ~ Bool {
+    if(@game->Pos()->Optional()) {
+      return false;
+    };
     legal := @game->Legal();
     return legal->Count() > 0 & legal->Caps(0) <> 0;
   }

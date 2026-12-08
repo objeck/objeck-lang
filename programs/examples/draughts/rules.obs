@@ -1,0 +1,559 @@
+#~
+# International draughts (10 x 10): rules, game record, click logic and the computer player.
+#
+# The board is 100 squares, square 0 at the top left; play is on the dark squares. Side 0
+# starts on rows 6 - 9 and moves up, side 1 on rows 0 - 3 and moves down.
+#
+# Rules (FMJD): men step diagonally forward and capture forward and backward; kings "fly"
+# any distance and may land on any empty square beyond the piece they take; capturing is
+# compulsory and the move taking the most pieces must be chosen; captured pieces leave the
+# board only when the whole move is over; a man is crowned only if its move ends on the far
+# row. Draws: 25 moves by each side with only kings moving and nothing taken, or the same
+# position three times.
+~#
+
+class DrMove {
+  @start : Int;
+  @path : Int[];     # the square landed on after each leg
+  @caps : Int[];     # the square captured on each leg (empty for a plain move)
+  @legs : Int;
+
+  New(start : Int, path : Int[], caps : Int[], legs : Int) {
+    @start := start;
+    @legs := legs;
+    @path := Int->New[legs];
+    @caps := Int->New[legs];
+    each(i : legs) {
+      @path[i] := path[i];
+      @caps[i] := caps[i];
+    };
+  }
+
+  method : public : From() ~ Int {
+    return @start;
+  }
+
+  method : public : To() ~ Int {
+    return @path[@legs - 1];
+  }
+
+  method : public : Legs() ~ Int {
+    return @legs;
+  }
+
+  method : public : Landing(i : Int) ~ Int {
+    return @path[i];
+  }
+
+  # the square taken on leg i, or -1
+  method : public : Cap(i : Int) ~ Int {
+    return @caps[i];
+  }
+
+  method : public : IsCapture() ~ Bool {
+    return @caps[0] >= 0;
+  }
+
+  method : public : Takes(sq : Int) ~ Bool {
+    each(i : @legs) {
+      if(@caps[i] = sq) {
+        return true;
+      };
+    };
+    return false;
+  }
+}
+
+class DrList {
+  @moves : DrMove[];
+  @count : Int;
+  @undo : Int[];
+
+  New() {
+    @moves := DrMove->New[256];
+    @undo := Int->New[32];
+  }
+
+  method : public : Count() ~ Int {
+    return @count;
+  }
+
+  method : public : Get(i : Int) ~ DrMove {
+    return @moves[i];
+  }
+
+  # room for DrPos->Make, so that a search need not allocate it for every position
+  method : public : Undo() ~ Int[] {
+    return @undo;
+  }
+
+  method : public : Clear() ~ Nil {
+    @count := 0;
+  }
+
+  method : public : Add(move : DrMove) ~ Nil {
+    if(@count < @moves->Size()) {
+      @moves[@count] := move;
+      @count += 1;
+    };
+  }
+}
+
+# a position: cells hold 0 empty, 1 / 2 a man of side 0 / 1, 3 / 4 a king of side 0 / 1
+class DrPos {
+  @cells : Int[];
+  @side : Int;
+  @best : Int;       # the most pieces any capture found so far takes
+  @path : Int[];
+  @caps : Int[];
+
+  New() {
+    @cells := Int->New[100];
+    @path := Int->New[32];
+    @caps := Int->New[32];
+    each(sq : 100) {
+      row := sq / 10;
+      if((row + sq % 10) % 2 = 1) {
+        if(row < 4) {
+          @cells[sq] := 2;
+        }
+        else if(row > 5) {
+          @cells[sq] := 1;
+        };
+      };
+    };
+  }
+
+  method : public : Copy() ~ DrPos {
+    that := DrPos->New();
+    that->CopyFrom(@self);
+    return that;
+  }
+
+  method : public : CopyFrom(that : DrPos) ~ Nil {
+    each(sq : 100) {
+      @cells[sq] := that->Cell(sq);
+    };
+    @side := that->Side();
+  }
+
+  method : public : Clear(side : Int) ~ Nil {
+    each(sq : 100) {
+      @cells[sq] := 0;
+    };
+    @side := side;
+  }
+
+  method : public : Put(row : Int, col : Int, piece : Int) ~ Nil {
+    @cells[row * 10 + col] := piece;
+  }
+
+  method : public : Cell(sq : Int) ~ Int {
+    return @cells[sq];
+  }
+
+  method : public : Side() ~ Int {
+    return @side;
+  }
+
+  # the side owning a square, or -1
+  method : public : Owner(sq : Int) ~ Int {
+    piece := @cells[sq];
+    if(piece = 0) {
+      return -1;
+    };
+    return (piece - 1) % 2;
+  }
+
+  method : public : IsKing(sq : Int) ~ Bool {
+    return @cells[sq] > 2;
+  }
+
+  method : public : Count(side : Int) ~ Int {
+    n := 0;
+    each(sq : 100) {
+      if(Owner(sq) = side) {
+        n += 1;
+      };
+    };
+    return n;
+  }
+
+  method : public : Hash() ~ Int {
+    hash := 1469598103 + @side;
+    each(sq : 100) {
+      hash := (hash * 31 + @cells[sq]) and 0x7FFFFFFFFFFF;
+    };
+    return hash;
+  }
+
+  function : RowStep(dir : Int) ~ Int {
+    if(dir < 2) {
+      return -1;
+    };
+    return 1;
+  }
+
+  function : ColStep(dir : Int) ~ Int {
+    if(dir % 2 = 0) {
+      return -1;
+    };
+    return 1;
+  }
+
+  # every legal move for the side to play
+  method : public : Generate(list : DrList) ~ Nil {
+    list->Clear();
+    @best := 0;
+    each(sq : 100) {
+      if(Owner(sq) = @side) {
+        piece := @cells[sq];
+        @cells[sq] := 0;     # the mover may pass over, or stop on, its starting square
+        Jump(list, sq, sq, piece > 2, 0);
+        @cells[sq] := piece;
+      };
+    };
+    if(list->Count() > 0) {
+      return;
+    };
+    each(sq : 100) {
+      if(Owner(sq) = @side) {
+        Steps(list, sq);
+      };
+    };
+  }
+
+  method : Steps(list : DrList, sq : Int) ~ Nil {
+    king := IsKing(sq);
+    each(dir : 4) {
+      dr := RowStep(dir);
+      dc := ColStep(dir);
+      forward := (@side = 0 & dr < 0) | (@side = 1 & dr > 0);
+      if(king | forward) {
+        row := sq / 10 + dr;
+        col := sq % 10 + dc;
+        going := true;
+        while(going & row >= 0 & row < 10 & col >= 0 & col < 10) {
+          at := row * 10 + col;
+          if(@cells[at] <> 0) {
+            going := false;
+          }
+          else {
+            @path[0] := at;
+            @caps[0] := -1;
+            list->Add(DrMove->New(sq, @path, @caps, 1));
+            row += dr;
+            col += dc;
+            going := king;
+          };
+        };
+      };
+    };
+  }
+
+  # extend a capture from square `at` after `depth` pieces taken
+  method : Jump(list : DrList, start : Int, at : Int, king : Bool, depth : Int) ~ Nil {
+    more := false;
+    each(dir : 4) {
+      dr := RowStep(dir);
+      dc := ColStep(dir);
+      row := at / 10 + dr;
+      col := at % 10 + dc;
+      if(king) {
+        while(row >= 0 & row < 10 & col >= 0 & col < 10 & Empty(row, col)) {
+          row += dr;
+          col += dc;
+        };
+      };
+      if(row >= 0 & row < 10 & col >= 0 & col < 10) {
+        over := row * 10 + col;
+        if(@cells[over] <> 0 & Owner(over) <> @side & <>Taken(over, depth)) {
+          row += dr;
+          col += dc;
+          going := true;
+          while(going & row >= 0 & row < 10 & col >= 0 & col < 10 & Empty(row, col)) {
+            to := row * 10 + col;
+            more := true;
+            @caps[depth] := over;
+            @path[depth] := to;
+            Jump(list, start, to, king, depth + 1);
+            row += dr;
+            col += dc;
+            going := king;
+          };
+        };
+      };
+    };
+    if(<>more & depth > 0 & depth >= @best) {
+      if(depth > @best) {
+        @best := depth;
+        list->Clear();
+      };
+      move := DrMove->New(start, @path, @caps, depth);
+      if(<>Known(list, move)) {
+        list->Add(move);
+      };
+    };
+  }
+
+  method : Empty(row : Int, col : Int) ~ Bool {
+    return @cells[row * 10 + col] = 0;
+  }
+
+  method : Taken(sq : Int, depth : Int) ~ Bool {
+    each(i : depth) {
+      if(@caps[i] = sq) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # two routes with the same start, finish and victims are one move
+  method : Known(list : DrList, move : DrMove) ~ Bool {
+    count := list->Count();
+    each(i : count) {
+      that := list->Get(i);
+      if(that->From() = move->From() & that->To() = move->To()) {
+        same := true;
+        legs := move->Legs();
+        each(j : legs) {
+          if(<>that->Takes(move->Cap(j))) {
+            same := false;
+          };
+        };
+        if(same) {
+          return true;
+        };
+      };
+    };
+    return false;
+  }
+
+  # play a move; `undo` receives what Unmake needs (size 24 or more)
+  method : public : Make(move : DrMove, undo : Int[]) ~ Nil {
+    source := move->From();
+    to := move->To();
+    piece := @cells[source];
+    undo[0] := piece;
+    legs := move->Legs();
+    each(i : legs) {
+      cap := move->Cap(i);
+      if(cap >= 0) {
+        undo[i + 1] := @cells[cap];
+        @cells[cap] := 0;
+      };
+    };
+    @cells[source] := 0;
+    row := to / 10;
+    if((piece = 1 & row = 0) | (piece = 2 & row = 9)) {
+      piece += 2;
+    };
+    @cells[to] := piece;
+    @side := 1 - @side;
+  }
+
+  method : public : Unmake(move : DrMove, undo : Int[]) ~ Nil {
+    @side := 1 - @side;
+    @cells[move->To()] := 0;
+    @cells[move->From()] := undo[0];
+    legs := move->Legs();
+    each(i : legs) {
+      cap := move->Cap(i);
+      if(cap >= 0) {
+        @cells[cap] := undo[i + 1];
+      };
+    };
+  }
+}
+
+class DrGame {
+  @pos : DrPos;
+  @legal : DrList;
+  @history : DrPos[];
+  @quiet_history : Int[];
+  @hashes : Int[];
+  @plies : Int;
+  @quiet : Int;        # plies with only kings moving and nothing taken
+  @status : Int;       # 0 playing, 1 side 0 wins, 2 side 1 wins, 3 draw
+  @last : DrMove;
+
+  New() {
+    @legal := DrList->New();
+    @history := DrPos->New[1024];
+    @quiet_history := Int->New[1024];
+    @hashes := Int->New[1024];
+    Reset();
+  }
+
+  method : public : Reset() ~ Nil {
+    SetPosition(DrPos->New());
+  }
+
+  method : public : SetPosition(pos : DrPos) ~ Nil {
+    @pos := pos;
+    @plies := 0;
+    @quiet := 0;
+    @last := Nil;
+    @hashes[0] := @pos->Hash();
+    Judge();
+  }
+
+  method : public : Pos() ~ DrPos {
+    return @pos;
+  }
+
+  method : public : Side() ~ Int {
+    return @pos->Side();
+  }
+
+  method : public : Status() ~ Int {
+    return @status;
+  }
+
+  method : public : IsOver() ~ Bool {
+    return @status <> 0;
+  }
+
+  method : public : Legal() ~ DrList {
+    return @legal;
+  }
+
+  method : public : LastMove() ~ DrMove {
+    return @last;
+  }
+
+  method : public : Lost(side : Int) ~ Int {
+    return 20 - @pos->Count(side);
+  }
+
+  method : public : Play(move : DrMove) ~ Bool {
+    if(IsOver() | move = Nil | @plies >= 1023) {
+      return false;
+    };
+    @history[@plies] := @pos->Copy();
+    @quiet_history[@plies] := @quiet;
+    if(@pos->IsKing(move->From()) & <>move->IsCapture()) {
+      @quiet += 1;
+    }
+    else {
+      @quiet := 0;
+    };
+    undo := Int->New[32];
+    @pos->Make(move, undo);
+    @last := move;
+    @plies += 1;
+    @hashes[@plies] := @pos->Hash();
+    Judge();
+    return true;
+  }
+
+  # take back moves until it is `human`'s turn again
+  method : public : UndoTurn(human : Int) ~ Bool {
+    at := @plies - 1;
+    while(at >= 0 & @history[at]->Side() <> human) {
+      at -= 1;
+    };
+    if(at < 0) {
+      return false;
+    };
+    @pos := @history[at]->Copy();
+    @quiet := @quiet_history[at];
+    @plies := at;
+    @last := Nil;
+    Judge();
+    return true;
+  }
+
+  method : Judge() ~ Nil {
+    @status := 0;
+    @pos->Generate(@legal);
+    if(@legal->Count() = 0) {
+      @status := 2 - @pos->Side();    # the side to move is stuck or wiped out
+      return;
+    };
+    seen := 0;
+    count := @plies + 1;
+    each(i : count) {
+      if(@hashes[i] = @hashes[@plies]) {
+        seen += 1;
+      };
+    };
+    if(@quiet >= 50 | seen >= 3) {
+      @status := 3;
+    };
+  }
+}
+
+# what a click on a square did
+enum DrClick {
+  IGNORED,
+  SELECTED,
+  DESELECTED,
+  MOVED,
+  MUST_CAPTURE
+}
+
+# turns clicks on squares into moves
+class DrController {
+  @game : DrGame;
+  @human : Int;
+  @selected : Int;
+
+  New(game : DrGame, human : Int) {
+    @game := game;
+    @human := human;
+    @selected := -1;
+  }
+
+  method : public : Selection() ~ Int {
+    return @selected;
+  }
+
+  method : public : Clear() ~ Nil {
+    @selected := -1;
+  }
+
+  # the squares the picked piece may end its move on
+  method : public : Destinations() ~ Bool[] {
+    marks := Bool->New[100];
+    legal := @game->Legal();
+    count := legal->Count();
+    each(i : count) {
+      move := legal->Get(i);
+      if(move->From() = @selected) {
+        marks[move->To()] := true;
+      };
+    };
+    return marks;
+  }
+
+  method : public : ClickSquare(sq : Int) ~ DrClick {
+    if(@game->IsOver() | @game->Side() <> @human) {
+      return DrClick->IGNORED;
+    };
+    legal := @game->Legal();
+    count := legal->Count();
+    if(@selected >= 0) {
+      each(i : count) {
+        move := legal->Get(i);
+        if(move->From() = @selected & move->To() = sq) {
+          @selected := -1;
+          @game->Play(move);
+          return DrClick->MOVED;
+        };
+      };
+    };
+    each(i : count) {
+      if(legal->Get(i)->From() = sq) {
+        @selected := sq;
+        return DrClick->SELECTED;
+      };
+    };
+    @selected := -1;
+    if(@game->Pos()->Owner(sq) = @human & count > 0 & legal->Get(0)->IsCapture()) {
+      return DrClick->MUST_CAPTURE;
+    };
+    return DrClick->DESELECTED;
+  }
+}

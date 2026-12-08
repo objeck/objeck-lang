@@ -1,0 +1,180 @@
+#~
+# The paints (flat colours and a procedural marble) and helpers for adding props to the scene.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+# every colour in the arena
+enum Paint {
+  DARK,
+  LIGHT,
+  WOOD,
+  RED,
+  WHITE,
+  RED_LIT,
+  WHITE_LIT,
+  CROWN,
+  DEST,
+  LAST,
+  STEEL,
+  DARK_STEEL,
+  GOLD,
+  BONE,
+  BLADE,
+  CAPE,
+  AURA,
+  HELM,
+  SPARK,
+  WAVE,
+  SLASH,
+  EYE,
+  PUPIL,
+  PINK,
+  SHADOW,
+  BOLT,
+  FIRE,
+  FIREBALL
+}
+
+# The scene and what it is made of: ask it for a prop in a mesh and a paint.
+class Stage {
+  @window : GLWindow;
+  @scene : Scene;
+  @meshes : Meshes;
+  @paints : Material[];
+  @marble : Material;
+
+  New(window : GLWindow, scene : Scene, meshes : Meshes) {
+    @window := window;
+    @scene := scene;
+    @meshes := meshes;
+    @paints := Material->New[28];
+    Mix();
+    @marble := Marble();
+  }
+
+  method : public : Meshes() ~ Meshes {
+    return @meshes;
+  }
+
+  method : public : Mat(paint : Paint) ~ Material {
+    return @paints[paint];
+  }
+
+  method : public : MarbleMat() ~ Material {
+    return @marble;
+  }
+
+  method : public : Add(mesh : Mesh, mat : Material) ~ Prop {
+    return @scene->AddProp(Prop->New(mesh, mat));
+  }
+
+  # a prop that starts out hidden
+  method : public : Hidden(mesh : Mesh, mat : Material) ~ Prop {
+    prop := Add(mesh, mat);
+    prop->SetVisible(false);
+    return prop;
+  }
+
+  # a part of a creature: a prop parented to another transform
+  method : public : Kid(mesh : Mesh, mat : Material, parent : Transform, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := Add(mesh, mat);
+    p->GetTransform()->SetParent(parent);
+    p->GetTransform()->SetPosition(x, y, z);
+    p->GetTransform()->SetScale(sx, sy, sz);
+    return p;
+  }
+
+  method : Tint(r : Int, g : Int, b : Int) ~ Material {
+    tex := @window->Own(Texture2D->Solid(0xFF000000 or (r << 16) or (g << 8) or b))->As(Texture2D);
+    return Material->New(tex);
+  }
+
+  method : Mix() ~ Nil {
+    @paints[Paint->DARK] := Tint(52, 30, 34);
+    @paints[Paint->LIGHT] := Tint(158, 140, 128);
+    @paints[Paint->WOOD] := Tint(40, 34, 36);
+    @paints[Paint->RED] := Tint(196, 36, 40);
+    @paints[Paint->RED]->SetSpecular(60.0, 0.9);
+    @paints[Paint->WHITE] := Tint(238, 232, 220);
+    @paints[Paint->WHITE]->SetSpecular(60.0, 0.9);
+    @paints[Paint->RED_LIT] := Tint(196, 36, 40);
+    @paints[Paint->RED_LIT]->SetEmissive(0.45, 0.35, 0.05);
+    @paints[Paint->WHITE_LIT] := Tint(238, 232, 220);
+    @paints[Paint->WHITE_LIT]->SetEmissive(0.45, 0.4, 0.1);
+    @paints[Paint->CROWN] := Tint(232, 186, 48);
+    @paints[Paint->CROWN]->SetSpecular(90.0, 1.0);
+    @paints[Paint->DEST] := Tint(70, 220, 120);
+    @paints[Paint->DEST]->SetEmissive(0.1, 0.6, 0.25);
+    @paints[Paint->DEST]->SetOpacity(0.7);
+    @paints[Paint->LAST] := Tint(240, 200, 60);
+    @paints[Paint->LAST]->SetEmissive(0.3, 0.25, 0.0);
+    @paints[Paint->LAST]->SetOpacity(0.45);
+    @paints[Paint->STEEL] := Tint(150, 156, 172);
+    @paints[Paint->DARK_STEEL] := Tint(40, 42, 50);
+    @paints[Paint->STEEL]->SetSpecular(90.0, 1.0);
+    @paints[Paint->GOLD] := Tint(236, 188, 60);
+    @paints[Paint->GOLD]->SetSpecular(90.0, 1.0);
+    @paints[Paint->BONE] := Tint(240, 230, 200);
+    @paints[Paint->BLADE] := Tint(226, 232, 242);
+    @paints[Paint->BLADE]->SetSpecular(140.0, 1.2);
+    @paints[Paint->CAPE] := Tint(110, 24, 150);
+    @paints[Paint->CAPE]->SetSpecular(30.0, 0.4);
+    @paints[Paint->AURA] := Tint(255, 210, 70);
+    @paints[Paint->AURA]->SetEmissive(1.0, 0.75, 0.15);
+    @paints[Paint->AURA]->SetOpacity(0.55);
+    @paints[Paint->HELM] := Tint(46, 30, 38);
+    @paints[Paint->HELM]->SetSpecular(60.0, 0.8);
+    @paints[Paint->SPARK] := Tint(255, 200, 80);
+    @paints[Paint->SPARK]->SetEmissive(1.0, 0.6, 0.1);
+    @paints[Paint->WAVE] := Tint(255, 220, 140);
+    @paints[Paint->WAVE]->SetEmissive(0.8, 0.5, 0.1);
+    @paints[Paint->WAVE]->SetOpacity(0.5);
+    @paints[Paint->SLASH] := Tint(255, 255, 255);
+    @paints[Paint->SLASH]->SetEmissive(1.0, 1.0, 1.0);
+    @paints[Paint->EYE] := Tint(250, 250, 250);
+    @paints[Paint->EYE]->SetSpecular(80.0, 1.0);
+    @paints[Paint->PUPIL] := Tint(20, 20, 30);
+    @paints[Paint->PUPIL]->SetSpecular(80.0, 1.0);
+    @paints[Paint->PINK] := Tint(240, 140, 160);
+    @paints[Paint->DARK] := Tint(60, 20, 24);
+    @paints[Paint->SHADOW] := Tint(0, 0, 0);
+    @paints[Paint->SHADOW]->SetOpacity(0.38);
+    @paints[Paint->BOLT] := Tint(190, 220, 255);
+    @paints[Paint->BOLT]->SetEmissive(0.7, 0.8, 1.0);
+    @paints[Paint->FIRE] := Tint(255, 130, 20);
+    @paints[Paint->FIRE]->SetEmissive(1.0, 0.45, 0.05);
+    @paints[Paint->FIREBALL] := Tint(120, 220, 255);
+    @paints[Paint->FIREBALL]->SetEmissive(0.4, 0.8, 1.0);
+  }
+
+  # polished marble: pale stone with drifting dark veins, laid in tiles with thin joints
+  method : Marble() ~ Material {
+    size := 512;
+    surface := Texture2D->NewSurface(size, size);
+    each(row : 256) {
+      y := row->As(Float);
+      each(col : 256) {
+        x := col->As(Float);
+        warp := 22.0 * (y * 0.031 + 2.0 * (x * 0.017)->Sin())->Sin()
+          + 9.0 * (x * 0.093 + y * 0.057)->Sin() + 4.0 * (x * 0.23 - y * 0.19)->Sin();
+        vein := ((x + y * 0.6 + warp) * 0.07)->Sin();
+        if(vein < 0.0) {
+          vein := 0.0 - vein;
+        };
+        thin := 1.0 - vein;
+        thin := thin * thin * thin * thin * thin * thin;
+        cloud := ((x * 0.041 + warp * 0.05)->Sin() * (y * 0.037)->Sin()) * 12.0;
+        shade := (198.0 + cloud - 70.0 * thin)->As(Int);
+        if(col % 64 = 0 | row % 64 = 0) {
+          shade := 90;
+        };
+        surface->FillRect(Rect->New(col * 2, row * 2, 2, 2), Texture2D->Rgb(shade, shade - 4, shade - 2));
+      };
+    };
+    texture := @window->Own(Texture2D->New(surface))->As(Texture2D);
+    surface->Free();
+    return Material->New(texture);
+  }
+}
