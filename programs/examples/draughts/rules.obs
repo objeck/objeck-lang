@@ -67,9 +67,11 @@ class DrMove {
 class DrList {
   @moves : DrMove[];
   @count : Int;
+  @undo : Int[];
 
   New() {
     @moves := DrMove->New[256];
+    @undo := Int->New[32];
   }
 
   method : public : Count() ~ Int {
@@ -78,6 +80,11 @@ class DrList {
 
   method : public : Get(i : Int) ~ DrMove {
     return @moves[i];
+  }
+
+  # room for DrPos->Make, so that a search need not allocate it for every position
+  method : public : Undo() ~ Int[] {
+    return @undo;
   }
 
   method : public : Clear() ~ Nil {
