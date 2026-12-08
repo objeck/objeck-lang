@@ -15,7 +15,7 @@ plays both sides). Previews never change your saved progress.
 
 ## Playing
 
-Pick an army (Warriors, Wizards, Robots, Ninjas) and beat nine levels, from Novice to
+Pick an army (Warriors, Wizards, Robots, Ninjas) and beat nine levels, from Beginner to
 Grandmaster. Click a piece, then where it goes. Green rings show the pieces that may move.
 
 | Input | Does |
@@ -41,7 +41,7 @@ threefold repetition, or after 25 moves each with only kings moving and nothing 
 
 No AI model and no network: alpha-beta search with captures followed to the end, on its own
 thread. The nine levels sit on a logistic curve (`DrPlayer->Strength`): search depth, node budget
-and deliberate blundering all follow from it.
+and deliberate blundering all follow from it. No move takes more than about five seconds.
 
 ## A tour of the source
 
