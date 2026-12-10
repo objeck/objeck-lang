@@ -200,6 +200,15 @@ class Screens {
     };
   }
 
+  # a line of text on a dark strip near the bottom of the window
+  method : Caption(text : String) ~ Nil {
+    w := @overlay->MeasureWidth(text);
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(@window->GetWidth() / 2 - w / 2 - 14, @window->GetHeight() - 106, w + 28, 36);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->Text(text, @window->GetWidth() / 2 - w / 2, @window->GetHeight() - 100);
+  }
+
   method : Panel(x : Int, y : Int, wide : Int, high : Int, text : String) ~ Nil {
     @overlay->SetTint(0.32, 0.08, 0.08, 0.95);
     @overlay->Rect(x, y, wide, high);
@@ -437,12 +446,16 @@ class Screens {
       @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
       @overlay->Text(title, left, 44);
     };
+    # the first two levels explain what to do, whenever nothing else is being said
+    if(@msg_left <= 0.0 & level <= 2 & status = 0 & game->Side() = human) {
+      coach := "Click a ringed piece, then the square it should go to.  R: all the rules";
+      if(game->Legal()->Count() > 0 & game->Legal()->Get(0)->IsCapture()) {
+        coach := "You must jump! Click a ringed piece, then where it lands.";
+      };
+      Caption(coach);
+    };
     if(@msg_left > 0.0) {
-      w := @overlay->MeasureWidth(@msg);
-      @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
-      @overlay->Rect(@window->GetWidth() / 2 - w / 2 - 14, @window->GetHeight() - 106, w + 28, 36);
-      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
-      @overlay->Text(@msg, @window->GetWidth() / 2 - w / 2, @window->GetHeight() - 100);
+      Caption(@msg);
     };
     @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
     @overlay->Rect(10, @window->GetHeight() - 54, 1120, 40);

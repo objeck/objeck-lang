@@ -81,7 +81,7 @@ class DrPlayer {
     @timer->Start();
     best := moves->Get((Float->Random() * (count->As(Float) - 0.001))->As(Int));
     # the first levels go further and hand you pieces: a move that lets you capture
-    if(Float->Random() < 0.8 - 4.0 * strength) {
+    if(@level = 1 | Float->Random() < 0.8 - 4.0 * strength) {
       gift := Offer(pos, moves);
       if(gift <> Nil) {
         return gift;
@@ -157,6 +157,8 @@ class DrPlayer {
     count := moves->Count();
     gifts := DrMove->New[count];
     found := 0;
+    free := DrMove->New[count];
+    freebies := 0;
     replies := DrList->New();
     undo := Int->New[32];
     each(i : count) {
@@ -166,13 +168,38 @@ class DrPlayer {
       if(replies->Count() > 0 & replies->Get(0)->IsCapture()) {
         gifts[found] := move;
         found += 1;
+        if(@level = 1 & IsFree(pos, replies)) {
+          free[freebies] := move;
+          freebies += 1;
+        };
       };
       pos->Unmake(move, undo);
+    };
+    # the first level would rather give a piece away for nothing
+    if(freebies > 0) {
+      return free[(Float->Random() * (freebies->As(Float) - 0.001))->As(Int)];
     };
     if(found = 0) {
       return Nil;
     };
     return gifts[(Float->Random() * (found->As(Float) - 0.001))->As(Int)];
+  }
+
+  # can none of these captures be answered by a capture?
+  method : IsFree(pos : DrPos, captures : DrList) ~ Bool {
+    answers := DrList->New();
+    undo := Int->New[32];
+    count := captures->Count();
+    each(i : count) {
+      move := captures->Get(i);
+      pos->Make(move, undo);
+      pos->Generate(answers);
+      pos->Unmake(move, undo);
+      if(answers->Count() > 0 & answers->Get(0)->IsCapture()) {
+        return false;
+      };
+    };
+    return true;
   }
 
   # how good was `played` from this position? 2 brilliant (clearly the only good move),
