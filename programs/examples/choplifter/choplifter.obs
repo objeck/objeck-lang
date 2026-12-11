@@ -12,6 +12,7 @@ use Game.OpenGL;
 
 enum Phase {
   TITLE,
+  STORY,
   PLAY,
   PAUSE,
   CLEAR,
@@ -49,6 +50,9 @@ class Choplifter {
   @banner_time : Float;
   @clear_bonus : Int;
   @hi : Int;
+  @radio : String;
+  @radio_time : Float;
+  @radio_next : Float;
 
   @demo : Bool;
   @demo_time : Float;
@@ -193,7 +197,13 @@ class Choplifter {
     @lives := 3;
     @battle->ResetScore();
     @level := @start_level;
-    StartLevel();
+    EnterStory();
+  }
+
+  method : EnterStory() ~ Nil {
+    @phase := Phase->STORY;
+    @phase_time := 0.0;
+    @sfx->Rotor(0.0);
   }
 
   method : StartLevel() ~ Nil {
@@ -206,6 +216,8 @@ class Choplifter {
     @stranded := 0.0;
     @phase := Phase->PLAY;
     @phase_time := 0.0;
+    @radio_next := 12.0 + Float->Random() * 8.0;
+    @radio_time := 0.0;
     city := City->Name(@level);
     n := @level + 1;
     sub := City->Tagline(@level);
@@ -280,6 +292,21 @@ class Choplifter {
         Idle(dt);
       }
 
+      label Phase->STORY: {
+        Idle(dt);
+        if(Confirm() & @phase_time > 1.0) {
+          if(@level >= City->Count()) {
+            @phase := Phase->TITLE;
+          }
+          else {
+            StartLevel();
+          };
+        };
+        if(esc) {
+          @phase := Phase->TITLE;
+        };
+      }
+
       label Phase->PLAY: {
         if(esc) {
           @phase := Phase->TITLE;
@@ -314,7 +341,7 @@ class Choplifter {
             @sfx->Play(Sfx->FANFARE(), 1.0);
           }
           else {
-            StartLevel();
+            EnterStory();
           };
         };
       }
@@ -420,6 +447,16 @@ class Choplifter {
           Say("READY", "", 1.2);
         };
       };
+    };
+    @radio_next -= dt;
+    if(@radio_time > 0.0) {
+      @radio_time -= dt;
+    };
+    if(@radio_next <= 0.0 & @chop->IsAlive()) {
+      @radio_next := 18.0 + Float->Random() * 14.0;
+      @radio := Story->Radio(@level);
+      @radio_time := 6.0;
+      @sfx->Play(Sfx->PICK(), 0.4);
     };
     @chop->Pose(dt);
     @battle->Step(dt, @cam_x);
@@ -655,7 +692,45 @@ class Choplifter {
       @overlay->SetColor(255, 255, 255);
       Centered(@overlay, @banner_sub, h / 3 + 80);
     };
+    if(@radio_time > 0.0 & @phase = Phase->PLAY) {
+      rw := @overlay->MeasureWidth(@radio) + 40;
+      Shade(w / 2 - rw / 2, h - 96, rw, 40, 0.6);
+      Centered(@overlay, @radio, h - 90);
+    };
     select(@phase) {
+      label Phase->STORY: {
+        Shade(0, 0, w, h, 0.82);
+        @overlay->End();
+        @big->Begin();
+        @big->SetColor(255, 220, 90);
+        Centered(@big, Story->Title(@level), h / 6);
+        @big->End();
+        @overlay->Begin();
+        @overlay->SetColor(255, 255, 255);
+        Centered(@overlay, Story->Header(@level), h / 6 + 84);
+        lines := Story->Chapter(@level);
+        shown := (@phase_time * 38.0)->As(Int);
+        each(i : lines->Size()) {
+          text := lines[i];
+          if(shown < text->Size()) {
+            text := text->SubString(shown);
+          }
+          else {
+            text := text;
+          };
+          if(shown > 0) {
+            Centered(@overlay, text, h / 3 + 40 + i * 40);
+          };
+          shown -= lines[i]->Size();
+          if(shown < 0) {
+            shown := 0;
+          };
+        };
+        if(@phase_time > 1.0) {
+          Centered(@overlay, "Press ENTER", h - 90);
+        };
+      }
+
       label Phase->TITLE: {
         @overlay->End();
         @big->Begin();
@@ -711,12 +786,15 @@ class Choplifter {
       }
 
       label Phase->WON: {
-        Shade(w / 2 - 330, h / 2 - 130, 660, 250, 0.7);
+        Shade(w / 2 - 420, h / 2 - 140, 840, 290, 0.75);
         score := @battle->Score();
-        Centered(@overlay, "ALL SIX CITIES ARE FREE!", h / 2 - 100);
-        Centered(@overlay, "Washington, New York, Chicago, San Francisco, Las Vegas, Seattle", h / 2 - 56);
-        Centered(@overlay, "Final score {$score}", h / 2 - 16);
-        Centered(@overlay, "Press ENTER", h / 2 + 50);
+        end := Story->Ending();
+        Centered(@overlay, "ALL SIX CITIES ARE FREE!", h / 2 - 110);
+        each(i : end->Size()) {
+          Centered(@overlay, end[i], h / 2 - 66 + i * 30);
+        };
+        Centered(@overlay, "Final score {$score}", h / 2 + 64);
+        Centered(@overlay, "Press ENTER", h / 2 + 100);
       }
     };
     @overlay->End();

@@ -42,6 +42,12 @@ A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
 | Esc | back to the title / quit |
 | 1 2 3 (title) | start in Washington, New York or Chicago |
 
+## The story
+
+Between the cities, a radio station breaks in with bulletins as the invasion escalates, a
+dark cylinder on the Mall, machines turned against their makers, then saucers overhead. Radio
+chatter also cuts in at random while you fly. The wording is original to this game.
+
 ## The cities
 
 Each level is a different city, with its own sky, light and landmarks:

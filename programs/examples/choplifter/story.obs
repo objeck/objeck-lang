@@ -1,0 +1,101 @@
+#~
+# The story: a chapter before each city, an ending, and radio chatter that breaks in at
+# intervals while you fly. Every line is original to this game.
+~#
+
+class Story {
+  function : Title(level : Int) ~ String {
+    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX"];
+    return titles[level % 6];
+  }
+
+  # who is on the air, and when
+  function : Header(level : Int) ~ String {
+    heads := ["WCBN NETWORK RADIO  -  9:14 PM  -  PROGRAM INTERRUPTED",
+      "WCBN NETWORK RADIO  -  11:40 PM  -  EMERGENCY BROADCAST",
+      "WCBN NETWORK RADIO  -  1:05 AM  -  FROM A ROOFTOP STUDIO",
+      "WCBN NETWORK RADIO  -  3:30 AM  -  RELAYED BY SHIPBOARD SET",
+      "WCBN NETWORK RADIO  -  5:12 AM  -  BATTERY POWER ONLY",
+      "WCBN NETWORK RADIO  -  DAWN  -  THE LAST STATION ON THE AIR"];
+    return heads[level % 6];
+  }
+
+  # the bulletin, one string per line
+  function : Chapter(level : Int) ~ String[] {
+    select(level % 6) {
+      label 0: {
+        return ["We interrupt this program. A dark cylinder has fallen on the National Mall,",
+          "and the machines that guard the capital have turned on the people they protect.",
+          "Drones circle the monuments. Robot tanks hold the barracks where our engineers",
+          "are shut in. Rescue crews report one helicopter in range: Lifter One. Stand by."];
+      }
+
+      label 1: {
+        return ["Ladies and gentlemen, more cylinders have landed in the harbor.",
+          "The guard network is no longer taking orders from anyone, and its jets now launch",
+          "missiles that find their own targets. Our engineers say the machines are being",
+          "steered from outside. Remain tuned. Do not go near the waterfront."];
+      }
+
+      label 2: {
+        return ["This is a report from a rooftop in Chicago. The Loop has gone dark.",
+          "Drones roost in the towers and come out in groups. A hostage on the telephone",
+          "says something tall is walking beyond the lake, taller than any building here.",
+          "We cannot confirm this. We can confirm the sirens have stopped."];
+      }
+
+      label 3: {
+        return ["Word from the bay, relayed by a ship's wireless: the fog over the bridge",
+          "is lit from inside. Strange saucers weave above the Golden Gate, and the drones",
+          "fly in formation no engineer ever taught them. They are not our machines now.",
+          "They are the invaders' machines. Whoever is listening, send help."];
+      }
+
+      label 4: {
+        return ["Las Vegas has been struck. The desert glows green and the Strip is a",
+          "shooting gallery under a sky full of alien light. Engineers inside a casino",
+          "have built a jammer from pit-boss radios and need ten minutes of cover.",
+          "Give them twenty. Repeat, give them twenty."];
+      }
+
+      label 5: {
+        return ["This may be our last broadcast from the west coast. The rain is heavy and the",
+          "saucers are thick over Seattle. The invaders' signal comes from beyond the mountain,",
+          "and the jammer is almost ready. If you can hear this, fly. Fly low, fly fast,",
+          "and bring the engineers to the roof."];
+      }
+    };
+    return ["", "", "", ""];
+  }
+
+  function : Ending() ~ String[] {
+    return ["This is WCBN, signing back on. The jammer fired from a Seattle rooftop at dawn.",
+      "Across six cities the drones fell quiet, the tanks stopped in the streets,",
+      "and the saucers rose on columns of light and left the way they came.",
+      "The engineers are home. The sky is empty. Good night, and thank you, Lifter One."];
+  }
+
+  # a radio call, varied with the city and the moment
+  function : Radio(level : Int) ~ String {
+    line := Float->Random() * 100.0;
+    lines := ["Base: Fuel and hull are on the board. Land on the pad and we top you off.",
+      "Engineer: We hear your rotors! The north door is the weakest.",
+      "Base: Keep your guns off the compound. We have people in there.",
+      "Announcer: Citizens, remain in your homes. A rescue helicopter is in the air.",
+      "Engineer: Drones on the roofline, three of them, coming your way.",
+      "Base: A jet is on its way. Watch for the missile, it will follow you.",
+      "Engineer: We can hold the fence for another minute. Hurry.",
+      "Base: Eight seats only, Lifter One. Count them as they board.",
+      "Spotter: Robot tank at your six. It is aiming, not guessing.",
+      "Base: Bombs do not care who is standing nearby. Choose your targets."];
+    pick := (line / 10.0)->As(Int);
+    if(level >= 3 & Float->Random() < 0.45) {
+      alien := ["Announcer: Reports of a craft over the city, not of this world. Repeat, not of this world.",
+        "Base: The saucers weave. Lead them or they will lead you.",
+        "Engineer: The signal is stronger here. Whatever it is, it hears us.",
+        "Base: They are shooting where you will be. Stay unpredictable."];
+      return alien[(Float->Random() * 3.99)->As(Int)];
+    };
+    return lines[pick % 10];
+  }
+}
