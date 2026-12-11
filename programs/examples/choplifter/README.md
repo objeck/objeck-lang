@@ -1,0 +1,61 @@
+# Choplifter GL
+
+A side-scrolling helicopter rescue game in OpenGL, written entirely in Objeck. Fly a
+chopper into six American cities, shoot open the hostage compounds, land beside the
+prisoners, and carry them home. Everything on screen and every sound is made from code (boxes,
+spheres and lathed shapes for the models, flat paints, a small synthesizer); the only file it
+reads is the install's bundled font.
+
+```
+play.cmd            Windows
+./play.sh           Linux / macOS
+play.cmd demo       an autopilot flies a game and prints a report (a smoke test)
+play.cmd 4          start in city 4
+```
+
+Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other OpenGL examples.
+
+## How to play
+
+1. Take off from the **base pad** at the left end of the city.
+2. Fly to a **barracks** and shoot it open (a bomb works too). The hostages come out and wave.
+3. **Land** beside them. They run to the helicopter and climb aboard (8 at a time).
+4. Fly back and land on the **pad**: they climb out and are saved, and the helicopter refuels,
+   repairs and rearms.
+5. When every hostage is saved or dead, the city is free. If nobody was saved, the mission fails.
+
+Tanks shell you, jets make bombing runs and drones dive at you. Shells and bombs that land
+among the hostages kill them, so keep the fighting away from the landing zone.
+A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
+
+| Key | Action |
+|---|---|
+| Arrows / WASD | fly (left and right also turn the nose) |
+| F | face the camera and hover; the gun then fires straight down |
+| Space | machine gun |
+| B | bomb (6 per sortie, rearmed on the pad) |
+| P | pause |
+| M | sound on / off |
+| Esc | back to the title / quit |
+| 1 2 3 (title) | start in Washington, New York or Chicago |
+
+## The cities
+
+Each level is a different city, with its own sky, light and landmarks:
+Washington, D.C. (the Monument and the Capitol), New York City (a stepped tower and the
+Statue of Liberty), Chicago (a stacked-tube tower and the Bean), San Francisco (the Golden Gate),
+Las Vegas (a glass pyramid and a needle tower) and Seattle (a Space Needle and Mount Rainier).
+
+## How it is built
+
+See [DESIGN.md](DESIGN.md). In short:
+
+| File | What it holds |
+|---|---|
+| `choplifter.obs` | the frame loop, input, screens, HUD and the demo autopilot |
+| `kit.obs` | meshes from code, paints, helpers that add props |
+| `city.obs`, `world.obs` | the city colours, sky, ground, skyline, landmarks, base, barracks |
+| `chopper.obs` | the helicopter's model and flight |
+| `actors.obs` | hostages, tanks, jets, drones and every round, in fixed pools |
+| `fx.obs` | fire, sparks and smoke particles |
+| `sound.obs` | synthesized effects and the rotor thump |

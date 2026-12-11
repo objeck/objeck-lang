@@ -241,6 +241,9 @@ class Choplifter {
   }
 
   method : Confirm() ~ Bool {
+    if(@demo & @phase_time > 3.0) {
+      return true;
+    };
     return @window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE);
   }
 
