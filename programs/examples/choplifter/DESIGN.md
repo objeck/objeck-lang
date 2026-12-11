@@ -15,8 +15,9 @@ file it reads is the install's bundled font.
 5. Repeat until every hostage is saved or dead. If nobody was saved, the mission fails.
 6. The next level is the next city, with more and tougher enemies.
 
-Hazards: **tanks** (shells), **jets** (bombs on a fast pass), **drones** (homing, explode on
-contact). Friendly fire counts: a bomb or shell that lands among hostages kills them.
+Hazards: **robot tanks** (aimed shells), **jets** (AI-guided homing missiles on a fast pass),
+**drone swarms** (homing, explode on contact; swarm size grows per level) and, from city 4,
+**alien saucers** (hover and weave, fire plasma at a lead point). Friendly fire counts: a bomb or shell that lands among hostages kills them.
 You have 3 lives; a crash (hard landing, fuel out, 0 hull) costs a life and anyone aboard.
 
 ## Controls

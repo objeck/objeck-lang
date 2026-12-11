@@ -208,7 +208,11 @@ class Choplifter {
     @phase_time := 0.0;
     city := City->Name(@level);
     n := @level + 1;
-    Say("{$n}. {$city}", City->Tagline(@level), 4.0);
+    sub := City->Tagline(@level);
+    if(@level >= 3) {
+      sub := "{$sub} - ALIEN SIGNAL DETECTED";
+    };
+    Say("{$n}. {$city}", sub, 4.0);
     @sfx->Play(Sfx->FANFARE(), 0.6);
   }
 
@@ -660,7 +664,7 @@ class Choplifter {
         @big->End();
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);
-        Centered(@overlay, "Rescue the hostages in six American cities", h / 4 + 84);
+        Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and six cities", h / 4 + 84);
         Centered(@overlay, "Press ENTER to fly", h / 2 + 20);
         Shade(w / 2 - 330, h / 2 + 70, 660, 150, 0.5);
         Centered(@overlay, "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb", h / 2 + 86);

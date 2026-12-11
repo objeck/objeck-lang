@@ -58,6 +58,16 @@ class Battle {
   @d_rotor : Prop[];
   @drone_timer : Float;
 
+  # alien saucers
+  @u_alive : Bool[];
+  @u_x : Float[];
+  @u_y : Float[];
+  @u_hp : Int[];
+  @u_cool : Float[];
+  @u_phase : Float[];
+  @u_root : Prop[];
+  @ufo_timer : Float;
+
   # rounds: 0-47 the helicopter's bullets, 48-53 its bombs, 54-69 shells, 70-75 jet bombs
   @r_on : Bool[];
   @r_x : Float[];
@@ -80,6 +90,7 @@ class Battle {
     BuildTanks();
     BuildJets();
     BuildDrones();
+    BuildUfos();
     BuildRounds();
   }
 
@@ -170,6 +181,32 @@ class Battle {
     };
   }
 
+  method : BuildUfos() ~ Nil {
+    n := 2;
+    @u_alive := Bool->New[n];
+    @u_x := Float->New[n];
+    @u_y := Float->New[n];
+    @u_hp := Int->New[n];
+    @u_cool := Float->New[n];
+    @u_phase := Float->New[n];
+    @u_root := Prop->New[n];
+    hull := @kit->Gloss(170, 180, 190);
+    hull->SetSpecular(120.0, 1.2);
+    dome := @kit->Glow(90, 255, 150);
+    ring := @kit->Glow(120, 255, 200);
+    each(i : n) {
+      body := @kit->Put(@kit->Ball(), hull, 0.0, -50.0, 0.0, 2.4, 0.5, 2.4);
+      @u_root[i] := body;
+      t := body->GetTransform();
+      @kit->Kid(@kit->Ball(), dome, t, 0.0, 0.9, 0.0, 0.45, 1.1, 0.45);
+      @kit->Kid(@kit->Ball(), ring, t, 0.0, -0.9, 0.0, 0.6, 0.4, 0.6);
+      each(k : 4) {
+        a := k->As(Float) * 1.5708;
+        @kit->Kid(@kit->Ball(), ring, t, a->Cos() * 0.82, -0.2, a->Sin() * 0.82, 0.1, 0.5, 0.1);
+      };
+    };
+  }
+
   method : BuildRounds() ~ Nil {
     n := 76;
     @r_on := Bool->New[n];
@@ -224,6 +261,14 @@ class Battle {
     each(i : 6) {
       @d_alive[i] := false;
       Park(@d_root[i]);
+    };
+    each(i : 2) {
+      @u_alive[i] := false;
+      Park(@u_root[i]);
+    };
+    @ufo_timer := 14.0;
+    if(level < 3) {
+      @ufo_timer := 99999.0;
     };
     each(i : 76) {
       @r_on[i] := false;
@@ -314,6 +359,12 @@ class Battle {
     each(i : 6) {
       dx := (@d_x[i] - x) * f;
       if(@d_alive[i] & dx > 0.0 & dx < 18.0 & Mth->Abs(@d_y[i] - y) < 2.5) {
+        return true;
+      };
+    };
+    each(i : 2) {
+      dx := (@u_x[i] - x) * f;
+      if(@u_alive[i] & dx > 0.0 & dx < 22.0 & Mth->Abs(@u_y[i] - y) < 3.0) {
         return true;
       };
     };
@@ -590,17 +641,20 @@ class Battle {
     @drone_timer -= dt;
     if(@drone_timer <= 0.0) {
       @drone_timer := 11.0 - @level->As(Float);
-      done := false;
+      swarm := 1 + @level / 2;
+      if(swarm > 4) {
+        swarm := 4;
+      };
+      side := 1.0;
+      if(Float->Random() < 0.5) {
+        side := -1.0;
+      };
       each(i : 6) {
-        if(<>done & <>@d_alive[i]) {
-          done := true;
+        if(swarm > 0 & <>@d_alive[i]) {
+          swarm -= 1;
           @d_alive[i] := true;
-          side := 1.0;
-          if(Float->Random() < 0.5) {
-            side := -1.0;
-          };
-          @d_x[i] := @cam_x + side * 36.0;
-          @d_y[i] := 10.0 + Float->Random() * 6.0;
+          @d_x[i] := @cam_x + side * (36.0 + Float->Random() * 8.0);
+          @d_y[i] := 8.0 + Float->Random() * 8.0;
         };
       };
     };
@@ -627,6 +681,62 @@ class Battle {
         };
       };
     };
+  }
+
+  method : StepUfos(dt : Float) ~ Nil {
+    @ufo_timer -= dt;
+    if(@ufo_timer <= 0.0) {
+      @ufo_timer := 22.0 - @level->As(Float) * 2.0;
+      done := false;
+      each(i : 2) {
+        if(<>done & <>@u_alive[i]) {
+          done := true;
+          @u_alive[i] := true;
+          @u_hp[i] := 5 + @level - 3;
+          @u_cool[i] := 2.0;
+          @u_phase[i] := Float->Random() * 6.0;
+          side := 1.0;
+          if(Float->Random() < 0.5) {
+            side := -1.0;
+          };
+          @u_x[i] := @cam_x + side * 40.0;
+          @u_y[i] := 17.0;
+          @sfx->Play(Sfx->ALARM(), 0.8);
+        };
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i]) {
+        @u_phase[i] += dt;
+        # hold off at a distance, weaving
+        goal := @chop->X() + (@u_phase[i] * 0.7)->Sin() * 16.0;
+        @u_x[i] := Mth->Toward(@u_x[i], goal, 7.0 * dt);
+        gy := 12.5 + (@u_phase[i] * 1.3)->Sin() * 3.0;
+        @u_y[i] := Mth->Toward(@u_y[i], gy, 3.0 * dt);
+        @u_root[i]->GetTransform()->SetPosition(@u_x[i], @u_y[i], 0.0);
+        @u_root[i]->GetTransform()->SetRotation(@u_phase[i] * 2.0, 0.0, 0.0);
+        @u_cool[i] -= dt;
+        if(@u_cool[i] <= 0.0 & @chop->IsAlive()) {
+          @u_cool[i] := 2.4 - @level->As(Float) * 0.15;
+          dx := @chop->X() + @chop->Vx() * 0.4 - @u_x[i];
+          dy := @chop->Y() - 0.6 - @u_y[i];
+          d := (dx * dx + dy * dy)->Sqrt();
+          if(d > 1.0) {
+            Fire(54, 70, @u_x[i], @u_y[i] - 0.5, dx / d * 13.0, dy / d * 13.0, 3.0);
+            @sfx->Play(Sfx->SHELL(), Vol(@u_x[i]) * 0.8);
+          };
+        };
+      };
+    };
+  }
+
+  method : KillUfo(i : Int) ~ Nil {
+    @fx->Explode(@u_x[i], @u_y[i], 1.8);
+    Boom(@u_x[i], 2, 1.0);
+    @score += 300;
+    @kills += 1;
+    @u_alive[i] := false;
+    Park(@u_root[i]);
   }
 
   method : KillDrone(i : Int, score : Bool) ~ Nil {
@@ -709,6 +819,14 @@ class Battle {
           KillJet(i);
         };
       };
+      each(i : 2) {
+        if(@u_alive[i] & Mth->Dist(@u_x[i], @u_y[i], x, y) < radius + 1.5) {
+          @u_hp[i] -= 3;
+          if(@u_hp[i] <= 0) {
+            KillUfo(i);
+          };
+        };
+      };
       each(i : 6) {
         if(@d_alive[i] & Mth->Dist(@d_x[i], @d_y[i], x, y) < radius + 1.5) {
           KillDrone(i, true);
@@ -737,7 +855,10 @@ class Battle {
       if(@r_on[s]) {
         if(s >= 48) {
           # bombs fall; shells fly straight
-          if(s < 54 | s >= 70) {
+          if(s >= 70 & @level >= 1) {
+            Home(s, dt);
+          }
+          else if(s < 54 | s >= 70) {
             @r_vy[s] -= 18.0 * dt;
           };
         };
@@ -759,6 +880,26 @@ class Battle {
           Park(@r_prop[s]);
         };
       };
+    };
+  }
+
+  # an AI-guided missile: steers itself onto the helicopter
+  method : Home(s : Int, dt : Float) ~ Nil {
+    if(<>@chop->IsAlive()) {
+      return;
+    };
+    dx := @chop->X() - @r_x[s];
+    dy := @chop->Y() - @r_y[s];
+    d := (dx * dx + dy * dy)->Sqrt();
+    if(d < 0.1) {
+      return;
+    };
+    speed := 11.0 + @level->As(Float);
+    @r_vx[s] := Mth->Toward(@r_vx[s], dx / d * speed, 22.0 * dt);
+    @r_vy[s] := Mth->Toward(@r_vy[s], dy / d * speed, 22.0 * dt);
+    @fx->Puff(@r_x[s], @r_y[s]);
+    if(@r_life[s] > 4.0) {
+      @r_life[s] := 4.0;
     };
   }
 
@@ -787,6 +928,16 @@ class Battle {
         @fx->Spark(x, y);
         if(@j_hp[i] <= 0) {
           KillJet(i);
+        };
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i] & Mth->Abs(x - @u_x[i]) < 2.6 & Mth->Abs(y - @u_y[i]) < 0.9) {
+        @u_hp[i] -= 1;
+        hit := true;
+        @fx->Spark(x, y);
+        if(@u_hp[i] <= 0) {
+          KillUfo(i);
         };
       };
     };
@@ -866,6 +1017,7 @@ class Battle {
     StepTanks(dt);
     StepJets(dt);
     StepDrones(dt);
+    StepUfos(dt);
     StepRounds(dt);
   }
 }

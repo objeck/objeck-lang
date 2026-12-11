@@ -24,7 +24,10 @@ Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other Op
    repairs and rearms.
 5. When every hostage is saved or dead, the city is free. If nobody was saved, the mission fails.
 
-Tanks shell you, jets make bombing runs and drones dive at you. Shells and bombs that land
+This is a modern fight: autonomous robot tanks track and shell you, jets launch AI-guided
+missiles that steer themselves onto the helicopter, and drone swarms dive at you (bigger swarms in
+later cities). From San Francisco on an alien signal brings saucers that weave overhead and fire
+plasma; they take a lot of lead and are worth 300 points. Shells and bombs that land
 among the hostages kill them, so keep the fighting away from the landing zone.
 A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
 
