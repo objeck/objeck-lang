@@ -1,0 +1,236 @@
+#~
+# Every sound is made from code at start-up: noise bursts, sweeps and little melodies,
+# mixed by a small pool of voices, with a rotor thump that follows the helicopter.
+~#
+
+use Game.SDL2;
+
+class Clip {
+  @data : Float[];
+
+  New(data : Float[]) {
+    @data := data;
+  }
+
+  method : public : Data() ~ Float[] {
+    return @data;
+  }
+}
+
+class Sfx {
+  @dev : AudioDevice;
+  @ok : Bool;
+  @rate : Int;
+  @clips : Clip[];
+  @voice_clip : Clip[];
+  @voice_at : Int[];
+  @voice_vol : Float[];
+  @voices : Int;
+  @rotor : Float;
+  @rotor_goal : Float;
+  @rphase : Float;
+  @low : Float;
+  @on : Bool;
+
+  New() {
+    @rate := 22050;
+    @on := true;
+    @clips := Clip->New[12];
+    @voice_clip := Clip->New[12];
+    @voice_at := Int->New[12];
+    @voice_vol := Float->New[12];
+    @dev := AudioDevice->New(@rate, AudioFormat->SDL_AUDIO_F32, 1, 1024);
+    @ok := <>@dev->IsNull();
+    if(@ok) {
+      @dev->Pause(false);
+      Make();
+    };
+  }
+
+  function : GUN() ~ Int { return 0; }
+  function : DROP() ~ Int { return 1; }
+  function : BOOM() ~ Int { return 2; }
+  function : HIT() ~ Int { return 3; }
+  function : PICK() ~ Int { return 4; }
+  function : DELIVER() ~ Int { return 5; }
+  function : CRASH() ~ Int { return 6; }
+  function : ALARM() ~ Int { return 7; }
+  function : FANFARE() ~ Int { return 8; }
+  function : JET() ~ Int { return 9; }
+  function : SHELL() ~ Int { return 10; }
+  function : SAD() ~ Int { return 11; }
+
+  method : public : Toggle() ~ Nil {
+    @on := <>@on;
+    if(<>@on & @ok) {
+      @dev->Clear();
+    };
+  }
+
+  method : public : IsOn() ~ Bool {
+    return @on;
+  }
+
+  method : Noise() ~ Float {
+    return Float->Random() * 2.0 - 1.0;
+  }
+
+  method : Tone(hz : Float, t : Float) ~ Float {
+    return (hz * t * 2.0 * Float->Pi())->Sin();
+  }
+
+  # seconds of silence-initialised samples
+  method : Blank(secs : Float) ~ Float[] {
+    return Float->New[(secs * @rate->As(Float))->As(Int)];
+  }
+
+  # noise through a one-pole low-pass: the lower the cutoff the deeper the rumble
+  method : Rumble(secs : Float, cutoff : Float, decay : Float, gain : Float) ~ Float[] {
+    out := Blank(secs);
+    low := 0.0;
+    each(i : out->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      low := low + (Noise() - low) * cutoff;
+      out[i] := low * (0.0 - t * decay)->Exp() * gain;
+    };
+    return out;
+  }
+
+  # a note with an envelope
+  method : Notes(freqs : Float[], each_secs : Float, gain : Float) ~ Float[] {
+    n := (each_secs * @rate->As(Float))->As(Int);
+    out := Float->New[n * freqs->Size()];
+    each(k : freqs->Size()) {
+      each(i : n) {
+        u := i->As(Float) / n->As(Float);
+        t := i->As(Float) / @rate->As(Float);
+        env := (1.0 - u) * Mth->Min(1.0, u * 30.0);
+        out[k * n + i] := (Tone(freqs[k], t) * 0.7 + Tone(freqs[k] * 2.0, t) * 0.2) * env * gain;
+      };
+    };
+    return out;
+  }
+
+  method : Make() ~ Nil {
+    # machine gun: a crack and a short tail
+    gun := Rumble(0.07, 0.6, 38.0, 1.6);
+    @clips[0] := Clip->New(gun);
+    # bomb falling: a whistle sliding down
+    drop := Blank(0.7);
+    each(i : drop->Size()) {
+      u := i->As(Float) / drop->Size()->As(Float);
+      t := i->As(Float) / @rate->As(Float);
+      drop[i] := Tone(1400.0 - 1000.0 * u, t) * 0.25 * (1.0 - u);
+    };
+    @clips[1] := Clip->New(drop);
+    # explosions: rumble plus a thud
+    boom := Rumble(1.0, 0.09, 3.2, 5.0);
+    each(i : boom->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      boom[i] += Tone(55.0 - 20.0 * t, t) * (0.0 - t * 5.0)->Exp() * 0.8;
+    };
+    @clips[2] := Clip->New(boom);
+    @clips[3] := Clip->New(Rumble(0.28, 0.3, 11.0, 2.4));
+    @clips[4] := Clip->New(Notes([660.0, 990.0], 0.07, 0.4));
+    @clips[5] := Clip->New(Notes([523.0, 659.0, 784.0, 1047.0], 0.09, 0.45));
+    crash := Rumble(1.6, 0.06, 1.8, 6.5);
+    each(i : crash->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      crash[i] += Tone(40.0 - 12.0 * t, t) * (0.0 - t * 2.0)->Exp() * 1.0;
+    };
+    @clips[6] := Clip->New(crash);
+    @clips[7] := Clip->New(Notes([880.0, 0.0, 880.0, 0.0], 0.11, 0.35));
+    @clips[8] := Clip->New(Notes([392.0, 523.0, 659.0, 784.0, 659.0, 784.0, 1047.0], 0.14, 0.5));
+    # a jet passing: a noise swell and fade
+    jet := Rumble(1.4, 0.18, 0.0, 2.2);
+    each(i : jet->Size()) {
+      u := i->As(Float) / jet->Size()->As(Float);
+      jet[i] := jet[i] * (u * Float->Pi())->Sin();
+    };
+    @clips[9] := Clip->New(jet);
+    @clips[10] := Clip->New(Rumble(0.35, 0.22, 7.0, 3.0));
+    @clips[11] := Clip->New(Notes([392.0, 349.0, 330.0, 262.0], 0.2, 0.5));
+  }
+
+  method : public : Play(kind : Int, vol : Float) ~ Nil {
+    if(<>@ok | <>@on | @voices >= 12) {
+      return;
+    };
+    @voice_clip[@voices] := @clips[kind];
+    @voice_at[@voices] := 0;
+    @voice_vol[@voices] := vol;
+    @voices += 1;
+  }
+
+  method : public : Beep(kind : Int) ~ Nil {
+    Play(kind, 1.0);
+  }
+
+  # how hard the rotor beats: 0 when the engine is off
+  method : public : Rotor(level : Float) ~ Nil {
+    @rotor_goal := level;
+  }
+
+  # top up the audio queue; call every frame
+  method : public : Pump() ~ Nil {
+    if(<>@ok | <>@on) {
+      return;
+    };
+    queued := @dev->GetQueuedSize() / 4;
+    each(round : 3) {
+      if(queued < @rate / 8) {
+        chunk := Float->New[512];
+        Fill(chunk);
+        @dev->QueueFloats(chunk);
+        queued += 512;
+      };
+    };
+  }
+
+  method : Fill(chunk : Float[]) ~ Nil {
+    each(i : chunk->Size()) {
+      v := 0.0;
+      @rotor := @rotor + (@rotor_goal - @rotor) * 0.0006;
+      if(@rotor > 0.01) {
+        @rphase += 17.0 / @rate->As(Float);
+        if(@rphase > 1.0) {
+          @rphase -= 1.0;
+        };
+        p := (@rphase * 2.0 * Float->Pi())->Sin();
+        p := p * p * p * p;
+        @low := @low + (Noise() - @low) * 0.12;
+        v += (@low * 0.9 + 0.2 * Tone(70.0, @rphase)) * p * @rotor * 0.9;
+      };
+      j := 0;
+      while(j < @voices) {
+        data := @voice_clip[j]->Data();
+        at := @voice_at[j];
+        v += data[at] * @voice_vol[j] * 0.5;
+        @voice_at[j] := at + 1;
+        if(at + 1 >= data->Size()) {
+          @voices -= 1;
+          @voice_clip[j] := @voice_clip[@voices];
+          @voice_at[j] := @voice_at[@voices];
+          @voice_vol[j] := @voice_vol[@voices];
+          @voice_clip[@voices] := Nil;
+        }
+        else {
+          j += 1;
+        };
+      };
+      if(v > 0.0) {
+        v := v / (1.0 + v * 0.6);
+      }
+      else {
+        v := v / (1.0 - v * 0.6);
+      };
+      chunk[i] := v * 0.8;
+    };
+  }
+
+  method : public : Close() ~ Nil {
+    if(@ok) {
+      @dev->Clear();
+    };
+  }
+}

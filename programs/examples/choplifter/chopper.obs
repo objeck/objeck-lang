@@ -277,7 +277,15 @@ class Chopper {
           rate := 4.5;
         };
         @vx := Mth->Toward(@vx, ax * 15.0, rate * dt);
-        @vy := Mth->Toward(@vy, ay * 7.0, 16.0 * dt);
+        goal := ay * 7.0;
+        if(goal < 0.0) {
+          # ease off near the ground so a held Down lands softly
+          limit := Mth->Min(7.0, 1.0 + (@y - Ground()) * 1.6);
+          if(goal < 0.0 - limit) {
+            goal := 0.0 - limit;
+          };
+        };
+        @vy := Mth->Toward(@vy, goal, 16.0 * dt);
         @fuel -= (0.55 + 0.35 * Mth->Abs(ax) + 0.2 * Mth->Abs(ay)) * dt;
       };
       @x += @vx * dt;

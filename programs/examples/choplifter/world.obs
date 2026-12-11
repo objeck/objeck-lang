@@ -379,6 +379,7 @@ class World {
 
   method : Pyramid(x : Float, z : Float) ~ Nil {
     glass := @kit->Gloss(20, 24, 40);
+    glass->SetEmissive(0.05, 0.14, 0.24);
     M(@kit->Pyramid(), glass, x, 0.0, z, 10.0, 13.0, 10.0);
     M(@kit->Cube(), @kit->Glow(110, 220, 255), x, 30.0, z, 0.2, 18.0, 0.2);
     each(s : 5) {
