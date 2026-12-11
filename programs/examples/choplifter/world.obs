@@ -1,0 +1,507 @@
+#~
+# The city: sky, ground, skyline layers, landmarks, the base and the barracks. Rebuilt for each level.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use Collection;
+
+class World {
+  @kit : Kit;
+  @rig : LightRig;
+  @sun : Light;
+  @look : Int[];
+  @city : Int;
+  @made : Vector<Prop>;
+
+  @bands : Prop[];
+  @sun_disc : Prop;
+  @clouds : Prop[];
+  @cloud_x : Float[];
+
+  @barracks_x : Float[];
+  @barracks_hp : Int[];
+  @barracks_open : Bool[];
+  @barracks_body : Prop[];
+  @barracks_roof : Prop[];
+  @barracks_door : Prop[];
+  @flag : Prop;
+  @flag_t : Float;
+
+  New(kit : Kit, rig : LightRig, sun : Light) {
+    @kit := kit;
+    @rig := rig;
+    @sun := sun;
+    @made := Vector->New()<Prop>;
+    @barracks_x := Float->New[4];
+    @barracks_hp := Int->New[4];
+    @barracks_open := Bool->New[4];
+    @barracks_body := Prop->New[4];
+    @barracks_roof := Prop->New[4];
+    @barracks_door := Prop->New[4];
+  }
+
+  function : Left() ~ Float {
+    return -34.0;
+  }
+
+  function : Right() ~ Float {
+    return 270.0;
+  }
+
+  method : public : City() ~ Int {
+    return @city;
+  }
+
+  method : public : Barracks(i : Int) ~ Float {
+    return @barracks_x[i];
+  }
+
+  method : public : IsOpen(i : Int) ~ Bool {
+    return @barracks_open[i];
+  }
+
+  method : public : Standing(i : Int) ~ Bool {
+    return <>@barracks_open[i];
+  }
+
+  # ---- building ----
+
+  method : Rgb(k : Int) ~ Material {
+    return @kit->Paint(@look[k], @look[k + 1], @look[k + 2]);
+  }
+
+  method : M(mesh : Mesh, mat : Material, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := @kit->Put(mesh, mat, x, y, z, sx, sy, sz);
+    @made->AddBack(p);
+    return p;
+  }
+
+  method : Tear() ~ Nil {
+    each(i : @made->Size()) {
+      @kit->Scene()->RemoveProp(@made->Get(i));
+    };
+    @made->Empty();
+  }
+
+  # a window-grid wall: a coloured face with rows of panes
+  method : Facade(wr : Int, wg : Int, wb : Int, lit : Bool, cols : Int, rows : Int) ~ Material {
+    w := 64;
+    h := 128;
+    surface := Texture2D->NewSurface(w, h);
+    surface->FillRect(Rect->New(0, 0, w, h), Texture2D->Rgb(wr, wg, wb));
+    cw := w / cols;
+    ch := h / rows;
+    each(r : rows) {
+      each(c : cols) {
+        shade := 1.0;
+        if(lit) {
+          if(Float->Random() < 0.4) {
+            shade := 0.18;
+          };
+        }
+        else {
+          shade := 0.55 + Float->Random() * 0.5;
+        };
+        pr := (@look[18]->As(Float) * shade)->As(Int);
+        pg := (@look[19]->As(Float) * shade)->As(Int);
+        pb := (@look[20]->As(Float) * shade)->As(Int);
+        surface->FillRect(Rect->New(c * cw + cw / 4, r * ch + ch / 4, cw / 2, ch / 2), Texture2D->Rgb(pr, pg, pb));
+      };
+    };
+    tex := @kit->Window()->Own(Texture2D->New(surface))->As(Texture2D);
+    surface->Free();
+    mat := Material->New(tex);
+    if(lit) {
+      mat->SetEmissive(0.22, 0.2, 0.17);
+    };
+    return mat;
+  }
+
+  method : public : Build(city : Int) ~ Nil {
+    Tear();
+    @city := city % 6;
+    @look := City->Look(@city);
+    lit := @look[21] = 1;
+
+    # lighting
+    @rig->SetAmbient(@look[22]->As(Float) / 100.0, @look[23]->As(Float) / 100.0, @look[24]->As(Float) / 100.0);
+    @sun->SetColor(@look[26]->As(Float) / 255.0, @look[27]->As(Float) / 255.0, @look[28]->As(Float) / 255.0);
+    @sun->SetIntensity(@look[25]->As(Float) / 100.0);
+    GL->ClearColor(@look[6]->As(Float) / 255.0, @look[7]->As(Float) / 255.0, @look[8]->As(Float) / 255.0, 1.0);
+
+    BuildSky();
+    BuildGround();
+    BuildSkyline(lit);
+    BuildLandmarks();
+    BuildBase();
+    BuildBarracks();
+  }
+
+  method : BuildSky() ~ Nil {
+    cube := @kit->Cube();
+    @bands := Prop->New[4];
+    # four bands from the zenith down to the horizon
+    each(b : 4) {
+      t := b->As(Float) / 3.0;
+      r := 0;
+      g := 0;
+      bl := 0;
+      if(t < 0.5) {
+        u := t * 2.0;
+        r := (@look[0]->As(Float) + (@look[3] - @look[0])->As(Float) * u)->As(Int);
+        g := (@look[1]->As(Float) + (@look[4] - @look[1])->As(Float) * u)->As(Int);
+        bl := (@look[2]->As(Float) + (@look[5] - @look[2])->As(Float) * u)->As(Int);
+      }
+      else {
+        u := (t - 0.5) * 2.0;
+        r := (@look[3]->As(Float) + (@look[6] - @look[3])->As(Float) * u)->As(Int);
+        g := (@look[4]->As(Float) + (@look[7] - @look[4])->As(Float) * u)->As(Int);
+        bl := (@look[5]->As(Float) + (@look[8] - @look[5])->As(Float) * u)->As(Int);
+      };
+      @bands[b] := M(cube, @kit->Glow(r, g, bl), 0.0, 0.0, -170.0, 400.0, 22.0, 0.5);
+    };
+    @sun_disc := M(@kit->Ball(), @kit->Glow(@look[26], @look[27], @look[28]), 0.0, 0.0, -160.0, 9.0, 9.0, 1.0);
+    @sun_disc->SetVisible(@look[29] = 1);
+    @clouds := Prop->New[7];
+    @cloud_x := Float->New[7];
+    cloud_mat := @kit->Glow((@look[6] + 255) / 2, (@look[7] + 255) / 2, (@look[8] + 255) / 2);
+    if(@look[21] = 1) {
+      cloud_mat := @kit->Glow(@look[3] / 2 + 20, @look[4] / 2 + 10, @look[5] / 2 + 30);
+    };
+    each(c : 7) {
+      @cloud_x[c] := -120.0 + c->As(Float) * 60.0 + Mth->Rand(-15.0, 15.0);
+      @clouds[c] := M(@kit->Ball(), cloud_mat, @cloud_x[c], 0.0, -120.0, Mth->Rand(14.0, 26.0), Mth->Rand(3.0, 5.0), 1.0);
+    };
+  }
+
+  method : BuildGround() ~ Nil {
+    cube := @kit->Cube();
+    ground := Rgb(9);
+    ground->SetSpecular(10.0, 0.1);
+    M(cube, ground, 118.0, -2.0, 0.0, 240.0, 2.0, 17.0);
+    far := @kit->Paint((@look[9] + @look[6]) / 2, (@look[10] + @look[7]) / 2, (@look[11] + @look[8]) / 2);
+    M(cube, far, 118.0, -2.2, -86.0, 400.0, 2.0, 70.0);
+    # a road and its dashes along the front
+    road := @kit->Paint(@look[9] / 2 + 8, @look[10] / 2 + 8, @look[11] / 2 + 8);
+    M(cube, road, 118.0, 0.01, 8.0, 240.0, 0.02, 4.0);
+    line := @kit->Paint(220, 200, 90);
+    each(i : 40) {
+      M(cube, line, -30.0 + i->As(Float) * 8.0, 0.04, 8.0, 1.6, 0.02, 0.15);
+    };
+  }
+
+  method : BuildSkyline(lit : Bool) ~ Nil {
+    cube := @kit->Cube();
+    far_wall := Facade(@look[12], @look[13], @look[14], lit, 4, 12);
+    near_wall := Facade(@look[15], @look[16], @look[17], lit, 4, 10);
+    # a far layer, and a nearer one with taller towers
+    x := -120.0;
+    while(x < 340.0) {
+      w := Mth->Rand(5.0, 11.0);
+      h := Mth->Rand(8.0, 26.0);
+      M(cube, far_wall, x, h / 2.0 - 1.0, -62.0, w, h / 2.0, 6.0);
+      x += w * 1.6;
+    };
+    x := -70.0;
+    while(x < 320.0) {
+      w := Mth->Rand(3.0, 6.0);
+      h := Mth->Rand(4.0, 18.0);
+      if(@city = 4) {
+        h := Mth->Rand(3.0, 10.0);
+      };
+      M(cube, near_wall, x, h / 2.0, -22.0, w, h / 2.0, 4.0);
+      # a rooftop box
+      M(cube, near_wall, x + w * 0.3, h + 0.5, -22.0, w * 0.4, 0.5, 2.0);
+      x += w * 2.0 + Mth->Rand(0.0, 3.0);
+    };
+    if(@city = 5) {
+      # Mount Rainier looms behind the skyline, snow on its shoulders
+      rock := @kit->Paint(110, 118, 135);
+      snow := @kit->Paint(240, 244, 250);
+      M(@kit->Cone(), rock, 150.0, -1.0, -120.0, 120.0, 62.0, 120.0);
+      M(@kit->Cone(), snow, 150.0, 28.0, -120.0, 52.0, 33.0, 52.0);
+    };
+  }
+
+  # ---- landmarks, one kind per city, repeated down the street ----
+
+  method : BuildLandmarks() ~ Nil {
+    each(i : 5) {
+      x := 20.0 + i->As(Float) * 62.0;
+      z := -12.0 - (i % 2)->As(Float) * 3.0;
+      select(@city) {
+        label 0: {
+          if(i % 2 = 0) {
+            Monument(x, z);
+          }
+          else {
+            Capitol(x, z);
+          };
+        }
+
+        label 1: {
+          if(i % 2 = 0) {
+            Empire(x, z);
+          }
+          else {
+            Liberty(x, z);
+          };
+        }
+
+        label 2: {
+          if(i % 2 = 0) {
+            Willis(x, z);
+          }
+          else {
+            Bean(x, z);
+          };
+        }
+
+        label 3: {
+          GoldenGate(x + 10.0, z - 2.0, i);
+        }
+
+        label 4: {
+          if(i % 2 = 0) {
+            Pyramid(x, z);
+          }
+          else {
+            Needle(x, z);
+          };
+        }
+
+        label 5: {
+          SpaceNeedle(x, z);
+        }
+      };
+    };
+  }
+
+  method : Monument(x : Float, z : Float) ~ Nil {
+    white := @kit->Paint(236, 234, 226);
+    white->SetSpecular(30.0, 0.3);
+    M(@kit->Cube(), white, x, 11.0, z, 1.5, 11.0, 1.5);
+    M(@kit->Pyramid(), white, x, 22.0, z, 2.2, 3.5, 2.2);
+    red := @kit->Glow(255, 40, 30);
+    M(@kit->Ball(), red, x, 25.7, z, 0.25, 0.25, 0.25);
+    # the reflecting pool
+    M(@kit->Cube(), @kit->Paint(70, 110, 170), x + 14.0, 0.05, z + 7.0, 11.0, 0.05, 1.5);
+  }
+
+  method : Capitol(x : Float, z : Float) ~ Nil {
+    white := @kit->Paint(236, 234, 228);
+    M(@kit->Cube(), white, x, 2.0, z, 12.0, 2.0, 3.5);
+    M(@kit->Cube(), white, x - 9.5, 3.0, z, 2.5, 3.0, 3.0);
+    M(@kit->Cube(), white, x + 9.5, 3.0, z, 2.5, 3.0, 3.0);
+    M(@kit->Cylinder(), white, x, 4.0, z, 4.2, 4.0, 4.2);
+    dome := @kit->Gloss(232, 230, 224);
+    M(@kit->Ball(), dome, x, 8.0, z, 4.2, 3.6, 4.2);
+    M(@kit->Cube(), white, x, 12.5, z, 0.35, 1.2, 0.35);
+    cols := @kit->Paint(210, 206, 196);
+    each(c : 9) {
+      M(@kit->Cube(), cols, x - 8.0 + c->As(Float) * 2.0, 2.1, z + 3.6, 0.35, 2.0, 0.35);
+    };
+  }
+
+  method : Empire(x : Float, z : Float) ~ Nil {
+    wall := @kit->Paint(176, 170, 156);
+    M(@kit->Cube(), wall, x, 8.0, z, 5.0, 8.0, 3.5);
+    M(@kit->Cube(), wall, x, 20.0, z, 3.6, 4.0, 2.7);
+    M(@kit->Cube(), wall, x, 26.5, z, 2.4, 2.5, 1.9);
+    M(@kit->Cube(), wall, x, 31.0, z, 1.4, 2.0, 1.1);
+    M(@kit->Cylinder(), wall, x, 33.0, z, 0.35, 8.0, 0.35);
+    M(@kit->Ball(), @kit->Glow(255, 90, 60), x, 41.5, z, 0.3, 0.3, 0.3);
+  }
+
+  method : Liberty(x : Float, z : Float) ~ Nil {
+    stone := @kit->Paint(170, 168, 158);
+    green := @kit->Paint(110, 170, 150);
+    M(@kit->Cube(), stone, x, 2.0, z, 5.0, 2.0, 5.0);
+    M(@kit->Cube(), stone, x, 6.0, z, 3.0, 2.2, 3.0);
+    M(@kit->Cone(), green, x, 8.0, z, 2.4, 9.0, 2.0);
+    M(@kit->Ball(), green, x, 17.6, z, 1.0, 1.1, 1.0);
+    M(@kit->Pyramid(), green, x, 18.4, z, 1.1, 1.2, 1.1);
+    M(@kit->Cube(), green, x + 1.2, 17.4, z, 0.35, 3.2, 0.35);
+    M(@kit->Ball(), @kit->Glow(255, 210, 90), x + 1.2, 21.0, z, 0.55, 0.8, 0.55);
+  }
+
+  method : Willis(x : Float, z : Float) ~ Nil {
+    steel := @kit->Gloss(40, 44, 54);
+    M(@kit->Cube(), steel, x - 2.2, 14.0, z, 2.2, 14.0, 2.2);
+    M(@kit->Cube(), steel, x + 2.2, 11.0, z, 2.2, 11.0, 2.2);
+    M(@kit->Cube(), steel, x, 20.0, z, 2.2, 20.0, 2.2);
+    M(@kit->Cube(), steel, x + 4.4, 7.0, z, 2.2, 7.0, 2.2);
+    M(@kit->Cube(), steel, x - 4.4, 9.0, z, 2.2, 9.0, 2.2);
+    M(@kit->Cylinder(), steel, x - 1.0, 40.0, z, 0.2, 7.0, 0.2);
+    M(@kit->Cylinder(), steel, x + 1.0, 40.0, z, 0.2, 6.0, 0.2);
+    M(@kit->Ball(), @kit->Glow(255, 60, 40), x - 1.0, 47.0, z, 0.22, 0.22, 0.22);
+  }
+
+  method : Bean(x : Float, z : Float) ~ Nil {
+    chrome := @kit->Gloss(205, 210, 220);
+    chrome->SetSpecular(160.0, 1.3);
+    M(@kit->Ball(), chrome, x, 2.9, z + 6.0, 6.0, 3.0, 3.6);
+    leaf := @kit->Paint(60, 100, 56);
+    each(t : 6) {
+      tx := x - 12.0 + t->As(Float) * 5.0;
+      M(@kit->Cylinder(), @kit->Paint(80, 60, 44), tx, 0.0, z + 6.0, 0.3, 2.0, 0.3);
+      M(@kit->Ball(), leaf, tx, 3.2, z + 6.0, 1.5, 1.5, 1.5);
+    };
+    # the tall block behind it
+    M(@kit->Cube(), @kit->Paint(70, 78, 92), x, 9.0, z - 3.0, 4.0, 9.0, 3.0);
+  }
+
+  method : GoldenGate(x : Float, z : Float, i : Int) ~ Nil {
+    red := @kit->Paint(190, 52, 36);
+    red->SetSpecular(30.0, 0.4);
+    cube := @kit->Cube();
+    span := 26.0;
+    M(cube, red, x - span, 13.0, z, 0.9, 13.0, 1.1);
+    M(cube, red, x + span, 13.0, z, 0.9, 13.0, 1.1);
+    M(cube, red, x - span, 20.0, z, 1.0, 0.5, 1.4);
+    M(cube, red, x + span, 20.0, z, 1.0, 0.5, 1.4);
+    M(cube, red, x - span, 11.0, z, 1.0, 0.5, 1.4);
+    M(cube, red, x + span, 11.0, z, 1.0, 0.5, 1.4);
+    # the deck, and a main cable sagging between the towers
+    M(cube, @kit->Paint(150, 40, 30), x, 5.0, z, span + 12.0, 0.45, 1.6);
+    each(c : 16) {
+      u := (c->As(Float) + 0.5) / 16.0;
+      cx := x - span + 2.0 * span * u;
+      sag := 4.0 * (u - 0.5) * (u - 0.5);
+      cy := 7.0 + 13.0 * sag;
+      M(cube, red, cx, cy, z, span / 16.0 + 0.2, 0.12, 0.12);
+      M(cube, red, cx, (cy + 5.0) / 2.0, z, 0.06, (cy - 5.0) / 2.0, 0.06);
+    };
+    # a bay below the deck
+    M(cube, @kit->Paint(60, 90, 120), x, 0.02, z + 5.0, span + 14.0, 0.03, 6.0);
+  }
+
+  method : Pyramid(x : Float, z : Float) ~ Nil {
+    glass := @kit->Gloss(20, 24, 40);
+    glass->SetEmissive(0.05, 0.14, 0.24);
+    M(@kit->Pyramid(), glass, x, 0.0, z, 10.0, 13.0, 10.0);
+    M(@kit->Cube(), @kit->Glow(110, 220, 255), x, 30.0, z, 0.2, 18.0, 0.2);
+    each(s : 5) {
+      col := @kit->Glow(255, 70 + s * 30, 200 - s * 30);
+      M(@kit->Cube(), col, x + 12.0 + s->As(Float) * 2.2, 2.0 + (s % 2)->As(Float) * 2.0, z + 3.0, 0.5, 2.0 + (s % 3)->As(Float), 0.3);
+    };
+  }
+
+  method : Needle(x : Float, z : Float) ~ Nil {
+    steel := @kit->Gloss(130, 134, 150);
+    M(@kit->Cylinder(), steel, x, 0.0, z, 1.1, 24.0, 1.1);
+    M(@kit->Cylinder(), @kit->Glow(255, 120, 220), x, 22.0, z, 4.0, 1.4, 4.0);
+    M(@kit->Cylinder(), steel, x, 23.4, z, 2.4, 1.4, 2.4);
+    M(@kit->Cylinder(), steel, x, 24.8, z, 0.3, 9.0, 0.3);
+    M(@kit->Ball(), @kit->Glow(255, 60, 60), x, 34.0, z, 0.25, 0.25, 0.25);
+    each(s : 4) {
+      col := @kit->Glow(80 + s * 50, 255 - s * 50, 255);
+      M(@kit->Cube(), col, x - 9.0 - s->As(Float) * 2.0, 3.0 + s->As(Float), z + 2.0, 0.6, 3.0 + s->As(Float), 0.3);
+    };
+  }
+
+  method : SpaceNeedle(x : Float, z : Float) ~ Nil {
+    white := @kit->Paint(232, 232, 226);
+    M(@kit->Cone(), white, x, 0.0, z, 3.0, 14.0, 3.0);
+    M(@kit->Cylinder(), white, x, 13.0, z, 0.9, 7.0, 0.9);
+    M(@kit->Cylinder(), @kit->Gloss(220, 216, 200), x, 19.6, z, 5.2, 1.0, 5.2);
+    M(@kit->Ball(), @kit->Gloss(150, 190, 205), x, 21.0, z, 3.4, 1.2, 3.4);
+    M(@kit->Cylinder(), white, x, 22.0, z, 0.3, 7.0, 0.3);
+    M(@kit->Ball(), @kit->Glow(255, 90, 70), x, 29.2, z, 0.25, 0.25, 0.25);
+  }
+
+  # ---- the base and the barracks ----
+
+  method : BuildBase() ~ Nil {
+    cube := @kit->Cube();
+    M(cube, @kit->Paint(110, 112, 118), 0.0, 0.1, 0.0, 7.0, 0.1, 4.0);
+    white := @kit->Paint(240, 240, 240);
+    M(cube, white, -1.2, 0.22, 0.0, 0.25, 0.03, 1.6);
+    M(cube, white, 1.2, 0.22, 0.0, 0.25, 0.03, 1.6);
+    M(cube, white, 0.0, 0.22, 0.0, 1.2, 0.03, 0.25);
+    # the field hospital and the flag
+    M(cube, @kit->Paint(220, 224, 218), -11.0, 2.0, -2.0, 4.5, 2.0, 3.0);
+    M(cube, @kit->Paint(70, 90, 70), -11.0, 4.2, -2.0, 4.9, 0.25, 3.3);
+    M(cube, @kit->Paint(200, 40, 40), -11.0, 2.4, 1.05, 0.9, 0.2, 0.05);
+    M(cube, @kit->Paint(200, 40, 40), -11.0, 2.4, 1.05, 0.2, 0.9, 0.05);
+    M(@kit->Cylinder(), @kit->Paint(200, 200, 205), 6.5, 0.0, -2.0, 0.1, 8.0, 0.1);
+    @flag := M(cube, @kit->Paint(210, 40, 50), 7.6, 7.2, -2.0, 1.1, 0.55, 0.05);
+    M(cube, @kit->Paint(240, 240, 245), 7.6, 7.2, -1.96, 1.1, 0.16, 0.05);
+    # a landing light on each corner
+    each(k : 4) {
+      lx := -6.4;
+      lz := -3.4;
+      if(k % 2 = 1) {
+        lx := 6.4;
+      };
+      if(k > 1) {
+        lz := 3.4;
+      };
+      M(@kit->Ball(), @kit->Glow(90, 255, 140), lx, 0.35, lz, 0.2, 0.2, 0.2);
+    };
+  }
+
+  method : BuildBarracks() ~ Nil {
+    cube := @kit->Cube();
+    wall := @kit->Paint(150, 134, 100);
+    roof := @kit->Paint(92, 84, 70);
+    door := @kit->Paint(30, 24, 20);
+    fence := @kit->Paint(70, 70, 76);
+    each(i : 4) {
+      x := 58.0 + i->As(Float) * 58.0 + Mth->Rand(-6.0, 6.0);
+      @barracks_x[i] := x;
+      @barracks_hp[i] := 6 + @city / 2;
+      @barracks_open[i] := false;
+      @barracks_body[i] := M(cube, wall, x, 2.4, 0.0, 4.5, 2.4, 3.0);
+      @barracks_roof[i] := M(cube, roof, x, 5.0, 0.0, 5.0, 0.3, 3.4);
+      @barracks_door[i] := M(cube, door, x, 1.3, 3.02, 1.1, 1.3, 0.05);
+      M(cube, @kit->Paint(60, 70, 50), x - 5.5, 2.2, 3.0, 0.4, 2.2, 0.3);
+      # a fence on each side and a watch tower
+      each(f : 6) {
+        M(cube, fence, x - 8.0 + f->As(Float) * 3.2, 0.7, 4.4, 0.1, 0.7, 0.1);
+      };
+      M(cube, fence, x, 1.2, 4.4, 8.0, 0.05, 0.05);
+    };
+  }
+
+  # ---- play ----
+
+  # a shot or blast at a point: wear down a barracks it lands in. Returns the index of one
+  # that has just been opened, or -1.
+  method : public : Hit(x : Float, y : Float, power : Int) ~ Int {
+    each(i : 4) {
+      if(<>@barracks_open[i] & Mth->Abs(x - @barracks_x[i]) < 5.2 & y < 5.6) {
+        @barracks_hp[i] -= power;
+        if(@barracks_hp[i] <= 0) {
+          @barracks_open[i] := true;
+          @barracks_body[i]->GetTransform()->SetScale(4.5, 0.9, 3.0);
+          @barracks_body[i]->GetTransform()->SetPosition(@barracks_x[i], 0.9, 0.0);
+          @barracks_roof[i]->GetTransform()->SetPosition(@barracks_x[i] + 1.0, 1.9, 0.6);
+          @barracks_roof[i]->GetTransform()->SetRotation(0.0, 0.0, -0.45);
+          @barracks_door[i]->SetVisible(false);
+          return i;
+        };
+        return -2;
+      };
+    };
+    return -1;
+  }
+
+  # keep the sky around the camera and drift the clouds
+  method : public : Update(cam_x : Float, cam_y : Float, now : Float) ~ Nil {
+    each(b : 4) {
+      @bands[b]->GetTransform()->SetPosition(cam_x, cam_y + 64.0 - b->As(Float) * 44.0, -170.0);
+    };
+    @sun_disc->GetTransform()->SetPosition(cam_x * 0.97 + 40.0, cam_y + 38.0, -160.0);
+    each(c : 7) {
+      @cloud_x[c] += 0.4 * (c % 3 + 1)->As(Float) * 0.016;
+      if(@cloud_x[c] > cam_x + 170.0) {
+        @cloud_x[c] := cam_x - 170.0;
+      };
+      @clouds[c]->GetTransform()->SetPosition(@cloud_x[c], 24.0 + (c % 4)->As(Float) * 14.0, -120.0);
+    };
+    @flag_t := now;
+    @flag->GetTransform()->SetScale(1.1 + 0.08 * (now * 5.0)->Sin(), 0.55, 0.05);
+  }
+}

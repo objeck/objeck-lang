@@ -1,0 +1,236 @@
+#~
+# The toolbox: meshes made from code, flat paints, and helpers that add props to the scene.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class Mth {
+  function : Clamp(v : Float, lo : Float, hi : Float) ~ Float {
+    if(v < lo) {
+      return lo;
+    };
+    if(v > hi) {
+      return hi;
+    };
+    return v;
+  }
+
+  function : Abs(v : Float) ~ Float {
+    if(v < 0.0) {
+      return 0.0 - v;
+    };
+    return v;
+  }
+
+  function : Min(a : Float, b : Float) ~ Float {
+    if(a < b) {
+      return a;
+    };
+    return b;
+  }
+
+  function : Max(a : Float, b : Float) ~ Float {
+    if(a > b) {
+      return a;
+    };
+    return b;
+  }
+
+  function : Sign(v : Float) ~ Float {
+    if(v < 0.0) {
+      return -1.0;
+    };
+    return 1.0;
+  }
+
+  # a random number in lo..hi
+  function : Rand(lo : Float, hi : Float) ~ Float {
+    return lo + Float->Random() * (hi - lo);
+  }
+
+  function : Dist(ax : Float, ay : Float, bx : Float, by : Float) ~ Float {
+    dx := ax - bx;
+    dy := ay - by;
+    return (dx * dx + dy * dy)->Sqrt();
+  }
+
+  # move a value toward a target by at most step
+  function : Toward(v : Float, target : Float, step : Float) ~ Float {
+    if(v < target) {
+      v += step;
+      if(v > target) {
+        return target;
+      };
+    }
+    else {
+      v -= step;
+      if(v < target) {
+        return target;
+      };
+    };
+    return v;
+  }
+}
+
+class Shapes {
+  # a solid of revolution around Y from a profile of (radius, y, normal r, normal y) rows
+  function : Lathe(profile : Float[], segs : Int) ~ Mesh {
+    n := profile->Size() / 4;
+    cols := segs + 1;
+    verts := Float->New[n * cols * 8];
+    at := 0;
+    each(p : n) {
+      each(j : cols) {
+        a := 2.0 * Float->Pi() * j->As(Float) / segs->As(Float) + Float->Pi() / 4.0;
+        ca := a->Cos();
+        sa := a->Sin();
+        verts[at] := profile[p * 4] * ca;
+        verts[at + 1] := profile[p * 4 + 1];
+        verts[at + 2] := profile[p * 4] * sa;
+        verts[at + 3] := profile[p * 4 + 2] * ca;
+        verts[at + 4] := profile[p * 4 + 3];
+        verts[at + 5] := profile[p * 4 + 2] * sa;
+        verts[at + 6] := j->As(Float) / segs->As(Float);
+        verts[at + 7] := p->As(Float) / (n - 1)->As(Float);
+        at += 8;
+      };
+    };
+    rows := n - 1;
+    idx := Int->New[rows * segs * 6];
+    k := 0;
+    each(i : rows) {
+      each(j : segs) {
+        a := i * cols + j;
+        b := a + 1;
+        c := a + cols;
+        d := c + 1;
+        idx[k] := a;
+        idx[k + 1] := c;
+        idx[k + 2] := b;
+        idx[k + 3] := b;
+        idx[k + 4] := c;
+        idx[k + 5] := d;
+        k += 6;
+      };
+    };
+    return Mesh->New(verts, idx, Mesh->PositionNormalTexcoord());
+  }
+
+  # radius 1, from y = 0 up to a point at y = 1
+  function : Cone(segs : Int) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.9, 0.4,
+      0.0, 1.0, 0.45, 0.9];
+    return Lathe(p, segs);
+  }
+
+  # radius 1, y from 0 to 1, capped
+  function : Cylinder(segs : Int) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 1.0, 0.0,
+      1.0, 1.0, 1.0, 0.0,
+      1.0, 1.0, 0.0, 1.0,
+      0.0, 1.0, 0.0, 1.0];
+    return Lathe(p, segs);
+  }
+}
+
+# the scene, the meshes everything is made from, and a way to mix paints
+class Kit {
+  @window : GLWindow;
+  @scene : Scene;
+  @cube : Mesh;
+  @ball : Mesh;
+  @cone : Mesh;
+  @pyramid : Mesh;
+  @cylinder : Mesh;
+
+  New(window : GLWindow, scene : Scene) {
+    @window := window;
+    @scene := scene;
+    @cube := window->Own(Mesh->Cube())->As(Mesh);
+    @ball := window->Own(Mesh->Sphere(20, 12))->As(Mesh);
+    @cone := window->Own(Shapes->Cone(20))->As(Mesh);
+    @pyramid := window->Own(Shapes->Cone(4))->As(Mesh);
+    @cylinder := window->Own(Shapes->Cylinder(20))->As(Mesh);
+  }
+
+  method : public : Window() ~ GLWindow {
+    return @window;
+  }
+
+  method : public : Scene() ~ Scene {
+    return @scene;
+  }
+
+  method : public : Cube() ~ Mesh {
+    return @cube;
+  }
+
+  method : public : Ball() ~ Mesh {
+    return @ball;
+  }
+
+  method : public : Cone() ~ Mesh {
+    return @cone;
+  }
+
+  method : public : Pyramid() ~ Mesh {
+    return @pyramid;
+  }
+
+  method : public : Cylinder() ~ Mesh {
+    return @cylinder;
+  }
+
+  # a flat, lit colour
+  method : public : Paint(r : Int, g : Int, b : Int) ~ Material {
+    tex := @window->Own(Texture2D->Solid(0xFF000000 or (r << 16) or (g << 8) or b))->As(Texture2D);
+    return Material->New(tex);
+  }
+
+  # a shiny colour
+  method : public : Gloss(r : Int, g : Int, b : Int) ~ Material {
+    m := Paint(r, g, b);
+    m->SetSpecular(70.0, 0.9);
+    return m;
+  }
+
+  # a colour that gives off its own light, unaffected by the sun
+  method : public : Glow(r : Int, g : Int, b : Int) ~ Material {
+    m := Paint(0, 0, 0);
+    m->SetEmissive(r->As(Float) / 255.0, g->As(Float) / 255.0, b->As(Float) / 255.0);
+    return m;
+  }
+
+  method : public : Add(mesh : Mesh, mat : Material) ~ Prop {
+    return @scene->AddProp(Prop->New(mesh, mat));
+  }
+
+  # a prop at a place with a size (a cube takes half-extents)
+  method : public : Put(mesh : Mesh, mat : Material, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := Add(mesh, mat);
+    p->GetTransform()->SetPosition(x, y, z);
+    p->GetTransform()->SetScale(sx, sy, sz);
+    return p;
+  }
+
+  # a part of a thing: placed relative to its parent
+  method : public : Kid(mesh : Mesh, mat : Material, parent : Transform, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := Put(mesh, mat, x, y, z, sx, sy, sz);
+    p->GetTransform()->SetParent(parent);
+    return p;
+  }
+
+  # an empty node to hang parts on
+  method : public : Node(mat : Material) ~ Prop {
+    p := Put(@cube, mat, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+    p->SetVisible(false);
+    return p;
+  }
+}
