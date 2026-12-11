@@ -28,12 +28,17 @@
 	],
 	"main": "./client/out/extension",
 	"contributes": {
-		"taskDefinitions": [{
-			"type": "objeck",
-			"properties": {
-				"step": { "type": "string", "description": "build or run, for the Run code lens" }
+		"taskDefinitions": [
+			{
+				"type": "objeck",
+				"properties": {
+					"step": {
+						"type": "string",
+						"description": "build or run, for the Run code lens"
+					}
+				}
 			}
-		}],
+		],
 		"configuration": {
 			"type": "object",
 			"title": "LSP configuration",
@@ -50,7 +55,13 @@
 				},
 				"objeck.inlineCompletion.provider": {
 					"type": "string",
-					"enum": ["none", "ollama", "anthropic", "openai", "gemini"],
+					"enum": [
+						"none",
+						"ollama",
+						"anthropic",
+						"openai",
+						"gemini"
+					],
 					"default": "none",
 					"markdownDescription": "Ghost-text code suggestions from a language model. **Off by default: with `none` no code is sent anywhere.** `ollama` asks a local Ollama server (see `#objeck.inlineCompletion.ollamaHost#`). `anthropic`, `openai` and `gemini` send the text around the cursor to that company's API and need a key already configured the way the Objeck library reads it (`ANTHROPIC_API_KEY` or `anthropic_api_key.dat`, `openai_api_key.dat`, the Gemini key file); the key is refused while `OBJECK_TLS_INSECURE_SKIP_VERIFY` is set. Takes effect without a restart."
 				},
@@ -73,77 +84,99 @@
 				}
 			}
 		},
-		"languages": [{
-            "id": "objeck",
-            "aliases": ["Objeck", "objeck"],
-            "extensions": [".obs"],
-            "configuration": "./language-configuration.json"
-        }],
-        "grammars": [{
-            "language": "objeck",
-            "scopeName": "source.objeck",
-            "path": "./syntaxes/objeck.tmLanguage.json"
-        }],
-		"breakpoints": [
-			{ "language": "objeck" }
+		"languages": [
+			{
+				"id": "objeck",
+				"aliases": [
+					"Objeck",
+					"objeck"
+				],
+				"extensions": [
+					".obs"
+				],
+				"configuration": "./language-configuration.json"
+			}
 		],
-		"debuggers": [{
-			"type": "objeck",
-			"label": "Objeck Debug",
-			"languages": ["objeck"],
-			"configurationAttributes": {
-				"launch": {
-					"required": ["program"],
-					"properties": {
-						"program": {
-							"type": "string",
-							"description": "Path to the compiled Objeck binary (.obe file)"
-						},
-						"sourceDir": {
-							"type": "string",
-							"description": "Path to the source files directory",
-							"default": "${workspaceFolder}"
-						},
-						"args": {
-							"type": "string",
-							"description": "Program arguments",
-							"default": ""
+		"grammars": [
+			{
+				"language": "objeck",
+				"scopeName": "source.objeck",
+				"path": "./syntaxes/objeck.tmLanguage.json"
+			}
+		],
+		"breakpoints": [
+			{
+				"language": "objeck"
+			}
+		],
+		"debuggers": [
+			{
+				"type": "objeck",
+				"label": "Objeck Debug",
+				"languages": [
+					"objeck"
+				],
+				"configurationAttributes": {
+					"launch": {
+						"required": [
+							"program"
+						],
+						"properties": {
+							"program": {
+								"type": "string",
+								"description": "Path to the compiled Objeck binary (.obe file)"
+							},
+							"sourceDir": {
+								"type": "string",
+								"description": "Path to the source files directory",
+								"default": "${workspaceFolder}"
+							},
+							"args": {
+								"type": "string",
+								"description": "Program arguments",
+								"default": ""
+							}
 						}
 					}
-				}
-			},
-			"initialConfigurations": [{
-				"type": "objeck",
-				"request": "launch",
-				"name": "Debug Objeck Program",
-				"program": "${workspaceFolder}/${fileBasenameNoExtension}.obe",
-				"sourceDir": "${workspaceFolder}"
-			}],
-			"configurationSnippets": [{
-				"label": "Objeck: Launch",
-				"description": "Launch and debug an Objeck program",
-				"body": {
-					"type": "objeck",
-					"request": "launch",
-					"name": "Debug ${1:program}",
-					"program": "^\"\\${workspaceFolder}/${2:app}.obe\"",
-					"sourceDir": "^\"\\${workspaceFolder}\""
-				}
-			}]
-		}]
+				},
+				"initialConfigurations": [
+					{
+						"type": "objeck",
+						"request": "launch",
+						"name": "Debug Objeck Program",
+						"program": "${workspaceFolder}/${fileBasenameNoExtension}.obe",
+						"sourceDir": "${workspaceFolder}"
+					}
+				],
+				"configurationSnippets": [
+					{
+						"label": "Objeck: Launch",
+						"description": "Launch and debug an Objeck program",
+						"body": {
+							"type": "objeck",
+							"request": "launch",
+							"name": "Debug ${1:program}",
+							"program": "^\"\\${workspaceFolder}/${2:app}.obe\"",
+							"sourceDir": "^\"\\${workspaceFolder}\""
+						}
+					}
+				]
+			}
+		]
 	},
 	"scripts": {
 		"vscode:prepublish": "npm run compile",
 		"compile": "tsc -b",
 		"watch": "tsc -b -w",
 		"postinstall": "cd client && npm install && cd ..",
-		"lint": "eslint client/src --ext .ts"
+		"lint": "eslint client/src"
 	},
 	"devDependencies": {
+		"@eslint/js": "^10.0.0",
 		"@types/node": "^20.0.0",
-		"@typescript-eslint/eslint-plugin": "^7.0.0",
-		"@typescript-eslint/parser": "^7.0.0",
-		"eslint": "^8.56.0",
+		"@typescript-eslint/eslint-plugin": "^8.74.0",
+		"@typescript-eslint/parser": "^8.74.0",
+		"eslint": "^10.16.0",
 		"typescript": "^5.4.0"
 	},
 	"overrides": {
