@@ -1,0 +1,136 @@
+#~
+# Choplifter GL: rescue the hostages in six US cities. A side-scrolling helicopter game in
+# OpenGL, made entirely from code.
+#
+# run: play.cmd (Windows) or ./play.sh
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class Choplifter {
+  @window : GLWindow;
+  @scene : Scene;
+  @rig : LightRig;
+  @sun : Light;
+  @camera : Camera;
+  @kit : Kit;
+  @world : World;
+  @chop : Chopper;
+  @overlay : Overlay;
+  @big : Overlay;
+  @cam_x : Float;
+  @cam_y : Float;
+  @now : Float;
+  @seen_generation : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    game := Choplifter->New();
+    game->Run();
+  }
+
+  New() {
+  }
+
+  method : OpenFont(size : Int) ~ Overlay {
+    overlay := @window->Own(Overlay->WithDefaultFont(@window, size))->As(Overlay);
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(<>overlay->HasFont() & lib <> Nil & lib->Size() > 0) {
+      font := Font->New("{$lib}/sdl/fonts/lato.ttf", size);
+      if(font <> Nil & <>font->IsNull()) {
+        overlay->SetFont(font);
+        overlay->OwnFont(font);
+      };
+    };
+    return overlay;
+  }
+
+  method : Build() ~ Bool {
+    shader := Shader->LitTextured();
+    if(<>shader->IsOk()) {
+      shader->GetLog()->ErrorLine();
+      return false;
+    };
+    @window->Own(shader);
+    @rig := LightRig->New();
+    @sun := Light->Directional(Vector3->New(-0.5, 0.9, 0.7));
+    @rig->Add(@sun);
+    @rig->SetSpecular(40.0, 0.5);
+    @scene := Scene->New(Mesh->Cube(), shader);
+    @scene->SetLightRig(@rig);
+    @kit := Kit->New(@window, @scene);
+    @world := World->New(@kit, @rig, @sun);
+    @world->Build(0);
+    @chop := Chopper->New(@kit);
+    @camera := Camera->New(Vector3->New(0.0, 8.0, 28.0));
+    @camera->SetPerspective(Float->Pi() / 4.0, @window->GetAspect(), 0.5, 400.0);
+    @overlay := OpenFont(22);
+    @big := OpenFont(64);
+    return true;
+  }
+
+  method : public : Run() ~ Nil {
+    @window := GLWindow->New("Choplifter GL", 1120, 630, 4, true);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+    leaving {
+      @window->Free();
+    };
+    if(<>Build()) {
+      return;
+    };
+    @cam_y := 8.0;
+    @window->SetQuitOnEscape(true);
+    while(<>@window->PollEvents()) {
+      @window->BeginFrame();
+      dt := @window->GetDelta();
+      if(dt > 0.05) {
+        dt := 0.05;
+      };
+      @now += dt;
+      Step(dt);
+      Draw();
+      @window->EndFrame();
+    };
+  }
+
+  method : Axis(neg : Int, neg2 : Int, pos : Int, pos2 : Int) ~ Float {
+    v := 0.0;
+    if(@window->KeyHeld(neg) | @window->KeyHeld(neg2)) {
+      v -= 1.0;
+    };
+    if(@window->KeyHeld(pos) | @window->KeyHeld(pos2)) {
+      v += 1.0;
+    };
+    return v;
+  }
+
+  method : Step(dt : Float) ~ Nil {
+    ax := Axis(Scancode->SDL_SCANCODE_LEFT, Scancode->SDL_SCANCODE_A, Scancode->SDL_SCANCODE_RIGHT, Scancode->SDL_SCANCODE_D);
+    ay := Axis(Scancode->SDL_SCANCODE_DOWN, Scancode->SDL_SCANCODE_S, Scancode->SDL_SCANCODE_UP, Scancode->SDL_SCANCODE_W);
+    front := @window->WasPressed(Scancode->SDL_SCANCODE_F);
+    @chop->Fly(dt, ax, ay, front);
+    @chop->Pose(dt);
+    @world->Update(@cam_x, @cam_y, @now);
+  }
+
+  method : Draw() ~ Nil {
+    # follow the helicopter, leading a little the way it faces
+    goal_x := @chop->X() + @chop->Vx() * 0.5 + @chop->Face()->As(Float) * 4.0;
+    goal_y := Mth->Clamp(@chop->Y() * 0.45 + 7.0, 8.0, 13.0);
+    k := Mth->Min(1.0, 4.0 * @window->GetDelta());
+    @cam_x := @cam_x + (goal_x - @cam_x) * k;
+    @cam_y := @cam_y + (goal_y - @cam_y) * k;
+    eye := Vector3->New(@cam_x, @cam_y + 1.0, 30.0);
+    @camera->PlaceLookingAt(eye, Vector3->New(@cam_x, @cam_y - 1.0, 0.0));
+    if(@seen_generation <> @window->GetDrawableGeneration()) {
+      @seen_generation := @window->GetDrawableGeneration();
+      @camera->SetAspect(@window->GetAspect());
+    };
+    @rig->SetViewPosition(eye);
+    @scene->SetEye(eye);
+    @scene->Draw(@camera->GetViewProjection());
+  }
+}
