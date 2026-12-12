@@ -77,13 +77,13 @@ Mexico City, leaves in New York).
 
 ## The music
 
-Three loops made from code: hardcore hip hop, lofi and speed metal. Each stop picks one in turn; press
-**N** (or **X** on a controller) to cycle hip hop, lofi, speed metal, off and back to automatic.
+Three loops made from code: half-time trap, sidechained lofi and down-tuned modern metal. Each stop picks one in turn; press
+**N** (or **X** on a controller) to cycle trap, lofi, metal, off and back to automatic.
 
 ## The neighbours
 
 Every city has one local who steps outside to complain as you fly past, starting with the
-President on the White House lawn. Further out are data centers, with blinking racks, roof
+President on the White House lawn. Each is dressed for the part. Further out are data centers, with blinking racks, roof
 fans, a steaming cooling tower and a sysadmin, facilities manager or AI who also objects.
 The street gets longer at every stop, and the later ones have two or three data centers.
 Nothing can hurt any of them. They talk like the grown-ups in an old cartoon, in muted-trombone
@@ -114,8 +114,9 @@ See [DESIGN.md](DESIGN.md). In short:
 | `city.obs`, `world.obs` | the city colours, sky, ground, skyline, landmarks, base, barracks |
 | `life.obs` | the background animation: crowd, traffic, birds, blimp, weather |
 | `music.obs` | the three music loops |
-| `locals.obs` | the neighbour in each city, their house and their complaints |
+| `locals.obs` | the neighbour in each city and the data center staff: their clothes, houses and complaints |
 | `chopper.obs` | the helicopter's model and flight |
 | `actors.obs` | hostages, tanks, jets, drones and every round, in fixed pools |
+| `collide.obs` | swept hit tests, so nothing fast passes through anything |
 | `fx.obs` | fire, sparks and smoke particles |
 | `sound.obs` | synthesized effects and the rotor thump |

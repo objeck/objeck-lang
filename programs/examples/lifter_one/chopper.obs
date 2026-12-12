@@ -18,6 +18,7 @@ class Chopper {
 
   @x : Float;
   @y : Float;
+  @prev_x : Float;
   @prev_y : Float;
   @vx : Float;
   @vy : Float;
@@ -91,6 +92,7 @@ class Chopper {
   method : public : Reset(x : Float) ~ Nil {
     @x := x;
     @y := Ground();
+    @prev_x := @x;
     @prev_y := @y;
     @vx := 0.0;
     @vy := 0.0;
@@ -245,6 +247,7 @@ class Chopper {
       @flash -= dt;
     };
     result := 0;
+    @prev_x := @x;
     @prev_y := @y;
     if(@alive) {
       if(@fuel <= 0.0) {
@@ -328,37 +331,144 @@ class Chopper {
     return result;
   }
 
-  # Something solid stands on the flight line: centred on cx, half as wide as half,
-  # its roof at top. The helicopter bounces off it, and a hard knock dents the hull.
-  # Returns how fast it struck. The rotor and tail are left out, to be forgiving.
-  method : public : Block(cx : Float, half : Float, top : Float) ~ Float {
-    reach := half + 1.6;
+  # The helicopter's outline: three boxes measured off the model, relative to its centre.
+  # 0 the cabin and skids, 1 the tail boom and fin, 2 the rotor. Mirrored by the way it
+  # faces; head-on the tail points away from us.
+  method : Part(k : Int) ~ Float[] {
+    if(k = 0) {
+      if(@face = 0) {
+        return [-0.9, -0.97, 0.9, 1.2];
+      };
+      if(@face < 0) {
+        return [-1.8, -0.97, 1.55, 1.2];
+      };
+      return [-1.55, -0.97, 1.8, 1.2];
+    };
+    if(k = 1) {
+      if(@face = 0) {
+        return [-0.2, 0.1, 0.2, 1.25];
+      };
+      if(@face < 0) {
+        return [1.4, 0.1, 3.9, 1.3];
+      };
+      return [-3.9, 0.1, -1.4, 1.3];
+    };
+    return [-3.2, 1.18, 3.2, 1.26];
+  }
+
+  # What enemy fire can actually strike, part by part as drawn: 0 the skids, 1 the tail
+  # boom, 2 the fin. The cabin is the ellipse in SweepHit. The rotor is left out, since a
+  # round through the disc nearly always passes between the blades.
+  method : Slim(k : Int) ~ Float[] {
+    side := 1.0;
+    if(@face < 0) {
+      side := -1.0;
+    };
+    if(k = 0) {
+      return [-1.5, -0.97, 1.5, -0.83];
+    };
+    if(@face = 0) {
+      return [-0.15, 0.1, 0.15, 1.25];
+    };
+    if(k = 1) {
+      return Mirror(-3.9, 0.11, -1.4, 0.45, side);
+    };
+    return Mirror(-3.87, 0.15, -3.63, 1.25, side);
+  }
+
+  method : Mirror(left : Float, bottom : Float, right : Float, top : Float, side : Float) ~ Float[] {
+    if(side < 0.0) {
+      return [0.0 - right, bottom, 0.0 - left, top];
+    };
+    return [left, bottom, right, top];
+  }
+
+  method : CabinWidth() ~ Float {
+    if(@face = 0) {
+      return 0.9;
+    };
+    return 1.55;
+  }
+
+  # Sweep something (half as wide as hr, half as tall as vr) against the helicopter: it
+  # moved from (x0, y0) to (x1, y1) in the helicopter's frame of reference. The lean is
+  # taken into account, so a nose-down helicopter is hit where it is drawn.
+  method : public : SweepHit(x0 : Float, y0 : Float, x1 : Float, y1 : Float, hr : Float, vr : Float) ~ Float {
+    c := @lean->Cos();
+    s := @lean->Sin();
+    ax := (x0 - @x) * c - (y0 - @y) * s;
+    ay := (x0 - @x) * s + (y0 - @y) * c;
+    bx := (x1 - @x) * c - (y1 - @y) * s;
+    by := (x1 - @x) * s + (y1 - @y) * c;
+    best := Collide->SweepEllipse(ax, ay, bx, by, 0.0, 0.0, CabinWidth() + hr, 0.9 + vr);
+    each(k : 3) {
+      p := Slim(k);
+      best := Collide->First(best, Collide->SweepBox(ax, ay, bx, by, p[0] - hr, p[1] - vr, p[2] + hr, p[3] + vr));
+    };
+    return best;
+  }
+
+  # how far a point is from the helicopter's skin
+  method : public : Distance(x : Float, y : Float) ~ Float {
+    w := CabinWidth();
+    best := Collide->BoxDistance(x - @x, y - @y, 0.0 - w, -0.9, w, 0.9);
+    each(k : 3) {
+      p := Slim(k);
+      best := Collide->First(best, Collide->BoxDistance(x - @x, y - @y, p[0], p[1], p[2], p[3]));
+    };
+    return best;
+  }
+
+  # how the helicopter moved this frame
+  method : public : StepX() ~ Float {
+    return @x - @prev_x;
+  }
+
+  method : public : StepY() ~ Float {
+    return @y - @prev_y;
+  }
+
+  # Something solid stands on the flight line: centred on cx, half as wide as half, from
+  # bottom up to top. Whatever part of the helicopter runs into it, rotor and tail
+  # included, stops there. Returns how fast it struck.
+  method : public : Block(cx : Float, half : Float, bottom : Float, top : Float) ~ Float {
     impact := 0.0;
-    if(@alive & Mth->Abs(@x - cx) < reach & @y - 1.0 < top) {
-      if(@prev_y - 1.0 >= top - 0.05) {
-        @y := top + 1.0;
-        if(@vy < 0.0) {
-          impact := 0.0 - @vy;
-          @vy := 0.0;
-          if(impact > 2.5) {
-            @vy := impact * 0.35;
+    if(<>@alive) {
+      return impact;
+    };
+    each(k : 3) {
+      p := Part(k);
+      if(@x + p[2] > cx - half & @x + p[0] < cx + half & @y + p[1] < top & @y + p[3] > bottom) {
+        over := Mth->Abs(@x - cx) < half + 1.55;
+        if(over & @prev_y + p[1] >= top - 0.05) {
+          # set down on the roof
+          @y := top - p[1];
+          if(@vy < 0.0) {
+            impact := Mth->Max(impact, 0.0 - @vy);
+            if(0.0 - @vy > 2.5) {
+              @vy := 0.0 - @vy * 0.35;
+            }
+            else {
+              @vy := 0.0;
+            };
           };
-        };
-      }
-      else {
-        impact := Mth->Abs(@vx);
-        if(@x < cx) {
-          @x := cx - reach;
-          @vx := 0.0 - impact * 0.45;
         }
         else {
-          @x := cx + reach;
-          @vx := impact * 0.45;
+          hit := Mth->Abs(@vx);
+          impact := Mth->Max(impact, hit);
+          if(@x < cx) {
+            @x := cx - half - p[2];
+            @vx := 0.0 - hit * 0.45;
+          }
+          else {
+            @x := cx + half - p[0];
+            @vx := hit * 0.45;
+          };
         };
       };
-      if(impact > 7.0) {
-        Damage((impact - 6.0) * 2.0);
-      };
+    };
+    if(impact > 7.0) {
+      Damage((impact - 6.0) * 2.0);
     };
     return impact;
   }

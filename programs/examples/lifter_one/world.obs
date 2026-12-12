@@ -211,11 +211,11 @@ class World {
     M(cube, far, 170.0, -2.2, -86.0, 460.0, 2.0, 70.0);
     # a road and its dashes along the front
     road := @kit->Paint(@look[9] / 2 + 8, @look[10] / 2 + 8, @look[11] / 2 + 8);
-    M(cube, road, 170.0, 0.01, 8.0, 300.0, 0.02, 4.0);
+    M(cube, road, 170.0, 0.01, 6.6, 300.0, 0.02, 1.8);
     line := @kit->Paint(220, 200, 90);
     dashes := ((Right() + 40.0) / 8.0)->As(Int);
     each(i : dashes) {
-      M(cube, line, -30.0 + i->As(Float) * 8.0, 0.04, 8.0, 1.6, 0.02, 0.15);
+      M(cube, line, -30.0 + i->As(Float) * 8.0, 0.04, 6.6, 1.6, 0.02, 0.1);
     };
   }
 
@@ -241,9 +241,9 @@ class World {
       if(@city = 3) {
         h := Mth->Rand(3.0, 12.0);
       };
-      M(cube, near_wall, x, h / 2.0, -22.0, w, h / 2.0, 4.0);
+      M(cube, near_wall, x, h / 2.0, -27.0, w, h / 2.0, 4.0);
       # a rooftop box
-      M(cube, near_wall, x + w * 0.3, h + 0.5, -22.0, w * 0.4, 0.5, 2.0);
+      M(cube, near_wall, x + w * 0.3, h + 0.5, -27.0, w * 0.4, 0.5, 2.0);
       x += w * 2.0 + Mth->Rand(0.0, 3.0);
     };
     if(@city = 3) {
@@ -543,12 +543,12 @@ class World {
   method : Bean(x : Float, z : Float) ~ Nil {
     chrome := @kit->Gloss(205, 210, 220);
     chrome->SetSpecular(160.0, 1.3);
-    M(@kit->Ball(), chrome, x, 2.9, z + 6.0, 6.0, 3.0, 3.6);
+    M(@kit->Ball(), chrome, x, 2.9, z + 1.5, 6.0, 3.0, 3.6);
     leaf := @kit->Paint(60, 100, 56);
     each(t : 6) {
       tx := x - 12.0 + t->As(Float) * 5.0;
-      M(@kit->Cylinder(), @kit->Paint(80, 60, 44), tx, 0.0, z + 6.0, 0.3, 2.0, 0.3);
-      M(@kit->Ball(), leaf, tx, 3.2, z + 6.0, 1.5, 1.5, 1.5);
+      M(@kit->Cylinder(), @kit->Paint(80, 60, 44), tx, 0.0, z + 4.5, 0.3, 2.0, 0.3);
+      M(@kit->Ball(), leaf, tx, 3.2, z + 4.5, 1.5, 1.5, 1.5);
     };
     # the tall block behind it
     M(@kit->Cube(), @kit->Paint(70, 78, 92), x, 9.0, z - 3.0, 4.0, 9.0, 3.0);
@@ -558,7 +558,7 @@ class World {
     red := @kit->Paint(190, 52, 36);
     red->SetSpecular(30.0, 0.4);
     cube := @kit->Cube();
-    span := 26.0;
+    span := 22.0;
     M(cube, red, x - span, 13.0, z, 0.9, 13.0, 1.1);
     M(cube, red, x + span, 13.0, z, 0.9, 13.0, 1.1);
     M(cube, red, x - span, 20.0, z, 1.0, 0.5, 1.4);
@@ -566,7 +566,7 @@ class World {
     M(cube, red, x - span, 11.0, z, 1.0, 0.5, 1.4);
     M(cube, red, x + span, 11.0, z, 1.0, 0.5, 1.4);
     # the deck, and a main cable sagging between the towers
-    M(cube, @kit->Paint(150, 40, 30), x, 5.0, z, span + 12.0, 0.45, 1.6);
+    M(cube, @kit->Paint(150, 40, 30), x, 5.0, z, span + 8.0, 0.45, 1.6);
     each(c : 16) {
       u := (c->As(Float) + 0.5) / 16.0;
       cx := x - span + 2.0 * span * u;
@@ -576,7 +576,7 @@ class World {
       M(cube, red, cx, (cy + 5.0) / 2.0, z, 0.06, (cy - 5.0) / 2.0, 0.06);
     };
     # a bay below the deck
-    M(cube, @kit->Paint(60, 90, 120), x, 0.02, z + 5.0, span + 14.0, 0.03, 6.0);
+    M(cube, @kit->Paint(60, 90, 120), x, 0.02, z + 5.0, span + 8.9, 0.03, 6.0);
   }
 
   method : Pyramid(x : Float, z : Float) ~ Nil {
@@ -629,13 +629,13 @@ class World {
       M(cube, post, Safe(), 0.12, pz, 0.15, 0.12, 0.8);
     };
     # the field hospital and the flag
-    M(cube, @kit->Paint(220, 224, 218), -11.0, 2.0, -2.0, 4.5, 2.0, 3.0);
-    M(cube, @kit->Paint(70, 90, 70), -11.0, 4.2, -2.0, 4.9, 0.25, 3.3);
-    M(cube, @kit->Paint(200, 40, 40), -11.0, 2.4, 1.05, 0.9, 0.2, 0.05);
-    M(cube, @kit->Paint(200, 40, 40), -11.0, 2.4, 1.05, 0.2, 0.9, 0.05);
-    M(@kit->Cylinder(), @kit->Paint(200, 200, 205), 6.5, 0.0, -2.0, 0.1, 8.0, 0.1);
-    @flag := M(cube, @kit->Paint(210, 40, 50), 7.6, 7.2, -2.0, 1.1, 0.55, 0.05);
-    M(cube, @kit->Paint(240, 240, 245), 7.6, 7.2, -1.96, 1.1, 0.16, 0.05);
+    M(cube, @kit->Paint(220, 224, 218), -14.0, 2.0, -2.0, 4.5, 2.0, 3.0);
+    M(cube, @kit->Paint(70, 90, 70), -14.0, 4.2, -2.0, 4.9, 0.25, 3.3);
+    M(cube, @kit->Paint(200, 40, 40), -14.0, 2.4, 1.05, 0.9, 0.2, 0.05);
+    M(cube, @kit->Paint(200, 40, 40), -14.0, 2.4, 1.05, 0.2, 0.9, 0.05);
+    M(@kit->Cylinder(), @kit->Paint(200, 200, 205), 6.5, 0.0, -4.8, 0.1, 8.0, 0.1);
+    @flag := M(cube, @kit->Paint(210, 40, 50), 7.6, 7.2, -4.8, 1.1, 0.55, 0.05);
+    M(cube, @kit->Paint(240, 240, 245), 7.6, 7.2, -4.76, 1.1, 0.16, 0.05);
     # a landing light on each corner
     each(k : 4) {
       lx := -6.4;
@@ -667,7 +667,7 @@ class World {
       # the second half of a roof that breaks, hidden until it does
       @barracks_half[i] := M(cube, roof, x, 5.0, 0.0, 2.5, 0.3, 3.4);
       @barracks_half[i]->SetVisible(false);
-      M(cube, @kit->Paint(60, 70, 50), x - 5.5, 2.2, 3.0, 0.4, 2.2, 0.3);
+      M(cube, @kit->Paint(60, 70, 50), x - 5.5, 2.2, -4.6, 0.4, 2.2, 0.3);
       # a fence on each side and a watch tower
       each(f : 6) {
         M(cube, fence, x - 8.0 + f->As(Float) * 3.2, 0.7, 4.4, 0.1, 0.7, 0.1);
@@ -678,29 +678,76 @@ class World {
 
   # ---- play ----
 
-  # a shot or blast at a point: wear down a barracks it lands in. Returns the index of one
-  # that has just been opened, or -1.
-  method : public : Hit(x : Float, y : Float, power : Int) ~ Int {
+  function : Hospital() ~ Float {
+    return -14.0;
+  }
+
+  # the solid boxes of a barracks: walls and roof while it stands, a low ruin after
+  method : public : BarracksSweep(i : Int, x0 : Float, y0 : Float, x1 : Float, y1 : Float, r : Float) ~ Float {
+    x := @barracks_x[i];
+    if(@barracks_open[i]) {
+      return Collide->SweepBox(x0, y0, x1, y1, x - 4.5 - r, 0.0, x + 4.5 + r, 1.8 + r);
+    };
+    walls := Collide->SweepBox(x0, y0, x1, y1, x - 4.5 - r, 0.0, x + 4.5 + r, 4.7 + r);
+    roof := Collide->SweepBox(x0, y0, x1, y1, x - 5.0 - r, 4.7 - r, x + 5.0 + r, 5.3 + r);
+    return Collide->First(walls, roof);
+  }
+
+  function : HospitalSweep(x0 : Float, y0 : Float, x1 : Float, y1 : Float, r : Float) ~ Float {
+    x := Hospital();
+    walls := Collide->SweepBox(x0, y0, x1, y1, x - 4.5 - r, 0.0, x + 4.5 + r, 3.95 + r);
+    roof := Collide->SweepBox(x0, y0, x1, y1, x - 4.9 - r, 3.95 - r, x + 4.9 + r, 4.45 + r);
+    return Collide->First(walls, roof);
+  }
+
+  method : public : BarracksDistance(i : Int, x : Float, y : Float) ~ Float {
+    bx := @barracks_x[i];
+    top := 5.3;
+    if(@barracks_open[i]) {
+      top := 1.8;
+    };
+    return Collide->BoxDistance(x, y, bx - 4.7, 0.0, bx + 4.7, top);
+  }
+
+  # the roof of whatever stands at x, for things that must fly over it
+  method : public : RoofAt(x : Float, half : Float) ~ Float {
+    top := 0.0;
+    if(Mth->Abs(x - Hospital()) < 4.9 + half) {
+      top := 4.45;
+    };
     each(i : 4) {
-      if(<>@barracks_open[i] & Mth->Abs(x - @barracks_x[i]) < 5.2 & y < 5.6) {
-        @barracks_hp[i] -= power;
-        if(@barracks_hp[i] <= 0) {
-          @barracks_open[i] := true;
-          @barracks_body[i]->GetTransform()->SetScale(4.5, 0.9, 3.0);
-          @barracks_body[i]->GetTransform()->SetPosition(@barracks_x[i], 0.9, 0.0);
-          @fall_kind[i] := (Float->Random() * 2.999)->As(Int);
-          @fall_side[i] := 1.0;
-          if(Float->Random() < 0.5) {
-            @fall_side[i] := -1.0;
-          };
-          @fall_at[i] := @flag_t;
-          @barracks_door[i]->SetVisible(false);
-          return i;
+      if(Mth->Abs(x - @barracks_x[i]) < 5.0 + half) {
+        if(@barracks_open[i]) {
+          top := Mth->Max(top, 1.8);
+        }
+        else {
+          top := 5.3;
         };
-        return -2;
       };
     };
-    return -1;
+    return top;
+  }
+
+  # wear a standing barracks down. True when this is what opens it.
+  method : public : Wear(i : Int, power : Int) ~ Bool {
+    if(@barracks_open[i]) {
+      return false;
+    };
+    @barracks_hp[i] -= power;
+    if(@barracks_hp[i] > 0) {
+      return false;
+    };
+    @barracks_open[i] := true;
+    @barracks_body[i]->GetTransform()->SetScale(4.5, 0.9, 3.0);
+    @barracks_body[i]->GetTransform()->SetPosition(@barracks_x[i], 0.9, 0.0);
+    @fall_kind[i] := (Float->Random() * 2.999)->As(Int);
+    @fall_side[i] := 1.0;
+    if(Float->Random() < 0.5) {
+      @fall_side[i] := -1.0;
+    };
+    @fall_at[i] := @flag_t;
+    @barracks_door[i]->SetVisible(false);
+    return true;
   }
 
   # 0 the roof slides off one side, 1 it breaks in the middle and caves in,
@@ -729,7 +776,7 @@ class World {
 
       label 2: {
         arc := (p * Float->Pi())->Sin();
-        roof->SetPosition(x + side * 8.5 * p, 5.0 + 5.0 * arc - 4.6 * q, -1.0 * p);
+        roof->SetPosition(x + side * 4.0 * p, 5.0 + 5.0 * arc - 4.6 * q, -6.0 * p);
         roof->SetRotation(0.0, 0.0, 0.0 - side * Float->Pi() * p);
       }
     };

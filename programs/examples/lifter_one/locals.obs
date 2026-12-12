@@ -8,6 +8,85 @@ use Game.SDL2;
 use Game.OpenGL;
 use Collection;
 
+# Someone's clothes and body: props that move together. Each is pinned to the torso, a leg,
+# an arm, a sleeve or the raised hand.
+class Outfit {
+  @part : Vector<Prop>;
+  @pin : Vector<IntRef>;
+  @dx : Vector<FloatRef>;
+  @dy : Vector<FloatRef>;
+  @dz : Vector<FloatRef>;
+  @tilt : Vector<FloatRef>;
+
+  New() {
+    @part := Vector->New()<Prop>;
+    @pin := Vector->New()<IntRef>;
+    @dx := Vector->New()<FloatRef>;
+    @dy := Vector->New()<FloatRef>;
+    @dz := Vector->New()<FloatRef>;
+    @tilt := Vector->New()<FloatRef>;
+  }
+
+  method : public : Add(p : Prop, pin : Int, x : Float, y : Float, z : Float, tilt : Float) ~ Nil {
+    @part->AddBack(p);
+    @pin->AddBack(IntRef->New(pin));
+    @dx->AddBack(FloatRef->New(x));
+    @dy->AddBack(FloatRef->New(y));
+    @dz->AddBack(FloatRef->New(z));
+    @tilt->AddBack(FloatRef->New(tilt));
+  }
+
+  method : public : Show(on : Bool) ~ Nil {
+    each(i : @part->Size()) {
+      @part->Get(i)->SetVisible(on);
+    };
+  }
+
+  # standing at (x, z): the legs swing by stride, the right arm is at (ax, ay) rolled by wave
+  method : public : Pose(x : Float, z : Float, hop : Float, stride : Float, ax : Float, ay : Float, wave : Float) ~ Nil {
+    each(i : @part->Size()) {
+      pin := @pin->Get(i)->Get();
+      px := x;
+      py := hop;
+      roll := 0.0;
+      if(pin = 1) {
+        px := x - 0.25;
+        py := 0.55;
+        roll := stride;
+      }
+      else if(pin = 2) {
+        px := x + 0.25;
+        py := 0.55;
+        roll := 0.0 - stride;
+      }
+      else if(pin = 3 | pin = 6) {
+        roll := -0.2 - stride;
+        px := x - 0.7;
+        py := 1.85 + hop;
+      }
+      else if(pin = 4 | pin = 5 | pin = 7) {
+        roll := wave;
+        px := ax;
+        py := ay;
+      };
+      if(pin = 5) {
+        # in the hand, which is the low end of the arm
+        px := ax + wave->Sin() * 0.62;
+        py := ay - wave->Cos() * 0.62;
+        roll := 0.0;
+      }
+      else if(pin >= 6) {
+        # on the shoulder, the other end
+        px -= roll->Sin() * 0.36;
+        py += roll->Cos() * 0.36;
+      };
+      t := @part->Get(i)->GetTransform();
+      t->SetPosition(px + @dx->Get(i)->Get(), py + @dy->Get(i)->Get(), z + @dz->Get(i)->Get());
+      t->SetRotation(0.0, 0.0, roll + @tilt->Get(i)->Get());
+    };
+  }
+}
+
 class Locals {
   @kit : Kit;
   @made : Vector<Prop>;
@@ -27,20 +106,15 @@ class Locals {
   @wait : Float;
   @turn : Int;
 
-  @body : Prop;
-  @head : Prop;
-  @hat : Prop;
-  @legs : Prop[];
-  @arms : Prop[];
-  @extra : Prop;
+  # one outfit for a neighbour; a data center has one per role, and wears the current one
+  @outfits : Outfit[];
+  @making : Outfit;
   @x : Float;
   @z : Float;
 
   New(kit : Kit) {
     @kit := kit;
     @made := Vector->New()<Prop>;
-    @legs := Prop->New[2];
-    @arms := Prop->New[2];
   }
 
   # where this scene is, along the street
@@ -235,54 +309,275 @@ class Locals {
     };
   }
 
-  # ---- the neighbour ----
+  # ---- the neighbour, dressed for the part ----
+
+  method : Paint(r : Int, g : Int, b : Int) ~ Material {
+    return @kit->Paint(r, g, b);
+  }
+
+  # a box, or a ball, pinned to part of the body
+  method : Box(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
+    @making->Add(M(@kit->Cube(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+  }
+
+  method : Orb(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
+    @making->Add(M(@kit->Ball(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+  }
+
+  method : Tube(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
+    @making->Add(M(@kit->Cylinder(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+  }
+
+  # legs, shoes, torso, arms, head and face. With short sleeves the arms are bare.
+  method : Figure(top : Material, trousers : Material, skin : Material, short_sleeves : Bool) ~ Nil {
+    shoes := Paint(30, 26, 24);
+    each(i : 2) {
+      Box(trousers, 1 + i, 0.0, 0.0, 0.0, 0.18, 0.55, 0.2);
+      Box(shoes, 1 + i, 0.0, -0.5, 0.08, 0.2, 0.1, 0.3);
+    };
+    Box(top, 0, 0.0, 1.8, 0.0, 0.55, 0.75, 0.35);
+    each(i : 2) {
+      if(short_sleeves) {
+        Box(skin, 3 + i, 0.0, 0.0, 0.0, 0.11, 0.6, 0.13);
+        Box(top, 6 + i, 0.0, 0.0, 0.0, 0.17, 0.26, 0.19);
+      }
+      else {
+        Box(top, 3 + i, 0.0, 0.0, 0.0, 0.14, 0.6, 0.16);
+        Orb(skin, 3 + i, 0.0, -0.0, 0.0, 0.01, 0.01, 0.01);
+      };
+    };
+    Orb(skin, 0, 0.0, 3.0, 0.0, 0.45, 0.5, 0.42);
+    eye := Paint(24, 20, 20);
+    Orb(eye, 0, -0.15, 3.06, 0.4, 0.06, 0.07, 0.04);
+    Orb(eye, 0, 0.15, 3.06, 0.4, 0.06, 0.07, 0.04);
+  }
+
+  method : Glasses(frame : Material) ~ Nil {
+    Box(frame, 0, -0.17, 3.07, 0.44, 0.13, 0.09, 0.02);
+    Box(frame, 0, 0.17, 3.07, 0.44, 0.13, 0.09, 0.02);
+    Box(frame, 0, 0.0, 3.09, 0.44, 0.06, 0.02, 0.02);
+  }
+
+  method : Apron(mat : Material) ~ Nil {
+    Box(mat, 0, 0.0, 1.55, 0.37, 0.4, 0.55, 0.03);
+    Box(mat, 0, 0.0, 2.2, 0.37, 0.24, 0.16, 0.03);
+  }
 
   method : Person() ~ Nil {
-    cube := @kit->Cube();
-    ball := @kit->Ball();
-    coats := [26, 36, 78, 60, 60, 66, 244, 244, 240, 230, 110, 30, 110, 112, 120, 250, 250, 250, 40, 110, 70, 238, 232, 220, 30, 70, 170, 230, 230, 225];
-    hats := [120, 110, 100, 250, 200, 30, 250, 250, 250, 40, 130, 90, 80, 82, 90, 20, 16, 14, 90, 56, 36, 236, 236, 236, 190, 40, 40, 30, 120, 70];
-    k := @city * 3;
     if(@tech) {
-      # hoodie and headphones
-      coats := [60, 66, 84];
-      hats := [20, 22, 28];
-      k := 0;
+      @outfits := Outfit->New[3];
+      each(role : 3) {
+        @outfits[role] := Outfit->New();
+        @making := @outfits[role];
+        Staff(role);
+      };
+    }
+    else {
+      @outfits := Outfit->New[1];
+      @outfits[0] := Outfit->New();
+      @making := @outfits[0];
+      Neighbour();
     };
-    coat := @kit->Paint(coats[k], coats[k + 1], coats[k + 2]);
-    cap := @kit->Paint(hats[k], hats[k + 1], hats[k + 2]);
-    skin := @kit->Paint(214, 164, 124);
-    trousers := @kit->Paint(40, 42, 56);
-    @body := M(cube, coat, 0.0, 0.0, 0.0, 0.55, 0.75, 0.35);
-    @head := M(ball, skin, 0.0, 0.0, 0.0, 0.45, 0.5, 0.42);
-    @hat := M(ball, cap, 0.0, 0.0, 0.0, 0.5, 0.25, 0.46);
-    each(i : 2) {
-      @legs[i] := M(cube, trousers, 0.0, 0.0, 0.0, 0.18, 0.55, 0.2);
-      @arms[i] := M(cube, coat, 0.0, 0.0, 0.0, 0.14, 0.6, 0.16);
+  }
+
+  # 0 the sysadmin, 1 the data center AI, 2 the facilities manager
+  method : Staff(role : Int) ~ Nil {
+    skin := Paint(214, 164, 124);
+    if(role = 0) {
+      # black T-shirt with a terminal prompt on it, jeans, headphones, beard and coffee
+      Figure(Paint(28, 30, 36), Paint(62, 92, 140), skin, true);
+      green := @kit->Glow(90, 255, 140);
+      Box(green, 0, -0.18, 2.05, 0.37, 0.09, 0.03, 0.02);
+      Box(green, 0, -0.18, 1.92, 0.37, 0.09, 0.03, 0.02);
+      Box(green, 0, 0.14, 1.88, 0.37, 0.16, 0.03, 0.02);
+      hair := Paint(94, 62, 40);
+      Orb(hair, 0, 0.0, 3.36, -0.06, 0.46, 0.24, 0.43);
+      Orb(hair, 0, 0.0, 2.74, 0.24, 0.3, 0.22, 0.22);
+      phones := Paint(200, 60, 60);
+      Box(phones, 0, 0.0, 3.58, 0.0, 0.46, 0.05, 0.08);
+      Orb(phones, 0, -0.47, 3.05, 0.0, 0.13, 0.19, 0.16);
+      Orb(phones, 0, 0.47, 3.05, 0.0, 0.13, 0.19, 0.16);
+      Glasses(Paint(30, 30, 34));
+      Tube(Paint(246, 244, 236), 5, 0.0, -0.16, 0.14, 0.15, 0.34, 0.15);
+    }
+    else if(role = 1) {
+      # a robot on wheels of a sort: steel body, glowing visor and chest, antenna
+      steel := @kit->Gloss(176, 184, 198);
+      dark := Paint(58, 64, 78);
+      cyan := @kit->Glow(70, 230, 255);
+      each(i : 2) {
+        Box(dark, 1 + i, 0.0, 0.0, 0.0, 0.14, 0.55, 0.16);
+        Box(steel, 1 + i, 0.0, -0.5, 0.06, 0.24, 0.12, 0.32);
+        Box(steel, 3 + i, 0.0, 0.0, 0.0, 0.12, 0.6, 0.14);
+        Orb(dark, 6 + i, 0.0, 0.0, 0.0, 0.2, 0.2, 0.2);
+      };
+      Box(steel, 0, 0.0, 1.8, 0.0, 0.55, 0.75, 0.35);
+      Box(dark, 0, 0.0, 2.0, 0.36, 0.34, 0.3, 0.02);
+      each(k : 3) {
+        Box(cyan, 0, -0.18 + k->As(Float) * 0.18, 2.0, 0.39, 0.05, 0.1 + (k % 2)->As(Float) * 0.1, 0.02);
+      };
+      Box(steel, 0, 0.0, 3.04, 0.0, 0.46, 0.42, 0.38);
+      Box(cyan, 0, 0.0, 3.1, 0.39, 0.34, 0.1, 0.02);
+      Box(dark, 0, 0.0, 3.62, 0.0, 0.03, 0.18, 0.03);
+      Orb(@kit->Glow(255, 80, 80), 0, 0.0, 3.86, 0.0, 0.1, 0.1, 0.1);
+    }
+    else {
+      # shirt and tie under a hi-vis vest, hard hat, clipboard
+      Figure(Paint(236, 238, 244), Paint(70, 70, 78), skin, false);
+      hivis := @kit->Glow(214, 232, 40);
+      silver := Paint(210, 214, 222);
+      Box(hivis, 0, -0.36, 1.82, 0.36, 0.2, 0.72, 0.03);
+      Box(hivis, 0, 0.36, 1.82, 0.36, 0.2, 0.72, 0.03);
+      Box(silver, 0, -0.36, 1.55, 0.4, 0.2, 0.06, 0.02);
+      Box(silver, 0, 0.36, 1.55, 0.4, 0.2, 0.06, 0.02);
+      Box(Paint(40, 70, 160), 0, 0.0, 2.0, 0.37, 0.07, 0.45, 0.02);
+      hard := @kit->Gloss(248, 248, 244);
+      Orb(hard, 0, 0.0, 3.4, 0.0, 0.52, 0.34, 0.48);
+      Box(hard, 0, 0.0, 3.34, 0.12, 0.6, 0.05, 0.52);
+      Box(Paint(150, 100, 60), 5, 0.0, 0.0, 0.14, 0.26, 0.34, 0.03);
+      Box(Paint(248, 248, 244), 5, 0.0, -0.03, 0.18, 0.2, 0.26, 0.02);
     };
-    # a tie for the president, a cup for the barista, a pan for the chef
-    extra := @kit->Paint(200, 30, 40);
-    if(@city = 6 | @tech) {
-      extra := @kit->Paint(246, 244, 236);
+  }
+
+  method : Neighbour() ~ Nil {
+    skin := Paint(214, 164, 124);
+    white := Paint(244, 244, 240);
+    black := Paint(26, 24, 26);
+    red := Paint(206, 36, 42);
+    if(@city = 0) {
+      # navy suit, white shirt, red tie, flag pin and a full head of hair
+      suit := Paint(26, 36, 78);
+      Figure(suit, suit, skin, false);
+      Box(white, 0, 0.0, 2.15, 0.36, 0.19, 0.4, 0.02);
+      Box(red, 0, 0.0, 1.98, 0.39, 0.07, 0.5, 0.02);
+      Orb(red, 0, -0.32, 2.3, 0.37, 0.05, 0.05, 0.03);
+      Orb(Paint(230, 200, 130), 0, 0.0, 3.4, 0.02, 0.5, 0.26, 0.47);
+      Orb(Paint(230, 200, 130), 0, 0.18, 3.48, 0.3, 0.28, 0.14, 0.18);
+    }
+    else if(@city = 1) {
+      # leather jacket, checker band, flat cap with a brim
+      Figure(Paint(84, 56, 40), Paint(52, 54, 62), skin, false);
+      yellow := Paint(250, 200, 30);
+      each(k : 6) {
+        mat := yellow;
+        if(k % 2 = 1) {
+          mat := black;
+        };
+        Box(mat, 0, -0.42 + k->As(Float) * 0.17, 1.9, 0.37, 0.085, 0.09, 0.02);
+      };
+      Orb(yellow, 0, 0.0, 3.4, 0.0, 0.52, 0.2, 0.48);
+      Box(yellow, 0, 0.0, 3.34, 0.46, 0.32, 0.04, 0.2);
+      Box(black, 0, 0.0, 2.8, 0.42, 0.2, 0.05, 0.03);
+    }
+    else if(@city = 2) {
+      # chef's whites, red neckerchief and apron, a tall toque, and the pizza
+      Figure(white, Paint(70, 74, 86), skin, false);
+      Apron(red);
+      Box(red, 0, 0.0, 2.5, 0.3, 0.3, 0.09, 0.14);
+      Tube(white, 0, 0.0, 3.35, 0.0, 0.34, 0.6, 0.32);
+      Orb(white, 0, 0.0, 4.02, 0.0, 0.48, 0.24, 0.44);
+      Box(black, 0, 0.0, 2.82, 0.42, 0.24, 0.06, 0.03);
+      Orb(Paint(214, 164, 84), 5, 0.0, 0.05, 0.12, 0.5, 0.11, 0.42);
+      Orb(red, 5, 0.0, 0.12, 0.14, 0.4, 0.08, 0.34);
+    }
+    else if(@city = 3) {
+      # orange fleece, beanie with a pom, backpack and a walking pole
+      Figure(Paint(232, 112, 30), Paint(96, 100, 84), skin, false);
+      pack := Paint(40, 120, 90);
+      Box(pack, 0, 0.0, 2.05, -0.55, 0.72, 0.75, 0.22);
+      Box(black, 0, -0.3, 2.05, 0.37, 0.07, 0.5, 0.02);
+      Box(black, 0, 0.3, 2.05, 0.37, 0.07, 0.5, 0.02);
+      Orb(pack, 0, 0.0, 3.38, 0.0, 0.5, 0.3, 0.46);
+      Orb(white, 0, 0.0, 3.72, 0.0, 0.14, 0.14, 0.14);
+      Orb(Paint(120, 80, 50), 0, 0.0, 2.72, 0.24, 0.3, 0.2, 0.2);
+      Box(Paint(150, 100, 60), 5, 0.0, -0.5, 0.12, 0.05, 1.3, 0.05);
+    }
+    else if(@city = 4) {
+      # grey T-shirt, black puffer vest, glasses, and the laptop
+      vest := Paint(34, 36, 44);
+      Figure(Paint(150, 154, 162), Paint(62, 92, 140), skin, true);
+      Box(vest, 0, -0.38, 1.85, 0.02, 0.22, 0.66, 0.38);
+      Box(vest, 0, 0.38, 1.85, 0.02, 0.22, 0.66, 0.38);
+      Orb(Paint(70, 46, 30), 0, 0.0, 3.38, -0.04, 0.46, 0.22, 0.43);
+      Glasses(black);
+      Box(@kit->Gloss(196, 200, 210), 5, 0.0, 0.0, 0.14, 0.44, 0.3, 0.03);
+      Orb(@kit->Glow(235, 245, 255), 5, 0.0, 0.0, 0.18, 0.07, 0.07, 0.02);
+    }
+    else if(@city = 5) {
+      # white jumpsuit, gold belt and collar, black pompadour, big shades, a microphone
+      suit := Paint(250, 250, 250);
+      gold := @kit->Gloss(240, 190, 50);
+      Figure(suit, suit, skin, false);
+      Box(gold, 0, 0.0, 1.2, 0.04, 0.58, 0.11, 0.38);
+      Orb(gold, 0, 0.0, 1.2, 0.44, 0.17, 0.14, 0.04);
+      Box(gold, 0, -0.28, 2.52, 0.28, 0.2, 0.2, 0.06);
+      Box(gold, 0, 0.28, 2.52, 0.28, 0.2, 0.2, 0.06);
+      Box(gold, 0, 0.0, 2.1, 0.37, 0.05, 0.4, 0.02);
+      Orb(black, 0, 0.0, 3.4, -0.02, 0.52, 0.3, 0.48);
+      Orb(black, 0, 0.1, 3.55, 0.34, 0.34, 0.22, 0.26);
+      Box(black, 0, -0.45, 2.95, 0.1, 0.06, 0.24, 0.1);
+      Box(black, 0, 0.45, 2.95, 0.1, 0.06, 0.24, 0.1);
+      Glasses(gold);
+      Box(black, 5, 0.0, 0.0, 0.14, 0.05, 0.22, 0.05);
+      Orb(@kit->Gloss(150, 154, 160), 5, 0.0, 0.28, 0.14, 0.13, 0.13, 0.13);
+    }
+    else if(@city = 6) {
+      # black T-shirt, green apron, beanie, glasses and a to-go cup
+      Figure(Paint(34, 34, 38), Paint(70, 60, 50), skin, true);
+      Apron(Paint(30, 110, 72));
+      Orb(Paint(150, 60, 50), 0, 0.0, 3.4, -0.02, 0.49, 0.3, 0.46);
+      Glasses(Paint(120, 80, 40));
+      Tube(white, 5, 0.0, -0.2, 0.14, 0.15, 0.42, 0.15);
+      Tube(Paint(96, 62, 40), 5, 0.0, 0.2, 0.14, 0.17, 0.07, 0.17);
+    }
+    else if(@city = 7) {
+      # white T-shirt and apron, a flour cap, and a bagel
+      Figure(white, Paint(70, 74, 86), skin, true);
+      Apron(Paint(214, 206, 188));
+      Box(white, 0, 0.0, 3.5, 0.0, 0.44, 0.13, 0.4);
+      Orb(Paint(120, 110, 104), 0, 0.0, 2.8, 0.38, 0.22, 0.08, 0.08);
+      Orb(Paint(204, 142, 72), 5, 0.0, 0.05, 0.14, 0.34, 0.3, 0.14);
+      Orb(Paint(90, 56, 30), 5, 0.0, 0.05, 0.27, 0.11, 0.1, 0.04);
+    }
+    else if(@city = 8) {
+      # a hockey sweater with stripes and a number, a toque, and the stick
+      sweater := Paint(30, 70, 170);
+      Figure(sweater, Paint(52, 54, 62), skin, false);
+      Box(white, 0, 0.0, 1.35, 0.02, 0.57, 0.1, 0.37);
+      Box(red, 0, 0.0, 1.18, 0.02, 0.57, 0.07, 0.37);
+      Box(white, 0, -0.14, 2.0, 0.37, 0.05, 0.28, 0.02);
+      Box(white, 0, 0.14, 2.0, 0.37, 0.05, 0.28, 0.02);
+      Box(white, 0, 0.14, 2.28, 0.37, 0.14, 0.04, 0.02);
+      Orb(red, 0, 0.0, 3.4, 0.0, 0.5, 0.3, 0.47);
+      Orb(white, 0, 0.0, 3.76, 0.0, 0.16, 0.16, 0.16);
+      Orb(Paint(150, 100, 60), 0, 0.0, 2.72, 0.22, 0.3, 0.18, 0.22);
+      Box(Paint(196, 150, 96), 5, 0.0, -0.4, 0.14, 0.06, 1.25, 0.05);
+      Box(black, 5, 0.26, -1.62, 0.14, 0.32, 0.1, 0.05);
+    }
+    else {
+      # white shirt, red apron, paper cap and a spatula
+      Figure(white, Paint(40, 42, 56), skin, true);
+      Apron(red);
+      Box(white, 0, 0.0, 3.5, 0.0, 0.42, 0.15, 0.4);
+      Box(red, 0, 0.0, 3.46, 0.02, 0.44, 0.04, 0.42);
+      Box(black, 0, 0.0, 2.8, 0.42, 0.24, 0.07, 0.03);
+      Box(Paint(120, 80, 50), 5, 0.0, 0.1, 0.14, 0.05, 0.3, 0.05);
+      Box(@kit->Gloss(190, 194, 204), 5, 0.0, 0.58, 0.14, 0.2, 0.24, 0.03);
     };
-    @extra := M(cube, extra, 0.0, 0.0, 0.0, 0.1, 0.45, 0.04);
+  }
+
+  # which of the staff is out this time
+  method : Role() ~ Int {
+    if(@tech) {
+      return (@first + @turn) % 3;
+    };
+    return 0;
   }
 
   method : Show(on : Bool) ~ Nil {
-    @body->SetVisible(on);
-    @head->SetVisible(on);
-    @hat->SetVisible(on);
-    @extra->SetVisible(on);
-    each(i : 2) {
-      @legs[i]->SetVisible(on);
-      @arms[i]->SetVisible(on);
+    each(i : @outfits->Size()) {
+      @outfits[i]->Show(on & i = Role());
     };
-  }
-
-  method : Place(p : Prop, x : Float, y : Float, z : Float, roll : Float) ~ Nil {
-    t := p->GetTransform();
-    t->SetPosition(x, y, z);
-    t->SetRotation(0.0, 0.0, roll);
   }
 
   # out of the door, shake a fist, back inside
@@ -338,24 +633,13 @@ class Locals {
       wave := 2.5 + (@time * 13.0)->Sin() * 0.4;
       hop := Mth->Abs((@time * 6.5)->Sin()) * 0.15;
     };
-    Place(@legs[0], @x - 0.25, 0.55, @z, stride);
-    Place(@legs[1], @x + 0.25, 0.55, @z, 0.0 - stride);
-    Place(@body, @x, 1.8 + hop, @z, 0.0);
-    Place(@extra, @x, 1.95 + hop, @z + 0.37, 0.0);
-    Place(@head, @x, 3.0 + hop, @z, 0.0);
-    lift := 3.42;
-    if(@city = 2 & <>@tech) {
-      lift := 3.6;
-    };
-    Place(@hat, @x, lift + hop, @z, 0.0);
-    Place(@arms[0], @x - 0.7, 1.85 + hop, @z, -0.2 - stride);
     raise := 1.85;
     reach := 0.7;
     if(@state = 2) {
       raise := 2.75;
       reach := 0.95;
     };
-    Place(@arms[1], @x + reach, raise + hop, @z, wave);
+    @outfits[Role()]->Pose(@x, @z, hop, stride, @x + reach, raise + hop, wave);
   }
 
   # fans turning and the rack lights flickering

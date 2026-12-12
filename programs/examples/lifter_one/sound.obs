@@ -74,7 +74,7 @@ class Sfx {
   # the first of twelve muted-trombone syllables: six low, then six high
   function : WAH() ~ Int { return 14; }
 
-  # switch the music: 0 hip hop, 1 lofi, 2 metal, -1 none
+  # switch the music: 0 trap, 1 lofi, 2 metal, -1 none
   method : public : Track(style : Int) ~ Nil {
     if(style <> @track) {
       @track := style;

@@ -94,7 +94,7 @@ class Life {
         };
       };
       @fan_x[i] := centre + (i % 6)->As(Float) * 1.05 - 2.6;
-      @fan_z[i] := -5.5 - (i % 2)->As(Float) * 1.3;
+      @fan_z[i] := -4.4 - (i % 2)->As(Float) * 1.1;
       @fan_beat[i] := Float->Random() * 6.28;
       shirt := shirts[i % 6];
       @fan_body[i] := M(cube, shirt, 0.3, 0.55, 0.2);
@@ -113,7 +113,7 @@ class Life {
     paints := [@kit->Gloss(220, 50, 40), @kit->Gloss(40, 90, 200), @kit->Gloss(250, 200, 30), @kit->Gloss(230, 232, 238), @kit->Gloss(40, 160, 110)];
     glass := @kit->Gloss(120, 170, 220);
     each(i : n) {
-      @car_x[i] := i->As(Float) * (World->Right() + 80.0) / n->As(Float) - 40.0;
+      @car_x[i] := i->As(Float) * (World->Right() + 170.0) / n->As(Float) - 104.0;
       @car_speed[i] := 6.0 + Float->Random() * 7.0;
       if(i % 2 = 1) {
         @car_speed[i] := 0.0 - @car_speed[i];
@@ -241,18 +241,19 @@ class Life {
         };
       };
     };
-    wrap := World->Right() + 40.0;
+    wrap := World->Right() + 70.0;
+    start := World->Left() - 70.0;
     each(i : @car_body->Size()) {
       @car_x[i] += @car_speed[i] * dt;
       if(@car_x[i] > wrap) {
-        @car_x[i] := -40.0;
+        @car_x[i] := start;
       };
-      if(@car_x[i] < -40.0) {
+      if(@car_x[i] < start) {
         @car_x[i] := wrap;
       };
-      z := -9.5;
+      z := 5.6;
       if(@car_speed[i] < 0.0) {
-        z := -11.0;
+        z := 7.6;
       };
       bump := Mth->Abs((@time * 11.0 + i->As(Float))->Sin()) * 0.05;
       Place(@car_body[i], @car_x[i], 0.6 + bump, z, 0.0);
@@ -271,30 +272,30 @@ class Life {
       };
       @bird_x[i] += speed * dt;
       if(@bird_x[i] > wrap) {
-        @bird_x[i] := -40.0;
+        @bird_x[i] := start;
       };
       y := @bird_y[i] + climb + (@time * 1.7 + i->As(Float))->Sin() * 0.4;
       flap := (@time * (7.0 + speed) + i->As(Float))->Sin();
-      Place(@bird_body[i], @bird_x[i], y, -8.0, 0.0);
+      Place(@bird_body[i], @bird_x[i], y, -4.2, 0.0);
       t := @bird_wing[i]->GetTransform();
-      t->SetPosition(@bird_x[i], y + flap * 0.18, -8.0);
+      t->SetPosition(@bird_x[i], y + flap * 0.18, -4.2);
       t->SetRotation(0.0, flap * 0.7, 0.0);
     };
     @blimp_x += 2.2 * dt;
     if(@blimp_x > wrap) {
-      @blimp_x := -40.0;
+      @blimp_x := start;
     };
-    by := 19.0 + (@time * 0.6)->Sin() * 0.6;
-    Place(@blimp[0], @blimp_x, by, -24.0, 0.0);
-    Place(@blimp[1], @blimp_x, by, -24.0, 0.0);
-    Place(@blimp[2], @blimp_x - 6.6, by, -24.0, 0.0);
-    Place(@blimp[3], @blimp_x, by - 2.6, -24.0, 0.0);
+    by := 22.0 + (@time * 0.6)->Sin() * 0.6;
+    Place(@blimp[0], @blimp_x, by, -40.0, 0.0);
+    Place(@blimp[1], @blimp_x, by, -40.0, 0.0);
+    Place(@blimp[2], @blimp_x - 6.6, by, -40.0, 0.0);
+    Place(@blimp[3], @blimp_x, by - 2.6, -40.0, 0.0);
     each(i : 12) {
       @balloon_y[i] += (1.1 + (i % 3)->As(Float) * 0.25) * dt;
       if(@balloon_y[i] > 22.0) {
         @balloon_y[i] := 1.0;
       };
-      Place(@balloon[i], @balloon_x[i] + (@time + i->As(Float))->Sin() * 0.6, @balloon_y[i], -7.5, 0.0);
+      Place(@balloon[i], @balloon_x[i] + (@time + i->As(Float))->Sin() * 0.6, @balloon_y[i], -4.2, 0.0);
     };
     each(i : @flake->Size()) {
       @flake_y[i] -= @flake_fall * dt;
@@ -310,7 +311,13 @@ class Life {
       if(@city = 5 | @city = 9 | @city = 1) {
         roll := @time * 3.0 + i->As(Float);
       };
-      Place(@flake[i], cam_x + @flake_x[i] + drift, @flake_y[i], z, roll);
+      while(@flake_x[i] < cam_x - 35.0) {
+        @flake_x[i] += 70.0;
+      };
+      while(@flake_x[i] > cam_x + 35.0) {
+        @flake_x[i] -= 70.0;
+      };
+      Place(@flake[i], @flake_x[i] + drift, @flake_y[i], z, roll);
     };
   }
 }

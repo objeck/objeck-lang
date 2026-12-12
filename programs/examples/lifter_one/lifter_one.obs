@@ -56,6 +56,11 @@ class LifterOne {
   @radio_age : Float;
   # characters typed out so far, to click the typewriter as more appear
   @typed : Int;
+  # screen rectangles already spoken for this frame
+  @boxes : Int[];
+  @taken : Int;
+  # how far the camera leads the helicopter
+  @lead : Float;
   @fullscreen : Bool;
   # the last syllable each neighbour has wah-wahed
   @spoke : Int[];
@@ -164,6 +169,7 @@ class LifterOne {
     @world->Build(@level);
     @locals := Locals->New[4];
     @spoke := Int->New[4];
+    @boxes := Int->New[24];
     each(i : 4) {
       @locals[i] := Locals->New(@kit);
     };
@@ -633,8 +639,8 @@ class LifterOne {
   }
 
   # bump into one solid thing, with sparks and a thud if it was a real knock
-  method : Strike(cx : Float, half : Float, top : Float) ~ Nil {
-    impact := @chop->Block(cx, half, top);
+  method : Strike(cx : Float, half : Float, bottom : Float, top : Float) ~ Nil {
+    impact := @chop->Block(cx, half, bottom, top);
     if(impact > 2.5) {
       @fx->Spark(@chop->X(), @chop->Y() - 0.8);
       @fx->Kick(impact * 0.04);
@@ -647,20 +653,25 @@ class LifterOne {
 
   # the things on the helicopter's flight line are solid: the field hospital, the
   # barracks (standing or in ruins) and the tanks; the city behind is scenery
-  method : Collide() ~ Nil {
-    Strike(-11.0, 4.9, 4.45);
+  method : Solids() ~ Nil {
+    hospital := World->Hospital();
+    Strike(hospital, 4.5, 0.0, 3.95);
+    Strike(hospital, 4.9, 3.95, 4.45);
     # the front guard tank
-    Strike(14.0, 1.9, 1.6);
+    Strike(14.0, 1.9, 0.0, 1.45);
     each(b : 4) {
-      top := 2.6;
+      bx := @world->Barracks(b);
       if(@world->Standing(b)) {
-        top := 5.3;
+        Strike(bx, 4.5, 0.0, 4.7);
+        Strike(bx, 5.0, 4.7, 5.3);
+      }
+      else {
+        Strike(bx, 4.5, 0.0, 1.8);
       };
-      Strike(@world->Barracks(b), 5.0, top);
     };
     each(i : 8) {
       if(@battle->TankAlive(i)) {
-        Strike(@battle->TankX(i), 1.9, 1.6);
+        Strike(@battle->TankX(i), 1.9, 0.0, 1.45);
       };
     };
   }
@@ -690,7 +701,7 @@ class LifterOne {
         @chop->Refit(dt);
       };
       crashed := @chop->Fly(dt, ax, ay, front);
-      Collide();
+      Solids();
       if(fire) {
         @battle->Shoot();
       };
@@ -827,6 +838,10 @@ class LifterOne {
     if(@chop->Hp() < 40.0 & aboard = 0) {
       go_home := true;
     };
+    # once down at base, stay until filled up, or it leaves on a thimble of fuel and turns back
+    if(@chop->Landed() & Mth->Abs(hx) < 3.0 & aboard = 0 & (@chop->Fuel() <= 90.0 | @chop->Hp() <= 90.0)) {
+      go_home := true;
+    };
     if(go_home) {
       @auto_ax := Steer(0.0);
       if(Mth->Abs(hx) < 3.0 & Mth->Abs(@chop->Vx()) < 3.0) {
@@ -903,12 +918,14 @@ class LifterOne {
 
   method : Draw() ~ Nil {
     # follow the helicopter, leading a little the way it faces
-    goal_x := @chop->X() + @chop->Vx() * 0.5 + @chop->Face()->As(Float) * 4.0;
+    lead := @chop->Vx() * 0.4 + @chop->Face()->As(Float) * 4.0;
+    @lead := @lead + (lead - @lead) * Mth->Min(1.0, 1.8 * @window->GetDelta());
+    goal_x := @chop->X() + @lead;
     goal_y := Mth->Clamp(@chop->Y() * 0.45 + 7.0, 8.0, 13.0);
     if(<>@chop->IsAlive()) {
       goal_x := @chop->X();
     };
-    k := Mth->Min(1.0, 4.0 * @window->GetDelta());
+    k := Mth->Min(1.0, 6.0 * @window->GetDelta());
     @cam_x := @cam_x + (goal_x - @cam_x) * k;
     @cam_y := @cam_y + (goal_y - @cam_y) * k;
     shake := @fx->Shake();
@@ -944,20 +961,51 @@ class LifterOne {
     @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
   }
 
+  # where a point of the world lands on screen, seen from the camera
+  method : Project(x : Float, y : Float, z : Float) ~ Int[] {
+    dx := x - @cam_x;
+    dy := y - (@cam_y + 1.0);
+    dz := z - 30.0;
+    depth := dy * -0.0665 + dz * -0.9978;
+    rise := dy * 0.9978 + dz * -0.0665;
+    reach := depth * 0.41421;
+    w := @window->GetWidth()->As(Float);
+    h := @window->GetHeight()->As(Float);
+    px := ((dx / (reach * @window->GetAspect()) + 1.0) * 0.5 * w)->As(Int);
+    py := ((1.0 - rise / reach) * 0.5 * h)->As(Int);
+    return [px, py];
+  }
+
+  # keep a rectangle other bubbles must not cover
+  method : Take(left : Int, top : Int, right : Int, bottom : Int) ~ Nil {
+    if(@taken < 6) {
+      i := @taken * 4;
+      @boxes[i] := left;
+      @boxes[i + 1] := top;
+      @boxes[i + 2] := right;
+      @boxes[i + 3] := bottom;
+      @taken += 1;
+    };
+  }
+
+  method : Free(left : Int, top : Int, right : Int, bottom : Int) ~ Bool {
+    each(k : @taken) {
+      i := k * 4;
+      if(left < @boxes[i + 2] & right > @boxes[i] & top < @boxes[i + 3] & bottom > @boxes[i + 1]) {
+        return false;
+      };
+    };
+    return true;
+  }
+
   # the neighbour's complaint, in a bubble over their head
   method : Bubble(who_is : Locals, w : Int, h : Int) ~ Nil {
     if(<>who_is->IsSpeaking()) {
       return;
     };
-    # the head's place on screen, seen from the camera at (cam_x, cam_y + 1, 30)
-    dx := who_is->X() - @cam_x;
-    dy := 4.2 - (@cam_y + 1.0);
-    dz := who_is->Z() - 30.0;
-    depth := dy * -0.0665 + dz * -0.9978;
-    rise := dy * 0.9978 + dz * -0.0665;
-    reach := depth * 0.41421;
-    px := ((dx / (reach * @window->GetAspect()) + 1.0) * 0.5 * w->As(Float))->As(Int);
-    py := ((1.0 - rise / reach) * 0.5 * h->As(Float))->As(Int);
+    head := Project(who_is->X(), 4.2, who_is->Z());
+    px := head[0];
+    py := head[1];
     # no bubble for someone off the screen
     if(px < -30 | px > w + 30) {
       return;
@@ -966,10 +1014,31 @@ class LifterOne {
     who := who_is->Who();
     wide := Int->Max(@overlay->MeasureWidth(text), @overlay->MeasureWidth(who)) + 28;
     left := Int->Max(8, Int->Min(w - wide - 8, px - wide / 2));
-    top := Int->Max(100, Int->Min(h - 170, py - 70));
+    low := h - 180;
+    top := Int->Max(126, Int->Min(low, py - 70));
+    # try over the head, then higher, then lower, until it covers nothing
+    want := top;
+    found := Free(left, top, left + wide, top + 72);
+    step := 1;
+    while(<>found & step < 9) {
+      offset := (step + 1) / 2 * 80;
+      top := want - offset;
+      if(step % 2 = 0) {
+        top := want + offset;
+      };
+      found := top >= 126 & top <= low & Free(left, top, left + wide, top + 72);
+      step += 1;
+    };
+    if(<>found) {
+      return;
+    };
+    Take(left, top, left + wide, top + 72);
     @overlay->SetTint(1.0, 1.0, 1.0, 0.94);
     @overlay->Rect(left, top, wide, 62);
-    @overlay->Rect(Int->Max(left, Int->Min(left + wide - 10, px - 5)), top + 62, 10, 10);
+    # the tail only when the bubble sits on its speaker
+    if(top = want) {
+      @overlay->Rect(Int->Max(left, Int->Min(left + wide - 10, px - 5)), top + 62, 10, 10);
+    };
     @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
     @overlay->SetColor(170, 40, 40);
     @overlay->Text(who, left + 14, top + 5);
@@ -1024,7 +1093,19 @@ class LifterOne {
       @overlay->SetColor(255, 255, 255);
       Centered(@overlay, @banner_sub, h / 3 + 80);
     };
-    if(@phase = Phase->PLAY) {
+    # not while a banner is up: the two would sit on each other
+    if(@phase = Phase->PLAY & @banner_time <= 0.0) {
+      @taken := 0;
+      if(@chop->IsAlive()) {
+        a := Project(@chop->X() - 4.0, @chop->Y() + 1.6, 0.0);
+        b := Project(@chop->X() + 4.0, @chop->Y() - 1.2, 0.0);
+        Take(a[0], a[1], b[0], b[1]);
+      };
+      # nor over the direction pointer or the radio
+      Take(w / 2 - 170, 126, w / 2 + 170, 160);
+      if(@radio_time > 0.0) {
+        Take(0, h - 100, w, h - 52);
+      };
       each(i : 4) {
         Bubble(@locals[i], w, h);
       };
@@ -1181,7 +1262,11 @@ class LifterOne {
       if(target < hx) {
         text := "<<  {$what}  {$d} m";
       };
-      Centered(@overlay, text, 18);
+      y := 18;
+      if(w < 1100) {
+        y := 126;
+      };
+      Centered(@overlay, text, y);
     };
   }
 }

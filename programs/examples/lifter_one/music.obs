@@ -1,6 +1,7 @@
 #~
-# Three original loops made from code at start-up: hardcore hip hop, lofi and speed metal. Each is a
-# sixteen-step pattern of drums, bass and chords written into one buffer that repeats.
+# Three original loops made from code at start-up, in a current style: half-time trap, sidechained
+# lofi and down-tuned modern metal. Each is a sixteen-step pattern written into one buffer that
+# repeats.
 ~#
 
 class Music {
@@ -14,14 +15,14 @@ class Music {
   }
 
   function : Name(style : Int) ~ String {
-    names := ["HARDCORE HIP HOP", "LOFI BEATS", "SPEED METAL"];
+    names := ["TRAP", "LOFI CHILL", "MODERN METAL"];
     return names[style % 3];
   }
 
   method : public : Make(style : Int) ~ Float[] {
     select(style % 3) {
       label 0: {
-        HipHop();
+        Trap();
       }
 
       label 1: {
@@ -32,9 +33,9 @@ class Music {
         Metal();
       }
     };
-    # hip hop is pushed into clipping for grit
-    if(style % 3 = 0) {
-      Drive(1.7);
+    # trap and metal are pushed into clipping to sound loud
+    if(style % 3 <> 1) {
+      Drive(1.5);
     };
     Level();
     return @loop;
@@ -47,129 +48,252 @@ class Music {
     @loop := Float->New[@step * 16 * bars];
   }
 
-  method : HipHop() ~ Nil {
-    Begin(92.0, 4);
-    each(bar : 4) {
+  # half-time trap: a sliding 808, rolling hats, the clap on three and a dark bell hook
+  method : Trap() ~ Nil {
+    Begin(142.0, 8);
+    hook := [740.0, 880.0, 740.0, 554.4, 587.3, 740.0, 554.4, 493.9];
+    each(bar : 8) {
       b := bar * 16;
-      kicks := [0, 3, 7, 8, 10];
+      root := 46.25;
+      if(bar % 4 = 2) {
+        root := 36.71;
+      }
+      else if(bar % 4 = 3) {
+        root := 41.2;
+      };
+      # a quiet minor pad behind everything
+      Keys(b, [root * 4.0, root * 4.756, root * 6.0], 16, 0.07);
+      Bell(b, hook[(bar % 4) * 2], 0.22);
+      Bell(b + 3, hook[(bar % 4) * 2] * 1.5, 0.1);
+      Bell(b + 6, hook[(bar % 4) * 2 + 1], 0.18);
       if(bar % 2 = 1) {
-        kicks := [0, 2, 7, 10, 11];
+        Bell(b + 11, hook[(bar % 4) * 2 + 1] * 1.189, 0.13);
       };
-      each(k : kicks->Size()) {
-        Kick(b + kicks[k], 1.7);
-        Sub(b + kicks[k], 41.2, 2, 0.5);
+      # the kick and the 808 move together
+      Kick(b, 1.0);
+      Bass808(b, root, root, 6, 1.0);
+      Kick(b + 7, 0.8);
+      Bass808(b + 7, root, root, 3, 0.85);
+      Kick(b + 10, 0.9);
+      if(bar % 4 = 3) {
+        Bass808(b + 10, root * 2.0, root, 6, 0.9);
+      }
+      else {
+        Bass808(b + 10, root, root * 1.189, 6, 0.9);
       };
-      Kick(b + 14, 1.1);
-      Snare(b + 4, 0.8);
-      Snare(b + 12, 0.8);
-      Clap(b + 4, 0.8);
-      Clap(b + 12, 0.8);
-      if(bar = 3) {
-        Glide(b + 13, 82.4, 41.2, 3, 0.7);
-        each(r : 6) {
-          Hat(b + 14, 0.18 + r->As(Float) * 0.03, 90.0);
-        };
-      };
+      Clap(b + 8, 1.0);
+      Snare(b + 8, 0.45);
       each(h : 8) {
-        Hat(b + h * 2, 0.35, 45.0);
+        Tick(h * 2 * @step + b * @step, 0.3, 90.0);
       };
-      # a quick roll into the next bar
-      Hat(b + 13, 0.25, 70.0);
-      Hat(b + 15, 0.3, 70.0);
-      Sub(b, 55.0, 6, 0.9);
-      Sub(b + 7, 65.4, 3, 0.8);
-      low := 49.0;
-      if(bar = 3) {
-        low := 41.2;
-      };
-      Sub(b + 10, low, 6, 0.85);
+      # triplets, then a run of thirty-seconds at the end of every other bar
       if(bar % 2 = 0) {
-        Keys(b, [220.0, 261.6, 329.6], 3, 0.16);
-        Keys(b + 6, [207.7, 261.6, 311.1], 2, 0.14);
+        each(r : 3) {
+          Tick((b + 6) * @step + r * @step * 2 / 3, 0.22, 110.0);
+        };
+      }
+      else {
+        each(r : 8) {
+          Tick((b + 12) * @step + r * @step / 2, 0.12 + r->As(Float) * 0.025, 130.0);
+        };
       };
     };
   }
 
+  # soft ninth chords that pump against the kick, a plucked tune and a lazy snap
   method : Lofi() ~ Nil {
-    Begin(74.0, 4);
-    each(bar : 4) {
+    Begin(82.0, 8);
+    tune := [659.3, 784.0, 587.3, 493.9, 523.3, 659.3, 493.9, 392.0];
+    kicks := Int->New[24];
+    each(bar : 8) {
       b := bar * 16;
-      chord := [174.6, 220.0, 261.6, 329.6];
-      select(bar) {
+      chord := [174.6, 220.0, 261.6, 329.6, 392.0];
+      select(bar % 4) {
         label 1: {
-          chord := [164.8, 196.0, 246.9, 293.7];
+          chord := [164.8, 196.0, 246.9, 293.7, 370.0];
         }
 
         label 2: {
-          chord := [146.8, 174.6, 220.0, 261.6];
+          chord := [146.8, 174.6, 220.0, 261.6, 329.6];
         }
 
         label 3: {
-          chord := [130.8, 164.8, 196.0, 246.9];
+          chord := [130.8, 164.8, 196.0, 246.9, 293.7];
         }
       };
-      Keys(b, chord, 9, 0.2);
-      tune := [523.3, 440.0, 392.0, 329.6, 392.0, 349.2, 329.6, 293.7];
-      Keys(b + 6, [tune[bar * 2]], 4, 0.3);
-      Keys(b + 13, [tune[bar * 2 + 1]], 3, 0.22);
-      Keys(b + 10, chord, 5, 0.12);
-      Sub(b, chord[0] * 0.5, 7, 0.45);
-      Sub(b + 10, chord[0] * 0.5, 4, 0.35);
-      Kick(b, 0.65);
-      Kick(b + 10, 0.55);
-      Snare(b + 4, 0.35);
-      Snare(b + 12, 0.35);
-      # lazy, swung hats
-      each(h : 4) {
-        Hat(b + h * 4, 0.14, 60.0);
-        Hat(b + h * 4 + 3, 0.1, 80.0);
+      Keys(b, chord, 16, 0.14);
+      Sub(b, chord[0] * 0.5, 7, 0.5);
+      Sub(b + 10, chord[0] * 0.5, 5, 0.4);
+      Pluck(b + 3, tune[bar], 0.3);
+      Pluck(b + 6, tune[(bar + 3) % 8], 0.2);
+      if(bar % 2 = 1) {
+        Pluck(b + 11, tune[(bar + 5) % 8] * 2.0, 0.12);
       };
+      kicks[bar * 3] := b;
+      kicks[bar * 3 + 1] := b + 7;
+      kicks[bar * 3 + 2] := b + 10;
     };
-    # dust on the record
-    each(c : 420) {
-      at := (Float->Random() * (@loop->Size() - 1)->As(Float))->As(Int);
-      @loop[at] += (Float->Random() - 0.5) * 0.5;
+    # the pump: everything so far dips each time the kick lands
+    each(k : kicks->Size()) {
+      Duck(kicks[k], 0.65);
+    };
+    each(k : kicks->Size()) {
+      Kick(kicks[k], 0.6);
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      Clap(b + 4, 0.3);
+      Clap(b + 12, 0.3);
+      each(h : 8) {
+        swing := 0;
+        if(h % 2 = 1) {
+          swing := @step / 3;
+        };
+        Tick((b + h * 2) * @step + swing, 0.09 + (h % 2)->As(Float) * 0.05, 70.0);
+      };
     };
   }
 
+  # down-tuned, syncopated chugs locked to the kick, a double-kick lift and a breakdown
   method : Metal() ~ Nil {
-    Begin(208.0, 4);
-    riff := [82.4, 82.4, 82.4, 87.3, 82.4, 82.4, 98.0, 87.3,
-      82.4, 82.4, 82.4, 116.5, 82.4, 82.4, 103.8, 98.0];
+    Begin(150.0, 8);
+    low := 61.74;
+    groove := [0, 1, 3, 6, 8, 9, 11, 14];
+    answer := [0, 2, 3, 5, 8, 10, 12, 13, 15];
+    lead := [493.9, 587.3, 740.0, 659.3, 587.3, 554.4, 493.9, 466.2];
     each(bar : 4) {
       b := bar * 16;
-      each(e : 8) {
-        note := riff[(bar % 2) * 8 + e];
-        length := 2;
-        ring := 14.0;
-        if(e = 3 | e = 6) {
-          ring := 4.0;
+      hits := groove;
+      if(bar % 2 = 1) {
+        hits := answer;
+      };
+      each(k : hits->Size()) {
+        note := low;
+        if(bar = 3 & k >= hits->Size() - 2) {
+          note := low * 1.335;
         };
-        Chug(b + e * 2, note, length, ring);
-        Sub(b + e * 2, note * 0.5, 2, 0.35);
-        Kick(b + e * 2, 0.9);
-        Kick(b + e * 2 + 1, 0.7);
-        Chug(b + e * 2 + 1, note, 1, 18.0);
+        Djent(b + hits[k], note, 1, 0.9);
+        Kick(b + hits[k], 1.0);
+        Sub(b + hits[k], note * 0.5, 1, 0.35);
       };
-      # the thrash beat: snare on every off-beat
+      Snare(b + 8, 1.1);
       each(q : 4) {
-        Snare(b + q * 4 + 2, 1.0);
-      };
-      each(q : 4) {
-        Hat(b + q * 4, 0.3, 22.0);
+        Hat(b + q * 4, 0.28, 12.0);
       };
     };
     Hat(0, 0.6, 3.5);
-    lead := [329.6, 392.0, 493.9, 466.2, 440.0, 392.0, 370.0, 329.6];
-    each(k : 8) {
-      Lead(32 + k * 4, lead[k], 4, 0.22);
+    # the lift: double kick, snare on two and four, a lead over the top
+    each(bar : 2) {
+      b := 64 + bar * 16;
+      each(s : 16) {
+        Kick(b + s, 0.55);
+        if(s % 2 = 0) {
+          Djent(b + s, low * 1.498, 2, 0.6);
+        };
+      };
+      Snare(b + 4, 1.0);
+      Snare(b + 12, 1.0);
+      each(k : 4) {
+        Lead(b + k * 4, lead[bar * 4 + k], 4, 0.24);
+      };
     };
+    # the breakdown: slow, heavy hits with a bass drop under them
+    Bass808(96, 98.0, 30.9, 14, 0.9);
+    Hat(96, 0.7, 3.0);
+    stabs := [96, 99, 102, 108, 112, 115, 118];
+    each(k : stabs->Size()) {
+      Djent(stabs[k], low * 0.944, 2, 1.1);
+      Kick(stabs[k], 1.2);
+    };
+    Snare(104, 1.2);
+    Snare(120, 1.2);
     each(k : 4) {
-      Tom(60 + k, 180.0 - k->As(Float) * 28.0, 0.8);
+      Tom(124 + k, 170.0 - k->As(Float) * 28.0, 0.9);
     };
   }
 
   # ---- instruments ----
+
+  # a hat placed at any sample, for triplets, rolls and swing
+  method : Tick(at : Int, gain : Float, decay : Float) ~ Nil {
+    n := (@rate->As(Float) * 5.0 / decay)->As(Int);
+    last := 0.0;
+    each(i : n) {
+      noise := Float->Random() * 2.0 - 1.0;
+      Put(at + i, (noise - last) * (0.0 - Seconds(i) * decay)->Exp() * gain * 0.6);
+      last := noise;
+    };
+  }
+
+  # a long saturated bass that can slide between two pitches
+  method : Bass808(step : Int, from_hz : Float, to_hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      slide := Mth->Min(1.0, u * 1.6);
+      phase += (from_hz + (to_hz - from_hz) * slide * slide) / @rate->As(Float);
+      v := (phase * 6.2831853)->Sin() * 2.8;
+      env := Mth->Min(1.0, t * 250.0) * Mth->Min(1.0, (1.0 - u) * 6.0) * (0.0 - t * 1.2)->Exp();
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * env * gain);
+    };
+  }
+
+  # a glassy bell: the note and an out-of-tune partial
+  method : Bell(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 2;
+    each(i : n) {
+      t := Seconds(i);
+      w := t * hz * 6.2831853;
+      v := w->Sin() + (w * 2.76)->Sin() * 0.3 * (0.0 - t * 12.0)->Exp();
+      Put(start + i, v * (0.0 - t * 7.0)->Exp() * Mth->Min(1.0, t * 400.0) * gain);
+    };
+  }
+
+  # a short muted string
+  method : Pluck(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 3;
+    each(i : n) {
+      t := Seconds(i);
+      w := t * hz * 6.2831853;
+      v := w->Sin() + (w * 2.0)->Sin() * 0.4 * (0.0 - t * 18.0)->Exp();
+      Put(start + i, v * (0.0 - t * 11.0)->Exp() * Mth->Min(1.0, t * 300.0) * gain);
+    };
+  }
+
+  # turn down what is already there for a moment after a beat
+  method : Duck(step : Int, depth : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 3;
+    each(i : n) {
+      at := (start + i) % @loop->Size();
+      t := Seconds(i);
+      @loop[at] *= 1.0 - depth * Mth->Min(1.0, t * 200.0) * (0.0 - t * 9.0)->Exp();
+    };
+  }
+
+  # a tight, gated low guitar with a pick click
+  method : Djent(step : Int, hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      v := Saw(t * hz) + Saw(t * hz * 1.004) + Saw(t * hz * 1.498) * 0.7 + Saw(t * hz * 2.003) * 0.5;
+      v := v * 9.0;
+      v := v / (1.0 + Mth->Abs(v));
+      low := low + (v - low) * 0.5;
+      env := Mth->Min(1.0, t * 600.0) * Mth->Min(1.0, (1.0 - u) * 9.0) * (0.0 - t * 4.0)->Exp();
+      Put(start + i, low * env * gain * 0.7);
+    };
+    Tick(start, gain * 0.35, 220.0);
+  }
+
 
   # add a sample, wrapping so tails carry over into the start of the loop
   method : Put(at : Int, v : Float) ~ Nil {
