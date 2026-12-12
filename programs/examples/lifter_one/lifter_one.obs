@@ -1,10 +1,11 @@
 #~
-# Lifter One: rescue the hostages in six US cities. A side-scrolling helicopter game in
+# Lifter One: rescue the hostages in seven US cities. A side-scrolling helicopter game in
 # OpenGL, made entirely from code.
 #
 # run: play.cmd (Windows) or ./play.sh
 # arguments: demo (an autopilot flies it, then the program prints a report and exits),
-#            1-6 (start in that city)
+#            tour (it flies itself through every city until you close it),
+#            1-7 (start in that city; "tour 4" tours from there)
 ~#
 
 use Game.SDL2;
@@ -57,7 +58,11 @@ class LifterOne {
   # the right stick is pushed down (so one push turns the helicopter once)
   @stick_down : Bool;
 
+  @locals : Locals;
+
   @demo : Bool;
+  @tour : Bool;
+  @tour_time : Float;
   @demo_time : Float;
   @next_report : Float;
   @start_level : Int;
@@ -71,6 +76,13 @@ class LifterOne {
     if(args->Size() > 0) {
       if(args[0]->Equals("demo")) {
         game->SetDemo();
+      }
+      else if(args[0]->Equals("tour")) {
+        first := 0;
+        if(args->Size() > 1) {
+          first := args[1]->ToInt() - 1;
+        };
+        game->SetTour(first);
       }
       else {
         game->SetStart(args[0]->ToInt() - 1);
@@ -90,12 +102,19 @@ class LifterOne {
     @start_level := 0;
   }
 
+  # the demo, for watching: a new city every 40 seconds, round and round
+  method : public : SetTour(level : Int) ~ Nil {
+    SetStart(level);
+    @demo := true;
+    @tour := true;
+  }
+
   method : public : SetStart(level : Int) ~ Nil {
     if(level < 0) {
       level := 0;
     };
-    if(level > 5) {
-      level := 5;
+    if(level > 6) {
+      level := 6;
     };
     @start_level := level;
     @level := level;
@@ -132,6 +151,8 @@ class LifterOne {
     @camera->SetPerspective(Float->Pi() / 4.0, @window->GetAspect(), 0.5, 400.0);
     @world := World->New(@kit, @rig, @sun);
     @world->Build(@level);
+    @locals := Locals->New(@kit);
+    @locals->Build(@level);
     @chop := Chopper->New(@kit);
     @fx := Fx->New(@kit, @camera);
     @sfx := Sfx->New();
@@ -159,7 +180,7 @@ class LifterOne {
     };
     @cam_y := 8.0;
     @window->SetQuitOnEscape(false);
-    if(@demo | @start_level > 0) {
+    if(@demo | @tour | @start_level > 0) {
       StartGame();
     };
     while(<>@window->PollEvents()) {
@@ -172,7 +193,10 @@ class LifterOne {
       Step(dt);
       Draw();
       @window->EndFrame();
-      if(@demo) {
+      if(@tour) {
+        Tour(dt);
+      }
+      else if(@demo) {
         @demo_time += dt;
         if(@demo_time > @next_report) {
           @next_report += 10.0;
@@ -183,6 +207,18 @@ class LifterOne {
           @window->RequestQuit();
         };
       };
+    };
+  }
+
+  method : Tour(dt : Float) ~ Nil {
+    if(@phase = Phase->PLAY) {
+      @tour_time += dt;
+    };
+    if(@tour_time > 40.0 | @phase = Phase->CLEAR | @phase = Phase->OVER | @phase = Phase->WON) {
+      @tour_time := 0.0;
+      @level := (@level + 1) % City->Count();
+      @lives := 3;
+      EnterStory();
     };
   }
 
@@ -211,7 +247,9 @@ class LifterOne {
 
   method : StartLevel() ~ Nil {
     @world->Build(@level);
+    @locals->Build(@level);
     @battle->Start(@level);
+    @fx->Clear();
     @chop->Reset(0.0);
     @chop->Show(true);
     @cam_x := 0.0;
@@ -435,6 +473,9 @@ class LifterOne {
     @sfx->Pump();
     @world->Update(@cam_x, @cam_y, @now);
     @fx->Update(dt);
+    if(@phase = Phase->PLAY) {
+      @locals->Update(dt, @chop->X(), @chop->IsAlive());
+    };
   }
 
   # the scene keeps living behind the menus
@@ -442,6 +483,39 @@ class LifterOne {
     @chop->Fly(dt, 0.0, 0.0, false);
     @chop->Pose(dt);
     @sfx->Rotor(0.0);
+  }
+
+  # bump into one solid thing, with sparks and a thud if it was a real knock
+  method : Strike(cx : Float, half : Float, top : Float) ~ Nil {
+    impact := @chop->Block(cx, half, top);
+    if(impact > 2.5) {
+      @fx->Spark(@chop->X(), @chop->Y() - 0.8);
+      @fx->Kick(impact * 0.04);
+      @sfx->Play(Sfx->HIT(), Mth->Min(1.0, impact * 0.1));
+      if(impact > 7.0) {
+        @fx->Debris(@chop->X(), @chop->Y(), 5, 6.0, 0.0, 0.0);
+      };
+    };
+  }
+
+  # the things on the helicopter's flight line are solid: the field hospital, the
+  # barracks (standing or in ruins) and the tanks; the city behind is scenery
+  method : Collide() ~ Nil {
+    Strike(-11.0, 4.9, 4.45);
+    # the front guard tank
+    Strike(14.0, 1.9, 1.6);
+    each(b : 4) {
+      top := 2.6;
+      if(@world->Standing(b)) {
+        top := 5.3;
+      };
+      Strike(@world->Barracks(b), 5.0, top);
+    };
+    each(i : 8) {
+      if(@battle->TankAlive(i)) {
+        Strike(@battle->TankX(i), 1.9, 1.6);
+      };
+    };
   }
 
   method : Play(dt : Float) ~ Nil {
@@ -469,6 +543,7 @@ class LifterOne {
         @chop->Refit(dt);
       };
       crashed := @chop->Fly(dt, ax, ay, front);
+      Collide();
       if(fire) {
         @battle->Shoot();
       };
@@ -613,7 +688,7 @@ class LifterOne {
         };
       }
       else {
-        @auto_ay := Altitude(6.0);
+        @auto_ay := Altitude(8.5);
       };
       ShootThreats();
       return;
@@ -631,7 +706,12 @@ class LifterOne {
       };
       tx := bx + side * 13.0;
       @auto_ax := Steer(tx);
-      @auto_ay := Altitude(4.5);
+      if(Mth->Abs(hx - tx) > 6.0) {
+        @auto_ay := Altitude(8.5);
+      }
+      else {
+        @auto_ay := Altitude(4.5);
+      };
       if(Mth->Abs(hx - tx) < 3.0) {
         @auto_ax := 0.0;
         @auto_fire := true;
@@ -647,19 +727,19 @@ class LifterOne {
     }
     else {
       # hostages are out: land beside them
-      tx := bx - 7.0;
+      tx := bx - 8.5;
       if(hx > bx) {
-        tx := bx + 7.0;
+        tx := bx + 8.5;
       };
       @auto_ax := Steer(tx);
-      if(Mth->Abs(hx - tx) < 2.5 & Mth->Abs(@chop->Vx()) < 3.0) {
+      if(Mth->Abs(hx - tx) < 1.5 & Mth->Abs(@chop->Vx()) < 3.0) {
         @auto_ay := -0.6;
         if(@chop->Landed() & aboard >= 8) {
           @auto_ay := 1.0;
         };
       }
       else {
-        @auto_ay := Altitude(5.0);
+        @auto_ay := Altitude(8.5);
       };
     };
   }
@@ -716,6 +796,36 @@ class LifterOne {
     @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
   }
 
+  # the neighbour's complaint, in a bubble over their head
+  method : Bubble(w : Int, h : Int) ~ Nil {
+    if(<>@locals->IsSpeaking()) {
+      return;
+    };
+    # the head's place on screen, seen from the camera at (cam_x, cam_y + 1, 30)
+    dx := @locals->X() - @cam_x;
+    dy := 4.2 - (@cam_y + 1.0);
+    dz := @locals->Z() - 30.0;
+    depth := dy * -0.0665 + dz * -0.9978;
+    rise := dy * 0.9978 + dz * -0.0665;
+    reach := depth * 0.41421;
+    px := ((dx / (reach * @window->GetAspect()) + 1.0) * 0.5 * w->As(Float))->As(Int);
+    py := ((1.0 - rise / reach) * 0.5 * h->As(Float))->As(Int);
+    text := @locals->Line();
+    who := @locals->Who();
+    wide := Int->Max(@overlay->MeasureWidth(text), @overlay->MeasureWidth(who)) + 28;
+    left := Int->Max(8, Int->Min(w - wide - 8, px - wide / 2));
+    top := Int->Max(100, Int->Min(h - 170, py - 70));
+    @overlay->SetTint(1.0, 1.0, 1.0, 0.94);
+    @overlay->Rect(left, top, wide, 62);
+    @overlay->Rect(Int->Max(left, Int->Min(left + wide - 10, px - 5)), top + 62, 10, 10);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->SetColor(170, 40, 40);
+    @overlay->Text(who, left + 14, top + 5);
+    @overlay->SetColor(20, 20, 30);
+    @overlay->Text(text, left + 14, top + 32);
+    @overlay->SetColor(255, 255, 255);
+  }
+
   method : DrawHud() ~ Nil {
     w := @window->GetWidth();
     h := @window->GetHeight();
@@ -730,7 +840,7 @@ class LifterOne {
       n := @level + 1;
       Shade(10, 10, 380, 78, 0.5);
       @overlay->Text("SCORE {$score}", 22, 14);
-      @overlay->Text("{$n}/6  {$city}", 22, 46);
+      @overlay->Text("{$n}/7  {$city}", 22, 46);
       aboard := @battle->Aboard();
       saved := @battle->Saved();
       lost := @battle->Lost();
@@ -761,6 +871,10 @@ class LifterOne {
       @overlay->SetColor(255, 255, 255);
       Centered(@overlay, @banner_sub, h / 3 + 80);
     };
+    if(@phase = Phase->PLAY) {
+      Bubble(w, h);
+    };
+
     if(@radio_time > 0.0 & @phase = Phase->PLAY) {
       rw := @overlay->MeasureWidth(@radio) + 40;
       Shade(w / 2 - rw / 2, h - 96, rw, 40, 0.6);
@@ -809,7 +923,7 @@ class LifterOne {
         @big->End();
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);
-        Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and six cities", h / 4 + 84);
+        Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and seven cities", h / 4 + 84);
         confirm := ConfirmName();
         Centered(@overlay, "Press {$confirm} to fly", h / 2 + 20);
         Shade(w / 2 - 330, h / 2 + 70, 660, 150, 0.5);

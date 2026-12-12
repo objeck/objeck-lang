@@ -29,6 +29,13 @@ class Battle {
   @saved : Int;
   @lost : Int;
 
+  # the guards
+  @g_barrel : Prop[];
+  @g_shot : Prop[];
+  @g_cool : Float[];
+  @g_flight : Float[];
+  @g_mark : Int[];
+
   # tanks
   @t_alive : Bool[];
   @t_x : Float[];
@@ -88,6 +95,7 @@ class Battle {
     @sfx := sfx;
     BuildHostages();
     BuildTanks();
+    BuildGuards();
     BuildJets();
     BuildDrones();
     BuildUfos();
@@ -219,7 +227,7 @@ class Battle {
     bullet := @kit->Glow(255, 240, 120);
     bomb := @kit->Gloss(40, 44, 56);
     shell := @kit->Glow(255, 130, 40);
-    ebomb := @kit->Gloss(150, 30, 30);
+    ebomb := @kit->Gloss(225, 225, 215);
     each(i : n) {
       if(i < 48) {
         @r_prop[i] := @kit->Put(@kit->Cube(), bullet, 0.0, -50.0, 0.0, 0.22, 0.07, 0.07);
@@ -239,7 +247,21 @@ class Battle {
   # ---- level setup ----
 
   method : public : Start(level : Int) ~ Nil {
+    each(i : 2) {
+      @g_mark[i] := -1;
+      @g_shot[i]->SetVisible(false);
+    };
     @level := level;
+    each(k : 6) {
+      shape := @r_prop[70 + k]->GetTransform();
+      if(level >= 1) {
+        shape->SetScale(0.9, 0.17, 0.17);
+      }
+      else {
+        shape->SetScale(0.35, 0.55, 0.35);
+        shape->SetRotation(0.0, 0.0, 0.0);
+      };
+    };
     @time := 0.0;
     @saved := 0;
     @lost := 0;
@@ -311,6 +333,14 @@ class Battle {
 
   method : public : Kills() ~ Int {
     return @kills;
+  }
+
+  method : public : TankAlive(i : Int) ~ Bool {
+    return @t_alive[i];
+  }
+
+  method : public : TankX(i : Int) ~ Float {
+    return @t_x[i];
   }
 
   method : public : Aboard() ~ Int {
@@ -539,7 +569,7 @@ class Battle {
       if(@chop->X() > 130.0) {
         side := -1.0;
       };
-      x := Mth->Clamp(@chop->X() + side * 60.0, 20.0, 260.0);
+      x := Mth->Clamp(@chop->X() + side * 60.0, World->Safe() + 20.0, 260.0);
       SpawnTank(x);
     };
     each(i : 8) {
@@ -548,7 +578,7 @@ class Battle {
         if(Mth->Abs(dx) < 70.0 & Mth->Abs(dx) > 11.0) {
           @t_x[i] += Mth->Sign(dx) * (2.2 + @level->As(Float) * 0.25) * dt;
         };
-        @t_x[i] := Mth->Clamp(@t_x[i], 4.0, 262.0);
+        @t_x[i] := Mth->Clamp(@t_x[i], World->Safe() + 8.0, 262.0);
         @t_hull[i]->GetTransform()->SetPosition(@t_x[i], 0.55, 0.0);
         # the gun tracks the helicopter, never aiming below the horizon
         ay := @chop->Y() - 1.3;
@@ -568,6 +598,85 @@ class Battle {
           Fire(54, 70, bx, by, a->Cos() * 15.0, a->Sin() * 15.0, 3.0);
           @sfx->Play(Sfx->SHELL(), Vol(bx));
           @fx->Spark(bx, by);
+        };
+      };
+    };
+  }
+
+  # ---- the guards: two friendly tanks holding the edge of the safe zone ----
+
+  method : BuildGuards() ~ Nil {
+    @g_barrel := Prop->New[2];
+    @g_shot := Prop->New[2];
+    @g_cool := Float->New[2];
+    @g_flight := Float->New[2];
+    @g_mark := Int->New[2];
+    tan := @kit->Paint(170, 152, 104);
+    dark := @kit->Paint(60, 54, 40);
+    white := @kit->Paint(240, 240, 240);
+    each(i : 2) {
+      x := 14.0 + i->As(Float) * 3.0;
+      z := i->As(Float) * -3.6;
+      root := @kit->Put(@kit->Cube(), tan, x, 0.55, z, 1.9, 0.45, 1.1);
+      t := root->GetTransform();
+      @kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, 1.05, 1.0, 0.7, 0.2);
+      @kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, -1.05, 1.0, 0.7, 0.2);
+      @kit->Kid(@kit->Cube(), tan, t, -0.1, 1.2, 0.0, 0.5, 0.8, 0.7);
+      @kit->Kid(@kit->Cube(), white, t, -0.1, 1.2, 0.72, 0.16, 0.35, 0.02);
+      @g_barrel[i] := @kit->Put(@kit->Cube(), dark, x + 1.2, 1.3, z, 1.2, 0.09, 0.09);
+      @g_shot[i] := @kit->Put(@kit->Ball(), @kit->Glow(255, 230, 120), x, -50.0, z, 0.3, 0.3, 0.3);
+      @g_shot[i]->SetVisible(false);
+      @g_cool[i] := 2.0 + i->As(Float) * 1.7;
+      @g_mark[i] := -1;
+    };
+  }
+
+  # lob a shell at the nearest enemy tank that comes in range
+  method : StepGuards(dt : Float) ~ Nil {
+    each(i : 2) {
+      x := 14.0 + i->As(Float) * 3.0;
+      z := i->As(Float) * -3.6;
+      m := @g_mark[i];
+      if(m >= 0) {
+        @g_flight[i] += dt / 0.7;
+        p := @g_flight[i];
+        if(p >= 1.0 | <>@t_alive[m]) {
+          @g_shot[i]->SetVisible(false);
+          @g_mark[i] := -1;
+          if(@t_alive[m]) {
+            @fx->Explode(@t_x[m], 1.0, 0.7);
+            @t_hp[m] -= 2;
+            if(@t_hp[m] <= 0) {
+              KillTank(m, false);
+              @fx->Explode(@t_x[m], 1.0, 1.5);
+            };
+          };
+        }
+        else {
+          sx := x + 2.2 + (@t_x[m] - x - 2.2) * p;
+          sy := 1.3 + 5.0 * (p * Float->Pi())->Sin();
+          @g_shot[i]->GetTransform()->SetPosition(sx, sy, z * (1.0 - p));
+        };
+      }
+      else {
+        @g_cool[i] -= dt;
+        if(@g_cool[i] <= 0.0) {
+          best := -1;
+          near := 48.0;
+          each(k : 8) {
+            if(@t_alive[k] & @t_x[k] - x < near) {
+              near := @t_x[k] - x;
+              best := k;
+            };
+          };
+          if(best >= 0) {
+            @g_mark[i] := best;
+            @g_flight[i] := 0.0;
+            @g_cool[i] := 3.5;
+            @g_shot[i]->SetVisible(true);
+            @g_shot[i]->GetTransform()->SetPosition(x + 2.2, 1.3, z);
+            @fx->Spark(x + 2.4, 1.3);
+          };
         };
       };
     };
@@ -628,6 +737,8 @@ class Battle {
 
   method : KillJet(i : Int) ~ Nil {
     @fx->Explode(@j_x[i], @j_y[i], 1.4);
+    # the wreck carries on the way the jet was going
+    @fx->Debris(@j_x[i], @j_y[i], 14, 6.0, @j_dir[i] * 14.0, 0.0);
     Boom(@j_x[i], 2, 1.0);
     @score += 200;
     @kills += 1;
@@ -804,6 +915,8 @@ class Battle {
     };
     if(@chop->IsAlive() & Mth->Dist(x, y, @chop->X(), @chop->Y()) < radius + 0.8) {
       @chop->Damage(10.0);
+      away := Mth->Sign(@chop->X() - x);
+      @chop->Push(away * 5.0, 3.0);
     };
     if(own) {
       each(i : 8) {
@@ -897,7 +1010,13 @@ class Battle {
     speed := 11.0 + @level->As(Float);
     @r_vx[s] := Mth->Toward(@r_vx[s], dx / d * speed, 22.0 * dt);
     @r_vy[s] := Mth->Toward(@r_vy[s], dy / d * speed, 22.0 * dt);
-    @fx->Puff(@r_x[s], @r_y[s]);
+    # nose along the flight path, exhaust out of the tail
+    heading := Float->ArcTan2(@r_vy[s], @r_vx[s]);
+    @r_prop[s]->GetTransform()->SetRotation(0.0, 0.0, heading);
+    bx := @r_x[s] - heading->Cos();
+    by := @r_y[s] - heading->Sin();
+    @fx->Flame(bx, by);
+    @fx->Puff(bx, by);
     if(@r_life[s] > 4.0) {
       @r_life[s] := 4.0;
     };
@@ -918,6 +1037,16 @@ class Battle {
         @sfx->Play(Sfx->HIT(), Vol(x) * 0.5);
         if(@t_hp[i] <= 0) {
           KillTank(i, true);
+        };
+      };
+    };
+    if(@level >= 1) {
+      each(k : 6) {
+        m := 70 + k;
+        if(@r_on[m] & Mth->Dist(x, y, @r_x[m], @r_y[m]) < 1.1) {
+          hit := true;
+          @score += 50;
+          Detonate(m, false, 1.0, 1.0);
         };
       };
     };
@@ -996,12 +1125,39 @@ class Battle {
     return false;
   }
 
+  # is this point inside one of the buildings on the flight line?
+  method : Cover(x : Float, y : Float) ~ Bool {
+    if(Mth->Abs(x + 11.0) < 4.9 & y < 4.45) {
+      return true;
+    };
+    each(b : 4) {
+      top := 2.6;
+      if(@world->Standing(b)) {
+        top := 5.3;
+      };
+      if(Mth->Abs(x - @world->Barracks(b)) < 5.0 & y < top) {
+        return true;
+      };
+    };
+    return false;
+  }
+
   method : StepHostile(s : Int) ~ Nil {
     x := @r_x[s];
     y := @r_y[s];
-    if(@chop->IsAlive() & Mth->Dist(x, y, @chop->X(), @chop->Y()) < 1.5) {
+    if(x < World->Safe()) {
+      # the base's defences swat it out of the air
+      @fx->Spark(x, y);
+      @r_on[s] := false;
+      Park(@r_prop[s]);
+    }
+    else if(@chop->IsAlive() & Mth->Dist(x, y, @chop->X(), @chop->Y()) < 1.5) {
       @chop->Damage(12.0);
+      @chop->Push(@r_vx[s] * 0.35, @r_vy[s] * 0.25 + 1.5);
       Detonate(s, false, 1.2, 1.0);
+    }
+    else if(Cover(x, y)) {
+      Detonate(s, false, 1.2, 0.9);
     }
     else if(y <= 0.2) {
       Detonate(s, false, 1.8, 1.0);
@@ -1015,6 +1171,7 @@ class Battle {
     @time += dt;
     StepHostages(dt);
     StepTanks(dt);
+    StepGuards(dt);
     StepJets(dt);
     StepDrones(dt);
     StepUfos(dt);

@@ -18,6 +18,7 @@ class Chopper {
 
   @x : Float;
   @y : Float;
+  @prev_y : Float;
   @vx : Float;
   @vy : Float;
   @lean : Float;
@@ -90,6 +91,7 @@ class Chopper {
   method : public : Reset(x : Float) ~ Nil {
     @x := x;
     @y := Ground();
+    @prev_y := @y;
     @vx := 0.0;
     @vy := 0.0;
     @lean := 0.0;
@@ -167,6 +169,9 @@ class Chopper {
   }
 
   method : public : Damage(amount : Float) ~ Nil {
+    if(@x < World->Safe()) {
+      return;
+    };
     @hp -= amount;
     @flash := 0.25;
   }
@@ -184,7 +189,7 @@ class Chopper {
   }
 
   method : public : TryBomb() ~ Bool {
-    if(@bomb_wait <= 0.0 & @bombs > 0 & @alive & <>@landed) {
+    if(@bomb_wait <= 0.0 & @bombs > 0 & @alive & <>@landed & @x >= World->Safe()) {
       @bomb_wait := 0.35;
       return true;
     };
@@ -240,6 +245,7 @@ class Chopper {
       @flash -= dt;
     };
     result := 0;
+    @prev_y := @y;
     if(@alive) {
       if(@fuel <= 0.0) {
         ax := 0.0;
@@ -320,6 +326,49 @@ class Chopper {
       };
     };
     return result;
+  }
+
+  # Something solid stands on the flight line: centred on cx, half as wide as half,
+  # its roof at top. The helicopter bounces off it, and a hard knock dents the hull.
+  # Returns how fast it struck. The rotor and tail are left out, to be forgiving.
+  method : public : Block(cx : Float, half : Float, top : Float) ~ Float {
+    reach := half + 1.6;
+    impact := 0.0;
+    if(@alive & Mth->Abs(@x - cx) < reach & @y - 1.0 < top) {
+      if(@prev_y - 1.0 >= top - 0.05) {
+        @y := top + 1.0;
+        if(@vy < 0.0) {
+          impact := 0.0 - @vy;
+          @vy := 0.0;
+          if(impact > 2.5) {
+            @vy := impact * 0.35;
+          };
+        };
+      }
+      else {
+        impact := Mth->Abs(@vx);
+        if(@x < cx) {
+          @x := cx - reach;
+          @vx := 0.0 - impact * 0.45;
+        }
+        else {
+          @x := cx + reach;
+          @vx := impact * 0.45;
+        };
+      };
+      if(impact > 7.0) {
+        Damage((impact - 6.0) * 2.0);
+      };
+    };
+    return impact;
+  }
+
+  # a shove from a hit or a blast
+  method : public : Push(px : Float, py : Float) ~ Nil {
+    if(@alive & <>@landed) {
+      @vx += px;
+      @vy += py;
+    };
   }
 
   method : public : Wreck() ~ Nil {

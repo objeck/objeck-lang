@@ -5,8 +5,8 @@
 
 class Story {
   function : Title(level : Int) ~ String {
-    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX"];
-    return titles[level % 6];
+    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX", "BULLETIN SEVEN"];
+    return titles[level % 7];
   }
 
   # who is on the air, and when
@@ -14,15 +14,16 @@ class Story {
     heads := ["WCBN NETWORK RADIO  -  9:14 PM  -  PROGRAM INTERRUPTED",
       "WCBN NETWORK RADIO  -  11:40 PM  -  EMERGENCY BROADCAST",
       "WCBN NETWORK RADIO  -  1:05 AM  -  FROM A ROOFTOP STUDIO",
+      "WCBN NETWORK RADIO  -  2:20 AM  -  FROM A MOUNTAIN RELAY TOWER",
       "WCBN NETWORK RADIO  -  3:30 AM  -  RELAYED BY SHIPBOARD SET",
       "WCBN NETWORK RADIO  -  5:12 AM  -  BATTERY POWER ONLY",
       "WCBN NETWORK RADIO  -  DAWN  -  THE LAST STATION ON THE AIR"];
-    return heads[level % 6];
+    return heads[level % 7];
   }
 
   # the bulletin, one string per line
   function : Chapter(level : Int) ~ String[] {
-    select(level % 6) {
+    select(level % 7) {
       label 0: {
         return ["We interrupt this program. A dark cylinder has fallen on the National Mall,",
           "and the machines that guard the capital have turned on the people they protect.",
@@ -45,20 +46,27 @@ class Story {
       }
 
       label 3: {
+        return ["This is a relay station above Denver. Lights are coming down over the Front Range,",
+          "round ones, and they do not sound like any aircraft. The airport tents are full of",
+          "drones, and a very large blue bear has been asked to stay indoors. Engineers are",
+          "held downtown. The air is thin up here, Lifter One. So is our patience. Hurry."];
+      }
+
+      label 4: {
         return ["Word from the bay, relayed by a ship's wireless: the fog over the bridge",
           "is lit from inside. Strange saucers weave above the Golden Gate, and the drones",
           "fly in formation no engineer ever taught them. They are not our machines now.",
           "They are the invaders' machines. Whoever is listening, send help."];
       }
 
-      label 4: {
+      label 5: {
         return ["Las Vegas has been struck. The desert glows green and the Strip is a",
           "shooting gallery under a sky full of alien light. Engineers inside a casino",
           "have built a jammer from pit-boss radios and need ten minutes of cover.",
           "Give them twenty. Repeat, give them twenty."];
       }
 
-      label 5: {
+      label 6: {
         return ["This may be our last broadcast from the west coast. The rain is heavy and the",
           "saucers are thick over Seattle. The invaders' signal comes from beyond the mountain,",
           "and the jammer is almost ready. If you can hear this, fly. Fly low, fly fast,",
@@ -70,7 +78,7 @@ class Story {
 
   function : Ending() ~ String[] {
     return ["This is WCBN, signing back on. The jammer fired from a Seattle rooftop at dawn.",
-      "Across six cities the drones fell quiet, the tanks stopped in the streets,",
+      "Across seven cities the drones fell quiet, the tanks stopped in the streets,",
       "and the saucers rose on columns of light and left the way they came.",
       "The engineers are home. The sky is empty. Good night, and thank you, Lifter One."];
   }

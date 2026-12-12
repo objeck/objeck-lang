@@ -1,27 +1,27 @@
 #~
-# The six cities: their colours and moods. A level is a city.
+# The seven cities: their colours and moods. A level is a city.
 ~#
 
 class City {
   function : Count() ~ Int {
-    return 6;
+    return 7;
   }
 
   function : Name(i : Int) ~ String {
-    names := ["WASHINGTON, D.C.", "NEW YORK CITY", "CHICAGO", "SAN FRANCISCO", "LAS VEGAS", "SEATTLE"];
-    return names[i % 6];
+    names := ["WASHINGTON, D.C.", "NEW YORK CITY", "CHICAGO", "DENVER", "SAN FRANCISCO", "LAS VEGAS", "SEATTLE"];
+    return names[i % 7];
   }
 
   function : Tagline(i : Int) ~ String {
-    lines := ["Hostages near the National Mall", "Held downtown, past the harbor", "Trapped in the Loop", "Pinned down at the bridge", "Lost on the Strip after dark", "Surrounded in the rain"];
-    return lines[i % 6];
+    lines := ["Hostages near the National Mall", "Held downtown, past the harbor", "Trapped in the Loop", "Held a mile high, under the Front Range", "Pinned down at the bridge", "Lost on the Strip after dark", "Surrounded in the rain"];
+    return lines[i % 7];
   }
 
   # 0-2 sky top, 3-5 sky mid, 6-8 sky low, 9-11 ground, 12-14 far buildings, 15-17 near
   # buildings, 18-20 windows, 21 windows lit, 22-24 ambient x100, 25 sun x100, 26-28 sun
   # colour, 29 sun disc shown
   function : Look(i : Int) ~ Int[] {
-    select(i % 6) {
+    select(i % 7) {
       label 0: {
         return [70, 130, 220, 130, 180, 235, 200, 225, 245, 96, 140, 80, 170, 190, 210, 225, 222, 215, 70, 100, 140, 0, 45, 45, 50, 85, 255, 245, 220, 1];
       }
@@ -35,14 +35,18 @@ class City {
       }
 
       label 3: {
-        return [150, 170, 185, 205, 200, 195, 235, 225, 215, 150, 128, 92, 200, 150, 130, 215, 214, 204, 100, 120, 150, 0, 50, 46, 44, 70, 255, 230, 200, 1];
+        return [40, 105, 205, 110, 170, 235, 215, 230, 245, 128, 112, 84, 150, 120, 105, 150, 82, 64, 190, 215, 235, 0, 46, 46, 50, 80, 255, 244, 225, 1];
       }
 
       label 4: {
-        return [10, 8, 30, 40, 16, 70, 110, 40, 110, 76, 62, 50, 60, 30, 90, 36, 26, 62, 255, 80, 200, 1, 28, 26, 48, 40, 150, 160, 255, 1];
+        return [150, 170, 185, 205, 200, 195, 235, 225, 215, 150, 128, 92, 200, 150, 130, 215, 214, 204, 100, 120, 150, 0, 50, 46, 44, 70, 255, 230, 200, 1];
       }
 
       label 5: {
+        return [10, 8, 30, 40, 16, 70, 110, 40, 110, 76, 62, 50, 60, 30, 90, 36, 26, 62, 255, 80, 200, 1, 28, 26, 48, 40, 150, 160, 255, 1];
+      }
+
+      label 6: {
         return [90, 110, 120, 130, 150, 155, 180, 195, 195, 60, 92, 70, 100, 125, 140, 70, 95, 110, 200, 220, 230, 0, 44, 48, 50, 55, 210, 225, 235, 0];
       }
     };

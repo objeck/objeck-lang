@@ -10,7 +10,21 @@ class Fx {
   @smoke : Particles;
   @shake : Float;
 
+  # broken pieces: they fly, fall, bounce and lie still for a moment
+  @d_prop : Prop[];
+  @d_x : Float[];
+  @d_y : Float[];
+  @d_z : Float[];
+  @d_vx : Float[];
+  @d_vy : Float[];
+  @d_vz : Float[];
+  @d_spin : Float[];
+  @d_turn : Float[];
+  @d_life : Float[];
+  @d_next : Int;
+
   New(kit : Kit, camera : Camera) {
+    BuildDebris(kit);
     glow := GlowTexture(kit);
     @fire := kit->Window()->Own(Particles->New(260))->As(Particles);
     @fire->SetCamera(camera);
@@ -61,7 +75,84 @@ class Fx {
     return tex;
   }
 
+  method : BuildDebris(kit : Kit) ~ Nil {
+    n := 90;
+    @d_prop := Prop->New[n];
+    @d_x := Float->New[n];
+    @d_y := Float->New[n];
+    @d_z := Float->New[n];
+    @d_vx := Float->New[n];
+    @d_vy := Float->New[n];
+    @d_vz := Float->New[n];
+    @d_spin := Float->New[n];
+    @d_turn := Float->New[n];
+    @d_life := Float->New[n];
+    paints := [kit->Paint(70, 74, 66), kit->Paint(150, 134, 100), kit->Paint(92, 84, 70), kit->Gloss(130, 134, 140)];
+    each(i : n) {
+      @d_prop[i] := kit->Put(kit->Cube(), paints[i % 4], 0.0, -50.0, 0.0, 0.22, 0.14, 0.18);
+      @d_prop[i]->SetVisible(false);
+    };
+  }
+
+  # throw n pieces from (x, y), carrying on at the speed (vx, vy) of what broke
+  method : public : Debris(x : Float, y : Float, n : Int, speed : Float, vx : Float, vy : Float) ~ Nil {
+    each(k : n) {
+      i := @d_next;
+      @d_next := (@d_next + 1) % @d_prop->Size();
+      angle := Float->Random() * 3.14159;
+      v := speed * (0.35 + Float->Random() * 0.65);
+      @d_x[i] := x;
+      @d_y[i] := Mth->Max(0.2, y);
+      @d_z[i] := 0.0;
+      @d_vx[i] := vx + angle->Cos() * v;
+      @d_vy[i] := vy + angle->Sin() * v;
+      @d_vz[i] := Mth->Rand(-3.0, 3.0);
+      @d_turn[i] := 0.0;
+      @d_spin[i] := Mth->Rand(-12.0, 12.0);
+      @d_life[i] := 2.0 + Float->Random() * 1.5;
+      @d_prop[i]->SetVisible(true);
+    };
+  }
+
+  method : public : Clear() ~ Nil {
+    each(i : @d_prop->Size()) {
+      @d_life[i] := 0.0;
+      @d_prop[i]->SetVisible(false);
+    };
+  }
+
+  method : StepDebris(dt : Float) ~ Nil {
+    each(i : @d_prop->Size()) {
+      if(@d_life[i] > 0.0) {
+        @d_life[i] -= dt;
+        @d_vy[i] -= 22.0 * dt;
+        @d_x[i] += @d_vx[i] * dt;
+        @d_y[i] += @d_vy[i] * dt;
+        @d_z[i] += @d_vz[i] * dt;
+        @d_turn[i] += @d_spin[i] * dt;
+        if(@d_y[i] < 0.15) {
+          # bounce, losing speed and spin each time
+          @d_y[i] := 0.15;
+          @d_vy[i] := Mth->Abs(@d_vy[i]) * 0.4;
+          @d_vx[i] *= 0.65;
+          @d_vz[i] *= 0.65;
+          @d_spin[i] *= 0.6;
+          if(@d_vy[i] < 1.0) {
+            @d_vy[i] := 0.0;
+          };
+        };
+        t := @d_prop[i]->GetTransform();
+        t->SetPosition(@d_x[i], @d_y[i], @d_z[i]);
+        t->SetRotation(0.0, 0.0, @d_turn[i]);
+        if(@d_life[i] <= 0.0) {
+          @d_prop[i]->SetVisible(false);
+        };
+      };
+    };
+  }
+
   method : public : Update(dt : Float) ~ Nil {
+    StepDebris(dt);
     @fire->Update(dt);
     @smoke->Update(dt);
     if(@shake > 0.0) {
@@ -82,6 +173,7 @@ class Fx {
     @fire->Burst(x, y, 0.5, n, 7.0 * size);
     @smoke->Burst(x, y + 0.3, 0.3, (6.0 * size)->As(Int), 2.5 * size);
     Kick(0.25 * size);
+    Debris(x, y, (5.0 * size)->As(Int), 8.0 + 2.0 * size, 0.0, 0.0);
   }
 
   method : public : Spark(x : Float, y : Float) ~ Nil {
