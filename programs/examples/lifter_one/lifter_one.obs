@@ -830,7 +830,7 @@ class LifterOne {
   }
 
   # A drop-off is timed from the end of the one before. It pays by the person, and pays more
-  # the fewer seconds each person took.
+  # the fewer seconds each person took, down to nothing at 100 seconds each.
   method : Clock(dt : Float) ~ Nil {
     @level_clock += dt;
     saved := @battle->Saved();
@@ -838,7 +838,7 @@ class LifterOne {
     @saved_seen := saved;
     if(@dropping > 0 & (@battle->Aboard() = 0 | <>@chop->OnPad())) {
       each_one := (@level_clock - @dropped_at) / @dropping->As(Float);
-      bonus := @dropping * Mth->Max(0.0, 150.0 - each_one * 5.0)->As(Int);
+      bonus := @dropping * Mth->Max(0.0, 150.0 - each_one * 1.5)->As(Int);
       @battle->Bonus(bonus);
       secs := each_one->As(Int);
       @radio := "DROP-OFF: {$@dropping} SAVED, {$secs}s EACH  +{$bonus}";
