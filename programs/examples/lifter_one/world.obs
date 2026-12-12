@@ -15,6 +15,16 @@ class World {
   # the street grows as the route goes on: the gap between barracks, and where it ends
   @gap : static : Float;
   @made : Vector<Prop>;
+  # background props that waver, where they started, and each one's place in the wave
+  @sway : Vector<Prop>;
+  @sway_x : Vector<FloatRef>;
+  @sway_y : Vector<FloatRef>;
+  @sway_z : Vector<FloatRef>;
+  @sway_w : Vector<FloatRef>;
+  @sway_h : Vector<FloatRef>;
+  @sway_d : Vector<FloatRef>;
+  @sway_at : Vector<FloatRef>;
+  @lettering : Font;
 
   @bands : Prop[];
   @sun_disc : Prop;
@@ -41,6 +51,16 @@ class World {
     @rig := rig;
     @sun := sun;
     @made := Vector->New()<Prop>;
+    @sway := Vector->New()<Prop>;
+    @sway_x := Vector->New()<FloatRef>;
+    @sway_y := Vector->New()<FloatRef>;
+    @sway_z := Vector->New()<FloatRef>;
+    @sway_w := Vector->New()<FloatRef>;
+    @sway_h := Vector->New()<FloatRef>;
+    @sway_d := Vector->New()<FloatRef>;
+    @sway_at := Vector->New()<FloatRef>;
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    @lettering := Font->New("{$lib}/sdl/fonts/lato.ttf", 44);
     @barracks_x := Float->New[4];
     @barracks_hp := Int->New[4];
     @barracks_open := Bool->New[4];
@@ -103,11 +123,136 @@ class World {
     return p;
   }
 
+  # ---- the wavering background ----
+
+  # remember what was added since mark, to sway with the phase given
+  method : Waver(mark : Int, phase : Float) ~ Nil {
+    added := @made->Size() - mark;
+    each(i : added) {
+      p := @made->Get(mark + i);
+      t := p->GetTransform();
+      @sway->AddBack(p);
+      @sway_x->AddBack(FloatRef->New(t->GetX()));
+      @sway_y->AddBack(FloatRef->New(t->GetY()));
+      @sway_z->AddBack(FloatRef->New(t->GetZ()));
+      @sway_w->AddBack(FloatRef->New(t->GetScaleX()));
+      @sway_h->AddBack(FloatRef->New(t->GetScaleY()));
+      @sway_d->AddBack(FloatRef->New(t->GetScaleZ()));
+      @sway_at->AddBack(FloatRef->New(phase));
+    };
+  }
+
+  # heat haze: everything remembered stretches from the ground and leans a little, like smoke
+  method : Sway(now : Float) ~ Nil {
+    each(i : @sway->Size()) {
+      phase := @sway_at->Get(i)->Get();
+      grow := 1.0 + 0.035 * (now * 2.1 + phase)->Sin();
+      y := @sway_y->Get(i)->Get() * grow;
+      t := @sway->Get(i)->GetTransform();
+      t->SetPosition(@sway_x->Get(i)->Get() + y * 0.012 * (now * 1.4 + phase)->Sin(), y, @sway_z->Get(i)->Get());
+      t->SetScale(@sway_w->Get(i)->Get(), @sway_h->Get(i)->Get() * grow, @sway_d->Get(i)->Get());
+    };
+  }
+
+  # ---- billboards with the local jokes ----
+
+  function : Memes(city : Int) ~ String[] {
+    select(city) {
+      label 0: {
+        return ["FILIBUSTER: NOW IN ITS 3RD HOUR", "THIS MEETING COULD HAVE BEEN A BILL", "TOURISTS: STAND RIGHT, WALK LEFT"];
+      }
+
+      label 1: {
+        return ["PIZZA RAT FOR MAYOR", "BODEGA CAT IS THE MANAGER NOW", "RENT: ONE KIDNEY / MONTH"];
+      }
+
+      label 2: {
+        return ["DIBS! (DO NOT MOVE MY CHAIR)", "KETCHUP ON A HOT DOG? STRAIGHT TO JAIL", "TWO SEASONS: WINTER AND ROADWORK"];
+      }
+
+      label 3: {
+        return ["WE ARE A MILE HIGH. DRINK WATER", "MY DOG HAS HIKED MORE THAN YOU", "SNOW AT 9, SUNBURN AT 10"];
+      }
+
+      label 4: {
+        return ["KARL THE FOG IS TYPING...", "WE'RE LIKE UBER, BUT FOR HELICOPTERS", "SOURDOUGH STARTER: DAY 1,460"];
+      }
+
+      label 5: {
+        return ["WHAT HAPPENS HERE IS ON 40 CAMERAS", "BUFFET: YOU VERSUS 300 SHRIMP", "IT'S A DRY HEAT (IT IS 117)"];
+      }
+
+      label 6: {
+        return ["UMBRELLAS ARE FOR TOURISTS", "THE SUN: LAST SEEN IN AUGUST", "OAT MILK SHORTAGE: DAY 2"];
+      }
+
+      label 7: {
+        return ["BONJOUR-HI!", "ORANGE CONES: OUR NATIONAL FLOWER", "IT IS NOT JUST FRIES AND GRAVY"];
+      }
+
+      label 8: {
+        return ["SORRY, WE'RE OPEN", "THE RACCOONS HAVE UNIONIZED", "THIS IS THE LEAFS' YEAR (AGAIN)"];
+      }
+
+      label 9: {
+        return ["DOES IT SPICE? IT DOES NOT SPICE (IT DOES)", "AHORITA = SOMETIME THIS YEAR", "THE CITY SINKS. THE TACOS RISE"];
+      }
+    };
+    return Nil;
+  }
+
+  # a painted board: the words, shrunk if need be to fit
+  method : Board(words : String) ~ Material {
+    w := 512;
+    h := 112;
+    surface := Texture2D->NewSurface(w, h);
+    back := @kit->Tone(250, 236, 200);
+    surface->FillRect(Rect->New(0, 0, w, h), Texture2D->Rgb((back >> 16) and 0xff, (back >> 8) and 0xff, back and 0xff));
+    text := @lettering->RenderTextBlended(words, Color->New(30, 24, 60, 255));
+    tw := text->GetW();
+    th := text->GetH();
+    if(tw > w - 24) {
+      th := th * (w - 24) / tw;
+      tw := w - 24;
+    };
+    text->BlitScaled(Nil, surface, Rect->New((w - tw) / 2, (h - th) / 2, tw, th));
+    text->Free();
+    tex := @kit->Window()->Own(Texture2D->New(surface))->As(Texture2D);
+    surface->Free();
+    mat := Material->New(tex);
+    mat->SetEmissive(0.16, 0.15, 0.13);
+    return mat;
+  }
+
+  method : BuildSigns() ~ Nil {
+    jokes := Memes(@city);
+    count := ((Right() - 40.0) / 47.0)->As(Int) + 1;
+    post := @kit->Paint(70, 60, 56);
+    each(i : count) {
+      x := 41.0 + i->As(Float) * 47.0;
+      y := 7.0 + (i % 2)->As(Float) * 1.6;
+      mark := @made->Size();
+      M(@kit->Cube(), post, x - 5.5, y / 2.0, -20.3, 0.25, y / 2.0, 0.2);
+      M(@kit->Cube(), post, x + 5.5, y / 2.0, -20.3, 0.25, y / 2.0, 0.2);
+      M(@kit->Cube(), post, x, y + 0.6, -20.3, 9.6, 2.3, 0.15);
+      M(@kit->Cube(), Board(jokes[i % jokes->Size()]), x, y + 0.6, -20.0, 9.2, 2.0, 0.1);
+      Waver(mark, x * 0.31);
+    };
+  }
+
   method : Tear() ~ Nil {
     each(i : @made->Size()) {
       @kit->Scene()->RemoveProp(@made->Get(i));
     };
     @made->Empty();
+    @sway->Empty();
+    @sway_x->Empty();
+    @sway_y->Empty();
+    @sway_z->Empty();
+    @sway_w->Empty();
+    @sway_h->Empty();
+    @sway_d->Empty();
+    @sway_at->Empty();
   }
 
   # a window-grid wall: a coloured face with rows of panes
@@ -115,7 +260,8 @@ class World {
     w := 64;
     h := 128;
     surface := Texture2D->NewSurface(w, h);
-    surface->FillRect(Rect->New(0, 0, w, h), Texture2D->Rgb(wr, wg, wb));
+    wall := @kit->Tone(wr, wg, wb);
+    surface->FillRect(Rect->New(0, 0, w, h), Texture2D->Rgb((wall >> 16) and 0xff, (wall >> 8) and 0xff, wall and 0xff));
     cw := w / cols;
     ch := h / rows;
     each(r : rows) {
@@ -132,14 +278,16 @@ class World {
         pr := (@look[18]->As(Float) * shade)->As(Int);
         pg := (@look[19]->As(Float) * shade)->As(Int);
         pb := (@look[20]->As(Float) * shade)->As(Int);
-        surface->FillRect(Rect->New(c * cw + cw / 4, r * ch + ch / 4, cw / 2, ch / 2), Texture2D->Rgb(pr, pg, pb));
+        pane := @kit->Tone(pr, pg, pb);
+        surface->FillRect(Rect->New(c * cw + cw / 4, r * ch + ch / 4, cw / 2, ch / 2), Texture2D->Rgb((pane >> 16) and 0xff, (pane >> 8) and 0xff, pane and 0xff));
       };
     };
     tex := @kit->Window()->Own(Texture2D->New(surface))->As(Texture2D);
     surface->Free();
     mat := Material->New(tex);
     if(lit) {
-      mat->SetEmissive(0.22, 0.2, 0.17);
+      glow := 1.0 - @kit->Haze();
+      mat->SetEmissive(0.18 * glow, 0.16 * glow, 0.14 * glow);
     };
     return mat;
   }
@@ -158,11 +306,23 @@ class World {
     GL->ClearColor(@look[6]->As(Float) / 255.0, @look[7]->As(Float) / 255.0, @look[8]->As(Float) / 255.0, 1.0);
 
     BuildSky();
+    # everything behind the action is duller, the farther back the more
+    Fade(0.3, 0.15);
     BuildGround();
+    Fade(0.55, 0.5);
     BuildSkyline(lit);
+    Fade(0.45, 0.3);
     BuildLandmarks();
+    Fade(0.2, 0.1);
+    BuildSigns();
+    @kit->Pop(0.2);
     BuildBase();
     BuildBarracks();
+    @kit->Sharp();
+  }
+
+  method : Fade(grey : Float, haze : Float) ~ Nil {
+    @kit->Fade(grey, haze, @look[6], @look[7], @look[8]);
   }
 
   method : BuildSky() ~ Nil {
@@ -229,6 +389,7 @@ class World {
       w := Mth->Rand(5.0, 11.0);
       h := Mth->Rand(8.0, 26.0);
       M(cube, far_wall, x, h / 2.0 - 1.0, -62.0, w, h / 2.0, 6.0);
+      Waver(@made->Size() - 1, x * 0.13);
       x += w * 1.6;
     };
     x := -70.0;
@@ -244,6 +405,7 @@ class World {
       M(cube, near_wall, x, h / 2.0, -27.0, w, h / 2.0, 4.0);
       # a rooftop box
       M(cube, near_wall, x + w * 0.3, h + 0.5, -27.0, w * 0.4, 0.5, 2.0);
+      Waver(@made->Size() - 2, x * 0.13 + 2.0);
       x += w * 2.0 + Mth->Rand(0.0, 3.0);
     };
     if(@city = 3) {
@@ -294,6 +456,7 @@ class World {
     each(i : blocks) {
       x := 20.0 + i->As(Float) * 62.0;
       z := -12.0 - (i % 2)->As(Float) * 3.0;
+      mark := @made->Size();
       select(@city) {
         label 0: {
           if(i % 2 = 0) {
@@ -382,6 +545,7 @@ class World {
           };
         }
       };
+      Waver(mark, i->As(Float) * 1.9);
     };
   }
 
@@ -796,6 +960,7 @@ class World {
       @clouds[c]->GetTransform()->SetPosition(@cloud_x[c], 24.0 + (c % 4)->As(Float) * 14.0, -120.0);
     };
     @flag_t := now;
+    Sway(now);
     each(i : 4) {
       if(@barracks_open[i]) {
         FallRoof(i, now);

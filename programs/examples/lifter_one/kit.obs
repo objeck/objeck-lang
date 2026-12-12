@@ -149,6 +149,15 @@ class Kit {
   @cone : Mesh;
   @pyramid : Mesh;
   @cylinder : Mesh;
+  # scenery is painted duller than what matters: how far colours drain to grey and then
+  # toward the haze at the horizon
+  @grey : Float;
+  @haze : Float;
+  @haze_r : Int;
+  @haze_g : Int;
+  @haze_b : Int;
+  # what the player acts on is painted richer and gives off a little light of its own
+  @pop : Float;
 
   New(window : GLWindow, scene : Scene) {
     @window := window;
@@ -188,9 +197,61 @@ class Kit {
     return @cylinder;
   }
 
+  # paint what follows as background; Fade(0.0, 0.0, ...) goes back to full colour
+  method : public : Fade(grey : Float, haze : Float, r : Int, g : Int, b : Int) ~ Nil {
+    @grey := grey;
+    @haze := haze;
+    @haze_r := r;
+    @haze_g := g;
+    @haze_b := b;
+  }
+
+  method : public : Sharp() ~ Nil {
+    Fade(0.0, 0.0, 0, 0, 0);
+    @pop := 0.0;
+  }
+
+  # paint what follows to catch the eye; Sharp() ends it
+  method : public : Pop(amount : Float) ~ Nil {
+    Fade(0.0 - amount, 0.0, 0, 0, 0);
+    @pop := amount;
+  }
+
+  method : public : Haze() ~ Float {
+    return @haze;
+  }
+
+  # a colour as it comes out under the current fade, packed as 0xRRGGBB
+  method : public : Tone(r : Int, g : Int, b : Int) ~ Int {
+    light := r->As(Float) * 0.3 + g->As(Float) * 0.59 + b->As(Float) * 0.11;
+    return (Channel(r, light, @haze_r) << 16) or (Channel(g, light, @haze_g) << 8) or Channel(b, light, @haze_b);
+  }
+
+  method : Channel(v : Int, light : Float, haze : Int) ~ Int {
+    x := v->As(Float) + (light - v->As(Float)) * @grey;
+    x += (haze->As(Float) - x) * @haze;
+    if(x < 0.0) {
+      x := 0.0;
+    };
+    if(x > 255.0) {
+      x := 255.0;
+    };
+    return x->As(Int);
+  }
+
   # a flat, lit colour
   method : public : Paint(r : Int, g : Int, b : Int) ~ Material {
-    tex := @window->Own(Texture2D->Solid(0xFF000000 or (r << 16) or (g << 8) or b))->As(Texture2D);
+    c := Tone(r, g, b);
+    m := Solid(c);
+    if(@pop > 0.0) {
+      own := @pop / 255.0;
+      m->SetEmissive(((c >> 16) and 0xff)->As(Float) * own, ((c >> 8) and 0xff)->As(Float) * own, (c and 0xff)->As(Float) * own);
+    };
+    return m;
+  }
+
+  method : Solid(rgb : Int) ~ Material {
+    tex := @window->Own(Texture2D->Solid(0xFF000000 or rgb))->As(Texture2D);
     return Material->New(tex);
   }
 
@@ -203,8 +264,9 @@ class Kit {
 
   # a colour that gives off its own light, unaffected by the sun
   method : public : Glow(r : Int, g : Int, b : Int) ~ Material {
-    m := Paint(0, 0, 0);
-    m->SetEmissive(r->As(Float) / 255.0, g->As(Float) / 255.0, b->As(Float) / 255.0);
+    m := Solid(0);
+    c := Tone(r, g, b);
+    m->SetEmissive(((c >> 16) and 0xff)->As(Float) / 255.0, ((c >> 8) and 0xff)->As(Float) / 255.0, (c and 0xff)->As(Float) / 255.0);
     return m;
   }
 

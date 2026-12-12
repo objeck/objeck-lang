@@ -64,9 +64,13 @@ class Life {
     };
     @made->Empty();
     @city := City->Id(level);
+    # the background players are muted so the hostages and the enemy stand out
+    look := City->Look(@city);
+    @kit->Fade(0.5, 0.3, look[6], look[7], look[8]);
     Crowd();
     Traffic();
     Sky();
+    @kit->Sharp();
     Weather();
   }
 

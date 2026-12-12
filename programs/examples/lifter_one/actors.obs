@@ -70,6 +70,8 @@ class Battle {
   @j_dropped : Int[];
   @j_root : Prop[];
   @jet_timer : Float;
+  # 0 easy, 1 normal, 2 hard
+  @skill : Int;
 
   # drones
   @d_alive : Bool[];
@@ -269,6 +271,10 @@ class Battle {
 
   # ---- level setup ----
 
+  method : public : SetSkill(skill : Int) ~ Nil {
+    @skill := skill;
+  }
+
   method : public : Start(level : Int) ~ Nil {
     each(i : 2) {
       @g_mark[i] := -1;
@@ -327,10 +333,62 @@ class Battle {
     };
     @tank_timer := 14.0;
     @jet_timer := 24.0 - level->As(Float) * 2.0;
+    if(@level = 0 & @skill < 2) {
+      @jet_timer := 40.0;
+    };
+    # on easy the first stop has no jets at all
+    if(level = 0 & @skill = 0) {
+      @jet_timer := 99999.0;
+    };
     @drone_timer := 20.0;
     if(level = 0) {
       @drone_timer := 9999.0;
     };
+  }
+
+  # ---- difficulty ----
+  # Easy and normal start gentle and tighten toward the last city; hard is hard throughout.
+
+  # seconds between one tank's shells
+  method : Reload() ~ Float {
+    step := @level->As(Float);
+    if(@skill = 2) {
+      return 2.8 - step * 0.2;
+    };
+    if(@skill = 0) {
+      return 5.6 - step * 0.47;
+    };
+    return 4.4 - step * 0.47;
+  }
+
+  # how far a tank's aim wanders, in radians
+  method : Spread() ~ Float {
+    loose := (6 - @level)->As(Float);
+    if(@skill = 2) {
+      return 0.0;
+    };
+    if(@skill = 0) {
+      return 0.05 + loose * 0.03;
+    };
+    return loose * 0.025;
+  }
+
+  method : ShellDamage() ~ Float {
+    if(@skill = 2) {
+      return 12.0;
+    };
+    return 6.0 + @level->As(Float);
+  }
+
+  method : JetGap() ~ Float {
+    step := @level->As(Float);
+    if(@skill = 2) {
+      return 15.0 - step * 1.5;
+    };
+    if(@skill = 0) {
+      return 34.0 - step * 3.0;
+    };
+    return 24.0 - step * 3.0;
   }
 
   method : Park(p : Prop) ~ Nil {
@@ -658,8 +716,9 @@ class Battle {
         @t_barrel[i]->GetTransform()->SetRotation(0.0, 0.0, a);
         @t_cool[i] -= dt;
         if(@t_cool[i] <= 0.0 & Mth->Abs(dx) < 34.0 & @chop->IsAlive()) {
-          @t_cool[i] := 2.8 - @level->As(Float) * 0.2 + Float->Random();
-          Fire(54, 70, bx, by, a->Cos() * 15.0, a->Sin() * 15.0, 3.0);
+          @t_cool[i] := Reload() + Float->Random();
+          shot := a + (Float->Random() - 0.5) * Spread();
+          Fire(54, 70, bx, by, shot->Cos() * 15.0, shot->Sin() * 15.0, 3.0);
           @sfx->Play(Sfx->SHELL(), Vol(bx));
           @fx->Spark(bx, by);
         };
@@ -751,7 +810,7 @@ class Battle {
   method : StepJets(dt : Float) ~ Nil {
     @jet_timer -= dt;
     if(@jet_timer <= 0.0) {
-      @jet_timer := 15.0 - @level->As(Float) * 1.5;
+      @jet_timer := JetGap();
       done := false;
       each(i : 3) {
         if(<>done & <>@j_alive[i]) {
@@ -1459,7 +1518,7 @@ class Battle {
     ground := SweepGround(s, 0.2);
     if(heli < Collide->Miss() & heli <= wall & heli <= ground) {
       Stop(s, heli);
-      @chop->Damage(12.0);
+      @chop->Damage(ShellDamage());
       @chop->Push(@r_vx[s] * 0.35, @r_vy[s] * 0.25 + 1.5);
       @struck := true;
       Detonate(s, false, 1.2, 1.0);

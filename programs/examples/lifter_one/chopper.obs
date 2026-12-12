@@ -18,6 +18,8 @@ class Chopper {
 
   @x : Float;
   @y : Float;
+  # the share of each blow that gets through the hull
+  @armor : Float;
   @prev_x : Float;
   @prev_y : Float;
   @vx : Float;
@@ -37,6 +39,7 @@ class Chopper {
   @flash : Float;
 
   New(kit : Kit) {
+    @armor := 1.0;
     @kit := kit;
     @parts := Vector->New()<Prop>;
     Model();
@@ -170,11 +173,15 @@ class Chopper {
     return @flash;
   }
 
+  method : public : SetArmor(share : Float) ~ Nil {
+    @armor := share;
+  }
+
   method : public : Damage(amount : Float) ~ Nil {
     if(@x < World->Safe()) {
       return;
     };
-    @hp -= amount;
+    @hp -= amount * @armor;
     @flash := 0.25;
   }
 

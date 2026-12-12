@@ -40,6 +40,9 @@ class LifterOne {
   @now : Float;
   @seen_generation : Int;
 
+  # 0 easy, 1 normal, 2 hard, and which way the stick leaned last frame
+  @skill : Int;
+  @stick_was : Int;
   @phase : Phase;
   @phase_time : Float;
   @level : Int;
@@ -50,6 +53,11 @@ class LifterOne {
   @banner_sub : String;
   @banner_time : Float;
   @clear_bonus : Int;
+  # the level clock, when the last drop-off ended, and the one going on now
+  @level_clock : Float;
+  @dropped_at : Float;
+  @dropping : Int;
+  @saved_seen : Int;
   @hi : Int;
   @radio : String;
   @radio_time : Float;
@@ -109,6 +117,7 @@ class LifterOne {
 
   New() {
     @phase := Phase->TITLE;
+    @skill := 1;
     @banner := "";
     @banner_sub := "";
   }
@@ -165,6 +174,9 @@ class LifterOne {
     @kit := Kit->New(@window, @scene);
     @camera := Camera->New(Vector3->New(0.0, 8.0, 28.0));
     @camera->SetPerspective(Float->Pi() / 4.0, @window->GetAspect(), 0.5, 400.0);
+    # the fonts come first: they start the text system the billboards are lettered with
+    @overlay := OpenFont(22);
+    @big := OpenFont(64);
     @world := World->New(@kit, @rig, @sun);
     @world->Build(@level);
     @locals := Locals->New[4];
@@ -176,13 +188,13 @@ class LifterOne {
     SetScenes();
     @life := Life->New(@kit);
     @life->Build(@level);
+    @kit->Pop(0.3);
     @chop := Chopper->New(@kit);
     @fx := Fx->New(@kit, @camera);
     @sfx := Sfx->New();
     @battle := Battle->New(@kit, @world, @chop, @fx, @sfx);
+    @kit->Sharp();
     @battle->Start(@level);
-    @overlay := OpenFont(22);
-    @big := OpenFont(64);
     return true;
   }
 
@@ -256,6 +268,13 @@ class LifterOne {
   # ---- flow ----
 
   method : StartGame() ~ Nil {
+    @battle->SetSkill(@skill);
+    if(@skill = 0) {
+      @chop->SetArmor(0.6);
+    }
+    else {
+      @chop->SetArmor(1.0);
+    };
     @lives := 3;
     @battle->ResetScore();
     @level := @start_level;
@@ -288,6 +307,10 @@ class LifterOne {
     SetScenes();
     @life->Build(@level);
     @battle->Start(@level);
+    @level_clock := 0.0;
+    @dropped_at := 0.0;
+    @dropping := 0;
+    @saved_seen := 0;
     @fx->Clear();
     @chop->Reset(0.0);
     @chop->Show(true);
@@ -516,6 +539,7 @@ class LifterOne {
             };
           };
         };
+        ChooseSkill();
         Idle(dt);
       }
 
@@ -545,6 +569,7 @@ class LifterOne {
           @phase := Phase->PAUSE;
         }
         else {
+          Clock(dt);
           Play(dt);
         };
       }
@@ -613,6 +638,32 @@ class LifterOne {
       each(i : 4) {
         @locals[i]->Update(dt, @chop->X(), @chop->IsAlive());
       };
+    };
+  }
+
+  # left and right on the title: keys, the d-pad or the stick
+  method : ChooseSkill() ~ Nil {
+    stick := 0;
+    push := @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX);
+    if(push > 0.6) {
+      stick := 1;
+    }
+    else if(push < -0.6) {
+      stick := -1;
+    };
+    step := 0;
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_LEFT) | @window->WasPressed(Scancode->SDL_SCANCODE_A) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT) | (stick < 0 & @stick_was >= 0)) {
+      step := -1;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_RIGHT) | @window->WasPressed(Scancode->SDL_SCANCODE_D) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT) | (stick > 0 & @stick_was <= 0)) {
+      step := 1;
+    };
+    @stick_was := stick;
+    if(step <> 0) {
+      @skill := (@skill + step + 3) % 3;
+      @sfx->Play(Sfx->TYPE(), 1.0);
     };
   }
 
@@ -776,6 +827,36 @@ class LifterOne {
         @fx->Flame(@chop->X() - 0.8, @chop->Y() + 0.2);
       };
     };
+  }
+
+  # A drop-off is timed from the end of the one before. It pays by the person, and pays more
+  # the fewer seconds each person took.
+  method : Clock(dt : Float) ~ Nil {
+    @level_clock += dt;
+    saved := @battle->Saved();
+    @dropping += saved - @saved_seen;
+    @saved_seen := saved;
+    if(@dropping > 0 & (@battle->Aboard() = 0 | <>@chop->OnPad())) {
+      each_one := (@level_clock - @dropped_at) / @dropping->As(Float);
+      bonus := @dropping * Mth->Max(0.0, 150.0 - each_one * 5.0)->As(Int);
+      @battle->Bonus(bonus);
+      secs := each_one->As(Int);
+      @radio := "DROP-OFF: {$@dropping} SAVED, {$secs}s EACH  +{$bonus}";
+      @radio_time := 4.0;
+      @radio_age := 0.0;
+      @dropped_at := @level_clock;
+      @dropping := 0;
+    };
+  }
+
+  method : Time(seconds : Float) ~ String {
+    whole := seconds->As(Int);
+    minutes := whole / 60;
+    rest := whole % 60;
+    if(rest < 10) {
+      return "{$minutes}:0{$rest}";
+    };
+    return "{$minutes}:{$rest}";
   }
 
   method : Finish() ~ Nil {
@@ -1062,6 +1143,8 @@ class LifterOne {
       n := @level + 1;
       Shade(10, 10, 380, 78, 0.5);
       @overlay->Text("SCORE {$score}", 22, 14);
+      clock := Time(@level_clock);
+      @overlay->Text("TIME {$clock}", 270, 14);
       @overlay->Text("{$n}/10  {$city}", 22, 46);
       aboard := @battle->Aboard();
       saved := @battle->Saved();
@@ -1162,7 +1245,12 @@ class LifterOne {
         @overlay->SetColor(255, 255, 255);
         Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and ten cities", h / 4 + 84);
         confirm := ConfirmName();
-        Centered(@overlay, "Press {$confirm} to fly", h / 2 + 20);
+        Centered(@overlay, "Press {$confirm} to fly", h / 2 + 4);
+        names := ["EASY", "NORMAL", "HARD"];
+        level_name := names[@skill];
+        @overlay->SetColor(255, 220, 90);
+        Centered(@overlay, "<   {$level_name}   >", h / 2 + 38);
+        @overlay->SetColor(255, 255, 255);
         Shade(w / 2 - 330, h / 2 + 70, 660, 150, 0.5);
         keys := "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb";
         more := "P pause     N music     M sound     ESC back / quit";
@@ -1196,7 +1284,10 @@ class LifterOne {
         Centered(@overlay, "Hostages saved {$saved}      lost {$lost}", h / 2 - 70);
         Centered(@overlay, "Mission bonus {$@clear_bonus}", h / 2 - 34);
         score := @battle->Score();
-        Centered(@overlay, "Score {$score}", h / 2 + 2);
+        took := Time(@level_clock);
+        pace := (@level_clock / Mth->Max(1.0, saved->As(Float)))->As(Int);
+        Centered(@overlay, "Time {$took}      {$pace}s for each person saved", h / 2 + 2);
+        Centered(@overlay, "Score {$score}", h / 2 + 26);
         if(@level + 1 < City->Count()) {
           next := City->Name(@level + 1);
           Centered(@overlay, "Next: {$next}", h / 2 + 50);

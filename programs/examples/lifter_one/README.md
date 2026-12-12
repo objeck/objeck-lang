@@ -80,6 +80,14 @@ Mexico City, leaves in New York).
 Three loops made from code: half-time trap, sidechained lofi and down-tuned modern metal. Each stop picks one in turn; press
 **N** (or **X** on a controller) to cycle trap, lofi, metal, off and back to automatic.
 
+## Difficulty, the clock and the billboards
+
+Pick **Easy**, **Normal** or **Hard** on the title screen with left and right. Easy and Normal
+start gently and tighten toward the last city; Easy also has a tougher hull and no jets in the
+first city. A clock runs on every level, and each drop-off pays more the fewer seconds each
+person took. Behind the action, the faded skyline wavers in the heat and billboards carry the
+local jokes.
+
 ## The neighbours
 
 Every city has one local who steps outside to complain as you fly past, starting with the
