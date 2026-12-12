@@ -31,7 +31,7 @@ class Sfx {
   @rphase : Float;
   @low : Float;
   @on : Bool;
-  # the three loops, which is playing (-1 none) and where it is up to
+  # the four loops, which is playing (-1 none) and where it is up to
   @tracks : Clip[];
   @track : Int;
   @track_at : Int;
@@ -50,8 +50,8 @@ class Sfx {
       @dev->Pause(false);
       Make();
       maker := Music->New(@rate);
-      @tracks := Clip->New[3];
-      each(k : 3) {
+      @tracks := Clip->New[4];
+      each(k : 4) {
         @tracks[k] := Clip->New(maker->Make(k));
       };
     };
@@ -74,7 +74,7 @@ class Sfx {
   # the first of twelve muted-trombone syllables: six low, then six high
   function : WAH() ~ Int { return 14; }
 
-  # switch the music: 0 trap, 1 lofi, 2 metal, -1 none
+  # switch the music: 0 phonk, 1 amapiano, 2 metalcore, 3 Jersey club, -1 none
   method : public : Track(style : Int) ~ Nil {
     if(style <> @track) {
       @track := style;

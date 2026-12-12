@@ -57,6 +57,14 @@ class Battle {
   @r_new : Bool[];
   # the helicopter has already been charged for the blast going off now
   @struck : Bool;
+  # where someone was landed on: the stain, the little ghost, and how long ago
+  @splat : Prop[];
+  @ghost : Prop[];
+  @halo : Prop[];
+  @sq_x : Float[];
+  @sq_z : Float[];
+  @sq_age : Float[];
+  @squashed : Int;
   @t_barrel : Prop[];
   @t_nodes : Vector<Prop>;
   @tank_timer : Float;
@@ -126,6 +134,21 @@ class Battle {
     @h_x := Float->New[n];
     @h_goal := Float->New[n];
     @h_home := Int->New[n];
+    @splat := Prop->New[6];
+    @ghost := Prop->New[6];
+    @halo := Prop->New[6];
+    @sq_x := Float->New[6];
+    @sq_z := Float->New[6];
+    @sq_age := Float->New[6];
+    blood := @kit->Paint(200, 24, 30);
+    spirit := @kit->Glow(226, 240, 255);
+    gold := @kit->Glow(255, 214, 60);
+    each(k : 6) {
+      @sq_age[k] := 99.0;
+      @splat[k] := @kit->Put(@kit->Ball(), blood, 0.0, -60.0, 0.0, 1.0, 0.03, 0.6);
+      @ghost[k] := @kit->Put(@kit->Ball(), spirit, 0.0, -60.0, 0.0, 0.28, 0.42, 0.2);
+      @halo[k] := @kit->Put(@kit->Ball(), gold, 0.0, -60.0, 0.0, 0.3, 0.05, 0.2);
+    };
     @h_body := Prop->New[n];
     @h_head := Prop->New[n];
     shirts := [@kit->Paint(240, 240, 240), @kit->Paint(240, 150, 40), @kit->Paint(90, 150, 240), @kit->Paint(230, 70, 70)];
@@ -301,6 +324,13 @@ class Battle {
       @h_body[i]->SetVisible(false);
       @h_head[i]->SetVisible(false);
       @h_body[i]->GetTransform()->SetRotation(0.0, 0.0, 0.0);
+      @h_body[i]->GetTransform()->SetScale(0.17, 0.4, 0.12);
+    };
+    each(k : 6) {
+      @sq_age[k] := 99.0;
+      Park(@splat[k]);
+      Park(@ghost[k]);
+      Park(@halo[k]);
     };
     each(i : 8) {
       KillTank(i, false);
@@ -536,7 +566,94 @@ class Battle {
     @fx->Puff(@h_x[i], 0.5);
   }
 
+  # ---- landing on someone ----
+
+  # how many have been flattened, ever; the game watches it for the thump
+  method : public : Squashed() ~ Int {
+    return @squashed;
+  }
+
+  method : public : SquashAge(k : Int) ~ Float {
+    return @sq_age[k];
+  }
+
+  method : public : SquashX(k : Int) ~ Float {
+    return @sq_x[k];
+  }
+
+  method : public : SquashPenalty() ~ Int {
+    return 250;
+  }
+
+  # the skids are coming down and someone is under them
+  method : CheckSquash() ~ Nil {
+    if(<>@chop->IsAlive() | @chop->StepY() >= -0.004 | @chop->Y() > 2.1) {
+      return;
+    };
+    hx := @chop->X();
+    each(i : 24) {
+      s := @h_state[i];
+      if((s = 1 | s = 2 | s = 4) & Mth->Abs(@h_x[i] - hx) < 1.05) {
+        Squash(i);
+      };
+    };
+  }
+
+  method : Squash(i : Int) ~ Nil {
+    # one who was already counted as saved is taken back
+    if(@h_state[i] = 4) {
+      @saved -= 1;
+    };
+    @h_state[i] := 5;
+    @lost += 1;
+    @score -= SquashPenalty();
+    if(@score < 0) {
+      @score := 0;
+    };
+    k := @squashed % 6;
+    @squashed += 1;
+    @sq_x[k] := @h_x[i];
+    @sq_z[k] := 0.5 + (i % 3)->As(Float) * 0.35;
+    @sq_age[k] := 0.0;
+    body := @h_body[i]->GetTransform();
+    body->SetPosition(@h_x[i], 0.07, @sq_z[k]);
+    body->SetRotation(0.0, 0.0, 0.0);
+    body->SetScale(0.55, 0.06, 0.3);
+    @h_body[i]->SetVisible(true);
+    @h_head[i]->SetVisible(true);
+    @fx->Puff(@h_x[i], 0.3);
+    @sfx->Play(Sfx->HIT(), 1.0);
+    @sfx->Play(Sfx->SAD(), 0.8);
+  }
+
+  # the stain spreads and stays; the ghost drifts up with its halo and is gone
+  method : StepSquashes(dt : Float) ~ Nil {
+    each(k : 6) {
+      if(@sq_age[k] < 90.0) {
+        @sq_age[k] += dt;
+        age := @sq_age[k];
+        spread := Mth->Min(1.0, 0.3 + age * 2.5);
+        stain := @splat[k]->GetTransform();
+        stain->SetPosition(@sq_x[k], 0.03, @sq_z[k]);
+        stain->SetScale(1.15 * spread, 0.04, 0.7 * spread);
+        if(age < 2.4) {
+          # off to one side, so the helicopter does not hide it
+          drift := @sq_x[k] - 1.0 - Mth->Min(1.0, age * 2.0) * 1.8 + (age * 5.0)->Sin() * 0.3;
+          rise := 0.6 + age * 1.9;
+          @ghost[k]->GetTransform()->SetPosition(drift, rise, @sq_z[k]);
+          @halo[k]->GetTransform()->SetPosition(drift, rise + 0.62, @sq_z[k]);
+        }
+        else {
+          Park(@ghost[k]);
+          Park(@halo[k]);
+        };
+      };
+    };
+  }
+
   method : StepHostages(dt : Float) ~ Nil {
+    CheckSquash();
+    StepSquashes(dt);
     hx := @chop->X();
     ready := @chop->Landed() & @chop->IsAlive();
     aboard := Aboard();

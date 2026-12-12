@@ -20,6 +20,8 @@ class Chopper {
   @y : Float;
   # the share of each blow that gets through the hull
   @armor : Float;
+  # how hard sideways before it turns round; a stick leans a little while climbing
+  @turn_at : Float;
   @prev_x : Float;
   @prev_y : Float;
   @vx : Float;
@@ -173,6 +175,10 @@ class Chopper {
     return @flash;
   }
 
+  method : public : SetTurnAt(push : Float) ~ Nil {
+    @turn_at := push;
+  }
+
   method : public : SetArmor(share : Float) ~ Nil {
     @armor := share;
   }
@@ -261,7 +267,7 @@ class Chopper {
         ax := 0.0;
         ay := -0.6;
       };
-      if(ax <> 0.0) {
+      if(Mth->Abs(ax) > @turn_at) {
         @want_front := false;
         if(ax > 0.0) {
           @face := 1;

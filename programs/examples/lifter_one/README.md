@@ -77,15 +77,16 @@ Mexico City, leaves in New York).
 
 ## The music
 
-Three loops made from code: half-time trap, sidechained lofi and down-tuned modern metal. Each stop picks one in turn; press
-**N** (or **X** on a controller) to cycle trap, lofi, metal, off and back to automatic.
+Four loops made from code: drift phonk, amapiano, metalcore and Jersey club. Each stop picks one in turn; press
+**N** (or **X** on a controller) to cycle through them, off and back to automatic.
 
-## Difficulty, the clock and the billboards
+## Settings, the clock and the billboards
 
-Pick **Easy**, **Normal** or **Hard** on the title screen with left and right. Easy and Normal
+The title screen has settings for difficulty, controller vibration, music and sound: up and down
+pick one, left and right change it. Pick **Easy**, **Normal** or **Hard**. Easy and Normal
 start gently and tighten toward the last city; Easy also has a tougher hull and no jets in the
 first city. A clock runs on every level, and each drop-off pays more the fewer seconds each
-person took. Behind the action, the faded skyline wavers in the heat and billboards carry the
+person took. Land on someone and they are flattened, at a cost of 250 points. Behind the action, the faded skyline wavers in the heat and billboards carry the
 local jokes.
 
 ## The neighbours
@@ -121,7 +122,7 @@ See [DESIGN.md](DESIGN.md). In short:
 | `kit.obs` | meshes from code, paints, helpers that add props |
 | `city.obs`, `world.obs` | the city colours, sky, ground, skyline, landmarks, base, barracks |
 | `life.obs` | the background animation: crowd, traffic, birds, blimp, weather |
-| `music.obs` | the three music loops |
+| `music.obs` | the four music loops |
 | `locals.obs` | the neighbour in each city and the data center staff: their clothes, houses and complaints |
 | `chopper.obs` | the helicopter's model and flight |
 | `actors.obs` | hostages, tanks, jets, drones and every round, in fixed pools |

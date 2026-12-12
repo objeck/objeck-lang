@@ -1,7 +1,6 @@
 #~
-# Three original loops made from code at start-up, in a current style: half-time trap, sidechained
-# lofi and down-tuned modern metal. Each is a sixteen-step pattern written into one buffer that
-# repeats.
+# Four original loops made from code at start-up, in 2025 styles: drift phonk, amapiano,
+# metalcore and Jersey club. Each is a sixteen-step pattern written into one buffer that repeats.
 ~#
 
 class Music {
@@ -15,26 +14,30 @@ class Music {
   }
 
   function : Name(style : Int) ~ String {
-    names := ["TRAP", "LOFI CHILL", "MODERN METAL"];
-    return names[style % 3];
+    names := ["DRIFT PHONK", "AMAPIANO", "METALCORE", "JERSEY CLUB"];
+    return names[style % 4];
   }
 
   method : public : Make(style : Int) ~ Float[] {
-    select(style % 3) {
+    select(style % 4) {
       label 0: {
-        Trap();
+        Phonk();
       }
 
       label 1: {
-        Lofi();
+        Amapiano();
       }
 
       label 2: {
         Metal();
       }
+
+      label 3: {
+        JerseyClub();
+      }
     };
-    # trap and metal are pushed into clipping to sound loud
-    if(style % 3 <> 1) {
+    # everything but the amapiano is pushed into clipping to sound loud
+    if(style % 4 <> 1) {
       Drive(1.5);
     };
     Level();
@@ -48,108 +51,133 @@ class Music {
     @loop := Float->New[@step * 16 * bars];
   }
 
-  # half-time trap: a sliding 808, rolling hats, the clap on three and a dark bell hook
-  method : Trap() ~ Nil {
-    Begin(142.0, 8);
-    hook := [740.0, 880.0, 740.0, 554.4, 587.3, 740.0, 554.4, 493.9];
+  # drift phonk: a cowbell hook over a clipped 808
+  method : Phonk() ~ Nil {
+    Begin(132.0, 8);
+    hook := [587.3, 587.3, 698.5, 587.3, 523.3, 587.3, 440.0, 523.3];
+    at := [0, 3, 6, 8, 11, 14];
     each(bar : 8) {
       b := bar * 16;
-      root := 46.25;
-      if(bar % 4 = 2) {
-        root := 36.71;
-      }
-      else if(bar % 4 = 3) {
-        root := 41.2;
+      each(k : at->Size()) {
+        Cowbell(b + at[k], hook[(k + bar % 2 * 3) % 8], 0.26);
       };
-      # a quiet minor pad behind everything
-      Keys(b, [root * 4.0, root * 4.756, root * 6.0], 16, 0.07);
-      Bell(b, hook[(bar % 4) * 2], 0.22);
-      Bell(b + 3, hook[(bar % 4) * 2] * 1.5, 0.1);
-      Bell(b + 6, hook[(bar % 4) * 2 + 1], 0.18);
-      if(bar % 2 = 1) {
-        Bell(b + 11, hook[(bar % 4) * 2 + 1] * 1.189, 0.13);
-      };
-      # the kick and the 808 move together
-      Kick(b, 1.0);
-      Bass808(b, root, root, 6, 1.0);
-      Kick(b + 7, 0.8);
-      Bass808(b + 7, root, root, 3, 0.85);
-      Kick(b + 10, 0.9);
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      Duck(b, 0.5);
+      Duck(b + 10, 0.5);
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      root := 43.65;
       if(bar % 4 = 3) {
-        Bass808(b + 10, root * 2.0, root, 6, 0.9);
-      }
-      else {
-        Bass808(b + 10, root, root * 1.189, 6, 0.9);
+        root := 36.71;
       };
-      Clap(b + 8, 1.0);
-      Snare(b + 8, 0.45);
+      Kick(b, 1.1);
+      Bass808(b, root, root, 3, 1.0);
+      Kick(b + 3, 0.8);
+      Bass808(b + 3, root, root, 3, 0.8);
+      Bass808(b + 6, root * 1.189, root, 4, 0.8);
+      Kick(b + 10, 1.0);
+      Bass808(b + 10, root, root * 0.75, 6, 0.95);
+      Clap(b + 4, 0.9);
+      Clap(b + 12, 0.9);
       each(h : 8) {
-        Tick(h * 2 * @step + b * @step, 0.3, 90.0);
-      };
-      # triplets, then a run of thirty-seconds at the end of every other bar
-      if(bar % 2 = 0) {
-        each(r : 3) {
-          Tick((b + 6) * @step + r * @step * 2 / 3, 0.22, 110.0);
-        };
-      }
-      else {
-        each(r : 8) {
-          Tick((b + 12) * @step + r * @step / 2, 0.12 + r->As(Float) * 0.025, 130.0);
-        };
+        Tick((b + h * 2) * @step, 0.22 + (h % 2)->As(Float) * 0.1, 80.0);
       };
     };
   }
 
-  # soft ninth chords that pump against the kick, a plucked tune and a lazy snap
-  method : Lofi() ~ Nil {
-    Begin(82.0, 8);
-    tune := [659.3, 784.0, 587.3, 493.9, 523.3, 659.3, 493.9, 392.0];
-    kicks := Int->New[24];
+  # amapiano: the woody log drum, shakers and warm chords
+  method : Amapiano() ~ Nil {
+    Begin(112.0, 8);
     each(bar : 8) {
       b := bar * 16;
-      chord := [174.6, 220.0, 261.6, 329.6, 392.0];
+      chord := [220.0, 261.6, 329.6, 392.0];
+      root := 55.0;
       select(bar % 4) {
         label 1: {
-          chord := [164.8, 196.0, 246.9, 293.7, 370.0];
+          chord := [174.6, 220.0, 261.6, 329.6];
+          root := 43.65;
         }
 
         label 2: {
-          chord := [146.8, 174.6, 220.0, 261.6, 329.6];
+          chord := [196.0, 246.9, 293.7, 370.0];
+          root := 49.0;
         }
 
         label 3: {
-          chord := [130.8, 164.8, 196.0, 246.9, 293.7];
+          chord := [164.8, 207.7, 246.9, 311.1];
+          root := 41.2;
         }
       };
-      Keys(b, chord, 16, 0.14);
-      Sub(b, chord[0] * 0.5, 7, 0.5);
-      Sub(b + 10, chord[0] * 0.5, 5, 0.4);
-      Pluck(b + 3, tune[bar], 0.3);
-      Pluck(b + 6, tune[(bar + 3) % 8], 0.2);
+      Keys(b, chord, 5, 0.13);
+      Keys(b + 7, chord, 3, 0.1);
+      Keys(b + 11, chord, 4, 0.08);
+      Log(b + 3, root * 2.0, 0.75);
+      Log(b + 6, root * 2.0, 0.5);
+      Log(b + 10, root * 3.0, 0.65);
+      Log(b + 13, root * 2.0, 0.8);
       if(bar % 2 = 1) {
-        Pluck(b + 11, tune[(bar + 5) % 8] * 2.0, 0.12);
+        Log(b + 14, root * 2.378, 0.6);
+        Log(b + 15, root * 3.0, 0.5);
       };
-      kicks[bar * 3] := b;
-      kicks[bar * 3 + 1] := b + 7;
-      kicks[bar * 3 + 2] := b + 10;
+      each(q : 4) {
+        Kick(b + q * 4, 0.45);
+      };
+      Clap(b + 4, 0.35);
+      Clap(b + 12, 0.35);
+      each(h : 16) {
+        level := 0.07;
+        if(h % 4 = 2) {
+          level := 0.2;
+        };
+        Tick((b + h) * @step + (h % 2) * @step / 5, level, 110.0);
+      };
     };
-    # the pump: everything so far dips each time the kick lands
-    each(k : kicks->Size()) {
-      Duck(kicks[k], 0.65);
+  }
+
+  # Jersey club: the five-kick bounce, the squeaky spring and chopped stabs
+  method : JerseyClub() ~ Nil {
+    Begin(138.0, 8);
+    bounce := [0, 4, 8, 11, 14];
+    each(bar : 8) {
+      b := bar * 16;
+      chord := [440.0, 523.3, 659.3];
+      if(bar % 4 >= 2) {
+        chord := [392.0, 493.9, 587.3];
+      };
+      Stab(b, chord, 3, 0.14);
+      Stab(b + 6, chord, 2, 0.11);
+      Stab(b + 11, chord, 2, 0.11);
+      Chop(b + 2, chord[0] * 0.5, 0.3);
+      if(bar % 2 = 1) {
+        Chop(b + 9, chord[1] * 0.5, 0.26);
+        Chop(b + 10, chord[1] * 0.5, 0.2);
+      };
     };
-    each(k : kicks->Size()) {
-      Kick(kicks[k], 0.6);
+    each(bar : 8) {
+      each(k : bounce->Size()) {
+        Duck(bar * 16 + bounce[k], 0.55);
+      };
     };
     each(bar : 8) {
       b := bar * 16;
-      Clap(b + 4, 0.3);
-      Clap(b + 12, 0.3);
+      root := 55.0;
+      if(bar % 4 >= 2) {
+        root := 49.0;
+      };
+      each(k : bounce->Size()) {
+        Kick(b + bounce[k], 1.2);
+        Sub(b + bounce[k], root, 2, 0.6);
+      };
+      Clap(b + 4, 0.7);
+      Clap(b + 12, 0.8);
+      Squeak(b + 2, 0.12);
+      Squeak(b + 6, 0.12);
+      Squeak(b + 10, 0.12);
       each(h : 8) {
-        swing := 0;
-        if(h % 2 = 1) {
-          swing := @step / 3;
-        };
-        Tick((b + h * 2) * @step + swing, 0.09 + (h % 2)->As(Float) * 0.05, 70.0);
+        Tick((b + h * 2 + 1) * @step, 0.18, 90.0);
       };
     };
   }
@@ -213,6 +241,85 @@ class Music {
   }
 
   # ---- instruments ----
+
+  method : Cowbell(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 4;
+    each(i : n) {
+      t := Seconds(i);
+      v := 0.0;
+      if((t * hz * 6.2831853)->Sin() > 0.0) {
+        v += 0.5;
+      }
+      else {
+        v -= 0.5;
+      };
+      if((t * hz * 1.48 * 6.2831853)->Sin() > 0.0) {
+        v += 0.4;
+      }
+      else {
+        v -= 0.4;
+      };
+      env := Mth->Min(1.0, t * 800.0) * ((0.0 - t * 30.0)->Exp() * 0.6 + (0.0 - t * 9.0)->Exp() * 0.4);
+      Put(start + i, v * env * gain);
+    };
+  }
+
+  # amapiano's log drum: a hollow note that drops into pitch
+  method : Log(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate * 2 / 5;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      phase += hz * (1.0 + 1.4 * (0.0 - t * 45.0)->Exp()) / @rate->As(Float);
+      v := (phase * 6.2831853)->Sin() * 2.2 + (phase * 12.5663706)->Sin() * 0.5 * (0.0 - t * 20.0)->Exp();
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * (0.0 - t * 8.0)->Exp() * Mth->Min(1.0, t * 500.0) * gain);
+    };
+  }
+
+  # the bed spring of club music: a pitch that whips up and back
+  method : Squeak(step : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 9;
+    phase := 0.0;
+    each(i : n) {
+      u := i->As(Float) / n->As(Float);
+      phase += (900.0 + 900.0 * (u * 3.14159)->Sin()) / @rate->As(Float);
+      Put(start + i, (phase * 6.2831853)->Sin() * (u * 3.14159)->Sin() * gain);
+    };
+  }
+
+  # a wide saw chord, cut short
+  method : Stab(step : Int, notes : Float[], steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      v := 0.0;
+      each(k : notes->Size()) {
+        v += Saw(t * notes[k]) + Saw(t * notes[k] * 1.008) + Saw(t * notes[k] * 0.992);
+      };
+      low := low + (v - low) * 0.6;
+      Put(start + i, low * Mth->Min(1.0, t * 200.0) * (1.0 - u * u) * gain * 0.33);
+    };
+  }
+
+  # a sampled-sounding "hey": a buzz shaped toward a vowel
+  method : Chop(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 8;
+    each(i : n) {
+      u := i->As(Float) / n->As(Float);
+      t := Seconds(i);
+      w := t * hz * (1.0 - u * 0.12) * 6.2831853;
+      v := w->Sin() * 0.4 + (w * 2.0)->Sin() * 0.5 + (w * 3.0)->Sin() * 0.9 * (1.0 - u) +
+        (w * 5.0)->Sin() * 0.45 + (w * 7.0)->Sin() * 0.25;
+      Put(start + i, v * (u * 3.14159)->Sin() * gain);
+    };
+  }
 
   # a hat placed at any sample, for triplets, rolls and swing
   method : Tick(at : Int, gain : Float, decay : Float) ~ Nil {
