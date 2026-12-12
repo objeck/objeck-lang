@@ -20,6 +20,10 @@ class Chopper {
   @y : Float;
   # the share of each blow that gets through the hull
   @armor : Float;
+  # the gale at the ends of the street: -1 blows left, 1 blows right, and gusts thrown so far
+  @wind : Float;
+  @gusts : Int;
+  @gust_wait : Float;
   # how hard sideways before it turns round; a stick leans a little while climbing
   @turn_at : Float;
   @prev_x : Float;
@@ -179,6 +183,46 @@ class Chopper {
     @turn_at := push;
   }
 
+  method : public : Wind() ~ Float {
+    return @wind;
+  }
+
+  method : public : Gusts() ~ Int {
+    return @gusts;
+  }
+
+  # Near either end of the street the wind rises the farther out you go, and then a gust
+  # throws the helicopter back.
+  method : Gale(dt : Float) ~ Nil {
+    @wind := 0.0;
+    if(@gust_wait > 0.0) {
+      @gust_wait -= dt;
+    };
+    if(@landed) {
+      return;
+    };
+    east := (@x - (World->Right() - 18.0)) / 18.0;
+    west := ((World->Left() + 14.0) - @x) / 14.0;
+    if(east > 0.0) {
+      @wind := 0.0 - Mth->Min(1.0, east);
+    }
+    else if(west > 0.0) {
+      @wind := Mth->Min(1.0, west);
+    };
+    if(@wind = 0.0) {
+      return;
+    };
+    depth := Mth->Abs(@wind);
+    @vx += @wind * 26.0 * dt;
+    @vy += Mth->Rand(-1.0, 1.0) * 14.0 * depth * dt;
+    if(depth > 0.6 & @gust_wait <= 0.0) {
+      @vx := Mth->Sign(@wind) * 17.0;
+      @vy += 2.5;
+      @gust_wait := 1.6;
+      @gusts += 1;
+    };
+  }
+
   method : public : SetArmor(share : Float) ~ Nil {
     @armor := share;
   }
@@ -310,6 +354,7 @@ class Chopper {
         @vy := Mth->Toward(@vy, goal, 16.0 * dt);
         @fuel -= (0.55 + 0.35 * Mth->Abs(ax) + 0.2 * Mth->Abs(ay)) * dt;
       };
+      Gale(dt);
       @x += @vx * dt;
       @y += @vy * dt;
       if(@x < World->Left()) {

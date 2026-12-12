@@ -51,6 +51,11 @@ class LifterOne {
   @hp_seen : Float;
   @was_down : Bool;
   @squash_seen : Int;
+  # the streaks and leaves that show the wind, and the gusts already felt
+  @streak : Prop[];
+  @streak_x : Float[];
+  @streak_y : Float[];
+  @gust_seen : Int;
   @phase : Phase;
   @phase_time : Float;
   @level : Int;
@@ -200,6 +205,20 @@ class LifterOne {
     @kit->Pop(0.3);
     @chop := Chopper->New(@kit);
     @fx := Fx->New(@kit, @camera);
+    @streak := Prop->New[34];
+    @streak_x := Float->New[34];
+    @streak_y := Float->New[34];
+    air := @kit->Glow(235, 244, 255);
+    leaf := @kit->Paint(214, 126, 44);
+    each(i : 34) {
+      paint := air;
+      if(i % 4 = 0) {
+        paint := leaf;
+      };
+      @streak[i] := @kit->Put(@kit->Cube(), paint, 0.0, -60.0, 0.0, 1.0, 0.04, 0.04);
+      @streak_x[i] := Mth->Rand(-24.0, 24.0);
+      @streak_y[i] := Mth->Rand(0.5, 16.0);
+    };
     @sfx := Sfx->New();
     @battle := Battle->New(@kit, @world, @chop, @fx, @sfx);
     @kit->Sharp();
@@ -375,6 +394,42 @@ class LifterOne {
     if(squashed <> @squash_seen) {
       Buzz(1.0, 0.4, 380);
       @squash_seen := squashed;
+    };
+  }
+
+  # streaks and leaves tear past while the wind is up, and a gust is heard and felt
+  method : Gale(dt : Float) ~ Nil {
+    wind := @chop->Wind();
+    each(i : 34) {
+      t := @streak[i]->GetTransform();
+      if(wind = 0.0) {
+        t->SetPosition(0.0, -60.0, 0.0);
+      }
+      else {
+        @streak_x[i] += Mth->Sign(wind) * (30.0 + (i % 5)->As(Float) * 7.0) * dt;
+        if(@streak_x[i] > 24.0) {
+          @streak_x[i] -= 48.0;
+        };
+        if(@streak_x[i] < -24.0) {
+          @streak_x[i] += 48.0;
+        };
+        bob := (@now * 9.0 + i->As(Float))->Sin() * 0.3;
+        t->SetPosition(@cam_x + @streak_x[i], @streak_y[i] + bob, 1.0 + (i % 3)->As(Float));
+        if(i % 4 = 0) {
+          t->SetScale(0.22, 0.14, 0.05);
+          t->SetRotation(0.0, 0.0, @now * 11.0 + i->As(Float));
+        }
+        else {
+          t->SetScale(0.4 + Mth->Abs(wind) * 1.6, 0.035, 0.035);
+        };
+      };
+    };
+    gusts := @chop->Gusts();
+    if(gusts <> @gust_seen) {
+      @gust_seen := gusts;
+      @sfx->Play(Sfx->JET(), 0.9);
+      @fx->Kick(0.5);
+      Buzz(0.8, 0.9, 420);
     };
   }
 
@@ -614,6 +669,7 @@ class LifterOne {
           Clock(dt);
           Play(dt);
           Feel();
+          Gale(dt);
         };
       }
 
@@ -794,6 +850,8 @@ class LifterOne {
   # the scene keeps living behind the menus
   method : Idle(dt : Float) ~ Nil {
     @chop->Fly(dt, 0.0, 0.0, false);
+    # clears away any wind left from the level just flown
+    Gale(dt);
     @chop->Pose(dt);
     @sfx->Rotor(0.0);
   }
@@ -1323,6 +1381,14 @@ class LifterOne {
         Bubble(@locals[i], w, h);
       };
       Splats();
+      if(@chop->Wind() <> 0.0) {
+        warn := "HIGH WINDS!  TURN BACK";
+        ww := @overlay->MeasureWidth(warn);
+        Shade(w / 2 - ww / 2 - 14, 164, ww + 28, 36, 0.75);
+        @overlay->SetColor(255, 220, 90);
+        Centered(@overlay, warn, 166);
+        @overlay->SetColor(255, 255, 255);
+      };
     };
 
     if(@radio_time > 0.0 & @phase = Phase->PLAY) {

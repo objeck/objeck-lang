@@ -82,6 +82,8 @@ Four loops made from code: drift phonk, amapiano, metalcore and Jersey club. Eac
 
 ## Settings, the clock and the billboards
 
+At either end of the street a gale rises and throws the helicopter back.
+
 The title screen has settings for difficulty, controller vibration, music and sound: up and down
 pick one, left and right change it. Pick **Easy**, **Normal** or **Hard**. Easy and Normal
 start gently and tighten toward the last city; Easy also has a tougher hull and no jets in the
