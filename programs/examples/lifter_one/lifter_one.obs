@@ -54,6 +54,9 @@ class LifterOne {
   @radio_time : Float;
   @radio_next : Float;
 
+  # the right stick is pushed down (so one push turns the helicopter once)
+  @stick_down : Bool;
+
   @demo : Bool;
   @demo_time : Float;
   @next_report : Float;
@@ -256,11 +259,69 @@ class LifterOne {
     return v;
   }
 
+  # ---- controller ----
+  # The window opens the first pad it finds and picks up one plugged in later.
+  # With no pad every query is false or 0.0, so none of this needs a check.
+
+  # left stick (or d-pad): -1 left to 1 right, analog
+  method : PadX() ~ Float {
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
+      return -1.0;
+    };
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
+      return 1.0;
+    };
+    return @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX);
+  }
+
+  # -1 down to 1 up; SDL reports a stick pushed up as negative
+  method : PadY() ~ Float {
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
+      return -1.0;
+    };
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_UP)) {
+      return 1.0;
+    };
+    return 0.0 - @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTY);
+  }
+
+  # Y, or a push down on the right stick: face the camera
+  method : PadFront() ~ Bool {
+    down := @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_RIGHTY) > 0.5;
+    pushed := down & <>@stick_down;
+    @stick_down := down;
+    return @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_Y) | pushed;
+  }
+
+  method : PadFire() ~ Bool {
+    return @window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_A) |
+      @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.3;
+  }
+
+  method : PadBomb() ~ Bool {
+    return @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_B) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+  }
+
+  method : PausePressed() ~ Bool {
+    return @window->WasPressed(Scancode->SDL_SCANCODE_P) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_START);
+  }
+
+  # what the on-screen prompts call the confirm key
+  method : ConfirmName() ~ String {
+    if(@window->HasPad()) {
+      return "A";
+    };
+    return "ENTER";
+  }
+
   method : Confirm() ~ Bool {
     if(@demo & @phase_time > 3.0) {
       return true;
     };
-    return @window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE);
+    return @window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_A);
   }
 
   method : Step(dt : Float) ~ Nil {
@@ -271,13 +332,14 @@ class LifterOne {
     if(@window->WasPressed(Scancode->SDL_SCANCODE_M)) {
       @sfx->Toggle();
     };
-    esc := @window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE);
+    esc := @window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_BACK);
     select(@phase) {
       label Phase->TITLE: {
         if(esc) {
           @window->RequestQuit();
         };
-        if(Confirm()) {
+        if(Confirm() | @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_START)) {
           StartGame();
         };
         if(@window->WasPressed(Scancode->SDL_SCANCODE_1) | @window->WasPressed(Scancode->SDL_SCANCODE_2) | @window->WasPressed(Scancode->SDL_SCANCODE_3)) {
@@ -314,7 +376,7 @@ class LifterOne {
           @battle->Start(0);
           @chop->Reset(0.0);
         }
-        else if(@window->WasPressed(Scancode->SDL_SCANCODE_P)) {
+        else if(PausePressed()) {
           @phase := Phase->PAUSE;
         }
         else {
@@ -323,7 +385,7 @@ class LifterOne {
       }
 
       label Phase->PAUSE: {
-        if(@window->WasPressed(Scancode->SDL_SCANCODE_P) | Confirm()) {
+        if(PausePressed() | Confirm()) {
           @phase := Phase->PLAY;
         };
         if(esc) {
@@ -385,9 +447,16 @@ class LifterOne {
   method : Play(dt : Float) ~ Nil {
     ax := Axis(Scancode->SDL_SCANCODE_LEFT, Scancode->SDL_SCANCODE_A, Scancode->SDL_SCANCODE_RIGHT, Scancode->SDL_SCANCODE_D);
     ay := Axis(Scancode->SDL_SCANCODE_DOWN, Scancode->SDL_SCANCODE_S, Scancode->SDL_SCANCODE_UP, Scancode->SDL_SCANCODE_W);
-    front := @window->WasPressed(Scancode->SDL_SCANCODE_F);
-    fire := @window->KeyHeld(Scancode->SDL_SCANCODE_SPACE);
-    bomb := @window->WasPressed(Scancode->SDL_SCANCODE_B);
+    if(ax = 0.0) {
+      ax := PadX();
+    };
+    if(ay = 0.0) {
+      ay := PadY();
+    };
+    pad_front := PadFront();
+    front := @window->WasPressed(Scancode->SDL_SCANCODE_F) | pad_front;
+    fire := @window->KeyHeld(Scancode->SDL_SCANCODE_SPACE) | PadFire();
+    bomb := @window->WasPressed(Scancode->SDL_SCANCODE_B) | PadBomb();
     if(@demo) {
       Autopilot();
       ax := @auto_ax;
@@ -727,7 +796,8 @@ class LifterOne {
           };
         };
         if(@phase_time > 1.0) {
-          Centered(@overlay, "Press ENTER", h - 90);
+          ok := ConfirmName();
+          Centered(@overlay, "Press {$ok}", h - 90);
         };
       }
 
@@ -740,11 +810,18 @@ class LifterOne {
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);
         Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and six cities", h / 4 + 84);
-        Centered(@overlay, "Press ENTER to fly", h / 2 + 20);
+        confirm := ConfirmName();
+        Centered(@overlay, "Press {$confirm} to fly", h / 2 + 20);
         Shade(w / 2 - 330, h / 2 + 70, 660, 150, 0.5);
-        Centered(@overlay, "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb", h / 2 + 86);
+        keys := "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb";
+        more := "P pause     M sound     ESC back / quit";
+        if(@window->HasPad()) {
+          keys := "Left stick fly     Y face the camera     A / RT machine gun     B bomb";
+          more := "START pause     BACK back / quit";
+        };
+        Centered(@overlay, keys, h / 2 + 86);
         Centered(@overlay, "Shoot open a barracks, land beside the hostages, fly them to the base", h / 2 + 122);
-        Centered(@overlay, "P pause     M sound     ESC back / quit", h / 2 + 158);
+        Centered(@overlay, more, h / 2 + 158);
         if(@hi > 0) {
           Centered(@overlay, "High score {$@hi}", h / 2 + 192);
         };
@@ -752,7 +829,11 @@ class LifterOne {
 
       label Phase->PAUSE: {
         Shade(0, 0, w, h, 0.4);
-        Centered(@overlay, "PAUSED - press P to fly on", h / 2 - 12);
+        pause_key := "P";
+        if(@window->HasPad()) {
+          pause_key := "START";
+        };
+        Centered(@overlay, "PAUSED - press {$pause_key} to fly on", h / 2 - 12);
       }
 
       label Phase->CLEAR: {
@@ -769,7 +850,8 @@ class LifterOne {
           next := City->Name(@level + 1);
           Centered(@overlay, "Next: {$next}", h / 2 + 50);
         };
-        Centered(@overlay, "Press ENTER", h / 2 + 90);
+        ok := ConfirmName();
+        Centered(@overlay, "Press {$ok}", h / 2 + 90);
       }
 
       label Phase->OVER: {
@@ -782,7 +864,8 @@ class LifterOne {
           Centered(@overlay, "Nobody made it out alive", h / 2 - 44);
         };
         Centered(@overlay, "Final score {$score}", h / 2 - 8);
-        Centered(@overlay, "Press ENTER", h / 2 + 50);
+        ok := ConfirmName();
+        Centered(@overlay, "Press {$ok}", h / 2 + 50);
       }
 
       label Phase->WON: {
@@ -794,7 +877,8 @@ class LifterOne {
           Centered(@overlay, end[i], h / 2 - 66 + i * 30);
         };
         Centered(@overlay, "Final score {$score}", h / 2 + 64);
-        Centered(@overlay, "Press ENTER", h / 2 + 100);
+        ok := ConfirmName();
+        Centered(@overlay, "Press {$ok}", h / 2 + 100);
       }
     };
     @overlay->End();

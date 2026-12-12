@@ -42,6 +42,17 @@ A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
 | Esc | back to the title / quit |
 | 1 2 3 (title) | start in Washington, New York or Chicago |
 
+An Xbox (or any SDL-known) controller works too, and can be plugged in at any time:
+
+| Controller | Action |
+|---|---|
+| Left stick / D-pad | fly (the stick is analog: a small push flies gently) |
+| Y, or right stick down | face the camera and hover |
+| A or right trigger | machine gun (A also confirms on the menus) |
+| B or left shoulder | bomb |
+| Start | start from the title, pause |
+| Back | back to the title / quit |
+
 ## The story
 
 Between the cities, a radio station breaks in with bulletins as the invasion escalates, a
