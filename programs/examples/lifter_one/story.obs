@@ -5,8 +5,8 @@
 
 class Story {
   function : Title(level : Int) ~ String {
-    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX", "BULLETIN SEVEN"];
-    return titles[level % 7];
+    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX", "BULLETIN SEVEN", "BULLETIN EIGHT", "BULLETIN NINE", "BULLETIN TEN"];
+    return titles[level % 10];
   }
 
   # who is on the air, and when
@@ -17,13 +17,16 @@ class Story {
       "WCBN NETWORK RADIO  -  2:20 AM  -  FROM A MOUNTAIN RELAY TOWER",
       "WCBN NETWORK RADIO  -  3:30 AM  -  RELAYED BY SHIPBOARD SET",
       "WCBN NETWORK RADIO  -  5:12 AM  -  BATTERY POWER ONLY",
-      "WCBN NETWORK RADIO  -  DAWN  -  THE LAST STATION ON THE AIR"];
-    return heads[level % 7];
+      "WCBN NETWORK RADIO  -  DAWN  -  THE LAST STATION ON THE AIR",
+      "WCBN NETWORK RADIO  -  12:10 AM  -  PICKED UP FROM QUEBEC",
+      "WCBN NETWORK RADIO  -  12:35 AM  -  ACROSS THE LAKE",
+      "WCBN NETWORK RADIO  -  1:45 AM  -  SHORTWAVE FROM THE SOUTH"];
+    return heads[City->Id(level)];
   }
 
   # the bulletin, one string per line
   function : Chapter(level : Int) ~ String[] {
-    select(level % 7) {
+    select(City->Id(level)) {
       label 0: {
         return ["We interrupt this program. A dark cylinder has fallen on the National Mall,",
           "and the machines that guard the capital have turned on the people they protect.",
@@ -72,13 +75,34 @@ class Story {
           "and the jammer is almost ready. If you can hear this, fly. Fly low, fly fast,",
           "and bring the engineers to the roof."];
       }
+
+      label 7: {
+        return ["Montreal calling, through heavy static. The machines crossed the river at midnight.",
+          "Drones are nesting on Mount Royal and the old stadium tower is crawling with them.",
+          "Our engineers are shut in downtown with a pot of coffee and very little patience.",
+          "Bienvenue, Lifter One. Mind the cross on the hill."];
+      }
+
+      label 8: {
+        return ["Toronto reports the same from the lakeshore. The tall tower has stopped answering,",
+          "and something is using it to talk to the drones. Tanks hold the streets below.",
+          "Residents have apologised to them twice with no effect. The engineers there",
+          "request extraction at your earliest convenience. Sorry for the trouble."];
+      }
+
+      label 9: {
+        return ["This is a shortwave station in Mexico City. Tonight there are lights between",
+          "the volcanoes, round ones, and they are not ours. The guard machines salute them",
+          "as they pass. Our engineers are held near the great column with the golden angel.",
+          "The whole city is awake and waving lanterns. Look for them, Lifter One."];
+      }
     };
     return ["", "", "", ""];
   }
 
   function : Ending() ~ String[] {
     return ["This is WCBN, signing back on. The jammer fired from a Seattle rooftop at dawn.",
-      "Across seven cities the drones fell quiet, the tanks stopped in the streets,",
+      "From Montreal to Mexico City the drones fell quiet, the tanks stopped in the streets,",
       "and the saucers rose on columns of light and left the way they came.",
       "The engineers are home. The sky is empty. Good night, and thank you, Lifter One."];
   }
@@ -97,7 +121,7 @@ class Story {
       "Spotter: Robot tank at your six. It is aiming, not guessing.",
       "Base: Bombs do not care who is standing nearby. Choose your targets."];
     pick := (line / 10.0)->As(Int);
-    if(level >= 3 & Float->Random() < 0.45) {
+    if(level >= 5 & Float->Random() < 0.45) {
       alien := ["Announcer: Reports of a craft over the city, not of this world. Repeat, not of this world.",
         "Base: The saucers weave. Lead them or they will lead you.",
         "Engineer: The signal is stronger here. Whatever it is, it hears us.",

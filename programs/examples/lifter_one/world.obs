@@ -12,6 +12,8 @@ class World {
   @sun : Light;
   @look : Int[];
   @city : Int;
+  # the street grows as the route goes on: the gap between barracks, and where it ends
+  @gap : static : Float;
   @made : Vector<Prop>;
 
   @bands : Prop[];
@@ -34,6 +36,7 @@ class World {
   @flag_t : Float;
 
   New(kit : Kit, rig : LightRig, sun : Light) {
+    Stretch(0);
     @kit := kit;
     @rig := rig;
     @sun := sun;
@@ -59,8 +62,17 @@ class World {
     return 20.0;
   }
 
+  function : Gap() ~ Float {
+    return @gap;
+  }
+
   function : Right() ~ Float {
-    return 270.0;
+    return 96.0 + @gap * 3.0;
+  }
+
+  # the gap between barracks at a stop on the route
+  function : Stretch(level : Int) ~ Nil {
+    @gap := 58.0 + level->As(Float) * 5.0;
   }
 
   method : public : City() ~ Int {
@@ -134,7 +146,8 @@ class World {
 
   method : public : Build(city : Int) ~ Nil {
     Tear();
-    @city := city % 7;
+    Stretch(city);
+    @city := City->Id(city);
     @look := City->Look(@city);
     lit := @look[21] = 1;
 
@@ -193,14 +206,15 @@ class World {
     cube := @kit->Cube();
     ground := Rgb(9);
     ground->SetSpecular(10.0, 0.1);
-    M(cube, ground, 118.0, -2.0, 0.0, 240.0, 2.0, 17.0);
+    M(cube, ground, 170.0, -2.0, 0.0, 300.0, 2.0, 17.0);
     far := @kit->Paint((@look[9] + @look[6]) / 2, (@look[10] + @look[7]) / 2, (@look[11] + @look[8]) / 2);
-    M(cube, far, 118.0, -2.2, -86.0, 400.0, 2.0, 70.0);
+    M(cube, far, 170.0, -2.2, -86.0, 460.0, 2.0, 70.0);
     # a road and its dashes along the front
     road := @kit->Paint(@look[9] / 2 + 8, @look[10] / 2 + 8, @look[11] / 2 + 8);
-    M(cube, road, 118.0, 0.01, 8.0, 240.0, 0.02, 4.0);
+    M(cube, road, 170.0, 0.01, 8.0, 300.0, 0.02, 4.0);
     line := @kit->Paint(220, 200, 90);
-    each(i : 40) {
+    dashes := ((Right() + 40.0) / 8.0)->As(Int);
+    each(i : dashes) {
       M(cube, line, -30.0 + i->As(Float) * 8.0, 0.04, 8.0, 1.6, 0.02, 0.15);
     };
   }
@@ -211,14 +225,14 @@ class World {
     near_wall := Facade(@look[15], @look[16], @look[17], lit, 4, 10);
     # a far layer, and a nearer one with taller towers
     x := -120.0;
-    while(x < 340.0) {
+    while(x < Right() + 90.0) {
       w := Mth->Rand(5.0, 11.0);
       h := Mth->Rand(8.0, 26.0);
       M(cube, far_wall, x, h / 2.0 - 1.0, -62.0, w, h / 2.0, 6.0);
       x += w * 1.6;
     };
     x := -70.0;
-    while(x < 320.0) {
+    while(x < Right() + 60.0) {
       w := Mth->Rand(3.0, 6.0);
       h := Mth->Rand(4.0, 18.0);
       if(@city = 5) {
@@ -236,11 +250,32 @@ class World {
       # the Front Range: a wall of peaks with snow on top
       stone := @kit->Paint(96, 104, 134);
       cap := @kit->Paint(240, 244, 250);
-      each(m : 9) {
+      each(m : 12) {
         mx := -110.0 + m->As(Float) * 55.0;
         tall := 30.0 + (m * 7 % 5)->As(Float) * 5.0;
         M(@kit->Cone(), stone, mx, -1.0, -118.0, 44.0, tall, 20.0);
         M(@kit->Cone(), cap, mx, tall * 0.62, -116.0, 15.0, tall * 0.38, 7.0);
+      };
+    };
+    if(@city = 7) {
+      # Mount Royal, with the lit cross on top
+      hill := @kit->Paint(70, 96, 92);
+      M(@kit->Ball(), hill, 110.0, -6.0, -112.0, 90.0, 34.0, 20.0);
+      beam := @kit->Glow(255, 250, 220);
+      M(cube, beam, 100.0, 33.0, -92.0, 0.5, 6.0, 0.4);
+      M(cube, beam, 100.0, 35.0, -92.0, 3.0, 0.5, 0.4);
+    };
+    if(@city = 9) {
+      # the two volcanoes, one smoking
+      stone := @kit->Paint(122, 100, 112);
+      cap := @kit->Paint(244, 242, 240);
+      M(@kit->Cone(), stone, 40.0, -1.0, -118.0, 80.0, 44.0, 20.0);
+      M(@kit->Cone(), cap, 40.0, 30.0, -116.0, 22.0, 13.0, 8.0);
+      M(@kit->Cone(), stone, 190.0, -1.0, -118.0, 95.0, 36.0, 20.0);
+      M(@kit->Cone(), cap, 190.0, 24.0, -116.0, 30.0, 11.0, 9.0);
+      smoke := @kit->Glow(214, 200, 200);
+      each(p : 4) {
+        M(@kit->Ball(), smoke, 42.0 + p->As(Float) * 4.0, 45.0 + p->As(Float) * 3.0, -117.0, 3.0 + p->As(Float), 2.0 + p->As(Float) * 0.5, 1.0);
       };
     };
     if(@city = 6) {
@@ -255,7 +290,8 @@ class World {
   # ---- landmarks, one kind per city, repeated down the street ----
 
   method : BuildLandmarks() ~ Nil {
-    each(i : 5) {
+    blocks := ((Right() - 20.0) / 62.0)->As(Int) + 1;
+    each(i : blocks) {
       x := 20.0 + i->As(Float) * 62.0;
       z := -12.0 - (i % 2)->As(Float) * 3.0;
       select(@city) {
@@ -318,6 +354,33 @@ class World {
         label 6: {
           SpaceNeedle(x, z);
         }
+
+        label 7: {
+          if(i % 2 = 0) {
+            StadiumTower(x, z);
+          }
+          else {
+            Biosphere(x, z);
+          };
+        }
+
+        label 8: {
+          if(i % 2 = 0) {
+            CnTower(x, z);
+          }
+          else {
+            Skydome(x, z);
+          };
+        }
+
+        label 9: {
+          if(i % 2 = 0) {
+            Angel(x, z);
+          }
+          else {
+            StepPyramid(x, z);
+          };
+        }
       };
     };
   }
@@ -346,6 +409,69 @@ class World {
     each(c : 9) {
       M(@kit->Cube(), cols, x - 8.0 + c->As(Float) * 2.0, 2.1, z + 3.6, 0.35, 2.0, 0.35);
     };
+  }
+
+  # the leaning tower over the Olympic stadium
+  method : StadiumTower(x : Float, z : Float) ~ Nil {
+    white := @kit->Paint(230, 230, 226);
+    M(@kit->Cylinder(), white, x + 4.0, 0.0, z - 1.0, 9.0, 4.0, 4.0);
+    M(@kit->Ball(), @kit->Paint(200, 204, 212), x + 4.0, 4.0, z - 1.0, 8.6, 2.4, 3.8);
+    lean := M(@kit->Cube(), white, x - 2.0, 10.0, z, 1.1, 11.0, 1.1);
+    lean->GetTransform()->SetRotation(0.0, 0.0, -0.5);
+    M(@kit->Cube(), white, x + 3.6, 19.8, z, 2.0, 1.0, 1.4);
+  }
+
+  method : Biosphere(x : Float, z : Float) ~ Nil {
+    shell := @kit->Gloss(150, 180, 200);
+    shell->SetSpecular(120.0, 1.1);
+    M(@kit->Ball(), shell, x, 7.0, z, 7.0, 7.0, 4.0);
+    rib := @kit->Paint(90, 100, 116);
+    each(k : 5) {
+      u := (k - 2)->As(Float) * 2.6;
+      M(@kit->Cube(), rib, x + u, 7.0, z + 4.0, 0.08, 6.0 - Mth->Abs(u) * 0.5, 0.08);
+      M(@kit->Cube(), rib, x, 7.0 + u, z + 4.0, 6.2 - Mth->Abs(u) * 0.5, 0.08, 0.08);
+    };
+  }
+
+  method : CnTower(x : Float, z : Float) ~ Nil {
+    concrete := @kit->Paint(190, 188, 180);
+    M(@kit->Cone(), concrete, x, 0.0, z, 2.6, 34.0, 2.6);
+    M(@kit->Cylinder(), concrete, x, 8.0, z, 0.8, 18.0, 0.8);
+    M(@kit->Cylinder(), @kit->Gloss(210, 210, 215), x, 24.0, z, 3.6, 2.4, 3.6);
+    M(@kit->Cylinder(), @kit->Glow(255, 80, 60), x, 25.0, z, 3.7, 0.35, 3.7);
+    M(@kit->Cylinder(), concrete, x, 26.4, z, 0.7, 7.0, 0.7);
+    M(@kit->Cylinder(), concrete, x, 33.4, z, 0.18, 8.0, 0.18);
+    M(@kit->Ball(), @kit->Glow(255, 60, 40), x, 41.6, z, 0.25, 0.25, 0.25);
+  }
+
+  method : Skydome(x : Float, z : Float) ~ Nil {
+    M(@kit->Cylinder(), @kit->Paint(176, 180, 188), x, 0.0, z, 10.0, 4.5, 4.5);
+    M(@kit->Ball(), @kit->Gloss(236, 238, 244), x, 4.5, z, 9.8, 4.2, 4.4);
+    M(@kit->Cube(), @kit->Paint(200, 40, 40), x, 3.4, z + 4.6, 5.0, 0.3, 0.05);
+  }
+
+  # the column with the golden angel
+  method : Angel(x : Float, z : Float) ~ Nil {
+    stone := @kit->Paint(226, 214, 190);
+    gold := @kit->Gloss(240, 190, 50);
+    gold->SetSpecular(120.0, 1.2);
+    M(@kit->Cube(), stone, x, 1.2, z, 3.5, 1.2, 3.0);
+    M(@kit->Cylinder(), stone, x, 2.4, z, 1.0, 17.0, 1.0);
+    M(@kit->Cube(), stone, x, 19.8, z, 1.4, 0.4, 1.4);
+    M(@kit->Ball(), gold, x, 21.6, z, 0.7, 1.4, 0.5);
+    M(@kit->Ball(), gold, x, 23.3, z, 0.4, 0.45, 0.4);
+    M(@kit->Cube(), gold, x - 1.4, 22.4, z, 1.3, 0.35, 0.1)->GetTransform()->SetRotation(0.0, 0.0, -0.4);
+    M(@kit->Cube(), gold, x + 1.4, 22.4, z, 1.3, 0.35, 0.1)->GetTransform()->SetRotation(0.0, 0.0, 0.4);
+  }
+
+  method : StepPyramid(x : Float, z : Float) ~ Nil {
+    stone := @kit->Paint(176, 146, 110);
+    each(k : 5) {
+      s := k->As(Float);
+      M(@kit->Cube(), stone, x, 1.0 + s * 2.0, z - 2.0, 10.0 - s * 1.8, 1.0, 5.0 - s * 0.8);
+    };
+    M(@kit->Cube(), @kit->Paint(146, 118, 90), x, 5.0, z + 3.2, 1.2, 5.0, 0.3);
+    M(@kit->Cube(), stone, x, 11.0, z - 2.0, 1.6, 1.0, 1.4);
   }
 
   method : DenverCapitol(x : Float, z : Float) ~ Nil {
@@ -531,9 +657,9 @@ class World {
     door := @kit->Paint(30, 24, 20);
     fence := @kit->Paint(70, 70, 76);
     each(i : 4) {
-      x := 58.0 + i->As(Float) * 58.0 + Mth->Rand(-6.0, 6.0);
+      x := 58.0 + i->As(Float) * @gap + Mth->Rand(-6.0, 6.0);
       @barracks_x[i] := x;
-      @barracks_hp[i] := 6 + @city / 2;
+      @barracks_hp[i] := 6 + Int->Min(3, @city / 2);
       @barracks_open[i] := false;
       @barracks_body[i] := M(cube, wall, x, 2.4, 0.0, 4.5, 2.4, 3.0);
       @barracks_roof[i] := M(cube, roof, x, 5.0, 0.0, 5.0, 0.3, 3.4);

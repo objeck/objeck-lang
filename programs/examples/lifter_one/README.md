@@ -1,7 +1,7 @@
 # Lifter One
 
 A side-scrolling helicopter rescue game in OpenGL, written entirely in Objeck. Fly a
-chopper into seven American cities, shoot open the hostage compounds, land beside the
+chopper into ten North American cities, shoot open the hostage compounds, land beside the
 prisoners, and carry them home. Everything on screen and every sound is made from code (boxes,
 spheres and lathed shapes for the models, flat paints, a small synthesizer); the only file it
 reads is the install's bundled font.
@@ -45,7 +45,9 @@ A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
 | Space | machine gun |
 | B | bomb (6 per sortie, rearmed on the pad) |
 | P | pause |
+| N | next music track |
 | M | sound on / off |
+| F11 | full screen |
 | Esc | back to the title / quit |
 | 1 2 3 (title) | start in Washington, New York or Chicago |
 
@@ -57,13 +59,36 @@ An Xbox (or any SDL-known) controller works too, and can be plugged in at any ti
 | Y, or right stick down | face the camera and hover |
 | A or right trigger | machine gun (A also confirms on the menus) |
 | B or left shoulder | bomb |
+| X | next music track |
 | Start | start from the title, pause |
-| Back | back to the title / quit |
+| Back | back to the title (quit with Esc or by closing the window) |
+
+## The route
+
+Washington, New York, Montreal, Toronto, Chicago, Mexico City, Denver, San Francisco, Las Vegas
+and Seattle. Canada brings Mount Royal, the stadium tower and the CN Tower; Mexico City its
+volcanoes, the golden angel and a stepped pyramid.
+
+## The background
+
+Each stage is alive: crowds that bounce and go wild as you pass, traffic, flocks that scatter,
+a blimp, balloons, and weather (snow in Canada, rain in Seattle, confetti in Las Vegas and
+Mexico City, leaves in New York).
+
+## The music
+
+Three loops made from code: hardcore hip hop, lofi and speed metal. Each stop picks one in turn; press
+**N** (or **X** on a controller) to cycle hip hop, lofi, speed metal, off and back to automatic.
 
 ## The neighbours
 
 Every city has one local who steps outside to complain as you fly past, starting with the
-President on the White House lawn. Nothing can hurt them.
+President on the White House lawn. Further out are data centers, with blinking racks, roof
+fans, a steaming cooling tower and a sysadmin, facilities manager or AI who also objects.
+The street gets longer at every stop, and the later ones have two or three data centers.
+Nothing can hurt any of them. They talk like the grown-ups in an old cartoon, in muted-trombone
+wah-wahs made from code, with their words typed out in a bubble. The story and radio text type
+out with typewriter clicks.
 
 ## The story
 
@@ -87,6 +112,8 @@ See [DESIGN.md](DESIGN.md). In short:
 | `lifter_one.obs` | the frame loop, input, screens, HUD and the demo autopilot |
 | `kit.obs` | meshes from code, paints, helpers that add props |
 | `city.obs`, `world.obs` | the city colours, sky, ground, skyline, landmarks, base, barracks |
+| `life.obs` | the background animation: crowd, traffic, birds, blimp, weather |
+| `music.obs` | the three music loops |
 | `locals.obs` | the neighbour in each city, their house and their complaints |
 | `chopper.obs` | the helicopter's model and flight |
 | `actors.obs` | hostages, tanks, jets, drones and every round, in fixed pools |

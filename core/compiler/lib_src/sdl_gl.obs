@@ -1721,8 +1721,8 @@ bundle Game.OpenGL {
 		That difference is the whole reason to do it here rather than leave callers
 		an `if` to write.
 
-		Triggers are axes too, and they rest at -1 rather than 0 -- so read a
-		trigger with GetPadAxisRaw if a resting value of -1 matters to you.
+		Triggers are axes too. On a game controller SDL reports them from 0 at
+		rest to 1 fully pulled, never negative.
 		@param axis a GameControllerAxis
 		@return -1..1, or 0.0 when there is no pad
 		~#

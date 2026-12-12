@@ -64,7 +64,7 @@ pickup, deliver, crash, alarm, fanfare) mixed by a small voice pool, plus a loop
 1. Window, sky, ground, a flying helicopter with inertia, tilt and facing.
 2. City backdrops, barracks, hostages, landing, boarding, delivery.
 3. Tanks, jets, drones, gun and bombs, damage, fuel and lives.
-4. Score, title / clear / game over / win screens, seven levels.
+4. Score, title / clear / game over / win screens, ten levels.
 5. Particles, sound, README, a `demo` autopilot argument for smoke testing.
 
 ## Files

@@ -31,11 +31,16 @@ class Sfx {
   @rphase : Float;
   @low : Float;
   @on : Bool;
+  # the three loops, which is playing (-1 none) and where it is up to
+  @tracks : Clip[];
+  @track : Int;
+  @track_at : Int;
 
   New() {
+    @track := -1;
     @rate := 22050;
     @on := true;
-    @clips := Clip->New[12];
+    @clips := Clip->New[26];
     @voice_clip := Clip->New[12];
     @voice_at := Int->New[12];
     @voice_vol := Float->New[12];
@@ -44,6 +49,11 @@ class Sfx {
     if(@ok) {
       @dev->Pause(false);
       Make();
+      maker := Music->New(@rate);
+      @tracks := Clip->New[3];
+      each(k : 3) {
+        @tracks[k] := Clip->New(maker->Make(k));
+      };
     };
   }
 
@@ -59,6 +69,18 @@ class Sfx {
   function : JET() ~ Int { return 9; }
   function : SHELL() ~ Int { return 10; }
   function : SAD() ~ Int { return 11; }
+  function : TYPE() ~ Int { return 12; }
+  function : BELL() ~ Int { return 13; }
+  # the first of twelve muted-trombone syllables: six low, then six high
+  function : WAH() ~ Int { return 14; }
+
+  # switch the music: 0 hip hop, 1 lofi, 2 metal, -1 none
+  method : public : Track(style : Int) ~ Nil {
+    if(style <> @track) {
+      @track := style;
+      @track_at := 0;
+    };
+  }
 
   method : public : Toggle() ~ Nil {
     @on := <>@on;
@@ -150,6 +172,56 @@ class Sfx {
     @clips[9] := Clip->New(jet);
     @clips[10] := Clip->New(Rumble(0.35, 0.22, 7.0, 3.0));
     @clips[11] := Clip->New(Notes([392.0, 349.0, 330.0, 262.0], 0.2, 0.5));
+    # a typewriter: the slap of a key on paper, and the bell at the end
+    key := Blank(0.035);
+    each(i : key->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      key[i] := (Noise() * (0.0 - t * 190.0)->Exp() + Tone(2300.0, t) * 0.5 * (0.0 - t * 260.0)->Exp()) * 0.9;
+    };
+    @clips[12] := Clip->New(key);
+    bell := Blank(0.7);
+    each(i : bell->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      bell[i] := (Tone(2093.0, t) + Tone(3136.0, t) * 0.4) * (0.0 - t * 7.0)->Exp() * 0.35;
+    };
+    @clips[13] := Clip->New(bell);
+    each(k : 12) {
+      base := 128.0;
+      if(k >= 6) {
+        base := 215.0;
+      };
+      @clips[14 + k] := Clip->New(Wah(base, k % 6));
+    };
+  }
+
+  # one syllable of grown-up talk, as a trombone with a plunger mute would say it: a
+  # buzzing tone through a resonance that opens ("wa") and shuts again ("uh")
+  method : Wah(base : Float, shape : Int) ~ Float[] {
+    lengths := [0.17, 0.13, 0.24, 0.15, 0.20, 0.12];
+    bends := [-0.10, 0.06, -0.22, 0.14, -0.04, 0.0];
+    steps := [1.0, 1.19, 0.89, 1.06, 1.33, 0.94];
+    out := Blank(lengths[shape]);
+    low := 0.0;
+    band := 0.0;
+    phase := 0.0;
+    each(i : out->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      u := i->As(Float) / out->Size()->As(Float);
+      hz := base * steps[shape] * (1.0 + bends[shape] * u) * (1.0 + 0.025 * (t * 38.0)->Sin());
+      phase += hz / @rate->As(Float);
+      if(phase >= 1.0) {
+        phase -= 1.0;
+      };
+      buzz := phase * 2.0 - 1.0;
+      centre := 380.0 + 950.0 * (u * Float->Pi())->Sin();
+      f := 2.0 * (Float->Pi() * centre / @rate->As(Float))->Sin();
+      low += f * band;
+      high := buzz - low - 0.28 * band;
+      band += f * high;
+      env := Mth->Min(1.0, t * 70.0) * Mth->Min(1.0, (1.0 - u) * 6.0);
+      out[i] := (band * 0.55 + low * 0.25) * env;
+    };
+    return out;
   }
 
   method : public : Play(kind : Int, vol : Float) ~ Nil {
@@ -217,6 +289,11 @@ class Sfx {
         else {
           j += 1;
         };
+      };
+      if(@track >= 0) {
+        data := @tracks[@track]->Data();
+        v += data[@track_at] * 0.38;
+        @track_at := (@track_at + 1) % data->Size();
       };
       if(v > 0.0) {
         v := v / (1.0 + v * 0.6);
