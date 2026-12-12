@@ -986,7 +986,7 @@ class LifterOne {
         Shade(w / 2 - 420, h / 2 - 140, 840, 290, 0.75);
         score := @battle->Score();
         end := Story->Ending();
-        Centered(@overlay, "ALL SIX CITIES ARE FREE!", h / 2 - 110);
+        Centered(@overlay, "ALL SEVEN CITIES ARE FREE!", h / 2 - 110);
         each(i : end->Size()) {
           Centered(@overlay, end[i], h / 2 - 66 + i * 30);
         };
