@@ -355,7 +355,7 @@ class LifterOne {
     n := @level + 1;
     sub := City->Tagline(@level);
     if(@level >= 5) {
-      sub := "{$sub} - ALIEN SIGNAL DETECTED";
+      sub := "{$sub} - ROGUE CLOUD DETECTED";
     };
     Say("{$n}. {$city}", sub, 4.0);
     @sfx->Play(Sfx->FANFARE(), 0.6);
@@ -928,7 +928,14 @@ class LifterOne {
         @battle->Shoot();
       };
       if(bomb) {
-        @battle->DropBomb();
+        # against a boss the same button sends a homing missile
+        machine := @battle->Machine();
+        if(machine->IsFighting()) {
+          @battle->LaunchMissile();
+        }
+        else {
+          @battle->DropBomb();
+        };
       };
       if(crashed = 1) {
         Crash("HARD LANDING!");
@@ -986,8 +993,24 @@ class LifterOne {
     @chop->Pose(dt);
     @battle->Step(dt, @cam_x);
     SmokeTrail();
+    # with everyone accounted for, the city's machine comes out; the city is free when it falls
     if(@phase = Phase->PLAY & @chop->IsAlive() & @battle->Pending() = 0) {
-      Finish();
+      boss := @battle->Machine();
+      if(@battle->Saved() = 0 | boss->IsBeaten()) {
+        Finish();
+      }
+      else if(<>boss->IsHere()) {
+        id := City->Id(@level);
+        @battle->Summon(id);
+        Say(Boss->Name(id), Boss->Taunt(id), 4.0);
+        maker := Boss->Maker(id);
+        @radio := "Base: That is {$maker}'s machine, and it has gone rogue. Take it down!";
+        @radio_time := 6.0;
+        @radio_age := 0.0;
+        @radio_next := 20.0;
+        @fx->Kick(0.9);
+        Buzz(0.9, 0.6, 700);
+      };
     };
   }
 
@@ -1082,6 +1105,25 @@ class LifterOne {
           best := b;
         };
       };
+    };
+    boss := @battle->Machine();
+    if(boss->IsHere() & @chop->Fuel() > 30.0 & @chop->Hp() > 35.0) {
+      side := -1.0;
+      if(hx > boss->X()) {
+        side := 1.0;
+      };
+      @auto_ax := Steer(boss->X() + side * 14.0);
+      # the gun angles down, so it flies above what it shoots
+      @auto_ay := Altitude(boss->Y() + 3.2);
+      if(Mth->Abs(@auto_ax) < 0.3) {
+        @auto_ax := 0.05 * (0.0 - side);
+        if(@chop->Face() = side->As(Int) * -1) {
+          @auto_ax := 0.0;
+        };
+      };
+      @auto_fire := true;
+      @auto_bomb := true;
+      return;
     };
     go_home := aboard >= 8 | (best < 0 & aboard > 0) | (aboard > 0 & waiting = 0 & @chop->Fuel() < 45.0);
     if(@chop->Fuel() < 30.0 & aboard = 0) {
@@ -1317,6 +1359,52 @@ class LifterOne {
     };
   }
 
+  # its name, its maker and what is left of it
+  method : BossBar(boss : Boss, w : Int) ~ Nil {
+    id := boss->Id();
+    name := Boss->Name(id);
+    maker := Boss->Maker(id);
+    title := "{$name}  by {$maker}";
+    wide := 560;
+    x := w / 2 - wide / 2;
+    # under the corner panels when the window is too narrow to fit between them
+    top := 52;
+    if(w < 1400) {
+      top := 126;
+    };
+    Shade(x, top, wide, 62, 0.7);
+    @overlay->SetColor(255, 110, 90);
+    Centered(@overlay, title, top + 4);
+    @overlay->SetColor(255, 255, 255);
+    # its trash talk, over its head, and the reminder that there are missiles
+    if(boss->IsFighting()) {
+      low := @window->GetHeight() - 96;
+      Shade(w / 2 - 170, low - 4, 340, 34, 0.7);
+      Centered(@overlay, "B  -  HOMING MISSILE", low);
+    };
+    quip := boss->Quip();
+    at := Project(boss->X(), boss->Y() + 3.6, 0.0);
+    half := @overlay->MeasureWidth(quip) / 2;
+    qx := Mth->Clamp(at[0]->As(Float), half->As(Float) + 16.0, (w - half - 16)->As(Float))->As(Int);
+    qy := Mth->Max(at[1]->As(Float), top->As(Float) + 112.0)->As(Int);
+    Shade(qx - half - 12, qy - 4, half * 2 + 24, 34, 0.8);
+    @overlay->SetColor(255, 232, 120);
+    @overlay->Text(quip, qx - half, qy);
+    @overlay->SetColor(255, 255, 255);
+    cells := 40;
+    left := (boss->Health() * cells->As(Float) + 0.99)->As(Int);
+    each(k : cells) {
+      if(k < left) {
+        @overlay->SetTint(0.95, 0.25, 0.2, 1.0);
+      }
+      else {
+        @overlay->SetTint(0.2, 0.2, 0.24, 1.0);
+      };
+      @overlay->Rect(x + 14 + k * 13, top + 40, 12, 12);
+    };
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
   method : DrawHud() ~ Nil {
     w := @window->GetWidth();
     h := @window->GetHeight();
@@ -1440,7 +1528,7 @@ class LifterOne {
         @big->End();
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);
-        Centered(@overlay, "Drone swarms, AI missiles and an alien fleet stand between you and ten cities", h / 4 + 84);
+        Centered(@overlay, "Ten corporations. Ten AIs gone rogue. One rescue helicopter.", h / 4 + 84);
         confirm := ConfirmName();
         Centered(@overlay, "Press {$confirm} to fly", h / 2 - 20);
         Shade(w / 2 - 190, h / 2 + 14, 380, 136, 0.5);
@@ -1546,6 +1634,12 @@ class LifterOne {
         };
       };
     };
+    boss := @battle->Machine();
+    if(boss->IsHere()) {
+      target := boss->X();
+      what := "BOSS";
+      BossBar(boss, w);
+    };
     d := (target - hx)->As(Int);
     if(d < 0) {
       d := 0 - d;
@@ -1558,6 +1652,9 @@ class LifterOne {
       y := 18;
       if(w < 1100) {
         y := 126;
+      };
+      if(boss->IsHere() & w < 1400) {
+        y := 196;
       };
       Centered(@overlay, text, y);
     };

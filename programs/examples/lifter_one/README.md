@@ -23,11 +23,16 @@ Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other Op
 3. **Land** beside them. They run to the helicopter and climb aboard (8 at a time).
 4. Fly back and land on the **pad**: they climb out and are saved, and the helicopter refuels,
    repairs and rearms.
-5. When every hostage is saved or dead, the city is free. If nobody was saved, the mission fails.
+5. When every hostage is saved or dead, the city's **boss** arrives: a rogue corporate AI, from
+   Omnigov's Compliance Engine to the C.E.O. It lands down the street, fires fans, walls, rings or
+   lobbed charges depending on its chassis, and calls in drones. Guns wear it down and bombs hit
+   it much harder. In a boss fight the bomb button fires a homing missile, the boss fires homing
+   missiles back (shoot them down), and it talks trash. Bring it down to free the city. If nobody
+   was saved, the mission fails.
 
 This is a modern fight: autonomous robot tanks track and shell you, jets launch AI-guided
 missiles that steer themselves onto the helicopter, and drone swarms dive at you (bigger swarms in
-later cities). From San Francisco on an alien signal brings saucers that weave overhead and fire
+later cities). From San Francisco on rogue cloud units weave overhead and fire
 plasma; they take a lot of lead and are worth 300 points. A barracks that is shot open loses its roof in one of three ways. Shells and bombs that land
 among the hostages kill them, so keep the fighting away from the landing zone.
 The base is a safe zone, marked by green lights: two friendly tanks guard it, enemy tanks
@@ -103,8 +108,8 @@ out with typewriter clicks.
 
 ## The story
 
-Between the cities, a radio station breaks in with bulletins as the invasion escalates, a
-dark cylinder on the Mall, machines turned against their makers, then saucers overhead. Radio
+Between the cities, a radio station breaks in with bulletins as corporate AI systems go rogue,
+one company per city, until the last of them merges the rest into itself. Radio
 chatter also cuts in at random while you fly. The wording is original to this game.
 
 ## The cities
@@ -129,5 +134,6 @@ See [DESIGN.md](DESIGN.md). In short:
 | `chopper.obs` | the helicopter's model and flight |
 | `actors.obs` | hostages, tanks, jets, drones and every round, in fixed pools |
 | `collide.obs` | swept hit tests, so nothing fast passes through anything |
+| `boss.obs` | the ten rogue corporate AI machines |
 | `fx.obs` | fire, sparks and smoke particles |
 | `sound.obs` | synthesized effects and the rotor thump |

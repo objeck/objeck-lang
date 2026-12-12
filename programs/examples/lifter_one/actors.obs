@@ -110,6 +110,11 @@ class Battle {
 
   @score : Int;
   @kills : Int;
+  # the machine that waits at the end of the city, and its next volley
+  @boss : Boss;
+  @boss_cool : Float;
+  @volleys : Int;
+  @missile_wait : Float;
 
   New(kit : Kit, world : World, chop : Chopper, fx : Fx, sfx : Sfx) {
     @kit := kit;
@@ -124,6 +129,7 @@ class Battle {
     BuildDrones();
     BuildUfos();
     BuildRounds();
+    @boss := Boss->New(kit, fx, sfx);
   }
 
   # ---- construction ----
@@ -261,7 +267,7 @@ class Battle {
   }
 
   method : BuildRounds() ~ Nil {
-    n := 76;
+    n := 82;
     @r_on := Bool->New[n];
     @r_x := Float->New[n];
     @r_y := Float->New[n];
@@ -286,8 +292,11 @@ class Battle {
       else if(i < 70) {
         @r_prop[i] := @kit->Put(@kit->Ball(), shell, 0.0, -50.0, 0.0, 0.3, 0.3, 0.3);
       }
-      else {
+      else if(i < 76) {
         @r_prop[i] := @kit->Put(@kit->Ball(), ebomb, 0.0, -50.0, 0.0, 0.35, 0.55, 0.35);
+      }
+      else {
+        @r_prop[i] := @kit->Put(@kit->Ball(), bullet, 0.0, -50.0, 0.0, 0.8, 0.2, 0.2);
       };
     };
   }
@@ -315,6 +324,7 @@ class Battle {
         shape->SetRotation(0.0, 0.0, 0.0);
       };
     };
+    @boss->Leave();
     @time := 0.0;
     @saved := 0;
     @lost := 0;
@@ -352,7 +362,7 @@ class Battle {
     if(level < 3) {
       @ufo_timer := 99999.0;
     };
-    each(i : 76) {
+    each(i : 82) {
       @r_on[i] := false;
       Park(@r_prop[i]);
     };
@@ -1249,6 +1259,52 @@ class Battle {
     };
   }
 
+  # for the boss fight: a missile that finds the machine by itself, one every second and a half
+  method : public : LaunchMissile() ~ Nil {
+    if(@missile_wait > 0.0 | <>@boss->IsFighting() | <>@chop->IsAlive()) {
+      return;
+    };
+    @missile_wait := 1.5;
+    Fire(76, 82, @chop->X(), @chop->Y() - 0.8, @chop->Face()->As(Float) * 12.0, -2.0, 4.0);
+    @sfx->Play(Sfx->JET(), 0.8);
+  }
+
+  # steers a missile of ours onto the boss
+  method : Seek(s : Int, dt : Float) ~ Nil {
+    if(<>@boss->IsFighting()) {
+      return;
+    };
+    dx := @boss->X() - @r_x[s];
+    dy := @boss->Y() - @r_y[s];
+    d := (dx * dx + dy * dy)->Sqrt();
+    if(d < 0.1) {
+      return;
+    };
+    @r_vx[s] := Mth->Toward(@r_vx[s], dx / d * 24.0, 60.0 * dt);
+    @r_vy[s] := Mth->Toward(@r_vy[s], dy / d * 24.0, 60.0 * dt);
+    heading := Float->ArcTan2(@r_vy[s], @r_vx[s]);
+    @r_prop[s]->GetTransform()->SetRotation(0.0, 0.0, heading);
+    @fx->Flame(@r_x[s] - heading->Cos(), @r_y[s] - heading->Sin());
+    @fx->Puff(@r_x[s] - heading->Cos(), @r_y[s] - heading->Sin());
+  }
+
+  method : StepMissile(s : Int) ~ Nil {
+    boss := SweepBoss(s, 0.3);
+    wall := Collide->First(SweepGround(s, 0.2), SweepBuildings(s, 0.25));
+    if(boss < Collide->Miss() & boss <= wall) {
+      Stop(s, boss);
+      @fx->Explode(@r_x[s], @r_y[s], 1.3);
+      Boom(@r_x[s], 2, 0.8);
+      Spend(s);
+      HurtBoss(9.0);
+    }
+    else if(wall < Collide->Miss()) {
+      Stop(s, wall);
+      @fx->Explode(@r_x[s], @r_y[s], 0.8);
+      Spend(s);
+    };
+  }
+
   method : public : DropBomb() ~ Nil {
     if(@chop->TryBomb()) {
       @chop->SpendBomb();
@@ -1272,6 +1328,10 @@ class Battle {
       @chop->Push(away * 5.0, 3.0);
     };
     if(own) {
+      if(@boss->IsFighting() & Collide->BoxDistance(x, y, @boss->X() - Boss->Wide(), @boss->Y() - Boss->Tall(),
+          @boss->X() + Boss->Wide(), @boss->Y() + Boss->Tall()) < radius * 0.7) {
+        HurtBoss(14.0);
+      };
       each(i : 8) {
         if(@t_alive[i] & Collide->BoxDistance(x, y, @t_x[i] - 1.9, 0.0, @t_x[i] + 1.9, 1.45) < radius * 0.8) {
           @t_hp[i] -= 3;
@@ -1324,7 +1384,7 @@ class Battle {
 
   # move every round first, then sweep each against what it could hit
   method : StepRounds(dt : Float) ~ Nil {
-    each(s : 76) {
+    each(s : 82) {
       if(@r_on[s]) {
         if(<>@r_new[s]) {
           @r_px[s] := @r_x[s];
@@ -1333,7 +1393,10 @@ class Battle {
         @r_new[s] := false;
         if(s >= 48) {
           # bombs fall; shells fly straight
-          if(s >= 70 & @level >= 1) {
+          if(s >= 76) {
+            Seek(s, dt);
+          }
+          else if(s >= 70 & (@level >= 1 | @boss->IsHere())) {
             Home(s, dt);
           }
           else if(s < 54 | s >= 70) {
@@ -1346,13 +1409,16 @@ class Battle {
         @r_prop[s]->GetTransform()->SetPosition(@r_x[s], @r_y[s], 0.0);
       };
     };
-    each(s : 76) {
+    each(s : 82) {
       if(@r_on[s]) {
         if(s < 48) {
           StepBullet(s);
         }
         else if(s < 54) {
           StepPlayerBomb(s);
+        }
+        else if(s >= 76) {
+          StepMissile(s);
         }
         else {
           StepHostile(s);
@@ -1512,7 +1578,7 @@ class Battle {
         };
       };
     };
-    if(@level >= 1) {
+    if(@level >= 1 | @boss->IsHere()) {
       each(k : 6) {
         m := 70 + k;
         if(@r_on[m]) {
@@ -1536,6 +1602,11 @@ class Battle {
           who := i;
         };
       };
+    };
+    t := SweepBoss(s, 0.1);
+    if(t < best) {
+      best := t;
+      kind := 8;
     };
     if(best >= Collide->Miss()) {
       return;
@@ -1583,6 +1654,11 @@ class Battle {
     }
     else if(kind = 7) {
       KillHostage(who);
+    }
+    else if(kind = 8) {
+      @fx->Spark(x, y);
+      @sfx->Play(Sfx->HIT(), Vol(x) * 0.35);
+      HurtBoss(1.0);
     };
   }
 
@@ -1610,6 +1686,7 @@ class Battle {
         best := Collide->First(best, SweepDrone(s, i, 0.4));
       };
     };
+    best := Collide->First(best, SweepBoss(s, 0.35));
     if(best < Collide->Miss()) {
       Stop(s, best);
       Detonate(s, true, 3.6, 1.6);
@@ -1653,6 +1730,155 @@ class Battle {
 
   # ---- the whole battle for a frame ----
 
+  # ---- the boss ----
+
+  method : public : Machine() ~ Boss {
+    return @boss;
+  }
+
+  # it lands down the street from the base, and the rest of the army stands aside
+  method : public : Summon(id : Int) ~ Nil {
+    tough := 130.0 + @level->As(Float) * 24.0;
+    if(@skill = 0) {
+      tough *= 0.65;
+    }
+    else if(@skill = 2) {
+      tough *= 1.4;
+    };
+    @boss->Arrive(id, Mth->Clamp(@chop->X() + 18.0, 46.0, World->Right() - 24.0), tough);
+    @boss_cool := 3.0;
+    @volleys := 0;
+    @missile_wait := 0.0;
+    each(k : 6) {
+      @r_prop[70 + k]->GetTransform()->SetScale(0.9, 0.17, 0.17);
+    };
+    @tank_timer := 99999.0;
+    @jet_timer := 99999.0;
+    @drone_timer := 99999.0;
+    @sfx->Play(Sfx->ALARM(), 1.0);
+  }
+
+  method : HurtBoss(damage : Float) ~ Nil {
+    if(@boss->Hit(damage)) {
+      @score += 1000 + @level * 150;
+      @kills += 1;
+      # its shots die with it
+      each(k : 22) {
+        Spend(54 + k);
+      };
+    };
+  }
+
+  # where along its path a round first touches the machine
+  method : SweepBoss(s : Int, r : Float) ~ Float {
+    if(<>@boss->IsFighting()) {
+      return Collide->Miss();
+    };
+    return Collide->SweepEllipse(@r_px[s] + @boss->StepX(), @r_py[s] + @boss->StepY(), @r_x[s], @r_y[s],
+      @boss->X(), @boss->Y(), Boss->Wide() + r, Boss->Tall() + r);
+  }
+
+  method : StepBoss(dt : Float) ~ Nil {
+    if(@missile_wait > 0.0) {
+      @missile_wait -= dt;
+    };
+    from_x := @boss->X();
+    from_y := @boss->Y();
+    # a called swarm comes once, not on a timer
+    if(@boss->IsHere() & @drone_timer > 0.2) {
+      @drone_timer := 99999.0;
+    };
+    @boss->Move(dt, @chop->X(), 40.0, World->Right() - 22.0);
+    if(<>@boss->IsFighting() | <>@chop->IsAlive()) {
+      return;
+    };
+    x := @boss->X();
+    y := @boss->Y();
+    # ramming it goes badly
+    if(@chop->SweepHit(from_x + @chop->StepX(), from_y + @chop->StepY(), x, y, Boss->Wide() - 0.6, Boss->Tall() - 0.5) < Collide->Miss()) {
+      away := Mth->Sign(@chop->X() - x);
+      @chop->Damage(14.0);
+      @chop->Push(away * 11.0, Mth->Sign(@chop->Y() - y) * 5.0);
+      @fx->Spark(@chop->X(), @chop->Y());
+    };
+    @boss_cool -= dt;
+    if(@boss_cool > 0.0 | Mth->Abs(@chop->X() - x) > 34.0) {
+      return;
+    };
+    wait := 2.6 - @level->As(Float) * 0.18;
+    if(@skill = 0) {
+      wait += 0.8;
+    }
+    else if(@skill = 2) {
+      wait -= 0.3;
+    };
+    if(@boss->Health() < 0.5) {
+      wait *= 0.7;
+    };
+    @boss_cool := wait;
+    turn := @volleys % 4;
+    @volleys += 1;
+    if(turn = 1) {
+      Special(x, y);
+    }
+    else if(turn = 2) {
+      # its own homing missiles; they can be shot down
+      toward := Mth->Sign(@chop->X() - x);
+      Fire(70, 76, x + toward * 3.0, y + 2.4, toward * 6.0, 6.0, 4.0);
+      if(@boss->Health() < 0.5) {
+        Fire(70, 76, x + toward * 3.0, y - 2.4, toward * 6.0, -2.0, 4.0);
+      };
+      @sfx->Play(Sfx->JET(), Vol(x));
+    }
+    else if(turn = 3 & @volleys > 3) {
+      # calls in the fleet
+      @drone_timer := 0.1;
+    }
+    else {
+      Spread3(x, y);
+    };
+  }
+
+  # three shells fanned at where the helicopter is heading
+  method : Spread3(x : Float, y : Float) ~ Nil {
+    dx := @chop->X() + @chop->Vx() * 0.35 - x;
+    dy := @chop->Y() - 0.4 - y;
+    aim := Float->ArcTan2(dy, dx);
+    each(k : 3) {
+      a := aim + (k - 1)->As(Float) * 0.24;
+      Fire(54, 70, x + a->Cos() * 3.0, y + a->Sin() * 2.3, a->Cos() * 12.0, a->Sin() * 12.0, 3.2);
+    };
+    @sfx->Play(Sfx->SHELL(), Vol(x));
+  }
+
+  # each chassis has its own trick
+  method : Special(x : Float, y : Float) ~ Nil {
+    toward := Mth->Sign(@chop->X() - x);
+    select(@boss->Id() % 3) {
+      label 0: {
+        # a wall of shots, with gaps to fly through
+        each(k : 3) {
+          Fire(54, 70, x + toward * 3.0, y - 3.6 + k->As(Float) * 3.6, toward * 10.0, 0.0, 3.6);
+        };
+      }
+
+      label 1: {
+        # a ring, every way at once
+        each(k : 9) {
+          a := k->As(Float) * 0.698 + @time;
+          Fire(54, 70, x + a->Cos() * 3.0, y + a->Sin() * 2.3, a->Cos() * 9.0, a->Sin() * 9.0, 2.6);
+        };
+      }
+
+      other: {
+        # two lobbed charges, which hunt from the second city on
+        Fire(70, 76, x + toward * 3.0, y + 1.5, toward * 7.0, 8.0, 4.0);
+        Fire(70, 76, x - toward * 3.0, y + 1.5, toward * 3.0, 10.0, 4.0);
+      }
+    };
+    @sfx->Play(Sfx->JET(), Vol(x));
+  }
+
   method : public : Step(dt : Float, cam_x : Float) ~ Nil {
     @cam_x := cam_x;
     @time += dt;
@@ -1662,6 +1888,7 @@ class Battle {
     StepJets(dt);
     StepDrones(dt);
     StepUfos(dt);
+    StepBoss(dt);
     KeepApart();
     StepRounds(dt);
   }

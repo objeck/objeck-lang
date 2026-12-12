@@ -4,6 +4,6 @@ rem An argument picks a mode: demo (the autopilot flies a level), tour (it flies
 rem until closed), or a city number 1-10.
 setlocal
 cd /d "%~dp0"
-set SRC=lifter_one.obs,kit.obs,city.obs,world.obs,chopper.obs,sound.obs,fx.obs,actors.obs,story.obs,locals.obs,music.obs,life.obs,collide.obs
+set SRC=lifter_one.obs,kit.obs,city.obs,world.obs,chopper.obs,sound.obs,fx.obs,actors.obs,story.obs,locals.obs,music.obs,life.obs,collide.obs,boss.obs
 obc -src %SRC% -lib sdl2,sdl_gl,collect -dest "%TEMP%\lifter_one.obe" || exit /b 1
 obr "%TEMP%\lifter_one.obe" %*
