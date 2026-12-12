@@ -31,6 +31,7 @@ class Sfx {
   @rphase : Float;
   @low : Float;
   @on : Bool;
+  @hushed : Bool;
   # the four loops, which is playing (-1 none) and where it is up to
   @tracks : Clip[];
   @track : Int;
@@ -86,6 +87,14 @@ class Sfx {
     @on := <>@on;
     if(<>@on & @ok) {
       @dev->Clear();
+    };
+  }
+
+  # stops the device where it is, so the music picks up from the same beat
+  method : public : Hush(on : Bool) ~ Nil {
+    if(@ok & on <> @hushed) {
+      @hushed := on;
+      @dev->Pause(on);
     };
   }
 

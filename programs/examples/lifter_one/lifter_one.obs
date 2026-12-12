@@ -51,6 +51,11 @@ class LifterOne {
   @hp_seen : Float;
   @was_down : Bool;
   @squash_seen : Int;
+  # what someone in the crowd is yelling, who, for how much longer, and when the next one is
+  @shout : String;
+  @shout_who : Int;
+  @shout_time : Float;
+  @shout_next : Float;
   # the streaks and leaves that show the wind, and the gusts already felt
   @streak : Prop[];
   @streak_x : Float[];
@@ -277,7 +282,7 @@ class LifterOne {
     if(@phase = Phase->PLAY) {
       @tour_time += dt;
     };
-    if(@tour_time > 40.0 | @phase = Phase->CLEAR | @phase = Phase->OVER | @phase = Phase->WON) {
+    if(@tour_time > 40.0 | (@phase = Phase->CLEAR & @phase_time > Chopper->FarewellTime() + 2.0) | @phase = Phase->OVER | @phase = Phase->WON) {
       @tour_time := 0.0;
       @level := (@level + 1) % City->Count();
       @lives := 3;
@@ -341,6 +346,8 @@ class LifterOne {
     @saved_seen := 0;
     @hp_seen := 0.0;
     @squash_seen := @battle->Squashed();
+    @shout_time := 0.0;
+    @shout_next := 4.0;
     @fx->Clear();
     @chop->Reset(0.0);
     @chop->Show(true);
@@ -431,6 +438,49 @@ class LifterOne {
       @fx->Kick(0.5);
       Buzz(0.8, 0.9, 420);
     };
+  }
+
+  # every few seconds somebody down there has something to say
+  method : Heckle(dt : Float) ~ Nil {
+    if(@shout_time > 0.0) {
+      @shout_time -= dt;
+    };
+    @shout_next -= dt;
+    if(@shout_next > 0.0) {
+      return;
+    };
+    @shout_next := 5.0 + Float->Random() * 7.0;
+    @shout_who := @life->Heckler(@cam_x);
+    if(@shout_who < 0) {
+      return;
+    };
+    shouts := ["DO A BARREL ROLL!", "I CAN SEE MY HOUSE!", "IS THAT THING LEASED?", "MARRY ME, PILOT!", "WRONG WAY!",
+      "MY UBER IS LATE!", "NICE PARKING!", "FIRST!", "CAN I GET A SELFIE?", "YOU MISSED A SPOT!", "BOO! ...I MEAN YAY!",
+      "I LEFT THE STOVE ON!", "TELL MY BOSS I QUIT!", "THE ROBOTS WERE NICER!", "SKILL ISSUE!", "IT'S A BIRD! IT'S LOUD!",
+      "MOM, GET THE CAMERA!", "WHO ORDERED A HELICOPTER?", "I'M JUST HERE FOR SNACKS", "LAND ON MY EX!",
+      "DOWN A BIT! NO, UP!", "THIS IS SO MID", "W PILOT!", "HELLO CHAT!"];
+    @shout := shouts[(Float->Random() * (shouts->Size()->As(Float) - 0.001))->As(Int)];
+    @shout_time := 2.6;
+  }
+
+  method : Shout(w : Int) ~ Nil {
+    if(@shout_time <= 0.0 | @shout_who < 0) {
+      return;
+    };
+    at := Project(@life->FanX(@shout_who), 2.4, @life->FanZ(@shout_who));
+    wide := @overlay->MeasureWidth(@shout) + 20;
+    left := at[0] - wide / 2;
+    top := at[1] - 36;
+    if(left < 8 | left + wide > w - 8 | top < 126 | <>Free(left, top, left + wide, top + 32)) {
+      return;
+    };
+    Take(left, top, left + wide, top + 32);
+    @overlay->SetTint(1.0, 0.95, 0.6, 0.94);
+    @overlay->Rect(left, top, wide, 30);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->SetColor(20, 20, 30);
+    @overlay->Text(@shout, left + 10, top + 3);
+    @overlay->SetColor(255, 255, 255);
   }
 
   method : Crash(why : String) ~ Nil {
@@ -669,6 +719,7 @@ class LifterOne {
           Clock(dt);
           Play(dt);
           Feel();
+          Heckle(dt);
           Gale(dt);
         };
       }
@@ -690,8 +741,15 @@ class LifterOne {
       }
 
       label Phase->CLEAR: {
-        Idle(dt);
-        if(Confirm() & @phase_time > 1.0) {
+        Farewell(dt);
+        over := Chopper->FarewellTime();
+        press := Confirm();
+        # the first press cuts the victory lap short, the next one moves on
+        if(press & @phase_time > 0.8 & @phase_time < over) {
+          @phase_time := over;
+          press := false;
+        };
+        if(press & @phase_time > over + 0.4) {
           @level += 1;
           if(@level >= City->Count()) {
             @phase := Phase->WON;
@@ -729,7 +787,8 @@ class LifterOne {
       }
     };
     Typewriter(dt);
-    @sfx->Pump();
+    @sfx->Hush(@phase = Phase->PAUSE);
+      @sfx->Pump();
     @world->Update(@cam_x, @cam_y, @now);
     @fx->Update(dt);
     @life->Update(dt, @chop->X(), @cam_x);
@@ -854,6 +913,19 @@ class LifterOne {
     Gale(dt);
     @chop->Pose(dt);
     @sfx->Rotor(0.0);
+  }
+
+  # the helicopter's goodbye to a freed city
+  method : Farewell(dt : Float) ~ Nil {
+    Gale(dt);
+    t := @phase_time;
+    @chop->Farewell(t, dt, @cam_x, @cam_y);
+    # the rotor fades as it leaves, with a whoosh and a shake at the turn
+    @sfx->Rotor(0.9 * Mth->Clamp((Chopper->FarewellTime() - t) / 1.2, 0.0, 1.0));
+    if(t >= 2.6 & t - dt < 2.6) {
+      @sfx->Play(Sfx->JET(), 1.0);
+      Buzz(0.7, 0.9, 500);
+    };
   }
 
   # bump into one solid thing, with sparks and a thud if it was a real knock
@@ -1297,7 +1369,7 @@ class LifterOne {
     if(<>who_is->IsSpeaking()) {
       return;
     };
-    head := Project(who_is->X(), 4.2, who_is->Z());
+    head := Project(who_is->X(), 3.2, who_is->Z());
     px := head[0];
     py := head[1];
     # no bubble for someone off the screen
@@ -1468,6 +1540,7 @@ class LifterOne {
       each(i : 4) {
         Bubble(@locals[i], w, h);
       };
+      Shout(w);
       Splats();
       if(@chop->Wind() <> 0.0) {
         warn := "HIGH WINDS!  TURN BACK";
@@ -1566,24 +1639,32 @@ class LifterOne {
       }
 
       label Phase->CLEAR: {
-        Shade(w / 2 - 300, h / 2 - 140, 600, 270, 0.65);
-        city := City->Name(@level);
-        saved := @battle->Saved();
-        lost := @battle->Lost();
-        Centered(@overlay, "{$city} IS FREE", h / 2 - 120);
-        Centered(@overlay, "Hostages saved {$saved}      lost {$lost}", h / 2 - 70);
-        Centered(@overlay, "Mission bonus {$@clear_bonus}", h / 2 - 34);
-        score := @battle->Score();
-        took := Time(@level_clock);
-        pace := (@level_clock / Mth->Max(1.0, saved->As(Float)))->As(Int);
-        Centered(@overlay, "Time {$took}      {$pace}s for each person saved", h / 2 + 2);
-        Centered(@overlay, "Score {$score}", h / 2 + 26);
-        if(@level + 1 < City->Count()) {
-          next := City->Name(@level + 1);
-          Centered(@overlay, "Next: {$next}", h / 2 + 50);
+        # the lap has the screen to itself, and the figures come after
+        if(@phase_time < Chopper->FarewellTime()) {
+          freed := City->Name(@level);
+          Shade(w / 2 - 260, h - 110, 520, 40, 0.6);
+          Centered(@overlay, "{$freed} IS FREE!", h - 106);
+        }
+        else {
+          Shade(w / 2 - 300, h / 2 - 140, 600, 270, 0.65);
+          city := City->Name(@level);
+          saved := @battle->Saved();
+          lost := @battle->Lost();
+          Centered(@overlay, "{$city} IS FREE", h / 2 - 120);
+          Centered(@overlay, "Hostages saved {$saved}      lost {$lost}", h / 2 - 70);
+          Centered(@overlay, "Mission bonus {$@clear_bonus}", h / 2 - 34);
+          score := @battle->Score();
+          took := Time(@level_clock);
+          pace := (@level_clock / Mth->Max(1.0, saved->As(Float)))->As(Int);
+          Centered(@overlay, "Time {$took}      {$pace}s for each person saved", h / 2 + 2);
+          Centered(@overlay, "Score {$score}", h / 2 + 26);
+          if(@level + 1 < City->Count()) {
+            next := City->Name(@level + 1);
+            Centered(@overlay, "Next: {$next}", h / 2 + 50);
+          };
+          ok := ConfirmName();
+          Centered(@overlay, "Press {$ok}", h / 2 + 90);
         };
-        ok := ConfirmName();
-        Centered(@overlay, "Press {$ok}", h / 2 + 90);
       }
 
       label Phase->OVER: {

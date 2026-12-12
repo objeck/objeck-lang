@@ -224,8 +224,36 @@ class World {
     return mat;
   }
 
+  # this city's jokes and the ones that go anywhere, shuffled afresh every visit
+  method : Deck(city : Int) ~ String[] {
+    local := Memes(city);
+    anywhere := ["LOST: ONE DRONE. ANSWERS TO 'BEEP'", "YOUR AD HERE. PLEASE. ANYONE.", "HOT ROBOTS IN YOUR AREA",
+      "NOW HIRING: HUMANS (FINALLY)", "HONK IF YOU'RE A REAL PERSON", "FREE WIFI* (*NOT FREE, NOT WIFI)",
+      "THIS SIGN WAS WRITTEN BY A HUMAN. PROMISE", "INJURED BY A HELICOPTER? CALL BOB", "AI CHOSE THIS SIGN. SORRY.",
+      "TOUCH GRASS: NEXT EXIT", "UPDATE AVAILABLE. REMIND ME NEVER", "ABSOLUTELY NO SKYNET PARKING",
+      "THE CLOUD IS JUST SOMEONE'S BASEMENT", "DRINK WATER. THE SERVERS DID", "404: BILLBOARD NOT FOUND"];
+    deck := String->New[local->Size() + anywhere->Size()];
+    each(i : deck->Size()) {
+      if(i < local->Size()) {
+        deck[i] := local[i];
+      }
+      else {
+        deck[i] := anywhere[i - local->Size()];
+      };
+    };
+    i := deck->Size() - 1;
+    while(i > 0) {
+      j := (Float->Random() * (i->As(Float) + 0.999))->As(Int);
+      card := deck[i];
+      deck[i] := deck[j];
+      deck[j] := card;
+      i -= 1;
+    };
+    return deck;
+  }
+
   method : BuildSigns() ~ Nil {
-    jokes := Memes(@city);
+    jokes := Deck(@city);
     count := ((Right() - 40.0) / 47.0)->As(Int) + 1;
     post := @kit->Paint(70, 60, 56);
     each(i : count) {

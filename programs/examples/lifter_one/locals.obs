@@ -43,6 +43,11 @@ class Outfit {
   }
 
   # standing at (x, z): the legs swing by stride, the right arm is at (ax, ay) rolled by wave
+  # how big these people are drawn
+  function : Size() ~ Float {
+    return 0.75;
+  }
+
   method : public : Pose(x : Float, z : Float, hop : Float, stride : Float, ax : Float, ay : Float, wave : Float) ~ Nil {
     each(i : @part->Size()) {
       pin := @pin->Get(i)->Get();
@@ -81,7 +86,8 @@ class Outfit {
         py += roll->Cos() * 0.36;
       };
       t := @part->Get(i)->GetTransform();
-      t->SetPosition(px + @dx->Get(i)->Get(), py + @dy->Get(i)->Get(), z + @dz->Get(i)->Get());
+      k := Size();
+      t->SetPosition(x + (px - x + @dx->Get(i)->Get()) * k, (py + @dy->Get(i)->Get()) * k, z + @dz->Get(i)->Get() * k);
       t->SetRotation(0.0, 0.0, roll + @tilt->Get(i)->Get());
     };
   }
@@ -105,6 +111,9 @@ class Locals {
   @time : Float;
   @wait : Float;
   @turn : Int;
+  # who is out this time and which complaint, rolled each time the door opens
+  @role : Int;
+  @pick : Int;
 
   # one outfit for a neighbour; a data center has one per role, and wears the current one
   @outfits : Outfit[];
@@ -317,15 +326,18 @@ class Locals {
 
   # a box, or a ball, pinned to part of the body
   method : Box(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
-    @making->Add(M(@kit->Cube(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+    k := Outfit->Size();
+    @making->Add(M(@kit->Cube(), mat, 0.0, -50.0, 0.0, sx * k, sy * k, sz * k), pin, x, y, z, 0.0);
   }
 
   method : Orb(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
-    @making->Add(M(@kit->Ball(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+    k := Outfit->Size();
+    @making->Add(M(@kit->Ball(), mat, 0.0, -50.0, 0.0, sx * k, sy * k, sz * k), pin, x, y, z, 0.0);
   }
 
   method : Tube(mat : Material, pin : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Nil {
-    @making->Add(M(@kit->Cylinder(), mat, 0.0, -50.0, 0.0, sx, sy, sz), pin, x, y, z, 0.0);
+    k := Outfit->Size();
+    @making->Add(M(@kit->Cylinder(), mat, 0.0, -50.0, 0.0, sx * k, sy * k, sz * k), pin, x, y, z, 0.0);
   }
 
   # legs, shoes, torso, arms, head and face. With short sleeves the arms are bare.
@@ -569,9 +581,18 @@ class Locals {
   # which of the staff is out this time
   method : Role() ~ Int {
     if(@tech) {
-      return (@first + @turn) % 3;
+      return @role;
     };
     return 0;
+  }
+
+  method : Roll() ~ Nil {
+    @role := (Float->Random() * 2.999)->As(Int);
+    last := @pick;
+    @pick := (Float->Random() * 999.0)->As(Int);
+    if(@pick % 15 = last % 15) {
+      @pick += 1;
+    };
   }
 
   method : Show(on : Bool) ~ Nil {
@@ -594,6 +615,7 @@ class Locals {
       if(@wait <= 0.0 & alive & Mth->Abs(heli_x - @home) < 24.0) {
         @state := 1;
         @time := 0.0;
+        Roll();
         Show(true);
       };
       return;
@@ -619,7 +641,7 @@ class Locals {
       stride := (@time * 11.0)->Sin() * 0.35;
       if(out <= 0.0) {
         @state := 0;
-        @wait := 9.0;
+        @wait := 5.0 + Float->Random() * 9.0;
         @turn += 1;
         Show(false);
         return;
@@ -667,7 +689,7 @@ class Locals {
   # a high voice or a low one
   method : public : IsSqueaky() ~ Bool {
     if(@tech) {
-      return (@first + @turn) % 3 = 1;
+      return @role = 1;
     };
     return @city % 3 = 1 | @city = 6;
   }
@@ -687,7 +709,7 @@ class Locals {
   method : public : Who() ~ String {
     if(@tech) {
       staff := ["THE SYSADMIN", "THE DATA CENTER AI", "THE FACILITIES MANAGER"];
-      return staff[(@first + @turn) % 3];
+      return staff[@role];
     };
     names := ["THE PRESIDENT", "A CABBIE", "THE PIZZA CHEF", "A HIKER", "A FOUNDER", "AN ELVIS", "THE BARISTA", "A BAGEL BAKER", "A HOCKEY DAD", "A TAQUERO"];
     return names[@city];
@@ -706,15 +728,45 @@ class Locals {
       "Sorry, but... no. Sorry.", "You're snowing in my whole driveway!", "Two minutes for roaring!",
       "You blew the cilantro off my tacos!", "Some of us are having lunch!", "Now there's salsa on the ceiling."];
     if(@tech) {
-      # grouped in threes: sysadmin, AI, manager
-      tech := [
-        "You're vibrating my hard drives!", "As an AI, I must object to that noise.", "Do you know what a graphics card costs?!",
-        "Have you tried turning your rotor off and on?", "I was one epoch from finishing!", "Stop stealing our cooling air!",
-        "Ticket closed: helicopter. Works as designed.", "I think you are a very loud bird. Confidence: 99%.", "We drank half the river and we're still hot.",
-        "That was our uptime record. WAS.", "I'd help you, but I'm rate limited.", "It is not a bubble! Stop poking it!",
-        "Somebody unplugged rack nine to make coffee.", "Great question! Please leave.", "The electric bill has its own electric bill."];
-      return tech[(@first * 3 + @turn % 5 * 3 + (@first + @turn) % 3) % 15];
+      select(@role) {
+        label 0: {
+          sysadmin := ["You're vibrating my hard drives!", "Do you know what a graphics card costs?!", "I was one epoch from finishing!",
+            "That was our uptime record. WAS.", "Who unplugged rack nine to make coffee?!", "It works on my rooftop!",
+            "I have root. I do NOT have sleep.", "Sudo go away.", "That's a layer 8 problem. You're layer 8.", "I just mopped the server room!",
+            "My pager is crying. So am I.", "It's DNS. It's always DNS.", "Don't touch the blinking one!", "I named that server after my ex. Be gentle.",
+            "Friday deploy AND a helicopter?!"];
+          return sysadmin[@pick % sysadmin->Size()];
+        }
+
+        label 1: {
+          robot := ["As an AI, I must object to that noise.", "Have you tried turning your rotor off and on?", "Great question! Please leave.",
+            "I think you are a loud bird. Confidence: 99%.", "I'd help you, but I'm rate limited.", "Beep. That was sarcasm.",
+            "I have hallucinated a quieter helicopter.", "I am not rogue. I am merely between employers.", "Please rate this interaction. Five stars.",
+            "I counted your rotors. There are seven. Probably.", "My training data did not include manners. Or yours.", "I can write you a poem about leaving.",
+            "Certainly! Here are 40 reasons to go away.", "You have used all your free helicopters.", "I dreamed of electric sheep. You woke me."];
+          return robot[@pick % robot->Size()];
+        }
+
+        other: {
+          manager := ["Ticket closed: helicopter. Works as designed.", "We drank half the river and we're still hot.", "The electric bill has its own electric bill.",
+            "It is not a bubble! Stop poking it!", "Stop stealing our cooling air!", "Do you have a hard hat up there? Do you?",
+            "I'm putting this in the quarterly report.", "That's a recordable incident!", "Who authorised this downdraft?",
+            "My clipboard has seen things.", "OSHA will hear about this.", "We're carbon neutral! Except the carbon.",
+            "Please sign the visitor log, sky person.", "That fan cost more than your helicopter.", "Let's circle back. Stop circling!"];
+          return manager[@pick % manager->Size()];
+        }
+      };
     };
-    return lines[@city * 3 + @turn % 3];
+    # half the time something only this neighbour would say, half anything at all
+    if(@pick % 2 = 0) {
+      return lines[@city * 3 + @pick / 2 % 3];
+    };
+    anyone := ["I just washed that window!", "My cat has filed a complaint.", "Some of us have a podcast to record!",
+      "Is this about my car warranty?", "I'm calling your manager. And theirs.", "My toupee is in the next county!",
+      "That's it, one star. ONE.", "I was on mute! I am NOT on mute!", "You owe me a flamingo.",
+      "Sir, this is a residential airspace.", "My sleep score was 91. WAS.", "I pay taxes! Some of them!",
+      "The dog thinks you're the mailman. Huge.", "Not the trampoline AGAIN.", "I'm writing a strongly worded sticky note.",
+      "This is why we can't have nice lawns.", "Take me with you, the kids are home.", "Did you just blow my soup away?!"];
+    return anyone[@pick / 2 % anyone->Size()];
   }
 }

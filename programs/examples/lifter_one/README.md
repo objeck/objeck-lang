@@ -106,6 +106,9 @@ Nothing can hurt any of them. They talk like the grown-ups in an old cartoon, in
 wah-wahs made from code, with their words typed out in a bubble. The story and radio text type
 out with typewriter clicks.
 
+Who comes out, what they say, which jokes are on the billboards and what people in the crowd yell
+are picked at random. Pausing stops the music and the rest of the sound.
+
 ## The story
 
 Between the cities, a radio station breaks in with bulletins as corporate AI systems go rogue,

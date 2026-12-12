@@ -217,6 +217,27 @@ class Life {
     t->SetRotation(0.0, 0.0, roll);
   }
 
+  # someone in the crowd near the middle of the screen, or -1 if there is no one there
+  method : public : Heckler(cam_x : Float) ~ Int {
+    n := @fan_x->Size();
+    start := (Float->Random() * (n->As(Float) - 0.001))->As(Int);
+    each(k : n) {
+      i := (start + k) % n;
+      if(Mth->Abs(@fan_x[i] - cam_x) < 13.0) {
+        return i;
+      };
+    };
+    return -1;
+  }
+
+  method : public : FanX(i : Int) ~ Float {
+    return @fan_x[i];
+  }
+
+  method : public : FanZ(i : Int) ~ Float {
+    return @fan_z[i];
+  }
+
   method : public : Update(dt : Float, heli_x : Float, cam_x : Float) ~ Nil {
     @time += dt;
     # the crowd: an idle bounce, and arms in the air when the helicopter is close

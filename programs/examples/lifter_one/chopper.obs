@@ -544,6 +544,58 @@ class Chopper {
     Show(false);
   }
 
+  # how long the farewell below takes, in seconds
+  function : FarewellTime() ~ Float {
+    return 4.6;
+  }
+
+  # The victory lap, t seconds in: swing to the middle of the screen and turn to face the
+  # player, come up close, then bank through a quarter turn and streak away to the right.
+  # Only the model moves; the helicopter itself stays where the level ended.
+  method : public : Farewell(t : Float, dt : Float, mid_x : Float, mid_y : Float) ~ Nil {
+    x := @x;
+    y := @y;
+    z := 0.0;
+    yaw := -1.5708;
+    bank := 0.0;
+    if(t < 2.6) {
+      u := Ease(t / 2.0);
+      x := @x + (mid_x - @x) * u;
+      y := @y + (mid_y - @y) * u;
+      z := 15.0 * Ease((t - 0.7) / 1.6);
+      # turn from wherever it was pointing
+      @yaw := Mth->Toward(@yaw, -1.5708, 3.0 * dt);
+      yaw := @yaw;
+      # a nod and a wag for the crowd
+      if(t > 1.9) {
+        bank := ((t - 1.9) * 14.0)->Sin() * 0.16;
+      };
+    }
+    else {
+      turn := Ease((t - 2.6) / 0.6);
+      yaw := -1.5708 * (1.0 - turn);
+      # on its side through the turn, then level again as it goes
+      bank := 1.45 * Mth->Min(turn, 1.0 - Ease((t - 3.3) / 0.8));
+      away := Mth->Max(0.0, t - 3.0);
+      x := mid_x + away * away * 16.0;
+      y := mid_y + away * away * 3.5;
+      z := 15.0 - away * 6.0;
+    };
+    @pivot->GetTransform()->SetPosition(x, y, z);
+    @pivot->GetTransform()->SetRotation(0.0, 0.0, bank);
+    @body->GetTransform()->SetRotation(yaw, 0.0, 0.0);
+    @spin += 38.0 * dt;
+    @blade->GetTransform()->SetRotation(@spin, 0.0, 0.0);
+    @blade2->GetTransform()->SetRotation(@spin + 1.5708, 0.0, 0.0);
+    @tail_blade->GetTransform()->SetRotation(0.0, 0.0, @spin * 1.4);
+  }
+
+  # 0 to 1 with a soft start and stop
+  function : Ease(u : Float) ~ Float {
+    v := Mth->Clamp(u, 0.0, 1.0);
+    return v * v * (3.0 - 2.0 * v);
+  }
+
   # put the model where the helicopter is
   method : public : Pose(dt : Float) ~ Nil {
     target := 0.0;
