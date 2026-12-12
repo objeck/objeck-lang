@@ -1,5 +1,5 @@
 #~
-# Choplifter GL: rescue the hostages in six US cities. A side-scrolling helicopter game in
+# Lifter One: rescue the hostages in six US cities. A side-scrolling helicopter game in
 # OpenGL, made entirely from code.
 #
 # run: play.cmd (Windows) or ./play.sh
@@ -20,7 +20,7 @@ enum Phase {
   WON
 }
 
-class Choplifter {
+class LifterOne {
   @window : GLWindow;
   @scene : Scene;
   @rig : LightRig;
@@ -64,7 +64,7 @@ class Choplifter {
   @auto_bomb : Bool;
 
   function : Main(args : String[]) ~ Nil {
-    game := Choplifter->New();
+    game := LifterOne->New();
     if(args->Size() > 0) {
       if(args[0]->Equals("demo")) {
         game->SetDemo();
@@ -140,7 +140,7 @@ class Choplifter {
   }
 
   method : public : Run() ~ Nil {
-    @window := GLWindow->New("Choplifter GL", 1120, 630, 4, true);
+    @window := GLWindow->New("Lifter One", 1120, 630, 4, true);
     if(<>@window->IsOk()) {
       @window->GetError()->ErrorLine();
       return;
@@ -735,7 +735,7 @@ class Choplifter {
         @overlay->End();
         @big->Begin();
         @big->SetColor(255, 220, 90);
-        Centered(@big, "CHOPLIFTER GL", h / 4);
+        Centered(@big, "LIFTER ONE", h / 4);
         @big->End();
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);

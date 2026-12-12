@@ -1,4 +1,4 @@
-# Choplifter GL - design
+# Lifter One - design
 
 A side-scrolling helicopter rescue game in OpenGL, written entirely in Objeck. Each level is a
 different US city. Everything on screen and every sound is made from code: boxes, spheres and
@@ -69,5 +69,5 @@ pickup, deliver, crash, alarm, fanfare) mixed by a small voice pool, plus a loop
 
 ## Files
 
-`choplifter.obs` main loop, input and screens; `world.obs` cities, ground, barracks, base;
+`lifter_one.obs` main loop, input and screens; `world.obs` cities, ground, barracks, base;
 `craft.obs` the helicopter and enemy models; `actors.obs` pools and rules; `sound.obs`; `hud.obs`.

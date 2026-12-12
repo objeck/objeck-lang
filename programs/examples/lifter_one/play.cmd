@@ -1,0 +1,8 @@
+@echo off
+rem Build and run Lifter One. Needs obc and obr on PATH and OBJECK_LIB_PATH set.
+rem An argument picks a mode: demo (the autopilot flies a level), or a city number 1-6.
+setlocal
+cd /d "%~dp0"
+set SRC=lifter_one.obs,kit.obs,city.obs,world.obs,chopper.obs,sound.obs,fx.obs,actors.obs,story.obs
+obc -src %SRC% -lib sdl2,sdl_gl,collect -dest "%TEMP%\lifter_one.obe" || exit /b 1
+obr "%TEMP%\lifter_one.obe" %*

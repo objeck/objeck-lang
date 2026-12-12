@@ -1,4 +1,4 @@
-# Choplifter GL
+# Lifter One
 
 A side-scrolling helicopter rescue game in OpenGL, written entirely in Objeck. Fly a
 chopper into six American cities, shoot open the hostage compounds, land beside the
@@ -61,7 +61,7 @@ See [DESIGN.md](DESIGN.md). In short:
 
 | File | What it holds |
 |---|---|
-| `choplifter.obs` | the frame loop, input, screens, HUD and the demo autopilot |
+| `lifter_one.obs` | the frame loop, input, screens, HUD and the demo autopilot |
 | `kit.obs` | meshes from code, paints, helpers that add props |
 | `city.obs`, `world.obs` | the city colours, sky, ground, skyline, landmarks, base, barracks |
 | `chopper.obs` | the helicopter's model and flight |
