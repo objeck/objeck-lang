@@ -20,6 +20,8 @@ class Chopper {
   @y : Float;
   # the share of each blow that gets through the hull
   @armor : Float;
+  # during a lockdown, the western edge of where it may fly; 0 when the base is open
+  @lock : Float;
   # the gale at the ends of the street: -1 blows left, 1 blows right, and gusts thrown so far
   @wind : Float;
   @gusts : Int;
@@ -177,6 +179,17 @@ class Chopper {
 
   method : public : Flash() ~ Float {
     return @flash;
+  }
+
+  method : public : SetLock(x : Float) ~ Nil {
+    @lock := x;
+  }
+
+  # everything filled and fixed at once
+  method : public : TopOff() ~ Nil {
+    @hp := 100.0;
+    @fuel := 100.0;
+    @bombs := 6;
   }
 
   method : public : SetTurnAt(push : Float) ~ Nil {
@@ -355,8 +368,25 @@ class Chopper {
         @fuel -= (0.55 + 0.35 * Mth->Abs(ax) + 0.2 * Mth->Abs(ay)) * dt;
       };
       Gale(dt);
+      # caught inside when the base locked: it is launched out, over the hospital first
+      if(@x < @lock - 0.3) {
+        @landed := false;
+        if(@y < 6.5) {
+          @vy := 8.0;
+          @vx := 6.0;
+        }
+        else {
+          @vx := 15.0;
+        };
+      };
+      was_out := @x >= @lock - 0.3;
       @x += @vx * dt;
       @y += @vy * dt;
+      # and once out, the barrier throws it back
+      if(@lock > 0.0 & was_out & @x < @lock) {
+        @x := @lock;
+        @vx := Mth->Max(@vx, 5.0);
+      };
       if(@x < World->Left()) {
         @x := World->Left();
         @vx := 0.0;

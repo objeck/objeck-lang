@@ -51,6 +51,9 @@ class LifterOne {
   @hp_seen : Float;
   @was_down : Bool;
   @squash_seen : Int;
+  # told once to come home for the boss; and the laser gate that shuts the base
+  @recalled : Bool;
+  @gate : Prop[];
   # what someone in the crowd is yelling, who, for how much longer, and when the next one is
   @shout : String;
   @shout_who : Int;
@@ -210,6 +213,18 @@ class LifterOne {
     @kit->Pop(0.3);
     @chop := Chopper->New(@kit);
     @fx := Fx->New(@kit, @camera);
+    @gate := Prop->New[18];
+    laser := @kit->Glow(255, 50, 40);
+    post := @kit->Paint(40, 40, 48);
+    each(i : 18) {
+      mat := laser;
+      size := 0.1;
+      if(i >= 16) {
+        mat := post;
+        size := 0.35;
+      };
+      @gate[i] := @kit->Put(@kit->Cube(), mat, 0.0, -60.0, 0.0, size, 0.36, size);
+    };
     @streak := Prop->New[34];
     @streak_x := Float->New[34];
     @streak_y := Float->New[34];
@@ -348,6 +363,9 @@ class LifterOne {
     @squash_seen := @battle->Squashed();
     @shout_time := 0.0;
     @shout_next := 4.0;
+    @recalled := false;
+    @chop->SetLock(0.0);
+    ShowGate(false);
     @fx->Clear();
     @chop->Reset(0.0);
     @chop->Show(true);
@@ -481,6 +499,44 @@ class LifterOne {
     @overlay->SetColor(20, 20, 30);
     @overlay->Text(@shout, left + 10, top + 3);
     @overlay->SetColor(255, 255, 255);
+  }
+
+  # where the gate stands
+  function : Gate() ~ Float {
+    return World->Safe() + 3.0;
+  }
+
+  # the base is shut for as long as a boss is on the street
+  method : Lockdown() ~ Nil {
+    machine := @battle->Machine();
+    shut := machine->IsHere();
+    if(shut) {
+      @chop->SetLock(Gate());
+    }
+    else {
+      @chop->SetLock(0.0);
+    };
+    ShowGate(shut);
+  }
+
+  # a column of laser bars climbing between two posts
+  method : ShowGate(on : Bool) ~ Nil {
+    x := Gate() - 2.6;
+    each(i : @gate->Size()) {
+      t := @gate[i]->GetTransform();
+      if(<>on) {
+        t->SetPosition(0.0, -60.0, 0.0);
+      }
+      else if(i < 16) {
+        y := i->As(Float) * 1.1 + @now * 3.0;
+        loops := (y / 17.6)->As(Int);
+        y -= loops->As(Float) * 17.6;
+        t->SetPosition(x, y, 0.0);
+      }
+      else {
+        t->SetPosition(x, 0.4, (i - 16)->As(Float) * 3.0 - 1.5);
+      };
+    };
   }
 
   method : Crash(why : String) ~ Nil {
@@ -1046,7 +1102,15 @@ class LifterOne {
           @sfx->Play(Sfx->SAD(), 1.0);
         }
         else {
-          @chop->Reset(0.0);
+          # a locked base takes nobody back: the next one starts outside the gate
+          machine := @battle->Machine();
+          if(machine->IsHere()) {
+            @chop->Reset(Gate() + 6.0);
+            @battle->Grace();
+          }
+          else {
+            @chop->Reset(0.0);
+          };
           Say("READY", "", 1.2);
         };
       };
@@ -1062,6 +1126,7 @@ class LifterOne {
       @radio_age := 0.0;
       @sfx->Play(Sfx->PICK(), 0.4);
     };
+    Lockdown();
     @chop->Pose(dt);
     @battle->Step(dt, @cam_x);
     SmokeTrail();
@@ -1071,12 +1136,23 @@ class LifterOne {
       if(@battle->Saved() = 0 | boss->IsBeaten()) {
         Finish();
       }
+      else if(<>boss->IsHere() & <>@chop->OnPad()) {
+        # it waits until the pilot is home
+        if(<>@recalled) {
+          @recalled := true;
+          @radio := "Base: Everyone is accounted for. Get back to base, Lifter One!";
+          @radio_time := 7.0;
+          @radio_age := 0.0;
+          @radio_next := 20.0;
+        };
+      }
       else if(<>boss->IsHere()) {
+        @chop->TopOff();
         id := City->Id(@level);
         @battle->Summon(id);
         Say(Boss->Name(id), Boss->Taunt(id), 4.0);
         maker := Boss->Maker(id);
-        @radio := "Base: That is {$maker}'s machine, and it has gone rogue. Take it down!";
+        @radio := "Base: LOCKDOWN! That is {$maker}'s rogue machine. Gates stay shut until it is down.";
         @radio_time := 6.0;
         @radio_age := 0.0;
         @radio_next := 20.0;
@@ -1179,7 +1255,7 @@ class LifterOne {
       };
     };
     boss := @battle->Machine();
-    if(boss->IsHere() & @chop->Fuel() > 30.0 & @chop->Hp() > 35.0) {
+    if(boss->IsHere()) {
       side := -1.0;
       if(hx > boss->X()) {
         side := 1.0;
@@ -1202,6 +1278,9 @@ class LifterOne {
       go_home := true;
     };
     if(@chop->Hp() < 40.0 & aboard = 0) {
+      go_home := true;
+    };
+    if(@battle->Pending() = 0) {
       go_home := true;
     };
     # once down at base, stay until filled up, or it leaves on a thimble of fuel and turns back
@@ -1399,6 +1478,9 @@ class LifterOne {
       return;
     };
     Take(left, top, left + wide, top + 72);
+    # the bubble opens to fit what has been said so far
+    said := text->SubString(Int->Min(text->Size(), (who_is->SpeakingFor() * 30.0)->As(Int)));
+    wide := Int->Max(@overlay->MeasureWidth(said), @overlay->MeasureWidth(who)) + 28;
     @overlay->SetTint(1.0, 1.0, 1.0, 0.94);
     @overlay->Rect(left, top, wide, 62);
     # the tail only when the bubble sits on its speaker
@@ -1409,7 +1491,6 @@ class LifterOne {
     @overlay->SetColor(170, 40, 40);
     @overlay->Text(who, left + 14, top + 5);
     @overlay->SetColor(20, 20, 30);
-    said := text->SubString(Int->Min(text->Size(), (who_is->SpeakingFor() * 30.0)->As(Int)));
     @overlay->Text(said, left + 14, top + 32);
     @overlay->SetColor(255, 255, 255);
   }
@@ -1450,7 +1531,7 @@ class LifterOne {
     @overlay->SetColor(255, 255, 255);
     # its trash talk, over its head, and the reminder that there are missiles
     if(boss->IsFighting()) {
-      low := @window->GetHeight() - 96;
+      low := @window->GetHeight() - 146;
       Shade(w / 2 - 170, low - 4, 340, 34, 0.7);
       Centered(@overlay, "B  -  HOMING MISSILE", low);
     };
@@ -1553,10 +1634,10 @@ class LifterOne {
     };
 
     if(@radio_time > 0.0 & @phase = Phase->PLAY) {
-      rw := @overlay->MeasureWidth(@radio) + 40;
-      Shade(w / 2 - rw / 2, h - 96, rw, 40, 0.6);
       said := @radio->SubString(Int->Min(@radio->Size(), (@radio_age * 38.0)->As(Int)));
-      @overlay->Text(said, w / 2 - rw / 2 + 20, h - 90);
+      typed := @overlay->MeasureWidth(said) + 40;
+      Shade(w / 2 - typed / 2, h - 96, typed, 40, 0.6);
+      @overlay->Text(said, w / 2 - typed / 2 + 20, h - 90);
     };
     select(@phase) {
       label Phase->STORY: {
@@ -1604,7 +1685,13 @@ class LifterOne {
         Centered(@overlay, "Ten corporations. Ten AIs gone rogue. One rescue helicopter.", h / 4 + 84);
         confirm := ConfirmName();
         Centered(@overlay, "Press {$confirm} to fly", h / 2 - 20);
-        Shade(w / 2 - 190, h / 2 + 14, 380, 136, 0.5);
+        # each box is cut to the words in it
+        widest := 0;
+        each(k : 4) {
+          widest := Int->Max(widest, @overlay->MeasureWidth(Setting(k)));
+        };
+        span := widest + @overlay->MeasureWidth("<      >") + 28;
+        Shade(w / 2 - span / 2, h / 2 + 14, span, 132, 0.5);
         each(k : 4) {
           line := Setting(k);
           if(k = @row) {
@@ -1614,15 +1701,17 @@ class LifterOne {
           Centered(@overlay, line, h / 2 + 20 + k * 31);
           @overlay->SetColor(255, 255, 255);
         };
-        Shade(w / 2 - 330, h / 2 + 162, 660, 150, 0.5);
         keys := "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb";
         more := "P pause     N music     M sound     ESC back / quit";
         if(@window->HasPad()) {
           keys := "Left stick fly     Y face the camera     A / RT machine gun     B bomb";
           more := "START pause     X music     BACK to the title";
         };
+        goal := "Shoot open a barracks, land beside the hostages (not on them), fly them to base";
+        span := Int->Max(@overlay->MeasureWidth(keys), @overlay->MeasureWidth(goal)) + 40;
+        Shade(w / 2 - span / 2, h / 2 + 168, span, 124, 0.5);
         Centered(@overlay, keys, h / 2 + 178);
-        Centered(@overlay, "Shoot open a barracks, land beside the hostages (not on them), fly them to base", h / 2 + 214);
+        Centered(@overlay, goal, h / 2 + 214);
         Centered(@overlay, more, h / 2 + 250);
         if(@hi > 0) {
           Centered(@overlay, "High score {$@hi}", h / 2 + 322);

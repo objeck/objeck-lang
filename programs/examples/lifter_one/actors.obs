@@ -1738,7 +1738,7 @@ class Battle {
 
   # it lands down the street from the base, and the rest of the army stands aside
   method : public : Summon(id : Int) ~ Nil {
-    tough := 130.0 + @level->As(Float) * 24.0;
+    tough := 110.0 + @level->As(Float) * 16.0;
     if(@skill = 0) {
       tough *= 0.65;
     }
@@ -1756,6 +1756,11 @@ class Battle {
     @jet_timer := 99999.0;
     @drone_timer := 99999.0;
     @sfx->Play(Sfx->ALARM(), 1.0);
+  }
+
+  # a moment's mercy for a fresh helicopter
+  method : public : Grace() ~ Nil {
+    @boss_cool := 4.0;
   }
 
   method : HurtBoss(damage : Float) ~ Nil {
