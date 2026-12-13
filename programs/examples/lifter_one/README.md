@@ -103,7 +103,7 @@ The title screen has settings for difficulty, controller vibration, music, sound
 pick one, left and right change it. Pick **Easy**, **Normal** or **Hard**. Easy and Normal
 start gently and tighten toward the last city; Easy also has a tougher hull and no jets in the
 first city. A clock runs on every level, and each drop-off pays more the fewer seconds each
-person took. Land on someone and they are flattened, at a cost of 250 points. Behind the action, the faded skyline wavers in the heat and billboards carry the
+person took. Land on someone and they are flattened, at a cost of 250 points. Behind the action is a faded skyline, and billboards carry the
 local jokes.
 
 ## The neighbours
