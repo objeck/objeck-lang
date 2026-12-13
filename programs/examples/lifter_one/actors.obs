@@ -1795,6 +1795,7 @@ class Battle {
     };
     @boss->Move(dt, @chop->X(), 40.0, World->Right() - 22.0);
     if(<>@boss->IsFighting() | <>@chop->IsAlive()) {
+      @boss->Warn(false);
       return;
     };
     x := @boss->X();
@@ -1807,6 +1808,10 @@ class Battle {
       @fx->Spark(@chop->X(), @chop->Y());
     };
     @boss_cool -= dt;
+    # a moment's notice before every volley
+    if(@boss->Warn(@boss_cool < 0.7 & Mth->Abs(@chop->X() - x) <= 34.0)) {
+      @sfx->Play(Sfx->ALARM(), 0.4);
+    };
     if(@boss_cool > 0.0 | Mth->Abs(@chop->X() - x) > 34.0) {
       return;
     };

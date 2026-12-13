@@ -89,6 +89,10 @@ Four loops made from code: drift phonk, amapiano, metalcore and Jersey club. Eac
 
 ## Settings, the clock and the billboards
 
+Pause has a menu: resume, restart the city, the settings, or quit to the title. Settings and the
+high score are kept in `.lifter_one` in your home folder. A boss blinks its eye and shows
+**INCOMING** just before every attack, and flashes when hit.
+
 At either end of the street a gale rises and throws the helicopter back.
 
 The title screen has settings for difficulty, controller vibration, music and sound: up and down

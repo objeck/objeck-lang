@@ -10,6 +10,7 @@
 
 use Game.SDL2;
 use Game.OpenGL;
+use System.IO.Filesystem;
 
 enum Phase {
   TITLE,
@@ -51,6 +52,12 @@ class LifterOne {
   @hp_seen : Float;
   @was_down : Bool;
   @squash_seen : Int;
+  # menus: this frame's input, the pause row, and what a restart goes back to
+  @move : Int;
+  @turn : Int;
+  @pause_row : Int;
+  @city_score : Int;
+  @city_lives : Int;
   # told once to come home for the boss; and the laser gate that shuts the base
   @recalled : Bool;
   @gate : Prop[];
@@ -266,6 +273,7 @@ class LifterOne {
     if(@demo | @tour | @start_level > 0) {
       StartGame();
     };
+    Load();
     while(<>@window->PollEvents()) {
       @window->BeginFrame();
       dt := @window->GetDelta();
@@ -290,6 +298,10 @@ class LifterOne {
           @window->RequestQuit();
         };
       };
+    };
+    if(<>@demo & @battle->Score() > @hi) {
+      @hi := @battle->Score();
+      Save();
     };
   }
 
@@ -355,6 +367,8 @@ class LifterOne {
     SetScenes();
     @life->Build(@level);
     @battle->Start(@level);
+    @city_score := @battle->Score();
+    @city_lives := @lives;
     @level_clock := 0.0;
     @dropped_at := 0.0;
     @dropping := 0;
@@ -770,6 +784,7 @@ class LifterOne {
         }
         else if(PausePressed()) {
           @phase := Phase->PAUSE;
+          @pause_row := 0;
         }
         else {
           Clock(dt);
@@ -781,18 +796,18 @@ class LifterOne {
       }
 
       label Phase->PAUSE: {
-        if(PausePressed() | Confirm()) {
+        if(PausePressed()) {
           @phase := Phase->PLAY;
-        };
-        if(@window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE)) {
+        }
+        else if(@window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE)) {
           @window->RequestQuit();
         }
         else if(esc) {
           # the pad's Back button leaves the flight, not the game
-          @phase := Phase->TITLE;
-          @world->Build(0);
-          @battle->Start(0);
-          @chop->Reset(0.0);
+          QuitToTitle();
+        }
+        else {
+          PauseMenu(Confirm());
         };
       }
 
@@ -843,6 +858,11 @@ class LifterOne {
       }
     };
     Typewriter(dt);
+    # a new best is written down as soon as the flying stops
+    if(@phase <> Phase->PLAY & @phase <> Phase->PAUSE & @battle->Score() > @hi & <>@demo) {
+      @hi := @battle->Score();
+      Save();
+    };
     @sfx->Hush(@phase = Phase->PAUSE);
       @sfx->Pump();
     @world->Update(@cam_x, @cam_y, @now);
@@ -855,40 +875,50 @@ class LifterOne {
     };
   }
 
-  # the title menu: up and down pick a setting, left and right change it; keys, d-pad or stick
-  method : ChooseSetting() ~ Nil {
+  # one frame of menu input from keys, d-pad or stick: @move up or down, @turn left or right
+  method : ReadMenu() ~ Nil {
     across := Lean(@window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX));
     along := Lean(@window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTY));
-    step := 0;
+    @turn := 0;
     if(@window->WasPressed(Scancode->SDL_SCANCODE_LEFT) | @window->WasPressed(Scancode->SDL_SCANCODE_A) |
         @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT) | (across < 0 & @stick_x >= 0)) {
-      step := -1;
+      @turn := -1;
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_RIGHT) | @window->WasPressed(Scancode->SDL_SCANCODE_D) |
         @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT) | (across > 0 & @stick_x <= 0)) {
-      step := 1;
+      @turn := 1;
     };
-    move := 0;
+    @move := 0;
     if(@window->WasPressed(Scancode->SDL_SCANCODE_UP) | @window->WasPressed(Scancode->SDL_SCANCODE_W) |
         @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_UP) | (along < 0 & @stick_y >= 0)) {
-      move := -1;
+      @move := -1;
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_DOWN) | @window->WasPressed(Scancode->SDL_SCANCODE_S) |
         @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_DOWN) | (along > 0 & @stick_y <= 0)) {
-      move := 1;
+      @move := 1;
     };
     @stick_x := across;
     @stick_y := along;
-    if(move <> 0) {
-      @row := (@row + move + 4) % 4;
+  }
+
+  # the title menu: up and down pick a setting, left and right change it
+  method : ChooseSetting() ~ Nil {
+    ReadMenu();
+    if(@move <> 0) {
+      @row := (@row + @move + 4) % 4;
       @sfx->Play(Sfx->TYPE(), 1.0);
     };
-    if(step = 0) {
-      return;
+    if(@turn <> 0) {
+      Change(@row, @turn);
     };
-    select(@row) {
+  }
+
+  # move one setting on by step, and remember it
+  method : Change(row : Int, step : Int) ~ Nil {
+    select(row) {
       label 0: {
         @skill := (@skill + step + 3) % 3;
+        ApplySkill();
       }
 
       label 1: {
@@ -905,6 +935,139 @@ class LifterOne {
       }
     };
     @sfx->Play(Sfx->TYPE(), 1.0);
+    Save();
+  }
+
+  method : ApplySkill() ~ Nil {
+    @battle->SetSkill(@skill);
+    if(@skill = 0) {
+      @chop->SetArmor(0.6);
+    }
+    else {
+      @chop->SetArmor(1.0);
+    };
+  }
+
+  # the pause menu: resume, restart the city, the four settings, or back to the title
+  method : PauseMenu(go : Bool) ~ Nil {
+    ReadMenu();
+    if(@move <> 0) {
+      @pause_row := (@pause_row + @move + 7) % 7;
+      @sfx->Play(Sfx->TYPE(), 1.0);
+    };
+    if(@pause_row >= 2 & @pause_row <= 5) {
+      if(@turn <> 0 | go) {
+        step := @turn;
+        if(step = 0) {
+          step := 1;
+        };
+        Change(@pause_row - 2, step);
+      };
+    }
+    else if(go) {
+      select(@pause_row) {
+        label 0: {
+          @phase := Phase->PLAY;
+        }
+
+        label 1: {
+          # the city again, with the score and lives it was started with
+          @battle->ResetScore();
+          @battle->Bonus(@city_score);
+          @lives := @city_lives;
+          StartLevel();
+        }
+
+        other: {
+          QuitToTitle();
+        }
+      };
+    };
+  }
+
+  method : PauseLine(row : Int) ~ String {
+    select(row) {
+      label 0: {
+        return "RESUME";
+      }
+
+      label 1: {
+        return "RESTART THIS CITY";
+      }
+
+      label 6: {
+        return "QUIT TO TITLE";
+      }
+    };
+    return Setting(row - 2);
+  }
+
+  method : QuitToTitle() ~ Nil {
+    @phase := Phase->TITLE;
+    @world->Build(0);
+    @battle->Start(0);
+    @chop->Reset(0.0);
+    @chop->SetLock(0.0);
+    ShowGate(false);
+  }
+
+  # ---- what is kept between games ----
+
+  method : SaveFile() ~ String {
+    home := System.Runtime->GetEnvironmentVariable("USERPROFILE");
+    if(home = Nil | home->Size() = 0) {
+      home := System.Runtime->GetEnvironmentVariable("HOME");
+    };
+    if(home = Nil | home->Size() = 0) {
+      return ".lifter_one";
+    };
+    return "{$home}/.lifter_one";
+  }
+
+  # one line: difficulty, vibration, music, sound and the high score
+  method : Save() ~ Nil {
+    if(@demo) {
+      return;
+    };
+    shake := 0;
+    if(@vibrate) {
+      shake := 1;
+    };
+    sound := 0;
+    if(@sfx->IsOn()) {
+      sound := 1;
+    };
+    file := FileWriter->New(SaveFile());
+    if(file->IsOpen()) {
+      file->WriteString("{$@skill} {$shake} {$@music} {$sound} {$@hi}");
+      file->Close();
+    };
+  }
+
+  method : Load() ~ Nil {
+    if(@demo) {
+      return;
+    };
+    file := FileReader->New(SaveFile());
+    if(<>file->IsOpen()) {
+      return;
+    };
+    line := file->ReadLine();
+    file->Close();
+    if(line = Nil) {
+      return;
+    };
+    words := line->Trim()->Split(" ");
+    if(words->Size() < 5) {
+      return;
+    };
+    @skill := Int->Max(0, Int->Min(2, words[0]->ToInt()));
+    @vibrate := words[1]->ToInt() <> 0;
+    @music := Int->Max(0, Int->Min(5, words[2]->ToInt()));
+    if(words[3]->ToInt() = 0) {
+      @sfx->Toggle();
+    };
+    @hi := Int->Max(0, words[4]->ToInt());
   }
 
   # which way the stick is pushed, once it is pushed far enough to mean it
@@ -1213,6 +1376,7 @@ class LifterOne {
     @battle->Bonus(@clear_bonus);
     if(@battle->Score() > @hi) {
       @hi := @battle->Score();
+      Save();
     };
     @phase := Phase->CLEAR;
     @phase_time := 0.0;
@@ -1536,12 +1700,18 @@ class LifterOne {
       Centered(@overlay, "B  -  HOMING MISSILE", low);
     };
     quip := boss->Quip();
+    if(boss->IsWarning()) {
+      quip := "!!  INCOMING  !!";
+    };
     at := Project(boss->X(), boss->Y() + 3.6, 0.0);
     half := @overlay->MeasureWidth(quip) / 2;
     qx := Mth->Clamp(at[0]->As(Float), half->As(Float) + 16.0, (w - half - 16)->As(Float))->As(Int);
     qy := Mth->Max(at[1]->As(Float), top->As(Float) + 112.0)->As(Int);
     Shade(qx - half - 12, qy - 4, half * 2 + 24, 34, 0.8);
     @overlay->SetColor(255, 232, 120);
+    if(boss->IsWarning()) {
+      @overlay->SetColor(255, 80, 60);
+    };
     @overlay->Text(quip, qx - half, qy);
     @overlay->SetColor(255, 255, 255);
     cells := 40;
@@ -1636,7 +1806,9 @@ class LifterOne {
     if(@radio_time > 0.0 & @phase = Phase->PLAY) {
       said := @radio->SubString(Int->Min(@radio->Size(), (@radio_age * 38.0)->As(Int)));
       typed := @overlay->MeasureWidth(said) + 40;
-      Shade(w / 2 - typed / 2, h - 96, typed, 40, 0.6);
+      if(said->Size() > 0) {
+        Shade(w / 2 - typed / 2, h - 96, typed, 40, 0.6);
+      };
       @overlay->Text(said, w / 2 - typed / 2 + 20, h - 90);
     };
     select(@phase) {
@@ -1719,12 +1891,25 @@ class LifterOne {
       }
 
       label Phase->PAUSE: {
-        Shade(0, 0, w, h, 0.4);
-        pause_key := "P";
-        if(@window->HasPad()) {
-          pause_key := "START";
+        Shade(0, 0, w, h, 0.55);
+        widest := @overlay->MeasureWidth("PAUSED");
+        each(k : 7) {
+          widest := Int->Max(widest, @overlay->MeasureWidth(PauseLine(k)));
         };
-        Centered(@overlay, "PAUSED - press {$pause_key} to fly on", h / 2 - 12);
+        span := widest + @overlay->MeasureWidth("<      >") + 48;
+        Shade(w / 2 - span / 2, h / 2 - 150, span, 300, 0.75);
+        @overlay->SetColor(255, 220, 90);
+        Centered(@overlay, "PAUSED", h / 2 - 138);
+        @overlay->SetColor(255, 255, 255);
+        each(k : 7) {
+          line := PauseLine(k);
+          if(k = @pause_row) {
+            @overlay->SetColor(255, 220, 90);
+            line := "<   {$line}   >";
+          };
+          Centered(@overlay, line, h / 2 - 92 + k * 32);
+          @overlay->SetColor(255, 255, 255);
+        };
       }
 
       label Phase->CLEAR: {

@@ -27,6 +27,11 @@ class Boss {
   @time : Float;
   @timer : Float;
   @flinch : Float;
+  # about to attack, and the white burst behind it when it is hit
+  @warn : Bool;
+  @flare : Prop;
+  @flare_time : Float;
+  @flare_wait : Float;
 
   New(kit : Kit, fx : Fx, sfx : Sfx) {
     @kit := kit;
@@ -35,6 +40,7 @@ class Boss {
     @root := Prop->New[10];
     @eye := Prop->New[10];
     @part := Prop->New[40];
+    @flare := kit->Put(kit->Ball(), kit->Glow(255, 250, 225), 0.0, -70.0, 0.0, 3.8, 3.1, 0.3);
     each(i : 10) {
       Build(i);
     };
@@ -180,6 +186,9 @@ class Boss {
   # leaves the stage, whatever it was doing
   method : public : Leave() ~ Nil {
     @state := 0;
+    @warn := false;
+    @flare_time := 0.0;
+    @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
     each(i : 10) {
       @root[i]->GetTransform()->SetPosition(0.0, -70.0, 0.0);
     };
@@ -242,12 +251,28 @@ class Boss {
     };
     @hp -= damage;
     @flinch := 0.12;
+    # not for every bullet, or it would never stop flashing
+    if(@flare_wait <= 0.0) {
+      @flare_time := 0.07;
+      @flare_wait := 0.25;
+    };
     if(@hp > 0.0) {
       return false;
     };
     @state := 3;
     @timer := 2.6;
     return true;
+  }
+
+  # the eye blinks wide just before it attacks; true as the warning starts
+  method : public : Warn(on : Bool) ~ Bool {
+    fresh := on & <>@warn;
+    @warn := on;
+    return fresh;
+  }
+
+  method : public : IsWarning() ~ Bool {
+    return @warn;
   }
 
   # half-size of the body, for everything that can hit it
@@ -269,6 +294,12 @@ class Boss {
     @time += dt;
     if(@flinch > 0.0) {
       @flinch -= dt;
+    };
+    if(@flare_time > 0.0) {
+      @flare_time -= dt;
+    };
+    if(@flare_wait > 0.0) {
+      @flare_wait -= dt;
     };
     if(@state = 1) {
       @y := Mth->Toward(@y, 7.0, 11.0 * dt);
@@ -304,6 +335,7 @@ class Boss {
         @sfx->Play(Sfx->BOOM(), 1.0);
         @state := 4;
         @root[@id]->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+        @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
       };
     };
     @step_x := @x - from_x;
@@ -330,7 +362,19 @@ class Boss {
     if(Health() < 0.5) {
       size += 0.18;
     };
+    if(@warn) {
+      size := 0.7;
+      if((@time * 12.0)->As(Int) % 2 = 0) {
+        size := 1.0;
+      };
+    };
     @eye[@id]->GetTransform()->SetScale(size, size, 0.2);
+    if(@flare_time > 0.0) {
+      @flare->GetTransform()->SetPosition(@x, @y, -2.4);
+    }
+    else {
+      @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+    };
     each(k : 4) {
       p := @part[@id * 4 + k]->GetTransform();
       select(@id % 3) {
