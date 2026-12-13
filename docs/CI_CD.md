@@ -130,8 +130,8 @@ After publishing, the Windows installers are signed, the playground is deployed 
 - Dependency caching, ccache for C++ compilation and parallel jobs (5 platform legs plus the tools job). The hit rates and speedups quoted in [Cache Performance](#cache-performance) are estimates with no measurement behind them in this repository.
 
 **Fast Feedback:**
-- Typical time: about 30 minutes (an estimate carried over from earlier versions of this page; not recorded by any workflow)
-- Each platform job is capped at 60 minutes (`timeout-minutes: 60` in `ci-build.yml`)
+- Typical time of the POSIX platform jobs: 45 to 58 minutes (successful runs, December 2026)
+- Job caps: macOS 90 minutes and the Linux legs 60 (`timeout-minutes` of the `build` job in `ci-build.yml`); the Windows jobs set their own in `ci-windows.yml`
 
 ---
 
