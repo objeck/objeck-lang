@@ -57,7 +57,7 @@ A hard landing, an empty tank or a hit too many costs a life, and anyone aboard.
 | P | pause |
 | N | next music track |
 | M | sound on / off |
-| F11 | full screen |
+| F11 | full screen on / off |
 | Esc | back to the title / quit |
 | 1 2 3 (title) | start in Washington, New York or Chicago |
 
@@ -98,7 +98,8 @@ high score are kept in `.lifter_one` in your home folder. A boss blinks its eye 
 
 At either end of the street a gale rises and throws the helicopter back.
 
-The title screen has settings for difficulty, controller vibration, music and sound: up and down
+The title screen has settings for difficulty, controller vibration, music, sound and screen
+(three window sizes, shrunk to fit your display, or full screen): up and down
 pick one, left and right change it. Pick **Easy**, **Normal** or **Hard**. Easy and Normal
 start gently and tighten toward the last city; Easy also has a tougher hull and no jets in the
 first city. A clock runs on every level, and each drop-off pays more the fewer seconds each
