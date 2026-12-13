@@ -58,8 +58,7 @@ class LifterOne {
   @pause_row : Int;
   @city_score : Int;
   @city_lives : Int;
-  # told once to come home for the boss; and the laser gate that shuts the base
-  @recalled : Bool;
+  # the laser gate that shuts the base
   @gate : Prop[];
   # what someone in the crowd is yelling, who, for how much longer, and when the next one is
   @shout : String;
@@ -377,7 +376,6 @@ class LifterOne {
     @squash_seen := @battle->Squashed();
     @shout_time := 0.0;
     @shout_next := 4.0;
-    @recalled := false;
     @chop->SetLock(0.0);
     ShowGate(false);
     @fx->Clear();
@@ -513,6 +511,23 @@ class LifterOne {
     @overlay->SetColor(20, 20, 30);
     @overlay->Text(@shout, left + 10, top + 3);
     @overlay->SetColor(255, 255, 255);
+  }
+
+  # once people are waiting at only one or two places, each of them puts up a flag
+  method : RescueFlags() ~ Nil {
+    left := 0;
+    each(b : 4) {
+      if(Holds(b)) {
+        left += 1;
+      };
+    };
+    each(b : 4) {
+      @world->Rescue(b, left <= 2 & Holds(b));
+    };
+  }
+
+  method : Holds(b : Int) ~ Bool {
+    return @world->Standing(b) | @battle->WaitingAt(@world->Barracks(b)) > 0;
   }
 
   # where the gate stands
@@ -1290,6 +1305,7 @@ class LifterOne {
       @sfx->Play(Sfx->PICK(), 0.4);
     };
     Lockdown();
+    RescueFlags();
     @chop->Pose(dt);
     @battle->Step(dt, @cam_x);
     SmokeTrail();
@@ -1298,16 +1314,6 @@ class LifterOne {
       boss := @battle->Machine();
       if(@battle->Saved() = 0 | boss->IsBeaten()) {
         Finish();
-      }
-      else if(<>boss->IsHere() & <>@chop->OnPad()) {
-        # it waits until the pilot is home
-        if(<>@recalled) {
-          @recalled := true;
-          @radio := "Base: Everyone is accounted for. Get back to base, Lifter One!";
-          @radio_time := 7.0;
-          @radio_age := 0.0;
-          @radio_next := 20.0;
-        };
       }
       else if(<>boss->IsHere()) {
         @chop->TopOff();
@@ -1442,9 +1448,6 @@ class LifterOne {
       go_home := true;
     };
     if(@chop->Hp() < 40.0 & aboard = 0) {
-      go_home := true;
-    };
-    if(@battle->Pending() = 0) {
       go_home := true;
     };
     # once down at base, stay until filled up, or it leaves on a thimble of fuel and turns back

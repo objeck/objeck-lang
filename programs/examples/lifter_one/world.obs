@@ -44,6 +44,14 @@ class World {
   @barracks_half : Prop[];
   @flag : Prop;
   @flag_t : Float;
+  # rescue flags: pole, banner and the two bars of its cross for each barracks, and where
+  @rescue : Prop[];
+  @rescue_x : Float[];
+  @rescue_up : Bool[];
+  # smoke: 0-5 drift behind the skyline, 6-9 rise from opened barracks, 10 is the volcano
+  @puff : Prop[];
+  @plume_x : Float[];
+  @plume_y : Float[];
 
   New(kit : Kit, rig : LightRig, sun : Light) {
     Stretch(0);
@@ -71,6 +79,12 @@ class World {
     @fall_kind := Int->New[4];
     @fall_side := Float->New[4];
     @fall_at := Float->New[4];
+    @rescue := Prop->New[16];
+    @rescue_x := Float->New[4];
+    @rescue_up := Bool->New[4];
+    @puff := Prop->New[11 * 9];
+    @plume_x := Float->New[11];
+    @plume_y := Float->New[11];
   }
 
   function : Left() ~ Float {
@@ -346,7 +360,9 @@ class World {
     @kit->Pop(0.2);
     BuildBase();
     BuildBarracks();
+    BuildRescue();
     @kit->Sharp();
+    BuildSmoke();
   }
 
   method : Fade(grey : Float, haze : Float) ~ Nil {
@@ -463,10 +479,6 @@ class World {
       M(@kit->Cone(), cap, 40.0, 30.0, -116.0, 22.0, 13.0, 8.0);
       M(@kit->Cone(), stone, 190.0, -1.0, -118.0, 95.0, 36.0, 20.0);
       M(@kit->Cone(), cap, 190.0, 24.0, -116.0, 30.0, 11.0, 9.0);
-      smoke := @kit->Glow(214, 200, 200);
-      each(p : 4) {
-        M(@kit->Ball(), smoke, 42.0 + p->As(Float) * 4.0, 45.0 + p->As(Float) * 3.0, -117.0, 3.0 + p->As(Float), 2.0 + p->As(Float) * 0.5, 1.0);
-      };
     };
     if(@city = 6) {
       # Mount Rainier looms behind the skyline, snow on its shoulders
@@ -868,6 +880,140 @@ class World {
     };
   }
 
+  # an orange flag with a white cross, raised beside a barracks when it is one of the last
+  method : BuildRescue() ~ Nil {
+    cube := @kit->Cube();
+    pole := @kit->Paint(225, 225, 230);
+    cloth := @kit->Glow(255, 130, 20);
+    cross := @kit->Glow(255, 255, 255);
+    each(i : 4) {
+      @rescue_up[i] := false;
+      @rescue[i * 4] := M(cube, pole, 0.0, -60.0, 0.0, 0.1, 4.4, 0.1);
+      @rescue[i * 4 + 1] := M(cube, cloth, 0.0, -60.0, 0.0, 1.5, 0.9, 0.05);
+      @rescue[i * 4 + 2] := M(cube, cross, 0.0, -60.0, 0.0, 0.55, 0.17, 0.05);
+      @rescue[i * 4 + 3] := M(cube, cross, 0.0, -60.0, 0.0, 0.17, 0.55, 0.05);
+    };
+  }
+
+  # raise or lower the flag at barracks i; it goes up on a different spot every time
+  method : public : Rescue(i : Int, up : Bool) ~ Nil {
+    if(up = @rescue_up[i]) {
+      return;
+    };
+    @rescue_up[i] := up;
+    if(up) {
+      side := 1.0;
+      if(Float->Random() < 0.5) {
+        side := -1.0;
+      };
+      @rescue_x[i] := @barracks_x[i] + side * Mth->Rand(6.0, 9.5);
+    }
+    else {
+      each(k : 4) {
+        @rescue[i * 4 + k]->GetTransform()->SetPosition(0.0, -60.0, 0.0);
+      };
+    };
+  }
+
+  method : FlyRescue(now : Float) ~ Nil {
+    each(i : 4) {
+      if(@rescue_up[i]) {
+        x := @rescue_x[i];
+        wave := (now * 6.0 + i->As(Float))->Sin();
+        @rescue[i * 4]->GetTransform()->SetPosition(x, 4.4, -1.8);
+        cloth := @rescue[i * 4 + 1]->GetTransform();
+        cloth->SetPosition(x + 1.55, 7.9 + 0.12 * wave, -1.8);
+        cloth->SetRotation(0.0, 0.0, 0.07 * wave);
+        @rescue[i * 4 + 2]->GetTransform()->SetPosition(x + 1.55, 7.9 + 0.12 * wave, -1.7);
+        @rescue[i * 4 + 3]->GetTransform()->SetPosition(x + 1.55, 7.9 + 0.12 * wave, -1.7);
+      };
+    };
+  }
+
+  # ---- smoke ----
+
+  method : BuildSmoke() ~ Nil {
+    ball := @kit->Ball();
+    # flat and hazed into the sky, so it sits back
+    Fade(0.2, 0.4);
+    dark := @kit->Glow(128, 122, 134);
+    ash := @kit->Glow(214, 200, 200);
+    @kit->Sharp();
+    each(c : 11) {
+      mat := dark;
+      if(c = 10) {
+        mat := ash;
+      };
+      each(p : 9) {
+        @puff[c * 9 + p] := M(ball, mat, 0.0, -70.0, 0.0, 0.1, 0.1, 0.1);
+      };
+    };
+    each(c : 6) {
+      @plume_x[c] := -40.0 + c->As(Float) * 26.0 + Mth->Rand(-8.0, 8.0);
+      @plume_y[c] := Mth->Rand(5.0, 13.0);
+    };
+    @plume_x[10] := 42.0;
+    @plume_y[10] := 43.0;
+  }
+
+  # every column climbs, swells and leans with a wind that keeps changing its mind
+  method : Smoke(cam_x : Float, now : Float) ~ Nil {
+    wind := (now * 0.23)->Sin() * 0.8 + (now * 0.071)->Sin() * 0.6;
+    each(c : 11) {
+      x := @plume_x[c];
+      y := @plume_y[c];
+      z := -44.0;
+      high := 17.0;
+      size := 1.6;
+      on := true;
+      if(c < 6) {
+        # the street moved on: the fire left behind starts again ahead
+        if(x < cam_x - 80.0) {
+          x += 156.0;
+          y := Mth->Rand(5.0, 13.0);
+        }
+        else if(x > cam_x + 80.0) {
+          x -= 156.0;
+          y := Mth->Rand(5.0, 13.0);
+        };
+        @plume_x[c] := x;
+        @plume_y[c] := y;
+      }
+      else if(c < 10) {
+        on := @barracks_open[c - 6];
+        x := @barracks_x[c - 6] + 1.5;
+        y := 2.0;
+        z := -7.0;
+        high := 11.0;
+        size := 1.1;
+      }
+      else {
+        on := @city = 9;
+        z := -117.0;
+        high := 26.0;
+        size := 6.0;
+      };
+      each(p : 9) {
+        t := @puff[c * 9 + p]->GetTransform();
+        if(on) {
+          age := now * 0.13 + p->As(Float) / 9.0 + c->As(Float) * 0.37;
+          whole := age->As(Int);
+          age -= whole->As(Float);
+          # small at the fire, fat in the middle, thinning away at the top
+          lump := (p * 5 % 9)->As(Float) / 9.0;
+          fat := size * (0.3 + age * 1.3) * (0.65 + lump * 0.7) * Mth->Min(1.0, (1.0 - age) * 3.0);
+          curl := (now * 1.1 + p->As(Float) * 2.1)->Sin() * age * size * 0.6;
+          ragged := (lump - 0.45) * size * (0.6 + age * 2.0);
+          t->SetPosition(x + wind * age * age * high * 0.7 + curl + ragged, y + age * high + ragged * 0.4, z);
+          t->SetScale(fat * 1.15, fat * 0.7, fat * 0.5);
+        }
+        else {
+          t->SetPosition(0.0, -70.0, 0.0);
+        };
+      };
+    };
+  }
+
   # ---- play ----
 
   function : Hospital() ~ Float {
@@ -989,6 +1135,8 @@ class World {
     };
     @flag_t := now;
     Sway(now);
+    Smoke(cam_x, now);
+    FlyRescue(now);
     each(i : 4) {
       if(@barracks_open[i]) {
         FallRoof(i, now);

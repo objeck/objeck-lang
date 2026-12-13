@@ -23,9 +23,12 @@ Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other Op
 3. **Land** beside them. They run to the helicopter and climb aboard (8 at a time).
 4. Fly back and land on the **pad**: they climb out and are saved, and the helicopter refuels,
    repairs and rearms.
-5. When every hostage is saved or dead and you are back on the pad, the base goes into
-   **lockdown** (you are refitted and launched, and the gate stays shut until the fight is over)
-   and the city's **boss** arrives: a rogue corporate AI, from
+
+   Once people are waiting at only one or two places, each raises an orange **rescue flag**.
+
+5. When every hostage is saved or dead, the base goes into **lockdown** (you are refitted,
+   put outside if you are still there, and the gate stays shut until the fight is over) and
+   the city's **boss** arrives: a rogue corporate AI, from
    Omnigov's Compliance Engine to the C.E.O. It lands down the street, fires fans, walls, rings or
    lobbed charges depending on its chassis, and calls in drones. Guns wear it down and bombs hit
    it much harder. In a boss fight the bomb button fires a homing missile, the boss fires homing
