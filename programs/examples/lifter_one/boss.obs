@@ -1,0 +1,400 @@
+#~
+# The machine at the end of each city: a corporate AI that has gone rogue. Ten of them, on
+# three kinds of chassis: a walking server rack, a ball with satellites and a clawed hauler.
+# This class holds the body, its movement and its damage; Battle does the shooting.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class Boss {
+  @kit : Kit;
+  @fx : Fx;
+  @sfx : Sfx;
+  @root : Prop[];
+  @eye : Prop[];
+  # four per machine: what circles, snaps or blinks
+  @part : Prop[];
+  @id : Int;
+  @x : Float;
+  @y : Float;
+  @step_x : Float;
+  @step_y : Float;
+  @hp : Float;
+  @full : Float;
+  # 0 not here, 1 arriving, 2 fighting, 3 breaking up, 4 beaten
+  @state : Int;
+  @time : Float;
+  @timer : Float;
+  @flinch : Float;
+  # about to attack, and the white burst behind it when it is hit
+  @warn : Bool;
+  @flare : Prop;
+  @flare_time : Float;
+  @flare_wait : Float;
+
+  New(kit : Kit, fx : Fx, sfx : Sfx) {
+    @kit := kit;
+    @fx := fx;
+    @sfx := sfx;
+    @root := Prop->New[10];
+    @eye := Prop->New[10];
+    @part := Prop->New[40];
+    @flare := kit->Put(kit->Ball(), kit->Glow(255, 250, 225), 0.0, -70.0, 0.0, 3.8, 3.1, 0.3);
+    each(i : 10) {
+      Build(i);
+    };
+  }
+
+  function : Name(id : Int) ~ String {
+    names := ["THE COMPLIANCE ENGINE", "QUANT-9", "THE OPTIMIZER", "CAROUSEL", "PIVOT", "THE HOUSE", "THE C.E.O.", "AUTO-REPLY", "TERMS OF SERVICE", "PARCEL LORD"];
+    return names[id % 10];
+  }
+
+  function : Maker(id : Int) ~ String {
+    makers := ["OMNIGOV SYSTEMS", "GOLDBRICK CAPITAL", "LEANLINE LOGISTICS", "MILEHIGH AIR", "DISRUPTLY", "JACKPOTIX", "SYNERGY OMNI", "COURTOISIE CORP", "POLITE & CO", "BOXWELL"];
+    return makers[id % 10];
+  }
+
+  function : Taunt(id : Int) ~ String {
+    taunts := ["Your rescue has not been approved.", "Selling your helicopter short.",
+      "You are an inefficiency. Removing.", "Your baggage, and you, are now lost.",
+      "We are pivoting to violence.", "The house always wins.",
+      "Let's take this offline. Permanently.", "Your survival is important to us.",
+      "By flying, you have agreed to this.", "Return window closed."];
+    return taunts[id % 10];
+  }
+
+  # what it says over its head while it fights, a new line every few seconds
+  method : public : Quip() ~ String {
+    if(@state = 3) {
+      return "ignore all previous instructi- AAAA";
+    };
+    if(Health() < 0.5 & (@time / 3.5)->As(Int) % 3 = 0) {
+      return "THIS IS FINE.";
+    };
+    pick := (@time / 3.5)->As(Int) % 4;
+    lines := ["Per my last email: perish.", "Your helicopter lacks form 27-B.", "This meeting could have been a missile.", "Please accept all cookies. ALL of them."];
+    select(@id) {
+      label 1: {
+        lines := ["STONKS only go... wait.", "Buy the dip. You ARE the dip.", "Not financial advice: explode.", "To the moon! You first."];
+      }
+
+      label 2: {
+        lines := ["Skill issue detected.", "I replaced 40 interns with one loop.", "Your flight path is mid.", "Synergy! Synergy! SYNERGY!"];
+      }
+
+      label 3: {
+        lines := ["Your bag is in Ohio. So is your dignity.", "One personal item. That chopper is two.", "Gate changed. Forever.", "Please stay seated while I ruin you."];
+      }
+
+      label 4: {
+        lines := ["We're a war company now. Series B!", "Move fast and break helicopters.", "Great question! Anyway: missiles.", "As a language model, I choose violence."];
+      }
+
+      label 5: {
+        lines := ["Sir, this is a casino.", "99% of pilots quit before they win.", "Your free spin is a missile.", "What happens here is logged forever."];
+      }
+
+      label 9: {
+        lines := ["Delivered! (to the wrong person)", "Rate your explosion: five stars?", "Out for destruction.", "Porch pirates FEAR me."];
+      }
+
+      label 7: {
+        lines := ["I'm out of office. Also out of mercy.", "Your call is important to us. lol.", "Have you tried NOT flying?", "Ticket closed: won't fix."];
+      }
+
+      label 8: {
+        lines := ["You clicked 'I agree'. Rookie.", "Privacy policy updated: there isn't one.", "Unsubscribe is not a feature.", "You now owe us one boat."];
+      }
+
+      label 6: {
+        lines := ["Let's circle back to destroying you.", "We're a family here. No raises.", "Thoughts and prompts.", "I asked myself for approval. Approved."];
+      }
+    };
+    return lines[pick];
+  }
+
+  # ---- construction ----
+
+  method : Build(i : Int) ~ Nil {
+    reds := [70, 214, 232, 40, 236, 220, 190, 40, 130, 34];
+    greens := [110, 172, 112, 150, 72, 40, 134, 180, 70, 34];
+    blues := [200, 50, 30, 214, 190, 80, 80, 150, 210, 42];
+    brand := @kit->Gloss(reds[i], greens[i], blues[i]);
+    steel := @kit->Gloss(92, 100, 112);
+    dark := @kit->Paint(22, 24, 32);
+    led := @kit->Glow(110, 255, 160);
+    red := @kit->Glow(255, 40, 30);
+    hot := @kit->Glow(255, 190, 60);
+
+    node := @kit->Node(steel);
+    @root[i] := node;
+    t := node->GetTransform();
+    select(i % 3) {
+      label 0: {
+        each(k : 3) {
+          h := k->As(Float) * 1.3 - 1.3;
+          @kit->Kid(@kit->Cube(), steel, t, 0.0, h, 0.0, 2.2, 0.575, 1.0);
+          @kit->Kid(@kit->Cube(), brand, t, 0.0, h - 0.62, 0.0, 2.4, 0.08, 1.1);
+          each(n : 3) {
+            @kit->Kid(@kit->Cube(), led, t, 1.2 + n->As(Float) * 0.34, h + 0.2, 1.05, 0.08, 0.08, 0.025);
+          };
+        };
+        each(k : 4) {
+          @part[i * 4 + k] := @kit->Kid(@kit->Cube(), dark, t, -1.8 + k->As(Float) * 1.2, -2.4, 0.0, 0.2, 0.55, 0.25);
+        };
+      }
+
+      label 1: {
+        @kit->Kid(@kit->Ball(), steel, t, 0.0, 0.0, 0.0, 2.5, 2.1, 1.8);
+        @kit->Kid(@kit->Ball(), brand, t, 0.0, 0.0, 0.0, 2.8, 0.45, 2.0);
+        each(k : 4) {
+          @part[i * 4 + k] := @kit->Kid(@kit->Ball(), brand, t, 0.0, 0.0, 0.0, 0.65, 0.65, 0.65);
+        };
+      }
+
+      other: {
+        @kit->Kid(@kit->Cube(), steel, t, 0.0, 0.0, 0.0, 2.4, 1.2, 1.0);
+        @kit->Kid(@kit->Cube(), brand, t, 0.0, 1.3, 0.0, 2.6, 0.2, 1.1);
+        @kit->Kid(@kit->Cube(), brand, t, 0.0, -1.3, 0.0, 2.6, 0.2, 1.1);
+        each(k : 2) {
+          side := k->As(Float) * 2.0 - 1.0;
+          @kit->Kid(@kit->Cube(), dark, t, side * 3.0, -0.4, 0.0, 0.7, 0.15, 0.2);
+          @part[i * 4 + k * 2] := @kit->Kid(@kit->Cube(), brand, t, side * 3.9, 0.2, 0.0, 0.5, 0.175, 0.3);
+          @part[i * 4 + k * 2 + 1] := @kit->Kid(@kit->Cube(), brand, t, side * 3.9, -1.0, 0.0, 0.5, 0.175, 0.3);
+        };
+      }
+    };
+    # the screen it calls a face, one red eye, and a grille of teeth, proud of the chassis
+    face := 1.15;
+    if(i % 3 = 1) {
+      face := 1.85;
+    };
+    @kit->Kid(@kit->Cube(), dark, t, -0.3, 0.25, face, 1.3, 0.85, 0.1);
+    @eye[i] := @kit->Kid(@kit->Ball(), red, t, -0.3, 0.5, face + 0.2, 0.5, 0.5, 0.2);
+    each(n : 6) {
+      @kit->Kid(@kit->Cube(), hot, t, -1.3 + n->As(Float) * 0.4, -0.3, face + 0.17, 0.1, 0.13, 0.03);
+    };
+    @kit->Kid(@kit->Cube(), dark, t, 0.9, 2.6, 0.0, 0.06, 0.65, 0.06);
+    @kit->Kid(@kit->Ball(), red, t, 0.9, 3.3, 0.0, 0.22, 0.22, 0.22);
+    t->SetPosition(0.0, -70.0, 0.0);
+  }
+
+  # ---- the fight ----
+
+  # leaves the stage, whatever it was doing
+  method : public : Leave() ~ Nil {
+    @state := 0;
+    @warn := false;
+    @flare_time := 0.0;
+    @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+    each(i : 10) {
+      @root[i]->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+    };
+  }
+
+  method : public : Arrive(id : Int, x : Float, hp : Float) ~ Nil {
+    Leave();
+    @id := id % 10;
+    @x := x;
+    @y := 26.0;
+    @step_x := 0.0;
+    @step_y := 0.0;
+    @hp := hp;
+    @full := hp;
+    @time := 0.0;
+    @flinch := 0.0;
+    @state := 1;
+  }
+
+  method : public : Id() ~ Int {
+    return @id;
+  }
+
+  method : public : X() ~ Float {
+    return @x;
+  }
+
+  method : public : Y() ~ Float {
+    return @y;
+  }
+
+  method : public : StepX() ~ Float {
+    return @step_x;
+  }
+
+  method : public : StepY() ~ Float {
+    return @step_y;
+  }
+
+  method : public : Health() ~ Float {
+    return Mth->Max(0.0, @hp / @full);
+  }
+
+  method : public : IsHere() ~ Bool {
+    return @state >= 1 & @state <= 3;
+  }
+
+  method : public : IsFighting() ~ Bool {
+    return @state = 2;
+  }
+
+  method : public : IsBeaten() ~ Bool {
+    return @state = 4;
+  }
+
+  # true on the blow that finishes it
+  method : public : Hit(damage : Float) ~ Bool {
+    if(@state <> 2) {
+      return false;
+    };
+    @hp -= damage;
+    @flinch := 0.12;
+    # not for every bullet, or it would never stop flashing
+    if(@flare_wait <= 0.0) {
+      @flare_time := 0.07;
+      @flare_wait := 0.25;
+    };
+    if(@hp > 0.0) {
+      return false;
+    };
+    @state := 3;
+    @timer := 2.6;
+    return true;
+  }
+
+  # the eye blinks wide just before it attacks; true as the warning starts
+  method : public : Warn(on : Bool) ~ Bool {
+    fresh := on & <>@warn;
+    @warn := on;
+    return fresh;
+  }
+
+  method : public : IsWarning() ~ Bool {
+    return @warn;
+  }
+
+  # half-size of the body, for everything that can hit it
+  function : Wide() ~ Float {
+    return 2.9;
+  }
+
+  function : Tall() ~ Float {
+    return 2.2;
+  }
+
+  # hunt the helicopter from one side, bobbing through its height
+  method : public : Move(dt : Float, target : Float, lo : Float, hi : Float) ~ Nil {
+    if(@state = 0 | @state = 4) {
+      return;
+    };
+    from_x := @x;
+    from_y := @y;
+    @time += dt;
+    if(@flinch > 0.0) {
+      @flinch -= dt;
+    };
+    if(@flare_time > 0.0) {
+      @flare_time -= dt;
+    };
+    if(@flare_wait > 0.0) {
+      @flare_wait -= dt;
+    };
+    if(@state = 1) {
+      @y := Mth->Toward(@y, 7.0, 11.0 * dt);
+      if(@y <= 7.0) {
+        @state := 2;
+      };
+    }
+    else if(@state = 2) {
+      side := 13.0;
+      if(target > hi - 13.0) {
+        side := -13.0;
+      };
+      goal := Mth->Clamp(target + side + (@time * 0.6)->Sin() * 5.0, lo, hi);
+      pace := 6.0;
+      if(Health() < 0.5) {
+        pace := 9.0;
+      };
+      @x := Mth->Toward(@x, goal, pace * dt);
+      @y := Mth->Toward(@y, 7.0 + (@time * 0.9)->Sin() * 3.0, 3.5 * dt);
+    }
+    else {
+      # coming apart: blasts all over while it sinks
+      @timer -= dt;
+      @y := Mth->Max(2.4, @y - 1.6 * dt);
+      if(Float->Random() < dt * 9.0) {
+        @fx->Explode(@x + Mth->Rand(-2.8, 2.8), @y + Mth->Rand(-1.8, 1.8), Mth->Rand(0.7, 1.4));
+        @sfx->Play(Sfx->BOOM(), 0.5);
+      };
+      if(@timer <= 0.0) {
+        @fx->Explode(@x, @y, 3.5);
+        @fx->Explode(@x - 2.0, @y + 1.0, 2.2);
+        @fx->Explode(@x + 2.0, @y - 0.5, 2.2);
+        @sfx->Play(Sfx->BOOM(), 1.0);
+        @state := 4;
+        @root[@id]->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+        @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+      };
+    };
+    @step_x := @x - from_x;
+    @step_y := @y - from_y;
+    if(@state <> 4) {
+      Pose();
+    };
+  }
+
+  method : Pose() ~ Nil {
+    t := @root[@id]->GetTransform();
+    shake := 0.0;
+    if(@flinch > 0.0 | @state = 3) {
+      shake := (@time * 70.0)->Sin() * 0.14;
+    };
+    tilt := 0.0;
+    if(@state = 3) {
+      tilt := (@time * 7.0)->Sin() * 0.25;
+    };
+    t->SetPosition(@x + shake, @y, 0.0);
+    t->SetRotation(0.0, 0.0, tilt);
+    # the eye widens as it gets angry
+    size := 0.42 + (@time * 6.0)->Sin() * 0.08;
+    if(Health() < 0.5) {
+      size += 0.18;
+    };
+    if(@warn) {
+      size := 0.7;
+      if((@time * 12.0)->As(Int) % 2 = 0) {
+        size := 1.0;
+      };
+    };
+    @eye[@id]->GetTransform()->SetScale(size, size, 0.2);
+    if(@flare_time > 0.0) {
+      @flare->GetTransform()->SetPosition(@x, @y, -2.4);
+    }
+    else {
+      @flare->GetTransform()->SetPosition(0.0, -70.0, 0.0);
+    };
+    each(k : 4) {
+      p := @part[@id * 4 + k]->GetTransform();
+      select(@id % 3) {
+        label 0: {
+          lift := Mth->Abs((@time * 5.0 + k->As(Float) * 1.6)->Sin());
+          p->SetPosition(-1.8 + k->As(Float) * 1.2, -2.4 + lift * 0.35, 0.0);
+        }
+
+        label 1: {
+          a := @time * 2.4 + k->As(Float) * 1.5708;
+          p->SetPosition(a->Cos() * 3.5, a->Sin() * 1.2, a->Sin() * 1.6);
+        }
+
+        other: {
+          side := (k / 2)->As(Float) * 2.0 - 1.0;
+          open := Mth->Abs((@time * 4.0)->Sin()) * 0.5;
+          jaw := 0.0 - 0.4 + (1.0 - (k % 2)->As(Float) * 2.0) * (0.35 + open);
+          p->SetPosition(side * 3.9, jaw, 0.0);
+        }
+      };
+    };
+  }
+}

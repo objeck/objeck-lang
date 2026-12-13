@@ -1,0 +1,580 @@
+#~
+# Four original loops made from code at start-up, in 2025 styles: drift phonk, amapiano,
+# metalcore and Jersey club. Each is a sixteen-step pattern written into one buffer that repeats.
+~#
+
+class Music {
+  @rate : Int;
+  @loop : Float[];
+  # samples in a sixteenth note
+  @step : Int;
+
+  New(rate : Int) {
+    @rate := rate;
+  }
+
+  function : Name(style : Int) ~ String {
+    names := ["DRIFT PHONK", "AMAPIANO", "METALCORE", "JERSEY CLUB"];
+    return names[style % 4];
+  }
+
+  method : public : Make(style : Int) ~ Float[] {
+    select(style % 4) {
+      label 0: {
+        Phonk();
+      }
+
+      label 1: {
+        Amapiano();
+      }
+
+      label 2: {
+        Metal();
+      }
+
+      label 3: {
+        JerseyClub();
+      }
+    };
+    # everything but the amapiano is pushed into clipping to sound loud
+    if(style % 4 <> 1) {
+      Drive(1.5);
+    };
+    Level();
+    return @loop;
+  }
+
+  # ---- the three tracks ----
+
+  method : Begin(bpm : Float, bars : Int) ~ Nil {
+    @step := (@rate->As(Float) * 60.0 / bpm / 4.0)->As(Int);
+    @loop := Float->New[@step * 16 * bars];
+  }
+
+  # drift phonk: a cowbell hook over a clipped 808
+  method : Phonk() ~ Nil {
+    Begin(132.0, 8);
+    hook := [587.3, 587.3, 698.5, 587.3, 523.3, 587.3, 440.0, 523.3];
+    at := [0, 3, 6, 8, 11, 14];
+    each(bar : 8) {
+      b := bar * 16;
+      each(k : at->Size()) {
+        Cowbell(b + at[k], hook[(k + bar % 2 * 3) % 8], 0.26);
+      };
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      Duck(b, 0.5);
+      Duck(b + 10, 0.5);
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      root := 43.65;
+      if(bar % 4 = 3) {
+        root := 36.71;
+      };
+      Kick(b, 1.1);
+      Bass808(b, root, root, 3, 1.0);
+      Kick(b + 3, 0.8);
+      Bass808(b + 3, root, root, 3, 0.8);
+      Bass808(b + 6, root * 1.189, root, 4, 0.8);
+      Kick(b + 10, 1.0);
+      Bass808(b + 10, root, root * 0.75, 6, 0.95);
+      Clap(b + 4, 0.9);
+      Clap(b + 12, 0.9);
+      each(h : 8) {
+        Tick((b + h * 2) * @step, 0.22 + (h % 2)->As(Float) * 0.1, 80.0);
+      };
+    };
+  }
+
+  # amapiano: the woody log drum, shakers and warm chords
+  method : Amapiano() ~ Nil {
+    Begin(112.0, 8);
+    each(bar : 8) {
+      b := bar * 16;
+      chord := [220.0, 261.6, 329.6, 392.0];
+      root := 55.0;
+      select(bar % 4) {
+        label 1: {
+          chord := [174.6, 220.0, 261.6, 329.6];
+          root := 43.65;
+        }
+
+        label 2: {
+          chord := [196.0, 246.9, 293.7, 370.0];
+          root := 49.0;
+        }
+
+        label 3: {
+          chord := [164.8, 207.7, 246.9, 311.1];
+          root := 41.2;
+        }
+      };
+      Keys(b, chord, 5, 0.13);
+      Keys(b + 7, chord, 3, 0.1);
+      Keys(b + 11, chord, 4, 0.08);
+      Log(b + 3, root * 2.0, 0.75);
+      Log(b + 6, root * 2.0, 0.5);
+      Log(b + 10, root * 3.0, 0.65);
+      Log(b + 13, root * 2.0, 0.8);
+      if(bar % 2 = 1) {
+        Log(b + 14, root * 2.378, 0.6);
+        Log(b + 15, root * 3.0, 0.5);
+      };
+      each(q : 4) {
+        Kick(b + q * 4, 0.45);
+      };
+      Clap(b + 4, 0.35);
+      Clap(b + 12, 0.35);
+      each(h : 16) {
+        level := 0.07;
+        if(h % 4 = 2) {
+          level := 0.2;
+        };
+        Tick((b + h) * @step + (h % 2) * @step / 5, level, 110.0);
+      };
+    };
+  }
+
+  # Jersey club: the five-kick bounce, the squeaky spring and chopped stabs
+  method : JerseyClub() ~ Nil {
+    Begin(138.0, 8);
+    bounce := [0, 4, 8, 11, 14];
+    each(bar : 8) {
+      b := bar * 16;
+      chord := [440.0, 523.3, 659.3];
+      if(bar % 4 >= 2) {
+        chord := [392.0, 493.9, 587.3];
+      };
+      Stab(b, chord, 3, 0.14);
+      Stab(b + 6, chord, 2, 0.11);
+      Stab(b + 11, chord, 2, 0.11);
+      Chop(b + 2, chord[0] * 0.5, 0.3);
+      if(bar % 2 = 1) {
+        Chop(b + 9, chord[1] * 0.5, 0.26);
+        Chop(b + 10, chord[1] * 0.5, 0.2);
+      };
+    };
+    each(bar : 8) {
+      each(k : bounce->Size()) {
+        Duck(bar * 16 + bounce[k], 0.55);
+      };
+    };
+    each(bar : 8) {
+      b := bar * 16;
+      root := 55.0;
+      if(bar % 4 >= 2) {
+        root := 49.0;
+      };
+      each(k : bounce->Size()) {
+        Kick(b + bounce[k], 1.2);
+        Sub(b + bounce[k], root, 2, 0.6);
+      };
+      Clap(b + 4, 0.7);
+      Clap(b + 12, 0.8);
+      Squeak(b + 2, 0.12);
+      Squeak(b + 6, 0.12);
+      Squeak(b + 10, 0.12);
+      each(h : 8) {
+        Tick((b + h * 2 + 1) * @step, 0.18, 90.0);
+      };
+    };
+  }
+
+  # down-tuned, syncopated chugs locked to the kick, a double-kick lift and a breakdown
+  method : Metal() ~ Nil {
+    Begin(150.0, 8);
+    low := 61.74;
+    groove := [0, 1, 3, 6, 8, 9, 11, 14];
+    answer := [0, 2, 3, 5, 8, 10, 12, 13, 15];
+    lead := [493.9, 587.3, 740.0, 659.3, 587.3, 554.4, 493.9, 466.2];
+    each(bar : 4) {
+      b := bar * 16;
+      hits := groove;
+      if(bar % 2 = 1) {
+        hits := answer;
+      };
+      each(k : hits->Size()) {
+        note := low;
+        if(bar = 3 & k >= hits->Size() - 2) {
+          note := low * 1.335;
+        };
+        Djent(b + hits[k], note, 1, 0.9);
+        Kick(b + hits[k], 1.0);
+        Sub(b + hits[k], note * 0.5, 1, 0.35);
+      };
+      Snare(b + 8, 1.1);
+      each(q : 4) {
+        Hat(b + q * 4, 0.28, 12.0);
+      };
+    };
+    Hat(0, 0.6, 3.5);
+    # the lift: double kick, snare on two and four, a lead over the top
+    each(bar : 2) {
+      b := 64 + bar * 16;
+      each(s : 16) {
+        Kick(b + s, 0.55);
+        if(s % 2 = 0) {
+          Djent(b + s, low * 1.498, 2, 0.6);
+        };
+      };
+      Snare(b + 4, 1.0);
+      Snare(b + 12, 1.0);
+      each(k : 4) {
+        Lead(b + k * 4, lead[bar * 4 + k], 4, 0.24);
+      };
+    };
+    # the breakdown: slow, heavy hits with a bass drop under them
+    Bass808(96, 98.0, 30.9, 14, 0.9);
+    Hat(96, 0.7, 3.0);
+    stabs := [96, 99, 102, 108, 112, 115, 118];
+    each(k : stabs->Size()) {
+      Djent(stabs[k], low * 0.944, 2, 1.1);
+      Kick(stabs[k], 1.2);
+    };
+    Snare(104, 1.2);
+    Snare(120, 1.2);
+    each(k : 4) {
+      Tom(124 + k, 170.0 - k->As(Float) * 28.0, 0.9);
+    };
+  }
+
+  # ---- instruments ----
+
+  method : Cowbell(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 4;
+    each(i : n) {
+      t := Seconds(i);
+      v := 0.0;
+      if((t * hz * 6.2831853)->Sin() > 0.0) {
+        v += 0.5;
+      }
+      else {
+        v -= 0.5;
+      };
+      if((t * hz * 1.48 * 6.2831853)->Sin() > 0.0) {
+        v += 0.4;
+      }
+      else {
+        v -= 0.4;
+      };
+      env := Mth->Min(1.0, t * 800.0) * ((0.0 - t * 30.0)->Exp() * 0.6 + (0.0 - t * 9.0)->Exp() * 0.4);
+      Put(start + i, v * env * gain);
+    };
+  }
+
+  # amapiano's log drum: a hollow note that drops into pitch
+  method : Log(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate * 2 / 5;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      phase += hz * (1.0 + 1.4 * (0.0 - t * 45.0)->Exp()) / @rate->As(Float);
+      v := (phase * 6.2831853)->Sin() * 2.2 + (phase * 12.5663706)->Sin() * 0.5 * (0.0 - t * 20.0)->Exp();
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * (0.0 - t * 8.0)->Exp() * Mth->Min(1.0, t * 500.0) * gain);
+    };
+  }
+
+  # the bed spring of club music: a pitch that whips up and back
+  method : Squeak(step : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 9;
+    phase := 0.0;
+    each(i : n) {
+      u := i->As(Float) / n->As(Float);
+      phase += (900.0 + 900.0 * (u * 3.14159)->Sin()) / @rate->As(Float);
+      Put(start + i, (phase * 6.2831853)->Sin() * (u * 3.14159)->Sin() * gain);
+    };
+  }
+
+  # a wide saw chord, cut short
+  method : Stab(step : Int, notes : Float[], steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      v := 0.0;
+      each(k : notes->Size()) {
+        v += Saw(t * notes[k]) + Saw(t * notes[k] * 1.008) + Saw(t * notes[k] * 0.992);
+      };
+      low := low + (v - low) * 0.6;
+      Put(start + i, low * Mth->Min(1.0, t * 200.0) * (1.0 - u * u) * gain * 0.33);
+    };
+  }
+
+  # a sampled-sounding "hey": a buzz shaped toward a vowel
+  method : Chop(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 8;
+    each(i : n) {
+      u := i->As(Float) / n->As(Float);
+      t := Seconds(i);
+      w := t * hz * (1.0 - u * 0.12) * 6.2831853;
+      v := w->Sin() * 0.4 + (w * 2.0)->Sin() * 0.5 + (w * 3.0)->Sin() * 0.9 * (1.0 - u) +
+        (w * 5.0)->Sin() * 0.45 + (w * 7.0)->Sin() * 0.25;
+      Put(start + i, v * (u * 3.14159)->Sin() * gain);
+    };
+  }
+
+  # a hat placed at any sample, for triplets, rolls and swing
+  method : Tick(at : Int, gain : Float, decay : Float) ~ Nil {
+    n := (@rate->As(Float) * 5.0 / decay)->As(Int);
+    last := 0.0;
+    each(i : n) {
+      noise := Float->Random() * 2.0 - 1.0;
+      Put(at + i, (noise - last) * (0.0 - Seconds(i) * decay)->Exp() * gain * 0.6);
+      last := noise;
+    };
+  }
+
+  # a long saturated bass that can slide between two pitches
+  method : Bass808(step : Int, from_hz : Float, to_hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      slide := Mth->Min(1.0, u * 1.6);
+      phase += (from_hz + (to_hz - from_hz) * slide * slide) / @rate->As(Float);
+      v := (phase * 6.2831853)->Sin() * 2.8;
+      env := Mth->Min(1.0, t * 250.0) * Mth->Min(1.0, (1.0 - u) * 6.0) * (0.0 - t * 1.2)->Exp();
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * env * gain);
+    };
+  }
+
+  # a glassy bell: the note and an out-of-tune partial
+  method : Bell(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 2;
+    each(i : n) {
+      t := Seconds(i);
+      w := t * hz * 6.2831853;
+      v := w->Sin() + (w * 2.76)->Sin() * 0.3 * (0.0 - t * 12.0)->Exp();
+      Put(start + i, v * (0.0 - t * 7.0)->Exp() * Mth->Min(1.0, t * 400.0) * gain);
+    };
+  }
+
+  # a short muted string
+  method : Pluck(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 3;
+    each(i : n) {
+      t := Seconds(i);
+      w := t * hz * 6.2831853;
+      v := w->Sin() + (w * 2.0)->Sin() * 0.4 * (0.0 - t * 18.0)->Exp();
+      Put(start + i, v * (0.0 - t * 11.0)->Exp() * Mth->Min(1.0, t * 300.0) * gain);
+    };
+  }
+
+  # turn down what is already there for a moment after a beat
+  method : Duck(step : Int, depth : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 3;
+    each(i : n) {
+      at := (start + i) % @loop->Size();
+      t := Seconds(i);
+      @loop[at] *= 1.0 - depth * Mth->Min(1.0, t * 200.0) * (0.0 - t * 9.0)->Exp();
+    };
+  }
+
+  # a tight, gated low guitar with a pick click
+  method : Djent(step : Int, hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      v := Saw(t * hz) + Saw(t * hz * 1.004) + Saw(t * hz * 1.498) * 0.7 + Saw(t * hz * 2.003) * 0.5;
+      v := v * 9.0;
+      v := v / (1.0 + Mth->Abs(v));
+      low := low + (v - low) * 0.5;
+      env := Mth->Min(1.0, t * 600.0) * Mth->Min(1.0, (1.0 - u) * 9.0) * (0.0 - t * 4.0)->Exp();
+      Put(start + i, low * env * gain * 0.7);
+    };
+    Tick(start, gain * 0.35, 220.0);
+  }
+
+
+  # add a sample, wrapping so tails carry over into the start of the loop
+  method : Put(at : Int, v : Float) ~ Nil {
+    i := at % @loop->Size();
+    @loop[i] += v;
+  }
+
+  method : Seconds(i : Int) ~ Float {
+    return i->As(Float) / @rate->As(Float);
+  }
+
+  method : Kick(step : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate * 3 / 10;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      phase += (45.0 + 110.0 * (0.0 - t * 30.0)->Exp()) / @rate->As(Float);
+      Put(start + i, (phase * 6.2831853)->Sin() * (0.0 - t * 11.0)->Exp() * gain);
+    };
+  }
+
+  method : Snare(step : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 4;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      noise := Float->Random() * 2.0 - 1.0;
+      low := low + (noise - low) * 0.45;
+      body := (t * 190.0 * 6.2831853)->Sin() * (0.0 - t * 30.0)->Exp();
+      Put(start + i, (low * (0.0 - t * 16.0)->Exp() + body * 0.6) * gain);
+    };
+  }
+
+  # three quick slaps, the last one ringing
+  method : Clap(step : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 6;
+    last := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      slap := (t * 90.0)->As(Int);
+      burst := (0.0 - (t - slap->As(Float) / 90.0) * 260.0)->Exp();
+      if(t > 0.033) {
+        burst := (0.0 - (t - 0.033) * 28.0)->Exp();
+      };
+      noise := Float->Random() * 2.0 - 1.0;
+      Put(start + i, (noise - last * 0.6) * burst * gain * 0.5);
+      last := noise;
+    };
+  }
+
+  # an 808 that slides from one pitch to another
+  method : Glide(step : Int, from_hz : Float, to_hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    phase := 0.0;
+    each(i : n) {
+      u := i->As(Float) / n->As(Float);
+      phase += (from_hz + (to_hz - from_hz) * u) / @rate->As(Float);
+      v := (phase * 6.2831853)->Sin() * 2.0;
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * (1.0 - u * u) * gain);
+    };
+  }
+
+  # a singing, overdriven guitar note with vibrato
+  method : Lead(step : Int, hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      phase += hz * (1.0 + 0.012 * (t * 38.0)->Sin() * u) / @rate->As(Float);
+      v := (Saw(phase) + Saw(phase * 1.006)) * 3.0;
+      env := Mth->Min(1.0, t * 90.0) * Mth->Min(1.0, (1.0 - u) * 8.0);
+      Put(start + i, v / (1.0 + Mth->Abs(v)) * env * gain);
+    };
+  }
+
+  method : Tom(step : Int, hz : Float, gain : Float) ~ Nil {
+    start := step * @step;
+    n := @rate / 5;
+    phase := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      phase += hz * (1.0 - t * 1.6) / @rate->As(Float);
+      Put(start + i, (phase * 6.2831853)->Sin() * (0.0 - t * 14.0)->Exp() * gain);
+    };
+  }
+
+  # also the crash cymbal, with a slow decay
+  method : Hat(step : Int, gain : Float, decay : Float) ~ Nil {
+    start := step * @step;
+    n := (@rate->As(Float) * Mth->Min(1.2, 5.0 / decay))->As(Int);
+    last := 0.0;
+    each(i : n) {
+      noise := Float->Random() * 2.0 - 1.0;
+      Put(start + i, (noise - last) * (0.0 - Seconds(i) * decay)->Exp() * gain * 0.6);
+      last := noise;
+    };
+  }
+
+  # a deep bass note, a little overdriven
+  method : Sub(step : Int, hz : Float, steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      env := Mth->Min(1.0, t * 200.0) * (1.0 - u * u) * (0.0 - t * 1.5)->Exp();
+      v := (t * hz * 6.2831853)->Sin() * 1.6;
+      Put(start + i, v / (1.0 + Mth->Abs(v) * 0.5) * env * gain);
+    };
+  }
+
+  # a soft electric piano chord with a slow wobble
+  method : Keys(step : Int, notes : Float[], steps : Int, gain : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      env := Mth->Min(1.0, t * 40.0) * (1.0 - u) * (0.85 + 0.15 * (t * 31.0)->Sin());
+      v := 0.0;
+      each(k : notes->Size()) {
+        w := t * notes[k] * 6.2831853;
+        v += w->Sin() + (w * 2.0)->Sin() * 0.25;
+      };
+      Put(start + i, v * env * gain);
+    };
+  }
+
+  # a distorted power chord: root, fifth and octave pushed hard
+  method : Chug(step : Int, hz : Float, steps : Int, ring : Float) ~ Nil {
+    start := step * @step;
+    n := steps * @step;
+    low := 0.0;
+    each(i : n) {
+      t := Seconds(i);
+      u := i->As(Float) / n->As(Float);
+      v := Saw(t * hz) + Saw(t * hz * 1.498) * 0.8 + Saw(t * hz * 2.003) * 0.6;
+      v := v * 6.0;
+      v := v / (1.0 + Mth->Abs(v));
+      low := low + (v - low) * 0.55;
+      env := Mth->Min(1.0, t * 300.0) * Mth->Min(1.0, (1.0 - u) * 12.0) * (0.0 - t * ring)->Exp();
+      Put(start + i, low * env * 0.75);
+    };
+  }
+
+  method : Saw(turns : Float) ~ Float {
+    whole := turns->As(Int);
+    return (turns - whole->As(Float)) * 2.0 - 1.0;
+  }
+
+  method : Drive(amount : Float) ~ Nil {
+    each(i : @loop->Size()) {
+      v := @loop[i] * amount;
+      @loop[i] := v / (1.0 + Mth->Abs(v) * 0.6);
+    };
+  }
+
+  # bring the loudest sample to a known height
+  method : Level() ~ Nil {
+    peak := 0.001;
+    each(i : @loop->Size()) {
+      a := Mth->Abs(@loop[i]);
+      if(a > peak) {
+        peak := a;
+      };
+    };
+    each(i : @loop->Size()) {
+      @loop[i] := @loop[i] * 0.9 / peak;
+    };
+  }
+}

@@ -1,0 +1,119 @@
+#~
+# The collision math, on the flight plane. Everything that moves is tested along the whole of
+# the path it took this frame (in the target's own frame of reference), so nothing fast can
+# step over something thin. A sweep returns when along the path it first touched, 0 to 1,
+# or Miss() when it did not.
+~#
+
+class Collide {
+  function : Miss() ~ Float {
+    return 2.0;
+  }
+
+  # a point moving from 0 to 1 against a box
+  function : SweepBox(x0 : Float, y0 : Float, x1 : Float, y1 : Float,
+      left : Float, bottom : Float, right : Float, top : Float) ~ Float {
+    enter := 0.0;
+    leave := 1.0;
+    dx := x1 - x0;
+    if(dx > -0.000001 & dx < 0.000001) {
+      if(x0 < left | x0 > right) {
+        return Miss();
+      };
+    }
+    else {
+      a := (left - x0) / dx;
+      b := (right - x0) / dx;
+      if(a > b) {
+        swap := a;
+        a := b;
+        b := swap;
+      };
+      if(a > enter) {
+        enter := a;
+      };
+      if(b < leave) {
+        leave := b;
+      };
+    };
+    dy := y1 - y0;
+    if(dy > -0.000001 & dy < 0.000001) {
+      if(y0 < bottom | y0 > top) {
+        return Miss();
+      };
+    }
+    else {
+      a := (bottom - y0) / dy;
+      b := (top - y0) / dy;
+      if(a > b) {
+        swap := a;
+        a := b;
+        b := swap;
+      };
+      if(a > enter) {
+        enter := a;
+      };
+      if(b < leave) {
+        leave := b;
+      };
+    };
+    if(enter > leave) {
+      return Miss();
+    };
+    return enter;
+  }
+
+  # a point moving from 0 to 1 against an ellipse with half-widths rx and ry
+  function : SweepEllipse(x0 : Float, y0 : Float, x1 : Float, y1 : Float,
+      cx : Float, cy : Float, rx : Float, ry : Float) ~ Float {
+    # squash the ellipse into a unit circle
+    px := (x0 - cx) / rx;
+    py := (y0 - cy) / ry;
+    dx := (x1 - x0) / rx;
+    dy := (y1 - y0) / ry;
+    c := px * px + py * py - 1.0;
+    if(c <= 0.0) {
+      return 0.0;
+    };
+    a := dx * dx + dy * dy;
+    b := px * dx + py * dy;
+    if(a < 0.000000001 | b >= 0.0) {
+      return Miss();
+    };
+    disc := b * b - a * c;
+    if(disc < 0.0) {
+      return Miss();
+    };
+    t := (0.0 - b - disc->Sqrt()) / a;
+    if(t > 1.0) {
+      return Miss();
+    };
+    return t;
+  }
+
+  # how far a point is from a box, 0 inside it
+  function : BoxDistance(x : Float, y : Float, left : Float, bottom : Float, right : Float, top : Float) ~ Float {
+    dx := 0.0;
+    if(x < left) {
+      dx := left - x;
+    }
+    else if(x > right) {
+      dx := x - right;
+    };
+    dy := 0.0;
+    if(y < bottom) {
+      dy := bottom - y;
+    }
+    else if(y > top) {
+      dy := y - top;
+    };
+    return (dx * dx + dy * dy)->Sqrt();
+  }
+
+  function : First(a : Float, b : Float) ~ Float {
+    if(a < b) {
+      return a;
+    };
+    return b;
+  }
+}
