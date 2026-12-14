@@ -118,7 +118,8 @@ goto verify_signatures
 
 :sign_saved_pin
 echo Using the saved token password (tools\cicd\token_pin.ps1); no prompt.
-%GH% release download v%VERSION% --pattern SHA256SUMS --dir %STAGING%
+REM --clobber: with --binaries the file is already in staging, and gh fails on an existing file without it.
+%GH% release download v%VERSION% --pattern SHA256SUMS --dir %STAGING% --clobber
 if errorlevel 1 (
     echo ERROR: could not download SHA256SUMS to check the installers against; not signing unattended.
     exit /b 1
