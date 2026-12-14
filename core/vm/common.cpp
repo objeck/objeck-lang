@@ -5019,6 +5019,7 @@ bool TrapProcessor::SockTcpAccept(StackProgram* program, size_t* inst, size_t* &
     sock_obj[1] = (size_t)CreateStringObject(wclient_address, program, op_stack, stack_pos);
     sock_obj[2] = client_port;
 
+    MemoryManager::WriteBarrier(sock_obj);  // EXPERIMENT
     PushInt((size_t)sock_obj, op_stack, stack_pos);
   }
 
@@ -5644,6 +5645,7 @@ bool TrapProcessor::SockTcpSslAccept(StackProgram* program, size_t* inst, size_t
       sock_obj[4] = (size_t)CreateStringObject(BytesToUnicode(host_name), program, op_stack, stack_pos);
       sock_obj[5] = instance[6];
 
+      MemoryManager::WriteBarrier(sock_obj);  // EXPERIMENT
       PushInt((size_t)sock_obj, op_stack, stack_pos);
       return true;
     }
@@ -9935,6 +9937,7 @@ bool TrapProcessor::SockDtlsAccept(StackProgram* program, size_t* inst, size_t*&
       sock_obj[4] = (size_t)CreateStringObject(BytesToUnicode(host_name), program, op_stack, stack_pos);
       sock_obj[5] = instance[6];
 
+      MemoryManager::WriteBarrier(sock_obj);  // EXPERIMENT
       PushInt((size_t)sock_obj, op_stack, stack_pos);
       return true;
     }
