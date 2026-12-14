@@ -1,4 +1,4 @@
-# Lifter One
+## Lifter One
 
 A side-scrolling helicopter rescue game in OpenGL, written entirely in Objeck. Fly a
 chopper into ten North American cities, shoot open the hostage compounds, land beside the
@@ -106,7 +106,7 @@ first city. A clock runs on every level, and each drop-off pays more the fewer s
 person took. Land on someone and they are flattened, at a cost of 250 points. Behind the action is a faded skyline, and billboards carry the
 local jokes.
 
-## The neighbours
+## The neighbors
 
 Every city has one local who steps outside to complain as you fly past, starting with the
 President on the White House lawn. Each is dressed for the part. Further out are data centers, with blinking racks, roof
