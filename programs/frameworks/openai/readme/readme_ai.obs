@@ -1,9 +1,9 @@
-use API.OpenAI, API.OpenAI.Chat, Data.JSON, Collection;
+use API.OpenAI.Responses, Data.JSON;
 
 class ReadmeBuilder {
 	@config_json : JsonElement;
 
-	@convo : Conversation;	
+	@previous_id : String;
 	@model : String;
 	@token : String;
 	
@@ -58,13 +58,6 @@ class ReadmeBuilder {
 			return false;
 		};
 
-		assist := Assistant->Create(@model, "README builder", "README builder that produces HTML and markdown", 
-			"You can format information into HTML or markdown", @token)
-		if(assist = Nil) {
-			return false;
-		};
-		@convo := Conversation->New(assist, @token);
-
 		content_in_file := @config_json->Get("content_in_file");
 		if(content_in_file = Nil) {
 			">>> Unable file input content file <<"->ErrorLine();
@@ -102,8 +95,6 @@ class ReadmeBuilder {
 			return false;
 		};
 
-		End();
-
 		return true;
 	}
 
@@ -137,40 +128,22 @@ class ReadmeBuilder {
 		return @merged_markdown;
 	}
 
-	method : Complete(message : String) ~ String {
-		query := Collection.Pair->New("user", message)<String, String>;
-		
-		completion := Completion->Complete(@model, query, @token);
-		if(completion = Nil) {
-			Completion->GetLastError()->ErrorLine();
-			return Nil;
-		};
-
-		first_choice := completion->GetFirstChoice();
-		if(first_choice = Nil) {
-			return Nil;
-		};
-
-		message_choice := first_choice->GetMessage()<String, String>;
-		return message_choice->GetSecond();
-	}
-
+	# one turn; naming the previous response carries the conversation on
 	method : Send(message : String) ~ String {
-		contents := @convo->Send(message, "user")->GetContents();
-		if(contents->Size() > 0) {
-			content := contents->Get(0)<String, String>;
-			return content->GetSecond()<String>;
+		request := ResponseRequest->New(@model, message);
+		request->SetInstructions("You can format information into HTML or markdown");
+		if(@previous_id <> Nil) {
+			request->SetPreviousResponseId(@previous_id);
 		};
 
-		return Nil;
-	}
-
-	method : End() ~ Bool {
-		if(@convo <> Nil) {
-			return @convo->Close();
+		response := request->Send(@token);
+		if(response = Nil) {
+			Response->GetLastError()->ErrorLine();
+			return Nil;
 		};
 
-		return false;
+		@previous_id := response->GetId();
+		return response->GetText();
 	}
 
 	method : GetApiKey(filename : String) ~ String {

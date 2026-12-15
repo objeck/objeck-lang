@@ -1,6 +1,6 @@
 #
-# Gemini 2.0 Audio Example
-# Demonstrates audio input and audio output capabilities
+# Gemini Audio Example
+# Demonstrates audio input and speech output
 #
 
 use API.Google.Gemini;
@@ -26,8 +26,8 @@ bundle Default {
 			AudioToText(audio_file, token);
 			"\n"->PrintLine();
 
-			# Example 2: Send text input and get audio response (if supported by model)
-			"=== Example 2: Text Input -> Potential Audio Output ==="->PrintLine();
+			# Example 2: Send text input and get speech from a TTS model
+			"=== Example 2: Text Input -> Speech Output ==="->PrintLine();
 			TextToAudioResponse(token);
 		}
 
@@ -61,8 +61,8 @@ bundle Default {
 				->AddPart(TextPart->New("Please transcribe and analyze this audio. What is being said?"))
 				->AddPart(AudioPart->New(audio_data, mime_type));
 
-			# Send to Gemini 2.0 Flash (supports audio)
-			candidates := Model->GenerateContent(Model->GEMINI_2_0_FLASH_EXP(), content, token);
+			# Send to Gemini (supports audio)
+			candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, token);
 
 			# Process response
 			if(candidates <> Nil & <>candidates->IsEmpty()) {
@@ -76,16 +76,17 @@ bundle Default {
 		}
 
 		#~
-		Sends text prompt and checks for audio in response
-		Note: Audio output support varies by model and may not always be present
+		Sends a text prompt to a text-to-speech model and saves the audio
 		~#
 		function : TextToAudioResponse(token : String) ~ Nil {
 			# Create text content
 			content := Content->New("user")
-				->AddPart(TextPart->New("Tell me a short joke"));
+				->AddPart(TextPart->New("Say cheerfully: have a wonderful day!"));
 
-			# Send to Gemini
-			candidates := Model->GenerateContent(Model->GEMINI_2_0_FLASH_EXP(), content, token);
+			# ask for audio, in a prebuilt voice
+			config := GenerationConfig->New()->AddResponseModality("AUDIO")->SetVoice("Kore");
+			request := ContentRequest->New(Model->GEMINI_3_8_FLASH_TTS())->AddContent(content)->SetConfig(config);
+			candidates := Model->GenerateContent(request, token);
 
 			# Process response
 			if(candidates <> Nil & <>candidates->IsEmpty()) {
@@ -108,8 +109,11 @@ bundle Default {
 
 						"Audio response received: {$audio_data->Size()} bytes, {$mime_type}"->PrintLine();
 
-						# Save audio to file
+						# Save audio to file; raw PCM (audio/L16) has no container header
 						output_file := "gemini_response.wav";
+						if(mime_type->Find("L16") > -1 | mime_type->Find("pcm") > -1) {
+							output_file := "gemini_response.pcm";
+						};
 						FileWriter->WriteFile(output_file, audio_data);
 						"Audio saved to: {$output_file}"->PrintLine();
 
@@ -118,7 +122,7 @@ bundle Default {
 				};
 
 				if(<>has_audio) {
-					"(No audio in response - this is normal for most models/prompts)"->PrintLine();
+					"(No audio in response)"->PrintLine();
 				};
 			}
 			else {

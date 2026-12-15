@@ -20,7 +20,7 @@ bundle Default {
 				Runtime->Exit(1);
 			};
 
-			model := "models/gemini-2.0-flash";
+			model := Model->GEMINI_3_8_FLASH();
 
 			if(args->Size() > 0) {
 				query := args[0];
@@ -47,6 +47,9 @@ bundle Default {
 			if(candidates <> Nil & <>candidates->IsEmpty()) {
 				each(candidate in candidates) {
 					candidate->GetAllText()->PrintLine();
+					each(chunk in candidate->GetGroundingChunks()) {
+						"  source: {$chunk->GetTitle()} {$chunk->GetUri()}"->PrintLine();
+					};
 				};
 			}
 			else {

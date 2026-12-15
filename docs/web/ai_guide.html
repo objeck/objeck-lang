@@ -249,7 +249,7 @@ response <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span c
     <span class="t-com"># single-turn text</span>
     content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
       <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Why is the sky blue?"</span>));
-    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
     <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
       candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
     };
@@ -259,13 +259,13 @@ response <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span c
     content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
       <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Summarize this chart."</span>))
       <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">BinaryPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(bytes, <span class="t-str">"image/png"</span>));
-    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
     <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
       candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
     };
 
     <span class="t-com"># multi-turn with system instruction</span>
-    chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/gemini-2.0-flash"</span>, token);
+    chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/gemini-3.8-flash"</span>, token);
     chat<span class="t-op">-&gt;</span>SetSystemInstruction(
       <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"You are a coding assistant."</span>)));
     chat<span class="t-op">-&gt;</span>SendPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is a closure?"</span>), <span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
@@ -282,7 +282,7 @@ content <span class="t-op">:=</span> <span class="t-cls">Content</span><span cla
   <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What major AI models were released this month?"</span>));
 
 candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(
-  <span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+  <span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
 <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
   candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
 };
@@ -318,7 +318,7 @@ content <span class="t-op">:=</span> <span class="t-cls">Content</span><span cla
 
 <span class="t-com"># cache for 5 minutes (300 seconds)</span>
 item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(
-  <span class="t-str">"models/gemini-1.5-pro-001"</span>, content, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>, token);
+  <span class="t-str">"models/gemini-3.8-flash"</span>, content, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>, token);
 <span class="t-kw">if</span>(item <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
   <span class="t-str">"Tokens cached: {$item-&gt;GetTokenCount()}"</span><span class="t-op">-&gt;</span>PrintLine();
   <span class="t-str">"Expires: {$item-&gt;GetExpireTime()}"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -869,9 +869,9 @@ session<span class="t-op">-&gt;</span>Close();
       <tr><th>Task</th><th>OpenAI</th><th>Gemini</th><th>Ollama (local)</th></tr>
      </thead>
      <tbody>
-      <tr><td>General chat</td><td><code>gpt-4o-mini</code></td><td><code>gemini-2.0-flash</code></td><td><code>llama3.2</code></td></tr>
+      <tr><td>General chat</td><td><code>gpt-4o-mini</code></td><td><code>gemini-3.8-flash</code></td><td><code>llama3.2</code></td></tr>
       <tr><td>Reasoning</td><td><code>o3-mini</code></td><td><code>gemini-2.5-pro</code></td><td><code>qwen2.5</code></td></tr>
-      <tr><td>Vision</td><td><code>gpt-4o</code></td><td><code>gemini-2.0-flash</code></td><td><code>llava</code></td></tr>
+      <tr><td>Vision</td><td><code>gpt-4o</code></td><td><code>gemini-3.8-flash</code></td><td><code>llava</code></td></tr>
       <tr><td>Realtime audio</td><td><code>gpt-4o-realtime-preview</code></td><td>—</td><td>—</td></tr>
       <tr><td>Text embeddings</td><td><code>text-embedding-3-small</code></td><td><code>text-embedding-004</code></td><td><code>nomic-embed-text</code></td></tr>
       <tr><td>Fast &amp; cheap</td><td><code>gpt-4o-mini</code></td><td><code>gemini-2.5-flash</code></td><td><code>phi3</code></td></tr>

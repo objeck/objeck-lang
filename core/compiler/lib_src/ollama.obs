@@ -5,15 +5,35 @@ Copyright (c) 2024 Randy Hollines
 use Web.HTTP, Collection, Data.JSON, Data.JSON.Scheme, System.IO.Filesystem;
 
 #~
-Ollama local LLM client. Runs models (Llama, Mistral, Phi, Qwen, etc.) locally via the Ollama server. Supports text generation, chat sessions with tool calling, structured (JSON schema) output, thinking models, images, batch embeddings and model management. Every request completes before returning -- responses are not streamed, so a long generation produces nothing until it finishes. Compile with -lib ollama.
+Ollama client, for a local server, a proxied one or Ollama Cloud (https://ollama.com). Runs models (Llama, Mistral, Qwen, gpt-oss, etc.): text generation and chat with tool calling, streamed or all at once, thinking models, log probabilities, structured (JSON schema) output, images, text and multimodal embeddings, decision models, speech and transcription, web search and fetch, model management (pull, push, create, blobs) and cloud usage and balance. Compile with -lib ollama,net,json,cipher,misc.
+
+A server is named with EndPoint->SetHost (http or https) and an API key, which Ollama Cloud and proxied servers ask for, with EndPoint->SetApiKey or the OLLAMA_API_KEY environment variable.
 ~#
 bundle API.Ollama {
 	#~
-	Ollama enabled endpoint class
+	Endpoint settings (host, API key, time limits) and the last error, shared by every class that calls the server
+
+```
+EndPoint->SetHost("https://ollama.com");
+EndPoint->SetApiKey(System.Runtime->GetEnvironmentVariable("OLLAMA_API_KEY"));
+reply := Completion->Generate("gpt-oss:120b", "Why is the sky blue?");
+if(reply = Nil) {
+  EndPoint->GetLastError()->PrintLine();
+};
+```
 	~#
 	class EndPoint {
 		@last_error : static : String;
 		@host : static : String;
+		@cloud_host : static : String;
+		@api_key : static : String;
+		@pem : static : String;
+		@timeout_ms : static : Int;
+		@retry_set : static : Bool;
+		@max_retries : static : Int;
+		@retry_delay_ms : static : Int;
+		@last_status : static : Int;
+		@retry_after : static : Int;
 
 		#~
 		Records the message of the last failed request
@@ -29,6 +49,29 @@ bundle API.Ollama {
 		~#
 		function : GetLastError() ~ String {
 			return @last_error;
+		}
+
+		#~
+		Get the HTTP status of the last request
+		@return status code, 0 when the server did not answer
+		~#
+		function : GetLastStatus() ~ Int {
+			return @last_status;
+		}
+
+		#~
+		Get the wait the server asked for with the last reply's Retry-After header, which
+		Ollama Cloud sends with HTTP 429 (rate or usage limit)
+
+```
+if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() = 429) {
+  System.Concurrency.Thread->Sleep(EndPoint->GetRetryAfter() * 1000);
+};
+```
+		@return seconds, 0 when the header was absent
+		~#
+		function : GetRetryAfter() ~ Int {
+			return @retry_after;
 		}
 
 		#~
@@ -53,24 +96,39 @@ bundle API.Ollama {
 		}
 
 		#~
-		Record the error a response carries, or that it carried nothing usable.
+		Record the error a response carries, or that it carried nothing usable. The error
+		may be text, as Ollama's own endpoints send it, or an object with a 'message', as
+		the OpenAI compatible /v1 endpoints do.
 		@param json parsed response that lacked the expected field
 		~#
 		function : ReportError(json : JsonElement) ~ Nil {
-			if(json <> Nil & json->Has("error")) {
-				SetLastError(Field->Text(json->Get("error")));
-			}
-			else {
-				SetLastError("response did not contain the expected field");
+			error_json : JsonElement;
+			if(json <> Nil) {
+				error_json := json->Get("error");
 			};
+
+			if(error_json = Nil) {
+				SetLastError("response did not contain the expected field");
+				return;
+			};
+
+			if(error_json->GetType() = JsonElement->JsonType->OBJECT) {
+				message := Field->Text(error_json, "message");
+				if(message <> Nil) {
+					SetLastError(message);
+					return;
+				};
+			};
+
+			SetLastError(Field->Text(error_json));
 		}
 
 		#~
-		Sets the Ollama server host URL (e.g. "http://myserver:11434")
-		@param host server URL without trailing slash
+		Sets the Ollama server host URL (e.g. "http://myserver:11434" or "https://ollama.com")
+		@param host server URL, http or https
 		~#
 		function : SetHost(host : String) ~ Nil {
-			@host := host;
+			@host := Trimmed(host);
 		}
 
 		#~
@@ -82,22 +140,267 @@ bundle API.Ollama {
 			return @host;
 		}
 
+		#~
+		Sets the host of the Ollama Cloud services (web search and fetch, usage and
+		balance; see Cloud). Change it only to go through a gateway.
+		@param host server URL, http or https
+		~#
+		function : SetCloudHost(host : String) ~ Nil {
+			@cloud_host := Trimmed(host);
+		}
+
+		#~
+		Gets the Ollama Cloud host. Defaults to https://ollama.com.
+		@return host URL
+		~#
+		function : GetCloudHost() ~ String {
+			@cloud_host := @cloud_host ?? "https://ollama.com";
+			return @cloud_host;
+		}
+
+		#~
+		Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever
+		host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and
+		only for https://ollama.com. A key set for a plain http host travels unencrypted.
+		@param api_key API key, or Nil for none
+		~#
+		function : SetApiKey(api_key : String) ~ Nil {
+			@api_key := api_key;
+		}
+
+		#~
+		Gets the API key: the one set with SetApiKey, else the OLLAMA_API_KEY environment variable
+		@return API key, or Nil
+		~#
+		function : GetApiKey() ~ String {
+			if(@api_key <> Nil) {
+				return @api_key;
+			};
+
+			value := System.Runtime->GetEnvironmentVariable("OLLAMA_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					return value;
+				};
+			};
+
+			return Nil;
+		}
+
+		#~
+		Pins the certificate an https server presents, a PEM file used as the trust anchor
+		in place of the system store, e.g. for a proxy with a self-signed certificate.
+		Leave it unset for ollama.com.
+		@param pem PEM file, or Nil to use the system store
+		~#
+		function : SetCertificate(pem : String) ~ Nil {
+			@pem := pem;
+		}
+
+		#~
+		Gets the pinned certificate file
+		@return PEM file, or Nil
+		~#
+		function : GetCertificate() ~ String {
+			return @pem;
+		}
+
+		#~
+		Sets the longest a request waits for the server to send something. A reply that is
+		not streamed sends nothing until it is complete, so this bounds a whole generation;
+		for a stream it bounds the wait for each piece.
+
+```
+EndPoint->SetTimeout(1800000);  # thirty minutes, for a long generation
+```
+		@param ms milliseconds, 0 for the default of ten minutes
+		~#
+		function : SetTimeout(ms : Int) ~ Nil {
+			@timeout_ms := ms;
+		}
+
+		#~
+		Gets the request timeout
+		@return milliseconds
+		~#
+		function : GetTimeout() ~ Int {
+			return @timeout_ms > 0 ? @timeout_ms : 600000;
+		}
+
+		#~
+		Sets the retries of a request that is not streamed and is answered with HTTP 429 or
+		503. By default the HTTP client retries three times, after 1, 2 and 4 seconds.
+
+```
+EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
+```
+		@param max_retries maximum retries, 0 for none
+		@param delay_ms first delay, doubled for each retry
+		~#
+		function : SetRetry(max_retries : Int, delay_ms : Int) ~ Nil {
+			@retry_set := true;
+			@max_retries := max_retries;
+			@retry_delay_ms := delay_ms;
+		}
+
+		function : private : Trimmed(host : String) ~ String {
+			if(host <> Nil & host->Size() > 0 & host->Get(host->Size() - 1) = '/') {
+				return host->SubString(host->Size() - 1);
+			};
+			return host;
+		}
+
+		# True when the process runs with TLS certificate checking off and nothing says that
+		# sending an API key that way is intended (the rule the other AI client libraries have)
+		function : private : InsecureTlsBlocksKey() ~ Bool {
+			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
+			if(skip = Nil | skip->IsEmpty()) {
+				return false;
+			};
+
+			mode := skip->Get(0);
+			if(mode <> '1' & mode <> 't' & mode <> 'T' & mode <> 'y' & mode <> 'Y') {
+				return false;
+			};
+
+			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
+				return false;
+			};
+
+			return true;
+		}
+
+		function : private : IsSecure(url : Url) ~ Bool {
+			scheme := url->GetScheme();
+			return scheme <> Nil & scheme->Equals("https");
+		}
+
+		# The Authorization value for a request to url, or Nil for none. refused[0] is set,
+		# with the last error, when there is a key that must not be sent.
+		function : private : Authorization(url : Url, refused : Bool[]) ~ String {
+			key := @api_key;
+			if(key = Nil) {
+				# the environment's key belongs to ollama.com and goes nowhere else
+				host := url->GetHost();
+				if(IsSecure(url) & host <> Nil & host->Equals("ollama.com")) {
+					key := GetApiKey();
+				};
+			};
+
+			if(key = Nil) {
+				return Nil;
+			};
+
+			if(IsSecure(url) & InsecureTlsBlocksKey()) {
+				SetLastError("refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
+				refused[0] := true;
+				return Nil;
+			};
+
+			return "Bearer {$key}";
+		}
+
+		# one request whose reply is read whole; Nil, with the last error set, when it was not sent
+		function : private : Exchange(verb : String, target : String, data : Byte[], content_type : String) ~ Web.HTTP.Response {
+			SetLastError(Nil);
+			@last_status := 0;
+			@retry_after := 0;
+
+			url := Url->New(target);
+			refused := Bool->New[1];
+			authorization := Authorization(url, refused);
+			if(refused[0]) {
+				return Nil;
+			};
+
+			response : Web.HTTP.Response;
+			wait : String;
+
+			# the clients have no HEAD, and the HTTPS client no DELETE with a body
+			if(verb->Equals("HEAD") | (verb->Equals("DELETE") & IsSecure(url))) {
+				stream := HttpStream->New(verb, url);
+				if(authorization <> Nil) {
+					stream->AddHeader("Authorization", authorization);
+				};
+				stream->SetCertificate(@pem);
+				stream->SetReadTimeout(GetTimeout());
+				if(stream->Send(data, content_type)) {
+					code := stream->GetStatusCode();
+					wait := stream->GetHeader("retry-after");
+					response := Web.HTTP.Response->New(stream->ReadBody(), code, stream->GetHeader("content-type"));
+				}
+				else {
+					error := stream->GetError();
+					SetLastError("no response from {$target}: {$error}");
+				};
+				stream->Close();
+			}
+			else if(IsSecure(url)) {
+				client := HttpsClient->New();
+				if(authorization <> Nil) {
+					client->AddHeader("Authorization", authorization);
+				};
+				client->SetReadTimeout(GetTimeout());
+				if(@retry_set) {
+					client->SetRetry(@max_retries, @retry_delay_ms);
+				};
+
+				if(verb->Equals("GET")) {
+					response := client->Get(url, "application/json", @pem);
+				}
+				else {
+					response := client->Post(url, data, content_type, @pem);
+				};
+				wait := client->GetResponseHeaders()->Find("retry-after");
+			}
+			else {
+				client := HttpClient->New();
+				if(authorization <> Nil) {
+					client->AddHeader("Authorization", authorization);
+				};
+				client->SetReadTimeout(GetTimeout());
+				if(@retry_set) {
+					client->SetRetry(@max_retries, @retry_delay_ms);
+				};
+
+				if(verb->Equals("GET")) {
+					response := client->Get(url, "application/json");
+				}
+				else if(verb->Equals("DELETE")) {
+					response := client->Delete(url, data, content_type);
+				}
+				else {
+					response := client->Post(url, data, content_type);
+				};
+				wait := client->GetResponseHeaders()->Find("retry-after");
+			};
+
+			if(response <> Nil) {
+				@last_status := response->GetCode();
+			};
+			if(wait <> Nil) {
+				@retry_after := wait->Trim()->ToInt();
+			};
+
+			return response;
+		}
+
 		# POST a JSON body to an /api path; the response text, or Nil with the last error set
 		function : private : Post(path : String, request : JsonElement) ~ String {
-			SetLastError(Nil);
 			host := GetHost();
-			url := Url->New("{$host}{$path}");
-			response := Web.HTTP.HttpClient->QuickPost(url, request->ToString()->ToByteArray(), "application/json");
-			return Content(response, url);
+			target := "{$host}{$path}";
+			response := Exchange("POST", target, request->ToString()->ToByteArray(), "application/json");
+			return Content(response, target);
 		}
 
 		# GET an /api path; the response text, or Nil with the last error set
 		function : private : Fetch(path : String) ~ String {
-			SetLastError(Nil);
 			host := GetHost();
-			url := Url->New("{$host}{$path}");
-			response := Web.HTTP.HttpClient->QuickGet(url, "application/json");
-			return Content(response, url);
+			target := "{$host}{$path}";
+			response := Exchange("GET", target, Nil, "application/json");
+			return Content(response, target);
 		}
 
 		# The body of an answered request, for the endpoint's parser. The HTTP status is judged
@@ -106,7 +409,7 @@ bundle API.Ollama {
 		# 'error', which the /api/show parser took for a model and the chat parser for a reply
 		# -- and the last error is the server's own {"error": ...} message when the body
 		# carries one, otherwise the status.
-		function : private : Content(response : Web.HTTP.Response, url : Url) ~ String {
+		function : private : Content(response : Web.HTTP.Response, target : String) ~ String {
 			code := 0;
 			if(response <> Nil) {
 				code := response->GetCode();
@@ -114,23 +417,26 @@ bundle API.Ollama {
 
 			# a refused or dropped connection: no response over HTTP, status 0 over HTTPS
 			if(code = 0) {
-				url_str := url->ToString();
-				SetLastError("no response from {$url_str}");
+				# keep the reason of a request that was never sent
+				if(GetLastError() = Nil) {
+					reason : String;
+					if(response <> Nil) {
+						reason := response->GetError();
+					};
+
+					if(reason = Nil) {
+						SetLastError("no response from {$target}");
+					}
+					else {
+						SetLastError("no response from {$target}: {$reason}");
+					};
+				};
 				return Nil;
 			};
 
 			content := response->GetContent();
 			if(code < 200 | code >= 300) {
-				if(content <> Nil) {
-					json := JsonParser->TextToElement(content->ToString());
-					if(json <> Nil) {
-						if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
-							ReportError(json);
-							return Nil;
-						};
-					};
-				};
-				SetLastError("request failed (HTTP {$code})");
+				Failure(code, content);
 				return Nil;
 			};
 
@@ -142,10 +448,26 @@ bundle API.Ollama {
 			return content->ToString();
 		}
 
+		# the last error for a reply whose status is not a success
+		function : private : Failure(code : Int, content : Byte[]) ~ Nil {
+			if(content <> Nil & content->Size() > 0) {
+				json := JsonParser->TextToElement(content->ToString());
+				if(json <> Nil) {
+					if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
+						ReportError(json);
+						return;
+					};
+				};
+			};
+			SetLastError("request failed (HTTP {$code})");
+		}
+
 		# True for an HTTP 200; otherwise the last error is set from the body, if it has one
 		function : private : Succeeded(response : Web.HTTP.Response) ~ Bool {
 			if(response = Nil) {
-				SetLastError("no response from server");
+				if(GetLastError() = Nil) {
+					SetLastError("no response from server");
+				};
 				return false;
 			};
 
@@ -154,17 +476,55 @@ bundle API.Ollama {
 				return true;
 			};
 
-			content := response->GetContent();
-			if(content <> Nil) {
-				json := JsonParser->TextToElement(content->ToString());
-				if(json <> Nil & json->Has("error")) {
-					ReportError(json);
-					return false;
-				};
-			};
-			SetLastError("request failed (HTTP {$code})");
-
+			Failure(code, response->GetContent());
 			return false;
+		}
+
+		# Sends a request whose reply is read as it arrives; Nil, with the last error set,
+		# unless the server answered with a success status
+		function : private : OpenStream(path : String, request : JsonElement) ~ Web.HTTP.HttpStream {
+			SetLastError(Nil);
+			@last_status := 0;
+			@retry_after := 0;
+
+			host := GetHost();
+			target := "{$host}{$path}";
+			url := Url->New(target);
+			refused := Bool->New[1];
+			authorization := Authorization(url, refused);
+			if(refused[0]) {
+				return Nil;
+			};
+
+			stream := HttpStream->New("POST", url);
+			if(authorization <> Nil) {
+				stream->AddHeader("Authorization", authorization);
+			};
+			stream->AddHeader("Accept", "application/x-ndjson");
+			stream->SetCertificate(@pem);
+			stream->SetReadTimeout(GetTimeout());
+
+			if(<>stream->Send(request->ToString()->ToByteArray(), "application/json")) {
+				error := stream->GetError();
+				SetLastError("no response from {$target}: {$error}");
+				stream->Close();
+				return Nil;
+			};
+
+			@last_status := stream->GetStatusCode();
+			wait := stream->GetHeader("retry-after");
+			if(wait <> Nil) {
+				@retry_after := wait->Trim()->ToInt();
+			};
+
+			code := stream->GetStatusCode();
+			if(code < 200 | code >= 300) {
+				Failure(code, stream->ReadBody());
+				stream->Close();
+				return Nil;
+			};
+
+			return stream;
 		}
 
 		# Base64 encodes image files for an 'images' field; Nil, with the last error set, if one cannot be read
@@ -244,6 +604,24 @@ bundle API.Ollama {
 		}
 
 		#~
+		Reads a member of a JSON object as a float
+		@param json JSON object
+		@param name member name
+		@return the number, or 0.0 if the object is Nil or the member is missing or not a number
+		~#
+		function : FloatOf(json : JsonElement, name : String) ~ Float {
+			if(json = Nil) {
+				return 0.0;
+			};
+
+			elem := json->Get(name);
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return 0.0;
+			};
+			return elem->GetFloat();
+		}
+
+		#~
 		Reads a member of a JSON object as a boolean
 		@param json JSON object
 		@param name member name
@@ -256,6 +634,32 @@ bundle API.Ollama {
 
 			elem := json->Get(name);
 			return elem <> Nil & elem->GetType() = JsonElement->JsonType->TRUE;
+		}
+
+		# the named member when it is an object, else Nil
+		function : Object(json : JsonElement, name : String) ~ JsonElement {
+			if(json = Nil) {
+				return Nil;
+			};
+
+			elem := json->Get(name);
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			return elem;
+		}
+
+		# the named member when it is an array, else Nil
+		function : Array(json : JsonElement, name : String) ~ JsonElement {
+			if(json = Nil) {
+				return Nil;
+			};
+
+			elem := json->Get(name);
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+			return elem;
 		}
 
 		#~
@@ -292,7 +696,7 @@ bundle API.Ollama {
 	#~
 	Generation options and request settings. Model parameters (temperature, top_p,
 	num_ctx, seed, stop, ...) are sent in the request's 'options' object; request
-	settings (format, think, keep_alive, and for Completion system, template,
+	settings (format, think, keep_alive, logprobs, and for Completion system, template,
 	suffix and raw) are sent as top-level request fields.
 
 ```
@@ -442,6 +846,7 @@ options->SetFormat(schema)->SetKeepAlive("10m");
 
 		#~
 		Sets the output format to a JSON schema (structured output); the reply text is JSON matching the schema.
+		Ollama Cloud does not support structured output.
 		@param schema JSON schema
 		@return self for chaining
 		~#
@@ -461,12 +866,38 @@ options->SetFormat(schema)->SetKeepAlive("10m");
 		}
 
 		#~
-		Sets the thinking level for models that support levels ("low", "medium" or "high").
-		@param level thinking level
+		Sets the thinking level for models that name levels. The levels are the model's own:
+		read them with Model->Show and ModelInfo->GetThinkingLevels.
+		@param level thinking level, e.g. "low", "medium" or "high"
 		@return self for chaining
 		~#
 		method : public : SetThink(level : String) ~ Options {
 			@fields->Insert("think", level);
+			return @self;
+		}
+
+		#~
+		Asks for the log probability of each generated token (see Reply->GetLogprobs)
+
+```
+options := Options->New()->SetLogprobs(true)->SetTopLogprobs(3);
+reply := Completion->GenerateReply("llama3", "Say hi.", options);
+```
+		@param logprobs true to return them
+		@return self for chaining
+		~#
+		method : public : SetLogprobs(logprobs : Bool) ~ Options {
+			@fields->Insert("logprobs", logprobs);
+			return @self;
+		}
+
+		#~
+		Sets how many of the likeliest tokens are reported for each position; used with SetLogprobs
+		@param count number of alternatives
+		@return self for chaining
+		~#
+		method : public : SetTopLogprobs(count : Int) ~ Options {
+			@fields->Insert("top_logprobs", count);
 			return @self;
 		}
 
@@ -626,20 +1057,37 @@ tool := Tool->New("get_weather", "Get the weather for a location", params);
 
 	#~
 	A function call the model asked for. Run it, then return the result with Chat->AddToolResult.
+
+```
+each(call in reply->GetToolCalls()) {
+  chat->AddToolResult(call, "18C in " + call->GetArgument("city"));
+};
+```
 	~#
 	class ToolCall {
 		@name : String;
 		@arguments : JsonElement;
+		@id : String;
+		@index : Int;
+		@received : JsonElement;
 
 		#~
-		Constructor; reads the function name and arguments of a tool call. Missing arguments become an empty JSON object.
+		Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object.
 		@param call_json tool call JSON object
 		~#
 		New(call_json : JsonElement) {
-			func_json := call_json->Get("function");
+			@index := -1;
+			@id := Field->Text(call_json, "id");
+			func_json := Field->Object(call_json, "function");
 			if(func_json <> Nil) {
 				@name := Field->Text(func_json, "name");
 				@arguments := func_json->Get("arguments");
+				if(func_json->Has("index")) {
+					@index := Field->IntOf(func_json, "index");
+				};
+				if(@arguments <> Nil) {
+					@received := call_json;
+				};
 			};
 
 			@arguments := @arguments ?? JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -651,6 +1099,22 @@ tool := Tool->New("get_weather", "Get the weather for a location", params);
 		~#
 		method : public : GetName() ~ String {
 			return @name;
+		}
+
+		#~
+		Get the call's id, which its result goes back with
+		@return id, or Nil when the server sent none
+		~#
+		method : public : GetId() ~ String {
+			return @id;
+		}
+
+		#~
+		Get the call's position among parallel calls
+		@return index, or -1 when the server sent none
+		~#
+		method : public : GetIndex() ~ Int {
+			return @index;
 		}
 
 		#~
@@ -667,30 +1131,111 @@ tool := Tool->New("get_weather", "Get the weather for a location", params);
 		@return argument text, or Nil if absent
 		~#
 		method : public : GetArgument(name : String) ~ String {
-			elem := @arguments->Get(name);
-			if(elem = Nil | elem->IsNull()) {
-				return Nil;
-			};
-
-			if(elem->GetType() = JsonElement->JsonType->STRING) {
-				return elem->GetString();
-			};
-
-			return elem->ToString();
+			return Field->Text(@arguments, name);
 		}
 
 		#~
-		Converts the call to JSON, as it appears in an assistant message
+		Converts the call to JSON, as it appears in an assistant message: as the server sent
+		it, so ids and indexes go back unchanged
 		@return JSON element
 		~#
 		method : public : ToJson() ~ JsonElement {
+			if(@received <> Nil) {
+				return @received;
+			};
+
 			func_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			func_json->Insert("name", @name);
 			func_json->Insert("arguments", @arguments);
+			if(@index > -1) {
+				func_json->Insert("index", @index);
+			};
 
 			call_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@id <> Nil) {
+				call_json->Insert("id", @id);
+			};
 			call_json->Insert("function", func_json);
 			return call_json;
+		}
+	}
+
+	#~
+	The log probability of one generated token, from a request with Options->SetLogprobs
+
+```
+each(entry in reply->GetLogprobs()) {
+  token := entry->GetToken(); value := entry->GetLogprob();
+  "{$token}: {$value}"->PrintLine();
+};
+```
+	~#
+	class Logprob {
+		@token : String;
+		@logprob : Float;
+		@bytes : Byte[];
+		@top : Vector<Logprob>;
+
+		#~
+		Constructor; reads a logprobs entry
+		@param json entry JSON object
+		~#
+		New(json : JsonElement) {
+			@token := Field->Text(json, "token");
+			@logprob := Field->FloatOf(json, "logprob");
+
+			bytes_json := Field->Array(json, "bytes");
+			if(bytes_json <> Nil) {
+				@bytes := Byte->New[bytes_json->Size()];
+				each(i : @bytes) {
+					@bytes[i] := bytes_json->Get(i)->GetInt()->As(Byte);
+				};
+			};
+
+			@top := Vector->New()<Logprob>;
+			top_json := Field->Array(json, "top_logprobs");
+			if(top_json <> Nil) {
+				each(i : top_json) {
+					@top->AddBack(Read(top_json->Get(i)));
+				};
+			};
+		}
+
+		# obc builds an invalid constructor when a class creates itself in its own New
+		function : private : Read(json : JsonElement) ~ Logprob {
+			return Logprob->New(json);
+		}
+
+		#~
+		Get the token text
+		@return token, or Nil
+		~#
+		method : public : GetToken() ~ String {
+			return @token;
+		}
+
+		#~
+		Get the token's log probability
+		@return natural log of the probability
+		~#
+		method : public : GetLogprob() ~ Float {
+			return @logprob;
+		}
+
+		#~
+		Get the token's UTF-8 bytes
+		@return bytes, or Nil
+		~#
+		method : public : GetBytes() ~ Byte[] {
+			return @bytes;
+		}
+
+		#~
+		Get the likeliest tokens at this position (see Options->SetTopLogprobs)
+		@return alternatives, empty if none were asked for
+		~#
+		method : public : GetTopLogprobs() ~ Vector<Logprob> {
+			return @top;
 		}
 	}
 
@@ -712,29 +1257,48 @@ if(reply <> Nil) {
 		@thinking : String;
 		@done : Bool;
 		@done_reason : String;
+		@created_at : String;
+		@remote_model : String;
+		@remote_host : String;
 		@tool_calls : Vector<ToolCall>;
+		@logprobs : Vector<Logprob>;
+		@images : Vector<String>;
 		@total_duration : Int;
 		@load_duration : Int;
 		@prompt_eval_count : Int;
+		@prompt_eval_cached_count : Int;
 		@prompt_eval_duration : Int;
 		@eval_count : Int;
 		@eval_duration : Int;
 
 		#~
-		Constructor; reads a /api/chat or /api/generate response: model, done flag and reason, durations and counts, the role, text, thinking and tool calls. The text is empty rather than Nil when absent.
+		Constructor; reads a /api/chat or /api/generate response: model, done flag and reason, durations and counts, the role, text, thinking, tool calls and log probabilities. The text is empty rather than Nil when absent.
 		@param json response JSON object
 		~#
 		New(json : JsonElement) {
 			@model := Field->Text(json, "model");
 			@done := Field->BoolOf(json, "done");
 			@done_reason := Field->Text(json, "done_reason");
+			@created_at := Field->Text(json, "created_at");
+			@remote_model := Field->Text(json, "remote_model");
+			@remote_host := Field->Text(json, "remote_host");
 			@total_duration := Field->IntOf(json, "total_duration");
 			@load_duration := Field->IntOf(json, "load_duration");
 			@prompt_eval_count := Field->IntOf(json, "prompt_eval_count");
+			@prompt_eval_cached_count := Field->IntOf(json, "prompt_eval_cached_count");
 			@prompt_eval_duration := Field->IntOf(json, "prompt_eval_duration");
 			@eval_count := Field->IntOf(json, "eval_count");
 			@eval_duration := Field->IntOf(json, "eval_duration");
 			@tool_calls := Vector->New()<ToolCall>;
+			@images := Vector->New()<String>;
+
+			@logprobs := Vector->New()<Logprob>;
+			logprobs_json := Field->Array(json, "logprobs");
+			if(logprobs_json <> Nil) {
+				each(i : logprobs_json) {
+					@logprobs->AddBack(Logprob->New(logprobs_json->Get(i)));
+				};
+			};
 
 			message_json := json->Get("message");
 			if(message_json <> Nil) {
@@ -742,9 +1306,10 @@ if(reply <> Nil) {
 				@role := Field->Text(message_json, "role");
 				@text := Field->Text(message_json, "content");
 				@thinking := Field->Text(message_json, "thinking");
+				@images := Field->Strings(message_json->Get("images"));
 
-				calls_json := message_json->Get("tool_calls");
-				if(calls_json <> Nil & calls_json->GetType() = JsonElement->JsonType->ARRAY) {
+				calls_json := Field->Array(message_json, "tool_calls");
+				if(calls_json <> Nil) {
 					each(i : calls_json) {
 						@tool_calls->AddBack(ToolCall->New(calls_json->Get(i)));
 					};
@@ -841,6 +1406,22 @@ if(reply <> Nil) {
 		}
 
 		#~
+		Get the log probabilities of the generated tokens (see Options->SetLogprobs)
+		@return one entry per token, empty if not asked for
+		~#
+		method : public : GetLogprobs() ~ Vector<Logprob> {
+			return @logprobs;
+		}
+
+		#~
+		Get the images of a chat reply
+		@return base64 encoded images, empty if none
+		~#
+		method : public : GetImages() ~ Vector<String> {
+			return @images;
+		}
+
+		#~
 		Checks whether generation finished
 		@return true if done
 		~#
@@ -854,6 +1435,30 @@ if(reply <> Nil) {
 		~#
 		method : public : GetDoneReason() ~ String {
 			return @done_reason;
+		}
+
+		#~
+		Get when the reply was made, as the server's timestamp text
+		@return timestamp, or Nil
+		~#
+		method : public : GetCreatedAt() ~ String {
+			return @created_at;
+		}
+
+		#~
+		Get the model a remote (cloud) server ran for this reply
+		@return remote model name, or Nil for a local model
+		~#
+		method : public : GetRemoteModel() ~ String {
+			return @remote_model;
+		}
+
+		#~
+		Get the server that ran a remote (cloud) model
+		@return remote host, or Nil for a local model
+		~#
+		method : public : GetRemoteHost() ~ String {
+			return @remote_host;
 		}
 
 		#~
@@ -878,6 +1483,14 @@ if(reply <> Nil) {
 		~#
 		method : public : GetPromptEvalCount() ~ Int {
 			return @prompt_eval_count;
+		}
+
+		#~
+		Get the number of prompt tokens read from the cache
+		@return token count, 0 if not reported
+		~#
+		method : public : GetPromptEvalCachedCount() ~ Int {
+			return @prompt_eval_cached_count;
 		}
 
 		#~
@@ -917,6 +1530,236 @@ if(reply <> Nil) {
 	}
 
 	#~
+	A reply read while it is generated, from Completion->GenerateStream or Chat->Stream.
+	Each step brings a piece of the text, a piece of the thinking, or both.
+
+```
+chat := Chat->New("qwen3");
+stream := chat->Stream("Write a haiku about rivers.");
+if(stream <> Nil) {
+  while(stream->HasNext()) {
+    stream->Next()->Print();
+  };
+  reply := stream->GetReply();
+};
+```
+	~#
+	class ReplyStream {
+		@stream : Web.HTTP.HttpStream;
+		@chat : Chat;
+		@content : String;
+		@thinking : String;
+		@tool_calls : JsonElement;
+		@logprobs : JsonElement;
+		@images : JsonElement;
+		@last : JsonElement;
+		@next_content : String;
+		@next_thinking : String;
+		@finished : Bool;
+		@settled : Bool;
+		@failed : Bool;
+		@reply : Reply;
+
+		#~
+		@hidden
+		~#
+		New(stream : Web.HTTP.HttpStream, chat : Chat) {
+			@stream := stream;
+			@chat := chat;
+			@content := "";
+			@thinking := "";
+			@tool_calls := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@logprobs := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@images := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@next_content := "";
+			@next_thinking := "";
+		}
+
+		#~
+		Waits for the next piece of the reply
+		@return true when Next() or NextThinking() has one; false at the end of the stream or on an error (see GetReply)
+		~#
+		method : public : HasNext() ~ Bool {
+			@next_content := "";
+			@next_thinking := "";
+			if(@finished) {
+				return false;
+			};
+
+			while(@finished = false) {
+				line := @stream->ReadLine();
+				if(line = Nil) {
+					reason := @stream->GetError();
+					message := "the stream ended before the reply was done";
+					if(reason <> Nil) {
+						message += ": " + reason;
+					};
+					EndPoint->SetLastError(message);
+					Fail();
+				}
+				else if(line->Trim()->Size() > 0) {
+					Apply(line);
+					if(@next_content->Size() > 0 | @next_thinking->Size() > 0) {
+						return true;
+					};
+				};
+			};
+
+			return false;
+		}
+
+		#~
+		Get the text HasNext() found
+		@return the next piece of text, empty when the step brought only thinking
+		~#
+		method : public : Next() ~ String {
+			return @next_content;
+		}
+
+		#~
+		Get the thinking HasNext() found
+		@return the next piece of thinking, empty when the step brought only text
+		~#
+		method : public : NextThinking() ~ String {
+			return @next_thinking;
+		}
+
+		#~
+		Reads any remaining pieces and returns the whole reply; a chat's exchange has then joined its history
+		@return reply, or Nil with the last error set
+		~#
+		method : public : GetReply() ~ Reply {
+			more := HasNext();
+			while(more) {
+				more := HasNext();
+			};
+			return @reply;
+		}
+
+		#~
+		Closes the connection. Called before the reply is done, it drops the exchange from a
+		chat's history, as a failed one is.
+		~#
+		method : public : Close() ~ Nil {
+			if(@finished = false) {
+				Fail();
+			};
+		}
+
+		# one NDJSON object: an error, or a piece of the reply
+		method : Apply(line : String) ~ Nil {
+			json := JsonParser->TextToElement(line);
+			if(json = Nil) {
+				EndPoint->SetLastError("the stream held a line that is not JSON");
+				Fail();
+				return;
+			};
+
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | json->Has("error")) {
+				EndPoint->ReportError(json);
+				Fail();
+				return;
+			};
+
+			message_json := Field->Object(json, "message");
+			if(@chat <> Nil) {
+				if(message_json = Nil & <>Field->BoolOf(json, "done")) {
+					EndPoint->ReportError(json);
+					Fail();
+					return;
+				};
+				@next_content := Field->Text(message_json, "content");
+			}
+			else {
+				if(json->Get("response") = Nil & <>Field->BoolOf(json, "done")) {
+					EndPoint->ReportError(json);
+					Fail();
+					return;
+				};
+				message_json := json;
+				@next_content := Field->Text(json, "response");
+			};
+			@next_content := @next_content ?? "";
+			@next_thinking := Field->Text(message_json, "thinking");
+			@next_thinking := @next_thinking ?? "";
+			@content->Append(@next_content);
+			@thinking->Append(@next_thinking);
+
+			Collect(Field->Array(message_json, "tool_calls"), @tool_calls);
+			Collect(Field->Array(message_json, "images"), @images);
+			Collect(Field->Array(json, "logprobs"), @logprobs);
+
+			if(Field->BoolOf(json, "done")) {
+				@last := json;
+				Finish();
+			};
+		}
+
+		method : Collect(source : JsonElement, dest : JsonElement) ~ Nil {
+			if(source <> Nil) {
+				each(i : source) {
+					dest->Add(source->Get(i));
+				};
+			};
+		}
+
+		# the final object with the pieces put back together
+		method : Assemble() ~ JsonElement {
+			json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := @last->GetNames();
+			each(name in names) {
+				json->Insert(name, @last->Get(name));
+			};
+
+			if(@chat <> Nil) {
+				message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+				message_json->Insert("role", "assistant");
+				message_json->Insert("content", @content);
+				if(@thinking->Size() > 0) {
+					message_json->Insert("thinking", @thinking);
+				};
+				if(@tool_calls->Size() > 0) {
+					message_json->Insert("tool_calls", @tool_calls);
+				};
+				if(@images->Size() > 0) {
+					message_json->Insert("images", @images);
+				};
+				json->Insert("message", message_json);
+			}
+			else {
+				json->Insert("response", @content);
+				if(@thinking->Size() > 0) {
+					json->Insert("thinking", @thinking);
+				};
+			};
+
+			if(@logprobs->Size() > 0) {
+				json->Insert("logprobs", @logprobs);
+			};
+
+			return json;
+		}
+
+		method : Finish() ~ Nil {
+			@finished := true;
+			@stream->Close();
+			@reply := Reply->New(Assemble());
+			if(@chat <> Nil) {
+				@chat->FinishStream(@reply);
+			};
+		}
+
+		method : Fail() ~ Nil {
+			@finished := true;
+			@failed := true;
+			@stream->Close();
+			if(@chat <> Nil) {
+				@chat->AbortStream();
+			};
+		}
+	}
+
+	#~
 	Ollama model interactions
 
 ```
@@ -950,6 +1793,10 @@ Completion->Generate("llava", prompt, file)->PrintLine();
 		@return request body, or Nil with the last error set if an image cannot be read
 		~#
 		function : BuildGenerateRequest(model : String, prompt : String, format : String, options : Options, images : File[]) ~ JsonElement {
+			return GenerateBody(model, prompt, format, options, images, false);
+		}
+
+		function : private : GenerateBody(model : String, prompt : String, format : String, options : Options, images : File[], streamed : Bool) ~ JsonElement {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			query_json->Insert("model", model);
 			query_json->Insert("prompt", prompt);
@@ -966,9 +1813,58 @@ Completion->Generate("llava", prompt, file)->PrintLine();
 				};
 				query_json->Insert("images", images_json);
 			};
-			query_json->Insert("stream", false);
+			query_json->Insert("stream", streamed);
 
 			return query_json;
+		}
+
+		#~
+		Generates a reply that is read while it is produced
+		@param model model name (i.e. llama3, qwen3)
+		@param prompt prompt
+		@param options options and request settings, or Nil
+		@return stream, or Nil with the last error set
+
+```
+stream := Completion->GenerateStream("llama3", "Tell me a story.", Nil);
+while(stream <> Nil & stream->HasNext()) {
+  stream->Next()->Print();
+};
+```
+		~#
+		function : GenerateStream(model : String, prompt : String, options : Options) ~ ReplyStream {
+			images : File[];
+			return GenerateStream(model, prompt, images, options);
+		}
+
+		#~
+		Generates a streamed reply about images
+
+```
+images := [System.IO.Filesystem.File->New("photo.png")];
+stream := Completion->GenerateStream("llava", "Describe this.", images, Nil);
+```
+		@param model model name (i.e. llava)
+		@param prompt prompt
+		@param images image files, or Nil
+		@param options options and request settings, or Nil
+		@return stream, or Nil with the last error set
+		~#
+		function : GenerateStream(model : String, prompt : String, images : File[], options : Options) ~ ReplyStream {
+			EndPoint->SetLastError(Nil);
+			format : String;
+			request := GenerateBody(model, prompt, format, options, images, true);
+			if(request = Nil) {
+				return Nil;
+			};
+
+			stream := OpenStream("/api/generate", request);
+			if(stream = Nil) {
+				return Nil;
+			};
+
+			chat : Chat;
+			return ReplyStream->New(stream, chat);
 		}
 
 		#~
@@ -977,6 +1873,10 @@ Completion->Generate("llava", prompt, file)->PrintLine();
 		@param prompt prompt
 		@param options options and request settings, or Nil
 		@return reply, or Nil with the last error set
+
+```
+reply := Completion->GenerateReply("llama3", "Why is the sky blue?", Nil);
+```
 		~#
 		function : GenerateReply(model : String, prompt : String, options : Options) ~ Reply {
 			images : File[];
@@ -992,6 +1892,7 @@ Completion->Generate("llava", prompt, file)->PrintLine();
 		@return reply, or Nil with the last error set
 		~#
 		function : GenerateReply(model : String, prompt : String, images : File[], options : Options) ~ Reply {
+			EndPoint->SetLastError(Nil);
 			format : String;
 			request := BuildGenerateRequest(model, prompt, format, options, images);
 			if(request = Nil) {
@@ -1107,7 +2008,7 @@ response->PrintLine();
 	}
 
 	#~
-	Ollama chat client. The session keeps the message history, including tool calls and tool results.
+	Ollama chat client. The session keeps the message history, including thinking, tool calls and tool results.
 
 ```
 chat := Chat->New("llama3");
@@ -1120,6 +2021,8 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		@model : String;
 		@messages : Vector<JsonElement>;
 		@last_reply : Reply;
+		@pending_calls : Vector<ToolCall>;
+		@stream_added : Bool;
 
 		#~
 		Constructor; asks the server to load the model
@@ -1133,7 +2036,7 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		#~
 		Constructor
 		@param model model name (i.e. llama3, llava)
-		@param preload true to ask the server to load the model now
+		@param preload true to ask the server to load the model now; pass false for Ollama Cloud
 		~#
 		New(model : String, preload : Bool) {
 			Parent();
@@ -1148,6 +2051,7 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		method : Init(model : String, preload : Bool) ~ Nil {
 			@model := model;
 			@messages := Vector->New()<JsonElement>;
+			@pending_calls := Vector->New()<ToolCall>;
 
 			if(preload) {
 				query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -1183,6 +2087,10 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		@param role "system", "user", "assistant" or "tool"
 		@param content message text
 		@return self for chaining
+
+```
+chat->AddMessage("system", "Answer in French.");
+```
 		~#
 		method : public : AddMessage(role : String, content : String) ~ Chat {
 			message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -1194,14 +2102,67 @@ chat->Send("What are the major landmarks?")->PrintLine();
 
 		#~
 		Adds the result of a tool call to the history, as a "tool" message. Send it with SendReply(Nil, ...).
+		The message carries the id of the first unanswered call of that name, when the model gave one.
 		@param tool_name name of the function that was called
 		@param content the function's result
 		@return self for chaining
+
+```
+chat->AddToolResult("get_weather", "18C and sunny");
+```
 		~#
 		method : public : AddToolResult(tool_name : String, content : String) ~ Chat {
+			id : String;
+			found := -1;
+			each(i : @pending_calls) {
+				name := @pending_calls->Get(i)->GetName();
+				if(found < 0 & name <> Nil & tool_name <> Nil & name->Equals(tool_name)) {
+					found := i;
+				};
+			};
+
+			if(found > -1) {
+				id := @pending_calls->Get(found)->GetId();
+				@pending_calls->Remove(found);
+			};
+
+			return ToolMessage(tool_name, content, id);
+		}
+
+		#~
+		Adds the result of one tool call, matched to it by the call's id
+		@param call the call that was run
+		@param content the function's result
+		@return self for chaining
+
+```
+each(call in reply->GetToolCalls()) {
+  chat->AddToolResult(call, Run(call));
+};
+reply := chat->SendReply(Nil, Nil, tools);
+```
+		~#
+		method : public : AddToolResult(call : ToolCall, content : String) ~ Chat {
+			found := -1;
+			each(i : @pending_calls) {
+				if(found < 0 & @pending_calls->Get(i) = call) {
+					found := i;
+				};
+			};
+			if(found > -1) {
+				@pending_calls->Remove(found);
+			};
+
+			return ToolMessage(call->GetName(), content, call->GetId());
+		}
+
+		method : ToolMessage(tool_name : String, content : String, id : String) ~ Chat {
 			message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			message_json->Insert("role", "tool");
 			message_json->Insert("tool_name", tool_name);
+			if(id <> Nil) {
+				message_json->Insert("tool_call_id", id);
+			};
 			message_json->Insert("content", content);
 			@messages->AddBack(message_json);
 			return @self;
@@ -1231,10 +2192,14 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		@return request body
 		~#
 		method : public : BuildRequest(format : String, options : Options, tools : Vector<Tool>) ~ JsonElement {
+			return ChatBody(format, options, tools, false);
+		}
+
+		method : ChatBody(format : String, options : Options, tools : Vector<Tool>, streamed : Bool) ~ JsonElement {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			query_json->Insert("model", @model);
 			query_json->Insert("messages", GetMessages());
-			query_json->Insert("stream", false);
+			query_json->Insert("stream", streamed);
 
 			if(options <> Nil) {
 				options->ApplyTo(query_json, false);
@@ -1256,7 +2221,7 @@ chat->Send("What are the major landmarks?")->PrintLine();
 		}
 
 		#~
-		Records a reply in the history: an assistant message with its text and tool calls.
+		Records a reply in the history: an assistant message with its text, thinking and tool calls.
 		@param reply reply to record
 		~#
 		method : public : AddReply(reply : Reply) ~ Nil {
@@ -1264,11 +2229,18 @@ chat->Send("What are the major landmarks?")->PrintLine();
 			message_json->Insert("role", "assistant");
 			message_json->Insert("content", reply->GetText());
 
+			thinking := reply->GetThinking();
+			if(thinking <> Nil & thinking->Size() > 0) {
+				message_json->Insert("thinking", thinking);
+			};
+
+			@pending_calls := Vector->New()<ToolCall>;
 			tool_calls := reply->GetToolCalls();
 			if(tool_calls->Size() > 0) {
 				calls_json := JsonElement->New(JsonElement->JsonType->ARRAY);
 				each(tool_call in tool_calls) {
 					calls_json->Add(tool_call->ToJson());
+					@pending_calls->AddBack(tool_call);
 				};
 				message_json->Insert("tool_calls", calls_json);
 			};
@@ -1296,7 +2268,7 @@ reply := chat->SendReply("What is the weather in Paris?", Nil, tools);
 while(reply <> Nil & reply->HasToolCalls()) {
   each(call in reply->GetToolCalls()) {
     city := call->GetArgument("city");
-    chat->AddToolResult(call->GetName(), "18C and sunny in {$city}");
+    chat->AddToolResult(call, "18C and sunny in {$city}");
   };
   reply := chat->SendReply(Nil, Nil, tools);
 };
@@ -1332,19 +2304,12 @@ reply->GetText()->PrintLine();
 		@return the reply, or Nil with the last error set
 		~#
 		method : SendReply(message : String, images : File[], format : String, options : Options, tools : Vector<Tool>) ~ Reply {
+			EndPoint->SetLastError(Nil);
 			added := false;
 			if(message <> Nil) {
-				message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-				message_json->Insert("role", "user");
-				message_json->Insert("content", message);
-				if(images <> Nil) {
-					images_json := EncodeImages(images);
-					if(images_json = Nil) {
-						return Nil;
-					};
-					message_json->Insert("images", images_json);
+				if(<>AddUserMessage(message, images)) {
+					return Nil;
 				};
-				@messages->AddBack(message_json);
 				added := true;
 			};
 
@@ -1363,6 +2328,114 @@ reply->GetText()->PrintLine();
 
 			AddReply(reply);
 			return reply;
+		}
+
+		method : AddUserMessage(message : String, images : File[]) ~ Bool {
+			message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			message_json->Insert("role", "user");
+			message_json->Insert("content", message);
+			if(images <> Nil) {
+				images_json := EncodeImages(images);
+				if(images_json = Nil) {
+					return false;
+				};
+				message_json->Insert("images", images_json);
+			};
+			@messages->AddBack(message_json);
+			return true;
+		}
+
+		#~
+		Sends a message and streams the reply as it is generated
+		@param message user message
+		@return stream, or Nil with the last error set
+
+```
+stream := chat->Stream("Why is the sky blue?");
+while(stream <> Nil & stream->HasNext()) {
+  stream->Next()->Print();
+};
+```
+		~#
+		method : public : Stream(message : String) ~ ReplyStream {
+			images : File[];
+			return Stream(message, images, Nil, Nil);
+		}
+
+		#~
+		Sends a message and streams the reply. The exchange joins the history when the
+		stream is read to its end; a failed or abandoned one leaves no trace.
+		@param message user message, or Nil to send the history as it stands
+		@param options options and request settings, or Nil
+		@param tools tool definitions, or Nil
+		@return stream, or Nil with the last error set
+
+```
+stream := chat->Stream("What is the weather in Paris?", Nil, tools);
+reply := stream->GetReply();
+if(reply <> Nil & reply->HasToolCalls()) {
+  chat->AddToolResult(reply->GetToolCalls()->Get(0), "18C");
+  answer := chat->Stream(Nil, Nil, tools);
+};
+```
+		~#
+		method : public : Stream(message : String, options : Options, tools : Vector<Tool>) ~ ReplyStream {
+			images : File[];
+			return Stream(message, images, options, tools);
+		}
+
+		#~
+		Sends a message with images and streams the reply
+
+```
+images := [System.IO.Filesystem.File->New("diagram.png")];
+stream := chat->Stream("What does this show?", images, Nil, Nil);
+```
+		@param message user message, or Nil to send the history as it stands
+		@param images image files, or Nil
+		@param options options and request settings, or Nil
+		@param tools tool definitions, or Nil
+		@return stream, or Nil with the last error set
+		~#
+		method : public : Stream(message : String, images : File[], options : Options, tools : Vector<Tool>) ~ ReplyStream {
+			EndPoint->SetLastError(Nil);
+			added := false;
+			if(message <> Nil) {
+				if(<>AddUserMessage(message, images)) {
+					return Nil;
+				};
+				added := true;
+			};
+
+			format : String;
+			stream := OpenStream("/api/chat", ChatBody(format, options, tools, true));
+			if(stream = Nil) {
+				if(added) {
+					@messages->RemoveBack();
+				};
+				return Nil;
+			};
+
+			@stream_added := added;
+			return ReplyStream->New(stream, @self);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : FinishStream(reply : Reply) ~ Nil {
+			AddReply(reply);
+			@stream_added := false;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : AbortStream() ~ Nil {
+			if(@stream_added & @messages->Size() > 0) {
+				@messages->RemoveBack();
+			};
+			@stream_added := false;
 		}
 
 		#~
@@ -1564,21 +2637,76 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		@system : String;
 		@template : String;
 		@license : String;
+		@licenses : Vector<String>;
+		@renderer : String;
+		@parser : String;
+		@template_source : String;
+		@modified_at : String;
+		@requires : String;
+		@voices : Vector<String>;
 		@capabilities : Vector<String>;
+		@thinking_values : Vector<String>;
+		@thinking_levels : Vector<String>;
+		@thinking_default : String;
+		@thinks : Bool;
 		@model_info : JsonElement;
 
 		#~
-		Constructor; reads the modelfile, parameters, template, license, system prompt, capabilities and model info
+		Constructor; reads the modelfile, parameters, template, licenses, system prompt, capabilities, thinking controls and model info
 		@param model_json show-model JSON object
 		~#
 		New(model_json : JsonElement) {
 			@modelfile := Field->Text(model_json, "modelfile");
 			@parameters := Field->Text(model_json, "parameters");
 			@template := Field->Text(model_json, "template");
-			@license := Field->Text(model_json, "license");
 			@system := Field->Text(model_json, "system");
+			@renderer := Field->Text(model_json, "renderer");
+			@parser := Field->Text(model_json, "parser");
+			@template_source := Field->Text(model_json, "template_source");
+			@modified_at := Field->Text(model_json, "modified_at");
+			@requires := Field->Text(model_json, "requires");
+			@voices := Field->Strings(model_json->Get("voices"));
 			@capabilities := Field->Strings(model_json->Get("capabilities"));
 			@model_info := model_json->Get("model_info");
+
+			# 'licenses' replaced 'license', which older servers still send alone
+			@license := Field->Text(model_json, "license");
+			@licenses := Field->Strings(model_json->Get("licenses"));
+			if(@licenses->Size() = 0 & @license <> Nil) {
+				@licenses->AddBack(@license);
+			};
+			if(@license = Nil & @licenses->Size() > 0) {
+				@license := "";
+				each(i : @licenses) {
+					if(i > 0) {
+						@license->Append('\n');
+					};
+					@license->Append(@licenses->Get(i));
+				};
+			};
+
+			@thinking_values := Vector->New()<String>;
+			@thinking_levels := Vector->New()<String>;
+			thinking_json := Field->Object(model_json, "thinking");
+			if(thinking_json <> Nil) {
+				@thinking_default := Field->Text(thinking_json, "default");
+				values_json := Field->Array(thinking_json, "values");
+				if(values_json <> Nil) {
+					each(i : values_json) {
+						value_json := values_json->Get(i);
+						value := Field->Text(value_json);
+						if(value <> Nil) {
+							@thinking_values->AddBack(value);
+							if(value_json->GetType() = JsonElement->JsonType->STRING) {
+								@thinking_levels->AddBack(value);
+							};
+							if(value_json->GetType() <> JsonElement->JsonType->FALSE) {
+								@thinks := true;
+							};
+						};
+					};
+				};
+			};
 		}
 
 		#~
@@ -1644,11 +2772,19 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		}
 
 		#~
-		Get the license
+		Get the license text; several licenses are joined with newlines
 		@return license, or Nil
 		~#
 		method : public : GetLicense() ~ String {
 			return @license;
+		}
+
+		#~
+		Get the licenses, one per license layer of the model
+		@return licenses, empty if none
+		~#
+		method : public : GetLicenses() ~ Vector<String> {
+			return @licenses;
 		}
 
 		#~
@@ -1657,6 +2793,54 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		~#
 		method : public : GetSystem() ~ String {
 			return @system;
+		}
+
+		#~
+		Get the renderer in effect
+		@return renderer, or Nil
+		~#
+		method : public : GetRenderer() ~ String {
+			return @renderer;
+		}
+
+		#~
+		Get the parser in effect
+		@return parser, or Nil
+		~#
+		method : public : GetParser() ~ String {
+			return @parser;
+		}
+
+		#~
+		Get where the prompt template comes from (e.g. "renderer_parser", "go_template", "none")
+		@return template source, or Nil
+		~#
+		method : public : GetTemplateSource() ~ String {
+			return @template_source;
+		}
+
+		#~
+		Get when the model was last modified, as the server's timestamp text
+		@return timestamp, or Nil
+		~#
+		method : public : GetModifiedAt() ~ String {
+			return @modified_at;
+		}
+
+		#~
+		Get the oldest Ollama version the model needs
+		@return version, or Nil
+		~#
+		method : public : GetRequires() ~ String {
+			return @requires;
+		}
+
+		#~
+		Get the voices of a speech model
+		@return voices, empty for other models
+		~#
+		method : public : GetVoices() ~ Vector<String> {
+			return @voices;
 		}
 
 		#~
@@ -1682,6 +2866,45 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		}
 
 		#~
+		Get every setting 'think' accepts for this model: "true" and "false", and the names of its levels
+		@return settings, empty if the model has no thinking metadata
+		~#
+		method : public : GetThinkingValues() ~ Vector<String> {
+			return @thinking_values;
+		}
+
+		#~
+		Get the model's named thinking levels, for Options->SetThink(String)
+		@return level names, empty if the model has none
+
+```
+info := Model->Show("gpt-oss")->GetInfo();
+each(level in info->GetThinkingLevels()) {
+  level->PrintLine();
+};
+```
+		~#
+		method : public : GetThinkingLevels() ~ Vector<String> {
+			return @thinking_levels;
+		}
+
+		#~
+		Get the setting used when 'think' is not set
+		@return "true", "false" or a level name, or Nil if the model has no thinking metadata
+		~#
+		method : public : GetDefaultThinking() ~ String {
+			return @thinking_default;
+		}
+
+		#~
+		Checks whether the model can think
+		@return true if any of its thinking settings is other than false
+		~#
+		method : public : SupportsThinking() ~ Bool {
+			return @thinks;
+		}
+
+		#~
 		Get the architecture metadata (e.g. "general.architecture", "llama.context_length")
 		@return metadata object, or Nil
 		~#
@@ -1700,11 +2923,14 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		@expires_at_str : String;
 		@size : Int;
 		@size_vram : Int;
+		@context_length : Int;
 		@digest : String;
+		@remote_model : String;
+		@remote_host : String;
 		@capabilities : Vector<String>;
 
 		#~
-		Constructor; reads the name, model, modified and expiry times, size, size in VRAM and digest of a listing entry
+		Constructor; reads the name, model, modified and expiry times, size, size in VRAM, context length and digest of a listing entry
 		@param model_json listing entry JSON object
 		~#
 		New(model_json : JsonElement) {
@@ -1715,7 +2941,10 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 			@expires_at_str := Field->Text(model_json, "expires_at");
 			@size := Field->IntOf(model_json, "size");
 			@size_vram := Field->IntOf(model_json, "size_vram");
+			@context_length := Field->IntOf(model_json, "context_length");
 			@digest := Field->Text(model_json, "digest");
+			@remote_model := Field->Text(model_json, "remote_model");
+			@remote_host := Field->Text(model_json, "remote_host");
 		}
 
 		#~
@@ -1794,6 +3023,30 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		}
 
 		#~
+		Get the context length a running model was loaded with (Model->Running only)
+		@return tokens, 0 if not reported
+		~#
+		method : public : GetContextLength() ~ Int {
+			return @context_length;
+		}
+
+		#~
+		Get the upstream model of a remote (cloud) entry
+		@return remote model name, or Nil for a local model
+		~#
+		method : public : GetRemoteModel() ~ String {
+			return @remote_model;
+		}
+
+		#~
+		Get the upstream server of a remote (cloud) entry
+		@return remote host, or Nil for a local model
+		~#
+		method : public : GetRemoteHost() ~ String {
+			return @remote_host;
+		}
+
+		#~
 		Get the model digest
 		@return model digest
 		~#
@@ -1811,7 +3064,576 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 	}
 
 	#~
-	Ollama model operations: listing, details, pull, copy, delete, create and embeddings
+	What to build a model from, for Model->Create and Model->CreateStream (/api/create):
+	a base model or uploaded GGUF files, and what to change.
+
+```
+spec := ModelSpec->New()->SetFrom("llama3")->SetSystem("You are Mario.");
+spec->SetParameter("temperature", 0.7)->AddMessage("user", "Who are you?");
+spec->AddMessage("assistant", "It's-a me, Mario!");
+Model->Create("mario", spec)->PrintLine();
+```
+	~#
+	class ModelSpec {
+		@fields : JsonElement;
+		@parameters : JsonElement;
+		@messages : JsonElement;
+		@files : JsonElement;
+		@draft_files : JsonElement;
+		@licenses : JsonElement;
+		@capabilities : JsonElement;
+
+		#~
+		Constructor; starts empty
+		~#
+		New() {
+			@fields := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@parameters := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@messages := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@files := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@draft_files := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@licenses := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@capabilities := JsonElement->New(JsonElement->JsonType->ARRAY);
+		}
+
+		#~
+		Sets the existing model to start from
+		@param base model name
+		@return self for chaining
+		~#
+		method : public : SetFrom(base : String) ~ ModelSpec {
+			@fields->Insert("from", base);
+			return @self;
+		}
+
+		#~
+		Sets the system prompt
+		@param system system prompt
+		@return self for chaining
+		~#
+		method : public : SetSystem(system : String) ~ ModelSpec {
+			@fields->Insert("system", system);
+			return @self;
+		}
+
+		#~
+		Sets the prompt template
+		@param template prompt template
+		@return self for chaining
+		~#
+		method : public : SetTemplate(template : String) ~ ModelSpec {
+			@fields->Insert("template", template);
+			return @self;
+		}
+
+		#~
+		Sets the renderer
+		@param renderer renderer name
+		@return self for chaining
+		~#
+		method : public : SetRenderer(renderer : String) ~ ModelSpec {
+			@fields->Insert("renderer", renderer);
+			return @self;
+		}
+
+		#~
+		Sets the parser
+		@param parser parser name
+		@return self for chaining
+		~#
+		method : public : SetParser(parser : String) ~ ModelSpec {
+			@fields->Insert("parser", parser);
+			return @self;
+		}
+
+		#~
+		Sets the oldest Ollama version the model needs
+		@param version version, e.g. "0.40.0"
+		@return self for chaining
+		~#
+		method : public : SetRequires(version : String) ~ ModelSpec {
+			@fields->Insert("requires", version);
+			return @self;
+		}
+
+		#~
+		Sets the quantization to apply, e.g. to an imported model
+		@param quantize quantization type, e.g. "q4_K_M"
+		@return self for chaining
+		~#
+		method : public : SetQuantize(quantize : String) ~ ModelSpec {
+			@fields->Insert("quantize", quantize);
+			return @self;
+		}
+
+		#~
+		Sets the quantization of the draft model
+		@param quantize quantization type
+		@return self for chaining
+		~#
+		method : public : SetDraftQuantize(quantize : String) ~ ModelSpec {
+			@fields->Insert("draft_quantize", quantize);
+			return @self;
+		}
+
+		#~
+		Adds a license
+		@param license license text
+		@return self for chaining
+		~#
+		method : public : AddLicense(license : String) ~ ModelSpec {
+			@licenses->Add(license);
+			return @self;
+		}
+
+		#~
+		Adds a capability; those the base model has are kept
+		@param capability capability name
+		@return self for chaining
+		~#
+		method : public : AddCapability(capability : String) ~ ModelSpec {
+			@capabilities->Add(capability);
+			return @self;
+		}
+
+		#~
+		Sets a model parameter (see the Modelfile parameter list)
+		@param name parameter name
+		@param value value
+		@return self for chaining
+		~#
+		method : public : SetParameter(name : String, value : Int) ~ ModelSpec {
+			@parameters->Insert(name, value);
+			return @self;
+		}
+
+		#~
+		Sets a model parameter
+		@param name parameter name
+		@param value value
+		@return self for chaining
+		~#
+		method : public : SetParameter(name : String, value : Float) ~ ModelSpec {
+			@parameters->Insert(name, value);
+			return @self;
+		}
+
+		#~
+		Sets a model parameter
+		@param name parameter name
+		@param value value
+		@return self for chaining
+		~#
+		method : public : SetParameter(name : String, value : Bool) ~ ModelSpec {
+			@parameters->Insert(name, value);
+			return @self;
+		}
+
+		#~
+		Sets a model parameter
+		@param name parameter name
+		@param value value
+		@return self for chaining
+		~#
+		method : public : SetParameter(name : String, value : String) ~ ModelSpec {
+			@parameters->Insert(name, value);
+			return @self;
+		}
+
+		#~
+		Sets a list parameter, such as the stop sequences
+		@param name parameter name
+		@param values values
+		@return self for chaining
+
+```
+spec->SetParameter("stop", ["<|im_end|>", "</s>"]);
+```
+		~#
+		method : public : SetParameter(name : String, values : String[]) ~ ModelSpec {
+			values_json := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(value in values) {
+				values_json->Add(value);
+			};
+			@parameters->Insert(name, values_json);
+			return @self;
+		}
+
+		#~
+		Adds a message to the model's built-in history
+		@param role "system", "user" or "assistant"
+		@param content message text
+		@return self for chaining
+		~#
+		method : public : AddMessage(role : String, content : String) ~ ModelSpec {
+			message_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			message_json->Insert("role", role);
+			message_json->Insert("content", content);
+			@messages->Add(message_json);
+			return @self;
+		}
+
+		#~
+		Adds a model file already uploaded with Model->PushBlob
+		@param name file name, e.g. "model.gguf"
+		@param digest the blob's digest, "sha256:..."
+		@return self for chaining
+
+```
+digest := Model->PushBlob("model.gguf");
+if(digest <> Nil) {
+  Model->Create("imported", ModelSpec->New()->AddFile("model.gguf", digest));
+};
+```
+		~#
+		method : public : AddFile(name : String, digest : String) ~ ModelSpec {
+			@files->Insert(name, digest);
+			return @self;
+		}
+
+		#~
+		Adds a file of the draft model, already uploaded with Model->PushBlob
+		@param name file name
+		@param digest the blob's digest
+		@return self for chaining
+		~#
+		method : public : AddDraftFile(name : String, digest : String) ~ ModelSpec {
+			@draft_files->Insert(name, digest);
+			return @self;
+		}
+
+		#~
+		Builds the /api/create request body
+		@param name name of the model to create
+		@param streamed true to ask for progress events
+		@return request body
+		~#
+		method : public : BuildRequest(name : String, streamed : Bool) ~ JsonElement {
+			request := JsonElement->New(JsonElement->JsonType->OBJECT);
+			request->Insert("model", name);
+
+			names := @fields->GetNames();
+			each(field in names) {
+				request->Insert(field, @fields->Get(field));
+			};
+
+			if(@parameters->Size() > 0) {
+				request->Insert("parameters", @parameters);
+			};
+			if(@messages->Size() > 0) {
+				request->Insert("messages", @messages);
+			};
+			if(@files->Size() > 0) {
+				request->Insert("files", @files);
+			};
+			if(@draft_files->Size() > 0) {
+				request->Insert("draft_files", @draft_files);
+			};
+			if(@licenses->Size() > 0) {
+				request->Insert("license", @licenses);
+			};
+			if(@capabilities->Size() > 0) {
+				request->Insert("capabilities", @capabilities);
+			};
+			request->Insert("stream", streamed);
+
+			return request;
+		}
+	}
+
+	#~
+	One progress event of a pull, push or create
+	~#
+	class Progress {
+		@status : String;
+		@digest : String;
+		@total : Int;
+		@completed : Int;
+
+		#~
+		Constructor; reads a status event
+		@param json event JSON object
+		~#
+		New(json : JsonElement) {
+			@status := Field->Text(json, "status");
+			@digest := Field->Text(json, "digest");
+			@total := Field->IntOf(json, "total");
+			@completed := Field->IntOf(json, "completed");
+		}
+
+		#~
+		Get the step being run
+		@return status text
+		~#
+		method : public : GetStatus() ~ String {
+			return @status;
+		}
+
+		#~
+		Get the layer being transferred
+		@return digest, or Nil
+		~#
+		method : public : GetDigest() ~ String {
+			return @digest;
+		}
+
+		#~
+		Get the size of the layer
+		@return bytes, 0 if not reported
+		~#
+		method : public : GetTotal() ~ Int {
+			return @total;
+		}
+
+		#~
+		Get how much of the layer is done
+		@return bytes, 0 if not reported
+		~#
+		method : public : GetCompleted() ~ Int {
+			return @completed;
+		}
+
+		#~
+		Get the layer's progress
+		@return 0.0 to 100.0, 0.0 when the size is not known
+		~#
+		method : public : GetPercent() ~ Float {
+			if(@total <= 0) {
+				return 0.0;
+			};
+			return @completed->As(Float) * 100.0 / @total->As(Float);
+		}
+	}
+
+	#~
+	The progress of a pull, push or create, read as the server reports it
+
+```
+progress := Model->PullStream("llama3");
+while(progress <> Nil & progress->HasNext()) {
+  step := progress->Next();
+  status := step->GetStatus(); percent := step->GetPercent();
+  "{$status} {$percent}%"->PrintLine();
+};
+if(progress <> Nil & <>progress->IsSuccess()) {
+  EndPoint->GetLastError()->PrintLine();
+};
+```
+	~#
+	class ProgressStream {
+		@stream : Web.HTTP.HttpStream;
+		@next : Progress;
+		@finished : Bool;
+		@success : Bool;
+
+		#~
+		@hidden
+		~#
+		New(stream : Web.HTTP.HttpStream) {
+			@stream := stream;
+		}
+
+		#~
+		Waits for the next event
+		@return true when Next() has one; false at the end or on an error (see IsSuccess)
+		~#
+		method : public : HasNext() ~ Bool {
+			if(@finished) {
+				return false;
+			};
+
+			line := @stream->ReadLine();
+			while(line <> Nil & line->Trim()->Size() = 0) {
+				line := @stream->ReadLine();
+			};
+
+			if(line = Nil) {
+				End();
+				return false;
+			};
+
+			json := EndPoint->ParseResponse(line);
+			if(json = Nil) {
+				Close();
+				return false;
+			};
+
+			status := Field->Text(json, "status");
+			if(status = Nil | json->Has("error")) {
+				EndPoint->ReportError(json);
+				Close();
+				return false;
+			};
+
+			@success := status->Equals("success");
+			@next := Progress->New(json);
+			return true;
+		}
+
+		#~
+		Get the event HasNext() found
+		@return progress event
+		~#
+		method : public : Next() ~ Progress {
+			return @next;
+		}
+
+		#~
+		Reads any remaining events and reports how the operation ended
+		@return true if the server reported success, otherwise false with the last error set
+		~#
+		method : public : IsSuccess() ~ Bool {
+			more := HasNext();
+			while(more) {
+				more := HasNext();
+			};
+			return @success;
+		}
+
+		#~
+		Closes the connection; the server may then abandon the operation
+		~#
+		method : public : Close() ~ Nil {
+			@finished := true;
+			@stream->Close();
+		}
+
+		# the body ended: an error unless the last event was "success"
+		method : End() ~ Nil {
+			if(<>@success) {
+				reason := @stream->GetError();
+				if(reason <> Nil) {
+					EndPoint->SetLastError(reason);
+				}
+				else if(@next <> Nil) {
+					status := @next->GetStatus();
+					EndPoint->SetLastError("status: {$status}");
+				}
+				else {
+					EndPoint->SetLastError("empty response");
+				};
+			};
+			Close();
+		}
+	}
+
+	#~
+	One input of a multimodal embedding: text, an image, audio, or several of these, embedded
+	together. Needs a server and a model that accept multimodal embeddings.
+
+```
+photo := System.IO.Filesystem.File->New("cat.png");
+inputs := Vector->New()<EmbedInput>;
+inputs->AddBack(EmbedInput->New("a cat on a windowsill")->SetImage(photo));
+inputs->AddBack(EmbedInput->New("a plain text query"));
+embeddings := Model->Embed("embeddinggemma2", inputs);
+```
+	~#
+	class EmbedInput {
+		@text : String;
+		@image : String;
+		@audio : String;
+		@error : String;
+
+		#~
+		Constructor for an input without text
+		~#
+		New() {
+		}
+
+		#~
+		Constructor
+		@param text text to embed
+		~#
+		New(text : String) {
+			@text := text;
+		}
+
+		#~
+		Sets the input's image
+		@param data image file contents
+		@return self for chaining
+		~#
+		method : public : SetImage(data : Byte[]) ~ EmbedInput {
+			@image := Encode(data);
+			return @self;
+		}
+
+		#~
+		Sets the input's image from a file; an unreadable file fails the request
+		@param file image file
+		@return self for chaining
+		~#
+		method : public : SetImage(file : File) ~ EmbedInput {
+			@image := Encode(Read(file));
+			return @self;
+		}
+
+		#~
+		Sets the input's audio
+		@param data audio file contents
+		@return self for chaining
+		~#
+		method : public : SetAudio(data : Byte[]) ~ EmbedInput {
+			@audio := Encode(data);
+			return @self;
+		}
+
+		#~
+		Sets the input's audio from a file; an unreadable file fails the request
+		@param file audio file
+		@return self for chaining
+		~#
+		method : public : SetAudio(file : File) ~ EmbedInput {
+			@audio := Encode(Read(file));
+			return @self;
+		}
+
+		#~
+		Gets why a part of the input could not be read
+		@return reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Converts the input to the object the request carries
+		@return JSON element
+		~#
+		method : public : ToJson() ~ JsonElement {
+			json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@text <> Nil) {
+				json->Insert("text", @text);
+			};
+			if(@image <> Nil) {
+				json->Insert("image", @image);
+			};
+			if(@audio <> Nil) {
+				json->Insert("audio", @audio);
+			};
+			return json;
+		}
+
+		method : Read(file : File) ~ Byte[] {
+			if(file = Nil | <>file->Exists()) {
+				@error := "embedding input file not found";
+				return Nil;
+			};
+			return System.IO.Filesystem.FileReader->ReadBinaryFile(file->GetFullName());
+		}
+
+		method : Encode(data : Byte[]) ~ String {
+			if(data = Nil) {
+				@error := @error ?? "unable to read an embedding input";
+				return Nil;
+			};
+			return Cipher.Encrypt->Base64(data);
+		}
+	}
+
+	#~
+	Ollama model operations: listing, details, pull, push, copy, delete, create, blobs and embeddings
 
 ```
 models := Model->List();
@@ -1949,7 +3771,7 @@ if(models <> Nil) {
 		#~
 		Parses a /api/show response body. It is a show record if it is an object with at least one of the
 		fields the endpoint documents: modelfile, parameters, template, details, model_info, capabilities,
-		license or system.
+		license, licenses, thinking or system.
 		@param body response text
 		@return model, or Nil with the last error set for an error body or one that is not a show record
 		~#
@@ -1965,7 +3787,7 @@ if(models <> Nil) {
 			};
 
 			# any other object used to be taken for a model with nothing in it
-			fields := ["modelfile", "parameters", "template", "details", "model_info", "capabilities", "license", "system"];
+			fields := ["modelfile", "parameters", "template", "details", "model_info", "capabilities", "license", "licenses", "thinking", "system"];
 			found := false;
 			each(i : fields) {
 				if(json->Has(fields[i])) {
@@ -2024,7 +3846,7 @@ if(models <> Nil) {
 		}
 
 		#~
-		List the models available locally
+		List the models available locally, or those of Ollama Cloud when the host is https://ollama.com
 		@return list of models, or Nil with the last error set
 
 ```
@@ -2080,7 +3902,7 @@ if(running <> Nil) {
 		}
 
 		#~
-		Download a model from the ollama library. Waits for the download to finish; no progress is reported.
+		Download a model from the ollama library. Waits for the download to finish; use PullStream to watch it.
 		@param name name of the model to pull
 		@return true if successful, false otherwise (see EndPoint->GetLastError)
 
@@ -2091,15 +3913,75 @@ if(Model->Pull("llama3")) {
 ```
 		~#
 		function : Pull(name : String) ~ Bool {
+			progress := PullStream(name);
+			return progress <> Nil & progress->IsSuccess();
+		}
+
+		#~
+		Downloads a model, reporting progress
+		@param name name of the model to pull
+		@return progress events, or Nil with the last error set (see ProgressStream)
+		~#
+		function : PullStream(name : String) ~ ProgressStream {
+			return Transfer("/api/pull", name, false);
+		}
+
+		#~
+		Downloads a model from a registry without a trusted TLS connection, reporting progress
+
+```
+progress := Model->PullStream("myregistry:5000/team/model", true);
+```
+		@param name name of the model to pull
+		@param insecure true to allow an insecure registry
+		@return progress events, or Nil with the last error set
+		~#
+		function : PullStream(name : String, insecure : Bool) ~ ProgressStream {
+			return Transfer("/api/pull", name, insecure);
+		}
+
+		#~
+		Publishes a model to its registry. The server must be signed in, and the name carry your namespace.
+		@param name model name, e.g. "myuser/mymodel:latest"
+		@return true if successful, false otherwise (see EndPoint->GetLastError)
+
+```
+Model->Copy("mymodel", "myuser/mymodel");
+Model->Push("myuser/mymodel")->PrintLine();
+```
+		~#
+		function : Push(name : String) ~ Bool {
+			progress := PushStream(name, false);
+			return progress <> Nil & progress->IsSuccess();
+		}
+
+		#~
+		Publishes a model, reporting progress
+
+```
+progress := Model->PushStream("myuser/mymodel", false);
+```
+		@param name model name
+		@param insecure true to allow an insecure registry
+		@return progress events, or Nil with the last error set
+		~#
+		function : PushStream(name : String, insecure : Bool) ~ ProgressStream {
+			return Transfer("/api/push", name, insecure);
+		}
+
+		function : private : Transfer(path : String, name : String, insecure : Bool) ~ ProgressStream {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			query_json->Insert("model", name);
-			query_json->Insert("stream", false);
-
-			body := Post("/api/pull", query_json);
-			if(body = Nil) {
-				return false;
+			if(insecure) {
+				query_json->Insert("insecure", true);
 			};
-			return ParseStatusResponse(body);
+			query_json->Insert("stream", true);
+
+			stream := OpenStream(path, query_json);
+			if(stream = Nil) {
+				return Nil;
+			};
+			return ProgressStream->New(stream);
 		}
 
 		#~
@@ -2116,8 +3998,25 @@ if(model <> Nil) {
 ```
 		~#
 		function : Show(name : String) ~ Model {
+			return Show(name, false);
+		}
+
+		#~
+		Show information about a model, with the large fields (the tokenizer) if asked
+
+```
+model := Model->Show("llama3", true);
+```
+		@param name name of the model to show
+		@param verbose true to include the large fields
+		@return model, or Nil with the last error set
+		~#
+		function : Show(name : String, verbose : Bool) ~ Model {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			query_json->Insert("model", name);
+			if(verbose) {
+				query_json->Insert("verbose", true);
+			};
 
 			body := Post("/api/show", query_json);
 			if(body = Nil) {
@@ -2141,10 +4040,8 @@ if(Model->Delete("llama3")) {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			query_json->Insert("model", name);
 
-			SetLastError(Nil);
 			host := EndPoint->GetHost();
-			url := Url->New("{$host}/api/delete");
-			response := Web.HTTP.HttpClient->QuickDelete(url, query_json->ToString()->ToByteArray(), "application/json");
+			response := Exchange("DELETE", "{$host}/api/delete", query_json->ToString()->ToByteArray(), "application/json");
 			return Succeeded(response);
 		}
 
@@ -2165,11 +4062,95 @@ if(Model->Copy("llama3", "llama3-backup")) {
 			query_json->Insert("source", src);
 			query_json->Insert("destination", dest);
 
-			SetLastError(Nil);
 			host := EndPoint->GetHost();
-			url := Url->New("{$host}/api/copy");
-			response := Web.HTTP.HttpClient->QuickPost(url, query_json->ToString()->ToByteArray(), "application/json");
+			response := Exchange("POST", "{$host}/api/copy", query_json->ToString()->ToByteArray(), "application/json");
 			return Succeeded(response);
+		}
+
+		#~
+		Checks whether the server holds a blob
+		@param digest blob digest, "sha256:..."
+		@return true if it does; false with a Nil last error if not, or with the reason if the check failed
+
+```
+Model->BlobExists("sha256:29fdb92e57cf0827ded04ae6461b5931d01fa595843f55d36f5b275a52087dd2")->PrintLine();
+```
+		~#
+		function : BlobExists(digest : String) ~ Bool {
+			host := EndPoint->GetHost();
+			response := Exchange("HEAD", "{$host}/api/blobs/{$digest}", Nil, Nil);
+			if(response = Nil) {
+				return false;
+			};
+
+			code := response->GetCode();
+			if(code = 200) {
+				return true;
+			};
+			if(code <> 404) {
+				SetLastError("request failed (HTTP {$code})");
+			};
+			return false;
+		}
+
+		#~
+		Uploads a file (e.g. a GGUF model) to the server, unless it already holds it, for
+		ModelSpec->AddFile. The file is read a block at a time, so it may be any size.
+		@param path file to upload
+		@return the blob's digest, "sha256:...", or Nil with the last error set
+
+```
+digest := Model->PushBlob("model.gguf");
+```
+		~#
+		function : PushBlob(path : String) ~ String {
+			SetLastError(Nil);
+			hash := Cipher.Hash->SHA256File(path);
+			if(hash = Nil) {
+				SetLastError("unable to read file: {$path}");
+				return Nil;
+			};
+
+			hex := hash->ToHexString();
+			digest := "sha256:{$hex}";
+			if(BlobExists(digest)) {
+				return digest;
+			};
+			if(GetLastError() <> Nil) {
+				return Nil;
+			};
+
+			host := EndPoint->GetHost();
+			target := "{$host}/api/blobs/{$digest}";
+			url := Url->New(target);
+			refused := Bool->New[1];
+			authorization := Authorization(url, refused);
+			if(refused[0]) {
+				return Nil;
+			};
+
+			stream := HttpStream->New("POST", url);
+			if(authorization <> Nil) {
+				stream->AddHeader("Authorization", authorization);
+			};
+			stream->SetCertificate(GetCertificate());
+			stream->SetReadTimeout(GetTimeout());
+			if(<>stream->SendFile(path, "application/octet-stream")) {
+				error := stream->GetError();
+				SetLastError("no response from {$target}: {$error}");
+				stream->Close();
+				return Nil;
+			};
+
+			code := stream->GetStatusCode();
+			if(code <> 200 & code <> 201) {
+				Failure(code, stream->ReadBody());
+				stream->Close();
+				return Nil;
+			};
+			stream->Close();
+
+			return digest;
 		}
 
 		#~
@@ -2182,20 +4163,54 @@ if(Model->Copy("llama3", "llama3-backup")) {
 		@return request body
 		~#
 		function : BuildEmbedRequest(model : String, inputs : String[], truncate : Bool, dimensions : Int, options : Options) ~ JsonElement {
-			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-			query_json->Insert("model", model);
-
+			input_json : JsonElement;
 			if(inputs->Size() = 1) {
-				query_json->Insert("input", inputs[0]);
+				input_json := JsonElement->New(inputs[0]);
 			}
 			else {
-				inputs_json := JsonElement->New(JsonElement->JsonType->ARRAY);
+				input_json := JsonElement->New(JsonElement->JsonType->ARRAY);
 				each(input in inputs) {
-					inputs_json->Add(input);
+					input_json->Add(input);
 				};
-				query_json->Insert("input", inputs_json);
 			};
 
+			return EmbedBody(model, input_json, truncate, dimensions, options);
+		}
+
+		#~
+		Builds the /api/embed request body for multimodal inputs
+
+```
+inputs := Vector->New()<EmbedInput>;
+inputs->AddBack(EmbedInput->New("a cat"));
+Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->PrintLine();
+```
+		@param model embedding model name
+		@param inputs inputs to embed
+		@param truncate true to truncate inputs that exceed the context
+		@param dimensions embedding size, or 0 for the model's own
+		@param options options and request settings, or Nil
+		@return request body
+		~#
+		function : BuildEmbedRequest(model : String, inputs : Vector<EmbedInput>, truncate : Bool, dimensions : Int, options : Options) ~ JsonElement {
+			input_json : JsonElement;
+			if(inputs->Size() = 1) {
+				input_json := inputs->Get(0)->ToJson();
+			}
+			else {
+				input_json := JsonElement->New(JsonElement->JsonType->ARRAY);
+				each(input in inputs) {
+					input_json->Add(input->ToJson());
+				};
+			};
+
+			return EmbedBody(model, input_json, truncate, dimensions, options);
+		}
+
+		function : private : EmbedBody(model : String, input_json : JsonElement, truncate : Bool, dimensions : Int, options : Options) ~ JsonElement {
+			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			query_json->Insert("model", model);
+			query_json->Insert("input", input_json);
 			query_json->Insert("truncate", truncate);
 			if(dimensions > 0) {
 				query_json->Insert("dimensions", dimensions);
@@ -2231,7 +4246,13 @@ if(Model->Copy("llama3", "llama3-backup")) {
 				return Nil;
 			};
 
-			cols := rows_json->Get(0)->Size();
+			first_json := rows_json->Get(0);
+			if(first_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				SetLastError("embeddings differ in size");
+				return Nil;
+			};
+
+			cols := first_json->Size();
 			embeddings := Float->New[rows, cols];
 			for(i := 0; i < rows; i += 1;) {
 				row_json := rows_json->Get(i);
@@ -2320,7 +4341,58 @@ if(embeddings <> Nil) {
 		}
 
 		#~
-		Generate embeddings from a model with the older /api/embeddings endpoint (superseded by Embed)
+		Embeds multimodal inputs (text, images, audio) in one request
+
+```
+inputs := Vector->New()<EmbedInput>;
+inputs->AddBack(EmbedInput->New()->SetImage(System.IO.Filesystem.File->New("cat.png")));
+embeddings := Model->Embed("embeddinggemma2", inputs);
+```
+		@param model multimodal embedding model name
+		@param inputs inputs to embed
+		@return one row per input, or Nil with the last error set
+		~#
+		function : Embed(model : String, inputs : Vector<EmbedInput>) ~ Float[,] {
+			return Embed(model, inputs, true, 0, Nil);
+		}
+
+		#~
+		Embeds multimodal inputs in one request
+
+```
+embeddings := Model->Embed("embeddinggemma2", inputs, false, 256, Nil);
+```
+		@param model multimodal embedding model name
+		@param inputs inputs to embed
+		@param truncate true to truncate inputs that exceed the context
+		@param dimensions embedding size, or 0 for the model's own
+		@param options options and request settings, or Nil
+		@return one row per input, or Nil with the last error set
+		~#
+		function : Embed(model : String, inputs : Vector<EmbedInput>, truncate : Bool, dimensions : Int, options : Options) ~ Float[,] {
+			SetLastError(Nil);
+			if(inputs = Nil | inputs->Size() = 0) {
+				SetLastError("no inputs to embed");
+				return Nil;
+			};
+
+			each(input in inputs) {
+				if(input->GetError() <> Nil) {
+					SetLastError(input->GetError());
+					return Nil;
+				};
+			};
+
+			body := Post("/api/embed", BuildEmbedRequest(model, inputs, truncate, dimensions, options));
+			if(body = Nil) {
+				return Nil;
+			};
+			return ParseEmbedResponse(body);
+		}
+
+		#~
+		Generate embeddings from a model with the older /api/embeddings endpoint. It is superseded:
+		use Embed, whose vectors are L2 normalized, so do not mix the two in one index.
 		@param model name of model to generate embeddings from
 		@param prompt text to generate embeddings for
 		@return embedding vector as Float array, or Nil with the last error set
@@ -2374,40 +4446,1513 @@ if(Model->Create("my-assistant", "llama3", "You are a helpful assistant.")) {
 ```
 		~#
 		function : Create(name : String, base : String, system : String) ~ Bool {
-			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-			query_json->Insert("model", name);
-			query_json->Insert("from", base);
+			spec := ModelSpec->New()->SetFrom(base);
 			if(system <> Nil) {
-				query_json->Insert("system", system);
+				spec->SetSystem(system);
 			};
-			query_json->Insert("stream", false);
 
-			body := Post("/api/create", query_json);
-			if(body = Nil) {
-				return false;
-			};
-			return ParseStatusResponse(body);
+			return Create(name, spec);
 		}
 
 		#~
-		Create a model from a Modelfile description. Only servers older than Ollama 0.5.5
-		accept a Modelfile; newer ones reject the request (see EndPoint->GetLastError), so
-		use Create(name, from, system) with them.
+		Create a model. Waits for it to finish; use CreateStream to watch.
+		@param name name of the model to create
+		@param spec what to build it from
+		@return true if successful, false otherwise (see EndPoint->GetLastError)
+
+```
+spec := ModelSpec->New()->SetFrom("llama3")->SetParameter("num_ctx", 8192);
+Model->Create("llama3-long", spec)->PrintLine();
+```
+		~#
+		function : Create(name : String, spec : ModelSpec) ~ Bool {
+			progress := CreateStream(name, spec);
+			return progress <> Nil & progress->IsSuccess();
+		}
+
+		#~
+		Create a model, reporting progress
+
+```
+progress := Model->CreateStream("mario", ModelSpec->New()->SetFrom("llama3"));
+```
+		@param name name of the model to create
+		@param spec what to build it from
+		@return progress events, or Nil with the last error set
+		~#
+		function : CreateStream(name : String, spec : ModelSpec) ~ ProgressStream {
+			stream := OpenStream("/api/create", spec->BuildRequest(name, true));
+			if(stream = Nil) {
+				return Nil;
+			};
+			return ProgressStream->New(stream);
+		}
+
+		#~
+		Create a model from a Modelfile description. The server no longer takes a Modelfile,
+		so it is read here (see ParseModelfile) and sent as the request's fields.
 		@param name name of the model to create
 		@param modelfile contents of the Modelfile
-		@return true if successful, false otherwise
+		@return true if successful, false otherwise (see EndPoint->GetLastError)
+
+```
+Model->Create("mario", "FROM llama3\nSYSTEM You are Mario.")->PrintLine();
+```
 		~#
 		function : Create(name : String, modelfile  : String) ~ Bool {
-			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-			query_json->Insert("name", name);
-			query_json->Insert("modelfile", modelfile);
-			query_json->Insert("stream", false);
-
-			body := Post("/api/create", query_json);
-			if(body = Nil) {
+			spec := ParseModelfile(modelfile);
+			if(spec = Nil) {
 				return false;
 			};
-			return ParseStatusResponse(body);
+			return Create(name, spec);
+		}
+
+		#~
+		Reads a Modelfile: FROM a model name, PARAMETER, TEMPLATE, SYSTEM, MESSAGE, LICENSE,
+		RENDERER, PARSER and REQUIRES. FROM a local file and ADAPTER need the file uploaded
+		first (PushBlob and ModelSpec->AddFile), so they are refused.
+		@param modelfile contents of the Modelfile
+		@return the model specification, or Nil with the last error set
+
+```
+spec := Model->ParseModelfile("FROM llama3\nPARAMETER temperature 1\nSYSTEM \"\"\"You are Mario.\"\"\"");
+```
+		~#
+		function : ParseModelfile(modelfile : String) ~ ModelSpec {
+			SetLastError(Nil);
+			if(modelfile = Nil) {
+				SetLastError("no Modelfile");
+				return Nil;
+			};
+
+			spec := ModelSpec->New();
+			stops := Vector->New()<String>;
+			has_from := false;
+
+			instruction := "";
+			argument := "";
+			block := "";
+			in_block := false;
+
+			lines := Lines(modelfile);
+			each(i : lines) {
+				line := lines->Get(i);
+				value : String;
+				ready := false;
+
+				if(in_block) {
+					end := line->Find("\"\"\"");
+					if(end > -1) {
+						block->Append(line->SubString(end));
+						value := block;
+						in_block := false;
+						ready := true;
+					}
+					else {
+						block->Append(line);
+						block->Append('\n');
+					};
+				}
+				else {
+					text := line->Trim();
+					if(text->Size() > 0 & text->Get(0) <> '#') {
+						parts := SplitWord(text);
+						instruction := parts[0]->ToUpper();
+						value := parts[1];
+						argument := "";
+						if(instruction->Equals("PARAMETER") | instruction->Equals("MESSAGE")) {
+							parts := SplitWord(value);
+							argument := parts[0];
+							value := parts[1];
+						};
+
+						if(value->StartsWith("\"\"\"")) {
+							value := value->SubString(3, value->Size() - 3);
+							end := value->Find("\"\"\"");
+							if(end > -1) {
+								value := value->SubString(end);
+								ready := true;
+							}
+							else {
+								block := "";
+								if(value->Size() > 0) {
+									block->Append(value);
+									block->Append('\n');
+								};
+								in_block := true;
+							};
+						}
+						else {
+							if(value->Size() > 1 & value->Get(0) = '"' & value->Get(value->Size() - 1) = '"') {
+								value := value->SubString(1, value->Size() - 2);
+							};
+							ready := true;
+						};
+					};
+				};
+
+				if(ready) {
+					if(instruction->Equals("FROM")) {
+						if(value->StartsWith(".") | value->StartsWith("/") | value->StartsWith("~") | value->Find('\\') > -1 | value->EndsWith(".gguf")) {
+							SetLastError("FROM a local file: upload it with PushBlob and use ModelSpec->AddFile");
+							return Nil;
+						};
+						spec->SetFrom(value);
+						has_from := true;
+					}
+					else if(instruction->Equals("SYSTEM")) {
+						spec->SetSystem(value);
+					}
+					else if(instruction->Equals("TEMPLATE")) {
+						spec->SetTemplate(value);
+					}
+					else if(instruction->Equals("LICENSE")) {
+						spec->AddLicense(value);
+					}
+					else if(instruction->Equals("RENDERER")) {
+						spec->SetRenderer(value);
+					}
+					else if(instruction->Equals("PARSER")) {
+						spec->SetParser(value);
+					}
+					else if(instruction->Equals("REQUIRES")) {
+						spec->SetRequires(value);
+					}
+					else if(instruction->Equals("MESSAGE")) {
+						spec->AddMessage(argument, value);
+					}
+					else if(instruction->Equals("PARAMETER")) {
+						# 'stop' may be given several times
+						if(argument->Equals("stop")) {
+							stops->AddBack(value);
+						}
+						else {
+							AddParameter(spec, argument, value);
+						};
+					}
+					else {
+						SetLastError("unsupported Modelfile instruction: {$instruction}");
+						return Nil;
+					};
+				};
+			};
+
+			if(in_block) {
+				SetLastError("unterminated \"\"\" in the Modelfile");
+				return Nil;
+			};
+
+			if(<>has_from) {
+				SetLastError("the Modelfile has no FROM");
+				return Nil;
+			};
+
+			if(stops->Size() > 0) {
+				values := String->New[stops->Size()];
+				each(i : stops) {
+					values[i] := stops->Get(i);
+				};
+				spec->SetParameter("stop", values);
+			};
+
+			return spec;
+		}
+
+		function : private : Lines(text : String) ~ Vector<String> {
+			lines := Vector->New()<String>;
+			line := "";
+			each(i : text) {
+				c := text->Get(i);
+				if(c = '\n') {
+					lines->AddBack(line);
+					line := "";
+				}
+				else if(c <> '\r') {
+					line->Append(c);
+				};
+			};
+			lines->AddBack(line);
+			return lines;
+		}
+
+		# the first word of a line and, trimmed, what follows it
+		function : private : SplitWord(text : String) ~ String[] {
+			at := -1;
+			each(i : text) {
+				c := text->Get(i);
+				if(at < 0 & (c = ' ' | c = '\t')) {
+					at := i;
+				};
+			};
+
+			parts := String->New[2];
+			if(at < 0) {
+				parts[0] := text;
+				parts[1] := "";
+			}
+			else {
+				parts[0] := text->SubString(at);
+				parts[1] := text->SubString(at, text->Size() - at)->Trim();
+			};
+			return parts;
+		}
+
+		# a Modelfile parameter value is text; send numbers and booleans as such
+		function : private : AddParameter(spec : ModelSpec, name : String, value : String) ~ Nil {
+			if(value->Equals("true") | value->Equals("false")) {
+				spec->SetParameter(name, value->Equals("true"));
+				return;
+			};
+
+			digits := 0;
+			points := 0;
+			numeric := value->Size() > 0;
+			each(i : value) {
+				c := value->Get(i);
+				if(c >= '0' & c <= '9') {
+					digits += 1;
+				}
+				else if(c = '.') {
+					points += 1;
+				}
+				else if(c <> '-' | i > 0) {
+					numeric := false;
+				};
+			};
+
+			if(numeric & digits > 0 & points = 0) {
+				spec->SetParameter(name, value->ToInt());
+			}
+			else if(numeric & digits > 0 & points = 1) {
+				spec->SetParameter(name, value->ToFloat());
+			}
+			else {
+				spec->SetParameter(name, value);
+			};
+		}
+	}
+
+	#~
+	A request to a decision (System One) model (/v1/systemone): a state to judge and named
+	questions about it, each a choice between options, a yes/no question, or a score on a scale.
+
+```
+decision := Decision->New("nimble", "Our checkout has returned 500 errors since 9am.");
+decision->AddChoice("label", "Which label fits this ticket?", ["billing", "bug", "account"]);
+decision->AddYesNo("urgent", "Does this need attention within the hour?");
+result := decision->Ask();
+if(result <> Nil) {
+  result->GetAnswer("label")->GetChoice()->PrintLine();
+  result->GetAnswer("urgent")->GetYesProbability()->PrintLine();
+};
+```
+	~#
+	class Decision from EndPoint {
+		@model : String;
+		@state : JsonElement;
+		@questions : JsonElement;
+		@images : JsonElement;
+		@keep_alive : String;
+		@error : String;
+
+		#~
+		Constructor
+		@param model decision model name
+		@param state the text to judge
+		~#
+		New(model : String, state : String) {
+			Parent();
+			Init(model, JsonElement->New(state));
+		}
+
+		#~
+		Constructor with a structured state
+		@param model decision model name
+		@param state a JSON object or array to judge
+		~#
+		New(model : String, state : JsonElement) {
+			Parent();
+			Init(model, state);
+		}
+
+		method : Init(model : String, state : JsonElement) ~ Nil {
+			@model := model;
+			@state := state;
+			@questions := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@images := JsonElement->New(JsonElement->JsonType->ARRAY);
+		}
+
+		#~
+		Adds a question answered with one of the options
+		@param name name the answer is read by
+		@param instructions what to decide
+		@param options the option keys
+		@return self for chaining
+		~#
+		method : public : AddChoice(name : String, instructions : String, options : String[]) ~ Decision {
+			descriptions := String->New[options->Size()];
+			return AddChoice(name, instructions, options, descriptions);
+		}
+
+		#~
+		Adds a choice question whose options are described
+
+```
+decision->AddChoice("label", "Which label fits?", ["billing", "bug"], ["Payments and refunds", "Software errors"]);
+```
+		@param name name the answer is read by
+		@param instructions what to decide
+		@param options the option keys
+		@param descriptions what each option means, in the same order; an entry may be Nil
+		@return self for chaining
+		~#
+		method : public : AddChoice(name : String, instructions : String, options : String[], descriptions : String[]) ~ Decision {
+			criteria := JsonElement->New(JsonElement->JsonType->OBJECT);
+			each(i : options) {
+				description : String;
+				if(i < descriptions->Size()) {
+					description := descriptions[i];
+				};
+				criteria->Insert(options[i], JsonElement->New(description));
+				description := Nil;
+			};
+
+			return AddQuestion(name, "choice", instructions, criteria);
+		}
+
+		#~
+		Adds a yes/no question
+		@param name name the answer is read by
+		@param instructions the question
+		@return self for chaining
+		~#
+		method : public : AddYesNo(name : String, instructions : String) ~ Decision {
+			criteria : JsonElement;
+			return AddQuestion(name, "noul", instructions, criteria);
+		}
+
+		#~
+		Adds a yes/no question, saying what each answer means
+
+```
+decision->AddYesNo("refund", "Is a refund asked for?", "No refund is requested", "The customer requests a refund");
+```
+		@param name name the answer is read by
+		@param instructions the question
+		@param no_means what "false" means
+		@param yes_means what "true" means
+		@return self for chaining
+		~#
+		method : public : AddYesNo(name : String, instructions : String, no_means : String, yes_means : String) ~ Decision {
+			criteria := JsonElement->New(JsonElement->JsonType->OBJECT);
+			criteria->Insert("false", no_means);
+			criteria->Insert("true", yes_means);
+			return AddQuestion(name, "noul", instructions, criteria);
+		}
+
+		#~
+		Adds a question answered with a score on a scale
+
+```
+decision->AddScore("urgency", "How urgently?", ["Routine", "Soon", "Immediate"]);
+```
+		@param name name the answer is read by
+		@param instructions what to score
+		@param levels 2 to 10 level descriptions, lowest first
+		@return self for chaining
+		~#
+		method : public : AddScore(name : String, instructions : String, levels : String[]) ~ Decision {
+			criteria := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(level in levels) {
+				criteria->Add(level);
+			};
+			return AddQuestion(name, "score", instructions, criteria);
+		}
+
+		method : AddQuestion(name : String, kind : String, instructions : String, criteria : JsonElement) ~ Decision {
+			question := JsonElement->New(JsonElement->JsonType->OBJECT);
+			question->Insert("type", kind);
+			question->Insert("instructions", instructions);
+			if(criteria <> Nil) {
+				question->Insert("criteria", criteria);
+			};
+			@questions->Insert(name, question);
+			return @self;
+		}
+
+		#~
+		Adds an image (PNG, JPEG or WebP) for a model that reads images; an unreadable file fails Ask
+
+```
+decision->AddImage(System.IO.Filesystem.File->New("screen.png"));
+```
+		@param file image file
+		@return self for chaining
+		~#
+		method : public : AddImage(file : File) ~ Decision {
+			data : Byte[];
+			if(file <> Nil & file->Exists()) {
+				data := System.IO.Filesystem.FileReader->ReadBinaryFile(file->GetFullName());
+			};
+
+			if(data = Nil) {
+				@error := "image file not found";
+			}
+			else {
+				@images->Add(Cipher.Encrypt->Base64(data));
+			};
+			return @self;
+		}
+
+		#~
+		Sets how long the model stays loaded after the request
+		@param duration e.g. "5m"
+		@return self for chaining
+		~#
+		method : public : SetKeepAlive(duration : String) ~ Decision {
+			@keep_alive := duration;
+			return @self;
+		}
+
+		#~
+		Converts the request to JSON
+		@return request body
+		~#
+		method : public : ToJson() ~ JsonElement {
+			request := JsonElement->New(JsonElement->JsonType->OBJECT);
+			request->Insert("model", @model);
+			request->Insert("state", @state);
+			request->Insert("questions", @questions);
+			if(@images->Size() > 0) {
+				request->Insert("images", @images);
+			};
+			if(@keep_alive <> Nil) {
+				request->Insert("keep_alive", @keep_alive);
+			};
+			return request;
+		}
+
+		#~
+		Asks the model
+		@return answers, or Nil with the last error set
+
+```
+result := decision->Ask();
+```
+		~#
+		method : public : Ask() ~ DecisionResult {
+			SetLastError(Nil);
+			if(@error <> Nil) {
+				SetLastError(@error);
+				return Nil;
+			};
+
+			if(@questions->Size() = 0) {
+				SetLastError("no questions to ask");
+				return Nil;
+			};
+
+			body := Post("/v1/systemone", ToJson());
+			if(body = Nil) {
+				return Nil;
+			};
+			return DecisionResult->Parse(body);
+		}
+	}
+
+	#~
+	The answers of a decision model, by question name
+
+```
+result := decision->Ask();
+each(name in result->GetNames()) {
+  result->GetAnswer(name)->GetKind()->PrintLine();
+};
+```
+	~#
+	class DecisionResult {
+		@model : String;
+		@input_tokens : Int;
+		@output_tokens : Int;
+		@answers : JsonElement;
+
+		New(json : JsonElement, answers : JsonElement) {
+			@model := Field->Text(json, "model");
+			@answers := answers;
+			usage := Field->Object(json, "usage");
+			@input_tokens := Field->IntOf(usage, "input_tokens");
+			@output_tokens := Field->IntOf(usage, "output_tokens");
+		}
+
+		#~
+		Parses a /v1/systemone response body
+		@param body response text
+		@return answers, or Nil with the last error set
+		~#
+		function : Parse(body : String) ~ DecisionResult {
+			json := EndPoint->ParseResponse(body);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			answers := Field->Object(json, "answers");
+			if(answers = Nil | json->Has("error")) {
+				EndPoint->ReportError(json);
+				return Nil;
+			};
+
+			return DecisionResult->New(json, answers);
+		}
+
+		#~
+		Get one answer
+		@param name question name
+		@return answer, or Nil if there is none of that name
+		~#
+		method : public : GetAnswer(name : String) ~ DecisionAnswer {
+			answer := Field->Object(@answers, name);
+			if(answer = Nil) {
+				return Nil;
+			};
+			return DecisionAnswer->New(answer);
+		}
+
+		#~
+		Get the names of the answered questions
+		@return names
+		~#
+		method : public : GetNames() ~ Vector<String> {
+			return @answers->GetNames();
+		}
+
+		#~
+		Get the model that answered
+		@return model name
+		~#
+		method : public : GetModel() ~ String {
+			return @model;
+		}
+
+		#~
+		Get the input tokens used
+		@return token count
+		~#
+		method : public : GetInputTokens() ~ Int {
+			return @input_tokens;
+		}
+
+		#~
+		Get the output tokens used
+		@return token count
+		~#
+		method : public : GetOutputTokens() ~ Int {
+			return @output_tokens;
+		}
+	}
+
+	#~
+	One answer of a decision model. Which values it has depends on the kind of question.
+
+```
+answer := result->GetAnswer("label");
+choice := answer->GetChoice();
+probability := answer->GetProbability(choice);
+```
+	~#
+	class DecisionAnswer {
+		@json : JsonElement;
+
+		New(json : JsonElement) {
+			@json := json;
+		}
+
+		#~
+		Get the kind of answer
+		@return "choice", "noul" (yes/no) or "score"
+		~#
+		method : public : GetKind() ~ String {
+			return Field->Text(@json, "type");
+		}
+
+		#~
+		Get the chosen option of a choice question
+		@return option key, or Nil
+		~#
+		method : public : GetChoice() ~ String {
+			return Field->Text(@json, "choice");
+		}
+
+		#~
+		Get the probability that a yes/no question's answer is yes
+		@return 0.0 to 1.0
+		~#
+		method : public : GetYesProbability() ~ Float {
+			return Field->FloatOf(@json, "noul");
+		}
+
+		#~
+		Get the score of a score question, from 0 for the lowest level
+		@return score
+		~#
+		method : public : GetScore() ~ Float {
+			return Field->FloatOf(@json, "score");
+		}
+
+		#~
+		Get the model's confidence (choice and score questions)
+		@return 0.0 to 1.0
+		~#
+		method : public : GetConfidence() ~ Float {
+			return Field->FloatOf(@json, "confidence");
+		}
+
+		#~
+		Get the probability of one option or level
+		@param key option key, or level key of a score
+		@return 0.0 to 1.0, 0.0 if there is no such key
+		~#
+		method : public : GetProbability(key : String) ~ Float {
+			return Field->FloatOf(Field->Object(@json, "probabilities"), key);
+		}
+
+		#~
+		Get the keys that have probabilities
+		@return keys, empty if none
+		~#
+		method : public : GetProbabilityKeys() ~ Vector<String> {
+			probabilities := Field->Object(@json, "probabilities");
+			if(probabilities = Nil) {
+				return Vector->New()<String>;
+			};
+			return probabilities->GetNames();
+		}
+
+		#~
+		Get the description of a level of a score question
+		@param key level key
+		@return description, or Nil
+		~#
+		method : public : GetLegend(key : String) ~ String {
+			return Field->Text(Field->Object(@json, "legend"), key);
+		}
+
+		#~
+		Converts the answer to JSON
+		@return the answer as the server sent it
+		~#
+		method : public : ToJson() ~ JsonElement {
+			return @json;
+		}
+	}
+
+	#~
+	Speech synthesis and transcription over the server's OpenAI compatible /v1/audio endpoints,
+	with a speech model (e.g. "phonon") or an audio capable one (e.g. "gemma4")
+
+```
+audio := Audio->Speech("phonon", "Hello from Objeck.");
+if(audio <> Nil) {
+  writer := System.IO.Filesystem.FileWriter->New("hello.wav");
+  writer->WriteBuffer(audio);
+  writer->Close();
+};
+text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("hello.wav"));
+```
+	~#
+	class Audio from EndPoint {
+		#~
+		Speaks a text, as a WAV file (16-bit, mono, 24 kHz) in the model's own voice
+
+```
+audio := Audio->Speech("phonon", "Good morning.");
+```
+		@param model speech model
+		@param input text, at most 4096 characters
+		@return audio bytes, or Nil with the last error set
+		~#
+		function : Speech(model : String, input : String) ~ Byte[] {
+			voice : String;
+			format : String;
+			return Speech(model, input, voice, format);
+		}
+
+		#~
+		Speaks a text
+
+```
+audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
+```
+		@param model speech model
+		@param input text, at most 4096 characters
+		@param voice voice name (see ModelInfo->GetVoices), or Nil
+		@param response_format "wav" or "pcm" (raw samples), or Nil for "wav"
+		@return audio bytes, or Nil with the last error set
+		~#
+		function : Speech(model : String, input : String, voice : String, response_format : String) ~ Byte[] {
+			request := JsonElement->New(JsonElement->JsonType->OBJECT);
+			request->Insert("model", model);
+			request->Insert("input", input);
+			if(voice <> Nil) {
+				request->Insert("voice", voice);
+			};
+			if(response_format <> Nil) {
+				request->Insert("response_format", response_format);
+			};
+
+			host := EndPoint->GetHost();
+			target := "{$host}/v1/audio/speech";
+			response := Exchange("POST", target, request->ToString()->ToByteArray(), "application/json");
+			if(response = Nil) {
+				return Nil;
+			};
+
+			code := response->GetCode();
+			if(code < 200 | code >= 300) {
+				Content(response, target);
+				return Nil;
+			};
+
+			audio := response->GetContent();
+			if(audio = Nil | audio->Size() = 0) {
+				SetLastError("empty response (HTTP {$code})");
+				return Nil;
+			};
+			return audio;
+		}
+
+		#~
+		Transcribes speech
+
+```
+text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("note.wav"));
+```
+		@param model audio capable model
+		@param file audio file (WAV)
+		@return transcript, or Nil with the last error set
+		~#
+		function : Transcribe(model : String, file : File) ~ String {
+			language : String;
+			prompt : String;
+			response_format : String;
+			return Transcribe(model, file, language, prompt, response_format);
+		}
+
+		#~
+		Transcribes speech, naming the language or giving a hint
+
+```
+text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
+```
+		@param model audio capable model
+		@param file audio file
+		@param language language code, or Nil
+		@param prompt text that guides the transcription, or Nil
+		@param response_format "json" (the default), "verbose_json" or "text"
+		@return the transcript; for "verbose_json" the whole JSON reply; or Nil with the last error set
+		~#
+		function : Transcribe(model : String, file : File, language : String, prompt : String, response_format : String) ~ String {
+			SetLastError(Nil);
+			data : Byte[];
+			if(file <> Nil & file->Exists()) {
+				data := System.IO.Filesystem.FileReader->ReadBinaryFile(file->GetFullName());
+			};
+			if(data = Nil) {
+				SetLastError("audio file not found");
+				return Nil;
+			};
+
+			boundary := "----objeck";
+			hex := "0123456789abcdef";
+			for(i := 0; i < 24; i += 1;) {
+				boundary->Append(hex->Get(Int->Random(0, 15)));
+			};
+
+			body := ByteBuffer->New();
+			AddPart(body, boundary, "model", model);
+			if(language <> Nil) {
+				AddPart(body, boundary, "language", language);
+			};
+			if(prompt <> Nil) {
+				AddPart(body, boundary, "prompt", prompt);
+			};
+			if(response_format <> Nil) {
+				AddPart(body, boundary, "response_format", response_format);
+			};
+
+			head := "--{$boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"";
+			head->Append(BaseName(file->GetName()));
+			head->Append("\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+			body->Append(head->ToByteArray());
+			body->Append(data);
+			tail := "\r\n--{$boundary}--\r\n";
+			body->Append(tail->ToByteArray());
+
+			host := EndPoint->GetHost();
+			target := "{$host}/v1/audio/transcriptions";
+			response := Exchange("POST", target, body->ToByteArray(), "multipart/form-data; boundary={$boundary}");
+			reply := Content(response, target);
+			if(reply = Nil) {
+				return Nil;
+			};
+
+			if(response_format <> Nil) {
+				if(response_format->Equals("text")) {
+					return reply;
+				};
+			};
+
+			json := ParseResponse(reply);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			text := Field->Text(json, "text");
+			if(text = Nil | json->Has("error")) {
+				ReportError(json);
+				return Nil;
+			};
+
+			if(response_format <> Nil) {
+				if(response_format->Equals("verbose_json")) {
+					return reply;
+				};
+			};
+
+			return text;
+		}
+
+		function : private : AddPart(body : ByteBuffer, boundary : String, name : String, value : String) ~ Nil {
+			part := "--{$boundary}\r\nContent-Disposition: form-data; name=\"";
+			part->Append(name);
+			part->Append("\"\r\n\r\n");
+			part->Append(value);
+			part->Append("\r\n");
+			body->Append(part->ToByteArray());
+		}
+
+		# a file name that cannot break out of its quoted header value
+		function : private : BaseName(path : String) ~ String {
+			name := "";
+			each(i : path) {
+				c := path->Get(i);
+				if(c = '/' | c = '\\') {
+					name := "";
+				}
+				else if(c <> '"' & c <> '\r' & c <> '\n') {
+					name->Append(c);
+				};
+			};
+			return name;
+		}
+	}
+
+	#~
+	Ollama Cloud services: web search and fetch, usage and balance. They go to
+	EndPoint->GetCloudHost (https://ollama.com) whatever the model host is, and need an API key.
+
+```
+EndPoint->SetApiKey(System.Runtime->GetEnvironmentVariable("OLLAMA_API_KEY"));
+results := Cloud->Search("latest Objeck release");
+if(results <> Nil) {
+  each(result in results) {
+    result->GetUrl()->PrintLine();
+  };
+};
+```
+	~#
+	class Cloud from EndPoint {
+		#~
+		Searches the web
+		@param query search query
+		@return results, or Nil with the last error set
+		~#
+		function : Search(query : String) ~ Vector<WebSearchResult> {
+			return Search(query, 0);
+		}
+
+		#~
+		Searches the web
+
+```
+results := Cloud->Search("Objeck language", 10);
+```
+		@param query search query
+		@param max_results 1 to 10, or 0 for the server's default of 5
+		@return results, or Nil with the last error set
+		~#
+		function : Search(query : String, max_results : Int) ~ Vector<WebSearchResult> {
+			request := JsonElement->New(JsonElement->JsonType->OBJECT);
+			request->Insert("query", query);
+			if(max_results > 0) {
+				request->Insert("max_results", max_results);
+			};
+
+			json := Call("POST", "/api/web_search", request);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			results_json := Field->Array(json, "results");
+			if(results_json = Nil | json->Has("error")) {
+				ReportError(json);
+				return Nil;
+			};
+
+			results := Vector->New()<WebSearchResult>;
+			each(i : results_json) {
+				results->AddBack(WebSearchResult->New(results_json->Get(i)));
+			};
+			return results;
+		}
+
+		#~
+		Fetches a web page as the cloud reads it
+
+```
+page := Cloud->Fetch("https://www.objeck.org");
+if(page <> Nil) {
+  page->GetContent()->PrintLine();
+};
+```
+		@param url page address
+		@return page, or Nil with the last error set
+		~#
+		function : Fetch(url : String) ~ WebPage {
+			request := JsonElement->New(JsonElement->JsonType->OBJECT);
+			request->Insert("url", url);
+
+			json := Call("POST", "/api/web_fetch", request);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			if(json->Has("error") | (json->Get("content") = Nil & json->Get("title") = Nil)) {
+				ReportError(json);
+				return Nil;
+			};
+
+			return WebPage->New(json);
+		}
+
+		#~
+		Gets your cloud usage of the last seven days
+		@return usage, or Nil with the last error set
+		~#
+		function : Usage() ~ UsageReport {
+			span : String;
+			scope : String;
+			return Usage(span, scope, false);
+		}
+
+		#~
+		Gets cloud usage. The service allows 10 such requests a minute.
+
+```
+usage := Cloud->Usage("24h", "self", true);
+if(usage <> Nil) {
+  usage->GetTotals()->GetRequestCount()->PrintLine();
+};
+```
+		@param span "24h", "7d" or "30d", or Nil for "7d"
+		@param scope "self" or "team" (team admins), or Nil for "self"
+		@param by_model true to break the figures down by model
+		@return usage, or Nil with the last error set
+		~#
+		function : Usage(span : String, scope : String, by_model : Bool) ~ UsageReport {
+			query := "";
+			if(span <> Nil) {
+				query->Append("&range=");
+				query->Append(span);
+			};
+			if(scope <> Nil) {
+				query->Append("&scope=");
+				query->Append(scope);
+			};
+			if(by_model) {
+				query->Append("&group_by=model");
+			};
+
+			path := "/api/usage";
+			if(query->Size() > 0) {
+				path->Append('?');
+				path->Append(query->SubString(1, query->Size() - 1));
+			};
+
+			request : JsonElement;
+			json := Call("GET", path, request);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			if(json->Has("error") | Field->Object(json, "totals") = Nil) {
+				ReportError(json);
+				return Nil;
+			};
+
+			return UsageReport->New(json);
+		}
+
+		#~
+		Gets the account's credit balance
+
+```
+balance := Cloud->Balance();
+if(balance <> Nil) {
+  balance->GetPurchasedUsd()->PrintLine();
+};
+```
+		@return balance, or Nil with the last error set
+		~#
+		function : Balance() ~ AccountBalance {
+			request : JsonElement;
+			json := Call("GET", "/api/balance", request);
+			if(json = Nil) {
+				return Nil;
+			};
+
+			if(json->Has("error") | (Field->Object(json, "included") = Nil & Field->Object(json, "purchased") = Nil)) {
+				ReportError(json);
+				return Nil;
+			};
+
+			return AccountBalance->New(json);
+		}
+
+		function : private : Call(verb : String, path : String, request : JsonElement) ~ JsonElement {
+			SetLastError(Nil);
+			if(GetApiKey() = Nil) {
+				SetLastError("no API key: call SetApiKey or set OLLAMA_API_KEY");
+				return Nil;
+			};
+
+			data : Byte[];
+			if(request <> Nil) {
+				data := request->ToString()->ToByteArray();
+			};
+
+			host := GetCloudHost();
+			target := "{$host}{$path}";
+			response := Exchange(verb, target, data, "application/json");
+			body := Content(response, target);
+			if(body = Nil) {
+				return Nil;
+			};
+			return ParseResponse(body);
+		}
+	}
+
+	#~
+	One web search result
+	~#
+	class WebSearchResult {
+		@title : String;
+		@url : String;
+		@content : String;
+
+		New(json : JsonElement) {
+			@title := Field->Text(json, "title");
+			@url := Field->Text(json, "url");
+			@content := Field->Text(json, "content");
+		}
+
+		#~
+		Get the page title
+		@return title, or Nil
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Get the page address
+		@return URL, or Nil
+		~#
+		method : public : GetUrl() ~ String {
+			return @url;
+		}
+
+		#~
+		Get the matching text of the page
+		@return content, or Nil
+		~#
+		method : public : GetContent() ~ String {
+			return @content;
+		}
+	}
+
+	#~
+	A fetched web page, from Cloud->Fetch
+	~#
+	class WebPage {
+		@title : String;
+		@content : String;
+		@links : Vector<String>;
+
+		New(json : JsonElement) {
+			@title := Field->Text(json, "title");
+			@content := Field->Text(json, "content");
+			@links := Field->Strings(json->Get("links"));
+		}
+
+		#~
+		Get the page title
+		@return title, or Nil
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Get the main text of the page
+		@return content, or Nil
+		~#
+		method : public : GetContent() ~ String {
+			return @content;
+		}
+
+		#~
+		Get the links found on the page
+		@return URLs, empty if none
+		~#
+		method : public : GetLinks() ~ Vector<String> {
+			return @links;
+		}
+	}
+
+	#~
+	The figures of a span of cloud use: all of it, one hour or day, or one model
+
+```
+totals := Cloud->Usage()->GetTotals();
+cost := totals->GetUsageUsd();
+```
+	~#
+	class UsageMetrics {
+		@model : String;
+		@start : String;
+		@until : String;
+		@partial : Bool;
+		@request_count : Int;
+		@usage_usd : Float;
+		@input_tokens : Int;
+		@cached_input_tokens : Int;
+		@output_tokens : Int;
+		@groups : Vector<UsageMetrics>;
+		@remainder : UsageMetrics;
+
+		New(json : JsonElement) {
+			@model := Field->Text(json, "model");
+			@start := Field->Text(json, "from");
+			@until := Field->Text(json, "until");
+			@partial := Field->BoolOf(json, "partial");
+			@request_count := Field->IntOf(json, "request_count");
+			@usage_usd := Field->FloatOf(json, "usage_usd");
+			@input_tokens := Field->IntOf(json, "input_tokens");
+			@cached_input_tokens := Field->IntOf(json, "cached_input_tokens");
+			@output_tokens := Field->IntOf(json, "output_tokens");
+
+			@groups := Vector->New()<UsageMetrics>;
+			groups_json := Field->Array(json, "groups");
+			if(groups_json <> Nil) {
+				each(i : groups_json) {
+					@groups->AddBack(Read(groups_json->Get(i)));
+				};
+			};
+
+			remainder_json := Field->Object(json, "remainder");
+			if(remainder_json <> Nil) {
+				@remainder := Read(remainder_json);
+			};
+		}
+
+		# obc builds an invalid constructor when a class creates itself in its own New
+		function : private : Read(json : JsonElement) ~ UsageMetrics {
+			return UsageMetrics->New(json);
+		}
+
+		#~
+		Get the model of a per model group
+		@return model name, or Nil
+		~#
+		method : public : GetModel() ~ String {
+			return @model;
+		}
+
+		#~
+		Get the start of a bucket
+		@return timestamp, or Nil
+		~#
+		method : public : GetStart() ~ String {
+			return @start;
+		}
+
+		#~
+		Get the end of a bucket
+		@return timestamp, or Nil
+		~#
+		method : public : GetEnd() ~ String {
+			return @until;
+		}
+
+		#~
+		Checks whether a bucket is the current, unfinished hour or day
+		@return true if partial
+		~#
+		method : public : IsPartial() ~ Bool {
+			return @partial;
+		}
+
+		#~
+		Get the number of requests
+		@return request count
+		~#
+		method : public : GetRequestCount() ~ Int {
+			return @request_count;
+		}
+
+		#~
+		Get the cost
+		@return US dollars, 0.0 if not reported
+		~#
+		method : public : GetUsageUsd() ~ Float {
+			return @usage_usd;
+		}
+
+		#~
+		Get the input tokens
+		@return token count, 0 if not reported
+		~#
+		method : public : GetInputTokens() ~ Int {
+			return @input_tokens;
+		}
+
+		#~
+		Get the input tokens read from the cache
+		@return token count, 0 if not reported
+		~#
+		method : public : GetCachedInputTokens() ~ Int {
+			return @cached_input_tokens;
+		}
+
+		#~
+		Get the output tokens
+		@return token count, 0 if not reported
+		~#
+		method : public : GetOutputTokens() ~ Int {
+			return @output_tokens;
+		}
+
+		#~
+		Get the per model figures, when usage was asked for by model
+		@return groups, empty if none
+		~#
+		method : public : GetGroups() ~ Vector<UsageMetrics> {
+			return @groups;
+		}
+
+		#~
+		Get the figures of the models not listed among the groups
+		@return remainder, or Nil
+		~#
+		method : public : GetRemainder() ~ UsageMetrics {
+			return @remainder;
+		}
+	}
+
+	#~
+	A cloud usage report, from Cloud->Usage
+
+```
+usage := Cloud->Usage("7d", Nil, false);
+each(bucket in usage->GetBuckets()) {
+  bucket->GetStart()->PrintLine();
+};
+```
+	~#
+	class UsageReport {
+		@span : String;
+		@scope : String;
+		@granularity : String;
+		@start : String;
+		@until : String;
+		@totals : UsageMetrics;
+		@buckets : Vector<UsageMetrics>;
+
+		New(json : JsonElement) {
+			@span := Field->Text(json, "range");
+			@scope := Field->Text(json, "scope");
+			@granularity := Field->Text(json, "granularity");
+			@start := Field->Text(json, "from");
+			@until := Field->Text(json, "until");
+			@totals := UsageMetrics->New(json->Get("totals"));
+
+			@buckets := Vector->New()<UsageMetrics>;
+			buckets_json := Field->Array(json, "buckets");
+			if(buckets_json <> Nil) {
+				each(i : buckets_json) {
+					@buckets->AddBack(UsageMetrics->New(buckets_json->Get(i)));
+				};
+			};
+		}
+
+		#~
+		Get the span reported
+		@return "24h", "7d" or "30d"
+		~#
+		method : public : GetRange() ~ String {
+			return @span;
+		}
+
+		#~
+		Get whose usage is reported
+		@return "self" or "team"
+		~#
+		method : public : GetScope() ~ String {
+			return @scope;
+		}
+
+		#~
+		Get the size of a bucket
+		@return "hour" or "day"
+		~#
+		method : public : GetGranularity() ~ String {
+			return @granularity;
+		}
+
+		#~
+		Get the start of the report
+		@return timestamp, or Nil
+		~#
+		method : public : GetStart() ~ String {
+			return @start;
+		}
+
+		#~
+		Get the end of the report
+		@return timestamp, or Nil
+		~#
+		method : public : GetEnd() ~ String {
+			return @until;
+		}
+
+		#~
+		Get the figures of the whole span
+		@return totals
+		~#
+		method : public : GetTotals() ~ UsageMetrics {
+			return @totals;
+		}
+
+		#~
+		Get the figures hour by hour or day by day
+		@return buckets, empty if none
+		~#
+		method : public : GetBuckets() ~ Vector<UsageMetrics> {
+			return @buckets;
+		}
+	}
+
+	#~
+	The account's balance, from Cloud->Balance. Accounts have either an included allowance in
+	dollars or, on the older plans, session and weekly limits (IsLegacy).
+
+```
+balance := Cloud->Balance();
+if(balance->IsLegacy()) {
+  balance->GetWeeklyRemainingPercent()->PrintLine();
+}
+else {
+  balance->GetIncludedUsd()->PrintLine();
+};
+```
+	~#
+	class AccountBalance {
+		@included : JsonElement;
+		@purchased_usd : Float;
+
+		New(json : JsonElement) {
+			@included := Field->Object(json, "included");
+			@purchased_usd := Field->FloatOf(Field->Object(json, "purchased"), "balance_usd");
+		}
+
+		#~
+		Get the purchased credit left
+		@return US dollars
+		~#
+		method : public : GetPurchasedUsd() ~ Float {
+			return @purchased_usd;
+		}
+
+		#~
+		Checks whether the plan is limited by session and week rather than by an allowance in dollars
+		@return true for the older plans
+		~#
+		method : public : IsLegacy() ~ Bool {
+			return Field->Object(@included, "session") <> Nil | Field->Object(@included, "weekly") <> Nil;
+		}
+
+		#~
+		Get what is left of the included allowance
+		@return US dollars, 0.0 on a legacy plan
+		~#
+		method : public : GetIncludedUsd() ~ Float {
+			return Field->FloatOf(@included, "balance_usd");
+		}
+
+		#~
+		Get the included allowance of a period
+		@return US dollars, 0.0 on a legacy plan
+		~#
+		method : public : GetAllowanceUsd() ~ Float {
+			return Field->FloatOf(@included, "allowance_usd");
+		}
+
+		#~
+		Get the start of the allowance period
+		@return timestamp, or Nil
+		~#
+		method : public : GetPeriodStart() ~ String {
+			return Field->Text(Field->Object(@included, "period"), "from");
+		}
+
+		#~
+		Get the end of the allowance period
+		@return timestamp, or Nil
+		~#
+		method : public : GetPeriodEnd() ~ String {
+			return Field->Text(Field->Object(@included, "period"), "until");
+		}
+
+		#~
+		Get what is left of the session limit (legacy plans)
+		@return 0.0 to 100.0
+		~#
+		method : public : GetSessionRemainingPercent() ~ Float {
+			return Field->FloatOf(Field->Object(@included, "session"), "remaining_percent");
+		}
+
+		#~
+		Get when the session limit resets (legacy plans)
+		@return timestamp, or Nil
+		~#
+		method : public : GetSessionResetsAt() ~ String {
+			return Field->Text(Field->Object(@included, "session"), "resets_at");
+		}
+
+		#~
+		Get what is left of the weekly limit (legacy plans)
+		@return 0.0 to 100.0
+		~#
+		method : public : GetWeeklyRemainingPercent() ~ Float {
+			return Field->FloatOf(Field->Object(@included, "weekly"), "remaining_percent");
+		}
+
+		#~
+		Get when the weekly limit resets (legacy plans)
+		@return timestamp, or Nil
+		~#
+		method : public : GetWeeklyResetsAt() ~ String {
+			return Field->Text(Field->Object(@included, "weekly"), "resets_at");
 		}
 	}
 }

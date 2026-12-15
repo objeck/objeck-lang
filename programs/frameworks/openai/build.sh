@@ -14,9 +14,9 @@ obc -src ../../../core/compiler/lib_src/net_common.obs,../../../core/compiler/li
 
 obc -src ../../../core/compiler/lib_src/net_server.obs -lib json,net,cipher -tar lib -opt s3 -dest ../../../core/release/deploy/lib/net_server.obl
 
-obc -src ../../../core/compiler/lib_src/openai.obs -lib misc,json,net,net_server,cipher -tar lib -opt s3 -dest ../../../core/release/deploy/lib/opeani.obl
+obc -src ../../../core/compiler/lib_src/openai.obs -lib misc,json,net,net_server,cipher -tar lib -opt s3 -dest ../../../core/release/deploy/lib/openai.obl
 
 if [ ! -z "$1" ]; then
-	obc -src $1 -lib net,json,misc,openai -dest $1
+	obc -src $1 -lib openai,json,net,net_server,cipher,misc -dest $1
 	obr $1 $2 $3 $4 $5
 fi

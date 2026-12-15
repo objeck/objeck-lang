@@ -1,4 +1,4 @@
-use Data.JSON.Scheme, Collection, API.OpenAI, System.IO.Filesystem, Data.JSON;
+use Collection, API.OpenAI, System.IO.Filesystem, Data.JSON;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
@@ -18,22 +18,23 @@ class Test {
 			#
 			# Audio
 			#
-			if(action->Equals("translate") & args_size = 2) {
+			if(action->Equals("transcribe") & args_size = 2) {
 				file := args[1];
 				content := System.IO.Filesystem.FileReader->ReadBinaryFile(file);
-				text := API.OpenAI.Audio.Transcription->Translate("{$file}", content, "whisper-1", token);
+				text := API.OpenAI.Audio.Transcription->Transcribe("{$file}", content, "gpt-transcribe", token);
 				if(text <> Nil) {
 					text->PrintLine();
 				}
 				else {
-					"### Error calling: translate ###"->ErrorLine();
+					"### Error calling: transcribe ###"->ErrorLine();
 				};
 			}
 			else if(action->Equals("text_to_speech") & args_size = 2) {
 				message := args[1];
 
-				response := API.OpenAI.Audio.Speech->Speak("tts-1", message, "fable", "mp3", token)<String, ByteArrayRef>;				
-				if(response->GetFirst()->Has("audio")) {
+				# the speech models shut down on 2027-01-06 and no replacement is named for this endpoint
+				response := API.OpenAI.Audio.Speech->Speak("gpt-4o-mini-tts", message, "marin", "mp3", token)<String, ByteArrayRef>;				
+				if(response <> Nil & response->GetFirst()->Has("audio")) {
 					System.IO.Filesystem.FileWriter->WriteFile("speech.mp3", response->GetSecond()->Get());
 				};
 			}
@@ -47,7 +48,10 @@ class Test {
 				messages->AddBack(Collection.Pair->New("system", "You speak pig latin")<String, String>);
 				messages->AddBack(Collection.Pair->New("user", message)<String, String>);
 
-				API.OpenAI.Chat.Completion->Complete("gpt-3.5-turbo", messages, token)->ToString()->PrintLine();
+				completion := API.OpenAI.Chat.Completion->Complete("gpt-6-luna", messages, token);
+				if(completion <> Nil) {
+					completion->ToString()->PrintLine();
+				};
 			}
 			#
 			# File
@@ -71,238 +75,12 @@ class Test {
 				API.OpenAI.File->LoadOrCreate(name, token);
 			}
 			#
-			# Assistant
-			#
-			else if(action->Equals("list_assists") & args_size = 1) {
-				assistants := Assistant->ListAssistants(token);
-				if(assistants->IsEmpty()) {
-					"No Assistants created"->PrintLine();
-				}
-				else {
-					"Assistants:"->PrintLine();
-
-					each(assistant in assistants) {
-						id := assistant->GetId();
-						name := assistant->GetName();
-						model := assistant->GetModel();
-						
-						"\tid='{$id}', name='{$name}', model='{$model}'"->PrintLine();
-					};
-				};
-			}
-			else if(action->Equals("delete_assist") & args_size = 2) {
-				id := args[1];
-				success := Assistant->Delete(id, token);
-				"Deleted: id='{$id}', success={$success}"->PrintLine();
-			}
-			else if(action->Equals("load_assist") & args_size = 2) {
-				id := args[1];
-
-				assistant := Assistant->Load(id, token);
-				if(assistant = Nil) {
-					Assistant->GetLastError()->PrintLine();
-				}
-				else {
-					id := assistant->GetId();
-					name := assistant->GetName();
-					model := assistant->GetModel();
-					"Loaded: id='{$id}', name='{$name}', model='{$model}'"->PrintLine();
-				}
-			}
-			else if(action->Equals("load_assist_add_file") & args_size = 3) {
-				id := args[1];
-				filename := args[2];
-
-				file := API.OpenAI.File->LoadOrCreate(filename, token);
-				if(file = Nil) {
-					API.OpenAI.File->GetLastError()->PrintLine();
-				}
-				else {
-					assistant := Assistant->Load(id, token);
-					assistant->AddFile(file);
-					assistant->ToString()->PrintLine();
-				};
-			}
-			else if(action->Equals("create_assist_with_files") & args_size = 3) {
-				files := Vector->New()<API.OpenAI.File>;
-				files->AddBack(API.OpenAI.File->LoadOrCreate(args[1], token));
-				files->AddBack(API.OpenAI.File->LoadOrCreate(args[2], token));
-				file_count := files->Size();
-
-				# set tools
-				tools := Vector->New()<String>;
-				tools->AddBack("retrieval");
-				tool_count := tools->Size();
-
-				# create function definition
-				params := Set->New()<ParameterType>;
-				params->Insert(ParameterType->New("year", ParameterType->Type->INTEGER, "year the team played"));
-				func := FunctionType->New("get_coach_by_year", params, ["year"], "The name of the head coach for a given year");
-				
-				funcs := Vector->New()<FunctionType>;
-				funcs->AddBack(func);
-
-				# create assistance
-				assistant := Assistant->Create("gpt-3.5-turbo-0125", "DU Basketball", "DU Basketball", 
-					"You are historian of University of Denver Men's basketball from the 1960's", 
-					tools, files, funcs, token);
-				if(assistant = Nil) {
-					Assistant->GetLastError()->PrintLine();
-				}
-				else {
-					id := assistant->GetId();
-
-					name := assistant->GetName();
-					model := assistant->GetModel();
-					"Created: id='{$id}', name='{$name}', model='{$model}', files={$file_count}, tools={$tool_count}"->PrintLine();
-				};
-			}
-			#
-			# Thread
-			#
-			else if(action->Equals("create_thread_add_message") & args_size = 1) {
-				thread := API.OpenAI.Thread->Create(token);
-				if(thread = Nil) {
-					API.OpenAI.Thread->GetLastError()->PrintLine();
-				}
-				else {
-					thread->ToString()->PrintLine();
-					Message->Create("user", "Who was the leading point guard in 1967?", thread, token);
-				};
-			}
-			else if(action->Equals("load_thread_add_message") & args_size = 2) {
-				id := args[1];
-
-				thread := API.OpenAI.Thread->Load(id, token);
-				if(thread = Nil) {
-					API.OpenAI.Thread->GetLastError()->PrintLine();
-				}
-				else {
-					thread->ToString()->PrintLine();
-					msg := Message->Create("user", "Who was the leading point guard in 1967?", thread, token);
-					msg->ToString()->PrintLine();
-				};
-			}
-			else if(action->Equals("load_thread") & args_size = 2) {
-				id := args[1];
-				thread := API.OpenAI.Thread->Load(id, token);
-				if(thread = Nil) {
-					API.OpenAI.Thread->GetLastError()->PrintLine();
-				}
-				else {
-					thread->ToString()->PrintLine();
-				};
-			}
-			#
-			# Messages
-			#
-			else if(action->Equals("list_messages") & args_size = 2) {
-				thread_id := args[1];
-
-				thread := API.OpenAI.Thread->Load(thread_id, token);
-				thread->ToString()->PrintLine();
-
-				messages := Message->ListMessages(thread, token);
-				each(message in messages) {
-					message->ToString()->PrintLine();
-				};
-			}
-			else if(action->Equals("load_message") & args_size = 3) {
-				thread_id := args[1];
-				message_id := args[2];
-
-				thread := API.OpenAI.Thread->Load(thread_id, token);
-				thread->ToString()->PrintLine();
-
-				message := Message->Load(message_id, thread, token);
-				message->ToString()->PrintLine();
-			}
-			#
-			# Runs
-			#
-			else if(action->Equals("create_chat_thread") & args_size = 2) {
-				assistant_id := args[1];
-				
-				session := API.OpenAI.Chat.Conversation->New(Assistant->Load(assistant_id, token), true, token);
-				session->AddFunction("get_coach_by_year", Callback(JsonElement) ~ JsonElement);
-
-				done := false;
-				do {
-					query := Console->ReadLine();
-					# end of input quits, as /quit does
-					if(query = Nil | query->Equals("/quit")) {
-						session->Close();		
-						done := true;
-					}
-					else {
-						response := session->Send(query, "user");
-
-						index := 0;
-						role := response->GetRole();
-						contents := response->GetContents();
-						each(content in contents) {
-							type := content->GetFirst();
-							value := content->GetSecond();
-
-							"{$index}: [{$role}, type='{$type}']: value='{$value}'"->PrintLine();
-						};
-					};
-				}
-				while(<>done);
-
-				session->Close();
-			}
-			else if(action->Equals("create_run") & args_size = 4) {
-				assistant_id := args[1];
-				thread_id := args[2];
-
-				thread := API.OpenAI.Thread->Load(thread_id, token);
-				thread->ToString()->PrintLine();
-
-				assistant := Assistant->Load(assistant_id, token);
-				assistant->ToString()->PrintLine();
-
-				run := API.OpenAI.Run->Create(assistant, thread, token);
-				run->ToString()->PrintLine();
-
-				is_done := false;
-				for(i := 0; <>is_done & i < 10; i += 1;) {
-					System.Concurrency.Thread->Sleep(1500);
-					run->Refresh(token);
-					'.'->Print();
-					is_done := run->GetStatus()->Equals("completed");
-				};
-				'\n'->Print();
-
-				messages := Message->ListMessages(thread, token);
-				if(<>messages->IsEmpty()) {
-					messages->Get(0)->ToString()->PrintLine();
-				};
-				
-				# Thread->Delete(thread->GetId(), token)->PrintLine();
-			}
-			#
 			# Oh, no...
 			#
 			else {
 				"Usage: Undefined action or invalid parameter..."->ErrorLine();					
 			};
 		};
-	}
-
-	function : Callback(params_json : JsonElement) ~ JsonElement {
-#~		
-params_json->ToString()->PrintLine();		
-		response := Web.HTTP.HttpClient->QuickPost(Web.HTTP.Url->New("http://localhost:5000"), params_json->ToString()->ToByteArray(), "application/json");
-		if(response <> Nil) {
-			response_json := JsonParser->TextToElement(response->GetContent()->ToString());
-			return response_json->Get("coach");
-		};
-
-		return Nil;
-~#
-
-		return JsonElement->New("Mr. Duck");		
 	}
 
 	function : GetApiKey(filename : String) ~ String {

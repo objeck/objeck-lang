@@ -2127,6 +2127,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@next_event : SSEEvent;
 		@is_done : Bool;
 		@status_code : Int;
+		@is_chunked : Bool;    # the body arrives as "Transfer-Encoding: chunked"
+		@chunk_left : Int;     # bytes of the current chunk not yet read
 
 		#~
 		@hidden
@@ -2136,6 +2138,17 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@closeable := closeable;
 			@status_code := status_code;
 			@is_done := false;
+		}
+
+		#~
+		@hidden
+		~#
+		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, is_chunked : Bool) {
+			@socket := socket;
+			@closeable := closeable;
+			@status_code := status_code;
+			@is_done := false;
+			@is_chunked := is_chunked;
 		}
 
 		#~
@@ -2193,21 +2206,21 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			has_data := false;
 
 			# Read lines until we hit a blank line (event boundary)
-			line := @socket->ReadLine();
-			while(line <> Nil & line->Size() >= 0) {
+			line := ReadStreamLine();
+			while(line <> Nil) {
 				if(line->IsEmpty()) {
 					# Blank line = end of event
 					if(has_data) {
 						return SSEEvent->New(event_type, data_buf, id);
 					};
 					# Keep reading if no data accumulated yet
-					line := @socket->ReadLine();
+					line := ReadStreamLine();
 					continue;
 				};
 
 				# Skip comments
 				if(line->Get(0) = ':') {
-					line := @socket->ReadLine();
+					line := ReadStreamLine();
 					continue;
 				};
 
@@ -2239,7 +2252,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					};
 				};
 
-				line := @socket->ReadLine();
+				line := ReadStreamLine();
 			};
 
 			# End of stream
@@ -2248,6 +2261,108 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			return Nil;
+		}
+
+		# The next line of the body without its ending, or Nil once the body is over. A
+		# socket's ReadLine() cannot be used: it answers "" for a closed connection exactly
+		# as for a blank line, so a stream cut off before its last event was read forever.
+		method : ReadStreamLine() ~ String {
+			value := ReadBodyByte();
+			if(value < 0) {
+				return Nil;
+			};
+
+			text := Byte->New[4096];
+			size := 0;
+			while(value >= 0 & value <> 10) {
+				if(size = text->Size()) {
+					larger := Byte->New[size * 2];
+					Runtime->Copy(larger, 0, text, 0, size);
+					text := larger;
+				};
+				text[size] := value->As(Byte);
+				size += 1;
+				value := ReadBodyByte();
+			};
+
+			if(size > 0) {
+				if((text[size - 1]->As(Int) and 0xff) = 13) {
+					size -= 1;
+				};
+			};
+
+			if(size = 0) {
+				return "";
+			};
+
+			line := Byte->New[size];
+			Runtime->Copy(line, 0, text, 0, size);
+			return String->New(Byte->ToUnicode(line));
+		}
+
+		# one byte of the body, with any chunk framing taken off; -1 at the end
+		method : ReadBodyByte() ~ Int {
+			if(<>@is_chunked) {
+				return ReadRawByte();
+			};
+
+			if(@chunk_left = 0) {
+				# the size line, after the line break that ended the chunk before it
+				size_line := ReadFrameLine();
+				if(size_line <> Nil) {
+					if(size_line->IsEmpty()) {
+						size_line := ReadFrameLine();
+					};
+				};
+				if(size_line = Nil) {
+					return -1;
+				};
+
+				extension := size_line->Find(';');
+				if(extension >= 0) {
+					size_line := size_line->SubString(extension);
+				};
+
+				@chunk_left := size_line->Trim()->ToInt(16);
+				if(@chunk_left <= 0) {
+					@chunk_left := 0;
+					return -1;
+				};
+			};
+
+			value := ReadRawByte();
+			if(value >= 0) {
+				@chunk_left -= 1;
+			};
+
+			return value;
+		}
+
+		# a line of the chunk framing: ASCII, Nil if the stream ends first
+		method : ReadFrameLine() ~ String {
+			line := "";
+			value := ReadRawByte();
+			while(value >= 0 & value <> 10) {
+				if(value <> 13) {
+					line->Append(value->As(Char));
+				};
+				value := ReadRawByte();
+			};
+
+			if(value < 0) {
+				return Nil;
+			};
+
+			return line;
+		}
+
+		method : ReadRawByte() ~ Int {
+			one := Byte->New[1];
+			if(@socket->ReadBuffer(0, 1, one) <> 1) {
+				return -1;
+			};
+
+			return one[0]->As(Int) and 0xff;
 		}
 	}
 }

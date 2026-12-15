@@ -1,24 +1,24 @@
 #~
-To run, specify the port
+A browser chat over the Responses API.
+
+  obr chatbot <port> "<instructions for the model>"
+
+The key is read from 'openai_api_key.dat'.
 ~#
 
-use Collection, Web.HTTP.Server, API.OpenAI, API.OpenAI.Chat;
+use Collection, Web.HTTP.Server, API.OpenAI.Responses, Data.JSON;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() = 2) {
 			token_id := GetApiKey();
 
-			# TODO: update APIs for 'gpt-4o'
-			assistant := Assistant->LoadByName(args[1], token_id);
-			if(assistant <> Nil) {
-				params := Map->New()<String, Compare>;
-				params->Insert("token_id", token_id);
-				params->Insert("assist_id", assistant->GetId());
+			params := Map->New()<String, Compare>;
+			params->Insert("token_id", token_id);
+			params->Insert("instructions", args[1]);
 
-				RequestHandler->SetParams(params);
-				WebServer->Serve(RequestHandler->New()->GetClass(), args[0]->ToInt(), false);
-			};
+			RequestHandler->SetParams(params);
+			WebServer->Serve(RequestHandler->New()->GetClass(), args[0]->ToInt(), false);
 		};
 	}
 
@@ -43,7 +43,8 @@ class RequestHandler from HttpRequestHandler {
 	@static_html : static : String;
 	@static_css : static : String;
 	@static_js : static : String;
-	@convo : static : Conversation;
+	@previous_id : static : String;
+	@instructions : static : String;
 	@token : static : String;
 	@params : static : Map<String, Compare>;
 
@@ -60,13 +61,11 @@ class RequestHandler from HttpRequestHandler {
 			@static_js := System.IO.Filesystem.FileReader->ReadFile("chatbot.js");
 			
 			@token := @params->Find("token_id")->As(String);
-			assist := Assistant->Load(@params->Find("assist_id")->As(String), @token);
-			
-			@convo := Conversation->New(assist, false, @token);
+			@instructions := @params->Find("instructions")->As(String);
 		};
 	}
 
-	method : ProcessGet(request : Request, response : Response) ~ Bool {
+	method : ProcessGet(request : Request, response : Web.HTTP.Server.Response) ~ Bool {
 		path := request->GetPath();
 		if(path->Equals("/chatbot.css")) {
 			response->SetCodeContent(200, @static_css);
@@ -81,14 +80,20 @@ class RequestHandler from HttpRequestHandler {
 		return false;
 	}
 
-	method : ProcessPost(request : Request, response : Response) ~ Bool {
+	method : ProcessPost(request : Request, response : Web.HTTP.Server.Response) ~ Bool {
 		query := request->GetContent();
 		if(query <> Nil & query->Size() > 0) {
-			query_contents := contents := @convo->Send(query, "user")->GetContents();
-			if(query_contents <> Nil & query_contents->Size() > 0) {
-				query_content := query_contents->Get(0);
-				value := query_content->GetSecond()->As(String);
-				response->SetCodeContent(200, "\"{$value}\"");
+			# one conversation for every visitor: this is a single-user sample
+			chat := ResponseRequest->New("gpt-6-luna", query);
+			chat->SetInstructions(@instructions);
+			if(@previous_id <> Nil) {
+				chat->SetPreviousResponseId(@previous_id);
+			};
+
+			reply := chat->Send(@token);
+			if(reply <> Nil) {
+				@previous_id := reply->GetId();
+				response->SetCodeContent(200, JsonElement->New(reply->GetText())->ToString());
 			};
 		};
 

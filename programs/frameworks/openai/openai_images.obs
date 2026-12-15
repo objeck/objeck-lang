@@ -1,4 +1,4 @@
-use Collection, API.OpenAI, System.IO.Filesystem, Data.JSON, Data.CSV;
+use API.OpenAI, System.IO.Filesystem;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
@@ -9,41 +9,12 @@ class Test {
 			if(command->Equals("create") & args->Size() = 2) {
 				prompt := args[1];
 				
-				image := Image->Create(prompt, token);
-				if(image <> Nil) {
-					urls := image->GetUrls();
-					each(url in urls) {
-						url->GetUrl()->PrintLine();
-					};
-				};
-			}
-			else if(command->Equals("variation") & args->Size() = 2) {
-				image_content := FileReader->ReadBinaryFile(args[1]);
-				if(image_content <> Nil) {
-					image_name := args[1];
-
-					image := Image->Variation(image_name, image_content, token);
-					if(image <> Nil) {
-						urls := image->GetUrls();
-						each(url in urls) {
-							url->GetUrl()->PrintLine();
-						};
-					};
-				};
+				Save(Image->Create(prompt, token));
 			}
 			else if(command->Equals("edit") & args->Size() = 3) {
 				image_content := FileReader->ReadBinaryFile(args[1]);
 				if(image_content <> Nil) {
-					image_name := args[1];
-					prompt := args[2];
-
-					image := Image->Edit(image_name, image_content, prompt, token);
-					if(image <> Nil) {
-						urls := image->GetUrls();
-						each(url in urls) {
-							url->GetUrl()->PrintLine();
-						};
-					};
+					Save(Image->Edit(args[1], image_content, args[2], token));
 				};
 			}
 			else {
@@ -51,6 +22,26 @@ class Test {
 				">>> Invalid command or parameters for '{$command}' with {$args_size} argument(s) <<<"->ErrorLine();
 			};
 		}
+	}
+
+	# the image models answer with the picture itself, as Base64
+	function : Save(image : Image) ~ Nil {
+		if(image = Nil) {
+			error_msg := Image->GetLastError();
+			">>> {$error_msg} <<<"->ErrorLine();
+			return;
+		};
+
+		pictures := image->GetBase64Images();
+		if(pictures <> Nil) {
+			each(i : pictures) {
+				if(pictures[i] <> Nil) {
+					name := "image_{$i}.png";
+					FileWriter->WriteFile(name, Cipher.Decrypt->Base64(pictures[i]));
+					"Wrote '{$name}'"->PrintLine();
+				};
+			};
+		};
 	}
 
 	function : GetApiKey() ~ String {

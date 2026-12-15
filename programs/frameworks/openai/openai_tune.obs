@@ -101,7 +101,12 @@ class Test {
 				id := file->GetId();
 				"file='{$name}', id='{$id}'"->PrintLine();
 
-				tuning_job := Tuner->Create("gpt-3.5-turbo", id, token);
+				# self-serve fine-tuning closes on 2026-12-15: OpenAI refuses new jobs for most accounts
+				tuning_job := Tuner->Create("gpt-4.1-mini-2025-04-14", id, token);
+				if(tuning_job = Nil) {
+					Tuner->GetLastError()->ErrorLine();
+					return;
+				};
 				tuning_job->ToString()->PrintLine();
 			}
 			else {

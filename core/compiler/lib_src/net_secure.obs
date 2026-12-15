@@ -800,8 +800,14 @@ if(html <> Nil) {
 			@cert_issuer := socket->GetIssuer();
 			@cert_subject := socket->GetSubject();
 
+			is_chunked := false;
+			encoding := @response_headers->Find("transfer-encoding");
+			if(encoding <> Nil) {
+				is_chunked := encoding->ToLower()->Has("chunked");
+			};
+
 			# Return stream — caller reads events and closes when done
-			return SSEStream->New(socket, socket, status_code);
+			return SSEStream->New(socket, socket, status_code, is_chunked);
 		}
 
 		method : BuildRedirectUrl(address : String, port : Int, scheme : String, location : String) ~ String {

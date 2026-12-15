@@ -1,0 +1,272 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+#~
+The Gemini client's DELETE requests (caches, files, batches, File Search stores
+and documents, webhooks, interactions) against a local HTTPS server.
+
+HttpsClient has no DELETE that takes a pinned certificate, so this process turns
+certificate checking off, with both variables the client asks for before it will
+send a key that way. It is separate from gemini_http_test, which checks against a
+pinned certificate, and connects to loopback only.
+~#
+use API.Google.Gemini;
+use Collection, System.IO.Net, System.IO.Filesystem;
+
+# One request a connection, any method. The library's server classes are not used:
+# a PATCH override in an HttpsRequestHandler is not reached, and a multipart/related
+# body does not reach GetContent().
+class GeminiDeleteMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("gemini-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil) {
+				if(client->IsOpen()) {
+					GeminiDeleteTest->Serve(client);
+					client->Close();
+				};
+			};
+		};
+	}
+}
+
+class GeminiDeleteTest {
+	@failures : static : Int;
+
+	@verbs : static : Vector<String>;
+	@paths : static : Vector<String>;
+	@queries : static : Vector<String>;
+	@keys : static : Vector<String>;
+	@bodies : static : Vector<String>;
+
+	@codes : static : Vector<IntRef>;
+	@types : static : Vector<String>;
+	@replies : static : Vector<String>;
+
+	function : Serve(client : TCPSecureSocket) ~ Nil {
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		words := line->Trim()->Split(" ");
+		if(words->Size() < 2) {
+			return;
+		};
+
+		verb := words[0];
+		target := words[1];
+		path := target;
+		query := "";
+		mark := target->Find('?');
+		if(mark > -1) {
+			path := target->SubString(mark);
+			query := target->SubString(mark + 1, target->Size() - mark - 1);
+		};
+
+		key := "";
+		length := 0;
+		header : String := Nil;
+		name : String := Nil;
+		colon := 0;
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			header := line->Trim();
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				header := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				if(name->Equals("x-goog-api-key")) {
+					key := header;
+				}
+				else if(name->Equals("content-length")) {
+					length := header->ToInt();
+				};
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		if(length > 0) {
+			buffer := Byte->New[length];
+			total := 0;
+			read := 1;
+			while(total < length & read > 0) {
+				read := client->ReadBuffer(total, length - total, buffer);
+				total += read;
+			};
+			body := String->New(buffer);
+		};
+
+		@verbs->AddBack(verb);
+		@paths->AddBack(path);
+		@queries->AddBack(query);
+		@keys->AddBack(key);
+		@bodies->AddBack(body);
+
+		code := 500;
+		type := "text/plain";
+		reply := "no reply queued";
+		if(<>@replies->IsEmpty()) {
+			code_ref := @codes->Remove(0);
+			code := code_ref->Get();
+			type := @types->Remove(0);
+			reply := @replies->Remove(0);
+		};
+
+		content := reply->ToByteArray();
+		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
+		size := content->Size();
+		status += "Content-Length: {$size}\r\nConnection: close\r\n\r\n";
+		client->WriteString(status);
+		client->WriteBuffer(0, size, content);
+		client->Flush();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Push(code : Int, text : String) ~ Nil {
+		@codes->AddBack(IntRef->New(code));
+		@types->AddBack("application/json");
+		@replies->AddBack(text->ReplaceAll("'", "\""));
+	}
+
+	# one DELETE arrived, at this path and query, with the key
+	function : Sent(name : String, path : String, query : String) ~ Nil {
+		count := @paths->Size();
+		ok := false;
+		if(count > 0) {
+			last := count - 1;
+			ok := @verbs->Get(last)->Equals("DELETE") & @paths->Get(last)->Equals(path) &
+				@queries->Get(last)->Equals(query) & @keys->Get(last)->Equals("test-key");
+		};
+		Check(name, ok);
+		if(<>ok & count > 0) {
+			verb := @verbs->Get(count - 1);
+			target := @paths->Get(count - 1);
+			"         got {$verb} {$target}"->PrintLine();
+		};
+	}
+
+	# A self-signed certificate for the test's servers, valid from 2025 rather than
+	# from the second it is made: `openssl req -x509` starts a certificate "now",
+	# and a clock that steps back after that sees one that is not valid yet.
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@verbs := Vector->New()<String>;
+		@paths := Vector->New()<String>;
+		@queries := Vector->New()<String>;
+		@keys := Vector->New()<String>;
+		@bodies := Vector->New()<String>;
+		@codes := Vector->New()<IntRef>;
+		@types := Vector->New()<String>;
+		@replies := Vector->New()<String>;
+
+		# read once, at the first secure connection, so set before any
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+
+		cert := "gemini-delete-{$Runtime->GetProcessId()}-cert.pem";
+		key := "gemini-delete-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		server := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>server->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		GeminiDeleteMock->New(server)->Execute(Nil);
+		EndPoint->SetBaseUrl("https://localhost:{$port}");
+
+		"-- deletes"->PrintLine();
+		Push(200, "{}");
+		Check("cached content deleted", CachedContent->Delete("cachedContents/c1", "test-key"));
+		Sent("cache path", "/v1beta/cachedContents/c1", "");
+
+		Push(200, "{}");
+		Check("file deleted", FileManager->Delete("files/f1", "test-key"));
+		Sent("file path", "/v1beta/files/f1", "");
+
+		Push(200, "{}");
+		Check("batch deleted", GeminiBatch->Delete("b1", "test-key"));
+		Sent("batch path", "/v1beta/batches/b1", "");
+
+		Push(200, "{}");
+		Check("store deleted", FileSearchStore->Delete("s1", true, "test-key"));
+		Sent("store path with force", "/v1beta/fileSearchStores/s1", "force=true");
+
+		Push(200, "{}");
+		Check("document deleted", FileSearchStore->DeleteDocument("fileSearchStores/s1/documents/d1", false, "test-key"));
+		Sent("document path", "/v1beta/fileSearchStores/s1/documents/d1", "");
+
+		Push(200, "");
+		Check("webhook deleted, empty body", Webhook->Delete("wh1", "test-key"));
+		Sent("webhook path", "/v1/webhooks/wh1", "");
+
+		Push(200, "{}");
+		Check("interaction deleted", Interaction->Delete("v1_a", "test-key"));
+		Sent("interaction path", "/v1beta/interactions/v1_a", "");
+
+		"-- a refused delete"->PrintLine();
+		Push(404, "{'error':{'code':404,'message':'no such file','status':'NOT_FOUND'}}");
+		Check("returns false", <>FileManager->Delete("files/none", "test-key"));
+		error := EndPoint->GetLastError();
+		Check("with the reason", error <> Nil & error->Find("no such file") > -1);
+
+		File->Delete(cert);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the mock blocks in Accept; end the process after cleanup
+		Runtime->Exit(0);
+	}
+}

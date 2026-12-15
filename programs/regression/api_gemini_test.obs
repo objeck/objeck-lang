@@ -19,13 +19,13 @@ class ApiGeminiTest {
 			pass := false;
 		};
 
-		if(<>Model->GEMINI_2_0_FLASH()->Equals("models/gemini-2.0-flash")) {
-			"  FAIL: GEMINI_2_0_FLASH constant"->PrintLine();
+		if(<>Model->GEMINI_3_8_FLASH()->Equals("models/gemini-3.8-flash")) {
+			"  FAIL: GEMINI_3_8_FLASH constant"->PrintLine();
 			pass := false;
 		};
 
-		if(<>Model->GEMINI_1_5_PRO()->Equals("models/gemini-1.5-pro")) {
-			"  FAIL: GEMINI_1_5_PRO constant"->PrintLine();
+		if(<>Model->GEMINI_EMBEDDING_2()->Equals("models/gemini-embedding-2")) {
+			"  FAIL: GEMINI_EMBEDDING_2 constant"->PrintLine();
 			pass := false;
 		};
 

@@ -205,18 +205,6 @@
    "reason": "a fragment: it names code defined in sibling files or libraries the gate does not link, so it does not compile as one file with the default and the all-libraries sets (measured 2026-11-27 with the toolchain of the tree)"
   },
   {
-   "source": "programs/frameworks/gemini/gemini_assist.obs",
-   "tags": [
-    "dbg",
-    "s0",
-    "s1",
-    "s2",
-    "s3"
-   ],
-   "refusal": "Undefined function/method call: 'X'",
-   "reason": "a fragment: it names code defined in sibling files or libraries the gate does not link, so it does not compile as one file with the default and the all-libraries sets (measured 2026-11-27 with the toolchain of the tree)"
-  },
-  {
    "source": "programs/frameworks/gemini/gemini_corpus_actions.obs",
    "tags": [
     "s0",
@@ -331,18 +319,6 @@
   {
    "source": "programs/frameworks/openai/openai_actions.obs",
    "tags": [
-    "s0",
-    "s1",
-    "s2",
-    "s3"
-   ],
-   "refusal": "Undefined function/method call: 'X'",
-   "reason": "a fragment: it names code defined in sibling files or libraries the gate does not link, so it does not compile as one file with the default and the all-libraries sets (measured 2026-11-27 with the toolchain of the tree)"
-  },
-  {
-   "source": "programs/frameworks/openai/openai_assist_files.obs",
-   "tags": [
-    "dbg",
     "s0",
     "s1",
     "s2",

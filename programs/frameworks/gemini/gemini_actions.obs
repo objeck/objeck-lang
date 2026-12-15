@@ -1,169 +1,138 @@
-use API.Google.Gemini, API.Google.Gemini.Tuning, System.IO.Filesystem, Data.JSON, Data.JSON.Scheme, Collection;
+#
+# Gemini models, function calling, chat and streaming
+#
+# Usage:
+#   gemini_actions list_models
+#   gemini_actions get_model <model>
+#   gemini_actions query_model "<question>"
+#   gemini_actions stream_model "<question>"
+#   gemini_actions rag_model "Who was the head coach in 1985?"
+#   gemini_actions chat
+#
+
+use API.Google.Gemini, Data.JSON, Data.JSON.Scheme, Collection;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		args_size := args->Size();
-		if(args_size > 0) {
-			token := EndPoint->GetApiKey();
-			action := args[0];
+		if(args_size = 0) {
+			"Usage: gemini_actions list_models|get_model|query_model|stream_model|rag_model|chat"->ErrorLine();
+			return;
+		};
 
-			#
-			# Models
-			#
-			if(action->Equals("list_models") & args_size = 1) {
-				models := Model->List(token);
+		token := EndPoint->GetApiKey();
+		if(token = Nil) {
+			"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		action := args[0];
+		if(action->Equals("list_models") & args_size = 1) {
+			models := Model->List(token);
+			if(models <> Nil) {
 				each(model in models) {
 					model->ToString()->PrintLine();
 				};
 			}
-			else if(action->Equals("query_model") & args_size = 2) {
-				query := args[1];
-				
-				content := Content->New("user")->AddPart(TextPart->New(query));
-				candidates := Model->GenerateContent("models/gemini-1.5-pro", content, token);
-				if(candidates->Size() > 0) {
-					candidates->First()->GetAllText()->Trim()->PrintLine();
-				};
-			}
-			else if(action->Equals("get_model") & args_size = 2) {
-				model_name := args[1];
-				model := Model->Get(model_name, token);
-				if(model <> Nil) {
-					model->ToString()->PrintLine();
-				};
-			}
-			else if(action->Equals("rag_model") & args_size = 2) {
-				query := args[1];
-				content := Content->New("user")->AddPart(TextPart->New(query));
-
-				funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
-				params_1 := Set->New()<ParameterType>;
-				params_1->Insert(ParameterType->New("year", ParameterType->Type->INTEGER, "year the team played"));
-				func_1 := FunctionType->New("get_head_coach_by_year", params_1, ["year"], "The name of the head coach for a given year");
-				func_ref_1 := Func2Ref->New(Callback(JsonElement) ~ JsonElement)<JsonElement, JsonElement>;
-				pair_1 := Pair->New(func_1, func_ref_1)<FunctionType, Func2Ref<JsonElement, JsonElement>>;
-				funcs->Insert(func_1->GetName(), pair_1);
-
-				candidates := Model->GenerateContent("models/gemini-1.5-pro", content, funcs, token);
-				if(candidates->Size() > 0) {
-					candidates->First()->GetAllText()->Trim()->PrintLine();
-				};
-			}
-			#
-			# Tuned models
-			#
-			else if(action->Equals("query_tuned_model") & args_size = 3) {
-				model_name := args[1];
-				query := args[2];
-
-				tuned_model := Tuner->Get(model_name);
-								
-				content := Content->New("user")->AddPart(TextPart->New(query));
-				candidates := tuned_model->GenerateContent(content);
-				if(candidates->Size() > 0) {
-					candidates->First()->GetAllText()->Trim()->PrintLine();
-				};
-			}
-			else if(action->Equals("tune_model") & args_size = 1) {
-				training_data := Dataset->New();
-				training_data->AddExample(TuningExample->New("1", "2"));
-				training_data->AddExample(TuningExample->New("0", "1"));
-				training_data->AddExample(TuningExample->New("30", "31"));
-				training_data->AddExample(TuningExample->New("six", "seven"));
-				training_data->AddExample(TuningExample->New("2", "3"));
-				training_data->AddExample(TuningExample->New("1", "2"));
-				training_data->AddExample(TuningExample->New("12", "13"));
-				training_data->AddExample(TuningExample->New("ten", "eleven"));
-				training_data->AddExample(TuningExample->New("-13", "-12"));
-				training_data->AddExample(TuningExample->New("5", "6"));
-				training_data->AddExample(TuningExample->New("-9", "-8"));
-				training_data->AddExample(TuningExample->New("-1", "0"));
-				training_data->AddExample(TuningExample->New("5", "6"));
-				training_data->AddExample(TuningExample->New("thirty three", "thirty four"));
-				training_data->AddExample(TuningExample->New("-10", "-9"));
-				training_data->AddExample(TuningExample->New("8", " 9"));
-				training_data->AddExample(TuningExample->New("-1", "0"));
-				training_data->AddExample(TuningExample->New("8", "9"));
-				training_data->AddExample(TuningExample->New("-5", "-4"));
-				training_data->AddExample(TuningExample->New("3", "4"));
-				training_data->AddExample(TuningExample->New("-3", "-2"));
-				training_data->AddExample(TuningExample->New("twenty two", "twenty three"));
-				hyper_params := Hyperparameters->New(2, 0.001, 5);
-				tuning_task := TuningTask->New(training_data, hyper_params);
-
-				display_name := "number generator model";
-				base_model := "models/gemini-1.0-pro-001";
-				
-				tuned_model := Tuner->Create(display_name , base_model, tuning_task);
-				if(tuned_model <> Nil) {
-					tuned_model->ToString()->PrintLine();
-				};
-			}
-			else if(action->Equals("delete_all_tuned_models") & args_size = 1) {
-				Tuner->DeleteAllModels()->PrintLine();
-			}
-			else if(action->Equals("delete_tuned_model") & args_size = 2) {
-				model_id := args[1];
-
-				tuned_model := Tuner->Get(model_id);
-				if(tuned_model <> Nil) {
-					tuned_model->ToString()->PrintLine();
-					tuned_model->Delete()->PrintLine();
-				};
-			}
-			else if(action->Equals("get_tuned_model") & args_size = 2) {
-				model_id := args[1];
-
-				tuned_model := Tuner->Get(model_id);
-				if(tuned_model <> Nil) {
-					tuned_model->ToString()->PrintLine();
-				}
-				else {
-					">>> Unable to find model: model_id='{$model_id}' <<<"->PrintLine();
-				};
-			}
-			else if(action->Equals("transfer_tuned_model") & args_size = 3) {
-				model_id := args[1];
-				email := args[2];
-
-				Tuner->TransferOwnership(email, model_id)->PrintLine();
-			}
-			else if(action->Equals("list_tuned_models") & args_size = 1) {
-				tuned_models := Tuner->List();
-				if(tuned_models <> Nil) {
-					each(tuned_model in tuned_models) {
-						tuned_model->ToString()->PrintLine();
-						"---"->PrintLine();			
-					};
-					"==="->PrintLine();
-					tuned_models->Size()->PrintLine();
-				};
-			}
-			else if(action->Equals("chat") & args_size = 1) {
-				session := Chat->New("models/gemini-1.5-pro", EndPoint->GetApiKey());
-
-				content := session->SendPart(TextPart->New("What is the largest lake in Colorado?"), "user");
-				content->GetFirstPart()->ToString()->PrintLine();
-
-				content := session->SendPart(TextPart->New("How big is it?"), "user");
-				content->GetFirstPart()->ToString()->PrintLine();
-
-				content := session->SendPart(TextPart->New("Thank you!"), "user");
-				content->GetFirstPart()->ToString()->PrintLine();
-
-				session->ToString()->PrintLine();
-			}
-			#
-			# Oh, no...
-			#
 			else {
-				">>> Unknown command: action='{$action}', args_size={$args_size} <<<"->ErrorLine();
+				ShowError();
 			};
+		}
+		else if(action->Equals("get_model") & args_size = 2) {
+			model := Model->Get(args[1], token);
+			if(model <> Nil) {
+				model->ToString()->PrintLine();
+			}
+			else {
+				ShowError();
+			};
+		}
+		else if(action->Equals("query_model") & args_size = 2) {
+			content := Content->New("user")->AddPart(TextPart->New(args[1]));
+			candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, token);
+			Show(candidates);
+		}
+		else if(action->Equals("stream_model") & args_size = 2) {
+			content := Content->New("user")->AddPart(TextPart->New(args[1]));
+			stream := Model->StreamContent(Model->GEMINI_3_8_FLASH(), content, token);
+			if(stream <> Nil) {
+				while(stream->HasNext()) {
+					stream->Next()->Print();
+				};
+				""->PrintLine();
+
+				candidate := stream->GetCandidate();
+				if(candidate <> Nil & candidate->GetUsage() <> Nil) {
+					candidate->GetUsage()->ToString()->PrintLine();
+				};
+			}
+			else {
+				ShowError();
+			};
+		}
+		else if(action->Equals("rag_model") & args_size = 2) {
+			content := Content->New("user")->AddPart(TextPart->New(args[1]));
+
+			params := Map->New()<String, ParameterType>;
+			params->Insert("year", ParameterType->New(ParameterType->Type->INTEGER, "year the team played"));
+			func := FunctionType->New("get_head_coach_by_year", params, ["year"], "The name of the head coach for a given year");
+			func_ref := Func2Ref->New(Test->Callback(JsonElement) ~ JsonElement)<JsonElement, JsonElement>;
+
+			funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
+			funcs->Insert(func->GetName(), Pair->New(func, func_ref)<FunctionType, Func2Ref<JsonElement, JsonElement>>);
+
+			candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, funcs, token);
+			Show(candidates);
+		}
+		else if(action->Equals("chat") & args_size = 1) {
+			session := Chat->New(Model->GEMINI_3_8_FLASH(), token);
+
+			Ask(session, "What is the largest lake in Colorado?");
+			Ask(session, "How big is it?");
+			Ask(session, "Thank you!");
+
+			session->ToString()->PrintLine();
+		}
+		else {
+			">>> Unknown command: action='{$action}', args_size={$args_size} <<<"->ErrorLine();
 		};
 	}
 
+	function : Ask(session : Chat, question : String) ~ Nil {
+		candidate := session->SendPart(TextPart->New(question), "user");
+		if(candidate <> Nil) {
+			candidate->GetAllText()->Trim()->PrintLine();
+		}
+		else {
+			ShowError();
+		};
+	}
+
+	function : Show(candidates : Vector<Candidate>) ~ Nil {
+		if(candidates <> Nil & <>candidates->IsEmpty()) {
+			candidates->First()->GetAllText()->Trim()->PrintLine();
+		}
+		else {
+			ShowError();
+		};
+	}
+
+	function : ShowError() ~ Nil {
+		error := EndPoint->GetLastError();
+		error := error ?? "no response";
+		"Error: {$error}"->ErrorLine();
+	}
+
 	function : Callback(params_json : JsonElement) ~ JsonElement {
-		"#### Callback, called... ###"->PrintLine();		
-		return JsonElement->New("Nee Fadz");
+		year := params_json->Get("year");
+		"#### Callback, called... ###"->PrintLine();
+
+		result := JsonElement->New(JsonElement->JsonType->OBJECT);
+		result->Insert("head_coach", "Nee Fadz");
+		if(year <> Nil) {
+			result->Insert("year", year);
+		};
+
+		return result;
 	}
 }

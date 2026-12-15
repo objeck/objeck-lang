@@ -8,8 +8,8 @@ elif [ "$(expr substr $(uname -s) 1 5)" == "Linux" ]; then
 	export PATH=$PATH:/home/randy/Documents/Code/objeck-lang/core/release/deploy/bin
 fi
 
+obc -src ../../../core/compiler/lib_src/net_common.obs,../../../core/compiler/lib_src/net.obs,../../../core/compiler/lib_src/net_secure.obs -tar lib -lib json,gen_collect,cipher -opt s3 -dest ../../../core/release/deploy/lib/net.obl
 obc -src ../../../core/compiler/lib_src/ollama.obs -lib net,json,cipher,misc -tar lib -dest ../../../core/release/deploy/lib/ollama.obl
-obc -src ../../../core/compiler/lib_src/net_common.obs,../../../core/compiler/lib_src/net.obs,../../../core/compiler/lib_src/net_secure.obs -tar lib -lib json,gen_collect -opt s3 -dest ../../../core/release/deploy/lib/net.obl
 
 rm -f *.obe
 

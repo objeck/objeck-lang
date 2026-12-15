@@ -1,0 +1,1011 @@
+# EXTRA_LIBS: ollama,net,json,cipher,misc
+#~
+API.Ollama over the wire, against a mock on loopback that speaks Ollama's shapes over
+http and https (no model, no key, no network beyond the machine). The mock is written
+on raw sockets, so the test sees the request exactly as sent (method, path, headers,
+body) and chooses how a reply is framed: chunked newline-delimited JSON with lines
+split across chunks, a stream that stops part-way, a Retry-After, binary audio.
+
+Covered: the API key, https, streaming (chat and generate), thinking and tool call ids
+in a tool loop, logprobs, thinking metadata, multimodal embeddings, decision models,
+speech and transcription, web search and fetch, cloud usage and balance, pull, push,
+create, blobs, delete and copy.
+
+The https server presents a self-signed certificate for DNS:localhost, pinned with
+EndPoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
+~#
+use API.Ollama;
+use Data.JSON;
+use Collection, System.IO.Filesystem, System.IO.Net;
+
+# one request as the mock received it
+class Seen {
+	@verb : String;
+	@path : String;
+	@headers : Map<String, String>;
+	@body : Byte[];
+
+	New(verb : String, path : String, headers : Map<String, String>, body : Byte[]) {
+		@verb := verb;
+		@path := path;
+		@headers := headers;
+		@body := body;
+	}
+
+	method : public : GetVerb() ~ String { return @verb; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetBody() ~ Byte[] { return @body; }
+	method : public : GetText() ~ String { return String->New(@body); }
+	method : public : GetHeader(name : String) ~ String { return @headers->Find(name); }
+
+	method : public : GetJson() ~ JsonElement {
+		return JsonParser->TextToElement(GetText());
+	}
+}
+
+class Mock {
+	@requests : static : Vector<Seen>;
+	@blob_held : static : Bool;
+	# set by the client once it has the first piece of a paced stream
+	@first_piece_read : static : Bool;
+	# whether it had, when the mock was about to send the rest
+	@read_in_time : static : Bool;
+
+	function : Reset() ~ Nil {
+		@requests := Vector->New()<Seen>;
+	}
+
+	function : Count() ~ Int { return @requests->Size(); }
+	function : At(index : Int) ~ Seen { return @requests->Get(index); }
+	function : Last() ~ Seen {
+		if(@requests->IsEmpty()) {
+			headers := Map->New()<String, String>;
+			return Seen->New("", "", headers, "{}"->ToByteArray());
+		};
+		return @requests->Get(@requests->Size() - 1);
+	}
+	function : FirstPieceRead() ~ Nil { @first_piece_read := true; }
+	function : ReadInTime() ~ Bool { return @read_in_time; }
+
+	function : Serve(input : System.IO.InputStream, output : System.IO.OutputStream) ~ Nil {
+		line := input->ReadLine();
+		if(line = Nil | line->Size() = 0) {
+			return;
+		};
+		parts := line->Split(" ");
+		if(parts->Size() < 3) {
+			return;
+		};
+		verb := parts[0];
+		path := parts[1];
+
+		headers := Map->New()<String, String>;
+		length := 0;
+		header := input->ReadLine();
+		while(header <> Nil & header->Size() > 0) {
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				value := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				headers->Insert(name, value);
+				if(name->Equals("content-length")) {
+					length := value->ToInt();
+				};
+			};
+			header := input->ReadLine();
+		};
+
+		body := Byte->New[length];
+		total := 0;
+		read := 1;
+		while(total < length & read > 0) {
+			read := input->ReadBuffer(total, length - total, body);
+			total += read;
+		};
+
+		@requests->AddBack(Seen->New(verb, path, headers, body));
+		Route(verb, path, body, output);
+	}
+
+	function : Route(verb : String, path : String, body : Byte[], output : System.IO.OutputStream) ~ Nil {
+		text := String->New(body);
+		streamed := text->Find("\"stream\":true") > -1;
+
+		if(path->Equals("/api/chat")) {
+			Chat(text, streamed, output);
+		}
+		else if(path->Equals("/api/generate")) {
+			if(streamed) {
+				lines := Vector->New()<String>;
+				lines->AddBack("{\"model\":\"m\",\"response\":\"Grü\",\"done\":false,\"logprobs\":[{\"token\":\"Gr\",\"logprob\":-0.25}]}");
+				lines->AddBack("{\"model\":\"m\",\"response\":\"ße 日\",\"done\":false,\"logprobs\":[{\"token\":\"sse\",\"logprob\":-0.5}]}");
+				lines->AddBack("{\"model\":\"m\",\"response\":\"\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":2,\"context\":[" + LongList() + "]}");
+				# three bytes to a chunk: lines and UTF-8 sequences are cut anywhere
+				Chunked(output, lines, 3, true);
+			}
+			else {
+				Whole(output, "200 OK", "{\"model\":\"m\",\"created_at\":\"2026-12-14T00:00:00Z\",\"response\":\"hello\",\"done\":true,\"prompt_eval_count\":9,\"prompt_eval_cached_count\":7,\"remote_model\":\"big\",\"remote_host\":\"https://ollama.com\",\"logprobs\":[{\"token\":\"he\",\"logprob\":-0.125,\"bytes\":[104,101],\"top_logprobs\":[{\"token\":\"hi\",\"logprob\":-2.5}]}]}");
+			};
+		}
+		else if(path->Equals("/api/tags")) {
+			Whole(output, "200 OK", "{\"models\":[{\"name\":\"qwen3:8b\",\"model\":\"qwen3:8b\",\"remote_model\":\"qwen3\",\"remote_host\":\"https://ollama.com\",\"size\":1}]}");
+		}
+		else if(path->Equals("/api/show")) {
+			Whole(output, "200 OK", "{\"licenses\":[\"MIT\",\"Apache\"],\"renderer\":\"harmony\",\"parser\":\"harmony\",\"template_source\":\"harmony\",\"voices\":[\"default\",\"ana\"],\"capabilities\":[\"completion\",\"thinking\"],\"thinking\":{\"values\":[false,\"low\",\"high\"],\"default\":\"low\"},\"modified_at\":\"2026-12-01T00:00:00Z\"}");
+		}
+		else if(path->Equals("/api/embed")) {
+			Whole(output, "200 OK", "{\"model\":\"m\",\"embeddings\":[[0.5,-0.25],[0.125,1.0]]}");
+		}
+		else if(path->Equals("/v1/systemone")) {
+			Whole(output, "200 OK", "{\"model\":\"nimble\",\"answers\":{\"label\":{\"type\":\"choice\",\"choice\":\"bug\",\"probabilities\":{\"billing\":0.25,\"bug\":0.75},\"confidence\":0.5},\"urgent\":{\"type\":\"noul\",\"noul\":0.875},\"level\":{\"type\":\"score\",\"score\":1.5,\"legend\":{\"0\":\"Routine\"},\"probabilities\":{\"0\":0.125},\"confidence\":0.25}},\"usage\":{\"input_tokens\":174,\"output_tokens\":1}}");
+		}
+		else if(path->Equals("/v1/audio/speech")) {
+			if(text->Find("\"voice\":\"nobody\"") > -1) {
+				Whole(output, "400 Bad Request", "{\"error\":{\"message\":\"unknown voice; available: default\",\"type\":\"invalid_request_error\"}}");
+			}
+			else {
+				audio := [82, 73, 70, 70, 0, 1, 255, 0];
+				bytes := Byte->New[audio->Size()];
+				each(i : bytes) {
+					bytes[i] := audio[i]->As(Byte);
+				};
+				Send(output, "200 OK", "audio/wav", bytes, "");
+			};
+		}
+		else if(path->Equals("/v1/audio/transcriptions")) {
+			if(text->Find("name=\"response_format\"\r\n\r\ntext") > -1) {
+				Send(output, "200 OK", "text/plain", "plain words"->ToByteArray(), "");
+			}
+			else {
+				Whole(output, "200 OK", "{\"text\":\"spoken words\"}");
+			};
+		}
+		else if(path->Equals("/api/web_search")) {
+			Whole(output, "200 OK", "{\"results\":[{\"title\":\"Objeck\",\"url\":\"https://www.objeck.org\",\"content\":\"A language\"}]}");
+		}
+		else if(path->Equals("/api/web_fetch")) {
+			Whole(output, "200 OK", "{\"title\":\"Home\",\"content\":\"Welcome\",\"links\":[\"https://a.example\",\"https://b.example\"]}");
+		}
+		else if(path->StartsWith("/api/usage")) {
+			Whole(output, "200 OK", "{\"range\":\"24h\",\"scope\":\"self\",\"granularity\":\"hour\",\"from\":\"2026-12-13T00:00:00Z\",\"until\":\"2026-12-14T00:00:00Z\",\"totals\":{\"request_count\":15,\"usage_usd\":0.5,\"input_tokens\":106000,\"cached_input_tokens\":46000,\"output_tokens\":13600,\"groups\":[{\"model\":\"gpt-oss\",\"request_count\":10}],\"remainder\":{\"request_count\":5}},\"buckets\":[{\"from\":\"2026-12-14T00:00:00Z\",\"until\":\"2026-12-14T00:30:00Z\",\"partial\":true,\"request_count\":3}]}");
+		}
+		else if(path->Equals("/api/balance")) {
+			Whole(output, "200 OK", "{\"included\":{\"balance_usd\":12.5,\"allowance_usd\":20.0,\"period\":{\"from\":\"2026-12-01T00:00:00Z\",\"until\":\"2027-01-01T00:00:00Z\"}},\"purchased\":{\"balance_usd\":3.25}}");
+		}
+		else if(path->Equals("/api/create")) {
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"status\":\"reading model metadata\"}");
+			lines->AddBack("{\"status\":\"success\"}");
+			Chunked(output, lines, 4096, true);
+		}
+		else if(path->Equals("/api/pull")) {
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"status\":\"pulling manifest\"}");
+			if(text->Find("\"model\":\"missing\"") > -1) {
+				lines->AddBack("{\"error\":\"pull model manifest: file does not exist\"}");
+			}
+			else {
+				lines->AddBack("{\"status\":\"pulling abc\",\"digest\":\"sha256:abc\",\"total\":200,\"completed\":50}");
+				lines->AddBack("{\"status\":\"success\"}");
+			};
+			Chunked(output, lines, 4096, true);
+		}
+		else if(path->Equals("/api/push")) {
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"status\":\"retrieving manifest\"}");
+			lines->AddBack("{\"status\":\"success\"}");
+			Chunked(output, lines, 4096, true);
+		}
+		else if(path->Equals("/api/delete") | path->Equals("/api/copy")) {
+			Send(output, "200 OK", "text/plain", ""->ToByteArray(), "");
+		}
+		else if(path->StartsWith("/api/blobs/")) {
+			if(verb->Equals("HEAD")) {
+				if(@blob_held) {
+					Send(output, "200 OK", "text/plain", ""->ToByteArray(), "");
+				}
+				else {
+					Send(output, "404 Not Found", "text/plain", ""->ToByteArray(), "");
+				};
+			}
+			else {
+				@blob_held := true;
+				Send(output, "201 Created", "text/plain", ""->ToByteArray(), "");
+			};
+		}
+		else {
+			Whole(output, "404 Not Found", "{\"error\":\"unknown path\"}");
+		};
+	}
+
+	function : Chat(text : String, streamed : Bool, output : System.IO.OutputStream) ~ Nil {
+		if(text->Find("\"model\":\"limited\"") > -1) {
+			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
+		}
+		else if(text->Find("\"model\":\"slow\"") > -1) {
+			System.Concurrency.Thread->Sleep(1500);
+			Whole(output, "200 OK", "{\"model\":\"slow\",\"message\":{\"role\":\"assistant\",\"content\":\"late\"},\"done\":true}");
+		}
+		else if(<>streamed) {
+			Whole(output, "200 OK", "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"hi there\"},\"done\":true}");
+		}
+		else if(text->Find("\"model\":\"paced\"") > -1) {
+			first := ByteBuffer->New();
+			Append(first, Head());
+			Chunk(first, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"first\"},\"done\":false}\n"->ToByteArray());
+			Write(output, first);
+			waited := 0;
+			while(<>@first_piece_read & waited < 5000) {
+				System.Concurrency.Thread->Sleep(10);
+				waited += 10;
+			};
+			@read_in_time := @first_piece_read;
+			rest := ByteBuffer->New();
+			Chunk(rest, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\" second\"},\"done\":true}\n"->ToByteArray());
+			Append(rest, "0\r\n\r\n");
+			Write(output, rest);
+		}
+		else {
+			lines := Vector->New()<String>;
+			complete := true;
+			if(text->Find("\"model\":\"mid-error\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+				lines->AddBack("{\"error\":\"an error was encountered while running the model\"}");
+			}
+			else if(text->Find("\"model\":\"no-done\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			}
+			else if(text->Find("\"model\":\"cut\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+				complete := false;
+			}
+			else if(text->Find("\"model\":\"garbage\"") > -1) {
+				lines->AddBack("<html>gateway</html>");
+			}
+			else if(text->Find("\"role\":\"tool\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"It is 18C.\"},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}");
+			}
+			else {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"Look \"},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"it up.\"},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Checking\"},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"function\":{\"index\":0,\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}}]},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_2\",\"function\":{\"index\":1,\"name\":\"get_weather\",\"arguments\":{\"city\":\"Rome\"}}}]},\"done\":false}");
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"eval_count\":6}");
+			};
+			Chunked(output, lines, 17, complete);
+		};
+	}
+
+	function : LongList() ~ String {
+		# longer than the 8K a socket's ReadLine holds
+		list := "1000000";
+		for(i := 0; i < 1100; i += 1;) {
+			list->Append(",1000000");
+		};
+		return list;
+	}
+
+	function : Put(output : System.IO.OutputStream, text : String) ~ Nil {
+		bytes := text->ToByteArray();
+		output->WriteBuffer(0, bytes->Size(), bytes);
+	}
+
+	function : Head() ~ String {
+		return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+	}
+
+	function : Append(buffer : ByteBuffer, text : String) ~ Nil {
+		buffer->Append(text->ToByteArray());
+	}
+
+	function : Chunk(buffer : ByteBuffer, data : Byte[]) ~ Nil {
+		digits := "0123456789abcdef";
+		size := data->Size();
+		hex := "";
+		while(size > 0) {
+			digit := "";
+			digit->Append(digits->Get(size % 16));
+			hex := digit + hex;
+			size /= 16;
+		};
+		Append(buffer, hex + "\r\n");
+		buffer->Append(data);
+		Append(buffer, "\r\n");
+	}
+
+	function : Write(output : System.IO.OutputStream, buffer : ByteBuffer) ~ Nil {
+		bytes := buffer->ToByteArray();
+		output->WriteBuffer(0, bytes->Size(), bytes);
+	}
+
+	# the lines as a chunked body, cut every 'step' bytes; 'complete' false leaves off the
+	# last chunk. The reply goes out in one write; the cuts are in its framing.
+	function : Chunked(output : System.IO.OutputStream, lines : Vector<String>, step : Int, complete : Bool) ~ Nil {
+		all := "";
+		each(i : lines) {
+			all->Append(lines->Get(i));
+			all->Append('\n');
+		};
+		bytes := all->ToByteArray();
+
+		reply := ByteBuffer->New();
+		Append(reply, Head());
+		at := 0;
+		while(at < bytes->Size()) {
+			size := bytes->Size() - at;
+			if(size > step) {
+				size := step;
+			};
+			part := Byte->New[size];
+			Runtime->Copy(part, 0, bytes, at, size);
+			Chunk(reply, part);
+			at += size;
+		};
+		if(complete) {
+			Append(reply, "0\r\n\r\n");
+		};
+		Write(output, reply);
+	}
+
+	function : Whole(output : System.IO.OutputStream, status : String, body : String) ~ Nil {
+		Send(output, status, "application/json", body->ToByteArray(), "");
+	}
+
+	function : Send(output : System.IO.OutputStream, status : String, type : String, body : Byte[], extra : String) ~ Nil {
+		head := "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n" + extra;
+		head += "Content-Length: " + body->Size() + "\r\nConnection: close\r\n\r\n";
+		reply := ByteBuffer->New();
+		Append(reply, head);
+		if(body->Size() > 0) {
+			reply->Append(body);
+		};
+		Write(output, reply);
+	}
+}
+
+class OllamaHttpTest {
+	@failures : static : Int;
+	@port : static : Int;
+	@secure_port : static : Int;
+	@cert : static : String;
+	@key : static : String;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		return a <> Nil & b <> Nil & a->Equals(b);
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	function : Near(a : Float, b : Float) ~ Bool {
+		d := a - b;
+		if(d < 0.0) {
+			d := d * -1.0;
+		};
+		return d < 0.000001;
+	}
+
+	function : Sent(verb : String, path : String) ~ Bool {
+		seen := Mock->Last();
+		return Same(seen->GetVerb(), verb) & Same(seen->GetPath(), path);
+	}
+
+	function : Bearer(key : String) ~ Bool {
+		header := Mock->Last()->GetHeader("authorization");
+		return Same(header, "Bearer " + key);
+	}
+
+	function : SetPorts(port : Int, secure_port : Int) ~ Nil {
+		if(port > 0) {
+			@port := port;
+		};
+		if(secure_port > 0) {
+			@secure_port := secure_port;
+		};
+	}
+
+	function : GetCert() ~ String { return @cert; }
+	function : GetKey() ~ String { return @key; }
+
+	function : Local() ~ String {
+		return "http://127.0.0.1:{$@port}";
+	}
+
+	function : Secure() ~ String {
+		return "https://localhost:{$@secure_port}";
+	}
+
+	# A self-signed certificate for the test's server, valid from 2025 rather than
+	# from the second it is made (see anthropic_http_test).
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : StartServers() ~ Bool {
+		plain := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSocketServer->New("127.0.0.1", 0);
+				if(<>server->Listen(8)) {
+					return;
+				};
+				OllamaHttpTest->SetPorts(server->GetPort(), 0);
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil) {
+						Mock->Serve(client, client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		plain->Execute(Nil);
+
+		secure := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSecureSocketServer->New(OllamaHttpTest->GetCert(), OllamaHttpTest->GetKey(), "", 0);
+				if(<>server->Listen()) {
+					return;
+				};
+				OllamaHttpTest->SetPorts(0, server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil & client->IsOpen()) {
+						Mock->Serve(client, client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		secure->Execute(Nil);
+
+		waited := 0;
+		while((@port = 0 | @secure_port = 0) & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+
+		return @port > 0 & @secure_port > 0;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@cert := "ollama-http-{$Runtime->GetProcessId()}-cert.pem";
+		@key := "ollama-http-{$Runtime->GetProcessId()}-key.pem";
+
+		if(<>MakeServerCert(@cert, @key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Mock->Reset();
+		if(<>StartServers()) {
+			"  [FAIL] the mock never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		EndPoint->SetHost(Local() + "/");
+		EndPoint->SetCloudHost(Local());
+
+		TestKey();
+		TestHttps();
+		TestStreamToolLoop();
+		TestStreamGenerate();
+		TestStreamDelivery();
+		TestStreamFailures();
+		TestReplyFields();
+		TestShow();
+		TestEmbed();
+		TestDecision();
+		TestAudio();
+		TestCloud();
+		TestModels();
+		TestTimeout();
+
+		File->Delete(@cert);
+		File->Delete(@key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the mock threads block in accept; end the process
+		Runtime->Exit(0);
+	}
+
+	function : TestKey() ~ Nil {
+		"-- the API key"->PrintLine();
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+		Check("a plain request answers", Completion->Generate("m", "hi") <> Nil);
+		Check("no key, no Authorization header", Mock->Last()->GetHeader("authorization") = Nil);
+		Check("a trailing slash on the host is dropped", Sent("POST", "/api/generate"));
+
+		# the environment's key is ollama.com's: it must not go to another host
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key");
+		Completion->Generate("m", "hi");
+		Check("the environment key is not sent to another host", Mock->Last()->GetHeader("authorization") = Nil);
+		Check("GetApiKey reads the environment", Same(EndPoint->GetApiKey(), "env-key"));
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+
+		EndPoint->SetApiKey("secret-1");
+		Completion->Generate("m", "hi");
+		Check("a set key goes with a POST", Bearer("secret-1"));
+		Model->List();
+		Check("and with a GET", Bearer("secret-1") & Sent("GET", "/api/tags"));
+		Check("delete succeeds", Model->Delete("old"));
+		Check("and with a DELETE, which has its body", Bearer("secret-1") & Sent("DELETE", "/api/delete") & Has(Mock->Last()->GetText(), "\"model\":\"old\""));
+		Check("copy succeeds", Model->Copy("a", "b"));
+		Check("copy sends source and destination", Has(Mock->Last()->GetText(), "\"source\":\"a\"") & Has(Mock->Last()->GetText(), "\"destination\":\"b\""));
+		stream := Completion->GenerateStream("m", "hi", Nil);
+		Check("and with a stream", stream <> Nil & Bearer("secret-1"));
+		if(stream <> Nil) {
+			stream->Close();
+		};
+	}
+
+	function : TestHttps() ~ Nil {
+		"-- https"->PrintLine();
+		EndPoint->SetHost(Secure());
+		EndPoint->SetApiKey("secret-2");
+
+		Check("a certificate that is not trusted is refused", Completion->Generate("m", "hi") = Nil & EndPoint->GetLastError() <> Nil);
+		EndPoint->SetCertificate(@cert);
+
+		text := Completion->Generate("m", "hi");
+		Check("generate over https", Same(text, "hello") & Bearer("secret-2"));
+		models := Model->List();
+		Check("list over https", models <> Nil & models->Size() = 1 & Bearer("secret-2"));
+		Check("delete over https", Model->Delete("old") & Sent("DELETE", "/api/delete") & Has(Mock->Last()->GetText(), "\"model\":\"old\"") & Bearer("secret-2"));
+
+		chat := Chat->New("qwen3", false);
+		stream := chat->Stream("weather?");
+		Check("a stream opens over https", stream <> Nil);
+		if(stream <> Nil) {
+			reply := stream->GetReply();
+			Check("and reads to the end", reply <> Nil & Same(reply->GetText(), "Checking") & reply->GetToolCalls()->Size() = 2);
+		};
+
+		# with certificate checking off, no key goes out
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		before := Mock->Count();
+		Check("no key is sent when TLS checking is off", Completion->Generate("m", "hi") = Nil & Has(EndPoint->GetLastError(), "refusing to use an API key"));
+		refused := chat->Stream("again");
+		Check("nor with a stream", refused = Nil & Mock->Count() = before);
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
+		EndPoint->SetApiKey(Nil);
+	}
+
+	function : TestStreamToolLoop() ~ Nil {
+		"-- a streamed tool loop"->PrintLine();
+		params := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New("get_weather", "Get the weather", params));
+
+		chat := Chat->New("qwen3", false);
+		stream := chat->Stream("weather?", Options->New()->SetThink("low"), tools);
+		Check("a stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+
+		request := Mock->Last()->GetText();
+		Check("it asks for a stream", Has(request, "\"stream\":true") & Has(request, "\"think\":\"low\"") & Has(request, "\"tools\":["));
+		Check("and accepts NDJSON", Same(Mock->Last()->GetHeader("accept"), "application/x-ndjson"));
+
+		text := "";
+		thought := "";
+		while(stream->HasNext()) {
+			text += stream->Next();
+			thought += stream->NextThinking();
+		};
+		Check("text arrives", Same(text, "Checking"));
+		Check("thinking arrives", Same(thought, "Look it up."));
+
+		reply := stream->GetReply();
+		Check("the reply is assembled", reply <> Nil & Same(reply->GetText(), "Checking") & Same(reply->GetThinking(), "Look it up."));
+		if(reply = Nil) {
+			return;
+		};
+		Check("with its final counts", reply->IsDone() & Same(reply->GetDoneReason(), "stop") & reply->GetEvalCount() = 6);
+		Check("parallel calls are kept", reply->GetToolCalls()->Size() = 2);
+		if(reply->GetToolCalls()->Size() <> 2) {
+			return;
+		};
+		first := reply->GetToolCalls()->Get(0);
+		second := reply->GetToolCalls()->Get(1);
+		Check("with id and index", Same(first->GetId(), "call_1") & first->GetIndex() = 0 & Same(second->GetId(), "call_2") & second->GetIndex() = 1);
+		Check("history: user, assistant", chat->GetMessages()->Size() = 2);
+
+		# by name, in order; then by call
+		chat->AddToolResult("get_weather", "18C");
+		chat->AddToolResult(second, "21C");
+		final := chat->Stream(Nil, Nil, tools);
+		Check("the answer streams", final <> Nil);
+		if(final = Nil) {
+			return;
+		};
+		answer := final->GetReply();
+		Check("and is read", answer <> Nil & Same(answer->GetText(), "It is 18C."));
+
+		sent := Mock->Last()->GetJson();
+		messages := sent->Get("messages");
+		Check("four messages are sent back", messages <> Nil & messages->Size() = 4);
+		if(messages = Nil | messages->Size() <> 4) {
+			return;
+		};
+		assistant := messages->Get(1);
+		Check("the assistant turn carries its thinking", assistant->Has("thinking") & Same(assistant->Get("thinking")->GetString(), "Look it up."));
+		calls := assistant->Get("tool_calls");
+		Check("and its calls with their ids", calls <> Nil & calls->Size() = 2 & Same(calls->Get(0)->Get("id")->GetString(), "call_1") & calls->Get(1)->Get("function")->Get("index")->GetInt() = 1);
+		result := messages->Get(2);
+		Check("a result by name carries the call's id", Same(result->Get("tool_name")->GetString(), "get_weather") & result->Has("tool_call_id") & Same(result->Get("tool_call_id")->GetString(), "call_1"));
+		result := messages->Get(3);
+		Check("a result by call carries that id", result->Has("tool_call_id") & Same(result->Get("tool_call_id")->GetString(), "call_2"));
+		Check("history ends with the answer", chat->GetMessages()->Size() = 5);
+	}
+
+	function : TestStreamGenerate() ~ Nil {
+		"-- streamed generate: split chunks, UTF-8, a long line"->PrintLine();
+		stream := Completion->GenerateStream("m", "greet", Options->New()->SetLogprobs(true)->SetTopLogprobs(2));
+		Check("a stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		request := Mock->Last()->GetText();
+		Check("logprobs are asked for", Sent("POST", "/api/generate") & Has(request, "\"logprobs\":true") & Has(request, "\"top_logprobs\":2") & Has(request, "\"stream\":true"));
+
+		pieces := 0;
+		text := "";
+		while(stream->HasNext()) {
+			text += stream->Next();
+			pieces += 1;
+		};
+		Check("two pieces of text", pieces = 2);
+		Check("UTF-8 survives being cut", Same(text, "Grüße 日"));
+		reply := stream->GetReply();
+		Check("the final line, over 8K, is read", reply <> Nil & reply->IsDone() & reply->GetPromptEvalCount() = 4);
+		Check("logprobs are gathered", reply <> Nil & reply->GetLogprobs()->Size() = 2 & Near(reply->GetLogprobs()->Get(1)->GetLogprob(), -0.5));
+		Check("HasNext stays false", <>stream->HasNext());
+	}
+
+	function : TestStreamDelivery() ~ Nil {
+		"-- a piece is handed over as it arrives"->PrintLine();
+		chat := Chat->New("paced", false);
+		stream := chat->Stream("go");
+		Check("a stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		more := stream->HasNext();
+		Check("the first piece", more & Same(stream->Next(), "first"));
+		Mock->FirstPieceRead();
+		reply := stream->GetReply();
+		Check("the client had it before the server sent the rest", Mock->ReadInTime());
+		Check("the rest follows", reply <> Nil & Same(reply->GetText(), "first second"));
+	}
+
+	function : TestStreamFailures() ~ Nil {
+		"-- streams that fail"->PrintLine();
+		StreamFails("mid-error", "an error was encountered while running the model");
+		StreamFails("no-done", "ended before the reply was done");
+		StreamFails("cut", "ended before the reply was done");
+		StreamFails("garbage", "not JSON");
+
+		chat := Chat->New("limited", false);
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hi");
+		Check("429: no stream", stream = Nil & Has(EndPoint->GetLastError(), "rate limit exceeded"));
+		Check("429: status and Retry-After are kept", EndPoint->GetLastStatus() = 429 & EndPoint->GetRetryAfter() = 7);
+		Check("429: the message is not kept", chat->GetMessages()->Size() = 0);
+
+		EndPoint->SetRetry(0, 0);
+		before := Mock->Count();
+		Check("429 without a stream", chat->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7 & EndPoint->GetLastStatus() = 429);
+		Check("SetRetry(0, 0) sends once", Mock->Count() = before + 1);
+
+		chat := Chat->New("qwen3", false);
+		stream := chat->Stream("weather?");
+		if(stream <> Nil) {
+			stream->HasNext();
+			stream->Close();
+			Check("closing early ends the stream", <>stream->HasNext() & stream->GetReply() = Nil);
+		};
+		Check("and drops the exchange", chat->GetMessages()->Size() = 0);
+	}
+
+	function : StreamFails(model : String, expect : String) ~ Nil {
+		chat := Chat->New(model, false);
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hi");
+		if(stream = Nil) {
+			Check("{$model}: the stream opens", false);
+			return;
+		};
+		reply := stream->GetReply();
+		Check("{$model}: no reply", reply = Nil);
+		Check("{$model}: the reason is given", Has(EndPoint->GetLastError(), expect));
+		Check("{$model}: the message is not kept", chat->GetMessages()->Size() = 0);
+	}
+
+	function : TestReplyFields() ~ Nil {
+		"-- reply fields and logprobs"->PrintLine();
+		reply := Completion->GenerateReply("m", "hi", Options->New()->SetLogprobs(true));
+		Check("the request asks", Has(Mock->Last()->GetText(), "\"logprobs\":true"));
+		Check("a reply", reply <> Nil);
+		if(reply = Nil) {
+			return;
+		};
+		Check("created_at", Same(reply->GetCreatedAt(), "2026-12-14T00:00:00Z"));
+		Check("cached prompt tokens", reply->GetPromptEvalCachedCount() = 7);
+		Check("remote model and host", Same(reply->GetRemoteModel(), "big") & Same(reply->GetRemoteHost(), "https://ollama.com"));
+		Check("one logprob", reply->GetLogprobs()->Size() = 1);
+		if(reply->GetLogprobs()->Size() = 1) {
+			entry := reply->GetLogprobs()->Get(0);
+			bytes := entry->GetBytes();
+			Check("its token and value", Same(entry->GetToken(), "he") & Near(entry->GetLogprob(), -0.125));
+			Check("its bytes", bytes <> Nil & bytes->Size() = 2 & bytes[0] = 104);
+			Check("its alternatives", entry->GetTopLogprobs()->Size() = 1 & Same(entry->GetTopLogprobs()->Get(0)->GetToken(), "hi"));
+		};
+		models := Model->List();
+		Check("a remote listing entry", models <> Nil & Same(models->Get(0)->GetPulled()->GetRemoteModel(), "qwen3"));
+	}
+
+	function : TestShow() ~ Nil {
+		"-- /api/show"->PrintLine();
+		model := Model->Show("gpt-oss", true);
+		Check("verbose is sent", Has(Mock->Last()->GetText(), "\"verbose\":true"));
+		Check("a record", model <> Nil & model->GetInfo() <> Nil);
+		if(model = Nil | model->GetInfo() = Nil) {
+			return;
+		};
+		info := model->GetInfo();
+		Check("licenses", info->GetLicenses()->Size() = 2 & Same(info->GetLicense(), "MIT\nApache"));
+		Check("thinking values", info->GetThinkingValues()->Size() = 3 & Same(info->GetThinkingValues()->Get(0), "false"));
+		Check("thinking levels", info->GetThinkingLevels()->Size() = 2 & Same(info->GetThinkingLevels()->Get(1), "high"));
+		Check("default and support", Same(info->GetDefaultThinking(), "low") & info->SupportsThinking());
+		Check("renderer, parser, source", Same(info->GetRenderer(), "harmony") & Same(info->GetParser(), "harmony") & Same(info->GetTemplateSource(), "harmony"));
+		Check("voices and modified_at", info->GetVoices()->Size() = 2 & Same(info->GetModifiedAt(), "2026-12-01T00:00:00Z"));
+	}
+
+	function : TestEmbed() ~ Nil {
+		"-- multimodal embeddings"->PrintLine();
+		writer := FileWriter->New("ollama_http_test.bin");
+		writer->WriteString("abc");
+		writer->Close();
+
+		inputs := Vector->New()<EmbedInput>;
+		inputs->AddBack(EmbedInput->New("a cat")->SetImage(File->New("ollama_http_test.bin")));
+		inputs->AddBack(EmbedInput->New()->SetAudio("abc"->ToByteArray()));
+		vectors := Model->Embed("embeddinggemma2", inputs, false, 2, Nil);
+		Check("vectors are read", vectors <> Nil);
+		if(vectors <> Nil) {
+			Check("one row per input", Near(vectors[1, 0], 0.125) & Near(vectors[0, 1], -0.25));
+		};
+		sent := Mock->Last()->GetJson();
+		input := sent->Get("input");
+		Check("input is a list of objects", Sent("POST", "/api/embed") & input <> Nil & input->Size() = 2);
+		if(input <> Nil & input->Size() = 2) {
+			first := input->Get(0);
+			second := input->Get(1);
+			Check("text and image", Same(first->Get("text")->GetString(), "a cat") & Same(first->Get("image")->GetString(), "YWJj"));
+			Check("audio alone", Same(second->Get("audio")->GetString(), "YWJj") & <>second->Has("text"));
+		};
+		Check("truncate and dimensions", Has(Mock->Last()->GetText(), "\"truncate\":false") & Has(Mock->Last()->GetText(), "\"dimensions\":2"));
+		File->Delete("ollama_http_test.bin");
+
+		before := Mock->Count();
+		missing := Vector->New()<EmbedInput>;
+		missing->AddBack(EmbedInput->New("x")->SetImage(File->New("no-such-file.png")));
+		Check("a missing file fails without a request", Model->Embed("m", missing) = Nil & Has(EndPoint->GetLastError(), "not found") & Mock->Count() = before);
+	}
+
+	function : TestDecision() ~ Nil {
+		"-- decision models"->PrintLine();
+		decision := Decision->New("nimble", "Checkout returns 500.");
+		decision->AddChoice("label", "Which label?", ["billing", "bug"], ["Payments", "Errors"]);
+		decision->AddYesNo("urgent", "Within the hour?", "No", "Yes");
+		decision->AddScore("level", "How urgent?", ["Routine", "Soon", "Immediate"]);
+		decision->SetKeepAlive("1m");
+		result := decision->Ask();
+		Check("answers", result <> Nil);
+
+		sent := Mock->Last()->GetJson();
+		Check("the path and state", Sent("POST", "/v1/systemone") & Same(sent->Get("state")->GetString(), "Checkout returns 500.") & Same(sent->Get("keep_alive")->GetString(), "1m"));
+		questions := sent->Get("questions");
+		Check("three questions", questions <> Nil & questions->Size() = 3);
+		if(questions <> Nil & questions->Size() = 3) {
+			pick := questions->Get("label");
+			Check("choice", Same(pick->Get("type")->GetString(), "choice") & Same(pick->Get("criteria")->Get("bug")->GetString(), "Errors"));
+			urgent := questions->Get("urgent");
+			Check("yes/no", Same(urgent->Get("type")->GetString(), "noul") & Same(urgent->Get("criteria")->Get("true")->GetString(), "Yes"));
+			level := questions->Get("level");
+			Check("score", Same(level->Get("type")->GetString(), "score") & level->Get("criteria")->Size() = 3 & Same(level->Get("criteria")->Get(0)->GetString(), "Routine"));
+		};
+
+		if(result = Nil) {
+			return;
+		};
+		answer := result->GetAnswer("label");
+		Check("the choice", answer <> Nil & Same(answer->GetKind(), "choice") & Same(answer->GetChoice(), "bug") & Near(answer->GetProbability("bug"), 0.75) & Near(answer->GetConfidence(), 0.5));
+		Check("the yes probability", Near(result->GetAnswer("urgent")->GetYesProbability(), 0.875));
+		scored := result->GetAnswer("level");
+		Check("the score", Near(scored->GetScore(), 1.5) & Same(scored->GetLegend("0"), "Routine") & scored->GetProbabilityKeys()->Size() = 1);
+		Check("usage", result->GetInputTokens() = 174 & result->GetOutputTokens() = 1 & result->GetNames()->Size() = 3);
+		Check("no such answer", result->GetAnswer("none") = Nil);
+
+		plain := Decision->New("nimble", "s")->AddChoice("c", "which?", ["a", "b"]);
+		Check("options without descriptions are null", Has(plain->ToJson()->ToString(), "\"criteria\":{\"a\":null,\"b\":null}"));
+		Check("no questions is an error", Decision->New("nimble", "s")->Ask() = Nil & Has(EndPoint->GetLastError(), "no questions"));
+	}
+
+	function : TestAudio() ~ Nil {
+		"-- speech and transcription"->PrintLine();
+		audio := Audio->Speech("phonon", "Hello.", "default", "wav");
+		Check("the request", Sent("POST", "/v1/audio/speech") & Has(Mock->Last()->GetText(), "\"input\":\"Hello.\"") & Has(Mock->Last()->GetText(), "\"voice\":\"default\"") & Has(Mock->Last()->GetText(), "\"response_format\":\"wav\""));
+		Check("binary audio, zeros and all", audio <> Nil & audio->Size() = 8 & audio[4] = 0 & audio[6] = 255);
+
+		Check("a refused voice", Audio->Speech("phonon", "Hello.", "nobody", Nil) = Nil);
+		Check("with the /v1 error message", Same(EndPoint->GetLastError(), "unknown voice; available: default"));
+
+		writer := FileWriter->New("ollama_http_test.wav");
+		writer->WriteString("RIFFdata");
+		writer->Close();
+
+		text := Audio->Transcribe("gemma4:e2b", File->New("ollama_http_test.wav"), "de", "Objeck", Nil);
+		Check("a transcript", Same(text, "spoken words"));
+		type := Mock->Last()->GetHeader("content-type");
+		body := Mock->Last()->GetText();
+		Check("multipart", Sent("POST", "/v1/audio/transcriptions") & Has(type, "multipart/form-data; boundary="));
+		if(type <> Nil & type->Find("boundary=") > -1) {
+			at := type->Find("boundary=") + 9;
+			boundary := type->SubString(at, type->Size() - at);
+			Check("parts are framed by the boundary", body->StartsWith("--" + boundary + "\r\n") & body->EndsWith("\r\n--" + boundary + "--\r\n"));
+		};
+		Check("model, language, prompt", Has(body, "name=\"model\"\r\n\r\ngemma4:e2b\r\n") & Has(body, "name=\"language\"\r\n\r\nde\r\n") & Has(body, "name=\"prompt\"\r\n\r\nObjeck\r\n"));
+		Check("the file", Has(body, "name=\"file\"; filename=\"ollama_http_test.wav\"") & Has(body, "\r\n\r\nRIFFdata\r\n"));
+
+		text := Audio->Transcribe("gemma4:e2b", File->New("ollama_http_test.wav"), Nil, Nil, "text");
+		Check("a text response is returned as is", Same(text, "plain words"));
+		File->Delete("ollama_http_test.wav");
+	}
+
+	function : TestCloud() ~ Nil {
+		"-- web search, fetch, usage, balance"->PrintLine();
+		EndPoint->SetApiKey(Nil);
+		Check("cloud calls need a key", Cloud->Search("x") = Nil & Has(EndPoint->GetLastError(), "no API key"));
+		EndPoint->SetApiKey("cloud-key");
+
+		results := Cloud->Search("objeck", 3);
+		Check("search request", Sent("POST", "/api/web_search") & Has(Mock->Last()->GetText(), "\"query\":\"objeck\"") & Has(Mock->Last()->GetText(), "\"max_results\":3") & Bearer("cloud-key"));
+		Check("search results", results <> Nil & results->Size() = 1 & Same(results->Get(0)->GetUrl(), "https://www.objeck.org") & Same(results->Get(0)->GetTitle(), "Objeck"));
+
+		page := Cloud->Fetch("https://www.objeck.org");
+		Check("fetch request", Sent("POST", "/api/web_fetch") & Has(Mock->Last()->GetText(), "\"url\":\"https://www.objeck.org\""));
+		Check("the page", page <> Nil & Same(page->GetContent(), "Welcome") & page->GetLinks()->Size() = 2);
+
+		usage := Cloud->Usage("24h", "self", true);
+		Check("usage query", Sent("GET", "/api/usage?range=24h&scope=self&group_by=model") & Bearer("cloud-key"));
+		Check("usage totals", usage <> Nil & usage->GetTotals()->GetRequestCount() = 15 & Near(usage->GetTotals()->GetUsageUsd(), 0.5) & usage->GetTotals()->GetCachedInputTokens() = 46000);
+		if(usage <> Nil) {
+			Check("groups and remainder", usage->GetTotals()->GetGroups()->Size() = 1 & Same(usage->GetTotals()->GetGroups()->Get(0)->GetModel(), "gpt-oss") & usage->GetTotals()->GetRemainder()->GetRequestCount() = 5);
+			Check("buckets", usage->GetBuckets()->Size() = 1 & usage->GetBuckets()->Get(0)->IsPartial() & Same(usage->GetGranularity(), "hour"));
+		};
+		Cloud->Usage();
+		Check("usage without a query", Sent("GET", "/api/usage"));
+
+		balance := Cloud->Balance();
+		Check("balance", balance <> Nil & <>balance->IsLegacy() & Near(balance->GetIncludedUsd(), 12.5) & Near(balance->GetPurchasedUsd(), 3.25) & Same(balance->GetPeriodEnd(), "2027-01-01T00:00:00Z"));
+		EndPoint->SetApiKey(Nil);
+	}
+
+	function : TestModels() ~ Nil {
+		"-- pull, push, create, blobs"->PrintLine();
+		progress := Model->PullStream("llama3");
+		Check("pull streams", progress <> Nil & Sent("POST", "/api/pull") & Has(Mock->Last()->GetText(), "\"stream\":true"));
+		if(progress <> Nil) {
+			steps := 0;
+			half := false;
+			while(progress->HasNext()) {
+				step := progress->Next();
+				steps += 1;
+				if(step->GetTotal() = 200) {
+					half := step->GetCompleted() = 50 & Near(step->GetPercent(), 25.0);
+				};
+			};
+			Check("three events", steps = 3 & half);
+			Check("success", progress->IsSuccess());
+		};
+		Check("Pull", Model->Pull("llama3"));
+		Check("a failed pull", <>Model->Pull("missing") & Has(EndPoint->GetLastError(), "file does not exist"));
+		Check("push", Model->Push("me/model") & Sent("POST", "/api/push") & Has(Mock->Last()->GetText(), "\"model\":\"me/model\""));
+
+		spec := ModelSpec->New()->SetFrom("llama3")->SetSystem("Mario")->SetQuantize("q4_K_M")->AddLicense("MIT");
+		spec->SetParameter("temperature", 0.5)->SetParameter("stop", ["a", "b"])->AddMessage("user", "Who?");
+		Check("create", Model->Create("mario", spec));
+		request := Mock->Last()->GetText();
+		Check("create fields", Sent("POST", "/api/create") & Has(request, "\"model\":\"mario\"") & Has(request, "\"from\":\"llama3\"") & Has(request, "\"system\":\"Mario\"") & Has(request, "\"quantize\":\"q4_K_M\"") & Has(request, "\"license\":[\"MIT\"]"));
+		Check("create parameters and messages", Has(request, "\"parameters\":{\"stop\":[\"a\",\"b\"],\"temperature\":0.5}") & Has(request, "\"messages\":[{\"content\":\"Who?\",\"role\":\"user\"}]"));
+
+		Check("create from a base", Model->Create("mine", "llama3", "Terse."));
+		Check("sends from and system", Has(Mock->Last()->GetText(), "\"from\":\"llama3\"") & Has(Mock->Last()->GetText(), "\"system\":\"Terse.\""));
+
+		modelfile := "# a comment\nFROM llama3\nPARAMETER temperature 1\nPARAMETER stop \"<a>\"\nPARAMETER stop <b>\nSYSTEM \"\"\"You are\nMario.\"\"\"\n";
+		Check("create from a Modelfile", Model->Create("mario", modelfile));
+		sent := Mock->Last()->GetJson();
+		Check("is sent as fields", sent <> Nil & <>sent->Has("modelfile") & Same(sent->Get("from")->GetString(), "llama3") & Same(sent->Get("system")->GetString(), "You are\nMario."));
+		parameters := sent->Get("parameters");
+		Check("with typed parameters", parameters <> Nil & parameters->Get("temperature")->GetInt() = 1 & parameters->Get("stop")->Size() = 2 & Same(parameters->Get("stop")->Get(0)->GetString(), "<a>"));
+		before := Mock->Count();
+		Check("ADAPTER is refused", <>Model->Create("x", "FROM llama3\nADAPTER ./lora") & Has(EndPoint->GetLastError(), "ADAPTER") & Mock->Count() = before);
+		Check("FROM a file is refused", <>Model->Create("x", "FROM ./model.gguf") & Has(EndPoint->GetLastError(), "PushBlob"));
+
+		# 'abc' has this SHA-256
+		digest := "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+		writer := FileWriter->New("ollama_http_test.gguf");
+		writer->WriteString("abc");
+		writer->Close();
+
+		before := Mock->Count();
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		Check("the digest", Same(pushed, digest));
+		Check("asked first, then uploaded", Mock->Count() = before + 2 & Same(Mock->At(before)->GetVerb(), "HEAD") & Sent("POST", "/api/blobs/" + digest));
+		Check("with the file's bytes", Mock->Last()->GetBody()->Size() = 3 & Same(Mock->Last()->GetText(), "abc"));
+		before := Mock->Count();
+		Check("a held blob is not sent again", Same(Model->PushBlob("ollama_http_test.gguf"), digest) & Mock->Count() = before + 1);
+		Check("BlobExists", Model->BlobExists(digest) & Sent("HEAD", "/api/blobs/" + digest));
+		File->Delete("ollama_http_test.gguf");
+		Check("a missing file", Model->PushBlob("no-such.gguf") = Nil);
+	}
+
+	function : TestTimeout() ~ Nil {
+		"-- the request timeout"->PrintLine();
+		Check("ten minutes unless set", EndPoint->GetTimeout() = 600000);
+		EndPoint->SetTimeout(300);
+		chat := Chat->New("slow", false);
+		Check("a reply that is too slow fails", chat->Send("hi") = Nil);
+		Check("and says why", Has(EndPoint->GetLastError(), "timed out"));
+		EndPoint->SetTimeout(0);
+	}
+}

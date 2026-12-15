@@ -259,7 +259,7 @@ job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-
     <h3 id="gemini-google-search-grounding">Gemini Google Search Grounding</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Ground the model's answer in live Google Search results</span>
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What are the latest AI breakthroughs?"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
 <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
   candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
 };
@@ -295,7 +295,7 @@ files <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span c
     <h3 id="gemini-context-caching">Gemini Context Caching</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Cache large content server-side to avoid re-tokenizing on every request</span>
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(large_system_prompt));
-item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(<span class="t-str">"models/gemini-1.5-pro-001"</span>, content, <span class="t-num">300</span>, <span class="t-str">"my-cache"</span>, token);
+item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(<span class="t-str">"models/gemini-3.8-flash"</span>, content, <span class="t-num">300</span>, <span class="t-str">"my-cache"</span>, token);
 <span class="t-kw">if</span>(item <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
   <span class="t-str">"name: {$item-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();
   <span class="t-str">"tokens cached: {$item-&gt;GetTokenCount()}"</span><span class="t-op">-&gt;</span>PrintLine();
