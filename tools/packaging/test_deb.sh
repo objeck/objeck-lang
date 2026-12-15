@@ -90,6 +90,20 @@ echo "=== 3. Recommends make every native module loadable"
 # not bring in the Recommends this step is about.
 apt-get remove -y -qq objeck >/dev/null
 apt_install "/pkg/$NAME"
+# apt 2.x installs the Recommends of a local .deb; apt 3.x (Ubuntu 26.04) only lists them, so the
+# step found every optional module unresolved there. Install what the Recommends line names,
+# the first of each alternatives list that the archive has, so the step means the same on every
+# release: that line must name packages that exist and make the modules load.
+while read -r entry; do
+  [ -n "$entry" ] || continue
+  picked=""
+  for alt in $(echo "$entry" | tr "|" "\n" | sed "s/([^)]*)//g; s/ //g"); do
+    candidate="$(apt-cache policy "$alt" | sed -n "s/^ *Candidate: //p")"
+    if [ -n "$candidate" ] && [ "$candidate" != "(none)" ]; then picked="$alt"; break; fi
+  done
+  [ -n "$picked" ] || { echo "FAIL: no package in the archive for Recommends: $entry"; exit 1; }
+  apt_install "$picked"
+done < <(dpkg-deb -f "/pkg/$NAME" Recommends | tr "," "\n")
 missing=0
 for so in /usr/lib/objeck/lib/native/libobjk_*.so; do
   if LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" | grep -q "not found"; then
