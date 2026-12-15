@@ -62,13 +62,12 @@ if(reply = Nil) {
 		#~
 		Get the wait the server asked for with the last reply's Retry-After header, which
 		Ollama Cloud sends with HTTP 429 (rate or usage limit)
-
+		@return seconds, 0 when the header was absent
 ```
 if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() = 429) {
   System.Concurrency.Thread->Sleep(EndPoint->GetRetryAfter() * 1000);
 };
 ```
-		@return seconds, 0 when the header was absent
 		~#
 		function : GetRetryAfter() ~ Int {
 			return @retry_after;
@@ -210,11 +209,10 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		Sets the longest a request waits for the server to send something. A reply that is
 		not streamed sends nothing until it is complete, so this bounds a whole generation;
 		for a stream it bounds the wait for each piece.
-
+		@param ms milliseconds, 0 for the default of ten minutes
 ```
 EndPoint->SetTimeout(1800000);  # thirty minutes, for a long generation
 ```
-		@param ms milliseconds, 0 for the default of ten minutes
 		~#
 		function : SetTimeout(ms : Int) ~ Nil {
 			@timeout_ms := ms;
@@ -231,12 +229,11 @@ EndPoint->SetTimeout(1800000);  # thirty minutes, for a long generation
 		#~
 		Sets the retries of a request that is not streamed and is answered with HTTP 429 or
 		503. By default the HTTP client retries three times, after 1, 2 and 4 seconds.
-
+		@param max_retries maximum retries, 0 for none
+		@param delay_ms first delay, doubled for each retry
 ```
 EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 ```
-		@param max_retries maximum retries, 0 for none
-		@param delay_ms first delay, doubled for each retry
 		~#
 		function : SetRetry(max_retries : Int, delay_ms : Int) ~ Nil {
 			@retry_set := true;
@@ -878,13 +875,12 @@ options->SetFormat(schema)->SetKeepAlive("10m");
 
 		#~
 		Asks for the log probability of each generated token (see Reply->GetLogprobs)
-
+		@param logprobs true to return them
+		@return self for chaining
 ```
 options := Options->New()->SetLogprobs(true)->SetTopLogprobs(3);
 reply := Completion->GenerateReply("llama3", "Say hi.", options);
 ```
-		@param logprobs true to return them
-		@return self for chaining
 		~#
 		method : public : SetLogprobs(logprobs : Bool) ~ Options {
 			@fields->Insert("logprobs", logprobs);
@@ -1839,16 +1835,15 @@ while(stream <> Nil & stream->HasNext()) {
 
 		#~
 		Generates a streamed reply about images
-
-```
-images := [System.IO.Filesystem.File->New("photo.png")];
-stream := Completion->GenerateStream("llava", "Describe this.", images, Nil);
-```
 		@param model model name (i.e. llava)
 		@param prompt prompt
 		@param images image files, or Nil
 		@param options options and request settings, or Nil
 		@return stream, or Nil with the last error set
+```
+images := [System.IO.Filesystem.File->New("photo.png")];
+stream := Completion->GenerateStream("llava", "Describe this.", images, Nil);
+```
 		~#
 		function : GenerateStream(model : String, prompt : String, images : File[], options : Options) ~ ReplyStream {
 			EndPoint->SetLastError(Nil);
@@ -2386,16 +2381,15 @@ if(reply <> Nil & reply->HasToolCalls()) {
 
 		#~
 		Sends a message with images and streams the reply
-
-```
-images := [System.IO.Filesystem.File->New("diagram.png")];
-stream := chat->Stream("What does this show?", images, Nil, Nil);
-```
 		@param message user message, or Nil to send the history as it stands
 		@param images image files, or Nil
 		@param options options and request settings, or Nil
 		@param tools tool definitions, or Nil
 		@return stream, or Nil with the last error set
+```
+images := [System.IO.Filesystem.File->New("diagram.png")];
+stream := chat->Stream("What does this show?", images, Nil, Nil);
+```
 		~#
 		method : public : Stream(message : String, images : File[], options : Options, tools : Vector<Tool>) ~ ReplyStream {
 			EndPoint->SetLastError(Nil);
@@ -3928,13 +3922,12 @@ if(Model->Pull("llama3")) {
 
 		#~
 		Downloads a model from a registry without a trusted TLS connection, reporting progress
-
-```
-progress := Model->PullStream("myregistry:5000/team/model", true);
-```
 		@param name name of the model to pull
 		@param insecure true to allow an insecure registry
 		@return progress events, or Nil with the last error set
+```
+progress := Model->PullStream("myregistry:5000/team/model", true);
+```
 		~#
 		function : PullStream(name : String, insecure : Bool) ~ ProgressStream {
 			return Transfer("/api/pull", name, insecure);
@@ -3957,13 +3950,12 @@ Model->Push("myuser/mymodel")->PrintLine();
 
 		#~
 		Publishes a model, reporting progress
-
-```
-progress := Model->PushStream("myuser/mymodel", false);
-```
 		@param name model name
 		@param insecure true to allow an insecure registry
 		@return progress events, or Nil with the last error set
+```
+progress := Model->PushStream("myuser/mymodel", false);
+```
 		~#
 		function : PushStream(name : String, insecure : Bool) ~ ProgressStream {
 			return Transfer("/api/push", name, insecure);
@@ -4003,13 +3995,12 @@ if(model <> Nil) {
 
 		#~
 		Show information about a model, with the large fields (the tokenizer) if asked
-
-```
-model := Model->Show("llama3", true);
-```
 		@param name name of the model to show
 		@param verbose true to include the large fields
 		@return model, or Nil with the last error set
+```
+model := Model->Show("llama3", true);
+```
 		~#
 		function : Show(name : String, verbose : Bool) ~ Model {
 			query_json := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -4179,18 +4170,17 @@ digest := Model->PushBlob("model.gguf");
 
 		#~
 		Builds the /api/embed request body for multimodal inputs
-
-```
-inputs := Vector->New()<EmbedInput>;
-inputs->AddBack(EmbedInput->New("a cat"));
-Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->PrintLine();
-```
 		@param model embedding model name
 		@param inputs inputs to embed
 		@param truncate true to truncate inputs that exceed the context
 		@param dimensions embedding size, or 0 for the model's own
 		@param options options and request settings, or Nil
 		@return request body
+```
+inputs := Vector->New()<EmbedInput>;
+inputs->AddBack(EmbedInput->New("a cat"));
+Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->PrintLine();
+```
 		~#
 		function : BuildEmbedRequest(model : String, inputs : Vector<EmbedInput>, truncate : Bool, dimensions : Int, options : Options) ~ JsonElement {
 			input_json : JsonElement;
@@ -4342,15 +4332,14 @@ if(embeddings <> Nil) {
 
 		#~
 		Embeds multimodal inputs (text, images, audio) in one request
-
+		@param model multimodal embedding model name
+		@param inputs inputs to embed
+		@return one row per input, or Nil with the last error set
 ```
 inputs := Vector->New()<EmbedInput>;
 inputs->AddBack(EmbedInput->New()->SetImage(System.IO.Filesystem.File->New("cat.png")));
 embeddings := Model->Embed("embeddinggemma2", inputs);
 ```
-		@param model multimodal embedding model name
-		@param inputs inputs to embed
-		@return one row per input, or Nil with the last error set
 		~#
 		function : Embed(model : String, inputs : Vector<EmbedInput>) ~ Float[,] {
 			return Embed(model, inputs, true, 0, Nil);
@@ -4358,16 +4347,15 @@ embeddings := Model->Embed("embeddinggemma2", inputs);
 
 		#~
 		Embeds multimodal inputs in one request
-
-```
-embeddings := Model->Embed("embeddinggemma2", inputs, false, 256, Nil);
-```
 		@param model multimodal embedding model name
 		@param inputs inputs to embed
 		@param truncate true to truncate inputs that exceed the context
 		@param dimensions embedding size, or 0 for the model's own
 		@param options options and request settings, or Nil
 		@return one row per input, or Nil with the last error set
+```
+embeddings := Model->Embed("embeddinggemma2", inputs, false, 256, Nil);
+```
 		~#
 		function : Embed(model : String, inputs : Vector<EmbedInput>, truncate : Bool, dimensions : Int, options : Options) ~ Float[,] {
 			SetLastError(Nil);
@@ -4472,13 +4460,12 @@ Model->Create("llama3-long", spec)->PrintLine();
 
 		#~
 		Create a model, reporting progress
-
-```
-progress := Model->CreateStream("mario", ModelSpec->New()->SetFrom("llama3"));
-```
 		@param name name of the model to create
 		@param spec what to build it from
 		@return progress events, or Nil with the last error set
+```
+progress := Model->CreateStream("mario", ModelSpec->New()->SetFrom("llama3"));
+```
 		~#
 		function : CreateStream(name : String, spec : ModelSpec) ~ ProgressStream {
 			stream := OpenStream("/api/create", spec->BuildRequest(name, true));
@@ -4796,15 +4783,14 @@ if(result <> Nil) {
 
 		#~
 		Adds a choice question whose options are described
-
-```
-decision->AddChoice("label", "Which label fits?", ["billing", "bug"], ["Payments and refunds", "Software errors"]);
-```
 		@param name name the answer is read by
 		@param instructions what to decide
 		@param options the option keys
 		@param descriptions what each option means, in the same order; an entry may be Nil
 		@return self for chaining
+```
+decision->AddChoice("label", "Which label fits?", ["billing", "bug"], ["Payments and refunds", "Software errors"]);
+```
 		~#
 		method : public : AddChoice(name : String, instructions : String, options : String[], descriptions : String[]) ~ Decision {
 			criteria := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -4833,15 +4819,14 @@ decision->AddChoice("label", "Which label fits?", ["billing", "bug"], ["Payments
 
 		#~
 		Adds a yes/no question, saying what each answer means
-
-```
-decision->AddYesNo("refund", "Is a refund asked for?", "No refund is requested", "The customer requests a refund");
-```
 		@param name name the answer is read by
 		@param instructions the question
 		@param no_means what "false" means
 		@param yes_means what "true" means
 		@return self for chaining
+```
+decision->AddYesNo("refund", "Is a refund asked for?", "No refund is requested", "The customer requests a refund");
+```
 		~#
 		method : public : AddYesNo(name : String, instructions : String, no_means : String, yes_means : String) ~ Decision {
 			criteria := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -4852,14 +4837,13 @@ decision->AddYesNo("refund", "Is a refund asked for?", "No refund is requested",
 
 		#~
 		Adds a question answered with a score on a scale
-
-```
-decision->AddScore("urgency", "How urgently?", ["Routine", "Soon", "Immediate"]);
-```
 		@param name name the answer is read by
 		@param instructions what to score
 		@param levels 2 to 10 level descriptions, lowest first
 		@return self for chaining
+```
+decision->AddScore("urgency", "How urgently?", ["Routine", "Soon", "Immediate"]);
+```
 		~#
 		method : public : AddScore(name : String, instructions : String, levels : String[]) ~ Decision {
 			criteria := JsonElement->New(JsonElement->JsonType->ARRAY);
@@ -4882,12 +4866,11 @@ decision->AddScore("urgency", "How urgently?", ["Routine", "Soon", "Immediate"])
 
 		#~
 		Adds an image (PNG, JPEG or WebP) for a model that reads images; an unreadable file fails Ask
-
+		@param file image file
+		@return self for chaining
 ```
 decision->AddImage(System.IO.Filesystem.File->New("screen.png"));
 ```
-		@param file image file
-		@return self for chaining
 		~#
 		method : public : AddImage(file : File) ~ Decision {
 			data : Byte[];
@@ -5162,13 +5145,12 @@ text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("hello.wa
 	class Audio from EndPoint {
 		#~
 		Speaks a text, as a WAV file (16-bit, mono, 24 kHz) in the model's own voice
-
-```
-audio := Audio->Speech("phonon", "Good morning.");
-```
 		@param model speech model
 		@param input text, at most 4096 characters
 		@return audio bytes, or Nil with the last error set
+```
+audio := Audio->Speech("phonon", "Good morning.");
+```
 		~#
 		function : Speech(model : String, input : String) ~ Byte[] {
 			voice : String;
@@ -5178,15 +5160,14 @@ audio := Audio->Speech("phonon", "Good morning.");
 
 		#~
 		Speaks a text
-
-```
-audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
-```
 		@param model speech model
 		@param input text, at most 4096 characters
 		@param voice voice name (see ModelInfo->GetVoices), or Nil
 		@param response_format "wav" or "pcm" (raw samples), or Nil for "wav"
 		@return audio bytes, or Nil with the last error set
+```
+audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
+```
 		~#
 		function : Speech(model : String, input : String, voice : String, response_format : String) ~ Byte[] {
 			request := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -5222,13 +5203,12 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 
 		#~
 		Transcribes speech
-
-```
-text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("note.wav"));
-```
 		@param model audio capable model
 		@param file audio file (WAV)
 		@return transcript, or Nil with the last error set
+```
+text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("note.wav"));
+```
 		~#
 		function : Transcribe(model : String, file : File) ~ String {
 			language : String;
@@ -5239,16 +5219,15 @@ text := Audio->Transcribe("gemma4:e2b", System.IO.Filesystem.File->New("note.wav
 
 		#~
 		Transcribes speech, naming the language or giving a hint
-
-```
-text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
-```
 		@param model audio capable model
 		@param file audio file
 		@param language language code, or Nil
 		@param prompt text that guides the transcription, or Nil
 		@param response_format "json" (the default), "verbose_json" or "text"
 		@return the transcript; for "verbose_json" the whole JSON reply; or Nil with the last error set
+```
+text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
+```
 		~#
 		function : Transcribe(model : String, file : File, language : String, prompt : String, response_format : String) ~ String {
 			SetLastError(Nil);
@@ -5372,13 +5351,12 @@ if(results <> Nil) {
 
 		#~
 		Searches the web
-
-```
-results := Cloud->Search("Objeck language", 10);
-```
 		@param query search query
 		@param max_results 1 to 10, or 0 for the server's default of 5
 		@return results, or Nil with the last error set
+```
+results := Cloud->Search("Objeck language", 10);
+```
 		~#
 		function : Search(query : String, max_results : Int) ~ Vector<WebSearchResult> {
 			request := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -5407,15 +5385,14 @@ results := Cloud->Search("Objeck language", 10);
 
 		#~
 		Fetches a web page as the cloud reads it
-
+		@param url page address
+		@return page, or Nil with the last error set
 ```
 page := Cloud->Fetch("https://www.objeck.org");
 if(page <> Nil) {
   page->GetContent()->PrintLine();
 };
 ```
-		@param url page address
-		@return page, or Nil with the last error set
 		~#
 		function : Fetch(url : String) ~ WebPage {
 			request := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -5446,17 +5423,16 @@ if(page <> Nil) {
 
 		#~
 		Gets cloud usage. The service allows 10 such requests a minute.
-
+		@param span "24h", "7d" or "30d", or Nil for "7d"
+		@param scope "self" or "team" (team admins), or Nil for "self"
+		@param by_model true to break the figures down by model
+		@return usage, or Nil with the last error set
 ```
 usage := Cloud->Usage("24h", "self", true);
 if(usage <> Nil) {
   usage->GetTotals()->GetRequestCount()->PrintLine();
 };
 ```
-		@param span "24h", "7d" or "30d", or Nil for "7d"
-		@param scope "self" or "team" (team admins), or Nil for "self"
-		@param by_model true to break the figures down by model
-		@return usage, or Nil with the last error set
 		~#
 		function : Usage(span : String, scope : String, by_model : Bool) ~ UsageReport {
 			query := "";
@@ -5494,14 +5470,13 @@ if(usage <> Nil) {
 
 		#~
 		Gets the account's credit balance
-
+		@return balance, or Nil with the last error set
 ```
 balance := Cloud->Balance();
 if(balance <> Nil) {
   balance->GetPurchasedUsd()->PrintLine();
 };
 ```
-		@return balance, or Nil with the last error set
 		~#
 		function : Balance() ~ AccountBalance {
 			request : JsonElement;

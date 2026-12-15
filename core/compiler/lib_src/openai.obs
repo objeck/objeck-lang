@@ -2304,6 +2304,9 @@ city := call->GetArgumentsJson()->Get("city")->GetString();
 	#~
 	A Responses API request: input items, tools, reasoning, structured output and conversation state.
 
+	Without stored state, keep one request: AddOutputs(response) appends the model's items (reasoning
+	included), then AddFunctionOutput answers the calls, and Send is called again.
+
 	A tool loop that keeps its state on the server:
 ```
 request := ResponseRequest->New("gpt-6.2-sol", "What is the weather in Oakland?");
@@ -2319,8 +2322,6 @@ if(calls->Size() > 0) {
 	next->Send(token)->GetText()->PrintLine();
 };
 ```
-	Without stored state, keep one request: AddOutputs(response) appends the model's items (reasoning
-	included), then AddFunctionOutput answers the calls, and Send is called again.
 	~#
 	class ResponseRequest from EndPoint {
 		@model : String;
