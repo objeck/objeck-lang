@@ -471,6 +471,11 @@ class OpenAIFeaturesTest {
 		path := request->GetPath();
 		body := request->GetBody();
 
+		# the API refuses a request that names both a previous response and a conversation
+		if(path->Equals("/v1/responses") & body->Find("\"previous_response_id\"") > -1 & body->Find("\"conversation\"") > -1) {
+			return MockReply->New(400, "{\"error\":{\"message\":\"Only one of conversation and previous_response_id may be used\",\"code\":\"invalid_request\"}}");
+		};
+
 		if(path->Equals("/v1/responses")) {
 			if(body->Find("m-retry") > -1) {
 				@attempts += 1;
@@ -691,7 +696,7 @@ class OpenAIFeaturesTest {
 		request->SetVerbosity(Verbosity->LOW)->SetSchema("weather", Schema());
 		request->AddTool(weather)->AddTool(search)->AddTool(mcp)->AddTool(asks)->AddTool(python)->AddTool(kept);
 		request->AddTool(sql)->AddTool(shell)->AddTool(computer);
-		request->SetToolChoiceFunction("get_weather")->SetParallelToolCalls(false)->SetPreviousResponseId("resp_0");
+		request->SetToolChoiceFunction("get_weather")->SetParallelToolCalls(false);
 		request->SetConversation("conv_1")->SetStore(false)->Include("reasoning.encrypted_content");
 		request->SetOption("service_tier", JsonElement->New("flex"));
 
@@ -738,11 +743,28 @@ class OpenAIFeaturesTest {
 		Is(sent, "tools/8/type", "computer");
 		Is(sent, "tool_choice/name", "get_weather");
 		Is(sent, "parallel_tool_calls", "false");
-		Is(sent, "previous_response_id", "resp_0");
+		Check("a conversation request carries no previous_response_id", Last()->GetBody()->Find("previous_response_id") < 0);
 		Is(sent, "conversation", "conv_1");
 		Is(sent, "store", "false");
 		Is(sent, "include/0", "reasoning.encrypted_content");
 		Is(sent, "service_tier", "flex");
+
+		# a previous response and a conversation are alternatives: each setter clears the other, and the mock refuses a request with both
+		chained := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0");
+		Check("a previous response alone is accepted", chained->Send("test-key") <> Nil);
+		Check("and sent without a conversation", Has(Last()->GetBody(), "\"previous_response_id\":\"resp_0\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
+
+		held := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_1");
+		Check("a conversation alone is accepted", held->Send("test-key") <> Nil);
+		Check("and sent without a previous response", Has(Last()->GetBody(), "\"conversation\":\"conv_1\"") & Last()->GetBody()->Find("previous_response_id") < 0);
+
+		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetConversation("conv_2");
+		Check("the later setter wins (conversation)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"conversation\":\"conv_2\"") & Last()->GetBody()->Find("previous_response_id") < 0);
+		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_2")->SetPreviousResponseId("resp_9");
+		Check("the later setter wins (previous response)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"previous_response_id\":\"resp_9\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
+		# SetOption writes the field straight into the body, so it can still build the pair the API refuses
+		forced := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetOption("conversation", JsonElement->New("conv_2"));
+		Check("the mock refuses both fields", forced->Send("test-key") = Nil & Has(EndPoint->GetLastError(), "Only one of"));
 
 		return response;
 	}

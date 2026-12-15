@@ -847,6 +847,28 @@ class GeminiHttpTest {
 			Check("usable as a part", part <> Nil & part->GetUri()->Equals("https://example/files/f1"));
 		};
 
+		# a file that quotes the boundary of the old fixed value must not end its own part
+		Reset();
+		Push(200, "{'file':{'name':'files/f2','uri':'https://example/files/f2','mimeType':'text/plain','state':'ACTIVE'}}");
+		tricky := "line one\r\n--gemini_boundary_objeck--\r\nline three\r\n--gemini_boundary_objeck\r\nlast";
+		file := FileManager->Upload("t", tricky->ToByteArray(), "text/plain", "test-key");
+		Check("a file that quotes the old boundary is uploaded", file <> Nil);
+		body := Raw(0);
+		line_end := body->Find("\r\n");
+		marker := "";
+		if(line_end > 2) {
+			marker := body->SubString(0, line_end);
+		};
+		Check("the body opens with a boundary line", marker->StartsWith("--gemini_boundary_objeck") & <>marker->Equals("--gemini_boundary_objeck"));
+		count := 0;
+		at := body->Find(marker);
+		while(marker->Size() > 0 & at > -1) {
+			count += 1;
+			at := body->Find(at + marker->Size(), marker);
+		};
+		Check("the boundary occurs only as the three delimiters, never inside the file (found {$count})", count = 3);
+		Has("and the file arrives whole", body, tricky);
+
 		Reset();
 		Push(200, "{'files':[{'name':'files/a'}],'nextPageToken':'n'}");
 		Push(200, "{'files':[{'name':'files/b'}]}");
