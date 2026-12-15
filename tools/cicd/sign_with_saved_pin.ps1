@@ -83,7 +83,8 @@ if ($ManifestFile) {
 $todo = @()
 foreach ($m in $msis) {
     $sig = Get-AuthenticodeSignature -LiteralPath $m.FullName
-    if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Thumbprint -eq $Thumbprint) {
+    # signed but without a timestamp is signed again: it would expire with the certificate
+    if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Thumbprint -eq $Thumbprint -and $sig.TimeStamperCertificate) {
         Write-Host "Already signed: $($m.Name)"
     } else { $todo += $m }
 }

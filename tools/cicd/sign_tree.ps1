@@ -26,7 +26,8 @@ if ($files.Count -eq 0) { Fail "nothing to sign in $Tree" }
 
 function Is-Ours($f) {
     $s = Get-AuthenticodeSignature -LiteralPath $f
-    return ($s.Status -eq 'Valid' -and $s.SignerCertificate -and $s.SignerCertificate.Thumbprint -eq $Thumbprint)
+    # no timestamp is not done: the check below refuses it, so skipping it here would leave the tree stuck
+    return ($s.Status -eq 'Valid' -and $s.SignerCertificate -and $s.SignerCertificate.Thumbprint -eq $Thumbprint -and $s.TimeStamperCertificate)
 }
 
 $todo = @($files | Where-Object { -not (Is-Ours $_) })

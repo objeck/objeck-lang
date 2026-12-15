@@ -83,6 +83,32 @@ class Lists(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("wrong folder", r.stdout)
 
+    def test_empty_match_fails_with_print(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make(tmp, ["bin/msvcp140.dll"])
+            r = run(tmp, "--print")
+            self.assertEqual(r.returncode, 1)
+
+    def test_wildcard_stays_in_one_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make(tmp, TREE + ["lib/native/libobjk_vendor/helper.dll"])
+            r = run(tmp, "--print")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("UNLISTED PE", r.stdout)
+            self.assertIn("helper.dll", r.stdout)
+
+    def test_pe_header_counts_whatever_the_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make(tmp, TREE)
+            image = bytearray(b"MZ" + bytes(126))
+            image[60:64] = (64).to_bytes(4, "little")
+            image[64:68] = b"PE\0\0"
+            with open(os.path.join(tmp, "bin", "helper.bin"), "wb") as f:
+                f.write(image)
+            r = run(tmp)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("helper.bin", r.stdout)
+
     def test_name_pattern_matches_any_folder_and_case(self):
         self.assertTrue(signing_lists.matches("a/b/SDL2_ttf.dll", ["sdl2*.dll"]))
         self.assertFalse(signing_lists.matches("a/b/SDL2.dll.bak", ["SDL2*.dll"]))
