@@ -708,6 +708,10 @@ bundle Web.HTTP {
 				if(value >= 0) {
 					size := size * 16 + value;
 					digits += 1;
+					# 16 hex digits would wrap a 64-bit Int
+					if(size > 0 & digits > 15) {
+						return -1;
+					};
 				};
 			};
 
@@ -715,6 +719,78 @@ bundle Web.HTTP {
 				return -1;
 			};
 			return size;
+		}
+
+		# How a Transfer-Encoding header frames a response body (RFC 9112 sec. 6.1): a
+		# comma-separated list of codings, in any case, whose last must be "chunked".
+		# 0: the body is not transfer-coded (no header, or only "identity");
+		# 1: chunked; -1: a coding this library cannot decode, "chunked" anywhere but
+		# last, or twice.
+		function : TransferCoding(value : String) ~ Int {
+			if(value = Nil) {
+				return 0;
+			};
+
+			chunked := false;
+			tokens := value->Split(",");
+			each(i : tokens) {
+				token := tokens[i]->ToLower()->Trim();
+				parameter := token->Find(';');
+				if(parameter > -1) {
+					token := token->SubString(parameter)->Trim();
+				};
+
+				if(<>token->IsEmpty() & <>token->Equals("identity")) {
+					if(chunked | <>token->Equals("chunked")) {
+						return -1;
+					};
+					chunked := true;
+				};
+			};
+
+			if(chunked) {
+				return 1;
+			};
+			return 0;
+		}
+
+		# Whether a Content-Encoding header leaves the body as sent: absent, empty, or a
+		# list of nothing but "identity"
+		function : IsIdentityEncoding(value : String) ~ Bool {
+			if(value = Nil) {
+				return true;
+			};
+
+			tokens := value->Split(",");
+			each(i : tokens) {
+				token := tokens[i]->ToLower()->Trim();
+				if(<>token->IsEmpty() & <>token->Equals("identity")) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# A Content-Length header as a byte count: -1 when there is none, -2 when it is
+		# not a plain number of at most 15 digits
+		function : BodyLength(value : String) ~ Int {
+			if(value = Nil) {
+				return -1;
+			};
+
+			text := value->Trim();
+			if(text->IsEmpty() | text->Size() > 15) {
+				return -2;
+			};
+
+			each(c in text) {
+				if(c < '0' | c > '9') {
+					return -2;
+				};
+			};
+
+			return text->ToInt();
 		}
 
 		# Streams a body of known length to out: the bytes written, or -1 when the
@@ -798,7 +874,7 @@ bundle Web.HTTP {
 			};
 
 			written : Int;
-			if(encoding <> Nil & encoding->Equals("chunked")) {
+			if(WebCommon->TransferCoding(encoding) = 1) {
 				written := CopyChunked(socket, writer);
 			}
 			else if(length_header <> Nil) {
@@ -2122,33 +2198,121 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 	```
 	~#
 	class SSEStream {
+		#~
+		The default size limits of a stream, in bytes; SetLimits changes the first two.
+		LINE_BYTES is the longest decoded line, EVENT_BYTES the most one event may gather
+		before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the
+		chunk extension included) and TRAILER_LINES the most trailer lines after the last
+		chunk.
+		~#
+		consts Limit {
+			LINE_BYTES := 1048576,
+			EVENT_BYTES := 16777216,
+			FRAMING_BYTES := 4096,
+			TRAILER_LINES := 64
+		}
+
 		@socket : System.IO.InputStream;
 		@closeable : System.IO.OutputStream;
 		@next_event : SSEEvent;
 		@is_done : Bool;
 		@status_code : Int;
-		@is_chunked : Bool;    # the body arrives as "Transfer-Encoding: chunked"
-		@chunk_left : Int;     # bytes of the current chunk not yet read
+		@is_chunked : Bool;         # the body arrives as "Transfer-Encoding: chunked"
+		@chunk_left : Int;          # bytes of the current chunk not yet read
+		@chunk_end_pending : Bool;  # the line break that closes the last chunk is still unread
+		@body_ended : Bool;         # latched: no more body bytes, and the socket is not read again
+		@content_length : Int;      # bytes of a body with a declared length, -1 when it runs to the close
+		@body_read : Int;
+		@skip_lf : Bool;            # the last line ended in CR; an LF right after it is the same break
+		@max_line : Int;
+		@max_event : Int;
+		@line_bytes : Int;          # bytes of the line ReadStreamLine returned last
+		@line_buf : Byte[];
+		@one : Byte[];
+		@error : String;
 
 		#~
 		@hidden
 		~#
 		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int) {
-			@socket := socket;
-			@closeable := closeable;
-			@status_code := status_code;
-			@is_done := false;
+			Setup(socket, closeable, status_code, false, -1);
 		}
 
 		#~
 		@hidden
 		~#
 		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, is_chunked : Bool) {
+			Setup(socket, closeable, status_code, is_chunked, -1);
+		}
+
+		#~
+		Constructor for a response whose headers are at hand: the body is read as they say it
+		is framed, chunked or of a declared length, or to the close. A Content-Encoding other
+		than identity, or a Transfer-Encoding this reader cannot decode, ends the stream at once,
+		see GetError.
+		@param socket connection to read from
+		@param closeable connection to close, may be Nil
+		@param status_code HTTP status code
+		@param transfer_encoding value of the Transfer-Encoding header, or Nil
+		@param content_length value of the Content-Length header, or Nil
+		@param content_encoding value of the Content-Encoding header, or Nil
+		~#
+		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, transfer_encoding : String, content_length : String, content_encoding : String) {
+			coding := WebCommon->TransferCoding(transfer_encoding);
+			Setup(socket, closeable, status_code, coding = 1, -1);
+
+			if(<>WebCommon->IsIdentityEncoding(content_encoding)) {
+				shown := Shown(content_encoding);
+				Fail("unsupported Content-Encoding: {$shown} (the stream is read as plain text)");
+			}
+			else if(coding < 0) {
+				shown := Shown(transfer_encoding);
+				Fail("unsupported Transfer-Encoding: {$shown}");
+			}
+			else if(coding = 0) {
+				length := WebCommon->BodyLength(content_length);
+				if(length = -2) {
+					Fail("invalid Content-Length");
+				}
+				else {
+					@content_length := length;
+				};
+			};
+		}
+
+		method : Setup(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, is_chunked : Bool, content_length : Int) ~ Nil {
 			@socket := socket;
 			@closeable := closeable;
 			@status_code := status_code;
 			@is_done := false;
 			@is_chunked := is_chunked;
+			@content_length := content_length;
+			@max_line := 1048576;
+			@max_event := 16777216;
+			@one := Byte->New[1];
+		}
+
+		#~
+		Sets the size limits; a stream that passes one ends and reports it, see GetError
+		@param max_line most bytes of one decoded line, a value below 1 keeps the current one
+		@param max_event most bytes one event may gather before its blank line, a value below 1 keeps the current one
+		~#
+		method : public : SetLimits(max_line : Int, max_event : Int) ~ Nil {
+			if(max_line > 0) {
+				@max_line := max_line;
+			};
+			if(max_event > 0) {
+				@max_event := max_event;
+			};
+		}
+
+		#~
+		Gets why the stream ended early: a size limit passed, malformed or cut-off framing, a
+		body shorter than its Content-Length, or an encoding that cannot be read
+		@return the reason, or Nil when the stream ended normally or is still open
+		~#
+		method : public : GetError() ~ String {
+			return @error;
 		}
 
 		#~
@@ -2160,7 +2324,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		#~
-		Checks if more events are available
+		Checks if more events are available. An event the stream ended before its blank
+		line is not one, as the SSE specification has it; the "[DONE]" event ends the stream.
 		@return true if another event can be read
 		~#
 		method : public : HasNext() ~ Bool {
@@ -2204,16 +2369,25 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			data_buf := "";
 			id : String;
 			has_data := false;
+			event_size := 0;
 
 			# Read lines until we hit a blank line (event boundary)
 			line := ReadStreamLine();
 			while(line <> Nil) {
+				event_size += @line_bytes + 1;
+				if(event_size > @max_event) {
+					Fail("an SSE event is larger than the limit of {$@max_event} bytes");
+					return Nil;
+				};
+
 				if(line->IsEmpty()) {
 					# Blank line = end of event
 					if(has_data) {
 						return SSEEvent->New(event_type, data_buf, id);
 					};
-					# Keep reading if no data accumulated yet
+					# Nothing gathered: the next event starts afresh
+					event_type := "message";
+					event_size := 0;
 					line := ReadStreamLine();
 					continue;
 				};
@@ -2255,114 +2429,277 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				line := ReadStreamLine();
 			};
 
-			# End of stream
-			if(has_data) {
-				return SSEEvent->New(event_type, data_buf, id);
-			};
-
+			# The stream ended: what was gathered never reached its blank line, so it is
+			# not an event
 			return Nil;
 		}
 
-		# The next line of the body without its ending, or Nil once the body is over. A
-		# socket's ReadLine() cannot be used: it answers "" for a closed connection exactly
-		# as for a blank line, so a stream cut off before its last event was read forever.
+		# The next line of the body without its ending, or Nil once the body is over. CR, LF
+		# and CRLF all end a line. A socket's ReadLine() cannot be used: it answers "" for
+		# a closed connection exactly as for a blank line, so a stream cut off before its
+		# last event was read forever. A line the body ends in the middle of is dropped.
 		method : ReadStreamLine() ~ String {
 			value := ReadBodyByte();
+			if(@skip_lf) {
+				@skip_lf := false;
+				if(value = 10) {
+					value := ReadBodyByte();
+				};
+			};
+
 			if(value < 0) {
 				return Nil;
 			};
 
-			text := Byte->New[4096];
+			if(@line_buf = Nil) {
+				@line_buf := Byte->New[4096];
+			};
+
 			size := 0;
-			while(value >= 0 & value <> 10) {
-				if(size = text->Size()) {
-					larger := Byte->New[size * 2];
-					Runtime->Copy(larger, 0, text, 0, size);
-					text := larger;
+			while(value >= 0 & value <> 10 & value <> 13) {
+				if(size >= @max_line) {
+					Fail("an SSE line is longer than the limit of {$@max_line} bytes");
+					return Nil;
 				};
-				text[size] := value->As(Byte);
+
+				if(size = @line_buf->Size()) {
+					larger := Byte->New[size * 2];
+					Runtime->Copy(larger, 0, @line_buf, 0, size);
+					@line_buf := larger;
+				};
+				@line_buf[size] := value->As(Byte);
 				size += 1;
 				value := ReadBodyByte();
 			};
 
-			if(size > 0) {
-				if((text[size - 1]->As(Int) and 0xff) = 13) {
-					size -= 1;
-				};
+			if(value < 0) {
+				return Nil;
 			};
 
+			if(value = 13) {
+				@skip_lf := true;
+			};
+
+			@line_bytes := size;
 			if(size = 0) {
 				return "";
 			};
 
 			line := Byte->New[size];
-			Runtime->Copy(line, 0, text, 0, size);
+			Runtime->Copy(line, 0, @line_buf, 0, size);
 			return String->New(Byte->ToUnicode(line));
 		}
 
-		# one byte of the body, with any chunk framing taken off; -1 at the end
+		# one byte of the body, with any chunk framing taken off; -1 at the end, which stays
+		# the end: nothing is read from the socket once the body is over
 		method : ReadBodyByte() ~ Int {
-			if(<>@is_chunked) {
-				return ReadRawByte();
+			if(@body_ended) {
+				return -1;
 			};
 
-			if(@chunk_left = 0) {
-				# the size line, after the line break that ended the chunk before it
-				size_line := ReadFrameLine();
-				if(size_line <> Nil) {
-					if(size_line->IsEmpty()) {
-						size_line := ReadFrameLine();
-					};
-				};
-				if(size_line = Nil) {
+			if(<>@is_chunked) {
+				if(@content_length >= 0 & @body_read >= @content_length) {
+					@body_ended := true;
 					return -1;
 				};
 
-				extension := size_line->Find(';');
-				if(extension >= 0) {
-					size_line := size_line->SubString(extension);
+				value := ReadRawByte();
+				if(value < 0) {
+					if(@content_length >= 0) {
+						Fail("the stream ended before the declared Content-Length");
+					}
+					else {
+						@body_ended := true;
+					};
+					return -1;
 				};
 
-				@chunk_left := size_line->Trim()->ToInt(16);
-				if(@chunk_left <= 0) {
-					@chunk_left := 0;
+				@body_read += 1;
+				return value;
+			};
+
+			if(@chunk_left = 0) {
+				if(<>ReadChunkHeader()) {
 					return -1;
 				};
 			};
 
 			value := ReadRawByte();
-			if(value >= 0) {
-				@chunk_left -= 1;
+			if(value < 0) {
+				Fail("the stream ended inside a chunk");
+				return -1;
+			};
+
+			@chunk_left -= 1;
+			if(@chunk_left = 0) {
+				@chunk_end_pending := true;
 			};
 
 			return value;
 		}
 
-		# a line of the chunk framing: ASCII, Nil if the stream ends first
-		method : ReadFrameLine() ~ String {
+		# Reads the line break that closes the chunk before and the size line of the next.
+		# True when a chunk of data follows; false at the last chunk (its trailer is read
+		# here, once) or on a framing error.
+		method : ReadChunkHeader() ~ Bool {
+			if(@chunk_end_pending) {
+				@chunk_end_pending := false;
+				value := ReadRawByte();
+				if(value = 13) {
+					value := ReadRawByte();
+				};
+
+				if(value <> 10) {
+					if(value < 0) {
+						Fail("the stream ended after a chunk, before its line break");
+					}
+					else {
+						Fail("a chunk is not followed by a line break");
+					};
+					return false;
+				};
+			};
+
+			size_line := ReadFramingLine();
+			if(size_line = Nil) {
+				return false;
+			};
+
+			size := ParseChunkSize(size_line);
+			if(size < 0) {
+				Fail("invalid chunk size line");
+				return false;
+			};
+
+			if(size = 0) {
+				ReadTrailer();
+				@body_ended := true;
+				return false;
+			};
+
+			@chunk_left := size;
+			return true;
+		}
+
+		# The size on a chunk-size line: hexadecimal digits, optional blanks, then nothing or
+		# a ";" and the chunk extension. -1 when the line is anything else or the size would
+		# not fit.
+		method : ParseChunkSize(line : String) ~ Int {
+			size := 0;
+			digits := 0;
+			significant := 0;
+			i := 0;
+			scanning := true;
+			while(scanning & i < line->Size()) {
+				c := line->Get(i);
+				digit := -1;
+				if(c >= '0' & c <= '9') {
+					digit := c->As(Int) - '0'->As(Int);
+				}
+				else if(c >= 'a' & c <= 'f') {
+					digit := c->As(Int) - 'a'->As(Int) + 10;
+				}
+				else if(c >= 'A' & c <= 'F') {
+					digit := c->As(Int) - 'A'->As(Int) + 10;
+				};
+
+				if(digit < 0) {
+					scanning := false;
+				}
+				else {
+					size := size * 16 + digit;
+					digits += 1;
+					if(size > 0) {
+						significant += 1;
+					};
+					# 16 significant hex digits would wrap a 64-bit Int
+					if(significant > 15) {
+						return -1;
+					};
+					i += 1;
+				};
+			};
+
+			if(digits = 0) {
+				return -1;
+			};
+
+			while(i < line->Size() & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+
+			if(i < line->Size() & line->Get(i) <> ';') {
+				return -1;
+			};
+
+			return size;
+		}
+
+		# the lines after the last chunk, up to the blank line that ends the body
+		method : ReadTrailer() ~ Nil {
+			lines := 0;
+			trailer := ReadFramingLine();
+			while(trailer <> Nil & <>trailer->IsEmpty()) {
+				lines += 1;
+				if(lines > SSEStream->Limit->TRAILER_LINES->As(Int)) {
+					Fail("the chunked trailer has more lines than the limit");
+					return;
+				};
+				trailer := ReadFramingLine();
+			};
+		}
+
+		# a line of the chunk framing, ASCII, without its line break; Nil, with the error
+		# set, when the stream ends first or the line passes FRAMING_BYTES
+		method : ReadFramingLine() ~ String {
 			line := "";
+			count := 0;
 			value := ReadRawByte();
 			while(value >= 0 & value <> 10) {
-				if(value <> 13) {
-					line->Append(value->As(Char));
+				if(count >= SSEStream->Limit->FRAMING_BYTES->As(Int)) {
+					Fail("a chunk framing line is longer than the limit");
+					return Nil;
 				};
+
+				line->Append(value->As(Char));
+				count += 1;
 				value := ReadRawByte();
 			};
 
 			if(value < 0) {
+				Fail("the stream ended inside chunk framing");
 				return Nil;
+			};
+
+			if(count > 0 & line->Get(count - 1)->As(Int) = 13) {
+				line := line->SubString(0, count - 1);
 			};
 
 			return line;
 		}
 
 		method : ReadRawByte() ~ Int {
-			one := Byte->New[1];
-			if(@socket->ReadBuffer(0, 1, one) <> 1) {
+			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
 				return -1;
 			};
 
-			return one[0]->As(Int) and 0xff;
+			return @one[0]->As(Int) and 0xff;
+		}
+
+		# ends the body at once; the first reason given is kept
+		method : Fail(reason : String) ~ Nil {
+			if(@error = Nil) {
+				@error := reason;
+			};
+			@body_ended := true;
+		}
+
+		# a header value as it may go into an error message
+		method : Shown(value : String) ~ String {
+			if(value->Size() > 64) {
+				return value->SubString(0, 64);
+			};
+			return value;
 		}
 	}
 }

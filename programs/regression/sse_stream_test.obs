@@ -1,14 +1,41 @@
 # EXTRA_LIBS: net
 #~
-Web.HTTP.SSEStream, the reader behind every streamed LLM reply, fed from files so no
-network is involved. A stream that ends without its closing blank line, or without the
-"[DONE]" event, has to end the read (on a socket it looped forever), and a chunked body has to be
-put back together even when a chunk boundary falls inside a line or a character.
+Web.HTTP.SSEStream, the reader behind every streamed LLM reply, fed from files and from
+loopback sockets so no network is involved. A stream that ends without its closing blank
+line, or without the "[DONE]" event, has to end the read (on a socket it looped forever),
+and a chunked body has to be put back together even when a chunk boundary falls inside a
+line or a character.
+
+Also covered: an event the stream ended before its blank line is not dispatched (the
+WHATWG rule); CR, LF and CRLF all end a line, even with the CR and LF in different
+chunks; the body ends at the zero chunk, a declared Content-Length or the close, whichever
+the headers say, and an open connection is never waited on after that; the size limits on
+a line, an event and the chunk framing; malformed or cut-off chunk framing; and a
+Content-Encoding or Transfer-Encoding that cannot be decoded.
 ~#
 use Web.HTTP, System.IO.Filesystem, System.IO.Net;
 
+# sends the rest of a body after a pause
+class DelayedSend from System.Concurrency.Thread {
+	@peer : TCPSocket;
+	@rest : String;
+
+	New(peer : TCPSocket, rest : String) {
+		Parent("sse-delayed-send");
+		@peer := peer;
+		@rest := rest;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		System.Concurrency.Thread->Sleep(300);
+		@peer->WriteString(@rest);
+	}
+}
+
 class SseStreamTest {
 	@failed : static : Bool;
+	@error : static : String;
+	@elapsed : static : Float;
 
 	function : Main(args : String[]) ~ Nil {
 		first := "data: one\n\n";
@@ -20,11 +47,19 @@ class SseStreamTest {
 		events := Read("data: one\r\n\r\ndata: two\r\n\r\n", false);
 		Check("ends without DONE, CR LF lines", events->Equals("one|two"));
 
+		# an event that never reached its blank line is not an event (WHATWG SSE, "interpreting
+		# an event stream"): the stream ended first
 		events := Read("data: one\n\ndata: cut", false);
-		Check("cut off inside an event", events->Equals("one|cut"));
+		Check("cut off inside an event is not dispatched", events->Equals("one"));
 
 		events := Read("data: one\n", false);
-		Check("cut off before the blank line", events->Equals("one"));
+		Check("cut off before the blank line is not dispatched", events->Equals(""));
+
+		events := Read("data: one\n\ndata: two\n", false);
+		Check("a complete event survives a cut-off one after it", events->Equals("one"));
+
+		events := Read("data: [DONE]", false);
+		Check("an unterminated DONE ends the stream", events->Equals(""));
 
 		events := Read("", false);
 		Check("empty body", events->Equals(""));
@@ -38,11 +73,207 @@ class SseStreamTest {
 		Check("socket closed with no DONE", FromSocket("data: one\n\n")->Equals("one"));
 		Check("socket closed before any event", FromSocket("")->Equals(""));
 
+		LineEnds();
+		ChunkEnd();
+		Limits();
+		Framing();
+		BodyLength();
+		Codings();
+
 		if(@failed) {
 			"FAIL: sse_stream_test"->PrintLine();
 			Runtime->Exit(1);
 		};
 		"PASS: sse_stream_test"->PrintLine();
+	}
+
+	# CR, LF and CRLF all end a line
+	function : LineEnds() ~ Nil {
+		Check("CR-only lines", Read("data: one\r\rdata: two\r\r", false)->Equals("one|two"));
+		Check("LF-only lines", Read("data: one\n\ndata: two\n\n", false)->Equals("one|two"));
+		Check("mixed line ends", Read("data: a\rdata: b\r\n\ndata: c\n\r", false)->Equals("a\nb|c"));
+
+		# an LF straight after a CR is the same break, in whichever chunk it falls
+		pieces := ["data: a\r", "\ndata: b\r", "\n\r", "\ndata: c\r\n\r\n"];
+		Check("CR and LF in different chunks", ReadPieces(pieces)->Equals("a\nb|c"));
+
+		pieces := ["data: x\r\r", "\ndata: y\n\n"];
+		Check("CR CR then LF in the next chunk", ReadPieces(pieces)->Equals("x|y"));
+	}
+
+	# the body ends at the zero chunk, and an open connection is not read again after it
+	function : ChunkEnd() ~ Nil {
+		# the unterminated line is cut off by the end of the body, the connection stays open
+		Check("zero chunk inside a line, connection open",
+			FromOpen("9\r\ndata: one\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals(""));
+		Check("zero chunk inside a line: no wait", @elapsed < 1.0);
+		Check("zero chunk inside a line: no error", @error = Nil);
+
+		Check("event then zero chunk, connection open",
+			FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
+		Check("event then zero chunk: no wait", @elapsed < 1.0);
+
+		Check("trailer after the zero chunk, connection open",
+			FromOpen("b\r\ndata: one\n\n\r\n0\r\nX-Sum: 7\r\nX-More: 8\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
+		Check("trailer: no wait", @elapsed < 1.0);
+		Check("trailer: no error", @error = Nil);
+
+		# asked again after the end, the stream does not go back to the socket
+		Check("asking again after the end", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 3)->Equals("one"));
+		Check("asking again: no wait", @elapsed < 1.0);
+
+		# the stream is in the middle of the trailer when the socket goes quiet: an error,
+		# after the events that were whole
+		Check("zero chunk, no trailer terminator",
+			FromOpen("b\r\ndata: one\n\n\r\n0\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
+		Check("zero chunk, no trailer terminator: error", @error <> Nil);
+
+		# a chunk extension
+		Check("chunk extension", FromOpen("b;ext=1;x=\"y\"\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
+
+		# the zero chunk and the trailer in later pieces than the data
+		Check("event, then zero chunk after a pause",
+			FromOpen("b\r\ndata: one\n\n\r\n", "chunked", Nil, Nil, 0, "0\r\n\r\n")->Equals("one"));
+	}
+
+	function : Limits() ~ Nil {
+		# a line over the limit
+		long := "data: {$Pad(100)}\n\n";
+		events := ReadLimited(long, false, 64, 1000);
+		Check("a line over the limit ends the stream", events->Equals(""));
+		Check("a line over the limit is reported", @error <> Nil & @error->Has("line"));
+
+		events := ReadLimited("data: ok\n\n{$long}", false, 64, 1000);
+		Check("the events before an over-long line are kept", events->Equals("ok"));
+
+		# an unterminated line that never ends
+		events := ReadLimited("data: {$Pad(500)}", false, 64, 1000);
+		Check("an unterminated over-long line", events->Equals("") & @error <> Nil);
+
+		# many short lines, no blank line: an event over the limit
+		many := "";
+		each(i : 60) {
+			many->Append("data: abcdefghij\n");
+		};
+		events := ReadLimited(many, false, 64, 500);
+		Check("an event over the limit ends the stream", events->Equals(""));
+		Check("an event over the limit is reported", @error <> Nil & @error->Has("event"));
+		events := ReadLimited("{$many}\n", false, 64, 5000);
+		Check("the same event under the limit", events->Size() = 60 * 10 + 59);
+
+		# the default limit: a line just over 1 MiB
+		body := Byte->New[1048576 + 16];
+		each(i : body) {
+			body[i] := 'a'->As(Byte);
+		};
+		head := "data: "->ToByteArray();
+		Runtime->Copy(body, 0, head, 0, head->Size());
+		body[body->Size() - 1] := 10;
+		events := ReadBytes(body, false);
+		Check("the default line limit is 1 MiB", events->Equals("") & @error <> Nil & @error->Has("line"));
+
+		# 1 MiB less the field name still passes
+		body := Byte->New[1048570];
+		each(i : body) {
+			body[i] := 'a'->As(Byte);
+		};
+		Runtime->Copy(body, 0, head, 0, head->Size());
+		body[body->Size() - 2] := 10;
+		body[body->Size() - 1] := 10;
+		events := ReadBytes(body, false);
+		Check("a line under the default limit", events->Size() = 1048570 - 6 - 2 & @error = Nil);
+	}
+
+	function : Framing() ~ Nil {
+		Check("invalid chunk size", FromOpen("zz\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("invalid chunk size: no wait", @elapsed < 1.0);
+		Check("empty chunk size", FromOpen("\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("garbage after the size", FromOpen("b x\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("a size that would wrap", FromOpen("ffffffffffffffffff\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("a negative size", FromOpen("-1\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+
+		# the chunk is not followed by a line break
+		Check("missing chunk delimiter", FromOpen("b\r\ndata: one\n\nXY0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one") & @error <> Nil);
+		Check("missing chunk delimiter: no wait", @elapsed < 1.0);
+
+		# the stream ends inside a chunk, or before the last one
+		Check("short chunk", FromClosed("20\r\ndata: one\n\n", "chunked", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("short chunk inside an event", FromClosed("20\r\ndata: one", "chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("ends between chunks", FromClosed("b\r\ndata: one\n\n\r\n", "chunked", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("ends inside the size line", FromClosed("b\r\ndata: one\n\n\r\n1", "chunked", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("ends inside the final framing", FromClosed("b\r\ndata: one\n\n\r\n0\r\n", "chunked", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("ends after the zero chunk's size line is whole", FromClosed("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("one") & @error = Nil);
+
+		# a chunk-size line, a chunk extension or a trailer line over the framing limit
+		extension := Pad(5000);
+		Check("a chunk extension over the limit", FromOpen("b;{$extension}\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("a chunk extension over the limit: no wait", @elapsed < 1.0);
+		Check("a size line that never ends", FromOpen("bbbbbbb;{$extension}", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		Check("a trailer line over the limit", FromOpen("b\r\ndata: one\n\n\r\n0\r\nX: {$extension}\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one") & @error <> Nil);
+		trailer := "";
+		each(i : 100) {
+			trailer->Append("X-{$i}: 1\r\n");
+		};
+		Check("too many trailer lines", FromOpen("b\r\ndata: one\n\n\r\n0\r\n{$trailer}\r\n", "chunked", Nil, Nil, 0)->Equals("one") & @error <> Nil);
+	}
+
+	function : BodyLength() ~ Nil {
+		# a declared length is the end of the body even though the connection stays open
+		Check("Content-Length, connection open", FromOpen("data: one\n\n", Nil, "11", Nil, 0)->Equals("one"));
+		Check("Content-Length: no wait", @elapsed < 1.0);
+		Check("Content-Length: no error", @error = Nil);
+
+		Check("Content-Length, asking again", FromOpen("data: one\n\n", Nil, "11", Nil, 3)->Equals("one"));
+		Check("Content-Length, asking again: no wait", @elapsed < 1.0);
+
+		# bytes past the declared length are not the body
+		Check("Content-Length shorter than the data", FromOpen("data: one\n\ndata: two\n\n", Nil, "11", Nil, 0)->Equals("one"));
+		Check("Content-Length shorter: no wait", @elapsed < 1.0);
+
+		# an event cut off by the declared length is not an event
+		Check("Content-Length inside an event", FromOpen("data: one\n\ndata: two\n\n", Nil, "17", Nil, 0)->Equals("one"));
+
+		Check("Content-Length zero", FromOpen("", Nil, "0", Nil, 0)->Equals("") & @error = Nil);
+		Check("Content-Length zero: no wait", @elapsed < 1.0);
+
+		# a body that stops short of its length
+		Check("Content-Length longer than the body", FromClosed("data: one\n\n", Nil, "50", Nil)->Equals("one") & @error <> Nil);
+
+		Check("Content-Length not a number", FromOpen("data: one\n\n", Nil, "abc", Nil, 0)->Equals("") & @error <> Nil);
+		Check("Content-Length negative", FromOpen("data: one\n\n", Nil, "-5", Nil, 0)->Equals("") & @error <> Nil);
+		Check("Content-Length of a list", FromOpen("data: one\n\n", Nil, "11, 11", Nil, 0)->Equals("") & @error <> Nil);
+
+		# no length: read to the close
+		Check("no length, to the close", FromClosed("data: one\n\ndata: two\n\n", Nil, Nil, Nil)->Equals("one|two") & @error = Nil);
+
+		# chunked wins over a Content-Length
+		Check("chunked beats Content-Length", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", "3", Nil, 0)->Equals("one"));
+	}
+
+	function : Codings() ~ Nil {
+		body := "b\r\ndata: one\n\n\r\n0\r\n\r\n";
+
+		# the Transfer-Encoding list, any case, chunked last
+		Check("Transfer-Encoding: Chunked", FromClosed(body, "Chunked", Nil, Nil)->Equals("one") & @error = Nil);
+		Check("Transfer-Encoding: CHUNKED", FromClosed(body, "CHUNKED", Nil, Nil)->Equals("one"));
+		Check("Transfer-Encoding with blanks", FromClosed(body, "  chunked  ", Nil, Nil)->Equals("one"));
+		Check("Transfer-Encoding: identity, chunked", FromClosed(body, "identity, Chunked", Nil, Nil)->Equals("one"));
+		Check("Transfer-Encoding with a parameter", FromClosed(body, "chunked;q=1", Nil, Nil)->Equals("one"));
+		Check("Transfer-Encoding: gzip, chunked", FromClosed(body, "gzip, chunked", Nil, Nil)->Equals("") & @error <> Nil & @error->Has("Transfer-Encoding"));
+		Check("Transfer-Encoding: chunked, gzip", FromClosed(body, "chunked, gzip", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("Transfer-Encoding: chunked, chunked", FromClosed(body, "chunked, chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("Transfer-Encoding: gzip", FromClosed(body, "gzip", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("Transfer-Encoding: identity is no coding", FromClosed("data: one\n\n", "identity", Nil, Nil)->Equals("one") & @error = Nil);
+		Check("a substring of chunked is not chunked", FromClosed(body, "unchunked", Nil, Nil)->Equals("") & @error <> Nil);
+
+		# a body that is compressed is not text
+		Check("Content-Encoding: gzip", FromClosed("data: one\n\n", Nil, Nil, "gzip")->Equals("") & @error <> Nil & @error->Has("Content-Encoding"));
+		Check("Content-Encoding: GZIP", FromClosed("data: one\n\n", Nil, Nil, "GZIP")->Equals("") & @error <> Nil);
+		Check("Content-Encoding: br", FromClosed("data: one\n\n", Nil, Nil, "br")->Equals("") & @error <> Nil);
+		Check("Content-Encoding: identity, gzip", FromClosed("data: one\n\n", Nil, Nil, "identity, gzip")->Equals("") & @error <> Nil);
+		Check("Content-Encoding on a chunked body", FromClosed(body, "chunked", Nil, "gzip")->Equals("") & @error <> Nil);
+		Check("Content-Encoding: identity", FromClosed("data: one\n\n", Nil, Nil, "Identity")->Equals("one") & @error = Nil);
+		Check("Content-Encoding empty", FromClosed("data: one\n\n", Nil, Nil, "")->Equals("one") & @error = Nil);
 	}
 
 	# the events a client reads when the server sends `body` and hangs up
@@ -56,10 +287,71 @@ class SseStreamTest {
 		if(<>body->IsEmpty()) {
 			peer->WriteString(body);
 		};
-		peer->Close();
+		# not Close(), which can drop what was written (#669)
+		peer->CloseGracefully();
 
 		events := Drain(SSEStream->New(client, client, 200));
 		client->Close();
+		server->Close();
+
+		return events;
+	}
+
+	# The events of `body` as the response headers frame it, the body then ending as a file
+	# does (a loopback socket that is closed is not a reliable end of a body on every
+	# platform, see #669). The error the stream gave is in @error.
+	function : FromClosed(body : String, transfer_encoding : String, content_length : String, content_encoding : String) ~ String {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200, transfer_encoding, content_length, content_encoding);
+		events := Drain(stream);
+		@error := stream->GetError();
+		reader->Close();
+		File->Delete(path);
+
+		return events;
+	}
+
+	# As FromClosed, but over a socket whose server keeps the connection open, so a read past the end of
+	# the body waits (the client gives up after 1.5 s). `again` is how many more times the
+	# stream is asked for an event after the first answer of "none", `rest` is sent after a
+	# pause when it is not Nil. @elapsed is the time the reading took.
+	function : FromOpen(body : String, transfer_encoding : String, content_length : String, content_encoding : String, again : Int, rest : String := Nil) ~ String {
+		return FromServer(body, transfer_encoding, content_length, content_encoding, again, rest);
+	}
+
+	function : FromServer(body : String, transfer_encoding : String, content_length : String, content_encoding : String, again : Int, rest : String) ~ String {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			return "no listener";
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		client->SetRecvTimeout(1500);
+		if(<>body->IsEmpty()) {
+			peer->WriteString(body);
+		};
+		if(rest <> Nil) {
+			DelayedSend->New(peer, rest)->Execute(Nil);
+		};
+
+		stream := SSEStream->New(client, client, 200, transfer_encoding, content_length, content_encoding);
+		timer := System.Time.Timer->New(true);
+		events := Drain(stream);
+		each(i : again) {
+			if(stream->HasNext()) {
+				events += "!";
+			};
+		};
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+
+		client->Close();
+		peer->Close();
 		server->Close();
 
 		return events;
@@ -84,18 +376,60 @@ class SseStreamTest {
 		return ReadBytes(body->ToByteArray(), chunked);
 	}
 
+	function : ReadLimited(body : String, chunked : Bool, max_line : Int, max_event : Int) ~ String {
+		return ReadFile(body->ToByteArray(), chunked, max_line, max_event);
+	}
+
 	function : ReadBytes(body : Byte[], chunked : Bool) ~ String {
+		return ReadFile(body, chunked, 0, 0);
+	}
+
+	function : ReadFile(body : Byte[], chunked : Bool, max_line : Int, max_event : Int) ~ String {
 		path := "sse_stream_test.tmp";
 		writer := FileWriter->New(path);
 		writer->WriteBuffer(body);
 		writer->Close();
 
 		reader := FileReader->New(path);
-		events := Drain(SSEStream->New(reader, Nil, 200, chunked));
+		stream := SSEStream->New(reader, Nil, 200, chunked);
+		stream->SetLimits(max_line, max_event);
+		events := Drain(stream);
+		@error := stream->GetError();
 		reader->Close();
 		File->Delete(path);
 
 		return events;
+	}
+
+	# the pieces of a body, each sent as a chunk of its own
+	function : ReadPieces(pieces : String[]) ~ String {
+		framed := "";
+		each(i : pieces) {
+			size := pieces[i]->ToByteArray()->Size();
+			framed->Append(Hex(size));
+			framed->Append("\r\n");
+			framed->Append(pieces[i]);
+			framed->Append("\r\n");
+		};
+		framed->Append("0\r\n\r\n");
+
+		return ReadBytes(framed->ToByteArray(), true);
+	}
+
+	# two hex digits, for a size under 256
+	function : Hex(size : Int) ~ String {
+		hex := "0123456789abcdef";
+		high := hex->Get(size / 16);
+		low := hex->Get(size % 16);
+		return "{$high}{$low}";
+	}
+
+	function : Pad(count : Int) ~ String {
+		text := "";
+		each(i : count) {
+			text->Append('x');
+		};
+		return text;
 	}
 
 	# three chunks whose boundaries fall inside a line and inside a two-byte character
