@@ -1236,7 +1236,7 @@ if [%2] NEQ [deploy] goto end
 	)
 
 	REM Try to sign MSI if certificate is available
-	signtool sign /tr http://timestamp.sectigo.com /td sha256 /fd sha256 /a %WIX_OUTPUT% 2>nul
+	signtool sign /tr http://timestamp.sectigo.com /td sha256 /fd sha256 /a "%WIX_OUTPUT%" 2>nul
 	if errorlevel 1 (
 		echo Warning: Code signing failed or no certificate available - continuing with unsigned MSI
 	) else (

@@ -21,9 +21,13 @@
   Report only; no beep, notification or push.
 
 .PARAMETER Binaries
-  Also download each portable zip, extract it, and require every first-party executable named in
-  signing_manifest.txt to be Authenticode-Valid, by our certificate, timestamped. Releases up to
-  v2026.12.0 fail this (their zips are unsigned); use it from the first release signed by repack_signed.ps1.
+  Also require, for x64 and arm64: the installer and the portable zip are both there; the installer is signed by
+  our certificate with a timestamp; every first-party executable in the zip is too; and the installer, unpacked
+  with msiexec /a, holds those same executables byte for byte. Releases up to v2026.12.0 fail this (their zips
+  are unsigned); use it from the first release signed by repack_signed.ps1.
+
+.PARAMETER Thumbprint
+  The certificate -Binaries requires (the one sign_release.cmd signs with).
 
 .EXAMPLE
   .\check_release_signatures.ps1 2026.8.2
@@ -37,7 +41,8 @@ param(
   [Parameter(Mandatory = $true, Position = 0)]
   [string]$Version,
   [switch]$Quiet,
-  [switch]$Binaries
+  [switch]$Binaries,
+  [string]$Thumbprint = '6DEAD3A9C58C82DD3CE979DBDFAF64CC964C0A46'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,6 +90,23 @@ function Send-Alert {
   }
 }
 
+# $null when the file is signed by our certificate with a timestamp, else what is wrong with it
+function Get-SigningFault([string]$Path) {
+  $s = Get-AuthenticodeSignature -LiteralPath $Path
+  if ($s.Status -ne 'Valid') { return "status=$($s.Status)" }
+  if (-not $s.SignerCertificate -or $s.SignerCertificate.Thumbprint -ne $Thumbprint) { return 'signed with another certificate' }
+  if (-not $s.TimeStamperCertificate) { return 'no timestamp' }
+  return $null
+}
+
+# the first-party files of a package tree, as signing_lists.py names them; $null (and a message) when it refuses
+function Get-FirstParty([string]$Tree, [string]$Name) {
+  $py = (Get-Command python).Source
+  $listed = @(& $py -I (Join-Path $PSScriptRoot 'signing_lists.py') $Tree --print)
+  if ($LASTEXITCODE -ne 0 -or $listed.Count -eq 0) { Write-Host "  ERROR    ${Name}: $($listed -join '; ')"; return $null }
+  return $listed
+}
+
 $staging = Join-Path $env:TEMP "objeck-sigcheck-$Version"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path $staging | Out-Null
@@ -123,24 +145,57 @@ foreach ($m in $msis) {
 
 if ($Binaries) {
   & gh release download "v$Version" --pattern "objeck-windows-*.zip" --dir $staging 2>&1 | Out-Null
-  $zips = Get-ChildItem "$staging\objeck-windows-*.zip" -ErrorAction SilentlyContinue
-  if (-not $zips) { Write-Host "ERROR: no portable zips on release v$Version"; exit 2 }
-  $py = (Get-Command python).Source
-  foreach ($z in $zips) {
-    $dest = Join-Path $staging ([IO.Path]::GetFileNameWithoutExtension($z.Name))
-    Expand-Archive -LiteralPath $z.FullName -DestinationPath $dest
+  foreach ($a in 'x64', 'arm64') {
+    $msi = Join-Path $staging "objeck-windows-${a}_$Version.msi"
+    $zip = Join-Path $staging "objeck-windows-${a}_$Version.zip"
+    $missing = @($msi, $zip | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($missing.Count -gt 0) {
+      foreach ($m in $missing) { Write-Host "  MISSING  $(Split-Path -Leaf $m)"; $unsigned += Split-Path -Leaf $m }
+      continue
+    }
+    $msiName = Split-Path -Leaf $msi
+    $zipName = Split-Path -Leaf $zip
+    $fault = Get-SigningFault $msi
+    if ($fault -and $unsigned -notcontains $msiName) { Write-Host "  UNSIGNED $msiName  -> $fault"; $unsigned += $msiName }
+
+    $dest = Join-Path $staging "zip-$a"
+    Expand-Archive -LiteralPath $zip -DestinationPath $dest
     $tree = (Get-ChildItem -LiteralPath $dest -Directory | Select-Object -First 1).FullName
-    $files = @(& $py -I (Join-Path $PSScriptRoot 'signing_lists.py') $tree --print)
-    if ($LASTEXITCODE -ne 0) { Write-Host "  ERROR   $($z.Name): $($files -join '; ')"; $unsigned += $z.Name; continue }
+    $files = Get-FirstParty $tree $zipName
+    if (-not $files) { $unsigned += $zipName; continue }
     $bad = 0
     foreach ($rel in $files) {
-      $sig = Get-AuthenticodeSignature (Join-Path $tree $rel)
-      if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -notlike 'CN=Randy Hollines*') {
-        Write-Host "  UNSIGNED $($z.Name):$rel  status=$($sig.Status)"; $bad++
+      $fault = Get-SigningFault (Join-Path $tree $rel)
+      if ($fault) { Write-Host "  UNSIGNED ${zipName}:$rel  $fault"; $bad++ }
+    }
+    if ($bad -eq 0) { Write-Host "  OK       $zipName  -> $($files.Count) executables signed" } else { $unsigned += $zipName }
+
+    # what the installer would put on disk (an administrative image: nothing is installed)
+    $image = Join-Path $staging "msi-$a"
+    $run = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$image`""
+    $obr = Get-ChildItem -LiteralPath $image -Recurse -File -Filter obr.exe -ErrorAction SilentlyContinue |
+           Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+    if ($run.ExitCode -ne 0 -or -not $obr) {
+      Write-Host "  ERROR    ${msiName}: could not unpack it (msiexec exit $($run.ExitCode))"; $unsigned += $msiName; continue
+    }
+    $root = $obr.Directory.Parent.FullName
+    $inMsi = Get-FirstParty $root $msiName
+    if (-not $inMsi) { $unsigned += $msiName; continue }
+    $bad = 0
+    foreach ($d in @(Compare-Object $files $inMsi)) {
+      $where = if ($d.SideIndicator -eq '<=') { 'in the zip only' } else { 'in the installer only' }
+      Write-Host "  DIFFERS  ${msiName}:$($d.InputObject)  $where"; $bad++
+    }
+    foreach ($rel in $files) {
+      $installed = Join-Path $root $rel
+      if ((Test-Path -LiteralPath $installed) -and
+          (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $tree $rel) -Algorithm SHA256).Hash) {
+        Write-Host "  DIFFERS  ${msiName}:$rel  not the file the zip holds"; $bad++
       }
     }
-    if ($bad -eq 0) { Write-Host "  OK       $($z.Name)  -> $($files.Count) executables signed" } else { $unsigned += $z.Name }
+    if ($bad -eq 0) { Write-Host "  OK       $msiName  -> installs the same executables as the zip" } else { $unsigned += $msiName }
   }
+  $unsigned = @($unsigned | Select-Object -Unique)
 }
 
 Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
@@ -152,9 +207,10 @@ if ($unsigned.Count -eq 0) {
 }
 
 $cmd = "tools\cicd\sign_release.cmd $Version"
+if ($Binaries) { $cmd += ' --binaries' }
 Write-Host ""
 Write-Host "============================================================"
-Write-Host " $($unsigned.Count) UNSIGNED installer(s) on release v$Version"
+Write-Host " $($unsigned.Count) package(s) failed the signing check on release v$Version"
 Write-Host "============================================================"
 $unsigned | ForEach-Object { Write-Host "   - $_" }
 Write-Host ""

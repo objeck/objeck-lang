@@ -5,7 +5,8 @@ signing_manifest.txt   first-party PE files: signed with our certificate
 signing_thirdparty.txt other people's PE files: never signed by us
 
 A PE in a tree that is on neither list is an error, so a new native library cannot ship unsigned by
-accident and a new third-party DLL cannot be signed by accident.
+accident and a new third-party DLL cannot be signed by accident. A PE is a file with a PE extension or a
+PE header, whatever it is called.
 
     python tools/cicd/signing_lists.py <tree>            check a tree, exit 1 on any unlisted PE
     python tools/cicd/signing_lists.py <tree> --print    print the files to sign, one per line
@@ -28,17 +29,33 @@ def load(path):
     return patterns
 
 
+def path_matches(rel, pattern):
+    """Folder by folder, so that '*' and '?' stay inside one name: fnmatch alone lets '*' cross '/'."""
+    names, parts = rel.lower().split("/"), pattern.lower().split("/")
+    return len(names) == len(parts) and all(fnmatch.fnmatchcase(n, p) for n, p in zip(names, parts))
+
+
 def matches(rel, patterns):
     """True when the tree-relative path `rel` matches any pattern (a '/' pattern: the path; otherwise the file name)."""
     rel = rel.replace("\\", "/")
     name = rel.rsplit("/", 1)[-1]
     for p in patterns:
         if "/" in p:
-            if fnmatch.fnmatchcase(rel.lower(), p.lower()):
+            if path_matches(rel, p):
                 return True
         elif fnmatch.fnmatchcase(name.lower(), p.lower()):
             return True
     return False
+
+
+def has_pe_header(path):
+    """True when the file starts as a Windows executable does: 'MZ', and 'PE\\0\\0' where offset 60 points."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if len(head) < 64 or head[:2] != b"MZ":
+            return False
+        f.seek(int.from_bytes(head[60:64], "little"))
+        return f.read(4) == b"PE\0\0"
 
 
 def pe_files(tree):
@@ -46,7 +63,7 @@ def pe_files(tree):
     found = []
     for root, _dirs, files in os.walk(tree):
         for f in files:
-            if f.lower().endswith(PE_EXTENSIONS):
+            if f.lower().endswith(PE_EXTENSIONS) or has_pe_header(os.path.join(root, f)):
                 rel = os.path.relpath(os.path.join(root, f), tree).replace(os.sep, "/")
                 found.append(rel)
     return sorted(found)
@@ -80,7 +97,7 @@ def main(argv):
         print("signing_lists: not a folder: %s" % tree)
         return 2
     to_sign, third, unlisted, both = classify(tree)
-    if "--print" in argv and not unlisted and not both:
+    if "--print" in argv and to_sign and not unlisted and not both:
         print("\n".join(to_sign))
         return 0
     for rel in both:
