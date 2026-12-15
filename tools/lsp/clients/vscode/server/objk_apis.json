@@ -4541,7 +4541,7 @@
 					"descriptions": ["**Record the error a response carries, or that it carried nothing usable. The error may be text, as Ollama's own endpoints send it, or an object with a 'message', as the OpenAI compatible /v1 endpoints do.**\n\n```function : ReportError(json:JsonElement) ~ Nil```\n\n\n\njson: JsonElement\n\nreturn: Nil"]
 				},
 				"SetApiKey": {
-					"descriptions": ["**Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and only for https://ollama.com. A key set for a plain http host travels unencrypted.**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
+					"descriptions": ["**Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a plain http host travels unencrypted. No key is sent over https while the VM does not verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, and the first keyed https request of a process opens one connection, with nothing sent on it, to learn which it is.**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
 				},
 				"SetCertificate": {
 					"descriptions": ["**Pins the certificate an https server presents, a PEM file used as the trust anchor in place of the system store, e.g. for a proxy with a self-signed certificate. Leave it unset for ollama.com.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
@@ -4553,7 +4553,7 @@
 					"descriptions": ["**Sets the Ollama server host URL (e.g. \"http://myserver:11434\" or \"https://ollama.com\")**\n\n```function : SetHost(host:String) ~ Nil```\n\n\n\nhost: String\n\nreturn: Nil"]
 				},
 				"SetLastError": {
-					"descriptions": ["**Records the message of the last failed request**\n\n```function : SetLastError(last_error:String) ~ Nil```\n\n\n\nlast_error: String\n\nreturn: Nil"]
+					"descriptions": ["**Records the message of the last failed request. The text of an error is often the server's own, and a gateway may echo the credential it rejected: any API key a request carried is replaced by [redacted] before the message is kept.**\n\n```function : SetLastError(last_error:String) ~ Nil```\n\n\n\nlast_error: String\n\nreturn: Nil"]
 				},
 				"SetRetry": {
 					"descriptions": ["**Sets the retries of a request that is not streamed and is answered with HTTP 429 or 503. By default the HTTP client retries three times, after 1, 2 and 4 seconds.**\n\n```function : SetRetry(max_retries:Int, delay_ms:Int) ~ Nil```\n\n\n\nmax_retries: Int\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter\n```"]
@@ -6981,7 +6981,7 @@
 					"descriptions": ["**Makes Send return at once with a 'queued' response, to be polled with Response->Wait or Retrieve**\n\n```method : public : SetBackground(background:Bool) ~ ResponseRequest```\n\n\n\nbackground: Bool\n\nreturn: ResponseRequest"]
 				},
 				"SetConversation": {
-					"descriptions": ["**Adds the exchange to a conversation (see Conversations)**\n\n```method : public : SetConversation(conversation_id:String) ~ ResponseRequest```\n\n\n\nconversation_id: String\n\nreturn: ResponseRequest"]
+					"descriptions": ["**Adds the exchange to a conversation (see Conversations). A request carries either this or a previous response ID, never both (the API refuses the pair), so setting one clears the other.**\n\n```method : public : SetConversation(conversation_id:String) ~ ResponseRequest```\n\n\n\nconversation_id: String\n\nreturn: ResponseRequest"]
 				},
 				"SetInstructions": {
 					"descriptions": ["**Sets the system instructions. They are not carried over by a previous response ID.**\n\n```method : public : SetInstructions(instructions:String) ~ ResponseRequest```\n\n\n\ninstructions: String\n\nreturn: ResponseRequest"]
@@ -6996,7 +6996,7 @@
 					"descriptions": ["**Sets whether the model may call several functions in one turn**\n\n```method : public : SetParallelToolCalls(parallel:Bool) ~ ResponseRequest```\n\n\n\nparallel: Bool\n\nreturn: ResponseRequest"]
 				},
 				"SetPreviousResponseId": {
-					"descriptions": ["**Continues an earlier response kept by the server**\n\n```method : public : SetPreviousResponseId(previous_response_id:String) ~ ResponseRequest```\n\n\n\nprevious_response_id: String\n\nreturn: ResponseRequest"]
+					"descriptions": ["**Continues an earlier response kept by the server. A request carries either this or a conversation, never both (the API refuses the pair), so setting one clears the other.**\n\n```method : public : SetPreviousResponseId(previous_response_id:String) ~ ResponseRequest```\n\n\n\nprevious_response_id: String\n\nreturn: ResponseRequest"]
 				},
 				"SetReasoning": {
 					"descriptions": ["**Sets how much the model reasons**\n\n```method : public : SetReasoning(effort:ReasoningEffort) ~ ResponseRequest```\n\n\n\neffort: ReasoningEffort\n\nreturn: ResponseRequest"]
@@ -28157,14 +28157,23 @@
 				"Close": {
 					"descriptions": ["**Closes the underlying connection**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
+				"GetError": {
+					"descriptions": ["**Gets why the stream ended early: a size limit passed, malformed or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetStatusCode": {
 					"descriptions": ["**Gets the HTTP status code**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"HasNext": {
-					"descriptions": ["**Checks if more events are available**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks if more events are available. An event the stream ended before its blank line is not one, as the SSE specification has it; the \"[DONE]\" event ends the stream.**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor for a response whose headers are at hand: the body is read as they say it is framed, chunked or of a declared length, or to the close. A Content-Encoding other than identity, or a Transfer-Encoding this reader cannot decode, ends the stream at once, see GetError.**\n\n```New(socket:System.IO.InputStream, closeable:System.IO.OutputStream, status_code:Int, transfer_encoding:String, content_length:String, content_encoding:String)```\n\n\n\nsocket: System.IO.InputStream\n\ncloseable: System.IO.OutputStream\n\nstatus_code: Int\n\ntransfer_encoding: String\n\ncontent_length: String\n\ncontent_encoding: String"]
 				},
 				"Next": {
 					"descriptions": ["**Returns the next SSE event. Call HasNext() first.**\n\n```method : public : Next() ~ SSEEvent```\n\n\n\nreturn: SSEEvent"]
+				},
+				"SetLimits": {
+					"descriptions": ["**Sets the size limits; a stream that passes one ends and reports it, see GetError**\n\n```method : public : SetLimits(max_line:Int, max_event:Int) ~ Nil```\n\n\n\nmax_line: Int\n\nmax_event: Int\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -36273,6 +36282,19 @@
 				{ "name": "CONNECT_TIMEOUT", "value": "1", "description": "" },
 				{ "name": "READ_TIMEOUT", "value": "2", "description": "" },
 				{ "name": "DEADLINE_EXCEEDED", "value": "3", "description": "" }
+			]
+		},
+		"Web.HTTP.SSEStream#Limit": {
+			"name": "Limit",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.SSEStream",
+			"kind": "consts",
+			"description": "The default size limits of a stream, in bytes; SetLimits changes the first two. LINE_BYTES is the longest decoded line, EVENT_BYTES the most one event may gather before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the chunk extension included) and TRAILER_LINES the most trailer lines after the last chunk.",
+			"items": [
+				{ "name": "LINE_BYTES", "value": "1048576", "description": "" },
+				{ "name": "EVENT_BYTES", "value": "16777216", "description": "" },
+				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" },
+				{ "name": "TRAILER_LINES", "value": "64", "description": "" }
 			]
 		},
 		"Web.HTTP.SecureWebSocket#PingLimits": {
