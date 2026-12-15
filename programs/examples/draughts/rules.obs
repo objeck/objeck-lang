@@ -62,6 +62,29 @@ class DrMove {
     };
     return false;
   }
+
+  # does the move land on `sq` on any leg?
+  method : public : Lands(sq : Int) ~ Bool {
+    each(i : @legs) {
+      if(@path[i] = sq) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # the same start, finish and victims, by whatever route
+  method : public : Same(that : DrMove) ~ Bool {
+    if(@start <> that->From() | To() <> that->To() | @legs <> that->Legs()) {
+      return false;
+    };
+    each(i : @legs) {
+      if(<>that->Takes(@caps[i])) {
+        return false;
+      };
+    };
+    return true;
+  }
 }
 
 class DrList {
@@ -313,18 +336,8 @@ class DrPos {
   method : Known(list : DrList, move : DrMove) ~ Bool {
     count := list->Count();
     each(i : count) {
-      that := list->Get(i);
-      if(that->From() = move->From() & that->To() = move->To()) {
-        same := true;
-        legs := move->Legs();
-        each(j : legs) {
-          if(<>that->Takes(move->Cap(j))) {
-            same := false;
-          };
-        };
-        if(same) {
-          return true;
-        };
+      if(list->Get(i)->Same(move)) {
+        return true;
       };
     };
     return false;
@@ -379,10 +392,19 @@ class DrGame {
   @last : DrMove;
 
   New() {
+    Start(1024);
+  }
+
+  # `room` plies of history to begin with; it grows as the game goes on
+  New(room : Int) {
+    Start(room);
+  }
+
+  method : Start(room : Int) ~ Nil {
     @legal := DrList->New();
-    @history := DrPos->New[1024];
-    @quiet_history := Int->New[1024];
-    @hashes := Int->New[1024];
+    @history := DrPos->New[room];
+    @quiet_history := Int->New[room];
+    @hashes := Int->New[room];
     Reset();
   }
 
@@ -428,8 +450,11 @@ class DrGame {
   }
 
   method : public : Play(move : DrMove) ~ Bool {
-    if(IsOver() | move = Nil | @plies >= 1023) {
+    if(IsOver() | move = Nil) {
       return false;
+    };
+    if(@plies + 1 >= @hashes->Size()) {
+      Grow();
     };
     @history[@plies] := @pos->Copy();
     @quiet_history[@plies] := @quiet;
@@ -446,6 +471,22 @@ class DrGame {
     @hashes[@plies] := @pos->Hash();
     Judge();
     return true;
+  }
+
+  # a long game keeps playing: room for twice as many plies of history
+  method : Grow() ~ Nil {
+    size := @hashes->Size();
+    history := DrPos->New[size * 2];
+    quiet := Int->New[size * 2];
+    hashes := Int->New[size * 2];
+    each(i : size) {
+      history[i] := @history[i];
+      quiet[i] := @quiet_history[i];
+      hashes[i] := @hashes[i];
+    };
+    @history := history;
+    @quiet_history := quiet;
+    @hashes := hashes;
   }
 
   # take back moves until it is `human`'s turn again
@@ -491,7 +532,8 @@ enum DrClick {
   SELECTED,
   DESELECTED,
   MOVED,
-  MUST_CAPTURE
+  MUST_CAPTURE,
+  CHOOSE_ROUTE    # more than one capture ends there: a marked square has to say which
 }
 
 # turns clicks on squares into moves
@@ -499,11 +541,14 @@ class DrController {
   @game : DrGame;
   @human : Int;
   @selected : Int;
+  @target : Int;       # the finish clicked while several captures end there, else -1
+  @picked : Bool[];    # squares the player has since named as part of the route
 
   New(game : DrGame, human : Int) {
     @game := game;
     @human := human;
-    @selected := -1;
+    @picked := Bool->New[100];
+    Clear();
   }
 
   method : public : Selection() ~ Int {
@@ -512,11 +557,78 @@ class DrController {
 
   method : public : Clear() ~ Nil {
     @selected := -1;
+    ClearRoute();
   }
 
-  # the squares the picked piece may end its move on
+  method : ClearRoute() ~ Nil {
+    @target := -1;
+    each(sq : 100) {
+      @picked[sq] := false;
+    };
+  }
+
+  # is `move` still a move the player may mean?
+  method : Fits(move : DrMove) ~ Bool {
+    if(move->From() <> @selected | (@target >= 0 & move->To() <> @target)) {
+      return false;
+    };
+    each(sq : 100) {
+      if(@picked[sq] & <>(move->Lands(sq) | move->Takes(sq))) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  # does naming `sq` rule some of those moves out, and not all of them?
+  method : Splits(sq : Int) ~ Bool {
+    legal := @game->Legal();
+    count := legal->Count();
+    fits := 0;
+    with_sq := 0;
+    each(i : count) {
+      move := legal->Get(i);
+      if(Fits(move)) {
+        fits += 1;
+        if(move->Lands(sq) | move->Takes(sq)) {
+          with_sq += 1;
+        };
+      };
+    };
+    return with_sq > 0 & with_sq < fits;
+  }
+
+  # play the move if only one is left
+  method : Finish() ~ DrClick {
+    legal := @game->Legal();
+    count := legal->Count();
+    fits := 0;
+    only := Nil->As(DrMove);
+    each(i : count) {
+      move := legal->Get(i);
+      if(Fits(move)) {
+        fits += 1;
+        only := move;
+      };
+    };
+    if(fits > 1) {
+      return DrClick->CHOOSE_ROUTE;
+    };
+    Clear();
+    @game->Play(only);
+    return DrClick->MOVED;
+  }
+
+  # the squares to mark: where the picked piece may end its move, or, while a route
+  # is being chosen, the landings and victims that tell the routes apart
   method : public : Destinations() ~ Bool[] {
     marks := Bool->New[100];
+    if(@target >= 0) {
+      each(sq : 100) {
+        marks[sq] := Splits(sq);
+      };
+      return marks;
+    };
     legal := @game->Legal();
     count := legal->Count();
     each(i : count) {
@@ -534,13 +646,22 @@ class DrController {
     };
     legal := @game->Legal();
     count := legal->Count();
+    if(@target >= 0) {
+      if(Splits(sq)) {
+        @picked[sq] := true;
+        return Finish();
+      };
+      if(sq = @target) {
+        return DrClick->CHOOSE_ROUTE;
+      };
+      ClearRoute();    # anything else is read as a fresh click
+    };
     if(@selected >= 0) {
       each(i : count) {
         move := legal->Get(i);
         if(move->From() = @selected & move->To() = sq) {
-          @selected := -1;
-          @game->Play(move);
-          return DrClick->MOVED;
+          @target := sq;
+          return Finish();
         };
       };
     };

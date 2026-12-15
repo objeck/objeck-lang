@@ -595,6 +595,11 @@ class DraughtsArena {
         @sound->Play(3);
         @screens->Say("You must capture, taking the most pieces: use a ringed piece", 3.5);
       }
+
+      label DrClick->CHOOSE_ROUTE: {
+        @sound->Play(1);
+        @screens->Say("Two captures end there: click a marked square on the route you want", 4.0);
+      }
     };
   }
 
@@ -641,7 +646,7 @@ class DraughtsArena {
       return;
     };
     if(@thinker = Nil) {
-      @thinker := DrThinker->New(player, @game->Pos()->Copy(), @generation);
+      @thinker := DrThinker->New(player->Level(), @game->Pos()->Copy(), @generation);
       @think_wait := 0.0;
       @thinker->Execute(Nil);
       return;
