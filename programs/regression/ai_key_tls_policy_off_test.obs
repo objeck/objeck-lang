@@ -1,0 +1,249 @@
+# EXTRA_LIBS: anthropic,openai,gemini,agent,net,net_server,json,cipher,misc
+#~
+Every AI client library (Anthropic, OpenAI, Gemini and the agent backends) refuses to hand its API
+key to a server over a TLS connection the VM does not verify. Certificate checking was turned off, by
+OBJECK_TLS_INSECURE_SKIP_VERIFY=1, for the first TLS connection and the variable was cleared
+afterwards. The VM keeps the policy it read for the process, so rereading the variable (the old rule)
+says "verified" while it is not.
+The https server presents a self-signed certificate for DNS:localhost, pinned with each
+library's SetCertificate where it has one (openssl on PATH makes it). The VM reads
+OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the answer for the
+process, so each order is its own process: this file and ai_key_tls_policy_on_test.obs. The keys are dummies.
+~#
+use Collection, System.IO.Filesystem, System.IO.Net, API.Agent;
+
+# what the https mock saw: how many requests, and how many carried any kind of key
+class Mock {
+	@requests : static : Int;
+	@keyed : static : Int;
+
+	function : Reset() ~ Nil {
+		@requests := 0;
+		@keyed := 0;
+	}
+
+	function : Count() ~ Int { return @requests; }
+	function : Keyed() ~ Int { return @keyed; }
+
+	function : Serve(input : System.IO.InputStream, output : System.IO.OutputStream) ~ Nil {
+		line := input->ReadLine();
+		if(line = Nil | line->Size() = 0) {
+			return;
+		};
+
+		keyed := false;
+		length := 0;
+		header := input->ReadLine();
+		while(header <> Nil & header->Size() > 0) {
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				value := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				if(value->Size() > 0 & (name->Equals("authorization") | name->Equals("x-api-key") | name->Equals("x-goog-api-key"))) {
+					keyed := true;
+				};
+				if(name->Equals("content-length")) {
+					length := value->ToInt();
+				};
+			};
+			header := input->ReadLine();
+		};
+
+		body := Byte->New[length];
+		total := 0;
+		read := 1;
+		while(total < length & read > 0) {
+			read := input->ReadBuffer(total, length - total, body);
+			total += read;
+		};
+
+		@requests += 1;
+		if(keyed) {
+			@keyed += 1;
+		};
+
+		reply := "{}";
+		head := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + reply->Size() + "\r\nConnection: close\r\n\r\n";
+		head += reply;
+		bytes := head->ToByteArray();
+		output->WriteBuffer(0, bytes->Size(), bytes);
+	}
+}
+
+class AiKeyTlsPolicyOff {
+	@failures : static : Int;
+	@secure_port : static : Int;
+	@cert : static : String;
+	@key : static : String;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	function : SetPort(port : Int) ~ Nil { @secure_port := port; }
+	function : GetCert() ~ String { return @cert; }
+	function : GetKey() ~ String { return @key; }
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : StartServer() ~ Bool {
+		secure := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSecureSocketServer->New(AiKeyTlsPolicyOff->GetCert(), AiKeyTlsPolicyOff->GetKey(), "", 0);
+				if(<>server->Listen()) {
+					return;
+				};
+				AiKeyTlsPolicyOff->SetPort(server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil & client->IsOpen()) {
+						Mock->Serve(client, client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		secure->Execute(Nil);
+
+		waited := 0;
+		while(@secure_port = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		return @secure_port > 0;
+	}
+
+	function : Finish() ~ Nil {
+		File->Delete(@cert);
+		File->Delete(@key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the mock thread blocks in accept; end the process
+		Runtime->Exit(0);
+	}
+
+	# the keys each library hands out, or Nil: one entry per library
+	function : Anthropic() ~ String { return API.Anthropic.EndPoint->GetApiKey(); }
+	function : OpenAI() ~ String { return API.OpenAI.EndPoint->GetApiKey(); }
+	function : Gemini() ~ String { return API.Google.Gemini.EndPoint->GetApiKey(); }
+
+	# does an agent backend send its key? true when the mock saw one
+	function : AgentSends() ~ Bool {
+		before := Mock->Keyed();
+		url := "https://localhost:{$@secure_port}/v1";
+		conversation := AgentConversation->New();
+		conversation->AddUser("hi");
+		AnthropicBackend->New("m", "sk-dummy-agent-a")->SetBaseUrl(url)->SetCertificate(@cert)->Chat(conversation, Nil);
+		GeminiBackend->New("m", "sk-dummy-agent-g")->SetBaseUrl(url)->SetCertificate(@cert)->Chat(conversation, Nil);
+		OpenAIBackend->New("m", "sk-dummy-agent-o")->SetBaseUrl(url)->SetCertificate(@cert)->Chat(conversation, Nil);
+		return Mock->Keyed() > before;
+	}
+
+	function : AgentRefusal() ~ String {
+		conversation := AgentConversation->New();
+		conversation->AddUser("hi");
+		backend := AnthropicBackend->New("m", "sk-dummy-agent-a")->SetBaseUrl("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert);
+		backend->Chat(conversation, Nil);
+		return backend->GetLastError();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@cert := "ai-key-tls-off-{$Runtime->GetProcessId()}-cert.pem";
+		@key := "ai-key-tls-off-{$Runtime->GetProcessId()}-key.pem";
+
+		if(<>MakeServerCert(@cert, @key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Mock->Reset();
+		if(<>StartServer()) {
+			"  [FAIL] the mock never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		url := "https://localhost:{$@secure_port}/v1";
+		API.Anthropic.EndPoint->SetBaseUrl(url);
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Anthropic.EndPoint->SetApiKey("sk-dummy-anthropic");
+		API.OpenAI.EndPoint->SetBaseUrl(url);
+		API.OpenAI.EndPoint->SetApiKey("sk-dummy-openai");
+		API.Google.Gemini.EndPoint->SetBaseUrl(url);
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetApiKey("sk-dummy-gemini");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
+		Run();
+		Finish();
+	}
+
+	# one TLS connection, to make the VM read the policy: whatever the variable says now is what it keeps
+	function : FirstConnection() ~ Bool {
+		socket := TCPSecureSocket->New("localhost", @secure_port, @cert, 10000, 10000, 20000);
+		opened := socket->IsOpen();
+		socket->Close();
+		return opened;
+	}
+
+	function : Run() ~ Nil {
+		"-- checking off at the first TLS connection, variable cleared afterwards"->PrintLine();
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Check("the first TLS connection is made", FirstConnection());
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+
+		Check("Anthropic refuses its key", Anthropic() = Nil & Has(API.Anthropic.EndPoint->GetLastError(), "refusing to use an API key"));
+		Check("OpenAI refuses its key", OpenAI() = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
+		Check("Gemini refuses its key", Gemini() = Nil & Has(API.Google.Gemini.EndPoint->GetLastError(), "refusing to use an API key"));
+		Check("an agent backend refuses its key", <>AgentSends() & Has(AgentRefusal(), "refusing to use an API key"));
+		Check("and says certificate checking is off", Has(AgentRefusal(), "certificate checking off"));
+		Check("no request ever carried a key", Mock->Keyed() = 0);
+
+		# the documented opt-in still works
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		Check("with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 Anthropic hands its key out", Anthropic() <> Nil);
+		Check("with it OpenAI does", OpenAI() <> Nil);
+		Check("with it Gemini does", Gemini() <> Nil);
+		Check("with it an agent backend sends its key", AgentSends());
+	}
+}
