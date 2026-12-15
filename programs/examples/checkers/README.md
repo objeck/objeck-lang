@@ -7,6 +7,8 @@ animation), **classic AI** (alpha-beta search, Monte Carlo tree search through t
 itself, and its music learns habits from example phrases). Everything is drawn and played
 from code: no pictures, no sound files, nothing to license.
 
+`play.cmd` (Windows) or `./play.sh` (Linux, macOS) builds and runs it. By hand:
+
 ```
 cd programs/examples/checkers
 obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.obs,checkers_draw.obs,checkers_chars.obs,checkers_fx.obs,checkers_music.obs,checkers_audio.obs,checkers.obs -lib sdl2,sdl_game,ai,json,collect -dest checkers.obe

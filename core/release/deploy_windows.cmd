@@ -1014,6 +1014,9 @@ mkdir %TARGET%\examples\opengl
 copy ..\..\programs\examples\gl_*.obs %TARGET%\examples\opengl
 copy ..\..\programs\examples\cube_gl.obs %TARGET%\examples\opengl
 copy ..\..\programs\examples\gl_crystal.obj %TARGET%\examples\opengl
+REM Checkers, Draughts Arena and Lifter One, listed in programs\examples\games.txt
+call "%~dp0ship_games.cmd" %TARGET% %1
+if errorlevel 1 exit /b 1
 xcopy /e ..\..\programs\deploy\media\*.png %TARGET%\examples\media\
 xcopy /e ..\..\programs\deploy\media\*.wav %TARGET%\examples\media\
 xcopy /e ..\..\programs\deploy\data\* %TARGET%\examples\data\
