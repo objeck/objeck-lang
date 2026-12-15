@@ -71,9 +71,8 @@
   "gemini": {
    "deps": ["misc", "json", "net", "net_server", "cipher"],
    "bundles": {
-    "API.Google.Gemini": ["AudioPart", "BinaryPart", "CachedContent", "CachedContentItem", "Candidate", "Chat", "Content", "EmbeddingValues", "EndPoint", "FileManager", "GeminiFile", "GenerationConfig", "Model", "OAuthEndPoint", "Part", "TextPart"],
-    "API.Google.Gemini.Corpus": ["Chunk", "Corpus", "Document"],
-    "API.Google.Gemini.Tuning": ["Dataset", "Hyperparameters", "TunedModel", "Tuner", "TuningExample", "TuningTask"]
+    "API.Google.Gemini": ["AudioPart", "BinaryPart", "CachedContent", "CachedContentItem", "Candidate", "Chat", "Citation", "CodeExecutionResultPart", "Content", "ContentRequest", "ContentStream", "EmbeddingValues", "EndPoint", "ExecutableCodePart", "FileDataPart", "FileManager", "FileSearchDocument", "FileSearchStore", "FunctionCallPart", "FunctionResponsePart", "GeminiBatch", "GeminiFile", "GeminiOperation", "GenerationConfig", "GroundingChunk", "GroundingSupport", "Interaction", "InteractionRequest", "InteractionStream", "Model", "OAuthEndPoint", "Part", "TextPart", "ThoughtPart", "UsageMetadata", "Webhook"],
+    "API.Google.Gemini.Corpus": ["Chunk", "Corpus", "Document"]
    }
   },
   "gen_collect": {
@@ -221,7 +220,7 @@
   "net": {
    "deps": ["gen_collect", "cipher"],
    "bundles": {
-    "Web.HTTP": ["Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpsClient", "RequestLimits", "Response", "SSEEvent", "SSEStream", "SecureWebSocket", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
+    "Web.HTTP": ["Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "RequestLimits", "Response", "SSEEvent", "SSEStream", "SecureWebSocket", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
    }
   },
   "net_h2": {
@@ -271,7 +270,7 @@
   "ollama": {
    "deps": ["net", "json", "cipher", "misc"],
    "bundles": {
-    "API.Ollama": ["Chat", "Completion", "EndPoint", "Model", "ModelDetails", "ModelInfo", "ModelPulled", "Options", "Reply", "Tool", "ToolCall"]
+    "API.Ollama": ["AccountBalance", "Audio", "Chat", "Cloud", "Completion", "Decision", "DecisionAnswer", "DecisionResult", "EmbedInput", "EndPoint", "Logprob", "Model", "ModelDetails", "ModelInfo", "ModelPulled", "ModelSpec", "Options", "Progress", "ProgressStream", "Reply", "ReplyStream", "Tool", "ToolCall", "UsageMetrics", "UsageReport", "WebPage", "WebSearchResult"]
    }
   },
   "onnx": {
@@ -283,10 +282,10 @@
   "openai": {
    "deps": ["json", "net", "net_server", "cipher", "misc"],
    "bundles": {
-    "API.OpenAI": ["Assistant", "Batch", "BatchJob", "Contents", "Embedding", "EndPoint", "File", "FileQuery", "Image", "ImageQuery", "Message", "Models", "Moderation", "ModerationResult", "Realtime", "Run", "Thread", "VectorStore", "VectorStoreFile"],
+    "API.OpenAI": ["Batch", "BatchJob", "DecisionOutcome", "DecisionRequest", "Embedding", "EndPoint", "File", "FileQuery", "Image", "ImageOptions", "ImageQuery", "LiveSession", "ModelCard", "Models", "Moderation", "ModerationResult", "Realtime", "VectorSearchResult", "VectorStore", "VectorStoreFile"],
     "API.OpenAI.Audio": ["Speech", "Transcription"],
-    "API.OpenAI.Chat": ["Choice", "Completion", "Conversation", "ToolCall"],
-    "API.OpenAI.Responses": ["Content", "Output", "ReasoningEffort", "Response", "Tool", "Verbosity"],
+    "API.OpenAI.Chat": ["ChatStream", "Choice", "Completion", "ToolCall"],
+    "API.OpenAI.Responses": ["Annotation", "Content", "ConversationInfo", "Conversations", "Output", "ReasoningEffort", "Response", "ResponseRequest", "ResponseStream", "ResponsesSocket", "TokenUsage", "Tool", "Verbosity"],
     "API.OpenAI.Tuning": ["Checkpoint", "Job", "Tuner"]
    }
   },

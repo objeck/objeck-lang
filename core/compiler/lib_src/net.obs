@@ -1631,6 +1631,545 @@ if(response <> Nil & response->GetCode() = 200) {
 		}
 	}
 
+	#~
+	One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a
+	server writes a piece at a time such as newline-delimited JSON. The request goes out
+	with any method (HEAD and DELETE with a body included), and its body comes from memory
+	or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a
+	connection of its own; redirects are not followed and nothing is retried. Server-sent
+	events over HTTPS are read with HttpsClient->StreamPost instead.
+
+```
+stream := Web.HTTP.HttpStream->New("POST", Web.HTTP.Url->New("http://localhost:11434/api/generate"));
+body := "{\"model\":\"llama3\",\"prompt\":\"hi\"}"->ToByteArray();
+if(stream->Send(body, "application/json")) {
+  line := stream->ReadLine();
+  while(line <> Nil) {
+    line->PrintLine();
+    line := stream->ReadLine();
+  };
+};
+stream->Close();
+```
+	~#
+	class HttpStream {
+		@verb : String;
+		@url : Web.HTTP.Url;
+		@request_headers : Hash<String, String>;
+		@response_headers : Hash<String, String>;
+		@pem : String;
+		@limits : RequestLimits;
+		@input : System.IO.InputStream;
+		@output : System.IO.OutputStream;
+		@secure : Bool;
+		@status : Int;
+		@chunked : Bool;
+		# bytes left of the current chunk, or of a Content-Length body; -1: read until the close
+		@remaining : Int;
+		@done : Bool;
+		@truncated : Bool;
+		@error : String;
+		# body bytes read and not yet handed out are @pending[@head .. @tail)
+		@pending : Byte[];
+		@head : Int;
+		@tail : Int;
+		@scan : Int;
+		@block : Byte[];
+
+		#~
+		Constructor; nothing is sent until Send or SendFile
+		@param verb request method (GET, POST, PUT, DELETE, HEAD, ...)
+		@param url http or https URL
+		~#
+		New(verb : String, url : Web.HTTP.Url) {
+			@verb := verb;
+			@url := url;
+			@request_headers := Hash->New()<String, String>;
+			@request_headers->Insert("user-agent", "Objeck/1.0");
+			@response_headers := Hash->New()<String, String>;
+			@limits := RequestLimits->New(HttpClient->Timeout->DEFAULT_READ_MS->As(Int));
+			@done := true;
+		}
+
+		#~
+		Adds a request header. A name or value that could inject a header line is refused.
+		@param name header name
+		@param value header value
+		~#
+		method : public : AddHeader(name : String, value : String) ~ Nil {
+			if(Web.HTTP.HeaderCheck->IsValidName(name->ToLower()) = false |
+					Web.HTTP.HeaderCheck->IsValidValue(value) = false) {
+				return;
+			};
+			@request_headers->Insert(name->ToLower(), value);
+		}
+
+		#~
+		Pins the certificate an HTTPS server presents, a PEM file used as the trust anchor
+		in place of the system store
+		@param pem PEM file, or Nil for the system store
+		~#
+		method : public : SetCertificate(pem : String) ~ Nil {
+			@pem := pem;
+		}
+
+		#~
+		Sets the longest the TCP connect may take
+		@param ms milliseconds, 0 for none
+		~#
+		method : public : SetConnectTimeout(ms : Int) ~ Nil {
+			@limits->SetConnectTimeout(ms);
+		}
+
+		#~
+		Sets the longest a read waits for the server to send; it starts again with every
+		byte received. The default is HttpClient->Timeout->DEFAULT_READ_MS, 30 seconds.
+		@param ms milliseconds, 0 for the default
+		~#
+		method : public : SetReadTimeout(ms : Int) ~ Nil {
+			@limits->SetReadTimeout(ms);
+		}
+
+		#~
+		Connects, sends the request and reads the status line and headers
+		@param data request body, or Nil for none
+		@param content_type content type of the body, ignored without one
+		@return true when the server answered with a status, whatever it is; false see GetError
+		~#
+		method : public : Send(data : Byte[], content_type : String) ~ Bool {
+			length := -1;
+			if(data <> Nil) {
+				length := data->Size();
+			};
+
+			if(<>Open(length, content_type)) {
+				return false;
+			};
+
+			if(data <> Nil & data->Size() > 0) {
+				@output->WriteBuffer(0, data->Size(), data);
+			};
+
+			return ReadHead();
+		}
+
+		#~
+		As Send, with the body read from a file a block at a time, so a file of any size
+		is sent without being held in memory
+		@param path file to send
+		@param content_type content type of the body
+		@return true when the server answered with a status, whatever it is; false see GetError
+		~#
+		method : public : SendFile(path : String, content_type : String) ~ Bool {
+			reader := System.IO.Filesystem.FileReader->New(path);
+			if(<>reader->IsOpen()) {
+				@error := "unable to read file: {$path}";
+				return false;
+			};
+
+			size := reader->Size();
+			if(<>Open(size, content_type)) {
+				reader->Close();
+				return false;
+			};
+
+			buffer := Byte->New[1024 * 1024];
+			sent := 0;
+			read := 0;
+			while(sent < size) {
+				read := reader->ReadBuffer(0, buffer->Size(), buffer);
+				if(read <= 0 | @output->WriteBuffer(0, read, buffer) <> read) {
+					reader->Close();
+					Close();
+					@error := "unable to send file: {$path}";
+					return false;
+				};
+				sent += read;
+			};
+			reader->Close();
+
+			return ReadHead();
+		}
+
+		#~
+		Gets the status code of the answer
+		@return status code, 0 when there was none
+		~#
+		method : public : GetStatusCode() ~ Int {
+			return @status;
+		}
+
+		#~
+		Gets a response header
+		@param name header name, any case
+		@return header value, or Nil
+		~#
+		method : public : GetHeader(name : String) ~ String {
+			return @response_headers->Find(name->ToLower());
+		}
+
+		#~
+		Gets why the exchange failed
+		@return reason, or Nil when nothing failed
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		True when the connection ended, or a time limit was reached, before the response
+		framing said the body was complete
+		@return true if the body is cut short
+		~#
+		method : public : IsTruncated() ~ Bool {
+			return @truncated;
+		}
+
+		#~
+		Reads the next line of the body, waiting for it to arrive
+		@return the line decoded from UTF-8, without its line ending; Nil at the end of the body
+		~#
+		method : public : ReadLine() ~ String {
+			found := -1;
+			more := true;
+			while(found < 0 & more) {
+				while(found < 0 & @scan < @tail) {
+					if(@pending[@scan] = 10) {
+						found := @scan;
+					};
+					@scan += 1;
+				};
+
+				if(found < 0) {
+					more := Fill();
+				};
+			};
+
+			end := found;
+			if(found < 0) {
+				# the last line of a body need not end with a newline
+				if(@head >= @tail) {
+					return Nil;
+				};
+				end := @tail;
+			};
+
+			size := end - @head;
+			if(size > 0 & @pending[end - 1] = 13) {
+				size -= 1;
+			};
+
+			line := "";
+			if(size > 0) {
+				bytes := Byte->New[size];
+				Runtime->Copy(bytes, 0, @pending, @head, size);
+				line := String->New(bytes);
+			};
+
+			@head := end;
+			if(found > -1) {
+				@head += 1;
+			};
+			@scan := @head;
+
+			return line;
+		}
+
+		#~
+		Reads what is left of the body
+		@return the bytes, empty when there are none
+		~#
+		method : public : ReadBody() ~ Byte[] {
+			more := Fill();
+			while(more) {
+				more := Fill();
+			};
+
+			bytes := Byte->New[@tail - @head];
+			if(bytes->Size() > 0) {
+				Runtime->Copy(bytes, 0, @pending, @head, bytes->Size());
+			};
+			@head := @tail;
+			@scan := @tail;
+
+			return bytes;
+		}
+
+		#~
+		Closes the connection. A body not yet read is dropped.
+		~#
+		method : public : Close() ~ Nil {
+			if(@output <> Nil) {
+				@output->Close();
+				@output := Nil;
+				@input := Nil;
+			};
+			@done := true;
+		}
+
+		# connects and writes the request head; a length of -1 is a request with no body
+		method : Open(length : Int, content_type : String) ~ Bool {
+			Close();
+			@limits->Begin();
+			@response_headers->Empty();
+			@status := 0;
+			@error := Nil;
+			@truncated := false;
+			@chunked := false;
+			@done := false;
+			@remaining := 0;
+			@head := 0;
+			@tail := 0;
+			@scan := 0;
+			@pending := Byte->New[65536];
+			@block := Byte->New[65536];
+
+			scheme := @url->GetScheme();
+			@secure := scheme <> Nil & scheme->Equals("https");
+			if(<>@secure & (scheme = Nil | <>scheme->Equals("http"))) {
+				@error := "the URL is neither http nor https";
+				return false;
+			};
+
+			address := @url->GetHost();
+			location := @url->GetPath();
+			location := location ?? "/";
+
+			query := @url->GetQuery();
+			if(query <> Nil) {
+				location += '?';
+				location += query;
+			};
+
+			default_port := @secure ? 443 : 80;
+			port := @url->GetPort();
+			if(port < 0) {
+				port := default_port;
+			};
+
+			# the method, location and host land verbatim in the request head
+			if(address = Nil | <>Web.HTTP.HeaderCheck->IsValidName(@verb->ToLower()) |
+					<>Web.HTTP.HeaderCheck->IsValidRequestTarget(location) |
+					<>Web.HTTP.HeaderCheck->IsValidRequestTarget(address)) {
+				@error := "invalid request";
+				return false;
+			};
+
+			if(@secure) {
+				secure_socket := @limits->SecureConnect(address, port, @pem);
+				if(<>secure_socket->IsOpen()) {
+					Failed(System.IO.Net.TCPSecureSocket->GetLastError(), true);
+					return false;
+				};
+				@limits->Apply(secure_socket);
+				@input := secure_socket;
+				@output := secure_socket;
+			}
+			else {
+				HttpConnections->Drop(address, port);
+				socket := @limits->Connect(address, port);
+				if(<>socket->IsOpen()) {
+					Failed(System.IO.Net.TCPSocket->GetLastError(), true);
+					return false;
+				};
+				@limits->Apply(socket);
+				@input := socket;
+				@output := socket;
+			};
+
+			oper := "";
+			oper->Append(@verb);
+			oper->Append(' ');
+			oper->Append(location);
+			oper->Append(" HTTP/1.1\r\nHost: ");
+			oper->Append(address);
+			if(port <> default_port) {
+				oper->Append(':');
+				oper->Append(port);
+			};
+			oper->Append("\r\nConnection: close\r\n");
+
+			if(length > -1) {
+				if(content_type <> Nil & Web.HTTP.HeaderCheck->IsValidValue(content_type)) {
+					oper->Append("Content-Type: ");
+					oper->Append(content_type);
+					oper->Append("\r\n");
+				};
+				oper->Append("Content-Length: ");
+				oper->Append(length);
+				oper->Append("\r\n");
+			};
+
+			keys := @request_headers->GetKeys()<String>;
+			each(key in keys) {
+				oper->Append(key);
+				oper->Append(": ");
+				oper->Append(@request_headers->Find(key));
+				oper->Append("\r\n");
+			};
+			oper->Append("\r\n");
+
+			head := oper->ToByteArray();
+			if(@output->WriteBuffer(0, head->Size(), head) <> head->Size()) {
+				Close();
+				@error := "unable to send the request";
+				return false;
+			};
+
+			return true;
+		}
+
+		# reads the status line and headers, and works out how the body is framed
+		method : ReadHead() ~ Bool {
+			status_line := @input->ReadLine();
+			if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
+				status_line := status_line->SubString("HTTP/1."->Size() + 2,
+					status_line->Size() - "HTTP/1."->Size() - 2);
+				@status := WebCommon->ParseStatusCode(status_line);
+			};
+
+			if(@status = 0) {
+				Failed(SocketError(), false);
+				Close();
+				@error := @error ?? "no response";
+				return false;
+			};
+
+			line := @input->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				index := line->Find(':');
+				if(index > 0) {
+					name := line->SubString(index);
+					value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
+					@response_headers->Insert(name->ToLower(), value);
+				};
+				line := @input->ReadLine();
+			};
+
+			encoding : String := @response_headers->Find("transfer-encoding");
+			length : String := @response_headers->Find("content-length");
+			# no body, whatever the headers say (RFC 9112 sec. 6.3)
+			if(@verb->Equals("HEAD") | @status < 200 | @status = 204 | @status = 304) {
+				@done := true;
+			}
+			else if(encoding <> Nil & encoding->Equals("chunked")) {
+				@chunked := true;
+			}
+			else if(length <> Nil) {
+				@remaining := length->ToInt();
+				@done := @remaining <= 0;
+			}
+			else {
+				@remaining := -1;
+			};
+
+			return true;
+		}
+
+		# appends the next piece of the body to @pending; false when the body has ended
+		method : Fill() ~ Bool {
+			if(@done | @input = Nil) {
+				return false;
+			};
+
+			if(@chunked & @remaining = 0) {
+				size := WebCommon->ChunkSize(@input->ReadLine());
+				if(size < 0) {
+					Truncated();
+					return false;
+				};
+
+				if(size = 0) {
+					@done := true;
+					return false;
+				};
+				@remaining := size;
+			};
+
+			# a socket read waits until it has all it was asked for, so a body that ends at
+			# the close, whose size is unknown, is read a byte at a time
+			wanted := 1;
+			if(@remaining > 0) {
+				wanted := @remaining < @block->Size() ? @remaining : @block->Size();
+			};
+
+			read := @input->ReadBuffer(0, wanted, @block);
+			if(read <= 0) {
+				if(@remaining < 0 & <>Failed(SocketError(), false)) {
+					@done := true;
+				}
+				else {
+					Truncated();
+				};
+				return false;
+			};
+			Append(read);
+
+			if(@remaining > 0) {
+				@remaining -= read;
+				if(@remaining = 0) {
+					if(@chunked) {
+						# the CR/LF that closes a chunk
+						@input->ReadByte();
+						@input->ReadByte();
+					}
+					else {
+						@done := true;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		method : Append(count : Int) ~ Nil {
+			if(@tail + count > @pending->Size()) {
+				used := @tail - @head;
+				size := @pending->Size();
+				while(used + count > size) {
+					size *= 2;
+				};
+
+				buffer := Byte->New[size];
+				if(used > 0) {
+					Runtime->Copy(buffer, 0, @pending, @head, used);
+				};
+				@scan -= @head;
+				@pending := buffer;
+				@head := 0;
+				@tail := used;
+			};
+
+			Runtime->Copy(@pending, @tail, @block, 0, count);
+			@tail += count;
+		}
+
+		method : SocketError() ~ String {
+			if(@secure) {
+				return System.IO.Net.TCPSecureSocket->GetLastError();
+			};
+			return System.IO.Net.TCPSocket->GetLastError();
+		}
+
+		# records a socket error; true when it was a time limit being reached
+		method : Failed(error : String, connecting : Bool) ~ Bool {
+			if(@limits->Timeout(error, connecting)) {
+				@error := @limits->GetError();
+				return true;
+			};
+			@error := error;
+			return false;
+		}
+
+		method : Truncated() ~ Nil {
+			if(<>Failed(SocketError(), false)) {
+				@error := "the connection ended before the response did";
+			};
+			@truncated := true;
+			@done := true;
+		}
+	}
+
 	# An HTTP/1.1 connection waiting to carry another request, and how long it has waited.
 	class : private : HttpIdleConnection {
 		@key : String;

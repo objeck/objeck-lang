@@ -9,7 +9,7 @@ class OpenAICompletion {
 			messages := Vector->New()<Pair<String, String>>;
 			messages->AddBack(Pair->New("user", query)<String, String>);
 
-			completion := Completion->Complete("gpt-4o", messages, token);
+			completion := Completion->Complete("gpt-6-luna", messages, token);
 			if(completion <> Nil) {
 				choices := completion->GetChoices();
 				each(choice in choices) {

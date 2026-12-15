@@ -1,0 +1,363 @@
+# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+#~
+Regression checks for API.OpenAI defects, against a local HTTPS server (no key, no network beyond
+loopback; openssl on PATH makes the certificate, as anthropic_http_test does). Only public names that
+predate the fixes are used, so the same program run against the earlier library shows each failure:
+
+  * an MCP tool sent a hard coded 'allowed_tools' of one made up tool name
+  * VectorStore->Create serialized its body before adding 'file_ids'
+  * the FileQuery forms of Respond dropped the tools, the reasoning effort and the verbosity
+  * VectorStore->DeleteAll left the empty stores behind
+  * an image handed to Complete as PNG bytes was labelled image/jpeg
+  * File->Retrieve returned the error body of a failed download as the file
+  * a transcript asked for as plain text crashed the reader, which expected JSON
+~#
+use API.OpenAI, API.OpenAI.Chat, API.OpenAI.Responses, API.OpenAI.Audio;
+use Data.JSON, Data.JSON.Scheme;
+use Collection, Web.HTTP, System.IO.Net;
+
+#~
+The mock server of the OpenAI tests: one TLS connection per request, so every verb, header and body the
+client sends can be checked, and a reply can carry any status and header
+~#
+class MockRequest {
+	@verb : String;
+	@path : String;
+	@query : String;
+	@headers : Hash<String, String>;
+	@body : String;
+
+	New(verb : String, target : String, headers : Hash<String, String>, body : String) {
+		@verb := verb;
+		@headers := headers;
+		@body := body;
+		index := target->Find('?');
+		if(index > -1) {
+			@path := target->SubString(index);
+			@query := target->SubString(index + 1, target->Size() - index - 1);
+		}
+		else {
+			@path := target;
+			@query := "";
+		};
+	}
+
+	method : public : GetVerb() ~ String { return @verb; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetQuery() ~ String { return @query; }
+	method : public : GetBody() ~ String { return @body; }
+	method : public : GetHeader(name : String) ~ String { return @headers->Find(name); }
+}
+
+class MockReply {
+	@status : Int;
+	@type : String;
+	@body : String;
+	@header : String;
+
+	New(status : Int, body : String) {
+		@status := status;
+		@type := "application/json";
+		@body := body;
+	}
+
+	New(status : Int, type : String, body : String) {
+		@status := status;
+		@type := type;
+		@body := body;
+	}
+
+	method : public : SetHeader(header : String) ~ MockReply {
+		@header := header;
+		return @self;
+	}
+
+	method : public : Write(client : TCPSecureSocket) ~ Nil {
+		content := @body->ToByteArray();
+		size := content->Size();
+		head := "HTTP/1.1 {$@status} X\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n";
+		if(@header <> Nil) {
+			head->Append(@header);
+			head->Append("\r\n");
+		};
+		head->Append("\r\n");
+		client->WriteString(head);
+		if(size > 0) {
+			client->WriteBuffer(content);
+		};
+	}
+}
+
+class MockServer from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		# the server never closes first: closing on the client can lose a reply still on the
+		# way, and waiting for it to close can stall the next request. The process ends soon.
+		open_clients := Vector->New()<TCPSecureSocket>;
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			Serve(client);
+			open_clients->AddBack(client);
+		};
+	}
+
+	method : Serve(client : TCPSecureSocket) ~ Nil {
+		# the TLS handshake runs in this first read
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		first := line->Find(' ');
+		last := line->FindLast(' ');
+		if(first < 1 | last <= first) {
+			return;
+		};
+		verb := line->SubString(first);
+		target := line->SubString(first + 1, last - first - 1);
+
+		headers := Hash->New()<String, String>;
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			colon := line->Find(':');
+			if(colon > 0) {
+				headers->Insert(line->SubString(colon)->ToLower(), line->SubString(colon + 1, line->Size() - colon - 1)->Trim());
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		length_text := headers->Find("content-length");
+		if(length_text <> Nil) {
+			length := length_text->ToInt();
+			if(length > 0) {
+				bytes := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, bytes);
+					read += count > 0 ? count : 0;
+				};
+				body := bytes->ToString();
+			};
+		};
+
+		OpenAIFixesTest->Answer(MockRequest->New(verb, target, headers, body))->Write(client);
+	}
+}
+
+class OpenAIFixesTest {
+	@failures : static : Int;
+	@last_body : static : String;
+	@deleted : static : String;
+
+	function : Answer(request : MockRequest) ~ MockReply {
+		verb := request->GetVerb();
+		path := request->GetPath();
+		if(verb->Equals("DELETE")) {
+			Deleted(path);
+			return MockReply->New(200, "{\"deleted\":true}");
+		};
+
+		if(verb->Equals("GET")) {
+			if(path->Equals("/v1/vector_stores")) {
+				full := Store("vs_full", 10);
+				empty := Store("vs_empty", 0);
+				return MockReply->New(200, "{\"object\":\"list\",\"data\":[{$full},{$empty}]}");
+			};
+
+			return MockReply->New(404, "{\"error\":{\"message\":\"No such file\"}}");
+		};
+
+		Record(request->GetBody());
+		if(path->Equals("/v1/vector_stores")) {
+			return MockReply->New(200, Store("vs_new", 0));
+		};
+		if(path->Equals("/v1/responses")) {
+			return MockReply->New(200, "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[]}");
+		};
+		if(path->Equals("/v1/chat/completions")) {
+			return MockReply->New(200, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+		};
+		if(path->Equals("/v1/audio/transcriptions")) {
+			return MockReply->New(200, "text/plain", "plain words");
+		};
+
+		return MockReply->New(404, "{\"error\":{\"message\":\"not found\"}}");
+	}
+
+	function : Record(body : String) ~ Nil {
+		@last_body := body;
+	}
+
+	function : Deleted(path : String) ~ Nil {
+		@deleted += path;
+		@deleted += " ";
+	}
+
+	function : Store(id : String, bytes : Int) ~ String {
+		return "{\"id\":\"{$id}\",\"object\":\"vector_store\",\"name\":\"n\",\"created_at\":1,\"last_active_at\":1,\"usage_bytes\":{$bytes},\"status\":\"completed\",\"file_counts\":{\"completed\":0}}";
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Sent(name : String) ~ JsonElement {
+		if(@last_body = Nil) {
+			return Nil;
+		};
+
+		sent_json := JsonParser->TextToElement(@last_body);
+		if(sent_json = Nil) {
+			return Nil;
+		};
+
+		return sent_json->Get(name);
+	}
+
+	function : TestMcpTool() ~ Nil {
+		mcp := Tool->New("docs", Url->New("https://example.com/mcp"));
+		tool_json := mcp->ToJson();
+		Check("an MCP tool names no allowed tools unless asked", <>tool_json->Has("allowed_tools"));
+		Check("an MCP tool keeps its label", tool_json->Get("server_label")->GetString()->Equals("docs"));
+	}
+
+	function : TestVectorStore() ~ Nil {
+		file_json := JsonParser->TextToElement("{\"id\":\"file-77\",\"object\":\"file\"}");
+		files := Vector->New()<API.OpenAI.File>;
+		files->AddBack(API.OpenAI.File->New(file_json, "test-key"));
+
+		@last_body := Nil;
+		store := VectorStore->Create("docs", files, "test-key");
+		Check("a new vector store is read back", store <> Nil);
+		ids := Sent("file_ids");
+		Check("VectorStore->Create sends the file IDs", ids <> Nil & ids->Size() = 1);
+
+		@deleted := "";
+		VectorStore->DeleteAll("test-key");
+		Check("DeleteAll deletes a store with data", @deleted->Find("/v1/vector_stores/vs_full ") > -1);
+		Check("DeleteAll deletes an empty store", @deleted->Find("/v1/vector_stores/vs_empty ") > -1);
+	}
+
+	function : TestFileQuery() ~ Nil {
+		file_json := JsonParser->TextToElement("{\"id\":\"file-77\",\"object\":\"file\"}");
+		query := FileQuery->New("Summarize", API.OpenAI.File->New(file_json, "test-key"), "user");
+
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New("web_search"));
+		schema : ParameterType;
+
+		@last_body := Nil;
+		API.OpenAI.Responses.Response->Respond("m", query, -1, -1.0, -1.0, ReasoningEffort->LOW, Verbosity->HIGH, schema, tools, "test-key");
+		Check("a FileQuery request sends its file", @last_body <> Nil & @last_body->Find("\"file-77\"") > -1);
+		Check("a FileQuery request sends its tools", Sent("tools") <> Nil);
+		Check("a FileQuery request sends its reasoning effort", Sent("reasoning") <> Nil);
+		Check("a FileQuery request sends its verbosity", Sent("text") <> Nil);
+	}
+
+	function : TestImageMime() ~ Nil {
+		png := "png bytes"->ToByteArray();
+		image := ImageQuery->New("What is this?", png, ImageQuery->MimeType->PNG);
+		message := Pair->New("user", image)<String, ImageQuery>;
+
+		@last_body := Nil;
+		Completion->Complete("m", message, "test-key");
+		Check("PNG bytes are sent as image/png", @last_body <> Nil & @last_body->Find("image\\/png") > -1 |
+			@last_body <> Nil & @last_body->Find("image/png") > -1);
+	}
+
+	function : TestRetrieve() ~ Nil {
+		EndPoint->SetLastError(Nil);
+		content := API.OpenAI.File->Retrieve("file-missing", "test-key");
+		Check("a failed download is not file content", content = Nil);
+		Check("a failed download records the reason", EndPoint->GetLastError()->Equals("No such file"));
+	}
+
+	function : TestTextTranscript() ~ Nil {
+		audio := "not really audio"->ToByteArray();
+		text := Transcription->Translate("a.wav", audio, "gpt-transcribe", Nil, "text", -1.0, "test-key");
+		Check("a plain text transcript is returned as it is", text <> Nil & text->Equals("plain words"));
+	}
+
+	function : MakeServerCert(cert : String, key : String) ~ Bool {
+		dir := "{$cert}.ca";
+		System.IO.Filesystem.Directory->Delete(dir);
+		if(<>System.IO.Filesystem.Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := System.IO.Filesystem.FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = DNS:localhost\n");
+		cnf->Close();
+		System.IO.Filesystem.FileWriter->New("{$dir}/index.txt")->Close();
+		serial := System.IO.Filesystem.FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"/CN=localhost\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		System.IO.Filesystem.Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@deleted := "";
+		cert := "openai-fixes-{$Runtime->GetProcessId()}-cert.pem";
+		key := "openai-fixes-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(cert, key)) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+
+		listener := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>listener->Listen()) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := listener->GetPort();
+		MockServer->New(listener)->Execute(Nil);
+		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+
+		TestMcpTool();
+		TestVectorStore();
+		TestFileQuery();
+		TestImageMime();
+		TestRetrieve();
+		TestTextTranscript();
+
+		System.IO.Filesystem.File->Delete(cert);
+		System.IO.Filesystem.File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the server thread blocks in accept; end the process
+		Runtime->Exit(0);
+	}
+}

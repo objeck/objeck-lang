@@ -14,22 +14,37 @@ class Test {
                 };
             }
             else if(oper->Equals("create")) {
-                Model->Create("mario", "FROM llama3\nSYSTEM You are mario from Super Mario Bros.")->PrintLine();
+                spec := ModelSpec->New()->SetFrom("llama3")->SetSystem("You are mario from Super Mario Bros.");
+                Model->Create("mario", spec)->PrintLine();
             }
             else if(args_size = 2 & oper->Equals("show")) {
                 name := args[1];
                 Model->Show(name)->ToString()->PrintLine();
             }
-            else if(oper->Equals("pull")) {
-                name := args[1];
-                Model->Pull(name)->PrintLine();
+            else if(args_size = 2 & oper->Equals("pull")) {
+                progress := Model->PullStream(args[1]);
+                while(progress <> Nil & progress->HasNext()) {
+                    step := progress->Next();
+                    status := step->GetStatus();
+                    percent := step->GetPercent();
+                    "{$status} {$percent}%"->PrintLine();
+                };
+                if(progress = Nil | <>progress->IsSuccess()) {
+                    EndPoint->GetLastError()->PrintLine();
+                };
             }
             else if(args_size = 2 & oper->Equals("delete")) {
                 name := args[1];
                 Model->Delete(name)->PrintLine();
             }
             else if(oper->Equals("embed")) {
-                Model->Embeddings("llama3", "How fast goes moss grow?")->PrintLine();
+                vector := Model->Embed("nomic-embed-text", "How fast does moss grow?");
+                if(vector <> Nil) {
+                    "{$vector->Size()} dimensions"->PrintLine();
+                }
+                else {
+                    EndPoint->GetLastError()->PrintLine();
+                };
             }
             else if(oper->Equals("copy")) {
                 Model->Copy("llama3", "yallam3")->PrintLine();

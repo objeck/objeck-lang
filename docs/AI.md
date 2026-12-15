@@ -505,7 +505,7 @@ token := EndPoint->GetApiKey();
 
 # Simple text
 content := Content->New("user")->AddPart(TextPart->New("Why is the sky blue?"));
-candidates := Model->GenerateContent("models/gemini-2.0-flash", content, token);
+candidates := Model->GenerateContent("models/gemini-3.8-flash", content, token);
 if(candidates <> Nil & <>candidates->IsEmpty()) {
     candidates->First()->GetAllText()->PrintLine();
 };
@@ -514,7 +514,7 @@ if(candidates <> Nil & <>candidates->IsEmpty()) {
 ```ruby
 # With system instruction
 system := Content->New("system")->AddPart(TextPart->New("Reply only in haiku."));
-candidates := Model->GenerateContent("models/gemini-2.0-flash",
+candidates := Model->GenerateContent("models/gemini-3.8-flash",
     content, system, token);
 ```
 
@@ -524,12 +524,12 @@ bytes := System.IO.Filesystem.FileReader->ReadBinaryFile("chart.png");
 content := Content->New("user")
     ->AddPart(TextPart->New("Summarize this chart."))
     ->AddPart(BinaryPart->New(bytes, "image/png"));
-candidates := Model->GenerateContent("models/gemini-2.0-flash", content, token);
+candidates := Model->GenerateContent("models/gemini-3.8-flash", content, token);
 ```
 
 ```ruby
 # Multi-turn chat session
-chat := Chat->New("models/gemini-2.0-flash", token);
+chat := Chat->New("models/gemini-3.8-flash", token);
 chat->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("You are a coding assistant.")));
 
 r1 := chat->SendPart(TextPart->New("What is a closure?"), "user");
@@ -575,7 +575,7 @@ use API.Google.Gemini;
 content := Content->New("user")
     ->AddPart(TextPart->New("What major AI models were released this month?"));
 
-candidates := Model->GenerateContentWithGrounding("models/gemini-2.0-flash", content, token);
+candidates := Model->GenerateContentWithGrounding("models/gemini-3.8-flash", content, token);
 if(candidates <> Nil & <>candidates->IsEmpty()) {
     candidates->First()->GetAllText()->PrintLine();
 };
@@ -590,7 +590,7 @@ use API.Google.Gemini, Collection;
 
 # Single embedding
 content := Content->New("user")->AddPart(TextPart->New("machine learning"));
-values := Model->EmbedContent(content, token);   # uses models/embedding-001
+values := Model->EmbedContent(content, token);   # uses models/gemini-embedding-2
 dim := values->Size();
 "Dimensions: {$dim}"->PrintLine();   # 768
 ```
@@ -663,7 +663,7 @@ large_context := FileReader->ReadFile("legal_document.txt");
 content := Content->New("user")->AddPart(TextPart->New(large_context));
 
 item := CachedContent->Create(
-    "models/gemini-1.5-pro-001", content, 300, "legal-doc-cache", token);
+    "models/gemini-3.8-flash", content, 300, "legal-doc-cache", token);
 if(item <> Nil) {
     "Name: {$item->GetName()}"->PrintLine();
     tokens := item->GetTokenCount();
@@ -3536,9 +3536,9 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 
 | Task | OpenAI | Gemini | Ollama |
 |---|---|---|---|
-| General chat | `gpt-4o-mini` | `gemini-2.0-flash` | `llama3.2` |
+| General chat | `gpt-4o-mini` | `gemini-3.8-flash` | `llama3.2` |
 | Reasoning | `o3-mini` | `gemini-2.5-pro` | `qwen2.5` |
-| Vision | `gpt-4o` | `gemini-2.0-flash` | `llava` |
+| Vision | `gpt-4o` | `gemini-3.8-flash` | `llava` |
 | Realtime audio | `gpt-4o-realtime-preview` | — | — |
 | Embeddings | `text-embedding-3-small` | `text-embedding-004` | `nomic-embed-text` |
 | Image gen | `dall-e-3` | — | — |

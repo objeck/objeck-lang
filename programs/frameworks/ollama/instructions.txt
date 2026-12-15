@@ -19,6 +19,18 @@ API test (Windows/Linux)
 curl -H "Content-Type: application/json" -X POST http://localhost:11434/api/generate \
   -d "{\"model\": \"llama3.2\", \"prompt\": \"Why is the sky blue?\", \"stream\": false}"
 
+Ollama Cloud and remote servers
+---
+Set the host (http or https) with EndPoint->SetHost and an API key with
+EndPoint->SetApiKey. The OLLAMA_API_KEY environment variable is used on its own
+for https://ollama.com. Keys: https://ollama.com/settings/keys
+
+Examples
+---
+test_0  generate          test_3  model management
+test_1  image input       test_4  streamed chat with a tool
+test_2  chat              test_5  Ollama Cloud: web search and balance (needs a key)
+
 Build examples
 ---
 Windows: build.cmd

@@ -239,7 +239,7 @@ if(job->IsComplete()) {
 ```ruby
 # Ground the model's answer in live Google Search results
 content := Content->New("user")->AddPart(TextPart->New("What are the latest AI breakthroughs?"));
-candidates := Model->GenerateContentWithGrounding("models/gemini-2.0-flash", content, token);
+candidates := Model->GenerateContentWithGrounding("models/gemini-3.8-flash", content, token);
 if(candidates <> Nil & <>candidates->IsEmpty()) {
   candidates->First()->GetAllText()->PrintLine();
 };
@@ -281,7 +281,7 @@ each(f in files) {
 ```ruby
 # Cache large content server-side to avoid re-tokenizing on every request
 content := Content->New("user")->AddPart(TextPart->New(large_system_prompt));
-item := CachedContent->Create("models/gemini-1.5-pro-001", content, 300, "my-cache", token);
+item := CachedContent->Create("models/gemini-3.8-flash", content, 300, "my-cache", token);
 if(item <> Nil) {
   "name: {$item->GetName()}"->PrintLine();
   "tokens cached: {$item->GetTokenCount()}"->PrintLine();

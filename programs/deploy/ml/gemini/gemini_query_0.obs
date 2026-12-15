@@ -7,7 +7,7 @@ class Test {
 			query := args[0];
 			
 			content := Content->New("user")->AddPart(TextPart->New(query));
-			candidates := Model->GenerateContent("models/gemini-1.5-pro", content, token);
+			candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, token);
 			if(candidates->Size() > 0) {
 				candidates->First()->GetAllText()->Trim()->PrintLine();
 			};

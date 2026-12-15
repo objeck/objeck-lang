@@ -21,7 +21,7 @@ bundle Default {
 				Runtime->Exit(1);
 			};
 
-			model := "models/text-embedding-004";
+			model := Model->GEMINI_EMBEDDING_2();
 			texts := Vector->New()<String>;
 
 			if(args->Size() > 0) {

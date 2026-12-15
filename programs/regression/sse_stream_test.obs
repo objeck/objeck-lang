@@ -1,0 +1,141 @@
+# EXTRA_LIBS: net
+#~
+Web.HTTP.SSEStream, the reader behind every streamed LLM reply, fed from files so no
+network is involved. A stream that ends without its closing blank line, or without the
+"[DONE]" event, has to end the read (on a socket it looped forever), and a chunked body has to be
+put back together even when a chunk boundary falls inside a line or a character.
+~#
+use Web.HTTP, System.IO.Filesystem, System.IO.Net;
+
+class SseStreamTest {
+	@failed : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		first := "data: one\n\n";
+		second := "data: {$'h'}éllo\n\n";
+
+		events := Read("{$first}{$second}data: [DONE]\n\n", false);
+		Check("two events then DONE", events->Equals("one|héllo"));
+
+		events := Read("data: one\r\n\r\ndata: two\r\n\r\n", false);
+		Check("ends without DONE, CR LF lines", events->Equals("one|two"));
+
+		events := Read("data: one\n\ndata: cut", false);
+		Check("cut off inside an event", events->Equals("one|cut"));
+
+		events := Read("data: one\n", false);
+		Check("cut off before the blank line", events->Equals("one"));
+
+		events := Read("", false);
+		Check("empty body", events->Equals(""));
+
+		events := Read(": keep-alive\n\nevent: note\ndata: a\ndata: b\n\n", false);
+		Check("comment, event name and two data lines", events->Equals("a\nb"));
+
+		Check("chunked, split inside a character", ReadChunked()->Equals("héllo|done"));
+
+		# only a socket answers "" for both a blank line and a closed connection
+		Check("socket closed with no DONE", FromSocket("data: one\n\n")->Equals("one"));
+		Check("socket closed before any event", FromSocket("")->Equals(""));
+
+		if(@failed) {
+			"FAIL: sse_stream_test"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: sse_stream_test"->PrintLine();
+	}
+
+	# the events a client reads when the server sends `body` and hangs up
+	function : FromSocket(body : String) ~ String {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			return "no listener";
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		if(<>body->IsEmpty()) {
+			peer->WriteString(body);
+		};
+		peer->Close();
+
+		events := Drain(SSEStream->New(client, client, 200));
+		client->Close();
+		server->Close();
+
+		return events;
+	}
+
+	function : Drain(stream : SSEStream) ~ String {
+		events := "";
+		count := 0;
+		while(count < 100 & stream->HasNext()) {
+			if(count > 0) {
+				events += '|';
+			};
+			events += stream->Next()->GetData();
+			count += 1;
+		};
+
+		return events;
+	}
+
+	# the events of a body, joined with '|'
+	function : Read(body : String, chunked : Bool) ~ String {
+		return ReadBytes(body->ToByteArray(), chunked);
+	}
+
+	function : ReadBytes(body : Byte[], chunked : Bool) ~ String {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body);
+		writer->Close();
+
+		reader := FileReader->New(path);
+		events := Drain(SSEStream->New(reader, Nil, 200, chunked));
+		reader->Close();
+		File->Delete(path);
+
+		return events;
+	}
+
+	# three chunks whose boundaries fall inside a line and inside a two-byte character
+	function : ReadChunked() ~ String {
+		payload := "data: héllo\n\ndata: done\n\n"->ToByteArray();
+		# "data: h" is 7 bytes, so a cut after 8 falls between the two bytes of the e-acute
+		cuts := [0, 8, 17, payload->Size()];
+		hex := "0123456789abcdef";
+
+		framed := Byte->New[256];
+		size := 0;
+		each(i : 3) {
+			start := cuts[i];
+			count := cuts[i + 1] - start;
+			# every chunk here is under 256 bytes: two hex digits, then a chunk extension
+			high := hex->Get(count / 16);
+			low := hex->Get(count % 16);
+			header := "{$high}{$low};x=1\r\n"->ToByteArray();
+			Runtime->Copy(framed, size, header, 0, header->Size());
+			size += header->Size();
+			Runtime->Copy(framed, size, payload, start, count);
+			size += count;
+			framed[size] := 13;
+			framed[size + 1] := 10;
+			size += 2;
+		};
+		last := "0\r\n\r\n"->ToByteArray();
+		Runtime->Copy(framed, size, last, 0, last->Size());
+		size += last->Size();
+
+		body := Byte->New[size];
+		Runtime->Copy(body, 0, framed, 0, size);
+
+		return ReadBytes(body, true);
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  FAIL: {$name}"->PrintLine();
+			@failed := true;
+		};
+	}
+}

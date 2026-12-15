@@ -20,7 +20,7 @@ class Test {
 		tools := Vector->New()<Tool>;
 		tools->AddBack(Tool->New("local_coding_scores", Web.HTTP.Url->New(url_str)));
 
-		response := Response->Respond("gpt-5-mini", query, ReasoningEffort->MEDIUM, Verbosity->MEDIUM, tools, token);
+		response := Response->Respond("gpt-6-luna", query, ReasoningEffort->MEDIUM, Verbosity->MEDIUM, tools, token);
 		if(response = Nil) {
 			Response->GetLastError()->ErrorLine();
 			return;
@@ -30,7 +30,7 @@ class Test {
 
 	function : Test1(token : String) ~ Nil {
 		query := Collection.Pair->New("user", "What is the longest street in Colorado?")<String, String>;
-		model := "gpt-5-mini";
+		model := "gpt-6-luna";
 		
 		# TODO: 
 		required := ["name", "length", "units", "state", "city"];
@@ -66,7 +66,7 @@ class Test {
 		}
 
 		file_query := API.OpenAI.FileQuery->New("This is a job position from LinkedIn, can you tell me about the title, salary, state and city for this opportunity?", pdf_file, "user");
-		model := "gpt-5-mini";
+		model := "gpt-6-luna";
 
 		required := ["title", "salary", "experience", "city"];
 		schema := ParameterType->New(required, "longest street");
@@ -91,7 +91,7 @@ class Test {
 
 		image := API.OpenAI.ImageQuery->New("What number is this?", bytes, API.OpenAI.ImageQuery->MimeType->PNG);
 		file_query := Collection.Pair->New("user", image)<String, API.OpenAI.ImageQuery>;
-		model := "gpt-5-mini";
+		model := "gpt-6-luna";
 
 #~
 		# TODO: 

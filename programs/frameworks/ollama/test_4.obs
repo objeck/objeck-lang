@@ -1,0 +1,33 @@
+use API.Ollama, Data.JSON, Collection;
+
+# a streamed chat that may call a tool: ollama pull qwen3
+class Test {
+    function : Main(args : String[]) ~ Nil {
+        params := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+        tools := Vector->New()<Tool>;
+        tools->AddBack(Tool->New("get_weather", "Get the weather for a city", params));
+
+        chat := Chat->New("qwen3", false);
+        stream := chat->Stream("What is the weather in Paris?", Nil, tools);
+        while(stream <> Nil) {
+            while(stream->HasNext()) {
+                stream->Next()->Print();
+            };
+
+            reply := stream->GetReply();
+            stream := Nil;
+            if(reply <> Nil & reply->HasToolCalls()) {
+                each(call in reply->GetToolCalls()) {
+                    city := call->GetArgument("city");
+                    chat->AddToolResult(call, "18C and sunny in {$city}");
+                };
+                stream := chat->Stream(Nil, Nil, tools);
+            };
+        };
+        ""->PrintLine();
+
+        if(chat->GetLastReply() = Nil) {
+            EndPoint->GetLastError()->PrintLine();
+        };
+    }
+}

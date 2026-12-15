@@ -394,14 +394,14 @@ token <span class="t-op">:=</span> <span class="t-cls">EndPoint</span><span clas
 
 <span class="t-com"># Simple text</span>
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Why is the sky blue?"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
 <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
     candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
 };
 </code></pre>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># With system instruction</span>
 system <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Reply only in haiku."</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.0-flash"</span>,
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>,
     content, system, token);
 </code></pre>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Image + text</span>
@@ -409,10 +409,10 @@ bytes <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
     <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Summarize this chart."</span>))
     <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">BinaryPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(bytes, <span class="t-str">"image/png"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
 </code></pre>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Multi-turn chat session</span>
-chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/gemini-2.0-flash"</span>, token);
+chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/gemini-3.8-flash"</span>, token);
 chat<span class="t-op">-&gt;</span>SetSystemInstruction(<span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"You are a coding assistant."</span>)));
 
 r1 <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>SendPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is a closure?"</span>), <span class="t-str">"user"</span>);
@@ -448,7 +448,7 @@ candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span cl
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
     <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What major AI models were released this month?"</span>));
 
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-2.0-flash"</span>, content, token);
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
 <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
     candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
 };
@@ -459,7 +459,7 @@ candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span cl
 
 <span class="t-com"># Single embedding</span>
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"machine learning"</span>));
-values <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>EmbedContent(content, token);   <span class="t-com"># uses models/embedding-001</span>
+values <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>EmbedContent(content, token);   <span class="t-com"># uses models/gemini-embedding-2</span>
 dim <span class="t-op">:=</span> values<span class="t-op">-&gt;</span>Size();
 <span class="t-str">"Dimensions: {$dim}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># 768</span>
 </code></pre>
@@ -518,7 +518,7 @@ large_context <span class="t-op">:=</span> <span class="t-cls">FileReader</span>
 content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(large_context));
 
 item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(
-    <span class="t-str">"models/gemini-1.5-pro-001"</span>, content, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>, token);
+    <span class="t-str">"models/gemini-3.8-flash"</span>, content, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>, token);
 <span class="t-kw">if</span>(item <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
     <span class="t-str">"Name: {$item-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();
     tokens <span class="t-op">:=</span> item<span class="t-op">-&gt;</span>GetTokenCount();
@@ -2844,9 +2844,9 @@ values <span class="t-op">:=</span> mdp<span class="t-op">-&gt;</span>GetValues(
       <tr><th>Task</th><th>OpenAI</th><th>Gemini</th><th>Ollama</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="Task">General chat</td><td data-label="OpenAI"><code>gpt-4o-mini</code></td><td data-label="Gemini"><code>gemini-2.0-flash</code></td><td data-label="Ollama"><code>llama3.2</code></td></tr>
+      <tr><td data-label="Task">General chat</td><td data-label="OpenAI"><code>gpt-4o-mini</code></td><td data-label="Gemini"><code>gemini-3.8-flash</code></td><td data-label="Ollama"><code>llama3.2</code></td></tr>
       <tr><td data-label="Task">Reasoning</td><td data-label="OpenAI"><code>o3-mini</code></td><td data-label="Gemini"><code>gemini-2.5-pro</code></td><td data-label="Ollama"><code>qwen2.5</code></td></tr>
-      <tr><td data-label="Task">Vision</td><td data-label="OpenAI"><code>gpt-4o</code></td><td data-label="Gemini"><code>gemini-2.0-flash</code></td><td data-label="Ollama"><code>llava</code></td></tr>
+      <tr><td data-label="Task">Vision</td><td data-label="OpenAI"><code>gpt-4o</code></td><td data-label="Gemini"><code>gemini-3.8-flash</code></td><td data-label="Ollama"><code>llava</code></td></tr>
       <tr><td data-label="Task">Realtime audio</td><td data-label="OpenAI"><code>gpt-4o-realtime-preview</code></td><td data-label="Gemini">—</td><td data-label="Ollama">—</td></tr>
       <tr><td data-label="Task">Embeddings</td><td data-label="OpenAI"><code>text-embedding-3-small</code></td><td data-label="Gemini"><code>text-embedding-004</code></td><td data-label="Ollama"><code>nomic-embed-text</code></td></tr>
       <tr><td data-label="Task">Image gen</td><td data-label="OpenAI"><code>dall-e-3</code></td><td data-label="Gemini">—</td><td data-label="Ollama">—</td></tr>
