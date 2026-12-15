@@ -207,6 +207,8 @@ mkdir -p core/release/deploy-msys2-clang/examples/opengl
 cp programs/examples/gl_*.obs core/release/deploy-msys2-clang/examples/opengl
 cp programs/examples/cube_gl.obs core/release/deploy-msys2-clang/examples/opengl
 cp programs/examples/gl_crystal.obj core/release/deploy-msys2-clang/examples/opengl
+# Checkers, Draughts Arena and Lifter One, listed in programs/examples/games.txt
+sh core/release/ship_games.sh core/release/deploy-msys2-clang || exit 1
 mkdir -p core/release/deploy-msys2-clang/examples/data
 cp programs/deploy/data/* core/release/deploy-msys2-clang/examples/data
 cp programs/deploy/media/*.png core/release/deploy-msys2-clang/examples/media

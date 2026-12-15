@@ -69,6 +69,13 @@ install): two of them read files from `data/`, which ships alongside.
 | [`using_51.obs`](using_51.obs) | none | using: a file, connection or your own class closed on every way out of a block |
 | [`local_model_52.obs`](local_model_52.obs) | `-lib agent,json,net,cipher,misc` | an agent on a model on your own machine (Ollama), with a scripted stand-in by default |
 
+## Games
+
+Installed packages also carry three games in `games/`: `checkers`, `draughts`
+(International draughts in a 3D arena) and `lifter_one` (a helicopter rescue).
+Each folder has a README, and `play.cmd` (Windows) or `./play.sh` (Linux, macOS)
+builds and runs it.
+
 ## Building all of them
 
 `build_examples.py` beside this file reads the **Libraries** column above and
