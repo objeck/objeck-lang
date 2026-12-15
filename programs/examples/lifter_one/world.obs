@@ -15,15 +15,6 @@ class World {
   # the street grows as the route goes on: the gap between barracks, and where it ends
   @gap : static : Float;
   @made : Vector<Prop>;
-  # background props that waver, where they started, and each one's place in the wave
-  @sway : Vector<Prop>;
-  @sway_x : Vector<FloatRef>;
-  @sway_y : Vector<FloatRef>;
-  @sway_z : Vector<FloatRef>;
-  @sway_w : Vector<FloatRef>;
-  @sway_h : Vector<FloatRef>;
-  @sway_d : Vector<FloatRef>;
-  @sway_at : Vector<FloatRef>;
   @lettering : Font;
 
   @bands : Prop[];
@@ -59,14 +50,6 @@ class World {
     @rig := rig;
     @sun := sun;
     @made := Vector->New()<Prop>;
-    @sway := Vector->New()<Prop>;
-    @sway_x := Vector->New()<FloatRef>;
-    @sway_y := Vector->New()<FloatRef>;
-    @sway_z := Vector->New()<FloatRef>;
-    @sway_w := Vector->New()<FloatRef>;
-    @sway_h := Vector->New()<FloatRef>;
-    @sway_d := Vector->New()<FloatRef>;
-    @sway_at := Vector->New()<FloatRef>;
     lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
     @lettering := Font->New("{$lib}/sdl/fonts/lato.ttf", 44);
     @barracks_x := Float->New[4];
@@ -135,37 +118,6 @@ class World {
     p := @kit->Put(mesh, mat, x, y, z, sx, sy, sz);
     @made->AddBack(p);
     return p;
-  }
-
-  # ---- the wavering background ----
-
-  # remember what was added since mark, to sway with the phase given
-  method : Waver(mark : Int, phase : Float) ~ Nil {
-    added := @made->Size() - mark;
-    each(i : added) {
-      p := @made->Get(mark + i);
-      t := p->GetTransform();
-      @sway->AddBack(p);
-      @sway_x->AddBack(FloatRef->New(t->GetX()));
-      @sway_y->AddBack(FloatRef->New(t->GetY()));
-      @sway_z->AddBack(FloatRef->New(t->GetZ()));
-      @sway_w->AddBack(FloatRef->New(t->GetScaleX()));
-      @sway_h->AddBack(FloatRef->New(t->GetScaleY()));
-      @sway_d->AddBack(FloatRef->New(t->GetScaleZ()));
-      @sway_at->AddBack(FloatRef->New(phase));
-    };
-  }
-
-  # heat haze: everything remembered stretches from the ground and leans a little, like smoke
-  method : Sway(now : Float) ~ Nil {
-    each(i : @sway->Size()) {
-      phase := @sway_at->Get(i)->Get();
-      grow := 1.0 + 0.035 * (now * 2.1 + phase)->Sin();
-      y := @sway_y->Get(i)->Get() * grow;
-      t := @sway->Get(i)->GetTransform();
-      t->SetPosition(@sway_x->Get(i)->Get() + y * 0.012 * (now * 1.4 + phase)->Sin(), y, @sway_z->Get(i)->Get());
-      t->SetScale(@sway_w->Get(i)->Get(), @sway_h->Get(i)->Get() * grow, @sway_d->Get(i)->Get());
-    };
   }
 
   # ---- billboards with the local jokes ----
@@ -273,12 +225,10 @@ class World {
     each(i : count) {
       x := 41.0 + i->As(Float) * 47.0;
       y := 7.0 + (i % 2)->As(Float) * 1.6;
-      mark := @made->Size();
       M(@kit->Cube(), post, x - 5.5, y / 2.0, -20.3, 0.25, y / 2.0, 0.2);
       M(@kit->Cube(), post, x + 5.5, y / 2.0, -20.3, 0.25, y / 2.0, 0.2);
       M(@kit->Cube(), post, x, y + 0.6, -20.3, 9.6, 2.3, 0.15);
       M(@kit->Cube(), Board(jokes[i % jokes->Size()]), x, y + 0.6, -20.0, 9.2, 2.0, 0.1);
-      Waver(mark, x * 0.31);
     };
   }
 
@@ -287,14 +237,6 @@ class World {
       @kit->Scene()->RemoveProp(@made->Get(i));
     };
     @made->Empty();
-    @sway->Empty();
-    @sway_x->Empty();
-    @sway_y->Empty();
-    @sway_z->Empty();
-    @sway_w->Empty();
-    @sway_h->Empty();
-    @sway_d->Empty();
-    @sway_at->Empty();
   }
 
   # a window-grid wall: a coloured face with rows of panes
@@ -433,7 +375,6 @@ class World {
       w := Mth->Rand(5.0, 11.0);
       h := Mth->Rand(8.0, 26.0);
       M(cube, far_wall, x, h / 2.0 - 1.0, -62.0, w, h / 2.0, 6.0);
-      Waver(@made->Size() - 1, x * 0.13);
       x += w * 1.6;
     };
     x := -70.0;
@@ -449,7 +390,6 @@ class World {
       M(cube, near_wall, x, h / 2.0, -27.0, w, h / 2.0, 4.0);
       # a rooftop box
       M(cube, near_wall, x + w * 0.3, h + 0.5, -27.0, w * 0.4, 0.5, 2.0);
-      Waver(@made->Size() - 2, x * 0.13 + 2.0);
       x += w * 2.0 + Mth->Rand(0.0, 3.0);
     };
     if(@city = 3) {
@@ -496,7 +436,6 @@ class World {
     each(i : blocks) {
       x := 20.0 + i->As(Float) * 62.0;
       z := -12.0 - (i % 2)->As(Float) * 3.0;
-      mark := @made->Size();
       select(@city) {
         label 0: {
           if(i % 2 = 0) {
@@ -585,7 +524,6 @@ class World {
           };
         }
       };
-      Waver(mark, i->As(Float) * 1.9);
     };
   }
 
@@ -1134,7 +1072,6 @@ class World {
       @clouds[c]->GetTransform()->SetPosition(@cloud_x[c], 24.0 + (c % 4)->As(Float) * 14.0, -120.0);
     };
     @flag_t := now;
-    Sway(now);
     Smoke(cam_x, now);
     FlyRescue(now);
     each(i : 4) {

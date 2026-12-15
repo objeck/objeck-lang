@@ -96,7 +96,9 @@ class LifterOne {
   @taken : Int;
   # how far the camera leads the helicopter
   @lead : Float;
-  @fullscreen : Bool;
+  # screen setting: 0 small, 1 medium, 2 large, 3 full; @windowed is what F11 goes back to
+  @screen : Int;
+  @windowed : Int;
   # the last syllable each neighbour has wah-wahed
   @spoke : Int[];
   @radio_next : Float;
@@ -146,6 +148,8 @@ class LifterOne {
     @phase := Phase->TITLE;
     @skill := 1;
     @vibrate := true;
+    @screen := 2;
+    @windowed := 2;
     @banner := "";
     @banner_sub := "";
   }
@@ -253,7 +257,7 @@ class LifterOne {
   }
 
   method : public : Run() ~ Nil {
-    @window := GLWindow->New("Lifter One", 1600, 900, 4, true);
+    @window := GLWindow->New("Lifter One", 1024, 640, 4, true);
     if(<>@window->IsOk()) {
       @window->GetError()->ErrorLine();
       return;
@@ -273,6 +277,7 @@ class LifterOne {
       StartGame();
     };
     Load();
+    ApplyScreen();
     while(<>@window->PollEvents()) {
       @window->BeginFrame();
       dt := @window->GetDelta();
@@ -742,12 +747,14 @@ class LifterOne {
     };
     Soundtrack();
     if(@window->WasPressed(Scancode->SDL_SCANCODE_F11)) {
-      @fullscreen := <>@fullscreen;
-      flags := 0;
-      if(@fullscreen) {
-        flags := WindowFlags->SDL_WINDOW_FULLSCREEN_DESKTOP;
+      if(@screen = 3) {
+        @screen := @windowed;
+      }
+      else {
+        @screen := 3;
       };
-      @window->GetWindow()->SetFullscreen(flags);
+      ApplyScreen();
+      Save();
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_M)) {
       @sfx->Toggle();
@@ -920,7 +927,7 @@ class LifterOne {
   method : ChooseSetting() ~ Nil {
     ReadMenu();
     if(@move <> 0) {
-      @row := (@row + @move + 4) % 4;
+      @row := (@row + @move + 5) % 5;
       @sfx->Play(Sfx->TYPE(), 1.0);
     };
     if(@turn <> 0) {
@@ -948,6 +955,14 @@ class LifterOne {
       label 3: {
         @sfx->Toggle();
       }
+
+      label 4: {
+        @screen := (@screen + step + 4) % 4;
+        if(@screen < 3) {
+          @windowed := @screen;
+        };
+        ApplyScreen();
+      }
     };
     @sfx->Play(Sfx->TYPE(), 1.0);
     Save();
@@ -963,14 +978,42 @@ class LifterOne {
     };
   }
 
-  # the pause menu: resume, restart the city, the four settings, or back to the title
+  # a window size for a screen setting, cut down to fit the display it is on
+  method : WindowSize(screen : Int) ~ Int[] {
+    widths := [1024, 1280, 1600];
+    heights := [640, 720, 900];
+    wide := widths[screen];
+    high := heights[screen];
+    bounds := Rect->New();
+    if(Display->GetDisplayBounds(@window->GetWindow()->GetDisplayIndex(), bounds) = 0) {
+      # leave room for the title bar and the taskbar
+      wide := Int->Min(wide, bounds->GetW() - 80);
+      high := Int->Min(high, bounds->GetH() - 140);
+    };
+    return [wide, high];
+  }
+
+  method : ApplyScreen() ~ Nil {
+    window := @window->GetWindow();
+    if(@screen = 3) {
+      window->SetFullscreen(WindowFlags->SDL_WINDOW_FULLSCREEN_DESKTOP);
+      return;
+    };
+    window->SetFullscreen(0);
+    size := WindowSize(@screen);
+    window->SetSize(size[0], size[1]);
+    # SDL_WINDOWPOS_CENTERED
+    window->SetPosition(0x2FFF0000, 0x2FFF0000);
+  }
+
+  # the pause menu: resume, restart the city, the five settings, or back to the title
   method : PauseMenu(go : Bool) ~ Nil {
     ReadMenu();
     if(@move <> 0) {
-      @pause_row := (@pause_row + @move + 7) % 7;
+      @pause_row := (@pause_row + @move + 8) % 8;
       @sfx->Play(Sfx->TYPE(), 1.0);
     };
-    if(@pause_row >= 2 & @pause_row <= 5) {
+    if(@pause_row >= 2 & @pause_row <= 6) {
       if(@turn <> 0 | go) {
         step := @turn;
         if(step = 0) {
@@ -1010,7 +1053,7 @@ class LifterOne {
         return "RESTART THIS CITY";
       }
 
-      label 6: {
+      label 7: {
         return "QUIT TO TITLE";
       }
     };
@@ -1039,7 +1082,7 @@ class LifterOne {
     return "{$home}/.lifter_one";
   }
 
-  # one line: difficulty, vibration, music, sound and the high score
+  # one line: difficulty, vibration, music, sound, the high score and the screen size
   method : Save() ~ Nil {
     if(@demo) {
       return;
@@ -1054,7 +1097,7 @@ class LifterOne {
     };
     file := FileWriter->New(SaveFile());
     if(file->IsOpen()) {
-      file->WriteString("{$@skill} {$shake} {$@music} {$sound} {$@hi}");
+      file->WriteString("{$@skill} {$shake} {$@music} {$sound} {$@hi} {$@screen}");
       file->Close();
     };
   }
@@ -1083,6 +1126,12 @@ class LifterOne {
       @sfx->Toggle();
     };
     @hi := Int->Max(0, words[4]->ToInt());
+    if(words->Size() > 5) {
+      @screen := Int->Max(0, Int->Min(3, words[5]->ToInt()));
+      if(@screen < 3) {
+        @windowed := @screen;
+      };
+    };
   }
 
   # which way the stick is pushed, once it is pushed far enough to mean it
@@ -1116,6 +1165,16 @@ class LifterOne {
         tunes := ["EACH CITY", "PHONK", "AMAPIANO", "METALCORE", "JERSEY CLUB", "OFF"];
         tune := tunes[@music];
         return "MUSIC:  {$tune}";
+      }
+
+      label 4: {
+        if(@screen = 3) {
+          return "SCREEN:  FULL";
+        };
+        size := WindowSize(@screen);
+        wide := size[0];
+        high := size[1];
+        return "SCREEN:  {$wide} x {$high}";
       }
     };
     state := "OFF";
@@ -1853,27 +1912,32 @@ class LifterOne {
         @overlay->End();
         @big->Begin();
         @big->SetColor(255, 220, 90);
-        Centered(@big, "LIFTER ONE", h / 4);
+        top := h / 4;
+        if(h < 800) {
+          top := h / 10;
+        };
+        mid := Int->Min(h / 2, h - 390);
+        Centered(@big, "LIFTER ONE", top);
         @big->End();
         @overlay->Begin();
         @overlay->SetColor(255, 255, 255);
-        Centered(@overlay, "Ten corporations. Ten AIs gone rogue. One rescue helicopter.", h / 4 + 84);
+        Centered(@overlay, "Ten corporations. Ten AIs gone rogue. One rescue helicopter.", top + 84);
         confirm := ConfirmName();
-        Centered(@overlay, "Press {$confirm} to fly", h / 2 - 20);
+        Centered(@overlay, "Press {$confirm} to fly", mid - 20);
         # each box is cut to the words in it
         widest := 0;
-        each(k : 4) {
+        each(k : 5) {
           widest := Int->Max(widest, @overlay->MeasureWidth(Setting(k)));
         };
         span := widest + @overlay->MeasureWidth("<      >") + 28;
-        Shade(w / 2 - span / 2, h / 2 + 14, span, 132, 0.5);
-        each(k : 4) {
+        Shade(w / 2 - span / 2, mid + 14, span, 163, 0.5);
+        each(k : 5) {
           line := Setting(k);
           if(k = @row) {
             @overlay->SetColor(255, 220, 90);
             line := "<   {$line}   >";
           };
-          Centered(@overlay, line, h / 2 + 20 + k * 31);
+          Centered(@overlay, line, mid + 20 + k * 31);
           @overlay->SetColor(255, 255, 255);
         };
         keys := "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb";
@@ -1884,33 +1948,33 @@ class LifterOne {
         };
         goal := "Shoot open a barracks, land beside the hostages (not on them), fly them to base";
         span := Int->Max(@overlay->MeasureWidth(keys), @overlay->MeasureWidth(goal)) + 40;
-        Shade(w / 2 - span / 2, h / 2 + 168, span, 124, 0.5);
-        Centered(@overlay, keys, h / 2 + 178);
-        Centered(@overlay, goal, h / 2 + 214);
-        Centered(@overlay, more, h / 2 + 250);
+        Shade(w / 2 - span / 2, mid + 199, span, 124, 0.5);
+        Centered(@overlay, keys, mid + 209);
+        Centered(@overlay, goal, mid + 245);
+        Centered(@overlay, more, mid + 281);
         if(@hi > 0) {
-          Centered(@overlay, "High score {$@hi}", h / 2 + 322);
+          Centered(@overlay, "High score {$@hi}", mid + 353);
         };
       }
 
       label Phase->PAUSE: {
         Shade(0, 0, w, h, 0.55);
         widest := @overlay->MeasureWidth("PAUSED");
-        each(k : 7) {
+        each(k : 8) {
           widest := Int->Max(widest, @overlay->MeasureWidth(PauseLine(k)));
         };
         span := widest + @overlay->MeasureWidth("<      >") + 48;
-        Shade(w / 2 - span / 2, h / 2 - 150, span, 300, 0.75);
+        Shade(w / 2 - span / 2, h / 2 - 166, span, 336, 0.75);
         @overlay->SetColor(255, 220, 90);
-        Centered(@overlay, "PAUSED", h / 2 - 138);
+        Centered(@overlay, "PAUSED", h / 2 - 154);
         @overlay->SetColor(255, 255, 255);
-        each(k : 7) {
+        each(k : 8) {
           line := PauseLine(k);
           if(k = @pause_row) {
             @overlay->SetColor(255, 220, 90);
             line := "<   {$line}   >";
           };
-          Centered(@overlay, line, h / 2 - 92 + k * 32);
+          Centered(@overlay, line, h / 2 - 108 + k * 32);
           @overlay->SetColor(255, 255, 255);
         };
       }
