@@ -153,6 +153,7 @@ namespace Runtime {
     std::mutex reader_mtx;
     std::condition_variable reader_cv;
     int readers_running = 0;
+    std::atomic<int> readers_forwarding{0};   // of those, the ones with bytes read and not yet sent
 
     // The VM execution thread spawned in HandleConfigurationDone. Stored
     // as a member (not detached) so Run() can join it on disconnect and

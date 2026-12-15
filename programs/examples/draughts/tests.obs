@@ -68,6 +68,69 @@ class DrTests {
     pos->Generate(list);
     Check(list->Count() = 1 & list->Get(0)->Legs() = 2, "majority capture");
 
+    # a flying king may pass over, and finish on, the square it started from
+    pos->Clear(0);
+    pos->Put(5, 4, 3);
+    pos->Put(2, 3, 2);
+    pos->Put(2, 5, 2);
+    pos->Put(4, 3, 2);
+    pos->Put(4, 5, 2);
+    pos->Generate(list);
+    back := false;
+    count := list->Count();
+    each(i : count) {
+      back := back | (list->Get(i)->Legs() = 4 & list->Get(i)->To() = 54);
+    };
+    Check(back, "king ends where it started");
+
+    # two captures from 27 to 70 take different men: the player says which by a second click
+    each(pick : 2) {
+      pos->Clear(0);
+      pos->Put(2, 7, 3);
+      pos->Put(3, 8, 2);
+      pos->Put(5, 4, 2);
+      pos->Put(6, 1, 2);
+      pos->Put(6, 3, 2);
+      pos->Put(6, 7, 2);
+      game := DrGame->New();
+      game->SetPosition(pos->Copy());
+      controller := DrController->New(game, 0);
+      controller->ClickSquare(27);
+      Check(controller->ClickSquare(70) = DrClick->CHOOSE_ROUTE, "two routes: asks which");
+      marks := controller->Destinations();
+      Check(marks[85] & marks[76] & <>marks[49], "two routes: marks what differs");
+      via := 76;
+      kept := 63;
+      if(pick = 1) {
+        via := 85;
+        kept := 54;
+      };
+      Check(controller->ClickSquare(via) = DrClick->MOVED, "two routes: the second click moves");
+      Check(game->Pos()->Cell(kept) = 2 & game->Pos()->Cell(70) = 3, "two routes: the chosen one");
+    };
+
+    # a game longer than the room it started with: every ply is kept and can be taken back
+    long_game := DrGame->New(2);
+    hash := long_game->Pos()->Hash();
+    each(ply : 30) {
+      long_game->Play(long_game->Legal()->Get(0));
+    };
+    taken := 0;
+    while(long_game->UndoTurn(0)) {
+      taken += 1;
+    };
+    Check(taken = 15 & long_game->Pos()->Hash() = hash, "history grows and unwinds");
+
+    # two searches at once, as after an undo: each has a player of its own
+    first := DrThinker->New(1, DrPos->New(), 1);
+    second := DrThinker->New(1, DrPos->New(), 2);
+    first->Execute(Nil);
+    second->Execute(Nil);
+    first->Join();
+    second->Join();
+    Check(first->IsDone() & first->Move() <> Nil & first->Tag() = 1, "first thinker answers");
+    Check(second->IsDone() & second->Move() <> Nil & second->Tag() = 2, "second thinker answers");
+
     # passing the far row in the middle of a capture does not crown
     pos->Clear(0);
     pos->Put(2, 1, 1);
@@ -82,7 +145,15 @@ class DrTests {
     each(i : 9) {
       player := DrPlayer->New(i + 1);
       level := i + 1;
-      Check(player->Choose(DrPos->New()) <> Nil, "level {$level} moves");
+      choice := player->Choose(DrPos->New());
+      pos := DrPos->New();
+      pos->Generate(list);
+      legal := false;
+      count := list->Count();
+      each(j : count) {
+        legal := legal | (choice <> Nil & list->Get(j)->Same(choice));
+      };
+      Check(legal, "level {$level} plays a legal move");
     };
 
     # the levels climb a logistic curve from nothing to full strength, never downhill

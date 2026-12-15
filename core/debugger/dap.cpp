@@ -418,6 +418,7 @@ void DapAdapter::OutputReaderLoop(int fd, const std::string& category)
     }
 
     pending.append(buf, n);
+    readers_forwarding++;
 
 #ifdef _WIN32
     // whole code units only, and not ending between the halves of a pair
@@ -433,6 +434,7 @@ void DapAdapter::OutputReaderLoop(int fd, const std::string& category)
     emit(pending.substr(0, pending.size() - keep));
     pending.erase(0, pending.size() - keep);
 #endif
+    readers_forwarding--;
   }
 }
 
@@ -746,18 +748,21 @@ void DapAdapter::Run()
   // (#1984, about 1 run in 60 with 131072 lines of output). The restore above closed the pipes'
   // last write ends, so each reader reaches end-of-file; wait for them. A child process the
   // program left behind can hold a write end open: two seconds is the most this waits, and then
-  // the process ends without running destructors, like the halt watchdog does.
+  // the process ends without running destructors, like the halt watchdog does. A reader that is
+  // only waiting for more has sent all it was given, so that is success; one still sending means
+  // the program's output is being cut off, and the exit status says so.
   bool readers_done;
   {
     std::unique_lock<std::mutex> lock(reader_mtx);
     readers_done = reader_cv.wait_for(lock, std::chrono::seconds(2), [this]() { return readers_running == 0; });
   }
   if(!readers_done) {
+    const int status = readers_forwarding > 0 ? 1 : 0;
     std::cout.flush();
     std::wcout.flush();
     fflush(stdout);
     fflush(stderr);
-    _exit(0);
+    _exit(status);
   }
 }
 
@@ -2463,7 +2468,8 @@ void DapAdapter::HaltProgramAndWatch()
       fflush(stderr);
       // let the output reader threads forward what the program last printed
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      _exit(0);
+      // as at the end of Run(): output still on its way to a client that is not reading is lost
+      _exit(readers_forwarding > 0 ? 1 : 0);
     }
   }).detach();
 }

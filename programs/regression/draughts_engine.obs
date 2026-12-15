@@ -69,6 +69,29 @@ class DrMove {
     };
     return false;
   }
+
+  # does the move land on `sq` on any leg?
+  method : public : Lands(sq : Int) ~ Bool {
+    each(i : @legs) {
+      if(@path[i] = sq) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # the same start, finish and victims, by whatever route
+  method : public : Same(that : DrMove) ~ Bool {
+    if(@start <> that->From() | To() <> that->To() | @legs <> that->Legs()) {
+      return false;
+    };
+    each(i : @legs) {
+      if(<>that->Takes(@caps[i])) {
+        return false;
+      };
+    };
+    return true;
+  }
 }
 
 class DrList {
@@ -320,18 +343,8 @@ class DrPos {
   method : Known(list : DrList, move : DrMove) ~ Bool {
     count := list->Count();
     each(i : count) {
-      that := list->Get(i);
-      if(that->From() = move->From() & that->To() = move->To()) {
-        same := true;
-        legs := move->Legs();
-        each(j : legs) {
-          if(<>that->Takes(move->Cap(j))) {
-            same := false;
-          };
-        };
-        if(same) {
-          return true;
-        };
+      if(list->Get(i)->Same(move)) {
+        return true;
       };
     };
     return false;
@@ -386,10 +399,19 @@ class DrGame {
   @last : DrMove;
 
   New() {
+    Start(1024);
+  }
+
+  # `room` plies of history to begin with; it grows as the game goes on
+  New(room : Int) {
+    Start(room);
+  }
+
+  method : Start(room : Int) ~ Nil {
     @legal := DrList->New();
-    @history := DrPos->New[1024];
-    @quiet_history := Int->New[1024];
-    @hashes := Int->New[1024];
+    @history := DrPos->New[room];
+    @quiet_history := Int->New[room];
+    @hashes := Int->New[room];
     Reset();
   }
 
@@ -435,8 +457,11 @@ class DrGame {
   }
 
   method : public : Play(move : DrMove) ~ Bool {
-    if(IsOver() | move = Nil | @plies >= 1023) {
+    if(IsOver() | move = Nil) {
       return false;
+    };
+    if(@plies + 1 >= @hashes->Size()) {
+      Grow();
     };
     @history[@plies] := @pos->Copy();
     @quiet_history[@plies] := @quiet;
@@ -453,6 +478,22 @@ class DrGame {
     @hashes[@plies] := @pos->Hash();
     Judge();
     return true;
+  }
+
+  # a long game keeps playing: room for twice as many plies of history
+  method : Grow() ~ Nil {
+    size := @hashes->Size();
+    history := DrPos->New[size * 2];
+    quiet := Int->New[size * 2];
+    hashes := Int->New[size * 2];
+    each(i : size) {
+      history[i] := @history[i];
+      quiet[i] := @quiet_history[i];
+      hashes[i] := @hashes[i];
+    };
+    @history := history;
+    @quiet_history := quiet;
+    @hashes := hashes;
   }
 
   # take back moves until it is `human`'s turn again
@@ -498,7 +539,8 @@ enum DrClick {
   SELECTED,
   DESELECTED,
   MOVED,
-  MUST_CAPTURE
+  MUST_CAPTURE,
+  CHOOSE_ROUTE    # more than one capture ends there: a marked square has to say which
 }
 
 # turns clicks on squares into moves
@@ -506,11 +548,14 @@ class DrController {
   @game : DrGame;
   @human : Int;
   @selected : Int;
+  @target : Int;       # the finish clicked while several captures end there, else -1
+  @picked : Bool[];    # squares the player has since named as part of the route
 
   New(game : DrGame, human : Int) {
     @game := game;
     @human := human;
-    @selected := -1;
+    @picked := Bool->New[100];
+    Clear();
   }
 
   method : public : Selection() ~ Int {
@@ -519,11 +564,78 @@ class DrController {
 
   method : public : Clear() ~ Nil {
     @selected := -1;
+    ClearRoute();
   }
 
-  # the squares the picked piece may end its move on
+  method : ClearRoute() ~ Nil {
+    @target := -1;
+    each(sq : 100) {
+      @picked[sq] := false;
+    };
+  }
+
+  # is `move` still a move the player may mean?
+  method : Fits(move : DrMove) ~ Bool {
+    if(move->From() <> @selected | (@target >= 0 & move->To() <> @target)) {
+      return false;
+    };
+    each(sq : 100) {
+      if(@picked[sq] & <>(move->Lands(sq) | move->Takes(sq))) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  # does naming `sq` rule some of those moves out, and not all of them?
+  method : Splits(sq : Int) ~ Bool {
+    legal := @game->Legal();
+    count := legal->Count();
+    fits := 0;
+    with_sq := 0;
+    each(i : count) {
+      move := legal->Get(i);
+      if(Fits(move)) {
+        fits += 1;
+        if(move->Lands(sq) | move->Takes(sq)) {
+          with_sq += 1;
+        };
+      };
+    };
+    return with_sq > 0 & with_sq < fits;
+  }
+
+  # play the move if only one is left
+  method : Finish() ~ DrClick {
+    legal := @game->Legal();
+    count := legal->Count();
+    fits := 0;
+    only := Nil->As(DrMove);
+    each(i : count) {
+      move := legal->Get(i);
+      if(Fits(move)) {
+        fits += 1;
+        only := move;
+      };
+    };
+    if(fits > 1) {
+      return DrClick->CHOOSE_ROUTE;
+    };
+    Clear();
+    @game->Play(only);
+    return DrClick->MOVED;
+  }
+
+  # the squares to mark: where the picked piece may end its move, or, while a route
+  # is being chosen, the landings and victims that tell the routes apart
   method : public : Destinations() ~ Bool[] {
     marks := Bool->New[100];
+    if(@target >= 0) {
+      each(sq : 100) {
+        marks[sq] := Splits(sq);
+      };
+      return marks;
+    };
     legal := @game->Legal();
     count := legal->Count();
     each(i : count) {
@@ -541,13 +653,22 @@ class DrController {
     };
     legal := @game->Legal();
     count := legal->Count();
+    if(@target >= 0) {
+      if(Splits(sq)) {
+        @picked[sq] := true;
+        return Finish();
+      };
+      if(sq = @target) {
+        return DrClick->CHOOSE_ROUTE;
+      };
+      ClearRoute();    # anything else is read as a fresh click
+    };
     if(@selected >= 0) {
       each(i : count) {
         move := legal->Get(i);
         if(move->From() = @selected & move->To() = sq) {
-          @selected := -1;
-          @game->Play(move);
-          return DrClick->MOVED;
+          @target := sq;
+          return Finish();
         };
       };
     };
@@ -614,6 +735,10 @@ class DrPlayer {
   # no move takes longer than this, whatever the node budget says
   function : Seconds() ~ Float {
     return 5.0;
+  }
+
+  method : public : Level() ~ Int {
+    return @level;
   }
 
   method : public : Nodes() ~ Int {
@@ -791,7 +916,7 @@ class DrPlayer {
       pos->Make(move, undo);
       score := 0 - Search(pos, 3, 1, -100000, 100000);
       pos->Unmake(move, undo);
-      if(move->From() = played->From() & move->To() = played->To()) {
+      if(move->Same(played)) {
         mine := score;
       };
       if(score > best) {
@@ -917,26 +1042,41 @@ class DrThinker from System.Concurrency.Thread {
   @pos : DrPos;
   @move : DrMove;
   @done : Bool;
+  @lock : ThreadMutex;    # guards @move and @done, which the render thread reads
   @tag : Int;
 
-  New(player : DrPlayer, pos : DrPos, tag : Int) {
+  # each search has a player of its own: an abandoned one (undo, new game) may still be
+  # running, and search state is not for two threads
+  New(level : Int, pos : DrPos, tag : Int) {
     Parent("draughts thinker");
-    @player := player;
+    @player := DrPlayer->New(level);
+    @lock := ThreadMutex->New("draughts thinker");
     @pos := pos;
     @tag := tag;
   }
 
   method : public : Run(param : System.Base) ~ Nil {
-    @move := @player->Choose(@pos);
-    @done := true;
+    move := @player->Choose(@pos);
+    critical(@lock) {
+      @move := move;
+      @done := true;
+    };
   }
 
   method : public : IsDone() ~ Bool {
-    return @done;
+    done := false;
+    critical(@lock) {
+      done := @done;
+    };
+    return done;
   }
 
   method : public : Move() ~ DrMove {
-    return @move;
+    move := Nil->As(DrMove);
+    critical(@lock) {
+      move := @move;
+    };
+    return move;
   }
 
   method : public : Tag() ~ Int {
@@ -1015,6 +1155,69 @@ class DrTests {
     pos->Generate(list);
     Check(list->Count() = 1 & list->Get(0)->Legs() = 2, "majority capture");
 
+    # a flying king may pass over, and finish on, the square it started from
+    pos->Clear(0);
+    pos->Put(5, 4, 3);
+    pos->Put(2, 3, 2);
+    pos->Put(2, 5, 2);
+    pos->Put(4, 3, 2);
+    pos->Put(4, 5, 2);
+    pos->Generate(list);
+    back := false;
+    count := list->Count();
+    each(i : count) {
+      back := back | (list->Get(i)->Legs() = 4 & list->Get(i)->To() = 54);
+    };
+    Check(back, "king ends where it started");
+
+    # two captures from 27 to 70 take different men: the player says which by a second click
+    each(pick : 2) {
+      pos->Clear(0);
+      pos->Put(2, 7, 3);
+      pos->Put(3, 8, 2);
+      pos->Put(5, 4, 2);
+      pos->Put(6, 1, 2);
+      pos->Put(6, 3, 2);
+      pos->Put(6, 7, 2);
+      game := DrGame->New();
+      game->SetPosition(pos->Copy());
+      controller := DrController->New(game, 0);
+      controller->ClickSquare(27);
+      Check(controller->ClickSquare(70) = DrClick->CHOOSE_ROUTE, "two routes: asks which");
+      marks := controller->Destinations();
+      Check(marks[85] & marks[76] & <>marks[49], "two routes: marks what differs");
+      via := 76;
+      kept := 63;
+      if(pick = 1) {
+        via := 85;
+        kept := 54;
+      };
+      Check(controller->ClickSquare(via) = DrClick->MOVED, "two routes: the second click moves");
+      Check(game->Pos()->Cell(kept) = 2 & game->Pos()->Cell(70) = 3, "two routes: the chosen one");
+    };
+
+    # a game longer than the room it started with: every ply is kept and can be taken back
+    long_game := DrGame->New(2);
+    hash := long_game->Pos()->Hash();
+    each(ply : 30) {
+      long_game->Play(long_game->Legal()->Get(0));
+    };
+    taken := 0;
+    while(long_game->UndoTurn(0)) {
+      taken += 1;
+    };
+    Check(taken = 15 & long_game->Pos()->Hash() = hash, "history grows and unwinds");
+
+    # two searches at once, as after an undo: each has a player of its own
+    first := DrThinker->New(1, DrPos->New(), 1);
+    second := DrThinker->New(1, DrPos->New(), 2);
+    first->Execute(Nil);
+    second->Execute(Nil);
+    first->Join();
+    second->Join();
+    Check(first->IsDone() & first->Move() <> Nil & first->Tag() = 1, "first thinker answers");
+    Check(second->IsDone() & second->Move() <> Nil & second->Tag() = 2, "second thinker answers");
+
     # passing the far row in the middle of a capture does not crown
     pos->Clear(0);
     pos->Put(2, 1, 1);
@@ -1029,7 +1232,15 @@ class DrTests {
     each(i : 9) {
       player := DrPlayer->New(i + 1);
       level := i + 1;
-      Check(player->Choose(DrPos->New()) <> Nil, "level {$level} moves");
+      choice := player->Choose(DrPos->New());
+      pos := DrPos->New();
+      pos->Generate(list);
+      legal := false;
+      count := list->Count();
+      each(j : count) {
+        legal := legal | (choice <> Nil & list->Get(j)->Same(choice));
+      };
+      Check(legal, "level {$level} plays a legal move");
     };
 
     # the levels climb a logistic curve from nothing to full strength, never downhill

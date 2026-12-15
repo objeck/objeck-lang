@@ -16,7 +16,8 @@ plays both sides). Previews never change your saved progress.
 ## Playing
 
 Pick an army (Warriors, Wizards, Robots, Ninjas) and beat nine levels, from Beginner to
-Grandmaster. Click a piece, then where it goes. Green rings show the pieces that may move.
+Grandmaster. Click a piece, then where it goes. Green rings show the pieces that may move. When two
+captures end on the same square, click one of the marked squares to say which route you mean.
 
 | Input | Does |
 |---|---|

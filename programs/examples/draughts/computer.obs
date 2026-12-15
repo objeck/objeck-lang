@@ -49,6 +49,10 @@ class DrPlayer {
     return 5.0;
   }
 
+  method : public : Level() ~ Int {
+    return @level;
+  }
+
   method : public : Nodes() ~ Int {
     return @nodes;
   }
@@ -224,7 +228,7 @@ class DrPlayer {
       pos->Make(move, undo);
       score := 0 - Search(pos, 3, 1, -100000, 100000);
       pos->Unmake(move, undo);
-      if(move->From() = played->From() & move->To() = played->To()) {
+      if(move->Same(played)) {
         mine := score;
       };
       if(score > best) {
@@ -350,26 +354,41 @@ class DrThinker from System.Concurrency.Thread {
   @pos : DrPos;
   @move : DrMove;
   @done : Bool;
+  @lock : ThreadMutex;    # guards @move and @done, which the render thread reads
   @tag : Int;
 
-  New(player : DrPlayer, pos : DrPos, tag : Int) {
+  # each search has a player of its own: an abandoned one (undo, new game) may still be
+  # running, and search state is not for two threads
+  New(level : Int, pos : DrPos, tag : Int) {
     Parent("draughts thinker");
-    @player := player;
+    @player := DrPlayer->New(level);
+    @lock := ThreadMutex->New("draughts thinker");
     @pos := pos;
     @tag := tag;
   }
 
   method : public : Run(param : System.Base) ~ Nil {
-    @move := @player->Choose(@pos);
-    @done := true;
+    move := @player->Choose(@pos);
+    critical(@lock) {
+      @move := move;
+      @done := true;
+    };
   }
 
   method : public : IsDone() ~ Bool {
-    return @done;
+    done := false;
+    critical(@lock) {
+      done := @done;
+    };
+    return done;
   }
 
   method : public : Move() ~ DrMove {
-    return @move;
+    move := Nil->As(DrMove);
+    critical(@lock) {
+      move := @move;
+    };
+    return move;
   }
 
   method : public : Tag() ~ Int {
