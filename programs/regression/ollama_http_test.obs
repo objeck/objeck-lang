@@ -104,15 +104,15 @@ class Mock {
 		};
 
 		@requests->AddBack(Seen->New(verb, path, headers, body));
-		Route(verb, path, body, output);
+		Route(verb, path, body, output, headers->Find("authorization"));
 	}
 
-	function : Route(verb : String, path : String, body : Byte[], output : System.IO.OutputStream) ~ Nil {
+	function : Route(verb : String, path : String, body : Byte[], output : System.IO.OutputStream, auth : String) ~ Nil {
 		text := String->New(body);
 		streamed := text->Find("\"stream\":true") > -1;
 
 		if(path->Equals("/api/chat")) {
-			Chat(text, streamed, output);
+			Chat(text, streamed, output, auth);
 		}
 		else if(path->Equals("/api/generate")) {
 			if(streamed) {
@@ -184,6 +184,9 @@ class Mock {
 			if(text->Find("\"model\":\"missing\"") > -1) {
 				lines->AddBack("{\"error\":\"pull model manifest: file does not exist\"}");
 			}
+			else if(text->Find("\"model\":\"leaky\"") > -1) {
+				lines->AddBack("{\"error\":\"pull denied for " + (auth ?? "none") + "\"}");
+			}
 			else {
 				lines->AddBack("{\"status\":\"pulling abc\",\"digest\":\"sha256:abc\",\"total\":200,\"completed\":50}");
 				lines->AddBack("{\"status\":\"success\"}");
@@ -218,8 +221,21 @@ class Mock {
 		};
 	}
 
-	function : Chat(text : String, streamed : Bool, output : System.IO.OutputStream) ~ Nil {
-		if(text->Find("\"model\":\"limited\"") > -1) {
+	function : Chat(text : String, streamed : Bool, output : System.IO.OutputStream, auth : String) ~ Nil {
+		# a gateway that rejects the bearer value and quotes it back, as an object or as text
+		if(text->Find("\"model\":\"leaky\"") > -1) {
+			Whole(output, "401 Unauthorized", "{\"error\":{\"message\":\"invalid bearer token: " + (auth ?? "none") + "\",\"type\":\"auth\"}}");
+		}
+		else if(text->Find("\"model\":\"leaky-text\"") > -1) {
+			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
+		}
+		else if(text->Find("\"model\":\"leaky-mid\"") > -1) {
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":\"upstream refused " + (auth ?? "none") + "\"}");
+			Chunked(output, lines, 4096, true);
+		}
+		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
 		}
 		else if(text->Find("\"model\":\"slow\"") > -1) {
@@ -526,7 +542,9 @@ class OllamaHttpTest {
 		EndPoint->SetCloudHost(Local());
 
 		TestKey();
+		TestKeyOrigin();
 		TestHttps();
+		TestKeyRedaction();
 		TestStreamToolLoop();
 		TestStreamGenerate();
 		TestStreamDelivery();
@@ -580,6 +598,98 @@ class OllamaHttpTest {
 		if(stream <> Nil) {
 			stream->Close();
 		};
+	}
+
+	# the environment's key goes to https://ollama.com on port 443 and nowhere else
+	function : TestKeyOrigin() ~ Nil {
+		"-- where the environment's API key may go"->PrintLine();
+		Check("https://ollama.com", EndPoint->IsCloudOrigin("https://ollama.com"));
+		Check("with a path", EndPoint->IsCloudOrigin("https://ollama.com/api/chat"));
+		Check("with a query", EndPoint->IsCloudOrigin("https://ollama.com?x=1"));
+		Check("the scheme's case does not matter", EndPoint->IsCloudOrigin("HTTPS://ollama.com") & EndPoint->IsCloudOrigin("Https://ollama.com/api"));
+		Check("nor the host's", EndPoint->IsCloudOrigin("https://OLLAMA.COM") & EndPoint->IsCloudOrigin("https://Ollama.Com/x"));
+		Check("one trailing dot is the same host", EndPoint->IsCloudOrigin("https://ollama.com.") & EndPoint->IsCloudOrigin("https://ollama.com./api"));
+		Check("port 443 is the default port", EndPoint->IsCloudOrigin("https://ollama.com:443") & EndPoint->IsCloudOrigin("https://ollama.com:443/api"));
+		Check("two trailing dots are not", <>EndPoint->IsCloudOrigin("https://ollama.com.."));
+		Check("another port is another origin", <>EndPoint->IsCloudOrigin("https://ollama.com:8443") & <>EndPoint->IsCloudOrigin("https://ollama.com:80") & <>EndPoint->IsCloudOrigin("https://ollama.com:44") & <>EndPoint->IsCloudOrigin("https://ollama.com:4430"));
+		Check("an empty or odd port is not 443", <>EndPoint->IsCloudOrigin("https://ollama.com:") & <>EndPoint->IsCloudOrigin("https://ollama.com:443x") & <>EndPoint->IsCloudOrigin("https://ollama.com:+443"));
+		Check("http is not https", <>EndPoint->IsCloudOrigin("http://ollama.com") & <>EndPoint->IsCloudOrigin("http://ollama.com:443"));
+		Check("user information is not the host", <>EndPoint->IsCloudOrigin("https://ollama.com@evil.example") & <>EndPoint->IsCloudOrigin("https://ollama.com:443@evil.example/") & <>EndPoint->IsCloudOrigin("https://evil.example@ollama.com") & <>EndPoint->IsCloudOrigin("https://user:pw@ollama.com"));
+		Check("a look-alike is another host", <>EndPoint->IsCloudOrigin("https://ollama.com.evil.example") & <>EndPoint->IsCloudOrigin("https://evilollama.com") & <>EndPoint->IsCloudOrigin("https://api.ollama.com") & <>EndPoint->IsCloudOrigin("https://ollama.co") & <>EndPoint->IsCloudOrigin("https://ollama.com-evil.example"));
+		Check("a backslash ends the host as a slash does", <>EndPoint->IsCloudOrigin("https://ollama.com\\@evil.example/") & <>EndPoint->IsCloudOrigin("https://evil.example\\.ollama.com"));
+		Check("an IPv6 literal is not", <>EndPoint->IsCloudOrigin("https://[::1]") & <>EndPoint->IsCloudOrigin("https://[::ffff:ollama.com]:443") & <>EndPoint->IsCloudOrigin("https://[ollama.com]"));
+		Check("nothing, a scheme alone or text around it is not", <>EndPoint->IsCloudOrigin(Nil) & <>EndPoint->IsCloudOrigin("") & <>EndPoint->IsCloudOrigin("https://") & <>EndPoint->IsCloudOrigin("ollama.com") & <>EndPoint->IsCloudOrigin(" https://ollama.com") & <>EndPoint->IsCloudOrigin("https://ollama.com "));
+		Check("a fragment is not part of the host", <>EndPoint->IsCloudOrigin("https://ollama.com#.evil.example"));
+
+		# a host written with another case still gets the scheme it names
+		EndPoint->SetHost("HTTP://127.0.0.1:{$@port}/");
+		Check("SetHost lower-cases the scheme", Same(EndPoint->GetHost(), "http://127.0.0.1:{$@port}"));
+		EndPoint->SetHost(Local() + "/");
+
+		# the environment's key, over https to the fixture: not ollama.com, so none is sent
+		EndPoint->SetApiKey(Nil);
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key-origin");
+		EndPoint->SetHost(Secure());
+		EndPoint->SetCertificate(@cert);
+		reply := Completion->Generate("m", "hi");
+		Check("an https host that is not ollama.com gets no environment key", reply <> Nil & Mock->Last()->GetHeader("authorization") = Nil);
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+	}
+
+	# an error that quotes the bearer value does not keep it
+	function : TestKeyRedaction() ~ Nil {
+		"-- the API key is not kept in an error"->PrintLine();
+		EndPoint->SetHost(Local());
+		key := "sk-dummy-redact-4242";
+		EndPoint->SetApiKey(key);
+
+		chat := Chat->New("leaky", false);
+		Check("an object message: the call fails", chat->Send("hi") = Nil);
+		Check("the mock saw the key", Bearer(key));
+		error := EndPoint->GetLastError();
+		Check("it is the server's error", Has(error, "invalid bearer token"));
+		Check("without the key", error <> Nil & error->Find(key) < 0 & Has(error, "[redacted]"));
+
+		chat := Chat->New("leaky-text", false);
+		Check("a text message: the call fails", chat->Send("hi") = Nil);
+		error := EndPoint->GetLastError();
+		Check("without the key either", Has(error, "rejected") & error->Find(key) < 0 & Has(error, "[redacted]"));
+
+		chat := Chat->New("leaky", false);
+		stream := chat->Stream("hi");
+		error := EndPoint->GetLastError();
+		Check("a stream refused with the key quoted: no stream", stream = Nil & Has(error, "invalid bearer token"));
+		Check("without the key", error <> Nil & error->Find(key) < 0 & Has(error, "[redacted]"));
+
+		chat := Chat->New("leaky-mid", false);
+		stream := chat->Stream("hi");
+		Check("a stream that fails part-way opens", stream <> Nil);
+		if(stream <> Nil) {
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			error := EndPoint->GetLastError();
+			Check("and reports the server's error", Has(error, "upstream refused"));
+			Check("without the key", error <> Nil & error->Find(key) < 0 & Has(error, "[redacted]"));
+		};
+
+		Check("a refused pull", <>Model->Pull("leaky"));
+		error := EndPoint->GetLastError();
+		Check("is the server's error without the key", Has(error, "pull denied for") & error->Find(key) < 0 & Has(error, "[redacted]"));
+
+		# a key that was rotated is still not kept
+		EndPoint->SetApiKey("sk-dummy-rotated-7");
+		chat := Chat->New("leaky", false);
+		chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("the key now in use is redacted", error <> Nil & error->Find("sk-dummy-rotated-7") < 0 & Has(error, "[redacted]"));
+
+		# text that does not hold a key is kept as it is
+		EndPoint->SetLastError("rate limit exceeded");
+		Check("other text is untouched", Same(EndPoint->GetLastError(), "rate limit exceeded"));
+		EndPoint->SetApiKey(Nil);
 	}
 
 	function : TestHttps() ~ Nil {

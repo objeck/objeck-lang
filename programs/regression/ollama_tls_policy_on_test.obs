@@ -1,0 +1,217 @@
+# EXTRA_LIBS: ollama,net,json,cipher,misc
+#~
+Ollama's API key follows the VM's TLS policy when checking is on. The VM keeps the policy
+it read at the first TLS connection (here: on), so a variable turned on afterwards does not
+change what the VM does; the key is still held back while the variable is set, and goes
+once it is cleared.
+The https server presents a self-signed certificate for DNS:localhost, pinned with
+EndPoint->SetCertificate (the fixture ollama_http_test uses; openssl on PATH). The
+VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the
+answer for the process, so each order is its own process: this file and
+ollama_tls_policy_off_test.obs. The key is a dummy.
+~#
+use API.Ollama;
+use Collection, System.IO.Filesystem, System.IO.Net;
+
+# what the https mock saw: the Authorization header of every request
+class Mock {
+	@auths : static : Vector<String>;
+	@requests : static : Int;
+
+	function : Reset() ~ Nil {
+		@auths := Vector->New()<String>;
+		@requests := 0;
+	}
+
+	function : Count() ~ Int { return @requests; }
+	function : Keyed() ~ Int {
+		keyed := 0;
+		each(i : @auths) {
+			if(@auths->Get(i)->Size() > 0) {
+				keyed += 1;
+			};
+		};
+		return keyed;
+	}
+
+	function : Serve(input : System.IO.InputStream, output : System.IO.OutputStream) ~ Nil {
+		line := input->ReadLine();
+		if(line = Nil | line->Size() = 0) {
+			return;
+		};
+
+		auth := "";
+		length := 0;
+		header := input->ReadLine();
+		while(header <> Nil & header->Size() > 0) {
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				value := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				if(name->Equals("authorization")) {
+					auth := value;
+				};
+				if(name->Equals("content-length")) {
+					length := value->ToInt();
+				};
+			};
+			header := input->ReadLine();
+		};
+
+		body := Byte->New[length];
+		total := 0;
+		read := 1;
+		while(total < length & read > 0) {
+			read := input->ReadBuffer(total, length - total, body);
+			total += read;
+		};
+
+		@auths->AddBack(auth);
+		@requests += 1;
+		reply := "{\"model\":\"m\",\"response\":\"hello\",\"done\":true}";
+		head := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + reply->Size() + "\r\nConnection: close\r\n\r\n";
+		head += reply;
+		bytes := head->ToByteArray();
+		output->WriteBuffer(0, bytes->Size(), bytes);
+	}
+}
+
+class OllamaTlsPolicyOn {
+	@failures : static : Int;
+	@secure_port : static : Int;
+	@cert : static : String;
+	@key : static : String;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	function : SetPort(port : Int) ~ Nil { @secure_port := port; }
+	function : GetCert() ~ String { return @cert; }
+	function : GetKey() ~ String { return @key; }
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : StartServer() ~ Bool {
+		secure := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSecureSocketServer->New(OllamaTlsPolicyOn->GetCert(), OllamaTlsPolicyOn->GetKey(), "", 0);
+				if(<>server->Listen()) {
+					return;
+				};
+				OllamaTlsPolicyOn->SetPort(server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil & client->IsOpen()) {
+						Mock->Serve(client, client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		secure->Execute(Nil);
+
+		waited := 0;
+		while(@secure_port = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		return @secure_port > 0;
+	}
+
+	function : Finish() ~ Nil {
+		File->Delete(@cert);
+		File->Delete(@key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the mock thread blocks in accept; end the process
+		Runtime->Exit(0);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@cert := "ollama-tls-on-{$Runtime->GetProcessId()}-cert.pem";
+		@key := "ollama-tls-on-{$Runtime->GetProcessId()}-key.pem";
+
+		if(<>MakeServerCert(@cert, @key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Mock->Reset();
+		if(<>StartServer()) {
+			"  [FAIL] the mock never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		EndPoint->SetHost("https://localhost:{$@secure_port}");
+		EndPoint->SetCertificate(@cert);
+		EndPoint->SetApiKey(Nil);
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
+		Run();
+		Finish();
+	}
+
+	function : Run() ~ Nil {
+		"-- checking on at the first TLS connection"->PrintLine();
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		reply := Completion->Generate("m", "hi");
+		Check("a keyless request is answered", reply <> Nil);
+		Check("and carries no key", Mock->Count() = 1 & Mock->Keyed() = 0);
+
+		EndPoint->SetApiKey("sk-dummy-policy-1");
+		reply := Completion->Generate("m", "hi");
+		Check("with checking on the key goes", reply <> Nil & Mock->Keyed() = 1);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		before := Mock->Count();
+		reply := Completion->Generate("m", "hi");
+		Check("the variable turned on later holds the key back", reply = Nil & Has(EndPoint->GetLastError(), "refusing to use an API key") & Mock->Count() = before);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		reply := Completion->Generate("m", "hi");
+		Check("and it goes again once cleared", reply <> Nil & Mock->Keyed() = 2);
+	}
+}
