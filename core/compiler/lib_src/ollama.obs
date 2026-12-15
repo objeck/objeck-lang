@@ -401,7 +401,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		True when a URL is the origin the OLLAMA_API_KEY environment variable's key may go to:
 		https, the host ollama.com, and port 443 (or none). The scheme and host are compared
 		without regard to case, and one dot may follow the host. A URL with user information
-		(https://ollama.com@evil.example), another host that merely starts or ends with
+		(a name and an at sign before the host), another host that merely starts or ends with
 		ollama.com, another port, or an IPv6 literal is not that origin. A key set with
 		SetApiKey is not held to this: it goes to the host it was set for.
 		@param target URL

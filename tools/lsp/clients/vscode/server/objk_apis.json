@@ -4534,6 +4534,9 @@
 				"IntOf": {
 					"descriptions": ["**Reads a member of a JSON object as an integer**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
 				},
+				"IsCloudOrigin": {
+					"descriptions": ["**True when a URL is the origin the OLLAMA_API_KEY environment variable's key may go to: https, the host ollama.com, and port 443 (or none). The scheme and host are compared without regard to case, and one dot may follow the host. A URL with user information (a name and an at sign before the host), another host that merely starts or ends with ollama.com, another port, or an IPv6 literal is not that origin. A key set with SetApiKey is not held to this: it goes to the host it was set for.**\n\n```function : IsCloudOrigin(target:String) ~ Bool```\n\n\n\ntarget: String\n\nreturn: Bool"]
+				},
 				"ParseResponse": {
 					"descriptions": ["**Parse a response body. Nil, with the last error set, when the body is not JSON. Every request in this library used to inline this and the error check that follows; one of the ten copies had its else-if bound to the wrong if, so an {\"error\": ...} reply -- the shape Ollama actually sends -- was swallowed and a non-JSON body dereferenced Nil.**\n\n```function : ParseResponse(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
 				},
