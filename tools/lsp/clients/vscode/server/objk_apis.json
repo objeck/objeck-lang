@@ -1065,7 +1065,7 @@
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AgentReply&gt;)```\n\n\n\nscript: Vector&lt;AgentReply&gt;", "**Constructor**\n\n```New(json:JsonElement, error:String)```\n\n\n\njson: JsonElement\n\nerror: String"]
 				},
 				"Refusal": {
-					"descriptions": ["**Gets the message for a key that was not used because of unchecked TLS**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send: the check may open a connection to the server.**\n\n```function : Refusal(base_url:String, pem:String) ~ String```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: String"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Sets the time the next call may take, which only matters together with SetDelayMs**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
@@ -1193,7 +1193,10 @@
 					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"InsecureTlsBlocksKey": {
-					"descriptions": ["**True when the process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY) and nothing says that sending an API key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key.**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"KeyRefusal": {
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the Anthropic API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
 				},
 				"ParseBody": {
 					"descriptions": ["**Parse a response body. Nil, with the last error set, when the body is not JSON or is an error object ({\"type\":\"error\",\"error\":{\"type\":...,\"message\":...}}).**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
@@ -1685,7 +1688,10 @@
 					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"InsecureTlsBlocksKey": {
-					"descriptions": ["**True when the process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY) and nothing says that sending an API key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key.**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"KeyRefusal": {
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the Gemini API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
 				},
 				"ParseBody": {
 					"descriptions": ["**Parses a response body, recording a failure as the last error (the error was only printed before, so GetLastError() never reported it). A body that is not JSON, or that carries an 'error' object, yields Nil.**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
@@ -6006,13 +6012,16 @@
 					"descriptions": ["**Checks the HTTP status of an answered request, recording a failure as the last error. The provider's message is kept when the body carries one (an 'error' member, or a top-level 'message' as a gateway sends it); otherwise the error is the status code.**\n\n```function : HttpFailed(response:Web.HTTP.Response) ~ Bool```\n\n\n\nresponse: Web.HTTP.Response\n\nreturn: Bool"]
 				},
 				"InsecureTlsBlocksKey": {
-					"descriptions": ["**True when the process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY) and nothing says that sending an API key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key.**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IntMember": {
 					"descriptions": ["**Reads a number member of a JSON object as an integer**\n\n```function : IntMember(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
 				},
 				"IsDebug": {
 					"descriptions": ["**Whether requests and responses are logged to the console. This base implementation is always off.**\n\n```function : IsDebug() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"KeyRefusal": {
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the OpenAI API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
 				},
 				"NoReply": {
 					"descriptions": ["**Checks whether a request got an answer, recording the failure as the last error if not. A refused or dropped connection is a Nil response over HTTP and a response with status 0 and no content over HTTPS.**\n\n```function : NoReply(response:Web.HTTP.Response) ~ Bool```\n\n\n\nresponse: Web.HTTP.Response\n\nreturn: Bool"]
@@ -28052,6 +28061,14 @@
 				}
 			}
 		},
+		"Web.HTTP.KeyGuard": {
+			"description": "The rule every AI client library applies before it hands out an API key: the key must not go to a server whose certificate was never checked. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the answer for the process, so the variable as it is now is not the policy: it may have been set when the first connection was made and cleared since. Only a connection tells, so the first check of a process opens one to the server the key is for, sends nothing over it, and asks the socket whether it verifies (SetVerifyPeer); the answer holds for the process. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key that way is intended (testing against a local server, never a real key).",
+			"functions": {
+				"Refusal": {
+					"descriptions": ["**Why an API key must not be sent to a server, or Nil when it may be. The first call of a process for an https server opens one TLS connection to it, with nothing sent over it, to learn whether the VM checks certificates; when that connection cannot be made the key is refused.**\n\n```function : Refusal(base_url:String, pem:String) ~ String```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: String"]
+				}
+			}
+		},
 		"Web.HTTP.RequestLimits": {
 			"description": "The time limits of an HTTP client's requests, shared by HttpClient and HttpsClient, which hold one and expose it through SetConnectTimeout, SetReadTimeout and SetDeadline. Three limits, each in milliseconds and each off at 0:\n\n- connect timeout: the TCP connect and, for HTTPS, the TLS handshake, each\n- read timeout: how long a read waits for the peer. It starts again with every byte received, so a peer that dribbles bytes keeps a read alive for as long as it likes\n- deadline: the whole call, from the start of the request to its last byte, covering the connect, the TLS handshake, the send, every read, every redirect it follows and every retry. It does not start again: a peer that sends a byte at a time is cut off when it is reached. Every wait for the peer is cut to what is left of it, so it holds even inside one blocked read\n\nA request that ends on a limit fails with response code 0 and the reason in Response->GetError() and the client's GetError(), with an error code from Error to tell the three apart. With no limit set a request behaves as it always has.\n\nThe name lookup is not bounded by any of them: the system's resolver cannot be asked to stop. Writes are held to the deadline through the socket's send timeout, which bounds each write, not the transfer as a whole.",
 			"functions": {
@@ -33873,6 +33890,12 @@
 			}
 		],
 		"HttpsClient": [
+			{
+				"bundle": "Web.HTTP",
+				"file": "net_common.obl"
+			}
+		],
+		"KeyGuard": [
 			{
 				"bundle": "Web.HTTP",
 				"file": "net_common.obl"

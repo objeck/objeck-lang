@@ -607,6 +607,91 @@ bundle Web.HTTP {
 		}
 	}
 
+	#~
+	The rule every AI client library applies before it hands out an API key: the key must not
+	go to a server whose certificate was never checked. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY
+	once, at its first TLS handshake, and keeps the answer for the process, so the variable as it
+	is now is not the policy: it may have been set when the first connection was made and cleared
+	since. Only a connection tells, so the first check of a process opens one to the server the key
+	is for, sends nothing over it, and asks the socket whether it verifies (SetVerifyPeer); the answer
+	holds for the process. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key
+	that way is intended (testing against a local server, never a real key).
+	~#
+	class KeyGuard {
+		@policy_known : static : Bool;
+		@policy_insecure : static : Bool;
+
+		#~
+		Why an API key must not be sent to a server, or Nil when it may be. The first call of a process
+		for an https server opens one TLS connection to it, with nothing sent over it, to learn whether
+		the VM checks certificates; when that connection cannot be made the key is refused.
+		@param base_url the server's URL, such as https://api.example.com/v1
+		@param pem pinned certificate for the server, or Nil
+		@return the reason to refuse the key, or Nil
+		~#
+		function : Refusal(base_url : String, pem : String) ~ String {
+			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
+				return Nil;
+			};
+
+			if(VariableSet()) {
+				return "refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
+			};
+
+			url := Url->New(base_url);
+			if(<>url->Parsed() | url->GetScheme() = Nil | <>url->GetScheme()->Equals("https")) {
+				# no TLS connection is involved, and the variable is not set
+				return Nil;
+			};
+
+			policy := Policy(url, pem);
+			if(policy = 1) {
+				return "refusing to use an API key: this process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY was set when it made its first TLS connection), so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
+			}
+			else if(policy < 0) {
+				return "refusing to use an API key: could not confirm that this process checks TLS certificates, as the connection to the server did not complete";
+			};
+
+			return Nil;
+		}
+
+		# true when OBJECK_TLS_INSECURE_SKIP_VERIFY is set, now, to a value that turns checking off
+		function : VariableSet() ~ Bool {
+			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
+			if(skip = Nil | skip->IsEmpty()) {
+				return false;
+			};
+
+			mode := skip->Get(0);
+			return mode = '1' | mode = 't' | mode = 'T' | mode = 'y' | mode = 'Y';
+		}
+
+		# 1 when the VM does not verify certificates, 0 when it does, -1 when a connection to url could
+		# not be made to find out
+		function : Policy(url : Url, pem : String) ~ Int {
+			if(@policy_known) {
+				return @policy_insecure ? 1 : 0;
+			};
+
+			port := url->GetPort();
+			if(port < 0) {
+				port := 443;
+			};
+
+			probe := System.IO.Net.TCPSecureSocket->New(url->GetHost(), port, pem, 10000, 10000, 20000);
+			if(<>probe->IsOpen()) {
+				probe->Close();
+				return -1;
+			};
+
+			@policy_insecure := <>probe->SetVerifyPeer(true);
+			@policy_known := true;
+			probe->Close();
+			return @policy_insecure ? 1 : 0;
+		}
+	}
+
 	class WebCommon {
 		function : ParseAttribs(attrib_str : String) ~ Map<String, String> {
 			attribs := Map->New()<String, String>;
