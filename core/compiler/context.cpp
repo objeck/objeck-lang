@@ -5955,6 +5955,12 @@ void ContextAnalyzer::AnalyzeParentCall(MethodCall* method_call, const int depth
   ExpressionList* call_params = method_call->GetCallingParameters();
   AnalyzeExpressions(call_params, depth + 1);
 
+  // 'Parent(...)' runs a parent constructor on the current instance, which a function does not have
+  if(current_method && current_method->IsStatic()) {
+    ProcessError(static_cast<Expression*>(method_call), L"'Parent(...)' needs the current instance and cannot be called from a function");
+    return;
+  }
+
   Class* parent = current_class->GetParent();
   if(parent) {
     std::wstring encoding;

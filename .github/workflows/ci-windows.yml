@@ -370,7 +370,9 @@ jobs:
 
         echo "Testing basic compilation..."
         echo "Working directory: $(pwd)"
-        ls -la "$LIB_DIR" | head -20
+        # head may quit before ls has written everything, and ls then dies on a closed pipe: under pipefail
+        # that failed the step at random once the listing outgrew one pipe write
+        (ls -la "$LIB_DIR" || true) | head -20
 
         # Basic tests for all platforms
         # each example compiles with the -lib line in its own header, so a wrong
