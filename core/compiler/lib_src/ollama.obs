@@ -36,9 +36,6 @@ if(reply = Nil) {
 		@retry_after : static : Int;
 		# every API key a request carried, so no error text keeps one (see Redacted)
 		@sent_keys : static : Vector<String>;
-		# whether the process's TLS certificate policy has been read from the VM, and what it is
-		@policy_known : static : Bool;
-		@policy_insecure : static : Bool;
 
 		#~
 		Records the message of the last failed request. The text of an error is often the
@@ -203,8 +200,9 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a
 		plain http host travels unencrypted. No key is sent over https while the VM does not
 		verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless
-		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, and the first keyed https request of a process
-		opens one connection, with nothing sent on it, to learn which it is.
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1. The first keyed https request of a process may
+		open one connection, with nothing sent on it, to learn which it is, see
+		Web.HTTP.KeyGuard.
 		@param api_key API key, or Nil for none
 		~#
 		function : SetApiKey(api_key : String) ~ Nil {
@@ -298,80 +296,6 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				};
 			};
 			return host;
-		}
-
-		# True when OBJECK_TLS_INSECURE_ALLOW_API_KEYS says sending a key without certificate
-		# checking is intended (testing against a local server)
-		function : private : InsecureKeysAllowed() ~ Bool {
-			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
-			return allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1';
-		}
-
-		# True when OBJECK_TLS_INSECURE_SKIP_VERIFY is set, now, to a value that turns checking off
-		function : private : InsecureVariableSet() ~ Bool {
-			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
-			if(skip = Nil | skip->IsEmpty()) {
-				return false;
-			};
-
-			mode := skip->Get(0);
-			return mode = '1' | mode = 't' | mode = 'T' | mode = 'y' | mode = 'Y';
-		}
-
-		# Whether the VM verifies certificates, as it will for the request that follows. The VM
-		# reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the
-		# answer for the process, so the variable now is not the policy: it may have been set when
-		# the first connection was made and cleared since, or the reverse. Only a connection says
-		# which, and a socket's SetVerifyPeer reports it, so one is opened to the server a key is
-		# about to go to, with nothing sent over it. The answer holds for the process, and is
-		# looked for once. Returns 1 for checking off, 0 for on, -1 when it could not be told.
-		function : private : TlsPolicy(url : Url) ~ Int {
-			if(@policy_known) {
-				return @policy_insecure ? 1 : 0;
-			};
-
-			host := url->GetHost();
-			port := url->GetPort();
-			if(port < 0) {
-				port := 443;
-			};
-
-			probe := System.IO.Net.TCPSecureSocket->New(host, port, @pem, 10000, 10000, 20000);
-			if(<>probe->IsOpen()) {
-				probe->Close();
-				return -1;
-			};
-
-			@policy_insecure := <>probe->SetVerifyPeer(true);
-			@policy_known := true;
-			probe->Close();
-			return @policy_insecure ? 1 : 0;
-		}
-
-		# True when a key must not go to url over https: certificate checking is off, in the
-		# VM or by the variable now, and nothing says that sending a key that way is intended
-		# (the rule the other AI client libraries have). Sets the last error when it is.
-		function : private : InsecureTlsBlocksKey(url : Url) ~ Bool {
-			if(InsecureKeysAllowed()) {
-				return false;
-			};
-
-			if(InsecureVariableSet()) {
-				SetLastError("refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
-				return true;
-			};
-
-			policy := TlsPolicy(url);
-			if(policy = 1) {
-				SetLastError("refusing to use an API key: this process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY was set when it made its first TLS connection), so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
-				return true;
-			}
-			else if(policy < 0) {
-				SetLastError("refusing to use an API key: could not confirm that this process checks TLS certificates, as the connection to the server did not complete");
-				return true;
-			};
-
-			return false;
 		}
 
 		function : private : IsSecure(url : Url) ~ Bool {
@@ -499,9 +423,15 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return Nil;
 			};
 
-			if(IsSecure(url) & InsecureTlsBlocksKey(url)) {
-				refused[0] := true;
-				return Nil;
+			# the rule every AI client library has: no key over a connection the VM does not verify.
+			# A plain http host has no certificate to check, so the rule is for https only
+			if(IsSecure(url)) {
+				refusal := Web.HTTP.KeyGuard->Refusal(url->GetUrl(), @pem);
+				if(refusal <> Nil) {
+					SetLastError(refusal);
+					refused[0] := true;
+					return Nil;
+				};
 			};
 
 			NoteSent(key);
