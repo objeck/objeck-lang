@@ -16,6 +16,9 @@ Defects this guards:
 - An embedding body without 'embedding/values' dereferenced Nil.
 - GenerationConfig was an empty class and the 'config' argument was ignored.
 
+It also checks which upload URLs FileManager->Upload may send a file to, the
+googleapis.com rule included, which no local server can stand in for.
+
 Embedding fixtures avoid exponent notation (real bodies often carry values such
 as -4.0583e-05); add such cases once the JSON lexer reads them.
 ~#
@@ -66,6 +69,7 @@ class GeminiParseTest {
     TestFiles();
     TestCache();
     TestGenerationConfig();
+    TestUploadUrls();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
@@ -263,5 +267,36 @@ class GeminiParseTest {
     # a temperature of 0.0 is a real setting, not "unset"
     request := Model->BuildGenerateRequest(contents, Nil, Nil, Nil, GenerationConfig->New()->SetTemperature(0.0), Nil);
     Check("a zero temperature is sent", request->FindElements("generationConfig/temperature") <> Nil);
+  }
+  function : Allowed(location : String, base_url : String) ~ Bool {
+    return EndPoint->IsUploadUrl(location, base_url);
+  }
+
+  function : TestUploadUrls() ~ Nil {
+    "upload URLs"->PrintLine();
+
+    google := "https://generativelanguage.googleapis.com";
+    Check("the API host", Allowed("{$google}/upload/v1beta/files?upload_id=a&upload_protocol=resumable", google));
+    Check("with its port written out", Allowed("https://generativelanguage.googleapis.com:443/u", google));
+    Check("in any case", Allowed("https://Generativelanguage.GoogleAPIs.com/u", google));
+    Check("another Google API host", Allowed("https://eu-generativelanguage.googleapis.com/u", google));
+
+    Check("not over http", <>Allowed("http://generativelanguage.googleapis.com/u", google));
+    Check("not on another port", <>Allowed("https://generativelanguage.googleapis.com:8443/u", google));
+    Check("not a foreign host", <>Allowed("https://evil.example.com/u", google));
+    Check("not a host that only ends like Google's", <>Allowed("https://evilgoogleapis.com/u", google));
+    Check("not a host that only starts like Google's", <>Allowed("https://generativelanguage.googleapis.com.evil.example.com/u", google));
+    Check("not a user name that looks like the host", <>Allowed("https://evil.example.com@generativelanguage.googleapis.com/u", google));
+    Check("not a fragment that ends like Google's", <>Allowed("https://evil.example.com#.googleapis.com/u", google));
+    Check("not a query that ends like Google's", <>Allowed("https://evil.example.com?.googleapis.com", google));
+    Check("not a backslash that ends like Google's", <>Allowed("https://evil.example.com\\.googleapis.com/u", google));
+    Check("not a relative URL", <>Allowed("/upload/v1beta/files?upload_id=a", google));
+    Check("not nothing", <>Allowed("", google) & <>Allowed(Nil, google));
+
+    gateway := "https://gateway.example.com:8443";
+    Check("a gateway's own host and port", Allowed("https://gateway.example.com:8443/u", gateway));
+    Check("not the gateway's host on another port", <>Allowed("https://gateway.example.com/u", gateway));
+    Check("not Google from a gateway", <>Allowed("https://generativelanguage.googleapis.com/u", gateway));
+    Check("not a gateway's sibling", <>Allowed("https://upload.example.com:8443/u", gateway));
   }
 }
