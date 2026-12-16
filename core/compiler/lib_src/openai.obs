@@ -2993,6 +2993,10 @@ if(stream <> Nil) {
 		@hidden
 		~#
 		function : Open(path : String, request_json : JsonElement, token : String) ~ SSEStream {
+			if(<>API.OpenAI.EndPoint->MaySend()) {
+				return Nil;
+			};
+
 			url := Url->New(API.OpenAI.EndPoint->GetBaseUrl() + path);
 			data := request_json->ToString()->ToByteArray();
 			events : SSEStream;
@@ -3236,6 +3240,10 @@ if(socket <> Nil) {
 		@return connection, or Nil on an error (see GetLastError)
 		~#
 		function : Open(token : String) ~ ResponsesSocket {
+			if(<>MaySend()) {
+				return Nil;
+			};
+
 			socket := SecureWebSocket->New(Url->New(GetWebSocketUrl() + "/responses"));
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
@@ -4712,9 +4720,10 @@ if(completion <> Nil) {
 		# false once the stream has ended
 		method : ReadChunk() ~ Bool {
 			if(<>@events->HasNext()) {
-				if(@finish_reason = Nil) {
+				# a connection that failed leaves the reply unfinished, finish reason or not
+				reason := @events->GetError();
+				if(@finish_reason = Nil | reason <> Nil) {
 					message := "The stream ended before the response was complete";
-					reason := @events->GetError();
 					if(reason <> Nil) {
 						message += ": " + reason;
 					};
@@ -5404,6 +5413,10 @@ if(reply <> Nil) {
 		}
 
 		function : private : Exchange(part_json : JsonElement, model : String, voice : String, token : String) ~ Pair<String, ByteArrayRef> {
+			if(<>API.OpenAI.EndPoint->MaySend()) {
+				return Nil;
+			};
+
 			url := Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/realtime?model={$model}");
 			client := SecureWebSocket->New(url);
 			client->AddHeader("Authorization", "Bearer {$token}");
@@ -5633,6 +5646,10 @@ if(session <> Nil) {
 		@return session, or Nil on an error
 		~#
 		function : Open(session_json : JsonElement, token : String) ~ LiveSession {
+			if(<>API.OpenAI.EndPoint->MaySend()) {
+				return Nil;
+			};
+
 			socket := SecureWebSocket->New(Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/live/sessions"));
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
@@ -8636,6 +8653,10 @@ seconds := EndPoint->GetRetryAfter();
 		@hidden
 		~#
 		function : Transmit(verb : String, path : String, data : Byte[], content_type : String, token : String, beta : String) ~ Web.HTTP.Response {
+			if(<>MaySend()) {
+				return Nil;
+			};
+
 			url := Url->New(GetBaseUrl() + path);
 			response : Web.HTTP.Response;
 			attempt := 0;
@@ -8716,8 +8737,15 @@ seconds := EndPoint->GetRetryAfter();
 				return false;
 			};
 
-			base_url := GetBaseUrl();
-			SetLastError("No response from {$base_url}");
+			# a request the key rule held back has no response either; keep saying why
+			refusal := KeyRefusal();
+			if(refusal <> Nil) {
+				SetLastError(refusal);
+			}
+			else {
+				base_url := GetBaseUrl();
+				SetLastError("No response from {$base_url}");
+			};
 			return true;
 		}
 
@@ -8980,16 +9008,31 @@ seconds := EndPoint->GetRetryAfter();
 		}
 
 		#~
+		Whether a request may carry an API key now, asked where one is about to be sent, so a key
+		the caller passed in is held to the same rule as one GetApiKey handed out
+		@return true to send; false with the last error set
+		~#
+		function : MaySend() ~ Bool {
+			refusal := KeyRefusal();
+			if(refusal <> Nil) {
+				SetLastError(refusal);
+				return false;
+			};
+
+			return true;
+		}
+
+		#~
 		Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this
 		process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS
 		connection) and nothing says that sending a key that way is intended. Setting
 		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local
-		server, never for a real key. The first call of a process opens one TLS connection to the OpenAI API,
-		with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.
+		server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a
+		request as well as for one GetApiKey hands out.
 		@return the reason, or Nil
 		~#
 		function : KeyRefusal() ~ String {
-			return Web.HTTP.KeyGuard->Refusal(GetBaseUrl(), Nil);
+			return Web.HTTP.KeyGuard->Refusal();
 		}
 
 		#~
@@ -9011,7 +9054,7 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
+			# only a key that is about to go out needs the check
 			message := KeyRefusal();
 			if(message <> Nil) {
 				SetLastError(message);

@@ -106,8 +106,6 @@ bundle API.Google.Gemini {
 	~#
 	class EndPoint {
 		@last_message : static : String;
-		# true when the last GetApiKey held a key back because of the TLS policy
-		@blocked : static : Bool;
 		@api_key : static : String;
 		@base_url : static : String;
 		@pem : static : String;
@@ -224,16 +222,27 @@ EndPoint->SetCertificate("gateway.pem");
 			return error_message;
 		}
 
+		# true when a request may be sent with key, else the last error says why: the TLS rule
+		# first, as it is why GetApiKey would have handed out Nil
+		function : private : KeyUsable(key : String) ~ Bool {
+			SetLastError(Nil);
+			if(<>MaySend()) {
+				return false;
+			};
+
+			if(key = Nil | key->IsEmpty()) {
+				SetLastError("No API key");
+				return false;
+			};
+
+			return true;
+		}
+
 		# one HTTPS exchange; Nil, with the last error set, when there is no reply
 		function : private : Exchange(verb : String, path : String, data : Byte[], content_type : String, key : String) ~ Web.HTTP.Response {
-			if(key = Nil | key->IsEmpty()) {
-				# GetApiKey() has already said why it refused
-				if(<>@blocked) {
-					SetLastError("No API key");
-				};
+			if(<>KeyUsable(key)) {
 				return Nil;
 			};
-			SetLastError(Nil);
 
 			client := HttpsClient->New();
 			client->AddHeader("x-goog-api-key", key);
@@ -351,7 +360,7 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Command", "upload, finalize");
 
 			response := client->Post(upload_url, data, mime_type, GetCertificate());
-			if(<>UploadAccepted(client, response, "Upload failed")) {
+			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url)) {
 				return Nil;
 			};
 
@@ -360,13 +369,9 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# the start request: the URL the file's bytes are to be sent to, or Nil
 		function : private : StartUpload(path : String, metadata : JsonElement, size : Int, mime_type : String, key : String) ~ Url {
-			if(key = Nil | key->IsEmpty()) {
-				if(<>@blocked) {
-					SetLastError("No API key");
-				};
+			if(<>KeyUsable(key)) {
 				return Nil;
 			};
-			SetLastError(Nil);
 
 			client := HttpsClient->New();
 			client->SetMaxRedirects(0);
@@ -377,7 +382,7 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Header-Content-Type", mime_type);
 
 			response := client->Post(Url->New(GetBaseUrl() + path), metadata->ToString()->ToByteArray(), "application/json", GetCertificate());
-			if(<>UploadAccepted(client, response, "Upload start failed")) {
+			if(<>UploadAccepted(client, response, "Upload start failed", key, Nil)) {
 				return Nil;
 			};
 
@@ -399,10 +404,11 @@ EndPoint->SetCertificate("gateway.pem");
 			return upload_url;
 		}
 
-		# true for a 2xx reply, else the last error names the step and says why
-		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String) ~ Bool {
+		# true for a 2xx reply, else the last error names the step and says why, with the key and
+		# the upload URL struck from it
+		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url) ~ Bool {
 			if(response = Nil | response->GetCode() = 0) {
-				reason := client->GetError();
+				reason := Redact(client->GetError(), key, upload_url);
 				SetLastError("{$step}: no response from the Gemini API: {$reason}");
 				return false;
 			};
@@ -414,7 +420,7 @@ EndPoint->SetCertificate("gateway.pem");
 
 			if(code >= 400) {
 				ReadReply(response, false);
-				reason := GetLastError();
+				reason := Redact(GetLastError(), key, upload_url);
 				SetLastError("{$step}: {$reason}");
 			}
 			else {
@@ -423,6 +429,40 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			return false;
+		}
+
+		# text with the key and the upload URL, which is itself a grant, replaced wherever they
+		# appear: whole, or the URL's query on its own
+		function : private : Redact(text : String, key : String, upload_url : Url) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			if(upload_url <> Nil) {
+				text := Strike(text, upload_url->GetUrl());
+				query := upload_url->GetQuery();
+				if(query <> Nil) {
+					text := Strike(text, query);
+					parts := query->Split("&");
+					each(part in parts) {
+						equals := part->Find('=');
+						if(equals > -1) {
+							text := Strike(text, part->SubString(equals + 1, part->Size() - equals - 1));
+						};
+					};
+				};
+			};
+
+			return Strike(text, key);
+		}
+
+		# a short value is left alone: it is no secret, and striking it would cut up ordinary words
+		function : private : Strike(text : String, secret : String) ~ String {
+			if(secret = Nil | secret->Size() < 8) {
+				return text;
+			};
+
+			return text->ReplaceAll(secret, "[redacted]");
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the
@@ -530,13 +570,9 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : OpenEvents(path : String, request : JsonElement, key : String) ~ SSEStream {
-			if(key = Nil | key->IsEmpty()) {
-				if(<>@blocked) {
-					SetLastError("No API key");
-				};
+			if(<>KeyUsable(key)) {
 				return Nil;
 			};
-			SetLastError(Nil);
 
 			client := HttpsClient->New();
 			client->AddHeader("x-goog-api-key", key);
@@ -686,16 +722,31 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		#~
+		Whether a request may carry an API key now, asked where one is about to be sent, so a key
+		the caller passed in is held to the same rule as one GetApiKey handed out
+		@return true to send; false with the last error set
+		~#
+		function : MaySend() ~ Bool {
+			refusal := KeyRefusal();
+			if(refusal <> Nil) {
+				SetLastError(refusal);
+				return false;
+			};
+
+			return true;
+		}
+
+		#~
 		Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this
 		process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS
 		connection) and nothing says that sending a key that way is intended. Setting
 		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local
-		server, never for a real key. The first call of a process opens one TLS connection to the Gemini API,
-		with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.
+		server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a
+		request as well as for one GetApiKey hands out.
 		@return the reason, or Nil
 		~#
 		function : KeyRefusal() ~ String {
-			return Web.HTTP.KeyGuard->Refusal(GetBaseUrl(), GetCertificate());
+			return Web.HTTP.KeyGuard->Refusal();
 		}
 
 		#~
@@ -715,20 +766,17 @@ EndPoint->SetCertificate("gateway.pem");
 		function : GetApiKey() ~ String {
 			key := LookUpKey();
 			if(key = Nil) {
-				@blocked := false;
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
+			# only a key that is about to go out needs the check
 			message := KeyRefusal();
 			if(message <> Nil) {
-				@blocked := true;
 				SetLastError(message);
 				">>> {$message}"->ErrorLine();
 				return Nil;
 			};
 
-			@blocked := false;
 			return key;
 		}
 

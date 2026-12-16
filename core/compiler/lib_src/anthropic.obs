@@ -72,16 +72,31 @@ bundle API.Anthropic {
 		}
 
 		#~
+		Whether a request may carry an API key now, asked where one is about to be sent, so a key
+		the caller passed in is held to the same rule as one GetApiKey handed out
+		@return true to send; false with the last error set
+		~#
+		function : MaySend() ~ Bool {
+			refusal := KeyRefusal();
+			if(refusal <> Nil) {
+				SetLastError(refusal);
+				return false;
+			};
+
+			return true;
+		}
+
+		#~
 		Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this
 		process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS
 		connection) and nothing says that sending a key that way is intended. Setting
 		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local
-		server, never for a real key. The first call of a process opens one TLS connection to the Anthropic API,
-		with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.
+		server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a
+		request as well as for one GetApiKey hands out.
 		@return the reason, or Nil
 		~#
 		function : KeyRefusal() ~ String {
-			return Web.HTTP.KeyGuard->Refusal(GetBaseUrl(), GetCertificate());
+			return Web.HTTP.KeyGuard->Refusal();
 		}
 
 		#~
@@ -104,7 +119,7 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
+			# only a key that is about to go out needs the check
 			message := KeyRefusal();
 			if(message <> Nil) {
 				SetLastError(message);
@@ -183,6 +198,10 @@ bundle API.Anthropic {
 		# POST a JSON body to /messages; the response text, or Nil with the last error set
 		function : Post(request : JsonElement, key : String) ~ String {
 			SetLastError(Nil);
+			if(<>MaySend()) {
+				return Nil;
+			};
+
 			url := Url->New(GetBaseUrl() + "/messages");
 			client := HttpsClient->New();
 			client->AddHeader("x-api-key", key);
@@ -1248,6 +1267,10 @@ reply->GetText()->PrintLine();
 			};
 
 			SetLastError(Nil);
+			if(<>EndPoint->MaySend()) {
+				return Nil;
+			};
+
 			added := false;
 			if(message <> Nil) {
 				@messages->AddBack(TextMessage("user", message));

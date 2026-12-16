@@ -6109,13 +6109,11 @@ backend := ScriptedBackend->New(script);
 		Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process
 		without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its
 		first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask
-		only once there is a key to send: the check may open a connection to the server.
-		@param base_url the server's URL
-		@param pem pinned certificate for the server, or Nil
+		only once there is a key to send.
 		@return the reason, or Nil
 		~#
-		function : Refusal(base_url : String, pem : String) ~ String {
-			return Web.HTTP.KeyGuard->Refusal(base_url, pem);
+		function : Refusal() ~ String {
+			return Web.HTTP.KeyGuard->Refusal();
 		}
 
 		#~
@@ -6468,8 +6466,8 @@ backend := ScriptedBackend->New(script);
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
-			refusal := AgentKeys->Refusal(@base_url, @pem);
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
 				@last_error := refusal;
 				return Nil;
@@ -6767,8 +6765,8 @@ backend := ScriptedBackend->New(script);
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
-			refusal := AgentKeys->Refusal(@base_url, @pem);
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
 				@last_error := refusal;
 				return Nil;
@@ -7172,8 +7170,8 @@ backend := ScriptedBackend->New(script);
 				return Nil;
 			};
 
-			# only a key that is about to go out needs the check, and the check may open a connection
-			refusal := AgentKeys->Refusal(@base_url, @pem);
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
 				@last_error := refusal;
 				return Nil;

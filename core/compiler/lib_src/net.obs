@@ -1639,8 +1639,9 @@ if(response <> Nil & response->GetCode() = 200) {
 	connection of its own; redirects are not followed and nothing is retried. Server-sent
 	events over HTTPS are read with HttpsClient->StreamPost instead.
 
-	ReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it) and a chunk-size line
-	to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.
+	ReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it), ReadBody the body to
+	Limit->BODY_BYTES (SetBodyLimit) and a chunk-size line to Limit->FRAMING_BYTES; a body that
+	passes one is cut short, see GetError.
 
 ```
 stream := Web.HTTP.HttpStream->New("POST", Web.HTTP.Url->New("http://localhost:11434/api/generate"));
@@ -1663,7 +1664,9 @@ stream->Close();
 		~#
 		consts Limit {
 			LINE_BYTES := 16777216,
-			FRAMING_BYTES := 4096
+			FRAMING_BYTES := 4096,
+			BODY_BYTES := 268435456,
+			TRAILER_LINES := 100
 		}
 
 		@verb : String;
@@ -1689,6 +1692,7 @@ stream->Close();
 		@scan : Int;
 		@block : Byte[];
 		@max_line : Int;
+		@max_body : Int;
 
 		#~
 		Constructor; nothing is sent until Send or SendFile
@@ -1704,6 +1708,18 @@ stream->Close();
 			@limits := RequestLimits->New(HttpClient->Timeout->DEFAULT_READ_MS->As(Int));
 			@done := true;
 			@max_line := HttpStream->Limit->LINE_BYTES->As(Int);
+			@max_body := HttpStream->Limit->BODY_BYTES->As(Int);
+		}
+
+		#~
+		Sets the largest body ReadBody returns; a larger one is cut short, see GetError. The
+		default is HttpStream->Limit->BODY_BYTES.
+		@param max_body most bytes of the body; a value below 1 keeps the current one
+		~#
+		method : public : SetBodyLimit(max_body : Int) ~ Nil {
+			if(max_body > 0) {
+				@max_body := max_body;
+			};
 		}
 
 		#~
@@ -1914,12 +1930,19 @@ stream->Close();
 
 		#~
 		Reads what is left of the body
-		@return the bytes, empty when there are none
+		@return the bytes, empty when there are none or the body passes the limit, which GetError
+		tells apart
 		~#
 		method : public : ReadBody() ~ Byte[] {
-			more := Fill();
+			more := true;
 			while(more) {
-				more := Fill();
+				if(@tail - @head > @max_body) {
+					CutShort("the body is larger than the limit of {$@max_body} bytes");
+					more := false;
+				}
+				else {
+					more := Fill();
+				};
 			};
 
 			bytes := Byte->New[@tail - @head];
@@ -2072,8 +2095,18 @@ stream->Close();
 				return false;
 			};
 
+			head_bytes := 0;
+			head_lines := 0;
 			line := @input->ReadLine();
 			while(line <> Nil & line->Size() > 0) {
+				head_bytes += line->Size();
+				head_lines += 1;
+				if(head_bytes > Web.HTTP.ResponseHead->MAX_BYTES->As(Int) | head_lines > Web.HTTP.ResponseHead->MAX_LINES->As(Int)) {
+					Close();
+					@error := "the response headers are too large";
+					return false;
+				};
+
 				index := line->Find(':');
 				if(index > 0) {
 					name := line->SubString(index);
@@ -2138,7 +2171,10 @@ stream->Close();
 				};
 
 				if(size = 0) {
-					@done := true;
+					# the body is complete only once the trailer section has ended
+					if(ReadTrailers()) {
+						@done := true;
+					};
 					return false;
 				};
 				@remaining := size;
@@ -2167,9 +2203,11 @@ stream->Close();
 				@remaining -= read;
 				if(@remaining = 0) {
 					if(@chunked) {
-						# the CR/LF that closes a chunk
-						@input->ReadByte();
-						@input->ReadByte();
+						if(<>ReadChunkEnd()) {
+							# what was read of the chunk stays readable; the body is not whole
+							Truncated();
+							return true;
+						};
 					}
 					else {
 						@done := true;
@@ -2180,17 +2218,19 @@ stream->Close();
 			return true;
 		}
 
-		# A chunk-size line without its line break, or what there is of it when the connection
-		# ends first; Nil, with the error set, when it passes FRAMING_BYTES. The socket's
+		# A chunk-size or trailer line without its line break; Nil, with the error set, when the
+		# connection ends before the line does or the line passes FRAMING_BYTES. The socket's
 		# ReadLine() cannot be used: it hands over a longer line in pieces of its buffer's
 		# size, and the rest of the line was then read as the body.
 		method : ReadChunkLine() ~ String {
 			line := "";
 			count := 0;
 			one := Byte->New[1];
-			while(@input->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
-				if(count >= HttpStream->Limit->FRAMING_BYTES->As(Int)) {
-					limit := HttpStream->Limit->FRAMING_BYTES->As(Int);
+			read := @input->ReadBuffer(0, 1, one);
+			while(read = 1 & one[0] <> 10) {
+				limit := HttpStream->Limit->FRAMING_BYTES->As(Int);
+				# one byte over may be the CR of the CR LF that ends the line
+				if(count > limit | (count = limit & one[0] <> 13)) {
 					CutShort("a chunk-size line is longer than the limit of {$limit} bytes");
 					return Nil;
 				};
@@ -2198,6 +2238,12 @@ stream->Close();
 				value := one[0]->As(Int) and 0xff;
 				line->Append(value->As(Char));
 				count += 1;
+				read := @input->ReadBuffer(0, 1, one);
+			};
+
+			if(read <> 1) {
+				Truncated();
+				return Nil;
 			};
 
 			if(count > 0 & line->Get(count - 1)->As(Int) = 13) {
@@ -2205,6 +2251,38 @@ stream->Close();
 			};
 
 			return line;
+		}
+
+		# the CR LF, or bare LF, that closes a chunk
+		method : ReadChunkEnd() ~ Bool {
+			one := Byte->New[1];
+			if(@input->ReadBuffer(0, 1, one) <> 1) {
+				return false;
+			};
+
+			if(one[0] = 13 & @input->ReadBuffer(0, 1, one) <> 1) {
+				return false;
+			};
+
+			return one[0] = 10;
+		}
+
+		# the trailer fields and the blank line after the last chunk; false, with the error set,
+		# when the connection ends first or there are too many
+		method : ReadTrailers() ~ Bool {
+			each(i : HttpStream->Limit->TRAILER_LINES->As(Int)) {
+				line := ReadChunkLine();
+				if(line = Nil) {
+					return false;
+				};
+
+				if(line->IsEmpty()) {
+					return true;
+				};
+			};
+
+			CutShort("the body has too many trailer lines");
+			return false;
 		}
 
 		method : LineTooLong() ~ Nil {

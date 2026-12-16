@@ -154,6 +154,12 @@ class MockServer from System.Concurrency.Thread {
 		};
 
 		request := MockRequest->New(verb, target, headers, body);
+		if(body->Find("m-c-short") > -1) {
+			event := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n";
+			declared := event->ToByteArray()->Size() + 100;
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$event}");
+			return true;
+		};
 		if(headers->Find("sec-websocket-key") <> Nil) {
 			Socket(client, request);
 		}
@@ -1022,6 +1028,10 @@ class OpenAIFeaturesTest {
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
 		EndPoint->SetLastError(Nil);
+		short := Completion->StreamWithTools("m-c-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("a reply cut after its finish reason is no completion", short <> Nil & short->GetCompletion() = Nil & short->IsFailed());
+		Check("and the error says why", Has(EndPoint->GetLastError(), "ended before the response was complete: "));
+		EndPoint->SetLastError(Nil);
 		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		Check("it opens", stream <> Nil);
 		if(stream = Nil) {
@@ -1272,6 +1282,8 @@ class OpenAIFeaturesTest {
 			Runtime->Exit(1);
 		};
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 
 		listener := TCPSecureSocketServer->New(cert, key, "", 0);
 		if(<>listener->Listen()) {

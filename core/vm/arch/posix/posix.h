@@ -1680,8 +1680,8 @@ class IPSecureSocket {
   // mattered -- and would have weakened any later handshake on the same
   // context. It now only confirms: true when verification is required,
   // false (and nothing changed) when asked to relax it.
-  static bool SetVerifyPeer(SecureSocketCtx* sctx, bool strict) {
-    if(!sctx) return false;
+  static bool SetVerifyPeer(SecureSocketCtx*, bool strict) {
+    // the policy is the process's, so it answers for a socket that never connected too
     return strict && !InsecureSkipVerify();
   }
 

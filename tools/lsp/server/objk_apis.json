@@ -1065,7 +1065,7 @@
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AgentReply&gt;)```\n\n\n\nscript: Vector&lt;AgentReply&gt;", "**Constructor**\n\n```New(json:JsonElement, error:String)```\n\n\n\njson: JsonElement\n\nerror: String"]
 				},
 				"Refusal": {
-					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send: the check may open a connection to the server.**\n\n```function : Refusal(base_url:String, pem:String) ~ String```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: String"]
+					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Sets the time the next call may take, which only matters together with SetDelayMs**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
@@ -1196,7 +1196,10 @@
 					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"KeyRefusal": {
-					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the Anthropic API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+				},
+				"MaySend": {
+					"descriptions": ["**Whether a request may carry an API key now, asked where one is about to be sent, so a key the caller passed in is held to the same rule as one GetApiKey handed out**\n\n```function : MaySend() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"ParseBody": {
 					"descriptions": ["**Parse a response body. Nil, with the last error set, when the body is not JSON or is an error object ({\"type\":\"error\",\"error\":{\"type\":...,\"message\":...}}).**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
@@ -1691,7 +1694,10 @@
 					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"KeyRefusal": {
-					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the Gemini API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+				},
+				"MaySend": {
+					"descriptions": ["**Whether a request may carry an API key now, asked where one is about to be sent, so a key the caller passed in is held to the same rule as one GetApiKey handed out**\n\n```function : MaySend() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"ParseBody": {
 					"descriptions": ["**Parses a response body, recording a failure as the last error (the error was only printed before, so GetLastError() never reported it). A body that is not JSON, or that carries an 'error' object, yields Nil.**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
@@ -4550,7 +4556,7 @@
 					"descriptions": ["**Record the error a response carries, or that it carried nothing usable. The error may be text, as Ollama's own endpoints send it, or an object with a 'message', as the OpenAI compatible /v1 endpoints do.**\n\n```function : ReportError(json:JsonElement) ~ Nil```\n\n\n\njson: JsonElement\n\nreturn: Nil"]
 				},
 				"SetApiKey": {
-					"descriptions": ["**Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a plain http host travels unencrypted. No key is sent over https while the VM does not verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1. The first keyed https request of a process may open one connection, with nothing sent on it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
+					"descriptions": ["**Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a plain http host travels unencrypted. No key is sent over https while the VM does not verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, see Web.HTTP.KeyGuard.**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
 				},
 				"SetCertificate": {
 					"descriptions": ["**Pins the certificate an https server presents, a PEM file used as the trust anchor in place of the system store, e.g. for a proxy with a self-signed certificate. Leave it unset for ollama.com.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
@@ -6021,7 +6027,10 @@
 					"descriptions": ["**Whether requests and responses are logged to the console. This base implementation is always off.**\n\n```function : IsDebug() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"KeyRefusal": {
-					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The first call of a process opens one TLS connection to the OpenAI API, with nothing sent over it, to learn which it is, see Web.HTTP.KeyGuard.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
+				},
+				"MaySend": {
+					"descriptions": ["**Whether a request may carry an API key now, asked where one is about to be sent, so a key the caller passed in is held to the same rule as one GetApiKey handed out**\n\n```function : MaySend() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"NoReply": {
 					"descriptions": ["**Checks whether a request got an answer, recording the failure as the last error if not. A refused or dropped connection is a Nil response over HTTP and a response with status 0 and no content over HTTPS.**\n\n```function : NoReply(response:Web.HTTP.Response) ~ Bool```\n\n\n\nresponse: Web.HTTP.Response\n\nreturn: Bool"]
@@ -27902,7 +27911,7 @@
 			}
 		},
 		"Web.HTTP.HttpStream": {
-			"description": "One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a server writes a piece at a time such as newline-delimited JSON. The request goes out with any method (HEAD and DELETE with a body included), and its body comes from memory or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a connection of its own; redirects are not followed and nothing is retried. Server-sent events over HTTPS are read with HttpsClient->StreamPost instead.\n\nReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it) and a chunk-size line to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.",
+			"description": "One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a server writes a piece at a time such as newline-delimited JSON. The request goes out with any method (HEAD and DELETE with a body included), and its body comes from memory or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a connection of its own; redirects are not followed and nothing is retried. Server-sent events over HTTPS are read with HttpsClient->StreamPost instead.\n\nReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it), ReadBody the body to Limit->BODY_BYTES (SetBodyLimit) and a chunk-size line to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.",
 			"functions": {
 				"AddHeader": {
 					"descriptions": ["**Adds a request header. A name or value that could inject a header line is refused.**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
@@ -27936,6 +27945,9 @@
 				},
 				"SendFile": {
 					"descriptions": ["**As Send, with the body read from a file a block at a time, so a file of any size is sent without being held in memory**\n\n```method : public : SendFile(path:String, content_type:String) ~ Bool```\n\n\n\npath: String\n\ncontent_type: String\n\nreturn: Bool"]
+				},
+				"SetBodyLimit": {
+					"descriptions": ["**Sets the largest body ReadBody returns; a larger one is cut short, see GetError. The default is HttpStream->Limit->BODY_BYTES.**\n\n```method : public : SetBodyLimit(max_body:Int) ~ Nil```\n\n\n\nmax_body: Int\n\nreturn: Nil"]
 				},
 				"SetCertificate": {
 					"descriptions": ["**Pins the certificate an HTTPS server presents, a PEM file used as the trust anchor in place of the system store**\n\n```method : public : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
@@ -28065,10 +28077,10 @@
 			}
 		},
 		"Web.HTTP.KeyGuard": {
-			"description": "The rule every AI client library applies before it hands out an API key: the key must not go to a server whose certificate was never checked. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the answer for the process, so the variable as it is now is not the policy: it may have been set when the first connection was made and cleared since. Only a connection tells, so the first check of a process opens one to the server the key is for, sends nothing over it, and asks the socket whether it verifies (SetVerifyPeer); the answer holds for the process. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key that way is intended (testing against a local server, never a real key).",
+			"description": "The rule every AI client library applies before it hands out or sends an API key: the key must not go out while the VM does not check TLS certificates. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once and keeps the answer for the process, so the variable as it is now is not the policy: it may have been set when the VM read it and cleared since. The guard asks the VM, and refuses on either. It does not look at the server's URL, so no spelling of one gets past it. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key that way is intended (testing against a local server, never a real key).",
 			"functions": {
 				"Refusal": {
-					"descriptions": ["**Why an API key must not be sent to a server, or Nil when it may be. The first call of a process for an https server opens one TLS connection to it, with nothing sent over it, to learn whether the VM checks certificates; when that connection cannot be made the key is refused.**\n\n```function : Refusal(base_url:String, pem:String) ~ String```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: String"]
+					"descriptions": ["**Why an API key must not be sent, or Nil when it may be. No connection is made to a server.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -36287,7 +36299,9 @@
 			"description": "The size limits of a body, in bytes. LINE_BYTES is the longest line ReadLine returns, not counting its line ending; SetLimits changes it. FRAMING_BYTES is the longest chunk-size line, the chunk extension included.",
 			"items": [
 				{ "name": "LINE_BYTES", "value": "16777216", "description": "" },
-				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" }
+				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" },
+				{ "name": "BODY_BYTES", "value": "268435456", "description": "" },
+				{ "name": "TRAILER_LINES", "value": "100", "description": "" }
 			]
 		},
 		"Web.HTTP.HttpsClient#Task": {
@@ -36325,6 +36339,17 @@
 				{ "name": "CONNECT_TIMEOUT", "value": "1", "description": "" },
 				{ "name": "READ_TIMEOUT", "value": "2", "description": "" },
 				{ "name": "DEADLINE_EXCEEDED", "value": "3", "description": "" }
+			]
+		},
+		"Web.HTTP.ResponseHead": {
+			"name": "ResponseHead",
+			"bundle": "Web.HTTP",
+			"class": "",
+			"kind": "consts",
+			"description": "How large a response head the streaming readers accept, so a server that never ends it cannot grow the header map without bound",
+			"items": [
+				{ "name": "MAX_BYTES", "value": "1048576", "description": "" },
+				{ "name": "MAX_LINES", "value": "1024", "description": "" }
 			]
 		},
 		"Web.HTTP.SSEStream#Limit": {

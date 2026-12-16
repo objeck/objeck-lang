@@ -12,8 +12,8 @@ class Worker from Thread {
 		Parent("before");
 	}
 
-	method : public : Rename() ~ Nil {
-		Parent("after");
+	method : public : Rename(name : String) ~ Nil {
+		Parent(name);
 	}
 
 	method : public : Run(param : System.Base) ~ Nil {
@@ -62,10 +62,10 @@ class ParentCallReceiverTest {
 		"-- library parent"->PrintLine();
 		worker := Worker->New();
 		Check("the constructor named the thread", worker->GetName()->Equals("before"));
-		worker->Rename();
+		worker->Rename("after");
 		Check("Parent(...) from a method ran the library constructor on the instance", worker->GetName()->Equals("after"));
-		worker->Rename();
-		Check("and can run again", worker->GetName()->Equals("after"));
+		worker->Rename("again");
+		Check("and can run again", worker->GetName()->Equals("again"));
 
 		"-- program parent"->PrintLine();
 		kid := Kid->New();

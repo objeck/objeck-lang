@@ -191,6 +191,9 @@ class Mock {
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"cut-line\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"pull");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
+			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}");
+		}
 		else if(path->Equals("/api/pull")) {
 			lines := Vector->New()<String>;
 			lines->AddBack("{\"status\":\"pulling manifest\"}");
@@ -276,6 +279,9 @@ class Mock {
 		}
 		else if(text->Find("\"model\":\"cut-line\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"mess");
+		}
+		else if(text->Find("\"model\":\"done-cut\"") > -1) {
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
 		}
 		else if(text->Find("\"model\":\"long-line\"") > -1) {
 			# one line over the 16 MiB HttpStream takes, filled by copying: a loop over its
@@ -892,6 +898,8 @@ class OllamaHttpTest {
 		StreamFails("cut", "ended before the reply was done");
 		StreamFails("garbage", "not JSON");
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
+		StreamFails("done-cut", "ended before the reply was done: the connection ended");
+		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));
 		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
 		# mock's connection for 30 s after the client has closed its own
 		EndPoint->SetHost(Secure());

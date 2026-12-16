@@ -1,4 +1,4 @@
-# EXTRA_LIBS: anthropic,openai,gemini,agent,net,net_server,json,cipher,misc
+# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_hub,net,net_server,json,cipher,misc
 #~
 Every AI client library (Anthropic, OpenAI, Gemini and the agent backends) refuses to hand its API
 key to a server over a TLS connection the VM does not verify. Certificate checking was turned off, by
@@ -259,6 +259,36 @@ class AiKeyTlsPolicyOff {
 		Finish();
 	}
 
+	# a key the caller passes to a request, which GetApiKey never saw, is held to the same rule
+	function : PassedKeys() ~ Nil {
+		"-- keys passed to the request"->PrintLine();
+		response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send("sk-dummy-passed");
+		Check("OpenAI refuses to send it", response = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
+		socket := API.OpenAI.Responses.ResponsesSocket->Open("sk-dummy-passed");
+		Check("OpenAI's WebSocket refuses", socket = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
+		reply := API.Anthropic.Chat->New("m", "sk-dummy-passed")->Send("hi");
+		Check("Anthropic refuses to send it", reply = Nil & Has(API.Anthropic.EndPoint->GetLastError(), "refusing to use an API key"));
+		file := API.Google.Gemini.FileManager->Upload("a.txt", "a"->ToByteArray(), "text/plain", "sk-dummy-passed");
+		Check("Gemini refuses to upload with it", file = Nil & Has(API.Google.Gemini.EndPoint->GetLastError(), "refusing to use an API key"));
+
+		# the model hub's token follows the same rule; the request still goes, without it
+		Runtime->SetEnvironmentVariable("HF_ENDPOINT", "https://localhost:{$@secure_port}");
+		Runtime->SetEnvironmentVariable("HF_TOKEN", "hf-dummy-token");
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "ai-key-tls-off-{$Runtime->GetProcessId()}-none");
+		cache := "ai-key-tls-off-{$Runtime->GetProcessId()}-hub";
+		before := Mock->Count();
+		System.AI.Hub.HubClient->New(cache)->Download("org/repo", "model.bin");
+		Check("the model hub is asked", Mock->Count() > before);
+		Directory->Delete(cache);
+
+		# no spelling of the base URL gets a key past the rule
+		API.OpenAI.EndPoint->SetBaseUrl("wss://localhost:{$@secure_port}/v1");
+		Check("a wss base URL hands out no key", OpenAI() = Nil);
+		API.OpenAI.EndPoint->SetBaseUrl("HTTPS://localhost:{$@secure_port}/v1");
+		Check("an upper-case scheme hands out none", OpenAI() = Nil);
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@secure_port}/v1");
+	}
+
 	# one TLS connection, to make the VM read the policy: whatever the variable says now is what it keeps
 	function : FirstConnection() ~ Bool {
 		socket := TCPSecureSocket->New("localhost", @secure_port, @cert, 10000, 10000, 20000);
@@ -279,6 +309,8 @@ class AiKeyTlsPolicyOff {
 		Check("an agent backend refuses its key", <>AgentSends() & Has(AgentRefusal(), "refusing to use an API key"));
 		Check("and says certificate checking is off", Has(AgentRefusal(), "certificate checking off"));
 		Check("no request ever carried a key", Mock->Keyed() = 0);
+		PassedKeys();
+		Check("no request with a key of the caller's own carried it", Mock->Keyed() = 0);
 
 		# the documented opt-in still works
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
