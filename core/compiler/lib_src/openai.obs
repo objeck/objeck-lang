@@ -3055,7 +3055,14 @@ if(stream <> Nil) {
 				};
 
 				if(data = Nil) {
-					Fail("The stream ended before the response was complete");
+					message := "The stream ended before the response was complete";
+					if(@events <> Nil) {
+						reason := @events->GetError();
+						if(reason <> Nil) {
+							message += ": " + reason;
+						};
+					};
+					Fail(message);
 					return Nil;
 				};
 
@@ -4706,7 +4713,12 @@ if(completion <> Nil) {
 		method : ReadChunk() ~ Bool {
 			if(<>@events->HasNext()) {
 				if(@finish_reason = Nil) {
-					Fail("The stream ended before the response was complete");
+					message := "The stream ended before the response was complete";
+					reason := @events->GetError();
+					if(reason <> Nil) {
+						message += ": " + reason;
+					};
+					Fail(message);
 				}
 				else {
 					Finish();

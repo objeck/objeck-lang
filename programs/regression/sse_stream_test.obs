@@ -10,8 +10,10 @@ Also covered: an event the stream ended before its blank line is not dispatched 
 WHATWG rule); CR, LF and CRLF all end a line, even with the CR and LF in different
 chunks; the body ends at the zero chunk, a declared Content-Length or the close, whichever
 the headers say, and an open connection is never waited on after that; the size limits on
-a line, an event and the chunk framing; malformed or cut-off chunk framing; and a
-Content-Encoding or Transfer-Encoding that cannot be decoded.
+a line, an event and the chunk framing; malformed or cut-off chunk framing; a
+Content-Encoding or Transfer-Encoding that cannot be decoded; the "retry" field; and a
+server that goes quiet, which the read timeout ends with an error rather than as a
+finished stream.
 ~#
 use Web.HTTP, System.IO.Filesystem, System.IO.Net;
 
@@ -71,6 +73,7 @@ class SseStreamTest {
 
 		# only a socket answers "" for both a blank line and a closed connection
 		Check("socket closed with no DONE", FromSocket("data: one\n\n")->Equals("one"));
+		Check("a closed socket is not a timeout", @error = Nil);
 		Check("socket closed before any event", FromSocket("")->Equals(""));
 
 		LineEnds();
@@ -79,6 +82,8 @@ class SseStreamTest {
 		Framing();
 		BodyLength();
 		Codings();
+		Retry();
+		Timeouts();
 
 		if(@failed) {
 			"FAIL: sse_stream_test"->PrintLine();
@@ -276,6 +281,50 @@ class SseStreamTest {
 		Check("Content-Encoding empty", FromClosed("data: one\n\n", Nil, Nil, "")->Equals("one") & @error = Nil);
 	}
 
+	# the "retry" field is kept when it is all digits, and the last one stands
+	function : Retry() ~ Nil {
+		Check("no retry field", RetryOf("data: a\n\n") = -1);
+		Check("retry", RetryOf("retry: 3000\ndata: a\n\n") = 3000);
+		Check("retry with no event of its own", RetryOf("retry:250\n\n") = 250);
+		Check("retry before the stream is cut", RetryOf("retry: 40\n") = 40);
+		Check("the last retry stands", RetryOf("retry: 100\n\nretry: 200\ndata: x\n\n") = 200);
+		Check("retry zero and leading zeros", RetryOf("retry: 0\n\n") = 0 & RetryOf("retry: 007\n\n") = 7);
+		Check("a word is ignored", RetryOf("retry: 100\nretry: soon\n\n") = 100);
+		Check("a sign or a point is ignored", RetryOf("retry: -5\n\n") = -1 & RetryOf("retry: +5\n\n") = -1 & RetryOf("retry: 1.5\n\n") = -1);
+		Check("blanks are not digits", RetryOf("retry:  5\n\n") = -1 & RetryOf("retry: 5 \n\n") = -1);
+		Check("an empty value is ignored", RetryOf("retry: 9\nretry:\nretry\n\n") = 9);
+		Check("a value too large for an Int is ignored", RetryOf("retry: 7\nretry: 99999999999999999999\n\n") = 7);
+		Check("a large value that fits", RetryOf("retry: 9223372036854775799\n\n") = 9223372036854775799);
+		Check("a comment is not a field", RetryOf(": retry: 5\n\n") = -1);
+		Check("retry leaves the events alone", Read("retry: 5\ndata: one\nretry: 6\n\ndata: two\n\n", false)->Equals("one|two"));
+	}
+
+	# a server that goes quiet with the connection open, however the body is framed
+	function : Timeouts() ~ Nil {
+		Check("quiet, no length: the events read so far", FromOpen("data: one\n\n", Nil, Nil, Nil, 0)->Equals("one"));
+		Check("quiet, no length: a timeout", @error <> Nil & @error->Has("timed out"));
+		Check("quiet between chunks", FromOpen("b\r\ndata: one\n\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
+		Check("quiet between chunks: a timeout", @error <> Nil & @error->Has("timed out"));
+		Check("quiet short of the length", FromOpen("data: one\n\n", Nil, "50", Nil, 0)->Equals("one"));
+		Check("quiet short of the length: a timeout", @error <> Nil & @error->Has("timed out"));
+	}
+
+	# the reconnection time a body leaves behind
+	function : RetryOf(body : String) ~ Int {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200);
+		Drain(stream);
+		reader->Close();
+		File->Delete(path);
+
+		return stream->GetRetry();
+	}
+
 	# the events a client reads when the server sends `body` and hangs up
 	function : FromSocket(body : String) ~ String {
 		server := TCPSocketServer->New("127.0.0.1", 0);
@@ -290,7 +339,9 @@ class SseStreamTest {
 		# not Close(), which can drop what was written (#669)
 		peer->CloseGracefully();
 
-		events := Drain(SSEStream->New(client, client, 200));
+		stream := SSEStream->New(client, client, 200);
+		events := Drain(stream);
+		@error := stream->GetError();
 		client->Close();
 		server->Close();
 

@@ -27902,7 +27902,7 @@
 			}
 		},
 		"Web.HTTP.HttpStream": {
-			"description": "One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a server writes a piece at a time such as newline-delimited JSON. The request goes out with any method (HEAD and DELETE with a body included), and its body comes from memory or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a connection of its own; redirects are not followed and nothing is retried. Server-sent events over HTTPS are read with HttpsClient->StreamPost instead.",
+			"description": "One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a server writes a piece at a time such as newline-delimited JSON. The request goes out with any method (HEAD and DELETE with a body included), and its body comes from memory or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a connection of its own; redirects are not followed and nothing is retried. Server-sent events over HTTPS are read with HttpsClient->StreamPost instead.\n\nReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it) and a chunk-size line to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.",
 			"functions": {
 				"AddHeader": {
 					"descriptions": ["**Adds a request header. A name or value that could inject a header line is refused.**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
@@ -27911,7 +27911,7 @@
 					"descriptions": ["**Closes the connection. A body not yet read is dropped.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetError": {
-					"descriptions": ["**Gets why the exchange failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets why the exchange failed: no answer, a body cut short, a time limit reached, or a line past its size limit**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetHeader": {
 					"descriptions": ["**Gets a response header**\n\n```method : public : GetHeader(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
@@ -27920,7 +27920,7 @@
 					"descriptions": ["**Gets the status code of the answer**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"IsTruncated": {
-					"descriptions": ["**True when the connection ended, or a time limit was reached, before the response framing said the body was complete**\n\n```method : public : IsTruncated() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**True when the connection ended, or a time or size limit was reached, before the response framing said the body was complete**\n\n```method : public : IsTruncated() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; nothing is sent until Send or SendFile**\n\n```New(verb:String, url:Web.HTTP.Url)```\n\n\n\nverb: String\n\nurl: Web.HTTP.Url"]
@@ -27942,6 +27942,9 @@
 				},
 				"SetConnectTimeout": {
 					"descriptions": ["**Sets the longest the TCP connect may take**\n\n```method : public : SetConnectTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
+				},
+				"SetLimits": {
+					"descriptions": ["**Sets the longest line ReadLine returns; a body with a longer one is cut short, see GetError. The default is HttpStream->Limit->LINE_BYTES.**\n\n```method : public : SetLimits(max_line:Int) ~ Nil```\n\n\n\nmax_line: Int\n\nreturn: Nil"]
 				},
 				"SetReadTimeout": {
 					"descriptions": ["**Sets the longest a read waits for the server to send; it starts again with every byte received. The default is HttpClient->Timeout->DEFAULT_READ_MS, 30 seconds.**\n\n```method : public : SetReadTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
@@ -28178,7 +28181,10 @@
 					"descriptions": ["**Closes the underlying connection**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetError": {
-					"descriptions": ["**Gets why the stream ended early: a size limit passed, malformed or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets why the stream ended early: a size limit passed, a read that timed out, malformed or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRetry": {
+					"descriptions": ["**Gets the reconnection time the server asked for with a \"retry\" field, the last one read so far. A value that is not all digits is ignored, as the SSE specification has it, and so is one too large for an Int. The stream does not reconnect by itself.**\n\n```method : public : GetRetry() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetStatusCode": {
 					"descriptions": ["**Gets the HTTP status code**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int"]
@@ -36271,6 +36277,17 @@
 			"description": "Defaults of the time limits",
 			"items": [
 				{ "name": "DEFAULT_READ_MS", "value": "30000", "description": "The read timeout a plain HTTP connection starts with, in milliseconds: how long a read waits for the peer before it fails. It starts again with every byte received. SetReadTimeout changes it, and SetDeadline bounds the request as a whole." }
+			]
+		},
+		"Web.HTTP.HttpStream#Limit": {
+			"name": "Limit",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.HttpStream",
+			"kind": "consts",
+			"description": "The size limits of a body, in bytes. LINE_BYTES is the longest line ReadLine returns, not counting its line ending; SetLimits changes it. FRAMING_BYTES is the longest chunk-size line, the chunk extension included.",
+			"items": [
+				{ "name": "LINE_BYTES", "value": "16777216", "description": "" },
+				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" }
 			]
 		},
 		"Web.HTTP.HttpsClient#Task": {

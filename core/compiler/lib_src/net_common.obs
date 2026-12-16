@@ -2315,6 +2315,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@line_buf : Byte[];
 		@one : Byte[];
 		@error : String;
+		@retry : Int;               # the last valid "retry" field, -1 before one
 
 		#~
 		@hidden
@@ -2375,6 +2376,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_line := 1048576;
 			@max_event := 16777216;
 			@one := Byte->New[1];
+			@retry := -1;
 		}
 
 		#~
@@ -2392,12 +2394,23 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		#~
-		Gets why the stream ended early: a size limit passed, malformed or cut-off framing, a
-		body shorter than its Content-Length, or an encoding that cannot be read
+		Gets why the stream ended early: a size limit passed, a read that timed out, malformed
+		or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot
+		be read
 		@return the reason, or Nil when the stream ended normally or is still open
 		~#
 		method : public : GetError() ~ String {
 			return @error;
+		}
+
+		#~
+		Gets the reconnection time the server asked for with a "retry" field, the last one
+		read so far. A value that is not all digits is ignored, as the SSE specification has
+		it, and so is one too large for an Int. The stream does not reconnect by itself.
+		@return milliseconds, or -1 when no valid "retry" field has been read
+		~#
+		method : public : GetRetry() ~ Int {
+			return @retry;
 		}
 
 		#~
@@ -2508,6 +2521,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					}
 					else if(field->Equals("id")) {
 						id := value;
+					}
+					else if(field->Equals("retry")) {
+						SetRetry(value);
 					};
 				};
 
@@ -2517,6 +2533,25 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			# The stream ended: what was gathered never reached its blank line, so it is
 			# not an event
 			return Nil;
+		}
+
+		# the value of a "retry" field: ASCII digits only, anything else is ignored
+		method : SetRetry(value : String) ~ Nil {
+			if(value->IsEmpty()) {
+				return;
+			};
+
+			number := 0;
+			each(i : value->Size()) {
+				c := value->Get(i);
+				# the second test keeps the next digit from wrapping a 64-bit Int
+				if(c < '0' | c > '9' | number >= 922337203685477580) {
+					return;
+				};
+				number := number * 10 + (c->As(Int) - '0'->As(Int));
+			};
+
+			@retry := number;
 		}
 
 		# The next line of the body without its ending, or Nil once the body is over. CR, LF
@@ -2765,10 +2800,27 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		method : ReadRawByte() ~ Int {
 			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
+				# a body that runs to the close would otherwise end here as if it were whole
+				if(TimedOut()) {
+					Fail("the stream timed out waiting for the server");
+				};
 				return -1;
 			};
 
 			return @one[0]->As(Int) and 0xff;
+		}
+
+		# whether the read that just returned nothing did so because a time limit was reached
+		method : TimedOut() ~ Bool {
+			error : String := Nil;
+			if(@socket->TypeOf(TCPSecureSocket)) {
+				error := TCPSecureSocket->GetLastError();
+			}
+			else if(@socket->TypeOf(TCPSocket)) {
+				error := TCPSocket->GetLastError();
+			};
+
+			return error <> Nil & error->ToLower()->Has("timed out");
 		}
 
 		# ends the body at once; the first reason given is kept

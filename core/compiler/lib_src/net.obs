@@ -1639,6 +1639,9 @@ if(response <> Nil & response->GetCode() = 200) {
 	connection of its own; redirects are not followed and nothing is retried. Server-sent
 	events over HTTPS are read with HttpsClient->StreamPost instead.
 
+	ReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it) and a chunk-size line
+	to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.
+
 ```
 stream := Web.HTTP.HttpStream->New("POST", Web.HTTP.Url->New("http://localhost:11434/api/generate"));
 body := "{\"model\":\"llama3\",\"prompt\":\"hi\"}"->ToByteArray();
@@ -1653,6 +1656,16 @@ stream->Close();
 ```
 	~#
 	class HttpStream {
+		#~
+		The size limits of a body, in bytes. LINE_BYTES is the longest line ReadLine returns,
+		not counting its line ending; SetLimits changes it. FRAMING_BYTES is the longest
+		chunk-size line, the chunk extension included.
+		~#
+		consts Limit {
+			LINE_BYTES := 16777216,
+			FRAMING_BYTES := 4096
+		}
+
 		@verb : String;
 		@url : Web.HTTP.Url;
 		@request_headers : Hash<String, String>;
@@ -1675,6 +1688,7 @@ stream->Close();
 		@tail : Int;
 		@scan : Int;
 		@block : Byte[];
+		@max_line : Int;
 
 		#~
 		Constructor; nothing is sent until Send or SendFile
@@ -1689,6 +1703,18 @@ stream->Close();
 			@response_headers := Hash->New()<String, String>;
 			@limits := RequestLimits->New(HttpClient->Timeout->DEFAULT_READ_MS->As(Int));
 			@done := true;
+			@max_line := HttpStream->Limit->LINE_BYTES->As(Int);
+		}
+
+		#~
+		Sets the longest line ReadLine returns; a body with a longer one is cut short, see
+		GetError. The default is HttpStream->Limit->LINE_BYTES.
+		@param max_line most bytes of one line, without its line ending; a value below 1 keeps the current one
+		~#
+		method : public : SetLimits(max_line : Int) ~ Nil {
+			if(max_line > 0) {
+				@max_line := max_line;
+			};
 		}
 
 		#~
@@ -1809,7 +1835,8 @@ stream->Close();
 		}
 
 		#~
-		Gets why the exchange failed
+		Gets why the exchange failed: no answer, a body cut short, a time limit reached, or
+		a line past its size limit
 		@return reason, or Nil when nothing failed
 		~#
 		method : public : GetError() ~ String {
@@ -1817,8 +1844,8 @@ stream->Close();
 		}
 
 		#~
-		True when the connection ended, or a time limit was reached, before the response
-		framing said the body was complete
+		True when the connection ended, or a time or size limit was reached, before the
+		response framing said the body was complete
 		@return true if the body is cut short
 		~#
 		method : public : IsTruncated() ~ Bool {
@@ -1827,7 +1854,8 @@ stream->Close();
 
 		#~
 		Reads the next line of the body, waiting for it to arrive
-		@return the line decoded from UTF-8, without its line ending; Nil at the end of the body
+		@return the line decoded from UTF-8, without its line ending; Nil at the end of the body,
+		or when the line is longer than the limit, which GetError tells apart
 		~#
 		method : public : ReadLine() ~ String {
 			found := -1;
@@ -1841,6 +1869,11 @@ stream->Close();
 				};
 
 				if(found < 0) {
+					# one byte over the limit may be the CR of a CR LF still on its way
+					if(@tail - @head - 1 > @max_line) {
+						LineTooLong();
+						return Nil;
+					};
 					more := Fill();
 				};
 			};
@@ -1857,6 +1890,10 @@ stream->Close();
 			size := end - @head;
 			if(size > 0 & @pending[end - 1] = 13) {
 				size -= 1;
+			};
+			if(size > @max_line) {
+				LineTooLong();
+				return Nil;
 			};
 
 			line := "";
@@ -2089,7 +2126,12 @@ stream->Close();
 			};
 
 			if(@chunked & @remaining = 0) {
-				size := WebCommon->ChunkSize(@input->ReadLine());
+				size_line := ReadChunkLine();
+				if(size_line = Nil) {
+					return false;
+				};
+
+				size := WebCommon->ChunkSize(size_line);
 				if(size < 0) {
 					Truncated();
 					return false;
@@ -2136,6 +2178,48 @@ stream->Close();
 			};
 
 			return true;
+		}
+
+		# A chunk-size line without its line break, or what there is of it when the connection
+		# ends first; Nil, with the error set, when it passes FRAMING_BYTES. The socket's
+		# ReadLine() cannot be used: it hands over a longer line in pieces of its buffer's
+		# size, and the rest of the line was then read as the body.
+		method : ReadChunkLine() ~ String {
+			line := "";
+			count := 0;
+			one := Byte->New[1];
+			while(@input->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+				if(count >= HttpStream->Limit->FRAMING_BYTES->As(Int)) {
+					limit := HttpStream->Limit->FRAMING_BYTES->As(Int);
+					CutShort("a chunk-size line is longer than the limit of {$limit} bytes");
+					return Nil;
+				};
+
+				value := one[0]->As(Int) and 0xff;
+				line->Append(value->As(Char));
+				count += 1;
+			};
+
+			if(count > 0 & line->Get(count - 1)->As(Int) = 13) {
+				line := line->SubString(0, count - 1);
+			};
+
+			return line;
+		}
+
+		method : LineTooLong() ~ Nil {
+			CutShort("a line of the body is longer than the limit of {$@max_line} bytes");
+		}
+
+		# ends the body at a size limit and drops what was read of it; the first reason
+		# given is kept
+		method : CutShort(reason : String) ~ Nil {
+			@error := @error ?? reason;
+			@truncated := true;
+			@done := true;
+			@head := 0;
+			@tail := 0;
+			@scan := 0;
 		}
 
 		method : Append(count : Int) ~ Nil {

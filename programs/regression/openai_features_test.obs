@@ -333,6 +333,23 @@ class OpenAIFeaturesTest {
 		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\n";
 	}
 
+	# an event over SSEStream's line limit, 1 MiB
+	function : LongData() ~ String {
+		text := "x";
+		while(text->Size() < 1100000) {
+			text := text + text;
+		};
+		return "data: " + text + "\n\n";
+	}
+
+	function : StreamLongReply() ~ String {
+		return StreamCutReply() + LongData();
+	}
+
+	function : ChatLongReply() ~ String {
+		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n" + LongData();
+	}
+
 	function : StreamErrorReply() ~ String {
 		return "event: error\ndata: {\"type\":\"error\",\"code\":\"x\",\"message\":\"Bad stream\",\"param\":null}\n\n";
 	}
@@ -512,6 +529,9 @@ class OpenAIFeaturesTest {
 				if(body->Find("m-s-cut") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamCutReply());
 				};
+				if(body->Find("m-s-long") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamLongReply());
+				};
 				if(body->Find("m-s-error") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamErrorReply());
 				};
@@ -543,6 +563,9 @@ class OpenAIFeaturesTest {
 
 		if(path->Equals("/v1/chat/completions")) {
 			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-c-long") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatLongReply());
+				};
 				return MockReply->New(200, "text/event-stream", ChatStreamReply());
 			};
 			return MockReply->New(200, ChatReply());
@@ -897,6 +920,12 @@ class OpenAIFeaturesTest {
 		stream := ResponseRequest->New("m-s-cut", "x")->Stream("test-key");
 		Check("a cut stream has no response", stream <> Nil & stream->GetResponse() = Nil);
 		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
+		Check("with no reason added", Same(EndPoint->GetLastError(), "The stream ended before the response was complete"));
+
+		stream := ResponseRequest->New("m-s-long", "x")->Stream("test-key");
+		Check("a stream the reader cuts off has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		Check("says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
+		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
 
 		stream := ResponseRequest->New("m-s-error", "x")->Stream("test-key");
 		Check("an error event fails the stream", stream <> Nil & stream->GetResponse() = Nil & Same(EndPoint->GetLastError(), "Bad stream"));
@@ -986,6 +1015,21 @@ class OpenAIFeaturesTest {
 				Check("the second call", Same(second->GetId(), "call_b") & Same(second->GetArguments(), "{}"));
 			};
 		};
+	}
+
+	function : TestChatCutOff() ~ Nil {
+		"-- a chat stream the reader cuts off --"->PrintLine();
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		EndPoint->SetLastError(Nil);
+		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("it opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		Check("there is no completion", stream->GetCompletion() = Nil & stream->IsFailed());
+		Check("the error says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
+		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
 	}
 
 	function : TestMedia() ~ Nil {
@@ -1244,6 +1288,7 @@ class OpenAIFeaturesTest {
 		TestStream();
 		TestStored();
 		TestChat();
+		TestChatCutOff();
 		TestMedia();
 		TestStoresAndModels();
 		TestSockets();

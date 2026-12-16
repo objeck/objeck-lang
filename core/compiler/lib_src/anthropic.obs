@@ -841,6 +841,12 @@ reply := stream->GetReply();
 			if(<>@settled) {
 				@settled := true;
 				@reply := @chat->FinishStream(@assembler);
+
+				# why a reply without its message_stop ended, when the reader knows
+				reason := @events->GetError();
+				if(reason <> Nil & <>@assembler->IsDone() & <>@assembler->IsFailed()) {
+					EndPoint->SetLastError("the stream ended before message_stop: {$reason}");
+				};
 			};
 		}
 

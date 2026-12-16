@@ -4957,7 +4957,12 @@ stream->Close();
 			# a stream that ends before the model says why it stopped was cut off
 			if(<>@failed & @finish_reason = Nil) {
 				@failed := true;
-				EndPoint->SetLastError("The stream ended before the reply was complete");
+				message := "The stream ended before the reply was complete";
+				reason := @events->GetError();
+				if(reason <> Nil) {
+					message += ": " + reason;
+				};
+				EndPoint->SetLastError(message);
 			};
 
 			if(@failed) {
@@ -8171,7 +8176,12 @@ stream->Close();
 
 			if(@completed = Nil) {
 				@failed := true;
-				EndPoint->SetLastError("The stream ended before the interaction was complete");
+				message := "The stream ended before the interaction was complete";
+				reason := @events->GetError();
+				if(reason <> Nil) {
+					message += ": " + reason;
+				};
+				EndPoint->SetLastError(message);
 				return;
 			};
 
