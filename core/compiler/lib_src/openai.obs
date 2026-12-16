@@ -8994,6 +8994,12 @@ seconds := EndPoint->GetRetryAfter();
 		@return API key
 		~#
 		function : GetApiKey() ~ String {
+			key := LookUpKey();
+			if(key = Nil) {
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check, and the check may open a connection
 			message := KeyRefusal();
 			if(message <> Nil) {
 				SetLastError(message);
@@ -9001,6 +9007,11 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
+			return key;
+		}
+
+		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
+		function : private : LookUpKey() ~ String {
 			if(@api_key = Nil) {
 				filename := "openai_api_key.dat";
 				token := System.IO.Filesystem.FileReader->ReadFile(filename);

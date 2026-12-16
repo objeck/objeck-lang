@@ -99,6 +99,12 @@ bundle API.Anthropic {
 		@return API key, or Nil with the last error set
 		~#
 		function : GetApiKey() ~ String {
+			key := LookUpKey();
+			if(key = Nil) {
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check, and the check may open a connection
 			message := KeyRefusal();
 			if(message <> Nil) {
 				SetLastError(message);
@@ -106,6 +112,11 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
+			return key;
+		}
+
+		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
+		function : private : LookUpKey() ~ String {
 			if(@api_key <> Nil) {
 				return @api_key;
 			};

@@ -106,6 +106,8 @@ bundle API.Google.Gemini {
 	~#
 	class EndPoint {
 		@last_message : static : String;
+		# true when the last GetApiKey held a key back because of the TLS policy
+		@blocked : static : Bool;
 		@api_key : static : String;
 		@base_url : static : String;
 		@pem : static : String;
@@ -226,7 +228,7 @@ EndPoint->SetCertificate("gateway.pem");
 		function : private : Exchange(verb : String, path : String, data : Byte[], content_type : String, key : String) ~ Web.HTTP.Response {
 			if(key = Nil | key->IsEmpty()) {
 				# GetApiKey() has already said why it refused
-				if(<>InsecureTlsBlocksKey()) {
+				if(<>@blocked) {
 					SetLastError("No API key");
 				};
 				return Nil;
@@ -373,7 +375,7 @@ EndPoint->SetCertificate("gateway.pem");
 		~#
 		function : OpenEvents(path : String, request : JsonElement, key : String) ~ SSEStream {
 			if(key = Nil | key->IsEmpty()) {
-				if(<>InsecureTlsBlocksKey()) {
+				if(<>@blocked) {
 					SetLastError("No API key");
 				};
 				return Nil;
@@ -555,13 +557,27 @@ EndPoint->SetCertificate("gateway.pem");
 		@return API key, or Nil
 		~#
 		function : GetApiKey() ~ String {
+			key := LookUpKey();
+			if(key = Nil) {
+				@blocked := false;
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check, and the check may open a connection
 			message := KeyRefusal();
 			if(message <> Nil) {
+				@blocked := true;
 				SetLastError(message);
 				">>> {$message}"->ErrorLine();
 				return Nil;
 			};
 
+			@blocked := false;
+			return key;
+		}
+
+		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
+		function : private : LookUpKey() ~ String {
 			if(@api_key = Nil) {
 				filename := "gemini_api_key.dat";
 				token := System.IO.Filesystem.FileReader->ReadFile(filename);

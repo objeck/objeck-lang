@@ -188,6 +188,45 @@ class AiKeyTlsPolicyOff {
 		return backend->GetLastError();
 	}
 
+	# the text is not one of the TLS refusals
+	function : NotRefusal(text : String) ~ Bool {
+		return text = Nil | (text->Find("refusing") < 0 & text->Find("could not confirm") < 0);
+	}
+
+	# A missing key is reported as missing, and nothing opens a connection to learn the TLS policy: the base
+	# URL points at a closed port, where the check would answer "could not confirm" if it ran. This runs first,
+	# before the process has made any TLS connection.
+	function : NoKeyNoProbe() ~ Nil {
+		"-- no key: nothing to hand out, nothing to check"->PrintLine();
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		Runtime->SetEnvironmentVariable("ANTHROPIC_API_KEY", "");
+		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "");
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "");
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "");
+		closed := "https://localhost:1/v1";
+
+		API.Anthropic.EndPoint->SetBaseUrl(closed);
+		API.Anthropic.EndPoint->SetApiKey(Nil);
+		Check("Anthropic reports a missing key", API.Anthropic.EndPoint->GetApiKey() = Nil & Has(API.Anthropic.EndPoint->GetLastError(), "no API key"));
+
+		API.OpenAI.EndPoint->SetBaseUrl(closed);
+		API.OpenAI.EndPoint->SetApiKey(Nil);
+		Check("OpenAI reports no key, not a TLS refusal", API.OpenAI.EndPoint->GetApiKey() = Nil & NotRefusal(API.OpenAI.EndPoint->GetLastError()));
+
+		API.Google.Gemini.EndPoint->SetBaseUrl(closed);
+		API.Google.Gemini.EndPoint->SetApiKey(Nil);
+		Check("Gemini reports no key, not a TLS refusal", API.Google.Gemini.EndPoint->GetApiKey() = Nil & NotRefusal(API.Google.Gemini.EndPoint->GetLastError()));
+
+		conversation := AgentConversation->New();
+		conversation->AddUser("hi");
+		anthropic := AnthropicBackend->New("m", Nil)->SetBaseUrl(closed);
+		Check("an Anthropic agent backend reports a missing key", anthropic->Chat(conversation, Nil) = Nil & Has(anthropic->GetLastError(), "no API key"));
+		openai := OpenAIBackend->New("m", Nil)->SetBaseUrl(closed);
+		Check("an OpenAI agent backend does", openai->Chat(conversation, Nil) = Nil & Has(openai->GetLastError(), "no API key"));
+		gemini := GeminiBackend->New("m", Nil)->SetBaseUrl(closed);
+		Check("a Gemini agent backend does", gemini->Chat(conversation, Nil) = Nil & Has(gemini->GetLastError(), "no API key"));
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@cert := "ai-key-tls-off-{$Runtime->GetProcessId()}-cert.pem";
@@ -203,6 +242,8 @@ class AiKeyTlsPolicyOff {
 			"  [FAIL] the mock never listened"->PrintLine();
 			Runtime->Exit(1);
 		};
+
+		NoKeyNoProbe();
 
 		url := "https://localhost:{$@secure_port}/v1";
 		API.Anthropic.EndPoint->SetBaseUrl(url);

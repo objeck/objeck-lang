@@ -1058,9 +1058,6 @@
 				"GetOfferedTools": {
 					"descriptions": ["**Gets the names of the tools offered the last time the model was asked**\n\n```method : public : GetOfferedTools() ~ String```\n\n\n\nreturn: String"]
 				},
-				"InsecureTlsBlocksKey": {
-					"descriptions": ["**Tests whether a key may go to a server: not when TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard**\n\n```function : InsecureTlsBlocksKey(base_url:String, pem:String) ~ Bool```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: Bool"]
-				},
 				"IsOk": {
 					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -1068,7 +1065,7 @@
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AgentReply&gt;)```\n\n\n\nscript: Vector&lt;AgentReply&gt;", "**Constructor**\n\n```New(json:JsonElement, error:String)```\n\n\n\njson: JsonElement\n\nerror: String"]
 				},
 				"Refusal": {
-					"descriptions": ["**Gets the message for a key that was not used because of unchecked TLS**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send: the check may open a connection to the server.**\n\n```function : Refusal(base_url:String, pem:String) ~ String```\n\n\n\nbase_url: String\n\npem: String\n\nreturn: String"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Sets the time the next call may take, which only matters together with SetDelayMs**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
