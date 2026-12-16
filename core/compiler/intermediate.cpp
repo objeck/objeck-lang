@@ -8117,7 +8117,9 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
       if(method_call->GetCallType() == PARENT_CALL ||
          (method->GetMethodType() != NEW_PUBLIC_METHOD &&
           method->GetMethodType() != NEW_PRIVATE_METHOD) ||
-         current_method == method) {
+         // a constructor naming its own overload ('Node->New(n - 1)' inside 'Node:New(n)') still
+         // builds a new object, so the receiver is not loaded like it is for a plain call
+         (current_method == method && !is_new_inst)) {
         if(entry) {
           switch(entry->GetType()->GetType()) {
           case frontend::BOOLEAN_TYPE:
