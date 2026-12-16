@@ -52,6 +52,16 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a reply whose next event is larger than the stream reader takes
+		if(key->Equals("long-key") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_l\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
+			events += AnthropicMock->LongData();
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
 		if(key->Equals("mid-fail") & body->Find("\"stream\"") > -1) {
 			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_m\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
@@ -101,6 +111,15 @@ class AnthropicMock from HttpsRequestHandler {
 		};
 		response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{$text}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}");
 		return false;
+	}
+
+	# an event over SSEStream's line limit, 1 MiB
+	function : LongData() ~ String {
+		text := "x";
+		while(text->Size() < 1100000) {
+			text := text + text;
+		};
+		return "data: " + text + "\n\n";
 	}
 }
 
@@ -349,6 +368,21 @@ class AnthropicHttpTest {
 		err := EndPoint->GetLastError();
 		Check("the error carries its type", err <> Nil & err->Find("overloaded_error") > -1);
 		Check("the user message is rolled back", chat->GetMessages()->Size() = 0);
+
+		"-- a stream the reader cuts off"->PrintLine();
+		chat := Chat->New("claude-sonnet-5-5", "long-key");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		Check("it opens too", stream <> Nil);
+		if(stream <> Nil) {
+			while(stream->HasNext()) {
+			};
+			Check("there is no reply", stream->GetReply() = Nil);
+			err := EndPoint->GetLastError();
+			Check("the error says the message was not finished", err <> Nil & err->Find("ended before message_stop") > -1);
+			Check("and why", err <> Nil & err->Find("longer than the limit") > -1);
+			Check("and the user message is rolled back too", chat->GetMessages()->Size() = 0);
+		};
 
 		"-- a stream closed early"->PrintLine();
 		chat := Chat->New("claude-sonnet-5-5", "test-key");

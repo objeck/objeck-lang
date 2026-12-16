@@ -332,6 +332,15 @@ class GeminiHttpTest {
 		return "data: {$json}\n\n";
 	}
 
+	# an event over SSEStream's line limit, 1 MiB
+	function : LongData() ~ String {
+		text := "x";
+		while(text->Size() < 1100000) {
+			text := text + text;
+		};
+		return "data: " + text + "\n\n";
+	}
+
 	function : Count() ~ Int {
 		return @paths->Size();
 	}
@@ -935,6 +944,14 @@ class GeminiHttpTest {
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		Check("a cut-off stream has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
 		Has("and says so", EndPoint->GetLastError(), "ended before");
+		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the reply was complete");
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + LongData());
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("a stream the reader cuts off has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("says it was not finished", EndPoint->GetLastError(), "ended before the reply was complete");
+		Has("and why", EndPoint->GetLastError(), "longer than the limit");
 
 		Reset();
 		Push(429, "{'error':{'message':'quota'}}");
@@ -1419,5 +1436,13 @@ class GeminiHttpTest {
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("[DONE]"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("a cut-off stream gives none", stream <> Nil & stream->GetInteraction() = Nil);
+		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the interaction was complete");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + LongData());
+		stream := Interaction->Stream(request, "test-key");
+		Check("a stream the reader cuts off gives none", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
+		Has("and why", EndPoint->GetLastError(), "longer than the limit");
 	}
 }

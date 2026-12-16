@@ -50,6 +50,8 @@ class Mock {
 	@first_piece_read : static : Bool;
 	# whether it had, when the mock was about to send the rest
 	@read_in_time : static : Bool;
+	# the connection of the reply being written is left for the client to close
+	@hold : static : Bool;
 
 	function : Reset() ~ Nil {
 		@requests := Vector->New()<Seen>;
@@ -105,6 +107,14 @@ class Mock {
 
 		@requests->AddBack(Seen->New(verb, path, headers, body));
 		Route(verb, path, body, output, headers->Find("authorization"));
+
+		# a reply too long for the client to take is not closed under it: it closes first
+		if(@hold) {
+			@hold := false;
+			one := Byte->New[1];
+			while(input->ReadBuffer(0, 1, one) = 1) {
+			};
+		};
 	}
 
 	function : Route(verb : String, path : String, body : Byte[], output : System.IO.OutputStream, auth : String) ~ Nil {
@@ -177,6 +187,9 @@ class Mock {
 			lines->AddBack("{\"status\":\"reading model metadata\"}");
 			lines->AddBack("{\"status\":\"success\"}");
 			Chunked(output, lines, 4096, true);
+		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"cut-line\"") > -1) {
+			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"pull");
 		}
 		else if(path->Equals("/api/pull")) {
 			lines := Vector->New()<String>;
@@ -261,6 +274,34 @@ class Mock {
 			Append(rest, "0\r\n\r\n");
 			Write(output, rest);
 		}
+		else if(text->Find("\"model\":\"cut-line\"") > -1) {
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"mess");
+		}
+		else if(text->Find("\"model\":\"long-line\"") > -1) {
+			# one line over the 16 MiB HttpStream takes, filled by copying: a loop over its
+			# bytes is slow when interpreted
+			long_line := Byte->New[16777216 + 64];
+			long_line[0] := 'x'->As(Byte);
+			filled := 1;
+			while(filled < long_line->Size()) {
+				count := long_line->Size() - filled;
+				if(count > filled) {
+					count := filled;
+				};
+				Runtime->Copy(long_line, filled, long_line, 0, count);
+				filled += count;
+			};
+
+			first := ByteBuffer->New();
+			Append(first, Head());
+			Chunk(first, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n"->ToByteArray());
+			# 0x1000040 is the long line's size
+			Append(first, "1000040\r\n");
+			Write(output, first);
+			output->WriteBuffer(0, long_line->Size(), long_line);
+			Put(output, "\r\n0\r\n\r\n");
+			@hold := true;
+		}
 		else {
 			lines := Vector->New()<String>;
 			complete := true;
@@ -292,6 +333,14 @@ class Mock {
 			};
 			Chunked(output, lines, 17, complete);
 		};
+	}
+
+	# one chunk that stops inside a line, and no last chunk
+	function : CutInsideLine(output : System.IO.OutputStream, text : String) ~ Nil {
+		reply := ByteBuffer->New();
+		Append(reply, Head());
+		Chunk(reply, text->ToByteArray());
+		Write(output, reply);
 	}
 
 	function : LongList() ~ String {
@@ -842,6 +891,18 @@ class OllamaHttpTest {
 		StreamFails("no-done", "ended before the reply was done");
 		StreamFails("cut", "ended before the reply was done");
 		StreamFails("garbage", "not JSON");
+		StreamFails("cut-line", "ended before the reply was done: the connection ended");
+		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
+		# mock's connection for 30 s after the client has closed its own
+		EndPoint->SetHost(Secure());
+		EndPoint->SetCertificate(@cert);
+		StreamFails("long-line", "ended before the reply was done: a line of the body is longer than the limit");
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
+
+		EndPoint->SetLastError(Nil);
+		Check("a pull cut inside a line", <>Model->Pull("cut-line"));
+		Check("says why", Has(EndPoint->GetLastError(), "the connection ended before the response did"));
 
 		chat := Chat->New("limited", false);
 		EndPoint->SetLastError(Nil);

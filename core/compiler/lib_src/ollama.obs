@@ -1785,7 +1785,13 @@ if(stream <> Nil) {
 		method : Apply(line : String) ~ Nil {
 			json := JsonParser->TextToElement(line);
 			if(json = Nil) {
-				EndPoint->SetLastError("the stream held a line that is not JSON");
+				message := "the stream held a line that is not JSON";
+				reason := @stream->GetError();
+				if(reason <> Nil) {
+					# the body was cut off inside this line
+					message := "the stream ended before the reply was done: " + reason;
+				};
+				EndPoint->SetLastError(message);
 				Fail();
 				return;
 			};
@@ -3587,6 +3593,11 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 
 			json := EndPoint->ParseResponse(line);
 			if(json = Nil) {
+				# a body cut off inside this line: why is more use than the parse failure
+				reason := @stream->GetError();
+				if(reason <> Nil) {
+					EndPoint->SetLastError(reason);
+				};
 				Close();
 				return false;
 			};
