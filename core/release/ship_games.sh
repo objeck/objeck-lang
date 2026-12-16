@@ -16,13 +16,17 @@ failed() {
   exit 1
 }
 
+[ -s "$source_dir/games.txt" ] || failed "games.txt is missing or empty"
+count=0
 mkdir -p "$games_dir"
 while IFS= read -r line || [ -n "$line" ]; do
   file=$(printf '%s' "$line" | tr -d '\r')
   case "$file" in ''|'#'*) continue ;; esac
   mkdir -p "$games_dir/$(dirname "$file")"
   cp "$source_dir/$file" "$games_dir/$file" || failed "could not copy the game file $file"
+  count=$((count + 1))
 done < "$source_dir/games.txt"
+[ "$count" -gt 0 ] || failed "games.txt names no files"
 
 deploy_abs=$(cd "$deploy" && pwd) || failed "no deploy tree at $deploy"
 for game in checkers draughts lifter_one; do

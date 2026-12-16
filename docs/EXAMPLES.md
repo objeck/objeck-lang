@@ -180,7 +180,7 @@ schema_def->AddProp("inches", ParameterType->New(ParameterType->Type->INTEGER));
 resp_schema := Pair->New("application/json", schema_def)<String, ParameterType>;
 
 # make query
-candidates := Model->GenerateContent("models/gemini-2.5-flash-preview-05-20", content, resp_schema, EndPoint->GetApiKey());
+candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, resp_schema, EndPoint->GetApiKey());
 if(candidates <> Nil & <>candidates->IsEmpty()) {
   candidates->First()->GetAllText()->Trim()->PrintLine();
 };

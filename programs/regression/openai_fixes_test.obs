@@ -247,7 +247,8 @@ class OpenAIFixesTest {
 		store := VectorStore->Create("docs", files, "test-key");
 		Check("a new vector store is read back", store <> Nil);
 		ids := Sent("file_ids");
-		Check("VectorStore->Create sends the file IDs", ids <> Nil & ids->Size() = 1);
+		Check("VectorStore->Create sends the file IDs", ids <> Nil & ids->Size() = 1 & ids->Get(0)->GetType() = JsonElement->JsonType->STRING &
+			ids->Get(0)->GetString()->Equals("file-77"));
 
 		@deleted := "";
 		VectorStore->DeleteAll("test-key");

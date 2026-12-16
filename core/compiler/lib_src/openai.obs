@@ -2737,22 +2737,26 @@ request->SetToolChoiceFunction("get_weather");
 		}
 
 		#~
-		Continues an earlier response kept by the server
+		Continues an earlier response kept by the server. A request carries either this or a conversation,
+		never both (the API refuses the pair), so setting one clears the other.
 		@param previous_response_id Response->GetId of that response
 		@return self for chaining
 		~#
 		method : public : SetPreviousResponseId(previous_response_id : String) ~ ResponseRequest {
 			@previous_response_id := previous_response_id;
+			@conversation_id := Nil;
 			return @self;
 		}
 
 		#~
-		Adds the exchange to a conversation (see Conversations)
+		Adds the exchange to a conversation (see Conversations). A request carries either this or a previous
+		response ID, never both (the API refuses the pair), so setting one clears the other.
 		@param conversation_id conversation ID
 		@return self for chaining
 		~#
 		method : public : SetConversation(conversation_id : String) ~ ResponseRequest {
 			@conversation_id := conversation_id;
+			@previous_response_id := Nil;
 			return @self;
 		}
 

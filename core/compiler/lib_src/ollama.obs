@@ -34,13 +34,53 @@ if(reply = Nil) {
 		@retry_delay_ms : static : Int;
 		@last_status : static : Int;
 		@retry_after : static : Int;
+		# every API key a request carried, so no error text keeps one (see Redacted)
+		@sent_keys : static : Vector<String>;
+		# whether the process's TLS certificate policy has been read from the VM, and what it is
+		@policy_known : static : Bool;
+		@policy_insecure : static : Bool;
 
 		#~
-		Records the message of the last failed request
+		Records the message of the last failed request. The text of an error is often the
+		server's own, and a gateway may echo the credential it rejected: any API key a
+		request carried is replaced by [redacted] before the message is kept.
 		@param last_error error message
 		~#
 		function : SetLastError(last_error : String) ~ Nil {
-			@last_error := last_error;
+			@last_error := Redacted(last_error);
+		}
+
+		# text with every API key this library sent replaced by a marker
+		function : private : Redacted(text : String) ~ String {
+			if(text = Nil | @sent_keys = Nil) {
+				return text;
+			};
+
+			each(i : @sent_keys) {
+				key := @sent_keys->Get(i);
+				if(key->Size() > 0 & text->Find(key) > -1) {
+					text := text->ReplaceAll(key, "[redacted]");
+				};
+			};
+			return text;
+		}
+
+		# remembers a key a request is about to carry
+		function : private : NoteSent(key : String) ~ Nil {
+			if(key = Nil | key->Size() = 0) {
+				return;
+			};
+
+			if(@sent_keys = Nil) {
+				@sent_keys := Vector->New()<String>;
+			};
+
+			each(i : @sent_keys) {
+				if(@sent_keys->Get(i)->Equals(key)) {
+					return;
+				};
+			};
+			@sent_keys->AddBack(key);
 		}
 
 		#~
@@ -160,7 +200,11 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		#~
 		Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever
 		host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and
-		only for https://ollama.com. A key set for a plain http host travels unencrypted.
+		only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a
+		plain http host travels unencrypted. No key is sent over https while the VM does not
+		verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, and the first keyed https request of a process
+		opens one connection, with nothing sent on it, to learn which it is.
 		@param api_key API key, or Nil for none
 		~#
 		function : SetApiKey(api_key : String) ~ Nil {
@@ -241,32 +285,93 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			@retry_delay_ms := delay_ms;
 		}
 
+		# the host without a closing slash, and with the scheme in lower case
 		function : private : Trimmed(host : String) ~ String {
 			if(host <> Nil & host->Size() > 0 & host->Get(host->Size() - 1) = '/') {
-				return host->SubString(host->Size() - 1);
+				host := host->SubString(host->Size() - 1);
+			};
+
+			if(host <> Nil) {
+				sep := host->Find("://");
+				if(sep > 0) {
+					host := host->SubString(sep)->ToLower() + host->SubString(sep, host->Size() - sep);
+				};
 			};
 			return host;
 		}
 
-		# True when the process runs with TLS certificate checking off and nothing says that
-		# sending an API key that way is intended (the rule the other AI client libraries have)
-		function : private : InsecureTlsBlocksKey() ~ Bool {
+		# True when OBJECK_TLS_INSECURE_ALLOW_API_KEYS says sending a key without certificate
+		# checking is intended (testing against a local server)
+		function : private : InsecureKeysAllowed() ~ Bool {
+			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+			return allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1';
+		}
+
+		# True when OBJECK_TLS_INSECURE_SKIP_VERIFY is set, now, to a value that turns checking off
+		function : private : InsecureVariableSet() ~ Bool {
 			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
 			if(skip = Nil | skip->IsEmpty()) {
 				return false;
 			};
 
 			mode := skip->Get(0);
-			if(mode <> '1' & mode <> 't' & mode <> 'T' & mode <> 'y' & mode <> 'Y') {
+			return mode = '1' | mode = 't' | mode = 'T' | mode = 'y' | mode = 'Y';
+		}
+
+		# Whether the VM verifies certificates, as it will for the request that follows. The VM
+		# reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the
+		# answer for the process, so the variable now is not the policy: it may have been set when
+		# the first connection was made and cleared since, or the reverse. Only a connection says
+		# which, and a socket's SetVerifyPeer reports it, so one is opened to the server a key is
+		# about to go to, with nothing sent over it. The answer holds for the process, and is
+		# looked for once. Returns 1 for checking off, 0 for on, -1 when it could not be told.
+		function : private : TlsPolicy(url : Url) ~ Int {
+			if(@policy_known) {
+				return @policy_insecure ? 1 : 0;
+			};
+
+			host := url->GetHost();
+			port := url->GetPort();
+			if(port < 0) {
+				port := 443;
+			};
+
+			probe := System.IO.Net.TCPSecureSocket->New(host, port, @pem, 10000, 10000, 20000);
+			if(<>probe->IsOpen()) {
+				probe->Close();
+				return -1;
+			};
+
+			@policy_insecure := <>probe->SetVerifyPeer(true);
+			@policy_known := true;
+			probe->Close();
+			return @policy_insecure ? 1 : 0;
+		}
+
+		# True when a key must not go to url over https: certificate checking is off, in the
+		# VM or by the variable now, and nothing says that sending a key that way is intended
+		# (the rule the other AI client libraries have). Sets the last error when it is.
+		function : private : InsecureTlsBlocksKey(url : Url) ~ Bool {
+			if(InsecureKeysAllowed()) {
 				return false;
 			};
 
-			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
-			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
-				return false;
+			if(InsecureVariableSet()) {
+				SetLastError("refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
+				return true;
 			};
 
-			return true;
+			policy := TlsPolicy(url);
+			if(policy = 1) {
+				SetLastError("refusing to use an API key: this process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY was set when it made its first TLS connection), so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
+				return true;
+			}
+			else if(policy < 0) {
+				SetLastError("refusing to use an API key: could not confirm that this process checks TLS certificates, as the connection to the server did not complete");
+				return true;
+			};
+
+			return false;
 		}
 
 		function : private : IsSecure(url : Url) ~ Bool {
@@ -274,14 +379,118 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			return scheme <> Nil & scheme->Equals("https");
 		}
 
+		# one octet of a host name or a port: a letter, a digit, a dot or a hyphen
+		function : private : NameChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '.' | c = '-';
+		}
+
+		# lower case, and without one dot at the end
+		function : private : NormalHost(host : String) ~ String {
+			if(host = Nil) {
+				return Nil;
+			};
+
+			host := host->ToLower();
+			if(host->Size() > 1 & host->Get(host->Size() - 1) = '.') {
+				host := host->SubString(host->Size() - 1);
+			};
+			return host;
+		}
+
+		#~
+		True when a URL is the origin the OLLAMA_API_KEY environment variable's key may go to:
+		https, the host ollama.com, and port 443 (or none). The scheme and host are compared
+		without regard to case, and one dot may follow the host. A URL with user information
+		(a name and an at sign before the host), another host that merely starts or ends with
+		ollama.com, another port, or an IPv6 literal is not that origin. A key set with
+		SetApiKey is not held to this: it goes to the host it was set for.
+		@param target URL
+		@return true if the environment's key may be sent to it
+		~#
+		function : IsCloudOrigin(target : String) ~ Bool {
+			if(target = Nil) {
+				return false;
+			};
+
+			sep := target->Find("://");
+			if(sep < 1) {
+				return false;
+			};
+
+			if(<>target->SubString(sep)->ToLower()->Equals("https")) {
+				return false;
+			};
+
+			# the authority runs to the first / ? # or backslash
+			rest := target->SubString(sep + 3, target->Size() - sep - 3);
+			end := rest->Size();
+			for(i := 0; i < rest->Size(); i += 1;) {
+				c := rest->Get(i);
+				if(c = '/' | c = '?' | c = '#' | c = '\\') {
+					end := i;
+					break;
+				};
+			};
+
+			if(end = 0) {
+				return false;
+			};
+
+			authority := rest->SubString(end);
+			host := authority;
+			colon := authority->Find(':');
+			if(colon > -1) {
+				host := authority->SubString(colon);
+				port := authority->SubString(colon + 1, authority->Size() - colon - 1);
+				if(port->Size() = 0 | port->Size() > 5) {
+					return false;
+				};
+
+				for(i := 0; i < port->Size(); i += 1;) {
+					c := port->Get(i);
+					if(c < '0' | c > '9') {
+						return false;
+					};
+				};
+
+				if(port->ToInt() <> 443) {
+					return false;
+				};
+			};
+
+			if(host->Size() = 0) {
+				return false;
+			};
+
+			# letters, digits, dots and hyphens only: no user information, brackets or spaces
+			for(i := 0; i < host->Size(); i += 1;) {
+				if(<>NameChar(host->Get(i))) {
+					return false;
+				};
+			};
+
+			if(<>NormalHost(host)->Equals("ollama.com")) {
+				return false;
+			};
+
+			# and the HTTP client, which reads the same text its own way, must agree
+			parsed := Url->New(target);
+			if(<>parsed->Parsed()) {
+				return false;
+			};
+
+			parsed_host := NormalHost(parsed->GetHost());
+			parsed_port := parsed->GetPort();
+			return parsed_host <> Nil & parsed_host->Equals("ollama.com") & (parsed_port = -1 | parsed_port = 443);
+		}
+
 		# The Authorization value for a request to url, or Nil for none. refused[0] is set,
 		# with the last error, when there is a key that must not be sent.
 		function : private : Authorization(url : Url, refused : Bool[]) ~ String {
 			key := @api_key;
 			if(key = Nil) {
-				# the environment's key belongs to ollama.com and goes nowhere else
-				host := url->GetHost();
-				if(IsSecure(url) & host <> Nil & host->Equals("ollama.com")) {
+				# the environment's key belongs to the ollama.com origin and goes nowhere else
+				if(IsSecure(url) & IsCloudOrigin(url->GetUrl())) {
 					key := GetApiKey();
 				};
 			};
@@ -290,12 +499,12 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return Nil;
 			};
 
-			if(IsSecure(url) & InsecureTlsBlocksKey()) {
-				SetLastError("refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
+			if(IsSecure(url) & InsecureTlsBlocksKey(url)) {
 				refused[0] := true;
 				return Nil;
 			};
 
+			NoteSent(key);
 			return "Bearer {$key}";
 		}
 

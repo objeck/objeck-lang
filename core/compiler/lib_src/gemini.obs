@@ -5448,7 +5448,6 @@ content->AddPart(file->ToPart());
 		@return uploaded file resource, or Nil on failure
 		~#
 		function : Upload(display_name : String, data : Byte[], mime_type : String, key : String) ~ GeminiFile {
-			boundary := "gemini_boundary_objeck";
 			# built by the serializer: a display name holding a quote or a
 			# backslash was pasted into the JSON as it was
 			display_json := NewObject();
@@ -5456,6 +5455,21 @@ content->AddPart(file->ToPart());
 			meta_json := NewObject();
 			meta_json->Insert("file", display_json);
 			meta_json_str := meta_json->ToString();
+
+			# a boundary that also occurs in the file would end the file's part early,
+			# so take the first one that occurs nowhere in what is sent
+			boundary := "gemini_boundary_objeck";
+			attempt := 0;
+			while(attempt < 100 & (meta_json_str->Find("--{$boundary}") > -1 | mime_type->Find("--{$boundary}") > -1 |
+					HasBytes(data, "--{$boundary}"->ToByteArray()))) {
+				attempt += 1;
+				suffix := attempt->ToString();
+				boundary := "gemini_boundary_objeck_{$suffix}";
+			};
+			if(attempt >= 100) {
+				SetLastError("No multipart boundary that the file does not contain");
+				return Nil;
+			};
 
 			part1_str := "--{$boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{$meta_json_str}\r\n";
 			part2_header_str := "--{$boundary}\r\nContent-Type: {$mime_type}\r\n\r\n";
@@ -5488,6 +5502,31 @@ content->AddPart(file->ToPart());
 			};
 
 			return Nil;
+		}
+
+		# true when the bytes of needle occur anywhere in haystack
+		function : HasBytes(haystack : Byte[], needle : Byte[]) ~ Bool {
+			if(needle->Size() = 0 | haystack->Size() < needle->Size()) {
+				return false;
+			};
+
+			last := haystack->Size() - needle->Size();
+			for(i := 0; i <= last; i += 1;) {
+				if(haystack[i] = needle[0]) {
+					matched := true;
+					for(j := 1; matched & j < needle->Size(); j += 1;) {
+						if(haystack[i + j] <> needle[j]) {
+							matched := false;
+						};
+					};
+
+					if(matched) {
+						return true;
+					};
+				};
+			};
+
+			return false;
 		}
 
 		#~

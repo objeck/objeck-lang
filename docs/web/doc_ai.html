@@ -102,7 +102,7 @@ response <span class="t-op">:=</span> <span class="t-cls">Response</span><span c
 response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># With reasoning control</span>
-response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"o3-mini"</span>,
+response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-6.2-sol"</span>,
     <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>, <span class="t-str">"Prove Fermat's Last Theorem."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;,
     <span class="t-cls">ReasoningEffort</span><span class="t-op">-&gt;</span>HIGH,
     <span class="t-cls">Verbosity</span><span class="t-op">-&gt;</span>HIGH,
@@ -435,7 +435,7 @@ schema<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"name"</span>, 
 schema<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"rank"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>INTEGER));
 resp_schema <span class="t-op">:=</span> <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"application/json"</span>, schema)&lt;<span class="t-type">String</span>, ParameterType&gt;;
 
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-2.5-flash"</span>, content, resp_schema, token);
+candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-cls">Model</span><span class="t-op">-&gt;</span>GEMINI_3_8_FLASH(), content, resp_schema, token);
 <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
     candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>Trim()<span class="t-op">-&gt;</span>PrintLine();
 };
@@ -941,8 +941,8 @@ answer: It is 18C and sunny in Paris.</pre>
     <span class="t-com"># pick one; each looks for its key in the environment or a key file</span>
     backend : ChatBackend;
     backend <span class="t-op">:=</span> <span class="t-cls">AnthropicBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"claude-sonnet-5-5"</span>, <span class="t-const">Nil</span>);
-    <span class="t-com"># backend := OpenAIBackend-&gt;New("gpt-5", Nil);</span>
-    <span class="t-com"># backend := GeminiBackend-&gt;New("gemini-2.5-flash", Nil);</span>
+    <span class="t-com"># backend := OpenAIBackend-&gt;New("gpt-6.2-sol", Nil);</span>
+    <span class="t-com"># backend := GeminiBackend-&gt;New("gemini-3.8-flash", Nil);</span>
     <span class="t-com"># backend := OllamaBackend-&gt;New("llama3.2");</span>
 
     agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(backend, registry);
@@ -2845,12 +2845,12 @@ values <span class="t-op">:=</span> mdp<span class="t-op">-&gt;</span>GetValues(
      </thead>
      <tbody>
       <tr><td data-label="Task">General chat</td><td data-label="OpenAI"><code>gpt-4o-mini</code></td><td data-label="Gemini"><code>gemini-3.8-flash</code></td><td data-label="Ollama"><code>llama3.2</code></td></tr>
-      <tr><td data-label="Task">Reasoning</td><td data-label="OpenAI"><code>o3-mini</code></td><td data-label="Gemini"><code>gemini-2.5-pro</code></td><td data-label="Ollama"><code>qwen2.5</code></td></tr>
+      <tr><td data-label="Task">Reasoning</td><td data-label="OpenAI"><code>gpt-6.2-sol</code></td><td data-label="Gemini"><code>gemini-3.1-pro-preview</code></td><td data-label="Ollama"><code>qwen2.5</code></td></tr>
       <tr><td data-label="Task">Vision</td><td data-label="OpenAI"><code>gpt-4o</code></td><td data-label="Gemini"><code>gemini-3.8-flash</code></td><td data-label="Ollama"><code>llava</code></td></tr>
       <tr><td data-label="Task">Realtime audio</td><td data-label="OpenAI"><code>gpt-4o-realtime-preview</code></td><td data-label="Gemini">—</td><td data-label="Ollama">—</td></tr>
       <tr><td data-label="Task">Embeddings</td><td data-label="OpenAI"><code>text-embedding-3-small</code></td><td data-label="Gemini"><code>text-embedding-004</code></td><td data-label="Ollama"><code>nomic-embed-text</code></td></tr>
       <tr><td data-label="Task">Image gen</td><td data-label="OpenAI"><code>dall-e-3</code></td><td data-label="Gemini">—</td><td data-label="Ollama">—</td></tr>
-      <tr><td data-label="Task">Fast + cheap</td><td data-label="OpenAI"><code>gpt-4o-mini</code></td><td data-label="Gemini"><code>gemini-2.5-flash</code></td><td data-label="Ollama"><code>phi3</code></td></tr>
+      <tr><td data-label="Task">Fast + cheap</td><td data-label="OpenAI"><code>gpt-4o-mini</code></td><td data-label="Gemini"><code>gemini-3.5-flash-lite</code></td><td data-label="Ollama"><code>phi3</code></td></tr>
      </tbody>
     </table>
     <h3 id="example-programs">Example Programs</h3>

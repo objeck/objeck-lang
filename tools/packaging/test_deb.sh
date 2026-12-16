@@ -91,19 +91,18 @@ echo "=== 3. Recommends make every native module loadable"
 apt-get remove -y -qq objeck >/dev/null
 apt_install "/pkg/$NAME"
 # apt 2.x installs the Recommends of a local .deb; apt 3.x (Ubuntu 26.04) only lists them, so the
-# step found every optional module unresolved there. Install what the Recommends line names,
-# the first of each alternatives list that the archive has, so the step means the same on every
-# release: that line must name packages that exist and make the modules load.
-while read -r entry; do
-  [ -n "$entry" ] || continue
-  picked=""
-  for alt in $(echo "$entry" | tr "|" "\n" | sed "s/([^)]*)//g; s/ //g"); do
-    candidate="$(apt-cache policy "$alt" | sed -n "s/^ *Candidate: //p")"
-    if [ -n "$candidate" ] && [ "$candidate" != "(none)" ]; then picked="$alt"; break; fi
-  done
-  [ -n "$picked" ] || { echo "FAIL: no package in the archive for Recommends: $entry"; exit 1; }
-  apt_install "$picked"
-done < <(dpkg-deb -f "/pkg/$NAME" Recommends | tr "," "\n")
+# step found every optional module unresolved there. Hand the Recommends line to apt itself, as
+# a dependency string: apt-get satisfy keeps the version constraints, architecture qualifiers and
+# alternatives, so a Recommends that no archive package can meet fails the step instead of being
+# replaced by an older or different package that happens to carry the same library.
+recommends="$(dpkg-deb -f "/pkg/$NAME" Recommends)"
+[ -n "$recommends" ] || { echo "FAIL: $NAME has no Recommends line"; exit 1; }
+for try in 1 2 3; do
+  if apt-get satisfy -y -qq "$recommends" >/dev/null; then satisfied=1; break; fi
+  satisfied=0
+  echo "apt-get satisfy failed (try $try); refreshing the index"; sleep 10; apt-get update -qq
+done
+[ "$satisfied" = 1 ] || { echo "FAIL: apt cannot satisfy Recommends: $recommends"; apt-get satisfy -y "$recommends" 2>&1 | tail -5; exit 1; }
 missing=0
 for so in /usr/lib/objeck/lib/native/libobjk_*.so; do
   if LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" | grep -q "not found"; then
