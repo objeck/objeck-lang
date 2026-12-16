@@ -320,11 +320,167 @@ EndPoint->SetCertificate("gateway.pem");
 			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), true);
 		}
 
+		# The Files API's resumable upload: a start request that gives the file's size
+		# and type and is answered with an upload URL, then the bytes sent to that URL.
+		# The key goes with the start request only, as documented: the upload URL holds
+		# its own grant. Neither request follows a redirect, so the key and the file go
+		# only where this code sends them. Nil, with the last error set, on failure.
 		#~
 		@hidden
 		~#
-		function : PostData(path : String, data : Byte[], content_type : String, key : String) ~ JsonElement {
-			return ReadReply(Exchange("POST", path, data, content_type, key), false);
+		function : UploadResumable(path : String, metadata : JsonElement, data : Byte[], mime_type : String, key : String) ~ JsonElement {
+			if(data = Nil) {
+				SetLastError("No data to upload");
+				return Nil;
+			};
+
+			# the type goes into request headers as it is
+			if(mime_type = Nil | mime_type->IsEmpty() | <>Web.HTTP.HeaderCheck->IsValidValue(mime_type)) {
+				SetLastError("Invalid MIME type");
+				return Nil;
+			};
+
+			upload_url := StartUpload(path, metadata, data->Size(), mime_type, key);
+			if(upload_url = Nil) {
+				return Nil;
+			};
+
+			client := HttpsClient->New();
+			client->SetMaxRedirects(0);
+			client->AddHeader("X-Goog-Upload-Offset", "0");
+			client->AddHeader("X-Goog-Upload-Command", "upload, finalize");
+
+			response := client->Post(upload_url, data, mime_type, GetCertificate());
+			if(<>UploadAccepted(client, response, "Upload failed")) {
+				return Nil;
+			};
+
+			return ReadReply(response, false);
+		}
+
+		# the start request: the URL the file's bytes are to be sent to, or Nil
+		function : private : StartUpload(path : String, metadata : JsonElement, size : Int, mime_type : String, key : String) ~ Url {
+			if(key = Nil | key->IsEmpty()) {
+				if(<>@blocked) {
+					SetLastError("No API key");
+				};
+				return Nil;
+			};
+			SetLastError(Nil);
+
+			client := HttpsClient->New();
+			client->SetMaxRedirects(0);
+			client->AddHeader("x-goog-api-key", key);
+			client->AddHeader("X-Goog-Upload-Protocol", "resumable");
+			client->AddHeader("X-Goog-Upload-Command", "start");
+			client->AddHeader("X-Goog-Upload-Header-Content-Length", size->ToString());
+			client->AddHeader("X-Goog-Upload-Header-Content-Type", mime_type);
+
+			response := client->Post(Url->New(GetBaseUrl() + path), metadata->ToString()->ToByteArray(), "application/json", GetCertificate());
+			if(<>UploadAccepted(client, response, "Upload start failed")) {
+				return Nil;
+			};
+
+			location := client->GetResponseHeaders()->Find("x-goog-upload-url");
+			if(location = Nil | location->IsEmpty()) {
+				SetLastError("Upload start failed: the response has no x-goog-upload-url header");
+				return Nil;
+			};
+
+			upload_url := Url->New(location);
+			if(<>IsUploadUrl(location, GetBaseUrl())) {
+				# the scheme and host only: the rest of the URL grants the upload
+				scheme := upload_url->GetScheme();
+				host := upload_url->GetHost();
+				SetLastError("Upload start failed: refusing the upload URL, which is not https on the API's host ({$scheme}://{$host})");
+				return Nil;
+			};
+
+			return upload_url;
+		}
+
+		# true for a 2xx reply, else the last error names the step and says why
+		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String) ~ Bool {
+			if(response = Nil | response->GetCode() = 0) {
+				reason := client->GetError();
+				SetLastError("{$step}: no response from the Gemini API: {$reason}");
+				return false;
+			};
+
+			code := response->GetCode();
+			if(code >= 200 & code < 300) {
+				return true;
+			};
+
+			if(code >= 400) {
+				ReadReply(response, false);
+				reason := GetLastError();
+				SetLastError("{$step}: {$reason}");
+			}
+			else {
+				# a redirect arrives here, as the client is told to follow none
+				SetLastError("{$step}: HTTP {$code}, redirects are not followed");
+			};
+
+			return false;
+		}
+
+		# Whether file bytes may be sent to the URL a start reply names: https, on the
+		# host and port of the base URL, or, when the base URL is a Google API host, on
+		# any Google API host. The URL is parsed by the class the client connects with,
+		# so what is checked here is what is connected to.
+		#~
+		@hidden
+		~#
+		function : IsUploadUrl(location : String, base_url : String) ~ Bool {
+			if(location = Nil | base_url = Nil) {
+				return false;
+			};
+
+			url := Url->New(location);
+			scheme := url->GetScheme();
+			host := url->GetHost();
+			if(scheme = Nil | host = Nil | <>scheme->Equals("https")) {
+				return false;
+			};
+
+			base := Url->New(base_url);
+			base_host := base->GetHost();
+			if(base_host = Nil) {
+				return false;
+			};
+			host := host->ToLower();
+			base_host := base_host->ToLower();
+
+			port := url->GetPort();
+			if(port < 0) {
+				port := 443;
+			};
+			base_port := base->GetPort();
+			if(base_port < 0) {
+				base_port := 443;
+			};
+
+			if(host->Equals(base_host) & port = base_port) {
+				return true;
+			};
+
+			return port = 443 & IsGoogleApiHost(base_host) & IsGoogleApiHost(host);
+		}
+
+		# a host under googleapis.com, made of the characters a host name may hold
+		function : private : IsGoogleApiHost(host : String) ~ Bool {
+			if(<>host->EndsWith(".googleapis.com")) {
+				return false;
+			};
+
+			each(c in host) {
+				if(<>((c >= 'a' & c <= 'z') | (c >= '0' & c <= '9') | c = '.' | c = '-')) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -5452,12 +5608,17 @@ content->AddPart(file->ToPart());
 	~#
 	class FileManager from EndPoint {
 		#~
-		Upload a file using multipart upload
+		Upload a file, using the Files API's resumable protocol: a start request
+		names the file's size and type, and the bytes are then sent to the upload
+		URL the reply gives. That URL must be https on the base URL's host and port,
+		or, with a Google base URL, on a googleapis.com host, so a gateway set with
+		EndPoint->SetBaseUrl has to hand out upload URLs of its own. The key goes
+		with the start request only, and neither request follows a redirect.
 		@param display_name human-readable name
 		@param data raw file bytes
 		@param mime_type MIME type (e.g. "image/png", "text/plain")
 		@param key API key
-		@return uploaded file resource, or Nil on failure
+		@return uploaded file resource, or Nil on failure (see GetLastError)
 		~#
 		function : Upload(display_name : String, data : Byte[], mime_type : String, key : String) ~ GeminiFile {
 			# built by the serializer: a display name holding a quote or a
@@ -5466,45 +5627,8 @@ content->AddPart(file->ToPart());
 			display_json->Insert("display_name", display_name);
 			meta_json := NewObject();
 			meta_json->Insert("file", display_json);
-			meta_json_str := meta_json->ToString();
 
-			# a boundary that also occurs in the file would end the file's part early,
-			# so take the first one that occurs nowhere in what is sent
-			boundary := "gemini_boundary_objeck";
-			attempt := 0;
-			while(attempt < 100 & (meta_json_str->Find("--{$boundary}") > -1 | mime_type->Find("--{$boundary}") > -1 |
-					HasBytes(data, "--{$boundary}"->ToByteArray()))) {
-				attempt += 1;
-				suffix := attempt->ToString();
-				boundary := "gemini_boundary_objeck_{$suffix}";
-			};
-			if(attempt >= 100) {
-				SetLastError("No multipart boundary that the file does not contain");
-				return Nil;
-			};
-
-			part1_str := "--{$boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{$meta_json_str}\r\n";
-			part2_header_str := "--{$boundary}\r\nContent-Type: {$mime_type}\r\n\r\n";
-			closing_str := "\r\n--{$boundary}--";
-
-			part1_bytes := part1_str->ToByteArray();
-			part2_header_bytes := part2_header_str->ToByteArray();
-			closing_bytes := closing_str->ToByteArray();
-
-			total_size := part1_bytes->Size() + part2_header_bytes->Size() + data->Size() + closing_bytes->Size();
-			full_body := Byte->New[total_size];
-
-			offset := 0;
-			Runtime->Copy(full_body, offset, part1_bytes, 0, part1_bytes->Size());
-			offset += part1_bytes->Size();
-			Runtime->Copy(full_body, offset, part2_header_bytes, 0, part2_header_bytes->Size());
-			offset += part2_header_bytes->Size();
-			Runtime->Copy(full_body, offset, data, 0, data->Size());
-			offset += data->Size();
-			Runtime->Copy(full_body, offset, closing_bytes, 0, closing_bytes->Size());
-
-			content_type := "multipart/related; boundary={$boundary}";
-			response_json := PostData("/upload/v1beta/files?uploadType=multipart", full_body, content_type, key);
+			response_json := UploadResumable("/upload/v1beta/files", meta_json, data, mime_type, key);
 			if(response_json <> Nil) {
 				file_json := response_json->Get("file");
 				if(file_json <> Nil) {
@@ -5514,31 +5638,6 @@ content->AddPart(file->ToPart());
 			};
 
 			return Nil;
-		}
-
-		# true when the bytes of needle occur anywhere in haystack
-		function : HasBytes(haystack : Byte[], needle : Byte[]) ~ Bool {
-			if(needle->Size() = 0 | haystack->Size() < needle->Size()) {
-				return false;
-			};
-
-			last := haystack->Size() - needle->Size();
-			for(i := 0; i <= last; i += 1;) {
-				if(haystack[i] = needle[0]) {
-					matched := true;
-					for(j := 1; matched & j < needle->Size(); j += 1;) {
-						if(haystack[i + j] <> needle[j]) {
-							matched := false;
-						};
-					};
-
-					if(matched) {
-						return true;
-					};
-				};
-			};
-
-			return false;
 		}
 
 		#~

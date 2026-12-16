@@ -7,7 +7,14 @@ streams and errors included. gemini_parse_test covers the parsing of recorded
 bodies; this covers the request path no recorded body can, with no key and no
 network beyond loopback. DELETE requests are in gemini_delete_test.
 
-The server presents a self-signed certificate for DNS:localhost, pinned with
+The mock serves the Files API upload as its documentation gives it, a resumable
+exchange: a start request answered with an x-goog-upload-url header, then the
+bytes sent to that URL with "upload, finalize". The single multipart POST the
+library used to send is refused with a 400.
+
+The server presents a self-signed certificate for DNS:localhost and
+IP:127.0.0.1 (the second name of the same server, which an upload URL must not be
+able to switch to), pinned with
 EndPoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
 ~#
 use API.Google.Gemini;
@@ -30,7 +37,8 @@ class GeminiMock from System.Concurrency.Thread {
 			if(client <> Nil) {
 				if(client->IsOpen()) {
 					GeminiHttpTest->Serve(client);
-					client->Close();
+					# closing first can lose the reply on Windows loopback
+					client->CloseGracefully();
 				};
 			};
 		};
@@ -51,6 +59,24 @@ class GeminiHttpTest {
 	@codes : static : Vector<IntRef>;
 	@types : static : Vector<String>;
 	@replies : static : Vector<String>;
+
+	# the upload exchange: what arrived, one entry a request
+	@upload_headers : static : Vector<Map<String, String>>;
+	@port : static : Int;
+	# the file bytes of the last finalize request
+	@uploaded : static : Byte[];
+	# the upload the last start request opened
+	@session_open : static : Bool;
+	@session_size : static : Int;
+	@session_type : static : String;
+	@session_name : static : String;
+	# how to misbehave: a status to refuse a step with (0 to accept it), the upload
+	# URL to hand out (Nil for this server's, "" for none) and where to redirect to
+	@start_code : static : Int;
+	@finalize_code : static : Int;
+	@upload_url : static : String;
+	@start_redirect : static : String;
+	@finalize_redirect : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -74,6 +100,7 @@ class GeminiHttpTest {
 
 		key := "";
 		length := 0;
+		headers := Map->New()<String, String>;
 		header : String := Nil;
 		name : String := Nil;
 		colon := 0;
@@ -84,6 +111,7 @@ class GeminiHttpTest {
 			if(colon > 0) {
 				name := header->SubString(colon)->ToLower();
 				header := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				headers->Insert(name, header);
 				if(name->Equals("x-goog-api-key")) {
 					key := header;
 				}
@@ -95,8 +123,8 @@ class GeminiHttpTest {
 		};
 
 		body := "";
+		buffer := Byte->New[length];
 		if(length > 0) {
-			buffer := Byte->New[length];
 			total := 0;
 			read := 1;
 			while(total < length & read > 0) {
@@ -111,6 +139,12 @@ class GeminiHttpTest {
 		@queries->AddBack(query);
 		@keys->AddBack(key);
 		@bodies->AddBack(body);
+		@upload_headers->AddBack(headers);
+
+		if(path->Equals("/upload/v1beta/files")) {
+			ServeUpload(client, verb, query, key, headers, body, buffer);
+			return;
+		};
 
 		code := 500;
 		type := "text/plain";
@@ -131,6 +165,139 @@ class GeminiHttpTest {
 		client->Flush();
 	}
 
+	function : Answer(client : TCPSecureSocket, code : Int, extra : String, reply : String) ~ Nil {
+		content := reply->ToByteArray();
+		size := content->Size();
+		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
+		if(size > 0) {
+			client->WriteBuffer(0, size, content);
+		};
+		client->Flush();
+	}
+
+	function : Refuse(client : TCPSecureSocket, code : Int, status : String, message : String) ~ Nil {
+		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
+	}
+
+	function : Header(headers : Map<String, String>, name : String) ~ String {
+		value := headers->Find(name);
+		return value = Nil ? "" : value;
+	}
+
+	# The two requests of a resumable upload, as the Files API documents them.
+	# Anything else sent to this path is refused, the multipart POST included.
+	function : ServeUpload(client : TCPSecureSocket, verb : String, query : String, key : String, headers : Map<String, String>, body : String, data : Byte[]) ~ Nil {
+		command := Header(headers, "x-goog-upload-command");
+		if(verb->Equals("POST") & query->IsEmpty() & command->Equals("start") &
+				Header(headers, "x-goog-upload-protocol")->Equals("resumable")) {
+			StartSession(client, key, headers, body);
+		}
+		else if(verb->Equals("POST") & query->StartsWith("upload_id=session-1&") & command->Equals("upload, finalize")) {
+			FinishSession(client, headers, data);
+		}
+		else {
+			Refuse(client, 400, "INVALID_ARGUMENT", "not a step of a resumable upload");
+		};
+	}
+
+	function : StartSession(client : TCPSecureSocket, key : String, headers : Map<String, String>, body : String) ~ Nil {
+		if(@start_redirect <> Nil) {
+			Answer(client, 307, "Location: {$@start_redirect}\r\n", "");
+			return;
+		};
+
+		if(@start_code <> 0) {
+			Refuse(client, @start_code, "PERMISSION_DENIED", "uploads are not allowed");
+			return;
+		};
+
+		length := Header(headers, "x-goog-upload-header-content-length");
+		type := Header(headers, "x-goog-upload-header-content-type");
+		metadata := JsonParser->TextToElement(body);
+		name := Value(metadata, "file/display_name");
+		if(key->IsEmpty() | length->IsEmpty() | type->IsEmpty() | name->Equals("<none>") |
+				<>Header(headers, "content-type")->Equals("application/json")) {
+			Refuse(client, 400, "INVALID_ARGUMENT", "an incomplete start request");
+			return;
+		};
+
+		@session_open := true;
+		@session_size := length->ToInt();
+		@session_type := type;
+		@session_name := name;
+
+		location := @upload_url ?? "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
+		Answer(client, 200, extra, "");
+	}
+
+	function : FinishSession(client : TCPSecureSocket, headers : Map<String, String>, data : Byte[]) ~ Nil {
+		if(@finalize_redirect <> Nil) {
+			Answer(client, 307, "Location: {$@finalize_redirect}\r\n", "");
+			return;
+		};
+
+		if(@finalize_code <> 0) {
+			Refuse(client, @finalize_code, "INVALID_ARGUMENT", "the upload was rejected");
+			return;
+		};
+
+		if(<>@session_open | <>Header(headers, "x-goog-upload-offset")->Equals("0") | data->Size() <> @session_size) {
+			Refuse(client, 400, "INVALID_ARGUMENT", "the offset or size does not match the started upload");
+			return;
+		};
+		@session_open := false;
+		@uploaded := data;
+
+		file := JsonElement->New(JsonElement->JsonType->OBJECT);
+		file->Insert("name", "files/f1");
+		file->Insert("displayName", @session_name);
+		file->Insert("mimeType", @session_type);
+		file->Insert("sizeBytes", @session_size->ToString());
+		file->Insert("uri", "https://example/files/f1");
+		file->Insert("state", "ACTIVE");
+		reply := JsonElement->New(JsonElement->JsonType->OBJECT);
+		reply->Insert("file", file);
+		Answer(client, 200, "X-Goog-Upload-Status: final\r\n", reply->ToString());
+	}
+
+	function : ResetUpload() ~ Nil {
+		Reset();
+		@session_open := false;
+		@uploaded := Nil;
+		@start_code := 0;
+		@finalize_code := 0;
+		@upload_url := Nil;
+		@start_redirect := Nil;
+		@finalize_redirect := Nil;
+	}
+
+	# a header of the index-th request, "" when it was not sent
+	function : Sent(index : Int, name : String) ~ String {
+		if(index >= @upload_headers->Size()) {
+			return "<no request>";
+		};
+		return Header(@upload_headers->Get(index), name);
+	}
+
+	function : SameBytes(expected : Byte[]) ~ Bool {
+		if(@uploaded = Nil) {
+			return false;
+		};
+
+		if(@uploaded->Size() <> expected->Size()) {
+			return false;
+		};
+
+		each(i : expected) {
+			if(@uploaded[i] <> expected[i]) {
+				return false;
+			};
+		};
+
+		return true;
+	}
+
 	function : Reset() ~ Nil {
 		@verbs := Vector->New()<String>;
 		@paths := Vector->New()<String>;
@@ -140,6 +307,7 @@ class GeminiHttpTest {
 		@codes := Vector->New()<IntRef>;
 		@types := Vector->New()<String>;
 		@replies := Vector->New()<String>;
+		@upload_headers := Vector->New()<Map<String, String>>;
 		EndPoint->SetLastError(Nil);
 	}
 
@@ -300,7 +468,7 @@ class GeminiHttpTest {
 		cert := "gemini-http-{$Runtime->GetProcessId()}-cert.pem";
 		key := "gemini-http-{$Runtime->GetProcessId()}-key.pem";
 
-		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost")) {
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
@@ -311,6 +479,8 @@ class GeminiHttpTest {
 			Runtime->Exit(1);
 		};
 		port := server->GetPort();
+		@port := port;
+		ResetUpload();
 		GeminiMock->New(server)->Execute(Nil);
 
 		EndPoint->SetBaseUrl("https://localhost:{$port}");
@@ -327,6 +497,7 @@ class GeminiHttpTest {
 		TestCounting();
 		TestCaching();
 		TestFiles();
+		TestUploadRefusals();
 		TestBatch();
 		TestFileSearch();
 		TestWebhooks();
@@ -833,41 +1004,59 @@ class GeminiHttpTest {
 
 	function : TestFiles() ~ Nil {
 		"-- files"->PrintLine();
-		Reset();
-		Push(200, "{'file':{'name':'files/f1','uri':'https://example/files/f1','mimeType':'text/plain','state':'ACTIVE'}}");
-		file := FileManager->Upload("a \"quoted\" name", "content"->ToByteArray(), "text/plain", "test-key");
+		ResetUpload();
+		content := "content"->ToByteArray();
+		file := FileManager->Upload("a \"quoted\" name", content, "text/plain", "test-key");
 		Check("uploaded", file <> Nil & file->IsActive());
-		Same("upload path", Path(0), "/upload/v1beta/files");
-		Same("multipart", Query(0), "uploadType=multipart");
-		Has("the name is escaped", Raw(0), "a \\\"quoted\\\" name");
-		Has("the metadata part is sent", Raw(0), "Content-Type: application/json");
-		Has("and the file bytes", Raw(0), "Content-Type: text/plain\r\n\r\ncontent\r\n--");
+		Check("in two requests", Count() = 2);
+
+		Same("the start request is a POST", Verb(0), "POST");
+		Same("to the upload path", Path(0), "/upload/v1beta/files");
+		Same("with no query", Query(0), "");
+		Same("resumable protocol", Sent(0, "x-goog-upload-protocol"), "resumable");
+		Same("start command", Sent(0, "x-goog-upload-command"), "start");
+		Same("the size is declared", Sent(0, "x-goog-upload-header-content-length"), "7");
+		Same("and the type", Sent(0, "x-goog-upload-header-content-type"), "text/plain");
+		Same("the metadata is JSON", Sent(0, "content-type"), "application/json");
+		Same("the key goes in its header", Sent(0, "x-goog-api-key"), "test-key");
+		Same("the name is escaped", At(0, "file/display_name"), "a \"quoted\" name");
+
+		Same("the bytes are a POST", Verb(1), "POST");
+		Has("to the URL the server gave", Query(1), "upload_id=session-1");
+		Same("at offset 0", Sent(1, "x-goog-upload-offset"), "0");
+		Same("and finalized", Sent(1, "x-goog-upload-command"), "upload, finalize");
+		Same("with their length", Sent(1, "content-length"), "7");
+		Same("without the key", Sent(1, "x-goog-api-key"), "");
+		Check("the file's bytes arrive", SameBytes(content));
 		if(file <> Nil) {
+			Same("the reply is read", file->GetName(), "files/f1");
+			Same("its size", file->GetSizeBytes(), "7");
 			part := file->ToPart();
 			Check("usable as a part", part <> Nil & part->GetUri()->Equals("https://example/files/f1"));
 		};
 
-		# a file that quotes the boundary of the old fixed value must not end its own part
-		Reset();
-		Push(200, "{'file':{'name':'files/f2','uri':'https://example/files/f2','mimeType':'text/plain','state':'ACTIVE'}}");
-		tricky := "line one\r\n--gemini_boundary_objeck--\r\nline three\r\n--gemini_boundary_objeck\r\nlast";
-		file := FileManager->Upload("t", tricky->ToByteArray(), "text/plain", "test-key");
-		Check("a file that quotes the old boundary is uploaded", file <> Nil);
-		body := Raw(0);
-		line_end := body->Find("\r\n");
-		marker := "";
-		if(line_end > 2) {
-			marker := body->SubString(0, line_end);
+		# every byte value, zeros and line ends included, around the boundary the old
+		# multipart body used: the bytes go as they are
+		ResetUpload();
+		boundary := "\r\n--gemini_boundary_objeck--\r\n--gemini_boundary_objeck\r\n"->ToByteArray();
+		binary := Byte->New[512 + boundary->Size()];
+		for(i := 0; i < 256; i += 1;) {
+			binary[i] := i->As(Byte);
 		};
-		Check("the body opens with a boundary line", marker->StartsWith("--gemini_boundary_objeck") & <>marker->Equals("--gemini_boundary_objeck"));
-		count := 0;
-		at := body->Find(marker);
-		while(marker->Size() > 0 & at > -1) {
-			count += 1;
-			at := body->Find(at + marker->Size(), marker);
-		};
-		Check("the boundary occurs only as the three delimiters, never inside the file (found {$count})", count = 3);
-		Has("and the file arrives whole", body, tricky);
+		Runtime->Copy(binary, 256, boundary, 0, boundary->Size());
+		file := FileManager->Upload("b", binary, "application/octet-stream", "test-key");
+		Check("a binary file is uploaded", file <> Nil);
+		size := binary->Size()->ToString();
+		Same("its size is declared", Sent(0, "x-goog-upload-header-content-length"), size);
+		Check("and every byte arrives", SameBytes(binary));
+
+		# the mock refuses the single multipart POST that was sent before
+		ResetUpload();
+		client := Web.HTTP.HttpsClient->New();
+		client->AddHeader("x-goog-api-key", "test-key");
+		url := Web.HTTP.Url->New("https://localhost:{$@port}/upload/v1beta/files?uploadType=multipart");
+		response := client->Post(url, "--b\r\n\r\nx\r\n--b--"->ToByteArray(), "multipart/related; boundary=b", EndPoint->GetCertificate());
+		Check("a multipart POST is refused", response <> Nil & response->GetCode() = 400);
 
 		Reset();
 		Push(200, "{'files':[{'name':'files/a'}],'nextPageToken':'n'}");
@@ -875,6 +1064,78 @@ class GeminiHttpTest {
 		files := FileManager->List("test-key");
 		Check("both pages", files <> Nil & files->Size() = 2);
 		Same("page token", Query(1), "pageToken=n");
+	}
+
+	# one upload that must fail: what the last error says and how many requests left
+	function : Fails(name : String, error : String, requests : Int) ~ Nil {
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("{$name}: no file", file = Nil);
+		Has("{$name}: the error", EndPoint->GetLastError(), error);
+		count := Count();
+		Check("{$name}: {$requests} request(s), got {$count}", count = requests);
+	}
+
+	function : TestUploadRefusals() ~ Nil {
+		"-- uploads that fail"->PrintLine();
+		ResetUpload();
+		@start_code := 403;
+		Fails("start refused", "Upload start failed: HTTP 403: PERMISSION_DENIED: uploads are not allowed", 1);
+		Same("it was a start request", Sent(0, "x-goog-upload-command"), "start");
+
+		ResetUpload();
+		@upload_url := "";
+		Fails("no upload URL", "the response has no x-goog-upload-url header", 1);
+
+		ResetUpload();
+		@finalize_code := 400;
+		Fails("finalize refused", "Upload failed: HTTP 400: INVALID_ARGUMENT: the upload was rejected", 2);
+
+		# each of these names this server, so bytes sent to it would be counted
+		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		ResetUpload();
+		@upload_url := "http://localhost:{$@port}{$session}";
+		Fails("an http upload URL", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@upload_url := "https://127.0.0.1:{$@port}{$session}";
+		Fails("another host", "refusing the upload URL", 1);
+		Check("the error does not repeat the grant", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("session-1") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:1{$session}";
+		Fails("another port", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@upload_url := session;
+		Fails("a relative upload URL", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@start_redirect := "https://127.0.0.1:{$@port}/upload/v1beta/files";
+		Fails("a redirected start", "Upload start failed", 1);
+
+		ResetUpload();
+		@finalize_redirect := "https://127.0.0.1:{$@port}{$session}";
+		Fails("a redirected upload", "Upload failed", 2);
+
+		# the other name does reach this server, so the refusals above could fail.
+		# Judged by what arrived: the reply is not the point here.
+		ResetUpload();
+		EndPoint->SetBaseUrl("https://127.0.0.1:{$@port}");
+		@upload_url := "https://127.0.0.1:{$@port}{$session}";
+		secret := "secret"->ToByteArray();
+		FileManager->Upload("t", secret, "text/plain", "test-key");
+		Check("under its own name that host is reached", Count() = 2 & SameBytes(secret));
+		EndPoint->SetBaseUrl("https://localhost:{$@port}");
+
+		ResetUpload();
+		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain\r\nX-Injected: 1", "test-key");
+		Check("a type with a line end is refused unsent", file = Nil & Count() = 0);
+		Has("and says why", EndPoint->GetLastError(), "Invalid MIME type");
+
+		ResetUpload();
+		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain", "");
+		Check("no key, no request", file = Nil & Count() = 0);
+		Has("and says why", EndPoint->GetLastError(), "No API key");
 	}
 
 	function : TestBatch() ~ Nil {

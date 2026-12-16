@@ -1757,7 +1757,7 @@
 					"descriptions": ["**Parses a file listing response body**\n\n```function : ParseList(body:String) ~ Vector&lt;GeminiFile&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;GeminiFile&gt;"]
 				},
 				"Upload": {
-					"descriptions": ["**Upload a file using multipart upload**\n\n```function : Upload(display_name:String, data:Byte[], mime_type:String, key:String) ~ GeminiFile```\n\n\n\ndisplay_name: String\n\ndata: Byte[]\n\nmime_type: String\n\nkey: String\n\nreturn: GeminiFile"]
+					"descriptions": ["**Upload a file, using the Files API's resumable protocol: a start request names the file's size and type, and the bytes are then sent to the upload URL the reply gives. That URL must be https on the base URL's host and port, or, with a Google base URL, on a googleapis.com host, so a gateway set with EndPoint->SetBaseUrl has to hand out upload URLs of its own. The key goes with the start request only, and neither request follows a redirect.**\n\n```function : Upload(display_name:String, data:Byte[], mime_type:String, key:String) ~ GeminiFile```\n\n\n\ndisplay_name: String\n\ndata: Byte[]\n\nmime_type: String\n\nkey: String\n\nreturn: GeminiFile"]
 				}
 			}
 		},
