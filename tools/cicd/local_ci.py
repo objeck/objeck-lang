@@ -98,6 +98,8 @@ CHECKS = [
     ("Mock inference server validates itself", lambda: py("tools/cicd/mock_inference_server.py", "--selftest")),
     ("Checkers regression test matches the example sources",
      lambda: py("programs/examples/checkers/make_regression_test.py", "--check")),
+    ("Agent Studio regression test matches the example sources",
+     lambda: py("programs/examples/agent_ui/make_regression_test.py", "--check")),
     ("Generated files match their .in templates", lambda: py("tools/cicd/check_version_templates.py")),
     ("Libraries carry the toolchain version", lambda: py("tools/cicd/check_obl_versions.py")),
     ("Library version check catches a stale library", lambda: py("tools/cicd/check_obl_versions.py", "--test")),

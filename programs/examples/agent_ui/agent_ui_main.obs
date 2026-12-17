@@ -1,0 +1,10 @@
+#~
+Agent Studio, the entry point. See agent_ui.obs for what this is and how to run it.
+~#
+class AgentUi {
+  function : Main(args : String[]) ~ Nil {
+    AgentStudio->New(args)->Run();
+    # the agent thread may still be finishing its last step: leave without waiting for it
+    Runtime->Exit(0);
+  }
+}

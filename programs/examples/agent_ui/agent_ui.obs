@@ -1,0 +1,1528 @@
+#~
+Objeck Agent Studio: watch an agent work.
+
+An OpenGL window that shows the whole life of an agent run as it happens: the prompt, each model
+call, each tool call as it starts, runs and finishes, the question it asks you before doing something
+dangerous, and the final answer typed out at the end. API.Agent runs the loop on a background
+thread; the window only ever reads what it posts, so it never stops drawing -- drag it, scroll it,
+quit it in the middle of a tool call.
+
+It needs no key and no network. By default a scripted model plays one of three stories, but the TOOLS
+are the real thing: the loop validates their arguments, times them, asks before running the dangerous
+one, and turns a failure into an error result the model reads.
+
+  Build and run (from the repository root; needs a built deploy tree, see core/release):
+    programs\examples\agent_ui\play.cmd          (Windows)
+    programs/examples/agent_ui/play.sh           (Linux, macOS)
+
+  Or by hand:
+    obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,net,json,cipher,misc,collect -dest agent_ui.obe
+    obr agent_ui.obe
+
+  Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
+          A / D  approve / decline       R  reset       wheel, arrows, Home, End  scroll     Esc  quit
+
+A real model instead of the script: name the provider, the model and the question. The key comes from the
+environment or a key file, exactly as in programs/examples/agent_demo.obs; Ollama needs none.
+
+    obr agent_ui.obe ollama llama3.2 "What is 17 * 23, and what is the weather in Paris?"
+    obr agent_ui.obe anthropic claude-sonnet-5-5 "..."      (also openai, gemini)
+
+For tests and screenshots: --story N picks a story, --auto approves questions by itself, and
+--shots DIR runs one story in a hidden window and saves PNGs of it to DIR, then exits.
+~#
+use System.Concurrency;
+use Game.SDL2;
+use Game.OpenGL;
+use API.Agent;
+use Collection;
+
+consts Phase {
+  IDLE := 0,
+  THINKING := 1,
+  TOOL := 2,
+  ASKING := 3,
+  DONE := 4,
+  FAILED := 5,
+  STOPPED := 6
+}
+
+class AgentStudio {
+  @window : GLWindow;
+  @paint : Paint;
+  @bus : EventBus;
+  @session : Session;
+  @feed : Vector<FeedItem>;
+  @stats : RunStats;
+
+  @w : Int;
+  @h : Int;
+  @now : Float;
+  @dt : Float;
+  @story : Int;
+  @phase : Int;
+  @phase_since : Float;
+  @running : Bool;
+  @stopping : Bool;
+
+  # the model call and tool call being shown
+  @thinking : FeedItem;
+  @asking : FeedItem;
+  @asked_at : Float;
+  @modal : Float;
+
+  # scrolling
+  @scroll : Float;
+  @scroll_goal : Float;
+  @content_height : Int;
+  @follow : Bool;
+
+  # pointer
+  @mouse_x : Int;
+  @mouse_y : Int;
+  @hover : Float[];
+  @run_hover : Float;
+  @approve_hover : Float;
+  @decline_hover : Float;
+
+  # options
+  @auto : Bool;
+  @shots_dir : String;
+  @shots_taken : Int;
+  @shots_seen : Hash<String, IntHolder>;
+  @after_done : Float;
+  @frames : Int;
+  @shot_key : String;
+  @shot_since : Float;
+
+  New(args : String[]) {
+    @bus := EventBus->New();
+    @feed := Vector->New()<FeedItem>;
+    @stats := RunStats->New();
+    @hover := Float->New[4];
+    @shots_seen := Hash->New()<String, IntHolder>;
+    @shots_dir := "";
+    @shot_key := "";
+    @story := 0;
+    @phase := Phase->IDLE;
+
+    provider := "scripted";
+    model := "";
+    prompt := "";
+    positional := 0;
+    i := 0;
+    while(i < args->Size()) {
+      arg := args[i];
+      if(arg->Equals("--auto")) {
+        @auto := true;
+      }
+      else if(arg->Equals("--story") & i + 1 < args->Size()) {
+        i += 1;
+        @story := args[i]->ToInt();
+        if(@story < 0 | @story > 2) {
+          @story := 0;
+        };
+      }
+      else if(arg->Equals("--shots") & i + 1 < args->Size()) {
+        i += 1;
+        @shots_dir := args[i];
+        @auto := true;
+      }
+      else {
+        if(positional = 0) {
+          provider := arg;
+        }
+        else if(positional = 1) {
+          model := arg;
+        }
+        else if(positional = 2) {
+          prompt := arg;
+        };
+        positional += 1;
+      };
+      i += 1;
+    };
+
+    if(positional >= 3) {
+      @session := Session->New(@bus, provider, model, prompt);
+    }
+    else {
+      @session := Session->New(@bus, "scripted", "", "");
+    };
+    @session->SetPatient(<>@shots_dir->IsEmpty());
+  }
+
+  method : public : Run() ~ Nil {
+    visible := @shots_dir->IsEmpty();
+    @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+
+    leaving {
+      Close();
+    };
+
+    @paint := Paint->New(@window);
+    if(<>@paint->IsOk()) {
+      "Could not start the renderer (is lib/sdl/fonts/lato.ttf reachable?)"->ErrorLine();
+      return;
+    };
+
+    GL->ClearColor(0.04, 0.05, 0.09, 1.0);
+    if(visible) {
+      "Objeck Agent Studio: press Enter to run, 1-3 to choose a story, Esc to quit."->PrintLine();
+    };
+
+    if(@auto) {
+      StartRun();
+    };
+
+    done := false;
+    while(<>done & <>@window->PollEvents()) {
+      @window->BeginFrame();
+      @dt := @window->GetDelta();
+      @now += @dt;
+      @w := (@window->GetWidth()->As(Float) / @paint->GetScale())->As(Int);
+      @h := (@window->GetHeight()->As(Float) / @paint->GetScale())->As(Int);
+
+      Input();
+      Pump();
+      Advance();
+
+      @paint->Begin();
+      DrawAll();
+      @paint->End();
+
+      done := Shoot();
+      @window->EndFrame();
+      @frames += 1;
+    };
+
+    if(<>@shots_dir->IsEmpty() & @frames > 0) {
+      ms := (@now * 1000.0 / @frames->As(Float))->As(Int);
+      frames := @frames;
+      "{$frames} frames, about {$ms} ms each"->PrintLine();
+    };
+
+    Finish();
+  }
+
+  # stop the agent and wait for its thread, so closing the window mid-run is clean
+  method : Finish() ~ Nil {
+    if(@running) {
+      @bus->Stop();
+      @session->Cancel();
+      waited := 0;
+      while(@running & waited < 3000) {
+        Thread->Sleep(25);
+        waited += 25;
+        Pump();
+      };
+    };
+  }
+
+  method : Close() ~ Nil {
+    if(@paint <> Nil) {
+      @paint->Free();
+    };
+    if(@window <> Nil) {
+      @window->Free();
+    };
+  }
+
+  # ------------------------------------------------------------------ input
+
+  method : Input() ~ Nil {
+    @mouse_x := @window->GetMouseX();
+    @mouse_y := @window->GetMouseY();
+
+    if(@asking <> Nil) {
+      if(@window->WasPressed(Scancode->SDL_SCANCODE_A) | @window->WasPressed(Scancode->SDL_SCANCODE_RETURN)) {
+        Answer(true);
+      }
+      else if(@window->WasPressed(Scancode->SDL_SCANCODE_D)) {
+        Answer(false);
+      };
+
+      if(@window->MousePressed(1)) {
+        if(Inside(ModalButtonX(true), ModalButtonY(), 150, 42)) {
+          Answer(true);
+        }
+        else if(Inside(ModalButtonX(false), ModalButtonY(), 150, 42)) {
+          Answer(false);
+        };
+      };
+      return;
+    };
+
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE)) {
+      ToggleRun();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
+      Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_1)) {
+      Choose(0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_2)) {
+      Choose(1);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_3)) {
+      Choose(2);
+    };
+
+    if(@window->MousePressed(1)) {
+      if(Inside(20, 428, 296, 44)) {
+        ToggleRun();
+      };
+      if(<>@session->IsLive()) {
+        for(i := 0; i < 3; i += 1;) {
+          if(Inside(20, CardTop(i), 296, 92)) {
+            Choose(i);
+          };
+        };
+      };
+    };
+
+    # scrolling: the wheel, the arrows, and Home / End; any of them take over from auto-follow
+    wheel := @window->GetWheelY();
+    if(wheel <> 0) {
+      @scroll_goal -= wheel->As(Float) * 70.0;
+      @follow := false;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_UP)) {
+      @scroll_goal -= 60.0;
+      @follow := false;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_DOWN)) {
+      @scroll_goal += 60.0;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_PAGEUP)) {
+      @scroll_goal -= (FeedHeight() - 40)->As(Float);
+      @follow := false;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_PAGEDOWN)) {
+      @scroll_goal += (FeedHeight() - 40)->As(Float);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_HOME)) {
+      @scroll_goal := 0.0;
+      @follow := false;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_END)) {
+      @follow := true;
+    };
+  }
+
+  method : Inside(x : Int, y : Int, w : Int, h : Int) ~ Bool {
+    return @mouse_x >= x & @mouse_x < x + w & @mouse_y >= y & @mouse_y < y + h;
+  }
+
+  method : CardTop(i : Int) ~ Int {
+    return 118 + i * 102;
+  }
+
+  method : Choose(index : Int) ~ Nil {
+    if(@running | @session->IsLive()) {
+      return;
+    };
+
+    @story := index;
+    ClearFeed();
+  }
+
+  method : ToggleRun() ~ Nil {
+    if(@stopping) {
+      return;
+    };
+
+    if(@running) {
+      @stopping := true;
+      @session->Cancel();
+      SetPhase(Phase->STOPPED);
+    }
+    else {
+      StartRun();
+    };
+  }
+
+  method : Reset() ~ Nil {
+    if(@running) {
+      return;
+    };
+
+    ClearFeed();
+  }
+
+  method : ClearFeed() ~ Nil {
+    @feed := Vector->New()<FeedItem>;
+    @thinking := Nil;
+    @asking := Nil;
+    @stats->Clear();
+    @scroll := 0.0;
+    @scroll_goal := 0.0;
+    @follow := true;
+    SetPhase(Phase->IDLE);
+  }
+
+  method : StartRun() ~ Nil {
+    ClearFeed();
+    prompt := @session->GetPrompt(@story);
+    user := FeedItem->New(ItemKind->USER, @now);
+    user->SetText(prompt);
+    user->SetState(ItemState->OK);
+    @feed->AddBack(user);
+
+    @stats->Begin(@now);
+    @running := true;
+    @stopping := false;
+    SetPhase(Phase->THINKING);
+    @session->Start(@story);
+  }
+
+  method : Answer(approve : Bool) ~ Nil {
+    @bus->Decide(approve);
+    if(@asking <> Nil) {
+      if(approve) {
+        @asking->SetState(ItemState->RUNNING);
+      }
+      else {
+        @asking->SetState(ItemState->DECLINED);
+      };
+    };
+
+    @asking := Nil;
+    SetPhase(Phase->TOOL);
+  }
+
+  method : SetPhase(phase : Int) ~ Nil {
+    if(@phase <> phase) {
+      @phase := phase;
+      @phase_since := @now;
+    };
+  }
+
+  # ------------------------------------------------------------------ the agent's side
+
+  # everything the agent thread posted since the last frame
+  method : Pump() ~ Nil {
+    events := @bus->Drain();
+    each(i : events) {
+      Apply(events->Get(i));
+    };
+  }
+
+  method : Find(id : String) ~ FeedItem {
+    each(i : @feed) {
+      item := @feed->Get(i);
+      if(item->GetKind() = ItemKind->TOOL & item->GetId()->Equals(id)) {
+        return item;
+      };
+    };
+
+    return Nil;
+  }
+
+  method : Apply(event : UiEvent) ~ Nil {
+    kind := event->GetKind();
+
+    if(kind->Equals("model_start")) {
+      item := FeedItem->New(ItemKind->THINK, @now);
+      item->SetState(ItemState->RUNNING);
+      item->SetStep(event->GetStep());
+      item->SetBegin(@now);
+      @feed->AddBack(item);
+      @thinking := item;
+      SetPhase(Phase->THINKING);
+    }
+    else if(kind->Equals("reply")) {
+      if(@thinking <> Nil) {
+        @thinking->SetEnd(@now);
+        @thinking->SetState(ItemState->OK);
+        @thinking->SetTokens(event->GetTokensIn(), event->GetTokensOut());
+        @thinking->SetText(event->GetText());
+        @thinking->SetMs(((@now - @thinking->GetBegin()) * 1000.0)->As(Int));
+        # no tool calls: this IS the answer
+        if(event->GetCount() = 0) {
+          @thinking->SetKind(ItemKind->REPLY);
+        };
+      };
+      @stats->AddModelCall(event->GetTokensIn() + event->GetTokensOut());
+      @thinking := Nil;
+      if(event->GetCount() > 0) {
+        SetPhase(Phase->TOOL);
+      };
+    }
+    else if(kind->Equals("tool_queued")) {
+      item := FeedItem->New(ItemKind->TOOL, @now);
+      item->SetState(ItemState->QUEUED);
+      item->SetId(event->GetId());
+      item->SetName(event->GetName());
+      item->SetText(event->GetText());
+      item->SetStep(event->GetStep());
+      @feed->AddBack(item);
+    }
+    else if(kind->Equals("tool_start")) {
+      item := Find(event->GetId());
+      if(item <> Nil) {
+        item->SetState(ItemState->RUNNING);
+        item->SetBegin(@now);
+        SetPhase(Phase->TOOL);
+      };
+    }
+    else if(kind->Equals("approval")) {
+      item := Find(event->GetId());
+      if(item <> Nil) {
+        item->SetState(ItemState->WAITING);
+        item->SetBegin(@now);
+        @asking := item;
+        @asked_at := @now;
+        SetPhase(Phase->ASKING);
+      };
+    }
+    else if(kind->Equals("tool_done")) {
+      item := Find(event->GetId());
+      if(item <> Nil) {
+        item->SetResult(event->GetText());
+        item->SetEnd(@now);
+        # the loop's own measurement; a screenshot run uses the window's clock instead, which stands still
+        # while the picture is taken (the agent's clock does not)
+        item->SetMs(event->GetMs());
+        if(<>@shots_dir->IsEmpty()) {
+          item->SetMs(((@now - item->GetBegin()) * 1000.0)->As(Int));
+        };
+        status := event->GetStatus();
+        if(status->Equals("ok")) {
+          item->SetState(ItemState->OK);
+        }
+        else if(status->Equals("refused")) {
+          item->SetState(ItemState->DECLINED);
+        }
+        else {
+          item->SetState(ItemState->FAILED);
+        };
+        @stats->AddToolCall();
+        if(item = @asking) {
+          @asking := Nil;
+        };
+      };
+    }
+    else if(kind->Equals("run_end")) {
+      EndRun(event);
+    };
+  }
+
+  method : EndRun(event : UiEvent) ~ Nil {
+    @running := false;
+    @asking := Nil;
+    @stats->Finish(@now);
+    @stats->Settle(event->GetStep(), event->GetCount(), event->GetTokensIn() + event->GetTokensOut());
+
+    status := event->GetStatus();
+    if(@thinking <> Nil) {
+      @thinking->SetState(ItemState->FAILED);
+      @thinking->SetEnd(@now);
+      @thinking := Nil;
+    };
+
+    answered := false;
+    each(i : @feed) {
+      if(@feed->Get(i)->GetKind() = ItemKind->REPLY) {
+        answered := true;
+        @feed->Get(i)->SetFooter(Summary(event));
+      };
+    };
+
+    if(status->Equals("completed") & answered) {
+      SetPhase(Phase->DONE);
+    }
+    else {
+      note := FeedItem->New(ItemKind->NOTE, @now);
+      note->SetState(ItemState->FAILED);
+      reason := event->GetText();
+      if(reason->IsEmpty()) {
+        reason := "the run ended: {$status}";
+      };
+      note->SetText(reason);
+      note->SetFooter(Summary(event));
+      @feed->AddBack(note);
+      if(@stopping) {
+        SetPhase(Phase->STOPPED);
+      }
+      else {
+        SetPhase(Phase->FAILED);
+      };
+    };
+
+    @stopping := false;
+    @after_done := @now;
+  }
+
+  method : Summary(event : UiEvent) ~ String {
+    calls := event->GetStep();
+    tools := event->GetCount();
+    tokens := event->GetTokensIn() + event->GetTokensOut();
+    # the same clock as the Elapsed figure beside the feed
+    seconds := SecondsF(@stats->Elapsed(@now));
+    model_word := "model calls";
+    if(calls = 1) {
+      model_word := "model call";
+    };
+    tool_word := "tool calls";
+    if(tools = 1) {
+      tool_word := "tool call";
+    };
+
+    return "{$calls} {$model_word}   {$tools} {$tool_word}   {$tokens} tokens   {$seconds}";
+  }
+
+  method : Seconds(ms : Int) ~ String {
+    tenths := ms / 100;
+    whole := tenths / 10;
+    frac := tenths % 10;
+    return "{$whole}.{$frac} s";
+  }
+
+  method : SecondsF(seconds : Float) ~ String {
+    return Seconds((seconds * 1000.0)->As(Int));
+  }
+
+  # ------------------------------------------------------------------ per-frame state
+
+  method : Advance() ~ Nil {
+    @stats->Advance(@dt);
+    @modal := Ease->Chase(@modal, @asking <> Nil ? 1.0 : 0.0, 14.0, @dt);
+
+    # type the answer out
+    each(i : @feed) {
+      item := @feed->Get(i);
+      if(item->GetKind() = ItemKind->REPLY | item->GetKind() = ItemKind->NOTE) {
+        item->SetShown(item->GetShown() + @dt * 150.0);
+      };
+    };
+
+    # hover glow for the cards and buttons
+    for(i := 0; i < 3; i += 1;) {
+      want := 0.0;
+      if(@asking = Nil & <>@session->IsLive() & Inside(20, CardTop(i), 296, 92)) {
+        want := 1.0;
+      };
+      @hover[i] := Ease->Chase(@hover[i], want, 16.0, @dt);
+    };
+    want := 0.0;
+    if(@asking = Nil & Inside(20, 428, 296, 44)) {
+      want := 1.0;
+    };
+    @run_hover := Ease->Chase(@run_hover, want, 16.0, @dt);
+    want := 0.0;
+    if(Inside(ModalButtonX(true), ModalButtonY(), 150, 42)) {
+      want := 1.0;
+    };
+    @approve_hover := Ease->Chase(@approve_hover, want, 16.0, @dt);
+    want := 0.0;
+    if(Inside(ModalButtonX(false), ModalButtonY(), 150, 42)) {
+      want := 1.0;
+    };
+    @decline_hover := Ease->Chase(@decline_hover, want, 16.0, @dt);
+
+    # an unattended run answers its own questions, a moment after asking
+    if(@auto & @asking <> Nil & @now - @asked_at > 1.6) {
+      Answer(true);
+    };
+
+    # the window's scroll position follows the end of the feed unless the person has scrolled away
+    max_scroll := (@content_height - FeedHeight())->As(Float);
+    if(max_scroll < 0.0) {
+      max_scroll := 0.0;
+    };
+    if(@follow) {
+      @scroll_goal := max_scroll;
+    };
+    if(@scroll_goal > max_scroll) {
+      @scroll_goal := max_scroll;
+      @follow := true;
+    };
+    if(@scroll_goal < 0.0) {
+      @scroll_goal := 0.0;
+    };
+    @scroll := Ease->Chase(@scroll, @scroll_goal, 9.0, @dt);
+  }
+
+  method : FeedTop() ~ Int {
+    return 92;
+  }
+
+  method : FeedHeight() ~ Int {
+    return @h - 92 - 44;
+  }
+
+  method : FeedLeft() ~ Int {
+    return 336;
+  }
+
+  method : FeedWidth() ~ Int {
+    return @w - 336 - 20;
+  }
+
+  # ------------------------------------------------------------------ drawing
+
+  method : DrawAll() ~ Nil {
+    @paint->Gradient(0, 0, @w, @h, Pal->BG_TOP, Pal->BG_BOTTOM, 1.0);
+    DrawHeader();
+    DrawSidebar();
+    DrawFeed();
+    DrawFooter();
+    DrawModal();
+  }
+
+  method : PhaseColor() ~ Int {
+    if(@phase = Phase->THINKING) {
+      return Pal->VIOLET;
+    };
+    if(@phase = Phase->TOOL) {
+      return Pal->TEAL;
+    };
+    if(@phase = Phase->ASKING) {
+      return Pal->AMBER;
+    };
+    if(@phase = Phase->DONE) {
+      return Pal->GREEN;
+    };
+    if(@phase = Phase->FAILED | @phase = Phase->STOPPED) {
+      return Pal->RED;
+    };
+
+    return Pal->BLUE;
+  }
+
+  method : PhaseLabel() ~ String {
+    if(@phase = Phase->THINKING) {
+      return "Model is thinking";
+    };
+    if(@phase = Phase->TOOL) {
+      name := RunningTool();
+      if(name->IsEmpty()) {
+        return "Running tools";
+      };
+      return "Running {$name}";
+    };
+    if(@phase = Phase->ASKING) {
+      return "Waiting for you";
+    };
+    if(@phase = Phase->DONE) {
+      return "Finished";
+    };
+    if(@phase = Phase->FAILED) {
+      return "Failed";
+    };
+    if(@phase = Phase->STOPPED) {
+      return "Stopped";
+    };
+
+    return "Ready";
+  }
+
+  method : RunningTool() ~ String {
+    each(i : @feed) {
+      item := @feed->Get(i);
+      if(item->GetKind() = ItemKind->TOOL & item->IsActive()) {
+        return item->GetName();
+      };
+    };
+
+    return "";
+  }
+
+  method : Pulse(speed : Float) ~ Float {
+    return 0.5 + 0.5 * (@now * speed)->Sin();
+  }
+
+  method : DrawHeader() ~ Nil {
+    color := PhaseColor();
+    busy := @phase = Phase->THINKING | @phase = Phase->TOOL | @phase = Phase->ASKING;
+    speed := 2.0;
+    if(busy) {
+      speed := 6.0;
+    };
+    pulse := Pulse(speed);
+
+    # the orb: a small light that says what the agent is doing
+    @paint->Disc(52, 42, 30, color, 0.05 + 0.06 * pulse);
+    @paint->Disc(52, 42, 22, color, 0.10 + 0.10 * pulse);
+    @paint->Disc(52, 42, 15, Pal->BG_BOTTOM, 1.0);
+    @paint->Disc(52, 42, 11, color, 0.55 + 0.35 * pulse);
+    @paint->Disc(50, 39, 4, 0xFFFFFF, 0.25);
+
+    @paint->Text(Face->TITLE, "Objeck Agent Studio", 92, 20, Pal->INK, 1.0);
+    backend := @session->GetBackendName();
+    @paint->Text(Face->SMALL, "{$backend}   -   API.Agent loop on a background thread", 94, 54, Pal->INK_SOFT, 1.0);
+
+    # status pill, right
+    caption := PhaseLabel();
+    caption := @paint->Fit(Face->BODY, caption, 260);
+    tw := @paint->Width(Face->BODY, caption);
+    pw := tw + 56;
+    px := @w - 20 - pw;
+    @paint->Round(px, 24, pw, 36, 18, color, 0.14 + 0.06 * pulse);
+    @paint->Card(px, 24, pw, 36, 18, Pal->PANEL, color, 0.9);
+    if(busy) {
+      Spinner(px + 24, 42, 8, color, 1.0);
+    }
+    else {
+      @paint->Disc(px + 24, 42, 5, color, 1.0);
+    };
+    @paint->Text(Face->BODY, caption, px + 42, 32, Pal->INK, 1.0);
+  }
+
+  method : Spinner(cx : Int, cy : Int, radius : Int, rgb : Int, a : Float) ~ Nil {
+    for(i := 0; i < 10; i += 1;) {
+      angle := (i->As(Float) / 10.0) * 6.2831853;
+      x := cx + (angle->Sin() * radius->As(Float))->As(Int);
+      y := cy - (angle->Cos() * radius->As(Float))->As(Int);
+      phase := (@now * 1.4 - i->As(Float) / 10.0);
+      phase := phase - phase->Floor();
+      fade := 1.0 - phase;
+      @paint->Disc(x, y, 2, rgb, a * (0.15 + 0.85 * fade * fade));
+    };
+  }
+
+  method : DrawSidebar() ~ Nil {
+    @paint->Text(Face->SMALL, "STORIES", 22, 94, Pal->INK_DIM, 1.0);
+
+    if(@session->IsLive()) {
+      DrawLiveCard();
+    }
+    else {
+      for(i := 0; i < 3; i += 1;) {
+        DrawStoryCard(i);
+      };
+    };
+
+    DrawRunButton();
+    DrawStats();
+    DrawTimeline();
+  }
+
+  method : DrawStoryCard(i : Int) ~ Nil {
+    x := 20;
+    y := CardTop(i);
+    w := 296;
+    h := 92;
+    selected := i = @story;
+    hover := @hover[i];
+    lift := (hover * 2.0)->As(Int);
+
+    @paint->Shadow(x, y - lift, w, h, 12, 0.6);
+    if(selected) {
+      @paint->Glow(x, y - lift, w, h, 12, Pal->BLUE, 0.9);
+      @paint->Card(x, y - lift, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
+    }
+    else {
+      @paint->Card(x, y - lift, w, h, 12, Pal->CARD, Paint->Mix(Pal->EDGE, Pal->BLUE, hover), 1.0);
+    };
+
+    # number badge
+    badge := Pal->EDGE;
+    if(selected) {
+      badge := Pal->BLUE;
+    };
+    @paint->Disc(x + 28, y - lift + 28, 13, badge, 1.0);
+    number := i + 1;
+    @paint->TextCentered(Face->BODY, "{$number}", x + 28, y - lift + 18, Pal->INK, 1.0);
+
+    @paint->Text(Face->BODY, Stories->Title(i), x + 54, y - lift + 12, Pal->INK, 1.0);
+    lines := @paint->Wrap(Face->SMALL, Stories->Blurb(i), w - 70);
+    each(l : lines) {
+      @paint->Text(Face->SMALL, lines->Get(l), x + 54, y - lift + 38 + l * 17, Pal->INK_SOFT, 1.0);
+    };
+  }
+
+  method : DrawLiveCard() ~ Nil {
+    x := 20;
+    y := CardTop(0);
+    w := 296;
+    lines := @paint->Wrap(Face->SMALL, @session->GetPrompt(0), w - 36);
+    h := Int->Min(296, 92 + Int->Min(lines->Size(), 12) * 17);
+    @paint->Shadow(x, y, w, h, 12, 0.6);
+    @paint->Glow(x, y, w, h, 12, Pal->BLUE, 0.7);
+    @paint->Card(x, y, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
+    @paint->Text(Face->BODY, "Live model", x + 18, y + 14, Pal->INK, 1.0);
+    @paint->Text(Face->SMALL, @session->GetBackendName(), x + 18, y + 40, Pal->BLUE, 1.0);
+    each(l : lines) {
+      if(l < 12) {
+        @paint->Text(Face->SMALL, lines->Get(l), x + 18, y + 70 + l * 17, Pal->INK_SOFT, 1.0);
+      };
+    };
+  }
+
+  method : DrawRunButton() ~ Nil {
+    x := 20;
+    y := 428;
+    w := 296;
+    h := 44;
+    caption := "Run";
+    color := Pal->BLUE;
+    if(@running) {
+      caption := "Stop";
+      color := Pal->RED;
+      if(@stopping) {
+        caption := "Stopping...";
+      };
+    }
+    else if(@phase = Phase->DONE | @phase = Phase->FAILED | @phase = Phase->STOPPED) {
+      caption := "Run again";
+    };
+
+    hover := @run_hover;
+    @paint->Shadow(x, y, w, h, 12, 0.5);
+    @paint->Glow(x, y, w, h, 12, color, 0.35 + 0.65 * hover);
+    @paint->Round(x, y, w, h, 12, Paint->Mix(color, 0xFFFFFF, 0.10 * hover), 1.0);
+    @paint->Round(x, y, w, h / 2, 12, 0xFFFFFF, 0.08);
+    @paint->TextCentered(Face->BODY, caption, x + w / 2, y + 11, 0xFFFFFF, 1.0);
+    @paint->TextRight(Face->SMALL, "Enter", x + w - 14, y + 14, 0xFFFFFF, 0.55);
+  }
+
+  method : DrawStats() ~ Nil {
+    x := 20;
+    y := 488;
+    w := 296;
+    h := 118;
+    @paint->Card(x, y, w, h, 12, Pal->PANEL, Pal->EDGE, 1.0);
+    @paint->Text(Face->SMALL, "THIS RUN", x + 16, y + 10, Pal->INK_DIM, 1.0);
+
+    calls := @stats->ShownCalls();
+    tools := @stats->ShownTools();
+    tokens := @stats->ShownTokens();
+    elapsed := SecondsF(@stats->Elapsed(@now));
+    Stat(x, y + 32, "Model calls", "{$calls}", Pal->VIOLET);
+    Stat(x, y + 54, "Tool calls", "{$tools}", Pal->TEAL);
+    Stat(x, y + 76, "Tokens", "{$tokens}", Pal->BLUE);
+    Stat(x, y + 94, "Elapsed", elapsed, Pal->INK_SOFT);
+  }
+
+  method : Stat(x : Int, y : Int, caption : String, value : String, color : Int) ~ Nil {
+    @paint->Disc(x + 20, y + 9, 3, color, 1.0);
+    @paint->Text(Face->SMALL, caption, x + 32, y + 1, Pal->INK_SOFT, 1.0);
+    @paint->TextRight(Face->BODY, value, x + 280, y - 2, Pal->INK, 1.0);
+  }
+
+  # one bar per model call and tool call, on a shared time axis: what ran when, and for how long
+  method : DrawTimeline() ~ Nil {
+    x := 20;
+    y := 622;
+    w := 296;
+    h := @h - 44 - y;
+    @paint->Card(x, y, w, h, 12, Pal->PANEL, Pal->EDGE, 1.0);
+    @paint->Text(Face->SMALL, "TIMELINE", x + 16, y + 10, Pal->INK_DIM, 1.0);
+
+    rows := (h - 40) / 17;
+    total := @stats->Elapsed(@now);
+    if(total < 1.0) {
+      total := 1.0;
+    };
+
+    # the newest rows, if there are more than fit
+    shown := 0;
+    each(i : @feed) {
+      kind := @feed->Get(i)->GetKind();
+      if(kind = ItemKind->THINK | kind = ItemKind->TOOL | (kind = ItemKind->REPLY & @feed->Get(i)->GetBegin() > 0.0)) {
+        shown += 1;
+      };
+    };
+    skip := Int->Max(0, shown - rows);
+
+    row := 0;
+    seen := 0;
+    each(i : @feed) {
+      item := @feed->Get(i);
+      kind := item->GetKind();
+      timed := kind = ItemKind->THINK | kind = ItemKind->TOOL | (kind = ItemKind->REPLY & item->GetBegin() > 0.0);
+      if(timed) {
+        if(seen >= skip & item->GetState() <> ItemState->QUEUED & row < rows) {
+          TimelineRow(item, x, y + 34 + row * 17, w, total);
+          row += 1;
+        };
+        seen += 1;
+      };
+    };
+
+    if(shown = 0) {
+      @paint->Text(Face->SMALL, "bars appear as the agent works", x + 16, y + 40, Pal->INK_DIM, 1.0);
+    };
+  }
+
+  method : TimelineRow(item : FeedItem, x : Int, y : Int, w : Int, total : Float) ~ Nil {
+    left := x + 104;
+    span := w - 104 - 16;
+    start := item->GetBegin() - @stats->GetStarted();
+    finish := @now - @stats->GetStarted();
+    if(item->GetEnd() > 0.0) {
+      finish := item->GetEnd() - @stats->GetStarted();
+    };
+    if(<>@running & @stats->Elapsed(@now) < finish) {
+      finish := @stats->Elapsed(@now);
+    };
+
+    color := Pal->TEAL;
+    name := item->GetName();
+    if(item->GetKind() = ItemKind->THINK | item->GetKind() = ItemKind->REPLY) {
+      color := Pal->VIOLET;
+      step := item->GetStep();
+      name := "model {$step}";
+    };
+    if(item->GetState() = ItemState->FAILED | item->GetState() = ItemState->DECLINED) {
+      color := Pal->RED;
+    };
+    if(item->GetState() = ItemState->WAITING) {
+      color := Pal->AMBER;
+    };
+
+    x0 := left + ((start / total) * span->As(Float))->As(Int);
+    x1 := left + ((finish / total) * span->As(Float))->As(Int);
+    if(x1 < x0 + 4) {
+      x1 := x0 + 4;
+    };
+
+    @paint->Text(Face->SMALL, @paint->Fit(Face->SMALL, name, 86), x + 16, y, Pal->INK_SOFT, 1.0);
+    @paint->Round(left, y + 4, span, 8, 4, Pal->EDGE, 0.35);
+    glow := 1.0;
+    if(item->IsActive()) {
+      glow := 0.7 + 0.3 * Pulse(8.0);
+    };
+    @paint->Round(x0, y + 4, x1 - x0, 8, 4, color, glow);
+  }
+
+  method : DrawFooter() ~ Nil {
+    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    @paint->Text(Face->SMALL, hint, 22, @h - 30, Pal->INK_DIM, 1.0);
+    if(<>@follow & @content_height > FeedHeight() + 4) {
+      @paint->TextRight(Face->SMALL, "scrolled   -   End jumps to the latest", @w - 22, @h - 30, Pal->AMBER, 0.9);
+    };
+  }
+
+  # ---- the feed
+
+  method : DrawFeed() ~ Nil {
+    left := FeedLeft();
+    top := FeedTop();
+    width := FeedWidth();
+    height := FeedHeight();
+    @paint->Shadow(left, top, width, height, 16, 0.6);
+    @paint->Card(left, top, width, height, 16, Pal->PANEL, Pal->EDGE, 1.0);
+
+    if(@feed->Size() = 0) {
+      DrawEmpty(left, top, width, height);
+      @content_height := 0;
+      return;
+    };
+
+    rail_x := left + 34;
+    card_x := left + 62;
+    card_w := width - 62 - 22;
+
+    # lay the cards out: each eases to its height, so a growing card nudges the ones below it smoothly
+    cursor := 18.0;
+    for(i := 0; i < @feed->Size(); i += 1;) {
+      item := @feed->Get(i);
+      target := Measure(item, card_w);
+      if(item->GetDrawnHeight() < 0.0) {
+        item->SetDrawnHeight(target->As(Float));
+      };
+      item->SetDrawnHeight(Ease->Chase(item->GetDrawnHeight(), target->As(Float), 14.0, @dt));
+      item->SetY(cursor);
+      cursor += item->GetDrawnHeight() + 12.0;
+    };
+    @content_height := (cursor + 6.0)->As(Int);
+
+    @paint->Clip(left + 1, top + 1, width - 2, height - 2, @h);
+
+    base := top - @scroll->As(Int);
+
+    # the rail the cards hang from
+    first := @feed->Get(0);
+    last := @feed->Get(@feed->Size() - 1);
+    rail_top := base + first->GetY()->As(Int) + 22;
+    rail_bottom := base + last->GetY()->As(Int) + 22;
+    @paint->Round(rail_x - 1, rail_top, 3, rail_bottom - rail_top + 1, 1, Pal->EDGE, 0.9);
+
+    # a bead that travels down the rail while the agent works
+    if(@running & @phase <> Phase->ASKING) {
+      travel := (@now * 0.7);
+      travel := travel - travel->Floor();
+      bead := rail_top + ((rail_bottom - rail_top)->As(Float) * travel)->As(Int);
+      @paint->Disc(rail_x, bead, 6, PhaseColor(), 0.12);
+      @paint->Disc(rail_x, bead, 3, PhaseColor(), 0.8);
+    };
+
+    for(i := 0; i < @feed->Size(); i += 1;) {
+      item := @feed->Get(i);
+      y := base + item->GetY()->As(Int);
+      h := item->GetDrawnHeight()->As(Int);
+      if(y + h > top & y < top + height) {
+        DrawItem(item, rail_x, card_x, y, card_w, h);
+      };
+    };
+
+    @paint->Unclip();
+    DrawScrollbar(left + width - 9, top + 8, height - 16);
+  }
+
+  method : DrawScrollbar(x : Int, y : Int, h : Int) ~ Nil {
+    if(@content_height <= FeedHeight()) {
+      return;
+    };
+
+    track := h;
+    size := Int->Max(30, track * FeedHeight() / @content_height);
+    range := @content_height - FeedHeight();
+    pos := y + ((track - size)->As(Float) * (@scroll / range->As(Float)))->As(Int);
+    @paint->Round(x, y, 4, track, 2, Pal->EDGE, 0.35);
+    @paint->Round(x, pos, 4, size, 2, Pal->INK_DIM, 0.9);
+  }
+
+  method : DrawEmpty(left : Int, top : Int, width : Int, height : Int) ~ Nil {
+    cx := left + width / 2;
+    cy := top + height / 2 - 40;
+    pulse := Pulse(2.0);
+    @paint->Disc(cx, cy, 56, Pal->BLUE, 0.04 + 0.03 * pulse);
+    @paint->Disc(cx, cy, 40, Pal->BLUE, 0.08 + 0.05 * pulse);
+    @paint->Disc(cx, cy, 24, Pal->BG_BOTTOM, 1.0);
+    @paint->Disc(cx, cy, 16, Pal->BLUE, 0.6 + 0.3 * pulse);
+    @paint->TextCentered(Face->TITLE, "Watch an agent work", cx, cy + 82, Pal->INK, 1.0);
+    @paint->TextCentered(Face->BODY, "Choose a story, then press Enter. Every model call, tool call and answer lands here.", cx, cy + 122, Pal->INK_SOFT, 1.0);
+    @paint->TextCentered(Face->SMALL, "The agent runs on its own thread; this window never waits for it.", cx, cy + 150, Pal->INK_DIM, 1.0);
+  }
+
+  # how tall a card wants to be at this width
+  method : Measure(item : FeedItem, width : Int) ~ Int {
+    lh := @paint->LineHeight(Face->BODY);
+    sh := @paint->LineHeight(Face->SMALL);
+    kind := item->GetKind();
+
+    if(kind = ItemKind->USER) {
+      return 14 + 18 + 6 + item->TextLines(@paint, Face->BODY, width - 40)->Size() * lh + 14;
+    };
+
+    if(kind = ItemKind->THINK) {
+      if(item->GetText()->IsEmpty()) {
+        return 46;
+      };
+      return 14 + 18 + 6 + item->TextLines(@paint, Face->BODY, width - 40)->Size() * lh + 14;
+    };
+
+    if(kind = ItemKind->TOOL) {
+      total := 14 + 24 + 4 + item->TextLines(@paint, Face->SMALL, width - 40)->Size() * sh + 6;
+      if(<>item->GetResult()->IsEmpty()) {
+        total += 8 + 10 + item->ResultLines(@paint, Face->SMALL, width - 64, 5)->Size() * sh + 10;
+      };
+      return total + 8;
+    };
+
+    # the answer, or a failure
+    total := 14 + 20 + 6 + item->TextLines(@paint, Face->BODY, width - 40)->Size() * lh + 14;
+    if(<>item->GetFooter()->IsEmpty()) {
+      total += 26;
+    };
+    return total;
+  }
+
+  method : DrawItem(item : FeedItem, rail_x : Int, x : Int, y : Int, w : Int, h : Int) ~ Nil {
+    appear := Ease->Out(Ease->Clamp((@now - item->GetBorn()) / 0.45));
+    lift := ((1.0 - appear) * 22.0)->As(Int);
+    y += lift;
+    kind := item->GetKind();
+
+    accent := Pal->BLUE;
+    if(kind = ItemKind->THINK) {
+      accent := Pal->VIOLET;
+    }
+    else if(kind = ItemKind->TOOL) {
+      accent := Pal->TEAL;
+    }
+    else if(kind = ItemKind->REPLY) {
+      accent := Pal->GOLD;
+    }
+    else if(kind = ItemKind->NOTE) {
+      accent := Pal->RED;
+    };
+
+    state := item->GetState();
+    if(state = ItemState->FAILED | state = ItemState->DECLINED) {
+      accent := Pal->RED;
+    }
+    else if(state = ItemState->WAITING) {
+      accent := Pal->AMBER;
+    }
+    else if(state = ItemState->QUEUED) {
+      accent := Pal->INK_DIM;
+    };
+
+    # the node on the rail
+    alive := item->IsActive();
+    if(alive) {
+      @paint->Disc(rail_x, y + 22, 13, accent, appear * (0.10 + 0.14 * Pulse(7.0)));
+    };
+    @paint->Disc(rail_x, y + 22, 8, Pal->PANEL, appear);
+    @paint->Disc(rail_x, y + 22, 6, accent, appear);
+    if(state = ItemState->QUEUED) {
+      @paint->Disc(rail_x, y + 22, 3, Pal->PANEL, appear);
+    };
+
+    # the card
+    fill := Pal->CARD;
+    if(kind = ItemKind->REPLY) {
+      fill := Pal->CARD_HI;
+    };
+    if(alive) {
+      @paint->Glow(x, y, w, h, 12, accent, appear * (0.5 + 0.5 * Pulse(5.0)));
+    }
+    else if(kind = ItemKind->REPLY) {
+      @paint->Glow(x, y, w, h, 12, accent, appear * 0.6);
+    };
+    @paint->Shadow(x, y, w, h, 12, appear * 0.8);
+    border := Pal->EDGE;
+    if(alive | kind = ItemKind->REPLY | state = ItemState->FAILED) {
+      border := accent;
+    };
+    @paint->Card(x, y, w, h, 12, fill, border, appear);
+    @paint->Round(x, y + 10, 4, h - 20, 2, accent, appear);
+
+    if(kind = ItemKind->USER) {
+      DrawUser(item, x, y, w, appear);
+    }
+    else if(kind = ItemKind->THINK) {
+      DrawThink(item, x, y, w, appear);
+    }
+    else if(kind = ItemKind->TOOL) {
+      DrawTool(item, x, y, w, h, appear, accent);
+    }
+    else {
+      DrawAnswer(item, x, y, w, appear, accent);
+    };
+  }
+
+  method : Chip(right : Int, y : Int, text : String, rgb : Int, a : Float) ~ Int {
+    width := @paint->Width(Face->SMALL, text) + 20;
+    left := right - width;
+    @paint->Round(left, y, width, 20, 10, rgb, a * 0.16);
+    @paint->Text(Face->SMALL, text, left + 10, y + 2, rgb, a);
+    return width;
+  }
+
+  method : DrawLines(lines : Vector<String>, face : Int, x : Int, y : Int, rgb : Int, a : Float, step : Int, limit : Int) ~ Nil {
+    # limit is how many characters may show, so a line can be typed out; -1 is all of them
+    used := 0;
+    each(i : lines) {
+      line := lines->Get(i);
+      if(limit < 0) {
+        @paint->Text(face, line, x, y + i * step, rgb, a);
+      }
+      else if(used < limit) {
+        count := Int->Min(line->Size(), limit - used);
+        @paint->Text(face, line->SubString(count), x, y + i * step, rgb, a);
+        used += line->Size() + 1;
+      };
+    };
+  }
+
+  method : DrawUser(item : FeedItem, x : Int, y : Int, w : Int, a : Float) ~ Nil {
+    @paint->Text(Face->SMALL, "YOU", x + 20, y + 12, Pal->BLUE, a);
+    lines := item->TextLines(@paint, Face->BODY, w - 40);
+    DrawLines(lines, Face->BODY, x + 20, y + 36, Pal->INK, a, @paint->LineHeight(Face->BODY), -1);
+  }
+
+  method : DrawThink(item : FeedItem, x : Int, y : Int, w : Int, a : Float) ~ Nil {
+    step := item->GetStep();
+    @paint->Text(Face->SMALL, "MODEL   -   CALL {$step}", x + 20, y + 14, Pal->VIOLET, a);
+
+    if(item->GetState() = ItemState->RUNNING) {
+      seconds := SecondsF(@now - item->GetBegin());
+      Chip(x + w - 14, y + 11, "thinking   {$seconds}", Pal->VIOLET, a);
+      # three dots that breathe in turn
+      for(d := 0; d < 3; d += 1;) {
+        lit := 0.5 + 0.5 * (@now * 6.0 - d->As(Float) * 0.9)->Sin();
+        @paint->Disc(x + 186 + d * 14, y + 22, 3, Pal->VIOLET, a * (0.25 + 0.75 * lit));
+      };
+      return;
+    };
+
+    seconds := SecondsF(item->GetEnd() - item->GetBegin());
+    tin := item->GetTokensIn();
+    tout := item->GetTokensOut();
+    summary := seconds;
+    if(tin + tout > 0) {
+      summary := "{$seconds}   -   {$tin} in   {$tout} out";
+    };
+    Chip(x + w - 14, y + 11, summary, Pal->VIOLET, a);
+
+    if(<>item->GetText()->IsEmpty()) {
+      lines := item->TextLines(@paint, Face->BODY, w - 40);
+      DrawLines(lines, Face->BODY, x + 20, y + 38, Pal->INK, a, @paint->LineHeight(Face->BODY), -1);
+    };
+  }
+
+  method : DrawTool(item : FeedItem, x : Int, y : Int, w : Int, h : Int, a : Float, accent : Int) ~ Nil {
+    state := item->GetState();
+    @paint->Text(Face->BODY, item->GetName(), x + 20, y + 12, Pal->INK, a);
+    name_w := @paint->Width(Face->BODY, item->GetName());
+    @paint->Text(Face->SMALL, "tool", x + 28 + name_w, y + 16, Pal->INK_DIM, a);
+
+    # the state, as a chip
+    if(state = ItemState->QUEUED) {
+      Chip(x + w - 14, y + 12, "queued", Pal->INK_DIM, a);
+    }
+    else if(state = ItemState->RUNNING) {
+      seconds := SecondsF(@now - item->GetBegin());
+      Chip(x + w - 14, y + 12, "running   {$seconds}", Pal->TEAL, a);
+    }
+    else if(state = ItemState->WAITING) {
+      Chip(x + w - 14, y + 12, "needs your approval", Pal->AMBER, a);
+    }
+    else {
+      ms := item->GetMs();
+      word := "ok";
+      if(state = ItemState->FAILED) {
+        word := "error";
+      }
+      else if(state = ItemState->DECLINED) {
+        word := "declined";
+      };
+      Chip(x + w - 14, y + 12, "{$word}   {$ms} ms", accent, a);
+    };
+
+    sh := @paint->LineHeight(Face->SMALL);
+    args := item->TextLines(@paint, Face->SMALL, w - 40);
+    DrawLines(args, Face->SMALL, x + 20, y + 42, Pal->INK_SOFT, a, sh, -1);
+
+    if(<>item->GetResult()->IsEmpty()) {
+      top := y + 42 + args->Size() * sh + 10;
+      lines := item->ResultLines(@paint, Face->SMALL, w - 64, 5);
+      box_h := lines->Size() * sh + 16;
+      @paint->Round(x + 16, top, w - 32, box_h, 8, 0x0B1020, a * 0.85);
+      color := Pal->INK;
+      if(state = ItemState->FAILED | state = ItemState->DECLINED) {
+        color := Pal->RED;
+      };
+      DrawLines(lines, Face->SMALL, x + 28, top + 8, color, a, sh, -1);
+    };
+
+    # the bar that sweeps along the bottom of a card while its tool is working
+    if(state = ItemState->RUNNING) {
+      sweep := @now * 1.3;
+      sweep := sweep - sweep->Floor();
+      head := x + 12 + ((w - 24)->As(Float) * sweep)->As(Int);
+      tail := Int->Max(x + 12, head - 120);
+      @paint->Round(x + 12, y + h - 6, w - 24, 3, 1, Pal->TEAL, a * 0.15);
+      @paint->Round(tail, y + h - 6, head - tail, 3, 1, Pal->TEAL, a * 0.9);
+    };
+  }
+
+  method : DrawAnswer(item : FeedItem, x : Int, y : Int, w : Int, a : Float, accent : Int) ~ Nil {
+    title := "ANSWER";
+    if(item->GetKind() = ItemKind->NOTE) {
+      title := "THE RUN DID NOT FINISH";
+    };
+    @paint->Text(Face->SMALL, title, x + 20, y + 14, accent, a);
+
+    lines := item->TextLines(@paint, Face->BODY, w - 40);
+    # typed out three characters at a time: fewer distinct strings for the text cache to hold
+    limit := ((item->GetShown() / 3.0)->As(Int)) * 3;
+    lh := @paint->LineHeight(Face->BODY);
+    DrawLines(lines, Face->BODY, x + 20, y + 40, Pal->INK, a, lh, limit);
+
+    typing := limit < item->GetText()->Size();
+    if(typing & Pulse(9.0) > 0.4) {
+      # a block cursor at the end of what has been typed so far
+      row := 0;
+      col_chars := limit;
+      each(i : lines) {
+        if(col_chars > lines->Get(i)->Size() & i < lines->Size() - 1) {
+          col_chars -= lines->Get(i)->Size() + 1;
+          row += 1;
+        };
+      };
+      prefix := lines->Get(row)->SubString(Int->Min(col_chars, lines->Get(row)->Size()));
+      cursor_x := x + 20 + @paint->Width(Face->BODY, prefix) + 2;
+      @paint->Round(cursor_x, y + 42 + row * lh, 8, lh - 6, 2, accent, a);
+    };
+
+    if(<>typing & <>item->GetFooter()->IsEmpty()) {
+      foot_y := y + 40 + lines->Size() * lh + 8;
+      @paint->Fill(x + 20, foot_y - 6, w - 40, 1, Pal->EDGE, a);
+      @paint->Text(Face->SMALL, item->GetFooter(), x + 20, foot_y, Pal->INK_SOFT, a);
+    };
+  }
+
+  # ---- the approval question
+
+  method : ModalX() ~ Int {
+    return @w / 2 - 260;
+  }
+
+  method : ModalY() ~ Int {
+    return @h / 2 - 135;
+  }
+
+  method : ModalButtonX(approve : Bool) ~ Int {
+    if(approve) {
+      return ModalX() + 260 + 14;
+    };
+
+    return ModalX() + 260 - 14 - 150;
+  }
+
+  method : ModalButtonY() ~ Int {
+    return ModalY() + 270 - 70;
+  }
+
+  method : DrawModal() ~ Nil {
+    if(@modal < 0.01) {
+      return;
+    };
+
+    @paint->Fill(0, 0, @w, @h, 0x04060D, 0.72 * @modal);
+
+    pop := Ease->Out(@modal);
+    shrink := ((1.0 - pop) * 16.0)->As(Int);
+    x := ModalX() + shrink;
+    y := ModalY() + shrink;
+    w := 520 - 2 * shrink;
+    h := 270 - 2 * shrink;
+    if(w < 40 | h < 40) {
+      return;
+    };
+
+    pulse := Pulse(5.0);
+    @paint->Glow(x, y, w, h, 18, Pal->AMBER, pop * (0.5 + 0.5 * pulse));
+    @paint->Shadow(x, y, w, h, 18, pop);
+    @paint->Card(x, y, w, h, 18, Pal->CARD, Pal->AMBER, pop);
+
+    @paint->Disc(x + 46, y + 48, 22, Pal->AMBER, pop * 0.18);
+    @paint->Disc(x + 46, y + 48, 16, Pal->AMBER, pop);
+    @paint->TextCentered(Face->TITLE, "!", x + 46, y + 32, Pal->BG_BOTTOM, pop);
+    @paint->Text(Face->TITLE, "Approval needed", x + 84, y + 24, Pal->INK, pop);
+    @paint->Text(Face->SMALL, "This tool is marked dangerous, so the loop stopped before running it.", x + 84, y + 56, Pal->INK_SOFT, pop);
+
+    name := "";
+    args := "";
+    if(@asking <> Nil) {
+      name := @asking->GetName();
+      args := @asking->GetText();
+    };
+    @paint->Text(Face->BODY, "The agent wants to run", x + 24, y + 98, Pal->INK_SOFT, pop);
+    wide := @paint->Width(Face->BODY, "The agent wants to run");
+    @paint->Text(Face->BODY, name, x + 24 + wide + 8, y + 98, Pal->TEAL, pop);
+
+    @paint->Round(x + 24, y + 128, w - 48, 58, 10, 0x0B1020, pop * 0.9);
+    lines := @paint->Wrap(Face->SMALL, args, w - 80);
+    each(i : lines) {
+      if(i < 2) {
+        @paint->Text(Face->SMALL, lines->Get(i), x + 38, y + 138 + i * 18, Pal->INK, pop);
+      };
+    };
+
+    DrawButton(ModalButtonX(false), ModalButtonY(), "Decline  (D)", Pal->RED, @decline_hover, pop, false);
+    DrawButton(ModalButtonX(true), ModalButtonY(), "Approve  (A)", Pal->GREEN, @approve_hover, pop, true);
+  }
+
+  method : DrawButton(x : Int, y : Int, caption : String, color : Int, hover : Float, a : Float, strong : Bool) ~ Nil {
+    @paint->Glow(x, y, 150, 42, 12, color, a * (0.2 + 0.8 * hover));
+    if(strong) {
+      @paint->Round(x, y, 150, 42, 12, Paint->Mix(color, 0xFFFFFF, 0.12 * hover), a);
+      @paint->TextCentered(Face->BODY, caption, x + 75, y + 10, Pal->BG_BOTTOM, a);
+    }
+    else {
+      @paint->Card(x, y, 150, 42, 12, Paint->Mix(Pal->CARD, color, 0.15 + 0.2 * hover), color, a);
+      @paint->TextCentered(Face->BODY, caption, x + 75, y + 10, color, a);
+    };
+  }
+
+  # ------------------------------------------------------------------ screenshots
+
+  #~
+  With --shots: save a PNG whenever the screen has settled somewhere new, and leave after the end.
+  @return true when the run is over and the program should leave
+  ~#
+  method : Shoot() ~ Bool {
+    if(@shots_dir->IsEmpty()) {
+      return false;
+    };
+
+    phase := @phase;
+    count := @feed->Size();
+    tools := @stats->ShownTools();
+    key := "{$phase}_{$count}_{$tools}";
+    if(<>key->Equals(@shot_key)) {
+      @shot_key := key;
+      @shot_since := @now;
+    };
+    since := @now - @shot_since;
+    ready := since > 0.7;
+    if(@phase = Phase->DONE) {
+      ready := @now - @after_done > 2.6;
+    };
+    if(@phase = Phase->IDLE) {
+      ready := @now > 0.5 & <>@running;
+    };
+
+    wanted := true;
+    if(@phase = Phase->THINKING & count > 2) {
+      wanted := false;
+    };
+    if(@phase = Phase->IDLE & @shots_taken > 0) {
+      wanted := false;
+    };
+
+    if(ready & wanted & @shots_seen->Find(key) = Nil & @shots_taken < 8) {
+      @shots_seen->Insert(key, IntHolder->New(1, 1));
+      @shots_taken += 1;
+      n := @shots_taken;
+      dir := @shots_dir;
+      story := @story;
+      path := "{$dir}/story{$story}_{$n}.png";
+      Pace->Hold(true);
+      Capture(path);
+      Pace->Hold(false);
+      "saved {$path}"->PrintLine();
+    };
+
+    # a hung run must not hold up a test
+    if(@phase = Phase->DONE & @now - @after_done > 3.0) {
+      return true;
+    };
+
+    return @now > 90.0 | ((@phase = Phase->FAILED | @phase = Phase->STOPPED) & @now - @phase_since > 2.0);
+  }
+
+  # reads the back buffer, before the swap, into a PNG
+  method : Capture(path : String) ~ Nil {
+    width := @window->GetWidth();
+    height := @window->GetHeight();
+    surface := Texture2D->NewSurface(width, height);
+    if(surface = Nil) {
+      return;
+    };
+
+    pixels := surface->GetPixels();
+    for(y := 0; y < height; y += 1;) {
+      Row(pixels, width, height, y);
+    };
+
+    result := Image->SavePNG(surface, path);
+    if(result <> 0) {
+      "could not write {$path}"->ErrorLine();
+    };
+    surface->Free();
+  }
+
+  method : Row(pixels : PixelData, width : Int, height : Int, y : Int) ~ Nil {
+    # GL counts rows from the bottom
+    gl_y := height - 1 - y;
+    base := y * width;
+    for(x := 0; x < width; x += 1;) {
+      value := GL->ReadPixel(x, gl_y);
+      pixels->Set(base + x, value or 0xFF000000);
+    };
+  }
+}

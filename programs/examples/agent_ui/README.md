@@ -1,0 +1,105 @@
+## Objeck Agent Studio
+
+An OpenGL window that shows an agent at work: its prompt, each model call, every tool call as it
+queues, runs and finishes (with the arguments it was given and what came back), the question it asks
+you before doing something dangerous, and the final answer typed out at the end. A timeline in the
+corner lays the model calls and tool calls on one time axis.
+
+![The agent has asked for three tools at once; the calculator is running](screenshots/parallel_tools_running.png)
+
+The agent is `API.Agent`'s real loop. It runs on a **background thread** and posts what happens to a
+queue; the window drains the queue once a frame. That is the whole contract between the two: the
+window never calls into the agent, and the agent never touches OpenGL, so the window keeps drawing
+(about 100 frames a second here) whatever the model or a tool is doing. Close it in the middle of a
+tool call and it stops the agent first.
+
+### Run it
+
+```
+play.cmd              Windows
+./play.sh             Linux / macOS
+```
+
+Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other OpenGL examples (or build
+a deploy tree with `core/release/deploy_windows.cmd` / `deploy_posix.sh`). Or by hand, from this folder:
+
+```
+obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,net,json,cipher,misc,collect -dest agent_ui.obe
+obr agent_ui.obe
+```
+
+| key | |
+| --- | --- |
+| `1` `2` `3` | choose a story |
+| `Enter` / `Space` | run it, or stop it while it runs (the buttons work too) |
+| `A` / `D` | approve / decline when the agent asks |
+| `R` | clear the screen |
+| wheel, arrows, `PgUp` `PgDn`, `Home`, `End` | scroll the feed; `End` follows the newest card again |
+| `Esc` | quit |
+
+### No key, no network
+
+By default a **scripted model** plays one of three stories. It waits like a slow model would and
+answers from a script, but everything the loop does around it is real: the tools are real functions
+(the calculator really calculates), the loop checks their arguments against a schema, times them,
+turns a failure into an error the model reads, and asks the approver before it runs a tool marked
+dangerous.
+
+| story | what it shows |
+| --- | --- |
+| 1. Parallel tools | three tool calls in one model turn |
+| 2. Recover from a failure | a tool errors, the model searches, picks another route and answers |
+| 3. Ask before acting | `send_email` is dangerous: the loop stops and the window asks you. Decline it and the model finds out |
+
+![The model reads a tool's error and routes round it](screenshots/recover_from_failure.png)
+
+![A dangerous tool waits for you](screenshots/ask_before_acting.png)
+
+![Approved: the tool runs and the answer is typed out](screenshots/approved_and_answered.png)
+
+### A real model
+
+Name the provider, the model and the question, exactly as in `programs/examples/agent_demo.obs`. The key
+comes from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`) or a key file in the
+working directory; Ollama needs none. The same tools are offered.
+
+```
+play.cmd ollama llama3.2 "What is 17 * 23, and what is the weather in Paris?"
+play.cmd anthropic claude-sonnet-5-5 "..."
+```
+
+(Only the scripted model was exercised while this was written: there were no keys and no Ollama server.)
+
+### Files
+
+| file | |
+| --- | --- |
+| `agent_ui.obs` | the window: layout, input, drawing, animation |
+| `agent_ui_kit.obs` | a small 2D toolkit over `Game.OpenGL`'s `Overlay`: anti-aliased rounded corners, glows, shadows, gradients, a text renderer with word wrap and its own cache |
+| `agent_ui_feed.obs` | what the window remembers about a run: the cards and the numbers |
+| `agent_ui_run.obs` | the agent side: observer, approver, event queue, the scripted model, the tools, the thread |
+| `agent_ui_main.obs` | the entry point |
+| `agent_ui_tests.obs` | headless checks of the agent side, run by the regression suite |
+| `make_regression_test.py` | joins the files into `programs/regression/agent_ui_test.obs` (`--check` fails when that is stale) |
+
+### Why OpenGL and not SDL2
+
+Both can draw this. OpenGL won on three counts. The look comes from alpha: soft shadows, glows that
+pulse, cards that fade and slide in, a dimmed backdrop behind the approval question. In `Game.OpenGL`
+every one of those is one textured, tinted quad with real blending and a scissor to clip the scrolling
+feed, and a corner texture made once serves every card at any opacity. The SDL2 renderer can blend too,
+but each tint and fade is per-texture state to set and restore, and there is no clip stack. Second,
+the library's `Overlay` already gives rectangles and text over a GL context, so the toolkit here is
+about 500 lines on top rather than a renderer. Third, `Game.OpenGL` is where the headless recipe lives
+(a hidden window and `GL->ReadPixel`), which is how the screenshots here were taken, by the program
+itself: `obr agent_ui.obe --shots DIR --story 1` runs one story in a hidden window and writes PNGs.
+
+The two limits worth knowing: `Overlay` only caches 64 strings, which a scrolling feed overflows every
+frame, so the toolkit keeps its own text cache; and it has no rounded shapes, hence the corner textures.
+
+### Options for tests and screenshots
+
+`--story N` (0-2) picks a story, `--auto` runs it at once and approves the question by itself, and
+`--shots DIR` runs one story in a hidden window, saves PNGs of it to `DIR` and leaves. Taking a picture
+reads the framebuffer one pixel per call, which takes tens of seconds, so the agent is frozen
+meanwhile (`Pace`) and the picture shows what the run looked like at that moment.
