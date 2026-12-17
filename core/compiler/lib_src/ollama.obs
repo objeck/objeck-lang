@@ -200,9 +200,7 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a
 		plain http host travels unencrypted. No key is sent over https while the VM does not
 		verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless
-		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1. The first keyed https request of a process may
-		open one connection, with nothing sent on it, to learn which it is, see
-		Web.HTTP.KeyGuard.
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, see Web.HTTP.KeyGuard.
 		@param api_key API key, or Nil for none
 		~#
 		function : SetApiKey(api_key : String) ~ Nil {
@@ -426,7 +424,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			# the rule every AI client library has: no key over a connection the VM does not verify.
 			# A plain http host has no certificate to check, so the rule is for https only
 			if(IsSecure(url)) {
-				refusal := Web.HTTP.KeyGuard->Refusal(url->GetUrl(), @pem);
+				refusal := Web.HTTP.KeyGuard->Refusal();
 				if(refusal <> Nil) {
 					SetLastError(refusal);
 					refused[0] := true;
@@ -465,7 +463,14 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				if(stream->Send(data, content_type)) {
 					code := stream->GetStatusCode();
 					wait := stream->GetHeader("retry-after");
-					response := Web.HTTP.Response->New(stream->ReadBody(), code, stream->GetHeader("content-type"));
+					body := stream->ReadBody();
+					if(stream->IsTruncated()) {
+						error := stream->GetError();
+						SetLastError("the response from {$target} was cut off: {$error}");
+					}
+					else {
+						response := Web.HTTP.Response->New(body, code, stream->GetHeader("content-type"));
+					};
 				}
 				else {
 					error := stream->GetError();
@@ -1783,15 +1788,18 @@ if(stream <> Nil) {
 
 		# one NDJSON object: an error, or a piece of the reply
 		method : Apply(line : String) ~ Nil {
+			# a line that came with a failed connection is not trusted, though it may parse and
+			# say the reply is done
+			reason := @stream->GetError();
+			if(reason <> Nil) {
+				EndPoint->SetLastError("the stream ended before the reply was done: " + reason);
+				Fail();
+				return;
+			};
+
 			json := JsonParser->TextToElement(line);
 			if(json = Nil) {
-				message := "the stream held a line that is not JSON";
-				reason := @stream->GetError();
-				if(reason <> Nil) {
-					# the body was cut off inside this line
-					message := "the stream ended before the reply was done: " + reason;
-				};
-				EndPoint->SetLastError(message);
+				EndPoint->SetLastError("the stream held a line that is not JSON");
 				Fail();
 				return;
 			};
@@ -3591,13 +3599,16 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 				return false;
 			};
 
+			# a line that came with a failed connection is not trusted, even one that reports success
+			reason := @stream->GetError();
+			if(reason <> Nil) {
+				EndPoint->SetLastError(reason);
+				Close();
+				return false;
+			};
+
 			json := EndPoint->ParseResponse(line);
 			if(json = Nil) {
-				# a body cut off inside this line: why is more use than the parse failure
-				reason := @stream->GetError();
-				if(reason <> Nil) {
-					EndPoint->SetLastError(reason);
-				};
 				Close();
 				return false;
 			};

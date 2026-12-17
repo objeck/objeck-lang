@@ -105,8 +105,9 @@ done
 [ "$satisfied" = 1 ] || { echo "FAIL: apt cannot satisfy Recommends: $recommends"; apt-get satisfy -y "$recommends" 2>&1 | tail -5; exit 1; }
 missing=0
 for so in /usr/lib/objeck/lib/native/libobjk_*.so; do
-  if LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" | grep -q "not found"; then
-    echo "FAIL: $(basename "$so") cannot resolve:"; ldd "$so" | grep "not found"; missing=1
+  # ldd also fails outright on a file that is not a library at all, without saying "not found"
+  if ! resolved="$(LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" 2>&1)" || echo "$resolved" | grep -q "not found"; then
+    echo "FAIL: $(basename "$so") cannot resolve:"; echo "$resolved" | grep -v "=> /" | head -20; missing=1
   fi
 done
 [ "$missing" = 0 ] || exit 1

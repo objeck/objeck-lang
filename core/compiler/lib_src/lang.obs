@@ -13124,7 +13124,8 @@ bundle System.IO.Net {
 		@param strict true to confirm verification is required
 		@return true if strict is true and the certificate was verified as
 		required; false if strict is false (nothing changes) or the process is in
-		insecure test mode (OBJECK_TLS_INSECURE_SKIP_VERIFY)
+		insecure test mode (OBJECK_TLS_INSECURE_SKIP_VERIFY). The answer is the
+		process's, so a socket that did not open gives it too
 		~#
 		method : public : SetVerifyPeer(strict : Bool) ~ Bool {
 			SOCK_TCP_SSL_SET_VERIFY_PEER;

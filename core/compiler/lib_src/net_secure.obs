@@ -786,9 +786,18 @@ if(html <> Nil) {
 			};
 
 			# Read response headers
+			head_bytes := 0;
+			head_lines := 0;
 			do {
 				line := socket->ReadLine();
 				if(line <> Nil & line->Size() > 0) {
+					head_bytes += line->Size();
+					head_lines += 1;
+					if(head_bytes > Web.HTTP.ResponseHead->MAX_BYTES->As(Int) | head_lines > Web.HTTP.ResponseHead->MAX_LINES->As(Int)) {
+						socket->Close();
+						return Nil;
+					};
+
 					index := line->Find(':');
 					if(index > 0) {
 						name := line->SubString(index)->ToLower();

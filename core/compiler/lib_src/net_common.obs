@@ -608,28 +608,24 @@ bundle Web.HTTP {
 	}
 
 	#~
-	The rule every AI client library applies before it hands out an API key: the key must not
-	go to a server whose certificate was never checked. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY
-	once, at its first TLS handshake, and keeps the answer for the process, so the variable as it
-	is now is not the policy: it may have been set when the first connection was made and cleared
-	since. Only a connection tells, so the first check of a process opens one to the server the key
-	is for, sends nothing over it, and asks the socket whether it verifies (SetVerifyPeer); the answer
-	holds for the process. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key
+	The rule every AI client library applies before it hands out or sends an API key: the key must
+	not go out while the VM does not check TLS certificates. The VM reads
+	OBJECK_TLS_INSECURE_SKIP_VERIFY once and keeps the answer for the process, so the variable as
+	it is now is not the policy: it may have been set when the VM read it and cleared since. The
+	guard asks the VM, and refuses on either. It does not look at the server's URL, so no spelling
+	of one gets past it. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key
 	that way is intended (testing against a local server, never a real key).
 	~#
 	class KeyGuard {
-		@policy_known : static : Bool;
-		@policy_insecure : static : Bool;
+		# 0 until the VM has been asked, then 1 when it checks certificates and 2 when it does not.
+		# One word, so a thread sees the whole answer or none of it
+		@policy : static : Int;
 
 		#~
-		Why an API key must not be sent to a server, or Nil when it may be. The first call of a process
-		for an https server opens one TLS connection to it, with nothing sent over it, to learn whether
-		the VM checks certificates; when that connection cannot be made the key is refused.
-		@param base_url the server's URL, such as https://api.example.com/v1
-		@param pem pinned certificate for the server, or Nil
+		Why an API key must not be sent, or Nil when it may be. No connection is made to a server.
 		@return the reason to refuse the key, or Nil
 		~#
-		function : Refusal(base_url : String, pem : String) ~ String {
+		function : Refusal() ~ String {
 			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
 			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
 				return Nil;
@@ -639,18 +635,8 @@ bundle Web.HTTP {
 				return "refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
 			};
 
-			url := Url->New(base_url);
-			if(<>url->Parsed() | url->GetScheme() = Nil | <>url->GetScheme()->Equals("https")) {
-				# no TLS connection is involved, and the variable is not set
-				return Nil;
-			};
-
-			policy := Policy(url, pem);
-			if(policy = 1) {
-				return "refusing to use an API key: this process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY was set when it made its first TLS connection), so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
-			}
-			else if(policy < 0) {
-				return "refusing to use an API key: could not confirm that this process checks TLS certificates, as the connection to the server did not complete";
+			if(<>ChecksCertificates()) {
+				return "refusing to use an API key: this process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY was set when it read the policy), so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
 			};
 
 			return Nil;
@@ -667,29 +653,28 @@ bundle Web.HTTP {
 			return mode = '1' | mode = 't' | mode = 'T' | mode = 'y' | mode = 'Y';
 		}
 
-		# 1 when the VM does not verify certificates, 0 when it does, -1 when a connection to url could
-		# not be made to find out
-		function : Policy(url : Url, pem : String) ~ Int {
-			if(@policy_known) {
-				return @policy_insecure ? 1 : 0;
+		# What the VM does, which SetVerifyPeer reports for the process on any socket. Port 0
+		# accepts nothing, so the socket it is asked through sends nothing anywhere
+		function : private : ChecksCertificates() ~ Bool {
+			policy := @policy;
+			if(policy = 0) {
+				socket := System.IO.Net.TCPSecureSocket->New("127.0.0.1", 0, Nil, 1000, 1000, 1000);
+				policy := socket->SetVerifyPeer(true) ? 1 : 2;
+				socket->Close();
+				@policy := policy;
 			};
 
-			port := url->GetPort();
-			if(port < 0) {
-				port := 443;
-			};
-
-			probe := System.IO.Net.TCPSecureSocket->New(url->GetHost(), port, pem, 10000, 10000, 20000);
-			if(<>probe->IsOpen()) {
-				probe->Close();
-				return -1;
-			};
-
-			@policy_insecure := <>probe->SetVerifyPeer(true);
-			@policy_known := true;
-			probe->Close();
-			return @policy_insecure ? 1 : 0;
+			return policy = 1;
 		}
+	}
+
+	#~
+	How large a response head the streaming readers accept, so a server that never ends it
+	cannot grow the header map without bound
+	~#
+	consts ResponseHead {
+		MAX_BYTES := 1048576,
+		MAX_LINES := 1024
 	}
 
 	class WebCommon {
@@ -1329,7 +1314,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Whether a request header carries credentials.
 		@param name header name, as stored by AddHeader (lower case)
-		@return true for Authorization, Proxy-Authorization and Cookie
+		@return true for Authorization, Proxy-Authorization, Cookie and the API-key headers
+		x-api-key, x-goog-api-key and api-key
 		~#
 		function : IsCredential(name : String) ~ Bool {
 			if(name = Nil) {
@@ -1337,7 +1323,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			name := name->ToLower();
-			return name->Equals("authorization") | name->Equals("proxy-authorization") | name->Equals("cookie");
+			return name->Equals("authorization") | name->Equals("proxy-authorization") | name->Equals("cookie") |
+				name->Equals("x-api-key") | name->Equals("x-goog-api-key") | name->Equals("api-key");
 		}
 
 		function : EffectivePort(scheme : String, port : Int) ~ Int {
@@ -2545,10 +2532,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			each(i : value->Size()) {
 				c := value->Get(i);
 				# the second test keeps the next digit from wrapping a 64-bit Int
-				if(c < '0' | c > '9' | number >= 922337203685477580) {
+				if(c < '0' | c > '9') {
 					return;
 				};
-				number := number * 10 + (c->As(Int) - '0'->As(Int));
+				digit := c->As(Int) - '0'->As(Int);
+				# the largest Int is 9223372036854775807; one digit more would wrap
+				if(number > 922337203685477580 | (number = 922337203685477580 & digit > 7)) {
+					return;
+				};
+				number := number * 10 + digit;
 			};
 
 			@retry := number;

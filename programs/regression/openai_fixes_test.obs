@@ -333,6 +333,8 @@ class OpenAIFixesTest {
 			Runtime->Exit(1);
 		};
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 
 		listener := TCPSecureSocketServer->New(cert, key, "", 0);
 		if(<>listener->Listen()) {

@@ -77,6 +77,8 @@ class GeminiHttpTest {
 	@upload_url : static : String;
 	@start_redirect : static : String;
 	@finalize_redirect : static : String;
+	# a refusal's message repeats the key and the upload URL, as a careless server might
+	@echo : static : Bool;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -176,6 +178,9 @@ class GeminiHttpTest {
 	}
 
 	function : Refuse(client : TCPSecureSocket, code : Int, status : String, message : String) ~ Nil {
+		if(@echo) {
+			message := "you sent test-key to https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		};
 		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
 	}
 
@@ -270,6 +275,7 @@ class GeminiHttpTest {
 		@upload_url := Nil;
 		@start_redirect := Nil;
 		@finalize_redirect := Nil;
+		@echo := false;
 	}
 
 	# a header of the index-th request, "" when it was not sent
@@ -1106,6 +1112,19 @@ class GeminiHttpTest {
 		ResetUpload();
 		@finalize_code := 400;
 		Fails("finalize refused", "Upload failed: HTTP 400: INVALID_ARGUMENT: the upload was rejected", 2);
+
+		# the server's own words may hold what must not reach a log
+		ResetUpload();
+		@echo := true;
+		@finalize_code := 400;
+		Fails("a finalize error that echoes", "[redacted]", 2);
+		Check("it does not repeat the grant", EndPoint->GetLastError()->Find("session-1") < 0);
+		Check("nor the key", EndPoint->GetLastError()->Find("test-key") < 0);
+		ResetUpload();
+		@echo := true;
+		@start_code := 403;
+		Fails("a start error that echoes", "[redacted]", 1);
+		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
 
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";

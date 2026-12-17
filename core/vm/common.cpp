@@ -6031,6 +6031,11 @@ static std::wstring SocketErrorText(int error)
   }
   return BytesToUnicode(error_msg);
 #else
+  // strerror answers in the user's language; a program tests for these words
+  if(error == ETIMEDOUT) {
+    return L"timed out";
+  }
+
   return BytesToUnicode(strerror(error));
 #endif
 }

@@ -270,6 +270,12 @@ class AiKeyTlsPolicyOn {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
 		Check("the first TLS connection is made, verified", FirstConnection());
 
+		# the policy is asked of the VM, not learned by connecting: the request reports its own failure
+		url := API.Anthropic.EndPoint->GetBaseUrl();
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:1/v1");
+		Check("an unreachable server is not refused its key", Anthropic() <> Nil);
+		API.Anthropic.EndPoint->SetBaseUrl(url);
+
 		Check("Anthropic hands its key out", Anthropic() <> Nil);
 		Check("Gemini hands its key out", Gemini() <> Nil);
 		Check("an agent backend sends its key", AgentSends());

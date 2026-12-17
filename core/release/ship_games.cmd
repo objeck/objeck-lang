@@ -27,19 +27,25 @@ for %%g in (checkers draughts lifter_one) do (
 )
 
 REM An arm64 tree built on an x64 machine has a compiler that cannot run here. The libraries are
-REM bytecode, so the x64 compiler from deploy-x64 compiles the games against this tree's libraries;
-REM only running them needs arm64. Without that compiler nothing can check the games, which is said
-REM out loud rather than passing quietly.
+REM bytecode, so an x64 compiler compiles the games against this tree's libraries; only running
+REM them needs arm64. It comes from deploy-x64, else from the compiler project, which is built
+REM here when nothing has been: the release builds the arm64 package on a fresh x64 machine, and
+REM a package whose games nothing compiled must not be published.
 set "BUILD_BIN=%~f1\bin"
-if /i "%2"=="arm64" if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" (
-	if exist "%~dp0deploy-x64\bin\obc.exe" (
-		set "BUILD_BIN=%~dp0deploy-x64\bin"
-	) else (
-		echo WARNING: the games were copied but NOT compiled: the arm64 compiler cannot run on this machine and there is no deploy-x64 compiler to check them with
-		exit /b 0
-	)
-)
+if /i not "%2"=="arm64" goto have_compiler
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" goto have_compiler
+set "BUILD_BIN=%~dp0deploy-x64\bin"
+if exist "%BUILD_BIN%\obc.exe" goto have_compiler
+set "BUILD_BIN=%~dp0..\compiler\Release\win64"
+if exist "%BUILD_BIN%\obc.exe" goto have_compiler
+echo building an x64 compiler to check the games with
+msbuild "%~dp0objeck.sln" /t:compiler /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+if errorlevel 1 goto failed
+if exist "%BUILD_BIN%\obc.exe" goto have_compiler
+echo the x64 compiler was not built, so the games cannot be checked
+goto failed
 
+:have_compiler
 set "PATH=%BUILD_BIN%;%PATH%"
 set "OBJECK_LIB_PATH=%~f1\lib"
 for %%g in (checkers draughts lifter_one) do (

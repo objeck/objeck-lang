@@ -102,6 +102,36 @@ class Replies {
 		else if(path->Equals("/huge_extension")) {
 			return Head("Transfer-Encoding: chunked") + "8;{$Pad(20000)}\r\n{$first}\r\n0\r\n\r\n";
 		}
+		else if(path->Equals("/exact_extension")) {
+			# a chunk-size line of exactly 4096 bytes
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(4094)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/one_over_extension")) {
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(4095)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/bare_last_chunk")) {
+			# the connection closes inside the last chunk's size line
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0";
+		}
+		else if(path->Equals("/no_final_line")) {
+			# and here before the blank line that ends the trailer section
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0\r\n";
+		}
+		else if(path->Equals("/trailers")) {
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0\r\nX-Sum: 1\r\n\r\n";
+		}
+		else if(path->Equals("/bad_chunk_end")) {
+			# the chunk is longer than its size says
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}XX\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/many_headers")) {
+			# header lines and no blank line to end them
+			head := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n";
+			each(i : 1100) {
+				head->Append("X-{$i}: 1\r\n");
+			};
+			return head;
+		}
 		else if(path->Equals("/idle_chunk")) {
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
 		}
@@ -332,8 +362,40 @@ class HttpStreamChunkedTest {
 		Check("a chunk-size line longer than a socket's line", Lines(cert, "/huge_extension")->Equals(""));
 		Check("a chunk-size line longer than a socket's line: reported", Reported("chunk-size line"));
 
+		Check("a chunk-size line at the limit", Lines(cert, "/exact_extension")->Equals(first) & @error = Nil);
+		Check("a chunk-size line one byte over", Lines(cert, "/one_over_extension")->Equals("") & Reported("chunk-size line"));
+
+		# the body is whole only when its framing says so
+		Check("a last chunk cut off in its size line", Lines(cert, "/bare_last_chunk")->Equals(first) & @truncated);
+		Check("a trailer section with no end", Lines(cert, "/no_final_line")->Equals(first) & @truncated);
+		Check("trailer fields, then the end", Lines(cert, "/trailers")->Equals(first) & @error = Nil & <>@truncated);
+		Check("a chunk not closed by CR LF", Lines(cert, "/bad_chunk_end")->Equals(first) & @truncated);
+
+		# the response head, and a body read whole
+		Check("too many header lines", Lines(cert, "/many_headers")->Equals("send failed") & @error <> Nil & @error->Has("too large"));
+		Check("too many header lines on an event stream", Events("/many_headers", cert)->Equals("no stream"));
+		Check("a body within its limit", Body(cert, "/length", 1000) > 0 & @error = Nil);
+		Check("a body over its limit", Body(cert, "/length", 4) = 0 & Reported("larger than the limit"));
+
 		Check("quiet between chunks", Lines(cert, "/idle_chunk")->Equals(first));
 		Check("quiet between chunks: a timeout", Reported("timed out"));
+	}
+
+	# how many bytes ReadBody returns under a limit
+	function : Body(cert : String, path : String, limit : Int) ~ Int {
+		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(3000);
+		stream->SetBodyLimit(limit);
+		size := -1;
+		if(stream->Send(Nil, Nil)) {
+			size := stream->ReadBody()->Size();
+		};
+		@error := stream->GetError();
+		@truncated := stream->IsTruncated();
+		stream->Close();
+
+		return size;
 	}
 
 	# the body was cut short and the reason says `why`

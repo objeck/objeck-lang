@@ -295,6 +295,8 @@ class SseStreamTest {
 		Check("an empty value is ignored", RetryOf("retry: 9\nretry:\nretry\n\n") = 9);
 		Check("a value too large for an Int is ignored", RetryOf("retry: 7\nretry: 99999999999999999999\n\n") = 7);
 		Check("a large value that fits", RetryOf("retry: 9223372036854775799\n\n") = 9223372036854775799);
+		Check("the largest Int fits", RetryOf("retry: 9223372036854775807\n\n") = 9223372036854775807);
+		Check("one more than it is ignored", RetryOf("retry: 7\nretry: 9223372036854775808\n\n") = 7);
 		Check("a comment is not a field", RetryOf(": retry: 5\n\n") = -1);
 		Check("retry leaves the events alone", Read("retry: 5\ndata: one\nretry: 6\n\ndata: two\n\n", false)->Equals("one|two"));
 	}
