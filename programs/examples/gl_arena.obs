@@ -1,0 +1,1915 @@
+#~
+# Rift Arena - a first-person arena shooter in OpenGL 3.3 core
+#
+# Waves of hostile machines pour into a walled arena and you have to survive them.
+# Nothing is loaded from disk: the textures are generated, the geometry is built in,
+# and the sound effects and the looping bass line are synthesized to small WAV files
+# at startup (the .wav files are written next to where you run it).
+#
+#   drones     blue spheres that circle you at range and fire slow bolts you can dodge,
+#              or shoot out of the air
+#   rushers    orange, fast, and they want to be in your face
+#   tanks      a purple boss every fifth wave: slow, huge, fires spreads of bolts
+#
+# Kills in quick succession build a score multiplier. Fallen machines sometimes leave
+#
+#   green      health
+#   orange     rapid fire
+#   cyan       shotgun spread
+#
+# What it uses from Game.OpenGL: Scene->RaycastFrom / Raycast for the hitscan (the
+# nearest thing wins, so pillars are real cover), Scene->SlideMove and Scene->Blocked
+# for walking and for keeping machines and bolts out of walls, three Particles pools
+# (sparks, explosions, tracer streaks), a ShadowMap, PropBatch for the fence posts,
+# and two Overlay fonts for the HUD, the radar and the titles.
+#
+# compile: obc -src gl_arena.obs -lib sdl2,sdl_gl
+# run:     obr gl_arena
+#
+# move: W A S D        look: mouse        sprint: shift
+# fire: left mouse button or space (hold)
+# pause: P             restart after death: R          quit: escape
+#
+# The best score is kept in arena_best.txt.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use System.IO.Filesystem;
+
+class RiftArena {
+	@window : GLWindow;
+	@shader : Shader;
+	@shadows : ShadowMap;
+	@sun : Light;
+	@rig : LightRig;
+	@camera : Camera;
+	@scene : Scene;
+	@overlay : Overlay;
+	@big : Overlay;
+
+	@cube : Mesh;
+	@ball : Mesh;
+	@floor_a : Material;
+	@floor_b : Material;
+	@wall_mat : Material;
+	@hazard_mat : Material;
+	@white : Texture2D;
+	@sky : Skybox;
+	@lamps : Light[];
+	@flash : Light;
+	@flash_t : Float;
+	@seed : Int;
+	@posts : PropBatch;
+
+	# effects
+	@sparks : Particles;
+	@blasts : Particles;
+	@tracers : Particles;
+
+	# game state: 0 title, 1 playing, 2 dead
+	@state : Int;
+	@paused : Bool;
+	@clock : Float;
+	@extent : Float;
+
+	# player
+	@hp : Float;
+	@score : Int;
+	@best : Int;
+	@wave : Int;
+	@kills : Int;
+	@shots : Int;
+	@hits : Int;
+	@cooldown : Float;
+	@rapid : Float;
+	@spread : Float;
+	@chain : Int;
+	@chain_t : Float;
+	@hit_flash : Float;
+	@dmg_flash : Float;
+	@banner : Float;
+	@sensitivity : Float;
+
+	# wave control
+	@to_spawn : Int;
+	@spawn_t : Float;
+	@clear_t : Float;
+
+	# machines
+	@ep : Prop[];
+	@em : Material[];
+	@ealive : Bool[];
+	@etype : Int[];
+	@ehp : Int[];
+	@ehpmax : Int[];
+	@ex : Float[]; @ey : Float[]; @ez : Float[];
+	@ecool : Float[];
+	@eflash : Float[];
+	@ephase : Float[];
+	@estrafe : Float[];
+	# the parts around each machine's core: an eye, and nodes that orbit it
+	@epart : Prop[];
+	@eglow : Material[];
+	@eye_mat : Material;
+
+	# the rifle, hung off one transform that follows the camera
+	@gun_root : Transform;
+	@gun : Prop[];
+	@gun_vis : Bool;
+	@recoil : Float;
+	@kick : Float;
+	@step_t : Float;
+	@sfx_step : MixChunk;
+
+	# enemy bolts
+	@bp : Prop[];
+	@balive : Bool[];
+	@bx : Float[]; @by : Float[]; @bz : Float[];
+	@bvx : Float[]; @bvy : Float[]; @bvz : Float[];
+	@blife : Float[];
+
+	# pickups
+	@up : Prop[];
+	@um : Material[];
+	@ualive : Bool[];
+	@utype : Int[];
+	@ux : Float[]; @uz : Float[];
+	@ulife : Float[];
+
+	# sound
+	@sfx_shot : MixChunk; @sfx_boom : MixChunk; @sfx_hit : MixChunk;
+	@sfx_pick : MixChunk; @sfx_bomb : MixChunk; @sfx_music : MixChunk;
+	@sound_ok : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		arena := RiftArena->New();
+		if(arena->Start()) {
+			arena->Run();
+		};
+		arena->Shutdown();
+	}
+
+	New() {
+		@extent := 18.0;
+		@sensitivity := 0.0025;
+		@state := 0;
+		@paused := false;
+		@clock := 0.0;
+		@best := 0;
+		@hp := 100.0;
+		@score := 0;
+		@wave := 0;
+		@seed := 20261120;
+	}
+
+	# ---------------------------------------------------------------- build
+
+	method : Start() ~ Bool {
+		@window := GLWindow->New("Rift Arena - Objeck", 1100, 680, 4);
+		if(<>@window->IsOk()) {
+			reason := @window->GetError();
+			"Could not open a window: {$reason}"->PrintLine();
+			return false;
+		};
+
+		@shader := Shader->LitTexturedNormalMappedShadowed();
+		if(<>@shader->IsOk()) {
+			log := @shader->GetLog();
+			"Shaders did not build: {$log}"->PrintLine();
+			return false;
+		};
+
+		@shadows := ShadowMap->New(2048);
+		@shadows->SetBias(0.0035);
+
+		@cube := Mesh->Cube();
+		@ball := Mesh->Sphere(20, 14);
+		@white := Texture2D->Solid(0xFFFFFFFF);
+		BuildMaterials();
+
+		@camera := Camera->New(Vector3->New(0.0, 1.7, 12.0));
+		@camera->SetPerspectiveDegrees(72.0, @window->GetAspect());
+
+		BuildLights();
+		@sky := Skybox->New();
+		@sky->SetHorizon(0.92, 0.60, 0.42);
+		@sky->SetZenith(0.10, 0.17, 0.38);
+		@sky->SetSun(0.55, 0.30, 0.78);
+		@sky->SetSunColor(1.0, 0.78, 0.48);
+		@sky->SetSunSize(0.9975);
+
+		@shadows->SetLight(@sun);
+		@shadows->Cover(Vector3->New(0.0, 2.0, 0.0), 24.0);
+
+		@scene := Scene->New(@cube, @shader);
+		@scene->SetLightRig(@rig);
+
+		BuildArena();
+		BuildPosts();
+		BuildMachines();
+		BuildBolts();
+		BuildPickups();
+		BuildGun();
+		BuildFx();
+		# the effects go in last so they draw over the scenery
+		@scene->AddBatch(@sparks->GetBatch());
+		@scene->AddBatch(@blasts->GetBatch());
+		@scene->AddBatch(@tracers->GetBatch());
+
+		@overlay := Overlay->WithDefaultFont(@window, 18);
+		@big := Overlay->WithDefaultFont(@window, 64);
+
+		@window->Own(@shader);
+		@window->Own(@cube);
+		@window->Own(@ball);
+		@window->Own(@white);
+		@window->Own(@sky);
+		@window->Own(@shadows);
+		@window->Own(@overlay);
+		@window->Own(@big);
+		@window->Own(@posts);
+		@window->Own(@sparks);
+		@window->Own(@blasts);
+		@window->Own(@tracers);
+
+		SetupSound();
+		LoadBest();
+		ResetPlayer();
+		return true;
+	}
+
+	# the sun is low and warm, the ambient light cool: long shadows, and the lamps
+	# on the pillars pick out the cover in a different colour from the sky
+	method : BuildLights() ~ Nil {
+		@rig := LightRig->New();
+		@rig->SetAmbient(0.20, 0.23, 0.30);
+		@sun := Light->Directional(Vector3->New(-0.50, -0.75, -0.45));
+		@sun->SetColor(1.0, 0.80, 0.58);
+		@sun->SetIntensity(1.05);
+		@rig->Add(@sun);
+		@rig->SetSpecular(30.0, 0.30);
+
+		@lamps := Light->New[4];
+		lx := Float->New[4]; lz := Float->New[4];
+		lx[0] := -8.0; lz[0] := -6.0;
+		lx[1] := 8.0;  lz[1] := -6.0;
+		lx[2] := -8.0; lz[2] := 6.0;
+		lx[3] := 8.0;  lz[3] := 6.0;
+		for(i := 0; i < 4; i += 1;) {
+			lamp := Light->Point(Vector3->New(lx[i], 4.4, lz[i]), 20.0);
+			lamp->SetColor(0.70, 0.85, 1.0);
+			lamp->SetIntensity(1.2);
+			@lamps[i] := lamp;
+			@rig->Add(lamp);
+		};
+
+		# the muzzle flash: a point light that only has any brightness for a few frames per shot
+		@flash := Light->Point(Vector3->New(0.0, 1.7, 12.0), 9.0);
+		@flash->SetColor(1.0, 0.7, 0.35);
+		@flash->SetIntensity(0.0);
+		@rig->Add(@flash);
+		@flash_t := 0.0;
+	}
+
+	# ---------------------------------------------------------------- procedural materials
+
+	method : Next() ~ Int {
+		@seed := (@seed * 1103515245 + 12345) and 0x7FFFFFFF;
+		return @seed;
+	}
+
+	# a lattice of random values
+	method : Lattice(cx : Int, cy : Int) ~ Float[] {
+		g := Float->New[cx * cy];
+		for(i := 0; i < cx * cy; i += 1;) {
+			g[i] := (Next() % 10000)->As(Float) / 10000.0;
+		};
+		return g;
+	}
+
+	# smooth value noise with cx x cy cells across a size x size texture, wrapping so it tiles
+	method : Noise(g : Float[], cx : Int, cy : Int, size : Int, x : Int, y : Int) ~ Float {
+		fx := x->As(Float) * cx->As(Float) / size->As(Float);
+		fy := y->As(Float) * cy->As(Float) / size->As(Float);
+		x0 := fx->As(Int);
+		y0 := fy->As(Int);
+		tx := fx - x0->As(Float);
+		ty := fy - y0->As(Float);
+		tx := tx * tx * (3.0 - 2.0 * tx);
+		ty := ty * ty * (3.0 - 2.0 * ty);
+		x1 := (x0 + 1) % cx;
+		y1 := (y0 + 1) % cy;
+		x0 := x0 % cx;
+		y0 := y0 % cy;
+		a := g[y0 * cx + x0]; b := g[y0 * cx + x1];
+		c := g[y1 * cx + x0]; d := g[y1 * cx + x1];
+		top := a + (b - a) * tx;
+		bottom := c + (d - c) * tx;
+		return top + (bottom - top) * ty;
+	}
+
+	method : Clamp01(v : Float) ~ Float {
+		if(v < 0.0) { return 0.0; };
+		if(v > 1.0) { return 1.0; };
+		return v;
+	}
+
+	method : Pack(r : Float, g : Float, b : Float) ~ Int {
+		ri := (Clamp01(r) * 255.0)->As(Int);
+		gi := (Clamp01(g) * 255.0)->As(Int);
+		bi := (Clamp01(b) * 255.0)->As(Int);
+		return 0xFF000000 or (ri * 0x10000) or (gi * 0x100) or bi;
+	}
+
+	# a tangent-space normal map from a height field: the slope of the height, wrapped
+	method : NormalMapOf(height : Float[], size : Int, strength : Float) ~ Texture2D {
+		surface := Surface->New(0, size, size, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+		if(surface->IsNull()) { return Texture2D->Solid(0xFF8080FF); };
+		for(y := 0; y < size; y += 1;) {
+			for(x := 0; x < size; x += 1;) {
+				xl := (x + size - 1) % size; xr := (x + 1) % size;
+				yu := (y + size - 1) % size; yd := (y + 1) % size;
+				dx := (height[y * size + xl] - height[y * size + xr]) * strength;
+				dy := (height[yu * size + x] - height[yd * size + x]) * strength;
+				len := (dx * dx + dy * dy + 1.0)->Sqrt();
+				surface->FillRect(Rect->New(x, y, 1, 1), Pack(dx / len * 0.5 + 0.5, dy / len * 0.5 + 0.5, 1.0 / len * 0.5 + 0.5));
+			};
+		};
+		return Upload(surface);
+	}
+
+	method : Upload(surface : Surface) ~ Texture2D {
+		texture := Texture2D->New(surface, TextureFilter->GL_LINEAR, TextureWrap->GL_REPEAT, true);
+		surface->Free();
+		return texture;
+	}
+
+	# poured concrete tiles: grout lines, mottling, oil stains
+	method : ConcreteMaterial(seed : Int, grout : Float) ~ Material {
+		@seed := seed;
+		size := 256;
+		g1 := Lattice(6, 6); g2 := Lattice(12, 12); g3 := Lattice(32, 32); g4 := Lattice(5, 5);
+		height := Float->New[size * size];
+		surface := Surface->New(0, size, size, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+		if(surface->IsNull()) { return Material->New(@white); };
+		for(y := 0; y < size; y += 1;) {
+			for(x := 0; x < size; x += 1;) {
+				n := Noise(g1, 6, 6, size, x, y) * 0.5 + Noise(g2, 12, 12, size, x, y) * 0.3 + Noise(g3, 32, 32, size, x, y) * 0.2;
+				stain := Noise(g4, 5, 5, size, x, y);
+				h := n;
+				groove := 0.0;
+				ex := x % 128; ey := y % 128;
+				edge := ex;
+				if(ey < edge) { edge := ey; };
+				if(127 - ex < edge) { edge := 127 - ex; };
+				if(127 - ey < edge) { edge := 127 - ey; };
+				if(edge < 3) { groove := 1.0; }
+				else if(edge < 6) { groove := 0.35; };
+				h := h - groove * grout;
+				height[y * size + x] := h;
+
+				v := 0.46 + n * 0.34;
+				if(stain > 0.68) { v := v * (1.0 - (stain - 0.68) * 1.6); };
+				v := v * (1.0 - groove * 0.55);
+				surface->FillRect(Rect->New(x, y, 1, 1), Pack(v * 1.04, v * 1.0, v * 0.94));
+			};
+		};
+		m := Material->New(Upload(surface));
+		m->SetNormalMap(NormalMapOf(height, size, 2.2));
+		m->SetSpecular(10.0, 0.05);
+		return m;
+	}
+
+	# riveted steel panels with bevelled edges and rust streaking down from the seams
+	method : SteelMaterial(seed : Int) ~ Material {
+		@seed := seed;
+		size := 256;
+		g1 := Lattice(8, 8); g2 := Lattice(40, 4); g3 := Lattice(48, 48);
+		height := Float->New[size * size];
+		surface := Surface->New(0, size, size, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+		if(surface->IsNull()) { return Material->New(@white); };
+		for(y := 0; y < size; y += 1;) {
+			for(x := 0; x < size; x += 1;) {
+				grain := Noise(g3, 48, 48, size, x, y);
+				mottle := Noise(g1, 8, 8, size, x, y);
+				streak := Noise(g2, 40, 4, size, x, y);
+				ex := x % 128; ey := y % 128;
+				edge := ex;
+				if(ey < edge) { edge := ey; };
+				if(127 - ex < edge) { edge := 127 - ex; };
+				if(127 - ey < edge) { edge := 127 - ey; };
+				h := grain * 0.12 + mottle * 0.1;
+				bevel := 0.0;
+				if(edge < 3) { bevel := -0.9; }
+				else if(edge < 9) { bevel := (edge - 9)->As(Float) * 0.06; };
+				h := h + bevel;
+
+				# rivets, in from each panel corner
+				rv := 0.0;
+				for(cxi := 0; cxi < 2; cxi += 1;) {
+					for(cyi := 0; cyi < 2; cyi += 1;) {
+						rx := ex - (16 + cxi * 96);
+						ry := ey - (16 + cyi * 96);
+						d2 := rx * rx + ry * ry;
+						if(d2 < 20) { rv := 0.55 - d2->As(Float) * 0.02; };
+					};
+				};
+				h := h + rv;
+				height[y * size + x] := h;
+
+				v := 0.52 + mottle * 0.18 + grain * 0.08;
+				v := v * (1.0 + rv * 0.5);
+				if(edge < 3) { v := v * 0.45; };
+				r := v * 0.92; gg := v * 0.95; b := v * 0.96;
+				# rust: streaks that thicken toward the bottom of each panel
+				rust := streak * (0.55 + ey->As(Float) / 128.0 * 0.6) + (1.0 - Noise(g1, 8, 8, size, x, y)) * 0.15;
+				if(rust > 0.72) {
+					k := (rust - 0.72) * 3.2;
+					if(k > 1.0) { k := 1.0; };
+					r := r + (0.46 - r) * k;
+					gg := gg + (0.22 - gg) * k;
+					b := b + (0.10 - b) * k;
+				};
+				surface->FillRect(Rect->New(x, y, 1, 1), Pack(r, gg, b));
+			};
+		};
+		m := Material->New(Upload(surface));
+		m->SetNormalMap(NormalMapOf(height, size, 2.6));
+		m->SetSpecular(40.0, 0.22);
+		return m;
+	}
+
+	# yellow and black hazard stripes over scuffed steel, for the cover
+	method : HazardMaterial(seed : Int) ~ Material {
+		@seed := seed;
+		size := 128;
+		g1 := Lattice(10, 10); g2 := Lattice(32, 32);
+		height := Float->New[size * size];
+		surface := Surface->New(0, size, size, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+		if(surface->IsNull()) { return Material->New(@white); };
+		for(y := 0; y < size; y += 1;) {
+			for(x := 0; x < size; x += 1;) {
+				a := Noise(g1, 10, 10, size, x, y);
+				b := Noise(g2, 32, 32, size, x, y);
+				stripe := ((x + y) / 16) % 2;
+				edge := x;
+				if(y < edge) { edge := y; };
+				if(127 - x < edge) { edge := 127 - x; };
+				if(127 - y < edge) { edge := 127 - y; };
+				h := b * 0.2 + a * 0.1;
+				if(edge < 4) { h := h - 0.7; };
+				height[y * size + x] := h;
+
+				wear := 1.0 - a * 0.45 - b * 0.18;
+				r := 0.95; gg := 0.74; bl := 0.10;
+				if(stripe = 1) { r := 0.10; gg := 0.10; bl := 0.11; };
+				if(edge < 4) { r := 0.16; gg := 0.16; bl := 0.18; };
+				surface->FillRect(Rect->New(x, y, 1, 1), Pack(r * wear, gg * wear, bl * wear));
+			};
+		};
+		m := Material->New(Upload(surface));
+		m->SetNormalMap(NormalMapOf(height, size, 2.0));
+		m->SetSpecular(30.0, 0.35);
+		return m;
+	}
+
+	method : BuildMaterials() ~ Nil {
+		@floor_a := ConcreteMaterial(11, 0.9);
+		@floor_b := ConcreteMaterial(23, 0.9);
+		@wall_mat := SteelMaterial(37);
+		@hazard_mat := HazardMaterial(51);
+	}
+
+	# ---------------------------------------------------------------- the arena
+
+	# A box maps its texture once per face, so a big surface is built from modules: a floor
+	# of 6x6 tiles and walls of 6-wide panels, each showing one whole copy of its texture.
+	method : Block(cx : Float, cy : Float, cz : Float, hx : Float, hy : Float, hz : Float, m : Material) ~ Box {
+		box := @scene->AddBox(Vector3->New(cx, cy, cz), Vector3->New(hx, hy, hz), @white);
+		box->SetMaterial(m);
+		return box;
+	}
+
+	method : BuildArena() ~ Nil {
+		e := @extent;
+		tile := 6.0;
+		n := 6;
+
+		# floor: non-solid, because collision is a plan-view circle test that ignores height
+		# and a floor under every position would pin the player where they stand
+		for(i := 0; i < n; i += 1;) {
+			for(j := 0; j < n; j += 1;) {
+				x := e * -1.0 + tile * 0.5 + i->As(Float) * tile;
+				z := e * -1.0 + tile * 0.5 + j->As(Float) * tile;
+				m := @floor_a;
+				if((i + j) % 2 = 1) { m := @floor_b; };
+				box := Block(x, -0.5, z, tile * 0.5, 0.5, tile * 0.5, m);
+				box->SetSolid(false);
+			};
+		};
+
+		# walls: eight metres high, in panels
+		for(k := 0; k < n; k += 1;) {
+			c := e * -1.0 + tile * 0.5 + k->As(Float) * tile;
+			Block(c, 3.5, e * -1.0, tile * 0.5, 4.0, 0.5, @wall_mat);
+			Block(c, 3.5, e, tile * 0.5, 4.0, 0.5, @wall_mat);
+			Block(e * -1.0, 3.5, c, 0.5, 4.0, tile * 0.5, @wall_mat);
+			Block(e, 3.5, c, 0.5, 4.0, tile * 0.5, @wall_mat);
+		};
+
+		# pillars to hide behind, a lamp over each
+		Block(-8.0, 2.0, -6.0, 0.9, 2.5, 0.9, @wall_mat);
+		Block(8.0, 2.0, -6.0, 0.9, 2.5, 0.9, @wall_mat);
+		Block(-8.0, 2.0, 6.0, 0.9, 2.5, 0.9, @wall_mat);
+		Block(8.0, 2.0, 6.0, 0.9, 2.5, 0.9, @wall_mat);
+
+		# low barriers in hazard stripes, in short lengths so the stripes keep their scale
+		for(k := 0; k < 5; k += 1;) {
+			Block(-4.4 + k->As(Float) * 2.2, 0.6, -3.0, 1.1, 0.6, 0.6, @hazard_mat);
+		};
+		for(k := 0; k < 2; k += 1;) {
+			Block(-12.0, 0.6, -2.2 + k->As(Float) * 2.2, 0.6, 0.6, 1.1, @hazard_mat);
+			Block(12.0, 0.6, -2.2 + k->As(Float) * 2.2, 0.6, 0.6, 1.1, @hazard_mat);
+		};
+		Block(0.0, 1.4, 0.0, 1.6, 1.4, 1.6, @hazard_mat);
+	}
+
+	method : BuildPosts() ~ Nil {
+		@posts := PropBatch->New(@cube);
+		@posts->SetMaterial(@hazard_mat);
+		@posts->SetLightRig(@rig);
+
+		x := @extent * -1.0 + 1.0;
+		while(x < @extent - 0.5) {
+			AddPost(x, @extent - 1.2);
+			AddPost(x, @extent * -1.0 + 1.2);
+			x += 2.0;
+		};
+		@posts->SetDynamic(false);
+		@scene->AddBatch(@posts);
+	}
+
+	method : AddPost(x : Float, z : Float) ~ Nil {
+		at := @posts->Add(x, 0.35, z);
+		at->SetScale(0.18, 0.35, 0.18);
+	}
+
+	method : BuildMachines() ~ Nil {
+		n := A->MAX_E;
+		@ep := Prop->New[n]; @em := Material->New[n];
+		@ealive := Bool->New[n]; @etype := Int->New[n];
+		@ehp := Int->New[n]; @ehpmax := Int->New[n];
+		@ex := Float->New[n]; @ey := Float->New[n]; @ez := Float->New[n];
+		@ecool := Float->New[n]; @eflash := Float->New[n];
+		@ephase := Float->New[n]; @estrafe := Float->New[n];
+
+		for(i := 0; i < n; i += 1;) {
+			m := Material->New(@white);
+			@em[i] := m;
+			prop := Prop->New(@ball, m);
+			prop->SetVisible(false);
+			@ep[i] := prop;
+			@ealive[i] := false;
+			@scene->AddProp(prop);
+		};
+
+		# glow materials, one per kind, for the orbiting nodes; and a hot eye
+		@eglow := Material->New[3];
+		@eglow[0] := GlowMaterial(0.35, 0.75, 1.0);
+		@eglow[1] := GlowMaterial(1.0, 0.55, 0.15);
+		@eglow[2] := GlowMaterial(0.9, 0.30, 1.0);
+		@eye_mat := GlowMaterial(1.0, 0.16, 0.08);
+
+		@epart := Prop->New[n * A->PARTS];
+		for(i := 0; i < n * A->PARTS; i += 1;) {
+			part := Prop->New(@ball, @eye_mat);
+			part->SetVisible(false);
+			@epart[i] := part;
+			@scene->AddProp(part);
+		};
+	}
+
+	method : GlowMaterial(r : Float, g : Float, b : Float) ~ Material {
+		m := Material->New(@white);
+		m->SetTint(r, g, b);
+		m->SetEmissive(r, g, b);
+		return m;
+	}
+
+	# the rifle: boxes hung off one transform, which UpdateGun keeps at the camera. Offsets are
+	# in the camera's own frame -- right, up, and forward (which is down the local -z axis)
+	method : BuildGun() ~ Nil {
+		@gun_root := Transform->New();
+		@gun_vis := false;
+		@recoil := 0.0;
+		@kick := 0.0;
+		@step_t := 0.0;
+
+		metal := Material->New(@white);
+		metal->SetTint(0.34, 0.36, 0.40);
+		metal->SetSpecular(60.0, 0.8);
+		dark := Material->New(@white);
+		dark->SetTint(0.13, 0.13, 0.15);
+		dark->SetSpecular(40.0, 0.5);
+		accent := Material->New(@white);
+		accent->SetTint(1.0, 0.45, 0.1);
+		accent->SetEmissive(0.9, 0.35, 0.05);
+
+		@gun := Prop->New[7];
+		GunPart(0, 0.17, -0.14, 0.46, 0.050, 0.065, 0.36, metal);   # receiver
+		GunPart(1, 0.17, -0.12, 0.74, 0.020, 0.020, 0.26, dark);    # barrel
+		GunPart(2, 0.17, -0.122, 0.60, 0.036, 0.036, 0.16, metal);  # shroud
+		GunPart(3, 0.17, -0.08, 0.44, 0.020, 0.030, 0.12, dark);    # optic
+		GunPart(4, 0.17, -0.20, 0.40, 0.035, 0.080, 0.065, dark);   # magazine
+		GunPart(5, 0.175, -0.195, 0.28, 0.032, 0.090, 0.05, dark);  # grip
+		GunPart(6, 0.17, -0.145, 0.60, 0.055, 0.008, 0.02, accent); # glow strip
+	}
+
+	method : GunPart(i : Int, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float, m : Material) ~ Nil {
+		part := Prop->New(@cube, m);
+		t := part->GetTransform();
+		# the cube mesh is two units across, so these are half-extents; 0.5 keeps the rifle a sensible size
+		t->SetScale(sx * 0.5, sy * 0.5, sz * 0.5);
+		t->SetPosition(x, y, z * -1.0);
+		t->SetParent(@gun_root);
+		part->SetVisible(false);
+		@gun[i] := part;
+		@scene->AddProp(part);
+	}
+
+	method : ShowGun(show : Bool) ~ Nil {
+		@gun_vis := show;
+		SetGunDrawn(show);
+	}
+
+	method : SetGunDrawn(show : Bool) ~ Nil {
+		for(i := 0; i < 7; i += 1;) {
+			@gun[i]->SetVisible(show);
+		};
+	}
+
+	method : BuildBolts() ~ Nil {
+		n := A->MAX_B;
+		@bp := Prop->New[n]; @balive := Bool->New[n];
+		@bx := Float->New[n]; @by := Float->New[n]; @bz := Float->New[n];
+		@bvx := Float->New[n]; @bvy := Float->New[n]; @bvz := Float->New[n];
+		@blife := Float->New[n];
+
+		glow := Material->New(@white);
+		glow->SetTint(1.0, 0.45, 0.25);
+		glow->SetEmissive(1.0, 0.35, 0.15);
+		for(i := 0; i < n; i += 1;) {
+			prop := Prop->New(@ball, glow);
+			prop->GetTransform()->SetScale(0.26, 0.26, 0.26);
+			prop->SetVisible(false);
+			@bp[i] := prop;
+			@balive[i] := false;
+			@scene->AddProp(prop);
+		};
+	}
+
+	method : BuildPickups() ~ Nil {
+		n := A->MAX_U;
+		@up := Prop->New[n]; @um := Material->New[n]; @ualive := Bool->New[n];
+		@utype := Int->New[n]; @ux := Float->New[n]; @uz := Float->New[n]; @ulife := Float->New[n];
+
+		for(i := 0; i < n; i += 1;) {
+			m := Material->New(@white);
+			@um[i] := m;
+			prop := Prop->New(@ball, m);
+			prop->GetTransform()->SetScale(0.38, 0.38, 0.38);
+			prop->SetVisible(false);
+			@up[i] := prop;
+			@ualive[i] := false;
+			@scene->AddProp(prop);
+		};
+	}
+
+	method : BuildFx() ~ Nil {
+		@sparks := Particles->New(60);
+		@sparks->SetCamera(@camera);
+		@sparks->SetLifetime(0.4);
+		@sparks->SetSize(0.45, 0.0);
+		@sparks->SetGravity(-6.0);
+		@sparks->SetDrag(2.5);
+		spark := Material->New(SparkTexture());
+		spark->SetTint(1.0, 0.85, 0.45);
+		@sparks->SetMaterial(spark);
+
+		@blasts := Particles->New(160);
+		@blasts->SetCamera(@camera);
+		@blasts->SetLifetime(0.8);
+		@blasts->SetSize(1.3, 0.0);
+		@blasts->SetGravity(-1.5);
+		@blasts->SetDrag(1.6);
+		blast := Material->New(SparkTexture());
+		blast->SetTint(1.0, 0.45, 0.2);
+		@blasts->SetMaterial(blast);
+
+		@tracers := Particles->New(120);
+		@tracers->SetCamera(@camera);
+		@tracers->SetLifetime(0.14);
+		@tracers->SetSize(0.14, 0.0);
+		@tracers->SetGravity(0.0);
+		@tracers->SetDrag(0.0);
+		trace := Material->New(SparkTexture());
+		trace->SetTint(0.7, 0.95, 1.0);
+		@tracers->SetMaterial(trace);
+	}
+
+	# a soft round blob, brightest in the middle: what every particle here is drawn with
+	method : SparkTexture() ~ Texture2D {
+		size := 32;
+		surface := Surface->New(0, size, size, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+		if(surface->IsNull()) {
+			return Texture2D->Solid(0xFFFFFFFF);
+		};
+
+		centre := size->As(Float) / 2.0;
+		for(y := 0; y < size; y += 1;) {
+			for(x := 0; x < size; x += 1;) {
+				dx := x->As(Float) - centre + 0.5;
+				dy := y->As(Float) - centre + 0.5;
+				distance := (dx * dx + dy * dy)->Sqrt() / centre;
+				level := 1.0 - distance;
+				if(level < 0.0) { level := 0.0; };
+				level := level * level;
+				value := (level * 255.0)->As(Int);
+				argb := 0xFF000000 or (value * 0x10000) or (value * 0x100) or value;
+				surface->FillRect(Rect->New(x, y, 1, 1), argb);
+			};
+		};
+
+		texture := Texture2D->New(surface, TextureFilter->GL_LINEAR, TextureWrap->GL_CLAMP_TO_EDGE, false);
+		surface->Free();
+		return texture;
+	}
+
+	# ---------------------------------------------------------------- sound
+
+	method : SetupSound() ~ Nil {
+		@sound_ok := false;
+		Mixer->OpenAudio(22050, 0x8010, 2, 1024);
+		GenWav("arena_shot.wav", 0);
+		GenWav("arena_boom.wav", 1);
+		GenWav("arena_hit.wav", 2);
+		GenWav("arena_pick.wav", 3);
+		GenWav("arena_bomb.wav", 4);
+		GenWav("arena_music.wav", 5);
+		GenWav("arena_step.wav", 6);
+		@sfx_shot := MixChunk->New("arena_shot.wav");
+		@sfx_boom := MixChunk->New("arena_boom.wav");
+		@sfx_hit := MixChunk->New("arena_hit.wav");
+		@sfx_pick := MixChunk->New("arena_pick.wav");
+		@sfx_bomb := MixChunk->New("arena_bomb.wav");
+		@sfx_music := MixChunk->New("arena_music.wav");
+		@sfx_step := MixChunk->New("arena_step.wav");
+		if(@sfx_shot <> Nil & <>@sfx_shot->IsNull()) {
+			@sound_ok := true;
+			if(@sfx_music <> Nil & <>@sfx_music->IsNull()) {
+				@sfx_music->PlayChannel(0, -1);
+				Mixer->Volume(0, 34);
+			};
+		};
+	}
+
+	# 0 shot, 1 explosion, 2 player hit, 3 pick-up, 4 boss death, 5 looping bass line
+	method : GenWav(file : String, kind : Int) ~ Nil {
+		sr := 22050;
+		n := 3500;
+		if(kind = 1) { n := 8000; };
+		if(kind = 2) { n := 9000; };
+		if(kind = 3) { n := 6000; };
+		if(kind = 4) { n := 26000; };
+		if(kind = 5) { n := 88200; };
+		if(kind = 6) { n := 3600; };
+		data_size := n * 2;
+
+		fw := FileWriter->New(file);
+		if(<>fw->IsOpen()) { return; };
+		fw->WriteByte(82); fw->WriteByte(73); fw->WriteByte(70); fw->WriteByte(70);
+		WriteU32(fw, 36 + data_size);
+		fw->WriteByte(87); fw->WriteByte(65); fw->WriteByte(86); fw->WriteByte(69);
+		fw->WriteByte(102); fw->WriteByte(109); fw->WriteByte(116); fw->WriteByte(32);
+		WriteU32(fw, 16);
+		WriteU16(fw, 1);
+		WriteU16(fw, 1);
+		WriteU32(fw, sr);
+		WriteU32(fw, sr * 2);
+		WriteU16(fw, 2);
+		WriteU16(fw, 16);
+		fw->WriteByte(100); fw->WriteByte(97); fw->WriteByte(116); fw->WriteByte(97);
+		WriteU32(fw, data_size);
+
+		notes := Float->New[16];
+		notes[0] := 55.0;  notes[1] := 55.0;  notes[2] := 82.4;  notes[3] := 55.0;
+		notes[4] := 65.4;  notes[5] := 65.4;  notes[6] := 98.0;  notes[7] := 65.4;
+		notes[8] := 49.0;  notes[9] := 49.0;  notes[10] := 73.4; notes[11] := 49.0;
+		notes[12] := 55.0; notes[13] := 55.0; notes[14] := 82.4; notes[15] := 110.0;
+
+		phase := 0.0;
+		twopi := 2.0 * Float->Pi();
+		srf := sr->As(Float);
+		nf := n->As(Float);
+		for(i := 0; i < n; i += 1;) {
+			t := i->As(Float) / nf;
+			env := (1.0 - t) * (1.0 - t);
+			val := 0.0;
+			if(kind = 0) {
+				phase += twopi * (900.0 - 700.0 * t) / srf;
+				if(phase->Sin() > 0.0) { val := 0.45 * env; } else { val := -0.45 * env; };
+			}
+			else if(kind = 1) {
+				noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+				phase += twopi * (120.0 - 80.0 * t) / srf;
+				val := env * (0.6 * noise + 0.5 * phase->Sin());
+			}
+			else if(kind = 2) {
+				noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+				phase += twopi * (160.0 - 100.0 * t) / srf;
+				val := env * (0.4 * noise + 0.6 * phase->Sin());
+			}
+			else if(kind = 3) {
+				step := (t * 3.0)->As(Int);
+				phase += twopi * (660.0 + step->As(Float) * 220.0) / srf;
+				if(phase->Sin() > 0.0) { val := 0.4 * (1.0 - t); } else { val := -0.4 * (1.0 - t); };
+			}
+			else if(kind = 4) {
+				noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+				phase += twopi * (80.0 - 55.0 * t) / srf;
+				val := (1.0 - t) * (0.5 * noise + 0.6 * phase->Sin());
+			}
+			else if(kind = 6) {
+				noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+				phase += twopi * (80.0 - 40.0 * t) / srf;
+				val := env * env * (0.75 * phase->Sin() + 0.10 * noise);
+			}
+			else {
+				note := (t * 16.0)->As(Int);
+				if(note > 15) { note := 15; };
+				local := t * 16.0 - note->As(Float);
+				phase += twopi * notes[note] / srf;
+				val := (1.0 - local * 0.8) * (0.6 * phase->Sin() + 0.25 * (phase * 2.0)->Sin());
+			};
+			sv := (val * 24000.0)->As(Int);
+			if(sv > 32767) { sv := 32767; };
+			if(sv < -32768) { sv := -32768; };
+			u := sv;
+			if(u < 0) { u := u + 65536; };
+			fw->WriteByte(u % 256);
+			fw->WriteByte((u / 256) % 256);
+		};
+		fw->Close();
+	}
+
+	method : WriteU32(fw : FileWriter, v : Int) ~ Nil {
+		fw->WriteByte(v % 256); fw->WriteByte((v / 256) % 256);
+		fw->WriteByte((v / 65536) % 256); fw->WriteByte((v / 16777216) % 256);
+	}
+
+	method : WriteU16(fw : FileWriter, v : Int) ~ Nil {
+		fw->WriteByte(v % 256); fw->WriteByte((v / 256) % 256);
+	}
+
+	method : Play(chunk : MixChunk) ~ Nil {
+		if(@sound_ok & chunk <> Nil) {
+			chunk->PlayChannel(-1, 0);
+		};
+	}
+
+	method : LoadBest() ~ Nil {
+		@best := 0;
+		fr := FileReader->New("arena_best.txt");
+		if(fr->IsOpen()) {
+			line := fr->ReadLine();
+			if(line <> Nil & line->Size() > 0) {
+				@best := line->ToInt();
+			};
+			fr->Close();
+		};
+	}
+
+	method : SaveBest() ~ Nil {
+		fw := FileWriter->New("arena_best.txt");
+		if(fw->IsOpen()) {
+			fw->WriteString(@best->ToString());
+			fw->Close();
+		};
+	}
+
+	# ---------------------------------------------------------------- helpers
+
+	method : Rnd() ~ Float {
+		return Int->Random(0, 9999)->As(Float) / 10000.0;
+	}
+
+	# ---------------------------------------------------------------- game flow
+
+	method : ResetPlayer() ~ Nil {
+		@camera->PlaceLookingAt(Vector3->New(0.0, 1.7, 13.0), Vector3->New(0.0, 1.7, 0.0));
+		@hp := 100.0;
+		@score := 0;
+		@wave := 0;
+		@kills := 0;
+		@shots := 0;
+		@hits := 0;
+		@cooldown := 0.0;
+		@rapid := 0.0;
+		@spread := 0.0;
+		@chain := 0;
+		@chain_t := 0.0;
+		@hit_flash := 0.0;
+		@dmg_flash := 0.0;
+		@banner := 0.0;
+		@to_spawn := 0;
+		@spawn_t := 0.0;
+		@clear_t := 1.5;
+		ClearField();
+	}
+
+	method : ClearField() ~ Nil {
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			@ealive[i] := false;
+			@ep[i]->SetVisible(false);
+			HideParts(i);
+		};
+		for(i := 0; i < A->MAX_B; i += 1;) {
+			@balive[i] := false;
+			@bp[i]->SetVisible(false);
+		};
+		for(i := 0; i < A->MAX_U; i += 1;) {
+			@ualive[i] := false;
+			@up[i]->SetVisible(false);
+		};
+		@sparks->Clear();
+		@blasts->Clear();
+		@tracers->Clear();
+	}
+
+	method : BeginGame() ~ Nil {
+		ResetPlayer();
+		@state := 1;
+		@paused := false;
+		ShowGun(true);
+		Cursor->SetRelativeMouseMode(true);
+	}
+
+	method : StartWave() ~ Nil {
+		@wave += 1;
+		@banner := 2.6;
+		if(@wave % 5 = 0) {
+			SpawnMachine(2);
+			@to_spawn := 2 + @wave / 5;
+		}
+		else {
+			@to_spawn := 3 + @wave * 2;
+		};
+		@spawn_t := 0.0;
+	}
+
+	method : AliveCount() ~ Int {
+		n := 0;
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			if(@ealive[i]) { n += 1; };
+		};
+		return n;
+	}
+
+	method : SpawnMachine(kind : Int) ~ Nil {
+		slot := -1;
+		for(i := 0; i < A->MAX_E & slot < 0; i += 1;) {
+			if(<>@ealive[i]) { slot := i; };
+		};
+		if(slot < 0) { return; };
+
+		# somewhere in the arena that is not on top of the player
+		px := @camera->GetPosition()->GetX();
+		pz := @camera->GetPosition()->GetZ();
+		reach := @extent - 3.0;
+		x := 0.0; z := 0.0;
+		tries := 0;
+		ok := false;
+		while(<>ok & tries < 12) {
+			x := Rnd() * reach * 2.0 - reach;
+			z := Rnd() * reach * 2.0 - reach;
+			dx := x - px;
+			dz := z - pz;
+			if((dx * dx + dz * dz)->Sqrt() > 11.0 & <>@scene->Blocked(x, z, 1.2)) {
+				ok := true;
+			};
+			tries += 1;
+		};
+
+		@ealive[slot] := true;
+		@etype[slot] := kind;
+		@ex[slot] := x; @ez[slot] := z;
+		@ey[slot] := 1.7;
+		@ephase[slot] := Rnd() * 6.28;
+		@estrafe[slot] := 1.0;
+		if(Rnd() < 0.5) { @estrafe[slot] := -1.0; };
+		@eflash[slot] := 0.0;
+		@ecool[slot] := 1.0 + Rnd() * 1.6;
+
+		size := 0.7;
+		hp := 3;
+		if(kind = 1) { size := 0.55; hp := 2; }
+		else if(kind = 2) { size := 1.9; hp := 28 + @wave * 3; };
+		@ehp[slot] := hp;
+		@ehpmax[slot] := hp;
+		@ep[slot]->GetTransform()->SetScale(size, size, size);
+		@ep[slot]->GetTransform()->SetPosition(x, 1.7, z);
+		@ep[slot]->SetVisible(true);
+		for(k := 0; k < A->PARTS; k += 1;) {
+			part := @epart[slot * A->PARTS + k];
+			if(k = 0) { part->SetMaterial(@eye_mat); }
+			else { part->SetMaterial(@eglow[kind]); };
+			part->SetVisible(true);
+		};
+		TintMachine(slot);
+	}
+
+	method : TintMachine(i : Int) ~ Nil {
+		kind := @etype[i];
+		m := @em[i];
+		if(@eflash[i] > 0.0) {
+			m->SetTint(1.0, 1.0, 1.0);
+			m->SetEmissive(0.9, 0.9, 0.9);
+		}
+		else if(@ecool[i] < 0.35 & kind <> 1) {
+			# winding up to fire
+			m->SetTint(1.0, 0.95, 0.4);
+			m->SetEmissive(0.8, 0.7, 0.1);
+		}
+		else if(kind = 0) {
+			m->SetTint(0.30, 0.62, 1.0);
+			m->SetEmissive(0.03, 0.12, 0.30);
+		}
+		else if(kind = 1) {
+			m->SetTint(1.0, 0.52, 0.18);
+			m->SetEmissive(0.30, 0.10, 0.0);
+		}
+		else {
+			m->SetTint(0.75, 0.22, 0.90);
+			m->SetEmissive(0.20, 0.03, 0.28);
+		};
+	}
+
+	# ---------------------------------------------------------------- run loop
+
+	method : Run() ~ Nil {
+		@window->SetQuitOnEscape(true);
+		while(<>@window->PollEvents()) {
+			# measures the frame time (and clears); GetDelta reads what this measured
+			@window->BeginFrame();
+			delta := @window->GetDelta();
+			if(delta > 0.05) { delta := 0.05; };
+			@clock += delta;
+
+			if(@state = 0) {
+				UpdateTitle(delta);
+			}
+			else if(@state = 1) {
+				if(@window->WasPressed(Scancode->SDL_SCANCODE_P)) {
+					@paused := <>@paused;
+					Cursor->SetRelativeMouseMode(<>@paused);
+				};
+				if(<>@paused) {
+					Update(delta);
+				};
+			}
+			else {
+				UpdateFx(delta);
+				if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
+					BeginGame();
+				};
+			};
+
+			Draw();
+			@window->EndFrame();
+		};
+		Cursor->SetRelativeMouseMode(false);
+	}
+
+	method : UpdateTitle(delta : Float) ~ Nil {
+		a := @clock * 0.25;
+		@camera->PlaceLookingAt(Vector3->New(a->Sin() * 13.0, 4.0, a->Cos() * 13.0), Vector3->New(0.0, 1.6, 0.0));
+		if(@window->WasPressed(Scancode->SDL_SCANCODE_SPACE) | @window->MousePressed(MouseButtonValue->SDL_BUTTON_LEFT)) {
+			BeginGame();
+		};
+	}
+
+	method : Update(delta : Float) ~ Nil {
+		Look();
+		Move(delta);
+
+		@cooldown -= delta;
+		if(@rapid > 0.0) { @rapid -= delta; };
+		if(@spread > 0.0) { @spread -= delta; };
+		if(@hit_flash > 0.0) { @hit_flash -= delta * 3.0; };
+		if(@dmg_flash > 0.0) { @dmg_flash -= delta * 2.2; };
+		if(@banner > 0.0) { @banner -= delta; };
+		if(@chain_t > 0.0) {
+			@chain_t -= delta;
+			if(@chain_t <= 0.0) { @chain := 0; };
+		};
+
+		if(WantsToShoot() & @cooldown <= 0.0) {
+			Shoot();
+			@cooldown := 0.14;
+			if(@rapid > 0.0) { @cooldown := 0.06; };
+			if(@spread > 0.0) { @cooldown := 0.42; };
+		};
+
+		UpdateWaves(delta);
+		UpdateMachines(delta);
+		UpdateBolts(delta);
+		UpdatePickups(delta);
+		UpdateFx(delta);
+		UpdateGun(delta);
+	}
+
+	method : UpdateGun(delta : Float) ~ Nil {
+		pos := @camera->GetPosition();
+
+		# the recoil settles; the muzzle light dies in a few frames
+		if(@recoil > 0.0) {
+			@recoil -= delta * 9.0;
+			if(@recoil < 0.0) { @recoil := 0.0; };
+		};
+		if(@flash_t > 0.0) {
+			@flash_t -= delta;
+			@flash->SetIntensity(@flash_t / 0.07 * 3.2);
+		}
+		else {
+			@flash->SetIntensity(0.0);
+		};
+
+		# the camera kicks up with each shot and comes back down
+		back := @kick * 7.0 * delta;
+		if(back > @kick) { back := @kick; };
+		@camera->Look(back * -1.0);
+		@kick -= back;
+
+		# sway a little while moving
+		bob := 0.0;
+		if(@step_t > 0.0 & @step_t < 0.5) { bob := (@clock * 11.0)->Sin() * 0.012; };
+
+		@gun_root->SetPosition(pos->GetX(), pos->GetY() + bob, pos->GetZ());
+		# the transform turns the other way round to the camera's yaw
+		@gun_root->SetRotation(@camera->GetYaw() * -1.0, @camera->GetPitch() + @recoil * 0.05, 0.0);
+		kickback := @recoil * 0.07;
+		@gun[0]->GetTransform()->SetPosition(0.17, -0.14, -0.46 + kickback);
+	}
+
+	method : UpdateFx(delta : Float) ~ Nil {
+		@sparks->Update(delta);
+		@blasts->Update(delta);
+		@tracers->Update(delta);
+	}
+
+	method : UpdateWaves(delta : Float) ~ Nil {
+		alive := AliveCount();
+		if(@to_spawn > 0) {
+			@spawn_t -= delta;
+			cap := 4 + @wave;
+			if(cap > A->MAX_E - 1) { cap := A->MAX_E - 1; };
+			if(@spawn_t <= 0.0 & alive < cap) {
+				kind := 0;
+				if(Rnd() < 0.18 + @wave->As(Float) * 0.02) { kind := 1; };
+				SpawnMachine(kind);
+				@to_spawn -= 1;
+				@spawn_t := 0.9;
+			};
+		}
+		else if(alive = 0) {
+			@clear_t -= delta;
+			if(@clear_t <= 0.0) {
+				if(@wave > 0) { @score += 100 * @wave; };
+				StartWave();
+				@clear_t := 2.5;
+			};
+		};
+	}
+
+	# ---------------------------------------------------------------- player
+
+	method : Look() ~ Nil {
+		@camera->Turn(@window->GetMouseDeltaX() * @sensitivity * -1.0);
+		@camera->Look(@window->GetMouseDeltaY() * @sensitivity * -1.0);
+	}
+
+	method : Move(delta : Float) ~ Nil {
+		forward := 0.0;
+		strafe := 0.0;
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_W)) { forward += 1.0; };
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_S)) { forward -= 1.0; };
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_D)) { strafe += 1.0; };
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_A)) { strafe -= 1.0; };
+
+		speed := 6.5 * delta;
+		gap := 0.42;
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_LSHIFT)) { speed := 10.0 * delta; gap := 0.29; };
+		@scene->SlideMove(@camera, forward * speed, strafe * speed, 0.45);
+
+		if(forward <> 0.0 | strafe <> 0.0) {
+			if(@step_t <= 0.0 | @step_t > 1.0) { @step_t := 0.01; };
+			@step_t -= delta;
+			if(@step_t <= 0.0) {
+				Play(@sfx_step);
+				@step_t := gap;
+			};
+		}
+		else {
+			@step_t := 0.0;
+		};
+	}
+
+	method : WantsToShoot() ~ Bool {
+		if(@window->MouseHeld(MouseButtonValue->SDL_BUTTON_LEFT)) { return true; };
+		if(@window->KeyHeld(Scancode->SDL_SCANCODE_SPACE)) { return true; };
+		return false;
+	}
+
+	method : Hurt(amount : Float) ~ Nil {
+		if(@state <> 1) { return; };
+		@hp -= amount;
+		@dmg_flash := 1.0;
+		@chain := 0;
+		@chain_t := 0.0;
+		Play(@sfx_hit);
+		if(@hp <= 0.0) {
+			@hp := 0.0;
+			@state := 2;
+			@paused := false;
+			ShowGun(false);
+			Cursor->SetRelativeMouseMode(false);
+			if(@score > @best) {
+				@best := @score;
+				SaveBest();
+			};
+		};
+	}
+
+	# ---------------------------------------------------------------- shooting
+
+	method : HidePickups(show : Bool) ~ Nil {
+		# the rifle is in the way of every ray too
+		if(@gun_vis) { SetGunDrawn(show); };
+		for(i := 0; i < A->MAX_U; i += 1;) {
+			if(@ualive[i]) { @up[i]->SetVisible(show); };
+		};
+	}
+
+	method : Shoot() ~ Nil {
+		@shots += 1;
+		Play(@sfx_shot);
+
+		f := @camera->ForwardVector();
+		r := @camera->GroundRight();
+		fx := f->GetX(); fy := f->GetY(); fz := f->GetZ();
+		rx := r->GetX(); rz := r->GetZ();
+		# up = right x forward
+		ux := 0.0 - rz * fy;
+		uy := rz * fx - rx * fz;
+		uz := rx * fy;
+
+		pos := @camera->GetPosition();
+		ox := pos->GetX(); oy := pos->GetY(); oz := pos->GetZ();
+		# the muzzle sits low and to the right of the eye
+		mx := ox + fx * 0.85 + rx * 0.18 + ux * -0.12;
+		my := oy + fy * 0.85 + uy * -0.12;
+		mz := oz + fz * 0.85 + rz * 0.18 + uz * -0.12;
+		@flash->SetPosition(Vector3->New(mx, my, mz));
+		@flash_t := 0.07;
+		@recoil := 1.0;
+		@kick := @kick + 0.010;
+		@camera->Look(0.010);
+		@tracers->Burst(mx, my, mz, 5, 3.0);
+
+		pellets := 1;
+		if(@spread > 0.0) { pellets := 6; };
+
+		# pickups would swallow a shot, so they step out of the way of the ray
+		HidePickups(false);
+		for(p := 0; p < pellets; p += 1;) {
+			dx := fx; dy := fy; dz := fz;
+			if(pellets > 1) {
+				sx := (Rnd() - 0.5) * 0.16;
+				sy := (Rnd() - 0.5) * 0.16;
+				dx := fx + rx * sx + ux * sy;
+				dy := fy + uy * sy;
+				dz := fz + rz * sx + uz * sy;
+			};
+			FireRay(Vector3->New(ox, oy, oz), Vector3->New(dx, dy, dz), mx, my, mz);
+		};
+		HidePickups(true);
+	}
+
+	method : FireRay(origin : Vector3, dir : Vector3, mx : Float, my : Float, mz : Float) ~ Nil {
+		hit := @scene->Raycast(origin, dir, 70.0);
+		len := dir->Length();
+		dx := dir->GetX() / len; dy := dir->GetY() / len; dz := dir->GetZ() / len;
+
+		ex := origin->GetX() + dx * 70.0;
+		ey := origin->GetY() + dy * 70.0;
+		ez := origin->GetZ() + dz * 70.0;
+		if(hit->IsHit()) {
+			ex := hit->GetX(); ey := hit->GetY(); ez := hit->GetZ();
+		};
+
+		# tracer: a streak of short-lived glow points from the muzzle to the impact
+		span := (ex - mx) * (ex - mx) + (ey - my) * (ey - my) + (ez - mz) * (ez - mz);
+		dist := span->Sqrt();
+		steps := (dist / 1.6)->As(Int);
+		if(steps > 18) { steps := 18; };
+		for(s := 0; s < steps; s += 1;) {
+			t := (s->As(Float) + Rnd()) / steps->As(Float);
+			@tracers->Emit(mx + (ex - mx) * t, my + (ey - my) * t, mz + (ez - mz) * t);
+		};
+
+		if(<>hit->IsHit()) { return; };
+
+		@sparks->Burst(ex + hit->GetNormalX() * 0.05, ey + hit->GetNormalY() * 0.05,
+			ez + hit->GetNormalZ() * 0.05, 6, 2.2);
+
+		prop := hit->GetProp();
+		if(prop = Nil) { return; };
+
+		# a machine?
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			if(@ealive[i]) {
+				if(@ep[i] = prop) {
+					DamageMachine(i, 1);
+					return;
+				};
+				# the eye is the weak spot; the orbiting nodes are just armour
+				for(k := 0; k < A->PARTS; k += 1;) {
+					if(@epart[i * A->PARTS + k] = prop) {
+						if(k = 0) {
+							DamageMachine(i, 2);
+							@sparks->Burst(ex, ey, ez, 8, 3.0);
+						}
+						else {
+							DamageMachine(i, 1);
+						};
+						return;
+					};
+				};
+			};
+		};
+		# a bolt in flight can be shot down
+		for(i := 0; i < A->MAX_B; i += 1;) {
+			if(@balive[i] & @bp[i] = prop) {
+				KillBolt(i);
+				@score += 5;
+				@hit_flash := 0.6;
+				return;
+			};
+		};
+	}
+
+	method : DamageMachine(i : Int, amount : Int) ~ Nil {
+		@hits += 1;
+		@hit_flash := 1.0;
+		@ehp[i] := @ehp[i] - amount;
+		@eflash[i] := 0.09;
+		if(@ehp[i] <= 0) {
+			KillMachine(i);
+		};
+	}
+
+	method : KillMachine(i : Int) ~ Nil {
+		x := @ex[i]; y := @ey[i]; z := @ez[i];
+		kind := @etype[i];
+		@ealive[i] := false;
+		@ep[i]->SetVisible(false);
+		HideParts(i);
+		@kills += 1;
+		@chain += 1;
+		@chain_t := 3.0;
+
+		mult := 1 + @chain / 4;
+		if(mult > 6) { mult := 6; };
+		base := 100;
+		if(kind = 1) { base := 150; }
+		else if(kind = 2) { base := 1500; };
+		@score += base * mult;
+
+		blast := 26;
+		if(kind = 2) { blast := 90; };
+		@blasts->Burst(x, y, z, blast, 4.5);
+		@sparks->Burst(x, y, z, 14, 5.0);
+		if(kind = 2) {
+			Play(@sfx_bomb);
+		}
+		else {
+			Play(@sfx_boom);
+		};
+
+		if(kind = 2) {
+			DropPickup(x - 1.0, z, 0);
+			DropPickup(x + 1.0, z, 1);
+			@hp := @hp + 30.0;
+			if(@hp > 100.0) { @hp := 100.0; };
+		}
+		else if(Rnd() < 0.2) {
+			roll := Rnd();
+			if(roll < 0.55) { DropPickup(x, z, 0); }
+			else if(roll < 0.8) { DropPickup(x, z, 1); }
+			else { DropPickup(x, z, 2); };
+		};
+	}
+
+	# ---------------------------------------------------------------- machines
+
+	method : UpdateMachines(delta : Float) ~ Nil {
+		pos := @camera->GetPosition();
+		px := pos->GetX(); pz := pos->GetZ();
+
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			if(@ealive[i]) {
+				if(@eflash[i] > 0.0) { @eflash[i] := @eflash[i] - delta; };
+				@ecool[i] := @ecool[i] - delta;
+
+				dx := px - @ex[i];
+				dz := pz - @ez[i];
+				dist := (dx * dx + dz * dz)->Sqrt();
+				if(dist < 0.01) { dist := 0.01; };
+				nx := dx / dist; nz := dz / dist;
+				tx := 0.0 - nz * @estrafe[i];
+				tz := nx * @estrafe[i];
+
+				kind := @etype[i];
+				mx := 0.0; mz := 0.0;
+				if(kind = 0) {
+					# hold a ring around the player, circling
+					mx := tx * 2.6; mz := tz * 2.6;
+					if(dist > 11.0) { mx += nx * 3.6; mz += nz * 3.6; }
+					else if(dist < 6.5) { mx -= nx * 3.2; mz -= nz * 3.2; };
+				}
+				else if(kind = 1) {
+					mx := nx * 6.4 + tx * 0.8;
+					mz := nz * 6.4 + tz * 0.8;
+				}
+				else {
+					mx := nx * 1.5 + tx * 0.9;
+					mz := nz * 1.5 + tz * 0.9;
+					if(dist < 9.0) { mx -= nx * 1.6; mz -= nz * 1.6; };
+				};
+				TryMove(i, mx * delta, mz * delta);
+
+				# hover, bobbing
+				@ephase[i] := @ephase[i] + delta * 1.7;
+				base := 1.7;
+				if(kind = 2) { base := 2.2; };
+				@ey[i] := base + @ephase[i]->Sin() * 0.45;
+				@ep[i]->GetTransform()->SetPosition(@ex[i], @ey[i], @ez[i]);
+				PlaceParts(i, px, pos->GetY(), pz);
+
+				if(kind = 1) {
+					if(dist < 1.5 & @ecool[i] <= 0.0) {
+						Hurt(12.0);
+						@ecool[i] := 1.0;
+						@ex[i] := @ex[i] - nx * 2.0;
+						@ez[i] := @ez[i] - nz * 2.0;
+					};
+				}
+				else if(@ecool[i] <= 0.0 & dist < 26.0) {
+					EnemyFire(i);
+					@ecool[i] := 2.1 + Rnd() * 1.2;
+					if(kind = 2) {
+						@ecool[i] := 2.0;
+						if(@ehp[i] * 2 < @ehpmax[i]) { @ecool[i] := 1.1; };
+					};
+				};
+				TintMachine(i);
+			};
+		};
+	}
+
+	method : HideParts(i : Int) ~ Nil {
+		for(k := 0; k < A->PARTS; k += 1;) {
+			@epart[i * A->PARTS + k]->SetVisible(false);
+		};
+	}
+
+	# the eye looks at the player; the nodes circle the core
+	method : PlaceParts(i : Int, px : Float, py : Float, pz : Float) ~ Nil {
+		s := @ep[i]->GetTransform()->GetScaleX();
+		base := i * A->PARTS;
+		x := @ex[i]; y := @ey[i]; z := @ez[i];
+		dx := px - x; dy := py - y; dz := pz - z;
+		len := (dx * dx + dy * dy + dz * dz)->Sqrt();
+		if(len < 0.01) { len := 0.01; };
+
+		eye := @epart[base];
+		eye->GetTransform()->SetScale(0.30 * s, 0.30 * s, 0.30 * s);
+		eye->GetTransform()->SetPosition(x + dx / len * 0.62 * s, y + dy / len * 0.62 * s, z + dz / len * 0.62 * s);
+
+		spin := @clock * 2.4;
+		for(k := 1; k < A->PARTS; k += 1;) {
+			a := spin + (k - 1)->As(Float) * 1.5708;
+			node := @epart[base + k];
+			node->GetTransform()->SetScale(0.17 * s, 0.17 * s, 0.17 * s);
+			node->GetTransform()->SetPosition(x + a->Cos() * 1.05 * s, y + (a * 1.7)->Sin() * 0.16 * s, z + a->Sin() * 1.05 * s);
+		};
+	}
+
+	method : TryMove(i : Int, dx : Float, dz : Float) ~ Nil {
+		radius := 0.7;
+		if(@etype[i] = 2) { radius := 1.8; };
+		nx := @ex[i] + dx;
+		nz := @ez[i] + dz;
+		lim := @extent - 1.6;
+		if(nx > lim) { nx := lim; };
+		if(nx < lim * -1.0) { nx := lim * -1.0; };
+		if(nz > lim) { nz := lim; };
+		if(nz < lim * -1.0) { nz := lim * -1.0; };
+
+		if(<>@scene->Blocked(nx, nz, radius)) {
+			@ex[i] := nx; @ez[i] := nz;
+		}
+		else if(<>@scene->Blocked(nx, @ez[i], radius)) {
+			@ex[i] := nx;
+		}
+		else if(<>@scene->Blocked(@ex[i], nz, radius)) {
+			@ez[i] := nz;
+		}
+		else {
+			# stuck behind cover: change the way it circles
+			@estrafe[i] := @estrafe[i] * -1.0;
+		};
+	}
+
+	method : EnemyFire(i : Int) ~ Nil {
+		pos := @camera->GetPosition();
+		tx := pos->GetX(); ty := pos->GetY() - 0.3; tz := pos->GetZ();
+		sx := @ex[i]; sy := @ey[i]; sz := @ez[i];
+
+		dx := tx - sx; dy := ty - sy; dz := tz - sz;
+		len := (dx * dx + dy * dy + dz * dz)->Sqrt();
+		if(len < 0.1) { return; };
+		speed := 13.0 + @wave->As(Float) * 0.35;
+		vx := dx / len * speed; vy := dy / len * speed; vz := dz / len * speed;
+
+		if(@etype[i] = 2) {
+			# a spread of three, fanned sideways
+			SpawnBolt(sx, sy, sz, vx, vy, vz);
+			SpawnBolt(sx, sy, sz, vx - vz * 0.22, vy, vz + vx * 0.22);
+			SpawnBolt(sx, sy, sz, vx + vz * 0.22, vy, vz - vx * 0.22);
+		}
+		else {
+			# a little inaccuracy, so strafing works
+			SpawnBolt(sx, sy, sz, vx + (Rnd() - 0.5) * 1.6, vy, vz + (Rnd() - 0.5) * 1.6);
+		};
+	}
+
+	method : SpawnBolt(x : Float, y : Float, z : Float, vx : Float, vy : Float, vz : Float) ~ Nil {
+		for(i := 0; i < A->MAX_B; i += 1;) {
+			if(<>@balive[i]) {
+				@balive[i] := true;
+				@bx[i] := x; @by[i] := y; @bz[i] := z;
+				@bvx[i] := vx; @bvy[i] := vy; @bvz[i] := vz;
+				@blife[i] := 5.0;
+				@bp[i]->GetTransform()->SetPosition(x, y, z);
+				@bp[i]->SetVisible(true);
+				return;
+			};
+		};
+	}
+
+	method : KillBolt(i : Int) ~ Nil {
+		@balive[i] := false;
+		@bp[i]->SetVisible(false);
+		@sparks->Burst(@bx[i], @by[i], @bz[i], 5, 2.0);
+	}
+
+	method : UpdateBolts(delta : Float) ~ Nil {
+		pos := @camera->GetPosition();
+		px := pos->GetX(); py := pos->GetY() - 0.2; pz := pos->GetZ();
+
+		for(i := 0; i < A->MAX_B; i += 1;) {
+			if(@balive[i]) {
+				@bx[i] := @bx[i] + @bvx[i] * delta;
+				@by[i] := @by[i] + @bvy[i] * delta;
+				@bz[i] := @bz[i] + @bvz[i] * delta;
+				@blife[i] := @blife[i] - delta;
+				@bp[i]->GetTransform()->SetPosition(@bx[i], @by[i], @bz[i]);
+
+				dx := @bx[i] - px; dy := @by[i] - py; dz := @bz[i] - pz;
+				if(dx * dx + dy * dy + dz * dz < 0.55) {
+					KillBolt(i);
+					Hurt(10.0);
+				}
+				else if(@blife[i] <= 0.0 | @by[i] < 0.1 | @by[i] > 7.0 | @scene->Blocked(@bx[i], @bz[i], 0.12)) {
+					KillBolt(i);
+				};
+			};
+		};
+	}
+
+	# ---------------------------------------------------------------- pickups
+
+	method : DropPickup(x : Float, z : Float, kind : Int) ~ Nil {
+		for(i := 0; i < A->MAX_U; i += 1;) {
+			if(<>@ualive[i]) {
+				@ualive[i] := true;
+				@utype[i] := kind;
+				@ux[i] := x; @uz[i] := z;
+				@ulife[i] := 14.0;
+				m := @um[i];
+				if(kind = 0) { m->SetTint(0.3, 1.0, 0.4); m->SetEmissive(0.05, 0.5, 0.1); }
+				else if(kind = 1) { m->SetTint(1.0, 0.6, 0.2); m->SetEmissive(0.5, 0.2, 0.0); }
+				else { m->SetTint(0.3, 0.9, 1.0); m->SetEmissive(0.05, 0.3, 0.5); };
+				@up[i]->SetVisible(true);
+				return;
+			};
+		};
+	}
+
+	method : UpdatePickups(delta : Float) ~ Nil {
+		pos := @camera->GetPosition();
+		px := pos->GetX(); pz := pos->GetZ();
+		for(i := 0; i < A->MAX_U; i += 1;) {
+			if(@ualive[i]) {
+				@ulife[i] := @ulife[i] - delta;
+				y := 0.8 + (@clock * 3.0 + i->As(Float))->Sin() * 0.18;
+				@up[i]->GetTransform()->SetPosition(@ux[i], y, @uz[i]);
+				dx := @ux[i] - px; dz := @uz[i] - pz;
+				if(dx * dx + dz * dz < 1.6) {
+					Collect(@utype[i]);
+					@ualive[i] := false;
+					@up[i]->SetVisible(false);
+				}
+				else if(@ulife[i] <= 0.0) {
+					@ualive[i] := false;
+					@up[i]->SetVisible(false);
+				};
+			};
+		};
+	}
+
+	method : Collect(kind : Int) ~ Nil {
+		Play(@sfx_pick);
+		@score += 25;
+		if(kind = 0) {
+			@hp := @hp + 30.0;
+			if(@hp > 100.0) { @hp := 100.0; };
+		}
+		else if(kind = 1) { @rapid := 10.0; }
+		else { @spread := 10.0; };
+	}
+
+	# ---------------------------------------------------------------- drawing
+
+	method : Draw() ~ Nil {
+		@shadows->Begin();
+		@shadows->Capture(@scene);
+		@shadows->End(@window);
+
+		GL->ClearColor(0.20, 0.14, 0.12, 1.0);
+		GL->Clear(ClearBit->GL_COLOR_BUFFER_BIT or ClearBit->GL_DEPTH_BUFFER_BIT);
+
+		@sky->Draw(@camera);
+
+		@shader->Use();
+		@shadows->ApplyTo(@shader);
+		@rig->SetViewPosition(@camera->GetPosition());
+		@scene->SetEye(@camera->GetPosition());
+		@scene->Draw(@camera->GetViewProjection());
+
+		if(@state = 0) {
+			DrawTitle();
+		}
+		else {
+			DrawHud();
+			if(@paused) { DrawCentered(@big, "PAUSED", -40, 1.0, 0.85, 0.35); };
+			if(@state = 2) { DrawDead(); };
+		};
+	}
+
+	method : DrawCentered(o : Overlay, text : String, dy : Int, r : Float, g : Float, b : Float) ~ Nil {
+		if(<>o->IsOk()) { return; };
+		w := @window->GetWidth();
+		h := @window->GetHeight();
+		o->Begin();
+		o->SetTint(r, g, b, 1.0);
+		tw := o->MeasureWidth(text);
+		o->Text(text, (w - tw) / 2, h / 2 + dy);
+		o->End();
+	}
+
+	method : DrawTitle() ~ Nil {
+		DrawCentered(@big, "RIFT ARENA", -120, 0.45, 0.85, 1.0);
+		if(<>@overlay->IsOk()) { return; };
+		w := @window->GetWidth();
+		h := @window->GetHeight();
+		@overlay->Begin();
+		@overlay->SetTint(0.85, 0.9, 1.0, 1.0);
+		lines := String->New[5];
+		lines[0] := "WASD move    mouse look    shift sprint";
+		lines[1] := "click or space to fire (hold)";
+		lines[2] := "shoot the glowing bolts out of the air";
+		lines[3] := "P pause    esc quit";
+		lines[4] := "";
+		for(i := 0; i < 4; i += 1;) {
+			tw := @overlay->MeasureWidth(lines[i]);
+			@overlay->Text(lines[i], (w - tw) / 2, h / 2 + 10 + i * 26);
+		};
+		if(@clock->As(Int) % 2 = 0) {
+			@overlay->SetTint(1.0, 0.85, 0.35, 1.0);
+			prompt := "PRESS SPACE TO START";
+			tw := @overlay->MeasureWidth(prompt);
+			@overlay->Text(prompt, (w - tw) / 2, h / 2 + 150);
+		};
+		@overlay->SetTint(0.6, 0.65, 0.8, 1.0);
+		best := @best;
+		line := "BEST {$best}";
+		tw := @overlay->MeasureWidth(line);
+		@overlay->Text(line, (w - tw) / 2, h - 50);
+		@overlay->End();
+	}
+
+	method : DrawDead() ~ Nil {
+		DrawCentered(@big, "YOU DIED", -110, 1.0, 0.3, 0.3);
+		if(<>@overlay->IsOk()) { return; };
+		w := @window->GetWidth();
+		h := @window->GetHeight();
+		@overlay->Begin();
+		@overlay->SetTint(0.9, 0.92, 1.0, 1.0);
+		score := @score; wave := @wave; kills := @kills; best := @best;
+		accuracy := 0;
+		if(@shots > 0) { accuracy := (@hits * 100) / @shots; };
+		a := "SCORE {$score}    WAVE {$wave}    KILLS {$kills}";
+		b := "ACCURACY {$accuracy}%    BEST {$best}";
+		tw := @overlay->MeasureWidth(a);
+		@overlay->Text(a, (w - tw) / 2, h / 2 + 10);
+		tw := @overlay->MeasureWidth(b);
+		@overlay->Text(b, (w - tw) / 2, h / 2 + 40);
+		@overlay->SetTint(1.0, 0.85, 0.35, 1.0);
+		c := "R to try again";
+		tw := @overlay->MeasureWidth(c);
+		@overlay->Text(c, (w - tw) / 2, h / 2 + 90);
+		@overlay->End();
+	}
+
+	method : DrawHud() ~ Nil {
+		if(<>@overlay->IsOk()) { return; };
+		w := @window->GetWidth();
+		h := @window->GetHeight();
+		cx := w / 2;
+		cy := h / 2;
+
+		@overlay->Begin();
+
+		# damage flash over the whole picture
+		if(@dmg_flash > 0.0) {
+			@overlay->SetTint(1.0, 0.1, 0.1, 0.32 * @dmg_flash);
+			@overlay->Rect(0, 0, w, h);
+		};
+
+		# a heartbeat of red at the edges when health is low
+		if(@hp < 30.0 & @state = 1) {
+			@overlay->SetTint(0.9, 0.0, 0.0, 0.10 + 0.08 * (@clock * 7.0)->Sin());
+			@overlay->Rect(0, 0, w, h);
+		};
+
+		# crosshair: green, white on a hit
+		if(@hit_flash > 0.0) { @overlay->SetTint(1.0, 1.0, 1.0, 1.0); }
+		else { @overlay->SetTint(0.55, 0.95, 0.6, 1.0); };
+		gap := 5; arm := 11;
+		@overlay->Line(cx - arm - gap, cy, cx - gap, cy, 2);
+		@overlay->Line(cx + gap, cy, cx + arm + gap, cy, 2);
+		@overlay->Line(cx, cy - arm - gap, cx, cy - gap, 2);
+		@overlay->Line(cx, cy + gap, cx, cy + arm + gap, 2);
+		if(@hit_flash > 0.0) {
+			ring := 16 + (@hit_flash * 10.0)->As(Int);
+			@overlay->Line(cx - ring, cy - ring, cx - ring + 6, cy - ring, 2);
+			@overlay->Line(cx + ring - 6, cy - ring, cx + ring, cy - ring, 2);
+			@overlay->Line(cx - ring, cy + ring, cx - ring + 6, cy + ring, 2);
+			@overlay->Line(cx + ring - 6, cy + ring, cx + ring, cy + ring, 2);
+		};
+
+		# health bar
+		@overlay->SetTint(0.1, 0.1, 0.14, 0.8);
+		@overlay->Rect(20, h - 44, 254, 22);
+		frac := @hp / 100.0;
+		if(frac > 0.5) { @overlay->SetTint(0.3, 0.9, 0.4, 1.0); }
+		else if(frac > 0.25) { @overlay->SetTint(0.95, 0.75, 0.2, 1.0); }
+		else { @overlay->SetTint(0.95, 0.25, 0.2, 1.0); };
+		@overlay->Rect(23, h - 41, (frac * 248.0)->As(Int), 16);
+		@overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+		hp := @hp->As(Int);
+		@overlay->Text("HEALTH {$hp}", 24, h - 68);
+
+		# score, wave, multiplier
+		score := @score; wave := @wave; best := @best;
+		@overlay->Text("SCORE {$score}", 20, 14);
+		mid := "WAVE {$wave}";
+		tw := @overlay->MeasureWidth(mid);
+		@overlay->Text(mid, (w - tw) / 2, 14);
+		bl := "BEST {$best}";
+		tw := @overlay->MeasureWidth(bl);
+		@overlay->Text(bl, w - tw - 20, 14);
+		mult := 1 + @chain / 4;
+		if(mult > 6) { mult := 6; };
+		if(mult > 1) {
+			@overlay->SetTint(1.0, 0.85, 0.35, 1.0);
+			mt := "x{$mult} COMBO";
+			@overlay->Text(mt, 20, 40);
+		};
+
+		# power-ups
+		@overlay->SetTint(1.0, 0.7, 0.3, 1.0);
+		y := h - 96;
+		if(@rapid > 0.0) {
+			secs := @rapid->As(Int) + 1;
+			t := "RAPID FIRE {$secs}";
+			@overlay->Text(t, 24, y);
+			y -= 24;
+		};
+		@overlay->SetTint(0.4, 0.9, 1.0, 1.0);
+		if(@spread > 0.0) {
+			secs := @spread->As(Int) + 1;
+			t := "SHOTGUN {$secs}";
+			@overlay->Text(t, 24, y);
+		};
+
+		# boss bar
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			if(@ealive[i] & @etype[i] = 2) {
+				@overlay->SetTint(0.1, 0.1, 0.14, 0.8);
+				@overlay->Rect(cx - 250, 52, 500, 14);
+				@overlay->SetTint(0.85, 0.25, 0.95, 1.0);
+				bw := 494 * @ehp[i] / @ehpmax[i];
+				@overlay->Rect(cx - 247, 55, bw, 8);
+			};
+		};
+
+		# wave banner
+		if(@banner > 0.0 & @state = 1) {
+			@overlay->SetTint(1.0, 0.85, 0.35, 1.0);
+			bt := "WAVE {$wave}";
+			if(@wave % 5 = 0) { bt := "WAVE {$wave}  -  BOSS"; };
+			tw := @overlay->MeasureWidth(bt);
+			@overlay->Text(bt, (w - tw) / 2, h / 3);
+		};
+
+		DrawRadar(w, h);
+		@overlay->End();
+	}
+
+	# a top-down scope in the corner: you are the centre, ahead is up
+	method : DrawRadar(w : Int, h : Int) ~ Nil {
+		rcx := w - 110;
+		rcy := h - 110;
+		rad := 84;
+		@overlay->SetTint(0.05, 0.08, 0.1, 0.55);
+		@overlay->Rect(rcx - rad, rcy - rad, rad * 2, rad * 2);
+		@overlay->SetTint(0.3, 0.9, 0.5, 0.9);
+		@overlay->Rect(rcx - rad, rcy - rad, rad * 2, 2);
+		@overlay->Rect(rcx - rad, rcy + rad - 2, rad * 2, 2);
+		@overlay->Rect(rcx - rad, rcy - rad, 2, rad * 2);
+		@overlay->Rect(rcx + rad - 2, rcy - rad, 2, rad * 2);
+		@overlay->Rect(rcx - 3, rcy - 3, 6, 6);
+
+		pos := @camera->GetPosition();
+		gf := @camera->GroundForward();
+		gr := @camera->GroundRight();
+		scale := rad->As(Float) / 22.0;
+
+		for(i := 0; i < A->MAX_E; i += 1;) {
+			if(@ealive[i]) {
+				dx := @ex[i] - pos->GetX();
+				dz := @ez[i] - pos->GetZ();
+				ahead := dx * gf->GetX() + dz * gf->GetZ();
+				side := dx * gr->GetX() + dz * gr->GetZ();
+				sx := (side * scale)->As(Int);
+				sy := (ahead * scale)->As(Int);
+				if(sx > rad - 4) { sx := rad - 4; };
+				if(sx < 4 - rad) { sx := 4 - rad; };
+				if(sy > rad - 4) { sy := rad - 4; };
+				if(sy < 4 - rad) { sy := 4 - rad; };
+				size := 5;
+				if(@etype[i] = 0) { @overlay->SetTint(0.35, 0.65, 1.0, 1.0); }
+				else if(@etype[i] = 1) { @overlay->SetTint(1.0, 0.55, 0.2, 1.0); }
+				else { @overlay->SetTint(0.85, 0.3, 0.95, 1.0); size := 9; };
+				@overlay->Rect(rcx + sx - size / 2, rcy - sy - size / 2, size, size);
+			};
+		};
+	}
+
+	method : Shutdown() ~ Nil {
+		if(@window <> Nil) {
+			@window->Free();
+		};
+	}
+}
+
+consts A {
+	MAX_E := 14,
+	MAX_B := 40,
+	MAX_U := 6,
+	PARTS := 5
+}

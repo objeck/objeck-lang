@@ -1,0 +1,2385 @@
+#~
+# compile: obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.obs,checkers_music.obs,checkers_audio.obs,checkers_gl.obs -lib sdl2,sdl_gl,ai,json,collect -dest checkers_gl.obe
+# run:     obr checkers_gl.obe
+#
+# Checkers in true 3D with OpenGL (no SDL2 renderer): a lit board on a table, round
+# lathe-turned pieces with a glint, soft blob shadows and pieces that hop to their
+# squares. The rules, the computer opponent and the click logic are the same engine
+# the 2D game uses (checkers_engine, checkers_game, checkers_ai, checkers_logic).
+#
+#   left click   pick up a piece, then click where it goes
+#   right drag   turn the board         wheel   zoom           arrow keys   turn / tilt
+#   1 .. 9, 0    computer level 1 .. 10 (starts a new game)
+#   N new game   U undo   J jumps compulsory on/off   F look from the other side   Esc quit
+#
+# Jumps are optional by default. Turn J on for the traditional rule.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+# ---- meshes: a lathe turns a profile (radius, height, normal radius, normal height) around Y ----
+class GlShapes {
+  function : Lathe(profile : Float[], radius : Float, height : Float, segs : Int) ~ Mesh {
+    n := profile->Size() / 4;
+    cols := segs + 1;
+    verts := Float->New[n * cols * 8];
+    at := 0;
+    each(p : n) {
+      pr := profile[p * 4];
+      py := profile[p * 4 + 1];
+      nr := profile[p * 4 + 2];
+      ny := profile[p * 4 + 3];
+      each(j : cols) {
+        a := 2.0 * Float->Pi() * j->As(Float) / segs->As(Float);
+        ca := a->Cos();
+        sa := a->Sin();
+        verts[at] := pr * radius * ca;
+        verts[at + 1] := py * height;
+        verts[at + 2] := pr * radius * sa;
+        verts[at + 3] := nr * ca;
+        verts[at + 4] := ny;
+        verts[at + 5] := nr * sa;
+        verts[at + 6] := j->As(Float) / segs->As(Float);
+        verts[at + 7] := p->As(Float) / (n - 1)->As(Float);
+        at += 8;
+      };
+    };
+    rows := n - 1;
+    idx := Int->New[rows * segs * 6];
+    k := 0;
+    each(i : rows) {
+      each(j : segs) {
+        a := i * cols + j;
+        b := a + 1;
+        c := a + cols;
+        d := c + 1;
+        idx[k] := a;
+        idx[k + 1] := c;
+        idx[k + 2] := b;
+        idx[k + 3] := b;
+        idx[k + 4] := c;
+        idx[k + 5] := d;
+        k += 6;
+      };
+    };
+    return Mesh->New(verts, idx, Mesh->PositionNormalTexcoord());
+  }
+
+  # a chunky checker: a rounded rim and a dished top
+  function : Checker(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      0.93, 0.0, 0.0, -1.0,
+      0.93, 0.0, 0.57, -0.82,
+      1.0, 0.1, 1.0, -0.1,
+      1.0, 0.76, 1.0, 0.1,
+      0.92, 0.94, 0.6, 0.8,
+      0.84, 1.0, 0.2, 0.98,
+      0.64, 1.0, 0.0, 1.0,
+      0.58, 0.93, -0.5, 0.86,
+      0.52, 0.93, 0.0, 1.0,
+      0.0, 0.93, 0.0, 1.0];
+    return Lathe(p, radius, height, 40);
+  }
+
+  # a crown for a king: a short band with a flared top
+  function : Crown(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      0.9, 0.0, 0.0, -1.0,
+      0.9, 0.0, 0.8, -0.6,
+      0.95, 0.15, 1.0, 0.0,
+      0.95, 0.7, 1.0, 0.2,
+      1.1, 1.0, 0.6, 0.8,
+      0.7, 1.0, 0.0, 1.0,
+      0.0, 1.0, 0.0, 1.0];
+    return Lathe(p, radius, height, 24);
+  }
+
+  # a cone for cat ears
+  function : Cone(radius : Float, height : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.0, -1.0,
+      1.0, 0.0, 0.9, 0.4,
+      0.0, 1.0, 0.45, 0.9];
+    return Lathe(p, radius, height, 16);
+  }
+
+  # a flat disc lying on the board: shadows and move markers
+  function : Disc(radius : Float) ~ Mesh {
+    p := [
+      0.0, 0.0, 0.0, 1.0,
+      1.0, 0.0, 0.0, 1.0];
+    return Lathe(p, radius, 1.0, 32);
+  }
+}
+
+# ---- one warrior on the board ----
+# A round fighter standing on a base. It faces its enemy, breathes, blinks, and carries a
+# sword (and, for White, a shield). A step is a hop with the sword raised; a jump is a
+# power move: crouch, a high spinning leap, and a slash that knocks the victim away.
+class GlPiece {
+  @body : Prop;
+  @crown : Prop;
+  @shadow : Prop;
+  @sq : Int;
+  @side : Int;
+  @king : Bool;
+  @alive : Bool;
+  @x : Float;
+  @z : Float;
+  @fx : Float;
+  @fz : Float;
+  @tx : Float;
+  @tz : Float;
+  @t : Float;          # 0..1 along the current hop; 1 = at rest
+  @power : Bool;       # the current hop is a power jump
+  @fade : Float;       # 1 = whole, falls to 0 when captured
+  @dying : Bool;
+  @vx : Float;
+  @vz : Float;
+  @spin : Float;
+  @lift : Float;
+  @since : Float;      # seconds since the last landing
+  @hit_done : Bool;    # the blow of this leg has been struck
+  @landed : Bool;      # a power jump just landed (read once by the game)
+  @land_from : Int;
+  @from_sq : Int;
+  @land_to : Int;
+  @legs : Int[];       # the squares still to jump to
+  @legxs : Float[];
+  @legzs : Float[];
+  @leg_n : Int;
+  @leg_i : Int;
+  # the creature
+  @blob : Prop;
+  @eye_l : Prop;
+  @eye_r : Prop;
+  @arm_l : Prop;
+  @arm_r : Prop;
+  @shield : Prop;
+  @kids : Prop[];
+  @gold : Material;    # the material of a king's base
+  @wparts : Prop[];    # the weapon parts of every class; only the worn class's show
+  @wdist : Float[];    # how far along the weapon each part sits from the hand
+  @wdx : Float[];      # sideways from the right hand (for a second dagger)
+  @limbs : Prop[];     # left glove, right glove, left leg, right leg
+  @launched : Bool;    # sent flying by a finishing move
+  @cheer : Int;        # between games: 0 none, 1 dancing, 2 slumped
+  @style : Int;        # which costume set is worn: 0 warrior, 1 wizard, 2 robot, 3 ninja
+  @tags : Int[];       # for each of @kids, the style it belongs to, or -1 for all of them
+  @royal : Prop[];     # cape and shoulder plates, shown on kings only
+  @aura : Prop;        # a gold ring that pulses under a king
+  @seed : Float;
+
+  New(body : Prop, crown : Prop, shadow : Prop) {
+    @body := body;
+    @crown := crown;
+    @shadow := shadow;
+    @t := 1.0;
+    @fade := 1.0;
+    @alive := false;
+    @since := 9.0;
+    @legs := Int->New[12];
+    @legxs := Float->New[12];
+    @legzs := Float->New[12];
+  }
+
+  method : public : Body() ~ Prop {
+    return @body;
+  }
+
+  method : public : SetCharacter(blob : Prop, eye_l : Prop, eye_r : Prop, arm_l : Prop, arm_r : Prop, shield : Prop, kids : Prop[], royal : Prop[], aura : Prop, seed : Float) ~ Nil {
+    @royal := royal;
+    @aura := aura;
+    @blob := blob;
+    @eye_l := eye_l;
+    @eye_r := eye_r;
+    @arm_l := arm_l;
+    @arm_r := arm_r;
+    @shield := shield;
+    @kids := kids;
+    @seed := seed;
+  }
+
+  method : public : SetWeapons(parts : Prop[], dist : Float[], dx : Float[]) ~ Nil {
+    @wparts := parts;
+    @wdist := dist;
+    @wdx := dx;
+  }
+
+  method : public : Style() ~ Int {
+    return @style;
+  }
+
+  method : public : SetLimbs(limbs : Prop[]) ~ Nil {
+    @limbs := limbs;
+  }
+
+  method : public : SetCheer(cheer : Int) ~ Nil {
+    @cheer := cheer;
+  }
+
+  method : public : SetTags(tags : Int[]) ~ Nil {
+    @tags := tags;
+  }
+
+  method : public : SetStyle(style : Int) ~ Nil {
+    @style := style;
+    if(@alive) {
+      ShowKids(true);
+    };
+  }
+
+  method : public : SetGold(m : Material) ~ Nil {
+    @gold := m;
+  }
+
+  # the base and the body wear the same material
+  method : public : SetMats(m : Material) ~ Nil {
+    if(@king & @gold <> Nil) {
+      @body->SetMaterial(@gold);   # a king stands on a solid gold base
+    }
+    else {
+      @body->SetMaterial(m);
+    };
+    if(@blob <> Nil) {
+      @blob->SetMaterial(m);
+    };
+  }
+
+  method : public : IsLifted() ~ Bool {
+    return @lift > 0.01;
+  }
+
+  method : public : Square() ~ Int {
+    return @sq;
+  }
+
+  method : public : SetSquare(sq : Int) ~ Nil {
+    @sq := sq;
+  }
+
+  method : public : Side() ~ Int {
+    return @side;
+  }
+
+  method : public : IsAlive() ~ Bool {
+    return @alive;
+  }
+
+  method : public : IsKing() ~ Bool {
+    return @king;
+  }
+
+  method : public : SetKing(on : Bool) ~ Nil {
+    @king := on;
+    if(on & @gold <> Nil) {
+      @body->SetMaterial(@gold);
+    };
+  }
+
+  method : public : IsMoving() ~ Bool {
+    return @alive & (@t < 1.0 | @dying | @leg_i < @leg_n);
+  }
+
+  method : public : SetLift(v : Float) ~ Nil {
+    @lift := v;
+  }
+
+  method : public : X() ~ Float {
+    return @x;
+  }
+
+  method : public : Z() ~ Float {
+    return @z;
+  }
+
+  # put the piece on a square at once
+  method : public : Place(sq : Int, side : Int, king : Bool, x : Float, z : Float) ~ Nil {
+    @sq := sq;
+    @side := side;
+    @king := king;
+    @alive := true;
+    @dying := false;
+    @fade := 1.0;
+    @x := x;
+    @z := z;
+    @tx := x;
+    @tz := z;
+    @t := 1.0;
+    @lift := 0.0;
+    @leg_n := 0;
+    @leg_i := 0;
+    @landed := false;
+    @spin := 0.0;
+    @cheer := 0;
+    @launched := false;
+  }
+
+  method : public : Hop(sq : Int, x : Float, z : Float) ~ Nil {
+    @from_sq := @sq;
+    @sq := sq;
+    @fx := @x;
+    @fz := @z;
+    @tx := x;
+    @tz := z;
+    @t := 0.0;
+    @power := false;
+    @hit_done := false;
+  }
+
+  # a jump: leg by leg, each one a power move
+  method : public : Chain(count : Int, squares : Int[], xs : Float[], zs : Float[]) ~ Nil {
+    @leg_n := count;
+    @leg_i := 0;
+    each(i : count) {
+      @legs[i] := squares[i];
+      @legxs[i] := xs[i];
+      @legzs[i] := zs[i];
+    };
+    NextLeg();
+  }
+
+  method : NextLeg() ~ Nil {
+    @from_sq := @sq;
+    @sq := @legs[@leg_i];
+    @fx := @x;
+    @fz := @z;
+    @tx := @legxs[@leg_i];
+    @tz := @legzs[@leg_i];
+    @t := 0.0;
+    @power := true;
+    @hit_done := false;
+    @leg_i += 1;
+  }
+
+  # the landing the game has not read yet: -1 or the square landed on (see LandedFrom)
+  method : public : TakeLanding() ~ Int {
+    if(<>@landed) {
+      return -1;
+    };
+    @landed := false;
+    return @land_to;
+  }
+
+  method : public : LandedFrom() ~ Int {
+    return @land_from;
+  }
+
+  # knocked away from (dx, dz), a unit direction
+  method : public : Die(dx : Float, dz : Float) ~ Nil {
+    @dying := true;
+    @vx := dx * 3.6;
+    @vz := dz * 3.6;
+  }
+
+  # a finishing blow: thrown much higher and slower to vanish
+  method : public : Launch() ~ Nil {
+    @launched := true;
+  }
+
+  method : public : LastLeg() ~ Bool {
+    return @leg_i >= @leg_n;
+  }
+
+  method : public : Remove() ~ Nil {
+    @alive := false;
+    @dying := false;
+    @body->SetVisible(false);
+    @crown->SetVisible(false);
+    @shadow->SetVisible(false);
+    ShowKids(false);
+    if(@aura <> Nil) {
+      @aura->SetVisible(false);
+    };
+  }
+
+  method : ShowKids(on : Bool) ~ Nil {
+    if(@kids <> Nil) {
+      each(i : @kids->Size()) {
+        @kids[i]->SetVisible(on & (@tags = Nil | @tags[i] < 0 | @tags[i] = @style));
+      };
+    };
+    if(@royal <> Nil) {
+      each(i : @royal->Size()) {
+        @royal[i]->SetVisible(on & @king);
+      };
+    };
+  }
+
+  method : public : Step(dt : Float, now : Float, shake : Float) ~ Nil {
+    if(<>@alive) {
+      return;
+    };
+    @since += dt;
+    hop := 0.0;
+    spin_y := 0.0;
+    if(@t < 1.0) {
+      dur := 0.45;
+      if(@power) {
+        dur := 1.0;
+      };
+      @t += dt / dur;
+      if(@t > 1.0) {
+        @t := 1.0;
+      };
+      if(@power) {
+        # crouch and wind up (0 - 0.22), a spinning leap that dives onto the victim's square
+        # (0.22 - 0.7), the blow lands at 0.7, then the warrior recovers
+        tt := (@t - 0.22) / 0.48;
+        if(tt < 0.0) {
+          tt := 0.0;
+        };
+        if(tt > 1.0) {
+          tt := 1.0;
+        };
+        e := tt * tt * (3.0 - 2.0 * tt);
+        @x := @fx + (@tx - @fx) * e;
+        @z := @fz + (@tz - @fz) * e;
+        hop := 1.2 * (tt * Float->Pi())->Sin();
+        spin_y := 2.0 * Float->Pi() * e;
+        if(@t >= 0.7 & <>@hit_done) {
+          @hit_done := true;
+          @landed := true;
+          @land_from := @from_sq;
+          @land_to := @sq;
+          @since := 0.0;
+        };
+      }
+      else {
+        e := @t * @t * (3.0 - 2.0 * @t);
+        @x := @fx + (@tx - @fx) * e;
+        @z := @fz + (@tz - @fz) * e;
+        hop := 0.55 * (@t * Float->Pi())->Sin();
+      };
+      if(@t >= 1.0) {
+        @power := false;
+        if(@leg_i < @leg_n) {
+          NextLeg();
+        };
+      };
+    };
+    if(@cheer = 1) {
+      beat := (now * 5.0 + @seed)->Sin();
+      if(beat < 0.0) {
+        beat := 0.0 - beat;
+      };
+      hop := 0.55 * beat;
+      spin_y := now * 3.0 + @seed;
+    };
+    y := 0.0 + @lift + hop;
+    s := @fade;
+    if(@dying) {
+      if(@launched) {
+        @fade -= dt / 2.0;
+        y += 4.0 * (1.0 - @fade);
+      }
+      else {
+        @fade -= dt / 0.9;
+      };
+      @x += @vx * dt;
+      @z += @vz * dt;
+      @spin += 16.0 * dt;
+      if(@fade <= 0.0) {
+        Remove();
+        return;
+      };
+      y += 2.2 * (1.0 - @fade) * @fade * 4.0;
+      s := 0.35 + 0.65 * @fade;
+    };
+    face := 0.0;
+    if(@side = 0) {
+      face := Float->Pi();
+    };
+    wobble := 0.04 * (now * 1.7 + @seed)->Sin();
+    @body->SetVisible(true);
+    ShowKids(true);
+    @body->GetTransform()->SetPosition(@x, y, @z);
+    ks := s;
+    if(@king) {
+      ks := s * 1.4;
+    };
+    @body->GetTransform()->SetScale(ks, ks, ks);
+    lean := 0.0;
+    if(@power & @t > 0.22 & @t < 0.7) {
+      lean := 0.5;
+    };
+    if(@cheer = 2) {
+      lean := 0.9 + 0.05 * (now * 2.0 + @seed)->Sin();
+    };
+    @body->GetTransform()->SetRotation(face + spin_y, lean, wobble + @spin);
+    Animate(now, hop, face);
+    @shadow->SetVisible(true);
+    @shadow->GetTransform()->SetPosition(@x + 0.05 + (hop + @lift) * 0.35, 0.012, @z + 0.06 + (hop + @lift) * 0.35);
+    @shadow->GetTransform()->SetScale(s * (1.0 + (hop + @lift) * 0.3), 1.0, s * (1.0 + (hop + @lift) * 0.3));
+    if(@king) {
+      @crown->SetVisible(true);
+      @crown->GetTransform()->SetPosition(@x, y + 0.78 * ks, @z);
+      @crown->GetTransform()->SetScale(ks * 1.1, ks * 1.1, ks * 1.1);
+      @crown->GetTransform()->SetRotation(now * 0.8, 0.0, 0.0);
+      if(@aura <> Nil) {
+        pulse := 1.0 + 0.12 * (now * 4.0)->Sin();
+        @aura->SetVisible(true);
+        @aura->GetTransform()->SetPosition(@x, 0.015, @z);
+        @aura->GetTransform()->SetScale(0.92 * pulse * s, 1.0, 0.92 * pulse * s);
+      };
+    }
+    else {
+      @crown->SetVisible(false);
+      if(@aura <> Nil) {
+        @aura->SetVisible(false);
+      };
+    };
+  }
+
+  # The creature's own motion: breathing, blinking, the sword and the shield. The crouch before a
+  # power jump squashes the body, the leap stretches it, the landing slams it flat and slashes.
+  method : Animate(now : Float, hop : Float, face : Float) ~ Nil {
+    if(@blob = Nil) {
+      return;
+    };
+    breath := 0.05 * (now * 3.2 + @seed)->Sin();
+    squash := 0.0;
+    if(@power & @t < 0.22) {
+      squash := 0.35 * @t / 0.22;
+    }
+    else if(@power & @t < 0.7) {
+      squash := 0.0 - 0.28 * (((@t - 0.22) / 0.48) * Float->Pi())->Sin();
+    }
+    else if(@since < 0.25) {
+      squash := 0.38 * (1.0 - @since / 0.25);
+    };
+    sy := 0.27 * (1.0 + breath - squash);
+    sxz := 0.30 * (1.0 - breath * 0.5 + squash * 0.7);
+    @blob->GetTransform()->SetScale(sxz, sy, sxz);
+    top := 0.2 + sy * 0.95;
+    @blob->GetTransform()->SetPosition(0.0, top, 0.0);
+
+    # blink every few seconds
+    lid := 1.0;
+    tt := now + @seed * 1.7;
+    cycles := (tt / 3.4)->As(Int);
+    phase := tt - 3.4 * cycles->As(Float);
+    if(phase < 0.12) {
+      lid := 0.12;
+    };
+    eye_y := 0.2 + sy * 1.05;
+    @eye_l->GetTransform()->SetScale(0.075, 0.1 * lid, 0.05);
+    @eye_r->GetTransform()->SetScale(0.075, 0.1 * lid, 0.05);
+    @eye_l->GetTransform()->SetPosition(-0.1, eye_y, 0.235);
+    @eye_r->GetTransform()->SetPosition(0.1, eye_y, 0.235);
+
+    # weapons are held steady, tipped slightly back; they do not swing
+    swing := -0.15;
+    # the hand and the weapon
+    hand_x := 0.31;
+    hand_y := 0.2 + sy * 0.8;
+    hand_z := 0.07;
+    @arm_r->GetTransform()->SetRotation(0.0, swing * 0.5, -0.5);
+    @arm_r->GetTransform()->SetPosition(hand_x - 0.02, hand_y - 0.05 + 0.04 * swing->Cos(), hand_z + 0.06 * swing->Sin());
+    if(@wparts <> Nil) {
+      each(i : @wparts->Size()) {
+        d := @wdist[i];
+        part := @wparts[i]->GetTransform();
+        part->SetRotation(0.0, swing, -0.15);
+        part->SetPosition(hand_x + 0.01 + @wdx[i], hand_y + d * swing->Cos(), hand_z + d * swing->Sin());
+      };
+    };
+
+    # the other arm: braced, or holding the shield up
+    @arm_l->GetTransform()->SetRotation(0.0, 0.0, 0.5);
+    @arm_l->GetTransform()->SetPosition(-0.3, 0.2 + sy * 0.8, 0.06);
+    if(@shield <> Nil) {
+      @shield->GetTransform()->SetPosition(-0.34, 0.2 + sy * 0.85, 0.15);
+    };
+    if(@limbs = Nil) {
+      return;
+    };
+
+    # a fighting stance: gloves held up, with a kick now and then and when attacking
+    clock := now * 0.45 + @seed * 0.37;
+    turn := clock - clock->Floor();
+    kick := 0.0;
+    if(turn > 0.55 & turn < 0.72) {
+      kick := ((turn - 0.55) / 0.17 * Float->Pi())->Sin();
+    };
+    if(@power & @t > 0.22 & @t < 0.75) {
+      kick := 1.0;
+    };
+    guard_y := 0.2 + sy * 0.75;
+    @limbs[0]->GetTransform()->SetPosition(-0.22, guard_y, 0.27);
+    @limbs[1]->GetTransform()->SetPosition(0.22, guard_y, 0.27);
+    @limbs[2]->GetTransform()->SetPosition(-0.15, 0.23, 0.16);
+    @limbs[3]->GetTransform()->SetPosition(0.15, 0.23 + 0.22 * kick, 0.16 + 0.34 * kick);
+    @limbs[3]->GetTransform()->SetRotation(0.0, 0.0 - 0.9 * kick, 0.0);
+  }
+}
+
+class CheckersGL {
+  @window : GLWindow;
+  @overlay : Overlay;
+  @shader : Shader;
+  @scene : Scene;
+  @rig : LightRig;
+  @camera : Camera;
+  @cube : Mesh;
+  @checker_mesh : Mesh;
+  @crown_mesh : Mesh;
+  @disc_mesh : Mesh;
+  @ball : Mesh;
+  @doomed : GlPiece[];        # captured pieces waiting for the blow that sends them flying
+  @sparks : Prop[];
+  @spark_life : Float[];
+  @spark_v : Float[];         # vx, vy, vz per spark
+  @waves : Prop[];
+  @wave_t : Float[];
+  @shake : Float;
+  @freeze : Float;           # hit-stop: time stands still for a moment when a blow lands
+  @flash : Float;
+  @punch : Float;            # camera zoom punch
+  @combo : Int;
+  @banner : String;
+  @banner_left : Float;
+  @intro : Float;            # time until the round's FIGHT! is called
+  @finisher : Bool;          # FINISH THEM! has been called this round
+  @flames : Prop[];
+  @finish_left : Float;      # a finishing move is playing: slow motion and letterbox
+  @finish_kind : Int;
+  @finish_tick : Float;
+  @finish_x : Float;
+  @finish_z : Float;
+  @bolts : Prop[];
+  @big : Overlay;
+  @slashes : Prop[];
+  @slash_t : Float[];
+  @mat_slash : Material;
+  @audio : CkAudio;
+  @auto_spin : Bool;
+  @yaw_v : Float;
+  @press_x : Int;
+  @press_y : Int;
+  @dragging : Bool;
+  @music_style : Int;
+  @music_on : Bool;
+  @over_played : Bool;
+  @preview_kings : Bool;
+  @preview_finish : Bool;
+  @preview_status : Int;     # nonzero: open on the interlude, as if the game ended this way
+  @mat_steel : Material;
+  @mat_dark_steel : Material;
+  @style : Int;
+  @phase : Int;              # 0 choosing a style, 1 playing, 2 the interlude after a game
+  @phase_time : Float;
+  @over_time : Float;
+  @result : Int;             # of the last game: 1 won, -1 lost, 0 drawn
+  @confetti : Float;
+  @mat_gold : Material;
+  @mat_bone : Material;
+  @mat_blade : Material;
+  @mat_spark : Material;
+  @mat_wave : Material;
+  @mat_helm : Material;
+  @mat_cape : Material;
+  @mat_aura : Material;
+  @cone : Mesh;
+  @mat_eye : Material;
+  @mat_pupil : Material;
+  @mat_pink : Material;
+  @mat_dark : Material;
+
+  @mat_red : Material;
+  @mat_white : Material;
+  @mat_red_lit : Material;
+  @mat_white_lit : Material;
+  @mat_crown : Material;
+  @mat_dest : Material;
+  @mat_last : Material;
+
+  @pieces : GlPiece[];
+  @at : GlPiece[];            # the piece on each square
+  @dests : Prop[];            # move markers
+  @marks : Prop[];            # last-move markers
+
+  @game : CkGame;
+  @ctl : CkController;
+  @ai : CkPlayer[];
+  @hand : CkEval;
+  @learned : CkEval;
+  @thinker : CkThinker;
+  @think_wait : Float;
+  @generation : Int;
+  @level : Int;
+  @human : Int;
+  @must_jump : Bool;
+  @msg : String;
+  @msg_left : Float;
+  @selected_piece : GlPiece;
+  @last_from : Int;
+  @last_to : Int;
+
+  # camera orbit
+  @yaw : Float;
+  @pitch : Float;
+  @dist : Float;
+  @now : Float;
+  @view_projection : Float[];
+  @seen_generation : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    game := CheckersGL->New();
+    if(args->Size() > 0 & args[0]->Equals("kings")) {
+      game->PreviewKings();
+    };
+    if(args->Size() > 0 & args[0]->Equals("win")) {
+      game->PreviewEnd(1);
+    };
+    if(args->Size() > 0 & args[0]->Equals("lose")) {
+      game->PreviewEnd(2);
+    };
+    if(args->Size() > 0 & args[0]->Equals("finish")) {
+      game->PreviewFinish();
+    };
+    game->Run();
+  }
+
+  New() {
+    @yaw := 0.75;
+    @pitch := 0.95;
+    @dist := 12.5;
+    @level := 1;
+    @human := 0;
+    @must_jump := true;
+    @generation := 1;
+    @msg := "";
+    @last_from := -1;
+    @last_to := -1;
+    @seen_generation := -1;
+    @music_on := true;
+    @music_style := 6;
+  }
+
+  # `obr checkers_gl.obe kings` crowns every piece, to look at the royal costume
+  method : public : PreviewKings() ~ Nil {
+    @preview_kings := true;
+  }
+
+  # `obr checkers_gl.obe win` (or `lose`) shows the between-games screen straight away
+  method : public : PreviewEnd(status : Int) ~ Nil {
+    @preview_status := status;
+  }
+
+  # `obr checkers_gl.obe finish` plays a finishing move over the opening position
+  method : public : PreviewFinish() ~ Nil {
+    @preview_finish := true;
+  }
+
+  method : Run() ~ Nil {
+    @window := GLWindow->New("Checkers 3D (OpenGL)", 1180, 800, 4, true);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+    leaving {
+      Close();
+    };
+    if(<>Build()) {
+      return;
+    };
+    @audio := CkAudio->New(4242, @music_style);
+    NewGame();
+    @phase := 0;
+    if(@preview_status <> 0) {
+      StartInterlude();
+    };
+    if(@preview_finish) {
+      @phase := 1;
+      StartFinisher(0.0, 0.0);
+    };
+
+    while(<>@window->PollEvents()) {
+      @window->BeginFrame();
+      dt := @window->GetDelta();
+      if(dt > 0.1) {
+        dt := 0.1;
+      };
+      @now += dt;
+      Input();
+      if(@freeze > 0.0) {
+        # hit-stop: the world holds still for a few frames when a blow lands
+        @freeze -= dt;
+        dt := 0.0;
+      };
+      StepFinisher(dt);
+      if(@finish_left > 0.0) {
+        dt := dt * 0.35;
+      };
+      Update(dt);
+      Sound(dt);
+      Draw();
+      @window->EndFrame();
+    };
+    GL->ReportErrors("the run");
+  }
+
+  # ---- setup ----
+
+  method : Tint(r : Int, g : Int, b : Int) ~ Material {
+    tex := @window->Own(Texture2D->Solid(0xFF000000 or (r << 16) or (g << 8) or b))->As(Texture2D);
+    return Material->New(tex);
+  }
+
+  method : Build() ~ Bool {
+    GL->ClearColor(0.09, 0.015, 0.02, 1.0);
+    @shader := Shader->LitTextured();
+    if(<>@shader->IsOk()) {
+      @shader->GetLog()->ErrorLine();
+      return false;
+    };
+    @window->Own(@shader);
+
+    @cube := Mesh->Cube();
+    @checker_mesh := GlShapes->Checker(0.39, 0.2);
+    @crown_mesh := GlShapes->Crown(0.19, 0.07);
+    @disc_mesh := GlShapes->Disc(0.4);
+    @window->Own(@cube);
+    @window->Own(@checker_mesh);
+    @window->Own(@crown_mesh);
+    @window->Own(@disc_mesh);
+    @ball := Mesh->Sphere(28, 16);
+    @cone := GlShapes->Cone(0.1, 0.22);
+    @window->Own(@ball);
+    @window->Own(@cone);
+
+    @rig := LightRig->New();
+    @rig->SetAmbient(0.3, 0.22, 0.22);
+    @rig->SetSpecular(40.0, 0.55);
+    sun := Light->Directional(Vector3->New(-0.45, 1.0, 0.55));
+    sun->SetColor(1.0, 0.96, 0.9);
+    sun->SetIntensity(0.75);
+    @rig->Add(sun);
+    lamp := Light->Point(Vector3->New(2.5, 6.0, 3.0), 22.0);
+    lamp->SetColor(1.0, 0.5, 0.25);
+    lamp->SetIntensity(0.7);
+    @rig->Add(lamp);
+
+    @scene := Scene->New(@cube, @shader);
+    @scene->SetLightRig(@rig);
+
+    @camera := Camera->New(Vector3->New(0.0, 8.0, 8.0));
+    @camera->SetPerspective(Float->Pi() / 4.0, @window->GetAspect(), 0.1, 100.0);
+
+    @overlay := @window->Own(Overlay->WithDefaultFont(@window, 20))->As(Overlay);
+    @big := @window->Own(Overlay->WithDefaultFont(@window, 72))->As(Overlay);
+    # the font path is relative to where the game was started; fall back to the install's lib dir
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(lib <> Nil & lib->Size() > 0) {
+      font_path := "{$lib}/sdl/fonts/lato.ttf";
+      if(<>@overlay->HasFont()) {
+        f1 := Font->New(font_path, 20);
+        if(f1 <> Nil & <>f1->IsNull()) {
+          @overlay->SetFont(f1);
+          @overlay->OwnFont(f1);
+        };
+      };
+      if(<>@big->HasFont()) {
+        f2 := Font->New(font_path, 72);
+        if(f2 <> Nil & <>f2->IsNull()) {
+          @big->SetFont(f2);
+          @big->OwnFont(f2);
+        };
+      };
+    };
+
+    mat_dark := Tint(52, 30, 34);
+    mat_light := Tint(158, 140, 128);
+    mat_wood := Tint(40, 34, 36);
+    mat_table := Tint(60, 14, 14);
+    @mat_red := Tint(196, 36, 40);
+    @mat_red->SetSpecular(60.0, 0.9);
+    @mat_white := Tint(238, 232, 220);
+    @mat_white->SetSpecular(60.0, 0.9);
+    @mat_red_lit := Tint(196, 36, 40);
+    @mat_red_lit->SetEmissive(0.45, 0.35, 0.05);
+    @mat_white_lit := Tint(238, 232, 220);
+    @mat_white_lit->SetEmissive(0.45, 0.4, 0.1);
+    @mat_crown := Tint(232, 186, 48);
+    @mat_crown->SetSpecular(90.0, 1.0);
+    @mat_dest := Tint(70, 220, 120);
+    @mat_dest->SetEmissive(0.1, 0.6, 0.25);
+    @mat_dest->SetOpacity(0.7);
+    @mat_last := Tint(240, 200, 60);
+    @mat_last->SetEmissive(0.3, 0.25, 0.0);
+    @mat_last->SetOpacity(0.45);
+    @mat_steel := Tint(150, 156, 172);
+    @mat_dark_steel := Tint(40, 42, 50);
+    @mat_steel->SetSpecular(90.0, 1.0);
+    @mat_gold := Tint(236, 188, 60);
+    @mat_gold->SetSpecular(90.0, 1.0);
+    @mat_bone := Tint(240, 230, 200);
+    @mat_blade := Tint(226, 232, 242);
+    @mat_blade->SetSpecular(140.0, 1.2);
+    @mat_cape := Tint(110, 24, 150);
+    @mat_cape->SetSpecular(30.0, 0.4);
+    @mat_aura := Tint(255, 210, 70);
+    @mat_aura->SetEmissive(1.0, 0.75, 0.15);
+    @mat_aura->SetOpacity(0.55);
+    @mat_helm := Tint(46, 30, 38);
+    @mat_helm->SetSpecular(60.0, 0.8);
+    @mat_spark := Tint(255, 200, 80);
+    @mat_spark->SetEmissive(1.0, 0.6, 0.1);
+    @mat_wave := Tint(255, 220, 140);
+    @mat_wave->SetEmissive(0.8, 0.5, 0.1);
+    @mat_wave->SetOpacity(0.5);
+    @mat_slash := Tint(255, 255, 255);
+    @mat_slash->SetEmissive(1.0, 1.0, 1.0);
+    @mat_eye := Tint(250, 250, 250);
+    @mat_eye->SetSpecular(80.0, 1.0);
+    @mat_pupil := Tint(20, 20, 30);
+    @mat_pupil->SetSpecular(80.0, 1.0);
+    @mat_pink := Tint(240, 140, 160);
+    @mat_dark := Tint(60, 20, 24);
+    shadow_mat := Tint(0, 0, 0);
+    shadow_mat->SetOpacity(0.38);
+
+    # the table, the frame and the 64 squares
+    table := @scene->AddProp(Prop->New(@cube, mat_table));
+    table->GetTransform()->SetPosition(0.0, -0.62, 0.0);
+    table->GetTransform()->SetScale(9.0, 0.5, 9.0);
+    frame := @scene->AddProp(Prop->New(@cube, mat_wood));
+    frame->GetTransform()->SetPosition(0.0, -0.22, 0.0);
+    frame->GetTransform()->SetScale(4.55, 0.2, 4.55);
+    each(sq : 64) {
+      r := sq / 8;
+      c := sq % 8;
+      m := mat_light;
+      if((r + c) % 2 = 1) {
+        m := mat_dark;
+      };
+      p := @scene->AddProp(Prop->New(@cube, m));
+      p->GetTransform()->SetPosition(X(sq), -0.08, Z(sq));
+      p->GetTransform()->SetScale(0.5, 0.08, 0.5);
+    };
+
+    mat_bolt := Tint(190, 220, 255);
+    mat_bolt->SetEmissive(0.7, 0.8, 1.0);
+    @bolts := Prop->New[8];
+    each(i : 8) {
+      @bolts[i] := @scene->AddProp(Prop->New(@cube, mat_bolt));
+      @bolts[i]->SetVisible(false);
+    };
+
+    # a burning torch on a stone pillar at each corner of the arena
+    mat_fire := Tint(255, 130, 20);
+    mat_fire->SetEmissive(1.0, 0.45, 0.05);
+    @flames := Prop->New[12];
+    each(i : 4) {
+      px := 5.2;
+      if(i % 2 = 0) {
+        px := -5.2;
+      };
+      pz := 5.2;
+      if(i < 2) {
+        pz := -5.2;
+      };
+      pillar := @scene->AddProp(Prop->New(@cube, mat_wood));
+      pillar->GetTransform()->SetPosition(px, 0.7, pz);
+      pillar->GetTransform()->SetScale(0.22, 0.8, 0.22);
+      each(j : 3) {
+        @flames[i * 3 + j] := @scene->AddProp(Prop->New(@ball, mat_fire));
+      };
+    };
+
+    # the 24 checkers, each with a crown and a blob shadow, hidden until a game places them
+    @pieces := GlPiece->New[24];
+    each(i : 24) {
+      mat := @mat_red;
+      if(i >= 12) {
+        mat := @mat_white;
+      };
+      body := @scene->AddProp(Prop->New(@checker_mesh, mat));
+      crown := @scene->AddProp(Prop->New(@crown_mesh, @mat_crown));
+      sh := @scene->AddProp(Prop->New(@disc_mesh, shadow_mat));
+      body->SetVisible(false);
+      crown->SetVisible(false);
+      sh->SetVisible(false);
+      @pieces[i] := GlPiece->New(body, crown, sh);
+      BuildCharacter(@pieces[i], body, mat, i >= 12, i->As(Float) * 0.9);
+    };
+    @at := GlPiece->New[64];
+
+    @dests := Prop->New[16];
+    each(i : 16) {
+      d := @scene->AddProp(Prop->New(@disc_mesh, @mat_dest));
+      d->SetVisible(false);
+      d->GetTransform()->SetScale(0.55, 1.0, 0.55);
+      @dests[i] := d;
+    };
+    @marks := Prop->New[2];
+    each(i : 2) {
+      m := @scene->AddProp(Prop->New(@disc_mesh, @mat_last));
+      m->SetVisible(false);
+      m->GetTransform()->SetScale(1.15, 1.0, 1.15);
+      @marks[i] := m;
+    };
+
+    @doomed := GlPiece->New[64];
+    @sparks := Prop->New[48];
+    @spark_life := Float->New[48];
+    @spark_v := Float->New[144];
+    each(i : 48) {
+      sp := @scene->AddProp(Prop->New(@ball, @mat_spark));
+      sp->SetVisible(false);
+      @sparks[i] := sp;
+    };
+    @waves := Prop->New[3];
+    @wave_t := Float->New[3];
+    each(i : 3) {
+      w := @scene->AddProp(Prop->New(@disc_mesh, @mat_wave));
+      w->SetVisible(false);
+      @waves[i] := w;
+      @wave_t[i] := -1.0;
+    };
+
+    @slashes := Prop->New[4];
+    @slash_t := Float->New[2];
+    each(i : 4) {
+      sl := @scene->AddProp(Prop->New(@cube, @mat_slash));
+      sl->SetVisible(false);
+      @slashes[i] := sl;
+    };
+    @slash_t[0] := -1.0;
+    @slash_t[1] := -1.0;
+
+    @hand := CkEval->New();
+    @learned := CkEval->Trained();
+    @game := CkGame->New();
+    @ai := CkPlayer->New[2];
+    return true;
+  }
+
+  # A warrior on each base: a round body that breathes, angry blinking eyes, a helmet, a sword and
+  # (for White, a Viking) a shield. Red is a samurai with gold crescent horns, White a Viking with
+  # big bone horns. They face each other across the board.
+  method : BuildCharacter(pc : GlPiece, base : Prop, skin : Material, viking : Bool, seed : Float) ~ Nil {
+    root := base->GetTransform();
+    kids := Prop->New[48];
+    tags := Int->New[48];
+    each(i : 48) {
+      tags[i] := -1;
+    };
+    n := 0;
+    blob := Kid(@ball, skin, root, 0.0, 0.5, 0.0, 0.3, 0.27, 0.3);
+    kids[n] := blob;
+    n += 1;
+    eye_l := Kid(@ball, @mat_eye, root, -0.1, 0.5, 0.235, 0.075, 0.1, 0.05);
+    eye_r := Kid(@ball, @mat_eye, root, 0.1, 0.5, 0.235, 0.075, 0.1, 0.05);
+    kids[n] := eye_l;
+    kids[n + 1] := eye_r;
+    n += 2;
+    # pupils and a heavy brow ride on the eyes, so they blink with them
+    kids[n] := Kid(@ball, @mat_pupil, eye_l->GetTransform(), 0.0, -0.05, 0.62, 0.55, 0.62, 0.5);
+    kids[n + 1] := Kid(@ball, @mat_pupil, eye_r->GetTransform(), 0.0, -0.05, 0.62, 0.55, 0.62, 0.5);
+    brow_l := Kid(@cube, @mat_helm, eye_l->GetTransform(), 0.0, 1.05, 0.55, 1.3, 0.16, 0.4);
+    brow_r := Kid(@cube, @mat_helm, eye_r->GetTransform(), 0.0, 1.05, 0.55, 1.3, 0.16, 0.4);
+    brow_l->GetTransform()->SetRotation(0.0, 0.0, -0.45);
+    brow_r->GetTransform()->SetRotation(0.0, 0.0, 0.45);
+    kids[n + 2] := brow_l;
+    kids[n + 3] := brow_r;
+    n += 4;
+    kids[n] := Kid(@ball, @mat_dark, root, 0.0, 0.385, 0.265, 0.05, 0.016, 0.02);
+    n += 1;
+    kids[n] := Kid(@ball, skin, root, -0.13, 0.23, 0.11, 0.085, 0.05, 0.12);
+    kids[n + 1] := Kid(@ball, skin, root, 0.13, 0.23, 0.11, 0.085, 0.05, 0.12);
+    n += 2;
+    arm_l := Kid(@ball, skin, root, -0.3, 0.45, 0.02, 0.07, 0.13, 0.07);
+    arm_r := Kid(@ball, skin, root, 0.3, 0.45, 0.02, 0.07, 0.13, 0.07);
+    kids[n] := arm_l;
+    kids[n + 1] := arm_r;
+    n += 2;
+
+    # the helmet and its horns
+    warrior := n;
+    helm_mat := @mat_helm;
+    if(viking) {
+      helm_mat := @mat_steel;
+    };
+    kids[n] := Kid(@ball, helm_mat, root, 0.0, 0.69, -0.01, 0.315, 0.12, 0.315);
+    n += 1;
+    if(viking) {
+      h1 := Kid(@cone, @mat_bone, root, -0.29, 0.66, 0.0, 1.2, 1.5, 1.2);
+      h2 := Kid(@cone, @mat_bone, root, 0.29, 0.66, 0.0, 1.2, 1.5, 1.2);
+      h1->GetTransform()->SetRotation(0.0, 0.0, 1.0);
+      h2->GetTransform()->SetRotation(0.0, 0.0, -1.0);
+      kids[n] := h1;
+      kids[n + 1] := h2;
+    }
+    else {
+      h1 := Kid(@cone, @mat_gold, root, -0.14, 0.74, 0.04, 0.7, 1.3, 0.7);
+      h2 := Kid(@cone, @mat_gold, root, 0.14, 0.74, 0.04, 0.7, 1.3, 0.7);
+      h1->GetTransform()->SetRotation(0.0, 0.0, 0.5);
+      h2->GetTransform()->SetRotation(0.0, 0.0, -0.5);
+      kids[n] := h1;
+      kids[n + 1] := h2;
+    };
+    n += 2;
+    count := n - warrior;
+    each(i : count) {
+      tags[warrior + i] := 0;
+    };
+
+    # the shield on the left arm, for the Viking
+    shield : Prop;
+    if(viking) {
+      shield := Kid(@checker_mesh, @mat_steel, root, -0.34, 0.5, 0.15, 0.42, 0.42, 0.42);
+      shield->GetTransform()->SetRotation(0.0, 1.5708, 0.0);
+      kids[n] := shield;
+      tags[n] := 0;
+      n += 1;
+    };
+
+    # wizard: a tall pointed hat with a wide brim and a long beard
+    first := n;
+    kids[n] := Kid(@ball, @mat_cape, root, 0.0, 0.71, 0.0, 0.38, 0.035, 0.38);
+    kids[n + 1] := Kid(@cone, @mat_cape, root, 0.0, 0.72, 0.0, 2.4, 2.1, 2.4);
+    kids[n + 2] := Kid(@ball, @mat_gold, root, 0.0, 1.19, 0.0, 0.05, 0.05, 0.05);
+    kids[n + 3] := Kid(@ball, @mat_bone, root, 0.0, 0.27, 0.27, 0.13, 0.15, 0.07);
+    n += 4;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 1;
+    };
+
+    # robot: a boxy steel head cap, a visor, ear bolts and an antenna
+    first := n;
+    kids[n] := Kid(@cube, @mat_steel, root, 0.0, 0.73, 0.0, 0.23, 0.09, 0.23);
+    kids[n + 1] := Kid(@cube, @mat_aura, root, 0.0, 0.64, 0.27, 0.2, 0.025, 0.02);
+    kids[n + 2] := Kid(@ball, @mat_dark_steel, root, -0.31, 0.55, 0.0, 0.07, 0.09, 0.09);
+    kids[n + 3] := Kid(@ball, @mat_dark_steel, root, 0.31, 0.55, 0.0, 0.07, 0.09, 0.09);
+    kids[n + 4] := Kid(@cube, @mat_dark_steel, root, 0.0, 0.93, 0.0, 0.012, 0.12, 0.012);
+    kids[n + 5] := Kid(@ball, @mat_spark, root, 0.0, 1.07, 0.0, 0.06, 0.06, 0.06);
+    n += 6;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 2;
+    };
+
+    # ninja: a black hood and mask, a bright headband with two flying tails
+    first := n;
+    kids[n] := Kid(@ball, @mat_pupil, root, 0.0, 0.66, -0.02, 0.32, 0.17, 0.32);
+    kids[n + 1] := Kid(@ball, @mat_pupil, root, 0.0, 0.37, 0.06, 0.27, 0.1, 0.25);
+    kids[n + 2] := Kid(@ball, @mat_cape, root, 0.0, 0.64, 0.0, 0.33, 0.045, 0.33);
+    tail_l := Kid(@cube, @mat_cape, root, -0.08, 0.6, -0.4, 0.035, 0.015, 0.14);
+    tail_r := Kid(@cube, @mat_cape, root, 0.1, 0.55, -0.38, 0.035, 0.015, 0.12);
+    tail_l->GetTransform()->SetRotation(0.3, 0.2, 0.0);
+    tail_r->GetTransform()->SetRotation(-0.3, -0.25, 0.0);
+    kids[n + 3] := tail_l;
+    kids[n + 4] := tail_r;
+    n += 5;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 3;
+    };
+    # each class has its own weapon: parts strung along a line up from the hand
+    wparts := Prop->New[10];
+    wdist := Float->New[10];
+    wdx := Float->New[10];
+    w := 0;
+    if(viking) {
+      # battle axe
+      wparts[w] := Kid(@cube, @mat_bone, root, 0.0, 0.0, 0.0, 0.017, 0.22, 0.017);
+      wdist[w] := 0.14;
+      wparts[w + 1] := Kid(@cube, @mat_steel, root, 0.0, 0.0, 0.0, 0.11, 0.07, 0.014);
+      wdist[w + 1] := 0.33;
+      wparts[w + 2] := Kid(@cone, @mat_steel, root, 0.0, 0.0, 0.0, 0.4, 0.5, 0.4);
+      wdist[w + 2] := 0.4;
+    }
+    else {
+      # katana
+      wparts[w] := Kid(@cube, @mat_blade, root, 0.0, 0.0, 0.0, 0.014, 0.25, 0.007);
+      wdist[w] := 0.27;
+      wparts[w + 1] := Kid(@cube, @mat_gold, root, 0.0, 0.0, 0.0, 0.065, 0.014, 0.02);
+      wdist[w + 1] := 0.02;
+      wparts[w + 2] := Kid(@cube, @mat_pupil, root, 0.0, 0.0, 0.0, 0.018, 0.06, 0.018);
+      wdist[w + 2] := -0.05;
+    };
+    each(i : 3) {
+      tags[n + i] := 0;
+    };
+    # wizard: a staff crowned with a glowing orb
+    wparts[3] := Kid(@cube, @mat_bone, root, 0.0, 0.0, 0.0, 0.018, 0.32, 0.018);
+    wdist[3] := 0.1;
+    wparts[4] := Kid(@ball, @mat_aura, root, 0.0, 0.0, 0.0, 0.1, 0.1, 0.1);
+    wdist[4] := 0.49;
+    tags[n + 3] := 1;
+    tags[n + 4] := 1;
+    # robot: a piston hammer
+    wparts[5] := Kid(@cube, @mat_dark_steel, root, 0.0, 0.0, 0.0, 0.024, 0.2, 0.024);
+    wdist[5] := 0.12;
+    wparts[6] := Kid(@cube, @mat_steel, root, 0.0, 0.0, 0.0, 0.13, 0.08, 0.08);
+    wdist[6] := 0.36;
+    tags[n + 5] := 2;
+    tags[n + 6] := 2;
+    # ninja: a dagger in each hand
+    wparts[7] := Kid(@cube, @mat_blade, root, 0.0, 0.0, 0.0, 0.013, 0.12, 0.006);
+    wdist[7] := 0.14;
+    wparts[8] := Kid(@cube, @mat_blade, root, 0.0, 0.0, 0.0, 0.013, 0.12, 0.006);
+    wdist[8] := 0.14;
+    wdx[8] := -0.62;
+    wparts[9] := Kid(@cube, @mat_gold, root, 0.0, 0.0, 0.0, 0.05, 0.012, 0.016);
+    wdist[9] := 0.02;
+    tags[n + 7] := 3;
+    tags[n + 8] := 3;
+    tags[n + 9] := 3;
+    each(i : 10) {
+      kids[n + i] := wparts[i];
+    };
+    n += 10;
+
+    # gloves and legs: what makes each piece a fighter
+    limbs := Prop->New[4];
+    limbs[0] := Kid(@ball, @mat_dark_steel, root, -0.22, 0.4, 0.27, 0.085, 0.085, 0.095);
+    limbs[1] := Kid(@ball, @mat_dark_steel, root, 0.22, 0.4, 0.27, 0.085, 0.085, 0.095);
+    limbs[2] := Kid(@ball, @mat_helm, root, -0.15, 0.23, 0.16, 0.08, 0.06, 0.17);
+    limbs[3] := Kid(@ball, @mat_helm, root, 0.15, 0.23, 0.16, 0.08, 0.06, 0.17);
+    each(i : 4) {
+      kids[n] := limbs[i];
+      n += 1;
+    };
+    visible := Prop->New[n];
+    each(i : n) {
+      visible[i] := kids[i];
+      visible[i]->SetVisible(false);
+    };
+
+    # what a king wears on top: a flowing cape and gold shoulder plates, and a gold ring under it
+    royal := Prop->New[8];
+    royal[0] := Kid(@cube, @mat_cape, root, 0.0, 0.45, -0.27, 0.25, 0.3, 0.02);
+    royal[1] := Kid(@ball, @mat_gold, root, -0.26, 0.6, 0.0, 0.1, 0.07, 0.1);
+    royal[2] := Kid(@ball, @mat_gold, root, 0.26, 0.6, 0.0, 0.1, 0.07, 0.1);
+    # five gold points ringing the head make it read as a crown
+    each(i : 5) {
+      a := i->As(Float) * 1.2566;
+      cx := 0.17 * a->Cos();
+      cz := 0.17 * a->Sin();
+      royal[3 + i] := Kid(@cone, @mat_gold, root, cx, 0.8, cz, 0.7, 1.1, 0.7);
+    };
+    each(i : 8) {
+      royal[i]->SetVisible(false);
+    };
+    aura := @scene->AddProp(Prop->New(@disc_mesh, @mat_aura));
+    aura->SetVisible(false);
+    pc->SetCharacter(blob, eye_l, eye_r, arm_l, arm_r, shield, visible, royal, aura, seed);
+    pc->SetTags(tags);
+    pc->SetLimbs(limbs);
+    pc->SetWeapons(wparts, wdist, wdx);
+  }
+
+  # a part of a creature: a prop parented to another transform
+  method : Kid(mesh : Mesh, mat : Material, parent : Transform, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := @scene->AddProp(Prop->New(mesh, mat));
+    p->GetTransform()->SetParent(parent);
+    p->GetTransform()->SetPosition(x, y, z);
+    p->GetTransform()->SetScale(sx, sy, sz);
+    return p;
+  }
+
+  method : Close() ~ Nil {
+    if(@audio <> Nil) {
+      @audio->Close();
+    };
+    if(@window <> Nil) {
+      @window->Free();
+    };
+  }
+
+  # ---- board geometry: square 0 is a8, the top-left as White sees it; Red sits at +z ----
+
+  function : X(sq : Int) ~ Float {
+    return (sq % 8)->As(Float) - 3.5;
+  }
+
+  function : Z(sq : Int) ~ Float {
+    return (sq / 8)->As(Float) - 3.5;
+  }
+
+  # ---- games ----
+
+  method : NewGame() ~ Nil {
+    @generation += 1;
+    @game->Reset();
+    @game->SetOptionalJumps(<>@must_jump);
+    @ctl := CkController->New(@game, @human, false);
+    @thinker := Nil;
+    @ai[0] := Nil;
+    @ai[1] := Nil;
+    seed := 12345 + @generation * 7919;
+    if(@human <> 0) {
+      @ai[0] := CkPlayer->New(@level, @hand, @learned, seed);
+    };
+    if(@human <> 1) {
+      @ai[1] := CkPlayer->New(@level, @hand, @learned, seed + 7);
+    };
+    @last_from := -1;
+    @last_to := -1;
+    @selected_piece := Nil;
+    Snap();
+    ApplyStyles();
+    @phase := 1;
+    @over_time := 0.0;
+    StartRound();
+  }
+
+  method : Announce(text : String, seconds : Float) ~ Nil {
+    @banner := text;
+    @banner_left := seconds;
+  }
+
+  # the gong and the round number; FIGHT! follows
+  method : StartRound() ~ Nil {
+    @finisher := false;
+    @finish_left := 0.0;
+    each(i : 8) {
+      @bolts[i]->SetVisible(false);
+    };
+    @intro := 1.3;
+    Announce("ROUND {$@level}", 1.3);
+    Play(14);
+  }
+
+  method : StepArena(dt : Float) ~ Nil {
+    # the torches flicker
+    each(i : 4) {
+      px := 5.2;
+      if(i % 2 = 0) {
+        px := -5.2;
+      };
+      pz := 5.2;
+      if(i < 2) {
+        pz := -5.2;
+      };
+      each(j : 3) {
+        wave := (@now * (9.0 + j->As(Float) * 3.0) + i->As(Float) * 1.7)->Sin();
+        size := 0.24 - j->As(Float) * 0.06 + 0.035 * wave;
+        flame := @flames[i * 3 + j]->GetTransform();
+        flame->SetPosition(px + 0.04 * wave, 1.6 + j->As(Float) * 0.2, pz);
+        flame->SetScale(size, size * 1.5, size);
+      };
+    };
+    if(@phase <> 1) {
+      return;
+    };
+    if(@intro > 0.0) {
+      @intro -= dt;
+      if(@intro <= 0.0) {
+        Announce("FIGHT!", 1.0);
+        Play(15);
+      };
+    };
+    foe := 1 - @human;
+    if(<>@finisher & @game->Lost(foe) = 11 & <>@game->IsOver() & <>Moving()) {
+      @finisher := true;
+      Announce("FINISH THEM!", 1.8);
+      Play(14);
+    };
+  }
+
+  function : StyleName(style : Int) ~ String {
+    names := ["Warriors", "Wizards", "Robots", "Ninjas"];
+    return names[style];
+  }
+
+  # the computer never wears what you wear, and changes costume from level to level
+  method : FoeStyle() ~ Int {
+    return (@style + 1 + (@level - 1) % 3) % 4;
+  }
+
+  method : ApplyStyles() ~ Nil {
+    each(i : 24) {
+      if(i / 12 = @human) {
+        @pieces[i]->SetStyle(@style);
+      }
+      else {
+        @pieces[i]->SetStyle(FoeStyle());
+      };
+    };
+  }
+
+  # the game is over: the winners dance and the losers slump
+  method : StartInterlude() ~ Nil {
+    status := @game->Status();
+    if(@preview_status <> 0) {
+      status := @preview_status;
+      @preview_status := 0;
+    };
+    @result := 0;
+    winner := -1;
+    if(status = 1 | status = 2) {
+      winner := status - 1;
+      if(winner = @human) {
+        @result := 1;
+      }
+      else {
+        @result := -1;
+      };
+    };
+    each(i : 24) {
+      if(winner >= 0) {
+        if(i / 12 = winner) {
+          @pieces[i]->SetCheer(1);
+        }
+        else {
+          @pieces[i]->SetCheer(2);
+        };
+      };
+    };
+    ClearSelectedMaterial();
+    @selected_piece := Nil;
+    @phase := 2;
+    @phase_time := 0.0;
+    @banner_left := 0.0;
+    @msg_left := 0.0;
+    Play(14);
+    if(@result = 1) {
+      Play(16);
+      Play(5);
+    }
+    else if(@result = -1) {
+      Play(6);
+    };
+  }
+
+  method : StepInterlude(dt : Float) ~ Nil {
+    @phase_time += dt;
+    @yaw += dt * 0.5;
+    if(@result = 1) {
+      # fireworks over the board
+      @confetti -= dt;
+      if(@confetti <= 0.0) {
+        @confetti := 0.25;
+        SpawnSparks(Float->Random() * 7.0 - 3.5, Float->Random() * 7.0 - 3.5);
+      };
+    };
+  }
+
+  method : NextGame() ~ Nil {
+    if(@result = 1 & @level < 10) {
+      @level += 1;
+    };
+    NewGame();
+  }
+
+  method : DrawCentered(overlay : Overlay, text : String, y : Int) ~ Nil {
+    width := overlay->MeasureWidth(text);
+    overlay->Text(text, @window->GetWidth() / 2 - width / 2, y);
+  }
+
+  # the style picker and the between-games screen
+  method : DrawScreens() ~ Nil {
+    head := "";
+    sub := "";
+    hint := "";
+    if(@phase = 0) {
+      head := "CHOOSE YOUR FIGHTER";
+      sub := "1 Warriors    2 Wizards    3 Robots    4 Ninjas";
+      hint := "Yours: {$StyleName(@style)}.  Press Enter or click to fight.";
+    }
+    else {
+      if(@result = 1) {
+        if(@level >= 10) {
+          head := "CHAMPION!";
+          sub := "You beat the top level.";
+          hint := "Press Enter or click to play it again";
+        }
+        else {
+          head := "VICTORY!";
+          if(@game->Lost(@human) = 0) {
+            head := "FLAWLESS VICTORY";
+          };
+          next := @level + 1;
+          sub := "Level {$@level} cleared";
+          hint := "Press Enter or click for level {$next}";
+        };
+      }
+      else if(@result = -1) {
+        head := "YOU LOSE";
+        sub := "Level {$@level} stands";
+        hint := "Press Enter or click to try again";
+      }
+      else {
+        head := "DRAW";
+        sub := "Level {$@level}";
+        hint := "Press Enter or click to try again";
+      };
+    };
+    top := 40;
+    @overlay->Begin();
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(0, top - 10, @window->GetWidth(), 190);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    DrawCentered(@overlay, sub, top + 100);
+    if(@phase = 0 | @phase_time > 1.5) {
+      DrawCentered(@overlay, hint, top + 135);
+    };
+    @overlay->End();
+
+    # the headline drops in from above
+    drop := 0;
+    if(@phase = 2 & @phase_time < 0.5) {
+      drop := ((0.5 - @phase_time) * 300.0)->As(Int);
+    };
+    @big->Begin();
+    @big->SetColor(255, 214, 70);
+    @big->SetTint(1.0, 1.0, 1.0, 1.0);
+    DrawCentered(@big, head, top - drop);
+    @big->End();
+  }
+
+  # put every piece where the position says, without animation
+  method : Snap() ~ Nil {
+    each(i : 64) {
+      @at[i] := Nil;
+    };
+    each(i : 24) {
+      @pieces[i]->Remove();
+    };
+    used := Int->New[2];
+    pos := @game->Pos();
+    each(sq : 64) {
+      bit := 1 << sq;
+      side := -1;
+      if((pos->Pieces(0) and bit) <> 0) {
+        side := 0;
+      }
+      else if((pos->Pieces(1) and bit) <> 0) {
+        side := 1;
+      };
+      if(side >= 0 & used[side] < 12) {
+        pc := @pieces[side * 12 + used[side]];
+        used[side] := used[side] + 1;
+        pc->SetGold(@mat_gold);
+        pc->Place(sq, side, (pos->Kings() and bit) <> 0 | @preview_kings, X(sq), Z(sq));
+        if(side = 0) {
+          pc->SetMats(@mat_red);
+        }
+        else {
+          pc->SetMats(@mat_white);
+        };
+        @at[sq] := pc;
+      };
+    };
+  }
+
+  method : Play(kind : Int) ~ Nil {
+    if(@audio <> Nil) {
+      @audio->Play(kind);
+    };
+  }
+
+  # the music follows the game: calmer at the start, busier as pieces fall, a jump threatens
+  method : Sound(dt : Float) ~ Nil {
+    if(@audio = Nil) {
+      return;
+    };
+    mood := 0;
+    lost := @game->Lost(0) + @game->Lost(1);
+    intensity := 0.25 + 0.025 * lost->As(Float);
+    if(@game->Legal()->Count() > 0 & @game->Legal()->Caps(0) <> 0) {
+      mood := 1;
+      intensity += 0.3;
+    };
+    status := @game->Status();
+    if(status = 1 | status = 2) {
+      mood := 2;
+      intensity := 0.8;
+      if(status - 1 <> @human) {
+        mood := 3;
+        intensity := 0.2;
+      };
+      if(<>@over_played) {
+        @over_played := true;
+        Play(5 + mood - 2);
+      };
+    }
+    else {
+      @over_played := false;
+    };
+    if(Moving()) {
+      intensity += 0.3;
+    };
+    if(intensity > 1.0) {
+      intensity := 1.0;
+    };
+    if(@music_style = 6 & intensity < 0.7) {
+      intensity := 0.7;
+    };
+    @audio->SetMood(mood, intensity);
+    @audio->Pump();
+  }
+
+  method : SayText(text : String, seconds : Float) ~ Nil {
+    @msg := text;
+    @msg_left := seconds;
+  }
+
+  # show the move just played: the mover hops, captured pieces shrink away, a crowning adds a crown
+  method : Animate(m : CkMove) ~ Nil {
+    if(m = Nil) {
+      return;
+    };
+    @combo := 0;
+    if(m->Caps() = 0) {
+      Play(0);
+    };
+    src := m->From();
+    to := m->To();
+    pc := @at[src];
+    @at[src] := Nil;
+    caps := m->Caps();
+    each(sq : 64) {
+      if((caps and (1 << sq)) <> 0 & @at[sq] <> Nil) {
+        @doomed[sq] := @at[sq];
+        @at[sq] := Nil;
+      };
+    };
+    if(pc <> Nil) {
+      hops := m->Hops();
+      if(caps <> 0 & hops > 0) {
+        squares := Int->New[hops];
+        xs := Float->New[hops];
+        zs := Float->New[hops];
+        each(i : hops) {
+          squares[i] := m->Landing(i + 1);
+          xs[i] := X(squares[i]);
+          zs[i] := Z(squares[i]);
+        };
+        pc->Chain(hops, squares, xs, zs);
+        to := squares[hops - 1];
+      }
+      else {
+        pc->Hop(to, X(to), Z(to));
+      };
+      @at[to] := pc;
+      if((@game->Pos()->Kings() and (1 << to)) <> 0 & <>pc->IsKing()) {
+        pc->SetKing(true);
+        Play(4);
+      };
+    };
+    @last_from := src;
+    @last_to := to;
+    if(@selected_piece <> Nil) {
+      @selected_piece->SetLift(0.0);
+      ClearSelectedMaterial();
+      @selected_piece := Nil;
+    };
+  }
+
+  # the blow that lands with a power jump: the piece it jumped is thrown away, sparks fly, the
+  # board shakes and a ring of light spreads from the point of impact
+  method : Impact(pc : GlPiece) ~ Nil {
+    lt := pc->TakeLanding();
+    if(lt < 0) {
+      return;
+    };
+    origin := pc->LandedFrom();
+    diff := lt - origin;
+    if(diff < 0) {
+      diff := 0 - diff;
+    };
+    @shake := 0.9;
+    @freeze := 0.09;
+    @flash := 0.55;
+    @punch := 1.0;
+    @combo += 1;
+    style := pc->Style();
+    if(style = 1) {
+      Play(7);
+    }
+    else if(style = 2) {
+      Play(11);
+      Play(8);
+    }
+    else {
+      Play(12);
+      Play(11);
+    };
+    if(@combo >= 2) {
+      Play(16);
+    };
+    if(@combo = 1) {
+      words := ["SLASH!", "ZAP!", "CRUSH!", "STRIKE!"];
+      @banner := words[style];
+    }
+    else if(@combo = 2) {
+      @banner := "DOUBLE HIT!";
+    }
+    else {
+      @banner := "COMBO x{$@combo}!";
+    };
+    @banner_left := 0.9;
+    SpawnSlash(X(lt), Z(lt));
+    SpawnWave(X(lt), Z(lt));
+    if(diff = 14 | diff = 18) {
+      victim := (origin + lt) / 2;
+      v := @doomed[victim];
+      if(v <> Nil) {
+        dx := (X(lt) - X(origin)) * 0.7;
+        dz := (Z(lt) - Z(origin)) * 0.7;
+        v->Die(dx, dz);
+        @doomed[victim] := Nil;
+        SpawnSparks(X(victim), Z(victim));
+        if(@game->IsOver() & pc->LastLeg()) {
+          v->Launch();
+          StartFinisher(X(victim), Z(victim));
+        };
+      };
+    };
+    SpawnSparks(X(lt), Z(lt));
+  }
+
+  # the blow that ends the fight gets one of four finishing moves
+  method : StartFinisher(x : Float, z : Float) ~ Nil {
+    @finish_kind := (Float->Random() * 3.999)->As(Int);
+    @finish_left := 3.2;
+    @finish_tick := 0.0;
+    @finish_x := x;
+    @finish_z := z;
+    names := ["THUNDER STRIKE!", "INFERNO!", "EARTH SHATTER!", "BLADE STORM!"];
+    Announce(names[@finish_kind], 3.2);
+    Play(14);
+  }
+
+  # dt is real time here, not slowed
+  method : StepFinisher(dt : Float) ~ Nil {
+    if(@finish_left <= 0.0) {
+      return;
+    };
+    @finish_left -= dt;
+    @finish_tick -= dt;
+    @yaw += dt * 0.7;
+    if(@finish_left <= 0.0) {
+      each(i : 8) {
+        @bolts[i]->SetVisible(false);
+      };
+      Play(16);
+      return;
+    };
+    if(@finish_tick > 0.0) {
+      return;
+    };
+    @finish_tick := 0.22;
+    @shake := 0.8;
+    if(@finish_kind = 0) {
+      # lightning: a jagged bolt from the sky, redrawn every strike
+      px := @finish_x;
+      pz := @finish_z;
+      each(i : 8) {
+        px += Float->Random() * 0.4 - 0.2;
+        pz += Float->Random() * 0.4 - 0.2;
+        bolt := @bolts[i]->GetTransform();
+        bolt->SetPosition(px, 0.3 + i->As(Float) * 0.55, pz);
+        bolt->SetScale(0.05, 0.3, 0.05);
+        bolt->SetRotation(0.0, Float->Random() * 0.6 - 0.3, Float->Random() * 0.8 - 0.4);
+        @bolts[i]->SetVisible(true);
+      };
+      @flash := 0.7;
+      Play(7);
+      SpawnSparks(@finish_x, @finish_z);
+    }
+    else if(@finish_kind = 1) {
+      # fire: a ring of bursts closing on the victim
+      reach := @finish_left * 0.6;
+      a := @finish_left * 7.0;
+      SpawnSparks(@finish_x + reach * a->Cos(), @finish_z + reach * a->Sin());
+      SpawnSparks(@finish_x - reach * a->Cos(), @finish_z - reach * a->Sin());
+      Play(9);
+    }
+    else if(@finish_kind = 2) {
+      SpawnWave(@finish_x, @finish_z);
+      SpawnSparks(Float->Random() * 7.0 - 3.5, Float->Random() * 7.0 - 3.5);
+      @shake := 1.5;
+      Play(8);
+    }
+    else {
+      SpawnSlash(@finish_x + Float->Random() - 0.5, @finish_z + Float->Random() - 0.5);
+      SpawnSparks(@finish_x, @finish_z);
+      Play(12);
+    };
+  }
+
+  method : SpawnSparks(x : Float, z : Float) ~ Nil {
+    made := 0;
+    each(i : 48) {
+      if(made < 18 & @spark_life[i] <= 0.0) {
+        made += 1;
+        a := Float->Random() * 6.2832;
+        sp := 0.8 + Float->Random() * 2.2;
+        @spark_v[i * 3] := a->Cos() * sp;
+        @spark_v[i * 3 + 1] := 1.5 + Float->Random() * 2.8;
+        @spark_v[i * 3 + 2] := a->Sin() * sp;
+        @spark_life[i] := 0.5 + Float->Random() * 0.5;
+        @sparks[i]->GetTransform()->SetPosition(x, 0.3, z);
+        @sparks[i]->SetVisible(true);
+      };
+    };
+  }
+
+  # a bright X where the blade struck
+  method : SpawnSlash(x : Float, z : Float) ~ Nil {
+    each(i : 2) {
+      if(@slash_t[i] < 0.0) {
+        @slash_t[i] := 0.0;
+        a := @slashes[i * 2];
+        b := @slashes[i * 2 + 1];
+        a->GetTransform()->SetPosition(x, 0.45, z);
+        b->GetTransform()->SetPosition(x, 0.45, z);
+        a->GetTransform()->SetRotation(0.785, 0.0, 0.0);
+        b->GetTransform()->SetRotation(-0.785, 0.0, 0.0);
+        a->SetVisible(true);
+        b->SetVisible(true);
+        return;
+      };
+    };
+  }
+
+  method : SpawnWave(x : Float, z : Float) ~ Nil {
+    each(i : 3) {
+      if(@wave_t[i] < 0.0) {
+        @wave_t[i] := 0.0;
+        @waves[i]->GetTransform()->SetPosition(x, 0.05, z);
+        @waves[i]->SetVisible(true);
+        return;
+      };
+    };
+  }
+
+  method : StepEffects(dt : Float) ~ Nil {
+    each(i : 48) {
+      if(@spark_life[i] > 0.0) {
+        @spark_life[i] -= dt;
+        p := @sparks[i]->GetTransform();
+        @spark_v[i * 3 + 1] := @spark_v[i * 3 + 1] - 9.0 * dt;
+        y := p->GetY() + @spark_v[i * 3 + 1] * dt;
+        if(y < 0.04) {
+          y := 0.04;
+          @spark_v[i * 3 + 1] := 0.0 - @spark_v[i * 3 + 1] * 0.4;
+        };
+        p->SetPosition(p->GetX() + @spark_v[i * 3] * dt, y, p->GetZ() + @spark_v[i * 3 + 2] * dt);
+        k := 0.05 * @spark_life[i] * 2.0;
+        if(k < 0.0) {
+          k := 0.0;
+        };
+        p->SetScale(k, k, k);
+        if(@spark_life[i] <= 0.0) {
+          @sparks[i]->SetVisible(false);
+        };
+      };
+    };
+    each(i : 3) {
+      if(@wave_t[i] >= 0.0) {
+        @wave_t[i] += dt / 0.55;
+        e := @wave_t[i];
+        if(e >= 1.0) {
+          @wave_t[i] := -1.0;
+          @waves[i]->SetVisible(false);
+        }
+        else {
+          r := 0.3 + 2.4 * e;
+          @waves[i]->GetTransform()->SetScale(r, 1.0, r);
+        };
+      };
+    };
+    each(i : 2) {
+      if(@slash_t[i] >= 0.0) {
+        @slash_t[i] += dt / 0.3;
+        k := @slash_t[i];
+        if(k >= 1.0) {
+          @slash_t[i] := -1.0;
+          @slashes[i * 2]->SetVisible(false);
+          @slashes[i * 2 + 1]->SetVisible(false);
+        }
+        else {
+          len := 0.15 + 0.7 * k;
+          th := 0.05 * (1.0 - k);
+          @slashes[i * 2]->GetTransform()->SetScale(len, th, 0.02);
+          @slashes[i * 2 + 1]->GetTransform()->SetScale(len, th, 0.02);
+        };
+      };
+    };
+    if(@flash > 0.0) {
+      @flash -= dt * 2.4;
+    };
+    if(@punch > 0.0) {
+      @punch -= dt * 3.0;
+    };
+    if(@banner_left > 0.0) {
+      @banner_left -= dt;
+    };
+    if(@shake > 0.0) {
+      @shake -= dt * 1.6;
+      if(@shake < 0.0) {
+        @shake := 0.0;
+      };
+    };
+  }
+
+  method : ClearSelectedMaterial() ~ Nil {
+    if(@selected_piece <> Nil) {
+      if(@selected_piece->Side() = 0) {
+        @selected_piece->SetMats(@mat_red);
+      }
+      else {
+        @selected_piece->SetMats(@mat_white);
+      };
+    };
+  }
+
+  method : Moving() ~ Bool {
+    each(i : 24) {
+      if(@pieces[i]->IsMoving()) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # ---- input ----
+
+  method : Input() ~ Nil {
+    # turn the board: drag with either mouse button, let go to fling it, Space for a slow spin
+    dragging_now := @window->MouseHeld(MouseButtonValue->SDL_BUTTON_RIGHT) | @window->MouseHeld(MouseButtonValue->SDL_BUTTON_LEFT);
+    if(@window->MousePressed(MouseButtonValue->SDL_BUTTON_LEFT)) {
+      @press_x := @window->GetMouseX();
+      @press_y := @window->GetMouseY();
+      @dragging := false;
+    };
+    if(dragging_now) {
+      dx := @window->GetMouseDeltaX();
+      dy := @window->GetMouseDeltaY();
+      moved := @window->GetMouseX() - @press_x;
+      if(moved < 0) {
+        moved := 0 - moved;
+      };
+      far := @window->GetMouseY() - @press_y;
+      if(far < 0) {
+        far := 0 - far;
+      };
+      if(@window->MouseHeld(MouseButtonValue->SDL_BUTTON_RIGHT) | moved > 6 | far > 6) {
+        @dragging := true;
+      };
+      if(@dragging) {
+        @yaw -= dx * 0.008;
+        @pitch += dy * 0.006;
+        @yaw_v := 0.0 - dx * 0.008 * 60.0;
+      };
+    }
+    else {
+      @yaw += @yaw_v * 0.016;
+      @yaw_v := @yaw_v * 0.94;
+      if(@yaw_v < 0.02 & @yaw_v > -0.02) {
+        @yaw_v := 0.0;
+      };
+    };
+    if(@auto_spin & <>dragging_now) {
+      @yaw += 0.006;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_LEFT)) {
+      @yaw -= 0.03;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_RIGHT)) {
+      @yaw += 0.03;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_UP)) {
+      @pitch += 0.02;
+    };
+    if(@window->KeyHeld(Scancode->SDL_SCANCODE_DOWN)) {
+      @pitch -= 0.02;
+    };
+    @dist -= @window->GetWheelY()->As(Float) * 0.6;
+    if(@dist < 7.0) {
+      @dist := 7.0;
+    };
+    if(@dist > 20.0) {
+      @dist := 20.0;
+    };
+    if(@pitch < 0.35) {
+      @pitch := 0.35;
+    };
+    if(@pitch > 1.5) {
+      @pitch := 1.5;
+    };
+
+    enter := @window->WasPressed(Scancode->SDL_SCANCODE_RETURN);
+    click := @window->MouseReleased(MouseButtonValue->SDL_BUTTON_LEFT) & <>@dragging;
+    if(@phase = 0) {
+      picks := [Scancode->SDL_SCANCODE_1, Scancode->SDL_SCANCODE_2, Scancode->SDL_SCANCODE_3, Scancode->SDL_SCANCODE_4];
+      each(i : 4) {
+        if(@window->WasPressed(picks[i])) {
+          @style := i;
+          ApplyStyles();
+          Play(1);
+        };
+      };
+      if(enter | click) {
+        @phase := 1;
+        StartRound();
+      };
+      return;
+    };
+    if(@phase = 2) {
+      if((enter | click) & @phase_time > 1.5) {
+        NextGame();
+      };
+      return;
+    };
+
+    # keys
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_SPACE)) {
+      @auto_spin := <>@auto_spin;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_S) & @audio <> Nil) {
+      @music_on := <>@music_on;
+      @audio->SetMusic(@music_on);
+      @audio->SetEffects(@music_on);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M) & @audio <> Nil) {
+      # Battle, then the five styles of the 2D game, then Battle again
+      if(@music_style = 6) {
+        @music_style := 0;
+      }
+      else if(@music_style + 1 >= CkStyle->OffIndex()) {
+        @music_style := 6;
+      }
+      else {
+        @music_style += 1;
+      };
+      @audio->SetStyle(@music_style);
+      name := "Battle";
+      if(@music_style <> 6) {
+        name := CkStyle->Name(@music_style);
+      };
+      SayText("Music: " + name, 2.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_C)) {
+      @style := (@style + 1) % 4;
+      ApplyStyles();
+      SayText("Your army: {$StyleName(@style)}", 2.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_N)) {
+      NewGame();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_U)) {
+      if(@game->UndoTurn(@human)) {
+        @generation += 1;
+        @thinker := Nil;
+        @selected_piece := Nil;
+        @ctl->Clear();
+        Snap();
+        ApplyStyles();
+      };
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_J)) {
+      @must_jump := <>@must_jump;
+      @game->SetOptionalJumps(<>@must_jump);
+      if(@must_jump) {
+        SayText("Jumps are compulsory", 2.5);
+      }
+      else {
+        SayText("Jumps are optional", 2.5);
+      };
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_F)) {
+      @yaw += Float->Pi();
+    };
+    # a click is a press and a release without a drag in between
+    if(@window->MouseReleased(MouseButtonValue->SDL_BUTTON_LEFT) & <>@dragging & <>Moving()) {
+      sq := Pick(@window->GetMouseX(), @window->GetMouseY());
+      if(sq >= 0) {
+        Click(sq);
+      };
+    };
+  }
+
+  # the board square under a pixel, or -1
+  method : Pick(mx : Int, my : Int) ~ Int {
+    dir := @camera->ScreenRay(mx, my, @window->GetWidth(), @window->GetHeight());
+    eye := @camera->GetPosition();
+    if(dir->GetY() >= -0.0001) {
+      return -1;
+    };
+    t := (0.0 - eye->GetY()) / dir->GetY();
+    x := eye->GetX() + dir->GetX() * t + 4.0;
+    z := eye->GetZ() + dir->GetZ() * t + 4.0;
+    if(x < 0.0 | z < 0.0 | x >= 8.0 | z >= 8.0) {
+      return -1;
+    };
+    return z->As(Int) * 8 + x->As(Int);
+  }
+
+  method : Click(sq : Int) ~ Nil {
+    if(@game->IsOver()) {
+      return;
+    };
+    mover := @game->Side();
+    answer := @ctl->ClickSquare(sq);
+    if(answer = CkController->Moved()) {
+      Animate(@game->LastMove());
+    }
+    else if(answer = CkController->Selected()) {
+      Play(1);
+      ClearSelectedMaterial();
+      if(@selected_piece <> Nil) {
+        @selected_piece->SetLift(0.0);
+      };
+      @selected_piece := @at[sq];
+      if(@selected_piece <> Nil) {
+        @selected_piece->SetLift(0.22);
+        if(@selected_piece->Side() = 0) {
+          @selected_piece->SetMats(@mat_red_lit);
+        }
+        else {
+          @selected_piece->SetMats(@mat_white_lit);
+        };
+      };
+    }
+    else if(answer = CkController->Deselected()) {
+      if(@selected_piece <> Nil) {
+        @selected_piece->SetLift(0.0);
+        ClearSelectedMaterial();
+        @selected_piece := Nil;
+      };
+    }
+    else if(answer = CkController->MustCapture()) {
+      Play(3);
+      SayText("You must jump when you can", 2.5);
+    };
+  }
+
+  # ---- per frame ----
+
+  method : Update(dt : Float) ~ Nil {
+    each(i : 24) {
+      @pieces[i]->Step(dt, @now, 0.0);
+    };
+    each(i : 24) {
+      Impact(@pieces[i]);
+    };
+    StepEffects(dt);
+    StepArena(dt);
+    if(@msg_left > 0.0) {
+      @msg_left -= dt;
+    };
+
+    if(@phase = 2) {
+      StepInterlude(dt);
+      return;
+    };
+    if(@phase = 0) {
+      return;
+    };
+    if(@game->IsOver() & <>Moving() & @finish_left <= 0.0) {
+      @over_time += dt;
+      if(@over_time > 1.2) {
+        StartInterlude();
+      };
+    };
+
+    # the computer's turn, once everything has stopped moving
+    if(@game->IsOver() | Moving()) {
+      return;
+    };
+    side := @game->Side();
+    player := @ai[side];
+    if(player = Nil) {
+      return;
+    };
+    if(@thinker = Nil) {
+      keys := Int->New[@game->Entries() + 1];
+      each(i : @game->Entries()) {
+        keys[i] := @game->EntryKey(i);
+      };
+      @thinker := CkThinker->New(player, @game->Pos()->Copy(), keys, @game->Entries(), @generation);
+      @think_wait := 0.0;
+      @thinker->Execute(Nil);
+    }
+    else {
+      @think_wait += dt;
+      if(@thinker->IsDone() & @think_wait >= 0.35) {
+        mv := @thinker->Move();
+        stale := @thinker->Tag() <> @generation;
+        @thinker := Nil;
+        if(<>stale & mv >= 0) {
+          if(@game->Play(mv)) {
+            Animate(@game->LastMove());
+          };
+        };
+      };
+    };
+  }
+
+  method : Draw() ~ Nil {
+    # the camera orbits the middle of the board
+    dist := @dist;
+    if(@punch > 0.0) {
+      dist := @dist - 0.9 * @punch;
+    };
+    cp := @pitch->Cos();
+    pos := Vector3->New(dist * cp * @yaw->Sin(), dist * @pitch->Sin(), dist * cp * @yaw->Cos());
+    if(@shake > 0.0) {
+      k := @shake * 0.12;
+      pos := Vector3->New(pos->GetX() + k * (@now * 61.0)->Sin(), pos->GetY() + k * (@now * 47.0)->Sin(), pos->GetZ() + k * (@now * 53.0)->Cos());
+    };
+    @camera->PlaceLookingAt(pos, Vector3->New(0.0, 0.0, 0.0));
+    if(@seen_generation <> @window->GetDrawableGeneration()) {
+      @seen_generation := @window->GetDrawableGeneration();
+      @camera->SetAspect(@window->GetAspect());
+    };
+
+    ShowMarkers();
+
+    @view_projection := @camera->GetViewProjection();
+    @rig->SetViewPosition(pos);
+    @scene->SetEye(pos);
+    @scene->Draw(@view_projection);
+
+    if(@phase = 1) {
+      DrawHud();
+    }
+    else if(@overlay <> Nil) {
+      DrawScreens();
+    };
+  }
+
+  # green discs on the squares the picked piece may reach, a gold ring on the last move
+  method : ShowMarkers() ~ Nil {
+    each(i : 16) {
+      @dests[i]->SetVisible(false);
+    };
+    if(@ctl->Selection() >= 0 & <>@game->IsOver()) {
+      dest := @ctl->Destinations(@ctl->Selection());
+      n := 0;
+      each(sq : 64) {
+        if((dest and (1 << sq)) <> 0 & n < 16) {
+          @dests[n]->SetVisible(true);
+          @dests[n]->GetTransform()->SetPosition(X(sq), 0.02, Z(sq));
+          n += 1;
+        };
+      };
+    };
+    each(i : 2) {
+      sq := @last_from;
+      if(i = 1) {
+        sq := @last_to;
+      };
+      if(sq >= 0) {
+        @marks[i]->SetVisible(true);
+        @marks[i]->GetTransform()->SetPosition(X(sq), 0.008, Z(sq));
+      }
+      else {
+        @marks[i]->SetVisible(false);
+      };
+    };
+  }
+
+  method : DrawHud() ~ Nil {
+    if(@overlay = Nil) {
+      return;
+    };
+    status := @game->Status();
+    line := "";
+    if(status = 1) {
+      line := "Red wins!";
+    }
+    else if(status = 2) {
+      line := "White wins!";
+    }
+    else if(status = 3 | status = 4) {
+      line := "A draw.";
+    }
+    else if(@game->Side() = @human) {
+      line := "Your move";
+    }
+    else {
+      line := "The computer is thinking...";
+    };
+    red := @game->Lost(1);
+    white := @game->Lost(0);
+
+    @overlay->Begin();
+    @overlay->SetColor(255, 255, 255);
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(10, 10, 430, 74);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->Text(line, 22, 16);
+    @overlay->Text("Level {$@level}   You took {$red}   Computer took {$white}", 22, 46);
+    # fighting-game health bars: an army's health is the pieces it has left
+    wide := (@window->GetWidth() - 480) / 2;
+    each(i : 2) {
+      owner := @human;
+      title := "YOU";
+      if(i = 1) {
+        owner := 1 - @human;
+        title := StyleName(FoeStyle())->ToUpper();
+      };
+      left := 460 + i * (wide + 10);
+      health := 12 - @game->Lost(owner);
+      fill := wide * health / 12;
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.7);
+      @overlay->Rect(left, 14, wide, 24);
+      if(health > 4) {
+        @overlay->SetTint(0.95, 0.75, 0.1, 1.0);
+      }
+      else {
+        @overlay->SetTint(0.9, 0.12, 0.08, 1.0);
+      };
+      @overlay->Rect(left + 2, 16, fill, 20);
+      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      @overlay->Text(title, left, 44);
+    };
+    if(@msg_left > 0.0) {
+      w := @overlay->MeasureWidth(@msg);
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+      @overlay->Rect(@window->GetWidth() / 2 - w / 2 - 14, @window->GetHeight() - 106, w + 28, 36);
+      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      @overlay->Text(@msg, @window->GetWidth() / 2 - w / 2, @window->GetHeight() - 100);
+    };
+    @overlay->SetTint(0.0, 0.0, 0.0, 0.62);
+    @overlay->Rect(10, @window->GetHeight() - 54, 1120, 40);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->Text("drag: spin board   wheel: zoom   Space: auto-spin   S: sound   M: music style   N: restart   U: undo   J: must jump   C: style", 20, @window->GetHeight() - 46);
+    @overlay->End();
+
+    # letterbox bars while a finishing move plays
+    if(@finish_left > 0.0) {
+      @overlay->Begin();
+      @overlay->SetTint(0.0, 0.0, 0.0, 0.92);
+      @overlay->Rect(0, 0, @window->GetWidth(), 90);
+      @overlay->Rect(0, @window->GetHeight() - 90, @window->GetWidth(), 90);
+      @overlay->End();
+    };
+
+    # the white flash of a blow, and a big word for it
+    if(@flash > 0.0) {
+      @overlay->Begin();
+      @overlay->SetTint(1.0, 1.0, 1.0, @flash * 0.7);
+      @overlay->Rect(0, 0, @window->GetWidth(), @window->GetHeight());
+      @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      @overlay->End();
+    };
+    if(@banner_left > 0.0 & @big <> Nil) {
+      bw := @big->MeasureWidth(@banner);
+      @big->Begin();
+      @big->SetColor(255, 214, 70);
+      fade := 1.0;
+      if(@banner_left < 0.4) {
+        fade := @banner_left / 0.4;
+      };
+      @big->SetTint(1.0, 1.0, 1.0, fade);
+      @big->Text(@banner, @window->GetWidth() / 2 - bw / 2, @window->GetHeight() / 2 - 150);
+      @big->SetTint(1.0, 1.0, 1.0, 1.0);
+      @big->End();
+    };
+  }
+}
