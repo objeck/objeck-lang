@@ -1,0 +1,720 @@
+#~
+Agent Studio, the agent, on a background thread.
+
+Everything here runs OFF the render thread. The agent loop calls an observer and an approver; those
+turn what happens into UiEvents on a bus, and the window drains the bus once per frame. Nothing in
+this file touches OpenGL, and nothing in the window touches the agent: the bus is the only thing
+the two threads share.
+
+The model is a StoryModel by default: a scripted ChatBackend that waits like a real model would and
+replies with a fixed story. The TOOLS are real -- the loop validates their arguments, asks the
+approver before the dangerous one, times them, and turns failures into error results -- so the
+screen shows the actual machinery, with no key and no network.
+~#
+use System.Concurrency;
+use API.Agent;
+use Data.JSON;
+use Collection;
+
+#~
+One thing that happened in the agent thread, for the window to show
+~#
+#~
+Sleeps that can be frozen, so a screenshot taken while the agent is mid-step does not let the agent run on
+meanwhile (a capture reads a million pixels one call at a time)
+~#
+class Pace {
+  @held : static : Bool;
+  @speed : static : Int;
+
+  function : Hold(on : Bool) ~ Nil {
+    @held := on;
+  }
+
+  # a test runs the stories this many times faster
+  function : Faster(times : Int) ~ Nil {
+    @speed := times;
+  }
+
+  #~
+  Sleeps for ms, or for as many ten-millisecond naps as a test's speed-up makes of it
+  @return how many milliseconds of the story's time that covered, never less than ms
+  ~#
+  function : Sleep(ms : Int) ~ Int {
+    waited := 0;
+    step := 10;
+    if(@speed > 1) {
+      step := 10 * @speed;
+    };
+
+    while(waited < ms) {
+      Thread->Sleep(10);
+      if(<>@held) {
+        waited += step;
+      };
+    };
+
+    return waited;
+  }
+}
+
+#~
+The steady clock in milliseconds, from the runtime, so the agent side needs no window library
+~#
+class Clock {
+  function : Now() ~ Int {
+    text := Runtime->GetProperty("runtime.uptime_ms");
+    if(text = Nil | text->IsEmpty()) {
+      return 0;
+    };
+
+    return text->ToInt();
+  }
+}
+
+class UiEvent {
+  @kind : String;
+  @step : Int;
+  @id : String;
+  @name : String;
+  @text : String;
+  @status : String;
+  @ms : Int;
+  @tokens_in : Int;
+  @tokens_out : Int;
+  @count : Int;
+
+  New(kind : String) {
+    @kind := kind;
+    @id := "";
+    @name := "";
+    @text := "";
+    @status := "";
+  }
+
+  method : public : Step(step : Int) ~ UiEvent { @step := step; return @self; }
+  method : public : Id(id : String) ~ UiEvent { @id := id; return @self; }
+  method : public : Name(name : String) ~ UiEvent { @name := name; return @self; }
+  method : public : Text(text : String) ~ UiEvent { @text := text ?? ""; return @self; }
+  method : public : Status(status : String) ~ UiEvent { @status := status ?? ""; return @self; }
+  method : public : Ms(ms : Int) ~ UiEvent { @ms := ms; return @self; }
+  method : public : Tokens(received : Int, sent : Int) ~ UiEvent { @tokens_in := received; @tokens_out := sent; return @self; }
+  method : public : Count(count : Int) ~ UiEvent { @count := count; return @self; }
+
+  method : public : GetKind() ~ String { return @kind; }
+  method : public : GetStep() ~ Int { return @step; }
+  method : public : GetId() ~ String { return @id; }
+  method : public : GetName() ~ String { return @name; }
+  method : public : GetText() ~ String { return @text; }
+  method : public : GetStatus() ~ String { return @status; }
+  method : public : GetMs() ~ Int { return @ms; }
+  method : public : GetTokensIn() ~ Int { return @tokens_in; }
+  method : public : GetTokensOut() ~ Int { return @tokens_out; }
+  method : public : GetCount() ~ Int { return @count; }
+}
+
+#~
+The one meeting point of the two threads: a queue the agent fills and the window empties, and the
+user's answer to an approval question going the other way
+~#
+class EventBus {
+  @mutex : ThreadMutex;
+  @queue : Vector<UiEvent>;
+  @decision : Int;
+  @stopping : Bool;
+
+  New() {
+    @mutex := ThreadMutex->New("agent_ui_bus");
+    @queue := Vector->New()<UiEvent>;
+    @decision := 0;
+    @stopping := false;
+  }
+
+  method : public : Post(event : UiEvent) ~ Nil {
+    critical(@mutex) {
+      @queue->AddBack(event);
+    };
+  }
+
+  # everything posted since the last call, oldest first
+  method : public : Drain() ~ Vector<UiEvent> {
+    taken := Vector->New()<UiEvent>;
+    critical(@mutex) {
+      if(@queue->Size() > 0) {
+        taken := @queue;
+        @queue := Vector->New()<UiEvent>;
+      };
+    };
+
+    return taken;
+  }
+
+  # the window's answer to an approval question: 1 approve, 2 decline
+  method : public : Decide(approve : Bool) ~ Nil {
+    critical(@mutex) {
+      @decision := 2;
+      if(approve) {
+        @decision := 1;
+      };
+    };
+  }
+
+  # 0 while nobody has answered; reading the answer takes it
+  method : public : TakeDecision() ~ Int {
+    answer := 0;
+    critical(@mutex) {
+      answer := @decision;
+      @decision := 0;
+    };
+
+    return answer;
+  }
+
+  method : public : Stop() ~ Nil {
+    critical(@mutex) {
+      @stopping := true;
+    };
+  }
+
+  method : public : IsStopping() ~ Bool {
+    flag := false;
+    critical(@mutex) {
+      flag := @stopping;
+    };
+
+    return flag;
+  }
+}
+
+#~
+Turns the loop's steps into events. It implements AgentTraceSink as well, which is what makes the loop
+tell it when a model call or a tool call STARTS -- the observer interface alone only reports finishes.
+~#
+class UiObserver implements AgentObserver, AgentTraceSink {
+  @bus : EventBus;
+  @paced : Bool;
+  @tool_started : Int;
+
+  #~
+  @param paced hold the loop a moment between steps, so that a scripted run is watchable
+  ~#
+  New(bus : EventBus, paced : Bool) {
+    @bus := bus;
+    @paced := paced;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("model_start")) {
+      @bus->Post(UiEvent->New("model_start")->Step(event->GetStep()));
+    }
+    else if(kind->Equals("tool_start")) {
+      @tool_started := Clock->Now();
+      @bus->Post(UiEvent->New("tool_start")->Id(event->Get("id"))->Name(event->Get("tool")));
+    };
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    @bus->Post(UiEvent->New("reply")->Step(step_index)->Text(reply->GetText())->Count(calls->Size())->Tokens(reply->GetInputTokens(), reply->GetOutputTokens()));
+
+    each(i : calls) {
+      call := calls->Get(i);
+      @bus->Post(UiEvent->New("tool_queued")->Step(step_index)->Id(call->GetId())->Name(call->GetName())->Text(call->GetArguments()->ToString()));
+    };
+
+    Pause(450);
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+    # a tool that answers in a millisecond would flash past: let its card be seen working
+    if(@paced) {
+      spent := Clock->Now() - @tool_started;
+      if(spent < 700) {
+        Pace->Sleep(700 - spent);
+      };
+    };
+
+    @bus->Post(UiEvent->New("tool_done")->Step(step_index)->Id(result->GetCallId())->Name(result->GetToolName())->Text(result->GetContent())->Status(result->GetStatus())->Ms(result->GetMillis()));
+    Pause(250);
+  }
+
+  method : Pause(ms : Int) ~ Nil {
+    if(@paced) {
+      Pace->Sleep(ms);
+    };
+  }
+}
+
+#~
+Asks the person. The loop calls Approve on ITS thread and waits for the answer, so this blocks the agent
+thread -- not the window -- until a button is pressed.
+~#
+class UiApprover implements AgentApprover {
+  @bus : EventBus;
+  @cancel : AgentCancel;
+  @gate : Gate;
+
+  New(bus : EventBus, cancel : AgentCancel, gate : Gate) {
+    @bus := bus;
+    @cancel := cancel;
+    @gate := gate;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    # forget any answer left over from an earlier question, then ask
+    @bus->TakeDecision();
+    @bus->Post(UiEvent->New("approval")->Id(call->GetId())->Name(call->GetName())->Text(call->GetArguments()->ToString()));
+
+    answer := 0;
+    while(answer = 0) {
+      Pace->Sleep(25);
+      answer := @bus->TakeDecision();
+      if(answer = 0 & (@cancel->IsCancelled() | @bus->IsStopping())) {
+        answer := 2;
+      };
+    };
+
+    approved := answer = 1;
+    @gate->Record(approved);
+    return approved;
+  }
+}
+
+#~
+What the approver decided, for a model that wants to react to it
+~#
+class Gate {
+  @declined : Bool;
+
+  New() {
+    @declined := false;
+  }
+
+  method : public : Record(approved : Bool) ~ Nil {
+    @declined := <>approved;
+  }
+
+  method : public : WasDeclined() ~ Bool {
+    return @declined;
+  }
+}
+
+#~
+A scripted model that behaves like a slow one: each reply comes after its own delay
+~#
+class StoryModel implements ChatBackend {
+  @replies : Vector<AgentReply>;
+  @delays : Vector<IntRef>;
+  @used : Int;
+  @bus : EventBus;
+  @gate : Gate;
+  @if_declined : AgentReply;
+  @last_error : String;
+  @quicker : Bool;
+
+  New(bus : EventBus, gate : Gate) {
+    @replies := Vector->New()<AgentReply>;
+    @delays := Vector->New()<IntRef>;
+    @bus := bus;
+    @gate := gate;
+  }
+
+  #~
+  Adds a reply that arrives after delay_ms
+  ~#
+  method : public : Quicker(quicker : Bool) ~ StoryModel {
+    @quicker := quicker;
+    return @self;
+  }
+
+  method : public : Then(delay_ms : Int, reply : AgentReply) ~ StoryModel {
+    @replies->AddBack(reply);
+    if(@quicker) {
+      delay_ms := delay_ms * 3 / 4;
+    };
+    @delays->AddBack(IntRef->New(delay_ms));
+    return @self;
+  }
+
+  #~
+  Replaces the LAST reply when the person declined something
+  ~#
+  method : public : IfDeclined(reply : AgentReply) ~ StoryModel {
+    @if_declined := reply;
+    return @self;
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : GetLastError() ~ String {
+    return @last_error;
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    @last_error := Nil;
+    if(@used >= @replies->Size()) {
+      @last_error := "the story has no reply number {$(@used + 1)}";
+      return Nil;
+    };
+
+    waited := 0;
+    delay := @delays->Get(@used)->Get();
+    while(waited < delay) {
+      if(@bus->IsStopping()) {
+        @last_error := "stopped";
+        return Nil;
+      };
+      waited += Pace->Sleep(20);
+    };
+
+    reply := @replies->Get(@used);
+    if(@used = @replies->Size() - 1 & @if_declined <> Nil & @gate->WasDeclined()) {
+      reply := @if_declined;
+    };
+
+    @used += 1;
+    return reply;
+  }
+}
+
+# --- the tools the stories use. They sleep a little, as a network call would ---
+
+class WeatherTool implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    city := arguments->Get("city")->GetString();
+    Pace->Sleep(900);
+    if(city->Equals("Paris")) {
+      return "18 C and sunny, wind 9 km/h";
+    };
+    if(city->Equals("Oslo")) {
+      return "2 C and snowing, wind 21 km/h";
+    };
+    if(city->Equals("Lisbon")) {
+      return "21 C and clear, wind 14 km/h";
+    };
+
+    Runtime->Raise(Error->New("no weather station for {$city}"));
+    return "";
+  }
+}
+
+class SearchTool implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    query := arguments->Get("query")->GetString();
+    Pace->Sleep(1100);
+    if(query->Equals("Atlantis")) {
+      return "Atlantis: a legendary island, not a real place. Nearest weather station to its supposed site: Lisbon.";
+    };
+
+    return "No entries match '{$query}'.";
+  }
+}
+
+class EmailTool implements AgentToolHandler {
+  New() {
+  }
+
+  # nothing is sent: this is a demo of asking first
+  method : public : Run(arguments : JsonElement) ~ String {
+    to := arguments->Get("to")->GetString();
+    Pace->Sleep(800);
+    return "queued for {$to} (demo: nothing leaves this machine)";
+  }
+}
+
+class Stories {
+  # 0 is the first scripted model; 1 answers faster and does not narrate its tool calls, so two lanes differ
+  @variant : static : Int;
+
+  function : Schema(property : String, description : String) ~ JsonElement {
+    return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"{$property}\":{\"type\":\"string\",\"description\":\"{$description}\"}},\"required\":[\"{$property}\"],\"additionalProperties\":false}");
+  }
+
+  function : Tools() ~ ToolRegistry {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTools->Calculator());
+    registry->Add(AgentTools->CurrentTime());
+    registry->Add(AgentTool->New("get_weather", "Gets the current weather for a city", Schema("city", "a city name"), WeatherTool->New()));
+    registry->Add(AgentTool->New("search_docs", "Searches the knowledge base", Schema("query", "what to look for"), SearchTool->New()));
+
+    mail := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"}},\"required\":[\"to\",\"body\"],\"additionalProperties\":false}");
+    registry->Add(AgentTool->New("send_email", "Sends an email", mail, EmailTool->New())->SetDangerous(true));
+    return registry;
+  }
+
+  function : Calls(a : AgentToolCall, b : AgentToolCall, c : AgentToolCall) ~ Vector<AgentToolCall> {
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(a);
+    if(b <> Nil) {
+      calls->AddBack(b);
+    };
+    if(c <> Nil) {
+      calls->AddBack(c);
+    };
+
+    return calls;
+  }
+
+  function : Call(id : String, name : String, json : String) ~ AgentToolCall {
+    return AgentToolCall->New(id, name, JsonParser->TextToElement(json));
+  }
+
+  function : Reply(text : String, calls : Vector<AgentToolCall>, tokens_in : Int, tokens_out : Int) ~ AgentReply {
+    stop := "end";
+    if(calls <> Nil) {
+      stop := "tool_calls";
+      if(@variant = 1) {
+        text := "";
+      };
+    };
+
+    return AgentReply->New(text, calls, stop, tokens_in, tokens_out);
+  }
+
+  #~
+  The three stories: parallel calls, a failure the model works round, and a question for the person
+  ~#
+  function : Model(index : Int, bus : EventBus, gate : Gate, variant : Int) ~ StoryModel {
+    @variant := variant;
+    story := StoryModel->New(bus, gate);
+    story->Quicker(variant = 1);
+
+    if(index = 0) {
+      calls := Calls(Call("call_1", "calculator", "{\"expression\":\"17 * 23\"}"),
+        Call("call_2", "get_weather", "{\"city\":\"Paris\"}"),
+        Call("call_3", "get_weather", "{\"city\":\"Oslo\"}"));
+      story->Then(1500, Reply("Three independent questions, so I will ask for all three answers together.", calls, 318, 84));
+      story->Then(1700, Reply("17 x 23 is 391. Paris is 18 C and sunny, while Oslo is 2 C and snowing -- pack the coat for Oslo, and sunglasses for Paris.", Nil, 502, 61));
+    }
+    else if(index = 1) {
+      calls := Calls(Call("call_1", "get_weather", "{\"city\":\"Atlantis\"}"),
+        Call("call_2", "get_weather", "{\"city\":\"Oslo\"}"),
+        Call("call_3", "current_time", "{}"));
+      story->Then(1400, Reply("I will look up both cities and the time.", calls, 340, 79));
+
+      calls := Calls(Call("call_4", "search_docs", "{\"query\":\"Atlantis\"}"), Nil, Nil);
+      story->Then(1600, Reply("Atlantis has no weather station. Let me find out whether it is a known place.", calls, 612, 47));
+
+      calls := Calls(Call("call_5", "get_weather", "{\"city\":\"Lisbon\"}"), Nil, Nil);
+      story->Then(1300, Reply("It is a legend, so I will use the nearest real station instead.", calls, 730, 38));
+      story->Then(1900, Reply("Atlantis is not a real place, so it has no forecast; Lisbon, the nearest station, is 21 C and clear. Oslo is 2 C and snowing. The clock reading is in the tool log above.", Nil, 884, 66));
+    }
+    else {
+      calls := Calls(Call("call_1", "get_weather", "{\"city\":\"Paris\"}"), Nil, Nil);
+      story->Then(1300, Reply("First the forecast, then the email.", calls, 295, 52));
+
+      calls := Calls(Call("call_2", "send_email", "{\"to\":\"ada@example.com\",\"body\":\"Paris tomorrow: 18 C and sunny.\"}"), Nil, Nil);
+      story->Then(1500, Reply("Sending mail is something I should ask about first.", calls, 410, 71));
+      story->Then(1600, Reply("Done: Ada has the Paris forecast (18 C and sunny).", Nil, 468, 29));
+      story->IfDeclined(Reply("Understood, I did not send it. The forecast is 18 C and sunny in Paris, if you would like to pass it on yourself.", Nil, 468, 41));
+    }
+
+    return story;
+  }
+
+  function : Prompt(index : Int) ~ String {
+    if(index = 0) {
+      return "What is 17 * 23, and what is the weather in Paris and Oslo? Which one needs a coat?";
+    };
+    if(index = 1) {
+      return "Compare the weather in Atlantis and Oslo, and tell me what time it is.";
+    };
+
+    return "Email ada@example.com tomorrow's forecast for Paris.";
+  }
+
+  function : Title(index : Int) ~ String {
+    if(index = 0) {
+      return "Parallel tools";
+    };
+    if(index = 1) {
+      return "Recover from a failure";
+    };
+
+    return "Ask before acting";
+  }
+
+  function : Blurb(index : Int) ~ String {
+    if(index = 0) {
+      return "Three tool calls in one model turn: a calculator and two forecasts.";
+    };
+    if(index = 1) {
+      return "A tool errors. The model reads the error, searches, and picks another route.";
+    };
+
+    return "A dangerous tool pauses the loop until you approve or decline it.";
+  }
+}
+
+#~
+Runs one agent to completion on its own thread, then reports how it ended
+~#
+class AgentRunner from Thread {
+  @agent : Agent;
+  @prompt : String;
+  @bus : EventBus;
+
+  New(agent : Agent, prompt : String, bus : EventBus) {
+    Parent("agent_ui_runner");
+    @agent := agent;
+    @prompt := prompt;
+    @bus := bus;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    done := UiEvent->New("run_end");
+    try {
+      result := @agent->Run(@prompt);
+      done->Text(result->GetText())->Status(result->GetStatus())->Ms(result->GetElapsedMs());
+      done->Count(result->GetToolCallCount())->Tokens(result->GetInputTokens(), result->GetOutputTokens())->Step(result->GetModelCalls());
+      if(<>result->IsCompleted()) {
+        error := result->GetError();
+        error := error ?? result->GetStopReason();
+        done->Text(error);
+      };
+    }
+    on(e : Error) {
+      done->Status("error")->Text(e->GetMessage());
+    };
+
+    @bus->Post(done);
+  }
+}
+
+#~
+Everything needed to start a run, and to stop it
+~#
+class Session {
+  @bus : EventBus;
+  @cancel : AgentCancel;
+  @runner : AgentRunner;
+  @provider : String;
+  @model : String;
+  @live_prompt : String;
+  @live : Bool;
+  @patient : Bool;
+  @variant : Int;
+  @lane_name : String;
+
+  #~
+  @param provider scripted, anthropic, openai, gemini or ollama
+  ~#
+  New(bus : EventBus, provider : String, model : String, live_prompt : String) {
+    @bus := bus;
+    @provider := provider;
+    @model := model;
+    @live_prompt := live_prompt;
+    @live := <>provider->Equals("scripted");
+  }
+
+  #~
+  A patient session gives tools all the time they ask for. A screenshot freezes the window for a
+  while (see Pace) and a tool's own clock keeps running, which would otherwise time it out
+  ~#
+  method : public : SetPatient(patient : Bool) ~ Session {
+    @patient := patient;
+    return @self;
+  }
+
+  #~
+  Which scripted model this is, when two lanes each have one
+  ~#
+  method : public : SetVariant(variant : Int, caption : String) ~ Session {
+    @variant := variant;
+    @lane_name := caption;
+    return @self;
+  }
+
+  method : public : IsLive() ~ Bool {
+    return @live;
+  }
+
+  method : public : GetBackendName() ~ String {
+    if(@live) {
+      return "{$@provider} / {$@model}";
+    };
+    if(@lane_name <> Nil) {
+      return @lane_name;
+    };
+
+    return "scripted model";
+  }
+
+  # a real model: the key comes from the environment or a key file, as in agent_demo.obs
+  method : Backend(story : Int, gate : Gate) ~ ChatBackend {
+    if(<>@live) {
+      return Stories->Model(story, @bus, gate, @variant);
+    };
+
+    if(@provider->Equals("anthropic")) {
+      return AnthropicBackend->New(@model, Nil);
+    };
+    if(@provider->Equals("openai")) {
+      return OpenAIBackend->New(@model, Nil);
+    };
+    if(@provider->Equals("gemini")) {
+      return GeminiBackend->New(@model, Nil);
+    };
+
+    return OllamaBackend->New(@model);
+  }
+
+  #~
+  Starts story number `story` (a live session ignores it and uses the prompt it was given)
+  ~#
+  method : public : Start(story : Int) ~ Nil {
+    gate := Gate->New();
+    @cancel := AgentCancel->New();
+
+    agent := Agent->New(Backend(story, gate), Stories->Tools());
+    agent->SetSystem("You are a helpful assistant. Use the tools when they help, and answer briefly.");
+    agent->SetMaxSteps(8);
+    if(@patient) {
+      agent->SetToolTimeout(600000);
+    }
+    else {
+      agent->SetToolTimeout(15000);
+    };
+    agent->SetCancel(@cancel);
+    agent->SetObserver(UiObserver->New(@bus, <>@live));
+    agent->SetApprover(UiApprover->New(@bus, @cancel, gate));
+
+    prompt := Stories->Prompt(story);
+    if(@live) {
+      prompt := @live_prompt;
+    };
+
+    @runner := AgentRunner->New(agent, prompt, @bus);
+    @runner->Execute(Nil);
+  }
+
+  method : public : GetPrompt(story : Int) ~ String {
+    if(@live) {
+      return @live_prompt;
+    };
+
+    return Stories->Prompt(story);
+  }
+
+  method : public : Cancel() ~ Nil {
+    if(@cancel <> Nil) {
+      @cancel->Cancel("stopped from the window");
+    };
+    @bus->Decide(false);
+  }
+
+  method : public : Join() ~ Nil {
+    if(@runner <> Nil) {
+      @runner->Join();
+    };
+  }
+}

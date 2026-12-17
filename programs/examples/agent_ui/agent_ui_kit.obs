@@ -1,0 +1,549 @@
+#~
+Agent Studio, the drawing kit.
+
+A small 2D toolkit on top of Game.OpenGL's Overlay (which only has rectangles, lines and a
+64-string text cache): anti-aliased rounded rectangles, discs, soft shadows and glows, gradients,
+and a text renderer with word wrapping, three font sizes and a big cache.
+
+Everything is drawn white and tinted, so a colour or a fade costs nothing: the glyph and corner
+textures are made once.
+~#
+use System.Concurrency;
+use Game.SDL2;
+use Game.OpenGL;
+use Collection;
+
+# The palette, as 0xRRGGBB
+consts Pal {
+  BG_TOP := 0x10162A,
+  BG_BOTTOM := 0x080A14,
+  PANEL := 0x141B31,
+  CARD := 0x1A2340,
+  CARD_HI := 0x222D52,
+  EDGE := 0x2B3760,
+  INK := 0xE8EDFA,
+  INK_SOFT := 0x9AA6C8,
+  INK_DIM := 0x5E6B94,
+  BLUE := 0x6C8CFF,
+  VIOLET := 0xB38CFF,
+  TEAL := 0x2FD3B0,
+  GREEN := 0x5BE08A,
+  RED := 0xFF6B7D,
+  AMBER := 0xFFB454,
+  GOLD := 0xFFD479
+}
+
+# Font slots
+consts Face {
+  BODY := 0,
+  SMALL := 1,
+  TITLE := 2,
+  CODE := 3
+}
+
+class Paint {
+  @overlay : Overlay;
+  @fonts : Font[];
+  @text_tex : Hash<String, Texture2D>;
+  @text_size : Hash<String, IntHolder>;
+  @measures : Hash<String, IntHolder>;
+  @corners : Hash<String, Texture2D>;
+  @scale : Float;
+  @ok : Bool;
+
+  New(window : GLWindow) {
+    @ok := false;
+    @overlay := Overlay->New(window);
+    @text_tex := Hash->New()<String, Texture2D>;
+    @text_size := Hash->New()<String, IntHolder>;
+    @measures := Hash->New()<String, IntHolder>;
+    @corners := Hash->New()<String, Texture2D>;
+    @scale := @overlay->GetScale();
+    @fonts := Font->New[4];
+
+    if(<>@overlay->IsOk()) {
+      return;
+    };
+
+    Font->Init();
+    path := FindFont();
+    if(path->IsEmpty()) {
+      "Could not find lib/sdl/fonts/lato.ttf"->ErrorLine();
+      return;
+    };
+
+    # sizes are in pixels of the drawable, so a high-DPI display gets the same layout, only sharper
+    @fonts[0] := Font->New(path, Px(16));
+    @fonts[1] := Font->New(path, Px(13));
+    @fonts[2] := Font->New(path, Px(24));
+    @fonts[2]->SetStyle(1);
+    @fonts[3] := Font->New(path, Px(14));
+    @ok := true;
+  }
+
+  # where the shipped font lives, from a deploy tree's bin, from an examples folder, from a checkout
+  function : FindFont() ~ String {
+    # the library directory the toolchain itself was pointed at, when it was
+    lib_path := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(lib_path <> Nil & <>lib_path->IsEmpty()) {
+      from_lib := "{$lib_path}/sdl/fonts/lato.ttf";
+      if(System.IO.Filesystem.File->Exists(from_lib)) {
+        return from_lib;
+      };
+    };
+
+    candidates := ["lib/sdl/fonts/lato.ttf", "../lib/sdl/fonts/lato.ttf", "../../lib/sdl/fonts/lato.ttf",
+      "../../../core/lib/sdl/lib/fonts/lato.ttf", "core/lib/sdl/lib/fonts/lato.ttf", "../lib/fonts/lato.ttf"];
+    each(i : candidates) {
+      if(System.IO.Filesystem.File->Exists(candidates[i])) {
+        return candidates[i];
+      };
+    };
+
+    return "";
+  }
+
+  method : Px(points : Int) ~ Int {
+    return (points->As(Float) * @scale)->As(Int);
+  }
+
+  method : public : IsOk() ~ Bool {
+    return @ok;
+  }
+
+  # drawable pixels to logical units
+  method : Logical(pixels : Int) ~ Int {
+    return (pixels->As(Float) / @scale + 0.5)->As(Int);
+  }
+
+  method : public : GetScale() ~ Float {
+    return @scale;
+  }
+
+  #~
+  Limits drawing to a rectangle until Unclip. Logical units, top-left origin
+  ~#
+  method : public : Clip(x : Int, y : Int, w : Int, h : Int, window_height : Int) ~ Nil {
+    GL->Enable(Capability->GL_SCISSOR_TEST);
+    GL->Scissor(S(x), S(window_height) - S(y + h), S(x + w) - S(x), S(y + h) - S(y));
+  }
+
+  method : public : Unclip() ~ Nil {
+    GL->Disable(Capability->GL_SCISSOR_TEST);
+  }
+
+  method : public : Begin() ~ Nil {
+    @overlay->Begin();
+  }
+
+  method : public : End() ~ Nil {
+    @overlay->End();
+  }
+
+  #~
+  Solid rectangle
+  @param a opacity, 0.0 to 1.0
+  ~#
+  method : public : Fill(x : Int, y : Int, w : Int, h : Int, rgb : Int, a : Float) ~ Nil {
+    if(w <= 0 | h <= 0 | a <= 0.0) {
+      return;
+    };
+
+    Tint(rgb, a);
+    x0 := S(x);
+    y0 := S(y);
+    @overlay->Rect(x0, y0, S(x + w) - x0, S(y + h) - y0);
+  }
+
+  # logical units (points) to drawable pixels
+  method : public : S(v : Int) ~ Int {
+    return (v->As(Float) * @scale + 0.5)->As(Int);
+  }
+
+  method : Tint(rgb : Int, a : Float) ~ Nil {
+    r := ((rgb / 65536) and 255)->As(Float) / 255.0;
+    g := ((rgb / 256) and 255)->As(Float) / 255.0;
+    b := (rgb and 255)->As(Float) / 255.0;
+    @overlay->SetTint(r, g, b, a);
+  }
+
+  #~
+  Top-to-bottom gradient, in bands
+  ~#
+  method : public : Gradient(x : Int, y : Int, w : Int, h : Int, top : Int, bottom : Int, a : Float) ~ Nil {
+    bands := h / 6 + 1;
+    for(i := 0; i < bands; i += 1;) {
+      t := i->As(Float) / bands->As(Float);
+      color := Mix(top, bottom, t);
+      band_y := y + i * 6;
+      band_h := Int->Min(6, y + h - band_y);
+      Fill(x, band_y, w, band_h, color, a);
+    };
+  }
+
+  #~
+  Blend of two colours
+  @param t 0.0 is a, 1.0 is b
+  ~#
+  function : Mix(a : Int, b : Int, t : Float) ~ Int {
+    ar := (a / 65536) and 255;
+    ag := (a / 256) and 255;
+    ab := a and 255;
+    br := (b / 65536) and 255;
+    bg := (b / 256) and 255;
+    bb := b and 255;
+    r := ar + ((br - ar)->As(Float) * t)->As(Int);
+    g := ag + ((bg - ag)->As(Float) * t)->As(Int);
+    c := ab + ((bb - ab)->As(Float) * t)->As(Int);
+    return r * 65536 + g * 256 + c;
+  }
+
+  # one r-by-r quarter disc with an anti-aliased rim, made once per radius and corner
+  method : Corner(radius : Int, which : Int) ~ Texture2D {
+    key := "{$radius}:{$which}";
+    found := @corners->Find(key);
+    if(found <> Nil) {
+      return found;
+    };
+
+    size := Int->Max(1, radius);
+    surface := Texture2D->NewSurface(size, size);
+    if(surface = Nil) {
+      return Nil;
+    };
+
+    # the corner's centre sits at the inner corner: which 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right
+    for(py := 0; py < size; py += 1;) {
+      FillCornerRow(surface, size, py, which);
+    };
+
+    texture := Texture2D->New(surface, TextureFilter->GL_NEAREST, TextureWrap->GL_CLAMP_TO_EDGE, false);
+    surface->Free();
+    @corners->Insert(key, texture);
+    return texture;
+  }
+
+  method : FillCornerRow(surface : Surface, size : Int, py : Int, which : Int) ~ Nil {
+    dy := size->As(Float) - py->As(Float) - 0.5;
+    for(px := 0; px < size; px += 1;) {
+      dx := size->As(Float) - px->As(Float) - 0.5;
+      dist := (dx * dx + dy * dy)->Sqrt();
+      cover := size->As(Float) - dist + 0.5;
+      if(cover > 1.0) {
+        cover := 1.0;
+      };
+      if(cover < 0.0) {
+        cover := 0.0;
+      };
+
+      alpha := (cover * 255.0)->As(Int);
+      argb := alpha * 16777216 + 16777215;
+      # mirror into the right quadrant of its own texture
+      tx := px;
+      ty := py;
+      if(which = 1 | which = 3) {
+        tx := size - 1 - px;
+      };
+      if(which = 2 | which = 3) {
+        ty := size - 1 - py;
+      };
+      surface->FillRect(Rect->New(tx, ty, 1, 1), argb);
+    };
+  }
+
+  #~
+  Rounded rectangle
+  ~#
+  method : public : Round(x : Int, y : Int, w : Int, h : Int, radius : Int, rgb : Int, a : Float) ~ Nil {
+    if(w <= 0 | h <= 0 | a <= 0.0) {
+      return;
+    };
+
+    px := S(x);
+    py := S(y);
+    pw := S(x + w) - px;
+    ph := S(y + h) - py;
+    r := Int->Min(S(radius), Int->Min(pw, ph) / 2);
+    if(r < 1) {
+      Fill(x, y, w, h, rgb, a);
+      return;
+    };
+
+    Tint(rgb, a);
+    @overlay->Rect(px + r, py, pw - 2 * r, ph);
+    @overlay->Rect(px, py + r, r, ph - 2 * r);
+    @overlay->Rect(px + pw - r, py + r, r, ph - 2 * r);
+    # quarter discs: which 0 is the top-left
+    @overlay->Image(Corner(r, 0), px, py, r, r);
+    @overlay->Image(Corner(r, 1), px + pw - r, py, r, r);
+    @overlay->Image(Corner(r, 2), px, py + ph - r, r, r);
+    @overlay->Image(Corner(r, 3), px + pw - r, py + ph - r, r, r);
+  }
+
+  #~
+  A filled circle
+  ~#
+  method : public : Disc(cx : Int, cy : Int, radius : Int, rgb : Int, a : Float) ~ Nil {
+    Round(cx - radius, cy - radius, 2 * radius, 2 * radius, radius, rgb, a);
+  }
+
+  #~
+  A card: a border colour round the fill colour
+  ~#
+  method : public : Card(x : Int, y : Int, w : Int, h : Int, radius : Int, fill : Int, border : Int, a : Float) ~ Nil {
+    Round(x, y, w, h, radius, border, a);
+    Round(x + 1, y + 1, w - 2, h - 2, radius - 1, fill, a);
+  }
+
+  #~
+  A soft drop shadow under a rounded rectangle
+  ~#
+  method : public : Shadow(x : Int, y : Int, w : Int, h : Int, radius : Int, a : Float) ~ Nil {
+    for(i := 0; i < 5; i += 1;) {
+      grow := 2 + i * 3;
+      fade := a * (5 - i)->As(Float) / 5.0 * 0.22;
+      Round(x - grow, y - grow + 6, w + 2 * grow, h + 2 * grow, radius + 2 + i * 3, 0x000000, fade);
+    };
+  }
+
+  #~
+  A coloured halo round a rounded rectangle, for something that is alive
+  ~#
+  method : public : Glow(x : Int, y : Int, w : Int, h : Int, radius : Int, rgb : Int, a : Float) ~ Nil {
+    for(i := 0; i < 6; i += 1;) {
+      grow := 1 + i * 2;
+      fade := a * (6 - i)->As(Float) / 6.0 * 0.16;
+      Round(x - grow, y - grow, w + 2 * grow, h + 2 * grow, radius + 1 + i * 2, rgb, fade);
+    };
+  }
+
+  #~
+  A ring of dots that chase each other: something is working
+  @param now the clock, in seconds
+  ~#
+  method : public : Spinner(cx : Int, cy : Int, radius : Int, rgb : Int, a : Float, now : Float) ~ Nil {
+    for(i := 0; i < 10; i += 1;) {
+      angle := (i->As(Float) / 10.0) * 6.2831853;
+      x := cx + (angle->Sin() * radius->As(Float))->As(Int);
+      y := cy - (angle->Cos() * radius->As(Float))->As(Int);
+      phase := now * 1.4 - i->As(Float) / 10.0;
+      phase := phase - phase->Floor();
+      fade := 1.0 - phase;
+      Disc(x, y, 2, rgb, a * (0.15 + 0.85 * fade * fade));
+    };
+  }
+
+  #~
+  Text, top-left at x,y
+  @return its width in pixels
+  ~#
+  method : public : Text(face : Int, text : String, x : Int, y : Int, rgb : Int, a : Float) ~ Int {
+    if(<>@ok | text = Nil | text->IsEmpty() | a <= 0.0) {
+      return 0;
+    };
+
+    key := "{$face}|{$text}";
+    texture := @text_tex->Find(key);
+    if(texture = Nil) {
+      if(@text_tex->Size() > 1800) {
+        ClearText();
+      };
+      surface := @fonts[face]->RenderUTF8Blended(text, Color->New(255, 255, 255, 255));
+      if(surface = Nil | surface->IsNull()) {
+        return 0;
+      };
+      texture := Texture2D->New(surface, TextureFilter->GL_NEAREST, TextureWrap->GL_CLAMP_TO_EDGE, false);
+      @text_size->Insert(key, IntHolder->New(surface->GetW(), surface->GetH()));
+      surface->Free();
+      @text_tex->Insert(key, texture);
+    };
+
+    size := @text_size->Find(key);
+    if(size = Nil) {
+      return 0;
+    };
+
+    Tint(rgb, a);
+    @overlay->Image(texture, S(x), S(y), size->GetWidth(), size->GetHeight());
+    return Logical(size->GetWidth());
+  }
+
+  method : ClearText() ~ Nil {
+    keys := @text_tex->GetKeys()<String>;
+    each(i : keys) {
+      texture := @text_tex->Find(keys->Get(i));
+      if(texture <> Nil) {
+        texture->Free();
+      };
+    };
+    @text_tex->Empty();
+    @text_size->Empty();
+  }
+
+  #~
+  Text right-aligned to an edge
+  ~#
+  method : public : TextRight(face : Int, text : String, right : Int, y : Int, rgb : Int, a : Float) ~ Int {
+    width := Width(face, text);
+    Text(face, text, right - width, y, rgb, a);
+    return width;
+  }
+
+  method : public : TextCentered(face : Int, text : String, cx : Int, y : Int, rgb : Int, a : Float) ~ Int {
+    width := Width(face, text);
+    Text(face, text, cx - width / 2, y, rgb, a);
+    return width;
+  }
+
+  #~
+  How wide a string is, in pixels, without drawing it
+  ~#
+  method : public : Width(face : Int, text : String) ~ Int {
+    if(<>@ok | text = Nil | text->IsEmpty()) {
+      return 0;
+    };
+
+    key := "{$face}|{$text}";
+    found := @measures->Find(key);
+    if(found = Nil) {
+      if(@measures->Size() > 6000) {
+        @measures->Empty();
+      };
+      w := IntRef->New();
+      h := IntRef->New();
+      @fonts[face]->SizeUTF8(text, w, h);
+      found := IntHolder->New(w->Get(), h->Get());
+      @measures->Insert(key, found);
+    };
+
+    return Logical(found->GetWidth());
+  }
+
+  method : public : LineHeight(face : Int) ~ Int {
+    if(<>@ok) {
+      return 16;
+    };
+
+    return Logical(@fonts[face]->GetHeight()) + 3;
+  }
+
+  #~
+  Breaks text into lines no wider than max_width, at spaces, and at newlines
+  ~#
+  method : public : Wrap(face : Int, text : String, max_width : Int) ~ Vector<String> {
+    lines := Vector->New()<String>;
+    if(text = Nil) {
+      return lines;
+    };
+
+    paragraphs := text->Split("\n");
+    each(p : paragraphs) {
+      WrapParagraph(face, paragraphs[p], max_width, lines);
+    };
+
+    return lines;
+  }
+
+  method : WrapParagraph(face : Int, paragraph : String, max_width : Int, lines : Vector<String>) ~ Nil {
+    if(paragraph->IsEmpty()) {
+      lines->AddBack("");
+      return;
+    };
+
+    words := paragraph->Split(" ");
+    current := "";
+    each(i : words) {
+      word := words[i];
+      candidate := word;
+      if(<>current->IsEmpty()) {
+        candidate := "{$current} {$word}";
+      };
+
+      if(Width(face, candidate) <= max_width | current->IsEmpty()) {
+        current := candidate;
+      }
+      else {
+        lines->AddBack(current);
+        current := word;
+      };
+    };
+
+    lines->AddBack(current);
+  }
+
+  #~
+  A string cut short with an ellipsis so it fits
+  ~#
+  method : public : Fit(face : Int, text : String, max_width : Int) ~ String {
+    if(text = Nil | Width(face, text) <= max_width) {
+      return text;
+    };
+
+    cut := text->Size();
+    result := text;
+    while(cut > 1 & Width(face, result) > max_width) {
+      cut -= 1;
+      head := text->SubString(cut);
+      result := "{$head}...";
+    };
+
+    return result;
+  }
+
+  method : public : Free() ~ Nil {
+    ClearText();
+    keys := @corners->GetKeys()<String>;
+    each(i : keys) {
+      texture := @corners->Find(keys->Get(i));
+      if(texture <> Nil) {
+        texture->Free();
+      };
+    };
+    @corners->Empty();
+
+    if(@fonts <> Nil) {
+      each(i : @fonts) {
+        if(@fonts[i] <> Nil) {
+          @fonts[i]->Free();
+        };
+      };
+    };
+
+    @overlay->Free();
+  }
+}
+
+#~
+Easing and small animation helpers
+~#
+class Ease {
+  # 0..1 in, 0..1 out, fast then slow
+  function : Out(t : Float) ~ Float {
+    if(t <= 0.0) {
+      return 0.0;
+    };
+    if(t >= 1.0) {
+      return 1.0;
+    };
+
+    inv := 1.0 - t;
+    return 1.0 - inv * inv * inv;
+  }
+
+  function : Clamp(v : Float) ~ Float {
+    if(v < 0.0) {
+      return 0.0;
+    };
+    if(v > 1.0) {
+      return 1.0;
+    };
+
+    return v;
+  }
+
+  # chase a target: framerate independent smoothing; rate is how many halvings of the gap per second
+  function : Chase(current : Float, target : Float, rate : Float, dt : Float) ~ Float {
+    step := 1.0 - Float->Pow(0.5, rate * dt);
+    return current + (target - current) * step;
+  }
+}

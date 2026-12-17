@@ -1,0 +1,868 @@
+#~
+Objeck Agent Studio: watch an agent work.
+
+An OpenGL window that shows the whole life of an agent run as it happens: the prompt, each model
+call, each tool call as it starts, runs and finishes, the question it asks you before doing something
+dangerous, and the final answer typed out at the end. API.Agent runs the loop on a background
+thread; the window only ever reads what it posts, so it never stops drawing -- drag it, scroll it,
+quit it in the middle of a tool call.
+
+It needs no key and no network. By default a scripted model plays one of three stories, but the TOOLS
+are the real thing: the loop validates their arguments, times them, asks before running the dangerous
+one, and turns a failure into an error result the model reads.
+
+  Build and run (from the repository root; needs a built deploy tree, see core/release):
+    programs\examples\agent_ui\play.cmd          (Windows)
+    programs/examples/agent_ui/play.sh           (Linux, macOS)
+
+  Or by hand:
+    obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,net,json,cipher,misc,collect -dest agent_ui.obe
+    obr agent_ui.obe
+
+  Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
+          A / D  approve / decline       R  reset       wheel, arrows, Home, End  scroll     Esc  quit
+
+Two lanes, one question
+    obr agent_ui.obe --dual                  two scripted models side by side, no key
+    obr agent_ui.obe compare                 OpenAI and Gemini, live, on the same question
+    obr agent_ui.obe compare "your question" --openai gpt-5.4-mini --gemini gemini-2.5-flash
+
+  The keys come from the environment (OPENAI_API_KEY, GOOGLE_API_KEY) or a key file in the working
+  directory (openai_api_key.dat, gemini_api_key.dat), as in agent_demo.obs. A lane whose key is missing
+  ends with the library's own "no API key" message; the other lane still runs.
+
+One real model instead of the script: name the provider, the model and the question. Ollama needs no key.
+
+    obr agent_ui.obe ollama llama3.2 "What is 17 * 23, and what is the weather in Paris?"
+    obr agent_ui.obe anthropic claude-sonnet-5-5 "..."      (also openai, gemini)
+
+For tests and screenshots: --story N picks a story, --auto approves questions by itself, and
+--shots DIR runs in a hidden window, saves PNGs of it to DIR, then exits.
+~#
+use System.Concurrency;
+use Game.SDL2;
+use Game.OpenGL;
+use API.Agent;
+use Collection;
+
+class AgentStudio {
+  @window : GLWindow;
+  @paint : Paint;
+  @frame : Frame;
+  @panes : Vector<Pane>;
+  @dual : Bool;
+  @scripted : Bool;
+
+  @w : Int;
+  @h : Int;
+  @now : Float;
+  @story : Int;
+
+  # pointer feedback
+  @hover : Float[];
+  @run_hover : Float;
+
+  # options
+  @auto : Bool;
+  @shots_dir : String;
+  @shots_taken : Int;
+  @shots_seen : Hash<String, IntHolder>;
+  @frames : Int;
+  @shot_key : String;
+  @shot_since : Float;
+
+  New(args : String[]) {
+    @frame := Frame->New();
+    @panes := Vector->New()<Pane>;
+    @hover := Float->New[4];
+    @shots_seen := Hash->New()<String, IntHolder>;
+    @shots_dir := "";
+    @shot_key := "";
+    @scripted := true;
+
+    provider := "scripted";
+    model := "";
+    prompt := "";
+    openai_model := "gpt-5.4-mini";
+    gemini_model := "gemini-2.5-flash";
+    compare := false;
+    positional := 0;
+    i := 0;
+    while(i < args->Size()) {
+      arg := args[i];
+      if(arg->Equals("--auto")) {
+        @auto := true;
+      }
+      else if(arg->Equals("--dual")) {
+        @dual := true;
+      }
+      else if(arg->Equals("--story") & i + 1 < args->Size()) {
+        i += 1;
+        @story := args[i]->ToInt();
+        if(@story < 0 | @story > 2) {
+          @story := 0;
+        };
+      }
+      else if(arg->Equals("--shots") & i + 1 < args->Size()) {
+        i += 1;
+        @shots_dir := args[i];
+        @auto := true;
+      }
+      else if(arg->Equals("--openai") & i + 1 < args->Size()) {
+        i += 1;
+        openai_model := args[i];
+      }
+      else if(arg->Equals("--gemini") & i + 1 < args->Size()) {
+        i += 1;
+        gemini_model := args[i];
+      }
+      else if(arg->Equals("compare") & positional = 0) {
+        compare := true;
+        positional := 1;
+        # the question, if there is one, is the next plain word
+        if(i + 1 < args->Size() & <>args[i + 1]->StartsWith("--")) {
+          i += 1;
+          prompt := args[i];
+        };
+      }
+      else {
+        if(positional = 0) {
+          provider := arg;
+        }
+        else if(positional = 1) {
+          model := arg;
+        }
+        else if(positional = 2) {
+          prompt := arg;
+        };
+        positional += 1;
+      };
+      i += 1;
+    };
+
+    patient := <>@shots_dir->IsEmpty();
+    if(compare) {
+      @dual := true;
+      @scripted := false;
+      if(prompt->IsEmpty()) {
+        prompt := Stories->Prompt(0);
+      };
+      AddLane("OpenAI", Pal->GREEN, "openai", openai_model, prompt, 0, patient);
+      AddLane("Gemini", Pal->BLUE, "gemini", gemini_model, prompt, 0, patient);
+    }
+    else if(@dual) {
+      AddLane("Model A", Pal->VIOLET, "scripted", "", "", 0, patient);
+      AddLane("Model B", Pal->TEAL, "scripted", "", "", 1, patient);
+    }
+    else if(positional >= 3) {
+      @scripted := false;
+      AddLane("The agent", Pal->BLUE, provider, model, prompt, 0, patient);
+    }
+    else {
+      AddLane("The agent", Pal->BLUE, "scripted", "", "", 0, patient);
+    };
+  }
+
+  method : AddLane(name : String, accent : Int, provider : String, model : String, prompt : String, variant : Int, patient : Bool) ~ Nil {
+    bus := EventBus->New();
+    session := Session->New(bus, provider, model, prompt);
+    session->SetPatient(patient);
+    if(provider->Equals("scripted") & @dual) {
+      detail := "scripted model: explains each step";
+      if(variant = 1) {
+        detail := "scripted model: straight to the tools";
+      };
+      session->SetVariant(variant, detail);
+    };
+
+    pane := Pane->New(Nil, @frame, bus, session, name, accent);
+    pane->SetAuto(@auto);
+    @panes->AddBack(pane);
+  }
+
+  method : Lead() ~ Pane {
+    return @panes->Get(0);
+  }
+
+  method : public : Run() ~ Nil {
+    visible := @shots_dir->IsEmpty();
+    @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+
+    leaving {
+      Close();
+    };
+
+    @paint := Paint->New(@window);
+    if(<>@paint->IsOk()) {
+      "Could not start the renderer (is lib/sdl/fonts/lato.ttf reachable?)"->ErrorLine();
+      return;
+    };
+
+    each(i : @panes) {
+      @panes->Get(i)->SetPaint(@paint);
+    };
+
+    @frame->SetCapturing(<>@shots_dir->IsEmpty());
+    GL->ClearColor(0.04, 0.05, 0.09, 1.0);
+    if(visible) {
+      "Objeck Agent Studio: press Enter to run, 1-3 to choose a story, Esc to quit."->PrintLine();
+    };
+
+    if(@auto) {
+      StartRun();
+    };
+
+    done := false;
+    while(<>done & <>@window->PollEvents()) {
+      @window->BeginFrame();
+      dt := @window->GetDelta();
+      @now += dt;
+      @w := (@window->GetWidth()->As(Float) / @paint->GetScale())->As(Int);
+      @h := (@window->GetHeight()->As(Float) / @paint->GetScale())->As(Int);
+      @frame->Set(@now, dt, @w, @h, @window->GetMouseX(), @window->GetMouseY());
+
+      Layout();
+      Input();
+      each(i : @panes) {
+        @panes->Get(i)->Pump();
+        @panes->Get(i)->Advance();
+      };
+      Hover(dt);
+
+      @paint->Begin();
+      DrawAll();
+      @paint->End();
+
+      done := Shoot();
+      @window->EndFrame();
+      @frames += 1;
+    };
+
+    if(<>@shots_dir->IsEmpty() & @frames > 0) {
+      ms := (@now * 1000.0 / @frames->As(Float))->As(Int);
+      frames := @frames;
+      "{$frames} frames, about {$ms} ms each"->PrintLine();
+    };
+
+    each(i : @panes) {
+      @panes->Get(i)->Finish();
+    };
+  }
+
+  method : Close() ~ Nil {
+    if(@paint <> Nil) {
+      @paint->Free();
+    };
+    if(@window <> Nil) {
+      @window->Free();
+    };
+  }
+
+  # ------------------------------------------------------------------ layout
+
+  # where each lane's feed goes, from the window's size
+  method : Layout() ~ Nil {
+    if(@dual) {
+      lane_w := LaneWidth();
+      each(i : @panes) {
+        @panes->Get(i)->SetArea(20 + i * (lane_w + 16), 156, lane_w, @h - 156 - 44);
+      };
+    }
+    else {
+      Lead()->SetArea(336, 92, @w - 336 - 20, @h - 92 - 44);
+    };
+  }
+
+  method : LaneWidth() ~ Int {
+    return (@w - 56) / 2;
+  }
+
+  method : CardTop(i : Int) ~ Int {
+    return 118 + i * 102;
+  }
+
+  method : RunX() ~ Int {
+    if(@dual) {
+      return @w - 20 - 150;
+    };
+
+    return 20;
+  }
+
+  method : RunY() ~ Int {
+    if(@dual) {
+      return 22;
+    };
+
+    return 428;
+  }
+
+  method : RunW() ~ Int {
+    if(@dual) {
+      return 150;
+    };
+
+    return 296;
+  }
+
+  method : RunH() ~ Int {
+    if(@dual) {
+      return 40;
+    };
+
+    return 44;
+  }
+
+  # the story chips of the two-lane header
+  method : ChipX(i : Int) ~ Int {
+    return @w - 20 - 150 - 16 - (3 - i) * 176;
+  }
+
+  # ------------------------------------------------------------------ input
+
+  method : Inside(x : Int, y : Int, w : Int, h : Int) ~ Bool {
+    mx := @frame->GetMouseX();
+    my := @frame->GetMouseY();
+    return mx >= x & mx < x + w & my >= y & my < y + h;
+  }
+
+  method : Anyone() ~ Bool {
+    each(i : @panes) {
+      if(@panes->Get(i)->IsRunning()) {
+        return true;
+      };
+    };
+
+    return false;
+  }
+
+  # the lane that is waiting for an answer, the one that asked first
+  method : Asker() ~ Pane {
+    found : Pane;
+    each(i : @panes) {
+      pane := @panes->Get(i);
+      if(pane->IsAsking()) {
+        if(found = Nil | pane->GetAskedAt() < found->GetAskedAt()) {
+          found := pane;
+        };
+      };
+    };
+
+    return found;
+  }
+
+  # the lane under the pointer, for scrolling
+  method : Under() ~ Pane {
+    if(@dual & @frame->GetMouseX() > 20 + LaneWidth() + 8) {
+      return @panes->Get(1);
+    };
+
+    return @panes->Get(0);
+  }
+
+  method : Input() ~ Nil {
+    asker := Asker();
+    if(asker <> Nil) {
+      if(@window->WasPressed(Scancode->SDL_SCANCODE_A) | @window->WasPressed(Scancode->SDL_SCANCODE_RETURN)) {
+        asker->Answer(true);
+      }
+      else if(@window->WasPressed(Scancode->SDL_SCANCODE_D)) {
+        asker->Answer(false);
+      };
+
+      if(@window->MousePressed(1)) {
+        hit := asker->ModalHit();
+        if(hit = 1) {
+          asker->Answer(true);
+        }
+        else if(hit = 2) {
+          asker->Answer(false);
+        };
+      };
+      return;
+    };
+
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE)) {
+      ToggleRun();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
+      Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_1)) {
+      Choose(0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_2)) {
+      Choose(1);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_3)) {
+      Choose(2);
+    };
+
+    if(@window->MousePressed(1)) {
+      if(Inside(RunX(), RunY(), RunW(), RunH())) {
+        ToggleRun();
+      };
+      if(@scripted) {
+        for(i := 0; i < 3; i += 1;) {
+          if(Over(i)) {
+            Choose(i);
+          };
+        };
+      };
+    };
+
+    # scrolling: the wheel, the arrows, and Home / End, in the lane under the pointer
+    pane := Under();
+    wheel := @window->GetWheelY();
+    if(wheel <> 0) {
+      pane->ScrollBy(wheel->As(Float) * -70.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_UP)) {
+      pane->ScrollBy(-60.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_DOWN)) {
+      pane->ScrollBy(60.0);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_PAGEUP)) {
+      pane->ScrollPage(-1);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_PAGEDOWN)) {
+      pane->ScrollPage(1);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_HOME)) {
+      pane->ScrollHome();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_END)) {
+      pane->ScrollEnd();
+    };
+  }
+
+  # is the pointer on story i's card (or chip, in the two-lane header)
+  method : Over(i : Int) ~ Bool {
+    if(@dual) {
+      return Inside(ChipX(i), 28, 168, 30);
+    };
+
+    return Inside(20, CardTop(i), 296, 92);
+  }
+
+  method : Choose(index : Int) ~ Nil {
+    if(Anyone() | <>@scripted) {
+      return;
+    };
+
+    @story := index;
+    each(i : @panes) {
+      @panes->Get(i)->Clear();
+    };
+  }
+
+  method : ToggleRun() ~ Nil {
+    if(Anyone()) {
+      each(i : @panes) {
+        @panes->Get(i)->Stop();
+      };
+    }
+    else {
+      StartRun();
+    };
+  }
+
+  method : Reset() ~ Nil {
+    if(Anyone()) {
+      return;
+    };
+
+    each(i : @panes) {
+      @panes->Get(i)->Clear();
+    };
+  }
+
+  method : StartRun() ~ Nil {
+    each(i : @panes) {
+      @panes->Get(i)->Start(@story);
+    };
+  }
+
+  method : Hover(dt : Float) ~ Nil {
+    modal := Asker() <> Nil;
+    for(i := 0; i < 3; i += 1;) {
+      want := 0.0;
+      if(<>modal & @scripted & Over(i)) {
+        want := 1.0;
+      };
+      @hover[i] := Ease->Chase(@hover[i], want, 16.0, dt);
+    };
+
+    want := 0.0;
+    if(<>modal & Inside(RunX(), RunY(), RunW(), RunH())) {
+      want := 1.0;
+    };
+    @run_hover := Ease->Chase(@run_hover, want, 16.0, dt);
+  }
+
+  # ------------------------------------------------------------------ drawing
+
+  method : DrawAll() ~ Nil {
+    @paint->Gradient(0, 0, @w, @h, Pal->BG_TOP, Pal->BG_BOTTOM, 1.0);
+    DrawHeader();
+    if(@dual) {
+      DrawLanes();
+    }
+    else {
+      DrawSidebar();
+      Lead()->DrawFeed();
+    };
+    DrawFooter();
+
+    asker := Asker();
+    if(asker <> Nil) {
+      asker->DrawModal();
+    };
+  }
+
+  method : DrawLanes() ~ Nil {
+    lane_w := LaneWidth();
+    each(i : @panes) {
+      pane := @panes->Get(i);
+      pane->DrawStrip(20 + i * (lane_w + 16), 94, lane_w, 52);
+      pane->DrawFeed();
+    };
+  }
+
+  # the pane the header speaks for: whoever is asking, else whoever is busy, else the first
+  method : Speaker() ~ Pane {
+    asker := Asker();
+    if(asker <> Nil) {
+      return asker;
+    };
+
+    each(i : @panes) {
+      if(@panes->Get(i)->IsBusy()) {
+        return @panes->Get(i);
+      };
+    };
+
+    each(i : @panes) {
+      if(@panes->Get(i)->HasEnded()) {
+        return @panes->Get(i);
+      };
+    };
+
+    return Lead();
+  }
+
+  method : DrawHeader() ~ Nil {
+    speaker := Speaker();
+    color := speaker->PhaseColor();
+    busy := speaker->IsBusy();
+    speed := 2.0;
+    if(busy) {
+      speed := 6.0;
+    };
+    pulse := speaker->Pulse(speed);
+
+    # the orb: a small light that says what the agent is doing
+    @paint->Disc(52, 42, 30, color, 0.05 + 0.06 * pulse);
+    @paint->Disc(52, 42, 22, color, 0.10 + 0.10 * pulse);
+    @paint->Disc(52, 42, 15, Pal->BG_BOTTOM, 1.0);
+    @paint->Disc(52, 42, 11, color, 0.55 + 0.35 * pulse);
+    @paint->Disc(50, 39, 4, 0xFFFFFF, 0.25);
+
+    @paint->Text(Face->TITLE, "Objeck Agent Studio", 92, 20, Pal->INK, 1.0);
+    if(@dual) {
+      @paint->Text(Face->SMALL, "two agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
+      DrawRunButton();
+      if(@scripted) {
+        for(i := 0; i < 3; i += 1;) {
+          DrawChip(i);
+        };
+      };
+      return;
+    };
+
+    backend := Lead()->GetSession()->GetBackendName();
+    @paint->Text(Face->SMALL, "{$backend}   -   API.Agent loop on a background thread", 94, 54, Pal->INK_SOFT, 1.0);
+
+    # status pill, right
+    caption := speaker->PhaseLabel();
+    caption := @paint->Fit(Face->BODY, caption, 260);
+    tw := @paint->Width(Face->BODY, caption);
+    pw := tw + 56;
+    px := @w - 20 - pw;
+    @paint->Round(px, 24, pw, 36, 18, color, 0.14 + 0.06 * pulse);
+    @paint->Card(px, 24, pw, 36, 18, Pal->PANEL, color, 0.9);
+    if(busy) {
+      @paint->Spinner(px + 24, 42, 8, color, 1.0, @now);
+    }
+    else {
+      @paint->Disc(px + 24, 42, 5, color, 1.0);
+    };
+    @paint->Text(Face->BODY, caption, px + 42, 32, Pal->INK, 1.0);
+  }
+
+  # a story as a pill, in the two-lane header
+  method : DrawChip(i : Int) ~ Nil {
+    x := ChipX(i);
+    y := 28;
+    selected := i = @story;
+    hover := @hover[i];
+    number := i + 1;
+    title := Stories->Title(i);
+    caption := @paint->Fit(Face->SMALL, "{$number}  {$title}", 150);
+    if(selected) {
+      @paint->Card(x, y, 168, 30, 15, Pal->CARD_HI, Pal->BLUE, 1.0);
+    }
+    else {
+      @paint->Card(x, y, 168, 30, 15, Pal->CARD, Paint->Mix(Pal->EDGE, Pal->BLUE, hover), 1.0);
+    };
+    ink := Pal->INK_SOFT;
+    if(selected) {
+      ink := Pal->INK;
+    };
+    @paint->TextCentered(Face->SMALL, caption, x + 84, y + 7, ink, 1.0);
+  }
+
+  method : DrawSidebar() ~ Nil {
+    @paint->Text(Face->SMALL, "STORIES", 22, 94, Pal->INK_DIM, 1.0);
+
+    if(@scripted) {
+      for(i := 0; i < 3; i += 1;) {
+        DrawStoryCard(i);
+      };
+    }
+    else {
+      DrawLiveCard();
+    };
+
+    DrawRunButton();
+    Lead()->DrawStats(20, 488, 296, 118);
+    Lead()->DrawTimeline(20, 622, 296, @h - 44 - 622);
+  }
+
+  method : DrawStoryCard(i : Int) ~ Nil {
+    x := 20;
+    y := CardTop(i);
+    w := 296;
+    h := 92;
+    selected := i = @story;
+    hover := @hover[i];
+    lift := (hover * 2.0)->As(Int);
+
+    @paint->Shadow(x, y - lift, w, h, 12, 0.6);
+    if(selected) {
+      @paint->Glow(x, y - lift, w, h, 12, Pal->BLUE, 0.9);
+      @paint->Card(x, y - lift, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
+    }
+    else {
+      @paint->Card(x, y - lift, w, h, 12, Pal->CARD, Paint->Mix(Pal->EDGE, Pal->BLUE, hover), 1.0);
+    };
+
+    # number badge
+    badge := Pal->EDGE;
+    if(selected) {
+      badge := Pal->BLUE;
+    };
+    @paint->Disc(x + 28, y - lift + 28, 13, badge, 1.0);
+    number := i + 1;
+    @paint->TextCentered(Face->BODY, "{$number}", x + 28, y - lift + 18, Pal->INK, 1.0);
+
+    @paint->Text(Face->BODY, Stories->Title(i), x + 54, y - lift + 12, Pal->INK, 1.0);
+    lines := @paint->Wrap(Face->SMALL, Stories->Blurb(i), w - 70);
+    each(l : lines) {
+      @paint->Text(Face->SMALL, lines->Get(l), x + 54, y - lift + 38 + l * 17, Pal->INK_SOFT, 1.0);
+    };
+  }
+
+  method : DrawLiveCard() ~ Nil {
+    x := 20;
+    y := CardTop(0);
+    w := 296;
+    session := Lead()->GetSession();
+    lines := @paint->Wrap(Face->SMALL, session->GetPrompt(0), w - 36);
+    h := Int->Min(296, 92 + Int->Min(lines->Size(), 12) * 17);
+    @paint->Shadow(x, y, w, h, 12, 0.6);
+    @paint->Glow(x, y, w, h, 12, Pal->BLUE, 0.7);
+    @paint->Card(x, y, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
+    @paint->Text(Face->BODY, "Live model", x + 18, y + 14, Pal->INK, 1.0);
+    @paint->Text(Face->SMALL, session->GetBackendName(), x + 18, y + 40, Pal->BLUE, 1.0);
+    each(l : lines) {
+      if(l < 12) {
+        @paint->Text(Face->SMALL, lines->Get(l), x + 18, y + 70 + l * 17, Pal->INK_SOFT, 1.0);
+      };
+    };
+  }
+
+  method : DrawRunButton() ~ Nil {
+    x := RunX();
+    y := RunY();
+    w := RunW();
+    h := RunH();
+    running := Anyone();
+    stopping := false;
+    ended := false;
+    each(i : @panes) {
+      if(@panes->Get(i)->IsStopping()) {
+        stopping := true;
+      };
+      if(@panes->Get(i)->HasEnded()) {
+        ended := true;
+      };
+    };
+
+    caption := "Run";
+    color := Pal->BLUE;
+    if(running) {
+      caption := "Stop";
+      color := Pal->RED;
+      if(stopping) {
+        caption := "Stopping...";
+      };
+    }
+    else if(ended) {
+      caption := "Run again";
+    };
+
+    hover := @run_hover;
+    @paint->Shadow(x, y, w, h, 12, 0.5);
+    @paint->Glow(x, y, w, h, 12, color, 0.35 + 0.65 * hover);
+    @paint->Round(x, y, w, h, 12, Paint->Mix(color, 0xFFFFFF, 0.10 * hover), 1.0);
+    @paint->Round(x, y, w, h / 2, 12, 0xFFFFFF, 0.08);
+    @paint->TextCentered(Face->BODY, caption, x + w / 2, y + (h - 22) / 2, 0xFFFFFF, 1.0);
+    if(<>@dual) {
+      @paint->TextRight(Face->SMALL, "Enter", x + w - 14, y + 14, 0xFFFFFF, 0.55);
+    };
+  }
+
+  method : DrawFooter() ~ Nil {
+    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    if(<>@scripted) {
+      hint := "Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    };
+    @paint->Text(Face->SMALL, hint, 22, @h - 30, Pal->INK_DIM, 1.0);
+
+    scrolled := false;
+    each(i : @panes) {
+      if(<>@panes->Get(i)->IsFollowing() & @panes->Get(i)->IsScrollable()) {
+        scrolled := true;
+      };
+    };
+    if(scrolled) {
+      @paint->TextRight(Face->SMALL, "scrolled   -   End jumps to the latest", @w - 22, @h - 30, Pal->AMBER, 0.9);
+    };
+  }
+
+  # ------------------------------------------------------------------ screenshots
+
+  #~
+  With --shots: save a PNG whenever the screen has settled somewhere new, and leave after the end.
+  @return true when the run is over and the program should leave
+  ~#
+  method : Shoot() ~ Bool {
+    if(@shots_dir->IsEmpty()) {
+      return false;
+    };
+
+    key := "";
+    ended := true;
+    finished_at := 0.0;
+    thinking := true;
+    quiet := true;
+    each(i : @panes) {
+      pane := @panes->Get(i);
+      phase := pane->GetPhase();
+      count := pane->GetFeedSize();
+      tools := pane->GetStats()->ShownTools();
+      key := "{$key}{$phase}_{$count}_{$tools}/";
+      if(<>pane->HasEnded()) {
+        ended := false;
+      };
+      if(pane->GetAfterDone() > finished_at) {
+        finished_at := pane->GetAfterDone();
+      };
+      if(phase <> Phase->THINKING | count <= 2) {
+        thinking := false;
+      };
+      if(pane->IsRunning()) {
+        quiet := false;
+      };
+    };
+
+    if(<>key->Equals(@shot_key)) {
+      @shot_key := key;
+      @shot_since := @now;
+    };
+    since := @now - @shot_since;
+    ready := since > 0.7;
+    if(ended) {
+      ready := @now - finished_at > 2.6;
+    };
+    if(Lead()->GetPhase() = Phase->IDLE) {
+      ready := @now > 0.5 & quiet;
+    };
+
+    wanted := <>thinking;
+    if(Lead()->GetPhase() = Phase->IDLE & @shots_taken > 0) {
+      wanted := false;
+    };
+
+    if(ready & wanted & @shots_seen->Find(key) = Nil & @shots_taken < 8) {
+      @shots_seen->Insert(key, IntHolder->New(1, 1));
+      @shots_taken += 1;
+      n := @shots_taken;
+      dir := @shots_dir;
+      story := @story;
+      prefix := "story";
+      if(@dual) {
+        prefix := "dual";
+      };
+      path := "{$dir}/{$prefix}{$story}_{$n}.png";
+      Pace->Hold(true);
+      Capture(path);
+      Pace->Hold(false);
+      "saved {$path}"->PrintLine();
+    };
+
+    # a hung run must not hold up a test
+    if(ended & @now - finished_at > 3.0) {
+      return true;
+    };
+
+    return @now > 120.0;
+  }
+
+  # reads the back buffer, before the swap, into a PNG
+  method : Capture(path : String) ~ Nil {
+    width := @window->GetWidth();
+    height := @window->GetHeight();
+    surface := Texture2D->NewSurface(width, height);
+    if(surface = Nil) {
+      return;
+    };
+
+    pixels := surface->GetPixels();
+    for(y := 0; y < height; y += 1;) {
+      Row(pixels, width, height, y);
+    };
+
+    result := Image->SavePNG(surface, path);
+    if(result <> 0) {
+      "could not write {$path}"->ErrorLine();
+    };
+    surface->Free();
+  }
+
+  method : Row(pixels : PixelData, width : Int, height : Int, y : Int) ~ Nil {
+    # GL counts rows from the bottom
+    gl_y := height - 1 - y;
+    base := y * width;
+    for(x := 0; x < width; x += 1;) {
+      value := GL->ReadPixel(x, gl_y);
+      pixels->Set(base + x, value or 0xFF000000);
+    };
+  }
+}

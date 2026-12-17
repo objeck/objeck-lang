@@ -1,0 +1,271 @@
+#~
+Agent Studio, the headless checks.
+
+The window needs a display; the agent side does not. These run the three stories through the same
+Session, observer and approver the window uses, read the events off the bus the way the window does, and
+check what the screen would have been told. Used by programs/regression/agent_ui_test.obs, which also
+compiles the window code with it: so a change that breaks the window's build fails here too.
+~#
+class AgentUiTests {
+  @failures : static : Int;
+  @began : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  # drains the bus until the run ends or the time runs out, answering approval questions as told
+  # (0 approves, 1 declines); returns every event in order
+  function : Play(bus : EventBus, answer : Int, limit_ms : Int) ~ Vector<UiEvent> {
+    seen := Vector->New()<UiEvent>;
+    waited := 0;
+    over := false;
+
+    # the whole file shares one budget, well inside the suite's 60 s per test, so a run that
+    # never ends fails with a message here instead of the suite killing the process without one
+    left := 45000 - (Clock->Now() - @began);
+    limit_ms := Int->Min(limit_ms, Int->Max(left, 1000));
+    while(<>over & waited < limit_ms) {
+      batch := bus->Drain();
+      each(i : batch) {
+        event := batch->Get(i);
+        seen->AddBack(event);
+        if(event->GetKind()->Equals("approval")) {
+          bus->Decide(answer = 0);
+        };
+        if(event->GetKind()->Equals("run_end")) {
+          over := true;
+        };
+      };
+
+      if(<>over) {
+        System.Concurrency.Thread->Sleep(10);
+        waited += 10;
+      };
+    };
+
+    if(<>over) {
+      count := seen->Size();
+      last := "nothing";
+      if(count > 0) {
+        last := seen->Get(count - 1)->GetKind();
+      };
+      "  [FAIL] a run did not end within {$limit_ms} ms ({$count} events, the last was {$last})"->PrintLine();
+
+      # its thread may be stuck for good, and joining it would hang: end here, with the reason printed
+      Runtime->Exit(1);
+    };
+
+    return seen;
+  }
+
+  function : Count(events : Vector<UiEvent>, kind : String) ~ Int {
+    total := 0;
+    each(i : events) {
+      if(events->Get(i)->GetKind()->Equals(kind)) {
+        total += 1;
+      };
+    };
+
+    return total;
+  }
+
+  function : Find(events : Vector<UiEvent>, kind : String, id : String) ~ UiEvent {
+    each(i : events) {
+      event := events->Get(i);
+      if(event->GetKind()->Equals(kind) & event->GetId()->Equals(id)) {
+        return event;
+      };
+    };
+
+    return Nil;
+  }
+
+  function : Last(events : Vector<UiEvent>) ~ UiEvent {
+    if(events->Size() = 0) {
+      return Nil;
+    };
+
+    return events->Get(events->Size() - 1);
+  }
+
+  function : Run(story : Int, answer : Int) ~ Vector<UiEvent> {
+    bus := EventBus->New();
+    session := Session->New(bus, "scripted", "", "");
+    session->Start(story);
+    events := Play(bus, answer, 60000);
+    session->Join();
+    return events;
+  }
+
+  function : TestParallelTools() ~ Nil {
+    "-- story 1: three tool calls in one model turn"->PrintLine();
+    events := Run(0, 0);
+    end := Last(events);
+    Check("the run ends, completed", end <> Nil & end->GetKind()->Equals("run_end") & end->GetStatus()->Equals("completed"));
+    Check("two model calls", end <> Nil & end->GetStep() = 2);
+    Check("three tool calls", end <> Nil & end->GetCount() = 3);
+    Check("the model is shown starting twice", Count(events, "model_start") = 2);
+    Check("three tool cards are queued", Count(events, "tool_queued") = 3);
+    Check("each tool is reported starting", Count(events, "tool_start") = 3);
+    Check("each tool is reported done", Count(events, "tool_done") = 3);
+
+    calc := Find(events, "tool_done", "call_1");
+    Check("the calculator really calculated", calc <> Nil & calc->GetText()->Equals("391") & calc->GetStatus()->Equals("ok"));
+    paris := Find(events, "tool_done", "call_2");
+    Check("the weather tool answered for Paris", paris <> Nil & paris->GetText()->StartsWith("18 C"));
+    Check("the answer is the last reply", end <> Nil & end->GetText()->Contains("391"));
+    Check("no approval was asked", Count(events, "approval") = 0);
+  }
+
+  function : TestFailureThenRecovery() ~ Nil {
+    "-- story 2: a tool fails and the model works round it"->PrintLine();
+    events := Run(1, 0);
+    end := Last(events);
+    Check("the run still completes", end <> Nil & end->GetStatus()->Equals("completed"));
+    Check("four model calls", end <> Nil & end->GetStep() = 4);
+
+    atlantis := Find(events, "tool_done", "call_1");
+    Check("the failing tool is reported as an error", atlantis <> Nil & atlantis->GetStatus()->Equals("error"));
+    Check("the error carries the tool's message", atlantis <> Nil & atlantis->GetText()->Contains("no weather station"));
+    oslo := Find(events, "tool_done", "call_2");
+    Check("a sibling call is not affected by the failure", oslo <> Nil & oslo->GetStatus()->Equals("ok"));
+    lisbon := Find(events, "tool_done", "call_5");
+    Check("the recovery call ran", lisbon <> Nil & lisbon->GetText()->StartsWith("21 C"));
+  }
+
+  function : TestApprove() ~ Nil {
+    "-- story 3, approved: the dangerous tool waits for an answer"->PrintLine();
+    events := Run(2, 0);
+    end := Last(events);
+    Check("one approval was asked", Count(events, "approval") = 1);
+    Check("it names the dangerous tool", Find(events, "approval", "call_2") <> Nil & Find(events, "approval", "call_2")->GetName()->Equals("send_email"));
+
+    mail := Find(events, "tool_done", "call_2");
+    Check("approved: the tool ran", mail <> Nil & mail->GetStatus()->Equals("ok"));
+    Check("the story ends in thanks", end <> Nil & end->GetStatus()->Equals("completed") & end->GetText()->StartsWith("Done"));
+  }
+
+  function : TestDecline() ~ Nil {
+    "-- story 3, declined: the tool does not run and the model says so"->PrintLine();
+    events := Run(2, 1);
+    end := Last(events);
+    mail := Find(events, "tool_done", "call_2");
+    Check("declined: the tool was refused", mail <> Nil & mail->GetStatus()->Equals("refused"));
+    Check("the refusal is explained to the model", mail <> Nil & mail->GetText()->Contains("declined"));
+    Check("the model's last reply admits it did not send", end <> Nil & end->GetStatus()->Equals("completed") & end->GetText()->Contains("did not send"));
+  }
+
+  function : TestStop() ~ Nil {
+    "-- stopping a run in the middle of a tool call"->PrintLine();
+    bus := EventBus->New();
+    session := Session->New(bus, "scripted", "", "");
+    session->Start(0);
+
+    # wait for the first tool to start, then stop
+    started := false;
+    waited := 0;
+    seen := Vector->New()<UiEvent>;
+    while(<>started & waited < 20000) {
+      batch := bus->Drain();
+      each(i : batch) {
+        seen->AddBack(batch->Get(i));
+        if(batch->Get(i)->GetKind()->Equals("tool_start")) {
+          started := true;
+        };
+      };
+      if(<>started) {
+        System.Concurrency.Thread->Sleep(10);
+        waited += 10;
+      };
+    };
+
+    Check("a tool started", started);
+    session->Cancel();
+    rest := Play(bus, 1, 30000);
+    session->Join();
+    end := Last(rest);
+    Check("the run ends after a stop", end <> Nil & end->GetKind()->Equals("run_end"));
+    Check("and does not report success", end <> Nil & <>end->GetStatus()->Equals("completed"));
+  }
+
+  # two lanes at once, each with its own queue: neither sees the other's events
+  function : TestTwoLanes() ~ Nil {
+    "-- two lanes run side by side"->PrintLine();
+    bus_a := EventBus->New();
+    bus_b := EventBus->New();
+    a := Session->New(bus_a, "scripted", "", "");
+    b := Session->New(bus_b, "scripted", "", "");
+    a->SetVariant(0, "a");
+    b->SetVariant(1, "b");
+    a->Start(0);
+    b->Start(0);
+    events_a := Play(bus_a, 0, 60000);
+    events_b := Play(bus_b, 0, 60000);
+    a->Join();
+    b->Join();
+
+    end_a := Last(events_a);
+    end_b := Last(events_b);
+    Check("lane A completes", end_a <> Nil & end_a->GetStatus()->Equals("completed"));
+    Check("lane B completes", end_b <> Nil & end_b->GetStatus()->Equals("completed"));
+    Check("each lane ran its own three tools", Count(events_a, "tool_done") = 3 & Count(events_b, "tool_done") = 3);
+    Check("each lane made its own two model calls", Count(events_a, "model_start") = 2 & Count(events_b, "model_start") = 2);
+    Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
+  }
+
+  function : TestPaint() ~ Nil {
+    "-- colour mixing"->PrintLine();
+    Check("0.0 is the first colour", Paint->Mix(0x102030, 0xF0E0D0, 0.0) = 0x102030);
+    Check("1.0 is the second", Paint->Mix(0x102030, 0xF0E0D0, 1.0) = 0xF0E0D0);
+    Check("half way is the middle", Paint->Mix(0x000000, 0xFEFEFE, 0.5) = 0x7F7F7F);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    # the stories take seconds; a test should not
+    @began := Clock->Now();
+    Pace->Faster(20);
+    t0 := Clock->Now();
+    TestParallelTools();
+    t1 := Clock->Now() - t0;
+    "   [time] TestParallelTools {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestFailureThenRecovery();
+    t1 := Clock->Now() - t0;
+    "   [time] TestFailureThenRecovery {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestApprove();
+    t1 := Clock->Now() - t0;
+    "   [time] TestApprove {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestDecline();
+    t1 := Clock->Now() - t0;
+    "   [time] TestDecline {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestStop();
+    t1 := Clock->Now() - t0;
+    "   [time] TestStop {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestTwoLanes();
+    t1 := Clock->Now() - t0;
+    "   [time] TestTwoLanes {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestPaint();
+    t1 := Clock->Now() - t0;
+    "   [time] TestPaint {$t1} ms"->PrintLine();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+
+    "PASS"->PrintLine();
+    Runtime->Exit(0);
+  }
+}

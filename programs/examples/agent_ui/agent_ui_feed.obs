@@ -1,0 +1,230 @@
+#~
+Agent Studio, what the window remembers about a run.
+
+A run is a feed of cards: the prompt, one card per model call, one per tool call, the answer. The
+agent thread only ever posts UiEvents; this is where they become cards, on the render thread.
+~#
+use Collection;
+
+consts ItemKind {
+  USER := 0,
+  THINK := 1,
+  TOOL := 2,
+  REPLY := 3,
+  NOTE := 4
+}
+
+consts ItemState {
+  QUEUED := 0,
+  RUNNING := 1,
+  OK := 2,
+  FAILED := 3,
+  DECLINED := 4,
+  WAITING := 5
+}
+
+class FeedItem {
+  @kind : Int;
+  @state : Int;
+  @step : Int;
+  @id : String;
+  @name : String;
+  @text : String;
+  @result : String;
+  @footer : String;
+  @born : Float;
+  @begin : Float;
+  @end : Float;
+  @ms : Int;
+  @tokens_in : Int;
+  @tokens_out : Int;
+  @shown : Float;
+  @height : Int;
+  @drawn_height : Float;
+  @y : Float;
+
+  # wrapped text, valid for one width
+  @text_lines : Vector<String>;
+  @text_width : Int;
+  @result_lines : Vector<String>;
+  @result_width : Int;
+
+  New(kind : Int, now : Float) {
+    @kind := kind;
+    @born := now;
+    @id := "";
+    @name := "";
+    @text := "";
+    @result := "";
+    @footer := "";
+    @text_width := -1;
+    @result_width := -1;
+    @drawn_height := -1.0;
+  }
+
+  method : public : GetKind() ~ Int { return @kind; }
+  method : public : SetKind(kind : Int) ~ Nil { @kind := kind; @text_width := -1; }
+  method : public : GetState() ~ Int { return @state; }
+  method : public : SetState(state : Int) ~ Nil { @state := state; }
+  method : public : GetStep() ~ Int { return @step; }
+  method : public : SetStep(step : Int) ~ Nil { @step := step; }
+  method : public : GetId() ~ String { return @id; }
+  method : public : SetId(id : String) ~ Nil { @id := id; }
+  method : public : GetName() ~ String { return @name; }
+  method : public : SetName(name : String) ~ Nil { @name := name; }
+  method : public : GetText() ~ String { return @text; }
+  method : public : SetText(text : String) ~ Nil { @text := text ?? ""; @text_width := -1; }
+  method : public : GetResult() ~ String { return @result; }
+  method : public : SetResult(result : String) ~ Nil { @result := result ?? ""; @result_width := -1; }
+  method : public : GetFooter() ~ String { return @footer; }
+  method : public : SetFooter(footer : String) ~ Nil { @footer := footer; }
+  method : public : GetBorn() ~ Float { return @born; }
+  method : public : GetBegin() ~ Float { return @begin; }
+  method : public : SetBegin(begin : Float) ~ Nil { @begin := begin; }
+  method : public : GetEnd() ~ Float { return @end; }
+  method : public : SetEnd(end : Float) ~ Nil { @end := end; }
+  method : public : GetMs() ~ Int { return @ms; }
+  method : public : SetMs(ms : Int) ~ Nil { @ms := ms; }
+  method : public : GetTokensIn() ~ Int { return @tokens_in; }
+  method : public : GetTokensOut() ~ Int { return @tokens_out; }
+  method : public : SetTokens(tokens_in : Int, tokens_out : Int) ~ Nil { @tokens_in := tokens_in; @tokens_out := tokens_out; }
+  method : public : GetShown() ~ Float { return @shown; }
+  method : public : SetShown(shown : Float) ~ Nil { @shown := shown; }
+  method : public : GetHeight() ~ Int { return @height; }
+  method : public : SetHeight(height : Int) ~ Nil { @height := height; }
+  method : public : GetDrawnHeight() ~ Float { return @drawn_height; }
+  method : public : SetDrawnHeight(height : Float) ~ Nil { @drawn_height := height; }
+  method : public : GetY() ~ Float { return @y; }
+  method : public : SetY(y : Float) ~ Nil { @y := y; }
+
+  method : public : IsActive() ~ Bool {
+    return @state = ItemState->RUNNING | @state = ItemState->WAITING;
+  }
+
+  #~
+  The text wrapped to a width, wrapped again only when either changed
+  ~#
+  method : public : TextLines(paint : Paint, face : Int, width : Int) ~ Vector<String> {
+    if(@text_width <> width | @text_lines = Nil) {
+      @text_lines := paint->Wrap(face, @text, width);
+      @text_width := width;
+    };
+
+    return @text_lines;
+  }
+
+  #~
+  The result wrapped and cut to a few lines, so one long answer cannot swallow the feed
+  ~#
+  method : public : ResultLines(paint : Paint, face : Int, width : Int, max_lines : Int) ~ Vector<String> {
+    if(@result_width <> width | @result_lines = Nil) {
+      all := paint->Wrap(face, @result, width);
+      @result_lines := Vector->New()<String>;
+      each(i : all) {
+        if(i < max_lines) {
+          @result_lines->AddBack(all->Get(i));
+        };
+      };
+
+      if(all->Size() > max_lines) {
+        last := @result_lines->Get(max_lines - 1);
+        fitted := paint->Fit(face, "{$last} ...", width);
+        @result_lines->Set(fitted, max_lines - 1);
+      };
+      @result_width := width;
+    };
+
+    return @result_lines;
+  }
+}
+
+#~
+The numbers beside the feed
+~#
+class RunStats {
+  @model_calls : Int;
+  @tool_calls : Int;
+  @tokens : Int;
+  @started : Float;
+  @finished : Float;
+  @running : Bool;
+  @has_run : Bool;
+
+  # what is shown eases toward what is true
+  @shown_calls : Float;
+  @shown_tools : Float;
+  @shown_tokens : Float;
+
+  New() {
+  }
+
+  method : public : Begin(now : Float) ~ Nil {
+    @model_calls := 0;
+    @tool_calls := 0;
+    @tokens := 0;
+    @started := now;
+    @finished := 0.0;
+    @running := true;
+    @has_run := true;
+    @shown_calls := 0.0;
+    @shown_tools := 0.0;
+    @shown_tokens := 0.0;
+  }
+
+  method : public : Clear() ~ Nil {
+    @model_calls := 0;
+    @tool_calls := 0;
+    @tokens := 0;
+    @started := 0.0;
+    @finished := 0.0;
+    @running := false;
+    @has_run := false;
+    @shown_calls := 0.0;
+    @shown_tools := 0.0;
+    @shown_tokens := 0.0;
+  }
+
+  method : public : Finish(now : Float) ~ Nil {
+    @finished := now;
+    @running := false;
+  }
+
+  method : public : AddModelCall(tokens : Int) ~ Nil {
+    @model_calls += 1;
+    @tokens += tokens;
+  }
+
+  method : public : AddToolCall() ~ Nil {
+    @tool_calls += 1;
+  }
+
+  method : public : Settle(model_calls : Int, tool_calls : Int, tokens : Int) ~ Nil {
+    @model_calls := model_calls;
+    @tool_calls := tool_calls;
+    @tokens := tokens;
+  }
+
+  method : public : Advance(dt : Float) ~ Nil {
+    @shown_calls := Ease->Chase(@shown_calls, @model_calls->As(Float), 9.0, dt);
+    @shown_tools := Ease->Chase(@shown_tools, @tool_calls->As(Float), 9.0, dt);
+    @shown_tokens := Ease->Chase(@shown_tokens, @tokens->As(Float), 6.0, dt);
+  }
+
+  method : public : ShownCalls() ~ Int { return (@shown_calls + 0.5)->As(Int); }
+  method : public : ShownTools() ~ Int { return (@shown_tools + 0.5)->As(Int); }
+  method : public : ShownTokens() ~ Int { return (@shown_tokens + 0.5)->As(Int); }
+  method : public : GetStarted() ~ Float { return @started; }
+  method : public : IsRunning() ~ Bool { return @running; }
+
+  # seconds since the run began, frozen when it ends
+  method : public : Elapsed(now : Float) ~ Float {
+    if(<>@has_run) {
+      return 0.0;
+    };
+    if(@running) {
+      return now - @started;
+    };
+
+    return @finished - @started;
+  }
+}
