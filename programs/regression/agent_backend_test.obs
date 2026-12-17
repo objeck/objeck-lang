@@ -331,7 +331,9 @@ class AgentBackendTest {
     Check("a failed result is plain text for the model", Same(Str(request, "messages.4.content"), "the service is down"));
     Check("then the answer and the follow-up", Same(Str(request, "messages.5.role"), "assistant") & Same(Str(request, "messages.6.role"), "user") & Dig(request, "messages")->Size() = 7);
     Check("tools are function tools", Dig(request, "tools")->Size() = 2 & Same(Str(request, "tools.0.type"), "function") & Same(Str(request, "tools.0.function.name"), "get_weather") & Same(Str(request, "tools.0.function.parameters.type"), "object"));
-    Check("no token limit unless one is set", Dig(request, "max_completion_tokens") = Nil & Dig(request, "temperature") = Nil);
+    Check("no token limit unless one is set", Dig(request, "max_completion_tokens") = Nil & Dig(request, "temperature") = Nil & Dig(request, "reasoning_effort") = Nil);
+    effort_request := OpenAIBackend->New("gpt-6-luna", "k")->SetReasoningEffort("none")->BuildRequest(Conversation(), Weather());
+    Check("reasoning effort is sent only when set", Same(Str(effort_request, "reasoning_effort"), "none"));
 
     call_only := AgentConversation->New();
     call_only->AddUser("go");

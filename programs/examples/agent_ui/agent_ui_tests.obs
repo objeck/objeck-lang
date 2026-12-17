@@ -227,6 +227,36 @@ class AgentUiTests {
     Check("half way is the middle", Paint->Mix(0x000000, 0xFEFEFE, 0.5) = 0x7F7F7F);
   }
 
+  # the sounds are synthesized, so they can be checked with no sound card: every kind has samples, none
+  # is louder than a sample may be, and they last about as long as they are meant to
+  function : TestSounds() ~ Nil {
+    "-- sound effects"->PrintLine();
+    all_there := true;
+    in_range := true;
+    for(kind := 0; kind <= SfxKind->BROKEN; kind += 1;) {
+      samples := Sfx->Voice(22050, kind);
+      if(samples->Size() < 400) {
+        all_there := false;
+      };
+      each(i : samples) {
+        if(samples[i] > 1.0 | samples[i] < -1.0) {
+          in_range := false;
+        };
+      };
+    };
+    Check("every kind of sound has samples", all_there);
+    Check("no sample is louder than a sample can be", in_range);
+
+    tick := Sfx->Voice(22050, SfxKind->TICK)->Size();
+    answer := Sfx->Voice(22050, SfxKind->ANSWER)->Size();
+    Check("a tick is short and the answer's phrase is longer", tick < 1000 & answer > 8000 & answer < 22050);
+
+    tone := Sfx->Tone(22050, 440.0, 440.0, 0.1, 0.5, 0);
+    Check("a tone is as long as asked", tone->Size() = 2205);
+    Check("a tone starts and ends quietly", Float->Abs(tone[0]) < 0.01 & Float->Abs(tone[tone->Size() - 1]) < 0.01);
+    Check("two tones join end to end", Sfx->Join(tone, tone)->Size() = 4410);
+  }
+
   function : Main(args : String[]) ~ Nil {
     # the stories take seconds; a test should not
     @began := Clock->Now();
@@ -259,6 +289,7 @@ class AgentUiTests {
     TestPaint();
     t1 := Clock->Now() - t0;
     "   [time] TestPaint {$t1} ms"->PrintLine();
+    TestSounds();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

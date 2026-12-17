@@ -20,12 +20,13 @@ one, and turns a failure into an error result the model reads.
     obr agent_ui.obe
 
   Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
-          A / D  approve / decline       R  reset       wheel, arrows, Home, End  scroll     Esc  quit
+          A / D  approve / decline       R  reset       M  sound on / off       wheel, arrows, Home, End  scroll     Esc  quit
 
 Two lanes, one question
     obr agent_ui.obe --dual                  two scripted models side by side, no key
     obr agent_ui.obe compare                 OpenAI and Gemini, live, on the same question
-    obr agent_ui.obe compare "your question" --openai gpt-5.4-mini --gemini gemini-2.5-flash
+    obr agent_ui.obe compare "your question" --openai gpt-6-luna --gemini gemini-2.5-flash
+    obr agent_ui.obe compare --claude        add Claude as a third lane (--claude MODEL to pick the model)
 
   The keys come from the environment (OPENAI_API_KEY, GOOGLE_API_KEY) or a key file in the working
   directory (openai_api_key.dat, gemini_api_key.dat), as in agent_demo.obs. A lane whose key is missing
@@ -51,6 +52,8 @@ class AgentStudio {
   @frame : Frame;
   @panes : Vector<Pane>;
   @dual : Bool;
+  @sfx : Sfx;
+  @mute : Bool;
   @scripted : Bool;
 
   @w : Int;
@@ -83,7 +86,8 @@ class AgentStudio {
     provider := "scripted";
     model := "";
     prompt := "";
-    openai_model := "gpt-5.4-mini";
+    openai_model := "gpt-6-luna";
+    claude_model := "";
     gemini_model := "gemini-2.5-flash";
     compare := false;
     positional := 0;
@@ -95,6 +99,9 @@ class AgentStudio {
       }
       else if(arg->Equals("--dual")) {
         @dual := true;
+      }
+      else if(arg->Equals("--mute")) {
+        @mute := true;
       }
       else if(arg->Equals("--story") & i + 1 < args->Size()) {
         i += 1;
@@ -115,6 +122,14 @@ class AgentStudio {
       else if(arg->Equals("--gemini") & i + 1 < args->Size()) {
         i += 1;
         gemini_model := args[i];
+      }
+      else if(arg->Equals("--claude")) {
+        # a third lane; the model is optional
+        claude_model := "claude-sonnet-5-5";
+        if(i + 1 < args->Size() & <>args[i + 1]->StartsWith("--")) {
+          i += 1;
+          claude_model := args[i];
+        };
       }
       else if(arg->Equals("compare") & positional = 0) {
         compare := true;
@@ -149,6 +164,9 @@ class AgentStudio {
       };
       AddLane("OpenAI", Pal->GREEN, "openai", openai_model, prompt, 0, patient);
       AddLane("Gemini", Pal->BLUE, "gemini", gemini_model, prompt, 0, patient);
+      if(<>claude_model->IsEmpty()) {
+        AddLane("Claude", Pal->AMBER, "anthropic", claude_model, prompt, 0, patient);
+      };
     }
     else if(@dual) {
       AddLane("Model A", Pal->VIOLET, "scripted", "", "", 0, patient);
@@ -186,7 +204,13 @@ class AgentStudio {
 
   method : public : Run() ~ Nil {
     visible := @shots_dir->IsEmpty();
-    @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    if(visible) {
+      # the audio device is opened with the window; a screenshot run is silent
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, 0, true);
+    }
+    else {
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    };
     if(<>@window->IsOk()) {
       @window->GetError()->ErrorLine();
       return;
@@ -202,8 +226,13 @@ class AgentStudio {
       return;
     };
 
+    if(visible) {
+      @sfx := Sfx->New();
+      @sfx->SetMuted(@mute);
+    };
     each(i : @panes) {
       @panes->Get(i)->SetPaint(@paint);
+      @panes->Get(i)->SetSfx(@sfx);
     };
 
     @frame->SetCapturing(<>@shots_dir->IsEmpty());
@@ -254,6 +283,9 @@ class AgentStudio {
   }
 
   method : Close() ~ Nil {
+    if(@sfx <> Nil) {
+      @sfx->Close();
+    };
     if(@paint <> Nil) {
       @paint->Free();
     };
@@ -278,7 +310,8 @@ class AgentStudio {
   }
 
   method : LaneWidth() ~ Int {
-    return (@w - 56) / 2;
+    gaps := @panes->Size() - 1;
+    return (@w - 40 - 16 * gaps) / @panes->Size();
   }
 
   method : CardTop(i : Int) ~ Int {
@@ -357,8 +390,14 @@ class AgentStudio {
 
   # the lane under the pointer, for scrolling
   method : Under() ~ Pane {
-    if(@dual & @frame->GetMouseX() > 20 + LaneWidth() + 8) {
-      return @panes->Get(1);
+    if(@dual) {
+      lane := (@frame->GetMouseX() - 12) / (LaneWidth() + 16);
+      if(lane >= @panes->Size()) {
+        lane := @panes->Size() - 1;
+      };
+      if(lane > 0) {
+        return @panes->Get(lane);
+      };
     };
 
     return @panes->Get(0);
@@ -391,6 +430,9 @@ class AgentStudio {
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
       Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M) & @sfx <> Nil) {
+      @sfx->Toggle();
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_1)) {
       Choose(0);
@@ -575,7 +617,7 @@ class AgentStudio {
 
     @paint->Text(Face->TITLE, "Objeck Agent Studio", 92, 20, Pal->INK, 1.0);
     if(@dual) {
-      @paint->Text(Face->SMALL, "two agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
+      @paint->Text(Face->SMALL, "{$@panes->Size()} agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
       DrawRunButton();
       if(@scripted) {
         for(i := 0; i < 3; i += 1;) {
@@ -739,9 +781,12 @@ class AgentStudio {
   }
 
   method : DrawFooter() ~ Nil {
-    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     if(<>@scripted) {
-      hint := "Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+      hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
+    };
+    if(@sfx <> Nil & @sfx->IsMuted()) {
+      hint := hint->ReplaceAll("M sound", "M sound (off)");
     };
     @paint->Text(Face->SMALL, hint, 22, @h - 30, Pal->INK_DIM, 1.0);
 

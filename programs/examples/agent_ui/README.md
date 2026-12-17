@@ -13,6 +13,18 @@ window never calls into the agent, and the agent never touches OpenGL, so the wi
 (about 100 frames a second here) whatever the model or a tool is doing. Close it in the middle of a
 tool call and it stops the agent first.
 
+### Sound and motion
+
+Every event has a sound, synthesized when it happens (a few short tones, no sound files, so nothing is
+written to disk): a soft blip as the model starts to think, a tick as a tool starts, a two-note chime
+when it succeeds, a low buzz when it fails, a falling pair when you decline, a ding-dong when the agent asks
+you something, a rising phrase for the answer and three steps down when a run fails. `M` turns it off and
+`--mute` starts it off; a machine with no sound card is silent without complaint, and a screenshot run
+(`--shots`) never makes a sound.
+
+Cards slide in with a ripple off their node on the rail, flash green when a tool succeeds, shake once when
+one fails, and the answer throws a short burst of gold sparks.
+
 ### Run it
 
 ```
@@ -34,6 +46,7 @@ obr agent_ui.obe
 | `Enter` / `Space` | run it, or stop it while it runs (the buttons work too) |
 | `A` / `D` | approve / decline when the agent asks |
 | `R` | clear the screen |
+| `M` | sound on / off |
 | wheel, arrows, `PgUp` `PgDn`, `Home`, `End` | scroll the feed; `End` follows the newest card again |
 | `Esc` | quit |
 
@@ -65,15 +78,16 @@ a slow lane never holds up the other, and the question that is waiting longest i
 ```
 play.cmd --dual                          two scripted models, no key
 play.cmd compare                         OpenAI and Gemini, live, on the same question
-play.cmd compare "your question" --openai gpt-5.4-mini --gemini gemini-2.5-flash
+play.cmd compare "your question" --openai gpt-6-luna --gemini gemini-2.5-flash
+play.cmd compare --claude                add Claude as a third lane (--claude MODEL picks the model)
 ```
 
 `--dual` needs nothing: lane A explains each step before it asks for tools, lane B goes straight to the
 tools, and you watch the two loops differ on the same story. `compare` runs the real thing, `API.OpenAI`
 and `API.Gemini` behind `API.Agent`, offered the same tools (the calculator, the weather, the
 knowledge-base search, and `send_email` behind the approval question). With no question it asks the first
-story's. The keys come from `OPENAI_API_KEY` and `GOOGLE_API_KEY`, or from `openai_api_key.dat` and
-`gemini_api_key.dat` in the working directory, as in `agent_demo.obs`. A lane whose key is missing ends
+story's. The keys come from `OPENAI_API_KEY`, `GOOGLE_API_KEY` and, for the Claude lane, `ANTHROPIC_API_KEY`, or from
+`openai_api_key.dat`, `gemini_api_key.dat` and `anthropic_api_key.dat` in the working directory, as in `agent_demo.obs`. A lane whose key is missing ends
 with the library's own "no API key" message and the other lane still runs.
 
 ![Two scripted models on the same question, side by side](screenshots/dual_running.png)
