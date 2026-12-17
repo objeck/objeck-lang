@@ -1,0 +1,1319 @@
+use Game.SDL2;
+use Game.Framework;
+use System.IO.Filesystem;
+
+#~
+Starfield Defender: a 2D arcade shooter on the Game.SDL2 / Game.Framework libraries.
+
+  compile: obc -src space_shooter.obs -lib sdl2,sdl_game,json,gen_collect
+  run:     obr space_shooter
+
+  left / right (or A / D)   move            up / down (or W / S)   move a little
+  space                     fire (hold)     B                      smart bomb
+  P                         pause           R                      restart after game over
+  escape or close button    quit
+
+Waves of invaders sweep across the screen and drop lower each time they reach a wall, with
+the occasional one peeling off to dive at you. Every fifth wave is a boss. Kills in quick
+succession build a score multiplier; invaders sometimes drop power-ups:
+
+  R  rapid fire      T  triple shot      S  shield      B  smart bomb
+
+Everything is generated at startup: the sprites are bitmaps drawn with filled boxes, the stars
+scroll in three parallax layers, explosions and bullet trails are a particle pool, the screen
+shakes on impact, and the sound effects and the looping bass line are synthesized to WAV files,
+so there are no asset files. Every pool is allocated once; nothing allocates per frame. The best
+score is kept in shooter_best.txt.
+~#
+class Shooter {
+  @framework : GameFramework;
+
+  # game state: 0 title, 1 playing, 2 game over
+  @state : Int; @paused : Bool; @frame : Int;
+  @shake : Int; @shx : Int; @shy : Int;
+
+  # player
+  @px : Float; @py : Float;
+  @lives : Int; @score : Int; @best : Int; @wave : Int; @bombs : Int;
+  @cooldown : Int; @invuln : Int;
+  @rapid : Int; @triple : Int; @shield : Int;
+  @chain : Int; @chain_t : Int;
+  @banner : Int; @kills : Int;
+
+  # player shots
+  @bx : Float[]; @by : Float[]; @bvx : Float[]; @balive : Bool[];
+
+  # invaders: a grid that moves as one formation, some of them diving
+  @ealive : Bool[]; @ehp : Int[]; @dive : Bool[]; @dx : Float[]; @dy : Float[]; @dph : Float[];
+  @ecount : Int; @fx : Float; @fy : Float; @fdir : Float; @fspeed : Float; @anim : Int;
+
+  # boss
+  @boss_on : Bool; @boss_hp : Int; @boss_max : Int; @boss_x : Float; @boss_y : Float; @boss_t : Int;
+
+  # enemy bullets
+  @ox : Float[]; @oy : Float[]; @ovx : Float[]; @ovy : Float[]; @oalive : Bool[];
+
+  # power-ups
+  @ux : Float[]; @uy : Float[]; @ut : Int[]; @ualive : Bool[];
+
+  # particles
+  @ptx : Float[]; @pty : Float[]; @pvx : Float[]; @pvy : Float[];
+  @plife : Int[]; @pmax : Int[]; @pset : Int[]; @pnext : Int;
+
+  # stars
+  @sx : Float[]; @sy : Float[]; @sv : Float[];
+
+  # art
+  @p2 : Int[];
+  @inv_a : Int[]; @inv_b : Int[]; @ship : Int[]; @boss : Int[]; @glyph : Int[];
+  @row_cols : Color[]; @pal : Color[]; @star_cols : Color[]; @pup_cols : Color[];
+  @white : Color; @red : Color; @cyan : Color; @bullet_col : Color; @shot_col : Color;
+  @hud : Color; @dim : Color; @gold : Color; @flame_a : Color; @flame_b : Color;
+  @shield_col : Color; @bar_back : Color; @bar_boss : Color;
+
+  # sound
+  @sfx_shot : MixChunk; @sfx_boom : MixChunk; @sfx_hit : MixChunk;
+  @sfx_pick : MixChunk; @sfx_bomb : MixChunk; @sfx_music : MixChunk;
+  @sound_ok : Bool;
+
+  function : Main(args : String[]) ~ Nil {
+    Shooter->New()->Run();
+  }
+
+  New() {
+    @framework := GameFramework->New(C->W, C->H, "Starfield Defender - Objeck");
+    @framework->SetClearColor(Color->New(4, 5, 14));
+    SetupArt();
+    SetupPools();
+    SetupSound();
+    LoadBest();
+    @state := 0;
+    @paused := false;
+    @frame := 0;
+    @px := C->W->As(Float) / 2.0;
+    @py := (C->H - 64)->As(Float);
+    ClearPools();
+  }
+
+  # ---------------------------------------------------------------- setup
+
+  method : SetupArt() ~ Nil {
+    @p2 := Int->New[8];
+    @p2[0] := 128; @p2[1] := 64; @p2[2] := 32; @p2[3] := 16;
+    @p2[4] := 8;   @p2[5] := 4;  @p2[6] := 2;  @p2[7] := 1;
+
+    @inv_a := Int->New[8];
+    @inv_a[0] := 24;  @inv_a[1] := 60;  @inv_a[2] := 126; @inv_a[3] := 219;
+    @inv_a[4] := 255; @inv_a[5] := 90;  @inv_a[6] := 129; @inv_a[7] := 66;
+    @inv_b := Int->New[8];
+    @inv_b[0] := 24;  @inv_b[1] := 60;  @inv_b[2] := 126; @inv_b[3] := 219;
+    @inv_b[4] := 255; @inv_b[5] := 36;  @inv_b[6] := 90;  @inv_b[7] := 165;
+    @ship := Int->New[8];
+    @ship[0] := 24;  @ship[1] := 24;  @ship[2] := 60;  @ship[3] := 60;
+    @ship[4] := 126; @ship[5] := 255; @ship[6] := 255; @ship[7] := 165;
+    # left half of the boss, mirrored when drawn (16 cells wide)
+    @boss := Int->New[8];
+    @boss[0] := 7;   @boss[1] := 63;  @boss[2] := 127; @boss[3] := 219;
+    @boss[4] := 255; @boss[5] := 102; @boss[6] := 195; @boss[7] := 129;
+
+    # 5x5 glyphs for the big titles: S T A R F I E L D N G M O V P U
+    @glyph := Int->New[80];
+    SetGlyph(0, 15, 16, 14, 1, 30);     # S
+    SetGlyph(1, 31, 4, 4, 4, 4);        # T
+    SetGlyph(2, 14, 17, 31, 17, 17);    # A
+    SetGlyph(3, 30, 17, 30, 18, 17);    # R
+    SetGlyph(4, 31, 16, 30, 16, 16);    # F
+    SetGlyph(5, 31, 4, 4, 4, 31);       # I
+    SetGlyph(6, 31, 16, 30, 16, 31);    # E
+    SetGlyph(7, 16, 16, 16, 16, 31);    # L
+    SetGlyph(8, 30, 17, 17, 17, 30);    # D
+    SetGlyph(9, 17, 25, 21, 19, 17);    # N
+    SetGlyph(10, 15, 16, 19, 17, 15);   # G
+    SetGlyph(11, 17, 27, 21, 17, 17);   # M
+    SetGlyph(12, 14, 17, 17, 17, 14);   # O
+    SetGlyph(13, 17, 17, 17, 10, 4);    # V
+    SetGlyph(14, 30, 17, 30, 16, 16);   # P
+    SetGlyph(15, 17, 17, 17, 17, 14);   # U
+
+    @row_cols := Color->New[5];
+    @row_cols[0] := Color->New(255, 80, 120);
+    @row_cols[1] := Color->New(255, 160, 60);
+    @row_cols[2] := Color->New(240, 230, 80);
+    @row_cols[3] := Color->New(90, 230, 130);
+    @row_cols[4] := Color->New(90, 180, 255);
+
+    # particle palettes: four shades each, bright to dark. 0 fire, 1 cyan, 2 green, 3 gold
+    @pal := Color->New[16];
+    SetShades(0, 255, 240, 160,  255, 150, 50,  240, 70, 40,  130, 35, 35);
+    SetShades(4, 200, 255, 255,  80, 230, 255,  40, 140, 220,  20, 60, 130);
+    SetShades(8, 220, 255, 200,  90, 230, 130,  40, 160, 80,  20, 80, 50);
+    SetShades(12, 255, 250, 210,  255, 215, 90,  230, 150, 40,  130, 80, 30);
+
+    @star_cols := Color->New[3];
+    @star_cols[0] := Color->New(70, 75, 110);
+    @star_cols[1] := Color->New(130, 140, 190);
+    @star_cols[2] := Color->New(235, 240, 255);
+
+    @pup_cols := Color->New[4];
+    @pup_cols[0] := Color->New(255, 150, 50);
+    @pup_cols[1] := Color->New(90, 230, 130);
+    @pup_cols[2] := Color->New(80, 230, 255);
+    @pup_cols[3] := Color->New(255, 80, 100);
+
+    @white := Color->New(240, 244, 255);
+    @red := Color->New(255, 70, 70);
+    @cyan := Color->New(80, 230, 255);
+    @bullet_col := Color->New(255, 255, 200);
+    @shot_col := Color->New(255, 100, 90);
+    @hud := Color->New(200, 215, 255);
+    @dim := Color->New(110, 120, 160);
+    @gold := Color->New(255, 215, 90);
+    @flame_a := Color->New(255, 200, 80);
+    @flame_b := Color->New(255, 90, 40);
+    @shield_col := Color->New(90, 220, 255, 150);
+    @bar_back := Color->New(40, 44, 70);
+    @bar_boss := Color->New(255, 80, 100);
+  }
+
+  method : SetGlyph(i : Int, a : Int, b : Int, c : Int, d : Int, e : Int) ~ Nil {
+    k := i * 5;
+    @glyph[k] := a; @glyph[k + 1] := b; @glyph[k + 2] := c; @glyph[k + 3] := d; @glyph[k + 4] := e;
+  }
+
+  method : SetShades(base : Int, r0 : Int, g0 : Int, b0 : Int, r1 : Int, g1 : Int, b1 : Int,
+                     r2 : Int, g2 : Int, b2 : Int, r3 : Int, g3 : Int, b3 : Int) ~ Nil {
+    @pal[base] := Color->New(r0, g0, b0);
+    @pal[base + 1] := Color->New(r1, g1, b1);
+    @pal[base + 2] := Color->New(r2, g2, b2);
+    @pal[base + 3] := Color->New(r3, g3, b3);
+  }
+
+  method : SetupPools() ~ Nil {
+    @bx := Float->New[C->MAX_SHOTS]; @by := Float->New[C->MAX_SHOTS];
+    @bvx := Float->New[C->MAX_SHOTS]; @balive := Bool->New[C->MAX_SHOTS];
+
+    n := C->COLS * C->ROWS;
+    @ealive := Bool->New[n]; @ehp := Int->New[n]; @dive := Bool->New[n];
+    @dx := Float->New[n]; @dy := Float->New[n]; @dph := Float->New[n];
+
+    @ox := Float->New[C->MAX_BOMBS]; @oy := Float->New[C->MAX_BOMBS];
+    @ovx := Float->New[C->MAX_BOMBS]; @ovy := Float->New[C->MAX_BOMBS];
+    @oalive := Bool->New[C->MAX_BOMBS];
+
+    @ux := Float->New[C->MAX_PUPS]; @uy := Float->New[C->MAX_PUPS];
+    @ut := Int->New[C->MAX_PUPS]; @ualive := Bool->New[C->MAX_PUPS];
+
+    @ptx := Float->New[C->MAX_PARTS]; @pty := Float->New[C->MAX_PARTS];
+    @pvx := Float->New[C->MAX_PARTS]; @pvy := Float->New[C->MAX_PARTS];
+    @plife := Int->New[C->MAX_PARTS]; @pmax := Int->New[C->MAX_PARTS]; @pset := Int->New[C->MAX_PARTS];
+
+    @sx := Float->New[C->STARS]; @sy := Float->New[C->STARS]; @sv := Float->New[C->STARS];
+    for(i := 0; i < C->STARS; i += 1;) {
+      @sx[i] := Int->Random(0, C->W - 1)->As(Float);
+      @sy[i] := Int->Random(0, C->H - 1)->As(Float);
+      @sv[i] := (Int->Random(0, 2) + 1)->As(Float) * 0.6;
+    };
+  }
+
+  # ---------------------------------------------------------------- sound
+
+  method : SetupSound() ~ Nil {
+    @sound_ok := false;
+    Mixer->OpenAudio(22050, 0x8010, 2, 1024);
+    GenWav("shooter_shot.wav", 0);
+    GenWav("shooter_boom.wav", 1);
+    GenWav("shooter_hit.wav", 2);
+    GenWav("shooter_pick.wav", 3);
+    GenWav("shooter_bomb.wav", 4);
+    GenWav("shooter_music.wav", 5);
+    @sfx_shot := MixChunk->New("shooter_shot.wav");
+    @sfx_boom := MixChunk->New("shooter_boom.wav");
+    @sfx_hit := MixChunk->New("shooter_hit.wav");
+    @sfx_pick := MixChunk->New("shooter_pick.wav");
+    @sfx_bomb := MixChunk->New("shooter_bomb.wav");
+    @sfx_music := MixChunk->New("shooter_music.wav");
+    if(@sfx_shot <> Nil & <>@sfx_shot->IsNull()) {
+      @sound_ok := true;
+      # the bass line owns channel 0 and loops forever, quietly
+      if(@sfx_music <> Nil & <>@sfx_music->IsNull()) {
+        @sfx_music->PlayChannel(0, -1);
+        Mixer->Volume(0, 38);
+      };
+    };
+  }
+
+  # 0 laser, 1 explosion, 2 player hit, 3 pick-up, 4 smart bomb, 5 looping bass line
+  method : GenWav(file : String, kind : Int) ~ Nil {
+    sr := 22050;
+    n := 3000;
+    if(kind = 1) { n := 7000; };
+    if(kind = 2) { n := 11000; };
+    if(kind = 3) { n := 6000; };
+    if(kind = 4) { n := 22000; };
+    if(kind = 5) { n := 88200; };   # four seconds: sixteen quarter-second steps
+    data_size := n * 2;
+
+    fw := FileWriter->New(file);
+    if(<>fw->IsOpen()) { return; };
+    fw->WriteByte(82); fw->WriteByte(73); fw->WriteByte(70); fw->WriteByte(70);
+    WriteU32(fw, 36 + data_size);
+    fw->WriteByte(87); fw->WriteByte(65); fw->WriteByte(86); fw->WriteByte(69);
+    fw->WriteByte(102); fw->WriteByte(109); fw->WriteByte(116); fw->WriteByte(32);
+    WriteU32(fw, 16);
+    WriteU16(fw, 1);
+    WriteU16(fw, 1);
+    WriteU32(fw, sr);
+    WriteU32(fw, sr * 2);
+    WriteU16(fw, 2);
+    WriteU16(fw, 16);
+    fw->WriteByte(100); fw->WriteByte(97); fw->WriteByte(116); fw->WriteByte(97);
+    WriteU32(fw, data_size);
+
+    # A minor bass pattern, one note per quarter second
+    notes := Float->New[16];
+    notes[0] := 55.0;  notes[1] := 55.0;  notes[2] := 82.4;  notes[3] := 55.0;
+    notes[4] := 65.4;  notes[5] := 65.4;  notes[6] := 98.0;  notes[7] := 65.4;
+    notes[8] := 49.0;  notes[9] := 49.0;  notes[10] := 73.4; notes[11] := 49.0;
+    notes[12] := 55.0; notes[13] := 55.0; notes[14] := 82.4; notes[15] := 110.0;
+
+    phase := 0.0;
+    twopi := 2.0 * Float->Pi();
+    srf := sr->As(Float);
+    nf := n->As(Float);
+    for(i := 0; i < n; i += 1;) {
+      t := i->As(Float) / nf;
+      env := (1.0 - t) * (1.0 - t);
+      val := 0.0;
+      if(kind = 0) {
+        freq := 1400.0 - 1100.0 * t;
+        phase += twopi * freq / srf;
+        if(phase->Sin() > 0.0) { val := 0.5 * env; } else { val := -0.5 * env; };
+      }
+      else if(kind = 1) {
+        noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+        val := 0.8 * env * noise;
+      }
+      else if(kind = 2) {
+        noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+        phase += twopi * (180.0 - 120.0 * t) / srf;
+        val := env * (0.45 * noise + 0.55 * phase->Sin());
+      }
+      else if(kind = 3) {
+        step := (t * 3.0)->As(Int);
+        freq := 660.0 + step->As(Float) * 220.0;
+        phase += twopi * freq / srf;
+        if(phase->Sin() > 0.0) { val := 0.4 * (1.0 - t); } else { val := -0.4 * (1.0 - t); };
+      }
+      else if(kind = 4) {
+        noise := (Int->Random(0, 2000) - 1000)->As(Float) / 1000.0;
+        phase += twopi * (90.0 - 60.0 * t) / srf;
+        val := (1.0 - t) * (0.5 * noise + 0.6 * phase->Sin());
+      }
+      else {
+        note := (t * 16.0)->As(Int);
+        if(note > 15) { note := 15; };
+        local := t * 16.0 - note->As(Float);
+        nenv := 1.0 - local * 0.8;
+        phase += twopi * notes[note] / srf;
+        val := nenv * (0.6 * phase->Sin() + 0.25 * (phase * 2.0)->Sin());
+      };
+      sv := (val * 24000.0)->As(Int);
+      if(sv > 32767) { sv := 32767; };
+      if(sv < -32768) { sv := -32768; };
+      u := sv;
+      if(u < 0) { u := u + 65536; };
+      fw->WriteByte(u % 256);
+      fw->WriteByte((u / 256) % 256);
+    };
+    fw->Close();
+  }
+
+  method : WriteU32(fw : FileWriter, v : Int) ~ Nil {
+    fw->WriteByte(v % 256); fw->WriteByte((v / 256) % 256);
+    fw->WriteByte((v / 65536) % 256); fw->WriteByte((v / 16777216) % 256);
+  }
+
+  method : WriteU16(fw : FileWriter, v : Int) ~ Nil {
+    fw->WriteByte(v % 256); fw->WriteByte((v / 256) % 256);
+  }
+
+  method : Play(chunk : MixChunk) ~ Nil {
+    if(@sound_ok & chunk <> Nil) {
+      chunk->PlayChannel(-1, 0);
+    };
+  }
+
+  # ---------------------------------------------------------------- best score file
+
+  method : LoadBest() ~ Nil {
+    @best := 0;
+    fr := FileReader->New("shooter_best.txt");
+    if(fr->IsOpen()) {
+      line := fr->ReadLine();
+      if(line <> Nil & line->Size() > 0) {
+        @best := line->ToInt();
+      };
+      fr->Close();
+    };
+  }
+
+  method : SaveBest() ~ Nil {
+    fw := FileWriter->New("shooter_best.txt");
+    if(fw->IsOpen()) {
+      fw->WriteString(@best->ToString());
+      fw->Close();
+    };
+  }
+
+  # ---------------------------------------------------------------- game state
+
+  method : NewGame() ~ Nil {
+    @lives := 3;
+    @score := 0;
+    @wave := 1;
+    @bombs := 2;
+    @state := 1;
+    @paused := false;
+    @px := C->W->As(Float) / 2.0;
+    @py := (C->H - 64)->As(Float);
+    @cooldown := 0;
+    @invuln := 90;
+    @rapid := 0; @triple := 0; @shield := 0;
+    @chain := 0; @chain_t := 0;
+    @shake := 0;
+    ClearPools();
+    StartWave();
+  }
+
+  method : ClearPools() ~ Nil {
+    for(i := 0; i < C->MAX_SHOTS; i += 1;) { @balive[i] := false; };
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) { @oalive[i] := false; };
+    for(i := 0; i < C->MAX_PUPS; i += 1;) { @ualive[i] := false; };
+    for(i := 0; i < C->MAX_PARTS; i += 1;) { @plife[i] := 0; };
+  }
+
+  method : StartWave() ~ Nil {
+    n := C->COLS * C->ROWS;
+    for(i := 0; i < n; i += 1;) {
+      @ealive[i] := false;
+      @dive[i] := false;
+    };
+    @ecount := 0;
+    @boss_on := false;
+    @anim := 0;
+    @banner := 110;
+    @fx := 40.0;
+    @fy := 70.0 + ((@wave - 1) % 4)->As(Float) * 12.0;
+    @fdir := 1.0;
+    @fspeed := 0.55 + (@wave - 1)->As(Float) * 0.10;
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) { @oalive[i] := false; };
+
+    if(@wave % 5 = 0) {
+      @boss_on := true;
+      @boss_max := 30 + @wave * 5;
+      @boss_hp := @boss_max;
+      @boss_x := C->W->As(Float) / 2.0;
+      @boss_y := -60.0;
+      @boss_t := 0;
+    }
+    else {
+      for(r := 0; r < C->ROWS; r += 1;) {
+        for(c := 0; c < C->COLS; c += 1;) {
+          k := r * C->COLS + c;
+          @ealive[k] := true;
+          @ehp[k] := 1;
+          if(r < @wave / 3 & r < 3) { @ehp[k] := 2; };
+        };
+      };
+      @ecount := n;
+    };
+  }
+
+  # ---------------------------------------------------------------- run loop
+
+  method : Run() ~ Nil {
+    if(<>@framework->IsOk()) {
+      "--- Error initializing SDL ---"->ErrorLine();
+      return;
+    };
+
+    e := @framework->GetEvent();
+    quit := false;
+    while(<>quit) {
+      @framework->FrameStart();
+      @framework->Clear();
+
+      while(e->Poll() <> 0) {
+        type := e->GetType();
+        if(type = EventType->SDL_QUIT) {
+          quit := true;
+        }
+        else if(type = EventType->SDL_KEYDOWN) {
+          code := e->GetKey()->GetKeysym()->GetScancode();
+          if(code = Scancode->SDL_SCANCODE_ESCAPE) {
+            quit := true;
+          }
+          else if(code = Scancode->SDL_SCANCODE_SPACE & @state = 0) {
+            NewGame();
+          }
+          else if(code = Scancode->SDL_SCANCODE_R & @state = 2) {
+            NewGame();
+          }
+          else if(code = Scancode->SDL_SCANCODE_P & @state = 1) {
+            @paused := <>@paused;
+          }
+          else if(code = Scancode->SDL_SCANCODE_B & @state = 1 & <>@paused) {
+            SmartBomb();
+          };
+        };
+      };
+
+      keys := Keyboard->GetState();
+      if(<>@paused) {
+        if(@state = 1) { Update(keys); };
+        UpdateStars();
+        UpdateParticles();
+        @frame += 1;
+      };
+
+      # screen shake offset for this frame
+      if(@shake > 0) {
+        @shx := Int->Random(0, @shake) - @shake / 2;
+        @shy := Int->Random(0, @shake) - @shake / 2;
+        if(<>@paused) { @shake -= 1; };
+      }
+      else {
+        @shx := 0;
+        @shy := 0;
+      };
+
+      rend := @framework->GetRenderer();
+      DrawStars(rend);
+      if(@state <> 0) {
+        DrawInvaders(rend);
+        DrawBoss(rend);
+        DrawBullets(rend);
+        DrawPowerups(rend);
+        if(@state = 1) { DrawPlayer(rend); };
+      };
+      DrawParticles(rend);
+      DrawHud(rend);
+
+      @framework->Show();
+      @framework->FrameEnd();
+    };
+
+    leaving {
+      @framework->Quit();
+    };
+  }
+
+  method : Down(keys : Byte[], code : Scancode) ~ Bool {
+    return keys[code->As(Int)]->As(Int) <> 0;
+  }
+
+  method : Update(keys : Byte[]) ~ Nil {
+    # movement
+    speed := 6.0;
+    if(Down(keys, Scancode->SDL_SCANCODE_LEFT) | Down(keys, Scancode->SDL_SCANCODE_A)) { @px -= speed; };
+    if(Down(keys, Scancode->SDL_SCANCODE_RIGHT) | Down(keys, Scancode->SDL_SCANCODE_D)) { @px += speed; };
+    if(Down(keys, Scancode->SDL_SCANCODE_UP) | Down(keys, Scancode->SDL_SCANCODE_W)) { @py -= 3.5; };
+    if(Down(keys, Scancode->SDL_SCANCODE_DOWN) | Down(keys, Scancode->SDL_SCANCODE_S)) { @py += 3.5; };
+    if(@px < 24.0) { @px := 24.0; };
+    if(@px > (C->W - 24)->As(Float)) { @px := (C->W - 24)->As(Float); };
+    if(@py < (C->H - 170)->As(Float)) { @py := (C->H - 170)->As(Float); };
+    if(@py > (C->H - 40)->As(Float)) { @py := (C->H - 40)->As(Float); };
+
+    # fire
+    if(@cooldown > 0) { @cooldown -= 1; };
+    if(Down(keys, Scancode->SDL_SCANCODE_SPACE) & @cooldown = 0) {
+      FireShots();
+      @cooldown := 11;
+      if(@rapid > 0) { @cooldown := 5; };
+    };
+
+    # timers
+    if(@invuln > 0) { @invuln -= 1; };
+    if(@rapid > 0) { @rapid -= 1; };
+    if(@triple > 0) { @triple -= 1; };
+    if(@shield > 0) { @shield -= 1; };
+    if(@banner > 0) { @banner -= 1; };
+    if(@chain_t > 0) {
+      @chain_t -= 1;
+      if(@chain_t = 0) { @chain := 0; };
+    };
+
+    MoveShots();
+    if(@boss_on) { MoveBoss(); } else { MoveFormation(); };
+    MoveBombs();
+    MovePowerups();
+    HitEnemies();
+    HitPlayer();
+
+    if(@ecount = 0 & <>@boss_on & @state = 1) {
+      @wave += 1;
+      @score += 100;
+      StartWave();
+    };
+  }
+
+  # ---------------------------------------------------------------- player shots
+
+  method : SpawnShot(x : Float, y : Float, vx : Float) ~ Nil {
+    for(i := 0; i < C->MAX_SHOTS; i += 1;) {
+      if(<>@balive[i]) {
+        @balive[i] := true;
+        @bx[i] := x;
+        @by[i] := y;
+        @bvx[i] := vx;
+        return;
+      };
+    };
+  }
+
+  method : FireShots() ~ Nil {
+    SpawnShot(@px, @py - 18.0, 0.0);
+    if(@triple > 0) {
+      SpawnShot(@px - 10.0, @py - 12.0, -2.4);
+      SpawnShot(@px + 10.0, @py - 12.0, 2.4);
+    };
+    Spark(@px, @py - 18.0, 4, 3, 1.6);
+    Play(@sfx_shot);
+  }
+
+  method : MoveShots() ~ Nil {
+    for(i := 0; i < C->MAX_SHOTS; i += 1;) {
+      if(@balive[i]) {
+        @by[i] -= 11.0;
+        @bx[i] += @bvx[i];
+        # a short glowing trail
+        TrailPuff(@bx[i], @by[i] + 8.0);
+        if(@by[i] < -10.0 | @bx[i] < -10.0 | @bx[i] > (C->W + 10)->As(Float)) { @balive[i] := false; };
+      };
+    };
+  }
+
+  method : SmartBomb() ~ Nil {
+    if(@bombs <= 0) { return; };
+    @bombs -= 1;
+    @shake := 22;
+    Play(@sfx_bomb);
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) {
+      if(@oalive[i]) {
+        Spark(@ox[i], @oy[i], 6, 3, 2.0);
+        @oalive[i] := false;
+      };
+    };
+    # a ring of fire from the ship, and heavy damage to everything
+    Spark(@px, @py, 90, 0, 7.0);
+    for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+      if(@ealive[k]) {
+        @ehp[k] := @ehp[k] - 3;
+        if(@ehp[k] <= 0) { KillEnemy(k); };
+      };
+    };
+    if(@boss_on) { DamageBoss(12); };
+  }
+
+  # ---------------------------------------------------------------- invaders
+
+  method : EnemyX(col : Int) ~ Float {
+    return @fx + (col * C->CELL_W)->As(Float);
+  }
+
+  method : EnemyY(row : Int) ~ Float {
+    return @fy + (row * C->CELL_H)->As(Float);
+  }
+
+  method : PosX(k : Int) ~ Float {
+    if(@dive[k]) { return @dx[k]; };
+    return EnemyX(k % C->COLS);
+  }
+
+  method : PosY(k : Int) ~ Float {
+    if(@dive[k]) { return @dy[k]; };
+    return EnemyY(k / C->COLS);
+  }
+
+  method : MoveFormation() ~ Nil {
+    @fx += @fdir * (@fspeed + (C->COLS * C->ROWS - @ecount)->As(Float) * 0.03);
+    if(@frame % 24 = 0) { @anim := 1 - @anim; };
+
+    # the live columns decide where the walls are
+    left := C->COLS;
+    right := -1;
+    bottom := -1;
+    divers := 0;
+    for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+      if(@ealive[k]) {
+        if(@dive[k]) {
+          divers += 1;
+        }
+        else {
+          c := k % C->COLS;
+          if(c < left) { left := c; };
+          if(c > right) { right := c; };
+          bottom := k / C->COLS;
+        };
+      };
+    };
+
+    if(right >= 0) {
+      lx := EnemyX(left);
+      rx := EnemyX(right) + 30.0;
+      if(@fdir > 0.0 & rx > (C->W - 8)->As(Float)) {
+        @fdir := -1.0;
+        @fy += 16.0;
+      }
+      else if(@fdir < 0.0 & lx < 8.0) {
+        @fdir := 1.0;
+        @fy += 16.0;
+      };
+      if(bottom >= 0 & EnemyY(bottom) + 24.0 >= @py - 16.0) {
+        Explode(@px, @py, 60, 0, 4.2);
+        Play(@sfx_hit);
+        @shake := 26;
+        @lives := 0;
+        GameOver();
+        return;
+      };
+    };
+
+    InvaderFire();
+    StartDive(divers);
+    MoveDivers();
+  }
+
+  method : InvaderFire() ~ Nil {
+    odds := 70 - @wave * 4;
+    if(odds < 20) { odds := 20; };
+    if(Int->Random(0, odds) <> 0) { return; };
+
+    col := Int->Random(0, C->COLS - 1);
+    row := -1;
+    for(r := 0; r < C->ROWS; r += 1;) {
+      k := r * C->COLS + col;
+      if(@ealive[k] & <>@dive[k]) { row := r; };
+    };
+    if(row < 0) { return; };
+    SpawnBomb(EnemyX(col) + 12.0, EnemyY(row) + 24.0, 0.0, 3.2 + @wave->As(Float) * 0.2);
+  }
+
+  method : SpawnBomb(x : Float, y : Float, vx : Float, vy : Float) ~ Nil {
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) {
+      if(<>@oalive[i]) {
+        @oalive[i] := true;
+        @ox[i] := x; @oy[i] := y; @ovx[i] := vx; @ovy[i] := vy;
+        return;
+      };
+    };
+  }
+
+  # from wave 2 on, now and then one invader peels off and dives at the player
+  method : StartDive(divers : Int) ~ Nil {
+    if(@wave < 2 | divers >= 1 + @wave / 4) { return; };
+    if(Int->Random(0, 260 - @wave * 10) <> 0) { return; };
+    k := Int->Random(0, C->COLS * C->ROWS - 1);
+    if(@ealive[k] & <>@dive[k]) {
+      @dive[k] := true;
+      @dx[k] := EnemyX(k % C->COLS);
+      @dy[k] := EnemyY(k / C->COLS);
+      @dph[k] := 0.0;
+    };
+  }
+
+  method : MoveDivers() ~ Nil {
+    for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+      if(@ealive[k] & @dive[k]) {
+        @dph[k] := @dph[k] + 0.09;
+        @dy[k] := @dy[k] + 3.4 + @wave->As(Float) * 0.12;
+        @dx[k] := @dx[k] + @dph[k]->Sin() * 3.0 + (@px - @dx[k]) * 0.012;
+        if(@dy[k] > (C->H + 20)->As(Float)) {
+          @dive[k] := false;
+        };
+      };
+    };
+  }
+
+  method : MoveBombs() ~ Nil {
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) {
+      if(@oalive[i]) {
+        @ox[i] += @ovx[i];
+        @oy[i] += @ovy[i];
+        if(@oy[i] > (C->H + 10)->As(Float) | @ox[i] < -10.0 | @ox[i] > (C->W + 10)->As(Float)) {
+          @oalive[i] := false;
+        };
+      };
+    };
+  }
+
+  # ---------------------------------------------------------------- boss
+
+  method : MoveBoss() ~ Nil {
+    @boss_t += 1;
+    if(@boss_y < 100.0) {
+      @boss_y += 1.6;      # fly in
+      return;
+    };
+    @boss_x := C->W->As(Float) / 2.0 + (@boss_t->As(Float) * 0.021)->Sin() * (C->W / 2 - 110)->As(Float);
+    @boss_y := 100.0 + (@boss_t->As(Float) * 0.04)->Sin() * 18.0;
+
+    angry := @boss_hp * 2 < @boss_max;
+    period := 55;
+    if(angry) { period := 32; };
+    if(@boss_t % period = 0) {
+      dx := @px - @boss_x;
+      dy := @py - @boss_y;
+      len := Float->Sqrt(dx * dx + dy * dy);
+      if(len < 1.0) { len := 1.0; };
+      vx := dx / len * 4.2;
+      vy := dy / len * 4.2;
+      SpawnBomb(@boss_x, @boss_y + 24.0, vx, vy);
+      SpawnBomb(@boss_x - 30.0, @boss_y + 20.0, vx - 1.3, vy);
+      SpawnBomb(@boss_x + 30.0, @boss_y + 20.0, vx + 1.3, vy);
+      if(angry) {
+        SpawnBomb(@boss_x - 50.0, @boss_y + 16.0, vx - 2.6, vy);
+        SpawnBomb(@boss_x + 50.0, @boss_y + 16.0, vx + 2.6, vy);
+      };
+    };
+  }
+
+  method : DamageBoss(amount : Int) ~ Nil {
+    @boss_hp -= amount;
+    if(@boss_hp <= 0) {
+      @boss_hp := 0;
+      @boss_on := false;
+      Explode(@boss_x, @boss_y, 140, 0, 6.5);
+      Explode(@boss_x, @boss_y, 80, 3, 4.0);
+      @shake := 30;
+      Play(@sfx_bomb);
+      @score += 1000;
+      if(@lives < 5) { @lives += 1; };
+      @bombs += 1;
+      DropPowerup(@boss_x - 24.0, @boss_y, 0);
+      DropPowerup(@boss_x + 24.0, @boss_y, 2);
+      for(i := 0; i < C->MAX_BOMBS; i += 1;) { @oalive[i] := false; };
+    };
+  }
+
+  # ---------------------------------------------------------------- hits
+
+  method : KillEnemy(k : Int) ~ Nil {
+    @ealive[k] := false;
+    @dive[k] := false;
+    @ecount -= 1;
+    @chain += 1;
+    @chain_t := 100;
+    mult := 1 + @chain / 4;
+    if(mult > 6) { mult := 6; };
+    @score += (C->ROWS - k / C->COLS) * 10 * mult;
+    Explode(PosX(k) + 12.0, PosY(k) + 12.0, 16, 1, 3.4);
+    Play(@sfx_boom);
+    if(Int->Random(0, 99) < 13) {
+      DropPowerup(PosX(k) + 12.0, PosY(k) + 12.0, Int->Random(0, 3));
+    };
+  }
+
+  # player shots against invaders and the boss
+  method : HitEnemies() ~ Nil {
+    for(i := 0; i < C->MAX_SHOTS; i += 1;) {
+      if(@balive[i]) {
+        if(@boss_on) {
+          if(@bx[i] > @boss_x - 48.0 & @bx[i] < @boss_x + 48.0 & @by[i] > @boss_y - 24.0 & @by[i] < @boss_y + 24.0) {
+            @balive[i] := false;
+            Spark(@bx[i], @by[i], 6, 3, 2.2);
+            DamageBoss(1);
+          };
+        }
+        else {
+          for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+            if(@ealive[k] & @balive[i]) {
+              ex := PosX(k);
+              ey := PosY(k);
+              if(@bx[i] >= ex - 2.0 & @bx[i] <= ex + 26.0 & @by[i] >= ey - 2.0 & @by[i] <= ey + 26.0) {
+                @balive[i] := false;
+                @ehp[k] := @ehp[k] - 1;
+                if(@ehp[k] <= 0) {
+                  KillEnemy(k);
+                }
+                else {
+                  Spark(@bx[i], @by[i], 5, 3, 2.0);
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+  }
+
+  method : HitPlayer() ~ Nil {
+    if(@invuln > 0) { return; };
+
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) {
+      if(@oalive[i]) {
+        dx := @ox[i] - @px;
+        dy := @oy[i] - @py;
+        if(dx > -16.0 & dx < 16.0 & dy > -14.0 & dy < 14.0) {
+          @oalive[i] := false;
+          PlayerHit();
+          return;
+        };
+      };
+    };
+
+    # divers ram the ship
+    for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+      if(@ealive[k] & @dive[k]) {
+        dx := @dx[k] + 12.0 - @px;
+        dy := @dy[k] + 12.0 - @py;
+        if(dx > -22.0 & dx < 22.0 & dy > -20.0 & dy < 20.0) {
+          KillEnemy(k);
+          PlayerHit();
+          return;
+        };
+      };
+    };
+  }
+
+  method : PlayerHit() ~ Nil {
+    if(@shield > 0) {
+      @shield := 0;
+      Spark(@px, @py, 30, 1, 3.0);
+      Play(@sfx_pick);
+      @shake := 8;
+      @invuln := 20;
+      return;
+    };
+    @lives -= 1;
+    @chain := 0;
+    @chain_t := 0;
+    @rapid := 0;
+    @triple := 0;
+    Explode(@px, @py, 50, 0, 4.4);
+    Play(@sfx_hit);
+    @shake := 20;
+    if(@lives <= 0) {
+      GameOver();
+    }
+    else {
+      @invuln := 120;
+    };
+  }
+
+  method : GameOver() ~ Nil {
+    @state := 2;
+    if(@score > @best) {
+      @best := @score;
+      SaveBest();
+    };
+  }
+
+  # ---------------------------------------------------------------- power-ups
+
+  method : DropPowerup(x : Float, y : Float, kind : Int) ~ Nil {
+    for(i := 0; i < C->MAX_PUPS; i += 1;) {
+      if(<>@ualive[i]) {
+        @ualive[i] := true;
+        @ux[i] := x; @uy[i] := y; @ut[i] := kind;
+        return;
+      };
+    };
+  }
+
+  method : MovePowerups() ~ Nil {
+    for(i := 0; i < C->MAX_PUPS; i += 1;) {
+      if(@ualive[i]) {
+        @uy[i] += 2.0;
+        if(@uy[i] > (C->H + 20)->As(Float)) {
+          @ualive[i] := false;
+        }
+        else {
+          dx := @ux[i] - @px;
+          dy := @uy[i] - @py;
+          if(dx > -24.0 & dx < 24.0 & dy > -22.0 & dy < 22.0) {
+            @ualive[i] := false;
+            Collect(@ut[i]);
+          };
+        };
+      };
+    };
+  }
+
+  method : Collect(kind : Int) ~ Nil {
+    Play(@sfx_pick);
+    Spark(@px, @py, 14, 3, 2.5);
+    if(kind = 0) { @rapid := 600; }
+    else if(kind = 1) { @triple := 600; }
+    else if(kind = 2) { @shield := 900; }
+    else { @bombs += 1; };
+    @score += 25;
+  }
+
+  # ---------------------------------------------------------------- particles and stars
+
+  # a burst of n particles from (x, y) in palette `set`, speed up to `power`
+  method : Explode(x : Float, y : Float, n : Int, set : Int, power : Float) ~ Nil {
+    for(k := 0; k < n; k += 1;) {
+      i := @pnext;
+      @pnext := (@pnext + 1) % C->MAX_PARTS;
+      angle := Int->Random(0, 628)->As(Float) / 100.0;
+      speed := Int->Random(20, 100)->As(Float) / 100.0 * power;
+      @ptx[i] := x; @pty[i] := y;
+      @pvx[i] := angle->Cos() * speed;
+      @pvy[i] := angle->Sin() * speed;
+      @pmax[i] := Int->Random(20, 50);
+      @plife[i] := @pmax[i];
+      @pset[i] := set;
+    };
+  }
+
+  method : Spark(x : Float, y : Float, n : Int, set : Int, power : Float) ~ Nil {
+    for(k := 0; k < n; k += 1;) {
+      i := @pnext;
+      @pnext := (@pnext + 1) % C->MAX_PARTS;
+      angle := Int->Random(0, 628)->As(Float) / 100.0;
+      speed := Int->Random(20, 100)->As(Float) / 100.0 * power;
+      @ptx[i] := x; @pty[i] := y;
+      @pvx[i] := angle->Cos() * speed;
+      @pvy[i] := angle->Sin() * speed;
+      @pmax[i] := Int->Random(8, 20);
+      @plife[i] := @pmax[i];
+      @pset[i] := set;
+    };
+  }
+
+  method : TrailPuff(x : Float, y : Float) ~ Nil {
+    i := @pnext;
+    @pnext := (@pnext + 1) % C->MAX_PARTS;
+    @ptx[i] := x; @pty[i] := y;
+    @pvx[i] := 0.0; @pvy[i] := 1.2;
+    @pmax[i] := 7;
+    @plife[i] := 7;
+    @pset[i] := 3;
+  }
+
+  method : UpdateParticles() ~ Nil {
+    for(i := 0; i < C->MAX_PARTS; i += 1;) {
+      if(@plife[i] > 0) {
+        @ptx[i] += @pvx[i];
+        @pty[i] += @pvy[i];
+        @pvx[i] := @pvx[i] * 0.96;
+        @pvy[i] := @pvy[i] * 0.96;
+        @plife[i] -= 1;
+      };
+    };
+  }
+
+  method : UpdateStars() ~ Nil {
+    for(i := 0; i < C->STARS; i += 1;) {
+      @sy[i] += @sv[i];
+      if(@sy[i] >= C->H->As(Float)) {
+        @sy[i] := 0.0;
+        @sx[i] := Int->Random(0, C->W - 1)->As(Float);
+      };
+    };
+  }
+
+  # ---------------------------------------------------------------- drawing
+
+  # every box goes through here so the screen shake applies to the whole picture
+  method : Box(r : Renderer, x1 : Int, y1 : Int, x2 : Int, y2 : Int, col : Color) ~ Nil {
+    r->BoxColor(x1 + @shx, y1 + @shy, x2 + @shx, y2 + @shy, col);
+  }
+
+  method : DrawStars(r : Renderer) ~ Nil {
+    for(i := 0; i < C->STARS; i += 1;) {
+      layer := (@sv[i] / 0.6)->As(Int) - 1;
+      x := @sx[i]->As(Int);
+      y := @sy[i]->As(Int);
+      r->BoxColor(x, y, x + layer / 2, y + layer / 2, @star_cols[layer]);
+    };
+  }
+
+  method : DrawBitmap(r : Renderer, rows : Int[], x : Int, y : Int, cell : Int, col : Color) ~ Nil {
+    for(row := 0; row < 8; row += 1;) {
+      bits := rows[row];
+      for(c := 0; c < 8; c += 1;) {
+        if(bits / @p2[c] % 2 = 1) {
+          px := x + c * cell;
+          py := y + row * cell;
+          Box(r, px, py, px + cell - 1, py + cell - 1, col);
+        };
+      };
+    };
+  }
+
+  # a left-half bitmap drawn with its mirror image: 16 cells wide
+  method : DrawMirror(r : Renderer, rows : Int[], x : Int, y : Int, cell : Int, col : Color) ~ Nil {
+    for(row := 0; row < 8; row += 1;) {
+      bits := rows[row];
+      for(c := 0; c < 8; c += 1;) {
+        if(bits / @p2[c] % 2 = 1) {
+          py := y + row * cell;
+          px := x + c * cell;
+          Box(r, px, py, px + cell - 1, py + cell - 1, col);
+          px := x + (15 - c) * cell;
+          Box(r, px, py, px + cell - 1, py + cell - 1, col);
+        };
+      };
+    };
+  }
+
+  method : DrawInvaders(r : Renderer) ~ Nil {
+    for(k := 0; k < C->COLS * C->ROWS; k += 1;) {
+      if(@ealive[k]) {
+        x := PosX(k)->As(Int);
+        y := PosY(k)->As(Int);
+        col := @row_cols[k / C->COLS];
+        if(@anim = 0) {
+          DrawBitmap(r, @inv_a, x, y, 3, col);
+        }
+        else {
+          DrawBitmap(r, @inv_b, x, y, 3, col);
+        };
+        # armour: a bright bar above the tougher invaders
+        if(@ehp[k] > 1) {
+          Box(r, x, y - 4, x + 23, y - 3, @white);
+        };
+      };
+    };
+  }
+
+  method : DrawBoss(r : Renderer) ~ Nil {
+    if(<>@boss_on) { return; };
+    x := @boss_x->As(Int) - 48;
+    y := @boss_y->As(Int) - 24;
+    col := @red;
+    if(@boss_hp * 2 < @boss_max) { col := @gold; };
+    DrawMirror(r, @boss, x, y, 6, col);
+    # glowing core
+    Box(r, x + 42, y + 18, x + 53, y + 29, @white);
+
+    # health bar
+    Box(r, 120, 34, C->W - 121, 40, @bar_back);
+    w := (C->W - 242) * @boss_hp / @boss_max;
+    if(w > 0) { Box(r, 121, 35, 120 + w, 39, @bar_boss); };
+  }
+
+  method : DrawBullets(r : Renderer) ~ Nil {
+    for(i := 0; i < C->MAX_SHOTS; i += 1;) {
+      if(@balive[i]) {
+        x := @bx[i]->As(Int);
+        y := @by[i]->As(Int);
+        Box(r, x - 1, y - 8, x + 1, y + 6, @bullet_col);
+      };
+    };
+    for(i := 0; i < C->MAX_BOMBS; i += 1;) {
+      if(@oalive[i]) {
+        x := @ox[i]->As(Int);
+        y := @oy[i]->As(Int);
+        Box(r, x - 2, y - 6, x + 2, y + 6, @shot_col);
+        Box(r, x - 1, y - 4, x + 1, y + 4, @white);
+      };
+    };
+  }
+
+  method : DrawPowerups(r : Renderer) ~ Nil {
+    for(i := 0; i < C->MAX_PUPS; i += 1;) {
+      if(@ualive[i]) {
+        x := @ux[i]->As(Int);
+        y := @uy[i]->As(Int);
+        Box(r, x - 11, y - 11, x + 11, y + 11, @pup_cols[@ut[i]]);
+        Box(r, x - 9, y - 9, x + 9, y + 9, @bar_back);
+        letter := "R";
+        if(@ut[i] = 1) { letter := "T"; }
+        else if(@ut[i] = 2) { letter := "S"; }
+        else if(@ut[i] = 3) { letter := "B"; };
+        r->StringColor(x - 4 + @shx, y - 4 + @shy, letter, @pup_cols[@ut[i]]);
+      };
+    };
+  }
+
+  method : DrawPlayer(r : Renderer) ~ Nil {
+    # blink while invulnerable
+    if(@invuln > 0 & (@invuln / 5) % 2 = 0) { return; };
+    x := @px->As(Int) - 12;
+    y := @py->As(Int) - 12;
+    DrawBitmap(r, @ship, x, y, 3, @cyan);
+
+    # thruster flame
+    flick := @frame % 3 * 3;
+    Box(r, x + 8, y + 24, x + 10, y + 28 + flick, @flame_a);
+    Box(r, x + 13, y + 24, x + 15, y + 28 + flick, @flame_a);
+    Box(r, x + 9, y + 29 + flick, x + 9, y + 31 + flick, @flame_b);
+    Box(r, x + 14, y + 29 + flick, x + 14, y + 31 + flick, @flame_b);
+
+    if(@shield > 0) {
+      if(@shield > 120 | (@shield / 6) % 2 = 0) {
+        r->CircleColor(@px->As(Int) + @shx, @py->As(Int) + @shy, 26, @shield_col);
+        r->CircleColor(@px->As(Int) + @shx, @py->As(Int) + @shy, 27, @shield_col);
+      };
+    };
+  }
+
+  method : DrawParticles(r : Renderer) ~ Nil {
+    for(i := 0; i < C->MAX_PARTS; i += 1;) {
+      life := @plife[i];
+      if(life > 0) {
+        shade := 3 - life * 4 / @pmax[i];
+        if(shade < 0) { shade := 0; };
+        if(shade > 3) { shade := 3; };
+        x := @ptx[i]->As(Int);
+        y := @pty[i]->As(Int);
+        size := 1;
+        if(life * 2 > @pmax[i]) { size := 2; };
+        Box(r, x, y, x + size, y + size, @pal[@pset[i] * 4 + shade]);
+      };
+    };
+  }
+
+  # big pixel text from the 5x5 glyph table
+  method : GlyphIndex(c : Char) ~ Int {
+    if(c = 'S') { return 0; };
+    if(c = 'T') { return 1; };
+    if(c = 'A') { return 2; };
+    if(c = 'R') { return 3; };
+    if(c = 'F') { return 4; };
+    if(c = 'I') { return 5; };
+    if(c = 'E') { return 6; };
+    if(c = 'L') { return 7; };
+    if(c = 'D') { return 8; };
+    if(c = 'N') { return 9; };
+    if(c = 'G') { return 10; };
+    if(c = 'M') { return 11; };
+    if(c = 'O') { return 12; };
+    if(c = 'V') { return 13; };
+    if(c = 'P') { return 14; };
+    if(c = 'U') { return 15; };
+    return -1;
+  }
+
+  method : BigText(r : Renderer, s : String, cx : Int, y : Int, cell : Int, col : Color) ~ Nil {
+    n := s->Size();
+    total := n * 6 * cell - cell;
+    x0 := cx - total / 2;
+    for(i := 0; i < n; i += 1;) {
+      g := GlyphIndex(s->Get(i));
+      if(g >= 0) {
+        for(row := 0; row < 5; row += 1;) {
+          bits := @glyph[g * 5 + row];
+          for(c := 0; c < 5; c += 1;) {
+            if(bits / @p2[c + 3] % 2 = 1) {
+              px := x0 + (i * 6 + c) * cell;
+              py := y + row * cell;
+              Box(r, px, py, px + cell - 1, py + cell - 1, col);
+            };
+          };
+        };
+      };
+    };
+  }
+
+  method : Meter(r : Renderer, x : Int, y : Int, tag : String, frames : Int, full : Int, col : Color) ~ Nil {
+    r->StringColor(x, y, tag, col);
+    Box(r, x + 14, y + 1, x + 14 + 60, y + 6, @bar_back);
+    w := 60 * frames / full;
+    if(w > 60) { w := 60; };
+    if(w > 0) { Box(r, x + 14, y + 1, x + 14 + w, y + 6, col); };
+  }
+
+  method : DrawHud(r : Renderer) ~ Nil {
+    if(@state = 0) {
+      DrawTitle(r);
+      return;
+    };
+
+    r->StringColor(12, 10, "SCORE", @dim);
+    r->StringColor(64, 10, @score->ToString(), @hud);
+    r->StringColor(C->W / 2 - 28, 10, "WAVE", @dim);
+    r->StringColor(C->W / 2 + 12, 10, @wave->ToString(), @hud);
+    r->StringColor(C->W - 150, 10, "BEST", @dim);
+    r->StringColor(C->W - 108, 10, @best->ToString(), @gold);
+
+    # score multiplier
+    mult := 1 + @chain / 4;
+    if(mult > 6) { mult := 6; };
+    if(mult > 1) {
+      r->StringColor(12, 26, "x", @gold);
+      r->StringColor(22, 26, mult->ToString(), @gold);
+    };
+
+    # lives and smart bombs
+    for(i := 0; i < @lives; i += 1;) {
+      DrawBitmap(r, @ship, 12 + i * 30, C->H - 30, 2, @cyan);
+    };
+    for(i := 0; i < @bombs; i += 1;) {
+      Box(r, C->W - 24 - i * 18, C->H - 26, C->W - 12 - i * 18, C->H - 14, @pup_cols[3]);
+      r->StringColor(C->W - 21 - i * 18, C->H - 23, "B", @white);
+    };
+
+    # active power-ups
+    y := C->H - 50;
+    if(@rapid > 0) { Meter(r, C->W - 100, y, "R", @rapid, 600, @pup_cols[0]); y -= 14; };
+    if(@triple > 0) { Meter(r, C->W - 100, y, "T", @triple, 600, @pup_cols[1]); y -= 14; };
+    if(@shield > 0) { Meter(r, C->W - 100, y, "S", @shield, 900, @pup_cols[2]); };
+
+    if(@state = 1 & @banner > 0) {
+      if(@boss_on) {
+        BigText(r, "WAVE", C->W / 2, C->H / 2 - 40, 5, @red);
+        r->StringColor(C->W / 2 - 24, C->H / 2 - 4, "BOSS", @red);
+      }
+      else {
+        r->StringColor(C->W / 2 - 36, C->H / 2 - 4, "WAVE", @gold);
+        r->StringColor(C->W / 2 + 4, C->H / 2 - 4, @wave->ToString(), @gold);
+      };
+    };
+
+    if(@paused) {
+      BigText(r, "PAUSED", C->W / 2, C->H / 2 - 30, 6, @gold);
+      r->StringColor(C->W / 2 - 52, C->H / 2 + 20, "P to resume", @hud);
+    };
+
+    if(@state = 2) {
+      BigText(r, "GAME", C->W / 2, C->H / 2 - 80, 8, @red);
+      BigText(r, "OVER", C->W / 2, C->H / 2 - 30, 8, @red);
+      r->StringColor(C->W / 2 - 40, C->H / 2 + 30, "SCORE", @dim);
+      r->StringColor(C->W / 2 + 8, C->H / 2 + 30, @score->ToString(), @hud);
+      r->StringColor(C->W / 2 - 64, C->H / 2 + 56, "R to play again", @hud);
+      r->StringColor(C->W / 2 - 48, C->H / 2 + 72, "Esc to quit", @dim);
+    };
+  }
+
+  method : DrawTitle(r : Renderer) ~ Nil {
+    pulse := (@frame / 8) % 5;
+    BigText(r, "STARFIELD", C->W / 2, 150, 7, @row_cols[pulse]);
+    BigText(r, "DEFENDER", C->W / 2, 215, 7, @row_cols[(pulse + 2) % 5]);
+
+    # parade of the cast
+    DrawBitmap(r, @inv_a, 130, 330, 4, @row_cols[0]);
+    DrawBitmap(r, @inv_b, 220, 330, 4, @row_cols[2]);
+    DrawBitmap(r, @inv_a, 310, 330, 4, @row_cols[3]);
+    DrawBitmap(r, @inv_b, 400, 330, 4, @row_cols[4]);
+    DrawBitmap(r, @ship, C->W / 2 - 16, 410, 4, @cyan);
+
+    r->StringColor(C->W / 2 - 100, 480, "ARROWS or A D  move", @hud);
+    r->StringColor(C->W / 2 - 100, 496, "SPACE          fire", @hud);
+    r->StringColor(C->W / 2 - 100, 512, "B              smart bomb", @hud);
+    r->StringColor(C->W / 2 - 100, 528, "P              pause", @hud);
+    if((@frame / 25) % 2 = 0) {
+      r->StringColor(C->W / 2 - 92, 590, "PRESS SPACE TO START", @gold);
+    };
+    r->StringColor(C->W / 2 - 24, 640, "BEST", @dim);
+    r->StringColor(C->W / 2 + 20, 640, @best->ToString(), @gold);
+  }
+}
+
+consts C {
+  W := 640,
+  H := 720,
+  COLS := 8,
+  ROWS := 5,
+  CELL_W := 56,
+  CELL_H := 40,
+  MAX_SHOTS := 24,
+  MAX_BOMBS := 40,
+  MAX_PUPS := 6,
+  MAX_PARTS := 700,
+  STARS := 100
+}
