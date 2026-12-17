@@ -825,7 +825,11 @@ class Pace {
     @speed := times;
   }
 
-  function : Sleep(ms : Int) ~ Nil {
+  #~
+  Sleeps for ms, or for as many ten-millisecond naps as a test's speed-up makes of it
+  @return how many milliseconds of the story's time that covered, never less than ms
+  ~#
+  function : Sleep(ms : Int) ~ Int {
     waited := 0;
     step := 10;
     if(@speed > 1) {
@@ -838,6 +842,22 @@ class Pace {
         waited += step;
       };
     };
+
+    return waited;
+  }
+}
+
+#~
+The steady clock in milliseconds, from the runtime, so the agent side needs no window library
+~#
+class Clock {
+  function : Now() ~ Int {
+    text := Runtime->GetProperty("runtime.uptime_ms");
+    if(text = Nil | text->IsEmpty()) {
+      return 0;
+    };
+
+    return text->ToInt();
   }
 }
 
@@ -978,7 +998,7 @@ class UiObserver implements AgentObserver, AgentTraceSink {
       @bus->Post(UiEvent->New("model_start")->Step(event->GetStep()));
     }
     else if(kind->Equals("tool_start")) {
-      @tool_started := Game.SDL2.Timer->GetTicks();
+      @tool_started := Clock->Now();
       @bus->Post(UiEvent->New("tool_start")->Id(event->Get("id"))->Name(event->Get("tool")));
     };
   }
@@ -998,7 +1018,7 @@ class UiObserver implements AgentObserver, AgentTraceSink {
   method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
     # a tool that answers in a millisecond would flash past: let its card be seen working
     if(@paced) {
-      spent := Game.SDL2.Timer->GetTicks() - @tool_started;
+      spent := Clock->Now() - @tool_started;
       if(spent < 700) {
         Pace->Sleep(700 - spent);
       };
@@ -1136,8 +1156,7 @@ class StoryModel implements ChatBackend {
         @last_error := "stopped";
         return Nil;
       };
-      Pace->Sleep(20);
-      waited += 20;
+      waited += Pace->Sleep(20);
     };
 
     reply := @replies->Get(@used);
@@ -3502,6 +3521,7 @@ compiles the window code with it: so a change that breaks the window's build fai
 ~#
 class AgentUiTests {
   @failures : static : Int;
+  @began : static : Int;
 
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
@@ -3519,6 +3539,11 @@ class AgentUiTests {
     seen := Vector->New()<UiEvent>;
     waited := 0;
     over := false;
+
+    # the whole file shares one budget, well inside the suite's 60 s per test, so a run that
+    # never ends fails with a message here instead of the suite killing the process without one
+    left := 45000 - (Clock->Now() - @began);
+    limit_ms := Int->Min(limit_ms, Int->Max(left, 1000));
     while(<>over & waited < limit_ms) {
       batch := bus->Drain();
       each(i : batch) {
@@ -3536,6 +3561,18 @@ class AgentUiTests {
         System.Concurrency.Thread->Sleep(10);
         waited += 10;
       };
+    };
+
+    if(<>over) {
+      count := seen->Size();
+      last := "nothing";
+      if(count > 0) {
+        last := seen->Get(count - 1)->GetKind();
+      };
+      "  [FAIL] a run did not end within {$limit_ms} ms ({$count} events, the last was {$last})"->PrintLine();
+
+      # its thread may be stuck for good, and joining it would hang: end here, with the reason printed
+      Runtime->Exit(1);
     };
 
     return seen;
@@ -3648,7 +3685,7 @@ class AgentUiTests {
     started := false;
     waited := 0;
     seen := Vector->New()<UiEvent>;
-    while(<>started & waited < 30000) {
+    while(<>started & waited < 20000) {
       batch := bus->Drain();
       each(i : batch) {
         seen->AddBack(batch->Get(i));
@@ -3705,14 +3742,36 @@ class AgentUiTests {
 
   function : Main(args : String[]) ~ Nil {
     # the stories take seconds; a test should not
+    @began := Clock->Now();
     Pace->Faster(20);
+    t0 := Clock->Now();
     TestParallelTools();
+    t1 := Clock->Now() - t0;
+    "   [time] TestParallelTools {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestFailureThenRecovery();
+    t1 := Clock->Now() - t0;
+    "   [time] TestFailureThenRecovery {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestApprove();
+    t1 := Clock->Now() - t0;
+    "   [time] TestApprove {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestDecline();
+    t1 := Clock->Now() - t0;
+    "   [time] TestDecline {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestStop();
+    t1 := Clock->Now() - t0;
+    "   [time] TestStop {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestTwoLanes();
+    t1 := Clock->Now() - t0;
+    "   [time] TestTwoLanes {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
     TestPaint();
+    t1 := Clock->Now() - t0;
+    "   [time] TestPaint {$t1} ms"->PrintLine();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
