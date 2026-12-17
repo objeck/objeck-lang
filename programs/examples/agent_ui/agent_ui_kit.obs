@@ -318,6 +318,22 @@ class Paint {
   }
 
   #~
+  A ring of dots that chase each other: something is working
+  @param now the clock, in seconds
+  ~#
+  method : public : Spinner(cx : Int, cy : Int, radius : Int, rgb : Int, a : Float, now : Float) ~ Nil {
+    for(i := 0; i < 10; i += 1;) {
+      angle := (i->As(Float) / 10.0) * 6.2831853;
+      x := cx + (angle->Sin() * radius->As(Float))->As(Int);
+      y := cy - (angle->Cos() * radius->As(Float))->As(Int);
+      phase := now * 1.4 - i->As(Float) / 10.0;
+      phase := phase - phase->Floor();
+      fade := 1.0 - phase;
+      Disc(x, y, 2, rgb, a * (0.15 + 0.85 * fade * fade));
+    };
+  }
+
+  #~
   Text, top-left at x,y
   @return its width in pixels
   ~#

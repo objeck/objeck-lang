@@ -29,6 +29,7 @@ PARTS = [
     "agent_ui_kit.obs",
     "agent_ui_feed.obs",
     "agent_ui_run.obs",
+    "agent_ui_pane.obs",
     "agent_ui.obs",
     "agent_ui_tests.obs",
 ]

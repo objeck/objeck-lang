@@ -291,6 +291,7 @@ class StoryModel implements ChatBackend {
   @gate : Gate;
   @if_declined : AgentReply;
   @last_error : String;
+  @quicker : Bool;
 
   New(bus : EventBus, gate : Gate) {
     @replies := Vector->New()<AgentReply>;
@@ -302,8 +303,16 @@ class StoryModel implements ChatBackend {
   #~
   Adds a reply that arrives after delay_ms
   ~#
+  method : public : Quicker(quicker : Bool) ~ StoryModel {
+    @quicker := quicker;
+    return @self;
+  }
+
   method : public : Then(delay_ms : Int, reply : AgentReply) ~ StoryModel {
     @replies->AddBack(reply);
+    if(@quicker) {
+      delay_ms := delay_ms * 3 / 4;
+    };
     @delays->AddBack(IntRef->New(delay_ms));
     return @self;
   }
@@ -404,6 +413,9 @@ class EmailTool implements AgentToolHandler {
 }
 
 class Stories {
+  # 0 is the first scripted model; 1 answers faster and does not narrate its tool calls, so two lanes differ
+  @variant : static : Int;
+
   function : Schema(property : String, description : String) ~ JsonElement {
     return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"{$property}\":{\"type\":\"string\",\"description\":\"{$description}\"}},\"required\":[\"{$property}\"],\"additionalProperties\":false}");
   }
@@ -441,6 +453,9 @@ class Stories {
     stop := "end";
     if(calls <> Nil) {
       stop := "tool_calls";
+      if(@variant = 1) {
+        text := "";
+      };
     };
 
     return AgentReply->New(text, calls, stop, tokens_in, tokens_out);
@@ -449,8 +464,10 @@ class Stories {
   #~
   The three stories: parallel calls, a failure the model works round, and a question for the person
   ~#
-  function : Model(index : Int, bus : EventBus, gate : Gate) ~ StoryModel {
+  function : Model(index : Int, bus : EventBus, gate : Gate, variant : Int) ~ StoryModel {
+    @variant := variant;
     story := StoryModel->New(bus, gate);
+    story->Quicker(variant = 1);
 
     if(index = 0) {
       calls := Calls(Call("call_1", "calculator", "{\"expression\":\"17 * 23\"}"),
@@ -566,6 +583,8 @@ class Session {
   @live_prompt : String;
   @live : Bool;
   @patient : Bool;
+  @variant : Int;
+  @lane_name : String;
 
   #~
   @param provider scripted, anthropic, openai, gemini or ollama
@@ -587,6 +606,15 @@ class Session {
     return @self;
   }
 
+  #~
+  Which scripted model this is, when two lanes each have one
+  ~#
+  method : public : SetVariant(variant : Int, caption : String) ~ Session {
+    @variant := variant;
+    @lane_name := caption;
+    return @self;
+  }
+
   method : public : IsLive() ~ Bool {
     return @live;
   }
@@ -595,6 +623,9 @@ class Session {
     if(@live) {
       return "{$@provider} / {$@model}";
     };
+    if(@lane_name <> Nil) {
+      return @lane_name;
+    };
 
     return "scripted model";
   }
@@ -602,7 +633,7 @@ class Session {
   # a real model: the key comes from the environment or a key file, as in agent_demo.obs
   method : Backend(story : Int, gate : Gate) ~ ChatBackend {
     if(<>@live) {
-      return Stories->Model(story, @bus, gate);
+      return Stories->Model(story, @bus, gate, @variant);
     };
 
     if(@provider->Equals("anthropic")) {

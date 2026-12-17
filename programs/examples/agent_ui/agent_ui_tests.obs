@@ -177,6 +177,31 @@ class AgentUiTests {
     Check("and does not report success", end <> Nil & <>end->GetStatus()->Equals("completed"));
   }
 
+  # two lanes at once, each with its own queue: neither sees the other's events
+  function : TestTwoLanes() ~ Nil {
+    "-- two lanes run side by side"->PrintLine();
+    bus_a := EventBus->New();
+    bus_b := EventBus->New();
+    a := Session->New(bus_a, "scripted", "", "");
+    b := Session->New(bus_b, "scripted", "", "");
+    a->SetVariant(0, "a");
+    b->SetVariant(1, "b");
+    a->Start(0);
+    b->Start(0);
+    events_a := Play(bus_a, 0, 60000);
+    events_b := Play(bus_b, 0, 60000);
+    a->Join();
+    b->Join();
+
+    end_a := Last(events_a);
+    end_b := Last(events_b);
+    Check("lane A completes", end_a <> Nil & end_a->GetStatus()->Equals("completed"));
+    Check("lane B completes", end_b <> Nil & end_b->GetStatus()->Equals("completed"));
+    Check("each lane ran its own three tools", Count(events_a, "tool_done") = 3 & Count(events_b, "tool_done") = 3);
+    Check("each lane made its own two model calls", Count(events_a, "model_start") = 2 & Count(events_b, "model_start") = 2);
+    Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
+  }
+
   function : TestPaint() ~ Nil {
     "-- colour mixing"->PrintLine();
     Check("0.0 is the first colour", Paint->Mix(0x102030, 0xF0E0D0, 0.0) = 0x102030);
@@ -192,6 +217,7 @@ class AgentUiTests {
     TestApprove();
     TestDecline();
     TestStop();
+    TestTwoLanes();
     TestPaint();
 
     if(@failures > 0) {
