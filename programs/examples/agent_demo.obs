@@ -13,7 +13,7 @@ environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY) or a key file in
 
   export ANTHROPIC_API_KEY=...
   obr agent_demo.obe anthropic claude-sonnet-5-5 "What is 17 * 23, and what is the weather in Paris?"
-  obr agent_demo.obe openai gpt-5 "..."
+  obr agent_demo.obe openai gpt-6-luna "..."
   obr agent_demo.obe gemini gemini-2.5-flash "..."
   obr agent_demo.obe ollama llama3.2 "..."
 
@@ -157,7 +157,8 @@ class AgentDemo {
       backend := AnthropicBackend->New(model, Nil);
     }
     else if(provider->Equals("openai")) {
-      backend := OpenAIBackend->New(model, Nil);
+      # current models take function tools on chat completions only with reasoning off
+      backend := OpenAIBackend->New(model, Nil)->SetReasoningEffort("none");
     }
     else if(provider->Equals("gemini")) {
       backend := GeminiBackend->New(model, Nil);

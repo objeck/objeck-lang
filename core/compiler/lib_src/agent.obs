@@ -6502,6 +6502,7 @@ backend := ScriptedBackend->New(script);
 		@max_tokens : Int;
 		@temperature : Float;
 		@has_temperature : Bool;
+		@reasoning_effort : String;
 		@last_error : String;
 
 		#~
@@ -6557,6 +6558,17 @@ backend := ScriptedBackend->New(script);
 		}
 
 		#~
+		Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this
+		endpoint unless it is "none"; older models and compatible servers reject the field, so it is unset by default
+		@param effort none, minimal, low, medium, high or xhigh; Nil to omit it
+		@return self for chaining
+		~#
+		method : public : SetReasoningEffort(effort : String) ~ OpenAIBackend {
+			@reasoning_effort := effort;
+			return @self;
+		}
+
+		#~
 		Gets the backend name
 		@return openai
 		~#
@@ -6587,6 +6599,9 @@ backend := ScriptedBackend->New(script);
 			};
 			if(@has_temperature) {
 				request->Insert("temperature", @temperature);
+			};
+			if(@reasoning_effort <> Nil) {
+				request->Insert("reasoning_effort", @reasoning_effort);
 			};
 
 			if(tools <> Nil & tools->Size() > 0) {
