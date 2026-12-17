@@ -659,7 +659,8 @@ class Session {
       return AnthropicBackend->New(@model, Nil);
     };
     if(@provider->Equals("openai")) {
-      return OpenAIBackend->New(@model, Nil);
+      # current models take function tools on chat completions only with reasoning off
+      return OpenAIBackend->New(@model, Nil)->SetReasoningEffort("none");
     };
     if(@provider->Equals("gemini")) {
       return GeminiBackend->New(@model, Nil);

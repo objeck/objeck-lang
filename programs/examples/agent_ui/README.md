@@ -65,15 +65,16 @@ a slow lane never holds up the other, and the question that is waiting longest i
 ```
 play.cmd --dual                          two scripted models, no key
 play.cmd compare                         OpenAI and Gemini, live, on the same question
-play.cmd compare "your question" --openai gpt-5.4-mini --gemini gemini-2.5-flash
+play.cmd compare "your question" --openai gpt-6-luna --gemini gemini-2.5-flash
+play.cmd compare --claude                add Claude as a third lane (--claude MODEL picks the model)
 ```
 
 `--dual` needs nothing: lane A explains each step before it asks for tools, lane B goes straight to the
 tools, and you watch the two loops differ on the same story. `compare` runs the real thing, `API.OpenAI`
 and `API.Gemini` behind `API.Agent`, offered the same tools (the calculator, the weather, the
 knowledge-base search, and `send_email` behind the approval question). With no question it asks the first
-story's. The keys come from `OPENAI_API_KEY` and `GOOGLE_API_KEY`, or from `openai_api_key.dat` and
-`gemini_api_key.dat` in the working directory, as in `agent_demo.obs`. A lane whose key is missing ends
+story's. The keys come from `OPENAI_API_KEY`, `GOOGLE_API_KEY` and, for the Claude lane, `ANTHROPIC_API_KEY`, or from
+`openai_api_key.dat`, `gemini_api_key.dat` and `anthropic_api_key.dat` in the working directory, as in `agent_demo.obs`. A lane whose key is missing ends
 with the library's own "no API key" message and the other lane still runs.
 
 ![Two scripted models on the same question, side by side](screenshots/dual_running.png)

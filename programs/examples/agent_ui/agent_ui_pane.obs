@@ -398,7 +398,13 @@ class Pane {
     tokens := @stats->ShownTokens();
     elapsed := SecondsF(@stats->Elapsed(@frame->GetNow()));
     figures := "{$calls} model   {$tools} tools   {$tokens} tokens   {$elapsed}";
-    @paint->TextRight(Face->SMALL, figures, px - 16, y + 17, Pal->INK_SOFT, 1.0);
+    figure_y := y + 17;
+    # in a narrow lane (three side by side) the full line would run into the lane's name
+    if(px - 16 - @paint->Width(Face->SMALL, figures) < x + 50 + @paint->Width(Face->BODY, @name) + 14) {
+      figures := "{$tools} tools   {$tokens} tokens   {$elapsed}";
+      figure_y := y + 9;
+    };
+    @paint->TextRight(Face->SMALL, figures, px - 16, figure_y, Pal->INK_SOFT, 1.0);
   }
 
   method : Find(id : String) ~ FeedItem {
