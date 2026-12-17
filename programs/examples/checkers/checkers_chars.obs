@@ -137,6 +137,10 @@ class CkChars {
       r->AAPolygonColor(vx, vy, Col(60, 10, 20, alpha));
     };
 
+    # thickness: a darker copy of the body sits just below it, like the side of a chunky toy
+    r->FilledEllipseColor(cx, top + ry * 16 / 100 + 3, rx, ry, Col(0, 0, 0, 110 * alpha / 255));
+    r->FilledEllipseColor(cx, top + ry * 8 / 100 + 2, rx, ry, Col(0, 0, 0, 70 * alpha / 255));
+
     if(shape = 0) {
       Cat(r, rc, cx, top, rx, ry, alpha, wig);
     }
@@ -173,6 +177,11 @@ class CkChars {
     else {
       Rebooter(r, rc, cx, top, rx, ry, alpha, wig, t);
     };
+
+    # light from the top left: a shaded lower edge, a soft sheen and a bright glint
+    r->FilledEllipseColor(cx + rx * 12 / 100, top + ry * 52 / 100, rx * 72 / 100, ry * 34 / 100, Col(0, 0, 0, 38 * alpha / 255));
+    r->FilledEllipseColor(cx - rx * 30 / 100, top - ry * 38 / 100, rx * 42 / 100, ry * 26 / 100, Col(255, 255, 255, 80 * alpha / 255));
+    r->FilledEllipseColor(cx - rx * 34 / 100, top - ry * 44 / 100, rx * 20 / 100, ry * 12 / 100, Col(255, 255, 255, 170 * alpha / 255));
 
     # the face goes on top of the body
     Face(r, rc, shape, cx, top, rx, ry, mood, blink, alpha, wig);

@@ -1,0 +1,1905 @@
+#~
+# Everyone who is not the helicopter: hostages, tanks, jets, drones and every round fired.
+# They live in fixed pools; an idle one is hidden.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use Collection;
+
+class Battle {
+  @kit : Kit;
+  @world : World;
+  @chop : Chopper;
+  @fx : Fx;
+  @sfx : Sfx;
+  @level : Int;
+  @cam_x : Float;
+  @time : Float;
+
+  # hostages: 0 inside, 1 waiting, 2 running to the helicopter, 3 aboard, 4 walking to the
+  # hospital, 5 dead, 6 safe and gone
+  @h_state : Int[];
+  @h_x : Float[];
+  @h_goal : Float[];
+  @h_home : Int[];
+  @h_body : Prop[];
+  @h_head : Prop[];
+  @unload : Float;
+  @saved : Int;
+  @lost : Int;
+
+  # the guards
+  @g_barrel : Prop[];
+  @g_shot : Prop[];
+  @g_cool : Float[];
+  @g_flight : Float[];
+  @g_mark : Int[];
+
+  # tanks
+  @t_alive : Bool[];
+  @t_x : Float[];
+  @t_hp : Int[];
+  @t_cool : Float[];
+  @t_aim : Float[];
+  @t_hull : Prop[];
+  # how far each moved this frame
+  @t_step : Float[];
+  @j_step : Float[];
+  @d_step_x : Float[];
+  @d_step_y : Float[];
+  @u_step_x : Float[];
+  @u_step_y : Float[];
+  # where each round was before this frame
+  @r_px : Float[];
+  @r_py : Float[];
+  # not yet moved: its previous point is still the one Fire chose
+  @r_new : Bool[];
+  # the helicopter has already been charged for the blast going off now
+  @struck : Bool;
+  # where someone was landed on: the stain, the little ghost, and how long ago
+  @splat : Prop[];
+  @ghost : Prop[];
+  @halo : Prop[];
+  @sq_x : Float[];
+  @sq_z : Float[];
+  @sq_age : Float[];
+  @squashed : Int;
+  @t_barrel : Prop[];
+  @t_nodes : Vector<Prop>;
+  @tank_timer : Float;
+
+  # jets
+  @j_alive : Bool[];
+  @j_x : Float[];
+  @j_y : Float[];
+  @j_dir : Float[];
+  @j_hp : Int[];
+  @j_dropped : Int[];
+  @j_root : Prop[];
+  @jet_timer : Float;
+  # 0 easy, 1 normal, 2 hard
+  @skill : Int;
+
+  # drones
+  @d_alive : Bool[];
+  @d_x : Float[];
+  @d_y : Float[];
+  @d_root : Prop[];
+  @d_rotor : Prop[];
+  @drone_timer : Float;
+
+  # alien saucers
+  @u_alive : Bool[];
+  @u_x : Float[];
+  @u_y : Float[];
+  @u_hp : Int[];
+  @u_cool : Float[];
+  @u_phase : Float[];
+  @u_root : Prop[];
+  @ufo_timer : Float;
+
+  # rounds: 0-47 the helicopter's bullets, 48-53 its bombs, 54-69 shells, 70-75 jet bombs
+  @r_on : Bool[];
+  @r_x : Float[];
+  @r_y : Float[];
+  @r_vx : Float[];
+  @r_vy : Float[];
+  @r_life : Float[];
+  @r_prop : Prop[];
+
+  @score : Int;
+  @kills : Int;
+  # the machine that waits at the end of the city, and its next volley
+  @boss : Boss;
+  @boss_cool : Float;
+  @volleys : Int;
+  @missile_wait : Float;
+
+  New(kit : Kit, world : World, chop : Chopper, fx : Fx, sfx : Sfx) {
+    @kit := kit;
+    @world := world;
+    @chop := chop;
+    @fx := fx;
+    @sfx := sfx;
+    BuildHostages();
+    BuildTanks();
+    BuildGuards();
+    BuildJets();
+    BuildDrones();
+    BuildUfos();
+    BuildRounds();
+    @boss := Boss->New(kit, fx, sfx);
+  }
+
+  # ---- construction ----
+
+  method : BuildHostages() ~ Nil {
+    n := 24;
+    @h_state := Int->New[n];
+    @h_x := Float->New[n];
+    @h_goal := Float->New[n];
+    @h_home := Int->New[n];
+    @splat := Prop->New[6];
+    @ghost := Prop->New[6];
+    @halo := Prop->New[6];
+    @sq_x := Float->New[6];
+    @sq_z := Float->New[6];
+    @sq_age := Float->New[6];
+    blood := @kit->Paint(200, 24, 30);
+    spirit := @kit->Glow(226, 240, 255);
+    gold := @kit->Glow(255, 214, 60);
+    each(k : 6) {
+      @sq_age[k] := 99.0;
+      @splat[k] := @kit->Put(@kit->Ball(), blood, 0.0, -60.0, 0.0, 1.0, 0.03, 0.6);
+      @ghost[k] := @kit->Put(@kit->Ball(), spirit, 0.0, -60.0, 0.0, 0.28, 0.42, 0.2);
+      @halo[k] := @kit->Put(@kit->Ball(), gold, 0.0, -60.0, 0.0, 0.3, 0.05, 0.2);
+    };
+    @h_body := Prop->New[n];
+    @h_head := Prop->New[n];
+    shirts := [@kit->Paint(240, 240, 240), @kit->Paint(240, 150, 40), @kit->Paint(90, 150, 240), @kit->Paint(230, 70, 70)];
+    skin := @kit->Paint(230, 180, 140);
+    each(i : n) {
+      @h_home[i] := i / 6;
+      @h_body[i] := @kit->Put(@kit->Cube(), shirts[i % 4], 0.0, -50.0, 0.0, 0.17, 0.4, 0.12);
+      @h_head[i] := @kit->Kid(@kit->Ball(), skin, @h_body[i]->GetTransform(), 0.0, 1.35, 0.0, 0.8, 0.45, 1.0);
+      @h_body[i]->SetVisible(false);
+      @h_head[i]->SetVisible(false);
+    };
+    @unload := 0.0;
+  }
+
+  method : BuildTanks() ~ Nil {
+    n := 8;
+    @t_alive := Bool->New[n];
+    @t_x := Float->New[n];
+    @t_hp := Int->New[n];
+    @t_cool := Float->New[n];
+    @t_aim := Float->New[n];
+    @t_step := Float->New[n];
+    @t_hull := Prop->New[n];
+    @t_barrel := Prop->New[n];
+    @t_nodes := Vector->New()<Prop>;
+    green := @kit->Paint(74, 90, 58);
+    dark := @kit->Paint(38, 42, 36);
+    each(i : n) {
+      root := @kit->Put(@kit->Cube(), green, 0.0, -50.0, 0.0, 1.9, 0.45, 1.1);
+      @t_hull[i] := root;
+      t := root->GetTransform();
+      # kids inherit the hull's scale, so their sizes are relative to it
+      @t_nodes->AddBack(@kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, 1.05, 1.0, 0.7, 0.2));
+      @t_nodes->AddBack(@kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, -1.05, 1.0, 0.7, 0.2));
+      @t_nodes->AddBack(@kit->Kid(@kit->Cube(), green, t, -0.1, 1.2, 0.0, 0.5, 0.8, 0.7));
+      @t_barrel[i] := @kit->Put(@kit->Cube(), dark, 0.0, -50.0, 0.0, 1.2, 0.09, 0.09);
+    };
+  }
+
+  method : BuildJets() ~ Nil {
+    n := 3;
+    @j_alive := Bool->New[n];
+    @j_x := Float->New[n];
+    @j_y := Float->New[n];
+    @j_dir := Float->New[n];
+    @j_step := Float->New[n];
+    @j_hp := Int->New[n];
+    @j_dropped := Int->New[n];
+    @j_root := Prop->New[n];
+    grey := @kit->Gloss(150, 156, 170);
+    dark := @kit->Paint(60, 64, 76);
+    each(i : n) {
+      body := @kit->Put(@kit->Ball(), grey, 0.0, -50.0, 0.0, 2.6, 0.38, 0.45);
+      @j_root[i] := body;
+      t := body->GetTransform();
+      @kit->Kid(@kit->Cube(), dark, t, -0.15, 0.0, 0.0, 0.3, 0.12, 3.8);
+      @kit->Kid(@kit->Cube(), grey, t, -0.75, 1.6, 0.0, 0.14, 1.4, 0.1);
+      @kit->Kid(@kit->Ball(), @kit->Gloss(40, 60, 90), t, 0.35, 0.7, 0.0, 0.3, 0.9, 0.9);
+      @kit->Kid(@kit->Cube(), dark, t, -0.9, 0.0, 0.0, 0.1, 0.3, 1.8);
+    };
+  }
+
+  method : BuildDrones() ~ Nil {
+    n := 6;
+    @d_alive := Bool->New[n];
+    @d_x := Float->New[n];
+    @d_y := Float->New[n];
+    @d_step_x := Float->New[n];
+    @d_step_y := Float->New[n];
+    @d_root := Prop->New[n];
+    @d_rotor := Prop->New[n];
+    red := @kit->Gloss(170, 40, 50);
+    eye := @kit->Glow(255, 230, 80);
+    each(i : n) {
+      body := @kit->Put(@kit->Ball(), red, 0.0, -50.0, 0.0, 0.6, 0.6, 0.6);
+      @d_root[i] := body;
+      t := body->GetTransform();
+      @kit->Kid(@kit->Ball(), eye, t, 0.4, 0.15, 0.85, 0.3, 0.3, 0.2);
+      @kit->Kid(@kit->Cube(), @kit->Paint(40, 40, 46), t, 0.0, 1.1, 0.0, 0.1, 0.5, 0.1);
+      @d_rotor[i] := @kit->Kid(@kit->Cube(), @kit->Paint(30, 30, 36), t, 0.0, 1.7, 0.0, 2.6, 0.04, 0.2);
+    };
+  }
+
+  method : BuildUfos() ~ Nil {
+    n := 2;
+    @u_alive := Bool->New[n];
+    @u_x := Float->New[n];
+    @u_y := Float->New[n];
+    @u_step_x := Float->New[n];
+    @u_step_y := Float->New[n];
+    @u_hp := Int->New[n];
+    @u_cool := Float->New[n];
+    @u_phase := Float->New[n];
+    @u_root := Prop->New[n];
+    hull := @kit->Gloss(170, 180, 190);
+    hull->SetSpecular(120.0, 1.2);
+    dome := @kit->Glow(90, 255, 150);
+    ring := @kit->Glow(120, 255, 200);
+    each(i : n) {
+      body := @kit->Put(@kit->Ball(), hull, 0.0, -50.0, 0.0, 2.4, 0.5, 2.4);
+      @u_root[i] := body;
+      t := body->GetTransform();
+      @kit->Kid(@kit->Ball(), dome, t, 0.0, 0.9, 0.0, 0.45, 1.1, 0.45);
+      @kit->Kid(@kit->Ball(), ring, t, 0.0, -0.9, 0.0, 0.6, 0.4, 0.6);
+      each(k : 4) {
+        a := k->As(Float) * 1.5708;
+        @kit->Kid(@kit->Ball(), ring, t, a->Cos() * 0.82, -0.2, a->Sin() * 0.82, 0.1, 0.5, 0.1);
+      };
+    };
+  }
+
+  method : BuildRounds() ~ Nil {
+    n := 82;
+    @r_on := Bool->New[n];
+    @r_x := Float->New[n];
+    @r_y := Float->New[n];
+    @r_px := Float->New[n];
+    @r_py := Float->New[n];
+    @r_new := Bool->New[n];
+    @r_vx := Float->New[n];
+    @r_vy := Float->New[n];
+    @r_life := Float->New[n];
+    @r_prop := Prop->New[n];
+    bullet := @kit->Glow(255, 240, 120);
+    bomb := @kit->Gloss(40, 44, 56);
+    shell := @kit->Glow(255, 130, 40);
+    ebomb := @kit->Gloss(225, 225, 215);
+    each(i : n) {
+      if(i < 48) {
+        @r_prop[i] := @kit->Put(@kit->Cube(), bullet, 0.0, -50.0, 0.0, 0.22, 0.07, 0.07);
+      }
+      else if(i < 54) {
+        @r_prop[i] := @kit->Put(@kit->Ball(), bomb, 0.0, -50.0, 0.0, 0.35, 0.5, 0.35);
+      }
+      else if(i < 70) {
+        @r_prop[i] := @kit->Put(@kit->Ball(), shell, 0.0, -50.0, 0.0, 0.3, 0.3, 0.3);
+      }
+      else if(i < 76) {
+        @r_prop[i] := @kit->Put(@kit->Ball(), ebomb, 0.0, -50.0, 0.0, 0.35, 0.55, 0.35);
+      }
+      else {
+        @r_prop[i] := @kit->Put(@kit->Ball(), bullet, 0.0, -50.0, 0.0, 0.8, 0.2, 0.2);
+      };
+    };
+  }
+
+  # ---- level setup ----
+
+  method : public : SetSkill(skill : Int) ~ Nil {
+    @skill := skill;
+  }
+
+  method : public : Start(level : Int) ~ Nil {
+    each(i : 2) {
+      @g_mark[i] := -1;
+      @g_shot[i]->SetVisible(false);
+    };
+    # ten stops on the route, spread over seven steps of difficulty
+    @level := level * 6 / (City->Count() - 1);
+    each(k : 6) {
+      shape := @r_prop[70 + k]->GetTransform();
+      if(@level >= 1) {
+        shape->SetScale(0.9, 0.17, 0.17);
+      }
+      else {
+        shape->SetScale(0.35, 0.55, 0.35);
+        shape->SetRotation(0.0, 0.0, 0.0);
+      };
+    };
+    @boss->Leave();
+    @time := 0.0;
+    @saved := 0;
+    @lost := 0;
+    @unload := 0.0;
+    each(i : 24) {
+      @h_state[i] := 0;
+      @h_body[i]->SetVisible(false);
+      @h_head[i]->SetVisible(false);
+      @h_body[i]->GetTransform()->SetRotation(0.0, 0.0, 0.0);
+      @h_body[i]->GetTransform()->SetScale(0.17, 0.4, 0.12);
+    };
+    each(k : 6) {
+      @sq_age[k] := 99.0;
+      Park(@splat[k]);
+      Park(@ghost[k]);
+      Park(@halo[k]);
+    };
+    each(i : 8) {
+      KillTank(i, false);
+    };
+    each(i : 3) {
+      @j_alive[i] := false;
+      @j_root[i]->SetVisible(false);
+      Park(@j_root[i]);
+    };
+    each(i : 6) {
+      @d_alive[i] := false;
+      Park(@d_root[i]);
+    };
+    each(i : 2) {
+      @u_alive[i] := false;
+      Park(@u_root[i]);
+    };
+    @ufo_timer := 14.0;
+    if(level < 3) {
+      @ufo_timer := 99999.0;
+    };
+    each(i : 82) {
+      @r_on[i] := false;
+      Park(@r_prop[i]);
+    };
+    # a few tanks to start, and a trickle after
+    count := 1 + (level + 1) / 2;
+    each(k : count) {
+      SpawnTank(70.0 + k->As(Float) * (World->Right() - 80.0) / count->As(Float) + Mth->Rand(-10.0, 10.0));
+    };
+    @tank_timer := 14.0;
+    @jet_timer := 24.0 - level->As(Float) * 2.0;
+    if(@level = 0 & @skill < 2) {
+      @jet_timer := 40.0;
+    };
+    # on easy the first stop has no jets at all
+    if(level = 0 & @skill = 0) {
+      @jet_timer := 99999.0;
+    };
+    @drone_timer := 20.0;
+    if(level = 0) {
+      @drone_timer := 9999.0;
+    };
+  }
+
+  # ---- difficulty ----
+  # Easy and normal start gentle and tighten toward the last city; hard is hard throughout.
+
+  # seconds between one tank's shells
+  method : Reload() ~ Float {
+    step := @level->As(Float);
+    if(@skill = 2) {
+      return 2.8 - step * 0.2;
+    };
+    if(@skill = 0) {
+      return 5.6 - step * 0.47;
+    };
+    return 4.4 - step * 0.47;
+  }
+
+  # how far a tank's aim wanders, in radians
+  method : Spread() ~ Float {
+    loose := (6 - @level)->As(Float);
+    if(@skill = 2) {
+      return 0.0;
+    };
+    if(@skill = 0) {
+      return 0.05 + loose * 0.03;
+    };
+    return loose * 0.025;
+  }
+
+  method : ShellDamage() ~ Float {
+    if(@skill = 2) {
+      return 12.0;
+    };
+    return 6.0 + @level->As(Float);
+  }
+
+  method : JetGap() ~ Float {
+    step := @level->As(Float);
+    if(@skill = 2) {
+      return 15.0 - step * 1.5;
+    };
+    if(@skill = 0) {
+      return 34.0 - step * 3.0;
+    };
+    return 24.0 - step * 3.0;
+  }
+
+  method : Park(p : Prop) ~ Nil {
+    p->GetTransform()->SetPosition(0.0, -60.0, 0.0);
+  }
+
+  # ---- counts ----
+
+  method : public : Saved() ~ Int {
+    return @saved;
+  }
+
+  method : public : Lost() ~ Int {
+    return @lost;
+  }
+
+  method : public : Score() ~ Int {
+    return @score;
+  }
+
+  method : public : ResetScore() ~ Nil {
+    @score := 0;
+  }
+
+  method : public : Kills() ~ Int {
+    return @kills;
+  }
+
+  method : public : TankAlive(i : Int) ~ Bool {
+    return @t_alive[i];
+  }
+
+  method : public : TankX(i : Int) ~ Float {
+    return @t_x[i];
+  }
+
+  method : public : Aboard() ~ Int {
+    n := 0;
+    each(i : 24) {
+      if(@h_state[i] = 3) {
+        n += 1;
+      };
+    };
+    return n;
+  }
+
+  method : public : Waiting() ~ Int {
+    n := 0;
+    each(i : 24) {
+      if(@h_state[i] = 1 | @h_state[i] = 2) {
+        n += 1;
+      };
+    };
+    return n;
+  }
+
+  # hostages outside a barracks near x
+  method : public : WaitingAt(x : Float) ~ Int {
+    n := 0;
+    each(i : 24) {
+      if((@h_state[i] = 1 | @h_state[i] = 2) & Mth->Abs(@h_x[i] - x) < 14.0) {
+        n += 1;
+      };
+    };
+    return n;
+  }
+
+  # is an enemy close and roughly in line with the gun
+  method : public : ThreatNear(x : Float, y : Float, face : Int) ~ Bool {
+    f := face->As(Float);
+    if(face = 0) {
+      return false;
+    };
+    each(i : 8) {
+      dx := (@t_x[i] - x) * f;
+      if(@t_alive[i] & dx > 2.0 & dx < 26.0 & y < 2.0 + dx * 0.25) {
+        return true;
+      };
+    };
+    each(i : 6) {
+      dx := (@d_x[i] - x) * f;
+      if(@d_alive[i] & dx > 0.0 & dx < 18.0 & Mth->Abs(@d_y[i] - y) < 2.5) {
+        return true;
+      };
+    };
+    each(i : 2) {
+      dx := (@u_x[i] - x) * f;
+      if(@u_alive[i] & dx > 0.0 & dx < 22.0 & Mth->Abs(@u_y[i] - y) < 3.0) {
+        return true;
+      };
+    };
+    each(i : 3) {
+      dx := (@j_x[i] - x) * f;
+      if(@j_alive[i] & dx > 0.0 & dx < 20.0 & Mth->Abs(@j_y[i] - y) < 2.5) {
+        return true;
+      };
+    };
+    return false;
+  }
+
+  # hostages still to be dealt with: shut in, outside or aboard
+  method : public : Pending() ~ Int {
+    n := 0;
+    each(i : 24) {
+      s := @h_state[i];
+      if(s < 3 | s = 3 | s = 4) {
+        n += 1;
+      };
+    };
+    return n;
+  }
+
+  method : public : Bonus(n : Int) ~ Nil {
+    @score += n;
+  }
+
+  # ---- hostages ----
+
+  method : OpenBarracks(b : Int) ~ Nil {
+    bx := @world->Barracks(b);
+    k := 0;
+    each(i : 24) {
+      if(@h_home[i] = b & @h_state[i] = 0) {
+        @h_state[i] := 1;
+        side := 1.0;
+        if(k % 2 = 1) {
+          side := -1.0;
+        };
+        @h_x[i] := bx + side * 5.0;
+        @h_goal[i] := bx + side * (5.6 + (k / 2)->As(Float) * 1.1);
+        @h_body[i]->SetVisible(true);
+        @h_head[i]->SetVisible(true);
+        k += 1;
+      };
+    };
+    @sfx->Play(Sfx->ALARM(), 0.6);
+  }
+
+  method : KillHostage(i : Int) ~ Nil {
+    @h_state[i] := 5;
+    @lost += 1;
+    @h_body[i]->GetTransform()->SetRotation(0.0, 0.0, 1.5708);
+    @h_body[i]->GetTransform()->SetPosition(@h_x[i], 0.2, 0.0);
+    @h_head[i]->SetVisible(false);
+    @fx->Puff(@h_x[i], 0.5);
+  }
+
+  # ---- landing on someone ----
+
+  # how many have been flattened, ever; the game watches it for the thump
+  method : public : Squashed() ~ Int {
+    return @squashed;
+  }
+
+  method : public : SquashAge(k : Int) ~ Float {
+    return @sq_age[k];
+  }
+
+  method : public : SquashX(k : Int) ~ Float {
+    return @sq_x[k];
+  }
+
+  method : public : SquashPenalty() ~ Int {
+    return 250;
+  }
+
+  # the skids are coming down and someone is under them
+  method : CheckSquash() ~ Nil {
+    if(<>@chop->IsAlive() | @chop->StepY() >= -0.004 | @chop->Y() > 2.1) {
+      return;
+    };
+    hx := @chop->X();
+    each(i : 24) {
+      s := @h_state[i];
+      if((s = 1 | s = 2 | s = 4) & Mth->Abs(@h_x[i] - hx) < 1.05) {
+        Squash(i);
+      };
+    };
+  }
+
+  method : Squash(i : Int) ~ Nil {
+    # one who was already counted as saved is taken back
+    if(@h_state[i] = 4) {
+      @saved -= 1;
+    };
+    @h_state[i] := 5;
+    @lost += 1;
+    @score -= SquashPenalty();
+    if(@score < 0) {
+      @score := 0;
+    };
+    k := @squashed % 6;
+    @squashed += 1;
+    @sq_x[k] := @h_x[i];
+    @sq_z[k] := 0.5 + (i % 3)->As(Float) * 0.35;
+    @sq_age[k] := 0.0;
+    body := @h_body[i]->GetTransform();
+    body->SetPosition(@h_x[i], 0.07, @sq_z[k]);
+    body->SetRotation(0.0, 0.0, 0.0);
+    body->SetScale(0.55, 0.06, 0.3);
+    @h_body[i]->SetVisible(true);
+    @h_head[i]->SetVisible(true);
+    @fx->Puff(@h_x[i], 0.3);
+    @sfx->Play(Sfx->HIT(), 1.0);
+    @sfx->Play(Sfx->SAD(), 0.8);
+  }
+
+  # the stain spreads and stays; the ghost drifts up with its halo and is gone
+  method : StepSquashes(dt : Float) ~ Nil {
+    each(k : 6) {
+      if(@sq_age[k] < 90.0) {
+        @sq_age[k] += dt;
+        age := @sq_age[k];
+        spread := Mth->Min(1.0, 0.3 + age * 2.5);
+        stain := @splat[k]->GetTransform();
+        stain->SetPosition(@sq_x[k], 0.03, @sq_z[k]);
+        stain->SetScale(1.15 * spread, 0.04, 0.7 * spread);
+        if(age < 2.4) {
+          # off to one side, so the helicopter does not hide it
+          drift := @sq_x[k] - 1.0 - Mth->Min(1.0, age * 2.0) * 1.8 + (age * 5.0)->Sin() * 0.3;
+          rise := 0.6 + age * 1.9;
+          @ghost[k]->GetTransform()->SetPosition(drift, rise, @sq_z[k]);
+          @halo[k]->GetTransform()->SetPosition(drift, rise + 0.62, @sq_z[k]);
+        }
+        else {
+          Park(@ghost[k]);
+          Park(@halo[k]);
+        };
+      };
+    };
+  }
+
+  method : StepHostages(dt : Float) ~ Nil {
+    CheckSquash();
+    StepSquashes(dt);
+    hx := @chop->X();
+    ready := @chop->Landed() & @chop->IsAlive();
+    aboard := Aboard();
+    # on the pad: climb out one at a time
+    if(@chop->OnPad() & @chop->IsAlive()) {
+      @unload -= dt;
+      if(@unload <= 0.0 & aboard > 0) {
+        @unload := 0.28;
+        done := false;
+        each(i : 24) {
+          if(<>done & @h_state[i] = 3) {
+            done := true;
+            @h_state[i] := 4;
+            @h_x[i] := hx;
+            @h_goal[i] := World->Hospital();
+            @h_body[i]->SetVisible(true);
+            @h_head[i]->SetVisible(true);
+            @saved += 1;
+            @score += 150;
+            @sfx->Play(Sfx->PICK(), 0.8);
+          };
+        };
+      };
+    };
+    each(i : 24) {
+      s := @h_state[i];
+      if(s = 1 | s = 2) {
+        near := ready & Mth->Abs(@h_x[i] - hx) < 20.0 & <>@chop->OnPad();
+        if(near) {
+          @h_state[i] := 2;
+          @h_x[i] := Mth->Toward(@h_x[i], hx, 5.0 * dt);
+          if(Mth->Abs(@h_x[i] - hx) < 0.9 & aboard < 8) {
+            @h_state[i] := 3;
+            aboard += 1;
+            @h_body[i]->SetVisible(false);
+            @h_head[i]->SetVisible(false);
+            @sfx->Play(Sfx->PICK(), 0.7);
+          };
+        }
+        else {
+          @h_state[i] := 1;
+          @h_x[i] := Mth->Toward(@h_x[i], @h_goal[i], 1.6 * dt);
+        };
+        y := 0.4;
+        if(@h_state[i] = 1) {
+          y := 0.4 + Mth->Abs((@time * 7.0 + i->As(Float))->Sin()) * 0.45;
+        };
+        @h_body[i]->GetTransform()->SetPosition(@h_x[i], y, 0.5 + (i % 3)->As(Float) * 0.35);
+      }
+      else if(s = 4) {
+        @h_x[i] := Mth->Toward(@h_x[i], @h_goal[i], 4.0 * dt);
+        @h_body[i]->GetTransform()->SetPosition(@h_x[i], 0.4, 0.8);
+        if(Mth->Abs(@h_x[i] - @h_goal[i]) < 0.1) {
+          @h_state[i] := 6;
+          @h_body[i]->SetVisible(false);
+          @h_head[i]->SetVisible(false);
+        };
+      };
+    };
+  }
+
+  # a crash costs everyone aboard
+  method : public : LoseCargo() ~ Nil {
+    each(i : 24) {
+      if(@h_state[i] = 3) {
+        @h_state[i] := 5;
+        @lost += 1;
+      };
+    };
+  }
+
+  # ---- tanks ----
+
+  # a tank keeps this far from a barracks (clear of the hostages) and from another tank
+  method : TankFits(i : Int, x : Float) ~ Bool {
+    if(x < World->Safe() + 8.0 | x > World->Right() - 8.0) {
+      return false;
+    };
+    each(b : 4) {
+      if(Mth->Abs(x - @world->Barracks(b)) < 14.0) {
+        return false;
+      };
+    };
+    each(k : 8) {
+      if(k <> i & @t_alive[k] & Mth->Abs(x - @t_x[k]) < 4.6) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  method : SpawnTank(x : Float) ~ Nil {
+    # the nearest place along the street with room for it
+    tries := 0;
+    want := x;
+    while(tries < 60 & <>TankFits(-1, x)) {
+      tries += 1;
+      offset := ((tries + 1) / 2)->As(Float);
+      if(tries % 2 = 0) {
+        x := want - offset;
+      }
+      else {
+        x := want + offset;
+      };
+    };
+    if(<>TankFits(-1, x)) {
+      return;
+    };
+    done := false;
+    each(i : 8) {
+      if(<>done & <>@t_alive[i]) {
+        done := true;
+        @t_alive[i] := true;
+        @t_x[i] := x;
+        @t_hp[i] := 3 + @level / 3;
+        @t_cool[i] := 2.0 + Float->Random() * 2.0;
+        @t_hull[i]->SetVisible(true);
+        @t_hull[i]->GetTransform()->SetPosition(x, 0.55, 0.0);
+      };
+    };
+  }
+
+  method : KillTank(i : Int, boom : Bool) ~ Nil {
+    if(boom) {
+      @fx->Explode(@t_x[i], 1.0, 1.5);
+      Boom(@t_x[i], 2, 1.0);
+      @score += 100;
+      @kills += 1;
+    };
+    @t_alive[i] := false;
+    Park(@t_hull[i]);
+    Park(@t_barrel[i]);
+  }
+
+  method : StepTanks(dt : Float) ~ Nil {
+    @tank_timer -= dt;
+    alive := 0;
+    each(i : 8) {
+      if(@t_alive[i]) {
+        alive += 1;
+      };
+    };
+    if(@tank_timer <= 0.0 & alive < 2 + @level) {
+      @tank_timer := 16.0 - @level->As(Float);
+      side := 1.0;
+      if(@chop->X() > 130.0) {
+        side := -1.0;
+      };
+      x := Mth->Clamp(@chop->X() + side * 60.0, World->Safe() + 20.0, World->Right() - 10.0);
+      SpawnTank(x);
+    };
+    each(i : 8) {
+      if(@t_alive[i]) {
+        dx := @chop->X() - @t_x[i];
+        @t_step[i] := 0.0;
+        if(Mth->Abs(dx) < 70.0 & Mth->Abs(dx) > 11.0) {
+          to := @t_x[i] + Mth->Sign(dx) * (2.2 + @level->As(Float) * 0.25) * dt;
+          # it halts at whatever is in the way
+          if(TankFits(i, to)) {
+            @t_step[i] := to - @t_x[i];
+            @t_x[i] := to;
+          };
+        };
+        @t_hull[i]->GetTransform()->SetPosition(@t_x[i], 0.55, 0.0);
+        # the gun tracks the helicopter, never aiming below the horizon
+        ay := @chop->Y() - 1.1;
+        ang := Mth->Clamp((ay / Mth->Max(2.0, Mth->Abs(dx)))->ArcTan(), 0.1, 1.2);
+        a := ang;
+        if(dx < 0.0) {
+          a := 3.14159 - ang;
+        };
+        @t_aim[i] := a;
+        # pivot in the middle of the turret; the shell leaves the barrel's tip
+        bx := @t_x[i] - 0.19 + a->Cos() * 2.7;
+        by := 1.1 + a->Sin() * 2.7;
+        @t_barrel[i]->GetTransform()->SetPosition(@t_x[i] - 0.19 + a->Cos() * 1.5, 1.1 + a->Sin() * 1.5, 0.0);
+        @t_barrel[i]->GetTransform()->SetRotation(0.0, 0.0, a);
+        @t_cool[i] -= dt;
+        if(@t_cool[i] <= 0.0 & Mth->Abs(dx) < 34.0 & @chop->IsAlive()) {
+          @t_cool[i] := Reload() + Float->Random();
+          shot := a + (Float->Random() - 0.5) * Spread();
+          Fire(54, 70, bx, by, shot->Cos() * 15.0, shot->Sin() * 15.0, 3.0);
+          @sfx->Play(Sfx->SHELL(), Vol(bx));
+          @fx->Spark(bx, by);
+        };
+      };
+    };
+  }
+
+  # ---- the guards: two friendly tanks holding the edge of the safe zone ----
+
+  method : BuildGuards() ~ Nil {
+    @g_barrel := Prop->New[2];
+    @g_shot := Prop->New[2];
+    @g_cool := Float->New[2];
+    @g_flight := Float->New[2];
+    @g_mark := Int->New[2];
+    tan := @kit->Paint(170, 152, 104);
+    dark := @kit->Paint(60, 54, 40);
+    white := @kit->Paint(240, 240, 240);
+    each(i : 2) {
+      x := 14.0 + i->As(Float) * 3.0;
+      z := i->As(Float) * -4.6;
+      root := @kit->Put(@kit->Cube(), tan, x, 0.55, z, 1.9, 0.45, 1.1);
+      t := root->GetTransform();
+      @kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, 1.05, 1.0, 0.7, 0.2);
+      @kit->Kid(@kit->Cube(), dark, t, 0.0, -0.75, -1.05, 1.0, 0.7, 0.2);
+      @kit->Kid(@kit->Cube(), tan, t, -0.1, 1.2, 0.0, 0.5, 0.8, 0.7);
+      @kit->Kid(@kit->Cube(), white, t, -0.1, 1.2, 0.72, 0.16, 0.35, 0.02);
+      @g_barrel[i] := @kit->Put(@kit->Cube(), dark, x + 1.2, 1.3, z, 1.2, 0.09, 0.09);
+      @g_shot[i] := @kit->Put(@kit->Ball(), @kit->Glow(255, 230, 120), x, -50.0, z, 0.3, 0.3, 0.3);
+      @g_shot[i]->SetVisible(false);
+      @g_cool[i] := 2.0 + i->As(Float) * 1.7;
+      @g_mark[i] := -1;
+    };
+  }
+
+  # lob a shell at the nearest enemy tank that comes in range
+  method : StepGuards(dt : Float) ~ Nil {
+    each(i : 2) {
+      x := 14.0 + i->As(Float) * 3.0;
+      z := i->As(Float) * -4.6;
+      m := @g_mark[i];
+      if(m >= 0) {
+        @g_flight[i] += dt / 0.7;
+        p := @g_flight[i];
+        if(p >= 1.0 | <>@t_alive[m]) {
+          @g_shot[i]->SetVisible(false);
+          @g_mark[i] := -1;
+          if(@t_alive[m]) {
+            @fx->Explode(@t_x[m], 1.0, 0.7);
+            @t_hp[m] -= 2;
+            if(@t_hp[m] <= 0) {
+              KillTank(m, false);
+              @fx->Explode(@t_x[m], 1.0, 1.5);
+            };
+          };
+        }
+        else {
+          sx := x + 2.2 + (@t_x[m] - x - 2.2) * p;
+          sy := 1.3 + 5.0 * (p * Float->Pi())->Sin();
+          @g_shot[i]->GetTransform()->SetPosition(sx, sy, z * (1.0 - p));
+        };
+      }
+      else {
+        @g_cool[i] -= dt;
+        if(@g_cool[i] <= 0.0) {
+          best := -1;
+          near := 48.0;
+          each(k : 8) {
+            if(@t_alive[k] & @t_x[k] - x < near) {
+              near := @t_x[k] - x;
+              best := k;
+            };
+          };
+          if(best >= 0) {
+            @g_mark[i] := best;
+            @g_flight[i] := 0.0;
+            @g_cool[i] := 3.5;
+            @g_shot[i]->SetVisible(true);
+            @g_shot[i]->GetTransform()->SetPosition(x + 2.2, 1.3, z);
+            @fx->Spark(x + 2.4, 1.3);
+          };
+        };
+      };
+    };
+  }
+
+  # ---- jets ----
+
+  method : StepJets(dt : Float) ~ Nil {
+    @jet_timer -= dt;
+    if(@jet_timer <= 0.0) {
+      @jet_timer := JetGap();
+      done := false;
+      each(i : 3) {
+        if(<>done & <>@j_alive[i]) {
+          done := true;
+          @j_alive[i] := true;
+          @j_hp[i] := 2;
+          @j_dropped[i] := 0;
+          side := 1.0;
+          if(Float->Random() < 0.5) {
+            side := -1.0;
+          };
+          @j_x[i] := @cam_x + side * 48.0;
+          @j_dir[i] := 0.0 - side;
+          @j_y[i] := 13.5 + Float->Random() * 3.5;
+          @j_root[i]->SetVisible(true);
+          yaw := 0.0;
+          if(@j_dir[i] < 0.0) {
+            yaw := 3.14159;
+          };
+          @j_root[i]->GetTransform()->SetRotation(yaw, 0.0, 0.0);
+          @sfx->Play(Sfx->JET(), 0.8);
+        };
+      };
+    };
+    each(i : 3) {
+      if(@j_alive[i]) {
+        @j_step[i] := @j_dir[i] * (22.0 + @level->As(Float) * 2.0) * dt;
+        @j_x[i] += @j_step[i];
+        @j_root[i]->GetTransform()->SetPosition(@j_x[i], @j_y[i], 0.0);
+        ahead := Mth->Abs(@j_x[i] - @chop->X());
+        if(@j_dropped[i] < 2 & ahead < 6.0 & @chop->IsAlive()) {
+          @j_dropped[i] += 1;
+          Fire(70, 76, @j_x[i], @j_y[i] - 0.6, @j_dir[i] * 6.0, -1.0, 6.0);
+          @sfx->Play(Sfx->DROP(), 0.6);
+        };
+        if(Mth->Abs(@j_x[i] - @cam_x) > 62.0 & ahead > 20.0 & (@j_x[i] - @cam_x) * @j_dir[i] > 0.0) {
+          @j_alive[i] := false;
+          Park(@j_root[i]);
+        };
+        # ramming
+        if(@chop->IsAlive() & @chop->SweepHit(@j_x[i] - @j_step[i] + @chop->StepX(), @j_y[i] + @chop->StepY(),
+            @j_x[i], @j_y[i], 2.4, 0.38) < Collide->Miss()) {
+          @chop->Damage(30.0);
+          KillJet(i);
+        };
+      };
+    };
+  }
+
+  method : KillJet(i : Int) ~ Nil {
+    @fx->Explode(@j_x[i], @j_y[i], 1.4);
+    # the wreck carries on the way the jet was going
+    @fx->Debris(@j_x[i], @j_y[i], 14, 6.0, @j_dir[i] * 14.0, 0.0);
+    Boom(@j_x[i], 2, 1.0);
+    @score += 200;
+    @kills += 1;
+    @j_alive[i] := false;
+    Park(@j_root[i]);
+  }
+
+  # ---- drones ----
+
+  method : StepDrones(dt : Float) ~ Nil {
+    @drone_timer -= dt;
+    if(@drone_timer <= 0.0) {
+      @drone_timer := 11.0 - @level->As(Float);
+      swarm := 1 + @level / 2;
+      if(swarm > 4) {
+        swarm := 4;
+      };
+      side := 1.0;
+      if(Float->Random() < 0.5) {
+        side := -1.0;
+      };
+      each(i : 6) {
+        if(swarm > 0 & <>@d_alive[i]) {
+          swarm -= 1;
+          @d_alive[i] := true;
+          @d_x[i] := @cam_x + side * (36.0 + Float->Random() * 8.0);
+          @d_y[i] := 8.0 + Float->Random() * 8.0;
+        };
+      };
+    };
+    each(i : 6) {
+      if(@d_alive[i]) {
+        tx := @chop->X();
+        ty := @chop->Y();
+        if(<>@chop->IsAlive()) {
+          ty := 12.0;
+        };
+        d := Mth->Dist(@d_x[i], @d_y[i], tx, ty);
+        sp := (4.2 + @level->As(Float) * 0.5) * dt;
+        from_x := @d_x[i];
+        from_y := @d_y[i];
+        if(d > 0.1) {
+          @d_x[i] += (tx - @d_x[i]) / d * sp;
+          @d_y[i] += (ty - @d_y[i]) / d * sp;
+        };
+        # over the roofs and off the ground, never through them
+        @d_y[i] := Mth->Max(@d_y[i], @world->RoofAt(@d_x[i], 1.2) + 0.9);
+        @d_step_x[i] := @d_x[i] - from_x;
+        @d_step_y[i] := @d_y[i] - from_y;
+        @d_rotor[i]->GetTransform()->SetRotation(@time * 40.0, 0.0, 0.0);
+        if(@chop->IsAlive() & @chop->SweepHit(from_x + @chop->StepX(), from_y + @chop->StepY(),
+            @d_x[i], @d_y[i], 0.7, 0.6) < Collide->Miss()) {
+          @chop->Damage(18.0);
+          @struck := true;
+          Blast(@d_x[i], @d_y[i], 1.6, false);
+          @struck := false;
+          KillDrone(i, false);
+        };
+      };
+    };
+  }
+
+  method : StepUfos(dt : Float) ~ Nil {
+    @ufo_timer -= dt;
+    if(@ufo_timer <= 0.0) {
+      @ufo_timer := 22.0 - @level->As(Float) * 2.0;
+      done := false;
+      each(i : 2) {
+        if(<>done & <>@u_alive[i]) {
+          done := true;
+          @u_alive[i] := true;
+          @u_hp[i] := 5 + @level - 3;
+          @u_cool[i] := 2.0;
+          @u_phase[i] := Float->Random() * 6.0;
+          side := 1.0;
+          if(Float->Random() < 0.5) {
+            side := -1.0;
+          };
+          @u_x[i] := @cam_x + side * 40.0;
+          @u_y[i] := 17.0;
+          @sfx->Play(Sfx->ALARM(), 0.8);
+        };
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i]) {
+        @u_phase[i] += dt;
+        # hold off at a distance, weaving
+        goal := @chop->X() + (@u_phase[i] * 0.7)->Sin() * 16.0;
+        from_x := @u_x[i];
+        from_y := @u_y[i];
+        @u_x[i] := Mth->Toward(@u_x[i], goal, 7.0 * dt);
+        gy := 12.5 + (@u_phase[i] * 1.3)->Sin() * 3.0;
+        @u_y[i] := Mth->Toward(@u_y[i], gy, 3.0 * dt);
+        @u_step_x[i] := @u_x[i] - from_x;
+        @u_step_y[i] := @u_y[i] - from_y;
+        @u_root[i]->GetTransform()->SetRotation(@u_phase[i] * 2.0, 0.0, 0.0);
+        # flying into a saucer hurts both ways
+        if(@chop->IsAlive() & @chop->SweepHit(from_x + @chop->StepX(), from_y + @chop->StepY(),
+            @u_x[i], @u_y[i], 2.3, 0.55) < Collide->Miss()) {
+          away := Mth->Sign(@chop->X() - @u_x[i]);
+          @chop->Damage(14.0);
+          @chop->Push(away * 8.0, Mth->Sign(@chop->Y() - @u_y[i]) * 4.0);
+          @u_x[i] -= away * 2.0;
+          @fx->Spark(@chop->X(), @chop->Y());
+          Boom(@u_x[i], 2, 0.6);
+        };
+        @u_cool[i] -= dt;
+        if(@u_cool[i] <= 0.0 & @chop->IsAlive()) {
+          @u_cool[i] := 2.4 - @level->As(Float) * 0.15;
+          dx := @chop->X() + @chop->Vx() * 0.4 - @u_x[i];
+          dy := @chop->Y() - 0.6 - @u_y[i];
+          d := (dx * dx + dy * dy)->Sqrt();
+          if(d > 1.0) {
+            Fire(54, 70, @u_x[i], @u_y[i] - 0.5, dx / d * 13.0, dy / d * 13.0, 3.0);
+            @sfx->Play(Sfx->SHELL(), Vol(@u_x[i]) * 0.8);
+          };
+        };
+      };
+    };
+  }
+
+  # push two aircraft apart when they are closer than room; returns the half each must move
+  method : Overlap(ax : Float, ay : Float, bx : Float, by : Float, room : Float) ~ Float[] {
+    dx := ax - bx;
+    dy := ay - by;
+    d := (dx * dx + dy * dy)->Sqrt();
+    if(d >= room) {
+      return Nil;
+    };
+    if(d < 0.001) {
+      return [room * 0.5, 0.0];
+    };
+    push := (room - d) * 0.5 / d;
+    return [dx * push, dy * push];
+  }
+
+  method : KeepApart() ~ Nil {
+    each(i : 6) {
+      if(@d_alive[i]) {
+        each(k : 6) {
+          if(k > i & @d_alive[k]) {
+            p := Overlap(@d_x[i], @d_y[i], @d_x[k], @d_y[k], 3.2);
+            if(p <> Nil) {
+              @d_x[i] += p[0];
+              @d_y[i] += p[1];
+              @d_x[k] -= p[0];
+              @d_y[k] -= p[1];
+            };
+          };
+        };
+        each(k : 2) {
+          if(@u_alive[k]) {
+            p := Overlap(@d_x[i], @d_y[i], @u_x[k], @u_y[k], 4.0);
+            if(p <> Nil) {
+              @d_x[i] += p[0] * 2.0;
+              @d_y[i] += p[1] * 2.0;
+            };
+          };
+        };
+        each(k : 3) {
+          if(@j_alive[k]) {
+            p := Overlap(@d_x[i], @d_y[i], @j_x[k], @j_y[k], 3.4);
+            if(p <> Nil) {
+              # a jet goes through the swarm and the drone gets out of its way
+              @d_y[i] += Mth->Sign(@d_y[i] - @j_y[k]) * 0.4;
+            };
+          };
+        };
+      };
+    };
+    if(@u_alive[0] & @u_alive[1]) {
+      p := Overlap(@u_x[0], @u_y[0], @u_x[1], @u_y[1], 5.4);
+      if(p <> Nil) {
+        @u_x[0] += p[0];
+        @u_y[0] += p[1];
+        @u_x[1] -= p[0];
+        @u_y[1] -= p[1];
+      };
+    };
+    each(k : 3) {
+      if(@j_alive[k]) {
+        each(i : 2) {
+          if(@u_alive[i] & Mth->Abs(@u_x[i] - @j_x[k]) < 6.0 & Mth->Abs(@u_y[i] - @j_y[k]) < 2.0) {
+            # the saucer ducks under the jet
+            @u_y[i] := Mth->Toward(@u_y[i], @j_y[k] - 2.2, 0.5);
+          };
+        };
+      };
+    };
+    # draw them where the collisions will find them
+    each(i : 6) {
+      if(@d_alive[i]) {
+        @d_root[i]->GetTransform()->SetPosition(@d_x[i], @d_y[i], 0.0);
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i]) {
+        @u_root[i]->GetTransform()->SetPosition(@u_x[i], @u_y[i], 0.0);
+      };
+    };
+  }
+
+  method : KillUfo(i : Int) ~ Nil {
+    @fx->Explode(@u_x[i], @u_y[i], 1.8);
+    Boom(@u_x[i], 2, 1.0);
+    @score += 300;
+    @kills += 1;
+    @u_alive[i] := false;
+    Park(@u_root[i]);
+  }
+
+  method : KillDrone(i : Int, score : Bool) ~ Nil {
+    @fx->Explode(@d_x[i], @d_y[i], 0.9);
+    Boom(@d_x[i], 3, 0.9);
+    if(score) {
+      @score += 50;
+      @kills += 1;
+    };
+    @d_alive[i] := false;
+    Park(@d_root[i]);
+  }
+
+  # ---- rounds ----
+
+  method : Vol(x : Float) ~ Float {
+    return Mth->Clamp(1.2 - Mth->Abs(x - @cam_x) / 40.0, 0.1, 1.0);
+  }
+
+  method : Boom(x : Float, kind : Int, scale : Float) ~ Nil {
+    @sfx->Play(kind, Vol(x) * scale);
+  }
+
+  method : Fire(lo : Int, hi : Int, x : Float, y : Float, vx : Float, vy : Float, life : Float) ~ Nil {
+    done := false;
+    span := hi - lo;
+    each(i : span) {
+      s := lo + i;
+      if(<>done & <>@r_on[s]) {
+        done := true;
+        @r_on[s] := true;
+        @r_x[s] := x;
+        @r_y[s] := y;
+        @r_px[s] := x;
+        @r_py[s] := y;
+        # the first sweep of a bullet starts inside the helicopter, so nothing touching
+        # its nose is skipped
+        if(s < 48) {
+          @r_px[s] := @chop->X();
+          @r_py[s] := @chop->MuzzleY();
+        };
+        @r_new[s] := true;
+        @r_vx[s] := vx;
+        @r_vy[s] := vy;
+        @r_life[s] := life;
+        @r_prop[s]->GetTransform()->SetPosition(x, y, 0.0);
+      };
+    };
+  }
+
+  # the helicopter's gun
+  method : public : Shoot() ~ Nil {
+    if(@chop->TryGun()) {
+      Fire(0, 48, @chop->MuzzleX(), @chop->MuzzleY(), @chop->AimX() * 34.0 + @chop->Vx() * 0.5, @chop->AimY() * 34.0, 0.9);
+      @sfx->Play(Sfx->GUN(), 0.5);
+    };
+  }
+
+  # for the boss fight: a missile that finds the machine by itself, one every second and a half
+  method : public : LaunchMissile() ~ Nil {
+    if(@missile_wait > 0.0 | <>@boss->IsFighting() | <>@chop->IsAlive()) {
+      return;
+    };
+    @missile_wait := 1.5;
+    Fire(76, 82, @chop->X(), @chop->Y() - 0.8, @chop->Face()->As(Float) * 12.0, -2.0, 4.0);
+    @sfx->Play(Sfx->JET(), 0.8);
+  }
+
+  # steers a missile of ours onto the boss
+  method : Seek(s : Int, dt : Float) ~ Nil {
+    if(<>@boss->IsFighting()) {
+      return;
+    };
+    dx := @boss->X() - @r_x[s];
+    dy := @boss->Y() - @r_y[s];
+    d := (dx * dx + dy * dy)->Sqrt();
+    if(d < 0.1) {
+      return;
+    };
+    @r_vx[s] := Mth->Toward(@r_vx[s], dx / d * 24.0, 60.0 * dt);
+    @r_vy[s] := Mth->Toward(@r_vy[s], dy / d * 24.0, 60.0 * dt);
+    heading := Float->ArcTan2(@r_vy[s], @r_vx[s]);
+    @r_prop[s]->GetTransform()->SetRotation(0.0, 0.0, heading);
+    @fx->Flame(@r_x[s] - heading->Cos(), @r_y[s] - heading->Sin());
+    @fx->Puff(@r_x[s] - heading->Cos(), @r_y[s] - heading->Sin());
+  }
+
+  method : StepMissile(s : Int) ~ Nil {
+    boss := SweepBoss(s, 0.3);
+    wall := Collide->First(SweepGround(s, 0.2), SweepBuildings(s, 0.25));
+    if(boss < Collide->Miss() & boss <= wall) {
+      Stop(s, boss);
+      @fx->Explode(@r_x[s], @r_y[s], 1.3);
+      Boom(@r_x[s], 2, 0.8);
+      Spend(s);
+      HurtBoss(9.0);
+    }
+    else if(wall < Collide->Miss()) {
+      Stop(s, wall);
+      @fx->Explode(@r_x[s], @r_y[s], 0.8);
+      Spend(s);
+    };
+  }
+
+  method : public : DropBomb() ~ Nil {
+    if(@chop->TryBomb()) {
+      @chop->SpendBomb();
+      Fire(48, 54, @chop->X(), @chop->Y() - 1.0, @chop->Vx() * 0.9, @chop->Vy(), 6.0);
+      @sfx->Play(Sfx->DROP(), 0.8);
+    };
+  }
+
+  # damage in a circle, measured to each target's skin. hostile blasts hurt the
+  # helicopter; all blasts hurt hostages.
+  method : Blast(x : Float, y : Float, radius : Float, own : Bool) ~ Nil {
+    each(i : 24) {
+      s := @h_state[i];
+      if((s = 1 | s = 2 | s = 4) & Collide->BoxDistance(x, y, @h_x[i] - 0.17, 0.0, @h_x[i] + 0.17, 1.2) < radius * 0.8) {
+        KillHostage(i);
+      };
+    };
+    if(<>@struck & @chop->IsAlive() & @chop->Distance(x, y) < radius * 0.7) {
+      @chop->Damage(10.0);
+      away := Mth->Sign(@chop->X() - x);
+      @chop->Push(away * 5.0, 3.0);
+    };
+    if(own) {
+      if(@boss->IsFighting() & Collide->BoxDistance(x, y, @boss->X() - Boss->Wide(), @boss->Y() - Boss->Tall(),
+          @boss->X() + Boss->Wide(), @boss->Y() + Boss->Tall()) < radius * 0.7) {
+        HurtBoss(14.0);
+      };
+      each(i : 8) {
+        if(@t_alive[i] & Collide->BoxDistance(x, y, @t_x[i] - 1.9, 0.0, @t_x[i] + 1.9, 1.45) < radius * 0.8) {
+          @t_hp[i] -= 3;
+          if(@t_hp[i] <= 0) {
+            KillTank(i, true);
+          };
+        };
+      };
+      each(i : 3) {
+        if(@j_alive[i] & Collide->BoxDistance(x, y, @j_x[i] - 2.6, @j_y[i] - 0.4, @j_x[i] + 2.6, @j_y[i] + 0.4) < radius) {
+          KillJet(i);
+        };
+      };
+      each(i : 2) {
+        if(@u_alive[i] & Collide->BoxDistance(x, y, @u_x[i] - 2.4, @u_y[i] - 0.6, @u_x[i] + 2.4, @u_y[i] + 1.0) < radius) {
+          @u_hp[i] -= 3;
+          if(@u_hp[i] <= 0) {
+            KillUfo(i);
+          };
+        };
+      };
+      each(i : 6) {
+        if(@d_alive[i] & Mth->Dist(@d_x[i], @d_y[i], x, y) < radius + 0.6) {
+          KillDrone(i, true);
+        };
+      };
+      each(b : 4) {
+        if(@world->Standing(b) & @world->BarracksDistance(b, x, y) < 1.2) {
+          Breach(b, 4);
+        };
+      };
+    };
+  }
+
+  method : Breach(b : Int, power : Int) ~ Nil {
+    if(@world->Wear(b, power)) {
+      OpenBarracks(b);
+      @fx->Explode(@world->Barracks(b), 2.0, 2.0);
+      @sfx->Play(Sfx->BOOM(), 0.7);
+    };
+  }
+
+  method : Detonate(s : Int, own : Bool, radius : Float, size : Float) ~ Nil {
+    @r_on[s] := false;
+    Park(@r_prop[s]);
+    @fx->Explode(@r_x[s], @r_y[s], size);
+    Boom(@r_x[s], 2, 0.7 * size);
+    Blast(@r_x[s], @r_y[s], radius, own);
+  }
+
+  # move every round first, then sweep each against what it could hit
+  method : StepRounds(dt : Float) ~ Nil {
+    each(s : 82) {
+      if(@r_on[s]) {
+        if(<>@r_new[s]) {
+          @r_px[s] := @r_x[s];
+          @r_py[s] := @r_y[s];
+        };
+        @r_new[s] := false;
+        if(s >= 48) {
+          # bombs fall; shells fly straight
+          if(s >= 76) {
+            Seek(s, dt);
+          }
+          else if(s >= 70 & (@level >= 1 | @boss->IsHere())) {
+            Home(s, dt);
+          }
+          else if(s < 54 | s >= 70) {
+            @r_vy[s] -= 18.0 * dt;
+          };
+        };
+        @r_x[s] += @r_vx[s] * dt;
+        @r_y[s] += @r_vy[s] * dt;
+        @r_life[s] -= dt;
+        @r_prop[s]->GetTransform()->SetPosition(@r_x[s], @r_y[s], 0.0);
+      };
+    };
+    each(s : 82) {
+      if(@r_on[s]) {
+        if(s < 48) {
+          StepBullet(s);
+        }
+        else if(s < 54) {
+          StepPlayerBomb(s);
+        }
+        else if(s >= 76) {
+          StepMissile(s);
+        }
+        else {
+          StepHostile(s);
+        };
+        if(@r_on[s] & @r_life[s] <= 0.0) {
+          Spend(s);
+        };
+      };
+    };
+  }
+
+  method : Spend(s : Int) ~ Nil {
+    @r_on[s] := false;
+    Park(@r_prop[s]);
+  }
+
+  # where along its path a round first touched, moved to that point
+  method : Stop(s : Int, t : Float) ~ Nil {
+    @r_x[s] := @r_px[s] + (@r_x[s] - @r_px[s]) * t;
+    @r_y[s] := @r_py[s] + (@r_y[s] - @r_py[s]) * t;
+  }
+
+  # an AI-guided missile: steers itself onto the helicopter
+  method : Home(s : Int, dt : Float) ~ Nil {
+    if(<>@chop->IsAlive()) {
+      return;
+    };
+    dx := @chop->X() - @r_x[s];
+    dy := @chop->Y() - @r_y[s];
+    d := (dx * dx + dy * dy)->Sqrt();
+    if(d < 0.1) {
+      return;
+    };
+    speed := 11.0 + @level->As(Float);
+    @r_vx[s] := Mth->Toward(@r_vx[s], dx / d * speed, 22.0 * dt);
+    @r_vy[s] := Mth->Toward(@r_vy[s], dy / d * speed, 22.0 * dt);
+    # nose along the flight path, exhaust out of the tail
+    heading := Float->ArcTan2(@r_vy[s], @r_vx[s]);
+    @r_prop[s]->GetTransform()->SetRotation(0.0, 0.0, heading);
+    bx := @r_x[s] - heading->Cos();
+    by := @r_y[s] - heading->Sin();
+    @fx->Flame(bx, by);
+    @fx->Puff(bx, by);
+    if(@r_life[s] > 4.0) {
+      @r_life[s] := 4.0;
+    };
+  }
+
+  # ---- sweeps: when along its path a round first touches each kind of thing ----
+
+  method : SweepTank(s : Int, i : Int, r : Float) ~ Float {
+    x0 := @r_px[s] + @t_step[i];
+    x := @t_x[i];
+    hull := Collide->SweepBox(x0, @r_py[s], @r_x[s], @r_y[s], x - 1.9 - r, 0.0, x + 1.9 + r, 1.0 + r);
+    turret := Collide->SweepBox(x0, @r_py[s], @r_x[s], @r_y[s], x - 1.14 - r, 0.73 - r, x + 0.76 + r, 1.45 + r);
+    return Collide->First(hull, turret);
+  }
+
+  method : SweepJet(s : Int, i : Int, r : Float) ~ Float {
+    x0 := @r_px[s] + @j_step[i];
+    x := @j_x[i];
+    y := @j_y[i];
+    body := Collide->SweepEllipse(x0, @r_py[s], @r_x[s], @r_y[s], x, y, 2.6 + r, 0.4 + r);
+    fin := x - @j_dir[i] * 1.95;
+    tail := Collide->SweepBox(x0, @r_py[s], @r_x[s], @r_y[s], fin - 0.36 - r, y, fin + 0.36 + r, y + 1.14 + r);
+    return Collide->First(body, tail);
+  }
+
+  method : SweepDrone(s : Int, i : Int, r : Float) ~ Float {
+    x0 := @r_px[s] + @d_step_x[i];
+    y0 := @r_py[s] + @d_step_y[i];
+    x := @d_x[i];
+    y := @d_y[i];
+    body := Collide->SweepEllipse(x0, y0, @r_x[s], @r_y[s], x, y, 0.6 + r, 0.6 + r);
+    rotor := Collide->SweepBox(x0, y0, @r_x[s], @r_y[s], x - 1.2 - r, y + 0.9 - r, x + 1.2 + r, y + 1.1 + r);
+    return Collide->First(body, rotor);
+  }
+
+  method : SweepUfo(s : Int, i : Int, r : Float) ~ Float {
+    x0 := @r_px[s] + @u_step_x[i];
+    y0 := @r_py[s] + @u_step_y[i];
+    x := @u_x[i];
+    y := @u_y[i];
+    hull := Collide->SweepEllipse(x0, y0, @r_x[s], @r_y[s], x, y, 2.4 + r, 0.5 + r);
+    dome := Collide->SweepEllipse(x0, y0, @r_x[s], @r_y[s], x, y + 0.45, 1.08 + r, 0.55 + r);
+    return Collide->First(hull, dome);
+  }
+
+  method : SweepGround(s : Int, height : Float) ~ Float {
+    if(@r_y[s] > height) {
+      return Collide->Miss();
+    };
+    drop := @r_py[s] - @r_y[s];
+    if(drop <= 0.000001 | @r_py[s] <= height) {
+      return 0.0;
+    };
+    return (@r_py[s] - height) / drop;
+  }
+
+  # the hospital, the front guard tank and the barracks
+  method : SweepBuildings(s : Int, r : Float) ~ Float {
+    best := World->HospitalSweep(@r_px[s], @r_py[s], @r_x[s], @r_y[s], r);
+    best := Collide->First(best, Collide->SweepBox(@r_px[s], @r_py[s], @r_x[s], @r_y[s], 12.1 - r, 0.0, 15.9 + r, 1.45 + r));
+    each(b : 4) {
+      best := Collide->First(best, @world->BarracksSweep(b, @r_px[s], @r_py[s], @r_x[s], @r_y[s], r));
+    };
+    return best;
+  }
+
+  # the helicopter's bullet hits the first thing in its way, and only that
+  method : StepBullet(s : Int) ~ Nil {
+    best := SweepGround(s, 0.1);
+    kind := 0;
+    who := -1;
+    wall := SweepBuildings(s, 0.07);
+    if(wall < best) {
+      best := wall;
+      kind := 1;
+    };
+    each(i : 8) {
+      if(@t_alive[i]) {
+        t := SweepTank(s, i, 0.07);
+        if(t < best) {
+          best := t;
+          kind := 2;
+          who := i;
+        };
+      };
+    };
+    each(i : 3) {
+      if(@j_alive[i]) {
+        t := SweepJet(s, i, 0.1);
+        if(t < best) {
+          best := t;
+          kind := 3;
+          who := i;
+        };
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i]) {
+        t := SweepUfo(s, i, 0.1);
+        if(t < best) {
+          best := t;
+          kind := 4;
+          who := i;
+        };
+      };
+    };
+    each(i : 6) {
+      if(@d_alive[i]) {
+        t := SweepDrone(s, i, 0.1);
+        if(t < best) {
+          best := t;
+          kind := 5;
+          who := i;
+        };
+      };
+    };
+    if(@level >= 1 | @boss->IsHere()) {
+      each(k : 6) {
+        m := 70 + k;
+        if(@r_on[m]) {
+          # in the missile's frame of reference
+          t := Collide->SweepEllipse(@r_px[s] + (@r_x[m] - @r_px[m]), @r_py[s] + (@r_y[m] - @r_py[m]),
+            @r_x[s], @r_y[s], @r_x[m], @r_y[m], 0.9, 0.6);
+          if(t < best) {
+            best := t;
+            kind := 6;
+            who := m;
+          };
+        };
+      };
+    };
+    each(i : 24) {
+      if(@h_state[i] = 1 | @h_state[i] = 2) {
+        t := Collide->SweepBox(@r_px[s], @r_py[s], @r_x[s], @r_y[s], @h_x[i] - 0.22, 0.0, @h_x[i] + 0.22, 1.15);
+        if(t < best) {
+          best := t;
+          kind := 7;
+          who := i;
+        };
+      };
+    };
+    t := SweepBoss(s, 0.1);
+    if(t < best) {
+      best := t;
+      kind := 8;
+    };
+    if(best >= Collide->Miss()) {
+      return;
+    };
+    Stop(s, best);
+    x := @r_x[s];
+    y := @r_y[s];
+    Spend(s);
+    if(kind = 1) {
+      @fx->Spark(x, y);
+      each(b : 4) {
+        if(@world->Standing(b) & @world->BarracksDistance(b, x, y) < 0.6) {
+          Breach(b, 1);
+        };
+      };
+    }
+    else if(kind = 2) {
+      @t_hp[who] -= 1;
+      @fx->Spark(x, y);
+      @sfx->Play(Sfx->HIT(), Vol(x) * 0.5);
+      if(@t_hp[who] <= 0) {
+        KillTank(who, true);
+      };
+    }
+    else if(kind = 3) {
+      @j_hp[who] -= 1;
+      @fx->Spark(x, y);
+      if(@j_hp[who] <= 0) {
+        KillJet(who);
+      };
+    }
+    else if(kind = 4) {
+      @u_hp[who] -= 1;
+      @fx->Spark(x, y);
+      if(@u_hp[who] <= 0) {
+        KillUfo(who);
+      };
+    }
+    else if(kind = 5) {
+      KillDrone(who, true);
+    }
+    else if(kind = 6) {
+      @score += 50;
+      Detonate(who, false, 1.0, 1.0);
+    }
+    else if(kind = 7) {
+      KillHostage(who);
+    }
+    else if(kind = 8) {
+      @fx->Spark(x, y);
+      @sfx->Play(Sfx->HIT(), Vol(x) * 0.35);
+      HurtBoss(1.0);
+    };
+  }
+
+  # a bomb goes off where it first touches anything
+  method : StepPlayerBomb(s : Int) ~ Nil {
+    best := SweepGround(s, 0.4);
+    best := Collide->First(best, SweepBuildings(s, 0.35));
+    each(i : 8) {
+      if(@t_alive[i]) {
+        best := Collide->First(best, SweepTank(s, i, 0.35));
+      };
+    };
+    each(i : 3) {
+      if(@j_alive[i]) {
+        best := Collide->First(best, SweepJet(s, i, 0.4));
+      };
+    };
+    each(i : 2) {
+      if(@u_alive[i]) {
+        best := Collide->First(best, SweepUfo(s, i, 0.4));
+      };
+    };
+    each(i : 6) {
+      if(@d_alive[i]) {
+        best := Collide->First(best, SweepDrone(s, i, 0.4));
+      };
+    };
+    best := Collide->First(best, SweepBoss(s, 0.35));
+    if(best < Collide->Miss()) {
+      Stop(s, best);
+      Detonate(s, true, 3.6, 1.6);
+    };
+  }
+
+  method : StepHostile(s : Int) ~ Nil {
+    if(@r_x[s] < World->Safe()) {
+      # the base's defences swat it out of the air
+      @fx->Spark(@r_x[s], @r_y[s]);
+      Spend(s);
+      return;
+    };
+    r := 0.3;
+    if(s >= 70) {
+      r := 0.35;
+    };
+    heli := Collide->Miss();
+    if(@chop->IsAlive()) {
+      heli := @chop->SweepHit(@r_px[s] + @chop->StepX(), @r_py[s] + @chop->StepY(), @r_x[s], @r_y[s], r, r);
+    };
+    wall := SweepBuildings(s, r);
+    ground := SweepGround(s, 0.2);
+    if(heli < Collide->Miss() & heli <= wall & heli <= ground) {
+      Stop(s, heli);
+      @chop->Damage(ShellDamage());
+      @chop->Push(@r_vx[s] * 0.35, @r_vy[s] * 0.25 + 1.5);
+      @struck := true;
+      Detonate(s, false, 1.2, 1.0);
+      @struck := false;
+    }
+    else if(wall < Collide->Miss() & wall <= ground) {
+      Stop(s, wall);
+      Detonate(s, false, 1.2, 0.9);
+    }
+    else if(ground < Collide->Miss()) {
+      Stop(s, ground);
+      Detonate(s, false, 1.8, 1.0);
+    };
+  }
+
+  # ---- the whole battle for a frame ----
+
+  # ---- the boss ----
+
+  method : public : Machine() ~ Boss {
+    return @boss;
+  }
+
+  # it lands down the street from the base, and the rest of the army stands aside
+  method : public : Summon(id : Int) ~ Nil {
+    tough := 110.0 + @level->As(Float) * 16.0;
+    if(@skill = 0) {
+      tough *= 0.65;
+    }
+    else if(@skill = 2) {
+      tough *= 1.4;
+    };
+    @boss->Arrive(id, Mth->Clamp(@chop->X() + 18.0, 46.0, World->Right() - 24.0), tough);
+    @boss_cool := 3.0;
+    @volleys := 0;
+    @missile_wait := 0.0;
+    each(k : 6) {
+      @r_prop[70 + k]->GetTransform()->SetScale(0.9, 0.17, 0.17);
+    };
+    @tank_timer := 99999.0;
+    @jet_timer := 99999.0;
+    @drone_timer := 99999.0;
+    @sfx->Play(Sfx->ALARM(), 1.0);
+  }
+
+  # a moment's mercy for a fresh helicopter
+  method : public : Grace() ~ Nil {
+    @boss_cool := 4.0;
+  }
+
+  method : HurtBoss(damage : Float) ~ Nil {
+    if(@boss->Hit(damage)) {
+      @score += 1000 + @level * 150;
+      @kills += 1;
+      # its shots die with it
+      each(k : 22) {
+        Spend(54 + k);
+      };
+    };
+  }
+
+  # where along its path a round first touches the machine
+  method : SweepBoss(s : Int, r : Float) ~ Float {
+    if(<>@boss->IsFighting()) {
+      return Collide->Miss();
+    };
+    return Collide->SweepEllipse(@r_px[s] + @boss->StepX(), @r_py[s] + @boss->StepY(), @r_x[s], @r_y[s],
+      @boss->X(), @boss->Y(), Boss->Wide() + r, Boss->Tall() + r);
+  }
+
+  method : StepBoss(dt : Float) ~ Nil {
+    if(@missile_wait > 0.0) {
+      @missile_wait -= dt;
+    };
+    from_x := @boss->X();
+    from_y := @boss->Y();
+    # a called swarm comes once, not on a timer
+    if(@boss->IsHere() & @drone_timer > 0.2) {
+      @drone_timer := 99999.0;
+    };
+    @boss->Move(dt, @chop->X(), 40.0, World->Right() - 22.0);
+    if(<>@boss->IsFighting() | <>@chop->IsAlive()) {
+      @boss->Warn(false);
+      return;
+    };
+    x := @boss->X();
+    y := @boss->Y();
+    # ramming it goes badly
+    if(@chop->SweepHit(from_x + @chop->StepX(), from_y + @chop->StepY(), x, y, Boss->Wide() - 0.6, Boss->Tall() - 0.5) < Collide->Miss()) {
+      away := Mth->Sign(@chop->X() - x);
+      @chop->Damage(14.0);
+      @chop->Push(away * 11.0, Mth->Sign(@chop->Y() - y) * 5.0);
+      @fx->Spark(@chop->X(), @chop->Y());
+    };
+    @boss_cool -= dt;
+    # a moment's notice before every volley
+    if(@boss->Warn(@boss_cool < 0.7 & Mth->Abs(@chop->X() - x) <= 34.0)) {
+      @sfx->Play(Sfx->ALARM(), 0.4);
+    };
+    if(@boss_cool > 0.0 | Mth->Abs(@chop->X() - x) > 34.0) {
+      return;
+    };
+    wait := 2.6 - @level->As(Float) * 0.18;
+    if(@skill = 0) {
+      wait += 0.8;
+    }
+    else if(@skill = 2) {
+      wait -= 0.3;
+    };
+    if(@boss->Health() < 0.5) {
+      wait *= 0.7;
+    };
+    @boss_cool := wait;
+    turn := @volleys % 4;
+    @volleys += 1;
+    if(turn = 1) {
+      Special(x, y);
+    }
+    else if(turn = 2) {
+      # its own homing missiles; they can be shot down
+      toward := Mth->Sign(@chop->X() - x);
+      Fire(70, 76, x + toward * 3.0, y + 2.4, toward * 6.0, 6.0, 4.0);
+      if(@boss->Health() < 0.5) {
+        Fire(70, 76, x + toward * 3.0, y - 2.4, toward * 6.0, -2.0, 4.0);
+      };
+      @sfx->Play(Sfx->JET(), Vol(x));
+    }
+    else if(turn = 3 & @volleys > 3) {
+      # calls in the fleet
+      @drone_timer := 0.1;
+    }
+    else {
+      Spread3(x, y);
+    };
+  }
+
+  # three shells fanned at where the helicopter is heading
+  method : Spread3(x : Float, y : Float) ~ Nil {
+    dx := @chop->X() + @chop->Vx() * 0.35 - x;
+    dy := @chop->Y() - 0.4 - y;
+    aim := Float->ArcTan2(dy, dx);
+    each(k : 3) {
+      a := aim + (k - 1)->As(Float) * 0.24;
+      Fire(54, 70, x + a->Cos() * 3.0, y + a->Sin() * 2.3, a->Cos() * 12.0, a->Sin() * 12.0, 3.2);
+    };
+    @sfx->Play(Sfx->SHELL(), Vol(x));
+  }
+
+  # each chassis has its own trick
+  method : Special(x : Float, y : Float) ~ Nil {
+    toward := Mth->Sign(@chop->X() - x);
+    select(@boss->Id() % 3) {
+      label 0: {
+        # a wall of shots, with gaps to fly through
+        each(k : 3) {
+          Fire(54, 70, x + toward * 3.0, y - 3.6 + k->As(Float) * 3.6, toward * 10.0, 0.0, 3.6);
+        };
+      }
+
+      label 1: {
+        # a ring, every way at once
+        each(k : 9) {
+          a := k->As(Float) * 0.698 + @time;
+          Fire(54, 70, x + a->Cos() * 3.0, y + a->Sin() * 2.3, a->Cos() * 9.0, a->Sin() * 9.0, 2.6);
+        };
+      }
+
+      other: {
+        # two lobbed charges, which hunt from the second city on
+        Fire(70, 76, x + toward * 3.0, y + 1.5, toward * 7.0, 8.0, 4.0);
+        Fire(70, 76, x - toward * 3.0, y + 1.5, toward * 3.0, 10.0, 4.0);
+      }
+    };
+    @sfx->Play(Sfx->JET(), Vol(x));
+  }
+
+  method : public : Step(dt : Float, cam_x : Float) ~ Nil {
+    @cam_x := cam_x;
+    @time += dt;
+    StepHostages(dt);
+    StepTanks(dt);
+    StepGuards(dt);
+    StepJets(dt);
+    StepDrones(dt);
+    StepUfos(dt);
+    StepBoss(dt);
+    KeepApart();
+    StepRounds(dt);
+  }
+}

@@ -72,29 +72,40 @@ bundle API.Anthropic {
 		}
 
 		#~
-		True when the process runs with TLS certificate checking off (OBJECK_TLS_INSECURE_SKIP_VERIFY) and
-		nothing says that sending an API key that way is intended. Setting
-		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local
-		server, never for a real key.
-		@return true if the key must not be handed out
+		Whether a request may carry an API key now, asked where one is about to be sent, so a key
+		the caller passed in is held to the same rule as one GetApiKey handed out
+		@return true to send; false with the last error set
 		~#
-		function : InsecureTlsBlocksKey() ~ Bool {
-			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
-			if(skip = Nil | skip->IsEmpty()) {
-				return false;
-			};
-
-			mode := skip->Get(0);
-			if(mode <> '1' & mode <> 't' & mode <> 'T' & mode <> 'y' & mode <> 'Y') {
-				return false;
-			};
-
-			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
-			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
+		function : MaySend() ~ Bool {
+			refusal := KeyRefusal();
+			if(refusal <> Nil) {
+				SetLastError(refusal);
 				return false;
 			};
 
 			return true;
+		}
+
+		#~
+		Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this
+		process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS
+		connection) and nothing says that sending a key that way is intended. Setting
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local
+		server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a
+		request as well as for one GetApiKey hands out.
+		@return the reason, or Nil
+		~#
+		function : KeyRefusal() ~ String {
+			return Web.HTTP.KeyGuard->Refusal();
+		}
+
+		#~
+		True when the process runs with TLS certificate checking off and nothing says that sending an
+		API key that way is intended, see KeyRefusal
+		@return true if the key must not be handed out
+		~#
+		function : InsecureTlsBlocksKey() ~ Bool {
+			return KeyRefusal() <> Nil;
 		}
 
 		#~
@@ -103,13 +114,24 @@ bundle API.Anthropic {
 		@return API key, or Nil with the last error set
 		~#
 		function : GetApiKey() ~ String {
-			if(InsecureTlsBlocksKey()) {
-				message := "refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
+			key := LookUpKey();
+			if(key = Nil) {
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check
+			message := KeyRefusal();
+			if(message <> Nil) {
 				SetLastError(message);
 				">>> {$message}"->ErrorLine();
 				return Nil;
 			};
 
+			return key;
+		}
+
+		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
+		function : private : LookUpKey() ~ String {
 			if(@api_key <> Nil) {
 				return @api_key;
 			};
@@ -176,6 +198,10 @@ bundle API.Anthropic {
 		# POST a JSON body to /messages; the response text, or Nil with the last error set
 		function : Post(request : JsonElement, key : String) ~ String {
 			SetLastError(Nil);
+			if(<>MaySend()) {
+				return Nil;
+			};
+
 			url := Url->New(GetBaseUrl() + "/messages");
 			client := HttpsClient->New();
 			client->AddHeader("x-api-key", key);
@@ -834,6 +860,12 @@ reply := stream->GetReply();
 			if(<>@settled) {
 				@settled := true;
 				@reply := @chat->FinishStream(@assembler);
+
+				# why a reply without its message_stop ended, when the reader knows
+				reason := @events->GetError();
+				if(reason <> Nil & <>@assembler->IsDone() & <>@assembler->IsFailed()) {
+					EndPoint->SetLastError("the stream ended before message_stop: {$reason}");
+				};
 			};
 		}
 
@@ -1235,6 +1267,10 @@ reply->GetText()->PrintLine();
 			};
 
 			SetLastError(Nil);
+			if(<>EndPoint->MaySend()) {
+				return Nil;
+			};
+
 			added := false;
 			if(message <> Nil) {
 				@messages->AddBack(TextMessage("user", message));

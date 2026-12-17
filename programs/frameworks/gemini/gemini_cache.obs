@@ -41,7 +41,8 @@ bundle Default {
 					+ "Libraries include HTTP/1.1, HTTP/2, HTTP/3, ONNX, OpenCV, and SDL2. "
 					+ "This content is cached server-side to avoid re-tokenizing on every request.";
 
-				model := "models/gemini-1.5-pro-001";
+				# the API only caches content above a model-specific minimum size
+				model := Model->GEMINI_3_8_FLASH();
 				content := Content->New("user")->AddPart(TextPart->New(large_text));
 				"Creating cache '{$display_name}' with model '{$model}'..."->PrintLine();
 				item := CachedContent->Create(model, content, 300, display_name, token);

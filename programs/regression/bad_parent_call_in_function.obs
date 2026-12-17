@@ -1,0 +1,28 @@
+# EXPECT_COMPILE_ERROR: 'Parent(...)' needs the current instance and cannot be called from a function
+# EXPECT_ERROR_COUNT: 1
+#~
+'Parent(...)' runs a parent constructor on the current instance, which a function does not have. The
+compiler accepted it and the program was refused at load with "a method called on an object of
+another class".
+~#
+class Root {
+	New(v : Int) {
+		v->PrintLine();
+	}
+}
+
+class Kid from Root {
+	New() {
+		Parent(1);
+	}
+
+	function : Make() ~ Nil {
+		Parent(3);
+	}
+}
+
+class BadParentCallInFunction {
+	function : Main(args : String[]) ~ Nil {
+		Kid->Make();
+	}
+}

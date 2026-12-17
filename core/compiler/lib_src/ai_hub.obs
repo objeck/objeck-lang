@@ -477,7 +477,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		method : Get(url : String, path : String) ~ Web.HTTP.Response {
 			if(@endpoint->StartsWith("https://")) {
 				secure := HttpsClient->New();
-				Authorize(secure->GetRequestHeaders());
+				AuthorizeSecure(secure->GetRequestHeaders());
 				return secure->Get(Url->New(url), "application/json");
 			};
 			plain := HttpClient->New();
@@ -489,12 +489,28 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		method : GetToFile(url : String, path : String) ~ Web.HTTP.Response {
 			if(@endpoint->StartsWith("https://")) {
 				secure := HttpsClient->New();
-				Authorize(secure->GetRequestHeaders());
+				AuthorizeSecure(secure->GetRequestHeaders());
 				return secure->GetToFile(Url->New(url), path);
 			};
 			plain := HttpClient->New();
 			Authorize(plain->GetRequestHeaders());
 			return plain->GetToFile(Url->New(url), path);
+		}
+
+		# over https the token follows the rule every AI library has for API keys: it is left off
+		# while certificates are not checked, and a public model still downloads without it
+		method : AuthorizeSecure(headers : Hash<String, String>) ~ Nil {
+			if(@token = Nil) {
+				return;
+			};
+
+			refusal := Web.HTTP.KeyGuard->Refusal();
+			if(refusal <> Nil) {
+				">>> the hub token is not sent: {$refusal}"->ErrorLine();
+				return;
+			};
+
+			Authorize(headers);
 		}
 
 		method : Authorize(headers : Hash<String, String>) ~ Nil {

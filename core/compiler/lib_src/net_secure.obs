@@ -786,13 +786,31 @@ if(html <> Nil) {
 			};
 
 			# Read response headers
+			head_bytes := 0;
+			head_lines := 0;
 			do {
 				line := socket->ReadLine();
 				if(line <> Nil & line->Size() > 0) {
+					head_bytes += line->Size();
+					head_lines += 1;
+					if(head_bytes > Web.HTTP.ResponseHead->MAX_BYTES->As(Int) | head_lines > Web.HTTP.ResponseHead->MAX_LINES->As(Int)) {
+						socket->Close();
+						return Nil;
+					};
+
 					index := line->Find(':');
-					name := line->SubString(index);
-					value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
-					@response_headers->Insert(name->ToLower(), value);
+					if(index > 0) {
+						name := line->SubString(index)->ToLower();
+						value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
+						# the framing and coding headers are lists: a repeated line extends one
+						if(name->Equals("transfer-encoding") | name->Equals("content-encoding")) {
+							earlier := @response_headers->Find(name);
+							if(earlier <> Nil) {
+								value := "{$earlier}, {$value}";
+							};
+						};
+						@response_headers->Insert(name, value);
+					};
 				};
 			}
 			while(line <> Nil & line->Size() > 0);
@@ -800,8 +818,13 @@ if(html <> Nil) {
 			@cert_issuer := socket->GetIssuer();
 			@cert_subject := socket->GetSubject();
 
-			# Return stream — caller reads events and closes when done
-			return SSEStream->New(socket, socket, status_code);
+			# Return stream; caller reads events and closes when done. It reads the body
+			# as the headers frame it (chunked, a declared length, or to the close) and
+			# refuses a content or transfer coding it cannot decode.
+			return SSEStream->New(socket, socket, status_code,
+				@response_headers->Find("transfer-encoding"),
+				@response_headers->Find("content-length"),
+				@response_headers->Find("content-encoding"));
 		}
 
 		method : BuildRedirectUrl(address : String, port : Int, scheme : String, location : String) ~ String {
@@ -1018,7 +1041,7 @@ if(html <> Nil) {
 						if(status_code < 200 | status_code = 204 | status_code = 304) {
 							content := Nil;
 						}
-						else if(encoding <> Nil & encoding->Equals("chunked")) {
+						else if(WebCommon->TransferCoding(encoding) = 1) {
 							content := WebCommon->ReadChunked(socket);
 						}
 						else {
@@ -1538,7 +1561,7 @@ if(response <> Nil & response->GetCode() = 200) {
 								return Nil;
 							};
 						}
-						else if(encoding <> Nil & encoding->Equals("chunked")) {
+						else if(WebCommon->TransferCoding(encoding) = 1) {
 							content := WebCommon->ReadChunked(socket);
 						}
 						else {

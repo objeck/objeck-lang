@@ -1,157 +1,154 @@
-use Collection, API.OpenAI, System.IO.Filesystem, Data.JSON, Data.CSV;
+#~
+A chat over the basketball files with the Responses API: file search over a vector store plus two
+functions this program answers.
+
+  obr openai_chat create   # upload the files into a vector store
+  obr openai_chat chat     # talk; /quit or end of input leaves
+
+The key is read from 'api_key.txt'.
+~#
+
+use Collection, API.OpenAI, API.OpenAI.Responses, System.IO.Filesystem, Data.JSON, Data.CSV;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		token := GetApiKey();
-		if(token <> Nil) {	
+		if(token <> Nil) {
 			if(args->Size() = 1 & args[0]->Equals("create")) {
-				assistants := Assistant->ListAssistants(token);
-				if(assistants->IsEmpty()) {
-					"No Assistants created"->PrintLine();
-				}
-				else {
-					"Assistants:"->PrintLine();
-
-					each(assistant in assistants) {
-						id := assistant->GetId();
-						status := Assistant->Delete(id, token);
-						"\tDeleted: id='{$id}', status={$status}"->PrintLine();
-					};
+				store_id := CreateStore(["files/du_players_1967.json", "files/du_players_1968.json"], token);
+				if(store_id <> Nil) {
+					FileWriter->WriteFile("store_id.txt", store_id);
 				};
-
-				FileWriter->WriteFile("assist_key.txt", CreateAssistant(["files/du_players_1967.json",	"files/du_players_1968.json"], token));
 			}
 			else {
-				assist_key := FileReader->ReadFile("assist_key.txt");
-				if(assist_key <> Nil) {
-					ChatWithAssistant(assist_key, token);
+				store_id := FileReader->ReadFile("store_id.txt");
+				if(store_id <> Nil) {
+					Chat(store_id->Trim(), token);
+				}
+				else {
+					">>> No vector store; run 'create' first <<<"->ErrorLine();
 				};
 			};
 		}
 		else {
-			">>> Unable to read API ID <<<"->ErrorLine();
+			">>> Unable to read API key <<<"->ErrorLine();
 		};
 	}
 
-	function : CreateAssistant(filenames : String[], token : String) ~ String {
+	function : CreateStore(filenames : String[], token : String) ~ String {
 		files := Vector->New()<API.OpenAI.File>;
 		each(filename in filenames) {
-			files->AddBack(API.OpenAI.File->LoadOrCreate(filename, token));
+			file := API.OpenAI.File->LoadOrCreate(filename, token);
+			if(file = Nil) {
+				">>> Unable to upload '{$filename}' <<<"->ErrorLine();
+				return Nil;
+			};
+			files->AddBack(file);
 		};
-		file_count := files->Size();
 
-		# set tools
-		tools := Vector->New()<String>;
-		tools->AddBack("retrieval");
-		tool_count := tools->Size();
-
-		# create function callback stubs
-		funcs := Vector->New()<FunctionType>;
-
-		params := Set->New()<ParameterType>;
-		params->Insert(ParameterType->New("year", ParameterType->Type->INTEGER, "year the team played"));
-		func := FunctionType->New("get_coach_by_year", params, ["year"], "The name of the head coach for a given year");
-		funcs->AddBack(func);
-
-		params := Set->New()<ParameterType>;
-		params->Insert(ParameterType->New("year", ParameterType->Type->INTEGER, "year the team played"));
-		params->Insert(ParameterType->New("home-or-away", ParameterType->Type->STRING, "indicates rather the game is at home or away"));
-		func := FunctionType->New("get_schedule_by_year", params, ["year", "home-or-away"], "The number of home or away games for a given year");
-		funcs->AddBack(func);
-
-		# create assistance
-		assistant := Assistant->Create("gpt-3.5-turbo-0125", "DU Basketball", "DU Basketball", 
-			"You are historian of University of Denver Men's basketball from the 1960's", 
-			tools, files, funcs, token);
-		# check for error
-		if(assistant = Nil) {
-			error_msg := Assistant->GetLastError();
+		store := VectorStore->Create("DU Basketball", files, token);
+		if(store = Nil) {
+			error_msg := VectorStore->GetLastError();
 			">>> {$error_msg} <<<"->ErrorLine();
-		}
-		else {
-			# show assistance properties
-			id := assistant->GetId();
-			name := assistant->GetName();
-			model := assistant->GetModel();
-			"Created: id='{$id}', name='{$name}', model='{$model}', files={$file_count}, tools={$tool_count}"->PrintLine();
-
-			return id;
+			return Nil;
 		};
 
-		return Nil;
+		id := store->GetId();
+		"Created vector store: id='{$id}'"->PrintLine();
+		return id;
 	}
 
-	function : ChatWithAssistant(assistant_id : String, token : String) ~ Nil {
-		# bind function callbacks		
-		session := API.OpenAI.Chat.Conversation->New(Assistant->Load(assistant_id, token), true, token);
-		session->AddFunction("get_coach_by_year", CoachCallback(JsonElement) ~ JsonElement);
-		session->AddFunction("get_schedule_by_year", ScheduleCallback(JsonElement) ~ JsonElement);
+	function : Chat(store_id : String, token : String) ~ Nil {
+		store_ids := Vector->New()<String>;
+		store_ids->AddBack(store_id);
 
-		# start chat
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New(store_ids));
+		tools->AddBack(Tool->FromSchema("get_coach_by_year", "The name of the head coach for a given year",
+			JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"year\":{\"type\":\"integer\",\"description\":\"year the team played\"}},\"required\":[\"year\"]}")));
+		tools->AddBack(Tool->FromSchema("get_schedule_by_year", "The number of home or away games for a given year",
+			JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"year\":{\"type\":\"integer\",\"description\":\"year the team played\"},\"home_or_away\":{\"type\":\"string\",\"enum\":[\"home\",\"away\"]}},\"required\":[\"year\",\"home_or_away\"]}")));
+
+		previous_id : String;
 		done := false;
 		do {
 			"> "->Print();
 			query := Console->ReadLine();
 			# end of input quits, as /quit does
 			if(query = Nil | query->Equals("/quit")) {
-				session->Close();		
 				done := true;
 			}
 			else {
-				# send query
-				response := session->Send(query, "user");
-
-				# read response
-				index := 0;
-				role := response->GetRole();
-				contents := response->GetContents();
-				each(content in contents) {
-					type := content->GetFirst()->As(String);
-					value := content->GetSecond()->As(String);
-
-					"{$index}: [{$role}, type='{$type}']: value='{$value}'"->PrintLine();
-				};
+				previous_id := Ask(query, previous_id, tools, token);
 			};
 		}
 		while(<>done);
-
-		session->Close();
 	}
 
-	function : ScheduleCallback(params_json : JsonElement) ~ JsonElement {
-		year := params_json->Get("year")->GetInt();
-		home_or_away := params_json->Get("home-or-away")->GetString();
-				
-		# query csv files
-		table := CsvTable->New(System.IO.Filesystem.FileReader->ReadFile("files/du_schedule_{$year}.csv"));
-		if(table->IsParsed()) {
-			"Document parsed..."->PrintLine();
-			if(home_or_away->Equals("away")) {
-				return JsonElement->New(table->Search("At", "@")->Size() - 1);
-			}
-			else {
-				return JsonElement->New(table->Search("At", "")->Size() - 1);
+	# one turn: answers the model's function calls until it replies with text
+	function : Ask(query : String, previous_id : String, tools : Vector<Tool>, token : String) ~ String {
+		request := ResponseRequest->New("gpt-6-luna", query);
+		request->SetInstructions("You are historian of University of Denver Men's basketball from the 1960's");
+		each(tool in tools) {
+			request->AddTool(tool);
+		};
+		if(previous_id <> Nil) {
+			request->SetPreviousResponseId(previous_id);
+		};
+
+		response := request->Send(token);
+		for(turn := 0; turn < 8 & response <> Nil; turn += 1;) {
+			calls := response->GetFunctionCalls();
+			if(calls->IsEmpty()) {
+				response->GetText()->PrintLine();
+				return response->GetId();
+			};
+
+			# the next request continues the stored response, so only the results are sent
+			request->ClearInput();
+			request->SetPreviousResponseId(response->GetId());
+			each(call in calls) {
+				request->AddFunctionOutput(call->GetCallId(), Run(call->GetName(), call->GetArgumentsJson()));
+			};
+			response := request->Send(token);
+		};
+
+		error_msg := API.OpenAI.Responses.Response->GetLastError();
+		">>> {$error_msg} <<<"->ErrorLine();
+		return previous_id;
+	}
+
+	function : Run(name : String, arguments : JsonElement) ~ String {
+		if(arguments = Nil) {
+			return "invalid arguments";
+		};
+
+		year_json := arguments->Get("year");
+		if(year_json = Nil) {
+			return "no year given";
+		};
+		year := year_json->GetInt();
+
+		if(name->Equals("get_coach_by_year")) {
+			return "Mr. Duck";
+		};
+
+		where_json := arguments->Get("home_or_away");
+		if(where_json = Nil) {
+			return "no 'home_or_away' given";
+		};
+
+		content := FileReader->ReadFile("files/du_schedule_{$year}.csv");
+		if(content <> Nil) {
+			table := CsvTable->New(content);
+			if(table->IsParsed()) {
+				marker := where_json->GetString()->Equals("away") ? "@" : "";
+				games := table->CountMatches("At", marker);
+				return "{$games}";
 			};
 		};
 
-		return Nil;
-	}
-
-	function : CoachCallback(params_json : JsonElement) ~ JsonElement {
-#~		
-		# python callback example
-		params_json->ToString()->PrintLine();		
-		response := Web.HTTP.HttpClient->QuickPost(Web.HTTP.Url->New("http://localhost:5000"), params_json->ToString()->ToByteArray(), "application/json");
-		if(response <> Nil) {
-			response_json := JsonParser->TextToElement(response->GetContent()->ToString());
-			return response_json->Get("coach");
-		};
-
-		return Nil;
-~#
-
-		">>> Coach Callback <<<"->PrintLine();
-		return JsonElement->New("Mr. Duck");		
+		return "no schedule for {$year}";
 	}
 
 	function : GetApiKey() ~ String {

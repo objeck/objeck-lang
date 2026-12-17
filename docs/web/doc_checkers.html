@@ -62,6 +62,7 @@
     <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/programs/examples/checkers/README.md" target="_blank" rel="noopener">View programs/examples/checkers/README.md on GitHub</a></p>
     <p class="page-lead">A complete checkers (English draughts) game in a few thousand lines of Objeck, built to show three things at once: <strong>game programming</strong> (a 60 frames-a-second SDL2 window, input, animation), <strong>classic AI</strong> (alpha-beta search, Monte Carlo tree search through the <code>System.AI</code> library) and <strong>learning</strong> (the computer tunes its own evaluation by playing itself, and its music learns habits from example phrases). Everything is drawn and played from code: no pictures, no sound files, nothing to license.</p>
 
+    <p><code>play.cmd</code> (Windows) or <code>./play.sh</code> (Linux, macOS) builds and runs it. By hand:</p>
 <pre class="plain">cd programs/examples/checkers
 obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.obs,checkers_draw.obs,checkers_chars.obs,checkers_fx.obs,checkers_music.obs,checkers_audio.obs,checkers.obs -lib sdl2,sdl_game,ai,json,collect -dest checkers.obe
 obr checkers.obe</pre>

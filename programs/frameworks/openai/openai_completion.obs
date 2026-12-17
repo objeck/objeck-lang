@@ -21,7 +21,7 @@ class OpenAICompletion {
 			model := "llama-3-sonar-small-32k-online";
 		}
 		else {
-			model := "gpt-4o";
+			model := "gpt-6-luna";
 		}
 
 		message := Pair->New("user", "What is the longest road in Denver?")<String, String>;

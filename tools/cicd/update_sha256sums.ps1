@@ -88,63 +88,66 @@ foreach ($line in $lines) {
 }
 
 if ($changed.Count -eq 0) {
-    Write-Output "SHA256SUMS already matches all $($out.Count) published assets - nothing to do."
+    # Not the end of the job: a run that stopped after uploading the manifest and before re-signing it
+    # leaves correct hashes under a stale signature, and this is where its retry arrives.
+    Write-Output "SHA256SUMS already matches all $($out.Count) published assets."
     Remove-Item $work -Recurse -Force
-    exit 0
 }
-
-Write-Output ""
-Write-Output "Stale entries ($($changed.Count) of $($out.Count)):"
-$changed | ForEach-Object { Write-Output "  $_" }
-
-# Write LF-terminated: sha256sum(1) on Linux/macOS is the consumer, and CRLF
-# makes it report every line as improperly formatted.
-$text = ($out -join "`n") + "`n"
-[System.IO.File]::WriteAllText($manifest, $text, (New-Object System.Text.UTF8Encoding $false))
-
-Write-Output ""
-Write-Output "Uploading corrected SHA256SUMS ..."
-& $gh release upload $tag $manifest --clobber
-if ($LASTEXITCODE -ne 0) { throw "failed to upload SHA256SUMS" }
-
-# --- prove it against the release, not against what we just wrote locally -----
-# Re-read both sides: the manifest as published, and the digests as published
-# AFTER the upload, so a clobber that silently kept the old asset is caught.
-$verify = Join-Path $env:TEMP "sha256sums-verify-$Version"
-if (Test-Path $verify) { Remove-Item $verify -Recurse -Force }
-New-Item -ItemType Directory -Path $verify | Out-Null
-& $gh release download $tag --pattern "SHA256SUMS" --dir $verify | Out-Null
-$published = Get-Content (Join-Path $verify "SHA256SUMS") | Where-Object { $_.Trim() -ne "" }
-
-$json2 = & $gh api "repos/{owner}/{repo}/releases/tags/$tag"
-if ($LASTEXITCODE -ne 0) { throw "failed to re-read release $tag" }
-$after = @{}
-foreach ($a in (ConvertFrom-Json ($json2 -join "`n")).assets) {
-    if ($a.digest -and $a.digest.StartsWith("sha256:")) { $after[$a.name] = $a.digest.Substring(7).ToLower() }
-    elseif ($digest.ContainsKey($a.name)) { $after[$a.name] = $digest[$a.name] }
-}
-
-$bad = @()
-foreach ($line in $published) {
-    $parts = $line -split '\s+', 2
-    $name = $parts[1].Trim().TrimStart('*')
-    if (-not $after.ContainsKey($name)) { $bad += "$name (no published digest)"; continue }
-    if ($after[$name] -ne $parts[0].ToLower()) { $bad += $name }
-}
-
-Remove-Item $work -Recurse -Force
-Remove-Item $verify -Recurse -Force
-
-if ($bad.Count -gt 0) {
+else {
     Write-Output ""
-    Write-Output "VERIFICATION FAILED for: $($bad -join ', ')"
-    exit 1
+    Write-Output "Stale entries ($($changed.Count) of $($out.Count)):"
+    $changed | ForEach-Object { Write-Output "  $_" }
+
+    # Write LF-terminated: sha256sum(1) on Linux/macOS is the consumer, and CRLF
+    # makes it report every line as improperly formatted.
+    $text = ($out -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($manifest, $text, (New-Object System.Text.UTF8Encoding $false))
+
+    Write-Output ""
+    Write-Output "Uploading corrected SHA256SUMS ..."
+    & $gh release upload $tag $manifest --clobber
+    if ($LASTEXITCODE -ne 0) { throw "failed to upload SHA256SUMS" }
+
+    # --- prove it against the release, not against what we just wrote locally -----
+    # Re-read both sides: the manifest as published, and the digests as published
+    # AFTER the upload, so a clobber that silently kept the old asset is caught.
+    $verify = Join-Path $env:TEMP "sha256sums-verify-$Version"
+    if (Test-Path $verify) { Remove-Item $verify -Recurse -Force }
+    New-Item -ItemType Directory -Path $verify | Out-Null
+    & $gh release download $tag --pattern "SHA256SUMS" --dir $verify | Out-Null
+    $published = Get-Content (Join-Path $verify "SHA256SUMS") | Where-Object { $_.Trim() -ne "" }
+
+    $json2 = & $gh api "repos/{owner}/{repo}/releases/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw "failed to re-read release $tag" }
+    $after = @{}
+    foreach ($a in (ConvertFrom-Json ($json2 -join "`n")).assets) {
+        if ($a.digest -and $a.digest.StartsWith("sha256:")) { $after[$a.name] = $a.digest.Substring(7).ToLower() }
+        elseif ($digest.ContainsKey($a.name)) { $after[$a.name] = $digest[$a.name] }
+    }
+
+    $bad = @()
+    foreach ($line in $published) {
+        $parts = $line -split '\s+', 2
+        $name = $parts[1].Trim().TrimStart('*')
+        if (-not $after.ContainsKey($name)) { $bad += "$name (no published digest)"; continue }
+        if ($after[$name] -ne $parts[0].ToLower()) { $bad += $name }
+    }
+
+    Remove-Item $work -Recurse -Force
+    Remove-Item $verify -Recurse -Force
+
+    if ($bad.Count -gt 0) {
+        Write-Output ""
+        Write-Output "VERIFICATION FAILED for: $($bad -join ', ')"
+        exit 1
+    }
+
+    Write-Output ""
+    Write-Output "SHA256SUMS verified against all $($published.Count) published assets."
 }
 
-Write-Output ""
-Write-Output "SHA256SUMS verified against all $($published.Count) published assets."
-
-# --- the signature still describes the manifest we just replaced --------------
+# --- the signature may still describe an older manifest ------------------------
+# Runs every time: resign-manifest.yml changes nothing when the published signature already verifies.
 # SHA256SUMS.minisig was made during publication, over the manifest as it was
 # BEFORE this script rewrote it. Since #723 phase 3 obu refuses a manifest whose
 # signature does not verify, so a stale signature is not a weaker release -- it

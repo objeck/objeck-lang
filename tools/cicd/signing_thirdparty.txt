@@ -1,0 +1,19 @@
+# PE files in the package that we do NOT sign: someone else built them.
+# Same pattern rules as signing_manifest.txt. A file on this list must never be re-signed.
+# Microsoft redistributables (already signed by Microsoft)
+msvcp140*.dll
+vcruntime140*.dll
+concrt140.dll
+onnxruntime*.dll
+# Third-party libraries shipped unsigned by their authors
+opencv_*.dll
+# Qualcomm QNN runtime (Windows ARM64)
+Qnn*.dll
+SDL2*.dll
+libogg*.dll
+libopus*.dll
+libtiff*.dll
+libwebp*.dll
+libmodplug*.dll
+libmp3lame*.dll
+nghttp2*.dll

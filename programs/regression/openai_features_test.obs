@@ -1,0 +1,1319 @@
+# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+#~
+API.OpenAI against a local server (no key, no network beyond loopback; openssl on PATH makes the
+certificate). The server records what the client sends and answers from recorded bodies, over HTTPS,
+server-sent events and WebSockets. It covers the Responses API (request builder, tools, tool loop,
+usage, citations, streaming, retries, stored and background responses), conversations, chat completion
+tools and streaming, audio, images, vector stores, models, decisions, the Realtime, Live and Responses
+WebSockets, and error replies.
+The cut-stream check needs a net library whose SSEStream sees the end of a closed stream.
+~#
+use API.OpenAI, API.OpenAI.Chat, API.OpenAI.Responses, API.OpenAI.Audio;
+use Data.JSON;
+use Collection, Web.HTTP, System.IO.Net;
+
+#~
+The mock server of the OpenAI tests: one TLS connection per request, so every verb, header and body the
+client sends can be checked, and a reply can carry any status and header
+~#
+class MockRequest {
+	@verb : String;
+	@path : String;
+	@query : String;
+	@headers : Hash<String, String>;
+	@body : String;
+
+	New(verb : String, target : String, headers : Hash<String, String>, body : String) {
+		@verb := verb;
+		@headers := headers;
+		@body := body;
+		index := target->Find('?');
+		if(index > -1) {
+			@path := target->SubString(index);
+			@query := target->SubString(index + 1, target->Size() - index - 1);
+		}
+		else {
+			@path := target;
+			@query := "";
+		};
+	}
+
+	method : public : GetVerb() ~ String { return @verb; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetQuery() ~ String { return @query; }
+	method : public : GetBody() ~ String { return @body; }
+	method : public : GetHeader(name : String) ~ String { return @headers->Find(name); }
+}
+
+class MockReply {
+	@status : Int;
+	@type : String;
+	@body : String;
+	@header : String;
+
+	New(status : Int, body : String) {
+		@status := status;
+		@type := "application/json";
+		@body := body;
+	}
+
+	New(status : Int, type : String, body : String) {
+		@status := status;
+		@type := type;
+		@body := body;
+	}
+
+	method : public : SetHeader(header : String) ~ MockReply {
+		@header := header;
+		return @self;
+	}
+
+	method : public : Write(client : TCPSecureSocket) ~ Nil {
+		content := @body->ToByteArray();
+		size := content->Size();
+		head := "HTTP/1.1 {$@status} X\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n";
+		if(@header <> Nil) {
+			head->Append(@header);
+			head->Append("\r\n");
+		};
+		head->Append("\r\n");
+		client->WriteString(head);
+		if(size > 0) {
+			client->WriteBuffer(content);
+		};
+	}
+}
+
+class MockServer from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		# the server never closes first: closing on the client can lose a reply still on the
+		# way, and waiting for it to close can stall the next request. The process ends soon.
+		open_clients := Vector->New()<TCPSecureSocket>;
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			if(Serve(client)) {
+				# the reply cut short: close, after time for it to arrive
+				System.Concurrency.Thread->Sleep(500);
+				client->Close();
+			}
+			else {
+				open_clients->AddBack(client);
+			};
+		};
+	}
+
+	method : Serve(client : TCPSecureSocket) ~ Bool {
+		# the TLS handshake runs in this first read
+		line := client->ReadLine();
+		if(line = Nil) {
+			return false;
+		};
+		first := line->Find(' ');
+		last := line->FindLast(' ');
+		if(first < 1 | last <= first) {
+			return false;
+		};
+		verb := line->SubString(first);
+		target := line->SubString(first + 1, last - first - 1);
+
+		headers := Hash->New()<String, String>;
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			colon := line->Find(':');
+			if(colon > 0) {
+				headers->Insert(line->SubString(colon)->ToLower(), line->SubString(colon + 1, line->Size() - colon - 1)->Trim());
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		length_text := headers->Find("content-length");
+		if(length_text <> Nil) {
+			length := length_text->ToInt();
+			if(length > 0) {
+				bytes := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, bytes);
+					read += count > 0 ? count : 0;
+				};
+				body := bytes->ToString();
+			};
+		};
+
+		request := MockRequest->New(verb, target, headers, body);
+		if(body->Find("m-c-short") > -1) {
+			event := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n";
+			declared := event->ToByteArray()->Size() + 100;
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$event}");
+			return true;
+		};
+		if(headers->Find("sec-websocket-key") <> Nil) {
+			Socket(client, request);
+		}
+		else {
+			OpenAIFeaturesTest->Answer(request)->Write(client);
+		};
+
+		return body->Find("m-s-cut") > -1;
+	}
+
+	method : Socket(client : TCPSecureSocket, request : MockRequest) ~ Nil {
+		# the value a correct server sends, computed here and not by the library under test
+		combined := "";
+		combined->Append(request->GetHeader("sec-websocket-key"));
+		combined->Append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+		accept := Cipher.Encrypt->Base64(Cipher.Hash->SHA1(combined->ToByteArray()));
+		client->WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
+
+		OpenAIFeaturesTest->Upgraded(request);
+		path := request->GetPath();
+		if(path->Equals("/v1/realtime")) {
+			Realtime(client);
+		}
+		else if(path->Equals("/v1/live/sessions")) {
+			Live(client);
+		}
+		else if(path->Equals("/v1/responses")) {
+			Responses(client);
+		};
+
+		# hold the connection until the client closes it
+		message := Receive(client);
+		while(message <> Nil) {
+			message := Receive(client);
+		};
+	}
+
+	method : Realtime(client : TCPSecureSocket) ~ Nil {
+		Send(client, "{\"type\":\"session.created\",\"session\":{}}");
+		message := Receive(client);
+		while(message <> Nil) {
+			if(message->Find("response.create\"") > -1) {
+				if(OpenAIFeaturesTest->RealtimeFails()) {
+					Send(client, OpenAIFeaturesTest->RealtimeError());
+				}
+				else {
+					Send(client, "{\"type\":\"session.updated\",\"session\":{}}");
+					Send(client, "{\"type\":\"conversation.item.added\",\"item\":{}}");
+					Send(client, "{\"type\":\"response.created\",\"response\":{}}");
+					Send(client, OpenAIFeaturesTest->RealtimeDelta1());
+					Send(client, OpenAIFeaturesTest->RealtimeAudio1());
+					Send(client, OpenAIFeaturesTest->RealtimeDelta2());
+					Send(client, OpenAIFeaturesTest->RealtimeAudio2());
+					Send(client, OpenAIFeaturesTest->RealtimeDone());
+				};
+				return;
+			};
+			message := Receive(client);
+		};
+	}
+
+	method : Live(client : TCPSecureSocket) ~ Nil {
+		message := Receive(client);
+		if(message = Nil) {
+			return;
+		};
+		Send(client, OpenAIFeaturesTest->LiveStarted());
+		message := Receive(client);
+		if(message <> Nil) {
+			Send(client, OpenAIFeaturesTest->LiveAudio());
+		};
+	}
+
+	method : Responses(client : TCPSecureSocket) ~ Nil {
+		message := Receive(client);
+		if(message = Nil) {
+			return;
+		};
+		Send(client, OpenAIFeaturesTest->SocketDelta());
+		Send(client, OpenAIFeaturesTest->SocketFirst());
+		message := Receive(client);
+		if(message <> Nil) {
+			Send(client, OpenAIFeaturesTest->SocketSecond());
+		};
+	}
+
+	# one unmasked text frame
+	method : Send(client : TCPSecureSocket, text : String) ~ Nil {
+		payload := text->ToByteArray();
+		length := payload->Size();
+		start := length < 126 ? 2 : 4;
+		frame := Byte->New[start + length];
+		frame[0] := 0x81;
+		if(length < 126) {
+			frame[1] := length;
+		}
+		else {
+			frame[1] := 126;
+			frame[2] := ((length >> 8) and 0xff)->As(Byte);
+			frame[3] := (length and 0xff)->As(Byte);
+		};
+		each(i : length) {
+			frame[start + i] := payload[i];
+		};
+		client->WriteBuffer(frame);
+	}
+
+	# the next masked text frame of the client; Nil once it closes
+	method : Receive(client : TCPSecureSocket) ~ String {
+		head := Byte->New[2];
+		if(<>ReadAll(client, head)) {
+			return Nil;
+		};
+		opcode := (head[0] and 0x0f)->As(Int);
+		if(opcode <> 1) {
+			return Nil;
+		};
+
+		length := (head[1] and 0x7f)->As(Int);
+		if(length = 126) {
+			extended := Byte->New[2];
+			if(<>ReadAll(client, extended)) {
+				return Nil;
+			};
+			length := ((extended[0] and 0xff)->As(Int) << 8) or (extended[1] and 0xff)->As(Int);
+		};
+
+		mask := Byte->New[4];
+		ReadAll(client, mask);
+		payload := Byte->New[length];
+		ReadAll(client, payload);
+		each(i : length) {
+			payload[i] := (payload[i] xor mask[i % 4])->As(Byte);
+		};
+
+		message := payload->ToString();
+		OpenAIFeaturesTest->Received(message);
+		return message;
+	}
+
+	method : ReadAll(client : TCPSecureSocket, buffer : Byte[]) ~ Bool {
+		size := buffer->Size();
+		read := 0;
+		while(read < size) {
+			count := client->ReadBuffer(read, size - read, buffer);
+			if(count < 1) {
+				return false;
+			};
+			read += count;
+		};
+		return true;
+	}
+}
+
+class OpenAIFeaturesTest {
+	@failures : static : Int;
+	@requests : static : Vector<MockRequest>;
+	@messages : static : Vector<String>;
+	@upgrade : static : MockRequest;
+	@polls : static : Int;
+	@attempts : static : Int;
+	@realtime_fails : static : Bool;
+
+	function : FullReply() ~ String {
+		return "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":7,\"model\":\"gpt-6-luna\",\"status\":\"completed\",\"previous_response_id\":\"resp_0\",\"conversation\":{\"id\":\"conv_1\"},\"error\":null,\"usage\":{\"input_tokens\":11,\"input_tokens_details\":{\"cached_tokens\":3},\"output_tokens\":22,\"output_tokens_details\":{\"reasoning_tokens\":5},\"total_tokens\":33},\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Looked it up\"}]},{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"See objeck.org\",\"annotations\":[{\"type\":\"url_citation\",\"start_index\":4,\"end_index\":14,\"url\":\"https://objeck.org\",\"title\":\"Objeck\"}]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\",\"status\":\"completed\"},{\"type\":\"mcp_approval_request\",\"id\":\"mcpr_1\",\"name\":\"search\",\"arguments\":\"{}\",\"server_label\":\"docs\"}]}";
+	}
+
+	function : StreamReply() ~ String {
+		return "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thought\",\"summary_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n";
+	}
+
+	function : StreamFailReply() ~ String {
+		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_f\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"server_error\",\"message\":\"The model broke\"}}}\n\n";
+	}
+
+	function : StreamCutReply() ~ String {
+		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\n";
+	}
+
+	# an event over SSEStream's line limit, 1 MiB
+	function : LongData() ~ String {
+		text := "x";
+		while(text->Size() < 1100000) {
+			text := text + text;
+		};
+		return "data: " + text + "\n\n";
+	}
+
+	function : StreamLongReply() ~ String {
+		return StreamCutReply() + LongData();
+	}
+
+	function : ChatLongReply() ~ String {
+		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n" + LongData();
+	}
+
+	function : StreamErrorReply() ~ String {
+		return "event: error\ndata: {\"type\":\"error\",\"code\":\"x\",\"message\":\"Bad stream\",\"param\":null}\n\n";
+	}
+
+	function : ChatStreamReply() ~ String {
+		return "data: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"there\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-s\",\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":6,\"total_tokens\":10,\"completion_tokens_details\":{\"reasoning_tokens\":2}}}\n\ndata: [DONE]\n\n";
+	}
+
+	function : ChatReply() ~ String {
+		return "{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"refusal\":\"No thanks\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":1}}}";
+	}
+
+	function : FailedReply() ~ String {
+		return "{\"id\":\"resp_x\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"server_error\",\"message\":\"Generation failed\"}}";
+	}
+
+	function : OkReply() ~ String {
+		return "{\"id\":\"resp_ok\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[]}]}]}";
+	}
+
+	function : PendingReply() ~ String {
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}";
+	}
+
+	function : DoneReply() ~ String {
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"finished\",\"annotations\":[]}]}]}";
+	}
+
+	function : CancelledReply() ~ String {
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"cancelled\",\"output\":[]}";
+	}
+
+	function : QueuedReply() ~ String {
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"queued\",\"output\":[]}";
+	}
+
+	function : ConversationReply() ~ String {
+		return "{\"id\":\"conv_1\",\"object\":\"conversation\",\"created_at\":9,\"metadata\":{\"topic\":\"demo\"}}";
+	}
+
+	function : ItemsReply() ~ String {
+		return "{\"object\":\"list\",\"data\":[{\"type\":\"message\",\"id\":\"msg_1\"}],\"has_more\":false,\"last_id\":\"msg_1\"}";
+	}
+
+	function : StoreReply() ~ String {
+		return "{\"id\":\"vs_1\",\"object\":\"vector_store\",\"name\":\"docs\",\"created_at\":1,\"last_active_at\":2,\"usage_bytes\":3,\"status\":\"in_progress\",\"expires_at\":99,\"file_counts\":{\"completed\":1,\"in_progress\":2,\"failed\":3,\"total\":6,\"cancelled\":0}}";
+	}
+
+	function : SearchReply() ~ String {
+		return "{\"object\":\"vector_store.search_results.page\",\"data\":[{\"file_id\":\"file-1\",\"filename\":\"a.txt\",\"score\":0.75,\"attributes\":{},\"content\":[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}]}]}";
+	}
+
+	function : StoreFileReply() ~ String {
+		return "{\"id\":\"file-1\",\"object\":\"vector_store.file\",\"created_at\":1,\"usage_bytes\":4,\"vector_store_id\":\"vs_1\",\"status\":\"completed\"}";
+	}
+
+	function : ModelsReply() ~ String {
+		return "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-6-luna\",\"object\":\"model\",\"created\":5,\"owned_by\":\"openai\",\"shutdown_date\":null},{\"id\":\"gpt-4o\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}]}";
+	}
+
+	function : ModelReply() ~ String {
+		return "{\"id\":\"gpt-4o\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}";
+	}
+
+	function : DecisionReply() ~ String {
+		return "{\"answers\":[{\"type\":\"predicate\",\"name\":\"complaint\",\"probability\":0.9},{\"type\":\"choice\",\"name\":\"topic\",\"choice\":\"shipping\",\"probabilities\":[{\"value\":\"shipping\",\"probability\":0.8},{\"value\":\"billing\",\"probability\":0.2}],\"confidence\":0.7},{\"type\":\"score\",\"name\":\"urgency\",\"score\":1.5,\"probabilities\":[{\"value\":1,\"label\":\"low\",\"probability\":0.5},{\"value\":2,\"label\":\"high\",\"probability\":0.5}],\"confidence\":0.4},{\"type\":\"refusal\",\"name\":\"other\"}]}";
+	}
+
+	function : ImageReply() ~ String {
+		return "{\"created\":3,\"data\":[{\"b64_json\":\"aGk=\"}]}";
+	}
+
+	function : TranscriptReply() ~ String {
+		return "{\"text\":\"hello objeck\",\"languages\":[{\"code\":\"en\"}]}";
+	}
+
+	function : RealtimeDelta1() ~ String {
+		return "{\"type\":\"response.output_audio_transcript.delta\",\"delta\":\"Hi \"}";
+	}
+
+	function : RealtimeDelta2() ~ String {
+		return "{\"type\":\"response.output_audio_transcript.delta\",\"delta\":\"there\"}";
+	}
+
+	function : RealtimeAudio1() ~ String {
+		return "{\"type\":\"response.output_audio.delta\",\"delta\":\"YQ==\"}";
+	}
+
+	function : RealtimeAudio2() ~ String {
+		return "{\"type\":\"response.output_audio.delta\",\"delta\":\"YmM=\"}";
+	}
+
+	function : RealtimeDone() ~ String {
+		return "{\"type\":\"response.done\",\"response\":{\"status\":\"completed\",\"output\":[]}}";
+	}
+
+	function : RealtimeError() ~ String {
+		return "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Invalid voice\"}}";
+	}
+
+	function : LiveStarted() ~ String {
+		return "{\"type\":\"session.started\",\"session\":{\"id\":\"live_1\"}}";
+	}
+
+	function : LiveAudio() ~ String {
+		return "{\"type\":\"session.output_audio.delta\",\"delta\":\"YWJj\"}";
+	}
+
+	function : SocketDelta() ~ String {
+		return "{\"type\":\"response.output_text.delta\",\"delta\":\"blue\"}";
+	}
+
+	function : SocketFirst() ~ String {
+		return "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws1\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"blue\",\"annotations\":[]}]}]}}";
+	}
+
+	function : SocketSecond() ~ String {
+		return "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws2\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"green\",\"annotations\":[]}]}]}}";
+	}
+
+	function : RealtimeFails() ~ Bool {
+		return @realtime_fails;
+	}
+
+	function : Upgraded(request : MockRequest) ~ Nil {
+		@upgrade := request;
+	}
+
+	function : Received(message : String) ~ Nil {
+		@messages->AddBack(message);
+	}
+
+	function : Answer(request : MockRequest) ~ MockReply {
+		@requests->AddBack(request);
+		verb := request->GetVerb();
+		path := request->GetPath();
+		body := request->GetBody();
+
+		# the API refuses a request that names both a previous response and a conversation
+		if(path->Equals("/v1/responses") & body->Find("\"previous_response_id\"") > -1 & body->Find("\"conversation\"") > -1) {
+			return MockReply->New(400, "{\"error\":{\"message\":\"Only one of conversation and previous_response_id may be used\",\"code\":\"invalid_request\"}}");
+		};
+
+		if(path->Equals("/v1/responses")) {
+			if(body->Find("m-retry") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0");
+				};
+				return MockReply->New(200, OkReply())->SetHeader("x-ratelimit-remaining-requests: 41");
+			};
+			if(body->Find("m-quota") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"No credit\",\"code\":\"insufficient_quota\"}}")->SetHeader("Retry-After: 0");
+			};
+			if(body->Find("m-wait") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
+			};
+			if(body->Find("m-overload") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Overloaded\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 0");
+			};
+			if(body->Find("m-bad") > -1) {
+				return MockReply->New(400, "{\"error\":{\"message\":\"Unknown parameter\",\"code\":\"unknown_parameter\"}}");
+			};
+			if(body->Find("m-failed") > -1) {
+				return MockReply->New(200, FailedReply());
+			};
+			if(body->Find("m-queued") > -1) {
+				return MockReply->New(200, QueuedReply());
+			};
+			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-s-fail") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamFailReply());
+				};
+				if(body->Find("m-s-cut") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamCutReply());
+				};
+				if(body->Find("m-s-long") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamLongReply());
+				};
+				if(body->Find("m-s-error") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamErrorReply());
+				};
+				if(body->Find("m-s-denied") > -1) {
+					return MockReply->New(401, "{\"error\":{\"message\":\"Bad key\"}}");
+				};
+				return MockReply->New(200, "text/event-stream", StreamReply());
+			};
+			return MockReply->New(200, FullReply());
+		};
+
+		if(path->Equals("/v1/responses/resp_bg")) {
+			if(verb->Equals("DELETE")) {
+				return MockReply->New(200, "{\"id\":\"resp_bg\",\"object\":\"response\",\"deleted\":true}");
+			};
+			@polls += 1;
+			return MockReply->New(200, @polls < 3 ? PendingReply() : DoneReply());
+		};
+		if(path->Equals("/v1/responses/resp_bg/cancel")) {
+			return MockReply->New(200, CancelledReply());
+		};
+
+		if(path->StartsWith("/v1/conversations")) {
+			if(path->EndsWith("/items")) {
+				return MockReply->New(200, ItemsReply());
+			};
+			return MockReply->New(200, ConversationReply());
+		};
+
+		if(path->Equals("/v1/chat/completions")) {
+			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-c-long") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatLongReply());
+				};
+				return MockReply->New(200, "text/event-stream", ChatStreamReply());
+			};
+			return MockReply->New(200, ChatReply());
+		};
+
+		if(path->Equals("/v1/audio/transcriptions")) {
+			return MockReply->New(200, TranscriptReply());
+		};
+		if(path->Equals("/v1/audio/speech")) {
+			return MockReply->New(200, "audio/mpeg", "mp3 bytes");
+		};
+
+		if(path->Equals("/v1/images/generations") | path->Equals("/v1/images/edits")) {
+			return MockReply->New(200, ImageReply());
+		};
+
+		if(path->Equals("/v1/vector_stores/vs_1/search")) {
+			return MockReply->New(200, SearchReply());
+		};
+		if(path->Equals("/v1/vector_stores/vs_1/files")) {
+			return MockReply->New(200, StoreFileReply());
+		};
+		if(path->StartsWith("/v1/vector_stores")) {
+			return MockReply->New(200, StoreReply());
+		};
+
+		if(path->Equals("/v1/models")) {
+			return MockReply->New(200, ModelsReply());
+		};
+		if(path->Equals("/v1/models/gpt-4o")) {
+			return MockReply->New(200, ModelReply());
+		};
+
+		if(path->Equals("/v1/decisions")) {
+			return MockReply->New(200, DecisionReply());
+		};
+
+		if(path->Equals("/v1/fine_tuning/jobs/ftjob-1")) {
+			return MockReply->New(200, "{\"id\":\"ftjob-1\",\"object\":\"fine_tuning.job\",\"status\":\"failed\",\"error\":{\"message\":\"bad file\",\"code\":\"invalid\"}}");
+		};
+
+		return MockReply->New(403, "{\"error\":{\"message\":\"Not allowed here\",\"code\":\"forbidden\"}}");
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			error := EndPoint->GetLastError();
+			"  [FAIL] {$name} (last error: {$error})"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		return a <> Nil & b <> Nil & a->Equals(b);
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	function : Last() ~ MockRequest {
+		return @requests->Get(@requests->Size() - 1);
+	}
+
+	function : Sent() ~ JsonElement {
+		return JsonParser->TextToElement(Last()->GetBody());
+	}
+
+	# the value at a path of names and array indexes, as text; "<none>" if there is none
+	function : At(json : JsonElement, path : String) ~ String {
+		names := path->Split("/");
+		each(name in names) {
+			if(json = Nil) {
+				return "<none>";
+			};
+			if(json->GetType() = JsonElement->JsonType->ARRAY) {
+				index := name->ToInt();
+				if(index >= json->Size()) {
+					return "<none>";
+				};
+				json := json->Get(index);
+			}
+			else {
+				json := json->Get(name);
+			};
+		};
+
+		if(json = Nil) {
+			return "<none>";
+		};
+
+		type := json->GetType();
+		if(type = JsonElement->JsonType->OBJECT | type = JsonElement->JsonType->ARRAY) {
+			return json->ToString();
+		};
+
+		return json->GetString();
+	}
+
+	function : Is(json : JsonElement, path : String, expected : String) ~ Nil {
+		actual := At(json, path);
+		Check("sends {$path} = {$expected} (got {$actual})", actual->Equals(expected));
+	}
+
+	function : Sends(verb : String, path : String) ~ Nil {
+		request := Last();
+		actual_verb := request->GetVerb();
+		actual_path := request->GetPath();
+		Check("{$verb} {$path} (got {$actual_verb} {$actual_path})", actual_verb->Equals(verb) & actual_path->Equals(path));
+		Check("{$path} is authorized", Same(request->GetHeader("authorization"), "Bearer test-key"));
+	}
+
+	function : Strings(first : String, second : String) ~ Vector<String> {
+		values := Vector->New()<String>;
+		values->AddBack(first);
+		if(second <> Nil) {
+			values->AddBack(second);
+		};
+		return values;
+	}
+
+	function : Schema() ~ JsonElement {
+		return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false}");
+	}
+
+	function : TestRequest() ~ API.OpenAI.Responses.Response {
+		"-- Responses request --"->PrintLine();
+		weather := Tool->FromSchema("get_weather", "Get the weather", Schema())->SetStrict(true);
+
+		search := Tool->New("web_search");
+		search->SetAllowedDomains(Strings("objeck.org", Nil))->SetBlockedDomains(Strings("example.com", Nil))->SetSearchContextSize("low");
+		search->SetUserLocation("US", Nil, "Oakland", Nil);
+
+		mcp := Tool->New("docs", Url->New("https://example.com/mcp"));
+		mcp->SetAllowedTools(Strings("search", "fetch"))->SetHeader("X-Team", "compilers")->SetAuthorization("oauth-token");
+		mcp->SetNeverRequireApproval(Strings("fetch", Nil));
+		asks := Tool->New("other", Url->New("https://example.com/mcp2"));
+		asks->SetRequireApproval("always");
+
+		python := Tool->New("code_interpreter")->SetMemoryLimit("4g")->SetFileIds(Strings("file-1", Nil));
+		kept := Tool->New("code_interpreter")->SetContainer("cntr_9");
+		sql := Tool->Custom("run_sql", "Runs SQL")->SetGrammar("regex", "SELECT .*");
+		shell := Tool->New("shell")->SetEnvironment("local");
+		computer := Tool->New("computer");
+
+		request := ResponseRequest->New("gpt-6.2-sol", "What is the weather?");
+		request->SetInstructions("Be brief")->SetMaxOutputTokens(500)->SetReasoning(ReasoningEffort->XHIGH)->SetReasoningSummary("auto");
+		request->SetVerbosity(Verbosity->LOW)->SetSchema("weather", Schema());
+		request->AddTool(weather)->AddTool(search)->AddTool(mcp)->AddTool(asks)->AddTool(python)->AddTool(kept);
+		request->AddTool(sql)->AddTool(shell)->AddTool(computer);
+		request->SetToolChoiceFunction("get_weather")->SetParallelToolCalls(false);
+		request->SetConversation("conv_1")->SetStore(false)->Include("reasoning.encrypted_content");
+		request->SetOption("service_tier", JsonElement->New("flex"));
+
+		response := request->Send("test-key");
+		Check("the response is read", response <> Nil);
+		Sends("POST", "/v1/responses");
+		Check("no beta header", Last()->GetHeader("openai-beta") = Nil);
+
+		sent := Sent();
+		Is(sent, "model", "gpt-6.2-sol");
+		Is(sent, "input/0/role", "user");
+		Is(sent, "input/0/content", "What is the weather?");
+		Is(sent, "instructions", "Be brief");
+		Is(sent, "max_output_tokens", "500");
+		Is(sent, "reasoning/effort", "xhigh");
+		Is(sent, "reasoning/summary", "auto");
+		Is(sent, "text/verbosity", "low");
+		Is(sent, "text/format/type", "json_schema");
+		Is(sent, "text/format/name", "weather");
+		Is(sent, "text/format/strict", "true");
+		Is(sent, "tools/0/type", "function");
+		Is(sent, "tools/0/name", "get_weather");
+		Is(sent, "tools/0/strict", "true");
+		Is(sent, "tools/0/parameters/required/0", "city");
+		Is(sent, "tools/1/filters/allowed_domains/0", "objeck.org");
+		Is(sent, "tools/1/filters/blocked_domains/0", "example.com");
+		Is(sent, "tools/1/search_context_size", "low");
+		Is(sent, "tools/1/user_location/type", "approximate");
+		Is(sent, "tools/1/user_location/city", "Oakland");
+		Is(sent, "tools/2/server_label", "docs");
+		Is(sent, "tools/2/allowed_tools/1", "fetch");
+		Is(sent, "tools/2/headers/X-Team", "compilers");
+		Is(sent, "tools/2/authorization", "oauth-token");
+		Is(sent, "tools/2/require_approval/never/tool_names/0", "fetch");
+		Is(sent, "tools/3/require_approval", "always");
+		Is(sent, "tools/4/container/type", "auto");
+		Is(sent, "tools/4/container/memory_limit", "4g");
+		Is(sent, "tools/4/container/file_ids/0", "file-1");
+		Is(sent, "tools/5/container", "cntr_9");
+		Is(sent, "tools/6/type", "custom");
+		Is(sent, "tools/6/format/type", "grammar");
+		Is(sent, "tools/6/format/syntax", "regex");
+		Is(sent, "tools/7/environment/type", "local");
+		Is(sent, "tools/8/type", "computer");
+		Is(sent, "tool_choice/name", "get_weather");
+		Is(sent, "parallel_tool_calls", "false");
+		Check("a conversation request carries no previous_response_id", Last()->GetBody()->Find("previous_response_id") < 0);
+		Is(sent, "conversation", "conv_1");
+		Is(sent, "store", "false");
+		Is(sent, "include/0", "reasoning.encrypted_content");
+		Is(sent, "service_tier", "flex");
+
+		# a previous response and a conversation are alternatives: each setter clears the other, and the mock refuses a request with both
+		chained := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0");
+		Check("a previous response alone is accepted", chained->Send("test-key") <> Nil);
+		Check("and sent without a conversation", Has(Last()->GetBody(), "\"previous_response_id\":\"resp_0\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
+
+		held := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_1");
+		Check("a conversation alone is accepted", held->Send("test-key") <> Nil);
+		Check("and sent without a previous response", Has(Last()->GetBody(), "\"conversation\":\"conv_1\"") & Last()->GetBody()->Find("previous_response_id") < 0);
+
+		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetConversation("conv_2");
+		Check("the later setter wins (conversation)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"conversation\":\"conv_2\"") & Last()->GetBody()->Find("previous_response_id") < 0);
+		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_2")->SetPreviousResponseId("resp_9");
+		Check("the later setter wins (previous response)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"previous_response_id\":\"resp_9\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
+		# SetOption writes the field straight into the body, so it can still build the pair the API refuses
+		forced := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetOption("conversation", JsonElement->New("conv_2"));
+		Check("the mock refuses both fields", forced->Send("test-key") = Nil & Has(EndPoint->GetLastError(), "Only one of"));
+
+		return response;
+	}
+
+	function : TestReply(response : API.OpenAI.Responses.Response) ~ Nil {
+		"-- Responses reply and tool loop --"->PrintLine();
+		if(response = Nil) {
+			return;
+		};
+
+		Check("status", Same(response->GetStatus(), "completed") & <>response->IsPending());
+		Check("text", Same(response->GetText(), "See objeck.org"));
+		Check("conversation and previous response", Same(response->GetConversationId(), "conv_1") & Same(response->GetPreviousResponseId(), "resp_0"));
+		usage := response->GetUsage();
+		Check("usage", usage <> Nil & usage->GetInputTokens() = 11 & usage->GetOutputTokens() = 22 & usage->GetTotalTokens() = 33);
+		Check("usage details", usage <> Nil & usage->GetCachedTokens() = 3 & usage->GetReasoningTokens() = 5);
+		Check("reasoning summary", Same(response->GetReasoningSummary(), "Looked it up"));
+		annotations := response->GetAnnotations();
+		Check("one citation", annotations->Size() = 1);
+		if(annotations->Size() = 1) {
+			citation := annotations->Get(0);
+			Check("citation", Same(citation->GetType(), "url_citation") & Same(citation->GetUrl(), "https://objeck.org") &
+				Same(citation->GetTitle(), "Objeck") & citation->GetStartIndex() = 4 & citation->GetEndIndex() = 14);
+		};
+
+		calls := response->GetFunctionCalls();
+		approvals := response->GetMcpApprovalRequests();
+		Check("one function call and one approval", calls->Size() = 1 & approvals->Size() = 1);
+		if(calls->Size() <> 1 | approvals->Size() <> 1) {
+			return;
+		};
+		call := calls->Get(0);
+		Check("call id and name", Same(call->GetCallId(), "call_1") & Same(call->GetName(), "get_weather"));
+		arguments := call->GetArgumentsJson();
+		Check("call arguments", arguments <> Nil & Same(At(arguments, "city"), "Paris"));
+
+		approval := approvals->Get(0);
+		request := ResponseRequest->New("m", "What is the weather?");
+		request->AddOutputs(response)->AddFunctionOutput(call->GetCallId(), "18C")->AddMcpApproval(approval->GetId(), true);
+		request->AddCustomToolOutput("call_c", "3 rows")->AddShellOutput("call_s", "out", "err", 2);
+		request->AddComputerScreenshot("call_v", "data:image/png;base64,aGk=");
+		request->AddImage("user", "What is this?", "https://example.com/a.png")->AddFile("user", "Read this", "file-1");
+		request->Send("test-key");
+
+		sent := Sent();
+		Is(sent, "input/1/type", "reasoning");
+		Is(sent, "input/3/type", "function_call");
+		Is(sent, "input/3/call_id", "call_1");
+		Is(sent, "input/5/type", "function_call_output");
+		Is(sent, "input/5/call_id", "call_1");
+		Is(sent, "input/5/output", "18C");
+		Is(sent, "input/6/type", "mcp_approval_response");
+		Is(sent, "input/6/approval_request_id", "mcpr_1");
+		Is(sent, "input/6/approve", "true");
+		Is(sent, "input/7/type", "custom_tool_call_output");
+		Is(sent, "input/8/type", "shell_call_output");
+		Is(sent, "input/8/output/0/stderr", "err");
+		Is(sent, "input/8/output/0/outcome/exit_code", "2");
+		Is(sent, "input/9/type", "computer_call_output");
+		Is(sent, "input/9/output/type", "computer_screenshot");
+		Is(sent, "input/10/content/0/type", "input_image");
+		Is(sent, "input/11/content/0/file_id", "file-1");
+	}
+
+	function : TestErrors() ~ Nil {
+		"-- errors and retries --"->PrintLine();
+		Check("a failed response is Nil", ResponseRequest->New("m-failed", "x")->Send("test-key") = Nil);
+		Check("with its message", Same(EndPoint->GetLastError(), "Generation failed"));
+
+		Check("a 400 is Nil", ResponseRequest->New("m-bad", "x")->Send("test-key") = Nil);
+		Check("with message, code and status", Same(EndPoint->GetLastError(), "Unknown parameter") &
+			Same(EndPoint->GetLastErrorCode(), "unknown_parameter") & EndPoint->GetLastStatusCode() = 400);
+
+		@attempts := 0;
+		response := ResponseRequest->New("m-retry", "x")->Send("test-key");
+		Check("a 429 with Retry-After is sent again", response <> Nil & @attempts = 2);
+		Check("response headers are kept", Same(EndPoint->GetResponseHeader("X-RateLimit-Remaining-Requests"), "41"));
+
+		@attempts := 0;
+		Check("out of credit is Nil", ResponseRequest->New("m-quota", "x")->Send("test-key") = Nil);
+		Check("and not sent again", @attempts = 1 & Same(EndPoint->GetLastErrorCode(), "insufficient_quota"));
+
+		@attempts := 0;
+		Check("a long Retry-After is Nil", ResponseRequest->New("m-wait", "x")->Send("test-key") = Nil);
+		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
+
+		@attempts := 0;
+		ResponseRequest->New("m-overload", "x")->Send("test-key");
+		Check("a 503 is retried twice", @attempts = 3 & EndPoint->GetLastStatusCode() = 503);
+
+		@attempts := 0;
+		EndPoint->SetMaxRetries(0);
+		ResponseRequest->New("m-overload", "x")->Send("test-key");
+		Check("retries can be turned off", @attempts = 1);
+		EndPoint->SetMaxRetries(2);
+
+		no_token_error := Embedding->Create("x", "text-embedding-3-small", "test-key");
+		Check("an embedding error is Nil", no_token_error = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
+		EndPoint->SetLastError(Nil);
+		Check("a moderation error is Nil", Moderation->Check("x", "test-key") = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
+		EndPoint->SetLastError(Nil);
+		Check("a batch error is Nil", Batch->Get("batch_1", "test-key") = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
+		tuner := API.OpenAI.Tuning.Tuner->Load("ftjob-1", "test-key");
+		Check("a sparse failed tuning job is read", tuner <> Nil & Same(tuner->GetStatus(), "failed"));
+	}
+
+	function : TestStream() ~ Nil {
+		"-- streaming --"->PrintLine();
+		stream := ResponseRequest->New("m", "x")->Stream("test-key");
+		Check("a stream opens", stream <> Nil);
+		if(stream <> Nil) {
+			Sends("POST", "/v1/responses");
+			Is(Sent(), "stream", "true");
+			pieces := "";
+			count := 0;
+			while(stream->HasNext()) {
+				pieces += stream->Next();
+				count += 1;
+			};
+			Check("text arrives in pieces", pieces->Equals("Hello") & count = 2);
+			Check("reasoning summary delta", Same(stream->GetReasoningSummary(), "thought"));
+			response := stream->GetResponse();
+			Check("the completed response", response <> Nil & Same(response->GetText(), "Hello") & response->GetUsage()->GetTotalTokens() = 3);
+		};
+
+		stream := ResponseRequest->New("m-s-fail", "x")->Stream("test-key");
+		Check("a failed stream has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		Check("with the error message", Same(EndPoint->GetLastError(), "The model broke"));
+
+		stream := ResponseRequest->New("m-s-cut", "x")->Stream("test-key");
+		Check("a cut stream has no response", stream <> Nil & stream->GetResponse() = Nil);
+		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
+		Check("with no reason added", Same(EndPoint->GetLastError(), "The stream ended before the response was complete"));
+
+		stream := ResponseRequest->New("m-s-long", "x")->Stream("test-key");
+		Check("a stream the reader cuts off has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		Check("says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
+		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
+
+		stream := ResponseRequest->New("m-s-error", "x")->Stream("test-key");
+		Check("an error event fails the stream", stream <> Nil & stream->GetResponse() = Nil & Same(EndPoint->GetLastError(), "Bad stream"));
+
+		Check("a refused stream is Nil", ResponseRequest->New("m-s-denied", "x")->Stream("test-key") = Nil);
+		Check("with the status", Same(EndPoint->GetLastError(), "HTTP 401") & EndPoint->GetLastStatusCode() = 401);
+	}
+
+	function : TestStored() ~ Nil {
+		"-- stored and background responses, conversations --"->PrintLine();
+		@polls := 0;
+		queued := ResponseRequest->New("m-queued", "x")->SetBackground(true)->Send("test-key");
+		Is(Sent(), "background", "true");
+		Check("a background response is queued", queued <> Nil & queued->IsPending());
+
+		done := API.OpenAI.Responses.Response->Wait("resp_bg", 5, 5000, "test-key");
+		Sends("GET", "/v1/responses/resp_bg");
+		Check("Wait polls until finished", done <> Nil & Same(done->GetText(), "finished") & @polls = 3);
+
+		cancelled := API.OpenAI.Responses.Response->Cancel("resp_bg", "test-key");
+		Sends("POST", "/v1/responses/resp_bg/cancel");
+		Check("Cancel", cancelled <> Nil & Same(cancelled->GetStatus(), "cancelled"));
+		Check("Delete", API.OpenAI.Responses.Response->Delete("resp_bg", "test-key"));
+		Sends("DELETE", "/v1/responses/resp_bg");
+
+		items := Vector->New()<JsonElement>;
+		items->AddBack(ResponseRequest->MessageItem("user", "My name is Ada"));
+		conversation := Conversations->Create(items, JsonParser->TextToElement("{\"topic\":\"demo\"}"), "test-key");
+		Sends("POST", "/v1/conversations");
+		Is(Sent(), "items/0/content", "My name is Ada");
+		Is(Sent(), "metadata/topic", "demo");
+		Check("conversation", conversation <> Nil & Same(conversation->GetId(), "conv_1") & conversation->GetCreatedAt() = 9);
+		Conversations->Load("conv_1", "test-key");
+		Sends("GET", "/v1/conversations/conv_1");
+		Conversations->Update("conv_1", JsonParser->TextToElement("{\"topic\":\"new\"}"), "test-key");
+		Sends("POST", "/v1/conversations/conv_1");
+		Is(Sent(), "metadata/topic", "new");
+		Conversations->AddItems("conv_1", items, "test-key");
+		Sends("POST", "/v1/conversations/conv_1/items");
+		listed := Conversations->ListItems("conv_1", 5, "test-key");
+		Sends("GET", "/v1/conversations/conv_1/items");
+		query := Last()->GetQuery();
+		Check("item listing query", Has(query, "order=asc") & Has(query, "limit=5"));
+		Check("items are returned", listed <> Nil & Same(At(listed, "data/0/id"), "msg_1"));
+		Check("DeleteItem", Conversations->DeleteItem("conv_1", "msg_1", "test-key"));
+		Sends("DELETE", "/v1/conversations/conv_1/items/msg_1");
+		Check("Delete conversation", Conversations->Delete("conv_1", "test-key"));
+		Sends("DELETE", "/v1/conversations/conv_1");
+	}
+
+	function : TestChat() ~ Nil {
+		"-- chat completions --"->PrintLine();
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}]");
+		completion := Completion->CompleteWithTools("gpt-6-luna", messages, tools, 100, ReasoningEffort->MINIMAL, "test-key");
+		Sends("POST", "/v1/chat/completions");
+		Is(Sent(), "reasoning_effort", "minimal");
+		Is(Sent(), "max_completion_tokens", "100");
+		Check("chat usage", completion <> Nil & completion->GetUsage() <> Nil & completion->GetUsage()->GetTotalTokens() = 3 &
+			completion->GetUsage()->GetCachedTokens() = 1);
+		Check("chat refusal", completion <> Nil & Same(completion->GetFirstChoice()->GetRefusal(), "No thanks"));
+
+		stream := Completion->StreamWithTools("m", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("a chat stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		Is(Sent(), "stream", "true");
+		Is(Sent(), "stream_options/include_usage", "true");
+		pieces := "";
+		while(stream->HasNext()) {
+			pieces += stream->Next();
+		};
+		Check("chat text arrives in pieces", pieces->Equals("Hi there"));
+		Check("finish reason", Same(stream->GetFinishReason(), "tool_calls"));
+		Check("stream usage", stream->GetUsage() <> Nil & stream->GetUsage()->GetReasoningTokens() = 2);
+		completion := stream->GetCompletion();
+		Check("the whole completion", completion <> Nil & Same(completion->GetId(), "chatcmpl-s"));
+		if(completion <> Nil) {
+			calls := completion->GetFirstChoice()->GetToolCalls();
+			Check("two tool calls", calls->Size() = 2);
+			if(calls->Size() = 2) {
+				first := calls->Get(0);
+				second := calls->Get(1);
+				Check("the first call is joined", Same(first->GetId(), "call_a") & Same(first->GetName(), "get_weather") &
+					Same(first->GetArguments(), "{\"city\":\"Paris\"}"));
+				Check("the second call", Same(second->GetId(), "call_b") & Same(second->GetArguments(), "{}"));
+			};
+		};
+	}
+
+	function : TestChatCutOff() ~ Nil {
+		"-- a chat stream the reader cuts off --"->PrintLine();
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		EndPoint->SetLastError(Nil);
+		short := Completion->StreamWithTools("m-c-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("a reply cut after its finish reason is no completion", short <> Nil & short->GetCompletion() = Nil & short->IsFailed());
+		Check("and the error says why", Has(EndPoint->GetLastError(), "ended before the response was complete: "));
+		EndPoint->SetLastError(Nil);
+		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("it opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		Check("there is no completion", stream->GetCompletion() = Nil & stream->IsFailed());
+		Check("the error says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
+		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
+	}
+
+	function : TestMedia() ~ Nil {
+		"-- audio and images --"->PrintLine();
+		audio := "pcm"->ToByteArray();
+		reply := Transcription->TranscribeJson("a.wav", audio, "gpt-transcribe", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), "test-key");
+		Sends("POST", "/v1/audio/transcriptions");
+		form := Last()->GetBody();
+		Check("multipart", Has(Last()->GetHeader("content-type"), "multipart/form-data; boundary="));
+		Check("keywords are repeated", Has(form, "name=\"keywords[]\"\r\n\r\nObjeck") & Has(form, "name=\"keywords[]\"\r\n\r\nobc"));
+		Check("languages are repeated", Has(form, "name=\"languages[]\"\r\n\r\nen") & Has(form, "name=\"languages[]\"\r\n\r\nfr"));
+		Check("file and model", Has(form, "filename=\"a.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
+		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
+		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
+		Check("transcript text", Same(text, "hello objeck"));
+
+		speech := Speech->Speak("gpt-4o-mini-tts", "Hello", "coral", "mp3", 1.0, "Speak cheerfully", "test-key");
+		Sends("POST", "/v1/audio/speech");
+		Is(Sent(), "instructions", "Speak cheerfully");
+		Check("audio bytes", speech <> Nil & speech->GetSecond()->Get()->Size() = 9);
+
+		options := ImageOptions->New()->SetSize("1536x1024")->SetQuality("high")->SetOutputFormat("webp")->SetOutputCompression(80);
+		options->SetBackground("opaque")->SetModeration("low")->SetCount(2);
+		image := Image->Generate("A lighthouse", options, "test-key");
+		Sends("POST", "/v1/images/generations");
+		sent := Sent();
+		Is(sent, "model", "gpt-image-2.6-flare");
+		Is(sent, "size", "1536x1024");
+		Is(sent, "quality", "high");
+		Is(sent, "output_format", "webp");
+		Is(sent, "output_compression", "80");
+		Is(sent, "background", "opaque");
+		Is(sent, "moderation", "low");
+		Is(sent, "n", "2");
+		Check("image data", image <> Nil & Same(image->GetBase64Images()[0], "aGk="));
+
+		Image->Create("A boat", Nil, Image->Size->SIZE_1024_1536, "test-key");
+		Is(Sent(), "model", "gpt-image-2.6-flare");
+		Is(Sent(), "size", "1024x1536");
+
+		names := Strings("cat.png", "hat.jpg");
+		images := Vector->New()<ByteArrayRef>;
+		images->AddBack(ByteArrayRef->New("cat"->ToByteArray()));
+		images->AddBack(ByteArrayRef->New("hat"->ToByteArray()));
+		edit_options := ImageOptions->New()->SetInputFidelity("high")->SetCount(1);
+		Image->Edit(names, images, "Add the hat", "mask"->ToByteArray(), edit_options, "test-key");
+		Sends("POST", "/v1/images/edits");
+		form := Last()->GetBody();
+		Check("two images", Has(form, "name=\"image[]\"; filename=\"cat.png\"") & Has(form, "name=\"image[]\"; filename=\"hat.jpg\""));
+		Check("image types", Has(form, "content-type: image/png") & Has(form, "content-type: image/jpeg"));
+		Check("edit fields", Has(form, "name=\"mask\"") & Has(form, "name=\"input_fidelity\"\r\n\r\nhigh") & Has(form, "name=\"n\"\r\n\r\n1") &
+			Has(form, "name=\"model\"\r\n\r\ngpt-image-2.6-flare"));
+	}
+
+	function : TestStoresAndModels() ~ Nil {
+		"-- vector stores, models, decisions --"->PrintLine();
+		files := Vector->New()<API.OpenAI.File>;
+		files->AddBack(API.OpenAI.File->New(JsonParser->TextToElement("{\"id\":\"file-1\"}"), "test-key"));
+		store := VectorStore->Create("docs", files, 1200, 200, 7, "test-key");
+		Sends("POST", "/v1/vector_stores");
+		Check("vector store beta header", Same(Last()->GetHeader("openai-beta"), "assistants=v2"));
+		sent := Sent();
+		Is(sent, "file_ids/0", "file-1");
+		Is(sent, "chunking_strategy/type", "static");
+		Is(sent, "chunking_strategy/static/max_chunk_size_tokens", "1200");
+		Is(sent, "chunking_strategy/static/chunk_overlap_tokens", "200");
+		Is(sent, "expires_after/anchor", "last_active_at");
+		Is(sent, "expires_after/days", "7");
+		Check("store counts", store <> Nil & store->InProgressCount() = 2 & store->FailedCount() = 3 & store->TotalCount() = 6 & store->GetExpiresAt() = 99);
+
+		VectorStore->SetExpiry("vs_1", 3, "test-key");
+		Sends("POST", "/v1/vector_stores/vs_1");
+		Is(Sent(), "expires_after/days", "3");
+
+		results := VectorStore->Search("vs_1", "returns", 5, "test-key");
+		Sends("POST", "/v1/vector_stores/vs_1/search");
+		Is(Sent(), "query", "returns");
+		Is(Sent(), "max_num_results", "5");
+		Check("search results", results <> Nil & results->Size() = 1);
+		if(results <> Nil & results->Size() = 1) {
+			result := results->Get(0);
+			Check("search result", Same(result->GetFileId(), "file-1") & Same(result->GetText(), "first\nsecond") & result->GetScore() > 0.7);
+		};
+
+		if(store <> Nil) {
+			file := API.OpenAI.File->New(JsonParser->TextToElement("{\"id\":\"file-1\"}"), "test-key");
+			before := @requests->Size();
+			store_file := VectorStoreFile->Create(file, store, 800, 100, JsonParser->TextToElement("{\"year\":2026}"), "test-key");
+			Sends("POST", "/v1/vector_stores/vs_1/files");
+			Is(Sent(), "chunking_strategy/static/max_chunk_size_tokens", "800");
+			Is(Sent(), "attributes/year", "2026");
+			Check("one request for a new store file", store_file <> Nil & @requests->Size() = before + 1);
+		};
+
+		models := Models->List("test-key");
+		Sends("GET", "/v1/models");
+		Check("models", models <> Nil & models->Size() = 2);
+		if(models <> Nil & models->Size() = 2) {
+			first := models->Get(0);
+			second := models->Get(1);
+			Check("shutdown dates", first->GetShutdownDate() = Nil & Same(second->GetShutdownDate(), "2027-01-14"));
+		};
+		model := Models->Load("gpt-4o", "test-key");
+		Check("one model", model <> Nil & Same(model->GetOwnedBy(), "openai"));
+
+		request := DecisionRequest->New("gpt-6-luna", "My order never came");
+		request->AddPredicate("complaint", "Is this a complaint?");
+		request->AddChoice("topic", "About what?", Strings("shipping", "billing"), Strings("delivery", "money"));
+		request->AddScore("urgency", "How urgent?", Strings("low", "high"), Strings("can wait", "now"));
+		answers := request->Send("test-key");
+		Sends("POST", "/v1/decisions");
+		sent := Sent();
+		Is(sent, "input", "My order never came");
+		Is(sent, "questions/0/type", "predicate");
+		Is(sent, "questions/1/choices/1/value", "billing");
+		Is(sent, "questions/1/choices/1/description", "money");
+		Is(sent, "questions/2/levels/0/label", "low");
+		Is(sent, "questions/2/levels/1/description", "now");
+		Check("answers", answers <> Nil & answers->Size() = 4);
+		if(answers <> Nil & answers->Size() = 4) {
+			predicate := answers->Get(0);
+			choice := answers->Get(1);
+			score := answers->Get(2);
+			refusal := answers->Get(3);
+			Check("predicate", predicate->GetProbability() > 0.89 & <>predicate->IsRefusal());
+			Check("choice", Same(choice->GetChoice(), "shipping") & choice->GetProbabilityOf("billing") > 0.19 & choice->GetConfidence() > 0.69);
+			Check("score", score->GetScore() > 1.4 & score->GetProbabilityOf("high") > 0.49);
+			Check("refusal", refusal->IsRefusal());
+		};
+	}
+
+	function : TestSockets() ~ Nil {
+		"-- WebSockets --"->PrintLine();
+		@messages := Vector->New()<String>;
+		@realtime_fails := false;
+		reply := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
+		Check("a realtime reply", reply <> Nil);
+		Check("realtime path and model", @upgrade->GetPath()->Equals("/v1/realtime") & @upgrade->GetQuery()->Equals("model=gpt-realtime-2.1"));
+		Check("realtime headers", Same(@upgrade->GetHeader("authorization"), "Bearer test-key") & @upgrade->GetHeader("openai-beta") = Nil);
+		if(reply <> Nil) {
+			audio := reply->GetSecond()->Get();
+			Check("realtime transcript", reply->GetFirst()->Equals("Hi there"));
+			Check("realtime audio joins each delta", audio->Size() = 3 & audio->ToString()->Equals("abc"));
+		};
+		Check("three client events", @messages->Size() >= 3);
+		if(@messages->Size() >= 3) {
+			update := JsonParser->TextToElement(@messages->Get(0));
+			Is(update, "type", "session.update");
+			Is(update, "session/type", "realtime");
+			Is(update, "session/output_modalities/0", "audio");
+			Is(update, "session/audio/input/format/type", "audio/pcm");
+			Is(update, "session/audio/input/format/rate", "24000");
+			Is(update, "session/audio/output/voice", "marin");
+			Check("turn detection is off", Has(@messages->Get(0), "\"turn_detection\":null"));
+			item := JsonParser->TextToElement(@messages->Get(1));
+			Is(item, "type", "conversation.item.create");
+			Is(item, "item/content/0/type", "input_text");
+			Is(item, "item/content/0/text", "Say hi");
+			Is(JsonParser->TextToElement(@messages->Get(2)), "type", "response.create");
+		};
+
+		@messages := Vector->New()<String>;
+		@realtime_fails := true;
+		Check("a realtime error is Nil", Realtime->Respond("pcm"->ToByteArray(), "gpt-realtime-2.1", "test-key") = Nil);
+		Check("with its message", Same(EndPoint->GetLastError(), "Invalid voice"));
+
+		@messages := Vector->New()<String>;
+		session := LiveSession->Open("gpt-live-1.1", "Be brief", "marin", "test-key");
+		Check("a live session starts", session <> Nil & Same(session->GetId(), "live_1"));
+		Check("live path", @upgrade->GetPath()->Equals("/v1/live/sessions"));
+		if(session <> Nil) {
+			Check("live audio is sent", session->SendAudio("abc"->ToByteArray()));
+			event := session->ReadEvent();
+			Check("live audio is read", event <> Nil & Same(At(event, "type"), "session.output_audio.delta") & Same(At(event, "delta"), "YWJj"));
+			start := JsonParser->TextToElement(@messages->Get(0));
+			Is(start, "type", "session.start");
+			Is(start, "session/model", "gpt-live-1.1");
+			Is(start, "session/instructions", "Be brief");
+			Is(start, "session/audio/output/voice", "marin");
+			Is(JsonParser->TextToElement(@messages->Get(1)), "audio", "YWJj");
+			session->Close();
+		};
+
+		socket := ResponsesSocket->Open("test-key");
+		Check("a responses socket opens", socket <> Nil);
+		# cleared once the server has moved on to this connection
+		@messages := Vector->New()<String>;
+		if(socket <> Nil) {
+			stream := socket->Stream(ResponseRequest->New("m", "Name a color"));
+			pieces := "";
+			while(stream <> Nil & stream->HasNext()) {
+				pieces += stream->Next();
+			};
+			first := stream->GetResponse();
+			Check("first socket response", pieces->Equals("blue") & first <> Nil & Same(first->GetId(), "resp_ws1"));
+			second := socket->Send(ResponseRequest->New("m", "Another")->SetPreviousResponseId("resp_ws1"));
+			Check("second socket response", second <> Nil & Same(second->GetText(), "green"));
+			Is(JsonParser->TextToElement(@messages->Get(0)), "type", "response.create");
+			Is(JsonParser->TextToElement(@messages->Get(0)), "model", "m");
+			Is(JsonParser->TextToElement(@messages->Get(1)), "previous_response_id", "resp_ws1");
+			socket->Close();
+		};
+	}
+
+	function : MakeServerCert(cert : String, key : String) ~ Bool {
+		dir := "{$cert}.ca";
+		System.IO.Filesystem.Directory->Delete(dir);
+		if(<>System.IO.Filesystem.Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := System.IO.Filesystem.FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = DNS:localhost\n");
+		cnf->Close();
+		System.IO.Filesystem.FileWriter->New("{$dir}/index.txt")->Close();
+		serial := System.IO.Filesystem.FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"/CN=localhost\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		System.IO.Filesystem.Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@requests := Vector->New()<MockRequest>;
+		@messages := Vector->New()<String>;
+		cert := "openai-features-{$Runtime->GetProcessId()}-cert.pem";
+		key := "openai-features-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(cert, key)) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+
+		listener := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>listener->Listen()) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := listener->GetPort();
+		MockServer->New(listener)->Execute(Nil);
+		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+
+		response := TestRequest();
+		TestReply(response);
+		TestErrors();
+		TestStream();
+		TestStored();
+		TestChat();
+		TestChatCutOff();
+		TestMedia();
+		TestStoresAndModels();
+		TestSockets();
+
+		System.IO.Filesystem.File->Delete(cert);
+		System.IO.Filesystem.File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the server thread blocks in accept; end the process
+		Runtime->Exit(0);
+	}
+}

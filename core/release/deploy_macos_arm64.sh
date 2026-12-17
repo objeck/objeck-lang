@@ -390,6 +390,8 @@ mkdir -p core/release/deploy/examples/opengl
 cp programs/examples/gl_*.obs core/release/deploy/examples/opengl
 cp programs/examples/cube_gl.obs core/release/deploy/examples/opengl
 cp programs/examples/gl_crystal.obj core/release/deploy/examples/opengl
+# Checkers, Draughts Arena and Lifter One, listed in programs/examples/games.txt
+sh core/release/ship_games.sh core/release/deploy || exit 1
 # The data files two examples read. Windows has copied these since forever
 # (deploy_windows.cmd), but neither POSIX script did, so json_stream_23.obs
 # ("data/weather.json") and neural_21.obs ("data/gender.csv") failed with a

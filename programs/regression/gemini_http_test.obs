@@ -1,0 +1,1467 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+#~
+The Gemini client over the wire, against a local HTTPS server that records what
+the client sends and answers with replies shaped as the Gemini API documents
+them: the headers, paths and JSON bodies of each feature, and what is read back,
+streams and errors included. gemini_parse_test covers the parsing of recorded
+bodies; this covers the request path no recorded body can, with no key and no
+network beyond loopback. DELETE requests are in gemini_delete_test.
+
+The mock serves the Files API upload as its documentation gives it, a resumable
+exchange: a start request answered with an x-goog-upload-url header, then the
+bytes sent to that URL with "upload, finalize". The single multipart POST the
+library used to send is refused with a 400.
+
+The server presents a self-signed certificate for DNS:localhost and
+IP:127.0.0.1 (the second name of the same server, which an upload URL must not be
+able to switch to), pinned with
+EndPoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
+~#
+use API.Google.Gemini;
+use Data.JSON, Data.JSON.Scheme;
+use Collection, System.IO.Net, System.IO.Filesystem;
+
+# One request a connection, any method. The library's server classes are not used:
+# a ProcessPatch override in an HttpsRequestHandler is not reached (the reply is 405).
+class GeminiMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("gemini-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil) {
+				if(client->IsOpen()) {
+					GeminiHttpTest->Serve(client);
+					# closing first can lose the reply on Windows loopback
+					client->CloseGracefully();
+				};
+			};
+		};
+	}
+}
+
+class GeminiHttpTest {
+	@failures : static : Int;
+
+	# what arrived, in order
+	@verbs : static : Vector<String>;
+	@paths : static : Vector<String>;
+	@queries : static : Vector<String>;
+	@keys : static : Vector<String>;
+	@bodies : static : Vector<String>;
+
+	# what to answer, first in first out
+	@codes : static : Vector<IntRef>;
+	@types : static : Vector<String>;
+	@replies : static : Vector<String>;
+
+	# the upload exchange: what arrived, one entry a request
+	@upload_headers : static : Vector<Map<String, String>>;
+	@port : static : Int;
+	# the file bytes of the last finalize request
+	@uploaded : static : Byte[];
+	# the upload the last start request opened
+	@session_open : static : Bool;
+	@session_size : static : Int;
+	@session_type : static : String;
+	@session_name : static : String;
+	# how to misbehave: a status to refuse a step with (0 to accept it), the upload
+	# URL to hand out (Nil for this server's, "" for none) and where to redirect to
+	@start_code : static : Int;
+	@finalize_code : static : Int;
+	@upload_url : static : String;
+	@start_redirect : static : String;
+	@finalize_redirect : static : String;
+	# a refusal's message repeats the key and the upload URL, as a careless server might
+	@echo : static : Bool;
+
+	function : Serve(client : TCPSecureSocket) ~ Nil {
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		words := line->Trim()->Split(" ");
+		if(words->Size() < 2) {
+			return;
+		};
+
+		verb := words[0];
+		target := words[1];
+		path := target;
+		query := "";
+		mark := target->Find('?');
+		if(mark > -1) {
+			path := target->SubString(mark);
+			query := target->SubString(mark + 1, target->Size() - mark - 1);
+		};
+
+		key := "";
+		length := 0;
+		headers := Map->New()<String, String>;
+		header : String := Nil;
+		name : String := Nil;
+		colon := 0;
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			header := line->Trim();
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				header := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				headers->Insert(name, header);
+				if(name->Equals("x-goog-api-key")) {
+					key := header;
+				}
+				else if(name->Equals("content-length")) {
+					length := header->ToInt();
+				};
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		buffer := Byte->New[length];
+		if(length > 0) {
+			total := 0;
+			read := 1;
+			while(total < length & read > 0) {
+				read := client->ReadBuffer(total, length - total, buffer);
+				total += read;
+			};
+			body := String->New(buffer);
+		};
+
+		@verbs->AddBack(verb);
+		@paths->AddBack(path);
+		@queries->AddBack(query);
+		@keys->AddBack(key);
+		@bodies->AddBack(body);
+		@upload_headers->AddBack(headers);
+
+		if(path->Equals("/upload/v1beta/files")) {
+			ServeUpload(client, verb, query, key, headers, body, buffer);
+			return;
+		};
+
+		code := 500;
+		type := "text/plain";
+		reply := "no reply queued";
+		if(<>@replies->IsEmpty()) {
+			code_ref := @codes->Remove(0);
+			code := code_ref->Get();
+			type := @types->Remove(0);
+			reply := @replies->Remove(0);
+		};
+
+		content := reply->ToByteArray();
+		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
+		size := content->Size();
+		status += "Content-Length: {$size}\r\nConnection: close\r\n\r\n";
+		client->WriteString(status);
+		client->WriteBuffer(0, size, content);
+		client->Flush();
+	}
+
+	function : Answer(client : TCPSecureSocket, code : Int, extra : String, reply : String) ~ Nil {
+		content := reply->ToByteArray();
+		size := content->Size();
+		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
+		if(size > 0) {
+			client->WriteBuffer(0, size, content);
+		};
+		client->Flush();
+	}
+
+	function : Refuse(client : TCPSecureSocket, code : Int, status : String, message : String) ~ Nil {
+		if(@echo) {
+			message := "you sent test-key to https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		};
+		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
+	}
+
+	function : Header(headers : Map<String, String>, name : String) ~ String {
+		value := headers->Find(name);
+		return value = Nil ? "" : value;
+	}
+
+	# The two requests of a resumable upload, as the Files API documents them.
+	# Anything else sent to this path is refused, the multipart POST included.
+	function : ServeUpload(client : TCPSecureSocket, verb : String, query : String, key : String, headers : Map<String, String>, body : String, data : Byte[]) ~ Nil {
+		command := Header(headers, "x-goog-upload-command");
+		if(verb->Equals("POST") & query->IsEmpty() & command->Equals("start") &
+				Header(headers, "x-goog-upload-protocol")->Equals("resumable")) {
+			StartSession(client, key, headers, body);
+		}
+		else if(verb->Equals("POST") & query->StartsWith("upload_id=session-1&") & command->Equals("upload, finalize")) {
+			FinishSession(client, headers, data);
+		}
+		else {
+			Refuse(client, 400, "INVALID_ARGUMENT", "not a step of a resumable upload");
+		};
+	}
+
+	function : StartSession(client : TCPSecureSocket, key : String, headers : Map<String, String>, body : String) ~ Nil {
+		if(@start_redirect <> Nil) {
+			Answer(client, 307, "Location: {$@start_redirect}\r\n", "");
+			return;
+		};
+
+		if(@start_code <> 0) {
+			Refuse(client, @start_code, "PERMISSION_DENIED", "uploads are not allowed");
+			return;
+		};
+
+		length := Header(headers, "x-goog-upload-header-content-length");
+		type := Header(headers, "x-goog-upload-header-content-type");
+		metadata := JsonParser->TextToElement(body);
+		name := Value(metadata, "file/display_name");
+		if(key->IsEmpty() | length->IsEmpty() | type->IsEmpty() | name->Equals("<none>") |
+				<>Header(headers, "content-type")->Equals("application/json")) {
+			Refuse(client, 400, "INVALID_ARGUMENT", "an incomplete start request");
+			return;
+		};
+
+		@session_open := true;
+		@session_size := length->ToInt();
+		@session_type := type;
+		@session_name := name;
+
+		location := @upload_url ?? "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
+		Answer(client, 200, extra, "");
+	}
+
+	function : FinishSession(client : TCPSecureSocket, headers : Map<String, String>, data : Byte[]) ~ Nil {
+		if(@finalize_redirect <> Nil) {
+			Answer(client, 307, "Location: {$@finalize_redirect}\r\n", "");
+			return;
+		};
+
+		if(@finalize_code <> 0) {
+			Refuse(client, @finalize_code, "INVALID_ARGUMENT", "the upload was rejected");
+			return;
+		};
+
+		if(<>@session_open | <>Header(headers, "x-goog-upload-offset")->Equals("0") | data->Size() <> @session_size) {
+			Refuse(client, 400, "INVALID_ARGUMENT", "the offset or size does not match the started upload");
+			return;
+		};
+		@session_open := false;
+		@uploaded := data;
+
+		file := JsonElement->New(JsonElement->JsonType->OBJECT);
+		file->Insert("name", "files/f1");
+		file->Insert("displayName", @session_name);
+		file->Insert("mimeType", @session_type);
+		file->Insert("sizeBytes", @session_size->ToString());
+		file->Insert("uri", "https://example/files/f1");
+		file->Insert("state", "ACTIVE");
+		reply := JsonElement->New(JsonElement->JsonType->OBJECT);
+		reply->Insert("file", file);
+		Answer(client, 200, "X-Goog-Upload-Status: final\r\n", reply->ToString());
+	}
+
+	function : ResetUpload() ~ Nil {
+		Reset();
+		@session_open := false;
+		@uploaded := Nil;
+		@start_code := 0;
+		@finalize_code := 0;
+		@upload_url := Nil;
+		@start_redirect := Nil;
+		@finalize_redirect := Nil;
+		@echo := false;
+	}
+
+	# a header of the index-th request, "" when it was not sent
+	function : Sent(index : Int, name : String) ~ String {
+		if(index >= @upload_headers->Size()) {
+			return "<no request>";
+		};
+		return Header(@upload_headers->Get(index), name);
+	}
+
+	function : SameBytes(expected : Byte[]) ~ Bool {
+		if(@uploaded = Nil) {
+			return false;
+		};
+
+		if(@uploaded->Size() <> expected->Size()) {
+			return false;
+		};
+
+		each(i : expected) {
+			if(@uploaded[i] <> expected[i]) {
+				return false;
+			};
+		};
+
+		return true;
+	}
+
+	function : Reset() ~ Nil {
+		@verbs := Vector->New()<String>;
+		@paths := Vector->New()<String>;
+		@queries := Vector->New()<String>;
+		@keys := Vector->New()<String>;
+		@bodies := Vector->New()<String>;
+		@codes := Vector->New()<IntRef>;
+		@types := Vector->New()<String>;
+		@replies := Vector->New()<String>;
+		@upload_headers := Vector->New()<Map<String, String>>;
+		EndPoint->SetLastError(Nil);
+	}
+
+	# JSON written with single quotes, to keep the test readable
+	function : J(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Push(code : Int, text : String) ~ Nil {
+		@codes->AddBack(IntRef->New(code));
+		@types->AddBack("application/json");
+		@replies->AddBack(J(text));
+	}
+
+	function : PushEvents(events : String) ~ Nil {
+		@codes->AddBack(IntRef->New(200));
+		@types->AddBack("text/event-stream");
+		@replies->AddBack(J(events));
+	}
+
+	function : Data(json : String) ~ String {
+		return "data: {$json}\n\n";
+	}
+
+	# an event over SSEStream's line limit, 1 MiB
+	function : LongData() ~ String {
+		text := "x";
+		while(text->Size() < 1100000) {
+			text := text + text;
+		};
+		return "data: " + text + "\n\n";
+	}
+
+	function : Count() ~ Int {
+		return @paths->Size();
+	}
+
+	function : Path(index : Int) ~ String {
+		if(index >= @paths->Size()) {
+			return "<no request>";
+		};
+		return @paths->Get(index);
+	}
+
+	function : Query(index : Int) ~ String {
+		if(index >= @queries->Size()) {
+			return "<no request>";
+		};
+		return @queries->Get(index);
+	}
+
+	function : Verb(index : Int) ~ String {
+		if(index >= @verbs->Size()) {
+			return "<no request>";
+		};
+		return @verbs->Get(index);
+	}
+
+	function : Body(index : Int) ~ JsonElement {
+		if(index >= @bodies->Size()) {
+			return Nil;
+		};
+		return JsonParser->TextToElement(@bodies->Get(index));
+	}
+
+	function : Raw(index : Int) ~ String {
+		if(index >= @bodies->Size()) {
+			return "";
+		};
+		return @bodies->Get(index);
+	}
+
+	# the value at a path of a request body, or "<none>"
+	function : At(index : Int, path : String) ~ String {
+		return Value(Body(index), path);
+	}
+
+	function : Value(json : JsonElement, path : String) ~ String {
+		if(json = Nil) {
+			return "<none>";
+		};
+
+		element := json->FindElements(path);
+		if(element = Nil) {
+			return "<none>";
+		};
+
+		if(element->GetType() = JsonElement->JsonType->STRING) {
+			return element->GetString();
+		};
+
+		return element->ToString();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Same(name : String, actual : String, expected : String) ~ Nil {
+		ok := actual <> Nil & expected <> Nil & actual->Equals(expected);
+		Check(name, ok);
+		if(<>ok) {
+			actual := actual ?? "<Nil>";
+			"         got '{$actual}'"->PrintLine();
+		};
+	}
+
+	function : Has(name : String, actual : String, part : String) ~ Nil {
+		ok := actual <> Nil & actual->Find(part) > -1;
+		Check(name, ok);
+		if(<>ok) {
+			actual := actual ?? "<Nil>";
+			"         got '{$actual}'"->PrintLine();
+		};
+	}
+
+	function : User(text : String) ~ Content {
+		return Content->New("user")->AddPart(TextPart->New(text));
+	}
+
+	function : TextReply(text : String) ~ String {
+		return "{'candidates':[{'content':{'role':'model','parts':[{'text':'" + text + "'}]},'finishReason':'STOP'}]}";
+	}
+
+	# A self-signed certificate for the test's servers, valid from 2025 rather than
+	# from the second it is made: `openssl req -x509` starts a certificate "now",
+	# and a clock that steps back after that sees one that is not valid yet.
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		Reset();
+
+		cert := "gemini-http-{$Runtime->GetProcessId()}-cert.pem";
+		key := "gemini-http-{$Runtime->GetProcessId()}-key.pem";
+
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		server := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>server->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		@port := port;
+		ResetUpload();
+		GeminiMock->New(server)->Execute(Nil);
+
+		EndPoint->SetBaseUrl("https://localhost:{$port}");
+		EndPoint->SetCertificate(cert);
+
+		TestModels();
+		TestEmbeddings();
+		TestFunctionCalls();
+		TestRequestOptions();
+		TestResponseFields();
+		TestErrors();
+		TestChat();
+		TestStream();
+		TestCounting();
+		TestCaching();
+		TestFiles();
+		TestUploadRefusals();
+		TestBatch();
+		TestFileSearch();
+		TestWebhooks();
+		TestInteractions();
+		TestInteractionStream();
+
+		File->Delete(cert);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the mock blocks in Accept; end the process after cleanup
+		Runtime->Exit(0);
+	}
+
+	function : TestModels() ~ Nil {
+		"-- models"->PrintLine();
+		Reset();
+		Push(200, "{'models':[{'name':'models/gemini-3.8-flash','thinking':true,'maxTemperature':2.0}],'nextPageToken':'p 2'}");
+		Push(200, "{'models':[{'name':'models/gemini-embedding-2'}]}");
+		models := Model->List("test-key");
+		Check("both pages are listed", models <> Nil & models->Size() = 2);
+		Same("the key goes in x-goog-api-key", @keys->IsEmpty() ? "" : @keys->Get(0), "test-key");
+		Same("list path", Path(0), "/v1beta/models");
+		Has("the key is not in the query", Query(0), "pageSize=1000");
+		Check("no key parameter", Query(0)->Find("key=") < 0);
+		Has("the page token is encoded", Query(1), "pageToken=p");
+		Check("the page token holds no space", Query(1)->Find(" ") < 0);
+		if(models <> Nil & models->Size() > 0) {
+			first := models->Get(0);
+			Check("thinking and max temperature are read", first->HasThinking() & first->GetMaxTemperature() > 1.5);
+		};
+
+		Reset();
+		Push(200, "{'name':'models/gemini-3.8-flash','displayName':'Flash'}");
+		model := Model->Get("gemini-3.8-flash", "test-key");
+		Check("a model is read", model <> Nil);
+		Same("get path takes a short name", Path(0), "/v1beta/models/gemini-3.8-flash");
+	}
+
+	function : TestEmbeddings() ~ Nil {
+		"-- embeddings"->PrintLine();
+		Reset();
+		Push(200, "{'embedding':{'values':[0.5,0.25]}}");
+		values := Model->EmbedContent(User("hello"), "test-key");
+		Check("values come back", values <> Nil & values->Size() = 2);
+		Same("the default model is gemini-embedding-2", Path(0), "/v1beta/models/gemini-embedding-2:embedContent");
+		Same("the body names it", At(0, "model"), "models/gemini-embedding-2");
+		Same("plain text is sent as it is", At(0, "content/parts/[0]/text"), "hello");
+		Same("no config is sent", At(0, "embedContentConfig"), "<none>");
+
+		Reset();
+		Push(200, "{'embedding':{'values':[0.5]}}");
+		Model->EmbedContent(User("body text"), "A title", Model->TaskType->RETRIEVAL_DOCUMENT, "test-key");
+		Same("embedding-2 document prefix", At(0, "content/parts/[0]/text"), "title: A title | text: body text");
+		Same("embedding-2 gets no taskType", At(0, "embedContentConfig"), "<none>");
+
+		Reset();
+		Push(200, "{'embedding':{'values':[0.5]}}");
+		Model->EmbedContent(Model->GEMINI_EMBEDDING_2(), User("cats"), Nil, Model->TaskType->RETRIEVAL_QUERY, 768, "test-key");
+		Same("embedding-2 query prefix", At(0, "content/parts/[0]/text"), "task: search result | query: cats");
+		Same("output dimensionality", At(0, "embedContentConfig/outputDimensionality"), "768");
+
+		Reset();
+		Push(200, "{'embedding':{'values':[0.5]}}");
+		Model->EmbedContent("gemini-embedding-001", User("doc"), "T", Model->TaskType->RETRIEVAL_DOCUMENT, 0, "test-key");
+		Same("older models keep the text", At(0, "content/parts/[0]/text"), "doc");
+		Same("and get the task type", At(0, "embedContentConfig/taskType"), "RETRIEVAL_DOCUMENT");
+		Same("and the title", At(0, "embedContentConfig/title"), "T");
+
+		Reset();
+		Push(200, "{'embeddings':[{'values':[1.0]},{'values':[2.0]}]}");
+		texts := Vector->New()<String>;
+		texts->AddBack("a");
+		texts->AddBack("b");
+		batch := Model->BatchEmbedContent(Model->GEMINI_EMBEDDING_2(), texts, Nil, Model->TaskType->CLASSIFICATION, 0, "test-key");
+		Check("one embedding per text", batch <> Nil & batch->Size() = 2);
+		Same("batch path", Path(0), "/v1beta/models/gemini-embedding-2:batchEmbedContents");
+		Same("each request names the model", At(0, "requests/[1]/model"), "models/gemini-embedding-2");
+		Same("and carries the task", At(0, "requests/[1]/content/parts/[0]/text"), "task: classification | query: b");
+	}
+
+	function : Weather(args : JsonElement) ~ JsonElement {
+		city := args->Get("city");
+		result := JsonElement->New(JsonElement->JsonType->OBJECT);
+		name := city = Nil ? "?" : city->GetString();
+		result->Insert("forecast", "sunny in {$name}");
+		return result;
+	}
+
+	function : Functions() ~ Map<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>> {
+		params := Map->New()<String, ParameterType>;
+		params->Insert("city", ParameterType->New(ParameterType->Type->STRING, "City name"));
+		declaration := FunctionType->New("get_weather", params, ["city"], "Gets the weather");
+		callback := Func2Ref->New(GeminiHttpTest->Weather(JsonElement) ~ JsonElement)<JsonElement, JsonElement>;
+
+		funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
+		funcs->Insert("get_weather", Pair->New(declaration, callback)<FunctionType, Func2Ref<JsonElement, JsonElement>>);
+		return funcs;
+	}
+
+	function : TestFunctionCalls() ~ Nil {
+		"-- function declarations and parallel calls"->PrintLine();
+		Reset();
+		calls := "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'c1','args':{'city':'Paris'}},'thoughtSignature':'sig-1'},{'functionCall':{'name':'get_weather','id':'c2','args':{'city':'Rome'}}}]},'finishReason':'STOP'}]}";
+		Push(200, calls);
+		Push(200, TextReply("Both sunny."));
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("Weather in Paris and Rome?"), Functions(), "test-key");
+
+		Check("the call loop ends in text", candidates <> Nil & candidates->Size() = 1);
+		if(candidates <> Nil & candidates->Size() = 1) {
+			Same("final text", candidates->Get(0)->GetAllText(), "Both sunny.");
+		};
+		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:generateContent");
+		Same("declaration name", At(0, "tools/[0]/functionDeclarations/[0]/name"), "get_weather");
+		Same("the schema is under parameters", At(0, "tools/[0]/functionDeclarations/[0]/parameters/type"), "object");
+		Same("with its properties", At(0, "tools/[0]/functionDeclarations/[0]/parameters/properties/city/type"), "string");
+		Same("and required names", At(0, "tools/[0]/functionDeclarations/[0]/parameters/required/[0]"), "city");
+		Same("nothing at the top level", At(0, "tools/[0]/functionDeclarations/[0]/properties"), "<none>");
+
+		Check("two requests", Count() = 2);
+		Same("the model turn goes back", At(1, "contents/[1]/role"), "model");
+		Same("with its thought signature", At(1, "contents/[1]/parts/[0]/thoughtSignature"), "sig-1");
+		Same("one user turn answers", At(1, "contents/[2]/role"), "user");
+		Same("first call id", At(1, "contents/[2]/parts/[0]/functionResponse/id"), "c1");
+		Same("first result", At(1, "contents/[2]/parts/[0]/functionResponse/response/forecast"), "sunny in Paris");
+		Same("second call answered too", At(1, "contents/[2]/parts/[1]/functionResponse/id"), "c2");
+		Same("second result", At(1, "contents/[2]/parts/[1]/functionResponse/response/forecast"), "sunny in Rome");
+		Same("and no third turn", At(1, "contents/[3]"), "<none>");
+
+		"-- a call with no callback"->PrintLine();
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'other','id':'x1','args':{}}}]},'finishReason':'STOP'}]}");
+		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"));
+		request->AddFunctionDeclaration(FunctionType->New("other", Map->New()<String, ParameterType>, "Nothing"));
+		candidates := Model->GenerateContent(request, "test-key");
+		Check("one request only", Count() = 1);
+		Same("a function without parameters sends none", At(0, "tools/[0]/functionDeclarations/[0]/parameters"), "<none>");
+		if(candidates <> Nil & candidates->Size() = 1) {
+			found := candidates->Get(0)->GetFunctionCalls();
+			Check("the call is returned", found->Size() = 1);
+			if(found->Size() = 1) {
+				Same("with its id", found->Get(0)->GetId(), "x1");
+			};
+		}
+		else {
+			Check("the call is returned", false);
+		};
+
+		"-- an unknown name beside a known one, and the round limit"->PrintLine();
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'k1'}},{'functionCall':{'name':'nope','id':'k2'}}]},'finishReason':'STOP'}]}");
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'k3','args':{'city':'Oslo'}}}]},'finishReason':'STOP'}]}");
+		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"))->SetFunctions(Functions())->SetMaxFunctionRounds(1);
+		candidates := Model->GenerateContent(request, "test-key");
+		Check("the loop stops at the limit", Count() = 2 & candidates <> Nil);
+		Has("and says so", EndPoint->GetLastError(), "rounds");
+		Has("the unknown call gets an error answer", At(1, "contents/[2]/parts/[1]/functionResponse/response/error"), "nope");
+		Same("with its id", At(1, "contents/[2]/parts/[1]/functionResponse/id"), "k2");
+	}
+
+	function : TestRequestOptions() ~ Nil {
+		"-- request options and tools"->PrintLine();
+		Reset();
+		Push(200, TextReply("ok"));
+		config := GenerationConfig->New()->SetThinkingLevel("low")->SetIncludeThoughts(true)->SetThinkingBudget(64);
+		config->SetResponseJsonSchema(JsonParser->TextToElement(J("{'type':'object'}")));
+		config->SetPresencePenalty(0.5)->SetFrequencyPenalty(0.25)->SetLogprobs(3)->SetMediaResolution("MEDIA_RESOLUTION_LOW");
+		config->AddResponseModality("AUDIO")->SetVoice("Kore")->SetSpeechLanguage("en-US")->SetImageConfig("16:9", "2K");
+
+		content := User("Describe the file");
+		content->AddPart(FileDataPart->New("https://example/files/abc", "audio/mp3"));
+		request := ContentRequest->New("gemini-3.8-flash")->AddContent(content)->SetConfig(config);
+		request->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("Be brief.")));
+		request->AddGoogleSearch()->AddUrlContext()->AddCodeExecution()->AddGoogleMaps(true)->AddComputerUse("ENVIRONMENT_BROWSER", true);
+		headers := Map->New()<String, String>;
+		headers->Insert("Authorization", "Bearer t");
+		request->AddFileSearch(["store-a"], 4, "author=\"x\"")->AddMcpServer("weather", "https://mcp.example.com/mcp", headers);
+		request->SetFunctionCallingMode("ANY", ["get_weather"])->SetLocation(34.5, -118.25, "en");
+		request->SetCachedContent("abc123")->SetServiceTier("flex");
+		settings := Vector->New()<Collection.Tuple.Pair<String, String>>;
+		settings->AddBack(Collection.Tuple.Pair->New("HARM_CATEGORY_HARASSMENT", "BLOCK_ONLY_HIGH")<String, String>);
+		request->SetSafetySettings(settings);
+		Model->GenerateContent(request, "test-key");
+
+		Same("system instruction", At(0, "systemInstruction/parts/[0]/text"), "Be brief.");
+		Same("file uri", At(0, "contents/[0]/parts/[1]/fileData/fileUri"), "https://example/files/abc");
+		Same("file type", At(0, "contents/[0]/parts/[1]/fileData/mimeType"), "audio/mp3");
+		Same("thinking level", At(0, "generationConfig/thinkingConfig/thinkingLevel"), "LOW");
+		Same("thinking budget", At(0, "generationConfig/thinkingConfig/thinkingBudget"), "64");
+		Same("include thoughts", At(0, "generationConfig/thinkingConfig/includeThoughts"), "true");
+		Same("JSON schema", At(0, "generationConfig/responseJsonSchema/type"), "object");
+		Same("which implies the MIME type", At(0, "generationConfig/responseMimeType"), "application/json");
+		Has("presence penalty", At(0, "generationConfig/presencePenalty"), "0.5");
+		Has("frequency penalty", At(0, "generationConfig/frequencyPenalty"), "0.25");
+		Same("logprobs on", At(0, "generationConfig/responseLogprobs"), "true");
+		Same("logprobs count", At(0, "generationConfig/logprobs"), "3");
+		Same("media resolution", At(0, "generationConfig/mediaResolution"), "MEDIA_RESOLUTION_LOW");
+		Same("modality", At(0, "generationConfig/responseModalities/[0]"), "AUDIO");
+		Same("voice", At(0, "generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName"), "Kore");
+		Same("speech language", At(0, "generationConfig/speechConfig/languageCode"), "en-US");
+		Same("aspect ratio", At(0, "generationConfig/imageConfig/aspectRatio"), "16:9");
+		Same("image size", At(0, "generationConfig/imageConfig/imageSize"), "2K");
+		Check("google search", At(0, "tools/[0]/googleSearch")->Equals("<none>") = false);
+		Check("url context", At(0, "tools/[1]/urlContext")->Equals("<none>") = false);
+		Check("code execution", At(0, "tools/[2]/codeExecution")->Equals("<none>") = false);
+		Same("maps widget", At(0, "tools/[3]/googleMaps/enableWidget"), "true");
+		Same("computer use", At(0, "tools/[4]/computerUse/environment"), "ENVIRONMENT_BROWSER");
+		Same("injection detection", At(0, "tools/[4]/computerUse/enablePromptInjectionDetection"), "true");
+		Same("file search store", At(0, "tools/[5]/fileSearch/fileSearchStoreNames/[0]"), "fileSearchStores/store-a");
+		Same("file search top k", At(0, "tools/[5]/fileSearch/topK"), "4");
+		Same("file search filter", At(0, "tools/[5]/fileSearch/metadataFilter"), "author=\"x\"");
+		Same("mcp name", At(0, "tools/[6]/mcpServers/[0]/name"), "weather");
+		Same("mcp url", At(0, "tools/[6]/mcpServers/[0]/streamableHttpTransport/url"), "https://mcp.example.com/mcp");
+		Same("mcp header", At(0, "tools/[6]/mcpServers/[0]/streamableHttpTransport/headers/Authorization"), "Bearer t");
+		Same("calling mode", At(0, "toolConfig/functionCallingConfig/mode"), "ANY");
+		Same("allowed function", At(0, "toolConfig/functionCallingConfig/allowedFunctionNames/[0]"), "get_weather");
+		Has("latitude", At(0, "toolConfig/retrievalConfig/latLng/latitude"), "34.5");
+		Has("longitude", At(0, "toolConfig/retrievalConfig/latLng/longitude"), "-118.25");
+		Same("result language", At(0, "toolConfig/retrievalConfig/languageCode"), "en");
+		Same("cached content", At(0, "cachedContent"), "cachedContents/abc123");
+		Same("service tier", At(0, "serviceTier"), "flex");
+		Same("safety setting", At(0, "safetySettings/[0]/threshold"), "BLOCK_ONLY_HIGH");
+
+		"-- several speakers and a computer-use answer"->PrintLine();
+		Reset();
+		Push(200, TextReply("ok"));
+		config := GenerationConfig->New()->AddSpeakerVoice("Joe", "Kore")->AddSpeakerVoice("Jane", "Puck");
+		answer := FunctionResponsePart->New("click_at", "cu1", JsonElement->New("done"));
+		answer->AddPart(BinaryPart->New("png"->ToByteArray(), "image/png"));
+		request := ContentRequest->New("gemini-3.8-flash")->SetConfig(config);
+		request->AddContent(Content->New("user")->AddPart(answer));
+		Model->GenerateContent(request, "test-key");
+		Same("second speaker", At(0, "generationConfig/speechConfig/multiSpeakerVoiceConfig/speakerVoiceConfigs/[1]/speaker"), "Jane");
+		Same("second voice", At(0, "generationConfig/speechConfig/multiSpeakerVoiceConfig/speakerVoiceConfigs/[1]/voiceConfig/prebuiltVoiceConfig/voiceName"), "Puck");
+		Same("a plain result is wrapped", At(0, "contents/[0]/parts/[0]/functionResponse/response/result"), "done");
+		Same("screenshot travels with the answer", At(0, "contents/[0]/parts/[0]/functionResponse/parts/[0]/inlineData/mimeType"), "image/png");
+	}
+
+	function : TestResponseFields() ~ Nil {
+		"-- response metadata, thoughts, citations, grounding, media"->PrintLine();
+		Reset();
+		reply := "{'candidates':[{'content':{'role':'model','parts':[{'text':'plan','thought':true},{'text':'Answer.','thoughtSignature':'s9'},{'inlineData':{'mimeType':'audio/L16','data':'aGk='}},{'inlineData':{'mimeType':'image/png','data':'aGk='}},{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'1'}},{'newKind':{}}]},'finishReason':'STOP','finishMessage':'done','avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0},'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':5,'uri':'https://a','license':'mit'}]},'groundingMetadata':{'searchEntryPoint':{'renderedContent':'<div/>'},'webSearchQueries':['q1'],'groundingChunks':[{'web':{'uri':'https://w','title':'W'}},{'maps':{'uri':'https://m','title':'M'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':7,'text':'Answer.'},'groundingChunkIndices':[0,1]}]},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://u','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]}}],'usageMetadata':{'promptTokenCount':11,'candidatesTokenCount':7,'thoughtsTokenCount':3,'cachedContentTokenCount':2,'toolUsePromptTokenCount':1,'totalTokenCount':21,'serviceTier':'standard'},'modelVersion':'gemini-3.8-flash','responseId':'r1'}";
+		Push(200, reply);
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
+		Check("one candidate", candidates <> Nil & candidates->Size() = 1);
+		if(candidates = Nil | candidates->Size() <> 1) {
+			return;
+		};
+		candidate := candidates->Get(0);
+		Same("thoughts are kept apart from the text", candidate->GetAllText(), "Answer.");
+		Same("thought summary", candidate->GetThoughts(), "plan");
+		parts := candidate->GetParts();
+		Check("the unknown kind is left out", parts->Size() = 6);
+		if(parts->Size() = 6) {
+			Check("audio part", parts->Get(2)->TypeOf(AudioPart));
+			Check("image part", parts->Get(3)->TypeOf(BinaryPart));
+			Check("code part", parts->Get(4)->TypeOf(ExecutableCodePart));
+			Check("code result part", parts->Get(5)->TypeOf(CodeExecutionResultPart));
+			Same("thought signature", parts->Get(1)->GetThoughtSignature(), "s9");
+		};
+		Same("finish message", candidate->GetFinishMessage(), "done");
+		Check("average logprobs", candidate->GetAvgLogprobs() < -0.4);
+		Check("logprobs", candidate->GetLogprobs() <> Nil);
+		usage := candidate->GetUsage();
+		Check("usage", usage <> Nil & usage->GetPromptTokens() = 11 & usage->GetCandidatesTokens() = 7 & usage->GetThoughtsTokens() = 3);
+		Check("usage rest", usage <> Nil & usage->GetCachedContentTokens() = 2 & usage->GetToolUsePromptTokens() = 1 & usage->GetTotalTokens() = 21);
+		Same("response id", candidate->GetResponseId(), "r1");
+		Same("model version", candidate->GetModelVersion(), "gemini-3.8-flash");
+		citations := candidate->GetCitations();
+		Check("citation", citations->Size() = 1 & citations->Get(0)->GetEndIndex() = 5);
+		chunks := candidate->GetGroundingChunks();
+		Check("two grounding chunks", chunks->Size() = 2);
+		if(chunks->Size() = 2) {
+			Same("web chunk", chunks->Get(0)->GetUri(), "https://w");
+			Same("maps chunk", chunks->Get(1)->GetKind(), "maps");
+		};
+		supports := candidate->GetGroundingSupports();
+		Check("grounding support", supports->Size() = 1);
+		if(supports->Size() = 1) {
+			Check("support indices", supports->Get(0)->GetChunkIndices()->Size() = 2 & supports->Get(0)->GetEndIndex() = 7);
+		};
+		Check("search query", candidate->GetSearchQueries()->Size() = 1);
+		Same("search entry point", candidate->GetSearchEntryPoint(), "<div/>");
+		Check("url retrieval", candidate->GetUrlRetrievals()->Size() = 1);
+	}
+
+	function : TestErrors() ~ Nil {
+		"-- errors and malformed replies"->PrintLine();
+		Reset();
+		Push(401, "{'error':{'code':401,'message':'API key not valid','status':'UNAUTHENTICATED'}}");
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "bad-key");
+		Check("a 401 yields Nil", candidates = Nil);
+		Has("with the status", EndPoint->GetLastError(), "UNAUTHENTICATED");
+		Has("and the message", EndPoint->GetLastError(), "API key not valid");
+
+		Reset();
+		Push(502, "Bad gateway");
+		Check("a plain-text 502 yields Nil", Model->List("test-key") = Nil);
+		Has("with the code", EndPoint->GetLastError(), "502");
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'SAFETY'}}");
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
+		Check("a blocked prompt has no candidates", candidates <> Nil & candidates->Size() = 0);
+		Has("and says why", EndPoint->GetLastError(), "SAFETY");
+
+		Reset();
+		Push(200, "{'candidates':{'oops':1}}");
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
+		Check("candidates that are not a list", candidates <> Nil & candidates->Size() = 0);
+
+		Reset();
+		Push(200, "{'candidates':[{'content':{'parts':'x'},'safetyRatings':7,'groundingMetadata':{'groundingChunks':[{}],'groundingSupports':[{}]},'citationMetadata':[]}, {'content':{'parts':[{'functionCall':{}},{'inlineData':{}},{'fileData':{}},7]}}, 'x']}");
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
+		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 3);
+
+		Reset();
+		Push(200, "{'unexpected':true}");
+		Check("a reply without an embedding", Model->EmbedContent(User("q"), "test-key") = Nil);
+		Check("sets an error", EndPoint->GetLastError() <> Nil);
+
+		Reset();
+		Check("an empty key is refused before any request", Model->GenerateContent("m", User("q"), "") = Nil & Count() = 0);
+	}
+
+	function : TestChat() ~ Nil {
+		"-- chat history"->PrintLine();
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'four','thoughtSignature':'keep'}]},'finishReason':'STOP'}]}");
+		Push(500, "{'error':{'message':'boom','status':'INTERNAL'}}");
+		Push(200, TextReply("forty"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		chat->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("Math only.")));
+		first := chat->SendPart(TextPart->New("2+2?"), "user");
+		Check("first turn", first <> Nil);
+		Check("a failed turn returns Nil", chat->SendPart(TextPart->New("lost"), "user") = Nil);
+		Check("and is not kept", chat->GetAllParts()->Size() = 2);
+		second := chat->SendPart(TextPart->New("times ten?"), "user");
+		Check("third turn", second <> Nil);
+		Same("path", Path(2), "/v1beta/models/gemini-3.8-flash:generateContent");
+		Same("history is replayed", At(2, "contents/[0]/parts/[0]/text"), "2+2?");
+		Same("with the signature", At(2, "contents/[1]/parts/[0]/thoughtSignature"), "keep");
+		Same("then the new turn", At(2, "contents/[2]/parts/[0]/text"), "times ten?");
+		Same("and no failed turn", At(2, "contents/[3]"), "<none>");
+		Same("system instruction", At(2, "systemInstruction/parts/[0]/text"), "Math only.");
+		Check("history grows", chat->GetAllParts()->Size() = 4);
+
+		"-- audio and several parts in a chat"->PrintLine();
+		Reset();
+		Push(200, TextReply("heard"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		parts := Vector->New()<Part>;
+		parts->AddBack(TextPart->New("what is said?"));
+		parts->AddBack(AudioPart->New("abc"->ToByteArray(), "audio/wav"));
+		Check("audio is sent", chat->SendParts(parts, "user") <> Nil);
+		Same("as inline data", At(0, "contents/[0]/parts/[1]/inlineData/mimeType"), "audio/wav");
+	}
+
+	function : TestStream() ~ Nil {
+		"-- streaming"->PrintLine();
+		events := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'mull','thought':true}]}}],'responseId':'s1'}");
+		events += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}");
+		events += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP','groundingMetadata':{'groundingChunks':[{'web':{'uri':'https://w'}}]}}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash'}");
+
+		Reset();
+		PushEvents(events);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("a stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		pieces := "";
+		count := 0;
+		while(stream->HasNext()) {
+			pieces += stream->Next();
+			count += 1;
+		};
+		Check("two text pieces", count = 2);
+		Same("which join", pieces, "Hello");
+		Same("stream path", Path(0), "/v1beta/models/gemini-3.8-flash:streamGenerateContent");
+		Same("asks for SSE", Query(0), "alt=sse");
+		Same("key header", @keys->Get(0), "test-key");
+		candidate := stream->GetCandidate();
+		Check("a candidate at the end", candidate <> Nil);
+		if(candidate <> Nil) {
+			Same("merged text", candidate->GetAllText(), "Hello");
+			Check("text parts are joined", candidate->GetParts()->Size() = 2);
+			Same("thoughts", candidate->GetThoughts(), "mull");
+			Same("finish reason", candidate->GetFinishReason(), "STOP");
+			Check("usage", candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 9);
+			Check("grounding", candidate->GetGroundingChunks()->Size() = 1);
+			Same("response id", candidate->GetResponseId(), "s1");
+		};
+
+		"-- a streamed chat turn"->PrintLine();
+		Reset();
+		PushEvents(events);
+		Push(200, TextReply("again"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+		};
+		Check("joins the history", chat->GetAllParts()->Size() = 2);
+		chat->SendPart(TextPart->New("more"), "user");
+		Same("and is replayed", At(1, "contents/[1]/parts/[2]/text"), "lo");
+
+		"-- a tool call in a stream"->PrintLine();
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'z1','args':{'city':'Lima'}},'thoughtSignature':'zs'}]},'finishReason':'STOP'}]}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("the call is in the candidate", candidate <> Nil & candidate->GetFunctionCalls()->Size() = 1);
+
+		"-- streams that fail"->PrintLine();
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("{'error':{'message':'overloaded','status':'UNAVAILABLE'}}"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		pieces := "";
+		while(stream <> Nil & stream->HasNext()) {
+			pieces += stream->Next();
+		};
+		Same("text before the error", pieces, "Hel");
+		Check("no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("the error is kept", EndPoint->GetLastError(), "overloaded");
+		Check("the turn is rolled back", chat->GetAllParts()->Size() = 0);
+
+		Reset();
+		# [DONE] ends the event stream here with no finish reason seen
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("[DONE]"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("a cut-off stream has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("and says so", EndPoint->GetLastError(), "ended before");
+		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the reply was complete");
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + LongData());
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("a stream the reader cuts off has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("says it was not finished", EndPoint->GetLastError(), "ended before the reply was complete");
+		Has("and why", EndPoint->GetLastError(), "longer than the limit");
+
+		Reset();
+		Push(429, "{'error':{'message':'quota'}}");
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		# the client retries a 429, so give it something for each try
+		Push(429, "{'error':{'message':'quota'}}");
+		Push(429, "{'error':{'message':'quota'}}");
+		Push(429, "{'error':{'message':'quota'}}");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		Check("a refused stream is Nil", stream = Nil);
+		Check("with an HTTP error", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->StartsWith("HTTP "));
+		Check("and the turn is not kept", chat->GetAllParts()->Size() = 0);
+
+		Reset();
+		PushEvents(events);
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		if(stream <> Nil) {
+			stream->HasNext();
+			stream->Close();
+		};
+		Check("an early close drops the turn", chat->GetAllParts()->Size() = 0);
+	}
+
+	function : TestCounting() ~ Nil {
+		"-- token counting"->PrintLine();
+		Reset();
+		Push(200, "{'totalTokens':12}");
+		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"));
+		request->SetSystemInstruction(User("sys"));
+		Check("count", Model->CountTokens(request, "test-key") = 12);
+		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:countTokens");
+		Same("wraps the request", At(0, "generateContentRequest/model"), "models/gemini-3.8-flash");
+		Same("with its system instruction", At(0, "generateContentRequest/systemInstruction/parts/[0]/text"), "sys");
+	}
+
+	function : TestCaching() ~ Nil {
+		"-- context caching"->PrintLine();
+		Reset();
+		item_reply := "{'name':'cachedContents/c1','model':'models/gemini-3.8-flash','usageMetadata':{'totalTokenCount':4096},'expireTime':'2027-01-01T00:00:00Z'}";
+		Push(200, item_reply);
+		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("a long document"));
+		request->SetSystemInstruction(User("Answer from the document."));
+		item := CachedContent->Create(request, 600, "manual", "test-key");
+		Check("created", item <> Nil & item->GetTokenCount() = 4096);
+		Same("path", Path(0), "/v1beta/cachedContents");
+		Same("model", At(0, "model"), "models/gemini-3.8-flash");
+		Same("ttl", At(0, "ttl"), "600s");
+		Same("name", At(0, "displayName"), "manual");
+		Same("contents", At(0, "contents/[0]/parts/[0]/text"), "a long document");
+		Same("system instruction", At(0, "systemInstruction/parts/[0]/text"), "Answer from the document.");
+
+		Reset();
+		Push(200, item_reply);
+		item := CachedContent->Update("cachedContents/c1", 3600, "test-key");
+		Check("updated", item <> Nil);
+		Same("is a PATCH", Verb(0), "PATCH");
+		Same("to the entry", Path(0), "/v1beta/cachedContents/c1");
+		Same("with a ttl", At(0, "ttl"), "3600s");
+
+		Reset();
+		Push(200, item_reply);
+		CachedContent->UpdateExpireTime("c1", "2027-01-01T00:00:00Z", "test-key");
+		Same("short names work", Path(0), "/v1beta/cachedContents/c1");
+		Same("expire time", At(0, "expireTime"), "2027-01-01T00:00:00Z");
+	}
+
+	function : TestFiles() ~ Nil {
+		"-- files"->PrintLine();
+		ResetUpload();
+		content := "content"->ToByteArray();
+		file := FileManager->Upload("a \"quoted\" name", content, "text/plain", "test-key");
+		Check("uploaded", file <> Nil & file->IsActive());
+		Check("in two requests", Count() = 2);
+
+		Same("the start request is a POST", Verb(0), "POST");
+		Same("to the upload path", Path(0), "/upload/v1beta/files");
+		Same("with no query", Query(0), "");
+		Same("resumable protocol", Sent(0, "x-goog-upload-protocol"), "resumable");
+		Same("start command", Sent(0, "x-goog-upload-command"), "start");
+		Same("the size is declared", Sent(0, "x-goog-upload-header-content-length"), "7");
+		Same("and the type", Sent(0, "x-goog-upload-header-content-type"), "text/plain");
+		Same("the metadata is JSON", Sent(0, "content-type"), "application/json");
+		Same("the key goes in its header", Sent(0, "x-goog-api-key"), "test-key");
+		Same("the name is escaped", At(0, "file/display_name"), "a \"quoted\" name");
+
+		Same("the bytes are a POST", Verb(1), "POST");
+		Has("to the URL the server gave", Query(1), "upload_id=session-1");
+		Same("at offset 0", Sent(1, "x-goog-upload-offset"), "0");
+		Same("and finalized", Sent(1, "x-goog-upload-command"), "upload, finalize");
+		Same("with their length", Sent(1, "content-length"), "7");
+		Same("without the key", Sent(1, "x-goog-api-key"), "");
+		Check("the file's bytes arrive", SameBytes(content));
+		if(file <> Nil) {
+			Same("the reply is read", file->GetName(), "files/f1");
+			Same("its size", file->GetSizeBytes(), "7");
+			part := file->ToPart();
+			Check("usable as a part", part <> Nil & part->GetUri()->Equals("https://example/files/f1"));
+		};
+
+		# every byte value, zeros and line ends included, around the boundary the old
+		# multipart body used: the bytes go as they are
+		ResetUpload();
+		boundary := "\r\n--gemini_boundary_objeck--\r\n--gemini_boundary_objeck\r\n"->ToByteArray();
+		binary := Byte->New[512 + boundary->Size()];
+		for(i := 0; i < 256; i += 1;) {
+			binary[i] := i->As(Byte);
+		};
+		Runtime->Copy(binary, 256, boundary, 0, boundary->Size());
+		file := FileManager->Upload("b", binary, "application/octet-stream", "test-key");
+		Check("a binary file is uploaded", file <> Nil);
+		size := binary->Size()->ToString();
+		Same("its size is declared", Sent(0, "x-goog-upload-header-content-length"), size);
+		Check("and every byte arrives", SameBytes(binary));
+
+		# the mock refuses the single multipart POST that was sent before
+		ResetUpload();
+		client := Web.HTTP.HttpsClient->New();
+		client->AddHeader("x-goog-api-key", "test-key");
+		url := Web.HTTP.Url->New("https://localhost:{$@port}/upload/v1beta/files?uploadType=multipart");
+		response := client->Post(url, "--b\r\n\r\nx\r\n--b--"->ToByteArray(), "multipart/related; boundary=b", EndPoint->GetCertificate());
+		Check("a multipart POST is refused", response <> Nil & response->GetCode() = 400);
+
+		Reset();
+		Push(200, "{'files':[{'name':'files/a'}],'nextPageToken':'n'}");
+		Push(200, "{'files':[{'name':'files/b'}]}");
+		files := FileManager->List("test-key");
+		Check("both pages", files <> Nil & files->Size() = 2);
+		Same("page token", Query(1), "pageToken=n");
+	}
+
+	# one upload that must fail: what the last error says and how many requests left
+	function : Fails(name : String, error : String, requests : Int) ~ Nil {
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("{$name}: no file", file = Nil);
+		Has("{$name}: the error", EndPoint->GetLastError(), error);
+		count := Count();
+		Check("{$name}: {$requests} request(s), got {$count}", count = requests);
+	}
+
+	function : TestUploadRefusals() ~ Nil {
+		"-- uploads that fail"->PrintLine();
+		ResetUpload();
+		@start_code := 403;
+		Fails("start refused", "Upload start failed: HTTP 403: PERMISSION_DENIED: uploads are not allowed", 1);
+		Same("it was a start request", Sent(0, "x-goog-upload-command"), "start");
+
+		ResetUpload();
+		@upload_url := "";
+		Fails("no upload URL", "the response has no x-goog-upload-url header", 1);
+
+		ResetUpload();
+		@finalize_code := 400;
+		Fails("finalize refused", "Upload failed: HTTP 400: INVALID_ARGUMENT: the upload was rejected", 2);
+
+		# the server's own words may hold what must not reach a log
+		ResetUpload();
+		@echo := true;
+		@finalize_code := 400;
+		Fails("a finalize error that echoes", "[redacted]", 2);
+		Check("it does not repeat the grant", EndPoint->GetLastError()->Find("session-1") < 0);
+		Check("nor the key", EndPoint->GetLastError()->Find("test-key") < 0);
+		ResetUpload();
+		@echo := true;
+		@start_code := 403;
+		Fails("a start error that echoes", "[redacted]", 1);
+		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
+
+		# each of these names this server, so bytes sent to it would be counted
+		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		ResetUpload();
+		@upload_url := "http://localhost:{$@port}{$session}";
+		Fails("an http upload URL", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@upload_url := "https://127.0.0.1:{$@port}{$session}";
+		Fails("another host", "refusing the upload URL", 1);
+		Check("the error does not repeat the grant", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("session-1") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:1{$session}";
+		Fails("another port", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@upload_url := session;
+		Fails("a relative upload URL", "refusing the upload URL", 1);
+
+		ResetUpload();
+		@start_redirect := "https://127.0.0.1:{$@port}/upload/v1beta/files";
+		Fails("a redirected start", "Upload start failed", 1);
+
+		ResetUpload();
+		@finalize_redirect := "https://127.0.0.1:{$@port}{$session}";
+		Fails("a redirected upload", "Upload failed", 2);
+
+		# the other name does reach this server, so the refusals above could fail.
+		# Judged by what arrived: the reply is not the point here.
+		ResetUpload();
+		EndPoint->SetBaseUrl("https://127.0.0.1:{$@port}");
+		@upload_url := "https://127.0.0.1:{$@port}{$session}";
+		secret := "secret"->ToByteArray();
+		FileManager->Upload("t", secret, "text/plain", "test-key");
+		Check("under its own name that host is reached", Count() = 2 & SameBytes(secret));
+		EndPoint->SetBaseUrl("https://localhost:{$@port}");
+
+		ResetUpload();
+		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain\r\nX-Injected: 1", "test-key");
+		Check("a type with a line end is refused unsent", file = Nil & Count() = 0);
+		Has("and says why", EndPoint->GetLastError(), "Invalid MIME type");
+
+		ResetUpload();
+		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain", "");
+		Check("no key, no request", file = Nil & Count() = 0);
+		Has("and says why", EndPoint->GetLastError(), "No API key");
+	}
+
+	function : TestBatch() ~ Nil {
+		"-- batches"->PrintLine();
+		Reset();
+		Push(200, "{'name':'batches/b1','metadata':{'state':'BATCH_STATE_PENDING'}}");
+		requests := Vector->New()<ContentRequest>;
+		requests->AddBack(ContentRequest->New("gemini-3.8-flash")->AddContent(User("one")));
+		requests->AddBack(ContentRequest->New("gemini-3.8-flash")->AddContent(User("two")));
+		batch := GeminiBatch->Create("gemini-3.8-flash", "jobs", requests, "test-key");
+		Check("created", batch <> Nil & <>batch->IsDone());
+		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:batchGenerateContent");
+		Same("display name", At(0, "batch/displayName"), "jobs");
+		Same("second request", At(0, "batch/inputConfig/requests/requests/[1]/request/contents/[0]/parts/[0]/text"), "two");
+		Same("with its key", At(0, "batch/inputConfig/requests/requests/[1]/metadata/key"), "request-1");
+		if(batch <> Nil) {
+			Same("state", batch->GetState(), "BATCH_STATE_PENDING");
+		};
+
+		Reset();
+		Push(200, "{'name':'batches/b1','done':true,'metadata':{'state':'BATCH_STATE_SUCCEEDED'},'response':{'inlinedResponses':{'inlinedResponses':[{'response':" + TextReply("r0") + ",'metadata':{'key':'request-0'}},{'error':{'message':'bad one'}}]}}}");
+		batch := GeminiBatch->Get("batches/b1", "test-key");
+		Check("done", batch <> Nil & batch->IsDone());
+		Same("poll path", Path(0), "/v1beta/batches/b1");
+		if(batch <> Nil) {
+			Check("two results", batch->GetResponseCount() = 2);
+			result := batch->GetResponse(0);
+			Check("first result", result <> Nil & result->Size() = 1 & result->Get(0)->GetAllText()->Equals("r0"));
+			Same("its key", batch->GetResponseKey(0), "request-0");
+			Has("the failed one", batch->GetResponseError(1), "bad one");
+			Check("has no candidates", batch->GetResponse(1) = Nil);
+			Check("out of range", batch->GetResponse(9) = Nil);
+		};
+
+		Reset();
+		Push(200, "{'name':'batches/b2','done':true,'error':{'code':13,'message':'the batch broke'}}");
+		batch := GeminiBatch->Get("b2", "test-key");
+		Check("a failed batch is still read", batch <> Nil);
+		if(batch <> Nil) {
+			Has("with its error", batch->GetError(), "the batch broke");
+		};
+
+		Reset();
+		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
+		Push(200, "{'line':1}");
+		batch := GeminiBatch->CreateFromFile("gemini-3.8-flash", "from-file", "files/in1", "test-key");
+		Same("input file", At(0, "batch/inputConfig/fileName"), "files/in1");
+		if(batch <> Nil) {
+			Same("results file", batch->GetResponsesFile(), "files/out1");
+			text := batch->DownloadResponses("test-key");
+			Has("downloaded", text, "line");
+			Same("download path", Path(1), "/download/v1beta/files/out1:download");
+			Same("as media", Query(1), "alt=media");
+		};
+
+		Reset();
+		Push(200, "{}");
+		Check("cancel", GeminiBatch->Cancel("b1", "test-key"));
+		Same("cancel path", Path(0), "/v1beta/batches/b1:cancel");
+
+		Reset();
+		Push(200, "{'operations':[{'name':'batches/b1'}]}");
+		batches := GeminiBatch->List("test-key");
+		Check("listed", batches <> Nil & batches->Size() = 1);
+	}
+
+	function : TestFileSearch() ~ Nil {
+		"-- file search stores"->PrintLine();
+		Reset();
+		Push(200, "{'name':'fileSearchStores/s1','displayName':'manuals','activeDocumentsCount':'3'}");
+		store := FileSearchStore->Create("manuals", "gemini-embedding-2", "test-key");
+		Check("created", store <> Nil & store->GetActiveDocumentsCount() = 3);
+		Same("path", Path(0), "/v1beta/fileSearchStores");
+		Same("embedding model", At(0, "embeddingModel"), "models/gemini-embedding-2");
+
+		Reset();
+		Push(200, "{'name':'fileSearchStores/s1/operations/o1'}");
+		Push(200, "{'name':'fileSearchStores/s1/operations/o1','done':true,'error':{'code':3,'message':'unsupported file'}}");
+		metadata := Map->New()<String, String>;
+		metadata->Insert("author", "me");
+		operation := FileSearchStore->ImportFile("fileSearchStores/s1", "files/f1", metadata, "test-key");
+		Check("import started", operation <> Nil & <>operation->IsDone());
+		Same("import path", Path(0), "/v1beta/fileSearchStores/s1:importFile");
+		Same("file name", At(0, "fileName"), "files/f1");
+		Same("metadata", At(0, "customMetadata/[0]/stringValue"), "me");
+		if(operation <> Nil) {
+			operation := GeminiOperation->Get(operation->GetName(), "test-key");
+			Check("a failed operation is read", operation <> Nil & operation->IsDone());
+			Has("with its error", operation->GetError(), "unsupported file");
+		};
+
+		Reset();
+		Push(200, "{'documents':[{'name':'fileSearchStores/s1/documents/d1','state':'STATE_ACTIVE'}],'nextPageToken':'2'}");
+		Push(200, "{}");
+		documents := FileSearchStore->ListDocuments("s1", "test-key");
+		Check("documents", documents <> Nil & documents->Size() = 1);
+		Same("documents path", Path(1), "/v1beta/fileSearchStores/s1/documents");
+		Has("next page", Query(1), "pageToken=2");
+
+		Reset();
+		Push(200, "{'fileSearchStores':[{'name':'fileSearchStores/s1'}]}");
+		stores := FileSearchStore->List("test-key");
+		Check("stores", stores <> Nil & stores->Size() = 1);
+	}
+
+	function : TestWebhooks() ~ Nil {
+		"-- webhooks"->PrintLine();
+		Reset();
+		Push(200, "{'id':'wh1','uri':'https://h','state':'enabled','subscribed_events':['batch.succeeded'],'new_signing_secret':'shh'}");
+		webhook := Webhook->Create("jobs", "https://h", ["batch.succeeded"], "test-key");
+		Check("created", webhook <> Nil);
+		Same("path", Path(0), "/v1/webhooks");
+		Same("event", At(0, "subscribed_events/[0]"), "batch.succeeded");
+		Same("uri", At(0, "uri"), "https://h");
+		if(webhook <> Nil) {
+			Same("secret", webhook->GetSigningSecret(), "shh");
+			Check("events", webhook->GetEvents()->Size() = 1);
+		};
+
+		Reset();
+		Push(200, "{'webhooks':[{'id':'wh1'}],'next_page_token':'t'}");
+		Push(200, "{'webhooks':[{'id':'wh2'}]}");
+		webhooks := Webhook->List("test-key");
+		Check("both pages", webhooks <> Nil & webhooks->Size() = 2);
+		Same("page token", Query(1), "page_token=t");
+
+		Reset();
+		Push(200, "{'id':'wh1'}");
+		Push(200, "{}");
+		Push(200, "{'secret':'new'}");
+		Webhook->Update("wh1", Nil, ["batch.failed"], "test-key");
+		Same("update verb", Verb(0), "PATCH");
+		Same("update path", Path(0), "/v1/webhooks/wh1");
+		Same("uri kept", At(0, "uri"), "<none>");
+		Check("ping", Webhook->Ping("wh1", "test-key"));
+		Same("ping path", Path(1), "/v1/webhooks/wh1:ping");
+		rotated := Webhook->RotateSigningSecret("wh1", "revoke_previous_secrets_after_h24", "test-key");
+		Check("rotated", rotated <> Nil);
+		Same("rotate path", Path(2), "/v1/webhooks/wh1:rotateSigningSecret");
+		Same("rotate body", At(2, "revocation_behavior"), "revoke_previous_secrets_after_h24");
+	}
+
+	function : TestInteractions() ~ Nil {
+		"-- interactions"->PrintLine();
+		Reset();
+		Push(200, "{'id':'v1_a','status':'requires_action','model':'gemini-3.8-flash','steps':[{'type':'thought','signature':'g','summary':[{'type':'text','text':'hmm'}]},{'type':'model_output','content':[{'type':'text','text':'Checking.','annotations':[{'type':'url_citation','url':'https://c','title':'C','start_index':0,'end_index':3}]}]},{'type':'function_call','id':'fc1','name':'get_weather','arguments':{'city':'Kyiv'}}],'usage':{'total_input_tokens':5,'total_output_tokens':6,'total_thought_tokens':2,'total_tokens':13}}");
+		params := Map->New()<String, ParameterType>;
+		params->Insert("city", ParameterType->New(ParameterType->Type->STRING));
+		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?")->SetSystemInstruction("Brief.");
+		request->AddFunction(FunctionType->New("get_weather", params, ["city"], "Gets the weather"))->AddGoogleSearch()->AddUrlContext()->AddCodeExecution();
+		request->AddGoogleMaps(1.5, 2.5)->AddFileSearch(["s1"], 2, Nil)->AddMcpServer("m", "https://m", Nil)->AddComputerUse("browser");
+		request->SetThinkingLevel("low")->SetThinkingSummaries("auto")->SetMaxOutputTokens(99)->SetToolChoice("auto");
+		request->SetResponseSchema(JsonParser->TextToElement(J("{'type':'object'}")))->SetStore(true)->SetBackground(true)->SetServiceTier("priority");
+		reply := Interaction->Create(request, "test-key");
+		Check("created", reply <> Nil);
+		Same("path", Path(0), "/v1beta/interactions");
+		Same("model has no prefix", At(0, "model"), "gemini-3.8-flash");
+		Same("input", At(0, "input"), "Weather?");
+		Same("system instruction", At(0, "system_instruction"), "Brief.");
+		Same("function tool", At(0, "tools/[0]/type"), "function");
+		Same("its schema", At(0, "tools/[0]/parameters/properties/city/type"), "string");
+		Same("search", At(0, "tools/[1]/type"), "google_search");
+		Same("url context", At(0, "tools/[2]/type"), "url_context");
+		Same("code", At(0, "tools/[3]/type"), "code_execution");
+		Same("maps", At(0, "tools/[4]/type"), "google_maps");
+		Same("file search", At(0, "tools/[5]/file_search_store_names/[0]"), "fileSearchStores/s1");
+		Same("mcp", At(0, "tools/[6]/type"), "mcp_server");
+		Same("computer", At(0, "tools/[7]/environment"), "browser");
+		Same("thinking", At(0, "generation_config/thinking_level"), "low");
+		Same("summaries", At(0, "generation_config/thinking_summaries"), "auto");
+		Same("output limit", At(0, "generation_config/max_output_tokens"), "99");
+		Same("tool choice", At(0, "generation_config/tool_choice"), "auto");
+		Same("response format", At(0, "response_format/mime_type"), "application/json");
+		Same("store", At(0, "store"), "true");
+		Same("background", At(0, "background"), "true");
+		Same("tier", At(0, "service_tier"), "priority");
+		Same("no stream flag", At(0, "stream"), "<none>");
+		if(reply <> Nil) {
+			Same("id", reply->GetId(), "v1_a");
+			Same("status", reply->GetStatus(), "requires_action");
+			Same("text", reply->GetText(), "Checking.");
+			Same("thoughts", reply->GetThoughts(), "hmm");
+			calls := reply->GetFunctionCalls();
+			Check("one call", calls->Size() = 1);
+			if(calls->Size() = 1) {
+				Same("call id", calls->Get(0)->GetId(), "fc1");
+				Same("call argument", calls->Get(0)->GetArgs()->Get("city")->GetString(), "Kyiv");
+			};
+			citations := reply->GetCitations();
+			Check("citation", citations->Size() = 1 & citations->Get(0)->GetUri()->Equals("https://c") & citations->Get(0)->GetEndIndex() = 3);
+			usage := reply->GetUsage();
+			Check("usage", usage <> Nil & usage->GetPromptTokens() = 5 & usage->GetCandidatesTokens() = 6 & usage->GetThoughtsTokens() = 2 & usage->GetTotalTokens() = 13);
+		};
+
+		Reset();
+		Push(200, "{'id':'v1_b','status':'completed','steps':[]}");
+		request := InteractionRequest->New("gemini-3.8-flash")->SetPreviousInteraction("v1_a")->AddFunctionResult("fc1", "get_weather", "snow");
+		Interaction->Create(request, "test-key");
+		Same("follow-up names the last one", At(0, "previous_interaction_id"), "v1_a");
+		Same("result step", At(0, "input/[0]/type"), "function_result");
+		Same("call id", At(0, "input/[0]/call_id"), "fc1");
+		Same("result text", At(0, "input/[0]/result/[0]/text"), "snow");
+		Same("no empty user turn", At(0, "input/[1]"), "<none>");
+
+		Reset();
+		Push(200, "{'id':'v1_c','status':'completed'}");
+		Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("What?")->AddImage("x"->ToByteArray(), "image/png"), "test-key");
+		Same("text and image", At(0, "input/[0]/content/[1]/type"), "image");
+		Same("image type", At(0, "input/[0]/content/[1]/mime_type"), "image/png");
+
+		Reset();
+		Push(200, "{'id':'v1_c','status':'completed'}");
+		Push(200, "{}");
+		got := Interaction->Get("v1_c", "test-key");
+		Check("fetched", got <> Nil);
+		Same("get path", Path(0), "/v1beta/interactions/v1_c");
+		Check("cancel", Interaction->Cancel("v1_c", "test-key"));
+		Same("cancel path", Path(1), "/v1beta/interactions/v1_c/cancel");
+
+		Reset();
+		Push(400, "{'error':{'code':400,'message':'no such model','status':'INVALID_ARGUMENT'}}");
+		Check("an error yields Nil", Interaction->Create(request, "test-key") = Nil);
+		Has("with the message", EndPoint->GetLastError(), "no such model");
+	}
+
+	function : TestInteractionStream() ~ Nil {
+		"-- a streamed interaction"->PrintLine();
+		events := Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}");
+		events += Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'think'}}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_signature','signature':'ts'}}");
+		events += Data("{'event_type':'step.stop','index':0}");
+		events += Data("{'event_type':'step.start','index':1,'step':{'type':'model_output'}}");
+		events += Data("{'event_type':'step.delta','index':1,'delta':{'type':'text','text':'Hel'}}");
+		events += Data("{'event_type':'step.delta','index':1,'delta':{'type':'text','text':'lo'}}");
+		events += Data("{'event_type':'step.start','index':2,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}");
+		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}");
+		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'\\'Cairo\\'}'}}");
+		events += Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'requires_action','usage':{'total_tokens':8}}}");
+		events += "event: done\ndata: [DONE]\n\n";
+
+		Reset();
+		PushEvents(events);
+		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := Interaction->Stream(request, "test-key");
+		Check("a stream opens", stream <> Nil);
+		if(stream = Nil) {
+			return;
+		};
+		pieces := "";
+		count := 0;
+		while(stream->HasNext()) {
+			pieces += stream->Next();
+			count += 1;
+		};
+		Check("two pieces", count = 2);
+		Same("which join", pieces, "Hello");
+		Same("asks to stream", At(0, "stream"), "true");
+		reply := stream->GetInteraction();
+		Check("the interaction is put together", reply <> Nil);
+		if(reply <> Nil) {
+			Same("status", reply->GetStatus(), "requires_action");
+			Same("text", reply->GetText(), "Hello");
+			Same("thoughts", reply->GetThoughts(), "think");
+			calls := reply->GetFunctionCalls();
+			Check("the call", calls->Size() = 1);
+			if(calls->Size() = 1) {
+				args := calls->Get(0)->GetArgs();
+				Same("its joined arguments", Value(args, "city"), "Cairo");
+			};
+			Check("usage", reply->GetUsage() <> Nil & reply->GetUsage()->GetTotalTokens() = 8);
+		};
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'error','error':{'code':500,'message':'stream broke'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("an error event gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("[DONE]"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("a cut-off stream gives none", stream <> Nil & stream->GetInteraction() = Nil);
+		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the interaction was complete");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + LongData());
+		stream := Interaction->Stream(request, "test-key");
+		Check("a stream the reader cuts off gives none", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
+		Has("and why", EndPoint->GetLastError(), "longer than the limit");
+	}
+}

@@ -1,0 +1,357 @@
+#~
+# The announcer: what the official says, and when.
+~#
+
+use Game.OpenGL;
+
+# the official in person: a little man in a suit and tie who drops in from the rafters,
+# says his piece with great feeling, and makes a thoroughly undignified exit
+class RingMaster {
+  @root : Prop;               # never shown; everything else hangs from it
+  @parts : Prop[];
+  @count : Int;
+  @mouth : Prop;
+  @arm : Prop;                # the free arm, flung about
+  @leg_l : Prop;
+  @leg_r : Prop;
+  @cord : Prop;
+  @tie : Prop;
+  @hair : Prop;
+  @wig : Prop;                # the same hair, once it has left his head
+  @stars : Prop[];
+  @sound : SoundBox;
+  @beat : Int;                # how many of the exit's noises have been made
+  @age : Float;
+  @stay : Float;              # how long the visit lasts, run-off included
+
+  New(stage : Stage, sound : SoundBox) {
+    @sound := sound;
+    ball := stage->Meshes()->Ball();
+    cube := stage->Meshes()->Cube();
+    suit := stage->Mat(Paint->PUPIL);
+    skin := stage->Mat(Paint->BONE);
+    red := stage->Mat(Paint->RED);
+    steel := stage->Mat(Paint->STEEL);
+    @parts := Prop->New[24];
+    @root := stage->Hidden(cube, suit);
+    top := @root->GetTransform();
+    @leg_l := Part(stage, cube, suit, top, -0.17, 0.3, 0.0, 0.11, 0.3, 0.12);
+    @leg_r := Part(stage, cube, suit, top, 0.17, 0.3, 0.0, 0.11, 0.3, 0.12);
+    Part(stage, ball, suit, top, 0.0, 1.0, 0.0, 0.42, 0.52, 0.3);
+    # shirt front, collar knot and the tie itself, standing proud of the jacket
+    Part(stage, cube, stage->Mat(Paint->EYE), top, 0.0, 1.14, 0.27, 0.15, 0.26, 0.03);
+    Part(stage, cube, red, top, 0.0, 1.34, 0.32, 0.07, 0.05, 0.04);
+    @tie := Part(stage, cube, red, top, 0.0, 1.08, 0.33, 0.055, 0.22, 0.025);
+    Part(stage, ball, red, top, 0.0, 0.85, 0.33, 0.09, 0.07, 0.025);
+    Part(stage, ball, skin, top, 0.0, 1.76, 0.0, 0.33, 0.33, 0.31);
+    @hair := Part(stage, ball, stage->Mat(Paint->HELM), top, 0.0, 1.95, -0.05, 0.34, 0.2, 0.32);
+    Part(stage, ball, suit, top, -0.11, 1.82, 0.29, 0.045, 0.055, 0.03);
+    Part(stage, ball, suit, top, 0.11, 1.82, 0.29, 0.045, 0.055, 0.03);
+    @mouth := Part(stage, ball, suit, top, 0.0, 1.64, 0.29, 0.1, 0.04, 0.04);
+    # one hand holds the microphone to the mouth
+    Part(stage, ball, suit, top, 0.34, 1.2, 0.2, 0.1, 0.26, 0.1);
+    Part(stage, ball, skin, top, 0.24, 1.4, 0.38, 0.09, 0.09, 0.09);
+    Part(stage, cube, suit, top, 0.2, 1.48, 0.42, 0.03, 0.12, 0.03);
+    Part(stage, ball, steel, top, 0.16, 1.61, 0.44, 0.08, 0.08, 0.08);
+    @arm := Part(stage, ball, suit, top, -0.5, 1.2, 0.0, 0.1, 0.34, 0.1);
+    @cord := Part(stage, cube, steel, top, 0.0, 6.0, 0.0, 0.02, 4.0, 0.02);
+    @wig := stage->Hidden(ball, stage->Mat(Paint->HELM));
+    @stars := Prop->New[3];
+    each(i : 3) {
+      @stars[i] := stage->Hidden(ball, stage->Mat(Paint->SPARK));
+      @stars[i]->GetTransform()->SetScale(0.08, 0.08, 0.08);
+    };
+    Show(false);
+  }
+
+  method : Part(stage : Stage, mesh : Mesh, mat : Material, parent : Transform, x : Float, y : Float, z : Float, sx : Float, sy : Float, sz : Float) ~ Prop {
+    part := stage->Kid(mesh, mat, parent, x, y, z, sx, sy, sz);
+    @parts[@count] := part;
+    @count += 1;
+    return part;
+  }
+
+  method : Show(on : Bool) ~ Nil {
+    each(i : @count) {
+      @parts[i]->SetVisible(on);
+    };
+    if(<>on) {
+      @wig->SetVisible(false);
+      each(i : 3) {
+        @stars[i]->SetVisible(false);
+      };
+    };
+  }
+
+  # come on for a speech this long
+  method : public : Enter(speech : Float) ~ Nil {
+    @age := 0.0;
+    @stay := speech + ExitTime();
+    @beat := 0;
+    Show(true);
+  }
+
+  method : public : Step(dt : Float) ~ Nil {
+    if(@stay <= 0.0) {
+      return;
+    };
+    @age += dt;
+    # the exit's noises, each once: the wind-up, the splat, finding the hair
+    run := @age - (@stay - ExitTime());
+    cues := [0.6, 1.3, 2.35, 3.9];
+    noises := [9, 9, 11, 10];
+    if(@beat < 4 & run >= cues[@beat]) {
+      @sound->Play(noises[@beat]);
+      @beat += 1;
+    };
+    if(@age >= @stay) {
+      @stay := 0.0;
+      Show(false);
+    };
+  }
+
+  # bow, wind up, dash, cartwheel, face plant, run back for the hair, flee
+  function : ExitTime() ~ Float {
+    return 5.2;
+  }
+
+  # turned to the camera wherever it has been spun to
+  method : public : Pose(eye : Vector3) ~ Nil {
+    if(@stay <= 0.0) {
+      return;
+    };
+    flat := (eye->GetX() * eye->GetX() + eye->GetZ() * eye->GetZ())->Sqrt();
+    toward_x := eye->GetX() / flat;
+    toward_z := eye->GetZ() / flat;
+    face := (toward_x)->ArcSin();
+    if(toward_z < 0.0) {
+      face := Float->Pi() - face;
+    };
+    side := Float->Pi() / 2.0;
+    run := @age - (@stay - ExitTime());
+
+    yaw := face;
+    pitch := 0.0;
+    roll := 0.0;
+    far := 0.0;               # how far he is to the camera's right
+    y := 0.1;
+    stride := 0.0;
+    open := 0.04;
+    fling := 0.2;
+    stream := 0.0;            # how far the tie flies out
+    bald := false;
+    dizzy := false;
+
+    if(@age < 0.9) {
+      # down on the wire, with a bounce or two at the bottom
+      u := @age / 0.9;
+      y += 9.0 * (1.0 - u) * (1.0 - u) + 0.5 * (1.0 - u) * (u * 12.0)->Sin()->Abs();
+    }
+    else if(run <= 0.0) {
+      # leaning further and further back as the big word builds
+      pitch := 0.0 - 0.3 * ((@age - 0.9) / @stay);
+      open := 0.03 + 0.12 * (@age * 13.0)->Sin()->Abs();
+      fling := 2.2 + 0.5 * (@age * 7.0)->Sin();
+    }
+    else if(run < 0.6) {
+      # a deep, deep bow
+      pitch := 1.1 * (run / 0.6 * Float->Pi())->Sin();
+      fling := 1.5;
+    }
+    else if(run < 1.3) {
+      # legs going nineteen to the dozen, getting nowhere
+      yaw += side;
+      pitch := -0.35;
+      stride := (run * 55.0)->Sin() * 0.4;
+      y += (run * 40.0)->Sin()->Abs() * 0.08;
+      fling := 1.6 + 1.2 * (run * 31.0)->Sin();
+      stream := 0.6;
+    }
+    else if(run < 1.8) {
+      yaw += side;
+      pitch := 0.45;
+      far := (run - 1.3) * 5.6;
+      stride := (run * 40.0)->Sin() * 0.4;
+      stream := 1.4;
+    }
+    else if(run < 2.35) {
+      # over he goes, head over heels, and the hair stays where it was
+      u := (run - 1.8) / 0.55;
+      yaw += side;
+      pitch := u * (Float->Pi() * 2.0 + 1.5);
+      far := 2.8 + u * 1.6;
+      y += 2.6 * (u * Float->Pi())->Sin();
+      fling := 3.0 * (run * 22.0)->Sin();
+      stream := 1.5;
+      bald := true;
+    }
+    else if(run < 3.3) {
+      # flat on his face, one leg twitching, seeing stars
+      yaw += side;
+      pitch := 1.5;
+      far := 4.4;
+      y := 0.25;
+      if(run > 2.8) {
+        stride := (run * 34.0)->Sin() * 0.15;
+      };
+      bald := true;
+      dizzy := true;
+    }
+    else if(run < 3.9) {
+      # up, and back for it
+      yaw -= side;
+      far := 4.4 - (run - 3.3) * 2.67;
+      stride := (run * 30.0)->Sin() * 0.3;
+      y += (run * 30.0)->Sin()->Abs() * 0.2;
+      bald := true;
+      open := 0.12;
+    }
+    else if(run < 4.2) {
+      # hair on, a little hop of relief
+      far := 2.8;
+      y += 0.5 * ((run - 3.9) / 0.3 * Float->Pi())->Sin();
+      fling := 2.6;
+    }
+    else {
+      u := run - 4.2;
+      yaw += side;
+      pitch := 0.4;
+      far := 2.8 + u * u * 14.0;
+      stride := (u * 45.0)->Sin() * 0.4;
+      y += (u * 22.0)->Sin()->Abs() * 0.3;
+      fling := 2.4 + 0.9 * (u * 25.0)->Sin();
+      open := 0.14;
+      stream := 1.5;
+    };
+
+    x := toward_z * far;
+    z := 0.0 - toward_x * far;
+    top := @root->GetTransform();
+    top->SetPosition(x, y, z);
+    top->SetRotation(yaw, pitch, roll);
+    top->SetScale(0.9, 0.9, 0.9);
+    @leg_l->GetTransform()->SetPosition(-0.17, 0.3, stride);
+    @leg_r->GetTransform()->SetPosition(0.17, 0.3, 0.0 - stride);
+    @mouth->GetTransform()->SetScale(0.1, open, 0.04);
+    @arm->GetTransform()->SetRotation(0.0, 0.0, 0.0 - fling);
+    @arm->GetTransform()->SetPosition(-0.5, 1.05 + 0.2 * fling->Abs(), 0.0);
+    @tie->GetTransform()->SetRotation(0.0, 0.0 - stream, 0.0);
+    @tie->GetTransform()->SetPosition(0.0, 1.08 + 0.1 * stream, 0.33 + 0.14 * stream);
+    @cord->SetVisible(run <= 0.0);
+
+    @hair->SetVisible(<>bald);
+    @wig->SetVisible(bald);
+    if(bald) {
+      # it flutters down where he tripped and waits to be collected
+      drop := 1.8 - (run - 1.8) * 2.7;
+      if(drop < 0.15) {
+        drop := 0.15;
+      };
+      wig := @wig->GetTransform();
+      wig->SetPosition(toward_z * 2.8, drop, 0.0 - toward_x * 2.8);
+      wig->SetScale(0.31, 0.15, 0.29);
+    };
+    each(i : 3) {
+      @stars[i]->SetVisible(dizzy);
+      angle := run * 7.0 + i->As(Float) * 2.09;
+      head := far + 1.5;
+      @stars[i]->GetTransform()->SetPosition(toward_z * head + 0.4 * angle->Cos(), 0.7, 0.0 - toward_x * head + 0.4 * angle->Sin());
+    };
+  }
+}
+
+# the ringside official: a wah-wah voice, as long as the sentence, with a caption
+class Announcer {
+  @master : RingMaster;
+  @sound : SoundBox;
+  @call : String;             # what is being said
+  @call_left : Float;
+  @call_wait : Float;         # until the next remark made out of boredom
+
+  New(stage : Stage, sound : SoundBox) {
+    @master := RingMaster->New(stage, sound);
+    @sound := sound;
+    @call := "";
+  }
+
+  # the ringside official: a wah-wah voice, as long as the sentence, with a caption
+  method : public : CallOut(lines : String[]) ~ Nil {
+    pick := (Float->Random() * (lines->Size()->As(Float) - 0.001))->As(Int);
+    @call := lines[pick];
+    @call_left := 2.8;
+    @call_wait := 9.0 + Float->Random() * 9.0;
+    words := @call->Split(" ")->Size();
+    syllables := words + 1;
+    if(syllables > 9) {
+      syllables := 9;
+    };
+    if(syllables < 2) {
+      syllables := 2;
+    };
+    @sound->Remark(syllables);
+  }
+
+  # the ring introduction that opens every match
+  method : public : Opening() ~ Nil {
+    @call := "LET'S GET READY TO RUMMMMMBLE!";
+    @call_wait := 12.0 + Float->Random() * 9.0;
+    speech := @sound->Opening();
+    @call_left := speech + 0.4;
+    @master->Enter(speech);
+  }
+
+  # the official's opinion of the move you just made
+  method : public : Review(before : DrPos, move : DrMove) ~ Nil {
+    judge := DrPlayer->New(4);
+    verdict := judge->Rate(before, move);
+    if(verdict = 2) {
+      CallOut(["BRILLIANT! FRAME THAT MOVE.", "MAGNIFICENT. I AM MOVED.", "GENIUS, OFFICIALLY.", "A MASTER STROKE!"]);
+    }
+    else if(verdict = 1 & Float->Random() < 0.35) {
+      CallOut(["GOOD MOVE.", "SOLID. VERY SOLID.", "THE JUDGES APPROVE.", "NICELY DONE.", "SENSIBLE. HOW UNUSUAL."]);
+    }
+    else if(verdict = -1) {
+      CallOut(["OH DEAR.", "ARE YOU SURE ABOUT THAT?", "THE OFFICIAL WINCES.", "A BOLD AND TERRIBLE CHOICE.", "PRESS U. PLEASE."]);
+    };
+  }
+
+  # the official turns up in person, for the big moments
+  method : public : Appear(seconds : Float) ~ Nil {
+    @master->Enter(seconds);
+  }
+
+  method : public : Pose(eye : Vector3) ~ Nil {
+    @master->Pose(eye);
+  }
+
+  method : public : Step(dt : Float, bored : Bool) ~ Nil {
+    @master->Step(dt);
+    if(@call_left > 0.0) {
+      @call_left -= dt;
+    };
+    if(<>bored) {
+      return;
+    };
+    @call_wait -= dt;
+    if(@call_wait <= 0.0) {
+      CallOut(["ORDER IN THE STANDS, PLEASE.", "NO THROWING FANS.", "THE CLOCK IS NOT AMUSED.",
+        "A VERY SERIOUS GAME OF DRAUGHTS.", "WOULD THE OWNER OF A FLYING FAN PLEASE COLLECT HIM.",
+        "THINK CAREFULLY. OR DO NOT.", "HOT DOGS, AISLE THREE.", "THE OFFICIAL SAW NOTHING.",
+        "KINDLY STOP PUNCHING THE MASCOT.", "STILL YOUR MOVE. PROBABLY."]);
+    };
+  }
+
+  method : public : Draw(overlay : Overlay, window : GLWindow) ~ Nil {
+    if(@call_left <= 0.0) {
+      return;
+    };
+    said := "OFFICIAL:  {$@call}";
+    width := overlay->MeasureWidth(said);
+    overlay->Begin();
+    overlay->SetTint(0.0, 0.0, 0.0, 0.72);
+    overlay->Rect(window->GetWidth() / 2 - width / 2 - 16, window->GetHeight() - 152, width + 32, 38);
+    overlay->SetTint(1.0, 0.9, 0.55, 1.0);
+    overlay->Text(said, window->GetWidth() / 2 - width / 2, window->GetHeight() - 146);
+    overlay->End();
+  }
+}

@@ -1,0 +1,368 @@
+#~
+# Special effects and finishing moves.
+~#
+
+use Game.OpenGL;
+
+# Everything that flashes, shakes and flies: sparks, shock waves, slashes, torches, the big
+# word across the screen and the four finishing moves.
+class Effects {
+  @sound : SoundBox;
+  @sparks : Prop[];
+  @spark_life : Float[];
+  @spark_v : Float[];         # vx, vy, vz per spark
+  @waves : Prop[];
+  @wave_t : Float[];
+  @shake : Float;
+  @freeze : Float;           # hit-stop: time stands still for a moment when a blow lands
+  @flash : Float;
+  @punch : Float;            # camera zoom punch
+  @banner : String;
+  @banner_left : Float;
+  @flames : Prop[];
+  @finish_left : Float;      # a finishing move is playing: slow motion and letterbox
+  @finish_kind : Int;
+  @finish_tick : Float;
+  @finish_x : Float;
+  @finish_z : Float;
+  @bolts : Prop[];
+  @slashes : Prop[];
+  @slash_t : Float[];
+
+  New(stage : Stage, sound : SoundBox) {
+    @sound := sound;
+    @banner := "";
+    meshes := stage->Meshes();
+    @bolts := Prop->New[8];
+    each(i : 8) {
+      @bolts[i] := stage->Hidden(meshes->Cube(), stage->Mat(Paint->BOLT));
+    };
+
+    # a burning torch on a stone pillar at each corner of the arena
+    @flames := Prop->New[12];
+    each(i : 4) {
+      px := 6.3;
+      if(i % 2 = 0) {
+        px := -6.3;
+      };
+      pz := 6.3;
+      if(i < 2) {
+        pz := -6.3;
+      };
+      pillar := stage->Add(meshes->Cube(), stage->Mat(Paint->WOOD));
+      pillar->GetTransform()->SetPosition(px, 0.7, pz);
+      pillar->GetTransform()->SetScale(0.22, 0.8, 0.22);
+      each(j : 3) {
+        @flames[i * 3 + j] := stage->Add(meshes->Ball(), stage->Mat(Paint->FIRE));
+      };
+    };
+
+    @sparks := Prop->New[48];
+    @spark_life := Float->New[48];
+    @spark_v := Float->New[144];
+    each(i : 48) {
+      @sparks[i] := stage->Hidden(meshes->Ball(), stage->Mat(Paint->SPARK));
+    };
+    @waves := Prop->New[3];
+    @wave_t := Float->New[3];
+    each(i : 3) {
+      @waves[i] := stage->Hidden(meshes->Disc(), stage->Mat(Paint->WAVE));
+      @wave_t[i] := -1.0;
+    };
+    @slashes := Prop->New[4];
+    each(i : 4) {
+      @slashes[i] := stage->Hidden(meshes->Cube(), stage->Mat(Paint->SLASH));
+    };
+    @slash_t := Float->New[2];
+    @slash_t[0] := -1.0;
+    @slash_t[1] := -1.0;
+  }
+
+  # the big word across the screen
+  method : public : Announce(text : String, seconds : Float) ~ Nil {
+    @banner := text;
+    @banner_left := seconds;
+  }
+
+  method : public : ClearBanner() ~ Nil {
+    @banner_left := 0.0;
+  }
+
+  # a blow lands: shake, freeze, flash and a camera punch
+  method : public : Blow() ~ Nil {
+    @shake := 0.9;
+    @freeze := 0.09;
+    @flash := 0.55;
+    @punch := 1.0;
+  }
+
+  # hit-stop: the world holds still for a few frames when a blow lands
+  method : public : Hold(dt : Float) ~ Float {
+    if(@freeze > 0.0) {
+      @freeze -= dt;
+      return 0.0;
+    };
+    return dt;
+  }
+
+  method : public : IsFinishing() ~ Bool {
+    return @finish_left > 0.0;
+  }
+
+  method : public : Shake() ~ Float {
+    return @shake;
+  }
+
+  method : public : Punch() ~ Float {
+    return @punch;
+  }
+
+  # a new round: no finishing move in progress
+  method : public : Reset() ~ Nil {
+    @finish_left := 0.0;
+    each(bolt in @bolts) {
+      bolt->SetVisible(false);
+    };
+  }
+
+  method : public : Torches(now : Float) ~ Nil {
+    each(i : 4) {
+      px := 6.3;
+      if(i % 2 = 0) {
+        px := -6.3;
+      };
+      pz := 6.3;
+      if(i < 2) {
+        pz := -6.3;
+      };
+      each(j : 3) {
+        wave := (now * (9.0 + j->As(Float) * 3.0) + i->As(Float) * 1.7)->Sin();
+        size := 0.24 - j->As(Float) * 0.06 + 0.035 * wave;
+        flame := @flames[i * 3 + j]->GetTransform();
+        flame->SetPosition(px + 0.04 * wave, 1.6 + j->As(Float) * 0.2, pz);
+        flame->SetScale(size, size * 1.5, size);
+      };
+    };
+  }
+
+  # the blow that ends the fight gets one of four finishing moves
+  method : public : StartFinisher(x : Float, z : Float) ~ Nil {
+    @finish_kind := (Float->Random() * 3.999)->As(Int);
+    @finish_left := 3.2;
+    @finish_tick := 0.0;
+    @finish_x := x;
+    @finish_z := z;
+    names := ["THUNDER STRIKE!", "INFERNO!", "EARTH SHATTER!", "BLADE STORM!"];
+    Announce(names[@finish_kind], 3.2);
+    @sound->Play(14);
+  }
+
+  # dt is real time here, not slowed; answers how far to swing the camera
+  method : public : StepFinisher(dt : Float) ~ Float {
+    if(@finish_left <= 0.0) {
+      return 0.0;
+    };
+    turn := dt * 0.7;
+    @finish_left -= dt;
+    @finish_tick -= dt;
+    if(@finish_left <= 0.0) {
+      each(i : 8) {
+        @bolts[i]->SetVisible(false);
+      };
+      @sound->Play(16);
+      return turn;
+    };
+    if(@finish_tick > 0.0) {
+      return turn;
+    };
+    @finish_tick := 0.22;
+    @shake := 0.8;
+    if(@finish_kind = 0) {
+      # lightning: a jagged bolt from the sky, redrawn every strike
+      px := @finish_x;
+      pz := @finish_z;
+      each(i : 8) {
+        px += Float->Random() * 0.4 - 0.2;
+        pz += Float->Random() * 0.4 - 0.2;
+        bolt := @bolts[i]->GetTransform();
+        bolt->SetPosition(px, 0.3 + i->As(Float) * 0.55, pz);
+        bolt->SetScale(0.05, 0.3, 0.05);
+        bolt->SetRotation(0.0, Float->Random() * 0.6 - 0.3, Float->Random() * 0.8 - 0.4);
+        @bolts[i]->SetVisible(true);
+      };
+      @flash := 0.7;
+      @sound->Play(7);
+      SpawnSparks(@finish_x, @finish_z);
+    }
+    else if(@finish_kind = 1) {
+      # fire: a ring of bursts closing on the victim
+      reach := @finish_left * 0.6;
+      a := @finish_left * 7.0;
+      SpawnSparks(@finish_x + reach * a->Cos(), @finish_z + reach * a->Sin());
+      SpawnSparks(@finish_x - reach * a->Cos(), @finish_z - reach * a->Sin());
+      @sound->Play(9);
+    }
+    else if(@finish_kind = 2) {
+      SpawnWave(@finish_x, @finish_z);
+      SpawnSparks(Float->Random() * 9.0 - 4.5, Float->Random() * 9.0 - 4.5);
+      @shake := 1.5;
+      @sound->Play(8);
+    }
+    else {
+      SpawnSlash(@finish_x + Float->Random() - 0.5, @finish_z + Float->Random() - 0.5);
+      SpawnSparks(@finish_x, @finish_z);
+      @sound->Play(12);
+    };
+    return turn;
+  }
+
+  method : public : SpawnSparks(x : Float, z : Float) ~ Nil {
+    made := 0;
+    each(i : 48) {
+      if(made < 18 & @spark_life[i] <= 0.0) {
+        made += 1;
+        a := Float->Random() * 6.2832;
+        sp := 0.8 + Float->Random() * 2.2;
+        @spark_v[i * 3] := a->Cos() * sp;
+        @spark_v[i * 3 + 1] := 1.5 + Float->Random() * 2.8;
+        @spark_v[i * 3 + 2] := a->Sin() * sp;
+        @spark_life[i] := 0.5 + Float->Random() * 0.5;
+        @sparks[i]->GetTransform()->SetPosition(x, 0.3, z);
+        @sparks[i]->SetVisible(true);
+      };
+    };
+  }
+
+  # a bright X where the blade struck
+  method : public : SpawnSlash(x : Float, z : Float) ~ Nil {
+    each(i : 2) {
+      if(@slash_t[i] < 0.0) {
+        @slash_t[i] := 0.0;
+        a := @slashes[i * 2];
+        b := @slashes[i * 2 + 1];
+        a->GetTransform()->SetPosition(x, 0.45, z);
+        b->GetTransform()->SetPosition(x, 0.45, z);
+        a->GetTransform()->SetRotation(0.785, 0.0, 0.0);
+        b->GetTransform()->SetRotation(-0.785, 0.0, 0.0);
+        a->SetVisible(true);
+        b->SetVisible(true);
+        return;
+      };
+    };
+  }
+
+  method : public : SpawnWave(x : Float, z : Float) ~ Nil {
+    each(i : 3) {
+      if(@wave_t[i] < 0.0) {
+        @wave_t[i] := 0.0;
+        @waves[i]->GetTransform()->SetPosition(x, 0.05, z);
+        @waves[i]->SetVisible(true);
+        return;
+      };
+    };
+  }
+
+  method : public : Step(dt : Float) ~ Nil {
+    each(i : 48) {
+      if(@spark_life[i] > 0.0) {
+        @spark_life[i] -= dt;
+        p := @sparks[i]->GetTransform();
+        @spark_v[i * 3 + 1] := @spark_v[i * 3 + 1] - 9.0 * dt;
+        y := p->GetY() + @spark_v[i * 3 + 1] * dt;
+        if(y < 0.04) {
+          y := 0.04;
+          @spark_v[i * 3 + 1] := 0.0 - @spark_v[i * 3 + 1] * 0.4;
+        };
+        p->SetPosition(p->GetX() + @spark_v[i * 3] * dt, y, p->GetZ() + @spark_v[i * 3 + 2] * dt);
+        k := 0.05 * @spark_life[i] * 2.0;
+        if(k < 0.0) {
+          k := 0.0;
+        };
+        p->SetScale(k, k, k);
+        if(@spark_life[i] <= 0.0) {
+          @sparks[i]->SetVisible(false);
+        };
+      };
+    };
+    each(i : 3) {
+      if(@wave_t[i] >= 0.0) {
+        @wave_t[i] += dt / 0.55;
+        e := @wave_t[i];
+        if(e >= 1.0) {
+          @wave_t[i] := -1.0;
+          @waves[i]->SetVisible(false);
+        }
+        else {
+          r := 0.3 + 2.4 * e;
+          @waves[i]->GetTransform()->SetScale(r, 1.0, r);
+        };
+      };
+    };
+    each(i : 2) {
+      if(@slash_t[i] >= 0.0) {
+        @slash_t[i] += dt / 0.3;
+        k := @slash_t[i];
+        if(k >= 1.0) {
+          @slash_t[i] := -1.0;
+          @slashes[i * 2]->SetVisible(false);
+          @slashes[i * 2 + 1]->SetVisible(false);
+        }
+        else {
+          len := 0.15 + 0.7 * k;
+          th := 0.05 * (1.0 - k);
+          @slashes[i * 2]->GetTransform()->SetScale(len, th, 0.02);
+          @slashes[i * 2 + 1]->GetTransform()->SetScale(len, th, 0.02);
+        };
+      };
+    };
+    if(@flash > 0.0) {
+      @flash -= dt * 2.4;
+    };
+    if(@punch > 0.0) {
+      @punch -= dt * 3.0;
+    };
+    if(@banner_left > 0.0) {
+      @banner_left -= dt;
+    };
+    if(@shake > 0.0) {
+      @shake -= dt * 1.6;
+      if(@shake < 0.0) {
+        @shake := 0.0;
+      };
+    };
+  }
+
+  # letterbox bars, the white flash of a blow and the big word for it
+  method : public : Draw(overlay : Overlay, big : Overlay, window : GLWindow) ~ Nil {
+    # letterbox bars while a finishing move plays
+    if(@finish_left > 0.0) {
+      overlay->Begin();
+      overlay->SetTint(0.0, 0.0, 0.0, 0.92);
+      overlay->Rect(0, 0, window->GetWidth(), 90);
+      overlay->Rect(0, window->GetHeight() - 90, window->GetWidth(), 90);
+      overlay->End();
+    };
+
+    # the white flash of a blow, and a big word for it
+    if(@flash > 0.0) {
+      overlay->Begin();
+      overlay->SetTint(1.0, 1.0, 1.0, @flash * 0.7);
+      overlay->Rect(0, 0, window->GetWidth(), window->GetHeight());
+      overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+      overlay->End();
+    };
+    if(@banner_left > 0.0) {
+      bw := big->MeasureWidth(@banner);
+      big->Begin();
+      big->SetColor(255, 214, 70);
+      fade := 1.0;
+      if(@banner_left < 0.4) {
+        fade := @banner_left / 0.4;
+      };
+      big->SetTint(1.0, 1.0, 1.0, fade);
+      big->Text(@banner, window->GetWidth() / 2 - bw / 2, window->GetHeight() / 2 - 150);
+      big->SetTint(1.0, 1.0, 1.0, 1.0);
+      big->End();
+    };
+  }
+}

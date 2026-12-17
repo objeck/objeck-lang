@@ -1,0 +1,496 @@
+#~
+# One fighter on the board: where it stands and how it moves.
+~#
+
+use Game.OpenGL;
+
+# ---- one warrior on the board ----
+# A round fighter standing on a base. It faces its enemy, breathes, blinks, and carries a
+# sword (and, for White, a shield). A step is a hop with the sword raised; a jump is a
+# power move: crouch, a high spinning leap, and a slash that knocks the victim away.
+class GlPiece {
+  @body : Prop;
+  @crown : Prop;
+  @shadow : Prop;
+  @sq : Int;
+  @side : Int;
+  @king : Bool;
+  @alive : Bool;
+  @x : Float;
+  @z : Float;
+  @fx : Float;
+  @fz : Float;
+  @tx : Float;
+  @tz : Float;
+  @t : Float;          # 0..1 along the current hop; 1 = at rest
+  @power : Bool;       # the current hop is a power jump
+  @fade : Float;       # 1 = whole, falls to 0 when captured
+  @dying : Bool;
+  @vx : Float;
+  @vz : Float;
+  @spin : Float;
+  @lift : Float;
+  @since : Float;      # seconds since the last landing
+  @hit_done : Bool;    # the blow of this leg has been struck
+  @landed : Bool;      # a power jump just landed (read once by the game)
+  @land_from : Int;
+  @from_sq : Int;
+  @land_to : Int;
+  @legcaps : Int[];    # the square taken on each leg
+  @land_cap : Int;
+  @legs : Int[];       # the squares still to jump to
+  @legxs : Float[];
+  @legzs : Float[];
+  @leg_n : Int;
+  @leg_i : Int;
+  # the creature
+  @blob : Prop;
+  @eye_l : Prop;
+  @eye_r : Prop;
+  @arm_l : Prop;
+  @arm_r : Prop;
+  @shield : Prop;
+  @kids : Prop[];
+  @gold : Material;    # the material of a king's base
+  @wparts : Prop[];    # the weapon parts of every class; only the worn class's show
+  @wdist : Float[];    # how far along the weapon each part sits from the hand
+  @wdx : Float[];      # sideways from the right hand (for a second dagger)
+  @limbs : Prop[];     # left glove, right glove, left leg, right leg
+  @launched : Bool;    # sent flying by a finishing move
+  @cheer : Int;        # between games: 0 none, 1 dancing, 2 slumped
+  @style : Int;        # which costume set is worn: 0 warrior, 1 wizard, 2 robot, 3 ninja
+  @tags : Int[];       # for each of @kids, the style it belongs to, or -1 for all of them
+  @royal : Prop[];     # cape and shoulder plates, shown on kings only
+  @aura : Prop;        # a gold ring that pulses under a king
+  @seed : Float;
+
+  New(body : Prop, crown : Prop, shadow : Prop) {
+    @body := body;
+    @crown := crown;
+    @shadow := shadow;
+    @t := 1.0;
+    @fade := 1.0;
+    @alive := false;
+    @since := 9.0;
+    @legs := Int->New[24];
+    @legcaps := Int->New[24];
+    @legxs := Float->New[24];
+    @legzs := Float->New[24];
+  }
+
+  method : public : SetCharacter(blob : Prop, eye_l : Prop, eye_r : Prop, arm_l : Prop, arm_r : Prop, shield : Prop, kids : Prop[], royal : Prop[], aura : Prop, seed : Float) ~ Nil {
+    @royal := royal;
+    @aura := aura;
+    @blob := blob;
+    @eye_l := eye_l;
+    @eye_r := eye_r;
+    @arm_l := arm_l;
+    @arm_r := arm_r;
+    @shield := shield;
+    @kids := kids;
+    @seed := seed;
+  }
+
+  method : public : SetWeapons(parts : Prop[], dist : Float[], dx : Float[]) ~ Nil {
+    @wparts := parts;
+    @wdist := dist;
+    @wdx := dx;
+  }
+
+  method : public : Style() ~ Int {
+    return @style;
+  }
+
+  method : public : SetLimbs(limbs : Prop[]) ~ Nil {
+    @limbs := limbs;
+  }
+
+  method : public : SetCheer(cheer : Int) ~ Nil {
+    @cheer := cheer;
+  }
+
+  method : public : SetTags(tags : Int[]) ~ Nil {
+    @tags := tags;
+  }
+
+  method : public : SetStyle(style : Int) ~ Nil {
+    @style := style;
+    if(@alive) {
+      ShowKids(true);
+    };
+  }
+
+  method : public : SetGold(m : Material) ~ Nil {
+    @gold := m;
+  }
+
+  # the base and the body wear the same material
+  method : public : SetMats(m : Material) ~ Nil {
+    if(@king & @gold <> Nil) {
+      @body->SetMaterial(@gold);   # a king stands on a solid gold base
+    }
+    else {
+      @body->SetMaterial(m);
+    };
+    if(@blob <> Nil) {
+      @blob->SetMaterial(m);
+    };
+  }
+
+  method : public : Side() ~ Int {
+    return @side;
+  }
+
+  method : public : IsKing() ~ Bool {
+    return @king;
+  }
+
+  method : public : SetKing(on : Bool) ~ Nil {
+    @king := on;
+    if(on & @gold <> Nil) {
+      @body->SetMaterial(@gold);
+    };
+  }
+
+  method : public : IsMoving() ~ Bool {
+    return @alive & (@t < 1.0 | @dying | @leg_i < @leg_n);
+  }
+
+  method : public : SetLift(v : Float) ~ Nil {
+    @lift := v;
+  }
+
+  method : public : X() ~ Float {
+    return @x;
+  }
+
+  method : public : Z() ~ Float {
+    return @z;
+  }
+
+  # put the piece on a square at once
+  method : public : Place(sq : Int, side : Int, king : Bool, x : Float, z : Float) ~ Nil {
+    @sq := sq;
+    @side := side;
+    @king := king;
+    @alive := true;
+    @dying := false;
+    @fade := 1.0;
+    @x := x;
+    @z := z;
+    @tx := x;
+    @tz := z;
+    @t := 1.0;
+    @lift := 0.0;
+    @leg_n := 0;
+    @leg_i := 0;
+    @landed := false;
+    @spin := 0.0;
+    @cheer := 0;
+    @launched := false;
+  }
+
+  method : public : Hop(sq : Int, x : Float, z : Float) ~ Nil {
+    @from_sq := @sq;
+    @sq := sq;
+    @fx := @x;
+    @fz := @z;
+    @tx := x;
+    @tz := z;
+    @t := 0.0;
+    @power := false;
+    @hit_done := false;
+  }
+
+  # a jump: leg by leg, each one a power move
+  method : public : Chain(count : Int, squares : Int[], taken : Int[], xs : Float[], zs : Float[]) ~ Nil {
+    @leg_n := count;
+    @leg_i := 0;
+    each(i : count) {
+      @legs[i] := squares[i];
+      @legcaps[i] := taken[i];
+      @legxs[i] := xs[i];
+      @legzs[i] := zs[i];
+    };
+    NextLeg();
+  }
+
+  method : NextLeg() ~ Nil {
+    @from_sq := @sq;
+    @sq := @legs[@leg_i];
+    @fx := @x;
+    @fz := @z;
+    @tx := @legxs[@leg_i];
+    @tz := @legzs[@leg_i];
+    @t := 0.0;
+    @power := true;
+    @hit_done := false;
+    @leg_i += 1;
+  }
+
+  # the landing the game has not read yet: -1 or the square landed on (see LandedFrom)
+  method : public : TakeLanding() ~ Int {
+    if(<>@landed) {
+      return -1;
+    };
+    @landed := false;
+    return @land_to;
+  }
+
+  method : public : LandedCap() ~ Int {
+    return @land_cap;
+  }
+
+  method : public : LandedFrom() ~ Int {
+    return @land_from;
+  }
+
+  # knocked away from (dx, dz), a unit direction
+  method : public : Die(dx : Float, dz : Float) ~ Nil {
+    @dying := true;
+    @vx := dx * 3.6;
+    @vz := dz * 3.6;
+  }
+
+  # a finishing blow: thrown much higher and slower to vanish
+  method : public : Launch() ~ Nil {
+    @launched := true;
+  }
+
+  method : public : LastLeg() ~ Bool {
+    return @leg_i >= @leg_n;
+  }
+
+  method : public : Remove() ~ Nil {
+    @alive := false;
+    @dying := false;
+    @body->SetVisible(false);
+    @crown->SetVisible(false);
+    @shadow->SetVisible(false);
+    ShowKids(false);
+    if(@aura <> Nil) {
+      @aura->SetVisible(false);
+    };
+  }
+
+  method : ShowKids(on : Bool) ~ Nil {
+    if(@kids <> Nil) {
+      each(i : @kids->Size()) {
+        @kids[i]->SetVisible(on & (@tags = Nil | @tags[i] < 0 | @tags[i] = @style));
+      };
+    };
+    if(@royal <> Nil) {
+      each(i : @royal->Size()) {
+        @royal[i]->SetVisible(on & @king);
+      };
+    };
+  }
+
+  method : public : Step(dt : Float, now : Float) ~ Nil {
+    if(<>@alive) {
+      return;
+    };
+    @since += dt;
+    hop := 0.0;
+    spin_y := 0.0;
+    if(@t < 1.0) {
+      dur := 0.45;
+      if(@power) {
+        dur := 1.0;
+      };
+      @t += dt / dur;
+      if(@t > 1.0) {
+        @t := 1.0;
+      };
+      if(@power) {
+        # crouch and wind up (0 - 0.22), a spinning leap that dives onto the victim's square
+        # (0.22 - 0.7), the blow lands at 0.7, then the warrior recovers
+        tt := (@t - 0.22) / 0.48;
+        if(tt < 0.0) {
+          tt := 0.0;
+        };
+        if(tt > 1.0) {
+          tt := 1.0;
+        };
+        e := tt * tt * (3.0 - 2.0 * tt);
+        @x := @fx + (@tx - @fx) * e;
+        @z := @fz + (@tz - @fz) * e;
+        hop := 1.2 * (tt * Float->Pi())->Sin();
+        spin_y := 2.0 * Float->Pi() * e;
+        if(@t >= 0.7 & <>@hit_done) {
+          @hit_done := true;
+          @landed := true;
+          @land_from := @from_sq;
+          @land_to := @sq;
+          @land_cap := @legcaps[@leg_i - 1];
+          @since := 0.0;
+        };
+      }
+      else {
+        e := @t * @t * (3.0 - 2.0 * @t);
+        @x := @fx + (@tx - @fx) * e;
+        @z := @fz + (@tz - @fz) * e;
+        hop := 0.55 * (@t * Float->Pi())->Sin();
+      };
+      if(@t >= 1.0) {
+        @power := false;
+        if(@leg_i < @leg_n) {
+          NextLeg();
+        };
+      };
+    };
+    if(@cheer = 1) {
+      beat := (now * 5.0 + @seed)->Sin();
+      if(beat < 0.0) {
+        beat := 0.0 - beat;
+      };
+      hop := 0.55 * beat;
+      spin_y := now * 3.0 + @seed;
+    };
+    y := 0.0 + @lift + hop;
+    s := @fade;
+    if(@dying) {
+      if(@launched) {
+        @fade -= dt / 2.0;
+        y += 4.0 * (1.0 - @fade);
+      }
+      else {
+        @fade -= dt / 0.9;
+      };
+      @x += @vx * dt;
+      @z += @vz * dt;
+      @spin += 16.0 * dt;
+      if(@fade <= 0.0) {
+        Remove();
+        return;
+      };
+      y += 2.2 * (1.0 - @fade) * @fade * 4.0;
+      s := 0.35 + 0.65 * @fade;
+    };
+    face := 0.0;
+    if(@side = 0) {
+      face := Float->Pi();
+    };
+    wobble := 0.04 * (now * 1.7 + @seed)->Sin();
+    @body->SetVisible(true);
+    ShowKids(true);
+    @body->GetTransform()->SetPosition(@x, y, @z);
+    ks := s;
+    if(@king) {
+      ks := s * 1.4;
+    };
+    @body->GetTransform()->SetScale(ks, ks, ks);
+    lean := 0.0;
+    if(@power & @t > 0.22 & @t < 0.7) {
+      lean := 0.5;
+    };
+    if(@cheer = 2) {
+      lean := 0.9 + 0.05 * (now * 2.0 + @seed)->Sin();
+    };
+    @body->GetTransform()->SetRotation(face + spin_y, lean, wobble + @spin);
+    Animate(now);
+    @shadow->SetVisible(true);
+    @shadow->GetTransform()->SetPosition(@x + 0.05 + (hop + @lift) * 0.35, 0.012, @z + 0.06 + (hop + @lift) * 0.35);
+    @shadow->GetTransform()->SetScale(s * (1.0 + (hop + @lift) * 0.3), 1.0, s * (1.0 + (hop + @lift) * 0.3));
+    if(@king) {
+      @crown->SetVisible(true);
+      @crown->GetTransform()->SetPosition(@x, y + 0.78 * ks, @z);
+      @crown->GetTransform()->SetScale(ks * 1.1, ks * 1.1, ks * 1.1);
+      @crown->GetTransform()->SetRotation(now * 0.8, 0.0, 0.0);
+      if(@aura <> Nil) {
+        pulse := 1.0 + 0.12 * (now * 4.0)->Sin();
+        @aura->SetVisible(true);
+        @aura->GetTransform()->SetPosition(@x, 0.015, @z);
+        @aura->GetTransform()->SetScale(0.92 * pulse * s, 1.0, 0.92 * pulse * s);
+      };
+    }
+    else {
+      @crown->SetVisible(false);
+      if(@aura <> Nil) {
+        @aura->SetVisible(false);
+      };
+    };
+  }
+
+  # The creature's own motion: breathing, blinking, the sword and the shield. The crouch before a
+  # power jump squashes the body, the leap stretches it, the landing slams it flat and slashes.
+  method : Animate(now : Float) ~ Nil {
+    if(@blob = Nil) {
+      return;
+    };
+    breath := 0.05 * (now * 3.2 + @seed)->Sin();
+    squash := 0.0;
+    if(@power & @t < 0.22) {
+      squash := 0.35 * @t / 0.22;
+    }
+    else if(@power & @t < 0.7) {
+      squash := 0.0 - 0.28 * (((@t - 0.22) / 0.48) * Float->Pi())->Sin();
+    }
+    else if(@since < 0.25) {
+      squash := 0.38 * (1.0 - @since / 0.25);
+    };
+    sy := 0.27 * (1.0 + breath - squash);
+    sxz := 0.30 * (1.0 - breath * 0.5 + squash * 0.7);
+    @blob->GetTransform()->SetScale(sxz, sy, sxz);
+    top := 0.2 + sy * 0.95;
+    @blob->GetTransform()->SetPosition(0.0, top, 0.0);
+
+    # blink every few seconds
+    lid := 1.0;
+    tt := now + @seed * 1.7;
+    cycles := (tt / 3.4)->As(Int);
+    phase := tt - 3.4 * cycles->As(Float);
+    if(phase < 0.12) {
+      lid := 0.12;
+    };
+    eye_y := 0.2 + sy * 1.05;
+    @eye_l->GetTransform()->SetScale(0.075, 0.1 * lid, 0.05);
+    @eye_r->GetTransform()->SetScale(0.075, 0.1 * lid, 0.05);
+    @eye_l->GetTransform()->SetPosition(-0.1, eye_y, 0.235);
+    @eye_r->GetTransform()->SetPosition(0.1, eye_y, 0.235);
+
+    # weapons are held steady, tipped slightly back; they do not swing
+    swing := -0.15;
+    # the hand and the weapon
+    hand_x := 0.31;
+    hand_y := 0.2 + sy * 0.8;
+    hand_z := 0.07;
+    @arm_r->GetTransform()->SetRotation(0.0, swing * 0.5, -0.5);
+    @arm_r->GetTransform()->SetPosition(hand_x - 0.02, hand_y - 0.05 + 0.04 * swing->Cos(), hand_z + 0.06 * swing->Sin());
+    if(@wparts <> Nil) {
+      each(i : @wparts->Size()) {
+        d := @wdist[i];
+        part := @wparts[i]->GetTransform();
+        part->SetRotation(0.0, swing, -0.15);
+        part->SetPosition(hand_x + 0.01 + @wdx[i], hand_y + d * swing->Cos(), hand_z + d * swing->Sin());
+      };
+    };
+
+    # the other arm: braced, or holding the shield up
+    @arm_l->GetTransform()->SetRotation(0.0, 0.0, 0.5);
+    @arm_l->GetTransform()->SetPosition(-0.3, 0.2 + sy * 0.8, 0.06);
+    if(@shield <> Nil) {
+      @shield->GetTransform()->SetPosition(-0.34, 0.2 + sy * 0.85, 0.15);
+    };
+    if(@limbs = Nil) {
+      return;
+    };
+
+    # a fighting stance: gloves held up, with a kick now and then and when attacking
+    clock := now * 0.45 + @seed * 0.37;
+    turn := clock - clock->Floor();
+    kick := 0.0;
+    if(turn > 0.55 & turn < 0.72) {
+      kick := ((turn - 0.55) / 0.17 * Float->Pi())->Sin();
+    };
+    if(@power & @t > 0.22 & @t < 0.75) {
+      kick := 1.0;
+    };
+    guard_y := 0.2 + sy * 0.75;
+    @limbs[0]->GetTransform()->SetPosition(-0.22, guard_y, 0.27);
+    @limbs[1]->GetTransform()->SetPosition(0.22, guard_y, 0.27);
+    @limbs[2]->GetTransform()->SetPosition(-0.15, 0.23, 0.16);
+    @limbs[3]->GetTransform()->SetPosition(0.15, 0.23 + 0.22 * kick, 0.16 + 0.34 * kick);
+    @limbs[3]->GetTransform()->SetRotation(0.0, 0.0 - 0.9 * kick, 0.0);
+  }
+}

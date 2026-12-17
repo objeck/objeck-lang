@@ -61,6 +61,11 @@ def build():
         out.append("| [`%s`](%s) | %s | %s |\n" % (f, f, libcell, a))
 
     out.append(
+        "\n## Games\n\n"
+        "Installed packages also carry three games in `games/`: `checkers`, `draughts`\n"
+        "(International draughts in a 3D arena) and `lifter_one` (a helicopter rescue).\n"
+        "Each folder has a README, and `play.cmd` (Windows) or `./play.sh` (Linux, macOS)\n"
+        "builds and runs it.\n"
         "\n## Building all of them\n"
         "\n`build_examples.py` beside this file reads the **Libraries** column above and\n"
         "compiles each example with exactly what it names:\n"

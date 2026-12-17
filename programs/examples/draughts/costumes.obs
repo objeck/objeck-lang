@@ -1,0 +1,228 @@
+#~
+# What each army wears and carries. Every part is a sphere, box or cone parented to the
+# piece's base, so moving the base moves the whole fighter.
+~#
+
+use Game.OpenGL;
+
+class Costumes {
+  # A warrior on each base: a round body that breathes, angry blinking eyes, a helmet, a sword and
+  # (for White, a Viking) a shield. Red is a samurai with gold crescent horns, White a Viking with
+  # big bone horns. They face each other across the board.
+  function : Dress(stage : Stage, pc : GlPiece, base : Prop, skin : Material, viking : Bool, seed : Float) ~ Nil {
+    ball := stage->Meshes()->Ball();
+    cube := stage->Meshes()->Cube();
+    cone := stage->Meshes()->Cone();
+    disc := stage->Meshes()->Checker();
+    root := base->GetTransform();
+    kids := Prop->New[48];
+    tags := Int->New[48];
+    each(i : 48) {
+      tags[i] := -1;
+    };
+    n := 0;
+    blob := stage->Kid(ball, skin, root, 0.0, 0.5, 0.0, 0.3, 0.27, 0.3);
+    kids[n] := blob;
+    n += 1;
+    eye_l := stage->Kid(ball, stage->Mat(Paint->EYE), root, -0.1, 0.5, 0.235, 0.075, 0.1, 0.05);
+    eye_r := stage->Kid(ball, stage->Mat(Paint->EYE), root, 0.1, 0.5, 0.235, 0.075, 0.1, 0.05);
+    kids[n] := eye_l;
+    kids[n + 1] := eye_r;
+    n += 2;
+    # pupils and a heavy brow ride on the eyes, so they blink with them
+    kids[n] := stage->Kid(ball, stage->Mat(Paint->PUPIL), eye_l->GetTransform(), 0.0, -0.05, 0.62, 0.55, 0.62, 0.5);
+    kids[n + 1] := stage->Kid(ball, stage->Mat(Paint->PUPIL), eye_r->GetTransform(), 0.0, -0.05, 0.62, 0.55, 0.62, 0.5);
+    brow_l := stage->Kid(cube, stage->Mat(Paint->HELM), eye_l->GetTransform(), 0.0, 1.05, 0.55, 1.3, 0.16, 0.4);
+    brow_r := stage->Kid(cube, stage->Mat(Paint->HELM), eye_r->GetTransform(), 0.0, 1.05, 0.55, 1.3, 0.16, 0.4);
+    brow_l->GetTransform()->SetRotation(0.0, 0.0, -0.45);
+    brow_r->GetTransform()->SetRotation(0.0, 0.0, 0.45);
+    kids[n + 2] := brow_l;
+    kids[n + 3] := brow_r;
+    n += 4;
+    kids[n] := stage->Kid(ball, stage->Mat(Paint->DARK), root, 0.0, 0.385, 0.265, 0.05, 0.016, 0.02);
+    n += 1;
+    kids[n] := stage->Kid(ball, skin, root, -0.13, 0.23, 0.11, 0.085, 0.05, 0.12);
+    kids[n + 1] := stage->Kid(ball, skin, root, 0.13, 0.23, 0.11, 0.085, 0.05, 0.12);
+    n += 2;
+    arm_l := stage->Kid(ball, skin, root, -0.3, 0.45, 0.02, 0.07, 0.13, 0.07);
+    arm_r := stage->Kid(ball, skin, root, 0.3, 0.45, 0.02, 0.07, 0.13, 0.07);
+    kids[n] := arm_l;
+    kids[n + 1] := arm_r;
+    n += 2;
+
+    # the helmet and its horns
+    warrior := n;
+    helm_mat := stage->Mat(Paint->HELM);
+    if(viking) {
+      helm_mat := stage->Mat(Paint->STEEL);
+    };
+    kids[n] := stage->Kid(ball, helm_mat, root, 0.0, 0.69, -0.01, 0.315, 0.12, 0.315);
+    n += 1;
+    if(viking) {
+      h1 := stage->Kid(cone, stage->Mat(Paint->BONE), root, -0.29, 0.66, 0.0, 1.2, 1.5, 1.2);
+      h2 := stage->Kid(cone, stage->Mat(Paint->BONE), root, 0.29, 0.66, 0.0, 1.2, 1.5, 1.2);
+      h1->GetTransform()->SetRotation(0.0, 0.0, 1.0);
+      h2->GetTransform()->SetRotation(0.0, 0.0, -1.0);
+      kids[n] := h1;
+      kids[n + 1] := h2;
+    }
+    else {
+      h1 := stage->Kid(cone, stage->Mat(Paint->GOLD), root, -0.14, 0.74, 0.04, 0.7, 1.3, 0.7);
+      h2 := stage->Kid(cone, stage->Mat(Paint->GOLD), root, 0.14, 0.74, 0.04, 0.7, 1.3, 0.7);
+      h1->GetTransform()->SetRotation(0.0, 0.0, 0.5);
+      h2->GetTransform()->SetRotation(0.0, 0.0, -0.5);
+      kids[n] := h1;
+      kids[n + 1] := h2;
+    };
+    n += 2;
+    count := n - warrior;
+    each(i : count) {
+      tags[warrior + i] := 0;
+    };
+
+    # the shield on the left arm, for the Viking
+    shield : Prop;
+    if(viking) {
+      shield := stage->Kid(disc, stage->Mat(Paint->STEEL), root, -0.34, 0.5, 0.15, 0.42, 0.42, 0.42);
+      shield->GetTransform()->SetRotation(0.0, 1.5708, 0.0);
+      kids[n] := shield;
+      tags[n] := 0;
+      n += 1;
+    };
+
+    # wizard: a tall pointed hat with a wide brim and a long beard
+    first := n;
+    kids[n] := stage->Kid(ball, stage->Mat(Paint->CAPE), root, 0.0, 0.71, 0.0, 0.38, 0.035, 0.38);
+    kids[n + 1] := stage->Kid(cone, stage->Mat(Paint->CAPE), root, 0.0, 0.72, 0.0, 2.4, 2.1, 2.4);
+    kids[n + 2] := stage->Kid(ball, stage->Mat(Paint->GOLD), root, 0.0, 1.19, 0.0, 0.05, 0.05, 0.05);
+    kids[n + 3] := stage->Kid(ball, stage->Mat(Paint->BONE), root, 0.0, 0.27, 0.27, 0.13, 0.15, 0.07);
+    n += 4;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 1;
+    };
+
+    # robot: a boxy steel head cap, a visor, ear bolts and an antenna
+    first := n;
+    kids[n] := stage->Kid(cube, stage->Mat(Paint->STEEL), root, 0.0, 0.73, 0.0, 0.23, 0.09, 0.23);
+    kids[n + 1] := stage->Kid(cube, stage->Mat(Paint->AURA), root, 0.0, 0.64, 0.27, 0.2, 0.025, 0.02);
+    kids[n + 2] := stage->Kid(ball, stage->Mat(Paint->DARK_STEEL), root, -0.31, 0.55, 0.0, 0.07, 0.09, 0.09);
+    kids[n + 3] := stage->Kid(ball, stage->Mat(Paint->DARK_STEEL), root, 0.31, 0.55, 0.0, 0.07, 0.09, 0.09);
+    kids[n + 4] := stage->Kid(cube, stage->Mat(Paint->DARK_STEEL), root, 0.0, 0.93, 0.0, 0.012, 0.12, 0.012);
+    kids[n + 5] := stage->Kid(ball, stage->Mat(Paint->SPARK), root, 0.0, 1.07, 0.0, 0.06, 0.06, 0.06);
+    n += 6;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 2;
+    };
+
+    # ninja: a black hood and mask, a bright headband with two flying tails
+    first := n;
+    kids[n] := stage->Kid(ball, stage->Mat(Paint->PUPIL), root, 0.0, 0.66, -0.02, 0.32, 0.17, 0.32);
+    kids[n + 1] := stage->Kid(ball, stage->Mat(Paint->PUPIL), root, 0.0, 0.37, 0.06, 0.27, 0.1, 0.25);
+    kids[n + 2] := stage->Kid(ball, stage->Mat(Paint->CAPE), root, 0.0, 0.64, 0.0, 0.33, 0.045, 0.33);
+    tail_l := stage->Kid(cube, stage->Mat(Paint->CAPE), root, -0.08, 0.6, -0.4, 0.035, 0.015, 0.14);
+    tail_r := stage->Kid(cube, stage->Mat(Paint->CAPE), root, 0.1, 0.55, -0.38, 0.035, 0.015, 0.12);
+    tail_l->GetTransform()->SetRotation(0.3, 0.2, 0.0);
+    tail_r->GetTransform()->SetRotation(-0.3, -0.25, 0.0);
+    kids[n + 3] := tail_l;
+    kids[n + 4] := tail_r;
+    n += 5;
+    count := n - first;
+    each(i : count) {
+      tags[first + i] := 3;
+    };
+    # each class has its own weapon: parts strung along a line up from the hand
+    wparts := Prop->New[10];
+    wdist := Float->New[10];
+    wdx := Float->New[10];
+    w := 0;
+    if(viking) {
+      # battle axe
+      wparts[w] := stage->Kid(cube, stage->Mat(Paint->BONE), root, 0.0, 0.0, 0.0, 0.017, 0.22, 0.017);
+      wdist[w] := 0.14;
+      wparts[w + 1] := stage->Kid(cube, stage->Mat(Paint->STEEL), root, 0.0, 0.0, 0.0, 0.11, 0.07, 0.014);
+      wdist[w + 1] := 0.33;
+      wparts[w + 2] := stage->Kid(cone, stage->Mat(Paint->STEEL), root, 0.0, 0.0, 0.0, 0.4, 0.5, 0.4);
+      wdist[w + 2] := 0.4;
+    }
+    else {
+      # katana
+      wparts[w] := stage->Kid(cube, stage->Mat(Paint->BLADE), root, 0.0, 0.0, 0.0, 0.014, 0.25, 0.007);
+      wdist[w] := 0.27;
+      wparts[w + 1] := stage->Kid(cube, stage->Mat(Paint->GOLD), root, 0.0, 0.0, 0.0, 0.065, 0.014, 0.02);
+      wdist[w + 1] := 0.02;
+      wparts[w + 2] := stage->Kid(cube, stage->Mat(Paint->PUPIL), root, 0.0, 0.0, 0.0, 0.018, 0.06, 0.018);
+      wdist[w + 2] := -0.05;
+    };
+    each(i : 3) {
+      tags[n + i] := 0;
+    };
+    # wizard: a staff crowned with a glowing orb
+    wparts[3] := stage->Kid(cube, stage->Mat(Paint->BONE), root, 0.0, 0.0, 0.0, 0.018, 0.32, 0.018);
+    wdist[3] := 0.1;
+    wparts[4] := stage->Kid(ball, stage->Mat(Paint->AURA), root, 0.0, 0.0, 0.0, 0.1, 0.1, 0.1);
+    wdist[4] := 0.49;
+    tags[n + 3] := 1;
+    tags[n + 4] := 1;
+    # robot: a piston hammer
+    wparts[5] := stage->Kid(cube, stage->Mat(Paint->DARK_STEEL), root, 0.0, 0.0, 0.0, 0.024, 0.2, 0.024);
+    wdist[5] := 0.12;
+    wparts[6] := stage->Kid(cube, stage->Mat(Paint->STEEL), root, 0.0, 0.0, 0.0, 0.13, 0.08, 0.08);
+    wdist[6] := 0.36;
+    tags[n + 5] := 2;
+    tags[n + 6] := 2;
+    # ninja: a dagger in each hand
+    wparts[7] := stage->Kid(cube, stage->Mat(Paint->BLADE), root, 0.0, 0.0, 0.0, 0.013, 0.12, 0.006);
+    wdist[7] := 0.14;
+    wparts[8] := stage->Kid(cube, stage->Mat(Paint->BLADE), root, 0.0, 0.0, 0.0, 0.013, 0.12, 0.006);
+    wdist[8] := 0.14;
+    wdx[8] := -0.62;
+    wparts[9] := stage->Kid(cube, stage->Mat(Paint->GOLD), root, 0.0, 0.0, 0.0, 0.05, 0.012, 0.016);
+    wdist[9] := 0.02;
+    tags[n + 7] := 3;
+    tags[n + 8] := 3;
+    tags[n + 9] := 3;
+    each(i : 10) {
+      kids[n + i] := wparts[i];
+    };
+    n += 10;
+
+    # gloves and legs: what makes each piece a fighter
+    limbs := Prop->New[4];
+    limbs[0] := stage->Kid(ball, stage->Mat(Paint->DARK_STEEL), root, -0.22, 0.4, 0.27, 0.085, 0.085, 0.095);
+    limbs[1] := stage->Kid(ball, stage->Mat(Paint->DARK_STEEL), root, 0.22, 0.4, 0.27, 0.085, 0.085, 0.095);
+    limbs[2] := stage->Kid(ball, stage->Mat(Paint->HELM), root, -0.15, 0.23, 0.16, 0.08, 0.06, 0.17);
+    limbs[3] := stage->Kid(ball, stage->Mat(Paint->HELM), root, 0.15, 0.23, 0.16, 0.08, 0.06, 0.17);
+    each(i : 4) {
+      kids[n] := limbs[i];
+      n += 1;
+    };
+    visible := Prop->New[n];
+    each(i : n) {
+      visible[i] := kids[i];
+      visible[i]->SetVisible(false);
+    };
+
+    # what a king wears on top: a flowing cape and gold shoulder plates, and a gold ring under it
+    royal := Prop->New[8];
+    royal[0] := stage->Kid(cube, stage->Mat(Paint->CAPE), root, 0.0, 0.45, -0.27, 0.25, 0.3, 0.02);
+    royal[1] := stage->Kid(ball, stage->Mat(Paint->GOLD), root, -0.26, 0.6, 0.0, 0.1, 0.07, 0.1);
+    royal[2] := stage->Kid(ball, stage->Mat(Paint->GOLD), root, 0.26, 0.6, 0.0, 0.1, 0.07, 0.1);
+    # five gold points ringing the head make it read as a crown
+    each(i : 5) {
+      a := i->As(Float) * 1.2566;
+      cx := 0.17 * a->Cos();
+      cz := 0.17 * a->Sin();
+      royal[3 + i] := stage->Kid(cone, stage->Mat(Paint->GOLD), root, cx, 0.8, cz, 0.7, 1.1, 0.7);
+    };
+    each(i : 8) {
+      royal[i]->SetVisible(false);
+    };
+    aura := stage->Hidden(stage->Meshes()->Disc(), stage->Mat(Paint->AURA));
+    pc->SetCharacter(blob, eye_l, eye_r, arm_l, arm_r, shield, visible, royal, aura, seed);
+    pc->SetTags(tags);
+    pc->SetLimbs(limbs);
+    pc->SetWeapons(wparts, wdist, wdx);
+  }
+}

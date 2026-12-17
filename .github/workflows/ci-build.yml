@@ -30,7 +30,10 @@ jobs:
     # 6 hours (per-test timeouts in run_regression.sh are the first line of
     # defense; this caps the whole job). The Windows legs are not here: they are
     # the `windows` job below, split into parallel jobs by ci-windows.yml.
-    timeout-minutes: 60
+    # macOS gets more: it runs about 55 minutes (both regression passes about 15
+    # each, the VM flag tests about 9), and at 60 a slow runner was cancelled
+    # with nothing wrong.
+    timeout-minutes: ${{ matrix.platform == 'macos-arm64' && 90 || 60 }}
 
     strategy:
       fail-fast: false
@@ -550,7 +553,9 @@ jobs:
 
         echo "Testing basic compilation..."
         echo "Working directory: $(pwd)"
-        ls -la "$LIB_DIR" | head -20
+        # head may quit before ls has written everything, and ls then dies on a closed pipe: under pipefail
+        # that failed the step at random once the listing outgrew one pipe write
+        (ls -la "$LIB_DIR" || true) | head -20
 
         # Basic tests for all platforms
         # each example compiles with the -lib line in its own header, so a wrong
@@ -2074,6 +2079,11 @@ jobs:
       - name: The Windows shard verdict can still detect a bad run
         run: python3 tools/cicd/test_check_windows_shards.py
 
+      # Which Windows PE files a release signs: first-party ones are listed in signing_manifest.txt, other
+      # people's in signing_thirdparty.txt, and a PE on neither list is an error (docs/design/SIGN_WINDOWS_BINARIES.md).
+      - name: The Windows signing lists refuse an unlisted PE
+        run: python3 tools/cicd/test_signing_lists.py
+
       # Every gate has to prove its cases ran. gate_manifest.py builds the per-test manifest the
       # release gates (verify_platform.sh/.cmd) record and compare against the previous gate's;
       # skip_allowlist.json is the one reviewed list of skips a gate accepts, kept in step with the
@@ -2142,6 +2152,9 @@ jobs:
       # those files joined. A stale copy would test yesterday's example.
       - name: Checkers regression test matches the example sources
         run: python3 programs/examples/checkers/make_regression_test.py --check
+
+      - name: Draughts regression test matches the example sources
+        run: python3 programs/examples/draughts/make_regression_test.py --check
 
       # Same class of guard. Every Windows deploy starts by regenerating tracked
       # files from their .in templates (update_version.ps1), so an edit made to a
@@ -2377,7 +2390,7 @@ jobs:
             --regenerated tools/lsp/server/objk_apis.json
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
 

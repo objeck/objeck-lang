@@ -11,6 +11,8 @@
 # The deploy user's ~/public_html is the web root, so core/release/deploy_website.sh
 # works unchanged: OBJECK_ORG_HOST=<droplet> OBJECK_ORG_USER=objeckorg.
 # Pages, api/latest/ and objeck-release.pub all live under it.
+#
+# objeck.org and www use RSA 2048 certificates (key_type below); Caddy's default is P-256.
 
 # Security headers shared by the sites below. A snippet must be defined BEFORE it is
 # imported, so this stays above them. The CSP is report-only: it logs in the browser console
@@ -29,11 +31,17 @@
 }
 
 objeck.org {
+	tls {
+		key_type rsa2048
+	}
 	import security_headers
 	redir https://www.objeck.org{uri} permanent
 }
 
 www.objeck.org {
+	tls {
+		key_type rsa2048
+	}
 	import security_headers
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8081 {

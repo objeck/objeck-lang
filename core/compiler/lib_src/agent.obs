@@ -6106,26 +6106,14 @@ backend := ScriptedBackend->New(script);
 	# API keys: where they come from, and the guard against sending one over an unchecked connection
 	class : private : AgentKeys {
 		#~
-		Tests whether TLS checking is off without an explicit OK for keys
-		@return true when OBJECK_TLS_INSECURE_SKIP_VERIFY is on and OBJECK_TLS_INSECURE_ALLOW_API_KEYS is not 1
+		Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process
+		without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its
+		first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask
+		only once there is a key to send.
+		@return the reason, or Nil
 		~#
-		# true when TLS checking is off and nothing says sending a key that way is intended
-		function : InsecureTlsBlocksKey() ~ Bool {
-			skip := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY");
-			if(skip = Nil | skip->IsEmpty()) {
-				return false;
-			};
-
-			mode := skip->Get(0);
-			if(mode <> '1' & mode <> 't' & mode <> 'T' & mode <> 'y' & mode <> 'Y') {
-				return false;
-			};
-
-			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
-			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
-				return false;
-			};
-			return true;
+		function : Refusal() ~ String {
+			return Web.HTTP.KeyGuard->Refusal();
 		}
 
 		#~
@@ -6134,14 +6122,10 @@ backend := ScriptedBackend->New(script);
 		@param env_one first environment variable to try
 		@param env_two second environment variable, or Nil
 		@param file key file, of which the first line is used
-		@return the key, or Nil when there is none or TLS checking is off
+		@return the key, or Nil when there is none
 		~#
 		# the key passed in, else the first environment variable that is set, else the first line of the key file; registered for redaction
 		function : Find(explicit : String, env_one : String, env_two : String, file : String) ~ String {
-			if(InsecureTlsBlocksKey()) {
-				return Nil;
-			};
-
 			if(explicit <> Nil & explicit->Size() > 0) {
 				Redactor->Add(explicit);
 				return explicit;
@@ -6186,13 +6170,6 @@ backend := ScriptedBackend->New(script);
 			return Nil;
 		}
 
-		#~
-		Gets the message for a key that was not used because of unchecked TLS
-		@return the message
-		~#
-		function : Refusal() ~ String {
-			return "refusing to use an API key: OBJECK_TLS_INSECURE_SKIP_VERIFY turns TLS certificate checking off, so the key would go to an unauthenticated server (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
-		}
 	}
 
 	#~
@@ -6483,14 +6460,16 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
 			@last_error := Nil;
-			if(AgentKeys->InsecureTlsBlocksKey()) {
-				@last_error := AgentKeys->Refusal();
-				return Nil;
-			};
-
 			key := AgentKeys->Find(@key, "ANTHROPIC_API_KEY", Nil, "anthropic_api_key.dat");
 			if(key = Nil) {
 				@last_error := "no API key: pass one, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat";
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
+			if(refusal <> Nil) {
+				@last_error := refusal;
 				return Nil;
 			};
 
@@ -6780,14 +6759,16 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
 			@last_error := Nil;
-			if(AgentKeys->InsecureTlsBlocksKey()) {
-				@last_error := AgentKeys->Refusal();
-				return Nil;
-			};
-
 			key := AgentKeys->Find(@key, "OPENAI_API_KEY", Nil, "openai_api_key.dat");
 			if(key = Nil) {
 				@last_error := "no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat";
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
+			if(refusal <> Nil) {
+				@last_error := refusal;
 				return Nil;
 			};
 
@@ -7183,14 +7164,16 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
 			@last_error := Nil;
-			if(AgentKeys->InsecureTlsBlocksKey()) {
-				@last_error := AgentKeys->Refusal();
-				return Nil;
-			};
-
 			key := AgentKeys->Find(@key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat");
 			if(key = Nil) {
 				@last_error := "no API key: pass one, set GOOGLE_API_KEY, or create gemini_api_key.dat";
+				return Nil;
+			};
+
+			# only a key that is about to go out needs the check
+			refusal := AgentKeys->Refusal();
+			if(refusal <> Nil) {
+				@last_error := refusal;
 				return Nil;
 			};
 

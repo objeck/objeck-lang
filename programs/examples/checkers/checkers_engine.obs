@@ -393,6 +393,7 @@ class CkPos {
   @kings : Int;
   @side : Int;      # 0 = Red to move, 1 = White to move
   @clock : Int;     # plies since the last capture or crowning
+  @optional : Bool; # true: a jump may be declined (the default rules make it compulsory)
 
   # scratch used while a multi-jump is being followed
   @list : CkMoveList;
@@ -421,6 +422,7 @@ class CkPos {
   method : public : Copy() ~ CkPos {
     p := CkPos->New();
     p->Set(@red, @white, @kings, @side, @clock);
+    p->SetOptional(@optional);
     return p;
   }
 
@@ -430,6 +432,16 @@ class CkPos {
     @kings := p->Kings();
     @side := p->Side();
     @clock := p->Clock();
+    @optional := p->Optional();
+  }
+
+  # jumps are compulsory unless this is turned on
+  method : public : SetOptional(on : Bool) ~ Nil {
+    @optional := on;
+  }
+
+  method : public : Optional() ~ Bool {
+    return @optional;
   }
 
   method : public : Red() ~ Int {
@@ -654,11 +666,11 @@ class CkPos {
         Jump(sq, 0, 0, 0, dlo, dhi, crown, true);
       };
     };
-    if(list->Count() > 0) {
+    if(list->Count() > 0 & <>@optional) {
       return;
     };
 
-    # no jump anywhere: simple one-square moves
+    # no jump anywhere, or jumps are optional: simple one-square moves
     empty := CkBits->DarkMask() xor occ;
     kings := mine and @kings;
     each(d : 4) {

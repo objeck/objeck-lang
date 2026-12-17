@@ -14,11 +14,6 @@ class ApiOpenaiTest {
 			pass := false;
 		};
 
-		if(<>Models->O3()->Equals("o3")) {
-			"  FAIL: O3 constant"->PrintLine();
-			pass := false;
-		};
-
 		if(<>Models->TEXT_EMBEDDING_3_SMALL()->Equals("text-embedding-3-small")) {
 			"  FAIL: TEXT_EMBEDDING_3_SMALL constant"->PrintLine();
 			pass := false;

@@ -90,10 +90,24 @@ echo "=== 3. Recommends make every native module loadable"
 # not bring in the Recommends this step is about.
 apt-get remove -y -qq objeck >/dev/null
 apt_install "/pkg/$NAME"
+# apt 2.x installs the Recommends of a local .deb; apt 3.x (Ubuntu 26.04) only lists them, so the
+# step found every optional module unresolved there. Hand the Recommends line to apt itself, as
+# a dependency string: apt-get satisfy keeps the version constraints, architecture qualifiers and
+# alternatives, so a Recommends that no archive package can meet fails the step instead of being
+# replaced by an older or different package that happens to carry the same library.
+recommends="$(dpkg-deb -f "/pkg/$NAME" Recommends)"
+[ -n "$recommends" ] || { echo "FAIL: $NAME has no Recommends line"; exit 1; }
+for try in 1 2 3; do
+  if apt-get satisfy -y -qq "$recommends" >/dev/null; then satisfied=1; break; fi
+  satisfied=0
+  echo "apt-get satisfy failed (try $try); refreshing the index"; sleep 10; apt-get update -qq
+done
+[ "$satisfied" = 1 ] || { echo "FAIL: apt cannot satisfy Recommends: $recommends"; apt-get satisfy -y "$recommends" 2>&1 | tail -5; exit 1; }
 missing=0
 for so in /usr/lib/objeck/lib/native/libobjk_*.so; do
-  if LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" | grep -q "not found"; then
-    echo "FAIL: $(basename "$so") cannot resolve:"; ldd "$so" | grep "not found"; missing=1
+  # ldd also fails outright on a file that is not a library at all, without saying "not found"
+  if ! resolved="$(LD_LIBRARY_PATH=/usr/lib/objeck/lib/native ldd "$so" 2>&1)" || echo "$resolved" | grep -q "not found"; then
+    echo "FAIL: $(basename "$so") cannot resolve:"; echo "$resolved" | grep -v "=> /" | head -20; missing=1
   fi
 done
 [ "$missing" = 0 ] || exit 1

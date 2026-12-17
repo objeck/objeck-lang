@@ -454,10 +454,12 @@ class CkStyle {
   @lead_set : Int[];    # scale degrees (0 .. 6) the lead may use
   @drums : Bool;        # false for a style with no drum kit (classical)
   @stabs : Int[];       # ticks of the chord stabs in a bar (480 to a beat)
+  @arena : Bool;        # the 3D games' styles, written as songs with verses and choruses
 
   New(index : Int) {
     @scale := [0, 2, 3, 5, 7, 8, 10];
     @drums := true;
+    @arena := index >= 6;
     @stabs := [0, 720, 1200];
     if(index = 1) {
       @name := "Modern beats";
@@ -535,6 +537,67 @@ class CkStyle {
       @drums := false;
       @stabs := [0, 480, 960, 1440];
     }
+    else if(index = 6) {
+      # battle (the 3D game's arena theme, not in the menus): war drums, running hats,
+      # a pounding bass and a dark scale with a flat second
+      @name := "Battle";
+      @bpm_lo := 92;
+      @bpm_hi := 108;
+      @swing := 0;
+      @kick := "x..x....x..x....";
+      @snare := "....x.......x...";
+      @snare_note := 38;
+      @hat := "x.x.x.x.x.x.x.x.";
+      @open := "..o.......o.....";
+      @ghost := "......g.......g.";
+      @rolls := 0;
+      @bass_beats := 2;
+      @glide := false;
+      @pad := false;
+      @scale := [0, 1, 3, 5, 7, 8, 10];
+      @lead_set := [0, 1, 2, 4, 5];
+      @stabs := [0, 360, 720, 960, 1320];
+    }
+    else if(index = 7) {
+      # rock (3D games): a straight back beat under driving eighth-note chords
+      @name := "Rock";
+      @bpm_lo := 100;
+      @bpm_hi := 116;
+      @swing := 0;
+      @kick := "x.....x.x.x.....";
+      @snare := "....x.......x...";
+      @snare_note := 38;
+      @hat := "x.x.x.x.x.x.x.x.";
+      @open := "..............o.";
+      @ghost := "................";
+      @rolls := 0;
+      @bass_beats := 1;
+      @glide := false;
+      @pad := false;
+      @scale := [0, 2, 3, 5, 7, 9, 10];
+      @lead_set := [0, 2, 3, 4, 6];
+      @stabs := [0, 240, 480, 960, 1200, 1440];
+    }
+    else if(index = 8) {
+      # metal (3D games): galloping kick and chugging chords in a dark scale
+      @name := "Metal";
+      @bpm_lo := 112;
+      @bpm_hi := 128;
+      @swing := 0;
+      @kick := "x.xx..x.x.xx..x.";
+      @snare := "....x.......x...";
+      @snare_note := 38;
+      @hat := "x.x.x.x.x.x.x.x.";
+      @open := "o.......o.......";
+      @ghost := "................";
+      @rolls := 20;
+      @bass_beats := 1;
+      @glide := false;
+      @pad := false;
+      @scale := [0, 1, 3, 5, 7, 8, 10];
+      @lead_set := [0, 1, 3, 4, 5];
+      @stabs := [0, 120, 240, 480, 720, 840, 960, 1440];
+    }
     else {
       @name := "Hip-hop";
       @bpm_lo := 80;
@@ -570,6 +633,10 @@ class CkStyle {
       return "Off";
     };
     return names[index];
+  }
+
+  method : public : IsArena() ~ Bool {
+    return @arena;
   }
 
   method : public : HasDrums() ~ Bool {
@@ -763,8 +830,10 @@ class CkBeat {
     if(mood = 1 | intensity > 0.35) {
       layers := layers or 2 or 4;
     };
-    if(intensity > 0.6) {
+    if(intensity > 0.2) {
       layers := layers or 8;
+    };
+    if(intensity > 0.6) {
       if(bar % 4 = 3) {
         layers := layers or 16;
       };
@@ -789,6 +858,9 @@ class CkBeat {
   # The next bar as note events, ticks counted from the start of the bar.
   # mood: 0 calm, 1 a jump is threatened, 2 win outro, 3 loss outro, 4 a crowning.
   method : public : Bar(mood : Int, intensity : Float) ~ CkSong {
+    if(@style->IsArena() & (mood = 0 | mood = 1)) {
+      return ArenaBar(intensity);
+    };
     song := CkSong->New();
     layers := Layers(mood, intensity, @bars);
     if(mood = 4 & @bars > 0 & @transposed < 4) {
@@ -812,6 +884,110 @@ class CkBeat {
     Vary();
     @bars += 1;
     return song;
+  }
+
+  # a song in sixteen bars: intro riff, verse, chorus, bridge; then a new tune and again
+  method : ArenaBar(intensity : Float) ~ CkSong {
+    song := CkSong->New();
+    section := (@bars / 4) % 4;
+    spot := @bars % 4;
+    if(section = 0 & spot = 0 & @bars > 0) {
+      MakeMotif();
+    };
+    verse := [0, 0, 5, 6];
+    chorus := [0, 5, 3, 4];
+    bridge := [3, 3, 4, 4];
+    if((@bars / 16) % 2 = 1) {
+      verse := [0, 2, 3, 0];
+      chorus := [5, 6, 0, 0];
+      bridge := [1, 1, 0, 4];
+    };
+    @chord := verse[spot];
+    if(section = 2) {
+      @chord := chorus[spot];
+    }
+    else if(section = 3) {
+      @chord := bridge[spot];
+    };
+
+    if(section = 3) {
+      # bridge: half time and toms, building into the next verse
+      song->Add(0, 200, 0, 36, 118);
+      song->Add(960, 200, 0, 38, 110);
+      count := 2 + spot * 2;
+      each(i : count) {
+        song->Add(1920 - (count - i) * 120, 90, 0, 45 + (i % 2) * 2, 70 + i * 6);
+      };
+      Keys(song, 32);
+      Arpeggio(song);
+    }
+    else {
+      layers := 1;
+      if(spot = 3) {
+        layers := layers or 16;
+      };
+      Drums(song, layers, intensity);
+      Riff(song, section);
+      if(section > 0) {
+        Keys(song, 0);
+      };
+      if(section = 1) {
+        Lead(song);
+      }
+      else if(section = 2) {
+        if(spot = 0) {
+          song->Add(0, 900, 0, 49, 96);
+        };
+        Anthem(song, spot);
+      };
+    };
+    @bars += 1;
+    return song;
+  }
+
+  # the bass plays a riff in eighths with octave jumps, not just the root
+  method : Riff(song : CkSong, section : Int) ~ Nil {
+    steps := [0, 0, 7, 0, 4, 0, 6, 4];
+    if(section = 2) {
+      steps := [0, 7, 0, 7, 0, 7, 4, 7];
+    };
+    each(i : 8) {
+      step := steps[i];
+      note := Pitch((@chord + step % 7) % 7, 0);
+      if(step = 7) {
+        note := Pitch(@chord, 0) + 12;
+      };
+      vel := 100;
+      if(i % 2 = 0) {
+        vel := 120;
+      };
+      song->Add(i * 240, 200, 1, note, vel);
+    };
+  }
+
+  # the chorus: long soaring notes with a harmony a third above
+  method : Anthem(song : CkSong, spot : Int) ~ Nil {
+    lengths := [720, 240, 480, 480];
+    rises := [0, 2, 4, 2];
+    if(spot % 2 = 1) {
+      rises := [4, 2, 0, 0];
+    };
+    t := 0;
+    each(i : 4) {
+      degree := (@chord + rises[i]) % 7;
+      song->Add(t, lengths[i] - 30, 3, Pitch(degree, 2), 112);
+      song->Add(t, lengths[i] - 30, 3, Pitch((degree + 2) % 7, 2), 70);
+      t += lengths[i];
+    };
+  }
+
+  # the bridge: a rippling run up and down the chord
+  method : Arpeggio(song : CkSong) ~ Nil {
+    rises := [0, 2, 4, 6, 4, 2];
+    each(i : 16) {
+      degree := (@chord + rises[i % 6]) % 7;
+      song->Add(i * 120, 100, 3, Pitch(degree, 2), 60 + i * 3);
+    };
   }
 
   method : Drums(song : CkSong, layers : Int, intensity : Float) ~ Nil {
@@ -921,14 +1097,30 @@ class CkBeat {
     };
   }
 
-  # the motif, played on a sparse rhythm that follows the learned note lengths
+  # A tune over the beat: the four-note motif repeated through the bar on the learned note
+  # lengths, with a short rest after each pass. Every second bar is the answer, which ends
+  # on a note of the chord so the phrase comes to rest; the first note of a pass is accented.
   method : Lead(song : CkSong) ~ Nil {
     t := 0;
-    each(i : 4) {
-      if(t < 1800) {
-        song->Add(t, @motif_len[i] * 100, 3, Pitch(@motif[i], 2), 96);
+    i := 0;
+    answer := @bars % 2 = 1;
+    while(t < 1800) {
+      step := i % 4;
+      deg := @motif[step];
+      if(answer & step = 3) {
+        deg := @chord;
       };
-      t += @motif_len[i] * 120 + 240;
+      len := @motif_len[step] * 120;
+      vel := 92;
+      if(step = 0) {
+        vel := 108;
+      };
+      song->Add(t, len - 20, 3, Pitch(deg, 2), vel);
+      t += len;
+      if(step = 3) {
+        t += 120;
+      };
+      i += 1;
     };
   }
 }
@@ -1470,6 +1662,47 @@ class CkSfx {
     return out;
   }
 
+  # a muted-trombone "voice": each syllable is a buzzy tone whose muffle opens and shuts,
+  # so it says "wah" without saying anything
+  function : Wah(rate : Int, syllables : Int, seed : Int) ~ Float[] {
+    rand := CkRand->New(seed);
+    out := Float->New[0];
+    at := 0;
+    each(s : syllables) {
+      secs := 0.11 + rand->NextFloat() * 0.12;
+      hz := 150.0 + rand->NextFloat() * 90.0;
+      if(s = syllables - 1) {
+        # the last word drawls and falls
+        secs := 0.36;
+        hz := hz * 0.82;
+      };
+      n := (secs * rate->As(Float))->As(Int);
+      one := Float->New[n];
+      phase := 0.0;
+      low := 0.0;
+      lower := 0.0;
+      each(i : n) {
+        u := i->As(Float) / n->As(Float);
+        bend := 1.0 + 0.07 * (u * Float->Pi())->Sin() + 0.012 * (u * secs * 38.0)->Sin();
+        phase += hz * bend / rate->As(Float);
+        open := 0.04 + 0.3 * (u * Float->Pi())->Sin();
+        low := low + (CkWave->Value(3, phase) - low) * open;
+        lower := lower + (low - lower) * open;
+        env := 1.0;
+        if(u < 0.12) {
+          env := u / 0.12;
+        }
+        else if(u > 0.7) {
+          env := (1.0 - u) / 0.3;
+        };
+        one[i] := lower * env * 1.1;
+      };
+      out := Mix(out, one, at);
+      at += n + rate / 40;
+    };
+    return out;
+  }
+
   # the effects by number: 0 move, 1 select, 2 capture, 3 error, 4 crown, 5 win,
   # 6 lose, 7 lightning, 8 earthquake, 9 wind, 10 gift
   function : Make(kind : Int, rate : Int) ~ Float[] {
@@ -1503,10 +1736,41 @@ class CkSfx {
     if(kind = 9) {
       return Noise(rate, 0.7, 13, 0.6, 0.7);
     };
+    if(kind >= 17) {
+      # the announcer: 17 .. 24 are wah-wah sentences of two to nine syllables
+      return Wah(rate, kind - 15, kind * 31);
+    };
+    if(kind = 11) {
+      # punch: a low thump under a short slap
+      return Mix(Slide(rate, 0.14, 190.0, 45.0, 0, 1.0), Noise(rate, 0.06, 21, 0.9, 0.55), 0);
+    };
+    if(kind = 12) {
+      # sword: a whoosh, then ringing steel
+      ring := Mix(Slide(rate, 0.35, 2350.0, 2300.0, 1, 0.35), Slide(rate, 0.3, 3520.0, 3480.0, 0, 0.3), 0);
+      return Mix(Noise(rate, 0.12, 22, 0.6, 0.35), ring, 1800);
+    };
+    if(kind = 13) {
+      # gunshot: a hard crack with a booming tail
+      crack := Mix(Noise(rate, 0.09, 23, 1.0, 0.05), Slide(rate, 0.2, 150.0, 40.0, 2, 0.8), 0);
+      return Mix(crack, Noise(rate, 0.5, 24, 0.5, 0.9), 600);
+    };
+    if(kind = 14) {
+      # gong
+      low := Mix(Slide(rate, 1.6, 98.0, 96.0, 0, 0.8), Slide(rate, 1.3, 147.0, 145.0, 1, 0.4), 0);
+      return Mix(Mix(low, Slide(rate, 0.9, 233.0, 230.0, 0, 0.35), 0), Noise(rate, 0.3, 25, 0.4, 0.8), 0);
+    };
+    if(kind = 15) {
+      # the call to fight: two brassy stabs
+      return Mix(Notes(rate, [50, 57], 0.14, 0.2, 3, 0.5), Notes(rate, [62, 69], 0.14, 0.5, 2, 0.45), 0);
+    };
+    if(kind = 16) {
+      # crowd roar
+      return Mix(Noise(rate, 1.6, 26, 0.7, 0.8), Noise(rate, 1.2, 27, 0.5, 0.93), 3000);
+    };
     return Mix(Slide(rate, 0.12, 1200.0, 1500.0, 0, 0.4), Slide(rate, 0.25, 1600.0, 2000.0, 0, 0.4), 4000);
   }
 
   function : Count() ~ Int {
-    return 11;
+    return 25;
   }
 }

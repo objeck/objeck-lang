@@ -1,0 +1,348 @@
+#~
+# Background life, the way a fighting game dresses its stages: a crowd that bounces and
+# goes wild when the helicopter passes, traffic, birds that scatter, a blimp, balloons and
+# each city's weather. All of it is behind the flight line and none of it can be touched.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use Collection;
+
+class Life {
+  @kit : Kit;
+  @made : Vector<Prop>;
+  @city : Int;
+  @time : Float;
+
+  # the crowd: a body, a head and two arms each
+  @fan_body : Prop[];
+  @fan_head : Prop[];
+  @fan_left : Prop[];
+  @fan_right : Prop[];
+  @fan_x : Float[];
+  @fan_z : Float[];
+  @fan_beat : Float[];
+
+  @car_body : Prop[];
+  @car_top : Prop[];
+  @car_x : Float[];
+  @car_speed : Float[];
+
+  @bird_body : Prop[];
+  @bird_wing : Prop[];
+  @bird_x : Float[];
+  @bird_y : Float[];
+  @bird_scare : Float[];
+
+  @blimp : Prop[];
+  @blimp_x : Float;
+
+  @balloon : Prop[];
+  @balloon_x : Float[];
+  @balloon_y : Float[];
+
+  # snow, rain or confetti, falling in a box that follows the camera
+  @flake : Prop[];
+  @flake_x : Float[];
+  @flake_y : Float[];
+  @flake_fall : Float;
+
+  New(kit : Kit) {
+    @kit := kit;
+    @made := Vector->New()<Prop>;
+  }
+
+  method : M(mesh : Mesh, mat : Material, sx : Float, sy : Float, sz : Float) ~ Prop {
+    p := @kit->Put(mesh, mat, 0.0, -50.0, 0.0, sx, sy, sz);
+    @made->AddBack(p);
+    return p;
+  }
+
+  method : public : Build(level : Int) ~ Nil {
+    each(i : @made->Size()) {
+      @kit->Scene()->RemoveProp(@made->Get(i));
+    };
+    @made->Empty();
+    @city := City->Id(level);
+    # the background players are muted so the hostages and the enemy stand out
+    look := City->Look(@city);
+    @kit->Fade(0.5, 0.3, look[6], look[7], look[8]);
+    Crowd();
+    Traffic();
+    Sky();
+    @kit->Sharp();
+    Weather();
+  }
+
+  method : Crowd() ~ Nil {
+    n := 42;
+    @fan_body := Prop->New[n];
+    @fan_head := Prop->New[n];
+    @fan_left := Prop->New[n];
+    @fan_right := Prop->New[n];
+    @fan_x := Float->New[n];
+    @fan_z := Float->New[n];
+    @fan_beat := Float->New[n];
+    shirts := [@kit->Paint(230, 60, 60), @kit->Paint(60, 120, 230), @kit->Paint(250, 190, 40),
+      @kit->Paint(60, 170, 90), @kit->Paint(180, 90, 200), @kit->Paint(240, 240, 240)];
+    skin := [@kit->Paint(232, 188, 150), @kit->Paint(170, 120, 86), @kit->Paint(120, 82, 60)];
+    cube := @kit->Cube();
+    each(i : n) {
+      # seven knots of six: one near the base, then past each barracks
+      knot := i / 6;
+      centre := 46.0;
+      if(knot > 0) {
+        centre := 58.0 + ((knot - 1) % 4)->As(Float) * World->Gap() + 14.0;
+        if(knot > 4) {
+          centre := 58.0 + (knot - 5)->As(Float) * World->Gap() - 15.0;
+        };
+      };
+      @fan_x[i] := centre + (i % 6)->As(Float) * 1.05 - 2.6;
+      @fan_z[i] := -4.4 - (i % 2)->As(Float) * 1.1;
+      @fan_beat[i] := Float->Random() * 6.28;
+      shirt := shirts[i % 6];
+      @fan_body[i] := M(cube, shirt, 0.3, 0.55, 0.2);
+      @fan_head[i] := M(@kit->Ball(), skin[i % 3], 0.26, 0.28, 0.24);
+      @fan_left[i] := M(cube, shirt, 0.08, 0.42, 0.08);
+      @fan_right[i] := M(cube, shirt, 0.08, 0.42, 0.08);
+    };
+  }
+
+  method : Traffic() ~ Nil {
+    n := 10;
+    @car_body := Prop->New[n];
+    @car_top := Prop->New[n];
+    @car_x := Float->New[n];
+    @car_speed := Float->New[n];
+    paints := [@kit->Gloss(220, 50, 40), @kit->Gloss(40, 90, 200), @kit->Gloss(250, 200, 30), @kit->Gloss(230, 232, 238), @kit->Gloss(40, 160, 110)];
+    glass := @kit->Gloss(120, 170, 220);
+    each(i : n) {
+      @car_x[i] := i->As(Float) * (World->Right() + 170.0) / n->As(Float) - 104.0;
+      @car_speed[i] := 6.0 + Float->Random() * 7.0;
+      if(i % 2 = 1) {
+        @car_speed[i] := 0.0 - @car_speed[i];
+      };
+      @car_body[i] := M(@kit->Cube(), paints[i % 5], 1.3, 0.35, 0.7);
+      @car_top[i] := M(@kit->Cube(), glass, 0.65, 0.3, 0.65);
+    };
+  }
+
+  method : Sky() ~ Nil {
+    n := 16;
+    @bird_body := Prop->New[n];
+    @bird_wing := Prop->New[n];
+    @bird_x := Float->New[n];
+    @bird_y := Float->New[n];
+    @bird_scare := Float->New[n];
+    feathers := @kit->Paint(46, 46, 56);
+    if(@city = 4 | @city = 6) {
+      feathers := @kit->Paint(238, 238, 232);
+    };
+    each(i : n) {
+      # in flocks of four
+      @bird_x[i] := 25.0 + (i / 4)->As(Float) * (World->Right() / 4.0) + (i % 4)->As(Float) * 1.7;
+      @bird_y[i] := 11.0 + (i / 4 % 3)->As(Float) * 1.8 + (i % 2)->As(Float) * 0.8;
+      @bird_body[i] := M(@kit->Ball(), feathers, 0.34, 0.14, 0.14);
+      @bird_wing[i] := M(@kit->Cube(), feathers, 0.12, 0.03, 0.7);
+    };
+
+    @blimp := Prop->New[4];
+    hull := @kit->Gloss(210, 60, 60);
+    if(@city % 2 = 1) {
+      hull := @kit->Gloss(70, 130, 220);
+    };
+    @blimp[0] := M(@kit->Ball(), hull, 7.0, 2.4, 2.4);
+    @blimp[1] := M(@kit->Cube(), @kit->Paint(245, 245, 240), 4.2, 0.55, 2.45);
+    @blimp[2] := M(@kit->Cube(), hull, 1.0, 1.8, 0.12);
+    @blimp[3] := M(@kit->Cube(), @kit->Paint(60, 60, 70), 1.5, 0.4, 0.6);
+    @blimp_x := 40.0;
+
+    @balloon := Prop->New[12];
+    @balloon_x := Float->New[12];
+    @balloon_y := Float->New[12];
+    colours := [@kit->Gloss(240, 70, 90), @kit->Gloss(250, 200, 50), @kit->Gloss(80, 200, 120), @kit->Gloss(90, 150, 250)];
+    each(i : 12) {
+      @balloon_x[i] := 40.0 + (i / 3)->As(Float) * (World->Right() / 4.0) + (i % 3)->As(Float) * 0.9;
+      @balloon_y[i] := Float->Random() * 18.0;
+      @balloon[i] := M(@kit->Ball(), colours[i % 4], 0.4, 0.5, 0.4);
+    };
+  }
+
+  # snow in Canada, rain in Seattle, confetti in Vegas and Mexico City, leaves in New York
+  method : Weather() ~ Nil {
+    n := 0;
+    @flake_fall := 3.0;
+    if(@city = 7 | @city = 8) {
+      n := 90;
+    }
+    else if(@city = 6) {
+      n := 110;
+      @flake_fall := 22.0;
+    }
+    else if(@city = 5 | @city = 9) {
+      n := 70;
+      @flake_fall := 4.0;
+    }
+    else if(@city = 1) {
+      n := 30;
+      @flake_fall := 2.0;
+    };
+    @flake := Prop->New[n];
+    @flake_x := Float->New[n];
+    @flake_y := Float->New[n];
+    bright := [@kit->Glow(255, 80, 120), @kit->Glow(255, 210, 60), @kit->Glow(80, 220, 160), @kit->Glow(90, 170, 255)];
+    each(i : n) {
+      @flake_x[i] := Float->Random() * 70.0 - 35.0;
+      @flake_y[i] := Float->Random() * 26.0;
+      z := -4.0 - (i % 7)->As(Float) * 1.5;
+      if(@city = 6) {
+        @flake[i] := M(@kit->Cube(), @kit->Glow(170, 196, 230), 0.025, 0.45, 0.025);
+      }
+      else if(@city = 5 | @city = 9) {
+        @flake[i] := M(@kit->Cube(), bright[i % 4], 0.14, 0.09, 0.02);
+      }
+      else if(@city = 1) {
+        @flake[i] := M(@kit->Cube(), @kit->Paint(200, 110, 40), 0.2, 0.12, 0.02);
+      }
+      else {
+        @flake[i] := M(@kit->Ball(), @kit->Glow(250, 252, 255), 0.09, 0.09, 0.09);
+      };
+      @flake[i]->GetTransform()->SetPosition(0.0, @flake_y[i], z);
+    };
+  }
+
+  method : Place(p : Prop, x : Float, y : Float, z : Float, roll : Float) ~ Nil {
+    t := p->GetTransform();
+    t->SetPosition(x, y, z);
+    t->SetRotation(0.0, 0.0, roll);
+  }
+
+  # someone in the crowd near the middle of the screen, or -1 if there is no one there
+  method : public : Heckler(cam_x : Float) ~ Int {
+    n := @fan_x->Size();
+    start := (Float->Random() * (n->As(Float) - 0.001))->As(Int);
+    each(k : n) {
+      i := (start + k) % n;
+      if(Mth->Abs(@fan_x[i] - cam_x) < 13.0) {
+        return i;
+      };
+    };
+    return -1;
+  }
+
+  method : public : FanX(i : Int) ~ Float {
+    return @fan_x[i];
+  }
+
+  method : public : FanZ(i : Int) ~ Float {
+    return @fan_z[i];
+  }
+
+  method : public : Update(dt : Float, heli_x : Float, cam_x : Float) ~ Nil {
+    @time += dt;
+    # the crowd: an idle bounce, and arms in the air when the helicopter is close
+    each(i : @fan_body->Size()) {
+      x := @fan_x[i];
+      if(Mth->Abs(x - cam_x) < 45.0) {
+        z := @fan_z[i];
+        wild := Mth->Abs(x - heli_x) < 14.0;
+        pace := 3.5;
+        high := 0.12;
+        if(wild) {
+          pace := 9.0;
+          high := 0.7;
+        };
+        swing := (@time * pace + @fan_beat[i])->Sin();
+        hop := Mth->Abs(swing) * high;
+        Place(@fan_body[i], x, 0.75 + hop, z, 0.0);
+        Place(@fan_head[i], x, 1.58 + hop, z, 0.0);
+        if(wild) {
+          Place(@fan_left[i], x - 0.45, 1.6 + hop, z, 0.5 + swing * 0.5);
+          Place(@fan_right[i], x + 0.45, 1.6 + hop, z, -0.5 + swing * 0.5);
+        }
+        else {
+          Place(@fan_left[i], x - 0.4, 0.8 + hop, z, -0.15);
+          Place(@fan_right[i], x + 0.4, 0.8 + hop, z, 0.15 + Mth->Abs(swing) * 0.2);
+        };
+      };
+    };
+    wrap := World->Right() + 70.0;
+    start := World->Left() - 70.0;
+    each(i : @car_body->Size()) {
+      @car_x[i] += @car_speed[i] * dt;
+      if(@car_x[i] > wrap) {
+        @car_x[i] := start;
+      };
+      if(@car_x[i] < start) {
+        @car_x[i] := wrap;
+      };
+      z := 5.6;
+      if(@car_speed[i] < 0.0) {
+        z := 7.6;
+      };
+      bump := Mth->Abs((@time * 11.0 + i->As(Float))->Sin()) * 0.05;
+      Place(@car_body[i], @car_x[i], 0.6 + bump, z, 0.0);
+      Place(@car_top[i], @car_x[i] - 0.2, 1.2 + bump, z, 0.0);
+    };
+    each(i : @bird_body->Size()) {
+      if(Mth->Abs(@bird_x[i] - heli_x) < 9.0) {
+        @bird_scare[i] := 3.0;
+      };
+      speed := 1.6;
+      climb := 0.0;
+      if(@bird_scare[i] > 0.0) {
+        @bird_scare[i] -= dt;
+        speed := 9.0;
+        climb := @bird_scare[i] * 2.2;
+      };
+      @bird_x[i] += speed * dt;
+      if(@bird_x[i] > wrap) {
+        @bird_x[i] := start;
+      };
+      y := @bird_y[i] + climb + (@time * 1.7 + i->As(Float))->Sin() * 0.4;
+      flap := (@time * (7.0 + speed) + i->As(Float))->Sin();
+      Place(@bird_body[i], @bird_x[i], y, -4.2, 0.0);
+      t := @bird_wing[i]->GetTransform();
+      t->SetPosition(@bird_x[i], y + flap * 0.18, -4.2);
+      t->SetRotation(0.0, flap * 0.7, 0.0);
+    };
+    @blimp_x += 2.2 * dt;
+    if(@blimp_x > wrap) {
+      @blimp_x := start;
+    };
+    by := 22.0 + (@time * 0.6)->Sin() * 0.6;
+    Place(@blimp[0], @blimp_x, by, -40.0, 0.0);
+    Place(@blimp[1], @blimp_x, by, -40.0, 0.0);
+    Place(@blimp[2], @blimp_x - 6.6, by, -40.0, 0.0);
+    Place(@blimp[3], @blimp_x, by - 2.6, -40.0, 0.0);
+    each(i : 12) {
+      @balloon_y[i] += (1.1 + (i % 3)->As(Float) * 0.25) * dt;
+      if(@balloon_y[i] > 22.0) {
+        @balloon_y[i] := 1.0;
+      };
+      Place(@balloon[i], @balloon_x[i] + (@time + i->As(Float))->Sin() * 0.6, @balloon_y[i], -4.2, 0.0);
+    };
+    each(i : @flake->Size()) {
+      @flake_y[i] -= @flake_fall * dt;
+      if(@flake_y[i] < 0.2) {
+        @flake_y[i] += 26.0;
+      };
+      drift := 0.0;
+      if(@city <> 6) {
+        drift := (@time * 1.3 + i->As(Float))->Sin() * 1.1;
+      };
+      z := -4.0 - (i % 7)->As(Float) * 1.5;
+      roll := 0.0;
+      if(@city = 5 | @city = 9 | @city = 1) {
+        roll := @time * 3.0 + i->As(Float);
+      };
+      while(@flake_x[i] < cam_x - 35.0) {
+        @flake_x[i] += 70.0;
+      };
+      while(@flake_x[i] > cam_x + 35.0) {
+        @flake_x[i] -= 70.0;
+      };
+      Place(@flake[i], @flake_x[i] + drift, @flake_y[i], z, roll);
+    };
+  }
+}

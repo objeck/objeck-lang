@@ -302,7 +302,7 @@ a model asked for add(40, 2): 42
   bridge := McpToolBridge->New(client);
   funcs := bridge->GetFunctions();
   content := Content->New("user")->AddPart(TextPart->New("What is (2 + 3) * 4? Use the calculator."));
-  candidates := Model->GenerateContent("models/gemini-2.0-flash", content, funcs, EndPoint->GetApiKey());
+  candidates := Model->GenerateContent("models/gemini-3.8-flash", content, funcs, EndPoint->GetApiKey());
   ```
 
 * **OpenAI.** `ToOpenAiJson()` is the `tools` array of function definitions, `ToFunctionType(tool)` builds the `FunctionType` the OpenAI classes take, and `Run` answers a call the model asked for. For Chat Completions, `Completion->CompleteWithTools(model, messages, bridge->ToOpenAiJson(), max_tokens, token)` sends the tools array and `Choice->GetToolCalls()` returns the calls to pass to `Run` (the loop is in [AI.md](../AI.md#openai)). The functions in `GetFunctions()` are the `Func2Ref<JsonElement, JsonElement>` the OpenAI conversation's `AddFunction` wraps (pass `pair->GetSecond()->Get()`).

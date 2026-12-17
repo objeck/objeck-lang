@@ -1,0 +1,82 @@
+#~
+'Parent(...)' called from an ordinary method, not only from a constructor. When the parent class came
+from a library the compiler emitted the call without the receiver, so the program was refused with
+"the operand stack runs out"; a parent defined in the program already worked. The call runs the
+parent constructor on the current instance again. Thread's constructor sets the thread's name, so
+a second 'Parent(name)' is visible through GetName().
+~#
+use System.Concurrency;
+
+class Worker from Thread {
+	New() {
+		Parent("before");
+	}
+
+	method : public : Rename(name : String) ~ Nil {
+		Parent(name);
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+	}
+}
+
+class Root {
+	@v : Int;
+	@calls : Int;
+
+	New(v : Int) {
+		@v := v;
+		@calls += 1;
+	}
+
+	method : public : GetValue() ~ Int { return @v; }
+	method : public : GetCalls() ~ Int { return @calls; }
+}
+
+class Kid from Root {
+	New() {
+		Parent(1);
+	}
+
+	method : public : Reset(v : Int) ~ Nil {
+		Parent(v);
+	}
+}
+
+class ParentCallReceiverTest {
+	@failures : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		"-- library parent"->PrintLine();
+		worker := Worker->New();
+		Check("the constructor named the thread", worker->GetName()->Equals("before"));
+		worker->Rename("after");
+		Check("Parent(...) from a method ran the library constructor on the instance", worker->GetName()->Equals("after"));
+		worker->Rename("again");
+		Check("and can run again", worker->GetName()->Equals("again"));
+
+		"-- program parent"->PrintLine();
+		kid := Kid->New();
+		Check("the constructor set the value", kid->GetValue() = 1 & kid->GetCalls() = 1);
+		kid->Reset(7);
+		Check("Parent(...) from a method ran the program constructor on the instance", kid->GetValue() = 7 & kid->GetCalls() = 2);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}

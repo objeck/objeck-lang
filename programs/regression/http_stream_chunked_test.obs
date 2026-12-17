@@ -1,0 +1,566 @@
+# EXTRA_LIBS: net
+#~
+How the stream readers frame a response body: Web.HTTP.HttpStream, and
+HttpsClient->StreamPost (the server-sent-event reader, Web.HTTP.SSEStream) over https,
+against a mock on loopback that answers each path with a response of its own. Both run
+over https: a filter on the loopback interface (AdGuard on a Windows dev box) rewrites the
+framing of plain http it sees, which defeats a test of framing, and the decoding is the
+same code on both transports.
+
+Transfer-Encoding is a comma-separated list of codings, in any case, with "chunked" last.
+"Chunked" in a mixed case must be decoded (it reached an NDJSON parser as a chunk size
+before), a list such as "identity, chunked" or two header lines are one list, and a coding
+that cannot be undone ("gzip, chunked", "chunked, gzip") is refused with a clear error
+rather than read as text. Chunked wins over a Content-Length.
+
+With the server holding the connection open after the response as a
+keep-alive server does: an event stream ends at the zero chunk or at its declared
+Content-Length, without waiting for the connection to close; a Content-Encoding other than
+identity is refused. A close-delimited event stream that goes quiet is a timeout, not the
+end of the stream.
+
+HttpStream holds a line of the body and a chunk-size line to a limit, and fails the read
+rather than gathering a line without end; a chunk-size line longer than a socket's ReadLine()
+holds used to be read in pieces, the rest of it taken for the body.
+
+The https server presents a self-signed certificate for DNS:localhost, pinned with the
+`pem` argument of StreamPost (openssl on PATH), the fixture anthropic_http_test uses.
+~#
+use Web.HTTP, System.IO.Filesystem, System.IO.Net;
+
+# What the mock answers, by path
+class Replies {
+	# the NDJSON the HttpStream cases carry, cut in the middle of the second line
+	function : Pieces() ~ String[] {
+		return ["{\"n\":1}\n{\"n", "\":2}\n"];
+	}
+
+	function : Hex(size : Int) ~ String {
+		hex := "0123456789abcdef";
+		high := hex->Get(size / 16);
+		low := hex->Get(size % 16);
+		return "{$high}{$low}";
+	}
+
+	# pieces as chunks, then the last one
+	function : Chunked(pieces : String[]) ~ String {
+		framed := "";
+		each(i : pieces) {
+			framed->Append(Hex(pieces[i]->ToByteArray()->Size()));
+			framed->Append("\r\n");
+			framed->Append(pieces[i]);
+			framed->Append("\r\n");
+		};
+		framed->Append("0\r\n\r\n");
+		return framed;
+	}
+
+	function : Head(extra : String) ~ String {
+		return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{$extra}\r\n\r\n";
+	}
+
+	function : Pad(count : Int) ~ String {
+		text := "x";
+		while(text->Size() < count) {
+			text := text + text;
+		};
+		return text->SubString(0, count);
+	}
+
+	function : Sized(body : String) ~ String {
+		size := body->Size();
+		return Head("Content-Length: {$size}") + body;
+	}
+
+	# the cases about the size limits and a server that goes quiet, Nil when `path` is none
+	function : Limited(path : String) ~ String {
+		first := "{\"n\":1}\n";
+
+		if(path->Equals("/huge_line")) {
+			return Sized(Pad(16777217) + "\n");
+		}
+		else if(path->Equals("/exact")) {
+			# 64 bytes, the CR and the LF of its ending in different chunks
+			pieces := String->New[2];
+			pieces[0] := Pad(64) + "\r";
+			pieces[1] := "\n{\"n\":3}\n";
+			return Head("Transfer-Encoding: chunked") + Chunked(pieces);
+		}
+		else if(path->Equals("/over")) {
+			return Sized(first + Pad(65) + "\n{\"n\":3}\n");
+		}
+		else if(path->Equals("/endless")) {
+			# no newline, no last chunk, and the connection stays open
+			return Head("Transfer-Encoding: chunked") + "c8\r\n" + Pad(200) + "\r\n";
+		}
+		else if(path->Equals("/extension")) {
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(4000)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/long_extension")) {
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(5000)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/huge_extension")) {
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(20000)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/exact_extension")) {
+			# a chunk-size line of exactly 4096 bytes
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(4094)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/one_over_extension")) {
+			return Head("Transfer-Encoding: chunked") + "8;{$Pad(4095)}\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/bare_last_chunk")) {
+			# the connection closes inside the last chunk's size line
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0";
+		}
+		else if(path->Equals("/no_final_line")) {
+			# and here before the blank line that ends the trailer section
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0\r\n";
+		}
+		else if(path->Equals("/trailers")) {
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0\r\nX-Sum: 1\r\n\r\n";
+		}
+		else if(path->Equals("/bad_chunk_end")) {
+			# the chunk is longer than its size says
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}XX\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/many_headers")) {
+			# header lines and no blank line to end them
+			head := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n";
+			each(i : 1100) {
+				head->Append("X-{$i}: 1\r\n");
+			};
+			return head;
+		}
+		else if(path->Equals("/idle_chunk")) {
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/sse_idle") | path->Equals("/sse_close")) {
+			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: one\n\n";
+		};
+
+		return Nil;
+	}
+
+	function : For(path : String) ~ String {
+		limited := Limited(path);
+		if(limited <> Nil) {
+			return limited;
+		};
+
+		ndjson := Chunked(Pieces());
+		events := Chunked(["data: one\n\nda", "ta: two\n\n"]);
+
+		if(path->Equals("/lower")) {
+			return Head("Transfer-Encoding: chunked") + ndjson;
+		}
+		else if(path->Equals("/mixed")) {
+			return Head("Transfer-Encoding: Chunked") + ndjson;
+		}
+		else if(path->Equals("/upper")) {
+			return Head("Transfer-Encoding: CHUNKED") + ndjson;
+		}
+		else if(path->Equals("/list")) {
+			return Head("Transfer-Encoding: identity,  Chunked ") + ndjson;
+		}
+		else if(path->Equals("/twolines")) {
+			return Head("Transfer-Encoding: identity\r\nTransfer-Encoding: chunked") + ndjson;
+		}
+		else if(path->Equals("/twolines_bad")) {
+			return Head("Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip") + ndjson;
+		}
+		else if(path->Equals("/gzip_chunked")) {
+			return Head("Transfer-Encoding: gzip, chunked") + ndjson;
+		}
+		else if(path->Equals("/chunked_gzip")) {
+			return Head("Transfer-Encoding: chunked, gzip") + ndjson;
+		}
+		else if(path->Equals("/twice")) {
+			return Head("Transfer-Encoding: chunked, chunked") + ndjson;
+		}
+		else if(path->Equals("/length")) {
+			return Head("Content-Length: 16") + "{\"n\":1}\n{\"n\":2}\n";
+		}
+		else if(path->Equals("/both")) {
+			return Head("Transfer-Encoding: Chunked\r\nContent-Length: 3") + ndjson;
+		}
+		else if(path->Equals("/plain_chunked")) {
+			return Head("Content-Type: text/plain\r\nTransfer-Encoding: Chunked") + Chunked(["hello wo", "rld"]);
+		}
+		else if(path->Equals("/sse_chunked")) {
+			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: Chunked") + events;
+		}
+		else if(path->Equals("/sse_twolines")) {
+			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: identity\r\nTransfer-Encoding: chunked") + events;
+		}
+		else if(path->Equals("/sse_trailer")) {
+			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: chunked") +
+				"0b\r\ndata: one\n\n\r\n0\r\nX-Trailer: 1\r\n\r\n";
+		}
+		else if(path->Equals("/sse_cut")) {
+			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: chunked") +
+				"09\r\ndata: one\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/sse_length")) {
+			return Head("Content-Type: text/event-stream\r\nContent-Length: 11") + "data: one\n\n";
+		}
+		else if(path->Equals("/sse_gzip")) {
+			return Head("Content-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: 11") + "data: one\n\n";
+		}
+		else if(path->Equals("/sse_gzip_chunked")) {
+			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: gzip, chunked") + events;
+		};
+
+		return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+	}
+
+	# Reads a request and writes the reply. The connection stays open afterwards, as a
+	# keep-alive server's does, until the client closes it: closing first can discard
+	# what was written.
+	function : Serve(input : System.IO.InputStream, output : System.IO.OutputStream) ~ Nil {
+		line := input->ReadLine();
+		if(line = Nil | line->Size() = 0) {
+			return;
+		};
+		parts := line->Split(" ");
+		if(parts->Size() < 2) {
+			return;
+		};
+
+		length := 0;
+		header := input->ReadLine();
+		while(header <> Nil & header->Size() > 0) {
+			colon := header->Find(':');
+			if(colon > 0 & header->SubString(colon)->ToLower()->Equals("content-length")) {
+				length := header->SubString(colon + 1, header->Size() - colon - 1)->Trim()->ToInt();
+			};
+			header := input->ReadLine();
+		};
+
+		body := Byte->New[length + 1];
+		total := 0;
+		read := 1;
+		while(total < length & read > 0) {
+			read := input->ReadBuffer(total, length - total, body);
+			total += read;
+		};
+
+		reply := For(parts[1])->ToByteArray();
+		output->WriteBuffer(0, reply->Size(), reply);
+
+		# the one body that ends at the close
+		if(parts[1]->Equals("/sse_close")) {
+			return;
+		};
+
+		one := Byte->New[1];
+		while(input->ReadBuffer(0, 1, one) = 1) {
+		};
+	}
+}
+
+class TlsServer from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("chunked-tls");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil & client->IsOpen()) {
+				client->SetRecvTimeout(5000);
+				Replies->Serve(client, client);
+				client->CloseGracefully();
+			};
+		};
+	}
+}
+
+class HttpStreamChunkedTest {
+	@failed : static : Bool;
+	@secure_port : static : Int;
+	@error : static : String;
+	@elapsed : static : Float;
+	@truncated : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		cert := "http-stream-chunked-{$Runtime->GetProcessId()}-cert.pem";
+		key := "http-stream-chunked-{$Runtime->GetProcessId()}-key.pem";
+		File->Delete(cert);
+		File->Delete(key);
+
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		if(<>StartServers(cert, key)) {
+			"  [FAIL] the test servers never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		HttpStreamCases(cert);
+		LimitCases(cert);
+		SecureCases(cert);
+
+		File->Delete(cert);
+		File->Delete(key);
+
+		if(@failed) {
+			"FAIL: http_stream_chunked_test"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: http_stream_chunked_test"->PrintLine();
+		# the servers accept forever
+		Runtime->Exit(0);
+	}
+
+	function : HttpStreamCases(cert : String) ~ Nil {
+		both := "{\"n\":1}|{\"n\":2}";
+
+		Check("lower case chunked", Lines(cert, "/lower")->Equals(both));
+		Check("lower case chunked: no error", @error = Nil);
+		Check("Chunked", Lines(cert, "/mixed")->Equals(both));
+		Check("Chunked: no error", @error = Nil);
+		Check("CHUNKED", Lines(cert, "/upper")->Equals(both));
+		Check("identity, Chunked", Lines(cert, "/list")->Equals(both));
+		Check("two Transfer-Encoding lines are one list", Lines(cert, "/twolines")->Equals(both));
+		Check("Content-Length body", Lines(cert, "/length")->Equals(both));
+		Check("Content-Length body: no error", @error = Nil);
+		Check("chunked beats Content-Length", Lines(cert, "/both")->Equals(both));
+
+		# a coding that cannot be undone is refused, not read as text
+		Check("gzip, chunked", Lines(cert, "/gzip_chunked")->Equals("send failed") & @error <> Nil & @error->Has("Transfer-Encoding"));
+		Check("chunked, gzip", Lines(cert, "/chunked_gzip")->Equals("send failed") & @error <> Nil & @error->Has("Transfer-Encoding"));
+		Check("chunked, then a second line of gzip", Lines(cert, "/twolines_bad")->Equals("send failed") & @error <> Nil);
+		Check("chunked, chunked", Lines(cert, "/twice")->Equals("send failed") & @error <> Nil);
+	}
+
+	function : LimitCases(cert : String) ~ Nil {
+		first := "{\"n\":1}";
+
+		# the default limit, 16 MiB
+		Check("a line over the default limit", Lines(cert, "/huge_line")->Size() = 0);
+		Check("a line over the default limit: reported", Reported("longer than the limit"));
+
+		# one set with SetLimits
+		Check("a line at the limit passes", LimitedLines(cert, "/exact", 64)->Equals(Replies->Pad(64) + "|{\"n\":3}"));
+		Check("a line at the limit: no error", @error = Nil & <>@truncated);
+		Check("one byte over ends the body after the lines before it", LimitedLines(cert, "/over", 64)->Equals(first));
+		Check("one byte over: reported", Reported("longer than the limit"));
+		Check("a line with no end", LimitedLines(cert, "/endless", 64)->Equals(""));
+		Check("a line with no end: reported", Reported("longer than the limit"));
+		Check("a line with no end: not waited for", @elapsed < 2.0);
+
+		# the chunk-size line
+		Check("a chunk extension under the limit", Lines(cert, "/extension")->Equals(first) & @error = Nil);
+		Check("a chunk-size line over the limit", Lines(cert, "/long_extension")->Equals(""));
+		Check("a chunk-size line over the limit: reported", Reported("chunk-size line"));
+		Check("a chunk-size line longer than a socket's line", Lines(cert, "/huge_extension")->Equals(""));
+		Check("a chunk-size line longer than a socket's line: reported", Reported("chunk-size line"));
+
+		Check("a chunk-size line at the limit", Lines(cert, "/exact_extension")->Equals(first) & @error = Nil);
+		Check("a chunk-size line one byte over", Lines(cert, "/one_over_extension")->Equals("") & Reported("chunk-size line"));
+
+		# the body is whole only when its framing says so
+		Check("a last chunk cut off in its size line", Lines(cert, "/bare_last_chunk")->Equals(first) & @truncated);
+		Check("a trailer section with no end", Lines(cert, "/no_final_line")->Equals(first) & @truncated);
+		Check("trailer fields, then the end", Lines(cert, "/trailers")->Equals(first) & @error = Nil & <>@truncated);
+		Check("a chunk not closed by CR LF", Lines(cert, "/bad_chunk_end")->Equals(first) & @truncated);
+
+		# the response head, and a body read whole
+		Check("too many header lines", Lines(cert, "/many_headers")->Equals("send failed") & @error <> Nil & @error->Has("too large"));
+		Check("too many header lines on an event stream", Events("/many_headers", cert)->Equals("no stream"));
+		Check("a body within its limit", Body(cert, "/length", 1000) > 0 & @error = Nil);
+		Check("a body over its limit", Body(cert, "/length", 4) = 0 & Reported("larger than the limit"));
+
+		Check("quiet between chunks", Lines(cert, "/idle_chunk")->Equals(first));
+		Check("quiet between chunks: a timeout", Reported("timed out"));
+	}
+
+	# how many bytes ReadBody returns under a limit
+	function : Body(cert : String, path : String, limit : Int) ~ Int {
+		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(3000);
+		stream->SetBodyLimit(limit);
+		size := -1;
+		if(stream->Send(Nil, Nil)) {
+			size := stream->ReadBody()->Size();
+		};
+		@error := stream->GetError();
+		@truncated := stream->IsTruncated();
+		stream->Close();
+
+		return size;
+	}
+
+	# the body was cut short and the reason says `why`
+	function : Reported(why : String) ~ Bool {
+		return @truncated & @error <> Nil & @error->Has(why);
+	}
+
+	function : Lines(cert : String, path : String) ~ String {
+		return LimitedLines(cert, path, 0);
+	}
+
+	# The lines HttpStream reads from `path`, joined with '|'; "send failed" when Send was
+	# refused. The error is in @error, IsTruncated() in @truncated and the time taken in @elapsed.
+	function : LimitedLines(cert : String, path : String, limit : Int) ~ String {
+		url := Url->New("https://localhost:{$@secure_port}{$path}");
+		stream := HttpStream->New("GET", url);
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(3000);
+		if(limit > 0) {
+			stream->SetLimits(limit);
+		};
+		timer := System.Time.Timer->New(true);
+		lines := "";
+		if(<>stream->Send(Nil, Nil)) {
+			lines := "send failed";
+		}
+		else {
+			count := 0;
+			line := stream->ReadLine();
+			while(line <> Nil & count < 20) {
+				if(count > 0) {
+					lines->Append('|');
+				};
+				lines->Append(line);
+				count += 1;
+				line := stream->ReadLine();
+			};
+		};
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+		@truncated := stream->IsTruncated();
+		stream->Close();
+
+		return lines;
+	}
+
+	function : SecureCases(cert : String) ~ Nil {
+		ClientCases(cert);
+
+		events := Events("/sse_chunked", cert);
+		Check("https, Transfer-Encoding: Chunked, connection kept open", events->Equals("one|two"));
+		Check("https chunked: ends at the zero chunk, not at the timeout", @elapsed < 2.0);
+		Check("https chunked: no error", @error = Nil);
+
+		Check("https, two Transfer-Encoding lines", Events("/sse_twolines", cert)->Equals("one|two"));
+		Check("https two lines: no wait", @elapsed < 2.0);
+
+		Check("https, trailer after the last chunk", Events("/sse_trailer", cert)->Equals("one"));
+		Check("https trailer: no wait", @elapsed < 2.0);
+		Check("https trailer: no error", @error = Nil);
+
+		# the last event never reached its blank line: the body ended, nothing to wait for
+		Check("https, an event cut off by the last chunk", Events("/sse_cut", cert)->Equals(""));
+		Check("https cut off: no wait", @elapsed < 2.0);
+
+		Check("https, Content-Length, connection kept open", Events("/sse_length", cert)->Equals("one"));
+		Check("https Content-Length: no wait", @elapsed < 2.0);
+		Check("https Content-Length: no error", @error = Nil);
+
+		Check("https, ends at the close", Events("/sse_close", cert)->Equals("one"));
+		Check("https close: no error", @error = Nil);
+		Check("https, quiet with the connection open", Events("/sse_idle", cert)->Equals("one"));
+		Check("https quiet: a timeout", @error <> Nil & @error->Has("timed out"));
+
+		Check("https, Content-Encoding: gzip", Events("/sse_gzip", cert)->Equals("") & @error <> Nil & @error->Has("Content-Encoding"));
+		Check("https gzip: no wait", @elapsed < 2.0);
+		Check("https, Transfer-Encoding: gzip, chunked", Events("/sse_gzip_chunked", cert)->Equals("") & @error <> Nil & @error->Has("Transfer-Encoding"));
+	}
+
+	# The ordinary client compared Transfer-Encoding exactly with "chunked", so "Chunked" left the
+	# body undecoded (the chunk-size lines in it); it reads the same token list the streams do.
+	function : ClientCases(cert : String) ~ Nil {
+		client := HttpsClient->New();
+		client->SetReadTimeout(3000);
+		response := client->Get(Url->New("https://localhost:{$@secure_port}/plain_chunked"), "text/plain", cert);
+		Check("HttpsClient->Get decodes Transfer-Encoding: Chunked", response <> Nil & response->GetCode() = 200 &
+			response->GetContent() <> Nil & String->New(response->GetContent())->Equals("hello world"));
+	}
+
+	# The events StreamPost reads from `path`, joined with '|'. The time the read took is in
+	# @elapsed, the stream's error in @error.
+	function : Events(path : String, cert : String) ~ String {
+		client := HttpsClient->New();
+		client->SetReadTimeout(3000);
+		url := Url->New("https://localhost:{$@secure_port}{$path}");
+		stream := client->StreamPost(url, "{}"->ToByteArray(), "application/json", cert);
+		if(stream = Nil) {
+			@error := "no stream";
+			@elapsed := 0.0;
+			return "no stream";
+		};
+
+		timer := System.Time.Timer->New(true);
+		events := "";
+		count := 0;
+		while(count < 20 & stream->HasNext()) {
+			if(count > 0) {
+				events->Append('|');
+			};
+			events->Append(stream->Next()->GetData());
+			count += 1;
+		};
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+		stream->Close();
+
+		return events;
+	}
+
+	function : StartServers(cert : String, key : String) ~ Bool {
+		secure := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>secure->Listen()) {
+			return false;
+		};
+		@secure_port := secure->GetPort();
+		TlsServer->New(secure)->Execute(Nil);
+
+		return @secure_port > 0;
+	}
+
+	# A self-signed certificate for the test's server, valid from 2025 rather than from the
+	# second it is made (see anthropic_http_test).
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  FAIL: {$name}"->PrintLine();
+			@failed := true;
+		};
+	}
+}

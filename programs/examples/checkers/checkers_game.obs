@@ -112,7 +112,9 @@ class CkGame {
   }
 
   method : public : Reset() ~ Nil {
+    optional := @pos->Optional();
     @pos->CopyFrom(CkPos->Start());
+    @pos->SetOptional(optional);
     @count := 0;
     @list_ok := false;
     each(i : 4096) {
@@ -121,10 +123,18 @@ class CkGame {
     };
   }
 
+  # jumps may be declined (true) or are compulsory (false, the engine's default)
+  method : public : SetOptionalJumps(on : Bool) ~ Nil {
+    @pos->SetOptional(on);
+    @list_ok := false;
+  }
+
   # start from some other position (a puzzle, a test)
   method : public : SetPosition(p : CkPos) ~ Nil {
     Reset();
+    optional := @pos->Optional();
     @pos->CopyFrom(p);
+    @pos->SetOptional(optional);
   }
 
   method : public : Pos() ~ CkPos {

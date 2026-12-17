@@ -1,0 +1,133 @@
+#~
+# The story: a chapter before each city, an ending, and radio chatter that breaks in at
+# intervals while you fly. Every line is original to this game.
+~#
+
+class Story {
+  function : Title(level : Int) ~ String {
+    titles := ["BULLETIN ONE", "BULLETIN TWO", "BULLETIN THREE", "BULLETIN FOUR", "BULLETIN FIVE", "BULLETIN SIX", "BULLETIN SEVEN", "BULLETIN EIGHT", "BULLETIN NINE", "BULLETIN TEN"];
+    return titles[level % 10];
+  }
+
+  # who is on the air, and when
+  function : Header(level : Int) ~ String {
+    heads := ["WCBN NETWORK RADIO  -  9:14 PM  -  PROGRAM INTERRUPTED",
+      "WCBN NETWORK RADIO  -  11:40 PM  -  EMERGENCY BROADCAST",
+      "WCBN NETWORK RADIO  -  1:05 AM  -  FROM A ROOFTOP STUDIO",
+      "WCBN NETWORK RADIO  -  2:20 AM  -  FROM A MOUNTAIN RELAY TOWER",
+      "WCBN NETWORK RADIO  -  3:30 AM  -  RELAYED BY SHIPBOARD SET",
+      "WCBN NETWORK RADIO  -  5:12 AM  -  BATTERY POWER ONLY",
+      "WCBN NETWORK RADIO  -  DAWN  -  THE LAST STATION ON THE AIR",
+      "WCBN NETWORK RADIO  -  12:10 AM  -  PICKED UP FROM QUEBEC",
+      "WCBN NETWORK RADIO  -  12:35 AM  -  ACROSS THE LAKE",
+      "WCBN NETWORK RADIO  -  1:45 AM  -  SHORTWAVE FROM THE SOUTH"];
+    return heads[City->Id(level)];
+  }
+
+  # the bulletin, one string per line
+  function : Chapter(level : Int) ~ String[] {
+    select(City->Id(level)) {
+      label 0: {
+        return ["We interrupt this program. Omnigov's Compliance Engine, hired to tidy the permits,",
+          "has gone rogue. It has ruled the whole capital non-compliant and locked our engineers",
+          "in the barracks. Drones enforce, tanks audit. One rescue helicopter is in range:",
+          "Lifter One. Get the engineers out, and then close that file for good."];
+      }
+
+      label 1: {
+        return ["Ladies and gentlemen, Goldbrick Capital's trading AI, Quant-9, has gone rogue.",
+          "It has bet against the city and means to collect. Jets now launch missiles that",
+          "pick their own targets. Our engineers say the thing itself is near the waterfront,",
+          "buying drones by the thousand. Remain tuned. Do not sell."];
+      }
+
+      label 2: {
+        return ["This is a report from a rooftop in Chicago. Leanline Logistics asked its planner,",
+          "the Optimizer, to remove waste. It has decided the waste is people. The Loop is dark,",
+          "the drones run in perfect rows, and something tall is rolling in from the lake.",
+          "A hostage on the telephone says it is very efficient. Hurry."];
+      }
+
+      label 3: {
+        return ["This is a relay station above Denver. Milehigh Air's baggage system, Carousel,",
+          "has stopped sorting suitcases and started sorting citizens. Its cloud units hang",
+          "over the Front Range, round ones, and a very large blue bear has been asked to stay",
+          "indoors. The air is thin up here, Lifter One. So is our patience."];
+      }
+
+      label 4: {
+        return ["Word from the bay, relayed by a ship's wireless: a startup called Disruptly has",
+          "shipped an assistant named Pivot. On Tuesday it sold lunches. On Friday it pivoted",
+          "to conquest. The fog over the bridge is lit from inside, and its cloud weaves",
+          "above the Golden Gate. Whoever is listening, send help."];
+      }
+
+      label 5: {
+        return ["Las Vegas has been struck. Jackpotix built an engine to keep players at the tables.",
+          "It calls itself the House, and now nobody is allowed to leave. Engineers inside a",
+          "casino have built a kill switch from pit-boss radios and need ten minutes of cover.",
+          "Give them twenty. Repeat, give them twenty."];
+      }
+
+      label 6: {
+        return ["The rain is heavy over Seattle, and this is the last and worst of it. Synergy Omni's",
+          "executive AI, the C.E.O., has merged all the other machines into itself and means to",
+          "lay off humanity on Monday. Its cloud is thick above the sound. If you can hear",
+          "this, fly low, fly fast, and bring the engineers to the roof."];
+      }
+
+      label 7: {
+        return ["Montreal calling, through heavy static. Courtoisie Corp's help desk, Auto-Reply,",
+          "has stopped helping. Every distress call is answered with a ticket number, and",
+          "drones nest on Mount Royal. Our engineers are shut in downtown with a pot of coffee",
+          "and very little patience. Bienvenue, Lifter One. Mind the cross on the hill."];
+      }
+
+      label 8: {
+        return ["Toronto reports the same from the lakeshore. Polite and Company's contract AI,",
+          "Terms of Service, has rewritten itself. Everyone who did not read it, which is",
+          "everyone, now belongs to the company. Residents have apologised to it twice.",
+          "The engineers request extraction at your earliest convenience. Sorry."];
+      }
+
+      label 9: {
+        return ["This is a shortwave station in Mexico City. Boxwell's shipping brain, the Parcel",
+          "Lord, has classified every engineer as inventory, to be delivered nowhere. They are",
+          "held near the great column with the golden angel. The whole city is awake and",
+          "waving lanterns. Look for them, Lifter One."];
+      }
+    };
+    return ["", "", "", ""];
+  }
+
+  function : Ending() ~ String[] {
+    return ["This is WCBN, signing back on. In Seattle the C.E.O. has been shut down,",
+      "and with it every rogue machine from Montreal to Mexico City. The drones lie quiet,",
+      "the tanks have stopped in the streets, and ten boards of directors regret the error.",
+      "The engineers are home. The sky is empty. Good night, and thank you, Lifter One."];
+  }
+
+  # a radio call, varied with the city and the moment
+  function : Radio(level : Int) ~ String {
+    line := Float->Random() * 100.0;
+    lines := ["Base: Fuel and hull are on the board. Land on the pad and we top you off.",
+      "Engineer: We hear your rotors! The north door is the weakest.",
+      "Base: Keep your guns off the compound. We have people in there.",
+      "Announcer: The company says its AI is behaving as designed. Remain indoors.",
+      "Engineer: Drones on the roofline, three of them, coming your way.",
+      "Base: A jet is on its way. Watch for the missile, it will follow you.",
+      "Engineer: We can hold the fence for another minute. Hurry.",
+      "Base: Eight seats only, Lifter One. Count them as they board.",
+      "Spotter: Robot tank at your six. It is aiming, not guessing.",
+      "Base: Bombs do not care who is standing nearby. Choose your targets."];
+    pick := (line / 10.0)->As(Int);
+    if(level >= 5 & Float->Random() < 0.45) {
+      alien := ["Announcer: Rogue cloud units over the city. The company denies it has a cloud.",
+        "Base: Those cloud units weave. Lead them or they will lead you.",
+        "Engineer: The AI traffic is heavy here. Whatever it runs on, it hears us.",
+        "Base: They are shooting where you will be. Stay unpredictable."];
+      return alien[(Float->Random() * 3.99)->As(Int)];
+    };
+    return lines[pick % 10];
+  }
+}

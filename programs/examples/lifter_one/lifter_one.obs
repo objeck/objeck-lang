@@ -1,0 +1,2084 @@
+#~
+# Lifter One: rescue the hostages in ten North American cities. A side-scrolling helicopter game in
+# OpenGL, made entirely from code.
+#
+# run: play.cmd (Windows) or ./play.sh
+# arguments: demo (an autopilot flies it, then the program prints a report and exits),
+#            tour (it flies itself through every city until you close it),
+#            1-10 (start at that stop; "tour 4" tours from there)
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use System.IO.Filesystem;
+
+enum Phase {
+  TITLE,
+  STORY,
+  PLAY,
+  PAUSE,
+  CLEAR,
+  OVER,
+  WON
+}
+
+class LifterOne {
+  @window : GLWindow;
+  @scene : Scene;
+  @rig : LightRig;
+  @sun : Light;
+  @camera : Camera;
+  @kit : Kit;
+  @world : World;
+  @chop : Chopper;
+  @fx : Fx;
+  @sfx : Sfx;
+  @battle : Battle;
+  @overlay : Overlay;
+  @big : Overlay;
+  @cam_x : Float;
+  @cam_y : Float;
+  @now : Float;
+  @seen_generation : Int;
+
+  # settings on the title: 0 easy, 1 normal, 2 hard; whether the pad shakes; the chosen row
+  @skill : Int;
+  @vibrate : Bool;
+  @row : Int;
+  # which way the stick leaned last frame
+  @stick_x : Int;
+  @stick_y : Int;
+  # what was last felt, so only changes shake the pad
+  @hp_seen : Float;
+  @was_down : Bool;
+  @squash_seen : Int;
+  # menus: this frame's input, the pause row, and what a restart goes back to
+  @move : Int;
+  @turn : Int;
+  @pause_row : Int;
+  @city_score : Int;
+  @city_lives : Int;
+  # the laser gate that shuts the base
+  @gate : Prop[];
+  # what someone in the crowd is yelling, who, for how much longer, and when the next one is
+  @shout : String;
+  @shout_who : Int;
+  @shout_time : Float;
+  @shout_next : Float;
+  # the streaks and leaves that show the wind, and the gusts already felt
+  @streak : Prop[];
+  @streak_x : Float[];
+  @streak_y : Float[];
+  @gust_seen : Int;
+  @phase : Phase;
+  @phase_time : Float;
+  @level : Int;
+  @lives : Int;
+  @respawn : Float;
+  @stranded : Float;
+  @banner : String;
+  @banner_sub : String;
+  @banner_time : Float;
+  @clear_bonus : Int;
+  # the level clock, when the last drop-off ended, and the one going on now
+  @level_clock : Float;
+  @dropped_at : Float;
+  @dropping : Int;
+  @saved_seen : Int;
+  @hi : Int;
+  @radio : String;
+  @radio_time : Float;
+  @radio_age : Float;
+  # characters typed out so far, to click the typewriter as more appear
+  @typed : Int;
+  # screen rectangles already spoken for this frame
+  @boxes : Int[];
+  @taken : Int;
+  # how far the camera leads the helicopter
+  @lead : Float;
+  # screen setting: 0 small, 1 medium, 2 large, 3 full; @windowed is what F11 goes back to
+  @screen : Int;
+  @windowed : Int;
+  # the last syllable each neighbour has wah-wahed
+  @spoke : Int[];
+  @radio_next : Float;
+
+  # the right stick is pushed down (so one push turns the helicopter once)
+  @stick_down : Bool;
+
+  # the scenes along the street: the city's neighbour, then data centers
+  @locals : Locals[];
+  @life : Life;
+
+  # the player's music choice: 0 automatic, 1-3 one track, 4 off
+  @music : Int;
+
+  @demo : Bool;
+  @tour : Bool;
+  @tour_time : Float;
+  @demo_time : Float;
+  @next_report : Float;
+  @start_level : Int;
+  @auto_ax : Float;
+  @auto_ay : Float;
+  @auto_fire : Bool;
+  @auto_bomb : Bool;
+
+  function : Main(args : String[]) ~ Nil {
+    game := LifterOne->New();
+    if(args->Size() > 0) {
+      if(args[0]->Equals("demo")) {
+        game->SetDemo();
+      }
+      else if(args[0]->Equals("tour")) {
+        first := 0;
+        if(args->Size() > 1) {
+          first := args[1]->ToInt() - 1;
+        };
+        game->SetTour(first);
+      }
+      else {
+        game->SetStart(args[0]->ToInt() - 1);
+      };
+    };
+    game->Run();
+  }
+
+  New() {
+    @phase := Phase->TITLE;
+    @skill := 1;
+    @vibrate := true;
+    @screen := 2;
+    @windowed := 2;
+    @banner := "";
+    @banner_sub := "";
+  }
+
+  method : public : SetDemo() ~ Nil {
+    @demo := true;
+    @start_level := 0;
+  }
+
+  # the demo, for watching: a new city every 40 seconds, round and round
+  method : public : SetTour(level : Int) ~ Nil {
+    SetStart(level);
+    @demo := true;
+    @tour := true;
+  }
+
+  method : public : SetStart(level : Int) ~ Nil {
+    if(level < 0) {
+      level := 0;
+    };
+    if(level > 9) {
+      level := 9;
+    };
+    @start_level := level;
+    @level := level;
+  }
+
+  method : OpenFont(size : Int) ~ Overlay {
+    overlay := @window->Own(Overlay->WithDefaultFont(@window, size))->As(Overlay);
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(<>overlay->HasFont() & lib <> Nil & lib->Size() > 0) {
+      font := Font->New("{$lib}/sdl/fonts/lato.ttf", size);
+      if(font <> Nil & <>font->IsNull()) {
+        overlay->SetFont(font);
+        overlay->OwnFont(font);
+      };
+    };
+    return overlay;
+  }
+
+  method : Build() ~ Bool {
+    shader := Shader->LitTextured();
+    if(<>shader->IsOk()) {
+      shader->GetLog()->ErrorLine();
+      return false;
+    };
+    @window->Own(shader);
+    @rig := LightRig->New();
+    @sun := Light->Directional(Vector3->New(-0.5, 0.9, 0.7));
+    @rig->Add(@sun);
+    @rig->SetSpecular(40.0, 0.5);
+    @scene := Scene->New(Mesh->Cube(), shader);
+    @scene->SetLightRig(@rig);
+    @kit := Kit->New(@window, @scene);
+    @camera := Camera->New(Vector3->New(0.0, 8.0, 28.0));
+    @camera->SetPerspective(Float->Pi() / 4.0, @window->GetAspect(), 0.5, 400.0);
+    # the fonts come first: they start the text system the billboards are lettered with
+    @overlay := OpenFont(22);
+    @big := OpenFont(64);
+    @world := World->New(@kit, @rig, @sun);
+    @world->Build(@level);
+    @locals := Locals->New[4];
+    @spoke := Int->New[4];
+    @boxes := Int->New[24];
+    each(i : 4) {
+      @locals[i] := Locals->New(@kit);
+    };
+    SetScenes();
+    @life := Life->New(@kit);
+    @life->Build(@level);
+    @kit->Pop(0.3);
+    @chop := Chopper->New(@kit);
+    @fx := Fx->New(@kit, @camera);
+    @gate := Prop->New[18];
+    laser := @kit->Glow(255, 50, 40);
+    post := @kit->Paint(40, 40, 48);
+    each(i : 18) {
+      mat := laser;
+      size := 0.1;
+      if(i >= 16) {
+        mat := post;
+        size := 0.35;
+      };
+      @gate[i] := @kit->Put(@kit->Cube(), mat, 0.0, -60.0, 0.0, size, 0.36, size);
+    };
+    @streak := Prop->New[34];
+    @streak_x := Float->New[34];
+    @streak_y := Float->New[34];
+    air := @kit->Glow(235, 244, 255);
+    leaf := @kit->Paint(214, 126, 44);
+    each(i : 34) {
+      paint := air;
+      if(i % 4 = 0) {
+        paint := leaf;
+      };
+      @streak[i] := @kit->Put(@kit->Cube(), paint, 0.0, -60.0, 0.0, 1.0, 0.04, 0.04);
+      @streak_x[i] := Mth->Rand(-24.0, 24.0);
+      @streak_y[i] := Mth->Rand(0.5, 16.0);
+    };
+    @sfx := Sfx->New();
+    @battle := Battle->New(@kit, @world, @chop, @fx, @sfx);
+    @kit->Sharp();
+    @battle->Start(@level);
+    return true;
+  }
+
+  method : public : Run() ~ Nil {
+    @window := GLWindow->New("Lifter One", 1024, 640, 4, true);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+    leaving {
+      if(@sfx <> Nil) {
+        @sfx->Close();
+      };
+      @window->Free();
+    };
+    if(<>Build()) {
+      return;
+    };
+    @cam_y := 8.0;
+    @window->SetQuitOnEscape(false);
+    if(@demo | @tour | @start_level > 0) {
+      StartGame();
+    };
+    Load();
+    ApplyScreen();
+    while(<>@window->PollEvents()) {
+      @window->BeginFrame();
+      dt := @window->GetDelta();
+      if(dt > 0.05) {
+        dt := 0.05;
+      };
+      @now += dt;
+      Step(dt);
+      Draw();
+      @window->EndFrame();
+      if(@tour) {
+        Tour(dt);
+      }
+      else if(@demo) {
+        @demo_time += dt;
+        if(@demo_time > @next_report) {
+          @next_report += 10.0;
+          Report();
+        };
+        if(@demo_time > 240.0 | @phase = Phase->OVER | @phase = Phase->WON) {
+          Report();
+          @window->RequestQuit();
+        };
+      };
+    };
+    if(<>@demo & @battle->Score() > @hi) {
+      @hi := @battle->Score();
+      Save();
+    };
+  }
+
+  method : Tour(dt : Float) ~ Nil {
+    if(@phase = Phase->PLAY) {
+      @tour_time += dt;
+    };
+    if(@tour_time > 40.0 | (@phase = Phase->CLEAR & @phase_time > Chopper->FarewellTime() + 2.0) | @phase = Phase->OVER | @phase = Phase->WON) {
+      @tour_time := 0.0;
+      @level := (@level + 1) % City->Count();
+      @lives := 3;
+      EnterStory();
+    };
+  }
+
+  method : Report() ~ Nil {
+    score := @battle->Score();
+    saved := @battle->Saved();
+    lost := @battle->Lost();
+    kills := @battle->Kills();
+    "demo: phase={$@phase} level={$@level} score={$score} saved={$saved} lost={$lost} kills={$kills} lives={$@lives} time={$@demo_time}"->ErrorLine();
+  }
+
+  # ---- flow ----
+
+  method : StartGame() ~ Nil {
+    @battle->SetSkill(@skill);
+    if(@skill = 0) {
+      @chop->SetArmor(0.6);
+    }
+    else {
+      @chop->SetArmor(1.0);
+    };
+    @lives := 3;
+    @battle->ResetScore();
+    @level := @start_level;
+    EnterStory();
+  }
+
+  method : EnterStory() ~ Nil {
+    @phase := Phase->STORY;
+    @phase_time := 0.0;
+    @sfx->Rotor(0.0);
+  }
+
+  # the neighbour near the base, then one to three data centers out between the barracks,
+  # more of them the further along the route
+  method : SetScenes() ~ Nil {
+    @locals[0]->Build(@level, 30.0, false, 0);
+    centers := 1 + @level / 4;
+    each(i : 3) {
+      if(i < centers) {
+        @locals[i + 1]->Build(@level, 58.0 + (i->As(Float) + 0.5) * World->Gap(), true, @level + i);
+      }
+      else {
+        @locals[i + 1]->Clear();
+      };
+    };
+  }
+
+  method : StartLevel() ~ Nil {
+    @world->Build(@level);
+    SetScenes();
+    @life->Build(@level);
+    @battle->Start(@level);
+    @city_score := @battle->Score();
+    @city_lives := @lives;
+    @level_clock := 0.0;
+    @dropped_at := 0.0;
+    @dropping := 0;
+    @saved_seen := 0;
+    @hp_seen := 0.0;
+    @squash_seen := @battle->Squashed();
+    @shout_time := 0.0;
+    @shout_next := 4.0;
+    @chop->SetLock(0.0);
+    ShowGate(false);
+    @fx->Clear();
+    @chop->Reset(0.0);
+    @chop->Show(true);
+    @cam_x := 0.0;
+    @respawn := 0.0;
+    @stranded := 0.0;
+    @phase := Phase->PLAY;
+    @phase_time := 0.0;
+    @radio_next := 12.0 + Float->Random() * 8.0;
+    @radio_time := 0.0;
+    city := City->Name(@level);
+    n := @level + 1;
+    sub := City->Tagline(@level);
+    if(@level >= 5) {
+      sub := "{$sub} - ROGUE CLOUD DETECTED";
+    };
+    Say("{$n}. {$city}", sub, 4.0);
+    @sfx->Play(Sfx->FANFARE(), 0.6);
+  }
+
+  method : Say(text : String, sub : String, secs : Float) ~ Nil {
+    @banner := text;
+    @banner_sub := sub;
+    @banner_time := secs;
+  }
+
+  # shake the controller: the two motors from 0 to 1, for so many milliseconds
+  method : Buzz(low : Float, high : Float, ms : Int) ~ Nil {
+    if(<>@vibrate | @demo) {
+      return;
+    };
+    pad := @window->GetPad();
+    if(pad <> Nil) {
+      pad->Rumble((low * 65535.0)->As(Int), (high * 65535.0)->As(Int), ms);
+    };
+  }
+
+  # what the player should feel this frame: a blow to the hull, a touchdown, someone underfoot
+  method : Feel() ~ Nil {
+    hp := @chop->Hp();
+    if(hp < @hp_seen - 0.5) {
+      Buzz(Mth->Min(1.0, 0.3 + (@hp_seen - hp) / 30.0), 0.5, 240);
+    };
+    @hp_seen := hp;
+    down := @chop->Landed() & @chop->IsAlive();
+    if(down & <>@was_down) {
+      Buzz(0.15, 0.35, 90);
+    };
+    @was_down := down;
+    squashed := @battle->Squashed();
+    if(squashed <> @squash_seen) {
+      Buzz(1.0, 0.4, 380);
+      @squash_seen := squashed;
+    };
+  }
+
+  # streaks and leaves tear past while the wind is up, and a gust is heard and felt
+  method : Gale(dt : Float) ~ Nil {
+    wind := @chop->Wind();
+    each(i : 34) {
+      t := @streak[i]->GetTransform();
+      if(wind = 0.0) {
+        t->SetPosition(0.0, -60.0, 0.0);
+      }
+      else {
+        @streak_x[i] += Mth->Sign(wind) * (30.0 + (i % 5)->As(Float) * 7.0) * dt;
+        if(@streak_x[i] > 24.0) {
+          @streak_x[i] -= 48.0;
+        };
+        if(@streak_x[i] < -24.0) {
+          @streak_x[i] += 48.0;
+        };
+        bob := (@now * 9.0 + i->As(Float))->Sin() * 0.3;
+        t->SetPosition(@cam_x + @streak_x[i], @streak_y[i] + bob, 1.0 + (i % 3)->As(Float));
+        if(i % 4 = 0) {
+          t->SetScale(0.22, 0.14, 0.05);
+          t->SetRotation(0.0, 0.0, @now * 11.0 + i->As(Float));
+        }
+        else {
+          t->SetScale(0.4 + Mth->Abs(wind) * 1.6, 0.035, 0.035);
+        };
+      };
+    };
+    gusts := @chop->Gusts();
+    if(gusts <> @gust_seen) {
+      @gust_seen := gusts;
+      @sfx->Play(Sfx->JET(), 0.9);
+      @fx->Kick(0.5);
+      Buzz(0.8, 0.9, 420);
+    };
+  }
+
+  # every few seconds somebody down there has something to say
+  method : Heckle(dt : Float) ~ Nil {
+    if(@shout_time > 0.0) {
+      @shout_time -= dt;
+    };
+    @shout_next -= dt;
+    if(@shout_next > 0.0) {
+      return;
+    };
+    @shout_next := 5.0 + Float->Random() * 7.0;
+    @shout_who := @life->Heckler(@cam_x);
+    if(@shout_who < 0) {
+      return;
+    };
+    shouts := ["DO A BARREL ROLL!", "I CAN SEE MY HOUSE!", "IS THAT THING LEASED?", "MARRY ME, PILOT!", "WRONG WAY!",
+      "MY UBER IS LATE!", "NICE PARKING!", "FIRST!", "CAN I GET A SELFIE?", "YOU MISSED A SPOT!", "BOO! ...I MEAN YAY!",
+      "I LEFT THE STOVE ON!", "TELL MY BOSS I QUIT!", "THE ROBOTS WERE NICER!", "SKILL ISSUE!", "IT'S A BIRD! IT'S LOUD!",
+      "MOM, GET THE CAMERA!", "WHO ORDERED A HELICOPTER?", "I'M JUST HERE FOR SNACKS", "LAND ON MY EX!",
+      "DOWN A BIT! NO, UP!", "THIS IS SO MID", "W PILOT!", "HELLO CHAT!"];
+    @shout := shouts[(Float->Random() * (shouts->Size()->As(Float) - 0.001))->As(Int)];
+    @shout_time := 2.6;
+  }
+
+  method : Shout(w : Int) ~ Nil {
+    if(@shout_time <= 0.0 | @shout_who < 0) {
+      return;
+    };
+    at := Project(@life->FanX(@shout_who), 2.4, @life->FanZ(@shout_who));
+    wide := @overlay->MeasureWidth(@shout) + 20;
+    left := at[0] - wide / 2;
+    top := at[1] - 36;
+    if(left < 8 | left + wide > w - 8 | top < 126 | <>Free(left, top, left + wide, top + 32)) {
+      return;
+    };
+    Take(left, top, left + wide, top + 32);
+    @overlay->SetTint(1.0, 0.95, 0.6, 0.94);
+    @overlay->Rect(left, top, wide, 30);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->SetColor(20, 20, 30);
+    @overlay->Text(@shout, left + 10, top + 3);
+    @overlay->SetColor(255, 255, 255);
+  }
+
+  # once people are waiting at only one or two places, each of them puts up a flag
+  method : RescueFlags() ~ Nil {
+    left := 0;
+    each(b : 4) {
+      if(Holds(b)) {
+        left += 1;
+      };
+    };
+    each(b : 4) {
+      @world->Rescue(b, left <= 2 & Holds(b));
+    };
+  }
+
+  method : Holds(b : Int) ~ Bool {
+    return @world->Standing(b) | @battle->WaitingAt(@world->Barracks(b)) > 0;
+  }
+
+  # where the gate stands
+  function : Gate() ~ Float {
+    return World->Safe() + 3.0;
+  }
+
+  # the base is shut for as long as a boss is on the street
+  method : Lockdown() ~ Nil {
+    machine := @battle->Machine();
+    shut := machine->IsHere();
+    if(shut) {
+      @chop->SetLock(Gate());
+    }
+    else {
+      @chop->SetLock(0.0);
+    };
+    ShowGate(shut);
+  }
+
+  # a column of laser bars climbing between two posts
+  method : ShowGate(on : Bool) ~ Nil {
+    x := Gate() - 2.6;
+    each(i : @gate->Size()) {
+      t := @gate[i]->GetTransform();
+      if(<>on) {
+        t->SetPosition(0.0, -60.0, 0.0);
+      }
+      else if(i < 16) {
+        y := i->As(Float) * 1.1 + @now * 3.0;
+        loops := (y / 17.6)->As(Int);
+        y -= loops->As(Float) * 17.6;
+        t->SetPosition(x, y, 0.0);
+      }
+      else {
+        t->SetPosition(x, 0.4, (i - 16)->As(Float) * 3.0 - 1.5);
+      };
+    };
+  }
+
+  method : Crash(why : String) ~ Nil {
+    Buzz(1.0, 1.0, 750);
+    @fx->Explode(@chop->X(), @chop->Y(), 2.0);
+    @fx->Kick(0.8);
+    @sfx->Play(Sfx->CRASH(), 1.0);
+    @battle->LoseCargo();
+    @chop->Wreck();
+    @lives -= 1;
+    @respawn := 3.0;
+    Say(why, "", 2.2);
+  }
+
+  method : Axis(neg : Int, neg2 : Int, pos : Int, pos2 : Int) ~ Float {
+    v := 0.0;
+    if(@window->KeyHeld(neg) | @window->KeyHeld(neg2)) {
+      v -= 1.0;
+    };
+    if(@window->KeyHeld(pos) | @window->KeyHeld(pos2)) {
+      v += 1.0;
+    };
+    return v;
+  }
+
+  # ---- controller ----
+  # The window opens the first pad it finds and picks up one plugged in later.
+  # With no pad every query is false or 0.0, so none of this needs a check.
+
+  # left stick (or d-pad): -1 left to 1 right, analog
+  method : PadX() ~ Float {
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
+      return -1.0;
+    };
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
+      return 1.0;
+    };
+    return @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX);
+  }
+
+  # -1 down to 1 up; SDL reports a stick pushed up as negative
+  method : PadY() ~ Float {
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
+      return -1.0;
+    };
+    if(@window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_UP)) {
+      return 1.0;
+    };
+    return 0.0 - @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTY);
+  }
+
+  # Y, or a push down on the right stick: face the camera
+  method : PadFront() ~ Bool {
+    down := @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_RIGHTY) > 0.5;
+    pushed := down & <>@stick_down;
+    @stick_down := down;
+    return @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_Y) | pushed;
+  }
+
+  method : PadFire() ~ Bool {
+    return @window->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_A) |
+      @window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.3;
+  }
+
+  method : PadBomb() ~ Bool {
+    return @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_B) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+  }
+
+  method : PausePressed() ~ Bool {
+    return @window->WasPressed(Scancode->SDL_SCANCODE_P) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_START);
+  }
+
+  # what the on-screen prompts call the confirm key
+  method : ConfirmName() ~ String {
+    if(@window->HasPad()) {
+      return "A";
+    };
+    return "ENTER";
+  }
+
+  method : StoryLength() ~ Int {
+    lines := Story->Chapter(@level);
+    total := 0;
+    each(i : lines->Size()) {
+      total += lines[i]->Size();
+    };
+    return total;
+  }
+
+  # click for every other new character on screen, and ring the bell when a bulletin ends
+  method : Typewriter(dt : Float) ~ Nil {
+    @radio_age += dt;
+    count := 0;
+    total := 0;
+    if(@phase = Phase->STORY) {
+      total := StoryLength();
+      count := Int->Min(total, (@phase_time * 38.0)->As(Int));
+    }
+    else if(@phase = Phase->PLAY) {
+      if(@radio_time > 0.0) {
+        count += Int->Min(@radio->Size(), (@radio_age * 38.0)->As(Int));
+      };
+      each(i : 4) {
+        Babble(i);
+      };
+    };
+    if(count > @typed & count / 2 <> @typed / 2) {
+      @sfx->Play(Sfx->TYPE(), 0.45);
+    };
+    if(total > 0 & count = total & @typed < total) {
+      @sfx->Play(Sfx->BELL(), 0.7);
+    };
+    @typed := count;
+  }
+
+  # the neighbours don't click, they talk: a wah every fifth of a second for as long as
+  # their line is, quieter the further away they are
+  method : Babble(i : Int) ~ Nil {
+    who := @locals[i];
+    if(<>who->IsSpeaking()) {
+      @spoke[i] := -1;
+      return;
+    };
+    syllable := (who->SpeakingFor() / 0.19)->As(Int);
+    line := who->Line();
+    if(syllable <> @spoke[i] & syllable <= line->Size() / 5) {
+      @spoke[i] := syllable;
+      far := Mth->Abs(who->X() - @chop->X());
+      volume := Mth->Clamp(1.3 - far / 50.0, 0.0, 1.0);
+      clip := Sfx->WAH() + (Float->Random() * 5.99)->As(Int);
+      if(who->IsSqueaky()) {
+        clip += 6;
+      };
+      if(volume > 0.05) {
+        @sfx->Play(clip, volume);
+      };
+    };
+  }
+
+  method : Confirm() ~ Bool {
+    wait := 3.0;
+    if(@phase = Phase->STORY) {
+      wait := StoryLength()->As(Float) / 38.0 + 2.5;
+    };
+    if(@demo & @phase_time > wait) {
+      return true;
+    };
+    return @window->WasPressed(Scancode->SDL_SCANCODE_RETURN) | @window->WasPressed(Scancode->SDL_SCANCODE_SPACE) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_A);
+  }
+
+  method : Step(dt : Float) ~ Nil {
+    @phase_time += dt;
+    if(@banner_time > 0.0) {
+      @banner_time -= dt;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_N) | @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_X)) {
+      @music := (@music + 1) % 6;
+      @radio := "NOW PLAYING: {$@music}";
+      if(@music = 0) {
+        @radio := "MUSIC: A NEW BEAT EACH CITY";
+      }
+      else if(@music = 5) {
+        @radio := "MUSIC OFF";
+      }
+      else {
+        track := Music->Name(@music - 1);
+        @radio := "NOW PLAYING: {$track}";
+      };
+      @radio_time := 3.0;
+      @radio_age := 0.0;
+    };
+    Soundtrack();
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_F11)) {
+      if(@screen = 3) {
+        @screen := @windowed;
+      }
+      else {
+        @screen := 3;
+      };
+      ApplyScreen();
+      Save();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M)) {
+      @sfx->Toggle();
+    };
+    esc := @window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE) |
+      @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_BACK);
+    select(@phase) {
+      label Phase->TITLE: {
+        if(@window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE)) {
+          @window->RequestQuit();
+        };
+        if(Confirm() | @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_START)) {
+          StartGame();
+        };
+        if(@window->WasPressed(Scancode->SDL_SCANCODE_1) | @window->WasPressed(Scancode->SDL_SCANCODE_2) | @window->WasPressed(Scancode->SDL_SCANCODE_3)) {
+          # number keys pick a city from the title
+          each(k : 3) {
+            if(@window->WasPressed(Scancode->SDL_SCANCODE_1 + k)) {
+              SetStart(k);
+              StartGame();
+            };
+          };
+        };
+        ChooseSetting();
+        Idle(dt);
+      }
+
+      label Phase->STORY: {
+        Idle(dt);
+        if(Confirm() & @phase_time > 1.0) {
+          if(@level >= City->Count()) {
+            @phase := Phase->TITLE;
+          }
+          else {
+            StartLevel();
+          };
+        };
+        if(esc) {
+          @phase := Phase->TITLE;
+        };
+      }
+
+      label Phase->PLAY: {
+        if(esc) {
+          @phase := Phase->TITLE;
+          @world->Build(0);
+          @battle->Start(0);
+          @chop->Reset(0.0);
+        }
+        else if(PausePressed()) {
+          @phase := Phase->PAUSE;
+          @pause_row := 0;
+        }
+        else {
+          Clock(dt);
+          Play(dt);
+          Feel();
+          Heckle(dt);
+          Gale(dt);
+        };
+      }
+
+      label Phase->PAUSE: {
+        if(PausePressed()) {
+          @phase := Phase->PLAY;
+        }
+        else if(@window->WasPressed(Scancode->SDL_SCANCODE_ESCAPE)) {
+          @window->RequestQuit();
+        }
+        else if(esc) {
+          # the pad's Back button leaves the flight, not the game
+          QuitToTitle();
+        }
+        else {
+          PauseMenu(Confirm());
+        };
+      }
+
+      label Phase->CLEAR: {
+        Farewell(dt);
+        over := Chopper->FarewellTime();
+        press := Confirm();
+        # the first press cuts the victory lap short, the next one moves on
+        if(press & @phase_time > 0.8 & @phase_time < over) {
+          @phase_time := over;
+          press := false;
+        };
+        if(press & @phase_time > over + 0.4) {
+          @level += 1;
+          if(@level >= City->Count()) {
+            @phase := Phase->WON;
+            @phase_time := 0.0;
+            @sfx->Play(Sfx->FANFARE(), 1.0);
+          }
+          else {
+            EnterStory();
+          };
+        };
+      }
+
+      label Phase->OVER: {
+        Idle(dt);
+        if(Confirm() & @phase_time > 1.0 | esc) {
+          @phase := Phase->TITLE;
+          @world->Build(0);
+          @battle->Start(0);
+          @chop->Reset(0.0);
+          @level := 0;
+          @start_level := 0;
+        };
+      }
+
+      label Phase->WON: {
+        Idle(dt);
+        if(Confirm() & @phase_time > 1.5 | esc) {
+          @phase := Phase->TITLE;
+          @world->Build(0);
+          @battle->Start(0);
+          @chop->Reset(0.0);
+          @level := 0;
+          @start_level := 0;
+        };
+      }
+    };
+    Typewriter(dt);
+    # a new best is written down as soon as the flying stops
+    if(@phase <> Phase->PLAY & @phase <> Phase->PAUSE & @battle->Score() > @hi & <>@demo) {
+      @hi := @battle->Score();
+      Save();
+    };
+    @sfx->Hush(@phase = Phase->PAUSE);
+      @sfx->Pump();
+    @world->Update(@cam_x, @cam_y, @now);
+    @fx->Update(dt);
+    @life->Update(dt, @chop->X(), @cam_x);
+    if(@phase = Phase->PLAY) {
+      each(i : 4) {
+        @locals[i]->Update(dt, @chop->X(), @chop->IsAlive());
+      };
+    };
+  }
+
+  # one frame of menu input from keys, d-pad or stick: @move up or down, @turn left or right
+  method : ReadMenu() ~ Nil {
+    across := Lean(@window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX));
+    along := Lean(@window->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTY));
+    @turn := 0;
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_LEFT) | @window->WasPressed(Scancode->SDL_SCANCODE_A) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT) | (across < 0 & @stick_x >= 0)) {
+      @turn := -1;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_RIGHT) | @window->WasPressed(Scancode->SDL_SCANCODE_D) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT) | (across > 0 & @stick_x <= 0)) {
+      @turn := 1;
+    };
+    @move := 0;
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_UP) | @window->WasPressed(Scancode->SDL_SCANCODE_W) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_UP) | (along < 0 & @stick_y >= 0)) {
+      @move := -1;
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_DOWN) | @window->WasPressed(Scancode->SDL_SCANCODE_S) |
+        @window->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_DOWN) | (along > 0 & @stick_y <= 0)) {
+      @move := 1;
+    };
+    @stick_x := across;
+    @stick_y := along;
+  }
+
+  # the title menu: up and down pick a setting, left and right change it
+  method : ChooseSetting() ~ Nil {
+    ReadMenu();
+    if(@move <> 0) {
+      @row := (@row + @move + 5) % 5;
+      @sfx->Play(Sfx->TYPE(), 1.0);
+    };
+    if(@turn <> 0) {
+      Change(@row, @turn);
+    };
+  }
+
+  # move one setting on by step, and remember it
+  method : Change(row : Int, step : Int) ~ Nil {
+    select(row) {
+      label 0: {
+        @skill := (@skill + step + 3) % 3;
+        ApplySkill();
+      }
+
+      label 1: {
+        @vibrate := <>@vibrate;
+        Buzz(0.7, 0.7, 250);
+      }
+
+      label 2: {
+        @music := (@music + step + 6) % 6;
+      }
+
+      label 3: {
+        @sfx->Toggle();
+      }
+
+      label 4: {
+        @screen := (@screen + step + 4) % 4;
+        if(@screen < 3) {
+          @windowed := @screen;
+        };
+        ApplyScreen();
+      }
+    };
+    @sfx->Play(Sfx->TYPE(), 1.0);
+    Save();
+  }
+
+  method : ApplySkill() ~ Nil {
+    @battle->SetSkill(@skill);
+    if(@skill = 0) {
+      @chop->SetArmor(0.6);
+    }
+    else {
+      @chop->SetArmor(1.0);
+    };
+  }
+
+  # a window size for a screen setting, cut down to fit the display it is on
+  method : WindowSize(screen : Int) ~ Int[] {
+    widths := [1024, 1280, 1600];
+    heights := [640, 720, 900];
+    wide := widths[screen];
+    high := heights[screen];
+    bounds := Rect->New();
+    if(Display->GetDisplayBounds(@window->GetWindow()->GetDisplayIndex(), bounds) = 0) {
+      # leave room for the title bar and the taskbar
+      wide := Int->Min(wide, bounds->GetW() - 80);
+      high := Int->Min(high, bounds->GetH() - 140);
+    };
+    return [wide, high];
+  }
+
+  method : ApplyScreen() ~ Nil {
+    window := @window->GetWindow();
+    if(@screen = 3) {
+      window->SetFullscreen(WindowFlags->SDL_WINDOW_FULLSCREEN_DESKTOP);
+      return;
+    };
+    window->SetFullscreen(0);
+    size := WindowSize(@screen);
+    window->SetSize(size[0], size[1]);
+    # SDL_WINDOWPOS_CENTERED
+    window->SetPosition(0x2FFF0000, 0x2FFF0000);
+  }
+
+  # the pause menu: resume, restart the city, the five settings, or back to the title
+  method : PauseMenu(go : Bool) ~ Nil {
+    ReadMenu();
+    if(@move <> 0) {
+      @pause_row := (@pause_row + @move + 8) % 8;
+      @sfx->Play(Sfx->TYPE(), 1.0);
+    };
+    if(@pause_row >= 2 & @pause_row <= 6) {
+      if(@turn <> 0 | go) {
+        step := @turn;
+        if(step = 0) {
+          step := 1;
+        };
+        Change(@pause_row - 2, step);
+      };
+    }
+    else if(go) {
+      select(@pause_row) {
+        label 0: {
+          @phase := Phase->PLAY;
+        }
+
+        label 1: {
+          # the city again, with the score and lives it was started with
+          @battle->ResetScore();
+          @battle->Bonus(@city_score);
+          @lives := @city_lives;
+          StartLevel();
+        }
+
+        other: {
+          QuitToTitle();
+        }
+      };
+    };
+  }
+
+  method : PauseLine(row : Int) ~ String {
+    select(row) {
+      label 0: {
+        return "RESUME";
+      }
+
+      label 1: {
+        return "RESTART THIS CITY";
+      }
+
+      label 7: {
+        return "QUIT TO TITLE";
+      }
+    };
+    return Setting(row - 2);
+  }
+
+  method : QuitToTitle() ~ Nil {
+    @phase := Phase->TITLE;
+    @world->Build(0);
+    @battle->Start(0);
+    @chop->Reset(0.0);
+    @chop->SetLock(0.0);
+    ShowGate(false);
+  }
+
+  # ---- what is kept between games ----
+
+  method : SaveFile() ~ String {
+    home := System.Runtime->GetEnvironmentVariable("USERPROFILE");
+    if(home = Nil | home->Size() = 0) {
+      home := System.Runtime->GetEnvironmentVariable("HOME");
+    };
+    if(home = Nil | home->Size() = 0) {
+      return ".lifter_one";
+    };
+    return "{$home}/.lifter_one";
+  }
+
+  # one line: difficulty, vibration, music, sound, the high score and the screen size
+  method : Save() ~ Nil {
+    if(@demo) {
+      return;
+    };
+    shake := 0;
+    if(@vibrate) {
+      shake := 1;
+    };
+    sound := 0;
+    if(@sfx->IsOn()) {
+      sound := 1;
+    };
+    file := FileWriter->New(SaveFile());
+    if(file->IsOpen()) {
+      file->WriteString("{$@skill} {$shake} {$@music} {$sound} {$@hi} {$@screen}");
+      file->Close();
+    };
+  }
+
+  method : Load() ~ Nil {
+    if(@demo) {
+      return;
+    };
+    file := FileReader->New(SaveFile());
+    if(<>file->IsOpen()) {
+      return;
+    };
+    line := file->ReadLine();
+    file->Close();
+    if(line = Nil) {
+      return;
+    };
+    words := line->Trim()->Split(" ");
+    if(words->Size() < 5) {
+      return;
+    };
+    @skill := Int->Max(0, Int->Min(2, words[0]->ToInt()));
+    @vibrate := words[1]->ToInt() <> 0;
+    @music := Int->Max(0, Int->Min(5, words[2]->ToInt()));
+    if(words[3]->ToInt() = 0) {
+      @sfx->Toggle();
+    };
+    @hi := Int->Max(0, words[4]->ToInt());
+    if(words->Size() > 5) {
+      @screen := Int->Max(0, Int->Min(3, words[5]->ToInt()));
+      if(@screen < 3) {
+        @windowed := @screen;
+      };
+    };
+  }
+
+  # which way the stick is pushed, once it is pushed far enough to mean it
+  method : Lean(value : Float) ~ Int {
+    if(value > 0.6) {
+      return 1;
+    };
+    if(value < -0.6) {
+      return -1;
+    };
+    return 0;
+  }
+
+  method : Setting(row : Int) ~ String {
+    select(row) {
+      label 0: {
+        names := ["EASY", "NORMAL", "HARD"];
+        name := names[@skill];
+        return "DIFFICULTY:  {$name}";
+      }
+
+      label 1: {
+        state := "OFF";
+        if(@vibrate) {
+          state := "ON";
+        };
+        return "VIBRATION:  {$state}";
+      }
+
+      label 2: {
+        tunes := ["EACH CITY", "PHONK", "AMAPIANO", "METALCORE", "JERSEY CLUB", "OFF"];
+        tune := tunes[@music];
+        return "MUSIC:  {$tune}";
+      }
+
+      label 4: {
+        if(@screen = 3) {
+          return "SCREEN:  FULL";
+        };
+        size := WindowSize(@screen);
+        wide := size[0];
+        high := size[1];
+        return "SCREEN:  {$wide} x {$high}";
+      }
+    };
+    state := "OFF";
+    if(@sfx->IsOn()) {
+      state := "ON";
+    };
+    return "SOUND:  {$state}";
+  }
+
+  # lofi on the title, then each stop takes the next beat, unless the player chose
+  method : Soundtrack() ~ Nil {
+    style := @music - 1;
+    if(@music = 0) {
+      style := @level % 4;
+      if(@phase = Phase->TITLE) {
+        style := 1;
+      };
+    }
+    else if(@music = 5) {
+      style := -1;
+    };
+    @sfx->Track(style);
+  }
+
+  # the scene keeps living behind the menus
+  method : Idle(dt : Float) ~ Nil {
+    @chop->Fly(dt, 0.0, 0.0, false);
+    # clears away any wind left from the level just flown
+    Gale(dt);
+    @chop->Pose(dt);
+    @sfx->Rotor(0.0);
+  }
+
+  # the helicopter's goodbye to a freed city
+  method : Farewell(dt : Float) ~ Nil {
+    Gale(dt);
+    t := @phase_time;
+    @chop->Farewell(t, dt, @cam_x, @cam_y);
+    # the rotor fades as it leaves, with a whoosh and a shake at the turn
+    @sfx->Rotor(0.9 * Mth->Clamp((Chopper->FarewellTime() - t) / 1.2, 0.0, 1.0));
+    if(t >= 2.6 & t - dt < 2.6) {
+      @sfx->Play(Sfx->JET(), 1.0);
+      Buzz(0.7, 0.9, 500);
+    };
+  }
+
+  # bump into one solid thing, with sparks and a thud if it was a real knock
+  method : Strike(cx : Float, half : Float, bottom : Float, top : Float) ~ Nil {
+    impact := @chop->Block(cx, half, bottom, top);
+    if(impact > 2.5) {
+      @fx->Spark(@chop->X(), @chop->Y() - 0.8);
+      @fx->Kick(impact * 0.04);
+      @sfx->Play(Sfx->HIT(), Mth->Min(1.0, impact * 0.1));
+      if(impact > 7.0) {
+        @fx->Debris(@chop->X(), @chop->Y(), 5, 6.0, 0.0, 0.0);
+      };
+    };
+  }
+
+  # the things on the helicopter's flight line are solid: the field hospital, the
+  # barracks (standing or in ruins) and the tanks; the city behind is scenery
+  method : Solids() ~ Nil {
+    hospital := World->Hospital();
+    Strike(hospital, 4.5, 0.0, 3.95);
+    Strike(hospital, 4.9, 3.95, 4.45);
+    # the front guard tank
+    Strike(14.0, 1.9, 0.0, 1.45);
+    each(b : 4) {
+      bx := @world->Barracks(b);
+      if(@world->Standing(b)) {
+        Strike(bx, 4.5, 0.0, 4.7);
+        Strike(bx, 5.0, 4.7, 5.3);
+      }
+      else {
+        Strike(bx, 4.5, 0.0, 1.8);
+      };
+    };
+    each(i : 8) {
+      if(@battle->TankAlive(i)) {
+        Strike(@battle->TankX(i), 1.9, 0.0, 1.45);
+      };
+    };
+  }
+
+  method : Play(dt : Float) ~ Nil {
+    ax := Axis(Scancode->SDL_SCANCODE_LEFT, Scancode->SDL_SCANCODE_A, Scancode->SDL_SCANCODE_RIGHT, Scancode->SDL_SCANCODE_D);
+    ay := Axis(Scancode->SDL_SCANCODE_DOWN, Scancode->SDL_SCANCODE_S, Scancode->SDL_SCANCODE_UP, Scancode->SDL_SCANCODE_W);
+    turn_at := 0.0;
+    if(ax = 0.0) {
+      ax := PadX();
+      turn_at := 0.35;
+    };
+    if(ay = 0.0) {
+      ay := PadY();
+    };
+    pad_front := PadFront();
+    front := @window->WasPressed(Scancode->SDL_SCANCODE_F) | pad_front;
+    fire := @window->KeyHeld(Scancode->SDL_SCANCODE_SPACE) | PadFire();
+    bomb := @window->WasPressed(Scancode->SDL_SCANCODE_B) | PadBomb();
+    if(@demo) {
+      Autopilot();
+      ax := @auto_ax;
+      ay := @auto_ay;
+      turn_at := 0.0;
+      fire := @auto_fire;
+      bomb := @auto_bomb;
+    };
+    @chop->SetTurnAt(turn_at);
+    if(@chop->IsAlive()) {
+      if(@chop->OnPad()) {
+        @chop->Refit(dt);
+      };
+      crashed := @chop->Fly(dt, ax, ay, front);
+      Solids();
+      if(fire) {
+        @battle->Shoot();
+      };
+      if(bomb) {
+        # against a boss the same button sends a homing missile
+        machine := @battle->Machine();
+        if(machine->IsFighting()) {
+          @battle->LaunchMissile();
+        }
+        else {
+          @battle->DropBomb();
+        };
+      };
+      if(crashed = 1) {
+        Crash("HARD LANDING!");
+      }
+      else if(@chop->Hp() <= 0.0) {
+        Crash("SHOT DOWN!");
+      }
+      else if(@chop->Fuel() <= 0.0 & @chop->Landed()) {
+        @stranded += dt;
+        if(@stranded > 3.0) {
+          Crash("OUT OF FUEL!");
+        };
+      }
+      else {
+        @stranded := 0.0;
+      };
+      if(@chop->IsAlive() & @chop->Fuel() < 20.0 & @chop->Fuel() > 0.0 & (@now * 2.0)->As(Int) % 4 = 0 & <>@chop->Landed()) {
+        # a nagging warning
+        if(@now - (@now->As(Int))->As(Float) < dt) {
+          @sfx->Play(Sfx->ALARM(), 0.3);
+        };
+      };
+      level_rotor := 1.0;
+      if(@chop->Landed() & @chop->Fuel() <= 0.0) {
+        level_rotor := 0.0;
+      };
+      @sfx->Rotor(level_rotor * 0.9);
+    }
+    else {
+      @sfx->Rotor(0.0);
+      @respawn -= dt;
+      if(@respawn <= 0.0) {
+        if(@lives <= 0) {
+          @phase := Phase->OVER;
+          @phase_time := 0.0;
+          @sfx->Play(Sfx->SAD(), 1.0);
+        }
+        else {
+          # a locked base takes nobody back: the next one starts outside the gate
+          machine := @battle->Machine();
+          if(machine->IsHere()) {
+            @chop->Reset(Gate() + 6.0);
+            @battle->Grace();
+          }
+          else {
+            @chop->Reset(0.0);
+          };
+          Say("READY", "", 1.2);
+        };
+      };
+    };
+    @radio_next -= dt;
+    if(@radio_time > 0.0) {
+      @radio_time -= dt;
+    };
+    if(@radio_next <= 0.0 & @chop->IsAlive()) {
+      @radio_next := 18.0 + Float->Random() * 14.0;
+      @radio := Story->Radio(@level);
+      @radio_time := 6.0;
+      @radio_age := 0.0;
+      @sfx->Play(Sfx->PICK(), 0.4);
+    };
+    Lockdown();
+    RescueFlags();
+    @chop->Pose(dt);
+    @battle->Step(dt, @cam_x);
+    SmokeTrail();
+    # with everyone accounted for, the city's machine comes out; the city is free when it falls
+    if(@phase = Phase->PLAY & @chop->IsAlive() & @battle->Pending() = 0) {
+      boss := @battle->Machine();
+      if(@battle->Saved() = 0 | boss->IsBeaten()) {
+        Finish();
+      }
+      else if(<>boss->IsHere()) {
+        @chop->TopOff();
+        id := City->Id(@level);
+        @battle->Summon(id);
+        Say(Boss->Name(id), Boss->Taunt(id), 4.0);
+        maker := Boss->Maker(id);
+        @radio := "Base: LOCKDOWN! That is {$maker}'s rogue machine. Gates stay shut until it is down.";
+        @radio_time := 6.0;
+        @radio_age := 0.0;
+        @radio_next := 20.0;
+        @fx->Kick(0.9);
+        Buzz(0.9, 0.6, 700);
+      };
+    };
+  }
+
+  method : SmokeTrail() ~ Nil {
+    if(@chop->IsAlive() & @chop->Hp() < 55.0 & Float->Random() < 0.5) {
+      @fx->Puff(@chop->X() - 1.0, @chop->Y() + 0.3);
+      if(@chop->Hp() < 28.0) {
+        @fx->Flame(@chop->X() - 0.8, @chop->Y() + 0.2);
+      };
+    };
+  }
+
+  # A drop-off is timed from the end of the one before. It pays by the person, and pays more
+  # the fewer seconds each person took, down to nothing at 100 seconds each.
+  method : Clock(dt : Float) ~ Nil {
+    @level_clock += dt;
+    saved := @battle->Saved();
+    @dropping += saved - @saved_seen;
+    @saved_seen := saved;
+    if(@dropping > 0 & (@battle->Aboard() = 0 | <>@chop->OnPad())) {
+      each_one := (@level_clock - @dropped_at) / @dropping->As(Float);
+      bonus := @dropping * Mth->Max(0.0, 150.0 - each_one * 1.5)->As(Int);
+      @battle->Bonus(bonus);
+      secs := each_one->As(Int);
+      @radio := "DROP-OFF: {$@dropping} SAVED, {$secs}s EACH  +{$bonus}";
+      @radio_time := 4.0;
+      @radio_age := 0.0;
+      @dropped_at := @level_clock;
+      @dropping := 0;
+    };
+  }
+
+  method : Time(seconds : Float) ~ String {
+    whole := seconds->As(Int);
+    minutes := whole / 60;
+    rest := whole % 60;
+    if(rest < 10) {
+      return "{$minutes}:0{$rest}";
+    };
+    return "{$minutes}:{$rest}";
+  }
+
+  method : Finish() ~ Nil {
+    if(@battle->Saved() = 0) {
+      @phase := Phase->OVER;
+      @phase_time := 0.0;
+      @lives := 0;
+      @sfx->Play(Sfx->SAD(), 1.0);
+      return;
+    };
+    @clear_bonus := @battle->Saved() * 100 + @lives * 250 + @level * 100;
+    @battle->Bonus(@clear_bonus);
+    if(@battle->Score() > @hi) {
+      @hi := @battle->Score();
+      Save();
+    };
+    @phase := Phase->CLEAR;
+    @phase_time := 0.0;
+    @sfx->Play(Sfx->FANFARE(), 1.0);
+  }
+
+  # ---- the demo pilot ----
+
+  method : Steer(tx : Float) ~ Float {
+    dx := tx - @chop->X();
+    v := Mth->Clamp(dx * 0.35 - @chop->Vx() * 0.18, -1.0, 1.0);
+    if(Mth->Abs(dx) < 0.8 & Mth->Abs(@chop->Vx()) < 1.5) {
+      v := 0.0;
+    };
+    return v;
+  }
+
+  method : Altitude(goal : Float) ~ Float {
+    return Mth->Clamp((goal - @chop->Y()) * 0.8 - @chop->Vy() * 0.2, -1.0, 1.0);
+  }
+
+  method : Autopilot() ~ Nil {
+    @auto_fire := false;
+    @auto_bomb := false;
+    hx := @chop->X();
+    aboard := @battle->Aboard();
+    waiting := @battle->Waiting();
+    # which barracks next: the nearest still shut or with hostages outside
+    best := -1;
+    bestd := 9999.0;
+    each(b : 4) {
+      bx := @world->Barracks(b);
+      open_left := @battle->WaitingAt(bx);
+      if(@world->Standing(b) | open_left > 0) {
+        d := Mth->Abs(bx - hx);
+        if(d < bestd) {
+          bestd := d;
+          best := b;
+        };
+      };
+    };
+    boss := @battle->Machine();
+    if(boss->IsHere()) {
+      side := -1.0;
+      if(hx > boss->X()) {
+        side := 1.0;
+      };
+      @auto_ax := Steer(boss->X() + side * 14.0);
+      # the gun angles down, so it flies above what it shoots
+      @auto_ay := Altitude(boss->Y() + 3.2);
+      if(Mth->Abs(@auto_ax) < 0.3) {
+        @auto_ax := 0.05 * (0.0 - side);
+        if(@chop->Face() = side->As(Int) * -1) {
+          @auto_ax := 0.0;
+        };
+      };
+      @auto_fire := true;
+      @auto_bomb := true;
+      return;
+    };
+    go_home := aboard >= 8 | (best < 0 & aboard > 0) | (aboard > 0 & waiting = 0 & @chop->Fuel() < 45.0);
+    if(@chop->Fuel() < 30.0 & aboard = 0) {
+      go_home := true;
+    };
+    if(@chop->Hp() < 40.0 & aboard = 0) {
+      go_home := true;
+    };
+    # once down at base, stay until filled up, or it leaves on a thimble of fuel and turns back
+    if(@chop->Landed() & Mth->Abs(hx) < 3.0 & aboard = 0 & (@chop->Fuel() <= 90.0 | @chop->Hp() <= 90.0)) {
+      go_home := true;
+    };
+    if(go_home) {
+      @auto_ax := Steer(0.0);
+      if(Mth->Abs(hx) < 3.0 & Mth->Abs(@chop->Vx()) < 3.0) {
+        @auto_ay := -0.6;
+        if(@chop->Landed() & aboard = 0 & @chop->Fuel() > 90.0 & @chop->Hp() > 90.0) {
+          @auto_ay := 1.0;
+        };
+      }
+      else {
+        @auto_ay := Altitude(8.5);
+      };
+      ShootThreats();
+      return;
+    };
+    if(best < 0) {
+      @auto_ax := 0.0;
+      @auto_ay := 0.0;
+      return;
+    };
+    bx := @world->Barracks(best);
+    if(@world->Standing(best)) {
+      side := -1.0;
+      if(hx > bx) {
+        side := 1.0;
+      };
+      tx := bx + side * 13.0;
+      @auto_ax := Steer(tx);
+      if(Mth->Abs(hx - tx) > 6.0) {
+        @auto_ay := Altitude(8.5);
+      }
+      else {
+        @auto_ay := Altitude(4.5);
+      };
+      if(Mth->Abs(hx - tx) < 3.0) {
+        @auto_ax := 0.0;
+        @auto_fire := true;
+        # face the barracks
+        if(side < 0.0 & @chop->Face() <> 1) {
+          @auto_ax := 0.05;
+        };
+        if(side > 0.0 & @chop->Face() <> -1) {
+          @auto_ax := -0.05;
+        };
+      };
+      ShootThreats();
+    }
+    else {
+      # hostages are out: land beside them
+      tx := bx - 12.0;
+      if(hx > bx) {
+        tx := bx + 12.0;
+      };
+      @auto_ax := Steer(tx);
+      if(Mth->Abs(hx - tx) < 1.5 & Mth->Abs(@chop->Vx()) < 3.0) {
+        @auto_ay := -0.6;
+        if(@chop->Landed() & aboard >= 8) {
+          @auto_ay := 1.0;
+        };
+      }
+      else {
+        @auto_ay := Altitude(8.5);
+      };
+    };
+  }
+
+  # shoot back at anything near and level
+  method : ShootThreats() ~ Nil {
+    if(@battle->ThreatNear(@chop->X(), @chop->Y(), @chop->Face())) {
+      @auto_fire := true;
+    };
+  }
+
+  # ---- drawing ----
+
+  method : Draw() ~ Nil {
+    # follow the helicopter, leading a little the way it faces
+    lead := @chop->Vx() * 0.4 + @chop->Face()->As(Float) * 4.0;
+    @lead := @lead + (lead - @lead) * Mth->Min(1.0, 1.8 * @window->GetDelta());
+    goal_x := @chop->X() + @lead;
+    goal_y := Mth->Clamp(@chop->Y() * 0.45 + 7.0, 8.0, 13.0);
+    if(<>@chop->IsAlive()) {
+      goal_x := @chop->X();
+    };
+    k := Mth->Min(1.0, 6.0 * @window->GetDelta());
+    @cam_x := @cam_x + (goal_x - @cam_x) * k;
+    @cam_y := @cam_y + (goal_y - @cam_y) * k;
+    shake := @fx->Shake();
+    sx := shake * 0.5 * (@now * 53.0)->Sin();
+    sy := shake * 0.5 * (@now * 61.0)->Cos();
+    eye := Vector3->New(@cam_x + sx, @cam_y + 1.0 + sy, 30.0);
+    @camera->PlaceLookingAt(eye, Vector3->New(@cam_x + sx, @cam_y - 1.0 + sy, 0.0));
+    if(@seen_generation <> @window->GetDrawableGeneration()) {
+      @seen_generation := @window->GetDrawableGeneration();
+      @camera->SetAspect(@window->GetAspect());
+    };
+    @rig->SetViewPosition(eye);
+    @scene->SetEye(eye);
+    @scene->Draw(@camera->GetViewProjection());
+    DrawHud();
+  }
+
+  method : Centered(o : Overlay, text : String, y : Int) ~ Nil {
+    w := o->MeasureWidth(text);
+    o->Text(text, @window->GetWidth() / 2 - w / 2, y);
+  }
+
+  method : Shade(x : Int, y : Int, w : Int, h : Int, a : Float) ~ Nil {
+    @overlay->SetTint(0.0, 0.0, 0.0, a);
+    @overlay->Rect(x, y, w, h);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  method : Bar(x : Int, y : Int, w : Int, value : Float, r : Float, g : Float, b : Float) ~ Nil {
+    Shade(x, y, w, 14, 0.6);
+    @overlay->SetTint(r, g, b, 1.0);
+    @overlay->Rect(x + 2, y + 2, ((w - 4)->As(Float) * Mth->Clamp(value, 0.0, 1.0))->As(Int), 10);
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  # where a point of the world lands on screen, seen from the camera
+  method : Project(x : Float, y : Float, z : Float) ~ Int[] {
+    dx := x - @cam_x;
+    dy := y - (@cam_y + 1.0);
+    dz := z - 30.0;
+    depth := dy * -0.0665 + dz * -0.9978;
+    rise := dy * 0.9978 + dz * -0.0665;
+    reach := depth * 0.41421;
+    w := @window->GetWidth()->As(Float);
+    h := @window->GetHeight()->As(Float);
+    px := ((dx / (reach * @window->GetAspect()) + 1.0) * 0.5 * w)->As(Int);
+    py := ((1.0 - rise / reach) * 0.5 * h)->As(Int);
+    return [px, py];
+  }
+
+  # keep a rectangle other bubbles must not cover
+  method : Take(left : Int, top : Int, right : Int, bottom : Int) ~ Nil {
+    if(@taken < 6) {
+      i := @taken * 4;
+      @boxes[i] := left;
+      @boxes[i + 1] := top;
+      @boxes[i + 2] := right;
+      @boxes[i + 3] := bottom;
+      @taken += 1;
+    };
+  }
+
+  method : Free(left : Int, top : Int, right : Int, bottom : Int) ~ Bool {
+    each(k : @taken) {
+      i := k * 4;
+      if(left < @boxes[i + 2] & right > @boxes[i] & top < @boxes[i + 3] & bottom > @boxes[i + 1]) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  # the neighbour's complaint, in a bubble over their head
+  method : Bubble(who_is : Locals, w : Int, h : Int) ~ Nil {
+    if(<>who_is->IsSpeaking()) {
+      return;
+    };
+    head := Project(who_is->X(), 3.2, who_is->Z());
+    px := head[0];
+    py := head[1];
+    # no bubble for someone off the screen
+    if(px < -30 | px > w + 30) {
+      return;
+    };
+    text := who_is->Line();
+    who := who_is->Who();
+    wide := Int->Max(@overlay->MeasureWidth(text), @overlay->MeasureWidth(who)) + 28;
+    left := Int->Max(8, Int->Min(w - wide - 8, px - wide / 2));
+    low := h - 180;
+    top := Int->Max(126, Int->Min(low, py - 70));
+    # try over the head, then higher, then lower, until it covers nothing
+    want := top;
+    found := Free(left, top, left + wide, top + 72);
+    step := 1;
+    while(<>found & step < 9) {
+      offset := (step + 1) / 2 * 80;
+      top := want - offset;
+      if(step % 2 = 0) {
+        top := want + offset;
+      };
+      found := top >= 126 & top <= low & Free(left, top, left + wide, top + 72);
+      step += 1;
+    };
+    if(<>found) {
+      return;
+    };
+    Take(left, top, left + wide, top + 72);
+    # the bubble opens to fit what has been said so far
+    said := text->SubString(Int->Min(text->Size(), (who_is->SpeakingFor() * 30.0)->As(Int)));
+    wide := Int->Max(@overlay->MeasureWidth(said), @overlay->MeasureWidth(who)) + 28;
+    @overlay->SetTint(1.0, 1.0, 1.0, 0.94);
+    @overlay->Rect(left, top, wide, 62);
+    # the tail only when the bubble sits on its speaker
+    if(top = want) {
+      @overlay->Rect(Int->Max(left, Int->Min(left + wide - 10, px - 5)), top + 62, 10, 10);
+    };
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+    @overlay->SetColor(170, 40, 40);
+    @overlay->Text(who, left + 14, top + 5);
+    @overlay->SetColor(20, 20, 30);
+    @overlay->Text(said, left + 14, top + 32);
+    @overlay->SetColor(255, 255, 255);
+  }
+
+  # "SPLAT!" and the cost, rising from the spot
+  method : Splats() ~ Nil {
+    cost := @battle->SquashPenalty();
+    each(k : 6) {
+      age := @battle->SquashAge(k);
+      if(age < 2.2) {
+        at := Project(@battle->SquashX(k) + 3.6, 1.8 + age * 1.3, 0.5);
+        words := "SPLAT!  -{$cost}";
+        tw := @overlay->MeasureWidth(words);
+        Shade(at[0] - tw / 2 - 10, at[1] - 2, tw + 20, 32, 0.75);
+        @overlay->SetColor(255, 220, 90);
+        @overlay->Text(words, at[0] - tw / 2, at[1]);
+        @overlay->SetColor(255, 255, 255);
+      };
+    };
+  }
+
+  # its name, its maker and what is left of it
+  method : BossBar(boss : Boss, w : Int) ~ Nil {
+    id := boss->Id();
+    name := Boss->Name(id);
+    maker := Boss->Maker(id);
+    title := "{$name}  by {$maker}";
+    wide := 560;
+    x := w / 2 - wide / 2;
+    # under the corner panels when the window is too narrow to fit between them
+    top := 52;
+    if(w < 1400) {
+      top := 126;
+    };
+    Shade(x, top, wide, 62, 0.7);
+    @overlay->SetColor(255, 110, 90);
+    Centered(@overlay, title, top + 4);
+    @overlay->SetColor(255, 255, 255);
+    # its trash talk, over its head, and the reminder that there are missiles
+    if(boss->IsFighting()) {
+      low := @window->GetHeight() - 146;
+      Shade(w / 2 - 170, low - 4, 340, 34, 0.7);
+      Centered(@overlay, "B  -  HOMING MISSILE", low);
+    };
+    quip := boss->Quip();
+    if(boss->IsWarning()) {
+      quip := "!!  INCOMING  !!";
+    };
+    at := Project(boss->X(), boss->Y() + 3.6, 0.0);
+    half := @overlay->MeasureWidth(quip) / 2;
+    qx := Mth->Clamp(at[0]->As(Float), half->As(Float) + 16.0, (w - half - 16)->As(Float))->As(Int);
+    qy := Mth->Max(at[1]->As(Float), top->As(Float) + 112.0)->As(Int);
+    Shade(qx - half - 12, qy - 4, half * 2 + 24, 34, 0.8);
+    @overlay->SetColor(255, 232, 120);
+    if(boss->IsWarning()) {
+      @overlay->SetColor(255, 80, 60);
+    };
+    @overlay->Text(quip, qx - half, qy);
+    @overlay->SetColor(255, 255, 255);
+    cells := 40;
+    left := (boss->Health() * cells->As(Float) + 0.99)->As(Int);
+    each(k : cells) {
+      if(k < left) {
+        @overlay->SetTint(0.95, 0.25, 0.2, 1.0);
+      }
+      else {
+        @overlay->SetTint(0.2, 0.2, 0.24, 1.0);
+      };
+      @overlay->Rect(x + 14 + k * 13, top + 40, 12, 12);
+    };
+    @overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  method : DrawHud() ~ Nil {
+    w := @window->GetWidth();
+    h := @window->GetHeight();
+    @overlay->Begin();
+    @overlay->SetColor(255, 255, 255);
+    if(@phase = Phase->TITLE) {
+      Shade(0, 0, w, h, 0.35);
+    }
+    else {
+      score := @battle->Score();
+      city := City->Name(@level);
+      n := @level + 1;
+      Shade(10, 10, 380, 78, 0.5);
+      @overlay->Text("SCORE {$score}", 22, 14);
+      clock := Time(@level_clock);
+      @overlay->Text("TIME {$clock}", 270, 14);
+      @overlay->Text("{$n}/10  {$city}", 22, 46);
+      aboard := @battle->Aboard();
+      saved := @battle->Saved();
+      lost := @battle->Lost();
+      wait := @battle->Waiting();
+      Shade(w - 330, 10, 320, 108, 0.5);
+      @overlay->Text("LIVES {$@lives}   BOMBS {$@chop->Bombs()}", w - 318, 14);
+      @overlay->Text("HULL", w - 318, 44);
+      Bar(w - 250, 50, 230, @chop->Hp() / 100.0, 0.3, 0.9, 0.4);
+      @overlay->Text("FUEL", w - 318, 72);
+      fuel_r := 0.95;
+      fuel_g := 0.8;
+      if(@chop->Fuel() < 25.0) {
+        fuel_r := 1.0;
+        fuel_g := 0.25;
+      };
+      Bar(w - 250, 78, 230, @chop->Fuel() / 100.0, fuel_r, fuel_g, 0.2);
+      Shade(10, h - 44, 640, 34, 0.5);
+      @overlay->Text("ABOARD {$aboard}/8    SAVED {$saved}    LOST {$lost}    WAITING {$wait}", 22, h - 42);
+      Pointer(w, h);
+    };
+    if(@banner_time > 0.0 & @phase = Phase->PLAY) {
+      @overlay->End();
+      @big->Begin();
+      @big->SetColor(255, 255, 255);
+      Centered(@big, @banner, h / 3);
+      @big->End();
+      @overlay->Begin();
+      @overlay->SetColor(255, 255, 255);
+      Centered(@overlay, @banner_sub, h / 3 + 80);
+    };
+    # not while a banner is up: the two would sit on each other
+    if(@phase = Phase->PLAY & @banner_time <= 0.0) {
+      @taken := 0;
+      if(@chop->IsAlive()) {
+        a := Project(@chop->X() - 4.0, @chop->Y() + 1.6, 0.0);
+        b := Project(@chop->X() + 4.0, @chop->Y() - 1.2, 0.0);
+        Take(a[0], a[1], b[0], b[1]);
+      };
+      # nor over the direction pointer or the radio
+      Take(w / 2 - 170, 126, w / 2 + 170, 160);
+      if(@radio_time > 0.0) {
+        Take(0, h - 100, w, h - 52);
+      };
+      each(i : 4) {
+        Bubble(@locals[i], w, h);
+      };
+      Shout(w);
+      Splats();
+      if(@chop->Wind() <> 0.0) {
+        warn := "HIGH WINDS!  TURN BACK";
+        ww := @overlay->MeasureWidth(warn);
+        Shade(w / 2 - ww / 2 - 14, 164, ww + 28, 36, 0.75);
+        @overlay->SetColor(255, 220, 90);
+        Centered(@overlay, warn, 166);
+        @overlay->SetColor(255, 255, 255);
+      };
+    };
+
+    if(@radio_time > 0.0 & @phase = Phase->PLAY) {
+      said := @radio->SubString(Int->Min(@radio->Size(), (@radio_age * 38.0)->As(Int)));
+      typed := @overlay->MeasureWidth(said) + 40;
+      if(said->Size() > 0) {
+        Shade(w / 2 - typed / 2, h - 96, typed, 40, 0.6);
+      };
+      @overlay->Text(said, w / 2 - typed / 2 + 20, h - 90);
+    };
+    select(@phase) {
+      label Phase->STORY: {
+        Shade(0, 0, w, h, 0.82);
+        @overlay->End();
+        @big->Begin();
+        @big->SetColor(255, 220, 90);
+        Centered(@big, Story->Title(@level), h / 6);
+        @big->End();
+        @overlay->Begin();
+        @overlay->SetColor(255, 255, 255);
+        Centered(@overlay, Story->Header(@level), h / 6 + 84);
+        lines := Story->Chapter(@level);
+        shown := (@phase_time * 38.0)->As(Int);
+        each(i : lines->Size()) {
+          text := lines[i];
+          if(shown < text->Size()) {
+            text := text->SubString(shown);
+          }
+          else {
+            text := text;
+          };
+          if(shown > 0) {
+            Centered(@overlay, text, h / 3 + 40 + i * 40);
+          };
+          shown -= lines[i]->Size();
+          if(shown < 0) {
+            shown := 0;
+          };
+        };
+        if(@phase_time > 1.0) {
+          ok := ConfirmName();
+          Centered(@overlay, "Press {$ok}", h - 90);
+        };
+      }
+
+      label Phase->TITLE: {
+        @overlay->End();
+        @big->Begin();
+        @big->SetColor(255, 220, 90);
+        top := h / 4;
+        if(h < 800) {
+          top := h / 10;
+        };
+        mid := Int->Min(h / 2, h - 390);
+        Centered(@big, "LIFTER ONE", top);
+        @big->End();
+        @overlay->Begin();
+        @overlay->SetColor(255, 255, 255);
+        Centered(@overlay, "Ten corporations. Ten AIs gone rogue. One rescue helicopter.", top + 84);
+        confirm := ConfirmName();
+        Centered(@overlay, "Press {$confirm} to fly", mid - 20);
+        # each box is cut to the words in it
+        widest := 0;
+        each(k : 5) {
+          widest := Int->Max(widest, @overlay->MeasureWidth(Setting(k)));
+        };
+        span := widest + @overlay->MeasureWidth("<      >") + 28;
+        Shade(w / 2 - span / 2, mid + 14, span, 163, 0.5);
+        each(k : 5) {
+          line := Setting(k);
+          if(k = @row) {
+            @overlay->SetColor(255, 220, 90);
+            line := "<   {$line}   >";
+          };
+          Centered(@overlay, line, mid + 20 + k * 31);
+          @overlay->SetColor(255, 255, 255);
+        };
+        keys := "Arrows / WASD fly     F face the camera     SPACE machine gun     B bomb";
+        more := "P pause     N music     M sound     ESC back / quit";
+        if(@window->HasPad()) {
+          keys := "Left stick fly     Y face the camera     A / RT machine gun     B bomb";
+          more := "START pause     X music     BACK to the title";
+        };
+        goal := "Shoot open a barracks, land beside the hostages (not on them), fly them to base";
+        span := Int->Max(@overlay->MeasureWidth(keys), @overlay->MeasureWidth(goal)) + 40;
+        Shade(w / 2 - span / 2, mid + 199, span, 124, 0.5);
+        Centered(@overlay, keys, mid + 209);
+        Centered(@overlay, goal, mid + 245);
+        Centered(@overlay, more, mid + 281);
+        if(@hi > 0) {
+          Centered(@overlay, "High score {$@hi}", mid + 353);
+        };
+      }
+
+      label Phase->PAUSE: {
+        Shade(0, 0, w, h, 0.55);
+        widest := @overlay->MeasureWidth("PAUSED");
+        each(k : 8) {
+          widest := Int->Max(widest, @overlay->MeasureWidth(PauseLine(k)));
+        };
+        span := widest + @overlay->MeasureWidth("<      >") + 48;
+        Shade(w / 2 - span / 2, h / 2 - 166, span, 336, 0.75);
+        @overlay->SetColor(255, 220, 90);
+        Centered(@overlay, "PAUSED", h / 2 - 154);
+        @overlay->SetColor(255, 255, 255);
+        each(k : 8) {
+          line := PauseLine(k);
+          if(k = @pause_row) {
+            @overlay->SetColor(255, 220, 90);
+            line := "<   {$line}   >";
+          };
+          Centered(@overlay, line, h / 2 - 108 + k * 32);
+          @overlay->SetColor(255, 255, 255);
+        };
+      }
+
+      label Phase->CLEAR: {
+        # the lap has the screen to itself, and the figures come after
+        if(@phase_time < Chopper->FarewellTime()) {
+          freed := City->Name(@level);
+          Shade(w / 2 - 260, h - 110, 520, 40, 0.6);
+          Centered(@overlay, "{$freed} IS FREE!", h - 106);
+        }
+        else {
+          Shade(w / 2 - 300, h / 2 - 140, 600, 270, 0.65);
+          city := City->Name(@level);
+          saved := @battle->Saved();
+          lost := @battle->Lost();
+          Centered(@overlay, "{$city} IS FREE", h / 2 - 120);
+          Centered(@overlay, "Hostages saved {$saved}      lost {$lost}", h / 2 - 70);
+          Centered(@overlay, "Mission bonus {$@clear_bonus}", h / 2 - 34);
+          score := @battle->Score();
+          took := Time(@level_clock);
+          pace := (@level_clock / Mth->Max(1.0, saved->As(Float)))->As(Int);
+          Centered(@overlay, "Time {$took}      {$pace}s for each person saved", h / 2 + 2);
+          Centered(@overlay, "Score {$score}", h / 2 + 26);
+          if(@level + 1 < City->Count()) {
+            next := City->Name(@level + 1);
+            Centered(@overlay, "Next: {$next}", h / 2 + 50);
+          };
+          ok := ConfirmName();
+          Centered(@overlay, "Press {$ok}", h / 2 + 90);
+        };
+      }
+
+      label Phase->OVER: {
+        Shade(w / 2 - 300, h / 2 - 110, 600, 220, 0.7);
+        score := @battle->Score();
+        saved := @battle->Saved();
+        msg := "GAME OVER";
+        Centered(@overlay, msg, h / 2 - 90);
+        if(saved = 0 & @lives > 0) {
+          Centered(@overlay, "Nobody made it out alive", h / 2 - 44);
+        };
+        Centered(@overlay, "Final score {$score}", h / 2 - 8);
+        ok := ConfirmName();
+        Centered(@overlay, "Press {$ok}", h / 2 + 50);
+      }
+
+      label Phase->WON: {
+        Shade(w / 2 - 420, h / 2 - 140, 840, 290, 0.75);
+        score := @battle->Score();
+        end := Story->Ending();
+        Centered(@overlay, "ALL TEN CITIES ARE FREE!", h / 2 - 110);
+        each(i : end->Size()) {
+          Centered(@overlay, end[i], h / 2 - 66 + i * 30);
+        };
+        Centered(@overlay, "Final score {$score}", h / 2 + 64);
+        ok := ConfirmName();
+        Centered(@overlay, "Press {$ok}", h / 2 + 100);
+      }
+    };
+    @overlay->End();
+  }
+
+  # which way to the next place worth flying to
+  method : Pointer(w : Int, h : Int) ~ Nil {
+    hx := @chop->X();
+    target := 0.0;
+    what := "BASE";
+    if(@battle->Aboard() < 8 & <>(@battle->Aboard() > 0 & @battle->Waiting() = 0)) {
+      best := 9999.0;
+      each(b : 4) {
+        bx := @world->Barracks(b);
+        if(@world->Standing(b) | @battle->WaitingAt(bx) > 0) {
+          if(Mth->Abs(bx - hx) < best) {
+            best := Mth->Abs(bx - hx);
+            target := bx;
+            what := "HOSTAGES";
+          };
+        };
+      };
+    };
+    boss := @battle->Machine();
+    if(boss->IsHere()) {
+      target := boss->X();
+      what := "BOSS";
+      BossBar(boss, w);
+    };
+    d := (target - hx)->As(Int);
+    if(d < 0) {
+      d := 0 - d;
+    };
+    if(d > 14) {
+      text := "{$what}  {$d} m  >>";
+      if(target < hx) {
+        text := "<<  {$what}  {$d} m";
+      };
+      y := 18;
+      if(w < 1100) {
+        y := 126;
+      };
+      if(boss->IsHere() & w < 1400) {
+        y := 196;
+      };
+      Centered(@overlay, text, y);
+    };
+  }
+}

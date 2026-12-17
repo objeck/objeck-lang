@@ -1,0 +1,110 @@
+#~
+A constructor that builds an object of its own class through its own overload. The compiler used
+to treat 'Node->New(n - 1)' inside 'Node:New(n)' like a plain method call and loaded the new
+object's memory, so the program was refused with "stack heights differ where control flow joins".
+~#
+class Node {
+	@next : Node;
+	@value : Int;
+
+	New(n : Int) {
+		@value := n;
+		if(n > 0) {
+			@next := Node->New(n - 1);
+		};
+	}
+
+	New(n : Int, tag : String) {
+		@value := n;
+		if(n > 0) {
+			# a different overload of the same class, which always worked
+			@next := Node->New(n - 1);
+		};
+	}
+
+	method : public : Depth() ~ Int {
+		if(@next = Nil) {
+			return 1;
+		};
+
+		return 1 + @next->Depth();
+	}
+
+	method : public : Sum() ~ Int {
+		if(@next = Nil) {
+			return @value;
+		};
+
+		return @value + @next->Sum();
+	}
+}
+
+class Fork {
+	@left : Fork;
+	@right : Fork;
+
+	New(depth : Int) {
+		if(depth > 0) {
+			@left := Fork->New(depth - 1);
+			@right := Fork->New(depth - 1);
+		};
+	}
+
+	method : public : Count() ~ Int {
+		count := 1;
+		if(@left <> Nil) {
+			count += @left->Count();
+		};
+		if(@right <> Nil) {
+			count += @right->Count();
+		};
+
+		return count;
+	}
+}
+
+class Child from Node {
+	@extra : Child;
+
+	New(n : Int) {
+		Parent(n);
+		if(n > 0) {
+			@extra := Child->New(n - 1);
+		};
+	}
+
+	method : public : ExtraDepth() ~ Int {
+		if(@extra = Nil) {
+			return 1;
+		};
+
+		return 1 + @extra->ExtraDepth();
+	}
+}
+
+class CtorSelfConstructTest {
+	@failed : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		Check("chain of 4 built through its own constructor", Node->New(3)->Depth() = 4);
+		Check("values reach every link", Node->New(3)->Sum() = 6);
+		Check("a single object with no recursion", Node->New(0)->Depth() = 1);
+		Check("the overload that always worked", Node->New(2, "x")->Depth() = 3);
+		Check("two self-constructions per call", Fork->New(3)->Count() = 15);
+		Check("a subclass building itself", Child->New(2)->ExtraDepth() = 3);
+		Check("Parent(n) runs the parent constructor, which builds its own chain", Child->New(2)->Depth() = 3);
+
+		if(@failed) {
+			Runtime->Exit(1);
+		};
+
+		"ctor_self_construct ok"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$name}"->ErrorLine();
+			@failed := true;
+		};
+	}
+}
