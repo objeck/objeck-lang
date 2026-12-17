@@ -42,7 +42,7 @@ obr agent_ui.obe
 
 | key | |
 | --- | --- |
-| `1` `2` `3` | choose a story |
+| `1` to `5` | choose a story |
 | `Enter` / `Space` | run it, or stop it while it runs (the buttons work too) |
 | `A` / `D` | approve / decline when the agent asks |
 | `R` | clear the screen |
@@ -52,7 +52,7 @@ obr agent_ui.obe
 
 ### No key, no network
 
-By default a **scripted model** plays one of three stories. It waits like a slow model would and
+By default a **scripted model** plays one of five stories. It waits like a slow model would and
 answers from a script, but everything the loop does around it is real: the tools are real functions
 (the calculator really calculates), the loop checks their arguments against a schema, times them,
 turns a failure into an error the model reads, and asks the approver before it runs a tool marked
@@ -63,6 +63,8 @@ dangerous.
 | 1. Parallel tools | three tool calls in one model turn |
 | 2. Recover from a failure | a tool errors, the model searches, picks another route and answers |
 | 3. Ask before acting | `send_email` is dangerous: the loop stops and the window asks you. Decline it and the model finds out |
+| 4. Chain of lookups | each call needs the one before it: a knowledge-base search finds the daily allowance, the calculator multiplies it by fourteen days |
+| 5. Two approvals | two weather lookups in parallel, then two `send_email` calls in one turn: the window asks about each. Decline and the model says what it held back |
 
 ![The model reads a tool's error and routes round it](screenshots/recover_from_failure.png)
 
@@ -152,7 +154,7 @@ frame, so the toolkit keeps its own text cache; and it has no rounded shapes, he
 
 ### Options for tests and screenshots
 
-`--story N` (0-2) picks a story, `--auto` runs it at once and approves the question by itself, and
+`--story N` (0-4) picks a story, `--auto` runs it at once and approves the question by itself, and
 `--shots DIR` (with `--dual` for two lanes) runs one story in a hidden window, saves PNGs of it to `DIR` and leaves. Taking a picture
 reads the framebuffer one pixel per call, which takes tens of seconds, so the agent is frozen
 meanwhile (`Pace`) and the picture shows what the run looked like at that moment.

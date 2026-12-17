@@ -7,7 +7,7 @@ dangerous, and the final answer typed out at the end. API.Agent runs the loop on
 thread; the window only ever reads what it posts, so it never stops drawing -- drag it, scroll it,
 quit it in the middle of a tool call.
 
-It needs no key and no network. By default a scripted model plays one of three stories, but the TOOLS
+It needs no key and no network. By default a scripted model plays one of five stories, but the TOOLS
 are the real thing: the loop validates their arguments, times them, asks before running the dangerous
 one, and turns a failure into an error result the model reads.
 
@@ -19,7 +19,7 @@ one, and turns a failure into an error result the model reads.
     obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,net,json,cipher,misc,collect -dest agent_ui.obe
     obr agent_ui.obe
 
-  Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
+  Keys:   1-5  choose a story            Enter / Space  run, or stop a run
           A / D  approve / decline       R  reset       M  sound on / off       wheel, arrows, Home, End  scroll     Esc  quit
 
 Two lanes, one question
@@ -77,7 +77,7 @@ class AgentStudio {
   New(args : String[]) {
     @frame := Frame->New();
     @panes := Vector->New()<Pane>;
-    @hover := Float->New[4];
+    @hover := Float->New[5];
     @shots_seen := Hash->New()<String, IntHolder>;
     @shots_dir := "";
     @shot_key := "";
@@ -106,7 +106,7 @@ class AgentStudio {
       else if(arg->Equals("--story") & i + 1 < args->Size()) {
         i += 1;
         @story := args[i]->ToInt();
-        if(@story < 0 | @story > 2) {
+        if(@story < 0 | @story > 4) {
           @story := 0;
         };
       }
@@ -238,7 +238,7 @@ class AgentStudio {
     @frame->SetCapturing(<>@shots_dir->IsEmpty());
     GL->ClearColor(0.04, 0.05, 0.09, 1.0);
     if(visible) {
-      "Objeck Agent Studio: press Enter to run, 1-3 to choose a story, Esc to quit."->PrintLine();
+      "Objeck Agent Studio: press Enter to run, 1-5 to choose a story, Esc to quit."->PrintLine();
     };
 
     if(@auto) {
@@ -315,6 +315,11 @@ class AgentStudio {
   }
 
   method : CardTop(i : Int) ~ Int {
+    if(@scripted) {
+      # five compact cards
+      return 112 + i * 60;
+    };
+
     return 118 + i * 102;
   }
 
@@ -352,7 +357,7 @@ class AgentStudio {
 
   # the story chips of the two-lane header
   method : ChipX(i : Int) ~ Int {
-    return @w - 20 - 150 - 16 - (3 - i) * 176;
+    return @w - 20 - 150 - 16 - (5 - i) * 132;
   }
 
   # ------------------------------------------------------------------ input
@@ -443,13 +448,19 @@ class AgentStudio {
     if(@window->WasPressed(Scancode->SDL_SCANCODE_3)) {
       Choose(2);
     };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_4)) {
+      Choose(3);
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_5)) {
+      Choose(4);
+    };
 
     if(@window->MousePressed(1)) {
       if(Inside(RunX(), RunY(), RunW(), RunH())) {
         ToggleRun();
       };
       if(@scripted) {
-        for(i := 0; i < 3; i += 1;) {
+        for(i := 0; i < 5; i += 1;) {
           if(Over(i)) {
             Choose(i);
           };
@@ -489,7 +500,7 @@ class AgentStudio {
       return Inside(ChipX(i), 28, 168, 30);
     };
 
-    return Inside(20, CardTop(i), 296, 92);
+    return Inside(20, CardTop(i), 296, 54);
   }
 
   method : Choose(index : Int) ~ Nil {
@@ -532,7 +543,7 @@ class AgentStudio {
 
   method : Hover(dt : Float) ~ Nil {
     modal := Asker() <> Nil;
-    for(i := 0; i < 3; i += 1;) {
+    for(i := 0; i < 5; i += 1;) {
       want := 0.0;
       if(<>modal & @scripted & Over(i)) {
         want := 1.0;
@@ -620,7 +631,7 @@ class AgentStudio {
       @paint->Text(Face->SMALL, "{$@panes->Size()} agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
       DrawRunButton();
       if(@scripted) {
-        for(i := 0; i < 3; i += 1;) {
+        for(i := 0; i < 5; i += 1;) {
           DrawChip(i);
         };
       };
@@ -654,26 +665,26 @@ class AgentStudio {
     selected := i = @story;
     hover := @hover[i];
     number := i + 1;
-    title := Stories->Title(i);
-    caption := @paint->Fit(Face->SMALL, "{$number}  {$title}", 150);
+    title := Stories->Tag(i);
+    caption := @paint->Fit(Face->SMALL, "{$number}  {$title}", 108);
     if(selected) {
-      @paint->Card(x, y, 168, 30, 15, Pal->CARD_HI, Pal->BLUE, 1.0);
+      @paint->Card(x, y, 124, 30, 15, Pal->CARD_HI, Pal->BLUE, 1.0);
     }
     else {
-      @paint->Card(x, y, 168, 30, 15, Pal->CARD, Paint->Mix(Pal->EDGE, Pal->BLUE, hover), 1.0);
+      @paint->Card(x, y, 124, 30, 15, Pal->CARD, Paint->Mix(Pal->EDGE, Pal->BLUE, hover), 1.0);
     };
     ink := Pal->INK_SOFT;
     if(selected) {
       ink := Pal->INK;
     };
-    @paint->TextCentered(Face->SMALL, caption, x + 84, y + 7, ink, 1.0);
+    @paint->TextCentered(Face->SMALL, caption, x + 62, y + 7, ink, 1.0);
   }
 
   method : DrawSidebar() ~ Nil {
     @paint->Text(Face->SMALL, "STORIES", 22, 94, Pal->INK_DIM, 1.0);
 
     if(@scripted) {
-      for(i := 0; i < 3; i += 1;) {
+      for(i := 0; i < 5; i += 1;) {
         DrawStoryCard(i);
       };
     }
@@ -690,7 +701,7 @@ class AgentStudio {
     x := 20;
     y := CardTop(i);
     w := 296;
-    h := 92;
+    h := 54;
     selected := i = @story;
     hover := @hover[i];
     lift := (hover * 2.0)->As(Int);
@@ -709,15 +720,12 @@ class AgentStudio {
     if(selected) {
       badge := Pal->BLUE;
     };
-    @paint->Disc(x + 28, y - lift + 28, 13, badge, 1.0);
+    @paint->Disc(x + 26, y - lift + 27, 13, badge, 1.0);
     number := i + 1;
-    @paint->TextCentered(Face->BODY, "{$number}", x + 28, y - lift + 18, Pal->INK, 1.0);
+    @paint->TextCentered(Face->BODY, "{$number}", x + 26, y - lift + 17, Pal->INK, 1.0);
 
-    @paint->Text(Face->BODY, Stories->Title(i), x + 54, y - lift + 12, Pal->INK, 1.0);
-    lines := @paint->Wrap(Face->SMALL, Stories->Blurb(i), w - 70);
-    each(l : lines) {
-      @paint->Text(Face->SMALL, lines->Get(l), x + 54, y - lift + 38 + l * 17, Pal->INK_SOFT, 1.0);
-    };
+    @paint->Text(Face->BODY, Stories->Title(i), x + 52, y - lift + 8, Pal->INK, 1.0);
+    @paint->Text(Face->SMALL, @paint->Fit(Face->SMALL, Stories->Blurb(i), w - 66), x + 52, y - lift + 31, Pal->INK_SOFT, 1.0);
   }
 
   method : DrawLiveCard() ~ Nil {
@@ -781,7 +789,7 @@ class AgentStudio {
   }
 
   method : DrawFooter() ~ Nil {
-    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
+    hint := "1-5 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     if(<>@scripted) {
       hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     };
