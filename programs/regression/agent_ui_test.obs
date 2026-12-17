@@ -559,6 +559,162 @@ class Ease {
   }
 }
 
+#~
+The kinds of sound the studio makes
+~#
+consts SfxKind {
+  THINK := 0,
+  TICK := 1,
+  DONE := 2,
+  FAIL := 3,
+  DECLINED := 4,
+  ASK := 5,
+  ANSWER := 6,
+  BROKEN := 7
+}
+
+#~
+Sound effects. Each is a few short tones synthesized when it is wanted (a few thousand samples) and queued
+on the audio device, so there are no sound files. A machine with no sound hardware leaves it silent. The
+device plays what it is given in order, so a small sound is dropped when more than a moment of audio is
+already waiting, and the loud ones (a question, an answer, a failure) clear the queue first.
+~#
+class Sfx {
+  @dev : AudioDevice;
+  @ok : Bool;
+  @muted : Bool;
+  @rate : Int;
+
+  New() {
+    @rate := 22050;
+    @dev := AudioDevice->New(@rate, AudioFormat->SDL_AUDIO_F32, 1, 1024);
+    @ok := <>@dev->IsNull();
+    if(@ok) {
+      @dev->Pause(false);
+    };
+  }
+
+  method : public : IsOk() ~ Bool {
+    return @ok;
+  }
+
+  method : public : IsMuted() ~ Bool {
+    return @muted;
+  }
+
+  method : public : Toggle() ~ Nil {
+    @muted := <>@muted;
+    if(@muted & @ok) {
+      @dev->Clear();
+    };
+  }
+
+  method : public : SetMuted(muted : Bool) ~ Nil {
+    @muted := muted;
+  }
+
+  method : public : Play(kind : Int) ~ Nil {
+    if(<>@ok | @muted) {
+      return;
+    };
+
+    if(kind = SfxKind->ASK | kind = SfxKind->ANSWER | kind = SfxKind->BROKEN | kind = SfxKind->FAIL) {
+      @dev->Clear();
+    }
+    else if(@dev->GetQueuedSize() > @rate * 4 / 8) {
+      # more than an eighth of a second is already waiting
+      return;
+    };
+
+    @dev->QueueFloats(Sfx->Voice(@rate, kind));
+  }
+
+  # bytes still waiting in the sound card's queue
+  method : public : Queued() ~ Int {
+    if(@ok) {
+      return @dev->GetQueuedSize();
+    };
+
+    return 0;
+  }
+
+  method : public : Close() ~ Nil {
+    if(@ok) {
+      @dev->Close();
+      @ok := false;
+    };
+  }
+
+  # one tone: frequency glides from freq to freq_end; shape 0 sine, 1 sine with an octave, 2 buzzy
+  function : Tone(rate : Int, freq : Float, freq_end : Float, seconds : Float, level : Float, shape : Int) ~ Float[] {
+    n := (rate->As(Float) * seconds)->As(Int);
+    out := Float->New[n];
+    phase := 0.0;
+    for(i := 0; i < n; i += 1;) {
+      t := i->As(Float) / n->As(Float);
+      phase += 2.0 * Float->Pi() * (freq + (freq_end - freq) * t) / rate->As(Float);
+      env := (1.0 - t) * (1.0 - t);
+      # a few milliseconds of attack, so it does not click
+      attack := i->As(Float) / (rate->As(Float) * 0.004);
+      if(attack < 1.0) {
+        env *= attack;
+      };
+
+      wave := phase->Sin();
+      if(shape = 1) {
+        wave := 0.75 * phase->Sin() + 0.25 * (phase * 2.0)->Sin();
+      }
+      else if(shape = 2) {
+        wave := 0.6 * phase->Sin() + 0.25 * (phase * 3.0)->Sin() + 0.15 * (phase * 5.0)->Sin();
+      };
+      out[i] := wave * env * level;
+    };
+
+    return out;
+  }
+
+  function : Join(a : Float[], b : Float[]) ~ Float[] {
+    out := Float->New[a->Size() + b->Size()];
+    each(i : a) {
+      out[i] := a[i];
+    };
+    each(i : b) {
+      out[a->Size() + i] := b[i];
+    };
+
+    return out;
+  }
+
+  # the samples of one kind of sound
+  function : Voice(rate : Int, kind : Int) ~ Float[] {
+    if(kind = SfxKind->THINK) {
+      return Tone(rate, 330.0, 440.0, 0.07, 0.14, 0);
+    }
+    else if(kind = SfxKind->TICK) {
+      return Tone(rate, 1500.0, 1500.0, 0.025, 0.12, 0);
+    }
+    else if(kind = SfxKind->DONE) {
+      return Join(Tone(rate, 660.0, 660.0, 0.07, 0.2, 1), Tone(rate, 880.0, 880.0, 0.12, 0.2, 1));
+    }
+    else if(kind = SfxKind->FAIL) {
+      return Tone(rate, 150.0, 110.0, 0.2, 0.22, 2);
+    }
+    else if(kind = SfxKind->DECLINED) {
+      return Join(Tone(rate, 440.0, 440.0, 0.08, 0.18, 0), Tone(rate, 330.0, 330.0, 0.14, 0.18, 0));
+    }
+    else if(kind = SfxKind->ASK) {
+      return Join(Tone(rate, 880.0, 880.0, 0.12, 0.28, 1), Tone(rate, 660.0, 660.0, 0.22, 0.28, 1));
+    }
+    else if(kind = SfxKind->ANSWER) {
+      first := Join(Tone(rate, 523.0, 523.0, 0.09, 0.25, 1), Tone(rate, 659.0, 659.0, 0.09, 0.25, 1));
+      return Join(Join(first, Tone(rate, 784.0, 784.0, 0.09, 0.25, 1)), Tone(rate, 1047.0, 1047.0, 0.3, 0.25, 1));
+    };
+
+    # BROKEN: three steps down
+    return Join(Join(Tone(rate, 392.0, 392.0, 0.12, 0.22, 2), Tone(rate, 330.0, 330.0, 0.12, 0.22, 2)), Tone(rate, 262.0, 262.0, 0.3, 0.22, 2));
+  }
+}
+
 # ---- agent_ui_feed.obs ----
 #~
 Agent Studio, what the window remembers about a run.
@@ -1583,6 +1739,7 @@ class Pane {
 
   # the model call and tool call being shown
   @thinking : FeedItem;
+  @sfx : Sfx;
   @asking : FeedItem;
   @asked_at : Float;
   @modal : Float;
@@ -1628,6 +1785,13 @@ class Pane {
 
   method : public : SetAuto(auto : Bool) ~ Nil { @auto := auto; }
   method : public : SetPaint(paint : Paint) ~ Nil { @paint := paint; }
+  method : public : SetSfx(sfx : Sfx) ~ Nil { @sfx := sfx; }
+
+  method : Sound(kind : Int) ~ Nil {
+    if(@sfx <> Nil) {
+      @sfx->Play(kind);
+    };
+  }
   method : public : GetName() ~ String { return @name; }
   method : public : GetAccent() ~ Int { return @accent; }
   method : public : GetSession() ~ Session { return @session; }
@@ -1940,6 +2104,7 @@ class Pane {
       @feed->AddBack(item);
       @thinking := item;
       SetPhase(Phase->THINKING);
+      Sound(SfxKind->THINK);
     }
     else if(kind->Equals("reply")) {
       if(@thinking <> Nil) {
@@ -1951,6 +2116,7 @@ class Pane {
         # no tool calls: this IS the answer
         if(event->GetCount() = 0) {
           @thinking->SetKind(ItemKind->REPLY);
+          Sound(SfxKind->ANSWER);
         };
       };
       @stats->AddModelCall(event->GetTokensIn() + event->GetTokensOut());
@@ -1974,6 +2140,7 @@ class Pane {
         item->SetState(ItemState->RUNNING);
         item->SetBegin(@frame->GetNow());
         SetPhase(Phase->TOOL);
+        Sound(SfxKind->TICK);
       };
     }
     else if(kind->Equals("approval")) {
@@ -1984,6 +2151,7 @@ class Pane {
         @asking := item;
         @asked_at := @frame->GetNow();
         SetPhase(Phase->ASKING);
+        Sound(SfxKind->ASK);
       };
     }
     else if(kind->Equals("tool_done")) {
@@ -2000,12 +2168,15 @@ class Pane {
         status := event->GetStatus();
         if(status->Equals("ok")) {
           item->SetState(ItemState->OK);
+          Sound(SfxKind->DONE);
         }
         else if(status->Equals("refused")) {
           item->SetState(ItemState->DECLINED);
+          Sound(SfxKind->DECLINED);
         }
         else {
           item->SetState(ItemState->FAILED);
+          Sound(SfxKind->FAIL);
         };
         @stats->AddToolCall();
         if(item = @asking) {
@@ -2057,6 +2228,7 @@ class Pane {
       }
       else {
         SetPhase(Phase->FAILED);
+        Sound(SfxKind->BROKEN);
       };
     };
 
@@ -2337,6 +2509,14 @@ class Pane {
     y += lift;
     kind := item->GetKind();
 
+    # a failed card shakes once, sideways, as it fails
+    if(item->GetState() = ItemState->FAILED & item->GetEnd() > 0.0) {
+      shaken := (@frame->GetNow() - item->GetEnd()) / 0.45;
+      if(shaken >= 0.0 & shaken < 1.0) {
+        x += ((1.0 - shaken) * 7.0 * (shaken * 38.0)->Sin())->As(Int);
+      };
+    };
+
     accent := Pal->BLUE;
     if(kind = ItemKind->THINK) {
       accent := Pal->VIOLET;
@@ -2369,6 +2549,7 @@ class Pane {
     };
     @paint->Disc(rail_x, y + 22, 8, Pal->PANEL, appear);
     @paint->Disc(rail_x, y + 22, 6, accent, appear);
+    Flourish(item, rail_x, x, y, w, h, accent);
     if(state = ItemState->QUEUED) {
       @paint->Disc(rail_x, y + 22, 3, Pal->PANEL, appear);
     };
@@ -2403,6 +2584,42 @@ class Pane {
     }
     else {
       DrawAnswer(item, x, y, w, appear, accent);
+    };
+  }
+
+  # the short animations around a card: a ripple off its node when it appears, a flash when a call settles,
+  # and a burst of sparks when the answer arrives
+  method : Flourish(item : FeedItem, rail_x : Int, x : Int, y : Int, w : Int, h : Int, accent : Int) ~ Nil {
+    now := @frame->GetNow();
+
+    age := (now - item->GetBorn()) / 0.7;
+    if(age >= 0.0 & age < 1.0) {
+      @paint->Disc(rail_x, y + 22, 8 + (Ease->Out(age) * 22.0)->As(Int), accent, 0.28 * (1.0 - age));
+    };
+
+    if(item->GetEnd() > 0.0 & item->GetKind() <> ItemKind->USER) {
+      settled := (now - item->GetEnd()) / 0.7;
+      if(settled >= 0.0 & settled < 1.0) {
+        flash := accent;
+        if(item->GetState() = ItemState->OK) {
+          flash := Pal->GREEN;
+        };
+        @paint->Glow(x, y, w, h, 12, flash, 0.9 * (1.0 - settled));
+        @paint->Disc(rail_x, y + 22, 8 + (Ease->Out(settled) * 16.0)->As(Int), flash, 0.3 * (1.0 - settled));
+      };
+    };
+
+    if(item->GetKind() = ItemKind->REPLY) {
+      burst := (now - item->GetEnd()) / 1.1;
+      if(item->GetEnd() > 0.0 & burst >= 0.0 & burst < 1.0) {
+        reach := Ease->Out(burst) * 70.0;
+        for(k := 0; k < 12; k += 1;) {
+          angle := k->As(Float) * 0.5236 + 0.3;
+          px := rail_x + 4 + (reach * angle->Cos())->As(Int);
+          py := y + 22 + (reach * angle->Sin())->As(Int) - (burst * burst * 18.0)->As(Int);
+          @paint->Disc(px, py, 3, Pal->GOLD, 1.0 - burst);
+        };
+      };
     };
   }
 
@@ -2675,7 +2892,7 @@ one, and turns a failure into an error result the model reads.
     obr agent_ui.obe
 
   Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
-          A / D  approve / decline       R  reset       wheel, arrows, Home, End  scroll     Esc  quit
+          A / D  approve / decline       R  reset       M  sound on / off       wheel, arrows, Home, End  scroll     Esc  quit
 
 Two lanes, one question
     obr agent_ui.obe --dual                  two scripted models side by side, no key
@@ -2702,6 +2919,8 @@ class AgentStudio {
   @frame : Frame;
   @panes : Vector<Pane>;
   @dual : Bool;
+  @sfx : Sfx;
+  @mute : Bool;
   @scripted : Bool;
 
   @w : Int;
@@ -2747,6 +2966,9 @@ class AgentStudio {
       }
       else if(arg->Equals("--dual")) {
         @dual := true;
+      }
+      else if(arg->Equals("--mute")) {
+        @mute := true;
       }
       else if(arg->Equals("--story") & i + 1 < args->Size()) {
         i += 1;
@@ -2849,7 +3071,13 @@ class AgentStudio {
 
   method : public : Run() ~ Nil {
     visible := @shots_dir->IsEmpty();
-    @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    if(visible) {
+      # the audio device is opened with the window; a screenshot run is silent
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, 0, true);
+    }
+    else {
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    };
     if(<>@window->IsOk()) {
       @window->GetError()->ErrorLine();
       return;
@@ -2865,8 +3093,13 @@ class AgentStudio {
       return;
     };
 
+    if(visible) {
+      @sfx := Sfx->New();
+      @sfx->SetMuted(@mute);
+    };
     each(i : @panes) {
       @panes->Get(i)->SetPaint(@paint);
+      @panes->Get(i)->SetSfx(@sfx);
     };
 
     @frame->SetCapturing(<>@shots_dir->IsEmpty());
@@ -2917,6 +3150,9 @@ class AgentStudio {
   }
 
   method : Close() ~ Nil {
+    if(@sfx <> Nil) {
+      @sfx->Close();
+    };
     if(@paint <> Nil) {
       @paint->Free();
     };
@@ -3061,6 +3297,9 @@ class AgentStudio {
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
       Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M) & @sfx <> Nil) {
+      @sfx->Toggle();
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_1)) {
       Choose(0);
@@ -3409,9 +3648,12 @@ class AgentStudio {
   }
 
   method : DrawFooter() ~ Nil {
-    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     if(<>@scripted) {
-      hint := "Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+      hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
+    };
+    if(@sfx <> Nil & @sfx->IsMuted()) {
+      hint := hint->ReplaceAll("M sound", "M sound (off)");
     };
     @paint->Text(Face->SMALL, hint, 22, @h - 30, Pal->INK_DIM, 1.0);
 
@@ -3767,6 +4009,36 @@ class AgentUiTests {
     Check("half way is the middle", Paint->Mix(0x000000, 0xFEFEFE, 0.5) = 0x7F7F7F);
   }
 
+  # the sounds are synthesized, so they can be checked with no sound card: every kind has samples, none
+  # is louder than a sample may be, and they last about as long as they are meant to
+  function : TestSounds() ~ Nil {
+    "-- sound effects"->PrintLine();
+    all_there := true;
+    in_range := true;
+    for(kind := 0; kind <= SfxKind->BROKEN; kind += 1;) {
+      samples := Sfx->Voice(22050, kind);
+      if(samples->Size() < 400) {
+        all_there := false;
+      };
+      each(i : samples) {
+        if(samples[i] > 1.0 | samples[i] < -1.0) {
+          in_range := false;
+        };
+      };
+    };
+    Check("every kind of sound has samples", all_there);
+    Check("no sample is louder than a sample can be", in_range);
+
+    tick := Sfx->Voice(22050, SfxKind->TICK)->Size();
+    answer := Sfx->Voice(22050, SfxKind->ANSWER)->Size();
+    Check("a tick is short and the answer's phrase is longer", tick < 1000 & answer > 8000 & answer < 22050);
+
+    tone := Sfx->Tone(22050, 440.0, 440.0, 0.1, 0.5, 0);
+    Check("a tone is as long as asked", tone->Size() = 2205);
+    Check("a tone starts and ends quietly", Float->Abs(tone[0]) < 0.01 & Float->Abs(tone[tone->Size() - 1]) < 0.01);
+    Check("two tones join end to end", Sfx->Join(tone, tone)->Size() = 4410);
+  }
+
   function : Main(args : String[]) ~ Nil {
     # the stories take seconds; a test should not
     @began := Clock->Now();
@@ -3799,6 +4071,7 @@ class AgentUiTests {
     TestPaint();
     t1 := Clock->Now() - t0;
     "   [time] TestPaint {$t1} ms"->PrintLine();
+    TestSounds();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

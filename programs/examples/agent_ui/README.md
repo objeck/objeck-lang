@@ -13,6 +13,18 @@ window never calls into the agent, and the agent never touches OpenGL, so the wi
 (about 100 frames a second here) whatever the model or a tool is doing. Close it in the middle of a
 tool call and it stops the agent first.
 
+### Sound and motion
+
+Every event has a sound, synthesized when it happens (a few short tones, no sound files, so nothing is
+written to disk): a soft blip as the model starts to think, a tick as a tool starts, a two-note chime
+when it succeeds, a low buzz when it fails, a falling pair when you decline, a ding-dong when the agent asks
+you something, a rising phrase for the answer and three steps down when a run fails. `M` turns it off and
+`--mute` starts it off; a machine with no sound card is silent without complaint, and a screenshot run
+(`--shots`) never makes a sound.
+
+Cards slide in with a ripple off their node on the rail, flash green when a tool succeeds, shake once when
+one fails, and the answer throws a short burst of gold sparks.
+
 ### Run it
 
 ```
@@ -34,6 +46,7 @@ obr agent_ui.obe
 | `Enter` / `Space` | run it, or stop it while it runs (the buttons work too) |
 | `A` / `D` | approve / decline when the agent asks |
 | `R` | clear the screen |
+| `M` | sound on / off |
 | wheel, arrows, `PgUp` `PgDn`, `Home`, `End` | scroll the feed; `End` follows the newest card again |
 | `Esc` | quit |
 

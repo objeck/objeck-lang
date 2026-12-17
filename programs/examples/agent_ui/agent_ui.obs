@@ -20,7 +20,7 @@ one, and turns a failure into an error result the model reads.
     obr agent_ui.obe
 
   Keys:   1 2 3  choose a story          Enter / Space  run, or stop a run
-          A / D  approve / decline       R  reset       wheel, arrows, Home, End  scroll     Esc  quit
+          A / D  approve / decline       R  reset       M  sound on / off       wheel, arrows, Home, End  scroll     Esc  quit
 
 Two lanes, one question
     obr agent_ui.obe --dual                  two scripted models side by side, no key
@@ -52,6 +52,8 @@ class AgentStudio {
   @frame : Frame;
   @panes : Vector<Pane>;
   @dual : Bool;
+  @sfx : Sfx;
+  @mute : Bool;
   @scripted : Bool;
 
   @w : Int;
@@ -97,6 +99,9 @@ class AgentStudio {
       }
       else if(arg->Equals("--dual")) {
         @dual := true;
+      }
+      else if(arg->Equals("--mute")) {
+        @mute := true;
       }
       else if(arg->Equals("--story") & i + 1 < args->Size()) {
         i += 1;
@@ -199,7 +204,13 @@ class AgentStudio {
 
   method : public : Run() ~ Nil {
     visible := @shots_dir->IsEmpty();
-    @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    if(visible) {
+      # the audio device is opened with the window; a screenshot run is silent
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, 0, true);
+    }
+    else {
+      @window := GLWindow->New("Objeck Agent Studio", 1280, 800, visible);
+    };
     if(<>@window->IsOk()) {
       @window->GetError()->ErrorLine();
       return;
@@ -215,8 +226,13 @@ class AgentStudio {
       return;
     };
 
+    if(visible) {
+      @sfx := Sfx->New();
+      @sfx->SetMuted(@mute);
+    };
     each(i : @panes) {
       @panes->Get(i)->SetPaint(@paint);
+      @panes->Get(i)->SetSfx(@sfx);
     };
 
     @frame->SetCapturing(<>@shots_dir->IsEmpty());
@@ -267,6 +283,9 @@ class AgentStudio {
   }
 
   method : Close() ~ Nil {
+    if(@sfx <> Nil) {
+      @sfx->Close();
+    };
     if(@paint <> Nil) {
       @paint->Free();
     };
@@ -411,6 +430,9 @@ class AgentStudio {
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_R)) {
       Reset();
+    };
+    if(@window->WasPressed(Scancode->SDL_SCANCODE_M) & @sfx <> Nil) {
+      @sfx->Toggle();
     };
     if(@window->WasPressed(Scancode->SDL_SCANCODE_1)) {
       Choose(0);
@@ -759,9 +781,12 @@ class AgentStudio {
   }
 
   method : DrawFooter() ~ Nil {
-    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+    hint := "1 2 3 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     if(<>@scripted) {
-      hint := "Enter run / stop     A  D approve / decline     R reset     wheel scroll     Esc quit";
+      hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
+    };
+    if(@sfx <> Nil & @sfx->IsMuted()) {
+      hint := hint->ReplaceAll("M sound", "M sound (off)");
     };
     @paint->Text(Face->SMALL, hint, 22, @h - 30, Pal->INK_DIM, 1.0);
 

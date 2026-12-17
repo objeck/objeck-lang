@@ -72,6 +72,7 @@ class Pane {
 
   # the model call and tool call being shown
   @thinking : FeedItem;
+  @sfx : Sfx;
   @asking : FeedItem;
   @asked_at : Float;
   @modal : Float;
@@ -117,6 +118,13 @@ class Pane {
 
   method : public : SetAuto(auto : Bool) ~ Nil { @auto := auto; }
   method : public : SetPaint(paint : Paint) ~ Nil { @paint := paint; }
+  method : public : SetSfx(sfx : Sfx) ~ Nil { @sfx := sfx; }
+
+  method : Sound(kind : Int) ~ Nil {
+    if(@sfx <> Nil) {
+      @sfx->Play(kind);
+    };
+  }
   method : public : GetName() ~ String { return @name; }
   method : public : GetAccent() ~ Int { return @accent; }
   method : public : GetSession() ~ Session { return @session; }
@@ -429,6 +437,7 @@ class Pane {
       @feed->AddBack(item);
       @thinking := item;
       SetPhase(Phase->THINKING);
+      Sound(SfxKind->THINK);
     }
     else if(kind->Equals("reply")) {
       if(@thinking <> Nil) {
@@ -440,6 +449,7 @@ class Pane {
         # no tool calls: this IS the answer
         if(event->GetCount() = 0) {
           @thinking->SetKind(ItemKind->REPLY);
+          Sound(SfxKind->ANSWER);
         };
       };
       @stats->AddModelCall(event->GetTokensIn() + event->GetTokensOut());
@@ -463,6 +473,7 @@ class Pane {
         item->SetState(ItemState->RUNNING);
         item->SetBegin(@frame->GetNow());
         SetPhase(Phase->TOOL);
+        Sound(SfxKind->TICK);
       };
     }
     else if(kind->Equals("approval")) {
@@ -473,6 +484,7 @@ class Pane {
         @asking := item;
         @asked_at := @frame->GetNow();
         SetPhase(Phase->ASKING);
+        Sound(SfxKind->ASK);
       };
     }
     else if(kind->Equals("tool_done")) {
@@ -489,12 +501,15 @@ class Pane {
         status := event->GetStatus();
         if(status->Equals("ok")) {
           item->SetState(ItemState->OK);
+          Sound(SfxKind->DONE);
         }
         else if(status->Equals("refused")) {
           item->SetState(ItemState->DECLINED);
+          Sound(SfxKind->DECLINED);
         }
         else {
           item->SetState(ItemState->FAILED);
+          Sound(SfxKind->FAIL);
         };
         @stats->AddToolCall();
         if(item = @asking) {
@@ -546,6 +561,7 @@ class Pane {
       }
       else {
         SetPhase(Phase->FAILED);
+        Sound(SfxKind->BROKEN);
       };
     };
 
@@ -826,6 +842,14 @@ class Pane {
     y += lift;
     kind := item->GetKind();
 
+    # a failed card shakes once, sideways, as it fails
+    if(item->GetState() = ItemState->FAILED & item->GetEnd() > 0.0) {
+      shaken := (@frame->GetNow() - item->GetEnd()) / 0.45;
+      if(shaken >= 0.0 & shaken < 1.0) {
+        x += ((1.0 - shaken) * 7.0 * (shaken * 38.0)->Sin())->As(Int);
+      };
+    };
+
     accent := Pal->BLUE;
     if(kind = ItemKind->THINK) {
       accent := Pal->VIOLET;
@@ -858,6 +882,7 @@ class Pane {
     };
     @paint->Disc(rail_x, y + 22, 8, Pal->PANEL, appear);
     @paint->Disc(rail_x, y + 22, 6, accent, appear);
+    Flourish(item, rail_x, x, y, w, h, accent);
     if(state = ItemState->QUEUED) {
       @paint->Disc(rail_x, y + 22, 3, Pal->PANEL, appear);
     };
@@ -892,6 +917,42 @@ class Pane {
     }
     else {
       DrawAnswer(item, x, y, w, appear, accent);
+    };
+  }
+
+  # the short animations around a card: a ripple off its node when it appears, a flash when a call settles,
+  # and a burst of sparks when the answer arrives
+  method : Flourish(item : FeedItem, rail_x : Int, x : Int, y : Int, w : Int, h : Int, accent : Int) ~ Nil {
+    now := @frame->GetNow();
+
+    age := (now - item->GetBorn()) / 0.7;
+    if(age >= 0.0 & age < 1.0) {
+      @paint->Disc(rail_x, y + 22, 8 + (Ease->Out(age) * 22.0)->As(Int), accent, 0.28 * (1.0 - age));
+    };
+
+    if(item->GetEnd() > 0.0 & item->GetKind() <> ItemKind->USER) {
+      settled := (now - item->GetEnd()) / 0.7;
+      if(settled >= 0.0 & settled < 1.0) {
+        flash := accent;
+        if(item->GetState() = ItemState->OK) {
+          flash := Pal->GREEN;
+        };
+        @paint->Glow(x, y, w, h, 12, flash, 0.9 * (1.0 - settled));
+        @paint->Disc(rail_x, y + 22, 8 + (Ease->Out(settled) * 16.0)->As(Int), flash, 0.3 * (1.0 - settled));
+      };
+    };
+
+    if(item->GetKind() = ItemKind->REPLY) {
+      burst := (now - item->GetEnd()) / 1.1;
+      if(item->GetEnd() > 0.0 & burst >= 0.0 & burst < 1.0) {
+        reach := Ease->Out(burst) * 70.0;
+        for(k := 0; k < 12; k += 1;) {
+          angle := k->As(Float) * 0.5236 + 0.3;
+          px := rail_x + 4 + (reach * angle->Cos())->As(Int);
+          py := y + 22 + (reach * angle->Sin())->As(Int) - (burst * burst * 18.0)->As(Int);
+          @paint->Disc(px, py, 3, Pal->GOLD, 1.0 - burst);
+        };
+      };
     };
   }
 
