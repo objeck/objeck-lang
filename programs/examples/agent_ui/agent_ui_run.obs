@@ -414,6 +414,9 @@ class SearchTool implements AgentToolHandler {
     if(query->Equals("Atlantis")) {
       return "Atlantis: a legendary island, not a real place. Nearest weather station to its supposed site: Lisbon.";
     };
+    if(query->Equals("travel allowance")) {
+      return "Travel policy: a daily allowance of 85 euros covers meals and local transport. Lodging is booked by the company.";
+    };
 
     return "No entries match '{$query}'.";
   }
@@ -481,7 +484,8 @@ class Stories {
   }
 
   #~
-  The three stories: parallel calls, a failure the model works round, and a question for the person
+  The five stories: parallel calls, a failure the model works round, a question for the person, a chain where each
+  call needs the last answer, and two questions in one turn
   ~#
   function : Model(index : Int, bus : EventBus, gate : Gate, variant : Int) ~ StoryModel {
     @variant := variant;
@@ -508,7 +512,7 @@ class Stories {
       story->Then(1300, Reply("It is a legend, so I will use the nearest real station instead.", calls, 730, 38));
       story->Then(1900, Reply("Atlantis is not a real place, so it has no forecast; Lisbon, the nearest station, is 21 C and clear. Oslo is 2 C and snowing. The clock reading is in the tool log above.", Nil, 884, 66));
     }
-    else {
+    else if(index = 2) {
       calls := Calls(Call("call_1", "get_weather", "{\"city\":\"Paris\"}"), Nil, Nil);
       story->Then(1300, Reply("First the forecast, then the email.", calls, 295, 52));
 
@@ -516,6 +520,24 @@ class Stories {
       story->Then(1500, Reply("Sending mail is something I should ask about first.", calls, 410, 71));
       story->Then(1600, Reply("Done: Ada has the Paris forecast (18 C and sunny).", Nil, 468, 29));
       story->IfDeclined(Reply("Understood, I did not send it. The forecast is 18 C and sunny in Paris, if you would like to pass it on yourself.", Nil, 468, 41));
+    }
+    else if(index = 3) {
+      calls := Calls(Call("call_1", "search_docs", "{\"query\":\"travel allowance\"}"), Nil, Nil);
+      story->Then(1300, Reply("The sum depends on the policy, so I will read that first.", calls, 301, 44));
+
+      calls := Calls(Call("call_2", "calculator", "{\"expression\":\"85 * 14\"}"), Nil, Nil);
+      story->Then(1500, Reply("85 euros a day. Now the arithmetic for fourteen days.", calls, 468, 39));
+      story->Then(1700, Reply("The policy allows 85 euros a day for meals and local transport, so a 14-day trip comes to 1190 euros. Lodging is booked by the company, so it is not part of that figure.", Nil, 561, 58));
+    }
+    else {
+      calls := Calls(Call("call_1", "get_weather", "{\"city\":\"Paris\"}"), Call("call_2", "get_weather", "{\"city\":\"Oslo\"}"), Nil);
+      story->Then(1300, Reply("Both forecasts first, together.", calls, 312, 61));
+
+      calls := Calls(Call("call_3", "send_email", "{\"to\":\"ada@example.com\",\"body\":\"Paris tomorrow: 18 C and sunny.\"}"),
+        Call("call_4", "send_email", "{\"to\":\"bo@example.com\",\"body\":\"Oslo tomorrow: 2 C and snowing.\"}"), Nil);
+      story->Then(1500, Reply("Two emails, and each one needs your say-so.", calls, 433, 96));
+      story->Then(1700, Reply("Done: Ada has the Paris forecast (18 C and sunny) and Bo has Oslo's (2 C and snowing).", Nil, 540, 44));
+      story->IfDeclined(Reply("Understood, I held back what you declined. For reference: Paris is 18 C and sunny, Oslo is 2 C and snowing.", Nil, 540, 47));
     }
 
     return story;
@@ -528,8 +550,14 @@ class Stories {
     if(index = 1) {
       return "Compare the weather in Atlantis and Oslo, and tell me what time it is.";
     };
+    if(index = 2) {
+      return "Email ada@example.com tomorrow's forecast for Paris.";
+    };
+    if(index = 3) {
+      return "What is the daily travel allowance in our policy, and what does a 14-day trip come to?";
+    };
 
-    return "Email ada@example.com tomorrow's forecast for Paris.";
+    return "Email Ada the Paris forecast and Bo the Oslo forecast.";
   }
 
   function : Title(index : Int) ~ String {
@@ -539,19 +567,49 @@ class Stories {
     if(index = 1) {
       return "Recover from a failure";
     };
+    if(index = 2) {
+      return "Ask before acting";
+    };
+    if(index = 3) {
+      return "Chain of lookups";
+    };
 
-    return "Ask before acting";
+    return "Two approvals";
   }
 
   function : Blurb(index : Int) ~ String {
     if(index = 0) {
-      return "Three tool calls in one model turn: a calculator and two forecasts.";
+      return "Three calls in one model turn";
     };
     if(index = 1) {
-      return "A tool errors. The model reads the error, searches, and picks another route.";
+      return "A tool fails; the model reroutes";
+    };
+    if(index = 2) {
+      return "A dangerous tool waits for you";
+    };
+    if(index = 3) {
+      return "Each call needs the last answer";
     };
 
-    return "A dangerous tool pauses the loop until you approve or decline it.";
+    return "Two emails, two questions";
+  }
+
+  # one word for the story pills of the two-lane header
+  function : Tag(index : Int) ~ String {
+    if(index = 0) {
+      return "Parallel";
+    };
+    if(index = 1) {
+      return "Recover";
+    };
+    if(index = 2) {
+      return "Ask first";
+    };
+    if(index = 3) {
+      return "Chain";
+    };
+
+    return "Two asks";
   }
 }
 

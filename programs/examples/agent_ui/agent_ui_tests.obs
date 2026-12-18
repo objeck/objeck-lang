@@ -1,7 +1,7 @@
 #~
 Agent Studio, the headless checks.
 
-The window needs a display; the agent side does not. These run the three stories through the same
+The window needs a display; the agent side does not. These run the five stories through the same
 Session, observer and approver the window uses, read the events off the bus the way the window does, and
 check what the screen would have been told. Used by programs/regression/agent_ui_test.obs, which also
 compiles the window code with it: so a change that breaks the window's build fails here too.
@@ -162,6 +162,40 @@ class AgentUiTests {
     Check("the model's last reply admits it did not send", end <> Nil & end->GetStatus()->Equals("completed") & end->GetText()->Contains("did not send"));
   }
 
+  function : TestChain() ~ Nil {
+    "-- story 4: each call needs the answer before it"->PrintLine();
+    events := Run(3, 0);
+    end := Last(events);
+    Check("the run completes in three model calls", end <> Nil & end->GetStatus()->Equals("completed") & end->GetStep() = 3);
+    Check("two tool calls, one after the other", end <> Nil & end->GetCount() = 2 & Count(events, "tool_done") = 2);
+    policy := Find(events, "tool_done", "call_1");
+    Check("the lookup found the policy", policy <> Nil & policy->GetStatus()->Equals("ok") & policy->GetText()->Contains("85 euros"));
+    sum := Find(events, "tool_done", "call_2");
+    Check("the calculator multiplied what the lookup found", sum <> Nil & sum->GetText()->Equals("1190"));
+    Check("the answer states the total", end <> Nil & end->GetText()->Contains("1190"));
+    Check("nothing needed approval", Count(events, "approval") = 0);
+  }
+
+  function : TestTwoApprovals() ~ Nil {
+    "-- story 5, approved: two emails, two questions"->PrintLine();
+    events := Run(4, 0);
+    end := Last(events);
+    Check("both questions were asked", Count(events, "approval") = 2);
+    ada := Find(events, "tool_done", "call_3");
+    bo := Find(events, "tool_done", "call_4");
+    Check("approved: both emails went", ada <> Nil & bo <> Nil & ada->GetStatus()->Equals("ok") & bo->GetStatus()->Equals("ok"));
+    Check("each went to its own person", ada <> Nil & ada->GetText()->Contains("ada@example.com") & bo <> Nil & bo->GetText()->Contains("bo@example.com"));
+    Check("the story ends in thanks", end <> Nil & end->GetStatus()->Equals("completed") & end->GetText()->StartsWith("Done"));
+
+    "-- story 5, declined: neither goes"->PrintLine();
+    events := Run(4, 1);
+    end := Last(events);
+    ada := Find(events, "tool_done", "call_3");
+    bo := Find(events, "tool_done", "call_4");
+    Check("declined: both were refused", ada <> Nil & bo <> Nil & ada->GetStatus()->Equals("refused") & bo->GetStatus()->Equals("refused"));
+    Check("the model says it held back", end <> Nil & end->GetStatus()->Equals("completed") & end->GetText()->Contains("held back"));
+  }
+
   function : TestStop() ~ Nil {
     "-- stopping a run in the middle of a tool call"->PrintLine();
     bus := EventBus->New();
@@ -277,6 +311,14 @@ class AgentUiTests {
     TestDecline();
     t1 := Clock->Now() - t0;
     "   [time] TestDecline {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestChain();
+    t1 := Clock->Now() - t0;
+    "   [time] TestChain {$t1} ms"->PrintLine();
+    t0 := Clock->Now();
+    TestTwoApprovals();
+    t1 := Clock->Now() - t0;
+    "   [time] TestTwoApprovals {$t1} ms"->PrintLine();
     t0 := Clock->Now();
     TestStop();
     t1 := Clock->Now() - t0;
