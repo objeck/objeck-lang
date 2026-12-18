@@ -1359,7 +1359,9 @@ class SearchTool implements AgentToolHandler {
     if(query->Equals("Atlantis")) {
       return "Atlantis: a legendary island, not a real place. Nearest weather station to its supposed site: Lisbon.";
     };
-    if(query->Equals("travel allowance")) {
+    # the policy turns up for any of the words a person (or a model) would use for it
+    lower := query->ToLower();
+    if(lower->Contains("allowance") | lower->Contains("per diem") | lower->Contains("travel") | lower->Contains("trip")) {
       return "Travel policy: a daily allowance of 85 euros covers meals and local transport. Lodging is booked by the company.";
     };
 
@@ -1692,17 +1694,13 @@ class Session {
     agent->SetObserver(UiObserver->New(@bus, <>@live));
     agent->SetApprover(UiApprover->New(@bus, @cancel, gate));
 
-    prompt := Stories->Prompt(story);
-    if(@live) {
-      prompt := @live_prompt;
-    };
-
-    @runner := AgentRunner->New(agent, prompt, @bus);
+    @runner := AgentRunner->New(agent, GetPrompt(story), @bus);
     @runner->Execute(Nil);
   }
 
+  # a live model gets the question it was given, or, with none, the chosen story's question
   method : public : GetPrompt(story : Int) ~ String {
-    if(@live) {
+    if(@live & <>@live_prompt->IsEmpty()) {
       return @live_prompt;
     };
 
@@ -2980,6 +2978,7 @@ class AgentStudio {
   @sfx : Sfx;
   @mute : Bool;
   @scripted : Bool;
+  @picks : Bool;
 
   @w : Int;
   @h : Int;
@@ -3007,6 +3006,7 @@ class AgentStudio {
     @shots_dir := "";
     @shot_key := "";
     @scripted := true;
+    @picks := true;
 
     provider := "scripted";
     model := "";
@@ -3084,9 +3084,8 @@ class AgentStudio {
     if(compare) {
       @dual := true;
       @scripted := false;
-      if(prompt->IsEmpty()) {
-        prompt := Stories->Prompt(0);
-      };
+      # with no question typed, keys 1-5 choose which story's question every model gets
+      @picks := prompt->IsEmpty();
       AddLane("OpenAI", Pal->GREEN, "openai", openai_model, prompt, 0, patient);
       AddLane("Gemini", Pal->BLUE, "gemini", gemini_model, prompt, 0, patient);
       if(<>claude_model->IsEmpty()) {
@@ -3099,6 +3098,7 @@ class AgentStudio {
     }
     else if(positional >= 3) {
       @scripted := false;
+      @picks := false;
       AddLane("The agent", Pal->BLUE, provider, model, prompt, 0, patient);
     }
     else {
@@ -3384,7 +3384,7 @@ class AgentStudio {
       if(Inside(RunX(), RunY(), RunW(), RunH())) {
         ToggleRun();
       };
-      if(@scripted) {
+      if(@picks) {
         for(i := 0; i < 5; i += 1;) {
           if(Over(i)) {
             Choose(i);
@@ -3429,7 +3429,7 @@ class AgentStudio {
   }
 
   method : Choose(index : Int) ~ Nil {
-    if(Anyone() | <>@scripted) {
+    if(Anyone() | <>@picks) {
       return;
     };
 
@@ -3470,7 +3470,7 @@ class AgentStudio {
     modal := Asker() <> Nil;
     for(i := 0; i < 5; i += 1;) {
       want := 0.0;
-      if(<>modal & @scripted & Over(i)) {
+      if(<>modal & @picks & Over(i)) {
         want := 1.0;
       };
       @hover[i] := Ease->Chase(@hover[i], want, 16.0, dt);
@@ -3555,7 +3555,7 @@ class AgentStudio {
     if(@dual) {
       @paint->Text(Face->SMALL, "{$@panes->Size()} agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
       DrawRunButton();
-      if(@scripted) {
+      if(@picks) {
         for(i := 0; i < 5; i += 1;) {
           DrawChip(i);
         };
@@ -3715,7 +3715,7 @@ class AgentStudio {
 
   method : DrawFooter() ~ Nil {
     hint := "1-5 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
-    if(<>@scripted) {
+    if(<>@picks) {
       hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     };
     if(@sfx <> Nil & @sfx->IsMuted()) {
@@ -4102,6 +4102,17 @@ class AgentUiTests {
     Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
   }
 
+  # a live model gets the question it was given, or the chosen story's question when it was given none
+  function : TestLivePrompts() ~ Nil {
+    "-- the question a live model is asked"->PrintLine();
+    own := Session->New(EventBus->New(), "openai", "m", "my own question");
+    Check("a typed question wins over the story", own->GetPrompt(3)->Equals("my own question"));
+    picked := Session->New(EventBus->New(), "openai", "m", "");
+    Check("no question: the chosen story's", picked->GetPrompt(3)->Equals(Stories->Prompt(3)) & picked->GetPrompt(4)->Equals(Stories->Prompt(4)));
+    scripted := Session->New(EventBus->New(), "scripted", "", "");
+    Check("a scripted model is asked the story's", scripted->GetPrompt(1)->Equals(Stories->Prompt(1)));
+  }
+
   function : TestPaint() ~ Nil {
     "-- colour mixing"->PrintLine();
     Check("0.0 is the first colour", Paint->Mix(0x102030, 0xF0E0D0, 0.0) = 0x102030);
@@ -4180,6 +4191,7 @@ class AgentUiTests {
     t1 := Clock->Now() - t0;
     "   [time] TestPaint {$t1} ms"->PrintLine();
     TestSounds();
+    TestLivePrompts();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

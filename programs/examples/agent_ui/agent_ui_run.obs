@@ -414,7 +414,9 @@ class SearchTool implements AgentToolHandler {
     if(query->Equals("Atlantis")) {
       return "Atlantis: a legendary island, not a real place. Nearest weather station to its supposed site: Lisbon.";
     };
-    if(query->Equals("travel allowance")) {
+    # the policy turns up for any of the words a person (or a model) would use for it
+    lower := query->ToLower();
+    if(lower->Contains("allowance") | lower->Contains("per diem") | lower->Contains("travel") | lower->Contains("trip")) {
       return "Travel policy: a daily allowance of 85 euros covers meals and local transport. Lodging is booked by the company.";
     };
 
@@ -747,17 +749,13 @@ class Session {
     agent->SetObserver(UiObserver->New(@bus, <>@live));
     agent->SetApprover(UiApprover->New(@bus, @cancel, gate));
 
-    prompt := Stories->Prompt(story);
-    if(@live) {
-      prompt := @live_prompt;
-    };
-
-    @runner := AgentRunner->New(agent, prompt, @bus);
+    @runner := AgentRunner->New(agent, GetPrompt(story), @bus);
     @runner->Execute(Nil);
   }
 
+  # a live model gets the question it was given, or, with none, the chosen story's question
   method : public : GetPrompt(story : Int) ~ String {
-    if(@live) {
+    if(@live & <>@live_prompt->IsEmpty()) {
       return @live_prompt;
     };
 

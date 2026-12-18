@@ -254,6 +254,17 @@ class AgentUiTests {
     Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
   }
 
+  # a live model gets the question it was given, or the chosen story's question when it was given none
+  function : TestLivePrompts() ~ Nil {
+    "-- the question a live model is asked"->PrintLine();
+    own := Session->New(EventBus->New(), "openai", "m", "my own question");
+    Check("a typed question wins over the story", own->GetPrompt(3)->Equals("my own question"));
+    picked := Session->New(EventBus->New(), "openai", "m", "");
+    Check("no question: the chosen story's", picked->GetPrompt(3)->Equals(Stories->Prompt(3)) & picked->GetPrompt(4)->Equals(Stories->Prompt(4)));
+    scripted := Session->New(EventBus->New(), "scripted", "", "");
+    Check("a scripted model is asked the story's", scripted->GetPrompt(1)->Equals(Stories->Prompt(1)));
+  }
+
   function : TestPaint() ~ Nil {
     "-- colour mixing"->PrintLine();
     Check("0.0 is the first colour", Paint->Mix(0x102030, 0xF0E0D0, 0.0) = 0x102030);
@@ -332,6 +343,7 @@ class AgentUiTests {
     t1 := Clock->Now() - t0;
     "   [time] TestPaint {$t1} ms"->PrintLine();
     TestSounds();
+    TestLivePrompts();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

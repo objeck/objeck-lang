@@ -55,6 +55,7 @@ class AgentStudio {
   @sfx : Sfx;
   @mute : Bool;
   @scripted : Bool;
+  @picks : Bool;
 
   @w : Int;
   @h : Int;
@@ -82,6 +83,7 @@ class AgentStudio {
     @shots_dir := "";
     @shot_key := "";
     @scripted := true;
+    @picks := true;
 
     provider := "scripted";
     model := "";
@@ -159,9 +161,8 @@ class AgentStudio {
     if(compare) {
       @dual := true;
       @scripted := false;
-      if(prompt->IsEmpty()) {
-        prompt := Stories->Prompt(0);
-      };
+      # with no question typed, keys 1-5 choose which story's question every model gets
+      @picks := prompt->IsEmpty();
       AddLane("OpenAI", Pal->GREEN, "openai", openai_model, prompt, 0, patient);
       AddLane("Gemini", Pal->BLUE, "gemini", gemini_model, prompt, 0, patient);
       if(<>claude_model->IsEmpty()) {
@@ -174,6 +175,7 @@ class AgentStudio {
     }
     else if(positional >= 3) {
       @scripted := false;
+      @picks := false;
       AddLane("The agent", Pal->BLUE, provider, model, prompt, 0, patient);
     }
     else {
@@ -459,7 +461,7 @@ class AgentStudio {
       if(Inside(RunX(), RunY(), RunW(), RunH())) {
         ToggleRun();
       };
-      if(@scripted) {
+      if(@picks) {
         for(i := 0; i < 5; i += 1;) {
           if(Over(i)) {
             Choose(i);
@@ -504,7 +506,7 @@ class AgentStudio {
   }
 
   method : Choose(index : Int) ~ Nil {
-    if(Anyone() | <>@scripted) {
+    if(Anyone() | <>@picks) {
       return;
     };
 
@@ -545,7 +547,7 @@ class AgentStudio {
     modal := Asker() <> Nil;
     for(i := 0; i < 5; i += 1;) {
       want := 0.0;
-      if(<>modal & @scripted & Over(i)) {
+      if(<>modal & @picks & Over(i)) {
         want := 1.0;
       };
       @hover[i] := Ease->Chase(@hover[i], want, 16.0, dt);
@@ -630,7 +632,7 @@ class AgentStudio {
     if(@dual) {
       @paint->Text(Face->SMALL, "{$@panes->Size()} agents, one question   -   each loop on its own thread", 94, 54, Pal->INK_SOFT, 1.0);
       DrawRunButton();
-      if(@scripted) {
+      if(@picks) {
         for(i := 0; i < 5; i += 1;) {
           DrawChip(i);
         };
@@ -790,7 +792,7 @@ class AgentStudio {
 
   method : DrawFooter() ~ Nil {
     hint := "1-5 story     Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
-    if(<>@scripted) {
+    if(<>@picks) {
       hint := "Enter run / stop     A  D approve / decline     R reset     M sound     wheel scroll     Esc quit";
     };
     if(@sfx <> Nil & @sfx->IsMuted()) {
