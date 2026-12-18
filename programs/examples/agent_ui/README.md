@@ -87,8 +87,9 @@ play.cmd compare --claude                add Claude as a third lane (--claude MO
 `--dual` needs nothing: lane A explains each step before it asks for tools, lane B goes straight to the
 tools, and you watch the two loops differ on the same story. `compare` runs the real thing, `API.OpenAI`
 and `API.Gemini` behind `API.Agent`, offered the same tools (the calculator, the weather, the
-knowledge-base search, and `send_email` behind the approval question). With no question it asks the first
-story's. The keys come from `OPENAI_API_KEY`, `GOOGLE_API_KEY` and, for the Claude lane, `ANTHROPIC_API_KEY`, or from
+knowledge-base search, and `send_email` behind the approval question). With no question typed, keys `1` to `5` (or the pills in the header) choose which story's question
+every model gets, so the same story runs across models and you can compare their routes. A question typed
+after `compare` is asked instead. The keys come from `OPENAI_API_KEY`, `GOOGLE_API_KEY` and, for the Claude lane, `ANTHROPIC_API_KEY`, or from
 `openai_api_key.dat`, `gemini_api_key.dat` and `anthropic_api_key.dat` in the working directory, as in `agent_demo.obs`. A lane whose key is missing ends
 with the library's own "no API key" message and the other lane still runs.
 
