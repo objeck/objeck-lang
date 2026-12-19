@@ -2,21 +2,55 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [Unreleased]
+## [v2026.12.1] - Unreleased
+
+### Breaking changes
+
+Some calls in the AI libraries were removed or behave differently, to match the providers' current APIs, and the JSON parsers now refuse input that is not JSON.
+
+- **OpenAI, removed:** `Assistant`, `Thread`, `Contents`, `Message`, `Run`, `Chat.Conversation`, `Image->Variation`, `Models->O3`, `O3_MINI` and `O4_MINI`, and the DALL-E-only `Size` values.
+- **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve`, `Translate` and `Speak` return `Nil` on HTTP errors; requests are retried twice by default.
+- **Gemini, removed:** `API.Google.Gemini.Tuning`, `Model->BuildContentResponse`, and the 1.5, 2.0 and `GEMINI_PRO*` model constants.
+- **Gemini, changed:** the API is `v1beta` (was `v1`) and the key is sent in a header; `GetFirstPart` returns the first part; a failed `Chat->SendPart` returns `Nil`; `Part` subclasses must implement `ToJson`; embeddings use `gemini-embedding-2`, so stored vectors from before cannot be compared with new ones.
+- **Gemini file upload** uses the resumable protocol. A gateway set with `EndPoint->SetBaseUrl` must hand out upload URLs on its own host.
+- **Ollama:** `Create(name, modelfile)` parses the Modelfile itself and refuses `ADAPTER` and local `FROM` files; the default timeout is 10 minutes.
+- **Compiler:** `Parent(...)` inside a `function` is now a compile error. Before, the program compiled and was refused when it loaded.
+- **`JsonParser` refuses what RFC 8259 does not allow**: the comma between members and elements was optional and nothing was checked after the root value, so `[1 2 3]`, `{"a":1 "b":2}`, `[1,]`, `{"a":1,}`, `{"a":1} garbage` and `[1][2]` all parsed, and a bare word (`{a:1}`, `[foo]`) became a string. All of them now fail with an error that names the problem (`Expected ',' or ']'`, `Unexpected content after the document`, `Unexpected bare word 'foo' at offset 1`). A character no token starts with carries its own error and is no longer mistaken for the end of the input. Valid documents parse to the same tree as before; `//` comments are still skipped. Code that relied on the lenient reading, such as hand-written config with unquoted keys, must quote them. Test: `json_strict_syntax`.
+- **`Data.JSON.Stream.StreamParser` reports the right tokens and refuses what is not JSON**: it read the first character of a document twice, so an object or array was reported twice at the start and every level was one too high; it never reported the last closing bracket, or a document that is a single value (`42`); it dropped line breaks, so `12` and `34` on two lines read as 1234; and it checked no structure (`[1 2]`, `[1,2,]`, `[1}`, `[1,[2` and `{"a" 1}` all passed). Now the document's object or array is level 1 and its members are at level 1, the input must be exactly one value (JSON Lines and other concatenated documents are an error after the first), and `HasError()` is true for empty or cut-off input. Code that passes a level to `FindElement` or `AtLevel` must lower it by one. `GetTypeName()` of an array end is now `(-) array-end`. Test: `json_stream_parser`.
+
+### Security
+
+- **No API key is sent over a TLS connection the VM does not verify.** This covers the OpenAI, Gemini, Anthropic and Ollama libraries, the agent backends and the model hub, including a key passed straight to a request. `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1` allows it on purpose.
+- **`x-api-key`, `x-goog-api-key` and `api-key` headers are dropped on a cross-origin redirect**, as `Authorization` already was.
+- **The Ollama environment key goes only to `https://ollama.com` on port 443.**
 
 ### Added
 
+- **OpenAI library:** Responses function calling and streaming, chat streaming, conversations, background calls, GA Realtime and `LiveSession`, vector store search, `/decisions`, and retries on 429.
+- **Gemini library:** streaming, thinking, usage and citations, file parts, image and speech output, JSON schema, batches, File Search stores, webhooks and the Interactions API.
+- **Ollama library:** HTTPS and API keys (Ollama Cloud), streaming, thinking, call ids in tool loops, logprobs, speech and web search.
+- **`net` library:** `Web.HTTP.HttpStream` for line-by-line streaming, `Web.HTTP.KeyGuard`, `SSEStream->GetRetry`, and limits on line, event and body sizes.
+- **`OpenAIBackend->SetReasoningEffort`** in the agent library.
+- **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
+- **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
+- **Opt-in signing of the Windows executables,** not only the installers.
 - **`Game.OpenGL` opens a 4.1 core context and settles for 3.3**: `GLWindow` asked for 3.3 and stopped there, so nothing newer could be used even where the driver had it. It now requests 4.1 (the newest version every desktop platform can give; macOS stops there) and retries on the same window for 3.3 when the driver refuses, so a program written for 3.3 runs on either. `GLWindow->GetGLMajor`, `GetGLMinor` and `HasGL(major, minor)` report what it got.
 - **`Game.OpenGL` tessellation (OpenGL 4.0)**: `Shader->New(vertex, control, evaluation, fragment)`, `GL->SetPatchVertices` and `DrawMode->GL_PATCHES`. On a 3.3 context the shader is not `IsOk`, its log says tessellation needs OpenGL 4.0, and `SetPatchVertices` returns false with the reason in `GL->GetLastError`. The check reads the context's version, not whether `glPatchParameteri` resolved: Mesa returns a non-null address for functions a 3.3 context does not have, and trusting it compiled 4.0 stages into a 3.3 context and crashed the driver. Tests: `gl_tessellation_test` (reads pixels back: the evaluation shader runs and the level changes the result; run it under `MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330` to take the fallback path).
+
+### Fixed
+
+- **A constructor can build its own class through its own overload.** The compiler emitted bytecode the VM refused.
+- **`Parent(...)` called from an ordinary method** with a parent class from a library now passes the current instance.
+- **Event streams** no longer hang when a server closes early or keeps the connection open, decode chunked bodies, and report why a stream was cut off.
+- **OpenAI:** MCP tools no longer send a fixed `allowed_tools`; `VectorStore->Create` sends `file_ids`; `DeleteAll` deletes empty stores; `FileQuery` keeps tools, reasoning and verbosity.
+- **Gemini:** function schemas are nested under `parameters`; every parallel call is answered with its id; `FileManager->Upload` sent zeros instead of the file.
+- **`obd --dap`** exits 1 when it ends with program output still unsent.
+- **Release signing** can resume a failed publish, and a failed upload now exits with an error.
+- **VS Code client:** `semver` updated to 7.8.6 (a denial-of-service fix).
 
 ### Performance
 
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is unchanged.
-
-### Behavior changes
-
-- **`JsonParser` refuses what RFC 8259 does not allow**: the comma between members and elements was optional and nothing was checked after the root value, so `[1 2 3]`, `{"a":1 "b":2}`, `[1,]`, `{"a":1,}`, `{"a":1} garbage` and `[1][2]` all parsed, and a bare word (`{a:1}`, `[foo]`) became a string. All of them now fail with an error that names the problem (`Expected ',' or ']'`, `Unexpected content after the document`, `Unexpected bare word 'foo' at offset 1`). A character no token starts with carries its own error and is no longer mistaken for the end of the input. Valid documents parse to the same tree as before; `//` comments are still skipped. Code that relied on the lenient reading, such as hand-written config with unquoted keys, must quote them. Test: `json_strict_syntax`.
-- **`Data.JSON.Stream.StreamParser` reports the right tokens and refuses what is not JSON**: it read the first character of a document twice, so an object or array was reported twice at the start and every level was one too high; it never reported the last closing bracket, or a document that is a single value (`42`); it dropped line breaks, so `12` and `34` on two lines read as 1234; and it checked no structure (`[1 2]`, `[1,2,]`, `[1}`, `[1,[2` and `{"a" 1}` all passed). Now the document's object or array is level 1 and its members are at level 1, the input must be exactly one value (JSON Lines and other concatenated documents are an error after the first), and `HasError()` is true for empty or cut-off input. Code that passes a level to `FindElement` or `AtLevel` must lower it by one. `GetTypeName()` of an array end is now `(-) array-end`. Test: `json_stream_parser`.
 
 ## [v2026.12.0] - 2026-12-06
 
