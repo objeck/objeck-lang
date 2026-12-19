@@ -1,0 +1,407 @@
+# EXTRA_LIBS: json_stream
+#~
+Data.JSON.Stream.StreamParser: the tokens it reports and the documents it refuses.
+
+It read the first character of a document twice (every '{' or '[' there was
+reported twice and every level was one too high), never reported the last
+closing bracket or a top-level scalar, dropped line breaks (so "12" and "34" on
+two lines read as 1234), and checked no structure: "[1 2]", "[1,2,]", "[1}",
+"[1,[2" and {"a" 1} all passed.
+
+Checks: the exact tokens and levels, malformed documents (JsonParser refuses
+the same ones), line breaks, a file, and the two ways a socket's ReadLine()
+differs from a file's: it cuts a long line into pieces, and returns "" rather
+than Nil once the connection is closed.
+~#
+
+use Data.JSON;
+use Data.JSON.Stream;
+use System.IO.Filesystem;
+
+class JsonStreamParserTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+
+		Documents();
+		Malformed();
+		Lines();
+		AfterTheEnd();
+		Finding();
+		Deep();
+		CutLines();
+		ClosedSocket();
+		Files();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON stream parser checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		"PASS: JSON stream parser ({$@checks} checks)"->PrintLine();
+	}
+
+	# every token as value@level; labels, strings and numbers are marked
+	function : Tokens(parser : StreamParser) ~ String {
+		out := String->New();
+		count := 0;
+		while(count < 100000 & parser->Next()) {
+			if(count > 0) {
+				out->Append(' ');
+			};
+
+			type := parser->GetType();
+			if(type = StreamParser->Type->LABEL) {
+				out->Append("k:");
+			}
+			else if(type = StreamParser->Type->STRING) {
+				out->Append("s:");
+			}
+			else if(type = StreamParser->Type->NUMBER) {
+				out->Append("n:");
+			};
+			out->Append(parser->GetTypeValue());
+			out->Append('@');
+			out->Append(parser->GetLevel());
+			count += 1;
+		};
+
+		return out;
+	}
+
+	function : Expect(lines : String[], want : String, name : String) ~ Nil {
+		parser := StreamParser->New(LinesStream->New(lines));
+		got := Tokens(parser);
+		Check(got->Equals(want), "{$name}: got [{$got}], want [{$want}]");
+		Check(<>parser->HasError(), "{$name}: reported an error");
+	}
+
+	function : Expect(json : String, want : String) ~ Nil {
+		Expect([json], want, json);
+		Check(JsonParser->TextToElement(json) <> Nil, "{$json}: JsonParser refuses it");
+	}
+
+	function : Documents() ~ Nil {
+		Expect("[1,2]", "[@1 n:1@1 n:2@1 ]@0");
+		Expect("{\"a\":1}", "{@1 k:a@1 n:1@1 }@0");
+		Expect("[]", "[@1 ]@0");
+		Expect("{}", "{@1 }@0");
+		Expect("[[],{}]", "[@1 [@2 ]@1 {@2 }@1 ]@0");
+		Expect("{\"a\":{\"b\":[1,{\"c\":null}]},\"d\":[true,false,\"e\"]}",
+			"{@1 k:a@1 {@2 k:b@2 [@3 n:1@3 {@4 k:c@4 null@4 }@3 ]@2 }@1 k:d@1 [@2 true@2 false@2 s:e@2 ]@1 }@0");
+		Expect("  [ -1.5e-3 , 0 ]  ", "[@1 n:-1.5e-3@1 n:0@1 ]@0");
+		Expect("42", "n:42@0");
+		Expect("-0.5", "n:-0.5@0");
+		Expect("\"x\"", "s:x@0");
+		Expect("true", "true@0");
+		Expect("false", "false@0");
+		Expect("null", "null@0");
+		# characters that mean something only outside a string
+		Expect("{\"{[:,\":\"]}:,\"}", "{@1 k:{[:,@1 s:]}:,@1 }@0");
+	}
+
+	# the text, one line or several, is refused, and Next() stays false after it
+	function : Refuse(lines : String[], name : String) ~ Nil {
+		parser := StreamParser->New(LinesStream->New(lines));
+		Tokens(parser);
+		Check(parser->HasError(), "accepted {$name}");
+		Check(<>parser->Next() & <>parser->Next(), "{$name}: Next() after the error");
+
+		text := String->New();
+		each(i : lines) {
+			text->Append(lines[i]);
+			text->Append('\n');
+		};
+		Check(JsonParser->TextToElement(text) = Nil, "{$name}: JsonParser accepts it");
+	}
+
+	function : Refuse(json : String) ~ Nil {
+		Refuse([json], "'{$json}'");
+	}
+
+	function : Malformed() ~ Nil {
+		# nothing at all
+		Refuse("");
+		Refuse("   ");
+
+		# separators
+		Refuse("[1 2]");
+		Refuse("[1,2,]");
+		Refuse("[,1]");
+		Refuse("[1,,2]");
+		Refuse("[1:2]");
+		Refuse("{\"a\":1,}");
+		Refuse("{,}");
+		Refuse("{\"a\" 1}");
+		Refuse("{\"a\"}");
+		Refuse("{\"a\",1}");
+		Refuse("{\"a\":}");
+		Refuse("{\"a\"::1}");
+		Refuse("{\"a\":1 \"b\":2}");
+		Refuse("{1:2}");
+		Refuse("{[]}");
+		Refuse("[\"a\":1]");
+
+		# brackets
+		Refuse("[1}");
+		Refuse("{\"a\":1]");
+		Refuse("[1,[2");
+		Refuse("{\"a\":1");
+		Refuse("[");
+		Refuse("{");
+		Refuse("]");
+		Refuse("}");
+		Refuse("{\"a\":]");
+		Refuse("{\"a\":1,]");
+		Refuse("[{]");
+		Refuse("[}");
+		Refuse("{]");
+		Refuse("[1,}");
+		Refuse(",");
+		Refuse(":");
+
+		# one document, one value
+		Refuse("[1] [2]");
+		Refuse("{} x");
+		Refuse("1 2");
+		Refuse("[1]]");
+		Refuse("[1]}");
+		Refuse("{},");
+
+		# words and numbers
+		Refuse("[truex]");
+		Refuse("[nul]");
+		Refuse("[1true]");
+		Refuse("[1-2]");
+		Refuse("01");
+		Refuse("+1");
+	}
+
+	function : Lines() ~ Nil {
+		Expect(["{", "", "  \"a\": [", "12,", "", "34", "]", "}", ""],
+			"{@1 k:a@1 [@2 n:12@2 n:34@2 ]@1 }@0", "a pretty printed document");
+		Expect(["{\"a\"", ":", "1", "}"], "{@1 k:a@1 n:1@1 }@0", "a colon on its own line");
+		Expect(["", "", "[1]", "", ""], "[@1 n:1@1 ]@0", "blank lines around a document");
+
+		# a line break ends a number, a word and a string
+		Refuse(["[12", "34]"], "a number across two lines");
+		Refuse(["[tr", "ue]"], "a word across two lines");
+		Refuse(["[1]", "[2]"], "a second document on the next line");
+
+		parser := StreamParser->New(LinesStream->New(["[\"ab", "cd\"]"]));
+		Tokens(parser);
+		Check(parser->HasError(), "accepted a string across two lines");
+	}
+
+	function : AfterTheEnd() ~ Nil {
+		parser := StreamParser->New(LinesStream->New(["[7]"]));
+		Tokens(parser);
+		Check(<>parser->Next() & <>parser->Next(), "Next() after the end");
+		Check(<>parser->HasError(), "Next() after the end reported an error");
+		Check(parser->GetType() = StreamParser->Type->ARRAY_END, "the last token is kept after the end");
+		Check(parser->GetTypeName()->Equals("(-) array-end"), "array end name");
+	}
+
+	function : Finding() ~ Nil {
+		json := "{\"x\":{\"Value\":1},\"Value\":2}";
+
+		parser := StreamParser->New(LinesStream->New([json]));
+		Check(parser->FindElement("Value", 1) & parser->Next() & parser->GetTypeValue()->Equals("2"), "FindElement at level 1");
+
+		parser := StreamParser->New(LinesStream->New([json]));
+		Check(parser->FindElement("Value", 2) & parser->Next() & parser->GetTypeValue()->Equals("1"), "FindElement at level 2");
+
+		parser := StreamParser->New(LinesStream->New([json]));
+		found := 0;
+		while(found < 10 & parser->FindElement("Value")) {
+			found += 1;
+		};
+		Check(found = 2, "FindElement visits each match once ({$found})");
+
+		parser := StreamParser->New(LinesStream->New(["42"]));
+		Check(parser->FindElement(StreamParser->Type->NUMBER, 0), "FindElement of a top-level number");
+	}
+
+	function : Deep() ~ Nil {
+		text := String->New();
+		each(i : 1000) {
+			text->Append("[{\"a\":");
+		};
+		text->Append('1');
+		each(i : 1000) {
+			text->Append("}]");
+		};
+
+		parser := StreamParser->New(LinesStream->New([text]));
+		deepest := 0;
+		count := 0;
+		while(parser->Next()) {
+			count += 1;
+			if(parser->GetLevel() > deepest) {
+				deepest := parser->GetLevel();
+			};
+		};
+		Check(<>parser->HasError() & count = 5001 & deepest = 2000 & parser->GetLevel() = 0,
+			"2000 levels: {$count} tokens, deepest {$deepest}");
+	}
+
+	# a socket's ReadLine() returns a long line in pieces: nothing may end at a cut
+	function : CutLines() ~ Nil {
+		text := String->New("[");
+		each(i : 3000) {
+			text->Append("1234567,\"abcdefg\",true,");
+		};
+		text->Append("0]");
+
+		want := Tokens(StreamParser->New(LinesStream->New([text])));
+		# cuts that fall at different places inside numbers, strings and words
+		sizes := [8191, 4095, 2003];
+		each(i : sizes) {
+			size := sizes[i];
+			pieces := text->Size() / size + 1;
+			lines := String->New[pieces];
+			each(j : pieces) {
+				start := j * size;
+				length := size;
+				if(start + length > text->Size()) {
+					length := text->Size() - start;
+				};
+				lines[j] := text->SubString(start, length);
+			};
+
+			parser := StreamParser->New(LinesStream->New(lines));
+			got := Tokens(parser);
+			Check(<>parser->HasError() & got->Equals(want), "pieces of {$size} characters");
+		};
+	}
+
+	# a closed socket's ReadLine() returns "" for ever
+	function : ClosedSocket() ~ Nil {
+		stream := ClosedStream->New(["[1,", "", "", "2]"]);
+		parser := StreamParser->New(stream);
+		got := Tokens(parser);
+		Check(got->Equals("[@1 n:1@1 n:2@1 ]@0") & <>parser->HasError(), "a document, then a closed socket: [{$got}]");
+
+		stream := ClosedStream->New(["[1,"]);
+		parser := StreamParser->New(stream);
+		Tokens(parser);
+		Check(parser->HasError(), "a socket closed inside a document is an error");
+		Check(<>stream->GaveUp(), "the parser stops reading a closed socket");
+	}
+
+	function : Files() ~ Nil {
+		suffix := Int->Random(1000000000);
+		name := "json_stream_parser_{$suffix}.tmp";
+
+		# a byte-order mark, CR LF endings and a line far longer than a socket's cut
+		long := String->New("\"");
+		each(i : 20000) {
+			long->Append('y');
+		};
+		long->Append("\"");
+
+		writer := FileWriter->New(name);
+		writer->WriteString("\r\n{\r\n\"a\": 12,\r\n\"b\": ");
+		writer->WriteString(long);
+		writer->WriteString(",\r\n\r\n\"c\": 34\r\n}");
+		writer->Close();
+
+		reader := FileReader->New(name);
+		parser := StreamParser->New(reader);
+		got := Tokens(parser);
+		reader->Close();
+		want := "{@1 k:a@1 n:12@1 k:b@1 s:" + long->SubString(1, long->Size() - 2) + "@1 k:c@1 n:34@1 }@0";
+		Check(<>parser->HasError() & got->Equals(want), "a CR LF file with a long line");
+
+		File->Delete(name);
+	}
+}
+
+# ReadLine() returns the lines given, then Nil
+class LinesStream implements System.IO.InputStream {
+	@lines : String[];
+	@next : Int;
+
+	New(lines : String[]) {
+		@lines := lines;
+	}
+
+	method : public : ReadByte() ~ Byte {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
+		return 0;
+	}
+
+	method : public : ReadLine() ~ String {
+		if(@next < @lines->Size()) {
+			return @lines[@next++];
+		};
+
+		return Nil;
+	}
+
+	method : public : Close() ~ Nil {
+	}
+}
+
+# ReadLine() returns the lines given, then "" as a closed socket does. After
+# 100000 of those it returns Nil, so a parser that keeps reading fails the test
+# instead of hanging it.
+class ClosedStream implements System.IO.InputStream {
+	@lines : String[];
+	@next : Int;
+	@empty : Int;
+
+	New(lines : String[]) {
+		@lines := lines;
+	}
+
+	method : public : GaveUp() ~ Bool {
+		return @empty >= 100000;
+	}
+
+	method : public : ReadByte() ~ Byte {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
+		return 0;
+	}
+
+	method : public : ReadLine() ~ String {
+		if(@next < @lines->Size()) {
+			return @lines[@next++];
+		};
+
+		if(@empty < 100000) {
+			@empty += 1;
+			return "";
+		};
+
+		return Nil;
+	}
+
+	method : public : Close() ~ Nil {
+	}
+}

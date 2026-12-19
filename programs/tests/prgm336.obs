@@ -10,7 +10,7 @@ class Test {
 
 				found := false;
 				do {
-					if(parser->FindElement("Value", 4)) {
+					if(parser->FindElement("Value", 3)) {
 						parser->Next();
 						if(parser->GetTypeValue()->Equals("{d4db6850-5385-11d0-89e9-00a0c90a90ac}")) {
 							found := true;
