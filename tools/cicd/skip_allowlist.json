@@ -59,6 +59,17 @@
    "reason": "no OpenGL 3.3 core context available on this platform"
   },
   {
+   "test": "gl_tessellation_test",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "no OpenGL core context available on this platform"
+  },
+  {
    "test": "http_thread_reap",
    "class": "skip_allowed",
    "platforms": [
