@@ -1,0 +1,181 @@
+#~
+# Every sound is made from code at start-up and mixed by a small pool of voices: the strings,
+# the bounce on each court, the tape, the crowd and the umpire's tone.
+~#
+
+use Game.SDL2;
+
+class LcClip {
+  @data : Float[];
+
+  New(data : Float[]) {
+    @data := data;
+  }
+
+  method : public : Data() ~ Float[] {
+    return @data;
+  }
+}
+
+class LcSound {
+  @dev : AudioDevice;
+  @ok : Bool;
+  @on : Bool;
+  @rate : Int;
+  @clips : LcClip[];
+  @voice_clip : LcClip[];
+  @voice_at : Int[];
+  @voice_vol : Float[];
+  @voices : Int;
+  @chunk : Float[];
+  @rng : LcRandom;
+
+  New() {
+    @rate := 22050;
+    @on := true;
+    @rng := LcRandom->New(9);
+    @clips := LcClip->New[11];
+    @voice_clip := LcClip->New[10];
+    @voice_at := Int->New[10];
+    @voice_vol := Float->New[10];
+    @chunk := Float->New[512];
+    @dev := AudioDevice->New(@rate, AudioFormat->SDL_AUDIO_F32, 1, 1024);
+    @ok := <>@dev->IsNull();
+    if(@ok) {
+      @dev->Pause(false);
+      Make();
+    };
+  }
+
+  function : STRIKE() ~ Int { return 0; }
+  function : SOFT() ~ Int { return 1; }
+  function : HARD() ~ Int { return 2; }
+  function : CLAY() ~ Int { return 3; }
+  function : GRASS() ~ Int { return 4; }
+  function : CARPET() ~ Int { return 5; }
+  function : TAPE() ~ Int { return 6; }
+  function : CLAP() ~ Int { return 7; }
+  function : ROAR() ~ Int { return 8; }
+  function : CALL() ~ Int { return 9; }
+  function : TICK() ~ Int { return 10; }
+
+  method : public : Toggle() ~ Nil {
+    @on := <>@on;
+    if(<>@on & @ok) {
+      @dev->Clear();
+      @voices := 0;
+    };
+  }
+
+  method : Blank(seconds : Float) ~ Float[] {
+    return Float->New[(seconds * @rate->As(Float))->As(Int)];
+  }
+
+  # a knock: a short burst of filtered noise on top of a decaying note
+  method : Knock(seconds : Float, hz : Float, note : Float, noise : Float, cutoff : Float, decay : Float) ~ LcClip {
+    out := Blank(seconds);
+    low := 0.0;
+    each(i : out->Size()) {
+      t := i->As(Float) / @rate->As(Float);
+      low := low + (@rng->Range(-1.0, 1.0) - low) * cutoff;
+      tone := (hz * t * 6.2831853)->Sin();
+      fade := (0.0 - t * decay)->Exp();
+      out[i] := (tone * note + low * noise) * fade;
+    };
+    return LcClip->New(out);
+  }
+
+  # applause: many claps, swelling and dying away
+  method : Applause(seconds : Float, claps : Int, gain : Float) ~ LcClip {
+    out := Blank(seconds);
+    size := out->Size();
+    each(c : claps) {
+      place := @rng->Next();
+      # weighted toward the start, so the crowd rises fast and tails off
+      start := (place * place * (size - 400)->As(Float))->As(Int);
+      loud := @rng->Range(0.3, 1.0) * gain * (1.0 - start->As(Float) / size->As(Float));
+      low := 0.0;
+      each(i : 300) {
+        low := low + (@rng->Range(-1.0, 1.0) - low) * 0.55;
+        out[start + i] := out[start + i] + low * loud * (1.0 - i->As(Float) / 300.0);
+      };
+    };
+    return LcClip->New(out);
+  }
+
+  method : Make() ~ Nil {
+    @clips[STRIKE()] := Knock(0.12, 420.0, 0.55, 0.9, 0.55, 48.0);
+    @clips[SOFT()] := Knock(0.12, 300.0, 0.35, 0.8, 0.30, 50.0);
+    @clips[HARD()] := Knock(0.09, 190.0, 0.60, 0.5, 0.45, 55.0);
+    @clips[CLAY()] := Knock(0.14, 120.0, 0.35, 0.8, 0.14, 36.0);
+    @clips[GRASS()] := Knock(0.11, 140.0, 0.40, 0.5, 0.10, 45.0);
+    @clips[CARPET()] := Knock(0.09, 230.0, 0.55, 0.4, 0.35, 55.0);
+    @clips[TAPE()] := Knock(0.20, 90.0, 0.50, 0.9, 0.22, 26.0);
+    @clips[CLAP()] := Applause(1.8, 260, 0.30);
+    @clips[ROAR()] := Applause(3.2, 700, 0.34);
+    @clips[CALL()] := Knock(0.20, 330.0, 0.5, 0.0, 0.5, 12.0);
+    @clips[TICK()] := Knock(0.05, 880.0, 0.3, 0.0, 0.5, 80.0);
+  }
+
+  method : public : Play(kind : Int, volume : Float) ~ Nil {
+    if(<>@ok | <>@on | @voices >= 10) {
+      return;
+    };
+    @voice_clip[@voices] := @clips[kind];
+    @voice_at[@voices] := 0;
+    @voice_vol[@voices] := volume;
+    @voices += 1;
+  }
+
+  # keep about an eighth of a second queued; call every frame
+  method : public : Pump() ~ Nil {
+    if(<>@ok | <>@on) {
+      return;
+    };
+    queued := @dev->GetQueuedSize() / 4;
+    each(round : 4) {
+      if(queued < @rate / 10) {
+        Mix();
+        @dev->QueueFloats(@chunk);
+        queued += 512;
+      };
+    };
+  }
+
+  method : Mix() ~ Nil {
+    each(i : @chunk->Size()) {
+      v := 0.0;
+      j := 0;
+      while(j < @voices) {
+        data := @voice_clip[j]->Data();
+        at := @voice_at[j];
+        v += data[at] * @voice_vol[j] * 0.6;
+        @voice_at[j] := at + 1;
+        if(at + 1 >= data->Size()) {
+          @voices -= 1;
+          @voice_clip[j] := @voice_clip[@voices];
+          @voice_at[j] := @voice_at[@voices];
+          @voice_vol[j] := @voice_vol[@voices];
+          @voice_clip[@voices] := Nil;
+        }
+        else {
+          j += 1;
+        };
+      };
+      if(v > 0.95) {
+        v := 0.95;
+      }
+      else if(v < -0.95) {
+        v := -0.95;
+      };
+      @chunk[i] := v;
+    };
+  }
+
+  method : public : Close() ~ Nil {
+    if(@ok) {
+      @dev->Clear();
+      @dev->Close();
+    };
+  }
+}

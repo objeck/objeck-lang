@@ -1,0 +1,258 @@
+#~
+# Meshes made in code: rounded limbs, torsos and heads, the racket's frame, and the large merged
+# meshes of the stadium, where hundreds of spectators are one draw call per colour.
+~#
+
+use Game.OpenGL;
+
+class LcShape {
+  @vertices : Float[];
+  @indices : Int[];
+  @vertex_count : Int;
+  @index_count : Int;
+
+  New() {
+    @vertices := Float->New[8 * 256];
+    @indices := Int->New[1024];
+  }
+
+  method : public : IsEmpty() ~ Bool {
+    return @index_count = 0;
+  }
+
+  # upload what has been added
+  method : public : Finish() ~ Mesh {
+    vertices := Float->New[@vertex_count * 8];
+    each(i : vertices->Size()) {
+      vertices[i] := @vertices[i];
+    };
+    indices := Int->New[@index_count];
+    each(i : indices->Size()) {
+      indices[i] := @indices[i];
+    };
+    return Mesh->New(vertices, indices, Mesh->PositionNormalTexcoord());
+  }
+
+  method : public : Vertex(x : Float, y : Float, z : Float, nx : Float, ny : Float, nz : Float, u : Float, v : Float) ~ Int {
+    if((@vertex_count + 1) * 8 > @vertices->Size()) {
+      larger := Float->New[@vertices->Size() * 2];
+      each(i : @vertices->Size()) {
+        larger[i] := @vertices[i];
+      };
+      @vertices := larger;
+    };
+    at := @vertex_count * 8;
+    @vertices[at] := x;
+    @vertices[at + 1] := y;
+    @vertices[at + 2] := z;
+    @vertices[at + 3] := nx;
+    @vertices[at + 4] := ny;
+    @vertices[at + 5] := nz;
+    @vertices[at + 6] := u;
+    @vertices[at + 7] := v;
+    @vertex_count += 1;
+    return @vertex_count - 1;
+  }
+
+  method : public : Triangle(a : Int, b : Int, c : Int) ~ Nil {
+    if(@index_count + 3 > @indices->Size()) {
+      larger := Int->New[@indices->Size() * 2];
+      each(i : @indices->Size()) {
+        larger[i] := @indices[i];
+      };
+      @indices := larger;
+    };
+    @indices[@index_count] := a;
+    @indices[@index_count + 1] := b;
+    @indices[@index_count + 2] := c;
+    @index_count += 3;
+  }
+
+  # four corners in order round the edge, with one normal
+  method : public : Face(corners : Float[], nx : Float, ny : Float, nz : Float) ~ Nil {
+    a := Vertex(corners[0], corners[1], corners[2], nx, ny, nz, 0.0, 0.0);
+    b := Vertex(corners[3], corners[4], corners[5], nx, ny, nz, 1.0, 0.0);
+    c := Vertex(corners[6], corners[7], corners[8], nx, ny, nz, 1.0, 1.0);
+    d := Vertex(corners[9], corners[10], corners[11], nx, ny, nz, 0.0, 1.0);
+    Triangle(a, b, c);
+    Triangle(c, d, a);
+  }
+
+  # a box by its centre and half sizes
+  method : public : Box(x : Float, y : Float, z : Float, hx : Float, hy : Float, hz : Float) ~ Nil {
+    l := x - hx;
+    r := x + hx;
+    b := y - hy;
+    t := y + hy;
+    f := z + hz;
+    k := z - hz;
+    Face([l, b, f, r, b, f, r, t, f, l, t, f], 0.0, 0.0, 1.0);
+    Face([r, b, k, l, b, k, l, t, k, r, t, k], 0.0, 0.0, -1.0);
+    Face([r, b, f, r, b, k, r, t, k, r, t, f], 1.0, 0.0, 0.0);
+    Face([l, b, k, l, b, f, l, t, f, l, t, k], -1.0, 0.0, 0.0);
+    Face([l, t, f, r, t, f, r, t, k, l, t, k], 0.0, 1.0, 0.0);
+    Face([l, b, k, r, b, k, r, b, f, l, b, f], 0.0, -1.0, 0.0);
+  }
+
+  method : public : Ellipsoid(x : Float, y : Float, z : Float, rx : Float, ry : Float, rz : Float, around : Int, down : Int) ~ Nil {
+    first := @vertex_count;
+    for(j := 0; j <= down; j += 1;) {
+      t := Float->Pi() * j->As(Float) / down->As(Float);
+      for(i := 0; i <= around; i += 1;) {
+        a := Float->Pi() * 2.0 * i->As(Float) / around->As(Float);
+        ux := t->Sin() * a->Cos();
+        uy := 0.0 - t->Cos();
+        uz := t->Sin() * a->Sin();
+        nx := ux / rx;
+        ny := uy / ry;
+        nz := uz / rz;
+        size := (nx * nx + ny * ny + nz * nz)->Sqrt();
+        Vertex(x + ux * rx, y + uy * ry, z + uz * rz, nx / size, ny / size, nz / size, 0.5, 0.5);
+      };
+    };
+    Stitch(first, around, down);
+  }
+
+  # a shape turned about an upright axis: a radius at each height, lowest first. sx and sz
+  # flatten the round into an oval, which is what a chest or a hip is.
+  method : public : Lathe(x : Float, y : Float, z : Float, heights : Float[], radii : Float[], sx : Float, sz : Float, around : Int) ~ Nil {
+    first := @vertex_count;
+    last := heights->Size() - 1;
+    each(j : heights->Size()) {
+      below := j - 1;
+      if(below < 0) {
+        below := 0;
+      };
+      above := j + 1;
+      if(above > last) {
+        above := last;
+      };
+      rise := heights[above] - heights[below];
+      grow := radii[above] - radii[below];
+      for(i := 0; i <= around; i += 1;) {
+        a := Float->Pi() * 2.0 * i->As(Float) / around->As(Float);
+        nx := a->Cos() * rise / sx;
+        ny := 0.0 - grow;
+        nz := a->Sin() * rise / sz;
+        size := (nx * nx + ny * ny + nz * nz)->Sqrt();
+        if(size < 0.000001) {
+          nx := 0.0;
+          ny := 1.0;
+          nz := 0.0;
+          size := 1.0;
+        };
+        Vertex(x + a->Cos() * radii[j] * sx, y + heights[j], z + a->Sin() * radii[j] * sz,
+          nx / size, ny / size, nz / size, 0.5, 0.5);
+      };
+    };
+    Stitch(first, around, last);
+  }
+
+  # an arm or leg segment hanging from its joint at the origin, rounded at both ends
+  method : public : Limb(length : Float, top : Float, bottom : Float, around : Int) ~ Nil {
+    heights := [0.0 - length - bottom * 0.85, 0.0 - length - bottom * 0.6, 0.0 - length,
+      0.0 - length * 0.62, 0.0 - length * 0.3, 0.0, top * 0.6, top * 0.85];
+    middle := (top + bottom) * 0.5;
+    radii := [0.0, bottom * 0.72, bottom, middle * 1.08, middle * 1.14, top, top * 0.72, 0.0];
+    Lathe(0.0, 0.0, 0.0, heights, radii, 1.0, 1.0, around);
+  }
+
+  # a straight round bar between two points
+  method : public : Rod(x1 : Float, y1 : Float, z1 : Float, x2 : Float, y2 : Float, z2 : Float, radius : Float, around : Int) ~ Nil {
+    dx := x2 - x1;
+    dy := y2 - y1;
+    dz := z2 - z1;
+    long := (dx * dx + dy * dy + dz * dz)->Sqrt();
+    if(long < 0.000001) {
+      return;
+    };
+    dx /= long;
+    dy /= long;
+    dz /= long;
+    # any direction across the bar, and the one across both
+    ax := 0.0 - dz;
+    ay := 0.0;
+    az := dx;
+    size := (ax * ax + az * az)->Sqrt();
+    if(size < 0.000001) {
+      ax := 1.0;
+      az := 0.0;
+      size := 1.0;
+    };
+    ax /= size;
+    az /= size;
+    bx := dy * az - dz * ay;
+    by := dz * ax - dx * az;
+    bz := dx * ay - dy * ax;
+
+    first := @vertex_count;
+    each(j : 2) {
+      px := x1;
+      py := y1;
+      pz := z1;
+      if(j = 1) {
+        px := x2;
+        py := y2;
+        pz := z2;
+      };
+      for(i := 0; i <= around; i += 1;) {
+        a := Float->Pi() * 2.0 * i->As(Float) / around->As(Float);
+        nx := ax * a->Cos() + bx * a->Sin();
+        ny := ay * a->Cos() + by * a->Sin();
+        nz := az * a->Cos() + bz * a->Sin();
+        Vertex(px + nx * radius, py + ny * radius, pz + nz * radius, nx, ny, nz, 0.5, 0.5);
+      };
+    };
+    Stitch(first, around, 1);
+  }
+
+  # an oval hoop standing in the xy plane: a racket's head
+  method : public : Hoop(x : Float, y : Float, rx : Float, ry : Float, radius : Float, around : Int) ~ Nil {
+    first := @vertex_count;
+    sides := 6;
+    for(j := 0; j <= around; j += 1;) {
+      a := Float->Pi() * 2.0 * j->As(Float) / around->As(Float);
+      ox := a->Cos() / rx;
+      oy := a->Sin() / ry;
+      size := (ox * ox + oy * oy)->Sqrt();
+      ox /= size;
+      oy /= size;
+      for(i := 0; i <= sides; i += 1;) {
+        b := Float->Pi() * 2.0 * i->As(Float) / sides->As(Float);
+        nx := ox * b->Cos();
+        ny := oy * b->Cos();
+        nz := b->Sin();
+        Vertex(x + a->Cos() * rx + nx * radius, y + a->Sin() * ry + ny * radius, nz * radius, nx, ny, nz, 0.5, 0.5);
+      };
+    };
+    Stitch(first, sides, around);
+  }
+
+  # a flat oval in the xy plane, for the strings
+  method : public : Disc(x : Float, y : Float, rx : Float, ry : Float, around : Int) ~ Nil {
+    middle := Vertex(x, y, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5);
+    first := @vertex_count;
+    for(i := 0; i <= around; i += 1;) {
+      a := Float->Pi() * 2.0 * i->As(Float) / around->As(Float);
+      Vertex(x + a->Cos() * rx, y + a->Sin() * ry, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5);
+    };
+    each(i : around) {
+      Triangle(middle, first + i, first + i + 1);
+    };
+  }
+
+  # join rows of (around + 1) vertices into a surface
+  method : Stitch(first : Int, around : Int, rows : Int) ~ Nil {
+    wide := around + 1;
+    each(j : rows) {
+      each(i : around) {
+        a := first + j * wide + i;
+        b := a + 1;
+        c := a + wide;
+        d := c + 1;
+        Triangle(a, c, b);
+        Triangle(b, c, d);
+      };
+    };
+  }
+}

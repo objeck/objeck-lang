@@ -1,0 +1,510 @@
+#~
+# The match: serving, the rally, line calls and the score, advanced one fixed tick at a time.
+# It takes each player's input and gives back state to read and events to react to.
+~#
+
+class LcPhase {
+  function : READY() ~ Int { return 0; }
+  function : TOSS() ~ Int { return 1; }
+  function : RALLY() ~ Int { return 2; }
+  function : OVER() ~ Int { return 3; }
+  function : DONE() ~ Int { return 4; }
+}
+
+# why a point ended
+class LcReason {
+  function : ACE() ~ Int { return 1; }
+  function : WINNER() ~ Int { return 2; }
+  function : OUT() ~ Int { return 3; }
+  function : NET() ~ Int { return 4; }
+  function : DOUBLE_FAULT() ~ Int { return 5; }
+}
+
+class LcEvent {
+  function : HIT() ~ Int { return 1; }
+  function : SERVE() ~ Int { return 2; }
+  function : BOUNCE() ~ Int { return 3; }
+  function : CORD() ~ Int { return 4; }
+  function : NET() ~ Int { return 5; }
+  function : TOSS() ~ Int { return 6; }
+  function : FAULT() ~ Int { return 7; }
+  function : LET() ~ Int { return 8; }
+  function : POINT() ~ Int { return 9; }
+  function : GAME() ~ Int { return 10; }
+  function : SET() ~ Int { return 11; }
+  function : MATCH() ~ Int { return 12; }
+  function : ENDS() ~ Int { return 13; }
+}
+
+# what happened since the reader last cleared the list; a fixed pool, so no allocation
+class LcEvents {
+  @kind : Int[];
+  @who : Int[];
+  @value : Float[];
+  @x : Float[];
+  @z : Float[];
+  @count : Int;
+
+  New() {
+    @kind := Int->New[64];
+    @who := Int->New[64];
+    @value := Float->New[64];
+    @x := Float->New[64];
+    @z := Float->New[64];
+  }
+
+  method : public : Count() ~ Int { return @count; }
+  method : public : Kind(i : Int) ~ Int { return @kind[i]; }
+  method : public : Who(i : Int) ~ Int { return @who[i]; }
+  method : public : Value(i : Int) ~ Float { return @value[i]; }
+  method : public : X(i : Int) ~ Float { return @x[i]; }
+  method : public : Z(i : Int) ~ Float { return @z[i]; }
+
+  method : public : Clear() ~ Nil {
+    @count := 0;
+  }
+
+  method : public : Add(kind : Int, who : Int, value : Float, x : Float, z : Float) ~ Nil {
+    if(@count >= 64) {
+      return;
+    };
+    @kind[@count] := kind;
+    @who[@count] := who;
+    @value[@count] := value;
+    @x[@count] := x;
+    @z[@count] := z;
+    @count += 1;
+  }
+}
+
+class LcMatch {
+  @surface : LcSurface;
+  @players : LcPlayer[];
+  @ball : LcBall;
+  @score : LcScore;
+  @events : LcEvents;
+  @stroke : LcStroke;
+  @rng : LcRandom;
+
+  @phase : Int;
+  @wait : Float;
+  @time : Float;
+  @deuce : Bool;
+  @serve_number : Int;
+  # the serve is in the air and has not bounced
+  @serving : Bool;
+  @corded : Bool;
+  @last_hitter : Int;
+  @bounces : Int;
+  # strokes in this point, and in the whole match
+  @rally : Int;
+  @strokes : Int;
+  # the toss
+  @toss_time : Float;
+  @toss_vy : Float;
+  @toss_vz : Float;
+  @toss_apex : Float;
+  @toss_button : Int;
+  # how far each player was from the ball last tick
+  @near : Float[];
+  # who has been inside the service line in this point, and how the last ball was met
+  @came : Bool[];
+  @style : Int;
+
+  New(surface : LcSurface, near_player : LcProfile, near_racket : LcRacket,
+      far_player : LcProfile, far_racket : LcRacket, sets : Int, games : Int, seed : Int) {
+    @surface := surface;
+    @players := LcPlayer->New[2];
+    @players[0] := LcPlayer->New(near_player, near_racket, 1.0);
+    @players[1] := LcPlayer->New(far_player, far_racket, -1.0);
+    @ball := LcBall->New();
+    @score := LcScore->New(sets, games, 0);
+    @events := LcEvents->New();
+    @stroke := LcStroke->New();
+    @rng := LcRandom->New(seed);
+    @near := Float->New[2];
+    @came := Bool->New[2];
+    @serve_number := 1;
+    Ready();
+  }
+
+  method : public : Surface() ~ LcSurface { return @surface; }
+  method : public : Player(i : Int) ~ LcPlayer { return @players[i]; }
+  method : public : Ball() ~ LcBall { return @ball; }
+  method : public : Score() ~ LcScore { return @score; }
+  method : public : Events() ~ LcEvents { return @events; }
+  method : public : Phase() ~ Int { return @phase; }
+  method : public : Time() ~ Float { return @time; }
+  method : public : Deuce() ~ Bool { return @deuce; }
+  method : public : CameIn(who : Int) ~ Bool { return @came[who]; }
+  method : public : Style() ~ Int { return @style; }
+  method : public : ServeNumber() ~ Int { return @serve_number; }
+  method : public : Serving() ~ Bool { return @serving; }
+  method : public : LastHitter() ~ Int { return @last_hitter; }
+  method : public : Bounces() ~ Int { return @bounces; }
+  method : public : Rally() ~ Int { return @rally; }
+  method : public : Strokes() ~ Int { return @strokes; }
+  method : public : TossSpeed() ~ Float { return @toss_vy; }
+
+  method : public : Tick(near_input : LcInput, far_input : LcInput, dt : Float) ~ Nil {
+    @time += dt;
+    if(@phase = LcPhase->READY()) {
+      ServeWait(0, near_input, dt);
+      if(@phase = LcPhase->READY()) {
+        ServeWait(1, far_input, dt);
+      };
+      return;
+    };
+    if(@phase = LcPhase->TOSS()) {
+      server := @score->Server();
+      if(server = 0) {
+        @players[1]->Step(dt, far_input, @surface);
+        Toss(near_input, dt);
+      }
+      else {
+        @players[0]->Step(dt, near_input, @surface);
+        Toss(far_input, dt);
+      };
+      return;
+    };
+
+    @players[0]->Step(dt, near_input, @surface);
+    @players[1]->Step(dt, far_input, @surface);
+    if(@phase = LcPhase->RALLY()) {
+      each(i : 2) {
+        if(@players[i]->Depth() < 6.4) {
+          @came[i] := true;
+        };
+      };
+      Arm(0, near_input);
+      Arm(1, far_input);
+      Fly(dt);
+      if(@phase = LcPhase->RALLY()) {
+        taker := 1 - @last_hitter;
+        if(taker = 0) {
+          Contact(0, near_input, dt);
+        }
+        else {
+          Contact(1, far_input, dt);
+        };
+      };
+      return;
+    };
+
+    # between points the ball rolls on until the next serve is ready
+    flags := @ball->Step(dt, @surface, @rng);
+    if((flags and 1) <> 0 & @ball->BounceSpeed() > 0.8) {
+      @events->Add(LcEvent->BOUNCE(), -1, @ball->BounceSpeed(), @ball->BounceX(), @ball->BounceZ());
+    };
+    if(@phase = LcPhase->OVER()) {
+      @wait -= dt;
+      if(@wait <= 0.0) {
+        if(@score->Winner() >= 0) {
+          @phase := LcPhase->DONE();
+        }
+        else {
+          Ready();
+        };
+      };
+    };
+  }
+
+  # put both players where the next point starts
+  method : Ready() ~ Nil {
+    server := @score->Server();
+    @deuce := @score->DeuceCourt();
+    wing := 1.0;
+    if(<>@deuce) {
+      wing := -1.0;
+    };
+    s := @players[server]->Side();
+    r := 0.0 - s;
+    @players[server]->Stand(s * wing * 0.9, s * 12.2);
+    @players[1 - server]->Stand(r * wing * 2.9, r * 12.6);
+    @phase := LcPhase->READY();
+    @serving := false;
+    @corded := false;
+    @bounces := 0;
+    @rally := 0;
+    @last_hitter := server;
+    @came[0] := false;
+    @came[1] := false;
+    @style := LcStyle->GROUND();
+    HoldBall();
+  }
+
+  method : HoldBall() ~ Nil {
+    server := @players[@score->Server()];
+    s := server->Side();
+    @ball->Place(server->X() + s * 0.25, 1.1, server->Z() - s * 0.3);
+    @ball->Push(0.0, 0.0, 0.0);
+    @ball->Twist(0.0, 0.0, 0.0);
+  }
+
+  # waiting for the serve: the server may shift along the baseline, the other anywhere
+  method : ServeWait(who : Int, input : LcInput, dt : Float) ~ Nil {
+    player := @players[who];
+    if(who <> @score->Server()) {
+      player->Step(dt, input, @surface);
+      return;
+    };
+    s := player->Side();
+    wing := 1.0;
+    if(<>@deuce) {
+      wing := -1.0;
+    };
+    along := player->X() * s * wing + input->Right() * wing * 2.5 * dt;
+    along := LcMath->Clamp(along, 0.3, 3.9);
+    player->Stand(s * wing * along, s * 12.2);
+    HoldBall();
+
+    pressed := input->Pressed() and 31;
+    if(pressed <> 0) {
+      # toss it: hold the button for a higher one, push forward to put it into the court
+      @phase := LcPhase->TOSS();
+      @toss_button := pressed;
+      @toss_time := 0.0;
+      @toss_vy := 5.0;
+      @toss_vz := 0.0 - s * LcMath->Max(0.0, input->Forward()) * 0.8;
+      @toss_apex := 1.55;
+      @ball->Place(player->X() + s * 0.2, 1.55, player->Z() - s * 0.35);
+      @events->Add(LcEvent->TOSS(), who, 0.0, @ball->X(), @ball->Z());
+    };
+  }
+
+  method : Toss(input : LcInput, dt : Float) ~ Nil {
+    server := @score->Server();
+    player := @players[server];
+    @toss_time += dt;
+    if((input->Held() and @toss_button) <> 0 & @toss_time < 0.22) {
+      @toss_vy += 8.0 * dt;
+    };
+    @toss_vy -= 9.81 * dt;
+    y := @ball->Y() + @toss_vy * dt;
+    @ball->Place(@ball->X(), y, @ball->Z() + @toss_vz * dt);
+    @toss_apex := LcMath->Max(@toss_apex, y);
+
+    shot := input->Pressed() and 15;
+    if(shot <> 0 & y >= 1.7 & y <= 3.05) {
+      kind := First(shot);
+      speed := @stroke->Serve(player, @ball, input, kind, @deuce, @toss_apex, @toss_vy, @rng);
+      player->Swing(LcButton->TOSS(), true, LcStyle->GROUND());
+      @style := LcStyle->GROUND();
+      @phase := LcPhase->RALLY();
+      @serving := true;
+      @corded := false;
+      @last_hitter := server;
+      @bounces := 0;
+      @rally := 1;
+      @strokes += 1;
+      @near[1 - server] := 100.0;
+      @players[1 - server]->Relax();
+      @players[1 - server]->SplitStep();
+      @events->Add(LcEvent->SERVE(), server, speed, @ball->X(), @ball->Z());
+    }
+    else if(@toss_vy < 0.0 & y < 1.4) {
+      # let it drop and toss again: no fault
+      player->Relax();
+      @phase := LcPhase->READY();
+      HoldBall();
+    };
+  }
+
+  # the lowest of the shot buttons in the set
+  method : First(buttons : Int) ~ Int {
+    if((buttons and 1) <> 0) {
+      return 1;
+    };
+    if((buttons and 2) <> 0) {
+      return 2;
+    };
+    if((buttons and 4) <> 0) {
+      return 4;
+    };
+    return 8;
+  }
+
+  # only the player waiting for the ball can wind up
+  method : Arm(who : Int, input : LcInput) ~ Nil {
+    shot := input->Pressed() and 15;
+    if(shot <> 0 & who <> @last_hitter) {
+      @players[who]->Arm(First(shot));
+    };
+  }
+
+  method : Fly(dt : Float) ~ Nil {
+    flags := @ball->Step(dt, @surface, @rng);
+    if((flags and 2) <> 0) {
+      @corded := true;
+      @events->Add(LcEvent->CORD(), -1, 0.0, @ball->X(), 0.0);
+    };
+    if((flags and 4) <> 0) {
+      @events->Add(LcEvent->NET(), -1, 0.0, @ball->X(), 0.0);
+    };
+    if((flags and 1) <> 0) {
+      if(@ball->BounceSpeed() > 0.5) {
+        @events->Add(LcEvent->BOUNCE(), -1, @ball->BounceSpeed(), @ball->BounceX(), @ball->BounceZ());
+      };
+      Landed(@ball->BounceX(), @ball->BounceZ());
+    };
+    # nothing should ever fly or roll for ever
+    if(@phase = LcPhase->RALLY() & (@ball->Z()->Abs() > 40.0 | @ball->X()->Abs() > 25.0 |
+        (@bounces > 0 & @ball->Speed() < 0.4 & @ball->Y() < 0.1))) {
+      Decide(@last_hitter, LcReason->WINNER());
+    };
+  }
+
+  method : Landed(x : Float, z : Float) ~ Nil {
+    receiver := 1 - @last_hitter;
+    side := @players[receiver]->Side();
+    if(@serving) {
+      @serving := false;
+      if(LcCourt->InServiceBox(x, z, side, @deuce)) {
+        if(@corded) {
+          @events->Add(LcEvent->LET(), @last_hitter, 0.0, x, z);
+          Pause(1.2);
+        }
+        else {
+          @bounces := 1;
+        };
+      }
+      else if(@serve_number = 1) {
+        @serve_number := 2;
+        @events->Add(LcEvent->FAULT(), @last_hitter, 0.0, x, z);
+        Pause(1.1);
+      }
+      else {
+        Decide(receiver, LcReason->DOUBLE_FAULT());
+      };
+      return;
+    };
+
+    if(@bounces = 0) {
+      if(LcCourt->InSingles(x, z, side)) {
+        @bounces := 1;
+      }
+      else if(z * side < 0.0) {
+        Decide(receiver, LcReason->NET());
+      }
+      else {
+        Decide(receiver, LcReason->OUT());
+      };
+      return;
+    };
+
+    @bounces += 1;
+    reason := LcReason->WINNER();
+    if(@rally <= 1) {
+      reason := LcReason->ACE();
+    };
+    Decide(@last_hitter, reason);
+  }
+
+  method : Pause(seconds : Float) ~ Nil {
+    @phase := LcPhase->OVER();
+    @wait := seconds;
+    @players[0]->Relax();
+    @players[1]->Relax();
+  }
+
+  method : Decide(winner : Int, reason : Int) ~ Nil {
+    result := @score->Point(winner);
+    @events->Add(LcEvent->POINT(), winner, reason->As(Float), @ball->X(), @ball->Z());
+    rest := 0.30;
+    if((result and 1) <> 0) {
+      @events->Add(LcEvent->GAME(), winner, 0.0, 0.0, 0.0);
+    };
+    if((result and 8) <> 0) {
+      @events->Add(LcEvent->ENDS(), -1, 0.0, 0.0, 0.0);
+      rest := 0.55;
+    };
+    if((result and 2) <> 0) {
+      @events->Add(LcEvent->SET(), winner, 0.0, 0.0, 0.0);
+      rest := 0.85;
+    };
+    if((result and 4) <> 0) {
+      @events->Add(LcEvent->MATCH(), winner, 0.0, 0.0, 0.0);
+    };
+    @players[0]->Rest(rest);
+    @players[1]->Rest(rest);
+    @serve_number := 1;
+    Pause(2.2);
+  }
+
+  # does the waiting player meet the ball on this tick?
+  method : Contact(who : Int, input : LcInput, dt : Float) ~ Nil {
+    player := @players[who];
+    side := player->Side();
+    x := @ball->X();
+    y := @ball->Y();
+    z := @ball->Z();
+    away := LcMath->Length(x - player->X(), z - player->Z());
+    before := @near[who];
+    @near[who] := away;
+    # a serve has to bounce first, and nobody reaches over the net
+    if(@serving | z * side <= 0.0 | player->Armed() = 0) {
+      return;
+    };
+    ahead := (z - player->Z()) * side;
+    if(ahead < 0.0 & away < 2.6) {
+      # the small last step: to the side the ball is on, an arm and a racket away
+      wing := 0.75;
+      if((x - player->X()) * side < -0.15) {
+        wing := -0.75;
+      };
+      player->Adjust(x - side * wing, 1.6 * dt);
+    };
+    # before the bounce a player can dive for it and reach up for a smash; from deep behind
+    # the service line a ball that can still bounce is left to bounce
+    reach := player->Reach();
+    highest := 2.75;
+    if(@bounces = 0) {
+      reach += 0.35;
+      highest := 3.1;
+      if(player->Depth() > 9.0 & y < 2.2) {
+        return;
+      };
+    };
+    if(away > reach | y > highest | y < 0.08) {
+      return;
+    };
+    # wait for the ball to arrive in front of the body, unless it will not get there
+    if(ahead >= -0.45 | away > before + 0.0005 | (@bounces > 0 & @ball->Vy() < 0.0 & y < 0.5)) {
+      across := (x - player->X()) * side;
+      kind := player->Armed();
+      speed := @stroke->Hit(player, @ball, input, @bounces, @rally = 1, @rng);
+      @style := @stroke->Style();
+      player->Swing(kind, across >= -0.15, @style);
+      @last_hitter := who;
+      @bounces := 0;
+      @corded := false;
+      @rally += 1;
+      @strokes += 1;
+      @near[1 - who] := 100.0;
+      @players[1 - who]->SplitStep();
+      @events->Add(LcEvent->HIT(), who, speed, x, z);
+    };
+  }
+}
+
+# the positions a view draws, kept twice so it can blend between two ticks
+class LcSnapshot {
+  @at : Float[];
+
+  New() {
+    @at := Float->New[7];
+  }
+
+  method : public : Capture(match : LcMatch) ~ Nil {
+    ball := match->Ball();
+    @at[0] := ball->X();
+    @at[1] := ball->Y();
+    @at[2] := ball->Z();
+    @at[3] := match->Player(0)->X();
+    @at[4] := match->Player(0)->Z();
+    @at[5] := match->Player(1)->X();
+    @at[6] := match->Player(1)->Z();
+  }
+
+  method : public : Get(i : Int) ~ Float { return @at[i]; }
+}

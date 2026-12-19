@@ -1,0 +1,481 @@
+#~
+# Turning a swing into a flight. The solver finds the launch angle that would put the ball on
+# the target; the stroke then adds scatter to it, so a miss goes into the net or long for a
+# physical reason and never because a die said "fault".
+~#
+
+class LcSolver {
+  @ball : LcBall;
+  @elevation : Float;
+  @azimuth : Float;
+  @speed : Float;
+  # the last trial flight: distance along the line, miss to the side, height over the net
+  @range : Float;
+  @wide : Float;
+  @clear : Float;
+
+  New() {
+    @ball := LcBall->New();
+  }
+
+  method : public : Elevation() ~ Float { return @elevation; }
+  method : public : Azimuth() ~ Float { return @azimuth; }
+  method : public : Speed() ~ Float { return @speed; }
+
+  # strike a ball from (x, y, z) along the ground direction (dx, dz), turned by the azimuth.
+  # "top" is topspin (negative for slice) and "side" spins about the upright axis.
+  method : public : Launch(ball : LcBall, x : Float, y : Float, z : Float, dx : Float, dz : Float,
+      speed : Float, elevation : Float, azimuth : Float, top : Float, side : Float) ~ Nil {
+    c := azimuth->Cos();
+    s := azimuth->Sin();
+    hx := dx * c - dz * s;
+    hz := dx * s + dz * c;
+    flat := speed * elevation->Cos();
+    ball->Place(x, y, z);
+    ball->Push(flat * hx, speed * elevation->Sin(), flat * hz);
+    ball->Twist(top * hz, side, 0.0 - top * hx);
+  }
+
+  method : Fly(x : Float, y : Float, z : Float, dx : Float, dz : Float,
+      speed : Float, elevation : Float, azimuth : Float, top : Float, side : Float) ~ Nil {
+    Launch(@ball, x, y, z, dx, dz, speed, elevation, azimuth, top, side);
+    @clear := 100.0;
+    before := z;
+    for(i := 0; i < 600; i += 1;) {
+      height := @ball->Y();
+      @ball->Integrate(0.008333333);
+      now := @ball->Z();
+      if((before > 0.0 & now <= 0.0) | (before < 0.0 & now >= 0.0)) {
+        part := before / (before - now);
+        at := height + (@ball->Y() - height) * part;
+        @clear := at - LcCourt->NetHeight(@ball->X());
+      };
+      before := now;
+      if(@ball->Y() <= 0.0335 & @ball->Vy() < 0.0) {
+        i := 600;
+      };
+    };
+    ax := @ball->X() - x;
+    az := @ball->Z() - z;
+    @range := ax * dx + az * dz;
+    @wide := az * dx - ax * dz;
+  }
+
+  # Find the elevation and azimuth that land a ball hit at "speed" on (tx, tz) with "margin"
+  # metres over the net. A shot that cannot clear is slowed; one that cannot reach is sped up.
+  method : public : Solve(x : Float, y : Float, z : Float, tx : Float, tz : Float,
+      speed : Float, top : Float, side : Float, margin : Float) ~ Nil {
+    dx := tx - x;
+    dz := tz - z;
+    far := LcMath->Length(dx, dz);
+    dx := dx / far;
+    dz := dz / far;
+
+    pace := speed;
+    azimuth := 0.0;
+    elevation := 0.0;
+    slowed := false;
+    for(attempt := 0; attempt < 7; attempt += 1;) {
+      lo := -0.75;
+      hi := 0.75;
+      for(i := 0; i < 13; i += 1;) {
+        elevation := (lo + hi) * 0.5;
+        Fly(x, y, z, dx, dz, pace, elevation, azimuth, top, side);
+        if(@range < far) {
+          lo := elevation;
+        }
+        else {
+          hi := elevation;
+        };
+        # turn the aim as we go: spin and the rotation above drift the ball sideways
+        if(i = 5 | i = 9) {
+          azimuth -= Float->ArcTan2(@wide, @range);
+        };
+      };
+      Fly(x, y, z, dx, dz, pace, elevation, azimuth, top, side);
+      if(@range < far - 0.6 & <>slowed) {
+        pace *= 1.12;
+      }
+      else if(@clear < margin & @range >= far - 1.5) {
+        pace *= 0.91;
+        slowed := true;
+      }
+      else {
+        attempt := 7;
+      };
+    };
+    @elevation := elevation;
+    @azimuth := azimuth;
+    @speed := pace;
+  }
+
+  # a lob keeps a steep angle and finds the speed instead
+  method : public : Lob(x : Float, y : Float, z : Float, tx : Float, tz : Float, top : Float) ~ Nil {
+    dx := tx - x;
+    dz := tz - z;
+    far := LcMath->Length(dx, dz);
+    dx := dx / far;
+    dz := dz / far;
+    lo := 4.0;
+    hi := 45.0;
+    pace := 20.0;
+    azimuth := 0.0;
+    for(i := 0; i < 15; i += 1;) {
+      pace := (lo + hi) * 0.5;
+      Fly(x, y, z, dx, dz, pace, 0.82, azimuth, top, 0.0);
+      if(@range < far) {
+        lo := pace;
+      }
+      else {
+        hi := pace;
+      };
+      if(i = 6 | i = 11) {
+        azimuth -= Float->ArcTan2(@wide, @range);
+      };
+    };
+    @elevation := 0.82;
+    @azimuth := azimuth;
+    @speed := pace;
+  }
+}
+
+# One stroke or serve: what the player, the racket, the footwork and the timing make of it.
+class LcStroke {
+  @solver : LcSolver;
+  # how wide the scatter was on the last shot, for the tests and the view
+  @scatter : Float;
+  # how the last ball was met
+  @style : Int;
+
+  New() {
+    @solver := LcSolver->New();
+  }
+
+  method : public : Style() ~ Int { return @style; }
+
+  method : public : Scatter() ~ Float { return @scatter; }
+
+  # hit the ball in play; returns how fast it left the racket
+  # "returning" is the answer to a serve, met with a short blocking swing
+  method : public : Hit(player : LcPlayer, ball : LcBall, input : LcInput, bounces : Int, returning : Bool, rng : LcRandom) ~ Float {
+    # not yet bounced: a volley, or a smash if it is overhead
+    if(bounces = 0) {
+      return Volley(player, ball, input, rng);
+    };
+    profile := player->Profile();
+    racket := player->Racket();
+    side := player->Side();
+    kind := player->Armed();
+    x := ball->X();
+    y := ball->Y();
+    z := ball->Z();
+    across := x - player->X();
+    reach_to := LcMath->Length(across, z - player->Z());
+    forehand := across * side >= -0.15;
+    incoming := ball->Speed();
+
+    pace := 1.0;
+    turn := 0.45;
+    margin := 0.07;
+    depth := 8.8;
+    if(kind = LcButton->TOP()) {
+      pace := 0.87;
+      turn := 1.0;
+      margin := 0.34;
+    }
+    else if(kind = LcButton->SLICE()) {
+      pace := 0.70;
+      turn := -1.05;
+      margin := 0.10;
+      depth := 8.4;
+    }
+    else if(kind = LcButton->LOB()) {
+      turn := 0.45;
+      depth := 9.6;
+    };
+
+    # timing: a swing needs its wind-up, and pressing late cuts it short
+    rushed := 0.0;
+    if(player->Waited() < racket->Windup()) {
+      rushed := (racket->Windup() - player->Waited()) / racket->Windup();
+    };
+    # a return is a block with little backswing, so being hurried costs it much less
+    if(returning) {
+      rushed *= 0.45;
+    };
+    # a ball straight at the body jams the arm
+    jam := LcMath->Max(0.0, 0.6 - reach_to);
+    # footwork: running through the ball, sliding less badly on a loose court
+    running := LcMath->Min(1.0, player->Speed() / player->TopSpeed());
+    stretch := LcMath->Clamp((reach_to - 1.05) / (player->Reach() - 1.05), 0.0, 1.0);
+    height := 0.0;
+    if(y > 1.6) {
+      height := (y - 1.6) * 0.45;
+    }
+    else if(y < 0.55) {
+      height := (0.55 - y) * 1.4;
+    };
+    charge := player->Charge();
+    tired := 1.0 - player->Energy();
+
+    # the ball leaves at e times its own speed plus (1 + e) times the racket head's, where e is
+    # the frame's apparent restitution (Cross's formula). Heads run from about 26 to 35 m/s.
+    swing := 21.0 + profile->Power()->As(Float) * 1.6;
+    rebound := racket->Rebound();
+    speed := rebound * incoming + (1.0 + rebound) * swing * (0.72 + 0.28 * charge);
+    speed *= pace;
+    speed *= 1.0 - 0.24 * rushed / racket->Forgive() - 0.16 * running - 0.15 * stretch - 0.30 * jam;
+    # a high ball inside the court is there to be put away
+    if(y > 1.2 & player->Depth() < 9.0 & kind = LcButton->FLAT()) {
+      speed *= 1.10;
+    };
+    speed *= 0.92 + 0.08 * player->Energy();
+    if(<>forehand) {
+      speed *= 0.93;
+    };
+
+    aim := input->AimRight();
+    deep := input->AimDeep();
+    tx := side * aim * 3.6;
+    tz := 0.0 - side * (depth + deep * 1.8);
+    # radians a second. Pros of the 1990s averaged about 1,700 to 2,400 rpm of topspin, more on
+    # clay, and about 2,400 rpm of slice (Yandell's high-speed film).
+    spin := (80.0 + profile->Spin()->As(Float) * 20.0) * racket->Spin() * turn;
+    # aiming wide and short at once opens a sharp angle across the court
+    if(deep < 0.0) {
+      tz := 0.0 - side * (depth + deep * 1.8 + deep * aim->Abs() * 2.2);
+    };
+
+    # picked up just after it bounces, inside the court
+    @style := LcStyle->GROUND();
+    pickup := 0.0;
+    if(y < 0.6 & ball->Vy() > 0.0 & player->Depth() < 9.0) {
+      @style := LcStyle->HALF_VOLLEY();
+      pickup := 0.7;
+    };
+
+    touch := 0.0;
+    if(kind = LcButton->SLICE() & deep < -0.7) {
+      # the drop shot: a few metres past the net, heavily cut, and harder from further back
+      @style := LcStyle->DROP_SHOT();
+      pickup := 0.0;
+      tz := 0.0 - side * 2.4;
+      tx := side * aim * 3.2;
+      spin *= 1.25;
+      margin := 0.12;
+      speed := 8.0 + LcMath->Length(tx - x, tz - z) * 0.42;
+      touch := 0.45 - profile->Control()->As(Float) * 0.03 + 0.28 * LcMath->Max(0.0, player->Depth() - 10.0);
+    };
+
+    if(kind = LcButton->LOB()) {
+      @solver->Lob(x, y, z, tx, tz, spin);
+    }
+    else {
+      @solver->Solve(x, y, z, tx, tz, speed, spin, 0.0, margin);
+    };
+
+    trouble := 1.0 + 1.5 * rushed / racket->Forgive() + 0.75 * running + 0.8 * stretch + height;
+    # pace is what hurts: a ball off a fast court leaves less time to set the racket
+    trouble += 1.3 * LcMath->Max(0.0, incoming - 18.0) / 12.0;
+    trouble += 0.8 * tired + 0.2 * charge * charge;
+    trouble += 0.15 * aim->Abs() + 0.15 * LcMath->Max(0.0, deep) + pickup + touch + 1.4 * jam;
+    @scatter := LcMath->Min(4.5, (1.65 - profile->Control()->As(Float) * 0.09) * racket->Scatter() * trouble);
+
+    # a late, low or running contact closes the face, so those misses tend to find the net
+    sag := 0.022 * rushed + 0.012 * height + 0.008 * running + 0.008 * stretch;
+    elevation := @solver->Elevation() - sag + rng->Gauss() * 0.0110 * @scatter;
+    azimuth := @solver->Azimuth() + rng->Gauss() * 0.0200 * @scatter;
+    leaving_at := @solver->Speed() * (1.0 + rng->Gauss() * 0.022 * @scatter);
+    spin *= 1.0 + rng->Gauss() * 0.10;
+
+    dx := tx - x;
+    dz := tz - z;
+    far := LcMath->Length(dx, dz);
+    @solver->Launch(ball, x, y, z, dx / far, dz / far, leaving_at, elevation, azimuth, spin, 0.0);
+    return leaving_at;
+  }
+
+  # Meet the ball before it bounces. A volley is a punch: it borrows the incoming pace, needs
+  # no wind-up, and from close in it can be angled away sharply or dropped just over the net.
+  # A high one is smashed. The net rating decides how clean the hands are.
+  method : Volley(player : LcPlayer, ball : LcBall, input : LcInput, rng : LcRandom) ~ Float {
+    profile := player->Profile();
+    racket := player->Racket();
+    side := player->Side();
+    kind := player->Armed();
+    x := ball->X();
+    y := ball->Y();
+    z := ball->Z();
+    reach_to := LcMath->Length(x - player->X(), z - player->Z());
+    incoming := ball->Speed();
+    net := profile->Net()->As(Float);
+    aim := input->AimRight();
+    deep := input->AimDeep();
+
+    running := LcMath->Min(1.0, player->Speed() / player->TopSpeed());
+    stretch := LcMath->Clamp((reach_to - 1.05) / (player->Reach() + 0.35 - 1.05), 0.0, 1.0);
+    # hands need much less time than a full swing
+    rushed := 0.0;
+    if(player->Waited() < 0.10) {
+      rushed := (0.10 - player->Waited()) / 0.10;
+    };
+    tired := 1.0 - player->Energy();
+
+    speed := 0.0;
+    # a punched volley carries little backspin: about 600 to 900 rpm on film
+    turn := -0.30;
+    margin := 0.07;
+    tx := side * aim * 3.9;
+    # the wider the aim, the shorter the target: the angle opens
+    depth := 8.0 - aim->Abs() * 3.4 + deep * 1.6;
+    # the first volley, on the way in, is played deep to set up the next one
+    early := player->Depth() > 5.5;
+    if(early) {
+      depth += 1.5;
+    };
+    awkward := 0.0;
+    if(y > 2.1) {
+      @style := LcStyle->SMASH();
+      speed := player->ServePower() * 0.76;
+      turn := 0.25;
+      margin := 0.05;
+      tx := side * aim * 3.4;
+      depth := 7.6 + deep * 1.4 - aim->Abs() * 2.0;
+      awkward := 0.25 + LcMath->Max(0.0, y - 2.6);
+    }
+    else if(deep < -0.5) {
+      @style := LcStyle->DROP_VOLLEY();
+      speed := 10.0;
+      turn := -0.9;
+      margin := 0.12;
+      tx := side * aim * 3.2;
+      depth := 2.2;
+      awkward := 0.55 - net * 0.03 + LcMath->Max(0.0, incoming - 18.0) / 20.0;
+    }
+    else {
+      @style := LcStyle->VOLLEY();
+      speed := 12.0 + net * 0.8 + incoming * 0.28;
+      if(kind = LcButton->FLAT()) {
+        speed *= 1.10;
+      }
+      else if(kind = LcButton->SLICE()) {
+        speed *= 0.86;
+        turn := -0.6;
+      }
+      else if(kind = LcButton->TOP()) {
+        turn := 0.3;
+      }
+      else if(kind = LcButton->LOB()) {
+        turn := 0.2;
+        depth := 10.2;
+      };
+      # a ball below the tape has to be lifted before it can be hit
+      awkward := LcMath->Max(0.0, 0.85 - y) * 1.5;
+    };
+    speed *= (1.0 - 0.14 * stretch) * (0.93 + 0.07 * player->Energy());
+    if(early & @style = LcStyle->VOLLEY()) {
+      speed *= 0.95;
+    };
+
+    tz := 0.0 - side * depth;
+    spin := (80.0 + profile->Spin()->As(Float) * 20.0) * racket->Spin() * turn;
+    if(kind = LcButton->LOB() & @style = LcStyle->VOLLEY()) {
+      @solver->Lob(x, y, z, tx, tz, spin);
+    }
+    else {
+      @solver->Solve(x, y, z, tx, tz, speed, spin, 0.0, margin);
+    };
+
+    trouble := 1.0 + 0.6 * rushed + 0.35 * running + 0.8 * stretch + awkward + 0.5 * tired;
+    trouble += LcMath->Max(0.0, incoming - 22.0) / 22.0;
+    @scatter := LcMath->Min(4.5, (1.70 - net * 0.095) * racket->Scatter() * trouble);
+
+    # a ball reached late or from below sags toward the net
+    sag := 0.010 * rushed + 0.010 * stretch + 0.008 * LcMath->Max(0.0, 0.85 - y);
+    elevation := @solver->Elevation() - sag + rng->Gauss() * 0.0110 * @scatter;
+    azimuth := @solver->Azimuth() + rng->Gauss() * 0.0200 * @scatter;
+    leaving_at := @solver->Speed() * (1.0 + rng->Gauss() * 0.022 * @scatter);
+
+    dx := tx - x;
+    dz := tz - z;
+    far := LcMath->Length(dx, dz);
+    @solver->Launch(ball, x, y, z, dx / far, dz / far, leaving_at, elevation, azimuth, spin, 0.0);
+    return leaving_at;
+  }
+
+  # Strike the toss. The height it is met at sets pace and accuracy: the sweet spot is at
+  # 2.75 m, hitting on the way up is rushed, and a high toss gives pace but falls faster.
+  method : public : Serve(player : LcPlayer, ball : LcBall, input : LcInput, kind : Int,
+      deuce : Bool, apex : Float, rising : Float, rng : LcRandom) ~ Float {
+    profile := player->Profile();
+    racket := player->Racket();
+    side := player->Side();
+    x := ball->X();
+    y := ball->Y();
+    z := ball->Z();
+
+    # total spin in radians a second, measured for elite men: flat about 130, slice 230,
+    # kick 340 (Sakurai, Reid and Elliott 2013). "curve" is the part about the upright axis.
+    pace := 1.0;
+    top := 95.0;
+    curve := 80.0;
+    margin := 0.06;
+    if(kind = LcButton->SLICE()) {
+      pace := 0.85;
+      top := 65.0;
+      curve := 225.0;
+      margin := 0.16;
+    }
+    else if(kind <> LcButton->FLAT()) {
+      # the kick: slower, heavy topspin, safe over the net
+      pace := 0.74;
+      top := 320.0;
+      curve := -110.0;
+      margin := 0.40;
+    };
+    top *= racket->Spin();
+
+    miss := (y - 2.75)->Abs() / 0.55;
+    if(rising > 0.9) {
+      miss += 0.35;
+    };
+    miss := LcMath->Min(1.5, miss);
+    high := LcMath->Clamp(apex - 2.85, 0.0, 1.0);
+    tired := 1.0 - player->Energy();
+
+    speed := player->ServePower() * pace * (1.0 - 0.18 * miss) * (1.0 + 0.05 * high);
+    speed *= 0.95 + 0.13 * racket->Rebound();
+
+    aim := input->AimRight();
+    deep := input->AimDeep();
+    receiver := 0.0 - side;
+    box := receiver;
+    if(<>deuce) {
+      box := 0.0 - receiver;
+    };
+    tx := box * 2.05 + side * aim * 1.75;
+    tz := receiver * (5.25 + deep * 0.7);
+    @solver->Solve(x, y, z, tx, tz, speed, top, curve, margin);
+
+    trouble := 1.0 + 1.3 * miss + 0.3 * high + 0.7 * tired + 0.2 * aim->Abs();
+    @scatter := LcMath->Min(4.5, (1.70 - profile->Control()->As(Float) * 0.085) * (0.5 + 0.5 * racket->Scatter()) * trouble);
+
+    # the flat one has the least spin to hold it in, so it is the one that misses
+    wild := 1.0;
+    if(kind = LcButton->FLAT()) {
+      wild := 1.35;
+    }
+    else if(kind = LcButton->SLICE()) {
+      wild := 1.1;
+    };
+    elevation := @solver->Elevation() + rng->Gauss() * 0.0095 * @scatter * wild;
+    azimuth := @solver->Azimuth() + rng->Gauss() * 0.0180 * @scatter * wild;
+    leaving_at := @solver->Speed() * (1.0 + rng->Gauss() * 0.016 * @scatter);
+
+    dx := tx - x;
+    dz := tz - z;
+    far := LcMath->Length(dx, dz);
+    @solver->Launch(ball, x, y, z, dx / far, dz / far, leaving_at, elevation, azimuth, top, curve);
+    return leaving_at;
+  }
+}

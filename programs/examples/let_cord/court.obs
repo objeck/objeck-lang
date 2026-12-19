@@ -1,0 +1,46 @@
+#~
+# The court, in metres. y is up, x runs across, the net is at z = 0 and the near end is +z.
+# A "side" is +1.0 (near) or -1.0 (far). A player's right hand points to x = side.
+~#
+
+class LcCourt {
+  function : HalfLength() ~ Float { return 11.885; }
+  function : HalfWidth() ~ Float { return 4.115; }
+  function : DoublesHalfWidth() ~ Float { return 5.485; }
+  function : ServiceLine() ~ Float { return 6.40; }
+  function : NetCenter() ~ Float { return 0.914; }
+  function : NetPost() ~ Float { return 1.07; }
+  # singles posts stand 0.914 outside the sidelines
+  function : PostX() ~ Float { return 5.029; }
+  # how much of the ball touches the ground: a ball this close outside a line still counts
+  function : LinePatch() ~ Float { return 0.02; }
+  function : BallRadius() ~ Float { return 0.0335; }
+
+  function : NetHeight(x : Float) ~ Float {
+    part := x / PostX();
+    if(part < 0.0) {
+      part := 0.0 - part;
+    };
+    if(part > 1.0) {
+      part := 1.0;
+    };
+    return NetCenter() + (NetPost() - NetCenter()) * part * part;
+  }
+
+  # did a ball that landed at (x, z) land in the singles court on this side?
+  function : InSingles(x : Float, z : Float, side : Float) ~ Bool {
+    depth := z * side;
+    return depth >= 0.0 & depth <= HalfLength() + LinePatch() & x->Abs() <= HalfWidth() + LinePatch();
+  }
+
+  # the service box a serve must land in: the receiver's side, and their deuce (right) or ad box
+  function : InServiceBox(x : Float, z : Float, receiver : Float, deuce : Bool) ~ Bool {
+    depth := z * receiver;
+    across := x * receiver;
+    if(<>deuce) {
+      across := 0.0 - across;
+    };
+    return depth >= 0.0 & depth <= ServiceLine() + LinePatch() &
+      across >= 0.0 - LinePatch() & across <= HalfWidth() + LinePatch();
+  }
+}

@@ -1,0 +1,518 @@
+#~
+# Let Cord: tennis from the 1990s and 2000s, with invented players, rackets and venues, made
+# entirely from code. See README.md to play and DESIGN.md for how it works.
+#
+# run: play.cmd (Windows) or ./play.sh
+# arguments: demo (the computer plays both ends), or clay, hard, grass, carpet to pick the
+#            venue the menu starts on
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class LcScreen {
+  function : MENU() ~ Int { return 0; }
+  function : PLAY() ~ Int { return 1; }
+  function : PAUSE() ~ Int { return 2; }
+  function : OVER() ~ Int { return 3; }
+}
+
+class LetCord {
+  @window : GLWindow;
+  @view : LcView;
+  @hud : LcHud;
+  @sound : LcSound;
+  @controls : LcControls;
+  @match : LcMatch;
+  @mind : LcComputer;
+  # plays the near end too, in a demo
+  @double : LcComputer;
+  @near_input : LcInput;
+  @far_input : LcInput;
+  @was : LcSnapshot;
+  @now : LcSnapshot;
+  @screen : Int;
+  # the menu: the picked row and the choices
+  @row : Int;
+  @venue : Int;
+  @era : Int;
+  # 0 serve and volley, 1 counterpuncher, 2 heavy topspin
+  @opponent : Int;
+  @racket : Int;
+  @sets : Int;
+  @games : Int;
+  @pause_row : Int;
+  @rows : String[];
+  @pause_rows : String[];
+  @help : String[];
+  @demo : Bool;
+  @quit : Bool;
+  @seed : Int;
+  @clock : Float;
+
+  function : Main(args : String[]) ~ Nil {
+    game := LetCord->New();
+    each(i : args->Size()) {
+      game->Option(args[i]);
+    };
+    game->Run();
+  }
+
+  New() {
+    @venue := 2;
+    @sets := 1;
+    @games := 6;
+    @near_input := LcInput->New();
+    @far_input := LcInput->New();
+    @was := LcSnapshot->New();
+    @now := LcSnapshot->New();
+    @rows := String->New[7];
+    @pause_rows := ["Back to the match", "Start this match again", "Leave for the menu"];
+    @help := [
+      "Move and aim: arrows, WASD or left stick.   Topspin J, slice K, flat L, lob I   (pad A, B, X, Y)",
+      "Press early and hold for power.  Walk in to volley.  Slice or volley with the stick right back: drop shot.",
+      "Serve: Space tosses (hold for higher), then a shot button.  Strike near the top of the band.",
+      "P pause    H landing marker    M sound    Esc back"
+    ];
+  }
+
+  method : public : Option(word : String) ~ Nil {
+    if(word->Equals("demo")) {
+      @demo := true;
+    }
+    else if(word->Equals("clay")) {
+      @venue := LcSurface->CLAY();
+    }
+    else if(word->Equals("hard")) {
+      @venue := LcSurface->HARD();
+    }
+    else if(word->Equals("grass")) {
+      @venue := LcSurface->GRASS();
+    }
+    else if(word->Equals("carpet")) {
+      @venue := LcSurface->CARPET();
+    };
+  }
+
+  method : public : Run() ~ Nil {
+    @window := GLWindow->New("Let Cord", 1280, 720, 4, true);
+    if(<>@window->IsOk()) {
+      @window->GetError()->ErrorLine();
+      return;
+    };
+    leaving {
+      if(@sound <> Nil) {
+        @sound->Close();
+      };
+      if(@controls <> Nil) {
+        @controls->Close();
+      };
+      @window->Free();
+    };
+    @window->SetQuitOnEscape(false);
+    @hud := LcHud->New(@window);
+    @hud->Open();
+    @view := LcView->New(@window);
+    if(<>@view->Open()) {
+      return;
+    };
+    @sound := LcSound->New();
+    @controls := LcControls->New(@window);
+    @controls->Open();
+    @seed := Timer->GetTicks() + 17;
+    NewMatch();
+    if(@demo) {
+      @screen := LcScreen->PLAY();
+    };
+
+    step := 1.0 / 240.0;
+    bank := 0.0;
+    frequency := Timer->GetPerformanceFrequency()->As(Float);
+    last := Timer->GetPerformanceCounter();
+    while(<>@quit) {
+      if(@controls->Poll()) {
+        @quit := true;
+      };
+      current := Timer->GetPerformanceCounter();
+      elapsed := (current - last)->As(Float) / frequency;
+      last := current;
+      # a stall slows the game down rather than skipping it
+      elapsed := LcMath->Min(elapsed, 0.1);
+      @window->BeginFrame();
+      Menus(elapsed);
+
+      if(@screen = LcScreen->PLAY() | @screen = LcScreen->OVER() | @screen = LcScreen->MENU()) {
+        bank += elapsed;
+        while(bank >= step) {
+          Tick(step);
+          bank -= step;
+        };
+        @hud->Step(elapsed);
+      };
+      @view->Draw(@match, @was, @now, bank / step);
+      Overlay();
+      @sound->Pump();
+      @window->EndFrame();
+    };
+  }
+
+  # behind the menu the computer plays itself, so the court is never empty
+  method : NewMatch() ~ Nil {
+    @seed += 7919;
+    far := Rival();
+    # each opponent plays with their own frame
+    frame := 0;
+    if(far <> 3) {
+      frame := far;
+    };
+    @match := LcMatch->New(LcSurface->Make(@venue, @era), LcProfile->Make(0), LcRacket->Make(@racket),
+      LcProfile->Make(far), LcRacket->Make(frame), @sets, @games, @seed);
+    @mind := LcComputer->New(1, @seed + 1);
+    @double := LcComputer->New(0, @seed + 2);
+    @view->Build(@match);
+    @hud->Reset();
+    @controls->Forget();
+    @was->Capture(@match);
+    @now->Capture(@match);
+  }
+
+  # the profile of the chosen opponent
+  method : Rival() ~ Int {
+    if(@opponent = 0) {
+      return 3;
+    };
+    return @opponent;
+  }
+
+  method : Watching() ~ Bool {
+    return @demo | @screen = LcScreen->MENU();
+  }
+
+  method : Tick(step : Float) ~ Nil {
+    @was->Capture(@match);
+    if(Watching()) {
+      @double->Think(@match, @near_input, step);
+    }
+    else {
+      @controls->Take(@near_input);
+    };
+    @mind->Think(@match, @far_input, step);
+    @match->Tick(@near_input, @far_input, step);
+    React();
+    @now->Capture(@match);
+    if(@match->Phase() = LcPhase->DONE()) {
+      if(Watching()) {
+        if(@demo) {
+          @venue := (@venue + 1) % LcSurface->Count();
+        };
+        NewMatch();
+      }
+      else if(@screen = LcScreen->PLAY()) {
+        @screen := LcScreen->OVER();
+      };
+    };
+  }
+
+  # sounds, calls and ball marks for what the last tick did
+  method : React() ~ Nil {
+    events := @match->Events();
+    quiet := @screen = LcScreen->MENU();
+    each(i : events->Count()) {
+      kind := events->Kind(i);
+      if(kind = LcEvent->BOUNCE()) {
+        loud := LcMath->Clamp(events->Value(i) / 7.0, 0.15, 1.0);
+        if(<>quiet) {
+          @sound->Play(LcSound->HARD() + BounceSound(), loud);
+        };
+        @view->Mark(events->X(i), events->Z(i));
+      }
+      else if(kind = LcEvent->HIT() | kind = LcEvent->SERVE()) {
+        pace := events->Value(i);
+        if(<>quiet) {
+          clip := LcSound->STRIKE();
+          if(pace < 25.0) {
+            clip := LcSound->SOFT();
+          };
+          @sound->Play(clip, LcMath->Clamp(pace / 36.0, 0.35, 1.0));
+        };
+        if(kind = LcEvent->SERVE()) {
+          @hud->Speed(LcMath->Kmh(pace));
+        };
+      }
+      else if(kind = LcEvent->CORD() | kind = LcEvent->NET()) {
+        if(<>quiet) {
+          @sound->Play(LcSound->TAPE(), 0.8);
+        };
+      }
+      else if(<>quiet) {
+        Umpire(kind, events->Who(i), events->Value(i)->As(Int));
+      };
+    };
+    events->Clear();
+  }
+
+  # which of the four bounce clips this court makes: hard, clay, grass, carpet
+  method : BounceSound() ~ Int {
+    kind := @match->Surface()->Kind();
+    if(kind = LcSurface->CLAY()) {
+      return 1;
+    };
+    if(kind = LcSurface->GRASS()) {
+      return 2;
+    };
+    if(kind = LcSurface->CARPET()) {
+      return 3;
+    };
+    return 0;
+  }
+
+  method : Umpire(kind : Int, who : Int, reason : Int) ~ Nil {
+    if(kind = LcEvent->FAULT()) {
+      @hud->Call("FAULT", "second serve", 1.1);
+      @sound->Play(LcSound->CALL(), 0.8);
+    }
+    else if(kind = LcEvent->LET()) {
+      @hud->Call("LET", "first ball again", 1.2);
+      @sound->Play(LcSound->CALL(), 0.5);
+    }
+    else if(kind = LcEvent->POINT()) {
+      profile := @match->Player(who)->Profile();
+      name := profile->Name();
+      call := "POINT";
+      style := @match->Style();
+      if(reason = LcReason->ACE()) {
+        call := "ACE";
+      }
+      else if(reason = LcReason->WINNER()) {
+        call := "WINNER";
+        if(style = LcStyle->VOLLEY()) {
+          call := "VOLLEY";
+        }
+        else if(style = LcStyle->SMASH()) {
+          call := "SMASH";
+        }
+        else if(style = LcStyle->DROP_VOLLEY()) {
+          call := "DROP VOLLEY";
+        }
+        else if(style = LcStyle->DROP_SHOT()) {
+          call := "DROP SHOT";
+        }
+        else if(@match->Player(1 - who)->Depth() < 7.0) {
+          call := "PASSING SHOT";
+        };
+      }
+      else if(reason = LcReason->OUT()) {
+        call := "OUT";
+        @sound->Play(LcSound->CALL(), 0.9);
+      }
+      else if(reason = LcReason->NET()) {
+        call := "NET";
+      }
+      else {
+        call := "DOUBLE FAULT";
+        @sound->Play(LcSound->CALL(), 0.9);
+      };
+      note := "point {$name}";
+      if(@match->Score()->IsDeuce()) {
+        note := "deuce";
+      };
+      @hud->Call(call, note, 1.9);
+      loud := 0.35 + LcMath->Min(0.55, @match->Rally()->As(Float) * 0.05);
+      @sound->Play(LcSound->CLAP(), loud);
+    }
+    else if(kind = LcEvent->GAME()) {
+      profile := @match->Player(who)->Profile();
+      name := profile->Name();
+      @hud->Call("GAME", name, 2.1);
+    }
+    else if(kind = LcEvent->SET()) {
+      profile := @match->Player(who)->Profile();
+      name := profile->Name();
+      @hud->Call("SET", name, 2.2);
+      @sound->Play(LcSound->ROAR(), 0.8);
+    }
+    else if(kind = LcEvent->MATCH()) {
+      @sound->Play(LcSound->ROAR(), 1.0);
+    }
+    else if(kind = LcEvent->TOSS()) {
+      @sound->Play(LcSound->TICK(), 0.15);
+    };
+  }
+
+  method : Menus(elapsed : Float) ~ Nil {
+    if(@controls->Marker()) {
+      @view->ToggleLandingMarker();
+    };
+    if(@controls->Sound()) {
+      @sound->Toggle();
+    };
+
+    if(@screen = LcScreen->MENU()) {
+      Choose();
+    }
+    else if(@screen = LcScreen->PLAY()) {
+      if(@controls->Pause() | @controls->Back()) {
+        @screen := LcScreen->PAUSE();
+        @pause_row := 0;
+        @controls->Forget();
+      };
+    }
+    else if(@screen = LcScreen->PAUSE()) {
+      Paused();
+    }
+    else if(@controls->Accept() | @controls->Back()) {
+      @screen := LcScreen->MENU();
+      NewMatch();
+    };
+  }
+
+  method : Choose() ~ Nil {
+    count := @rows->Size();
+    if(@controls->Up()) {
+      @row := (@row + count - 1) % count;
+      @sound->Play(LcSound->TICK(), 0.5);
+    };
+    if(@controls->Down()) {
+      @row := (@row + 1) % count;
+      @sound->Play(LcSound->TICK(), 0.5);
+    };
+    turn := 0;
+    if(@controls->Left()) {
+      turn := -1;
+    };
+    if(@controls->Right()) {
+      turn := 1;
+    };
+    if(@row = 0 & @controls->Accept() | @row = 6 & @controls->Accept()) {
+      @demo := false;
+      NewMatch();
+      @screen := LcScreen->PLAY();
+      return;
+    };
+    if(turn = 0 & @controls->Accept()) {
+      turn := 1;
+    };
+    if(turn <> 0 & @row > 0 & @row < 6) {
+      @sound->Play(LcSound->TICK(), 0.7);
+      if(@row = 1) {
+        @venue := (@venue + turn + LcSurface->Count()) % LcSurface->Count();
+      }
+      else if(@row = 2) {
+        @era := 1 - @era;
+      }
+      else if(@row = 3) {
+        @opponent := (@opponent + turn + 3) % 3;
+      }
+      else if(@row = 4) {
+        @racket := (@racket + turn + LcRacket->Count()) % LcRacket->Count();
+      }
+      else {
+        # one set, best of three, or a short set to four
+        if(@sets = 1 & @games = 6) {
+          @sets := 2;
+          if(turn < 0) {
+            @sets := 1;
+            @games := 4;
+          };
+        }
+        else if(@sets = 2) {
+          @sets := 1;
+          if(turn > 0) {
+            @games := 4;
+          };
+        }
+        else {
+          @games := 6;
+          if(turn < 0) {
+            @sets := 2;
+          };
+        };
+      };
+      NewMatch();
+    };
+    if(@controls->Back()) {
+      @quit := true;
+    };
+  }
+
+  method : Paused() ~ Nil {
+    if(@controls->Up()) {
+      @pause_row := (@pause_row + 2) % 3;
+    };
+    if(@controls->Down()) {
+      @pause_row := (@pause_row + 1) % 3;
+    };
+    if(@controls->Pause() | @controls->Back()) {
+      @screen := LcScreen->PLAY();
+      @controls->Forget();
+    }
+    else if(@controls->Accept()) {
+      @screen := LcScreen->PLAY();
+      if(@pause_row = 1) {
+        NewMatch();
+      }
+      else if(@pause_row = 2) {
+        @demo := false;
+        @screen := LcScreen->MENU();
+        NewMatch();
+      };
+      @controls->Forget();
+    };
+  }
+
+  method : Overlay() ~ Nil {
+    if(@screen = LcScreen->MENU()) {
+      surface := LcSurface->Make(@venue, @era);
+      venue := surface->Venue();
+      kind := surface->Name();
+      pace := surface->Pace();
+      era := "1990s courts";
+      if(@era = 1) {
+        era := "2000s courts";
+      };
+      rival := LcProfile->Make(Rival());
+      name := rival->Name();
+      style := rival->Style();
+      racket := LcRacket->Make(@racket);
+      frame := racket->Name();
+      note := racket->Note();
+      length := "one set";
+      if(@sets = 2) {
+        length := "best of three sets";
+      }
+      else if(@games = 4) {
+        length := "short set to four";
+      };
+      @rows[0] := "Play as Kit Larkin";
+      @rows[1] := "<  {$venue}: {$kind}, pace {$pace}  >";
+      @rows[2] := "<  {$era}  >";
+      @rows[3] := "<  against {$name}: {$style}  >";
+      @rows[4] := "<  {$frame}  >";
+      @rows[5] := "<  {$length}  >";
+      @rows[6] := "Start";
+      @hud->Menu("LET CORD", @rows, 7, @row, note);
+      @hud->Lines(@help);
+      return;
+    };
+    @hud->Match(@match);
+    if(@screen = LcScreen->PAUSE()) {
+      @hud->Menu("PAUSED", @pause_rows, 3, @pause_row, "Enter or A to choose, P or Esc to carry on");
+    }
+    else if(@screen = LcScreen->OVER()) {
+      score := @match->Score();
+      winner := score->Winner();
+      profile := @match->Player(winner)->Profile();
+      name := profile->Name();
+      rows := String->New[2];
+      rows[0] := "{$name} wins";
+      line := "";
+      each(set : score->SetsPlayed()) {
+        first := score->History(set, 0);
+        second := score->History(set, 1);
+        line->Append("{$first}-{$second}   ");
+      };
+      rows[1] := line;
+      @hud->Menu("MATCH", rows, 2, 0, "Enter or A for the menu");
+    };
+  }
+}

@@ -1,0 +1,96 @@
+#~
+# Let Cord: small maths helpers and a seeded random number generator.
+#
+# No Game.* imports anywhere in the simulation files: the tests compile them without SDL or
+# OpenGL, which keeps the renderer replaceable.
+~#
+
+class LcMath {
+  function : Clamp(v : Float, lo : Float, hi : Float) ~ Float {
+    if(v < lo) {
+      return lo;
+    };
+    if(v > hi) {
+      return hi;
+    };
+    return v;
+  }
+
+  function : Min(a : Float, b : Float) ~ Float {
+    if(a < b) {
+      return a;
+    };
+    return b;
+  }
+
+  function : Max(a : Float, b : Float) ~ Float {
+    if(a > b) {
+      return a;
+    };
+    return b;
+  }
+
+  # -1.0 or 1.0
+  function : Sign(v : Float) ~ Float {
+    if(v < 0.0) {
+      return -1.0;
+    };
+    return 1.0;
+  }
+
+  function : Length(x : Float, z : Float) ~ Float {
+    return (x * x + z * z)->Sqrt();
+  }
+
+  # move a value toward a target by at most step
+  function : Toward(v : Float, target : Float, step : Float) ~ Float {
+    if(v < target) {
+      v += step;
+      if(v > target) {
+        return target;
+      };
+    }
+    else {
+      v -= step;
+      if(v < target) {
+        return target;
+      };
+    };
+    return v;
+  }
+
+  # "123" for a speed in metres a second, in kilometres an hour
+  function : Kmh(speed : Float) ~ Int {
+    return (speed * 3.6 + 0.5)->As(Int);
+  }
+}
+
+# Its own generator, so that a seed replays the same match on every run.
+class LcRandom {
+  @state : Int;
+
+  New(seed : Int) {
+    @state := seed and 0x7fffffff;
+    if(@state = 0) {
+      @state := 1;
+    };
+  }
+
+  # 0.0 up to, but not including, 1.0
+  method : public : Next() ~ Float {
+    @state := (@state * 1103515245 + 12345) and 0x7fffffff;
+    return @state->As(Float) / 2147483648.0;
+  }
+
+  method : public : Range(lo : Float, hi : Float) ~ Float {
+    return lo + Next() * (hi - lo);
+  }
+
+  # roughly normal, mean 0, standard deviation 1, never beyond 3
+  method : public : Gauss() ~ Float {
+    a := Next();
+    b := Next();
+    c := Next();
+    return (a + b + c - 1.5) * 2.0;
+  }
+}

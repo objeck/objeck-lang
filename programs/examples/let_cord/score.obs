@@ -1,0 +1,150 @@
+#~
+# Points, games, sets, the tiebreak and who serves. Players are 0 and 1.
+~#
+
+class LcScore {
+  @sets_to_win : Int;
+  @games_per_set : Int;
+  @points : Int[];
+  @games : Int[];
+  @sets : Int[];
+  # games in each finished set: set * 2 + player
+  @history : Int[];
+  @played : Int;
+  @server : Int;
+  @tiebreak : Bool;
+  @tiebreak_first : Int;
+  @winner : Int;
+
+  New(sets_to_win : Int, games_per_set : Int, first_server : Int) {
+    @sets_to_win := sets_to_win;
+    @games_per_set := games_per_set;
+    @server := first_server;
+    @points := Int->New[2];
+    @games := Int->New[2];
+    @sets := Int->New[2];
+    @history := Int->New[10];
+    @winner := -1;
+  }
+
+  function : GAME() ~ Int { return 1; }
+  function : SET() ~ Int { return 2; }
+  function : MATCH() ~ Int { return 4; }
+  function : ENDS() ~ Int { return 8; }
+
+  method : public : Server() ~ Int { return @server; }
+  method : public : Points(who : Int) ~ Int { return @points[who]; }
+  method : public : Games(who : Int) ~ Int { return @games[who]; }
+  method : public : Sets(who : Int) ~ Int { return @sets[who]; }
+  method : public : SetsPlayed() ~ Int { return @played; }
+  method : public : History(set : Int, who : Int) ~ Int { return @history[set * 2 + who]; }
+  method : public : IsTiebreak() ~ Bool { return @tiebreak; }
+  method : public : Winner() ~ Int { return @winner; }
+
+  # the next serve goes from the right: even number of points played
+  method : public : DeuceCourt() ~ Bool {
+    return (@points[0] + @points[1]) % 2 = 0;
+  }
+
+  method : public : IsDeuce() ~ Bool {
+    return <>@tiebreak & @points[0] = 3 & @points[1] = 3;
+  }
+
+  method : public : PointText(who : Int) ~ String {
+    mine := @points[who];
+    if(@tiebreak) {
+      return mine->ToString();
+    };
+    rival := @points[1 - who];
+    if(mine > 3 & mine > rival) {
+      return "AD";
+    };
+    if(mine = 0) {
+      return "0";
+    };
+    if(mine = 1) {
+      return "15";
+    };
+    if(mine = 2) {
+      return "30";
+    };
+    return "40";
+  }
+
+  # award a point and report what it ended, as bits
+  method : public : Point(who : Int) ~ Int {
+    if(@winner >= 0) {
+      return 0;
+    };
+    rival := 1 - who;
+    @points[who] += 1;
+    mine := @points[who];
+    theirs := @points[rival];
+
+    if(@tiebreak) {
+      if(mine >= 7 & mine - theirs >= 2) {
+        return Game(who);
+      };
+      # the first server serves once, then each serves twice
+      played := mine + theirs;
+      @server := @tiebreak_first;
+      if(((played + 1) / 2) % 2 = 1) {
+        @server := 1 - @tiebreak_first;
+      };
+      if(played % 6 = 0) {
+        return 8;
+      };
+      return 0;
+    };
+
+    if(mine >= 4 & mine - theirs >= 2) {
+      return Game(who);
+    };
+    # back to deuce: keep the count small so the court and the call stay right
+    if(mine = theirs & mine > 3) {
+      @points[who] := 3;
+      @points[rival] := 3;
+    };
+    return 0;
+  }
+
+  method : Game(who : Int) ~ Int {
+    rival := 1 - who;
+    result := 1;
+    was_tiebreak := @tiebreak;
+    @games[who] += 1;
+    @points[0] := 0;
+    @points[1] := 0;
+    total := @games[0] + @games[1];
+    if(total % 2 = 1) {
+      result := result or 8;
+    };
+    if(was_tiebreak) {
+      @tiebreak := false;
+      @server := 1 - @tiebreak_first;
+    }
+    else {
+      @server := 1 - @server;
+    };
+
+    won_set := was_tiebreak | (@games[who] >= @games_per_set & @games[who] - @games[rival] >= 2);
+    if(won_set) {
+      result := result or 2;
+      @history[@played * 2] := @games[0];
+      @history[@played * 2 + 1] := @games[1];
+      @played += 1;
+      @sets[who] += 1;
+      @games[0] := 0;
+      @games[1] := 0;
+      if(@sets[who] >= @sets_to_win) {
+        @winner := who;
+        result := result or 4;
+      };
+    }
+    else if(@games[0] = @games_per_set & @games[1] = @games_per_set) {
+      @tiebreak := true;
+      @tiebreak_first := @server;
+    };
+    return result;
+  }
+}

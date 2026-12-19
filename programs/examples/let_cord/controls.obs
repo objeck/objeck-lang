@@ -1,0 +1,316 @@
+#~
+# Keyboard, game controller and plain joystick, gathered into one place. Presses are kept
+# until a game tick takes them, because a rendered frame may run no tick at all.
+#
+# A game controller is whatever SDL knows the buttons of, which covers most pads. A joystick
+# it does not know is read here directly: stick or hat to move, the first four buttons for
+# topspin, slice, flat and lob. A "gamecontrollerdb.txt" beside the game, or the
+# SDL_GAMECONTROLLERCONFIG variable, can turn such a stick into a full controller.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use System.IO.Filesystem;
+
+class LcControls {
+  @window : GLWindow;
+  @right : Float;
+  @forward : Float;
+  @pressed : Int;
+  @held : Int;
+  # menu and system presses, true for the frame they happened
+  @menu_up : Bool;
+  @menu_down : Bool;
+  @menu_left : Bool;
+  @menu_right : Bool;
+  @accept : Bool;
+  @back : Bool;
+  @pause : Bool;
+  @marker : Bool;
+  @sound : Bool;
+  # which way the stick leaned last frame, so a lean counts once
+  @lean_x : Int;
+  @lean_y : Int;
+  # the plain joystick, when there is no controller
+  @stick : Joystick;
+  @probe : Event;
+  @stick_x : Float;
+  @stick_y : Float;
+  @hat : Int;
+  @stick_held : Int;
+  @stick_pressed : Int;
+  @stick_start : Bool;
+  @stick_back : Bool;
+  @stick_accept : Bool;
+  @look : Int;
+
+  New(window : GLWindow) {
+    @window := window;
+  }
+
+  # read a mapping file, if the player has put one beside the game
+  method : public : Open() ~ Nil {
+    if(<>File->Exists("gamecontrollerdb.txt")) {
+      return;
+    };
+    reader := System.IO.Filesystem.FileReader->New("gamecontrollerdb.txt");
+    if(reader->IsOpen()) {
+      line := reader->ReadLine();
+      while(line <> Nil) {
+        if(line->Size() > 32 & <>line->StartsWith("#")) {
+          GameController->AddMapping(line);
+        };
+        line := reader->ReadLine();
+      };
+      reader->Close();
+    };
+  }
+
+  method : public : Close() ~ Nil {
+    if(@stick <> Nil) {
+      @stick->Free();
+      @stick := Nil;
+    };
+  }
+
+  method : public : Up() ~ Bool { return @menu_up; }
+  method : public : Down() ~ Bool { return @menu_down; }
+  method : public : Left() ~ Bool { return @menu_left; }
+  method : public : Right() ~ Bool { return @menu_right; }
+  method : public : Accept() ~ Bool { return @accept; }
+  method : public : Back() ~ Bool { return @back; }
+  method : public : Pause() ~ Bool { return @pause; }
+  method : public : Marker() ~ Bool { return @marker; }
+  method : public : Sound() ~ Bool { return @sound; }
+
+  method : public : HasStick() ~ Bool {
+    return @stick <> Nil & <>@window->HasPad();
+  }
+
+  # drop presses that belonged to a menu, so they do not reach the court
+  method : public : Forget() ~ Nil {
+    @pressed := 0;
+  }
+
+  method : public : Take(input : LcInput) ~ Nil {
+    input->Clear();
+    input->Move(@right, @forward);
+    input->Aim(@right, @forward);
+    input->Buttons(@pressed, @held);
+    @pressed := 0;
+  }
+
+  # read this frame's input; true when the window is closing
+  method : public : Poll() ~ Bool {
+    @stick_pressed := 0;
+    @stick_start := false;
+    @stick_back := false;
+    @stick_accept := false;
+    FindStick();
+    if(HasStick()) {
+      DrainStick();
+    };
+    quit := @window->PollEvents();
+    Read();
+    return quit;
+  }
+
+  method : FindStick() ~ Nil {
+    @look -= 1;
+    if(@look > 0) {
+      return;
+    };
+    # once a second or so is often enough to notice one being plugged in
+    @look := 90;
+    if(@window->HasPad()) {
+      return;
+    };
+    if(Joystick->Number() > 0) {
+      if(@stick = Nil) {
+        @stick := Joystick->New(0);
+        @probe := Event->New();
+      };
+    }
+    else if(@stick <> Nil) {
+      Close();
+      @stick_x := 0.0;
+      @stick_y := 0.0;
+      @hat := 0;
+      @stick_held := 0;
+    };
+  }
+
+  # GLWindow drops plain joystick events, so take them out of the queue before it reads it.
+  # Polling one event fills the queue; anything that was not the joystick's goes back.
+  method : DrainStick() ~ Nil {
+    if(@probe->Poll() <> 0) {
+      if(<>StickEvent()) {
+        @probe->Push();
+      };
+    };
+    for(i := 0; i < 64; i += 1;) {
+      if(@probe->Peeps(1, EventAction->SDL_GETEVENT, EventType->SDL_JOYAXISMOTION, EventType->SDL_JOYBUTTONUP) <= 0) {
+        i := 64;
+      }
+      else {
+        StickEvent();
+      };
+    };
+  }
+
+  method : StickEvent() ~ Bool {
+    type := @probe->GetType();
+    if(type = EventType->SDL_JOYAXISMOTION) {
+      axis := @probe->GetJAxis();
+      value := axis->GetValue()->As(Float) / 32767.0;
+      if(value->Abs() < 0.2) {
+        value := 0.0;
+      };
+      if(axis->GetAxis() = 0) {
+        @stick_x := value;
+      }
+      else if(axis->GetAxis() = 1) {
+        @stick_y := value;
+      };
+      return true;
+    };
+    if(type = EventType->SDL_JOYHATMOTION) {
+      hat := @probe->GetJHat();
+      @hat := hat->GetValue()->As(Int);
+      return true;
+    };
+    if(type = EventType->SDL_JOYBUTTONDOWN | type = EventType->SDL_JOYBUTTONUP) {
+      button := @probe->GetJButton();
+      number := button->GetButton();
+      down := type = EventType->SDL_JOYBUTTONDOWN;
+      bit := 0;
+      if(number = 0) {
+        bit := LcButton->TOP();
+        if(down) {
+          @stick_accept := true;
+        };
+      }
+      else if(number = 1) {
+        bit := LcButton->SLICE();
+        if(down) {
+          @stick_back := true;
+        };
+      }
+      else if(number = 2) {
+        bit := LcButton->FLAT();
+      }
+      else if(number = 3) {
+        bit := LcButton->LOB();
+      }
+      else if((number = 7 | number = 9) & down) {
+        @stick_start := true;
+      }
+      else if((number = 6 | number = 8) & down) {
+        @stick_back := true;
+      };
+      if(bit <> 0) {
+        if(down) {
+          @stick_pressed := @stick_pressed or bit;
+          @stick_held := @stick_held or bit;
+        }
+        else if((@stick_held and bit) <> 0) {
+          @stick_held -= bit;
+        };
+      };
+      return true;
+    };
+    return false;
+  }
+
+  method : Axis(minus : Bool, plus : Bool) ~ Float {
+    value := 0.0;
+    if(minus) {
+      value -= 1.0;
+    };
+    if(plus) {
+      value += 1.0;
+    };
+    return value;
+  }
+
+  method : Read() ~ Nil {
+    w := @window;
+    left := w->KeyHeld(Scancode->SDL_SCANCODE_LEFT, Scancode->SDL_SCANCODE_A);
+    right := w->KeyHeld(Scancode->SDL_SCANCODE_RIGHT, Scancode->SDL_SCANCODE_D);
+    up := w->KeyHeld(Scancode->SDL_SCANCODE_UP, Scancode->SDL_SCANCODE_W);
+    down := w->KeyHeld(Scancode->SDL_SCANCODE_DOWN, Scancode->SDL_SCANCODE_S);
+    @right := Axis(left, right);
+    @forward := Axis(down, up);
+
+    # the analog stick, or the d-pad
+    x := w->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTX) + @stick_x;
+    y := w->GetPadAxis(GameControllerAxis->SDL_CONTROLLER_AXIS_LEFTY) + @stick_y;
+    if(w->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_LEFT) | (@hat and 8) <> 0) {
+      x -= 1.0;
+    };
+    if(w->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_RIGHT) | (@hat and 2) <> 0) {
+      x += 1.0;
+    };
+    if(w->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_UP) | (@hat and 1) <> 0) {
+      y -= 1.0;
+    };
+    if(w->PadHeld(GameControllerButton->SDL_CONTROLLER_BUTTON_DPAD_DOWN) | (@hat and 4) <> 0) {
+      y += 1.0;
+    };
+    @right := LcMath->Clamp(@right + x, -1.0, 1.0);
+    @forward := LcMath->Clamp(@forward - y, -1.0, 1.0);
+
+    # shots: a press is remembered until a tick takes it
+    @held := @stick_held;
+    @pressed := @pressed or @stick_pressed;
+    Shot(Scancode->SDL_SCANCODE_J, GameControllerButton->SDL_CONTROLLER_BUTTON_A, LcButton->TOP());
+    Shot(Scancode->SDL_SCANCODE_K, GameControllerButton->SDL_CONTROLLER_BUTTON_B, LcButton->SLICE());
+    Shot(Scancode->SDL_SCANCODE_L, GameControllerButton->SDL_CONTROLLER_BUTTON_X, LcButton->FLAT());
+    Shot(Scancode->SDL_SCANCODE_I, GameControllerButton->SDL_CONTROLLER_BUTTON_Y, LcButton->LOB());
+    if(w->WasPressed(Scancode->SDL_SCANCODE_SPACE)) {
+      @pressed := @pressed or LcButton->TOSS();
+    };
+    if(w->KeyHeld(Scancode->SDL_SCANCODE_SPACE)) {
+      @held := @held or LcButton->TOSS();
+    };
+
+    lean_x := 0;
+    if(x > 0.6) {
+      lean_x := 1;
+    }
+    else if(x < -0.6) {
+      lean_x := -1;
+    };
+    lean_y := 0;
+    if(y > 0.6) {
+      lean_y := 1;
+    }
+    else if(y < -0.6) {
+      lean_y := -1;
+    };
+    @menu_left := w->WasPressed(Scancode->SDL_SCANCODE_LEFT) | w->WasPressed(Scancode->SDL_SCANCODE_A) | (lean_x = -1 & @lean_x <> -1);
+    @menu_right := w->WasPressed(Scancode->SDL_SCANCODE_RIGHT) | w->WasPressed(Scancode->SDL_SCANCODE_D) | (lean_x = 1 & @lean_x <> 1);
+    @menu_up := w->WasPressed(Scancode->SDL_SCANCODE_UP) | w->WasPressed(Scancode->SDL_SCANCODE_W) | (lean_y = -1 & @lean_y <> -1);
+    @menu_down := w->WasPressed(Scancode->SDL_SCANCODE_DOWN) | w->WasPressed(Scancode->SDL_SCANCODE_S) | (lean_y = 1 & @lean_y <> 1);
+    @lean_x := lean_x;
+    @lean_y := lean_y;
+
+    @accept := w->WasPressed(Scancode->SDL_SCANCODE_RETURN) | w->WasPressed(Scancode->SDL_SCANCODE_SPACE) |
+      w->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_A) | @stick_accept;
+    @back := w->WasPressed(Scancode->SDL_SCANCODE_ESCAPE) |
+      w->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_BACK) | @stick_back;
+    @pause := w->WasPressed(Scancode->SDL_SCANCODE_P) |
+      w->PadPressed(GameControllerButton->SDL_CONTROLLER_BUTTON_START) | @stick_start;
+    @marker := w->WasPressed(Scancode->SDL_SCANCODE_H);
+    @sound := w->WasPressed(Scancode->SDL_SCANCODE_M);
+  }
+
+  method : Shot(key : Scancode, button : GameControllerButton, bit : Int) ~ Nil {
+    if(@window->WasPressed(key) | @window->PadPressed(button)) {
+      @pressed := @pressed or bit;
+    };
+    if(@window->KeyHeld(key) | @window->PadHeld(button)) {
+      @held := @held or bit;
+    };
+  }
+}

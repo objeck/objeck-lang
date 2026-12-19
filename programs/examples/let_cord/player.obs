@@ -1,0 +1,222 @@
+#~
+# A player on court: footwork, the split step, winding up a swing, and tiring.
+~#
+
+# how a ball was met
+class LcStyle {
+  function : GROUND() ~ Int { return 0; }
+  function : VOLLEY() ~ Int { return 1; }
+  function : HALF_VOLLEY() ~ Int { return 2; }
+  function : SMASH() ~ Int { return 3; }
+  function : DROP_VOLLEY() ~ Int { return 4; }
+  # slice with the stick held right back: soft, short, dying
+  function : DROP_SHOT() ~ Int { return 5; }
+}
+
+class LcPlayer {
+  @style : Int;
+  @profile : LcProfile;
+  @racket : LcRacket;
+  @side : Float;
+  @x : Float;
+  @z : Float;
+  @vx : Float;
+  @vz : Float;
+  # 1.0 is fresh, 0.0 is spent
+  @energy : Float;
+  # time left of the burst a split step gives
+  @split : Float;
+  # the armed shot (an LcButton, 0 for none), how long it has waited and been held
+  @armed : Int;
+  @waited : Float;
+  @held : Float;
+  # for the view: how long since the last swing, what it was, and which wing
+  @swung : Float;
+  @swing_kind : Int;
+  @forehand : Bool;
+  # total metres run, for the legs to swing by
+  @run : Float;
+
+  New(profile : LcProfile, racket : LcRacket, side : Float) {
+    @profile := profile;
+    @racket := racket;
+    @side := side;
+    @energy := 1.0;
+    @swung := 10.0;
+    @forehand := true;
+  }
+
+  method : public : Profile() ~ LcProfile { return @profile; }
+  method : public : Racket() ~ LcRacket { return @racket; }
+  method : public : Side() ~ Float { return @side; }
+  method : public : X() ~ Float { return @x; }
+  method : public : Z() ~ Float { return @z; }
+  method : public : Vx() ~ Float { return @vx; }
+  method : public : Vz() ~ Float { return @vz; }
+  method : public : Energy() ~ Float { return @energy; }
+  method : public : Split() ~ Float { return @split; }
+  method : public : Armed() ~ Int { return @armed; }
+  method : public : Waited() ~ Float { return @waited; }
+  method : public : Held() ~ Float { return @held; }
+  method : public : Swung() ~ Float { return @swung; }
+  method : public : SwingKind() ~ Int { return @swing_kind; }
+  method : public : Forehand() ~ Bool { return @forehand; }
+  method : public : Run() ~ Float { return @run; }
+  # how the last ball was met (an LcStyle), for the view
+  method : public : Style() ~ Int { return @style; }
+
+  # metres from the net
+  method : public : Depth() ~ Float {
+    return @z * @side;
+  }
+
+  # 0.0 to 1.0: how much of a full wind-up the held button has built
+  method : public : Charge() ~ Float {
+    return LcMath->Min(1.0, @held / 0.7);
+  }
+
+  method : public : Speed() ~ Float {
+    return LcMath->Length(@vx, @vz);
+  }
+
+  # the fastest these legs can go right now
+  method : public : TopSpeed() ~ Float {
+    return (4.0 + @profile->Speed()->As(Float) * 0.25) * (0.76 + 0.24 * @energy);
+  }
+
+  # the fastest racket head on a serve, in ball speed
+  method : public : ServePower() ~ Float {
+    return (32.0 + @profile->Serve()->As(Float) * 3.0) * (0.90 + 0.10 * @energy);
+  }
+
+  # how far from the body the racket still finds the ball
+  method : public : Reach() ~ Float {
+    return 1.45 + (@racket->Forgive() - 1.0) * 0.3 + @profile->Net()->As(Float) * 0.01;
+  }
+
+  method : public : Stand(x : Float, z : Float) ~ Nil {
+    @x := x;
+    @z := z;
+    @vx := 0.0;
+    @vz := 0.0;
+    @split := 0.0;
+    Relax();
+    @swung := 10.0;
+  }
+
+  method : public : Relax() ~ Nil {
+    @armed := 0;
+    @waited := 0.0;
+    @held := 0.0;
+  }
+
+  method : public : Arm(kind : Int) ~ Nil {
+    if(@armed = 0) {
+      @waited := 0.0;
+      @held := 0.0;
+    };
+    @armed := kind;
+  }
+
+  # the opponent has just hit: a player who is balanced, not sprinting, gets a split step
+  method : public : SplitStep() ~ Nil {
+    # a volleyer running in checks the run with the hop, to be able to go either way
+    if(Depth() < 8.0) {
+      @split := 0.55;
+      @vx *= 0.45;
+      @vz *= 0.45;
+    }
+    else if(Speed() < 2.2) {
+      @split := 0.55;
+    };
+  }
+
+  method : public : Swing(kind : Int, forehand : Bool, style : Int) ~ Nil {
+    @style := style;
+    @swung := 0.0;
+    @swing_kind := kind;
+    @forehand := forehand;
+    @energy := LcMath->Max(0.0, @energy - (0.003 + 0.005 * Charge()) * Tiring());
+    Relax();
+  }
+
+  # win back this share of what has been spent
+  method : public : Rest(share : Float) ~ Nil {
+    @energy := LcMath->Min(1.0, @energy + (1.0 - @energy) * share);
+  }
+
+  method : Tiring() ~ Float {
+    return (16.0 - @profile->Stamina()->As(Float)) / 9.0;
+  }
+
+  # nudge toward the ball in the last moment before contact
+  method : public : Adjust(x : Float, limit : Float) ~ Nil {
+    @x := LcMath->Toward(@x, x, limit);
+  }
+
+  method : public : Step(dt : Float, input : LcInput, surface : LcSurface) ~ Nil {
+    @swung += dt;
+    if(@split > 0.0) {
+      @split -= dt;
+    };
+    if(@armed <> 0) {
+      @waited += dt;
+      if((input->Held() and @armed) <> 0) {
+        @held += dt;
+      };
+    };
+
+    right := input->Right();
+    forward := input->Forward();
+    push := LcMath->Length(right, forward);
+    if(push > 1.0) {
+      right := right / push;
+      forward := forward / push;
+    };
+    top := TopSpeed();
+    # winding up costs mobility: that is the price of pressing early
+    # a volley is a punch with no backswing, so near the net it costs much less
+    if(@armed <> 0) {
+      if(Depth() < 7.5) {
+        top *= 0.88;
+      }
+      else {
+        top *= 0.60;
+      };
+    };
+    want_x := right * @side * top;
+    want_z := 0.0 - forward * @side * top;
+
+    accel := (9.0 + @profile->Speed()->As(Float) * 0.8) * surface->Grip();
+    if(@split > 0.0) {
+      accel *= 1.45;
+    };
+    # slowing or turning back is where a loose surface lets go
+    if(want_x * @vx + want_z * @vz <= 0.0) {
+      accel *= surface->Brake();
+    };
+    dx := want_x - @vx;
+    dz := want_z - @vz;
+    change := LcMath->Length(dx, dz);
+    limit := accel * dt;
+    if(change <= limit) {
+      @vx := want_x;
+      @vz := want_z;
+    }
+    else {
+      @vx += dx / change * limit;
+      @vz += dz / change * limit;
+    };
+
+    @x += @vx * dt;
+    @z += @vz * dt;
+    @x := LcMath->Clamp(@x, -8.5, 8.5);
+    # each player keeps to their own side of the net, with room behind the baseline
+    deep := LcMath->Clamp(@z * @side, 0.6, 16.0);
+    @z := deep * @side;
+
+    moved := Speed() * dt;
+    @run += moved;
+    @energy := LcMath->Max(0.0, @energy - moved * 0.0016 * Tiring());
+  }
+}

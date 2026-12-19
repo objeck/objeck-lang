@@ -1,0 +1,58 @@
+#~
+# What a player, a computer or a test asks for in one tick. Directions are the player's own:
+# "right" is their right hand, "forward" is toward the net.
+~#
+
+class LcButton {
+  function : TOP() ~ Int { return 1; }
+  function : SLICE() ~ Int { return 2; }
+  function : FLAT() ~ Int { return 4; }
+  function : LOB() ~ Int { return 8; }
+  function : TOSS() ~ Int { return 16; }
+
+  function : SHOTS() ~ Int { return 15; }
+}
+
+class LcInput {
+  @right : Float;
+  @forward : Float;
+  @aim_right : Float;
+  @aim_deep : Float;
+  @pressed : Int;
+  @held : Int;
+
+  New() {
+    @pressed := 0;
+  }
+
+  method : public : Right() ~ Float { return @right; }
+  method : public : Forward() ~ Float { return @forward; }
+  method : public : AimRight() ~ Float { return @aim_right; }
+  method : public : AimDeep() ~ Float { return @aim_deep; }
+  method : public : Pressed() ~ Int { return @pressed; }
+  method : public : Held() ~ Int { return @held; }
+
+  method : public : Clear() ~ Nil {
+    @right := 0.0;
+    @forward := 0.0;
+    @aim_right := 0.0;
+    @aim_deep := 0.0;
+    @pressed := 0;
+    @held := 0;
+  }
+
+  method : public : Move(right : Float, forward : Float) ~ Nil {
+    @right := LcMath->Clamp(right, -1.0, 1.0);
+    @forward := LcMath->Clamp(forward, -1.0, 1.0);
+  }
+
+  method : public : Aim(right : Float, deep : Float) ~ Nil {
+    @aim_right := LcMath->Clamp(right, -1.0, 1.0);
+    @aim_deep := LcMath->Clamp(deep, -1.0, 1.0);
+  }
+
+  method : public : Buttons(pressed : Int, held : Int) ~ Nil {
+    @pressed := pressed;
+    @held := held;
+  }
+}
