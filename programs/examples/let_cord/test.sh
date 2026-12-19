@@ -4,7 +4,7 @@
 # "stats" plays longer matches and prints a table for each surface.
 set -e
 cd "$(dirname "$0")"
-SIM=tests.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs
+SIM=tests.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs,tour.obs,motion.obs
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

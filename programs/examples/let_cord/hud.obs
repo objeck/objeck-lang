@@ -199,6 +199,9 @@ class LcHud {
     };
 
     near := match->Player(0);
+    if(match->Phase() = LcPhase->RALLY()) {
+      Shots(match, near);
+    };
     if(near->Armed() <> 0) {
       Panel(middle - 138, low - 48, 276, 26, 0.80);
       charge := near->Charge();
@@ -257,6 +260,215 @@ class LcHud {
       };
     };
     @small->End();
+  }
+
+  # during a rally: the four shots, their buttons, what the spin does, and the spin on the
+  # ball in the air. The shot that is wound up is lit.
+  method : Shots(match : LcMatch, near : LcPlayer) ~ Nil {
+    right := @window->GetWidth() - 20;
+    x := right - 372;
+    top := @window->GetHeight() - 188;
+    Panel(x, top, 372, 168, 0.78);
+    Write(@small, Spinning(match->Ball()), x + 12, top + 6, 0xa8c4f0);
+    Fill(x + 10, top + 33, 352, 2, 0x2a3a5a);
+
+    at_net := near->Depth() < 7.5;
+    keys := ["J", "K", "L", "I"];
+    pads := ["A", "B", "X", "Y"];
+    kinds := [LcButton->TOP(), LcButton->SLICE(), LcButton->FLAT(), LcButton->LOB()];
+    names := ["TOPSPIN", "SLICE", "FLAT", "LOB"];
+    notes := ["dips, kicks up", "skids low", "fast and straight", "over their head"];
+    if(at_net) {
+      names := ["PUNCH", "SOFT", "FIRM", "LIFT"];
+      notes := ["volley", "drop it short", "hardest volley", "deep volley"];
+    };
+    each(i : 4) {
+      row := top + 39 + i * 31;
+      lit := near->Armed() = kinds[i];
+      color := 0xb4bece;
+      if(lit) {
+        Shade(x + 6, row - 2, 360, 29, 0x2c5aa0, 0.85);
+        color := 0xffffff;
+      };
+      Fill(x + 12, row + 1, 24, 23, 0xd8ff3a);
+      @small->SetTint(0.06, 0.08, 0.10, 1.0);
+      @small->Text(keys[i], x + 24 - @small->MeasureWidth(keys[i]) / 2, row);
+      @small->SetTint(1.0, 1.0, 1.0, 1.0);
+      Write(@small, pads[i], x + 42, row, 0x8c98ac);
+      Spin(kinds[i], x + 76, row + 13);
+      Write(@small, names[i], x + 96, row, color);
+      Write(@small, notes[i], x + 202, row, 0x8fa0bc);
+    };
+  }
+
+  # what the ball in the air is doing, as a player would say it
+  method : Spinning(ball : LcBall) ~ String {
+    vx := ball->Vx();
+    vz := ball->Vz();
+    flat := (vx * vx + vz * vz)->Sqrt();
+    if(flat < 0.5) {
+      return "BALL";
+    };
+    # the spin about the axis across the flight, forward positive
+    forward := (ball->Wx() * vz - ball->Wz() * vx) / flat;
+    rpm := ((forward->Abs() * 9.5493) / 50.0)->As(Int) * 50;
+    speed := LcMath->Kmh(ball->Speed())->As(Int);
+    if(rpm < 500) {
+      return "BALL  flat, {$speed} km/h";
+    };
+    if(forward > 0.0) {
+      return "BALL  topspin {$rpm} rpm, {$speed} km/h";
+    };
+    return "BALL  backspin {$rpm} rpm, {$speed} km/h";
+  }
+
+  # a line at any angle: the overlay's own only draws level and upright ones
+  method : Stroke(x1 : Int, y1 : Int, x2 : Int, y2 : Int) ~ Nil {
+    dx := x2 - x1;
+    dy := y2 - y1;
+    steps := LcMath->Max(dx->As(Float)->Abs(), dy->As(Float)->Abs())->As(Int);
+    if(steps < 1) {
+      steps := 1;
+    };
+    each(i : steps) {
+      t := (i + 1)->As(Float) / steps->As(Float);
+      @small->Rect(x1 + (dx->As(Float) * t)->As(Int) - 1, y1 + (dy->As(Float) * t)->As(Int) - 1, 2, 2);
+    };
+  }
+
+  # a small picture of the spin, the ball going to the right
+  method : Spin(kind : Int, x : Int, y : Int) ~ Nil {
+    @small->SetTint(0.85, 1.0, 0.23, 1.0);
+    if(kind = LcButton->FLAT()) {
+      Stroke(x - 11, y, x + 11, y);
+      Stroke(x + 11, y, x + 5, y - 5);
+      Stroke(x + 11, y, x + 5, y + 5);
+    }
+    else if(kind = LcButton->LOB()) {
+      px := x - 12;
+      py := y + 8;
+      each(i : 8) {
+        t := (i + 1)->As(Float) / 8.0;
+        qx := x - 12 + (24.0 * t)->As(Int);
+        qy := y + 8 - (64.0 * t * (1.0 - t))->As(Int);
+        Stroke(px, py, qx, qy);
+        px := qx;
+        py := qy;
+      };
+      Stroke(px, py, px - 6, py - 2);
+      Stroke(px, py, px + 1, py - 7);
+    }
+    else {
+      # round the ball: clockwise for topspin, the other way for slice
+      turn := 1.0;
+      start := Float->Pi() * 0.85;
+      if(kind = LcButton->SLICE()) {
+        turn := -1.0;
+        start := Float->Pi() * 0.15;
+      };
+      px := x + (start->Cos() * 10.0)->As(Int);
+      py := y + (start->Sin() * 10.0)->As(Int);
+      angle := start;
+      each(i : 10) {
+        angle := start + turn * Float->Pi() * 1.3 * (i + 1)->As(Float) / 10.0;
+        qx := x + (angle->Cos() * 10.0)->As(Int);
+        qy := y + (angle->Sin() * 10.0)->As(Int);
+        Stroke(px, py, qx, qy);
+        px := qx;
+        py := qy;
+      };
+      # the head of the arrow, back along the way it came
+      back := angle + turn * -1.5708;
+      each(i : 2) {
+        spread := back - 0.6 + i->As(Float) * 1.2;
+        Stroke(px, py, px + (spread->Cos() * 7.0)->As(Int), py + (spread->Sin() * 7.0)->As(Int));
+      };
+      Fill(x - 3, y - 3, 6, 6, 0xffffff);
+    };
+    @small->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  # the draw: quarter-finals on the left, the champion on the right. A name is yellow for the
+  # person's player, faded once beaten; the score sits with the winner's next place.
+  method : public : Bracket(tour : LcTour, title : String, foot : String) ~ Nil {
+    Begin();
+    left := @window->GetWidth() / 2 - 600;
+    top := @window->GetHeight() / 2 - 330;
+    Panel(left, top, 1200, 660, 0.92);
+    Fill(left + 2, top, 1196, 5, 0xd8ff3a);
+    Centered(@mid, title, top + 20, 0xd8ff3a);
+    heads := ["QUARTER-FINALS", "SEMI-FINALS", "FINAL", "CHAMPION"];
+    each(i : heads->Size()) {
+      Write(@small, heads[i], left + 30 + i * 300, top + 72, 0x9fc4ff);
+    };
+
+    # the middle of every box, column by column
+    first := Int->New[8];
+    each(i : 8) {
+      first[i] := top + 126 + i * 56 + (i / 2) * 16;
+    };
+    second := Int->New[4];
+    each(i : 4) {
+      second[i] := (first[i * 2] + first[i * 2 + 1]) / 2;
+    };
+    third := [(second[0] + second[1]) / 2, (second[2] + second[3]) / 2];
+    last := (third[0] + third[1]) / 2;
+
+    each(i : 8) {
+      match := i / 2;
+      who := tour->Entrant(i);
+      Slot(left + 30, first[i], who, tour->Winner(match) >= 0 & tour->Winner(match) <> who, "");
+    };
+    each(i : 4) {
+      who := tour->Winner(i);
+      next := 4 + i / 2;
+      Slot(left + 330, second[i], who, who >= 0 & tour->Winner(next) >= 0 & tour->Winner(next) <> who, tour->Result(i));
+    };
+    each(i : 2) {
+      who := tour->Winner(4 + i);
+      Slot(left + 630, third[i], who, who >= 0 & tour->Champion() >= 0 & tour->Champion() <> who, tour->Result(4 + i));
+    };
+    Slot(left + 930, last, tour->Champion(), false, tour->Result(6));
+
+    each(i : 4) {
+      Join(left + 270, first[i * 2], first[i * 2 + 1], second[i]);
+    };
+    each(i : 2) {
+      Join(left + 570, second[i * 2], second[i * 2 + 1], third[i]);
+    };
+    Join(left + 870, third[0], third[1], last);
+
+    Centered(@small, foot, top + 624, 0xffffff);
+    @small->End();
+  }
+
+  # one name in the draw, with the score that put it there underneath
+  method : Slot(x : Int, middle : Int, who : Int, beaten : Bool, score : String) ~ Nil {
+    Shade(x, middle - 17, 240, 34, 0xffffff, 0.07);
+    if(who < 0) {
+      return;
+    };
+    profile := LcProfile->Make(who);
+    Fill(x, middle - 17, 6, 34, profile->Shirt());
+    color := 0xffffff;
+    if(who = 0) {
+      color := 0xd8ff3a;
+    };
+    if(beaten) {
+      color := 0x6c7688;
+    };
+    Write(@small, profile->Name(), x + 16, middle - 13, color);
+    if(score->Size() > 0) {
+      Write(@small, score, x + 16, middle + 19, 0x8fa0bc);
+    };
+  }
+
+  # the two lines from a pair of places to the one they play for
+  method : Join(x : Int, one : Int, two : Int, to : Int) ~ Nil {
+    Fill(x, one - 1, 30, 2, 0x44557a);
+    Fill(x, two - 1, 30, 2, 0x44557a);
+    Fill(x + 30, one - 1, 2, two - one + 2, 0x44557a);
+    Fill(x + 30, to - 1, 30, 2, 0x44557a);
   }
 
   # a titled box of rows, one of them picked out: the menus and the pause screen

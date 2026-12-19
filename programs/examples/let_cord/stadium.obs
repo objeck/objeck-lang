@@ -30,6 +30,11 @@ class LcStadium {
 
   # the crowd's props, which rise and fall when a point is cheered
   @bobbing : Prop[];
+  # arms in laps, and the same arms thrown up
+  @laps : Mesh[];
+  @raised : Mesh[];
+  @lap_props : Prop[];
+  @raised_props : Prop[];
   @boards : Material[];
   @board_mesh : Mesh;
 
@@ -116,14 +121,26 @@ class LcStadium {
     @posts := Keep(posts);
   }
 
-  # one spectator: shoulders, a head and hair
-  method : Person(shirt : LcShape, skin : LcShape, hair : LcShape, x : Float, y : Float, z : Float) ~ Nil {
+  # one spectator: shoulders, a head and hair, and arms both ways. (fx, fz) is the way they face.
+  method : Person(shirt : LcShape, skin : LcShape, hair : LcShape, lap : LcShape, up : LcShape,
+    x : Float, y : Float, z : Float, fx : Float, fz : Float) ~ Nil {
     tall := @rng->Range(0.88, 1.10);
-    shirt->Lathe(x, y - 0.22, z, [0.0, 0.30 * tall, 0.44 * tall, 0.50 * tall], [0.17, 0.215, 0.15, 0.0], 1.0, 0.7, 6);
+    shirt->Lathe(x, y - 0.22, z, [0.0, 0.14 * tall, 0.30 * tall, 0.44 * tall, 0.50 * tall], [0.16, 0.175, 0.215, 0.15, 0.0], 1.0, 0.7, 9);
     head := y + 0.40 * tall;
-    skin->Ellipsoid(x, head, z, 0.115, 0.135, 0.115, 6, 4);
-    if(hair <> Nil) {
-      hair->Ellipsoid(x, head + 0.055, z - 0.02, 0.125, 0.10, 0.125, 6, 3);
+    skin->Ellipsoid(x, head, z, 0.105, 0.132, 0.110, 9, 7);
+    hair->Ellipsoid(x - fx * 0.02, head + 0.050, z - fz * 0.02, 0.118, 0.100, 0.118, 9, 5);
+    each(i : 2) {
+      side := -1.0 + i->As(Float) * 2.0;
+      # across the way they face
+      ax := fz * side;
+      az := 0.0 - fx * side;
+      sx := x + ax * 0.19;
+      sz := z + az * 0.19;
+      shoulder := y + 0.10 * tall;
+      lap->Rod(sx, shoulder, sz, sx + fx * 0.06, shoulder - 0.22, sz + fz * 0.06, 0.045, 5);
+      lap->Rod(sx + fx * 0.06, shoulder - 0.22, sz + fz * 0.06, x + ax * 0.06 + fx * 0.20, y - 0.14, z + az * 0.06 + fz * 0.20, 0.038, 5);
+      up->Rod(sx, shoulder, sz, sx + ax * 0.12, shoulder + 0.20, sz + az * 0.12, 0.045, 5);
+      up->Rod(sx + ax * 0.12, shoulder + 0.20, sz + az * 0.12, sx + ax * 0.10, shoulder + 0.46, sz + az * 0.10, 0.038, 5);
     };
   }
 
@@ -140,6 +157,12 @@ class LcStadium {
     each(i : hairs->Size()) {
       hairs[i] := LcShape->New();
     };
+    laps := LcShape->New[8];
+    raised := LcShape->New[8];
+    each(i : laps->Size()) {
+      laps[i] := LcShape->New();
+      raised[i] := LcShape->New();
+    };
 
     each(row : 10) {
       z := -20.7 - row->As(Float) * 0.92;
@@ -148,7 +171,8 @@ class LcStadium {
         x := -23.0 + seat->As(Float) * 0.73;
         # aisles, and the odd empty seat
         if(seat % 13 <> 6 & @rng->Next() < 0.93) {
-          Person(shirts[Pick(8)], skins[Pick(3)], hairs[Pick(3)], x + @rng->Range(-0.07, 0.07), y, z);
+          dye := Pick(8);
+          Person(shirts[dye], skins[Pick(3)], hairs[Pick(3)], laps[dye], raised[dye], x + @rng->Range(-0.07, 0.07), y, z, 0.0, 1.0);
         };
       };
     };
@@ -162,7 +186,8 @@ class LcStadium {
         y := 0.85 + row->As(Float) * 0.50;
         each(seat : 44) {
           if(seat % 13 <> 6 & @rng->Next() < 0.93) {
-            Person(shirts[Pick(8)], skins[Pick(3)], hairs[Pick(3)], x, y, -19.0 + seat->As(Float) * 0.73 + @rng->Range(-0.07, 0.07));
+            dye := Pick(8);
+            Person(shirts[dye], skins[Pick(3)], hairs[Pick(3)], laps[dye], raised[dye], x, y, -19.0 + seat->As(Float) * 0.73 + @rng->Range(-0.07, 0.07), 0.0 - across, 0.0);
           };
         };
       };
@@ -171,6 +196,12 @@ class LcStadium {
     @shirts := Mesh->New[shirts->Size()];
     each(i : shirts->Size()) {
       @shirts[i] := Keep(shirts[i]);
+    };
+    @laps := Mesh->New[laps->Size()];
+    @raised := Mesh->New[raised->Size()];
+    each(i : laps->Size()) {
+      @laps[i] := Keep(laps[i]);
+      @raised[i] := Keep(raised[i]);
     };
     @skins := Mesh->New[skins->Size()];
     @hairs := Mesh->New[hairs->Size()];
@@ -323,6 +354,14 @@ class LcStadium {
       at += 1;
     };
 
+    @lap_props := Prop->New[@laps->Size()];
+    @raised_props := Prop->New[@raised->Size()];
+    each(i : @laps->Size()) {
+      @lap_props[i] := build->Put(@laps[i], @paints->Get(shirts[i]), 0.0, 0.0, 0.0);
+      @raised_props[i] := build->Put(@raised[i], @paints->Get(shirts[i]), 0.0, 0.0, 0.0);
+      @raised_props[i]->SetVisible(false);
+    };
+
     build->Put(@officials_dark, @paints->Get(0x1c2030), 0.0, 0.0, 0.0);
     build->Put(@officials_skin, @paints->Get(0xc98e68), 0.0, 0.0, 0.0);
     build->Put(@officials_shirt, @paints->Get(0x2a3a6a), 0.0, 0.0, 0.0);
@@ -348,6 +387,12 @@ class LcStadium {
     each(i : @shirts->Size()) {
       rise := amount * 0.22 * (time * 11.0 + i->As(Float) * 2.4)->Sin()->Abs();
       @bobbing[i]->GetTransform()->SetPosition(0.0, rise, 0.0);
+      # some colours put their arms up before others
+      up := amount > 0.25 + (i % 4)->As(Float) * 0.2;
+      @lap_props[i]->SetVisible(<>up);
+      @raised_props[i]->SetVisible(up);
+      @lap_props[i]->GetTransform()->SetPosition(0.0, rise, 0.0);
+      @raised_props[i]->GetTransform()->SetPosition(0.0, rise, 0.0);
     };
     each(i : @skins->Size()) {
       rise := amount * 0.18 * (time * 9.0 + i->As(Float) * 1.9)->Sin()->Abs();

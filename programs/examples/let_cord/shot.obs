@@ -139,6 +139,26 @@ class LcSolver {
   }
 }
 
+# A quick button press is a read of the shot, and gives a chance of a winner
+class LcTiming {
+  # the chance for a press "reaction" seconds after the opponent's hit. Under FASTEST nobody
+  # has seen the ball yet, so pressing blind earns nothing.
+  function : FASTEST() ~ Float { return 0.12; }
+  function : SHARP() ~ Float { return 0.25; }
+  function : SLOWEST() ~ Float { return 0.60; }
+  function : BEST() ~ Float { return 0.30; }
+
+  function : Chance(reaction : Float) ~ Float {
+    if(reaction < LcTiming->FASTEST() | reaction >= LcTiming->SLOWEST()) {
+      return 0.0;
+    };
+    if(reaction <= LcTiming->SHARP()) {
+      return LcTiming->BEST();
+    };
+    return LcTiming->BEST() * (LcTiming->SLOWEST() - reaction) / (LcTiming->SLOWEST() - LcTiming->SHARP());
+  }
+}
+
 # One stroke or serve: what the player, the racket, the footwork and the timing make of it.
 class LcStroke {
   @solver : LcSolver;
@@ -146,6 +166,9 @@ class LcStroke {
   @scatter : Float;
   # how the last ball was met
   @style : Int;
+  # the next hit goes for a winner, away from an opponent standing at @rival
+  @primed : Bool;
+  @rival : Float;
 
   New() {
     @solver := LcSolver->New();
@@ -154,6 +177,26 @@ class LcStroke {
   method : public : Style() ~ Int { return @style; }
 
   method : public : Scatter() ~ Float { return @scatter; }
+
+  # make the next rally stroke a winner attempt: harder, cleaner and into the open court
+  method : public : Prime(rival_x : Float) ~ Nil {
+    @primed := true;
+    @rival := rival_x;
+  }
+
+  # where a winner is aimed: the way the player points, or else away from the opponent
+  method : Open(side : Float, aim : Float) ~ Float {
+    if(aim->Abs() > 0.3) {
+      if(side * aim > 0.0) {
+        return 3.5;
+      };
+      return -3.5;
+    };
+    if(@rival > 0.0) {
+      return -3.4;
+    };
+    return 3.4;
+  }
 
   # hit the ball in play; returns how fast it left the racket
   # "returning" is the answer to a serve, met with a short blocking swing
@@ -267,6 +310,14 @@ class LcStroke {
       touch := 0.45 - profile->Control()->As(Float) * 0.03 + 0.28 * LcMath->Max(0.0, player->Depth() - 10.0);
     };
 
+    if(@primed) {
+      tx := Open(side, aim);
+      if(@style <> LcStyle->DROP_SHOT() & kind <> LcButton->LOB()) {
+        tz := 0.0 - side * LcMath->Max(depth, 9.4);
+        speed := LcMath->Min(44.0, speed * 1.22);
+      };
+    };
+
     if(kind = LcButton->LOB()) {
       @solver->Lob(x, y, z, tx, tz, spin);
     }
@@ -280,6 +331,10 @@ class LcStroke {
     trouble += 0.8 * tired + 0.2 * charge * charge;
     trouble += 0.15 * aim->Abs() + 0.15 * LcMath->Max(0.0, deep) + pickup + touch + 1.4 * jam;
     @scatter := LcMath->Min(4.5, (1.65 - profile->Control()->As(Float) * 0.09) * racket->Scatter() * trouble);
+    if(@primed) {
+      @scatter *= 0.35;
+      @primed := false;
+    };
 
     # a late, low or running contact closes the face, so those misses tend to find the net
     sag := 0.022 * rushed + 0.012 * height + 0.008 * running + 0.008 * stretch;
@@ -379,6 +434,12 @@ class LcStroke {
 
     tz := 0.0 - side * depth;
     spin := (80.0 + profile->Spin()->As(Float) * 20.0) * racket->Spin() * turn;
+    if(@primed) {
+      tx := Open(side, aim);
+      if(@style <> LcStyle->DROP_VOLLEY()) {
+        speed := LcMath->Min(44.0, speed * 1.22);
+      };
+    };
     if(kind = LcButton->LOB() & @style = LcStyle->VOLLEY()) {
       @solver->Lob(x, y, z, tx, tz, spin);
     }
@@ -389,6 +450,10 @@ class LcStroke {
     trouble := 1.0 + 0.6 * rushed + 0.35 * running + 0.8 * stretch + awkward + 0.5 * tired;
     trouble += LcMath->Max(0.0, incoming - 22.0) / 22.0;
     @scatter := LcMath->Min(4.5, (1.70 - net * 0.095) * racket->Scatter() * trouble);
+    if(@primed) {
+      @scatter *= 0.35;
+      @primed := false;
+    };
 
     # a ball reached late or from below sags toward the net
     sag := 0.010 * rushed + 0.010 * stretch + 0.008 * LcMath->Max(0.0, 0.85 - y);

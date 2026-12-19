@@ -30,6 +30,8 @@ class LcPlayer {
   @armed : Int;
   @waited : Float;
   @held : Float;
+  # seconds from the opponent's hit to the button press that armed this shot
+  @reaction : Float;
   # for the view: how long since the last swing, what it was, and which wing
   @swung : Float;
   @swing_kind : Int;
@@ -44,6 +46,7 @@ class LcPlayer {
     @energy := 1.0;
     @swung := 10.0;
     @forehand := true;
+    @reaction := -1.0;
   }
 
   method : public : Profile() ~ LcProfile { return @profile; }
@@ -64,6 +67,12 @@ class LcPlayer {
   method : public : Run() ~ Float { return @run; }
   # how the last ball was met (an LcStyle), for the view
   method : public : Style() ~ Int { return @style; }
+
+  method : public : Reaction() ~ Float { return @reaction; }
+
+  method : public : React(seconds : Float) ~ Nil {
+    @reaction := seconds;
+  }
 
   # metres from the net
   method : public : Depth() ~ Float {

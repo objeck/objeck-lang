@@ -12,7 +12,7 @@ if not exist "%DEPLOY%\bin\obc.exe" goto missing
 set "PATH=%DEPLOY%\bin;%PATH%"
 set "OBJECK_LIB_PATH=%DEPLOY%\lib"
 :ready
-set SRC=let_cord.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs,shapes.obs,shaders.obs,figure.obs,stadium.obs,view.obs,hud.obs,sound.obs,controls.obs
+set SRC=let_cord.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs,tour.obs,shapes.obs,shaders.obs,motion.obs,figure.obs,lifelike.obs,stadium.obs,view.obs,hud.obs,sound.obs,controls.obs
 obc -src %SRC% -lib sdl2,sdl_gl,collect -dest "%TEMP%\let_cord.obe" || exit /b 1
 if /i "%~1"=="build" exit /b 0
 obr "%TEMP%\let_cord.obe" %*

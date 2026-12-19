@@ -172,7 +172,9 @@ class LcProfile {
     @shirt := shirt;
   }
 
-  # 0 is the person's player, 1 the 1990s opponent, 2 the 2000s opponent
+  function : COUNT() ~ Int { return 8; }
+
+  # 0 is the person's player, 1 to 3 the opponents of the eras, 4 to 7 the rest of the draw
   function : Make(index : Int) ~ LcProfile {
     profile : LcProfile;
     if(index = 1) {
@@ -186,6 +188,22 @@ class LcProfile {
     else if(index = 3) {
       profile := LcProfile->New("Dee Ashcombe", "ASHCOMBE", "1990s serve and volley", 0xf0f0ea);
       profile->Rate(8, 6, 7, 5, 8, 10, 6);
+    }
+    else if(index = 4) {
+      profile := LcProfile->New("Nico Verhoeven", "VERHOEVEN", "big server", 0x2aa06a);
+      profile->Rate(10, 9, 5, 5, 5, 7, 6);
+    }
+    else if(index = 5) {
+      profile := LcProfile->New("Amara Diallo", "DIALLO", "all-out attacker", 0x7a3cc0);
+      profile->Rate(7, 9, 6, 7, 7, 6, 8);
+    }
+    else if(index = 6) {
+      profile := LcProfile->New("Jun Sato", "SATO", "quick-footed retriever", 0x20a0b0);
+      profile->Rate(5, 5, 8, 7, 10, 5, 10);
+    }
+    else if(index = 7) {
+      profile := LcProfile->New("Lucia Serrano", "SERRANO", "clay-court spinner", 0xe06020);
+      profile->Rate(6, 7, 8, 10, 8, 4, 9);
     }
     else {
       profile := LcProfile->New("Kit Larkin", "LARKIN", "all-courter", 0x2266cc);

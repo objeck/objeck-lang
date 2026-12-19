@@ -23,11 +23,19 @@ venue the menu starts on.
 | Pause | P or Esc | Start |
 | Landing marker, sound | H, M | |
 
+During a rally a guide in the bottom right shows the four shot buttons, what each one's spin does
+and the spin and speed of the ball in the air. The shot you have wound up is lit.
+
 One direction does both jobs: while you wait for the ball it moves you, and at contact it aims
 (left or right, and forward for deep, back for short).
 
 - **Press early and hold.** A longer wind-up hits harder and slows your feet. Contact is automatic.
   The bar at the bottom shows the wind-up; it is red while the swing is not ready.
+- **Good timing.** Press within about a quarter of a second of the other player's hit and there is
+  up to a 3 in 10 chance the shot goes for a winner: harder, cleaner and into the open court, or
+  where you point. The chance fades to nothing by 0.6 seconds, and is smaller if you are running
+  or stretching. Pressing before you could have seen the ball (under 0.12 s) earns nothing.
+  "GREAT TIMING" shows when it happens.
 - **Serve.** Toss, then press a shot button. Strike with the ball in the green band. J is the kick
   serve (safest), K the slice, L the flat (fastest).
 - **Net play.** Walk in and press a button before the ball arrives: a volley is a punch and needs
@@ -50,12 +58,21 @@ four shots). A `gamecontrollerdb.txt` beside the game can give it a full mapping
 
 ## Choices in the menu
 
+- **Mode:** an exhibition match, or a tournament.
 - **Venue:** Terracotta Cup (clay), Harbor Open (hard), Hedgerow Lawns (grass), Neon Dome (carpet).
 - **Era:** 1990s or 2000s courts. The 2000s courts play slower and closer to one another.
-- **Opponent:** Dee Ashcombe (serve and volley), Tess Okada (counterpuncher) or Mateo Arrieta
-  (heavy topspin). The default is Ashcombe.
+- **Opponent** (exhibition): Dee Ashcombe (serve and volley, the default), Tess Okada
+  (counterpuncher), Mateo Arrieta (heavy topspin), Nico Verhoeven (big server), Amara Diallo
+  (attacker), Jun Sato (retriever) or Lucia Serrano (clay-court spinner).
 - **Racket:** Scalpel 85 (control), Longbow 110 (power and forgiveness), Comet 100 (spin).
 - **Length:** one set, best of three, or a short set to four.
+
+## Tournament
+
+Eight players in a knockout: quarter-final, semi-final and final, at the venue, era and match
+length you picked. The draw is shown before each of your matches; Enter or A plays it and Esc
+leaves. The other matches are decided from the players' ratings and the surface. After a defeat
+the draw is played out so you can see who won. A tournament is not saved when you quit.
 
 ## Tests
 
