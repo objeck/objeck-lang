@@ -1,0 +1,218 @@
+#~
+# The data: four surfaces in two eras, three rackets and three invented players. Everything here
+# is a number to play with; none of it is measured from a real court, frame or person.
+~#
+
+# A court surface. "bounce" is how much vertical speed comes back, "friction" how hard the
+# ground drags on the ball, "grip" how fast a player can change speed, "brake" how much of that
+# grip there is when stopping (low on clay, so players slide).
+class LcSurface {
+  @kind : Int;
+  @name : String;
+  @venue : String;
+  @bounce : Float;
+  @friction : Float;
+  @jitter : Float;
+  @grip : Float;
+  @brake : Float;
+  # court, surround and line colours as 0xRRGGBB
+  @court : Int;
+  @surround : Int;
+  @line : Int;
+
+  New(kind : Int, name : String, venue : String) {
+    @kind := kind;
+    @name := name;
+    @venue := venue;
+    @line := 0xf2f2ee;
+  }
+
+  function : Count() ~ Int { return 4; }
+  function : CLAY() ~ Int { return 0; }
+  function : HARD() ~ Int { return 1; }
+  function : GRASS() ~ Int { return 2; }
+  function : CARPET() ~ Int { return 3; }
+
+  # era 0 is the 1990s, era 1 the 2000s: slower and more alike, bar the clay
+  function : Make(kind : Int, era : Int) ~ LcSurface {
+    later := era = 1;
+    surface : LcSurface;
+    if(kind = CLAY()) {
+      surface := LcSurface->New(kind, "red clay", "Terracotta Cup");
+      surface->Play(0.85, 0.72, 0.015, 0.92, 0.66);
+      if(later) {
+        surface->Play(0.84, 0.71, 0.012, 0.93, 0.68);
+      };
+      surface->Paint(0xb8552f, 0x9c4527);
+    }
+    else if(kind = GRASS()) {
+      surface := LcSurface->New(kind, "grass", "Hedgerow Lawns");
+      surface->Play(0.75, 0.56, 0.055, 0.86, 0.68);
+      if(later) {
+        surface->Play(0.80, 0.62, 0.030, 0.90, 0.72);
+      };
+      surface->Paint(0x4d8a3a, 0x3f7531);
+    }
+    else if(kind = CARPET()) {
+      surface := LcSurface->New(kind, "indoor carpet", "Neon Dome");
+      surface->Play(0.78, 0.55, 0.0, 1.06, 1.0);
+      if(later) {
+        surface->Play(0.80, 0.60, 0.0, 1.06, 1.0);
+      };
+      surface->Paint(0x3b3f8f, 0x23264f);
+    }
+    else {
+      surface := LcSurface->New(HARD(), "hard court", "Harbor Open");
+      surface->Play(0.82, 0.62, 0.0, 1.0, 1.0);
+      if(later) {
+        surface->Play(0.83, 0.64, 0.0, 1.0, 1.0);
+      };
+      surface->Paint(0x2f6f9f, 0x2f6b52);
+    };
+    return surface;
+  }
+
+  method : public : Play(bounce : Float, friction : Float, jitter : Float, grip : Float, brake : Float) ~ Nil {
+    @bounce := bounce;
+    @friction := friction;
+    @jitter := jitter;
+    @grip := grip;
+    @brake := brake;
+  }
+
+  method : public : Paint(court : Int, surround : Int) ~ Nil {
+    @court := court;
+    @surround := surround;
+  }
+
+  # the ITF Court Pace Rating, 100(1 - friction) + 150(0.81 - restitution): 29 and under is
+  # slow, 35 to 39 medium, 45 and over fast. The formula is from memory; the bands are the ITF's.
+  method : public : Pace() ~ Int {
+    return (100.0 * (1.0 - @friction) + 150.0 * (0.81 - @bounce) + 0.5)->As(Int);
+  }
+
+  method : public : Kind() ~ Int { return @kind; }
+  method : public : Name() ~ String { return @name; }
+  method : public : Venue() ~ String { return @venue; }
+  method : public : Bounce() ~ Float { return @bounce; }
+  method : public : Friction() ~ Float { return @friction; }
+  method : public : Jitter() ~ Float { return @jitter; }
+  method : public : Grip() ~ Float { return @grip; }
+  method : public : Brake() ~ Float { return @brake; }
+  method : public : Court() ~ Int { return @court; }
+  method : public : Surround() ~ Int { return @surround; }
+  method : public : Line() ~ Int { return @line; }
+}
+
+# A racket frame and what is strung in it.
+class LcRacket {
+  @name : String;
+  @note : String;
+  # rebound at the sweet spot: how much of the incoming ball comes back off a still racket
+  @rebound : Float;
+  # how much spin it takes from the same swing
+  @spin : Float;
+  # scatter: below 1 is more precise
+  @scatter : Float;
+  # above 1 forgives a late swing and reaches a little further
+  @forgive : Float;
+  # seconds of wind-up a full swing needs
+  @windup : Float;
+
+  New(name : String, note : String, rebound : Float, spin : Float, scatter : Float, forgive : Float, windup : Float) {
+    @name := name;
+    @note := note;
+    @rebound := rebound;
+    @spin := spin;
+    @scatter := scatter;
+    @forgive := forgive;
+    @windup := windup;
+  }
+
+  function : Count() ~ Int { return 3; }
+
+  function : Make(index : Int) ~ LcRacket {
+    if(index = 1) {
+      return LcRacket->New("Longbow 110", "1990s oversize: free power, forgiving", 0.44, 0.95, 1.22, 1.35, 0.30);
+    };
+    if(index = 2) {
+      return LcRacket->New("Comet 100", "2000s frame, polyester: heavy spin", 0.39, 1.32, 0.95, 1.05, 0.27);
+    };
+    return LcRacket->New("Scalpel 85", "1990s players' frame, gut: control", 0.33, 1.0, 0.74, 0.80, 0.36);
+  }
+
+  method : public : Name() ~ String { return @name; }
+  method : public : Note() ~ String { return @note; }
+  method : public : Rebound() ~ Float { return @rebound; }
+  method : public : Spin() ~ Float { return @spin; }
+  method : public : Scatter() ~ Float { return @scatter; }
+  method : public : Forgive() ~ Float { return @forgive; }
+  method : public : Windup() ~ Float { return @windup; }
+}
+
+# An invented player. Ratings run 1 to 10.
+class LcProfile {
+  @name : String;
+  @short : String;
+  @style : String;
+  @serve : Int;
+  @power : Int;
+  @control : Int;
+  @spin : Int;
+  @speed : Int;
+  @net : Int;
+  @stamina : Int;
+  # shirt colour as 0xRRGGBB
+  @shirt : Int;
+
+  New(name : String, short : String, style : String, shirt : Int) {
+    @name := name;
+    @short := short;
+    @style := style;
+    @shirt := shirt;
+  }
+
+  # 0 is the person's player, 1 the 1990s opponent, 2 the 2000s opponent
+  function : Make(index : Int) ~ LcProfile {
+    profile : LcProfile;
+    if(index = 1) {
+      profile := LcProfile->New("Tess Okada", "OKADA", "1990s counterpuncher", 0xd83a56);
+      profile->Rate(5, 4, 8, 6, 9, 5, 9);
+    }
+    else if(index = 2) {
+      profile := LcProfile->New("Mateo Arrieta", "ARRIETA", "2000s heavy topspin", 0xe8a020);
+      profile->Rate(6, 7, 7, 9, 8, 4, 9);
+    }
+    else if(index = 3) {
+      profile := LcProfile->New("Dee Ashcombe", "ASHCOMBE", "1990s serve and volley", 0xf0f0ea);
+      profile->Rate(8, 6, 7, 5, 8, 10, 6);
+    }
+    else {
+      profile := LcProfile->New("Kit Larkin", "LARKIN", "all-courter", 0x2266cc);
+      profile->Rate(7, 7, 8, 7, 7, 7, 7);
+    };
+    return profile;
+  }
+
+  method : public : Rate(serve : Int, power : Int, control : Int, spin : Int, speed : Int, net : Int, stamina : Int) ~ Nil {
+    @serve := serve;
+    @power := power;
+    @control := control;
+    @spin := spin;
+    @speed := speed;
+    @net := net;
+    @stamina := stamina;
+  }
+
+  method : public : Name() ~ String { return @name; }
+  method : public : Short() ~ String { return @short; }
+  method : public : Style() ~ String { return @style; }
+  method : public : Serve() ~ Int { return @serve; }
+  method : public : Power() ~ Int { return @power; }
+  method : public : Control() ~ Int { return @control; }
+  method : public : Spin() ~ Int { return @spin; }
+  method : public : Speed() ~ Int { return @speed; }
+  method : public : Net() ~ Int { return @net; }
+  method : public : Stamina() ~ Int { return @stamina; }
+  method : public : Shirt() ~ Int { return @shirt; }
+}

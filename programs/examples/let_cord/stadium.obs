@@ -1,0 +1,358 @@
+#~
+# Everything round the court: walls, sponsor boards, rising stands full of people, the umpire,
+# line judges and ball kids. The crowd is merged into one mesh per colour, so a thousand
+# spectators cost a dozen draws.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class LcStadium {
+  @window : GLWindow;
+  @paints : LcPaints;
+  @rng : LcRandom;
+
+  @wall : Mesh;
+  @trim : Mesh;
+  @steps : Mesh;
+  @seats : Mesh;
+  @chair : Mesh;
+  @posts : Mesh;
+  @lamps : Mesh;
+  @shirts : Mesh[];
+  @skins : Mesh[];
+  @hairs : Mesh[];
+  @officials_dark : Mesh;
+  @officials_skin : Mesh;
+  @officials_shirt : Mesh;
+  @officials_cap : Mesh;
+  @officials_kids : Mesh;
+
+  # the crowd's props, which rise and fall when a point is cheered
+  @bobbing : Prop[];
+  @boards : Material[];
+  @board_mesh : Mesh;
+
+  New(window : GLWindow, paints : LcPaints) {
+    @window := window;
+    @paints := paints;
+    @rng := LcRandom->New(11);
+  }
+
+  method : public : Open() ~ Nil {
+    Walls();
+    Crowd();
+    Officials();
+    MakeBoards();
+    face := LcShape->New();
+    # v runs upward: a texture made from a surface is already the right way up
+    face->Face([-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0], 0.0, 0.0, 1.0);
+    @board_mesh := Keep(face);
+  }
+
+  method : Keep(shape : LcShape) ~ Mesh {
+    return @window->Own(shape->Finish())->As(Mesh);
+  }
+
+  method : Walls() ~ Nil {
+    wall := LcShape->New();
+    trim := LcShape->New();
+    wall->Box(0.0, 0.70, -19.7, 13.2, 0.70, 0.2);
+    trim->Box(0.0, 1.43, -19.7, 13.2, 0.04, 0.24);
+    each(i : 2) {
+      across := 1.0;
+      if(i = 1) {
+        across := -1.0;
+      };
+      wall->Box(across * 11.9, 0.55, -3.0, 0.2, 0.55, 16.8);
+      trim->Box(across * 11.9, 1.13, -3.0, 0.24, 0.035, 16.8);
+    };
+    @wall := Keep(wall);
+    @trim := Keep(trim);
+
+    steps := LcShape->New();
+    seats := LcShape->New();
+    lamps := LcShape->New();
+    # behind the far end, rising out of the top of the picture
+    each(row : 10) {
+      z := -20.7 - row->As(Float) * 0.92;
+      y := 0.95 + row->As(Float) * 0.50;
+      steps->Box(0.0, y - 0.55, z, 24.0, 0.28, 0.46);
+      each(seat : 64) {
+        seats->Box(-23.0 + seat->As(Float) * 0.73, y - 0.05, z - 0.20, 0.24, 0.24, 0.05);
+      };
+    };
+    each(side : 2) {
+      across := 1.0;
+      if(side = 1) {
+        across := -1.0;
+      };
+      each(row : 8) {
+        x := across * (12.9 + row->As(Float) * 0.92);
+        y := 0.85 + row->As(Float) * 0.50;
+        steps->Box(x, y - 0.55, -3.0, 0.46, 0.28, 16.8);
+        each(seat : 44) {
+          seats->Box(x + across * 0.20, y - 0.05, -19.0 + seat->As(Float) * 0.73, 0.05, 0.24, 0.24);
+        };
+      };
+    };
+    # a fascia with lamps over the top rows
+    steps->Box(0.0, 6.4, -30.4, 24.0, 0.55, 0.3);
+    each(i : 16) {
+      lamps->Box(-21.0 + i->As(Float) * 2.8, 6.25, -30.05, 0.55, 0.13, 0.05);
+    };
+    @steps := Keep(steps);
+    @seats := Keep(seats);
+    @lamps := Keep(lamps);
+
+    posts := LcShape->New();
+    each(i : 2) {
+      x := LcCourt->PostX();
+      if(i = 1) {
+        x := 0.0 - LcCourt->PostX();
+      };
+      posts->Lathe(x, 0.0, 0.0, [0.0, 1.08, 1.12], [0.05, 0.045, 0.0], 1.0, 1.0, 10);
+    };
+    @posts := Keep(posts);
+  }
+
+  # one spectator: shoulders, a head and hair
+  method : Person(shirt : LcShape, skin : LcShape, hair : LcShape, x : Float, y : Float, z : Float) ~ Nil {
+    tall := @rng->Range(0.88, 1.10);
+    shirt->Lathe(x, y - 0.22, z, [0.0, 0.30 * tall, 0.44 * tall, 0.50 * tall], [0.17, 0.215, 0.15, 0.0], 1.0, 0.7, 6);
+    head := y + 0.40 * tall;
+    skin->Ellipsoid(x, head, z, 0.115, 0.135, 0.115, 6, 4);
+    if(hair <> Nil) {
+      hair->Ellipsoid(x, head + 0.055, z - 0.02, 0.125, 0.10, 0.125, 6, 3);
+    };
+  }
+
+  method : Crowd() ~ Nil {
+    shirts := LcShape->New[8];
+    each(i : shirts->Size()) {
+      shirts[i] := LcShape->New();
+    };
+    skins := LcShape->New[3];
+    each(i : skins->Size()) {
+      skins[i] := LcShape->New();
+    };
+    hairs := LcShape->New[3];
+    each(i : hairs->Size()) {
+      hairs[i] := LcShape->New();
+    };
+
+    each(row : 10) {
+      z := -20.7 - row->As(Float) * 0.92;
+      y := 0.95 + row->As(Float) * 0.50;
+      each(seat : 64) {
+        x := -23.0 + seat->As(Float) * 0.73;
+        # aisles, and the odd empty seat
+        if(seat % 13 <> 6 & @rng->Next() < 0.93) {
+          Person(shirts[Pick(8)], skins[Pick(3)], hairs[Pick(3)], x + @rng->Range(-0.07, 0.07), y, z);
+        };
+      };
+    };
+    each(side : 2) {
+      across := 1.0;
+      if(side = 1) {
+        across := -1.0;
+      };
+      each(row : 8) {
+        x := across * (12.9 + row->As(Float) * 0.92);
+        y := 0.85 + row->As(Float) * 0.50;
+        each(seat : 44) {
+          if(seat % 13 <> 6 & @rng->Next() < 0.93) {
+            Person(shirts[Pick(8)], skins[Pick(3)], hairs[Pick(3)], x, y, -19.0 + seat->As(Float) * 0.73 + @rng->Range(-0.07, 0.07));
+          };
+        };
+      };
+    };
+
+    @shirts := Mesh->New[shirts->Size()];
+    each(i : shirts->Size()) {
+      @shirts[i] := Keep(shirts[i]);
+    };
+    @skins := Mesh->New[skins->Size()];
+    @hairs := Mesh->New[hairs->Size()];
+    each(i : skins->Size()) {
+      @skins[i] := Keep(skins[i]);
+      @hairs[i] := Keep(hairs[i]);
+    };
+  }
+
+  method : Pick(count : Int) ~ Int {
+    pick := (@rng->Next() * count->As(Float))->As(Int);
+    if(pick >= count) {
+      pick := count - 1;
+    };
+    return pick;
+  }
+
+  # someone in the court's own uniform: legs, body and head, standing or kneeling
+  method : Official(shirt : LcShape, x : Float, z : Float, low : Float, dark : LcShape, skin : LcShape, cap : LcShape) ~ Nil {
+    each(i : 2) {
+      across := -0.11 + i->As(Float) * 0.22;
+      dark->Lathe(x + across, 0.0, z, [0.0, 0.85 - low], [0.065, 0.095], 1.0, 1.0, 8);
+    };
+    shirt->Lathe(x, 0.80 - low, z, [0.0, 0.34, 0.56, 0.66], [0.18, 0.23, 0.18, 0.0], 1.0, 0.7, 10);
+    each(i : 2) {
+      across := -0.25 + i->As(Float) * 0.50;
+      shirt->Rod(x + across * 0.8, 1.35 - low, z, x + across * 1.2, 0.85 - low, z + 0.1, 0.055, 6);
+    };
+    skin->Ellipsoid(x, 1.58 - low, z, 0.115, 0.135, 0.115, 10, 7);
+    cap->Ellipsoid(x, 1.66 - low, z, 0.125, 0.085, 0.125, 10, 5);
+  }
+
+  method : Officials() ~ Nil {
+    dark := LcShape->New();
+    skin := LcShape->New();
+    shirt := LcShape->New();
+    cap := LcShape->New();
+    kids := LcShape->New();
+
+    # line judges behind the far end
+    Official(shirt, -8.9, -17.2, 0.40, dark, skin, cap);
+    Official(shirt, 8.9, -17.2, 0.40, dark, skin, cap);
+    # ball kids crouched by the net and in the far corners
+    Official(kids, 7.3, 0.2, 0.55, dark, skin, cap);
+    Official(kids, -10.8, -16.4, 0.55, dark, skin, cap);
+    Official(kids, 10.8, -16.4, 0.55, dark, skin, cap);
+
+    # the umpire on a high chair
+    chair := LcShape->New();
+    each(i : 4) {
+      x := -6.95 + (i % 2)->As(Float) * 0.7;
+      z := -0.38 + (i / 2)->As(Float) * 0.76;
+      chair->Rod(x, 0.0, z, -6.62 + ((i % 2)->As(Float) - 0.5) * 0.45, 1.75, z * 0.7, 0.035, 8);
+    };
+    each(i : 4) {
+      y := 0.35 + i->As(Float) * 0.36;
+      chair->Box(-6.92 + i->As(Float) * 0.05, y, 0.0, 0.03, 0.02, 0.36);
+    };
+    chair->Box(-6.62, 1.76, 0.0, 0.42, 0.04, 0.42);
+    chair->Box(-6.98, 2.18, 0.0, 0.04, 0.40, 0.42);
+    chair->Box(-6.27, 2.02, 0.0, 0.03, 0.22, 0.40);
+    shirt->Lathe(-6.66, 1.80, 0.0, [0.0, 0.34, 0.56, 0.66], [0.18, 0.23, 0.18, 0.0], 1.0, 0.75, 10);
+    skin->Ellipsoid(-6.66, 2.58, 0.0, 0.115, 0.135, 0.115, 10, 7);
+    cap->Ellipsoid(-6.66, 2.66, 0.0, 0.125, 0.085, 0.125, 10, 5);
+    dark->Rod(-6.55, 1.86, -0.12, -6.22, 1.84, -0.12, 0.07, 8);
+    dark->Rod(-6.55, 1.86, 0.12, -6.22, 1.84, 0.12, 0.07, 8);
+
+    @chair := Keep(chair);
+    @officials_dark := Keep(dark);
+    @officials_skin := Keep(skin);
+    @officials_shirt := Keep(shirt);
+    @officials_cap := Keep(cap);
+    @officials_kids := Keep(kids);
+  }
+
+  # sponsor boards: invented names lettered into textures with the install's font
+  method : MakeBoards() ~ Nil {
+    words := ["SOLSTICE", "KESTREL AIR", "PIXELON", "HARBOR BANK", "NOVA JUICE"];
+    @boards := Material->New[words->Size()];
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(lib = Nil) {
+      return;
+    };
+    Font->Init();
+    font := Font->New("{$lib}/sdl/fonts/lato.ttf", 56);
+    if(font = Nil | font->IsNull()) {
+      return;
+    };
+    paper := [0x102a5c, 0x7a1020, 0x0f4a3a, 0x20242c, 0xb0600c];
+    each(i : words->Size()) {
+      surface := font->RenderTextShaded(words[i], Color->New(245, 245, 235, 255),
+        Color->New((paper[i] >> 16) and 0xff, (paper[i] >> 8) and 0xff, paper[i] and 0xff, 255));
+      if(surface <> Nil & <>surface->IsNull()) {
+        texture := Texture2D->New(surface, TextureFilter->GL_LINEAR, TextureWrap->GL_CLAMP_TO_EDGE, false);
+        surface->Free();
+        @window->Own(texture);
+        @boards[i] := Material->New(texture);
+        @boards[i]->SetEmissive(0.10, 0.10, 0.10);
+      };
+    };
+    font->Free();
+  }
+
+  method : Board(build : LcBuilder, material : Material, x : Float, y : Float, z : Float, yaw : Float, half_wide : Float, half_high : Float) ~ Nil {
+    if(material = Nil) {
+      return;
+    };
+    prop := build->Put(@board_mesh, material, x, y, z);
+    prop->GetTransform()->SetRotation(yaw, 0.0, 0.0);
+    prop->GetTransform()->SetScale(half_wide, half_high, 1.0);
+  }
+
+  # add it all to a scene, dressed for the hall or for the open air
+  method : public : Furnish(build : LcBuilder, indoors : Bool) ~ Nil {
+    wall := 0x14432f;
+    trim := 0xc9d2c0;
+    steps := 0x6a707a;
+    seats := 0x1f5a41;
+    lamp := 0xf4f4e8;
+    if(indoors) {
+      wall := 0x161a38;
+      trim := 0x3a78b0;
+      steps := 0x20243a;
+      seats := 0x2a3268;
+      lamp := 0xffffff;
+    };
+    build->Put(@wall, @paints->Get(wall), 0.0, 0.0, 0.0);
+    build->Put(@trim, @paints->Get(trim), 0.0, 0.0, 0.0);
+    build->Put(@steps, @paints->Get(steps), 0.0, 0.0, 0.0);
+    build->Put(@seats, @paints->Get(seats), 0.0, 0.0, 0.0);
+    glow := @paints->Get(lamp);
+    glow->SetEmissive(0.75, 0.75, 0.70);
+    build->Put(@lamps, glow, 0.0, 0.0, 0.0);
+    build->Put(@posts, @paints->Get(0x20242c), 0.0, 0.0, 0.0);
+    build->Put(@chair, @paints->Get(0x2c3448), 0.0, 0.0, 0.0);
+
+    shirts := [0x8c3848, 0x2c4c80, 0xb4b4ac, 0xa8863c, 0x3c6c54, 0x5a4676, 0x2e323a, 0x9c5c34];
+    skins := [0x9c7058, 0x6a4834, 0xb89078];
+    hairs := [0x241a14, 0x7c5c30, 0x46464e];
+    @bobbing := Prop->New[@shirts->Size() + @skins->Size() * 2];
+    at := 0;
+    each(i : @shirts->Size()) {
+      @bobbing[at] := build->Put(@shirts[i], @paints->Get(shirts[i]), 0.0, 0.0, 0.0);
+      at += 1;
+    };
+    each(i : @skins->Size()) {
+      @bobbing[at] := build->Put(@skins[i], @paints->Get(skins[i]), 0.0, 0.0, 0.0);
+      at += 1;
+      @bobbing[at] := build->Put(@hairs[i], @paints->Get(hairs[i]), 0.0, 0.0, 0.0);
+      at += 1;
+    };
+
+    build->Put(@officials_dark, @paints->Get(0x1c2030), 0.0, 0.0, 0.0);
+    build->Put(@officials_skin, @paints->Get(0xc98e68), 0.0, 0.0, 0.0);
+    build->Put(@officials_shirt, @paints->Get(0x2a3a6a), 0.0, 0.0, 0.0);
+    build->Put(@officials_cap, @paints->Get(0xf0f0ea), 0.0, 0.0, 0.0);
+    build->Put(@officials_kids, @paints->Get(0xd8a018), 0.0, 0.0, 0.0);
+
+    # along the far wall, then down both sides
+    each(i : 6) {
+      Board(build, @boards[i % @boards->Size()], -9.25 + i->As(Float) * 3.7, 0.68, -19.47, 0.0, 1.72, 0.46);
+    };
+    each(i : 6) {
+      z := -16.6 + i->As(Float) * 4.6;
+      Board(build, @boards[(i + 2) % @boards->Size()], -11.68, 0.56, z, Float->Pi() * 0.5, 2.05, 0.42);
+      Board(build, @boards[(i + 4) % @boards->Size()], 11.68, 0.56, z, Float->Pi() * -0.5, 2.05, 0.42);
+    };
+  }
+
+  # amount 0 is a quiet crowd, 1 is on its feet
+  method : public : Cheer(amount : Float, time : Float) ~ Nil {
+    if(@bobbing = Nil) {
+      return;
+    };
+    each(i : @shirts->Size()) {
+      rise := amount * 0.22 * (time * 11.0 + i->As(Float) * 2.4)->Sin()->Abs();
+      @bobbing[i]->GetTransform()->SetPosition(0.0, rise, 0.0);
+    };
+    each(i : @skins->Size()) {
+      rise := amount * 0.18 * (time * 9.0 + i->As(Float) * 1.9)->Sin()->Abs();
+      @bobbing[@shirts->Size() + i * 2]->GetTransform()->SetPosition(0.0, rise, 0.0);
+      @bobbing[@shirts->Size() + i * 2 + 1]->GetTransform()->SetPosition(0.0, rise, 0.0);
+    };
+  }
+}

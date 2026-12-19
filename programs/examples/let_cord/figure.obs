@@ -1,0 +1,547 @@
+#~
+# A player: hips, knees, waist, shoulders, elbows and wrists, each a node at its joint, so that
+# posing one is a few rotations. The meshes are made once and shared by both players.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+# materials by colour, so that each paint is made once however often it is used
+class LcPaints {
+  @window : GLWindow;
+  @color : Int[];
+  @material : Material[];
+  @count : Int;
+
+  New(window : GLWindow) {
+    @window := window;
+    @color := Int->New[96];
+    @material := Material->New[96];
+  }
+
+  method : public : Get(rgb : Int) ~ Material {
+    each(i : @count) {
+      if(@color[i] = rgb) {
+        return @material[i];
+      };
+    };
+    material := Fresh(rgb);
+    if(@count < 96) {
+      @color[@count] := rgb;
+      @material[@count] := material;
+      @count += 1;
+    };
+    return material;
+  }
+
+  # a paint of its own, for one that will be made see-through or glow
+  method : public : Fresh(rgb : Int) ~ Material {
+    texture := @window->Own(Texture2D->Solid(0xFF000000 or rgb))->As(Texture2D);
+    return Material->New(texture);
+  }
+
+  method : public : Glow(rgb : Int, amount : Float) ~ Material {
+    material := Fresh(rgb);
+    r := ((rgb >> 16) and 0xff)->As(Float) / 255.0 * amount;
+    g := ((rgb >> 8) and 0xff)->As(Float) / 255.0 * amount;
+    b := (rgb and 0xff)->As(Float) / 255.0 * amount;
+    material->SetEmissive(r, g, b);
+    return material;
+  }
+}
+
+# the meshes a player is made of, each in the space of the joint it hangs from
+class LcParts {
+  @window : GLWindow;
+
+  @pelvis : Mesh;
+  @thigh : Mesh;
+  @short_leg : Mesh;
+  @shin : Mesh;
+  @sock : Mesh;
+  @shoe : Mesh;
+  @sole : Mesh;
+  @torso : Mesh;
+  @stripe : Mesh;
+  @neck : Mesh;
+  @head : Mesh;
+  @nose : Mesh;
+  @hair : Mesh;
+  @tail : Mesh;
+  @band : Mesh;
+  @shoulder : Mesh;
+  @upper : Mesh;
+  @sleeve : Mesh;
+  @forearm : Mesh;
+  @wristband : Mesh;
+  @hand : Mesh;
+  @grip : Mesh;
+  @throat : Mesh;
+  @hoop : Mesh;
+  @strings : Mesh;
+
+  New(window : GLWindow) {
+    @window := window;
+
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.13, -0.10, -0.02, 0.08, 0.11], [0.0, 0.13, 0.158, 0.146, 0.0], 1.08, 0.74, 14);
+    @pelvis := Keep(shape);
+    shape := LcShape->New();
+    shape->Limb(0.43, 0.082, 0.056, 10);
+    @thigh := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.21, -0.20, -0.05, 0.04], [0.084, 0.092, 0.096, 0.07], 1.0, 1.0, 10);
+    @short_leg := Keep(shape);
+    shape := LcShape->New();
+    shape->Limb(0.42, 0.056, 0.038, 10);
+    @shin := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.43, -0.40, -0.31, -0.30], [0.042, 0.045, 0.053, 0.048], 1.0, 1.0, 10);
+    @sock := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, -0.448, -0.045, 0.062, 0.050, 0.130, 10, 7);
+    @shoe := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, -0.482, -0.045, 0.066, 0.022, 0.136, 10, 5);
+    @sole := Keep(shape);
+
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.02, 0.0, 0.10, 0.22, 0.33, 0.43, 0.49, 0.53, 0.55],
+      [0.0, 0.140, 0.137, 0.163, 0.190, 0.188, 0.140, 0.055, 0.0], 1.06, 0.68, 16);
+    @torso := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [0.295, 0.33, 0.365], [0.186, 0.195, 0.196], 1.065, 0.69, 16);
+    @stripe := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [0.50, 0.64], [0.052, 0.048], 1.0, 1.0, 10);
+    @neck := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, 0.725, 0.0, 0.106, 0.130, 0.113, 14, 10);
+    @head := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, 0.715, -0.110, 0.018, 0.026, 0.022, 6, 4);
+    @nose := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, 0.758, 0.022, 0.118, 0.114, 0.124, 14, 9);
+    @hair := Keep(shape);
+    shape := LcShape->New();
+    shape->Rod(0.0, 0.76, 0.12, 0.0, 0.66, 0.19, 0.034, 8);
+    shape->Ellipsoid(0.0, 0.61, 0.195, 0.036, 0.075, 0.036, 8, 6);
+    @tail := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [0.762, 0.797], [0.119, 0.112], 1.0, 1.05, 14);
+    @band := Keep(shape);
+
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, -0.01, 0.0, 0.068, 0.068, 0.064, 10, 7);
+    @shoulder := Keep(shape);
+    shape := LcShape->New();
+    shape->Limb(0.28, 0.050, 0.037, 10);
+    @upper := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.15, -0.14, -0.02, 0.04], [0.050, 0.056, 0.064, 0.045], 1.0, 1.0, 10);
+    @sleeve := Keep(shape);
+    shape := LcShape->New();
+    shape->Limb(0.25, 0.039, 0.027, 8);
+    @forearm := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.235, -0.185], [0.033, 0.036], 1.0, 1.0, 10);
+    @wristband := Keep(shape);
+    shape := LcShape->New();
+    shape->Ellipsoid(0.0, -0.045, 0.0, 0.033, 0.052, 0.036, 8, 6);
+    @hand := Keep(shape);
+
+    shape := LcShape->New();
+    shape->Rod(0.0, -0.005, 0.0, 0.0, -0.20, 0.0, 0.019, 8);
+    shape->Ellipsoid(0.0, -0.005, 0.0, 0.024, 0.016, 0.024, 8, 4);
+    @grip := Keep(shape);
+    shape := LcShape->New();
+    shape->Rod(0.0, -0.19, 0.0, -0.085, -0.335, 0.0, 0.012, 6);
+    shape->Rod(0.0, -0.19, 0.0, 0.085, -0.335, 0.0, 0.012, 6);
+    @throat := Keep(shape);
+    shape := LcShape->New();
+    shape->Hoop(0.0, -0.44, 0.125, 0.158, 0.015, 24);
+    @hoop := Keep(shape);
+    shape := LcShape->New();
+    shape->Disc(0.0, -0.44, 0.118, 0.150, 24);
+    @strings := Keep(shape);
+  }
+
+  method : Keep(shape : LcShape) ~ Mesh {
+    return @window->Own(shape->Finish())->As(Mesh);
+  }
+
+  method : public : Pelvis() ~ Mesh { return @pelvis; }
+  method : public : Thigh() ~ Mesh { return @thigh; }
+  method : public : ShortLeg() ~ Mesh { return @short_leg; }
+  method : public : Shin() ~ Mesh { return @shin; }
+  method : public : Sock() ~ Mesh { return @sock; }
+  method : public : Shoe() ~ Mesh { return @shoe; }
+  method : public : Sole() ~ Mesh { return @sole; }
+  method : public : Torso() ~ Mesh { return @torso; }
+  method : public : Stripe() ~ Mesh { return @stripe; }
+  method : public : Neck() ~ Mesh { return @neck; }
+  method : public : Head() ~ Mesh { return @head; }
+  method : public : Nose() ~ Mesh { return @nose; }
+  method : public : Hair() ~ Mesh { return @hair; }
+  method : public : Tail() ~ Mesh { return @tail; }
+  method : public : Band() ~ Mesh { return @band; }
+  method : public : Shoulder() ~ Mesh { return @shoulder; }
+  method : public : Upper() ~ Mesh { return @upper; }
+  method : public : Sleeve() ~ Mesh { return @sleeve; }
+  method : public : Forearm() ~ Mesh { return @forearm; }
+  method : public : Wristband() ~ Mesh { return @wristband; }
+  method : public : Hand() ~ Mesh { return @hand; }
+  method : public : Grip() ~ Mesh { return @grip; }
+  method : public : Throat() ~ Mesh { return @throat; }
+  method : public : Hoop() ~ Mesh { return @hoop; }
+  method : public : Strings() ~ Mesh { return @strings; }
+}
+
+# adds props to a scene: a mesh hung from a joint, or the joint itself
+class LcBuilder {
+  @scene : Scene;
+  @cube : Mesh;
+
+  New(scene : Scene, cube : Mesh) {
+    @scene := scene;
+    @cube := cube;
+  }
+
+  method : public : Put(mesh : Mesh, material : Material, x : Float, y : Float, z : Float) ~ Prop {
+    prop := @scene->AddProp(Prop->New(mesh, material));
+    prop->GetTransform()->SetPosition(x, y, z);
+    return prop;
+  }
+
+  # an unseen node to hang parts on and turn
+  method : public : Joint(material : Material, parent : Transform, x : Float, y : Float, z : Float) ~ Transform {
+    prop := Put(@cube, material, x, y, z);
+    prop->SetVisible(false);
+    if(parent <> Nil) {
+      prop->GetTransform()->SetParent(parent);
+    };
+    return prop->GetTransform();
+  }
+
+  method : public : Part(mesh : Mesh, material : Material, parent : Transform) ~ Prop {
+    prop := Put(mesh, material, 0.0, 0.0, 0.0);
+    prop->GetTransform()->SetParent(parent);
+    return prop;
+  }
+}
+
+# one arm or leg: the three joints of it
+class LcLimbs {
+  @top : Transform;
+  @middle : Transform;
+  @end : Transform;
+
+  New(top : Transform, middle : Transform, end : Transform) {
+    @top := top;
+    @middle := middle;
+    @end := end;
+  }
+
+  method : public : Top(yaw : Float, pitch : Float, roll : Float) ~ Nil {
+    @top->SetRotation(yaw, pitch, roll);
+  }
+
+  method : public : Middle(yaw : Float, pitch : Float, roll : Float) ~ Nil {
+    @middle->SetRotation(yaw, pitch, roll);
+  }
+
+  method : public : End(yaw : Float, pitch : Float, roll : Float) ~ Nil {
+    @end->SetRotation(yaw, pitch, roll);
+  }
+}
+
+class LcFigure {
+  @root : Transform;
+  @body : Transform;
+  @waist : Transform;
+  @left_leg : LcLimbs;
+  @right_leg : LcLimbs;
+  @racket_arm : LcLimbs;
+  @free_arm : LcLimbs;
+
+  New(build : LcBuilder, paints : LcPaints, parts : LcParts, profile : LcProfile, racket : LcRacket) {
+    name := profile->Short();
+    skin_color := 0xd29a74;
+    hair_color := 0x6a3c1c;
+    short_color := 0xf0f0ea;
+    band_color := 0xf0f0ea;
+    long_hair := false;
+    stripe_color := 0xf4f4ee;
+    if(name->Equals("OKADA")) {
+      skin_color := 0xc98e68;
+      hair_color := 0x181210;
+      short_color := 0x222c48;
+      long_hair := true;
+    }
+    else if(name->Equals("ARRIETA")) {
+      skin_color := 0xa86c48;
+      hair_color := 0x1c140e;
+      band_color := 0xd83a56;
+    }
+    else if(name->Equals("ASHCOMBE")) {
+      skin_color := 0xe4b08a;
+      hair_color := 0xc49a42;
+      band_color := 0x14503a;
+      long_hair := true;
+      stripe_color := 0x1c6c4c;
+    };
+
+    frame_color := 0xb01830;
+    head_size := 0.93;
+    if(racket->Name()->StartsWith("Longbow")) {
+      frame_color := 0x2a62d0;
+      head_size := 1.10;
+    }
+    else if(racket->Name()->StartsWith("Comet")) {
+      frame_color := 0xe8d020;
+      head_size := 1.0;
+    };
+
+    skin := paints->Get(skin_color);
+    hair := paints->Get(hair_color);
+    shirt := paints->Get(profile->Shirt());
+    shorts := paints->Get(short_color);
+    white := paints->Get(0xf4f4ee);
+    dark := paints->Get(0x22262e);
+    frame := paints->Get(frame_color);
+    strings := paints->Get(0xf5f2d8);
+    strings->SetOpacity(0.30);
+
+    @root := build->Joint(shirt, Nil, 0.0, 0.0, 0.0);
+    @root->SetScale(1.12);
+    @body := build->Joint(shirt, @root, 0.0, 0.0, 0.0);
+    pelvis := build->Joint(shirt, @body, 0.0, 0.97, 0.0);
+    build->Part(parts->Pelvis(), shorts, pelvis);
+
+    legs := LcLimbs->New[2];
+    each(i : 2) {
+      across := -0.105;
+      if(i = 1) {
+        across := 0.105;
+      };
+      hip := build->Joint(shirt, @body, across, 0.93, 0.0);
+      build->Part(parts->Thigh(), skin, hip);
+      build->Part(parts->ShortLeg(), shorts, hip);
+      knee := build->Joint(shirt, hip, 0.0, -0.43, 0.0);
+      build->Part(parts->Shin(), skin, knee);
+      build->Part(parts->Sock(), white, knee);
+      build->Part(parts->Shoe(), white, knee);
+      build->Part(parts->Sole(), dark, knee);
+      legs[i] := LcLimbs->New(hip, knee, knee);
+    };
+    @left_leg := legs[0];
+    @right_leg := legs[1];
+
+    @waist := build->Joint(shirt, @body, 0.0, 1.01, 0.0);
+    build->Part(parts->Torso(), shirt, @waist);
+    build->Part(parts->Stripe(), paints->Get(stripe_color), @waist);
+    build->Part(parts->Neck(), skin, @waist);
+    build->Part(parts->Head(), skin, @waist);
+    build->Part(parts->Nose(), skin, @waist);
+    build->Part(parts->Hair(), hair, @waist);
+    build->Part(parts->Band(), paints->Get(band_color), @waist);
+    if(long_hair) {
+      build->Part(parts->Tail(), hair, @waist);
+    };
+
+    arms := LcLimbs->New[2];
+    each(i : 2) {
+      across := -0.218;
+      if(i = 1) {
+        across := 0.218;
+      };
+      shoulder := build->Joint(shirt, @waist, across, 0.43, 0.0);
+      build->Part(parts->Shoulder(), shirt, shoulder);
+      build->Part(parts->Upper(), skin, shoulder);
+      build->Part(parts->Sleeve(), shirt, shoulder);
+      elbow := build->Joint(shirt, shoulder, 0.0, -0.28, 0.0);
+      build->Part(parts->Forearm(), skin, elbow);
+      build->Part(parts->Wristband(), white, elbow);
+      wrist := build->Joint(shirt, elbow, 0.0, -0.25, 0.0);
+      build->Part(parts->Hand(), skin, wrist);
+      if(i = 1) {
+        held := build->Joint(shirt, wrist, 0.0, -0.04, 0.0);
+        build->Part(parts->Grip(), dark, held);
+        build->Part(parts->Throat(), frame, held);
+        head := build->Joint(shirt, held, 0.0, -0.44 * (1.0 - head_size), 0.0);
+        head->SetScale(head_size, head_size, 1.0);
+        build->Part(parts->Hoop(), frame, head);
+        build->Part(parts->Strings(), strings, head);
+      };
+      arms[i] := LcLimbs->New(shoulder, elbow, wrist);
+    };
+    @free_arm := arms[0];
+    @racket_arm := arms[1];
+  }
+
+  # put the figure on court and pose it for what the player is doing. ball_x is the ball's
+  # place across the court, which says which side a wind-up goes to.
+  method : public : Pose(player : LcPlayer, x : Float, z : Float, serving : Bool, time : Float, ball_x : Float) ~ Nil {
+    side := 1.0;
+    yaw := 0.0;
+    if(player->Side() < 0.0) {
+      side := -1.0;
+      yaw := Float->Pi();
+    };
+    speed := player->Speed();
+    since := player->Swung();
+    wing := player->Forehand();
+    if(player->Armed() <> 0 & since >= 0.32) {
+      wing := (ball_x - x) * side > -0.2;
+    };
+    at_net := player->Depth() < 7.5;
+    smashing := since < 0.32 & (player->SwingKind() = LcButton->TOSS() | player->Style() = LcStyle->SMASH());
+    volleying := since < 0.26 & (player->Style() = LcStyle->VOLLEY() | player->Style() = LcStyle->DROP_VOLLEY());
+
+    # a split step is a small hop
+    hop := 0.0;
+    split := player->Split();
+    if(split > 0.3) {
+      hop := LcMath->Max(0.0, ((split - 0.3) / 0.25 * Float->Pi())->Sin() * 0.11);
+    };
+
+    # how far the knees are bent
+    bend := 0.34;
+    if(at_net) {
+      bend := 0.62;
+    };
+    if(player->Armed() <> 0) {
+      bend := 0.68;
+    };
+    if(split > 0.0) {
+      bend := 0.78;
+    };
+    if(serving) {
+      bend := 0.42;
+    };
+
+    amount := LcMath->Min(1.0, speed / 2.6);
+    phase := player->Run() * 3.4;
+    swing := phase->Sin() * amount;
+    lift := phase->Cos() * amount;
+    # running across the court is a shuffle, running up or back is a run
+    lateral := 0.0;
+    forward := 0.0;
+    if(speed > 0.05) {
+      lateral := (player->Vx() * side)->Abs() / speed;
+      forward := 1.0 - lateral * 0.6;
+    };
+
+    drop := 0.86 * (1.0 - (bend * 0.5)->Cos());
+    @root->SetPosition(x, 0.0, z);
+    @root->SetRotation(yaw, 0.0, 0.0);
+    @body->SetPosition(0.0, hop - drop + lift->Abs() * 0.03, 0.0);
+
+    spread := 0.07 + bend * 0.08;
+    reach := swing * 0.75 * forward;
+    shuffle := swing * 0.30 * lateral;
+    @left_leg->Top(0.0, bend * 0.5 + reach, 0.0 - spread - shuffle);
+    @right_leg->Top(0.0, bend * 0.5 - reach, spread - shuffle);
+    @left_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, lift) * 1.1, spread * 0.5);
+    @right_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, 0.0 - lift) * 1.1, 0.0 - spread * 0.5);
+
+    breathe := (time * 2.2)->Sin() * 0.04;
+    lean := LcMath->Clamp(player->Vx() * side * -0.028, -0.17, 0.17);
+    twist := 0.0;
+    tip := 0.0 - 0.06 - bend * 0.28 - forward * amount * 0.10;
+
+    if(serving) {
+      # the trophy position: tossing arm up, racket cocked behind the head
+      @free_arm->Top(0.0, 2.95, -0.12);
+      @free_arm->Middle(0.0, 0.12, 0.0);
+      @free_arm->End(0.0, 0.2, 0.0);
+      @racket_arm->Top(0.0, -0.35, 1.62);
+      @racket_arm->Middle(0.0, -0.45, 1.75);
+      @racket_arm->End(0.0, -0.5, 0.45);
+      tip := 0.16;
+      lean := 0.16;
+      twist := -0.55;
+    }
+    else if(smashing) {
+      part := since / 0.32;
+      @free_arm->Top(0.0, 0.7, -0.25);
+      @free_arm->Middle(0.0, 1.1, 0.0);
+      @free_arm->End(0.0, 0.0, 0.0);
+      @racket_arm->Top(0.0, 3.1 - part * 2.6, 0.28);
+      @racket_arm->Middle(0.0, 0.1 + part * 0.7, 0.0);
+      @racket_arm->End(0.0, 0.1 + part * 0.5, 0.0);
+      tip := 0.05 - part * 0.55;
+      twist := -0.3 + part * 0.7;
+    }
+    else if(volleying) {
+      # a punch from in front of the shoulder, with hardly any swing
+      part := since / 0.26;
+      @free_arm->Top(0.0, 0.8, -0.45);
+      @free_arm->Middle(0.0, 0.9, 0.0);
+      @free_arm->End(0.0, 0.0, 0.0);
+      if(wing) {
+        @racket_arm->Top(0.55 + part * 0.7, 0.45 + part * 0.3, 0.95);
+        twist := -0.35 + part * 0.45;
+      }
+      else {
+        @racket_arm->Top(2.15 - part * 0.7, 0.55 + part * 0.3, 0.95);
+        twist := 0.45 - part * 0.45;
+      };
+      @racket_arm->Middle(0.0, 0.85 - part * 0.4, 0.3);
+      @racket_arm->End(0.0, 0.15, 0.3);
+    }
+    else if(since < 0.32) {
+      part := since / 0.32;
+      @free_arm->Top(0.0, 0.5, -0.65);
+      @free_arm->Middle(0.0, 0.7, 0.0);
+      @free_arm->End(0.0, 0.0, 0.0);
+      if(wing) {
+        @racket_arm->Top(0.3 + part * 1.9, 0.2 + part * 0.6, 1.30 + part * 0.5);
+        twist := -0.45 + part * 1.05;
+      }
+      else {
+        @racket_arm->Top(2.0 - part * 1.9, 0.3 + part * 0.6, 1.30 + part * 0.4);
+        twist := 0.55 - part * 1.0;
+      };
+      @racket_arm->Middle(0.0, 0.25 + part * 1.0, 0.0);
+      @racket_arm->End(0.0, 0.1, 0.2 + part * 0.4);
+    }
+    else if(player->Armed() <> 0) {
+      # wound up: further back the longer the button is held
+      back := player->Charge();
+      if(wing) {
+        @racket_arm->Top(-0.55 - back * 0.75, 0.0, 1.15);
+        @free_arm->Top(0.0, 1.25, 0.15);
+        twist := -0.35 - back * 0.45;
+      }
+      else {
+        @racket_arm->Top(2.65 + back * 0.55, 0.35, 0.85);
+        @free_arm->Top(0.0, 0.95, 0.35);
+        twist := 0.40 + back * 0.45;
+      };
+      @racket_arm->Middle(0.0, 0.55, 0.15);
+      @racket_arm->End(0.0, 0.0, 0.45);
+      @free_arm->Middle(0.0, 0.45, 0.0);
+      @free_arm->End(0.0, 0.0, 0.0);
+    }
+    else {
+      # waiting: the racket carried in front, higher at the net
+      carry := 0.30;
+      crook := 1.15;
+      if(at_net) {
+        carry := 0.65;
+        crook := 1.45;
+      };
+      arm_swing := swing * 0.65;
+      @racket_arm->Top(0.0, carry + breathe + arm_swing * 0.4, 0.20);
+      @racket_arm->Middle(0.0, crook, -0.25);
+      @racket_arm->End(0.0, 0.25, -0.20);
+      @free_arm->Top(0.0, carry + breathe - arm_swing, -0.20);
+      @free_arm->Middle(0.0, crook - 0.15, 0.30);
+      @free_arm->End(0.0, 0.0, 0.0);
+    };
+
+    @waist->SetRotation(twist, tip, lean);
+  }
+}

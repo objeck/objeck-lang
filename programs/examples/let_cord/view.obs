@@ -1,0 +1,521 @@
+#~
+# The match in OpenGL, from a broadcast camera behind the near baseline. It reads the match and
+# never changes it.
+#
+# Four scenes are drawn in turn, one for each shader: the ground with its lines, everything
+# solid, the net, and then the soft patches lying over the top (shadow, marker, dust, glow).
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class LcView {
+  @window : GLWindow;
+  @solid : Shader;
+  @court : Shader;
+  @mesh_net : Shader;
+  @spot : Shader;
+  @shadows : ShadowMap;
+  @sun : Light;
+  @camera : Camera;
+  @aspect : Float;
+  @clear_r : Float;
+  @clear_g : Float;
+  @clear_b : Float;
+
+  @ground_scene : Scene;
+  @solid_scene : Scene;
+  @net_scene : Scene;
+  @spot_scene : Scene;
+
+  @cube : Mesh;
+  @round : Mesh;
+  @ground : Mesh;
+  @net : Mesh;
+  @flat : Mesh;
+  @upright : Mesh;
+  @paints : LcPaints;
+  @parts : LcParts;
+  @stadium : LcStadium;
+
+  @net_paint : Material;
+  @ball_paint : Material;
+  @shade_paint : Material;
+  @ring_paint : Material;
+  @halo_paint : Material;
+  @mark_paint : Material;
+  @trail_paint : Material[];
+  @puff_paint : Material[];
+
+  @figures : LcFigure[];
+  @ball : Prop;
+  @halo : Prop;
+  @shadow : Prop;
+  @landing : Prop;
+  @trail : Prop[];
+  @trail_at : Float[];
+  @trail_next : Int;
+  # ball marks on the clay
+  @marks : Prop[];
+  @mark_next : Int;
+  @clay : Bool;
+  # dust where the ball has just landed
+  @puffs : Prop[];
+  @puff_born : Float[];
+  @puff_next : Int;
+  @clock : Float;
+  @cheer : Float;
+  # the predicted landing of the ball coming toward the near player
+  @ghost : LcBall;
+  @seen : Int;
+  @aim_help : Bool;
+
+  New(window : GLWindow) {
+    @window := window;
+    @aim_help := true;
+    @ghost := LcBall->New();
+    @trail_at := Float->New[10 * 3];
+  }
+
+  method : public : IsOk() ~ Bool {
+    return @solid <> Nil & @solid->IsOk() & @shadows <> Nil & @shadows->IsOk();
+  }
+
+  method : public : ToggleLandingMarker() ~ Nil {
+    @aim_help := <>@aim_help;
+  }
+
+  method : Compiled(shader : Shader) ~ Bool {
+    if(<>shader->IsOk()) {
+      shader->GetLog()->ErrorLine();
+      return false;
+    };
+    @window->Own(shader);
+    return true;
+  }
+
+  # the meshes, the shaders, the light and the shadow map: once per window
+  method : public : Open() ~ Bool {
+    @solid := LcShaders->Solid();
+    @court := LcShaders->Court();
+    @mesh_net := LcShaders->Net();
+    @spot := LcShaders->Spot();
+    if(<>Compiled(@solid) | <>Compiled(@court) | <>Compiled(@mesh_net) | <>Compiled(@spot)) {
+      return false;
+    };
+
+    @cube := @window->Own(Mesh->Cube())->As(Mesh);
+    @round := @window->Own(Mesh->Sphere(20, 14))->As(Mesh);
+    MakeFlats();
+    MakeNet();
+    @paints := LcPaints->New(@window);
+    @parts := LcParts->New(@window);
+    @stadium := LcStadium->New(@window, @paints);
+    @stadium->Open();
+    MakePaints();
+
+    @ground_scene := Scene->New(@cube, @court);
+    @solid_scene := Scene->New(@cube, @solid);
+    @net_scene := Scene->New(@cube, @mesh_net);
+    @spot_scene := Scene->New(@cube, @spot);
+    # the merged meshes are far wider than any one bounding sphere should be trusted for
+    @ground_scene->SetCulling(false);
+    @solid_scene->SetCulling(false);
+    @net_scene->SetCulling(false);
+    @spot_scene->SetCulling(false);
+
+    @camera := Camera->New(Vector3->New(0.0, 9.0, 32.0));
+    @sun := Light->Directional(Vector3->New(-0.35, 1.0, 0.40));
+    @shadows := ShadowMap->New(2048);
+    if(<>@shadows->IsOk()) {
+      @shadows->GetError()->ErrorLine();
+      return false;
+    };
+    @window->Own(@shadows);
+    @shadows->SetLight(@sun);
+    @shadows->Cover(Vector3->New(0.0, 0.0, -2.0), 20.0);
+    @shadows->SetBias(0.0016);
+    return true;
+  }
+
+  # the ground, and two patches of side 2 with texcoords from -1 to 1: one lying, one standing
+  method : MakeFlats() ~ Nil {
+    ground := LcShape->New();
+    ground->Face([-27.0, 0.0, 34.0, 27.0, 0.0, 34.0, 27.0, 0.0, -32.0, -27.0, 0.0, -32.0], 0.0, 1.0, 0.0);
+    @ground := @window->Own(ground->Finish())->As(Mesh);
+
+    flat := LcShape->New();
+    upright := LcShape->New();
+    each(i : 4) {
+      u := -1.0;
+      if(i = 1 | i = 2) {
+        u := 1.0;
+      };
+      v := -1.0;
+      if(i >= 2) {
+        v := 1.0;
+      };
+      flat->Vertex(u, 0.0, 0.0 - v, 0.0, 1.0, 0.0, u, v);
+      upright->Vertex(u, v, 0.0, 0.0, 0.0, 1.0, u, v);
+    };
+    flat->Triangle(0, 1, 2);
+    flat->Triangle(2, 3, 0);
+    upright->Triangle(0, 1, 2);
+    upright->Triangle(2, 3, 0);
+    @flat := @window->Own(flat->Finish())->As(Mesh);
+    @upright := @window->Own(upright->Finish())->As(Mesh);
+  }
+
+  # one strip that follows the sag of the tape
+  method : MakeNet() ~ Nil {
+    net := LcShape->New();
+    reach := LcCourt->PostX();
+    columns := 32;
+    for(i := 0; i <= columns; i += 1;) {
+      x := 0.0 - reach + reach * 2.0 * i->As(Float) / columns->As(Float);
+      top := LcCourt->NetHeight(x);
+      net->Vertex(x, top, 0.0, 0.0, 0.0, 1.0, x, 0.0);
+      net->Vertex(x, 0.02, 0.0, 0.0, 0.0, 1.0, x, top - 0.02);
+    };
+    each(i : columns) {
+      a := i * 2;
+      net->Triangle(a, a + 1, a + 2);
+      net->Triangle(a + 2, a + 1, a + 3);
+    };
+    @net := @window->Own(net->Finish())->As(Mesh);
+  }
+
+  method : Patch(rgb : Int, opacity : Float) ~ Material {
+    material := @paints->Fresh(rgb);
+    material->SetOpacity(opacity);
+    return material;
+  }
+
+  method : MakePaints() ~ Nil {
+    @net_paint := Patch(0xffffff, 0.999);
+    @ball_paint := @paints->Glow(0xd8ff3a, 0.55);
+    @shade_paint := Patch(0x000000, 0.55);
+    @ring_paint := Patch(0xfff6a0, 0.75);
+    # a material's red glow tells the patch shader to draw a ring
+    @ring_paint->SetEmissive(1.0, 0.0, 0.0);
+    @halo_paint := Patch(0xe4ff60, 0.45);
+    @mark_paint := Patch(0x52200f, 0.55);
+    @trail_paint := Material->New[10];
+    each(i : @trail_paint->Size()) {
+      @trail_paint[i] := Patch(0xe4ff60, 0.34 - i->As(Float) * 0.032);
+    };
+    @puff_paint := Material->New[6];
+    each(i : @puff_paint->Size()) {
+      @puff_paint[i] := Patch(0xffffff, 0.5);
+    };
+  }
+
+  method : Tone(shader : Shader, name : String, rgb : Int, amount : Float) ~ Nil {
+    shader->SetVec3(name, ((rgb >> 16) and 0xff)->As(Float) / 255.0 * amount,
+      ((rgb >> 8) and 0xff)->As(Float) / 255.0 * amount, (rgb and 0xff)->As(Float) / 255.0 * amount);
+  }
+
+  # the sky and the sun for this venue
+  method : Weather(shader : Shader, indoors : Bool) ~ Nil {
+    shader->SetVec3("sun_direction", -0.35, 1.0, 0.40);
+    if(indoors) {
+      shader->SetVec3("sun_color", 0.58, 0.60, 0.70);
+      shader->SetVec3("sky_color", 0.42, 0.44, 0.58);
+      shader->SetVec3("ground_color", 0.22, 0.22, 0.32);
+      shader->SetVec3("haze_color", 0.03, 0.03, 0.09);
+      shader->SetFloat("haze_amount", 0.62);
+    }
+    else {
+      shader->SetVec3("sun_color", 0.74, 0.68, 0.55);
+      shader->SetVec3("sky_color", 0.44, 0.49, 0.60);
+      shader->SetVec3("ground_color", 0.34, 0.29, 0.22);
+      shader->SetVec3("haze_color", 0.56, 0.66, 0.80);
+      shader->SetFloat("haze_amount", 0.34);
+    };
+  }
+
+  # set out a venue and its two players
+  method : public : Build(match : LcMatch) ~ Nil {
+    surface := match->Surface();
+    kind := surface->Kind();
+    indoors := kind = LcSurface->CARPET();
+    @clay := kind = LcSurface->CLAY();
+    @ground_scene->Clear();
+    @solid_scene->Clear();
+    @net_scene->Clear();
+    @spot_scene->Clear();
+    if(indoors) {
+      @clear_r := 0.02;
+      @clear_g := 0.02;
+      @clear_b := 0.06;
+    }
+    else {
+      @clear_r := 0.55;
+      @clear_g := 0.68;
+      @clear_b := 0.84;
+    };
+
+    Weather(@solid, indoors);
+    Weather(@court, indoors);
+    @solid->SetFloat("gloss", 0.14);
+    Tone(@court, "court_color", surface->Court(), 1.0);
+    Tone(@court, "surround_color", surface->Surround(), 1.0);
+    Tone(@court, "line_color", surface->Line(), 1.0);
+    worn := 0x9a8c52;
+    if(@clay) {
+      worn := 0xd9885c;
+    }
+    else if(kind = LcSurface->HARD()) {
+      worn := 0x5a9ac4;
+    };
+    Tone(@court, "worn_color", worn, 1.0);
+    @court->SetFloat("surface_kind", kind->As(Float));
+    if(indoors) {
+      @mesh_net->SetVec3("light_level", 0.72, 0.75, 0.90);
+    }
+    else {
+      @mesh_net->SetVec3("light_level", 1.0, 1.0, 1.0);
+    };
+
+    ground := LcBuilder->New(@ground_scene, @cube);
+    ground->Put(@ground, @paints->Get(0xffffff), 0.0, 0.0, 0.0);
+
+    build := LcBuilder->New(@solid_scene, @cube);
+    @stadium->Furnish(build, indoors);
+    @figures := LcFigure->New[2];
+    each(i : 2) {
+      player := match->Player(i);
+      @figures[i] := LcFigure->New(build, @paints, @parts, player->Profile(), player->Racket());
+    };
+    @ball := build->Put(@round, @ball_paint, 0.0, 1.0, 0.0);
+
+    nets := LcBuilder->New(@net_scene, @cube);
+    nets->Put(@net, @net_paint, 0.0, 0.0, 0.0);
+
+    spots := LcBuilder->New(@spot_scene, @cube);
+    @marks := Prop->New[28];
+    each(i : @marks->Size()) {
+      @marks[i] := spots->Put(@flat, @mark_paint, 0.0, -2.0, 0.0);
+      @marks[i]->GetTransform()->SetScale(0.085, 1.0, 0.14);
+      @marks[i]->SetVisible(false);
+    };
+    @mark_next := 0;
+    @landing := spots->Put(@flat, @ring_paint, 0.0, 0.012, 0.0);
+    @landing->GetTransform()->SetScale(0.46, 1.0, 0.46);
+    @landing->SetVisible(false);
+    @shadow := spots->Put(@flat, @shade_paint, 0.0, 0.016, 0.0);
+
+    dust := 0xd8e4f0;
+    if(@clay) {
+      dust := 0xe08050;
+    }
+    else if(kind = LcSurface->GRASS()) {
+      dust := 0xc8d880;
+    }
+    else if(indoors) {
+      dust := 0x9aa8ff;
+    };
+    @puffs := Prop->New[@puff_paint->Size()];
+    @puff_born := Float->New[@puffs->Size()];
+    each(i : @puffs->Size()) {
+      Tone(@puff_paint[i], dust);
+      @puffs[i] := spots->Put(@upright, @puff_paint[i], 0.0, -2.0, 0.0);
+      @puffs[i]->SetVisible(false);
+      @puff_born[i] := -10.0;
+    };
+    @puff_next := 0;
+
+    @trail := Prop->New[@trail_paint->Size()];
+    each(i : @trail->Size()) {
+      @trail[i] := spots->Put(@upright, @trail_paint[i], 0.0, -2.0, 0.0);
+      size := 0.085 - i->As(Float) * 0.006;
+      @trail[i]->GetTransform()->SetScale(size, size, 1.0);
+    };
+    @halo := spots->Put(@upright, @halo_paint, 0.0, 1.0, 0.0);
+    @halo->GetTransform()->SetScale(0.19, 0.19, 1.0);
+
+    @seen := -1;
+    @cheer := 0.0;
+    @clock := match->Time();
+  }
+
+  method : Tone(material : Material, rgb : Int) ~ Nil {
+    material->SetTint(((rgb >> 16) and 0xff)->As(Float) / 255.0,
+      ((rgb >> 8) and 0xff)->As(Float) / 255.0, (rgb and 0xff)->As(Float) / 255.0);
+  }
+
+  # a ball has come down: dust, and on clay a mark that stays
+  method : public : Mark(x : Float, z : Float) ~ Nil {
+    puff := @puffs[@puff_next];
+    puff->GetTransform()->SetPosition(x, 0.05, z);
+    @puff_born[@puff_next] := @clock;
+    @puff_next := (@puff_next + 1) % @puffs->Size();
+
+    if(<>@clay) {
+      return;
+    };
+    mark := @marks[@mark_next];
+    mark->GetTransform()->SetPosition(x, 0.010, z);
+    mark->SetVisible(true);
+    @mark_next := (@mark_next + 1) % @marks->Size();
+  }
+
+  method : Predict(match : LcMatch) ~ Nil {
+    if(match->Strokes() = @seen) {
+      return;
+    };
+    @seen := match->Strokes();
+    @landing->SetVisible(false);
+    if(<>@aim_help | match->LastHitter() = 0) {
+      return;
+    };
+    @ghost->Copy(match->Ball());
+    for(i := 0; i < 500; i += 1;) {
+      flags := @ghost->Step(0.008333333, match->Surface(), Nil);
+      if((flags and 1) <> 0) {
+        @landing->GetTransform()->SetPosition(@ghost->BounceX(), 0.013, @ghost->BounceZ());
+        @landing->SetVisible(true);
+        i := 500;
+      };
+    };
+  }
+
+  method : Puffs() ~ Nil {
+    each(i : @puffs->Size()) {
+      age := (@clock - @puff_born[i]) / 0.42;
+      alive := age >= 0.0 & age < 1.0;
+      @puffs[i]->SetVisible(alive);
+      if(alive) {
+        wide := 0.14 + age * 0.48;
+        high := 0.07 + age * 0.16;
+        @puffs[i]->GetTransform()->SetScale(wide, high, 1.0);
+        @puff_paint[i]->SetOpacity(0.62 * (1.0 - age));
+      };
+    };
+  }
+
+  method : public : Draw(match : LcMatch, was : LcSnapshot, now : LcSnapshot, blend : Float) ~ Nil {
+    bx := Mix(was, now, 0, blend);
+    by := Mix(was, now, 1, blend);
+    bz := Mix(was, now, 2, blend);
+    phase := match->Phase();
+    server := match->Score()->Server();
+    step := LcMath->Clamp(match->Time() - @clock, 0.0, 0.1);
+    @clock := match->Time();
+
+    each(i : 2) {
+      x := Mix(was, now, 3 + i * 2, blend);
+      z := Mix(was, now, 4 + i * 2, blend);
+      @figures[i]->Pose(match->Player(i), x, z, phase = LcPhase->TOSS() & server = i, @clock, bx);
+    };
+
+    PlaceBall(was, now, bx, by, bz);
+
+    # the higher the ball, the wider and fainter its shadow
+    spread := 0.13 + LcMath->Max(0.0, by) * 0.035;
+    @shadow->GetTransform()->SetPosition(bx, 0.016, bz);
+    @shadow->GetTransform()->SetScale(spread, 1.0, spread);
+    @shade_paint->SetOpacity(LcMath->Clamp(0.75 - by * 0.11, 0.25, 0.75));
+
+    # the trail follows the last few places the ball was drawn
+    flying := phase = LcPhase->RALLY() | phase = LcPhase->OVER();
+    each(i : @trail->Size()) {
+      at := ((@trail_next - 1 - i + 20) % 10) * 3;
+      @trail[i]->SetVisible(flying);
+      @trail[i]->GetTransform()->SetPosition(@trail_at[at], @trail_at[at + 1], @trail_at[at + 2]);
+    };
+    @trail_at[@trail_next * 3] := bx;
+    @trail_at[@trail_next * 3 + 1] := by;
+    @trail_at[@trail_next * 3 + 2] := bz;
+    @trail_next := (@trail_next + 1) % 10;
+
+    Predict(match);
+    if(phase <> LcPhase->RALLY() | match->Bounces() > 0) {
+      @landing->SetVisible(false);
+    }
+    else {
+      beat := 0.44 + (@clock * 9.0)->Sin() * 0.05;
+      @landing->GetTransform()->SetScale(beat, 1.0, beat);
+    };
+    Puffs();
+
+    if(phase = LcPhase->OVER()) {
+      @cheer := LcMath->Min(1.0, @cheer + step * 4.0);
+    }
+    else {
+      @cheer := LcMath->Max(0.0, @cheer - step * 1.3);
+    };
+    @stadium->Cheer(@cheer, @clock);
+
+    Render();
+  }
+
+  # the ball is drawn about twice its size, and drawn out along its path when it is quick
+  method : PlaceBall(was : LcSnapshot, now : LcSnapshot, x : Float, y : Float, z : Float) ~ Nil {
+    dx := now->Get(0) - was->Get(0);
+    dy := now->Get(1) - was->Get(1);
+    dz := now->Get(2) - was->Get(2);
+    moved := (dx * dx + dy * dy + dz * dz)->Sqrt();
+    size := 0.066;
+    long := size;
+    transform := @ball->GetTransform();
+    if(moved > 0.01 & moved < 1.0) {
+      long := size * (1.0 + LcMath->Min(1.8, moved * 240.0 / 22.0));
+      flat := (dx * dx + dz * dz)->Sqrt();
+      transform->SetRotation(Float->ArcTan2(dx, dz), 0.0 - Float->ArcTan2(dy, flat), 0.0);
+    };
+    transform->SetPosition(x, y, z);
+    transform->SetScale(size, size, long);
+    @halo->GetTransform()->SetPosition(x, y, z);
+  }
+
+  method : Mix(was : LcSnapshot, now : LcSnapshot, i : Int, blend : Float) ~ Float {
+    a := was->Get(i);
+    b := now->Get(i);
+    # a new point moves everything at once: do not slide across the court to get there
+    if((b - a)->Abs() > 1.5) {
+      return b;
+    };
+    return a + (b - a) * blend;
+  }
+
+  method : Render() ~ Nil {
+    @shadows->Begin();
+    @shadows->Capture(@solid_scene);
+    @shadows->End(@window);
+
+    GL->ClearColor(@clear_r, @clear_g, @clear_b, 1.0);
+    GL->Clear(ClearBit->GL_COLOR_BUFFER_BIT or ClearBit->GL_DEPTH_BUFFER_BIT);
+
+    aspect := @window->GetAspect();
+    if(aspect <> @aspect) {
+      @aspect := aspect;
+      # keep the court's width on screen when the window is narrower than 16:9
+      half := (12.0 * Float->Pi() / 180.0)->Tan();
+      if(aspect < 1.7777) {
+        half := half * 1.7777 / aspect;
+      };
+      @camera->SetPerspective(2.0 * Float->ArcTan(half), aspect, 1.0, 200.0);
+      @camera->PlaceLookingAt(Vector3->New(0.0, 9.0, 32.0), Vector3->New(0.0, 0.0, 2.0));
+    };
+    eye := @camera->GetPosition();
+    seen := @camera->GetViewProjection();
+
+    @court->Use();
+    @shadows->ApplyTo(@court);
+    @court->SetVec3("view_position", eye);
+    @ground_scene->Draw(seen);
+
+    @solid->Use();
+    @shadows->ApplyTo(@solid);
+    @solid->SetVec3("view_position", eye);
+    @solid_scene->SetEye(eye);
+    @solid_scene->Draw(seen);
+
+    @net_scene->SetEye(eye);
+    @net_scene->Draw(seen);
+
+    @spot_scene->SetEye(eye);
+    @spot_scene->Draw(seen);
+  }
+}

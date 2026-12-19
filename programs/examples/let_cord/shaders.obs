@@ -1,0 +1,265 @@
+#~
+# The game's own shaders. They take the uniform names that Scene, Material and ShadowMap already
+# write ("mvp", "model", "tex", "tint", "opacity", "emissive", "shadow_map" and the rest), so a
+# Scene drives them as it would the library's.
+#
+#   Solid  players, stadium and ball: sky and ground light, a soft sun, a rim from behind
+#   Court  the ground and every line on it, worked out per pixel from where the pixel is
+#   Net    the mesh, the tape and the strap, cut out of one strip
+#   Spot   soft round patches: the ball's shadow, the landing marker, bounce dust
+~#
+
+use Game.OpenGL;
+
+class LcShaders {
+  function : Solid() ~ Shader {
+    f := Fragment();
+    f->Add("uniform sampler2D tex;");
+    f->Add("uniform vec3 tint;");
+    f->Add("uniform float opacity;");
+    f->Add("uniform vec3 emissive;");
+    Lights(f);
+    f->Add("uniform float gloss;");
+    Shadow(f);
+    f->Add("void main() {");
+    f->Add("  vec3 dye = tint == vec3(0.0) ? vec3(1.0) : tint;");
+    f->Add("  vec3 base = texture(tex, texcoord).rgb * dye;");
+    f->Add("  vec3 n = normalize(normal);");
+    f->Add("  vec3 v = normalize(view_position - world_position);");
+    f->Add("  if(dot(n, v) < 0.0) { n = -n; }");
+    f->Add("  vec3 l = normalize(sun_direction);");
+    f->Add("  float open = shadow_factor();");
+    f->Add("  vec3 sky = mix(ground_color, sky_color, n.y * 0.5 + 0.5);");
+    f->Add("  float sun = max((dot(n, l) + 0.3) / 1.3, 0.0) * mix(0.35, 1.0, open);");
+    f->Add("  vec3 c = base * (sky + sun_color * sun);");
+    f->Add("  float edge = pow(1.0 - max(dot(n, v), 0.0), 3.0);");
+    f->Add("  c += (base * 0.6 + 0.25) * sky_color * edge * 0.35;");
+    f->Add("  c += sun_color * pow(max(dot(n, normalize(l + v)), 0.0), 36.0) * gloss * open;");
+    f->Add("  c += emissive;");
+    Haze(f);
+    f->Add("  frag_color = vec4(c, opacity);");
+    f->Add("}");
+    return Shader->New(Vertex()->Build(), f->Build());
+  }
+
+  function : Court() ~ Shader {
+    f := Fragment();
+    f->Add("uniform vec3 court_color;");
+    f->Add("uniform vec3 surround_color;");
+    f->Add("uniform vec3 line_color;");
+    f->Add("uniform vec3 worn_color;");
+    f->Add("uniform float surface_kind;");
+    Lights(f);
+    Shadow(f);
+
+    # value noise, for grain, blotches and wear
+    f->Add("float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }");
+    f->Add("float noise(vec2 p) {");
+    f->Add("  vec2 i = floor(p); vec2 q = fract(p); q = q * q * (3.0 - 2.0 * q);");
+    f->Add("  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), q.x),");
+    f->Add("             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), q.x), q.y);");
+    f->Add("}");
+    # grain too fine for its pixel fades to its average, so the far end does not shimmer
+    f->Add("float grain(vec2 p, float scale) {");
+    f->Add("  float seen = clamp(1.0 - max(fwidth(p.x), fwidth(p.y)) * scale, 0.0, 1.0);");
+    f->Add("  return (noise(p * scale) - 0.5) * seen;");
+    f->Add("}");
+    f->Add("float band(float d, float half_width) {");
+    f->Add("  float w = max(fwidth(d), 0.0001);");
+    f->Add("  return clamp((half_width - abs(d)) / w + 0.5, 0.0, 1.0);");
+    f->Add("}");
+    f->Add("float within(float d, float reach) {");
+    f->Add("  float w = max(fwidth(d), 0.0001);");
+    f->Add("  return clamp((reach - abs(d)) / w + 0.5, 0.0, 1.0);");
+    f->Add("}");
+    f->Add("float patch_at(vec2 p, vec2 middle, vec2 size) {");
+    f->Add("  vec2 q = (p - middle) / size;");
+    f->Add("  return exp(-dot(q, q));");
+    f->Add("}");
+
+    f->Add("void main() {");
+    f->Add("  vec2 p = world_position.xz;");
+    f->Add("  float ax = abs(p.x);");
+    f->Add("  float az = abs(p.y);");
+    f->Add("  float inside = within(p.x, 5.485) * within(p.y, 11.885);");
+    f->Add("  vec3 base = mix(surround_color, court_color, inside);");
+    f->Add("  float blotch = noise(p * 0.35) - 0.5;");
+    f->Add("  float gloss = 0.04;");
+
+    # feet live behind the baselines and along the middle
+    f->Add("  float wear = patch_at(vec2(p.x, az), vec2(0.0, 12.25), vec2(1.9, 0.75));");
+    f->Add("  wear += 0.6 * patch_at(vec2(ax, az), vec2(2.9, 12.3), vec2(1.1, 0.6));");
+    f->Add("  wear += 0.35 * patch_at(vec2(p.x, az), vec2(0.0, 6.6), vec2(0.8, 0.6));");
+    f->Add("  wear *= 0.65 + 0.7 * noise(p * 3.1) + 0.3 * grain(p, 11.0);");
+    f->Add("  wear = clamp(wear, 0.0, 1.0);");
+
+    f->Add("  if(surface_kind > 1.5 && surface_kind < 2.5) {");
+    # grass: mown stripes across the court, faint ones along it, bare earth where worn
+    f->Add("    float across = step(1.0, mod(p.y / 1.98 + 100.0, 2.0));");
+    f->Add("    float along = step(1.0, mod(p.x / 1.37 + 100.0, 2.0));");
+    f->Add("    base *= 1.0 + (across - 0.5) * 0.13 + (along - 0.5) * 0.05;");
+    f->Add("    base *= 1.0 + grain(p, 9.0) * 0.30 + grain(p, 23.0) * 0.22 + blotch * 0.14;");
+    f->Add("    base = mix(base, worn_color * (1.0 + grain(p, 13.0) * 0.35), wear * 0.92);");
+    f->Add("  } else if(surface_kind < 0.5) {");
+    # clay: loose grain, drag-brush streaks and pale scuffs where players slide
+    f->Add("    base *= 1.0 + blotch * 0.16 + grain(p, 17.0) * 0.28 + grain(p * vec2(1.0, 8.0), 2.2) * 0.09;");
+    f->Add("    base = mix(base, worn_color, wear * 0.55);");
+    f->Add("    float slide = noise(p * vec2(1.3, 7.0)) * noise(p * 0.9);");
+    f->Add("    base = mix(base, worn_color, clamp(slide - 0.42, 0.0, 1.0) * step(az, 13.5) * step(9.0, az));");
+    f->Add("  } else if(surface_kind < 1.5) {");
+    # hard court: an even, gritty paint, a little paler where it is played on
+    f->Add("    base *= 1.0 + grain(p, 21.0) * 0.16 + blotch * 0.06;");
+    f->Add("    base = mix(base, worn_color, wear * 0.22);");
+    f->Add("    gloss = 0.14;");
+    f->Add("  } else {");
+    # carpet: a weave, and a sheen under the hall's lamps
+    f->Add("    base *= 1.0 + grain(p * vec2(6.0, 1.0), 6.0) * 0.10 + grain(p, 25.0) * 0.12;");
+    f->Add("    gloss = 0.22;");
+    f->Add("  }");
+
+    f->Add("  float line = max(band(az - 11.835, 0.05) * within(p.x, 5.485),");
+    f->Add("    band(ax - 5.46, 0.028) * within(p.y, 11.885));");
+    f->Add("  line = max(line, band(ax - 4.09, 0.028) * within(p.y, 11.885));");
+    f->Add("  line = max(line, band(az - 6.375, 0.028) * within(p.x, 4.115));");
+    f->Add("  line = max(line, band(p.x, 0.028) * within(p.y, 6.4));");
+    f->Add("  line = max(line, band(p.x, 0.028) * band(az - 11.7, 0.09));");
+    # chalk and paint are scuffed away where the feet are
+    f->Add("  float kept = surface_kind > 1.5 && surface_kind < 2.5 ? 1.0 - wear * 0.55 : 1.0 - wear * 0.18;");
+    f->Add("  base = mix(base, line_color * (1.0 + grain(p, 15.0) * 0.12), line * kept);");
+
+    f->Add("  vec3 n = vec3(0.0, 1.0, 0.0);");
+    f->Add("  vec3 v = normalize(view_position - world_position);");
+    f->Add("  vec3 l = normalize(sun_direction);");
+    f->Add("  float open = shadow_factor();");
+    f->Add("  vec3 c = base * (sky_color + sun_color * l.y * mix(0.25, 1.0, open));");
+    f->Add("  c += sun_color * pow(max(dot(n, normalize(l + v)), 0.0), 18.0) * gloss * (0.4 + 0.6 * open);");
+    f->Add("  if(surface_kind > 2.5) {");
+    f->Add("    float pool = patch_at(p, vec2(0.0, 4.0), vec2(8.0, 14.0));");
+    f->Add("    float lamp = patch_at(p, vec2(-2.5, -5.0), vec2(1.2, 4.0)) + patch_at(p, vec2(2.5, -5.0), vec2(1.2, 4.0));");
+    f->Add("    c *= 0.72 + 0.42 * pool;");
+    f->Add("    c += vec3(0.07, 0.08, 0.14) * lamp;");
+    f->Add("  }");
+    # the net's own shade, and a falling off towards the walls
+    f->Add("  c *= 1.0 - 0.16 * band(p.y + 0.42, 0.16) * within(p.x, 6.4) * (surface_kind > 2.5 ? 0.3 : 1.0);");
+    f->Add("  c *= 1.0 - 0.28 * smoothstep(6.0, 12.0, ax) - 0.25 * smoothstep(14.0, 20.0, az);");
+    Haze(f);
+    f->Add("  frag_color = vec4(c, 1.0);");
+    f->Add("}");
+    return Shader->New(Vertex()->Build(), f->Build());
+  }
+
+  # texcoord is (metres across the court, metres below the top of the tape)
+  function : Net() ~ Shader {
+    f := Fragment();
+    f->Add("uniform float opacity;");
+    f->Add("uniform vec3 light_level;");
+    f->Add("float thread(float at, float cell, float wide) {");
+    f->Add("  float w = max(fwidth(at), 0.0001);");
+    f->Add("  float d = abs(fract(at / cell + 0.5) - 0.5) * cell;");
+    f->Add("  float sharp = clamp((wide - d) / w + 0.5, 0.0, 1.0);");
+    f->Add("  return mix(sharp, 2.0 * wide / cell, clamp(w / cell * 1.6 - 0.3, 0.0, 1.0));");
+    f->Add("}");
+    f->Add("void main() {");
+    f->Add("  float x = texcoord.x;");
+    f->Add("  float deep = texcoord.y;");
+    f->Add("  float cover = max(thread(x, 0.11, 0.009), thread(deep, 0.11, 0.009));");
+    f->Add("  vec3 c = vec3(0.07, 0.08, 0.10);");
+    f->Add("  float alpha = cover * 0.92 + 0.08;");
+    f->Add("  float w = max(fwidth(deep), 0.0001);");
+    f->Add("  float tape = clamp((0.072 - deep) / w + 0.5, 0.0, 1.0);");
+    f->Add("  float strap = clamp((0.028 - abs(x)) / max(fwidth(x), 0.0001) + 0.5, 0.0, 1.0);");
+    f->Add("  float white = max(tape, strap);");
+    f->Add("  c = mix(c, vec3(0.96, 0.96, 0.93) * (1.0 - 0.18 * smoothstep(0.02, 0.07, deep) * tape), white);");
+    f->Add("  alpha = mix(alpha, 1.0, white);");
+    f->Add("  frag_color = vec4(c * light_level, alpha * opacity);");
+    f->Add("}");
+    return Shader->New(Vertex()->Build(), f->Build());
+  }
+
+  # texcoord runs -1..1 across the patch. A material with some emissive red draws a ring.
+  function : Spot() ~ Shader {
+    f := Fragment();
+    f->Add("uniform sampler2D tex;");
+    f->Add("uniform vec3 tint;");
+    f->Add("uniform float opacity;");
+    f->Add("uniform vec3 emissive;");
+    f->Add("void main() {");
+    f->Add("  float r = length(texcoord);");
+    f->Add("  float a = 1.0 - smoothstep(0.35, 1.0, r);");
+    f->Add("  if(emissive.r > 0.5) {");
+    f->Add("    a = max((1.0 - smoothstep(0.06, 0.16, abs(r - 0.82))), 0.25 * (1.0 - smoothstep(0.7, 0.9, r)));");
+    f->Add("  }");
+    f->Add("  vec3 dye = tint == vec3(0.0) ? vec3(1.0) : tint;");
+    f->Add("  frag_color = vec4(texture(tex, vec2(0.5)).rgb * dye, a * opacity);");
+    f->Add("}");
+    return Shader->New(Vertex()->Build(), f->Build());
+  }
+
+  function : private : Vertex() ~ ShaderSource {
+    v := ShaderSource->New();
+    v->Add("layout (location = 0) in vec3 in_position;");
+    v->Add("layout (location = 1) in vec3 in_normal;");
+    v->Add("layout (location = 2) in vec2 in_texcoord;");
+    v->Add("uniform mat4 mvp;");
+    v->Add("uniform mat4 model;");
+    v->Add("uniform mat4 light_space;");
+    v->Add("out vec3 normal;");
+    v->Add("out vec2 texcoord;");
+    v->Add("out vec3 world_position;");
+    v->Add("out vec4 light_position;");
+    v->Add("void main() {");
+    v->Add("  vec4 world = model * vec4(in_position, 1.0);");
+    v->Add("  world_position = world.xyz;");
+    v->Add("  light_position = light_space * world;");
+    v->Add("  normal = mat3(transpose(inverse(model))) * in_normal;");
+    v->Add("  texcoord = in_texcoord;");
+    v->Add("  gl_Position = mvp * vec4(in_position, 1.0);");
+    v->Add("}");
+    return v;
+  }
+
+  function : private : Fragment() ~ ShaderSource {
+    f := ShaderSource->New();
+    f->Add("in vec3 normal;");
+    f->Add("in vec2 texcoord;");
+    f->Add("in vec3 world_position;");
+    f->Add("in vec4 light_position;");
+    f->Add("out vec4 frag_color;");
+    return f;
+  }
+
+  function : private : Lights(f : ShaderSource) ~ Nil {
+    f->Add("uniform vec3 view_position;");
+    f->Add("uniform vec3 sun_direction;");
+    f->Add("uniform vec3 sun_color;");
+    f->Add("uniform vec3 sky_color;");
+    f->Add("uniform vec3 ground_color;");
+    f->Add("uniform vec3 haze_color;");
+    f->Add("uniform float haze_amount;");
+  }
+
+  # the far stands fade a little into the air
+  function : private : Haze(f : ShaderSource) ~ Nil {
+    f->Add("  float away = clamp((length(view_position - world_position) - 42.0) / 26.0, 0.0, 1.0);");
+    f->Add("  c = mix(c, haze_color, away * haze_amount);");
+  }
+
+  # a soft-edged shadow: sixteen looks at the map, spread over a few texels
+  function : private : Shadow(f : ShaderSource) ~ Nil {
+    f->Add("uniform sampler2D shadow_map;");
+    f->Add("uniform float shadow_bias;");
+    f->Add("uniform float shadow_texel;");
+    f->Add("float shadow_factor() {");
+    f->Add("  vec3 q = light_position.xyz / light_position.w * 0.5 + 0.5;");
+    f->Add("  if(q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0 || q.z > 1.0) { return 1.0; }");
+    f->Add("  float total = 0.0;");
+    f->Add("  for(int y = 0; y < 4; ++y) {");
+    f->Add("    for(int x = 0; x < 4; ++x) {");
+    f->Add("      vec2 at = q.xy + (vec2(float(x), float(y)) - 1.5) * shadow_texel * 1.6;");
+    f->Add("      total += (q.z - shadow_bias > texture(shadow_map, at).r) ? 0.0 : 1.0;");
+    f->Add("    }");
+    f->Add("  }");
+    f->Add("  return total / 16.0;");
+    f->Add("}");
+  }
+}

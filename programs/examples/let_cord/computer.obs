@@ -1,0 +1,504 @@
+#~
+# The computer player. It sees a shot after a reaction delay, predicts it with the same ball
+# code the match uses, picks where to meet it and what to hit, and then works the same buttons
+# a person does. It gets no private shortcuts.
+#
+# How it attacks the net: behind its serve or a short ball, according to its net rating and the
+# court. Once in, it stands on the line that halves the angle open to the other player, takes
+# the ball as early as it can, and volleys away from them.
+~#
+
+class LcComputer {
+  @who : Int;
+  @rng : LcRandom;
+  @ghost : LcBall;
+  # the last stroke noticed, and how long until this one has been read
+  @seen : Int;
+  @reading : Float;
+  @planned : Bool;
+  @again : Float;
+  # where to stand, and how long until the ball is there
+  @meet_x : Float;
+  @meet_z : Float;
+  @meet_y : Float;
+  @meet_in : Float;
+  @late : Bool;
+  @leave : Bool;
+  # the planned contact is before the bounce
+  @on_full : Bool;
+  # this stroke's misjudgement, kept while the plan is refreshed
+  @off_x : Float;
+  @off_z : Float;
+  @lead : Float;
+  @kind : Int;
+  @aim_right : Float;
+  @aim_deep : Float;
+  # going forward in this point
+  @attack : Bool;
+  # serving
+  @waiting : Float;
+  @tossing : Float;
+  @hold : Float;
+  @strike_at : Float;
+  # how long it takes to read a shot, in seconds
+  @reaction : Float;
+
+  New(who : Int, seed : Int) {
+    @who := who;
+    @rng := LcRandom->New(seed);
+    @ghost := LcBall->New();
+    @seen := -1;
+    @reaction := 0.22;
+    @kind := 1;
+  }
+
+  method : public : Attacking() ~ Bool { return @attack; }
+
+  # how often this player wants to be at the net on this court, 0 to 1
+  method : Appetite(match : LcMatch) ~ Float {
+    hands := LcMath->Clamp((match->Player(@who)->Profile()->Net()->As(Float) - 3.0) / 7.0, 0.0, 1.0);
+    surface := match->Surface();
+    # the faster the court, the more the net pays
+    quick := LcMath->Clamp(0.30 + surface->Pace()->As(Float) / 70.0, 0.4, 1.0);
+    return hands * quick;
+  }
+
+  method : public : Think(match : LcMatch, input : LcInput, dt : Float) ~ Nil {
+    input->Clear();
+    phase := match->Phase();
+    server := match->Score()->Server();
+    if(phase = LcPhase->READY()) {
+      @attack := false;
+      if(server = @who) {
+        Toss(match, input, dt);
+      };
+      return;
+    };
+    if(phase = LcPhase->TOSS()) {
+      if(server = @who) {
+        Strike(match, input, dt);
+      };
+      return;
+    };
+    @waiting := 0.0;
+    if(phase <> LcPhase->RALLY()) {
+      return;
+    };
+
+    player := match->Player(@who);
+    side := player->Side();
+    if(match->Strokes() <> @seen) {
+      @seen := match->Strokes();
+      @planned := false;
+      @reading := @reaction + @rng->Range(-0.04, 0.06);
+      # hands at the net react in little more than two tenths of a second
+      if(player->Depth() < 7.5) {
+        @reading -= 0.07;
+      };
+      if(match->Serving()) {
+        @reading += 0.05;
+      };
+      @off_x := @rng->Gauss() * 0.14;
+      @off_z := @rng->Gauss() * 0.14;
+      @lead := @rng->Range(0.34, 0.62);
+    };
+
+    if(match->LastHitter() = @who) {
+      if(@attack) {
+        CloseIn(match, input);
+      }
+      else {
+        # back toward the middle of the baseline, shaded to where the ball went
+        home := LcMath->Clamp(match->Ball()->X() * 0.18, -1.4, 1.4);
+        Walk(player, home, side * 12.2, input);
+      };
+      return;
+    };
+
+    @reading -= dt;
+    if(@reading > 0.0) {
+      return;
+    };
+    @again -= dt;
+    @meet_in -= dt;
+    if(<>@planned | @again <= 0.0) {
+      Plan(match);
+      if(<>@planned) {
+        Choose(match);
+        @planned := true;
+      };
+      @again := 0.12;
+    };
+
+    Walk(player, @meet_x, @meet_z, input);
+    input->Aim(@aim_right, @aim_deep);
+    if(@leave) {
+      return;
+    };
+    close := LcMath->Length(@meet_x - player->X(), @meet_z - player->Z()) < 1.1;
+    if(player->Armed() = 0) {
+      lead := @lead;
+      windup := player->Racket()->Windup();
+      # a volley is punched, not wound up
+      if(@on_full) {
+        lead := 0.30;
+        windup := 0.30;
+      };
+      if(@meet_in <= lead & (close | @meet_in <= windup)) {
+        input->Buttons(@kind, @kind);
+      };
+    }
+    else {
+      input->Buttons(0, @kind);
+    };
+  }
+
+  # Come forward to the volleying spot. From where the other player stands, the two widest
+  # passes make an angle; the spot is on the line that halves it.
+  method : CloseIn(match : LcMatch, input : LcInput) ~ Nil {
+    player := match->Player(@who);
+    rival := match->Player(1 - @who);
+    side := player->Side();
+    ox := rival->X();
+    oz := rival->Z();
+    # directions from the other player to the two corners of this end
+    lx := -4.115 - ox;
+    rx := 4.115 - ox;
+    reach := side * 11.885 - oz;
+    left := LcMath->Length(lx, reach);
+    right := LcMath->Length(rx, reach);
+    bx := lx / left + rx / right;
+    bz := reach / left + reach / right;
+    spot := side * 3.4;
+    along := (spot - oz) / bz;
+    x := LcMath->Clamp(ox + bx * along, -2.6, 2.6);
+    Walk(player, x, spot, input);
+  }
+
+  method : Walk(player : LcPlayer, x : Float, z : Float, input : LcInput) ~ Nil {
+    side := player->Side();
+    dx := x - player->X();
+    dz := z - player->Z();
+    # stop on the spot rather than circling it
+    input->Move(dx * side * 2.6, 0.0 - dz * side * 2.6);
+  }
+
+  # find the best place to meet the ball in its predicted flight
+  method : Plan(match : LcMatch) ~ Nil {
+    player := match->Player(@who);
+    side := player->Side();
+    ball := match->Ball();
+    surface := match->Surface();
+    @ghost->Copy(ball);
+    bounces := match->Bounces();
+    serving := match->Serving();
+    top := player->TopSpeed() * 0.78;
+    # coming forward counts as being there: the first volley is often hit from mid-court
+    at_net := <>serving & (@attack | player->Depth() < 8.0);
+    # an attacker takes the ball earlier, further up the court
+    prefer := 11.2 - Appetite(match) * 2.0;
+    time := 0.0;
+    best := 100000.0;
+    @leave := false;
+    for(i := 0; i < 360; i += 1;) {
+      flags := @ghost->Step(0.008333333, surface, Nil);
+      time += 0.008333333;
+      bx := @ghost->X();
+      by := @ghost->Y();
+      bz := @ghost->Z();
+      if((flags and 1) <> 0) {
+        bounces += 1;
+        if(bounces = 1) {
+          # let it go when it is clearly going to land out
+          spare := 0.10 + @off_x->Abs() * 0.4;
+          px := @ghost->BounceX();
+          pz := @ghost->BounceZ();
+          length := 11.885;
+          width := 4.115;
+          if(serving) {
+            length := 6.40;
+          };
+          if(pz * side > length + spare | px->Abs() > width + spare) {
+            @leave := true;
+          };
+        };
+      };
+      deep := bz * side;
+      full := bounces = 0 & at_net & deep < 9.0 & by <= 2.9 & by >= 0.25;
+      off_court := bounces = 1 & by <= 2.2 & by >= 0.30;
+      if(bounces >= 2 | (flags and 4) <> 0) {
+        i := 360;
+      }
+      else if(deep > 0.4 & (full | off_court)) {
+        wing := 0.75;
+        if((bx - player->X()) * side < -0.3) {
+          wing := -0.75;
+        };
+        stand_x := bx - side * wing;
+        stand_z := bz + side * 0.45;
+        need := LcMath->Length(stand_x - player->X(), stand_z - player->Z()) / top + 0.10;
+        cost := 0.0;
+        if(full) {
+          # the first volley in reach is the best one
+          need := need - 0.35 / top;
+          cost := time * 0.8 + (by - 1.3)->Abs() * 0.15 - 1.0;
+        }
+        else {
+          cost := (by - 1.0)->Abs() + (deep - prefer)->Abs() * 0.07;
+          if(bounces = 1 & @ghost->Vy() > 0.0) {
+            cost += 0.15;
+          };
+        };
+        if(need > time) {
+          cost += (need - time) * 12.0;
+        };
+        if(cost < best) {
+          best := cost;
+          @meet_x := stand_x + @off_x;
+          @meet_z := stand_z + @off_z;
+          @meet_y := by;
+          @meet_in := time;
+          @late := need > time;
+          @on_full := full;
+        };
+      };
+    };
+    if(best >= 100000.0) {
+      @meet_x := @ghost->X();
+      @meet_z := side * LcMath->Max(1.5, @ghost->Z() * side);
+      @meet_y := 1.0;
+      @meet_in := time;
+      @late := true;
+      @on_full := false;
+    };
+    # driven back behind the service line: the attack is over
+    if(@meet_z * side > 10.5 & <>@on_full & <>serving) {
+      @attack := false;
+    };
+  }
+
+  # which shot, and where
+  method : Choose(match : LcMatch) ~ Nil {
+    player := match->Player(@who);
+    rival := match->Player(1 - @who);
+    side := player->Side();
+    ox := rival->X();
+    if(@on_full) {
+      ChooseVolley(match);
+      return;
+    };
+    # the other player is at the net, or on the way there: get it past, over, or at their feet
+    if(rival->Depth() < 8.0) {
+      Pass(match);
+      return;
+    };
+
+    control := player->Profile()->Control();
+    spin := player->Profile()->Spin();
+    best := -1000.0;
+    for(i := 0; i < 5; i += 1;) {
+      # percentage tennis: inside the lines, unless the court is there to be had
+      aim := (i->As(Float) - 2.0) * 0.40;
+      target := side * aim * 2.6;
+      gap := target - ox;
+      worth := gap->Abs() * 0.8;
+      # behind a player who is moving the other way
+      if(gap * rival->Vx() < 0.0) {
+        worth += 0.6;
+      };
+      worth -= aim->Abs() * (11 - control)->As(Float) * 0.30;
+      worth += @rng->Range(0.0, 2.2);
+      if(worth > best) {
+        best := worth;
+        @aim_right := aim;
+      };
+    };
+    @aim_deep := @rng->Range(-0.1, 0.55);
+
+    roll := @rng->Next();
+    if(@late) {
+      @kind := LcButton->SLICE();
+    }
+    else if(@meet_y > 1.4) {
+      @kind := LcButton->FLAT();
+    }
+    else {
+      topspin := 0.45 + spin->As(Float) * 0.04;
+      @kind := LcButton->TOP();
+      if(roll > topspin) {
+        @kind := LcButton->SLICE();
+        if(roll > topspin + (1.0 - topspin) * 0.5) {
+          @kind := LcButton->FLAT();
+        };
+      };
+    };
+
+    deep_here := @meet_z * side;
+    far_back := rival->Depth();
+    # stretched and well behind the baseline: throw it up high and get back
+    if(@late & deep_here > 12.6 & @rng->Next() < 0.45) {
+      @kind := LcButton->LOB();
+      @aim_right := @aim_right * 0.4;
+      @aim_deep := 0.3;
+      return;
+    };
+    # the other player a long way back: drop it short, more often on clay
+    taste := 0.02 + control->As(Float) * 0.012;
+    if(match->Surface()->Kind() = LcSurface->CLAY()) {
+      taste *= 1.8;
+    };
+    if(<>@late & far_back > 12.3 & deep_here < 10.5 & @meet_y < 1.25 & @rng->Next() < taste) {
+      @kind := LcButton->SLICE();
+      @aim_right := LcMath->Sign(0.0 - ox * side + 0.01) * @rng->Range(0.45, 0.75);
+      @aim_deep := -1.0;
+      return;
+    };
+    # short and high: hit through it into the open court, and close behind it
+    if(<>@late & deep_here < 8.8 & @meet_y > 1.15) {
+      @kind := LcButton->FLAT();
+      @aim_right := LcMath->Sign(0.0 - ox * side + 0.01) * @rng->Range(0.6, 0.85);
+      @aim_deep := 0.2;
+      @attack := Appetite(match) > 0.15;
+      return;
+    };
+
+    # a short ball is the invitation: approach down the line, deep, and follow it in
+    if(<>@late & @meet_z * side < 9.6 & @rng->Next() < Appetite(match) + 0.15) {
+      @attack := true;
+      along := 1.0;
+      if(@meet_x * side < 0.0) {
+        along := -1.0;
+      };
+      @aim_right := along * @rng->Range(0.45, 0.75);
+      @aim_deep := 0.7;
+      @kind := LcButton->SLICE();
+      if(@rng->Next() < 0.5) {
+        @kind := LcButton->FLAT();
+      };
+    };
+  }
+
+  # at the net: into the space, at an angle, or dropped short of a player who is far back
+  method : ChooseVolley(match : LcMatch) ~ Nil {
+    rival := match->Player(1 - @who);
+    side := match->Player(@who)->Side();
+    ox := rival->X();
+    open := 1.0;
+    if(ox * side > 0.0) {
+      open := -1.0;
+    };
+    if(ox->Abs() < 0.8 & @rng->Next() < 0.5) {
+      open := 0.0 - open;
+    };
+    hands := match->Player(@who)->Profile()->Net()->As(Float) * 0.1;
+    @aim_right := open * @rng->Range(0.45, 0.50 + hands * 0.45);
+    @aim_deep := @rng->Range(-0.3, 0.6);
+    if(rival->Depth() > 11.5 & @meet_y < 1.6 & @rng->Next() < hands * 0.28) {
+      @aim_deep := -1.0;
+    };
+    @kind := LcButton->FLAT();
+    if(@rng->Next() < 0.4) {
+      @kind := LcButton->SLICE();
+    };
+    @attack := true;
+  }
+
+  # the passing shot: dipping at the feet, drilled past, or lobbed over a volleyer who crowds in
+  method : Pass(match : LcMatch) ~ Nil {
+    rival := match->Player(1 - @who);
+    side := match->Player(@who)->Side();
+    open := 1.0;
+    if(rival->X() * side > 0.0) {
+      open := -1.0;
+    };
+    lob := 0.14;
+    if(rival->Depth() < 3.6) {
+      lob := 0.34;
+    };
+    roll := @rng->Next();
+    @aim_right := open * @rng->Range(0.35, 0.80);
+    if(roll < lob & <>@late) {
+      @kind := LcButton->LOB();
+      @aim_deep := 0.3;
+    }
+    else if(roll < 0.56) {
+      # dipping topspin, short and across
+      @kind := LcButton->TOP();
+      @aim_deep := @rng->Range(-0.9, -0.4);
+    }
+    else if(roll < 0.72) {
+      # a chip at the feet, to force the volley up
+      @kind := LcButton->SLICE();
+      @aim_right := open * @rng->Range(0.15, 0.45);
+      @aim_deep := -0.55;
+    }
+    else {
+      @kind := LcButton->FLAT();
+      @aim_deep := @rng->Range(-0.3, 0.3);
+    };
+  }
+
+  method : Toss(match : LcMatch, input : LcInput, dt : Float) ~ Nil {
+    @waiting += dt;
+    if(@waiting < 0.9) {
+      return;
+    };
+    @waiting := 0.0;
+    @tossing := 0.0;
+    @hold := @rng->Range(0.0, 0.09);
+    @strike_at := 2.74 + @rng->Gauss() * 0.10;
+    if(match->ServeNumber() = 1) {
+      @kind := LcButton->FLAT();
+      if(@rng->Next() < 0.45) {
+        @kind := LcButton->SLICE();
+      };
+      @aim_right := Placement(match, 0.18);
+      @aim_deep := @rng->Range(-0.3, 0.6);
+    }
+    else {
+      @kind := LcButton->TOP();
+      # the second serve goes at the body more often: less room to swing
+      @aim_right := Placement(match, 0.40) * 0.7;
+      @aim_deep := @rng->Range(-0.5, 0.15);
+    };
+    # serve and volley, more often behind the first serve
+    appetite := Appetite(match);
+    if(match->ServeNumber() = 2) {
+      appetite *= 0.7;
+    };
+    @attack := @rng->Next() < appetite;
+    input->Buttons(LcButton->TOSS(), LcButton->TOSS());
+  }
+
+  # where to serve: out wide, at the body, or down the middle of the court. The aim that does
+  # it is mirrored between the two courts.
+  method : Placement(match : LcMatch, body : Float) ~ Float {
+    mirror := 1.0;
+    if(match->Deuce()) {
+      mirror := -1.0;
+    };
+    roll := @rng->Next();
+    across := 3.5;
+    if(roll < body) {
+      across := 2.7;
+    }
+    else if(roll < body + (1.0 - body) * 0.5) {
+      across := 0.6;
+    };
+    return mirror * (across - 2.05) / 1.75 + @rng->Range(-0.08, 0.08);
+  }
+
+  method : Strike(match : LcMatch, input : LcInput, dt : Float) ~ Nil {
+    @tossing += dt;
+    input->Aim(@aim_right, @aim_deep);
+    held := 0;
+    if(@tossing < @hold) {
+      held := LcButton->TOSS();
+    };
+    pressed := 0;
+    if(match->TossSpeed() < 0.0 & match->Ball()->Y() <= @strike_at) {
+      pressed := @kind;
+    };
+    input->Buttons(pressed, held);
+  }
+}

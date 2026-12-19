@@ -1,0 +1,297 @@
+#~
+# Everything drawn flat over the court: the score strip, the calls, the serve speed, the
+# energy and wind-up bars, and the menus. Sizes are for a 720-line window and scale with it.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+
+class LcHud {
+  @window : GLWindow;
+  @small : Overlay;
+  @mid : Overlay;
+  @big : Overlay;
+  @call : String;
+  @note : String;
+  @call_left : Float;
+  @speed : Int;
+  @speed_left : Float;
+  # how long the call has been up, for it to open out
+  @call_age : Float;
+
+  New(window : GLWindow) {
+    @window := window;
+    @call := "";
+    @note := "";
+  }
+
+  method : public : Open() ~ Nil {
+    @small := OpenFont(20);
+    @mid := OpenFont(30);
+    @big := OpenFont(68);
+  }
+
+  method : OpenFont(size : Int) ~ Overlay {
+    overlay := @window->Own(Overlay->WithDefaultFont(@window, size))->As(Overlay);
+    lib := System.Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+    if(<>overlay->HasFont() & lib <> Nil & lib->Size() > 0) {
+      font := Font->New("{$lib}/sdl/fonts/lato.ttf", size);
+      if(font <> Nil & <>font->IsNull()) {
+        overlay->SetFont(font);
+        overlay->OwnFont(font);
+      };
+    };
+    return overlay;
+  }
+
+  # a line in big letters across the middle, with a smaller one under it
+  method : public : Call(call : String, note : String, seconds : Float) ~ Nil {
+    @call := call;
+    @note := note;
+    @call_left := seconds;
+    @call_age := 0.0;
+  }
+
+  method : public : Speed(kmh : Int) ~ Nil {
+    @speed := kmh;
+    @speed_left := 4.0;
+  }
+
+  method : public : Step(dt : Float) ~ Nil {
+    if(@call_left > 0.0) {
+      @call_left -= dt;
+      @call_age += dt;
+    };
+    if(@speed_left > 0.0) {
+      @speed_left -= dt;
+    };
+  }
+
+  method : public : Reset() ~ Nil {
+    @call_left := 0.0;
+    @speed_left := 0.0;
+  }
+
+  method : Shade(x : Int, y : Int, w : Int, h : Int, rgb : Int, alpha : Float) ~ Nil {
+    @small->SetTint(((rgb >> 16) and 0xff)->As(Float) / 255.0, ((rgb >> 8) and 0xff)->As(Float) / 255.0,
+      (rgb and 0xff)->As(Float) / 255.0, alpha);
+    @small->Rect(x, y, w, h);
+    @small->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  # a dark card with its corners clipped and a shadow under it
+  method : Panel(x : Int, y : Int, w : Int, h : Int, alpha : Float) ~ Nil {
+    Shade(x + 4, y + 5, w, h, 0x000000, alpha * 0.35);
+    Shade(x + 2, y, w - 4, 2, 0x0b1222, alpha);
+    Shade(x, y + 2, w, h - 4, 0x0b1222, alpha);
+    Shade(x + 2, y + h - 2, w - 4, 2, 0x0b1222, alpha);
+  }
+
+  method : Fill(x : Int, y : Int, w : Int, h : Int, rgb : Int) ~ Nil {
+    Shade(x, y, w, h, rgb, 1.0);
+  }
+
+  # a tennis ball a dozen pixels across
+  method : Ball(x : Int, y : Int) ~ Nil {
+    Fill(x + 3, y, 6, 12, 0xd8ff3a);
+    Fill(x + 1, y + 1, 10, 10, 0xd8ff3a);
+    Fill(x, y + 3, 12, 6, 0xd8ff3a);
+  }
+
+  method : Write(overlay : Overlay, text : String, x : Int, y : Int, rgb : Int) ~ Nil {
+    overlay->SetTint(0.0, 0.0, 0.0, 0.65);
+    overlay->Text(text, x + 1, y + 2);
+    overlay->SetTintRgb((rgb >> 16) and 0xff, (rgb >> 8) and 0xff, rgb and 0xff);
+    overlay->Text(text, x, y);
+    overlay->SetTint(1.0, 1.0, 1.0, 1.0);
+  }
+
+  method : Centered(overlay : Overlay, text : String, y : Int, rgb : Int) ~ Nil {
+    width := overlay->MeasureWidth(text);
+    Write(overlay, text, @window->GetWidth() / 2 - width / 2, y, rgb);
+  }
+
+  # a line of text on a card of its own, for the prompts
+  method : Prompt(text : String, y : Int) ~ Nil {
+    width := @small->MeasureWidth(text) + 36;
+    Panel(@window->GetWidth() / 2 - width / 2, y - 6, width, 36, 0.72);
+    Centered(@small, text, y, 0xffffff);
+  }
+
+  method : Begin() ~ Nil {
+    @small->Begin();
+  }
+
+  method : Accent(kind : Int) ~ Int {
+    if(kind = LcSurface->CLAY()) {
+      return 0xe0743c;
+    };
+    if(kind = LcSurface->HARD()) {
+      return 0x3c94e0;
+    };
+    if(kind = LcSurface->GRASS()) {
+      return 0x5cc04c;
+    };
+    return 0x8a78ff;
+  }
+
+  # the score strip, calls, speed board and bars
+  method : public : Match(match : LcMatch) ~ Nil {
+    Begin();
+    score := match->Score();
+    surface := match->Surface();
+    accent := Accent(surface->Kind());
+    x := 20;
+    y := 18;
+    played := score->SetsPlayed();
+    wide := 344 + played * 34;
+    Panel(x, y, wide, 106, 0.86);
+    Fill(x + 2, y, wide - 4, 4, accent);
+    venue := surface->Venue();
+    kind := surface->Name();
+    pace := surface->Pace();
+    Write(@small, "{$venue}  -  {$kind}, pace {$pace}", x + 14, y + 8, 0xa8c4f0);
+    each(who : 2) {
+      row := y + 36 + who * 34;
+      Shade(x + 8, row - 2, wide - 16, 31, 0xffffff, 0.05);
+      player := match->Player(who);
+      profile := player->Profile();
+      Fill(x + 8, row - 2, 6, 31, profile->Shirt());
+      Write(@small, profile->Short(), x + 24, row, 0xffffff);
+      if(score->Server() = who) {
+        Ball(x + 176, row + 7);
+      };
+      column := x + 214;
+      each(set : played) {
+        games := score->History(set, who);
+        Write(@small, "{$games}", column + 8, row, 0x8c98ac);
+        column += 34;
+      };
+      Shade(column, row - 2, 34, 31, 0xffffff, 0.12);
+      games := score->Games(who);
+      Write(@small, "{$games}", column + 17 - @small->MeasureWidth("{$games}") / 2, row, 0xffffff);
+      Fill(column + 40, row - 2, 72, 31, 0xd8ff3a);
+      text := score->PointText(who);
+      @small->SetTint(0.06, 0.08, 0.10, 1.0);
+      @small->Text(text, column + 76 - @small->MeasureWidth(text) / 2, row);
+      @small->SetTint(1.0, 1.0, 1.0, 1.0);
+      # how fresh the legs are
+      energy := player->Energy();
+      color := 0x44d07a;
+      if(energy < 0.4) {
+        color := 0xf06040;
+      }
+      else if(energy < 0.7) {
+        color := 0xf0c040;
+      };
+      Fill(x + 24, row + 25, 140, 3, 0x2a3244);
+      Fill(x + 24, row + 25, (140.0 * energy)->As(Int), 3, color);
+    };
+
+    middle := @window->GetWidth() / 2;
+    low := @window->GetHeight();
+    if(@speed_left > 0.0) {
+      speed := @speed;
+      Panel(20, low - 90, 210, 72, 0.86);
+      Fill(20, low - 88, 5, 68, accent);
+      Write(@small, "SERVE SPEED", 36, low - 84, 0xa8c4f0);
+      Write(@mid, "{$speed} km/h", 36, low - 58, 0xffffff);
+    };
+
+    near := match->Player(0);
+    if(near->Armed() <> 0) {
+      Panel(middle - 138, low - 48, 276, 26, 0.80);
+      charge := near->Charge();
+      color := 0x66c8ff;
+      if(near->Waited() < near->Racket()->Windup()) {
+        color := 0xf06040;
+      }
+      else if(charge >= 0.99) {
+        color := 0xd8ff3a;
+      };
+      each(i : 16) {
+        cell := middle - 128 + i * 16;
+        Shade(cell, low - 41, 14, 12, 0xffffff, 0.10);
+        if(charge * 16.0 > i->As(Float)) {
+          Fill(cell, low - 41, 14, 12, color);
+        };
+      };
+    };
+
+    phase := match->Phase();
+    if(phase = LcPhase->TOSS() & score->Server() = 0) {
+      # the toss gauge: the band is the sweet spot, the pointer is the ball
+      right := @window->GetWidth() - 70;
+      top := low / 2 - 150;
+      Panel(right - 16, top - 16, 60, 332, 0.80);
+      Shade(right, top, 28, 300, 0xffffff, 0.08);
+      Fill(right, top + 300 - 210, 28, 42, 0x2f9e6e);
+      Fill(right, top + 300 - 190, 28, 2, 0xffffff);
+      height := LcMath->Clamp((match->Ball()->Y() - 1.0) * 100.0, 0.0, 300.0)->As(Int);
+      Fill(right - 8, top + 300 - height - 1, 44, 2, 0xd8ff3a);
+      Ball(right + 8, top + 300 - height - 6);
+      Prompt("strike with J, K or L  (pad A, B, X)", low - 86);
+    };
+    if(phase = LcPhase->READY() & score->Server() = 0) {
+      hint := "Space or A: toss (hold it for a higher one)";
+      if(match->ServeNumber() = 2) {
+        hint := "Second serve.  J is the safe kick.";
+      };
+      Prompt(hint, low - 86);
+    };
+
+    if(@call_left > 0.0) {
+      top := low * 22 / 100;
+      width := LcMath->Max(@big->MeasureWidth(@call)->As(Float), @mid->MeasureWidth(@note)->As(Float))->As(Int) + 90;
+      # opens out from the middle
+      open := LcMath->Min(1.0, @call_age / 0.14);
+      shown := (width->As(Float) * open)->As(Int);
+      if(shown > 8) {
+        Panel(middle - shown / 2, top - 10, shown, 134, 0.80);
+        Fill(middle - shown / 2 + 2, top - 10, shown - 4, 4, accent);
+        Fill(middle - shown / 2 + 2, top + 120, shown - 4, 4, accent);
+      };
+      if(open >= 1.0) {
+        Centered(@big, @call, top, 0xfff3b0);
+        Centered(@mid, @note, top + 84, 0xffffff);
+      };
+    };
+    @small->End();
+  }
+
+  # a titled box of rows, one of them picked out: the menus and the pause screen
+  method : public : Menu(title : String, rows : String[], count : Int, picked : Int, foot : String) ~ Nil {
+    Begin();
+    middle := @window->GetWidth() / 2;
+    tall := 210 + count * 38;
+    top := @window->GetHeight() / 2 - tall / 2 - 16;
+    Panel(middle - 330, top, 660, tall, 0.88);
+    Fill(middle - 328, top, 656, 5, 0xd8ff3a);
+    Centered(@big, title, top + 14, 0xd8ff3a);
+    Fill(middle - 60, top + 100, 120, 3, 0x3c94e0);
+    each(i : count) {
+      row := top + 118 + i * 38;
+      color := 0xb4bece;
+      if(i = picked) {
+        Shade(middle - 310, row - 2, 620, 36, 0x2c5aa0, 0.75);
+        Fill(middle - 310, row - 2, 6, 36, 0xd8ff3a);
+        Fill(middle + 304, row - 2, 6, 36, 0xd8ff3a);
+        color := 0xffffff;
+      };
+      Centered(@mid, rows[i], row, color);
+    };
+    Centered(@small, foot, top + tall - 38, 0x9fc4ff);
+    @small->End();
+  }
+
+  # a few lines of help along the bottom of the menu
+  method : public : Lines(lines : String[]) ~ Nil {
+    Begin();
+    low := @window->GetHeight() - 14 - lines->Size() * 26;
+    Panel(@window->GetWidth() / 2 - 420, low - 8, 840, lines->Size() * 26 + 16, 0.80);
+    each(i : lines->Size()) {
+      Centered(@small, lines[i], low + i * 26, 0xdfe6f0);
+    };
+    @small->End();
+  }
+}

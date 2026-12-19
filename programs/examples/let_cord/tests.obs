@@ -1,0 +1,688 @@
+#~
+# Headless tests of the rules, the ball, the shot solver and whole matches, computer against
+# computer. They compile without SDL or OpenGL.
+#
+# compile: obc -src tests.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs -dest tests.obe
+# run:     obr tests.obe            (add "stats" for longer matches and a table per surface)
+~#
+
+class LcTally {
+  @points : Int;
+  @strokes : Int;
+  @longest : Int;
+  # when something last happened, and the longest nothing happened for
+  @since : Float;
+  @slowest : Float;
+  @serves : Int;
+  @faults : Int;
+  @lets : Int;
+  @aces : Int;
+  @winners : Int;
+  @outs : Int;
+  @nets : Int;
+  @doubles : Int;
+  @games : Int;
+  @matches : Int;
+  @fastest : Float;
+  @met : Int;
+  @pace : Float;
+  @height : Float;
+  @energy : Float;
+  # the net: when the point began, time in play, approaches and how many paid, strokes on the full
+  @from : Float;
+  @seconds : Float;
+  @came : Int;
+  @paid : Int;
+  @volleys : Int;
+  @smashes : Int;
+  @drops : Int;
+  # drop shots, and winners past a player who had come in
+  @dinks : Int;
+  @passes : Int;
+
+  New() {
+    @energy := 1.0;
+  }
+
+  method : public : Points() ~ Int { return @points; }
+  method : public : Aces() ~ Int { return @aces; }
+  method : public : Doubles() ~ Int { return @doubles; }
+  method : public : Games() ~ Int { return @games; }
+  method : public : Matches() ~ Int { return @matches; }
+  method : public : Fastest() ~ Float { return @fastest; }
+  method : public : Lowest() ~ Float { return @energy; }
+  method : public : Rally() ~ Float { return @strokes->As(Float) / LcMath->Max(1.0, @points->As(Float)); }
+
+  # share of first serves that went in
+  method : public : FirstIn() ~ Int {
+    if(@points = 0) {
+      return 0;
+    };
+    missed := @faults;
+    return (100 * (@points - missed)) / @points;
+  }
+
+  method : public : Seconds() ~ Float { return @seconds / LcMath->Max(1.0, @points->As(Float)); }
+  method : public : Approaches() ~ Int { return @came; }
+  method : public : Volleys() ~ Int { return @volleys + @smashes + @drops; }
+  method : public : Dinks() ~ Int { return @dinks; }
+  method : public : Passes() ~ Int { return @passes; }
+  method : public : Errors() ~ Int { return @outs + @nets; }
+  method : public : Winners() ~ Int { return @winners; }
+
+  method : public : Read(match : LcMatch) ~ Nil {
+    events := match->Events();
+    each(i : events->Count()) {
+      kind := events->Kind(i);
+      if(kind = LcEvent->HIT() | kind = LcEvent->SERVE() | kind = LcEvent->POINT()) {
+        @slowest := LcMath->Max(@slowest, match->Time() - @since);
+        @since := match->Time();
+      };
+      if(kind = LcEvent->HIT()) {
+        @met += 1;
+        @pace += match->Ball()->Speed();
+        @height += match->Ball()->Y();
+        style := match->Style();
+        if(style = LcStyle->VOLLEY()) {
+          @volleys += 1;
+        }
+        else if(style = LcStyle->SMASH()) {
+          @smashes += 1;
+        }
+        else if(style = LcStyle->DROP_VOLLEY()) {
+          @drops += 1;
+        }
+        else if(style = LcStyle->DROP_SHOT()) {
+          @dinks += 1;
+        };
+      }
+      else if(kind = LcEvent->SERVE()) {
+        @serves += 1;
+        @from := match->Time();
+        @fastest := LcMath->Max(@fastest, events->Value(i));
+      }
+      else if(kind = LcEvent->FAULT()) {
+        @faults += 1;
+      }
+      else if(kind = LcEvent->LET()) {
+        @lets += 1;
+      }
+      else if(kind = LcEvent->GAME()) {
+        @games += 1;
+      }
+      else if(kind = LcEvent->MATCH()) {
+        @matches += 1;
+      }
+      else if(kind = LcEvent->POINT()) {
+        @points += 1;
+        @seconds += match->Time() - @from;
+        each(who : 2) {
+          if(match->CameIn(who)) {
+            @came += 1;
+            if(events->Who(i) = who) {
+              @paid += 1;
+            };
+          };
+        };
+        if(events->Value(i)->As(Int) = LcReason->WINNER() & match->CameIn(1 - events->Who(i))) {
+          @passes += 1;
+        };
+        @strokes += match->Rally();
+        if(match->Rally() > @longest) {
+          @longest := match->Rally();
+        };
+        reason := events->Value(i)->As(Int);
+        if(reason = LcReason->ACE()) {
+          @aces += 1;
+        }
+        else if(reason = LcReason->WINNER()) {
+          @winners += 1;
+        }
+        else if(reason = LcReason->OUT()) {
+          @outs += 1;
+        }
+        else if(reason = LcReason->NET()) {
+          @nets += 1;
+        }
+        else {
+          @doubles += 1;
+        };
+      };
+    };
+    @energy := LcMath->Min(@energy, match->Player(0)->Energy());
+    events->Clear();
+  }
+
+  method : public : Slowest() ~ Float {
+    return @slowest;
+  }
+
+  method : public : Restart() ~ Nil {
+    @since := 0.0;
+  }
+
+  method : public : Line(title : String) ~ Nil {
+    rally := (Rally() * 10.0)->As(Int);
+    whole := rally / 10;
+    tenth := rally % 10;
+    first := FirstIn();
+    errors := Errors();
+    speed := LcMath->Kmh(@fastest);
+    tired := (@energy * 100.0)->As(Int);
+    struck := (@pace / LcMath->Max(1.0, @met->As(Float)) * 3.6)->As(Int);
+    high := (@height / LcMath->Max(1.0, @met->As(Float)) * 100.0)->As(Int);
+    lasted := (Seconds() * 10.0)->As(Int);
+    secs := lasted / 10;
+    part := lasted % 10;
+    often := (100 * @came) / LcMath->Max(1.0, @points->As(Float))->As(Int);
+    pays := (100 * @paid) / LcMath->Max(1.0, @came->As(Float))->As(Int);
+    "  {$title}: {$secs}.{$part} s a point; came in {$often} times in 100 points and won {$pays}%; volleys {$@volleys}, smashes {$@smashes}, drop volleys {$@drops}; drop shots {$@dinks}, passed at the net {$@passes}"->PrintLine();
+    "  {$title}: {$@points} points, {$@games} games, rally {$whole}.{$tenth} (longest {$@longest}), first serve {$first}%, aces {$@aces}, double faults {$@doubles}, winners {$@winners}, errors {$errors} (out {$@outs}, net {$@nets}), lets {$@lets}, top serve {$speed} km/h, lowest energy {$tired}%, stroke {$struck} km/h from {$high} cm"->PrintLine();
+  }
+}
+
+class LcTests {
+  @failures : static : Int;
+
+  function : Check(ok : Bool, what : String) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "  FAIL: {$what}"->PrintLine();
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Scoring();
+    Calls();
+    Physics();
+    Solving();
+    Serving();
+    Measured();
+    Shots();
+    Matches(args->Size() > 0);
+    if(@failures = 0) {
+      "all tests passed"->PrintLine();
+    }
+    else {
+      count := @failures;
+      "{$count} test(s) failed"->PrintLine();
+      System.Runtime->Exit(1);
+    };
+  }
+
+  function : Win(score : LcScore, who : Int, points : Int) ~ Int {
+    result := 0;
+    each(i : points) {
+      result := score->Point(who);
+    };
+    return result;
+  }
+
+  function : Scoring() ~ Nil {
+    "scoring"->PrintLine();
+    score := LcScore->New(2, 6, 0);
+    Check(score->DeuceCourt(), "first point is served from the deuce court");
+    score->Point(0);
+    Check(score->PointText(0)->Equals("15") & <>score->DeuceCourt(), "15-0, ad court");
+    Win(score, 1, 3);
+    score->Point(0);
+    score->Point(0);
+    Check(score->PointText(0)->Equals("40") & score->PointText(1)->Equals("40") & score->IsDeuce(), "deuce");
+    score->Point(1);
+    Check(score->PointText(1)->Equals("AD") & <>score->DeuceCourt(), "advantage is served from the ad court");
+    score->Point(0);
+    Check(score->IsDeuce() & score->DeuceCourt(), "back to deuce, deuce court");
+    score->Point(0);
+    result := score->Point(0);
+    Check((result and 1) <> 0 & score->Games(0) = 1 & score->Server() = 1, "game, and serve changes");
+    Check((result and 8) <> 0, "ends change after an odd game");
+
+    # five games each, then 7-5
+    score := LcScore->New(1, 6, 0);
+    each(i : 5) {
+      Win(score, 0, 4);
+      Win(score, 1, 4);
+    };
+    result := Win(score, 0, 4);
+    Check((result and 2) = 0, "6-5 is not a set");
+    result := Win(score, 0, 4);
+    Check((result and 2) <> 0 & (result and 4) <> 0 & score->History(0, 0) = 7 & score->History(0, 1) = 5, "7-5 wins the set and match");
+    Check(score->Point(1) = 0, "no points after the match");
+
+    # tiebreak serving: one point, then turns of two, and ends every six
+    score := LcScore->New(2, 6, 0);
+    each(i : 6) {
+      Win(score, 0, 4);
+      Win(score, 1, 4);
+    };
+    Check(score->IsTiebreak() & score->Server() = 0, "tiebreak at 6-6, first server again");
+    order := [1, 1, 0, 0, 1, 1];
+    changes := 0;
+    each(i : 6) {
+      result := score->Point(i % 2);
+      if((result and 8) <> 0) {
+        changes += 1;
+      };
+      Check(score->Server() = order[i], "tiebreak server order");
+    };
+    Check(changes = 1, "ends change once in six tiebreak points");
+    Win(score, 0, 3);
+    result := score->Point(0);
+    Check((result and 2) <> 0 & score->History(0, 0) = 7 & score->History(0, 1) = 6, "tiebreak gives 7-6");
+    Check(score->Server() = 1, "the tiebreak's receiver serves next");
+
+    score := LcScore->New(1, 4, 0);
+    each(i : 4) {
+      Win(score, 0, 4);
+      Win(score, 1, 4);
+    };
+    Check(score->IsTiebreak(), "short sets break at 4-4");
+  }
+
+  function : Calls() ~ Nil {
+    "line calls"->PrintLine();
+    Check(LcCourt->InSingles(4.13, -5.0, -1.0), "a ball on the sideline is in");
+    Check(<>LcCourt->InSingles(4.16, -5.0, -1.0), "a ball beyond the sideline is out");
+    Check(LcCourt->InSingles(0.0, -11.90, -1.0), "a ball on the baseline is in");
+    Check(<>LcCourt->InSingles(0.0, -11.95, -1.0), "a long ball is out");
+    Check(<>LcCourt->InSingles(0.0, 3.0, -1.0), "the wrong side of the net is not in");
+    # near server, deuce: the far player's right, which is x < 0
+    Check(LcCourt->InServiceBox(-2.0, -5.0, -1.0, true), "deuce serve in the box");
+    Check(<>LcCourt->InServiceBox(2.0, -5.0, -1.0, true), "deuce serve in the wrong box");
+    Check(LcCourt->InServiceBox(2.0, -5.0, -1.0, false), "ad serve in the box");
+    Check(<>LcCourt->InServiceBox(-2.0, -6.5, -1.0, true), "a long serve");
+    Check(LcCourt->NetHeight(0.0) < LcCourt->NetHeight(5.0), "the net sags in the middle");
+  }
+
+  # fly a ball until it first lands; returns where (z)
+  function : Land(ball : LcBall) ~ Float {
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    for(i := 0; i < 1200; i += 1;) {
+      if((ball->Step(0.004166667, hard, Nil) and 1) <> 0) {
+        return ball->BounceZ();
+      };
+    };
+    return 0.0;
+  }
+
+  function : Struck(speed : Float, rise : Float, top : Float) ~ LcBall {
+    ball := LcBall->New();
+    ball->Place(0.0, 1.0, 12.0);
+    ball->Push(0.0, rise, 0.0 - speed);
+    # flying toward -z, topspin turns about -x
+    ball->Twist(0.0 - top, 0.0, 0.0);
+    return ball;
+  }
+
+  function : Physics() ~ Nil {
+    "ball"->PrintLine();
+    flat := Land(Struck(28.0, 5.0, 0.0));
+    topped := Land(Struck(28.0, 5.0, 320.0));
+    sliced := Land(Struck(28.0, 5.0, -220.0));
+    Check(topped > flat, "topspin dips: lands shorter than flat");
+    Check(flat > sliced, "slice floats: carries further than flat");
+
+    # the bounce on each court, from the same flat drive
+    speeds := Float->New[4];
+    heights := Float->New[4];
+    each(kind : 4) {
+      surface := LcSurface->Make(kind, 0);
+      ball := Struck(28.0, 4.0, 0.0);
+      for(i := 0; i < 1200; i += 1;) {
+        if((ball->Step(0.004166667, surface, Nil) and 1) <> 0) {
+          i := 1200;
+        };
+      };
+      speeds[kind] := 0.0 - ball->Vz();
+      heights[kind] := ball->Vy();
+    };
+    Check(heights[LcSurface->CLAY()] > heights[LcSurface->HARD()] &
+      heights[LcSurface->HARD()] > heights[LcSurface->GRASS()], "clay sits up higher than hard, hard than grass");
+    Check(speeds[LcSurface->GRASS()] > speeds[LcSurface->HARD()] &
+      speeds[LcSurface->HARD()] > speeds[LcSurface->CLAY()], "grass keeps more pace than hard, hard than clay");
+    early := LcSurface->Make(LcSurface->GRASS(), 0);
+    late := LcSurface->Make(LcSurface->GRASS(), 1);
+    Check(early->Pace() > late->Pace(), "2000s grass is slower");
+
+    # spin and the bounce: topspin comes off the ground faster than slice
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    kick := Struck(20.0, -2.0, 300.0);
+    skid := Struck(20.0, -2.0, -250.0);
+    Land(kick);
+    Land(skid);
+    Check(kick->Vz() < skid->Vz(), "topspin kicks on, slice checks");
+
+    low := Struck(30.0, -0.5, 0.0);
+    low->Place(0.0, 0.5, 0.5);
+    hit := 0;
+    for(i := 0; i < 40; i += 1;) {
+      hit := hit or low->Step(0.004166667, hard, Nil);
+    };
+    Check((hit and 4) <> 0 & low->Z() > 0.0, "a low ball stops in the net");
+
+    tape := Struck(10.0, 0.0, 0.0);
+    tape->Place(0.0, 0.93, 0.02);
+    Check((tape->Step(0.004166667, hard, Nil) and 2) <> 0, "a ball into the tape is a cord");
+
+    clear := Struck(30.0, 1.0, 0.0);
+    clear->Place(0.0, 1.5, 0.5);
+    seen := 0;
+    for(i := 0; i < 20; i += 1;) {
+      seen := seen or clear->Step(0.004166667, hard, Nil);
+    };
+    Check((seen and 6) = 0 & clear->Z() < 0.0, "a high ball clears");
+
+    around := Struck(30.0, 1.0, 0.0);
+    around->Place(5.6, 0.4, 0.2);
+    Check((around->Step(0.008333333, hard, Nil) and 6) = 0 & around->Z() < 0.0, "outside the posts is legal");
+  }
+
+  function : Solving() ~ Nil {
+    "shot solver"->PrintLine();
+    solver := LcSolver->New();
+    ball := LcBall->New();
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    # contact x, height, z, target x, z, speed, topspin, margin
+    cases := [
+      0.0, 1.0, 12.0,   2.5, -9.0,   30.0, 40.0, 0.2,
+      2.0, 0.7, 11.0,  -3.0, -9.0,   27.0, 280.0, 0.7,
+      -3.0, 1.3, 12.5,  0.0, -8.4,   21.0, -200.0, 0.3,
+      0.0, 0.5, 13.5,   3.0, -10.0,  26.0, 250.0, 0.6,
+      1.0, 1.8, 5.0,   -2.0, -7.0,   28.0, 60.0, 0.15];
+    count := cases->Size() / 8;
+    each(i : count) {
+      at := i * 8;
+      x := cases[at];
+      y := cases[at + 1];
+      z := cases[at + 2];
+      tx := cases[at + 3];
+      tz := cases[at + 4];
+      solver->Solve(x, y, z, tx, tz, cases[at + 5], cases[at + 6], 0.0, cases[at + 7]);
+      dx := tx - x;
+      dz := tz - z;
+      far := LcMath->Length(dx, dz);
+      solver->Launch(ball, x, y, z, dx / far, dz / far, solver->Speed(), solver->Elevation(), solver->Azimuth(), cases[at + 6], 0.0);
+      net := false;
+      lx := 0.0;
+      lz := 0.0;
+      for(k := 0; k < 1200; k += 1;) {
+        flags := ball->Step(0.004166667, hard, Nil);
+        if((flags and 6) <> 0) {
+          net := true;
+        };
+        if((flags and 1) <> 0) {
+          lx := ball->BounceX();
+          lz := ball->BounceZ();
+          k := 1200;
+        };
+      };
+      miss := LcMath->Length(lx - tx, lz - tz);
+      Check(<>net & miss < 0.45, "drive {$i} reaches its target (missed by {$miss} m, net {$net})");
+    };
+
+    solver->Lob(0.0, 0.8, 12.0, 1.0, -10.0, 100.0);
+    dz := -22.0;
+    far := LcMath->Length(1.0, dz);
+    solver->Launch(ball, 0.0, 0.8, 12.0, 1.0 / far, dz / far, solver->Speed(), solver->Elevation(), solver->Azimuth(), 100.0, 0.0);
+    apex := 0.0;
+    for(k := 0; k < 1200; k += 1;) {
+      flags := ball->Step(0.004166667, hard, Nil);
+      apex := LcMath->Max(apex, ball->Y());
+      if((flags and 1) <> 0) {
+        k := 1200;
+      };
+    };
+    miss := LcMath->Length(ball->BounceX() - 1.0, ball->BounceZ() + 10.0);
+    Check(miss < 0.6 & apex > 4.0 & apex < 12.0, "a lob goes high and lands deep (missed by {$miss}, apex {$apex})");
+  }
+
+  # toss from a given player and strike at a given height; counts serves landing in the box
+  function : ServesIn(kind : Int, strike : Float, trials : Int) ~ Int {
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    server := LcPlayer->New(LcProfile->Make(0), LcRacket->Make(0), 1.0);
+    stroke := LcStroke->New();
+    rng := LcRandom->New(77);
+    ball := LcBall->New();
+    input := LcInput->New();
+    good := 0;
+    each(i : trials) {
+      server->Stand(0.9, 12.2);
+      ball->Place(1.1, strike, 11.85);
+      stroke->Serve(server, ball, input, kind, true, 2.85, -0.5, rng);
+      for(k := 0; k < 1200; k += 1;) {
+        flags := ball->Step(0.004166667, hard, Nil);
+        if((flags and 1) <> 0) {
+          if(LcCourt->InServiceBox(ball->BounceX(), ball->BounceZ(), -1.0, true)) {
+            good += 1;
+          };
+          k := 1200;
+        };
+      };
+    };
+    return good;
+  }
+
+  function : Serving() ~ Nil {
+    "serving"->PrintLine();
+    flat := ServesIn(LcButton->FLAT(), 2.75, 200) / 2;
+    kick := ServesIn(LcButton->TOP(), 2.75, 200) / 2;
+    low := ServesIn(LcButton->FLAT(), 2.0, 200) / 2;
+    "  in the box: flat {$flat}%, kick {$kick}%, flat struck too low {$low}%"->PrintLine();
+    Check(flat >= 45 & flat <= 85, "a well-timed flat serve usually goes in, not always");
+    Check(kick >= 85, "a kick serve is the safe one");
+    Check(flat > low, "a badly timed toss costs accuracy");
+  }
+
+  # the air and the courts against published figures
+  function : Measured() ~ Nil {
+    "against measurements"->PrintLine();
+    each(kind : 4) {
+      surface := LcSurface->Make(kind, 0);
+      # the court pace rating's own shot: about 30 m/s at 16 degrees
+      ball := LcBall->New();
+      ball->Place(0.0, 0.05, 8.0);
+      ball->Push(0.0, -8.3, -28.8);
+      for(i := 0; i < 100; i += 1;) {
+        if((ball->Step(0.001, surface, Nil) and 1) <> 0) {
+          i := 100;
+        };
+      };
+      e := ball->Vy() / 8.33;
+      mu := (28.8 - ball->Vz()->Abs()) / (8.33 * (1.0 + e));
+      rating := 100.0 * (1.0 - mu) + 150.0 * (0.81 - e);
+      name := surface->Name();
+      "  {$name}: court pace rating {$rating}"->PrintLine();
+      if(kind = LcSurface->CLAY()) {
+        Check(29.0 >= rating, "clay rates as slow");
+      }
+      else if(kind = LcSurface->HARD()) {
+        Check(rating >= 30.0 & 44.0 >= rating, "hard rates as medium");
+      }
+      else {
+        Check(rating >= 45.0, "1990s grass and carpet rate as fast");
+      };
+    };
+
+    # a 120 mph serve, against high-speed film of one: 140 km/h before the bounce, 100 after,
+    # 87 where the receiver meets it
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    solver := LcSolver->New();
+    ball := LcBall->New();
+    solver->Solve(0.3, 2.75, 11.9, -1.0, -5.6, 53.6, 100.0, 80.0, 0.08);
+    far := LcMath->Length(1.3, 17.5);
+    solver->Launch(ball, 0.3, 2.75, 11.9, -1.3 / far, -17.5 / far, solver->Speed(), solver->Elevation(), solver->Azimuth(), 100.0, 80.0);
+    before := 0.0;
+    after := 0.0;
+    for(i := 0; i < 3000; i += 1;) {
+      speed := ball->Speed() * 3.6;
+      if((ball->Step(0.001, hard, Nil) and 1) <> 0 & before < 1.0) {
+        before := speed;
+        after := ball->Speed() * 3.6;
+      };
+      if(ball->Z() <= -12.5) {
+        i := 3000;
+      };
+    };
+    meet := ball->Speed() * 3.6;
+    "  120 mph serve: {$before} km/h before the bounce, {$after} after, {$meet} at the receiver"->PrintLine();
+    Check(before > 128.0 & 152.0 > before, "speed lost in flight matches film");
+    Check(after > 88.0 & 115.0 > after, "speed lost on the bounce matches film");
+    Check(meet > 74.0 & 100.0 > meet, "speed at the receiver matches film");
+  }
+
+  # one groundstroke struck from a given spot by a set player; returns the ball in flight
+  function : Stroke(kind : Int, x : Float, y : Float, z : Float, aim : Float, deep : Float,
+      offset : Float, incoming : Float, rng : LcRandom, ball : LcBall) ~ LcStroke {
+    player := LcPlayer->New(LcProfile->Make(0), LcRacket->Make(0), 1.0);
+    player->Stand(x - offset, z);
+    player->Arm(kind);
+    input := LcInput->New();
+    for(i := 0; i < 120; i += 1;) {
+      player->Step(0.004166667, input, LcSurface->Make(LcSurface->HARD(), 0));
+    };
+    player->Stand(x - offset, z);
+    player->Arm(kind);
+    player->Step(0.4, input, LcSurface->Make(LcSurface->HARD(), 0));
+    input->Aim(aim, deep);
+    ball->Place(x, y, z);
+    ball->Push(0.0, -1.0, incoming);
+    ball->Twist(0.0, 0.0, 0.0);
+    stroke := LcStroke->New();
+    stroke->Hit(player, ball, input, 1, false, rng);
+    return stroke;
+  }
+
+  function : Shots() ~ Nil {
+    "shots"->PrintLine();
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    ball := LcBall->New();
+    rng := LcRandom->New(5);
+
+    # a drop shot lands short and its second bounce stays short
+    good := 0;
+    second := 0.0;
+    twice := 0;
+    style := 0;
+    each(n : 100) {
+      stroke := Stroke(LcButton->SLICE(), 0.8, 0.9, 11.0, 0.4, -1.0, 0.75, 12.0, rng, ball);
+      style := stroke->Style();
+      bounces := 0;
+      first := 0.0;
+      for(k := 0; k < 1600; k += 1;) {
+        flags := ball->Step(0.004166667, hard, Nil);
+        if((flags and 4) <> 0) {
+          k := 1600;
+        };
+        if((flags and 1) <> 0) {
+          bounces += 1;
+          if(bounces = 1) {
+            first := ball->BounceZ();
+            if(first < 0.0 & first > -4.5) {
+              good += 1;
+            };
+          }
+          else {
+            second += ball->BounceZ();
+            twice += 1;
+            k := 1600;
+          };
+        };
+      };
+    };
+    "  drop shot: {$good} of 100 land short and in"->PrintLine();
+    Check(style = LcStyle->DROP_SHOT(), "slice with the stick right back is a drop shot");
+    Check(good >= 60, "a drop shot from just behind the baseline usually comes off");
+    Check(twice > 0 & second / twice->As(Float) > -6.4, "and bounces twice inside the service box");
+
+    # a ball into the body cannot be hit as hard
+    free := 0.0;
+    jammed := 0.0;
+    each(n : 60) {
+      Stroke(LcButton->FLAT(), 0.8, 1.0, 11.5, 0.0, 0.0, 0.75, 20.0, rng, ball);
+      free += ball->Speed();
+      Stroke(LcButton->FLAT(), 0.8, 1.0, 11.5, 0.0, 0.0, 0.05, 20.0, rng, ball);
+      jammed += ball->Speed();
+    };
+    Check(free * 0.92 > jammed, "a ball at the body is struck more weakly");
+  }
+
+  function : Play(surface : Int, era : Int, far : Int, sets : Int, games : Int, seed : Int, tally : LcTally) ~ String {
+    match := LcMatch->New(LcSurface->Make(surface, era), LcProfile->Make(0), LcRacket->Make(0),
+      LcProfile->Make(far), LcRacket->Make(far), sets, games, seed);
+    near_mind := LcComputer->New(0, seed + 1);
+    far_mind := LcComputer->New(1, seed + 2);
+    near_input := LcInput->New();
+    far_input := LcInput->New();
+    step := 1.0 / 240.0;
+    for(tick := 0; tick < 2500000 & match->Phase() <> LcPhase->DONE(); tick += 1;) {
+      near_mind->Think(match, near_input, step);
+      far_mind->Think(match, far_input, step);
+      match->Tick(near_input, far_input, step);
+      tally->Read(match);
+    };
+    score := match->Score();
+    first := score->Games(0);
+    second := score->Games(1);
+    if(score->SetsPlayed() > 0) {
+      first := score->History(0, 0);
+      second := score->History(0, 1);
+    };
+    winner := score->Winner();
+    time := match->Time();
+    return "{$first}-{$second} winner {$winner} after {$time} s";
+  }
+
+  function : Matches(long : Bool) ~ Nil {
+    "matches"->PrintLine();
+    games := 4;
+    sets := 1;
+    if(long) {
+      games := 6;
+      sets := 2;
+    };
+    rallies := Float->New[4];
+    each(kind : 4) {
+      tally := LcTally->New();
+      Play(kind, 0, 1, sets, games, 1000 + kind, tally);
+      tally->Restart();
+      Play(kind, 0, 1, sets, games, 2000 + kind, tally);
+      slowest := tally->Slowest();
+      Check(15.0 > slowest, "play never stops for 15 seconds ({$slowest} s)");
+      surface := LcSurface->Make(kind, 0);
+      tally->Line(surface->Name());
+      rallies[kind] := tally->Rally();
+      Check(tally->Matches() = 2, "both matches finish");
+      Check(tally->Rally() > 2.0 & tally->Rally() < 14.0, "rallies are a believable length");
+      Check(tally->FirstIn() > 40 & tally->FirstIn() < 85, "first serve percentage is believable");
+      Check(tally->Doubles() * 8 < tally->Points(), "double faults are rare");
+
+      # against a serve-and-volleyer the net is busy and the points are short
+      attack := LcTally->New();
+      Play(kind, 0, 3, sets, games, 3000 + kind, attack);
+      attack->Restart();
+      Play(kind, 0, 3, sets, games, 4000 + kind, attack);
+      if(long) {
+        attack->Line("  against serve and volley");
+      };
+      # on slow clay even a serve-and-volleyer comes in less. The floors sit under what six
+      # seeds gave on a hard court (35 to 44 points in 100), since a short run is noisier.
+      often := 4;
+      volleyed := 3;
+      if(kind = LcSurface->CLAY()) {
+        often := 5;
+        volleyed := 6;
+      };
+      Check(attack->Approaches() * often > attack->Points(), "a serve-and-volleyer keeps coming in");
+      Check(attack->Volleys() * volleyed > attack->Points(), "and volleys often");
+    };
+    Check(rallies[LcSurface->CLAY()] > rallies[LcSurface->GRASS()], "clay rallies are longer than grass");
+
+    # the same seed plays the same match
+    one := LcTally->New();
+    two := LcTally->New();
+    first := Play(1, 1, 2, 1, 4, 42, one);
+    second := Play(1, 1, 2, 1, 4, 42, two);
+    Check(first->Equals(second) & one->Points() = two->Points(), "a seed replays the same match");
+    "  seed 42: {$first}"->PrintLine();
+  }
+}

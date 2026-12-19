@@ -1,0 +1,244 @@
+#~
+# The ball: gravity, drag, Magnus lift from a spin vector, the bounce and the net.
+#
+# Flight: drag coefficient 0.507 whatever the speed or spin, and lift that grows with spin, from
+# about 0.1 at a spin ratio of 0.14 to about 0.3 at 0.53 (Cross and Lindsey 2013, new balls in
+# free flight). The curve used for lift is the one attributed to Stepanek (1988), written from
+# memory; it runs through that measured range.
+#
+# Bounce: vertical speed comes back times the court's restitution. Along the ground, friction
+# slides the ball for the whole impact, or the ball grips, and a gripping ball springs back a
+# little more than rolling (a tangential restitution of 0.1 to 0.3 is reported).
+~#
+
+class LcBall {
+  @x : Float;
+  @y : Float;
+  @z : Float;
+  @vx : Float;
+  @vy : Float;
+  @vz : Float;
+  # spin in radians a second
+  @wx : Float;
+  @wy : Float;
+  @wz : Float;
+  # where the last bounce was, and how fast the ball came down
+  @bounce_x : Float;
+  @bounce_z : Float;
+  @bounce_speed : Float;
+  # where it was before the last step, for the net test
+  @px : Float;
+  @py : Float;
+  @pz : Float;
+
+  New() {
+    @y := 1.0;
+  }
+
+  # what a step reports, as bits
+  function : BOUNCE() ~ Int { return 1; }
+  function : CORD() ~ Int { return 2; }
+  function : NET() ~ Int { return 4; }
+
+  method : public : X() ~ Float { return @x; }
+  method : public : Y() ~ Float { return @y; }
+  method : public : Z() ~ Float { return @z; }
+  method : public : Vx() ~ Float { return @vx; }
+  method : public : Vy() ~ Float { return @vy; }
+  method : public : Vz() ~ Float { return @vz; }
+  method : public : Wx() ~ Float { return @wx; }
+  method : public : Wy() ~ Float { return @wy; }
+  method : public : Wz() ~ Float { return @wz; }
+  method : public : BounceX() ~ Float { return @bounce_x; }
+  method : public : BounceZ() ~ Float { return @bounce_z; }
+  method : public : BounceSpeed() ~ Float { return @bounce_speed; }
+
+  method : public : Speed() ~ Float {
+    return (@vx * @vx + @vy * @vy + @vz * @vz)->Sqrt();
+  }
+
+  method : public : Place(x : Float, y : Float, z : Float) ~ Nil {
+    @x := x;
+    @y := y;
+    @z := z;
+    @px := x;
+    @py := y;
+    @pz := z;
+  }
+
+  method : public : Push(vx : Float, vy : Float, vz : Float) ~ Nil {
+    @vx := vx;
+    @vy := vy;
+    @vz := vz;
+  }
+
+  method : public : Twist(wx : Float, wy : Float, wz : Float) ~ Nil {
+    @wx := wx;
+    @wy := wy;
+    @wz := wz;
+  }
+
+  method : public : Copy(rival : LcBall) ~ Nil {
+    Place(rival->X(), rival->Y(), rival->Z());
+    Push(rival->Vx(), rival->Vy(), rival->Vz());
+    Twist(rival->Wx(), rival->Wy(), rival->Wz());
+  }
+
+  # one step through the air, with no ground and no net
+  method : public : Integrate(dt : Float) ~ Nil {
+    @px := @x;
+    @py := @y;
+    @pz := @z;
+    speed := (@vx * @vx + @vy * @vy + @vz * @vz)->Sqrt();
+    ax := 0.0;
+    ay := -9.81;
+    az := 0.0;
+    if(speed > 0.01) {
+      # half the air density times the frontal area over the mass, for a 57 g ball
+      k := 0.0373;
+      # spin x velocity: the direction of the lift, and the spin that does the lifting
+      cx := @wy * @vz - @wz * @vy;
+      cy := @wz * @vx - @wx * @vz;
+      cz := @wx * @vy - @wy * @vx;
+      cross := (cx * cx + cy * cy + cz * cz)->Sqrt();
+      # surface speed of the spin, from the part of it square to the flight
+      surface := 0.0335 * cross / speed;
+      lift := 0.0;
+      if(surface > 0.05) {
+        lift := 1.0 / (2.022 + 0.981 * speed / surface);
+      };
+      slow := k * 0.507 * speed;
+      ax -= slow * @vx;
+      ay -= slow * @vy;
+      az -= slow * @vz;
+      if(cross > 0.0001) {
+        push := k * lift * speed * speed / cross;
+        ax += push * cx;
+        ay += push * cy;
+        az += push * cz;
+      };
+    };
+    @vx += ax * dt;
+    @vy += ay * dt;
+    @vz += az * dt;
+    @x += @vx * dt;
+    @y += @vy * dt;
+    @z += @vz * dt;
+    fade := 1.0 - 0.06 * dt;
+    @wx *= fade;
+    @wy *= fade;
+    @wz *= fade;
+  }
+
+  # one step of the game. With no generator there is no random bounce, which is what a
+  # player predicting the ball wants.
+  method : public : Step(dt : Float, surface : LcSurface, rng : LcRandom) ~ Int {
+    Integrate(dt);
+    flags := Net(rng);
+    radius := 0.0335;
+    if(@y <= radius & @vy < 0.0) {
+      Bounce(surface, rng);
+      flags := flags or 1;
+    };
+    return flags;
+  }
+
+  # did the last step take the ball into the net or the tape?
+  method : Net(rng : LcRandom) ~ Int {
+    crossed := (@pz > 0.0 & @z <= 0.0) | (@pz < 0.0 & @z >= 0.0);
+    if(<>crossed) {
+      return 0;
+    };
+    part := @pz / (@pz - @z);
+    cross_x := @px + (@x - @px) * part;
+    cross_y := @py + (@y - @py) * part;
+    if(cross_x->Abs() > LcCourt->PostX()) {
+      return 0;
+    };
+    top := LcCourt->NetHeight(cross_x);
+    radius := 0.0335;
+    if(cross_y - radius > top) {
+      return 0;
+    };
+    came := LcMath->Sign(@pz);
+    @x := cross_x;
+    if(cross_y >= top - radius) {
+      # the tape: how far above its middle the ball was decides whether it gets over
+      over := (cross_y - (top - radius)) / (2.0 * radius);
+      roll := 0.5;
+      pop := 1.4;
+      if(rng <> Nil) {
+        roll := rng->Next();
+        pop := rng->Range(0.6, 2.2);
+      };
+      if(roll < over) {
+        @vz *= 0.38;
+        @z := 0.0 - came * 0.04;
+      }
+      else {
+        @vz *= -0.10;
+        @z := came * 0.04;
+      };
+      @y := top + radius;
+      @vy := pop;
+      @vx *= 0.6;
+      @wx *= 0.3;
+      @wy *= 0.3;
+      @wz *= 0.3;
+      return 2;
+    };
+    @y := cross_y;
+    @z := came * radius;
+    @vz *= -0.08;
+    @vx *= 0.2;
+    @vy *= 0.3;
+    @wx *= 0.2;
+    @wy *= 0.2;
+    @wz *= 0.2;
+    return 4;
+  }
+
+  # Vertical speed comes back times the court's bounce. Friction at the contact point either
+  # slides for the whole impact or grips and leaves the ball rolling, whichever pushes less.
+  method : Bounce(surface : LcSurface, rng : LcRandom) ~ Nil {
+    radius := 0.0335;
+    @bounce_x := @x;
+    @bounce_z := @z;
+    @bounce_speed := 0.0 - @vy;
+    bounce := surface->Bounce();
+    if(rng <> Nil) {
+      jitter := surface->Jitter();
+      if(jitter > 0.0) {
+        bounce *= 1.0 + rng->Range(0.0 - jitter * 1.6, jitter * 0.6);
+        @vx += rng->Range(0.0 - jitter, jitter) * 4.0;
+      };
+    };
+    # speed of the ball's surface where it touches the ground
+    ux := @vx + radius * @wz;
+    uz := @vz - radius * @wx;
+    slip := (ux * ux + uz * uz)->Sqrt();
+    if(slip > 0.0001) {
+      # per unit mass, for a hollow ball with inertia 0.55 m r^2
+      share := 0.55;
+      slide := surface->Friction() * (1.0 + bounce) * @bounce_speed;
+      # what it takes to set the ball rolling, and the little extra it springs back by
+      grip := slip * share / (1.0 + share) * 1.15;
+      impulse := LcMath->Min(slide, grip);
+      jx := 0.0 - impulse * ux / slip;
+      jz := 0.0 - impulse * uz / slip;
+      @vx += jx;
+      @vz += jz;
+      @wx -= jz / (share * radius);
+      @wz += jx / (share * radius);
+    };
+    @vy := @bounce_speed * bounce;
+    @y := radius;
+    # a ball that has nearly stopped bouncing stays down
+    if(@vy < 0.25) {
+      @vy := 0.0;
+      @vx *= 0.9;
+      @vz *= 0.9;
+    };
+    @wy *= 0.6;
+  }
+}
