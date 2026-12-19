@@ -32,21 +32,6 @@ change anything outside itself: only its own choices may differ between runs.
 Failures that mean the program is wrong (a probability outside 0 to 1, a posterior with
 nothing left after the observations, an enumeration of a continuous distribution) are
 raised as ProbError.
-
-The syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives
-a nearby number):
-
-```
-model Rain(p_rain : Float) ~ Bool {
-  rain := sample Bernoulli(p_rain);
-  sprinkler := sample Bernoulli(rain ? 0.01 : 0.4);
-  observe rain | sprinkler;
-  return rain;
-}
-
-posterior := infer Rain(0.2) using enumerate();
-posterior->Probability(true)->PrintLine();    # 0.384615
-```
 ~#
 bundle System.AI {
 	#~
@@ -1893,6 +1878,21 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 	Every method that samples is seeded: the same model, count and seed give the same
 	posterior, on every platform.
+
+The syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives
+a nearby number):
+
+```
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);
+  sprinkler := sample Bernoulli(rain ? 0.01 : 0.4);
+  observe rain | sprinkler;
+  return rain;
+}
+
+posterior := infer Rain(0.2) using enumerate();
+posterior->Probability(true)->PrintLine();    # 0.384615
+```
 	~#
 	class Infer {
 		#~
