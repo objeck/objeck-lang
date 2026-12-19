@@ -40,6 +40,9 @@ class JsonStreamParserTest {
 		AfterTheEnd();
 		Finding();
 		Deep();
+		TypeNames();
+		Escapes();
+		LineBoundary();
 		CutLines();
 		ClosedSocket();
 		Files();
@@ -254,6 +257,88 @@ class JsonStreamParserTest {
 		};
 		Check(<>parser->HasError() & count = 5001 & deepest = 2000 & parser->GetLevel() = 0,
 			"2000 levels: {$count} tokens, deepest {$deepest}");
+	}
+
+	function : TypeNames() ~ Nil {
+		parser := StreamParser->New(LinesStream->New(["{\"a\":[1,\"b\",null,true,false]}"]));
+		names := String->New();
+		at_one := String->New();
+		while(parser->Next()) {
+			names->Append(parser->GetTypeName());
+			names->Append(';');
+			if(parser->AtLevel(1)) {
+				at_one->Append(parser->GetTypeValue());
+				at_one->Append(';');
+			};
+		};
+		Check(names->Equals("(+) object-start;label;(+) array-start;number;string;null;true;false;(-) array-end;(-) object-end;"),
+			"type names [{$names}]");
+		# the '{' and the label; a close is never 'at' a level, though ']' leaves the level at 1
+		Check(at_one->Equals("{;a;"), "AtLevel(1) [{$at_one}]");
+
+		parser := StreamParser->New(LinesStream->New(["{\"a\":[[7]]}"]));
+		Check(parser->FindElement(StreamParser->Type->ARRAY) & parser->GetLevel() = 2, "FindElement of a type");
+		Check(parser->FindElement(StreamParser->Type->NUMBER) & parser->GetTypeValue()->Equals("7"), "FindElement of a later type");
+		Check(<>parser->FindElement(StreamParser->Type->STRING) & <>parser->HasError(), "FindElement of an absent type");
+	}
+
+	# the text must hold one string, made of the code points given. A Char is 16
+	# bits on Windows and 32 elsewhere, so strings are compared, not code units
+	function : Decodes(json : String, want : Int[]) ~ Nil {
+		text := String->New();
+		each(i : want) {
+			text->Append(want[i]->As(Char));
+		};
+
+		parser := StreamParser->New(LinesStream->New([json]));
+		strings := 0;
+		same := false;
+		while(parser->Next()) {
+			if(parser->GetType() = StreamParser->Type->STRING) {
+				strings += 1;
+				same := parser->GetTypeValue()->Equals(text);
+			};
+		};
+		Check(<>parser->HasError() & strings = 1 & same, "{$json} decodes");
+	}
+
+	function : Escapes() ~ Nil {
+		Decodes("[\"\\n\\r\\t\"]", [0x0A, 0x0D, 0x09]);
+		Decodes("[\"a\\ud800b\"]", [0x61, 0xFFFD, 0x62]);
+		Decodes("[\"\\ud800\"]", [0xFFFD]);
+		Decodes("[\"\\udc00\"]", [0xFFFD]);
+		Decodes("[\"\\ud800\\u0041\"]", [0xFFFD, 0x41]);
+		Decodes("[\"\\ud800\\ud83d\\ude00\"]", [0xFFFD, 0x1F600]);
+		Decodes("[\"\\ud800\\n\"]", [0xFFFD, 0x0A]);
+
+		Refuse("[\"\\u12g4\"]");
+		Refuse("[\"\\ud800\\u12\"]");
+		Refuse("[\"\\ud800\\x\"]");
+		Refuse("[\"a\\");
+		Refuse("[\"a\\u");
+	}
+
+	# a line under 2000 characters ends what is on it; from 2000 it may be a socket's
+	# piece of a longer line, and is joined to the next
+	function : LineBoundary() ~ Nil {
+		short := Padded(1999);
+		Refuse([short, "34]"], "a number across a line of 1999 characters");
+
+		long := Padded(2000);
+		parser := StreamParser->New(LinesStream->New([long, "34]"]));
+		got := Tokens(parser);
+		Check(got->Equals("[@1 n:1234@1 ]@0") & <>parser->HasError(), "a line of 2000 characters is joined [{$got}]");
+	}
+
+	# '[', spaces, then "12", 'size' characters in all
+	function : Padded(size : Int) ~ String {
+		text := String->New("[");
+		for(i := 0; i < size - 3; i += 1;) {
+			text->Append(' ');
+		};
+		text->Append("12");
+
+		return text;
 	}
 
 	# a socket's ReadLine() returns a long line in pieces: nothing may end at a cut
