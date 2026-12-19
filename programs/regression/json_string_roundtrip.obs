@@ -168,6 +168,14 @@ class JsonStringRoundTrip {
 		ExpectText(S([0xDC00, 0x41]), "\"\\ufffdA\"", "unpaired low surrogate");
 		ExpectText("", "\"\"", "empty");
 
+		# plain text is copied in runs, so escapes are tried where runs begin and end
+		ExpectText("\"ab", "\"\\\"ab\"", "escape first");
+		ExpectText("ab\"", "\"ab\\\"\"", "escape last");
+		ExpectText("ab\"\\\ncd", "\"ab\\\"\\\\\\ncd\"", "escapes side by side");
+		ExpectText("a\tbc\rd", "\"a\\tbc\\rd\"", "runs between escapes");
+		ExpectText(S([0x61, 0x62, 0x1F600, 0x63, 0x64]), "\"ab\\ud83d\\ude00cd\"", "a pair between runs");
+		ExpectText(S([0x61, 0xD800]), "\"a\\ufffd\"", "an unpaired high surrogate at the end");
+
 		# keys are escaped the same way
 		obj := JsonElement->New(JsonElement->JsonType->OBJECT);
 		obj->Insert(S([0x61, 0x22, 0x2F, 0x5C]), "v");
