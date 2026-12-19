@@ -2,6 +2,12 @@
 
 All notable changes to Objeck will be documented in this file.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`JsonParser` refuses what RFC 8259 does not allow**: the comma between members and elements was optional and nothing was checked after the root value, so `[1 2 3]`, `{"a":1 "b":2}`, `[1,]`, `{"a":1,}`, `{"a":1} garbage` and `[1][2]` all parsed, and a bare word (`{a:1}`, `[foo]`) became a string. All of them now fail with an error that names the problem (`Expected ',' or ']'`, `Unexpected content after the document`, `Unexpected bare word 'foo' at offset 1`). A character no token starts with carries its own error and is no longer mistaken for the end of the input. Valid documents parse to the same tree as before; `//` comments are still skipped. Code that relied on the lenient reading, such as hand-written config with unquoted keys, must quote them. Test: `json_strict_syntax`.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added
