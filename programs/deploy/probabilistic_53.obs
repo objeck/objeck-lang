@@ -1,0 +1,95 @@
+#~
+# compile: obc -src probabilistic_53.obs -lib ai,gen_collect
+# run:     obr probabilistic_53.obe
+#
+# A model is a function that makes random choices and says what it saw. Running it
+# says what the choices were likely to have been:
+#
+#   model Rain(p : Float) ~ Bool {
+#     rain := sample Bernoulli(p);              # a random choice
+#     ...
+#     observe rain | sprinkler;                 # the grass is wet
+#     return rain;
+#   }
+#   posterior := infer Rain(0.2) using enumerate();
+#
+# 'infer' runs the model many times and returns a Posterior, the distribution of what
+# it returned among the runs that agree with what was observed. There are three ways
+# to infer:
+#
+#   enumerate()              every combination of choices, exactly; for small models
+#   importance(runs, seed)   weigh each run by how likely the observations were
+#   rejection(runs, seed)    keep the runs where an 'observe holds' held
+#
+# The random ones are seeded, so a run is reproducible, here and on any other machine.
+# 'sample' and 'observe' are keywords inside a model only. Any class with Draw and
+# Observe methods can be sampled, so distributions are not a fixed list.
+#
+# output:
+#   the grass is wet: it rained with probability 38.5% (exactly 0.2 / 0.52)
+#   sampled, 20000 runs: 38.5%
+#   fair or loaded, after 3 heads: loaded with probability 85.4%
+#   heads 7 times in 10: bias 66.6%, 90% likely between 43.5% and 86.6%
+~#
+use System.AI;
+
+# the grass is wet; either it rained, or the sprinkler ran (more often when it did not)
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);
+	chance := 0.4;
+	if(rain) {
+		chance := 0.01;
+	};
+	sprinkler := sample Bernoulli(chance);
+	observe rain | sprinkler;
+	return rain;
+}
+
+# a coin is fair or loaded to land heads 9 times in 10; it lands heads 'heads' times in a row
+model Coin(heads : Int) ~ Bool {
+	loaded := sample Bernoulli(0.5);
+	chance := 0.5;
+	if(loaded) {
+		chance := 0.9;
+	};
+	each(i : heads) {
+		observe true ~ Bernoulli(chance);
+	};
+	return loaded;
+}
+
+# nothing is known of a coin's bias; it lands heads 'heads' times in 'flips'
+model Bias(heads : Int, flips : Int) ~ Float {
+	bias := sample Beta(1.0, 1.0);
+	each(i : flips) {
+		observe i < heads ~ Bernoulli(bias);
+	};
+	return bias;
+}
+
+class Probabilistic {
+	function : Main(args : String[]) ~ Nil {
+		exact := infer Rain(0.2) using enumerate();
+		"the grass is wet: it rained with probability {$Pct(exact->Probability(true))} (exactly 0.2 / 0.52)"->PrintLine();
+
+		sampled := infer Rain(0.2) using importance(20000, 42);
+		"sampled, 20000 runs: {$Pct(sampled->Probability(true))}"->PrintLine();
+
+		coin := infer Coin(3) using enumerate();
+		"fair or loaded, after 3 heads: loaded with probability {$Pct(coin->Probability(true))}"->PrintLine();
+
+		bias := infer Bias(7, 10) using importance(50000, 7);
+		mean := Pct(bias->Mean());
+		low := Pct(bias->Quantile(0.05));
+		high := Pct(bias->Quantile(0.95));
+		"heads 7 times in 10: bias {$mean}, 90% likely between {$low} and {$high}"->PrintLine();
+	}
+
+	# a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere
+	function : Pct(x : Float) ~ String {
+		tenths := (x * 1000.0 + 0.5)->As(Int);
+		whole := tenths / 10;
+		frac := tenths % 10;
+		return "{$whole}.{$frac}%";
+	}
+}

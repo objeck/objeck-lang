@@ -970,6 +970,9 @@
 				"SetMaxTokens": {
 					"descriptions": ["**Sets the most tokens a reply may use (sent as max_completion_tokens); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OpenAIBackend```\n\n\n\nmax_tokens: Int\n\nreturn: OpenAIBackend"]
 				},
+				"SetReasoningEffort": {
+					"descriptions": ["**Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this endpoint unless it is \"none\"; older models and compatible servers reject the field, so it is unset by default**\n\n```method : public : SetReasoningEffort(effort:String) ~ OpenAIBackend```\n\n\n\neffort: String\n\nreturn: OpenAIBackend"]
+				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature; unset by default because some models only accept their own**\n\n```method : public : SetTemperature(temperature:Float) ~ OpenAIBackend```\n\n\n\ntemperature: Float\n\nreturn: OpenAIBackend"]
 				}
@@ -10169,6 +10172,367 @@
 				}
 			}
 		},
+		"Default.Bernoulli": {
+			"description": "A coin that comes up true with probability p.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Bool```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Bool"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(p:Float)```\n\n\n\np: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Bool) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Bool\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Beta": {
+			"description": "The beta distribution on 0 to 1, the usual prior for an unknown probability: Beta(1, 1) is flat, and after seeing h successes and t failures Beta(1 + h, 1 + t) is what remains.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, as the share of one gamma variate in the sum of two.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(a:Float, b:Float)```\n\n\n\na: Float\n\nb: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Binomial": {
+			"description": "The number of successes in n independent trials that each succeed with probability p.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(n:Int, p:Float)```\n\n\n\nn: Int\n\np: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a count that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Categorical": {
+			"description": "A choice among outcomes 0 to n - 1 with the given weights, which are scaled to add up to 1.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(weights:Float[])```\n\n\n\nweights: Float[]"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of an outcome that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Exponential": {
+			"description": "The time between events that arrive independently at a given rate.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(rate:Float)```\n\n\n\nrate: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Infer": {
+			"description": "Inference: running a model to find the distribution of its result given what it observed.\n\nThree methods, which differ in what they can answer and what they cost:\n\n* Importance runs the model a fixed number of times, weighting each run by the likelihood of its observations. It answers any model, discrete or continuous, with any kind of observation. How good the answer is depends on how well the observations fit what the model would have produced unaided; Posterior->GetEffectiveSampleSize says.\n* Rejection runs the model until a fixed number of runs satisfy every observed condition. Its answers are exact samples of the posterior and need no weights, but it can only use conditions ('observe holds;'), and it is slow when the conditions are rarely true.\n* Enumerate follows every combination of choices, exactly. It needs every distribution to have finitely many outcomes, and the number of runs is their product.\n\nEvery method that samples is seeded: the same model, count and seed give the same posterior, on every platform.",
+			"functions": {
+				"Enumerate": {
+					"descriptions": ["**Exact inference by enumeration, with at most one million runs.**\n\n```function : Enumerate(model:ProbModel) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nreturn: Posterior", "**Exact inference by enumeration: the model is run once for every combination of its choices, each weighted by the probability of the choices and of the observations.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nreturn: Posterior"]
+				},
+				"Importance": {
+					"descriptions": ["**Importance sampling (likelihood weighting).**\n\n```function : Importance(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+				},
+				"Rejection": {
+					"descriptions": ["**Rejection sampling: runs are discarded until the requested number have satisfied every observed condition. Raises ProbError when 'observe value ~ Distribution' is used (that needs importance sampling) or when too few runs are accepted in 1000 attempts per requested sample.**\n\n```function : Rejection(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+				}
+			}
+		},
+		"Default.Normal": {
+			"description": "The normal, or Gaussian, distribution.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, by the Box-Muller transform of two uniform draws.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(mean:Float, sd:Float)```\n\n\n\nmean: Float\n\nsd: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Poisson": {
+			"description": "The number of events in a fixed interval when they arrive independently at an average rate of lambda. Its outcomes have no upper limit, so it can be sampled but not enumerated.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, by inversion of the cumulative distribution.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(lambda:Float)```\n\n\n\nlambda: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a count that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.Posterior": {
+			"description": "What a model says about its result once the observations are taken into account: a set of results, each with a weight, the weights adding up to 1. It comes from Infer, and answers the questions one asks of a distribution.",
+			"functions": {
+				"GetEffectiveSampleSize": {
+					"descriptions": ["**How many independent samples the weighted results are worth: the number of results when they are equally weighted, fewer when a few carry most of the weight. A value far below Size() says the observations were unlikely under the model and the estimate is poor.**\n\n```method : public : GetEffectiveSampleSize() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetEvidence": {
+					"descriptions": ["****\n\n```method : public : GetEvidence() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetLogEvidence": {
+					"descriptions": ["**The probability of the observations, which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept, for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetMethod": {
+					"descriptions": ["****\n\n```method : public : GetMethod() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRuns": {
+					"descriptions": ["****\n\n```method : public : GetRuns() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Max": {
+					"descriptions": ["****\n\n```method : public : Max() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Mean": {
+					"descriptions": ["****\n\n```method : public : Mean() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Min": {
+					"descriptions": ["****\n\n```method : public : Min() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Mode": {
+					"descriptions": ["****\n\n```method : public : Mode() ~ ProbValue```\n\n\n\nreturn: ProbValue"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
+				},
+				"Outcomes": {
+					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
+				},
+				"Probability": {
+					"descriptions": ["****\n\n```method : public : Probability(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float", "****\n\n```method : public : Probability(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float", "****\n\n```method : public : Probability(value:String) ~ Float```\n\n\n\nvalue: String\n\nreturn: Float"]
+				},
+				"ProbabilityBetween": {
+					"descriptions": ["**The probability that a numeric result lies in a range.**\n\n```method : public : ProbabilityBetween(low:Float, high:Float) ~ Float```\n\n\n\nlow: Float\n\nhigh: Float\n\nreturn: Float"]
+				},
+				"Quantile": {
+					"descriptions": ["**The value below which a share of the probability lies.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
+				},
+				"Size": {
+					"descriptions": ["****\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"StdDev": {
+					"descriptions": ["****\n\n```method : public : StdDev() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"ToString": {
+					"descriptions": ["**A one-line summary: the method, the effective sample size and the results with their probabilities (the first six), or the mean and standard deviation of a numeric result with more than six.**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Variance": {
+					"descriptions": ["****\n\n```method : public : Variance() ~ Float```\n\n\n\nreturn: Float"]
+				}
+			}
+		},
+		"Default.ProbError": {
+			"description": "Raised by the probabilistic execution classes for a call that cannot be answered: a probability outside 0 to 1, a distribution parameter that is not valid, an observation that ruled out every run, an enumeration of a continuous choice. The message names the problem. Uncaught, the program ends printing it; catch it with try { } on(e : ProbError) { }.",
+			"functions": {
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(message:String)```\n\n\n\nmessage: String"]
+				}
+			}
+		},
+		"Default.ProbModel": {
+			"description": "A probabilistic program: a name and a function from a ProbTrace to the ProbValue it results in. The 'model' declaration makes one of these for each use; building one by hand is the same:",
+			"functions": {
+				"GetName": {
+					"descriptions": ["****\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(name:String, body:(ProbTrace)~ProbValue)```\n\n\n\nname: String\n\nbody: (ProbTrace)~ProbValue"]
+				},
+				"Run": {
+					"descriptions": ["**Run the program once.**\n\n```method : public : Run(trace:ProbTrace) ~ ProbValue```\n\n\n\ntrace: ProbTrace\n\nreturn: ProbValue"]
+				}
+			}
+		},
+		"Default.ProbOutcome": {
+			"description": "One distinct result of a model and the probability of it, as listed by Posterior->Outcomes.",
+			"functions": {
+				"GetProbability": {
+					"descriptions": ["****\n\n```method : public : GetProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetValue": {
+					"descriptions": ["****\n\n```method : public : GetValue() ~ ProbValue```\n\n\n\nreturn: ProbValue"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(value:ProbValue, probability:Float)```\n\n\n\nvalue: ProbValue\n\nprobability: Float"]
+				}
+			}
+		},
+		"Default.ProbRandom": {
+			"description": "A seedable random number generator for probabilistic execution: L'Ecuyer's MRG32k3a, two linear recurrences of order three combined, with a period near 2^191. It is used in place of the MINSTD generator behind the rest of System.AI because a model draws pairs of numbers (a normal variate takes two) and a generator of period 2^31 shows its structure in pairs. Every operation is integer arithmetic that stays inside 63 bits, so the same seed gives the same stream on every platform and with and without the JIT.",
+			"functions": {
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(seed:Int)```\n\n\n\nseed: Int"]
+				},
+				"NextInt": {
+					"descriptions": ["**The next integer in 0 to bound - 1.**\n\n```method : public : NextInt() ~ Int```\n\n\n\nbound: Int\n\nreturn: Int"]
+				},
+				"NextReal": {
+					"descriptions": ["**The next number, strictly between 0 and 1.**\n\n```method : public : NextReal() ~ Float```\n\n\n\nreturn: Float"]
+				}
+			}
+		},
+		"Default.ProbTrace": {
+			"description": "One run of a model: the source of its randomness, the record of every random draw it made, and the weight its observations gave it.\n\nA model does not make a ProbTrace; Infer does, one per run, and hands it to the model. The distribution classes are what call it. A program that writes its own distribution calls Unit for continuous randomness and Choose for a choice among a few outcomes.\n\nA draw is identified by its site, a number that names the place in the model's source that made it (the syntax numbers the sites of a model in the order they are written) and by its occurrence, how many times that site has drawn so far in this run: the third trip round a loop is occurrence 2 of the loop body's site. The record keeps both, and the value drawn, so a run can be inspected and, later, replayed.",
+			"functions": {
+				"Choose": {
+					"descriptions": ["**A choice among outcomes 0 to n - 1 with the given weights, which need not add up to 1. While enumerating, every outcome with a weight above zero is followed in turn.**\n\n```method : public : Choose(site:Int, weights:Float[]) ~ Int```\n\n\n\nsite: Int\n\nweights: Float[]\n\nreturn: Int"]
+				},
+				"ChooseUniform": {
+					"descriptions": ["**A choice among n equally likely outcomes, 0 to n - 1.**\n\n```method : public : ChooseUniform(site:Int, n:Int) ~ Int```\n\n\n\nsite: Int\n\nn: Int\n\nreturn: Int"]
+				},
+				"Condition": {
+					"descriptions": ["**Rule out this run unless a condition holds, which is what 'observe condition' does. While sampling a false condition gives the run weight 0; while rejecting it discards the run.**\n\n```method : public : Condition(holds:Bool) ~ Nil```\n\n\n\nholds: Bool\n\nreturn: Nil"]
+				},
+				"Enumerating": {
+					"descriptions": ["**A trace for one path of an enumeration: the first draws take the given choice indexes and the rest take choice 0.**\n\n```function : Enumerating(path:Int[]) ~ ProbTrace```\n\n\n\npath: Int[]\n\nreturn: ProbTrace"]
+				},
+				"GetCount": {
+					"descriptions": ["****\n\n```method : public : GetCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLogWeight": {
+					"descriptions": ["****\n\n```method : public : GetLogWeight() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetOccurrence": {
+					"descriptions": ["****\n\n```method : public : GetOccurrence(index:Int) ~ Int```\n\n\n\nindex: Int\n\nreturn: Int"]
+				},
+				"GetSite": {
+					"descriptions": ["****\n\n```method : public : GetSite(index:Int) ~ Int```\n\n\n\nindex: Int\n\nreturn: Int"]
+				},
+				"GetValue": {
+					"descriptions": ["****\n\n```method : public : GetValue(index:Int) ~ Float```\n\n\n\nindex: Int\n\nreturn: Float"]
+				},
+				"IsRuledOut": {
+					"descriptions": ["****\n\n```method : public : IsRuledOut() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Rejecting": {
+					"descriptions": ["**A trace that samples and rejects: an observation that fails ends the run's chance of being counted, and an observation that carries a weight is an error.**\n\n```function : Rejecting(seed:Int) ~ ProbTrace```\n\n\n\nseed: Int\n\nreturn: ProbTrace", "**A rejecting trace that draws from a shared generator, as Infer does.**\n\n```function : Rejecting(rand:ProbRandom) ~ ProbTrace```\n\n\n\nrand: ProbRandom\n\nreturn: ProbTrace"]
+				},
+				"Sampling": {
+					"descriptions": ["**A trace that samples, for a model run by hand or a test. Infer makes its own.**\n\n```function : Sampling(seed:Int) ~ ProbTrace```\n\n\n\nseed: Int\n\nreturn: ProbTrace", "**A trace that samples from a generator that is shared with other runs, as Infer does: successive runs then draw from one stream instead of from streams that merely have neighbouring seeds.**\n\n```function : Sampling(rand:ProbRandom) ~ ProbTrace```\n\n\n\nrand: ProbRandom\n\nreturn: ProbTrace"]
+				},
+				"Score": {
+					"descriptions": ["**Weight this run by the likelihood of what was observed, which is what 'observe value ~ Distribution' does: the logarithm of the probability, or the density, of the value under the distribution. Not available while rejecting, which can only discard runs and cannot weight them.**\n\n```method : public : Score(log_likelihood:Float) ~ Nil```\n\n\n\nlog_likelihood: Float\n\nreturn: Nil"]
+				},
+				"Unit": {
+					"descriptions": ["**A uniform random number strictly between 0 and 1: the source of every continuous draw. Not available while enumerating, which can only follow choices among a finite number of outcomes.**\n\n```method : public : Unit(site:Int) ~ Float```\n\n\n\nsite: Int\n\nreturn: Float"]
+				}
+			}
+		},
+		"Default.ProbValue": {
+			"description": "The value a model returns, or a distribution draws, carried in one type: a Bool, an Int, a Float or a String. It exists so that a posterior can hold the results of runs whatever their type, and compare them.",
+			"functions": {
+				"AsBool": {
+					"descriptions": ["****\n\n```method : public : AsBool() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"AsFloat": {
+					"descriptions": ["****\n\n```method : public : AsFloat() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"AsInt": {
+					"descriptions": ["****\n\n```method : public : AsInt() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"AsString": {
+					"descriptions": ["****\n\n```method : public : AsString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Equals": {
+					"descriptions": ["****\n\n```method : public : Equals(rhs:ProbValue) ~ Bool```\n\n\n\nrhs: ProbValue\n\nreturn: Bool"]
+				},
+				"GetKind": {
+					"descriptions": ["****\n\n```method : public : GetKind() ~ ProbValue-&gt;Kind```\n\n\n\nreturn: ProbValue-&gt;Kind"]
+				},
+				"IsNumeric": {
+					"descriptions": ["****\n\n```method : public : IsNumeric() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Key": {
+					"descriptions": ["**A key that is equal for equal values of the same kind and differs otherwise, for counting results.**\n\n```method : public : Key() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Of": {
+					"descriptions": ["**A Bool value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Bool\n\nreturn: ProbValue", "**An Int value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Int\n\nreturn: ProbValue", "**A Float value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Float\n\nreturn: ProbValue", "**A String value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: String\n\nreturn: ProbValue"]
+				},
+				"ToNumber": {
+					"descriptions": ["**The numeric view: a Bool is 0.0 or 1.0, an Int and a Float are themselves.**\n\n```method : public : ToNumber() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"ToString": {
+					"descriptions": ["****\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"Default.Uniform": {
+			"description": "A real number from low to high, every value equally likely.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(low:Float, high:Float)```\n\n\n\nlow: Float\n\nhigh: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"Default.UniformInt": {
+			"description": "An integer from low to high, both included, each equally likely.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(low:Int, high:Int)```\n\n\n\nlow: Int\n\nhigh: Int"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
 		"Game.Framework.AnimatedImageSprite": {
 			"description": "Animated sprite sheet",
 			"functions": {
@@ -10926,6 +11290,9 @@
 				"SetLineWidth": {
 					"descriptions": ["**How thick GL_LINES draws, in pixels.\n\nTreat anything above 1.0 as a REQUEST, not a setting. A core profile is allowed to refuse it outright with GL_INVALID_VALUE, and the two renderers this bundle is tested on disagree: Mesa refuses 3.0, desktop NVIDIA accepts it silently. A program that needs thick lines reliably has to draw them as quads.\n\nA refusal is REPORTED through GL->GetLastError and the GL error is consumed here rather than left standing. That second part matters more than it looks: GL errors persist until something reads them, so without it a single wide-line request at startup would surface as a failure in the next unrelated GetError call, anywhere in the program. This exact thing turned one CI leg red while the check that failed was three blocks away from the call that caused it.**\n\n```function : SetLineWidth(width:Float) ~ Nil```\n\n\n\nwidth: Float\n\nreturn: Nil"]
 				},
+				"SetPatchVertices": {
+					"descriptions": ["**How many vertices make one patch when a mesh is drawn with DrawMode->GL_PATCHES. The tessellation control shader's `layout(vertices = N) out;` is the number it produces; this is the number it consumes, and the two are independent. 3 for triangles and 4 for quads are the usual values. The setting belongs to the context, so it is made once rather than per draw.\n\nNeeds OpenGL 4.0: on a 3.3 context this returns false and GL->GetLastError says why. Check GLWindow->HasGL(4, 0) first when that is a possibility.**\n\n```function : SetPatchVertices(count:Int) ~ Bool```\n\n\n\ncount: Int\n\nreturn: Bool"]
+				},
 				"SetPointSize": {
 					"descriptions": ["**How large a GL_POINTS vertex draws, in pixels.\n\nWithout this every point is one pixel, which is most of the reason DrawMode->GL_POINTS was not worth reaching even once it drew points at all.**\n\n```function : SetPointSize(size:Float) ~ Nil```\n\n\n\nsize: Float\n\nreturn: Nil"]
 				},
@@ -10947,7 +11314,7 @@
 			}
 		},
 		"Game.OpenGL.GLWindow": {
-			"description": "A window with a GL 3.3 core context, ready to draw into.\n\nThis exists because opening one by hand takes about thirty lines that are the same in every program: initialise SDL, set six context attributes in the right order and before the window, create the window with the GL flag, create the context, check you actually got 3.3 core, resolve the entry points, and set the viewport from the DRAWABLE size rather than the window size. Across the four programs in this repo that block was 105 lines, and the only things that varied were the title, the size, one flag and the wording of an error message.\n\n## What it decides for you\n\nA depth buffer is always requested and GL_DEPTH_TEST is enabled, because the two are separate calls sixty lines apart and forgetting the attribute makes the enable silently do nothing. BeginFrame clears colour and depth together for the same reason.\n\nVsync is requested, and whether it was actually granted is remembered -- so EndFrame adds a delay only when it was not. Sleeping on top of a vsynced swap is a double wait, which is why frame pacing is worth owning rather than leaving to each program to hand-roll differently.\n\n## What it does not take away\n\nNothing is capped. GetEvent hands back the SDL Event if you would rather drive the queue yourself, Keyboard->GetState is unaffected by any of this, and every GL, Shader, Mesh and Texture2D call remains available exactly as before.",
+			"description": "A window with a GL core context, ready to draw into: 4.1 when the driver has it, 3.3 otherwise. GetGLMajor, GetGLMinor and HasGL say which.\n\nThis exists because opening one by hand takes about thirty lines that are the same in every program: initialise SDL, set six context attributes in the right order and before the window, create the window with the GL flag, create the context, check you actually got 3.3 core, resolve the entry points, and set the viewport from the DRAWABLE size rather than the window size. Across the four programs in this repo that block was 105 lines, and the only things that varied were the title, the size, one flag and the wording of an error message.\n\n## What it decides for you\n\nA depth buffer is always requested and GL_DEPTH_TEST is enabled, because the two are separate calls sixty lines apart and forgetting the attribute makes the enable silently do nothing. BeginFrame clears colour and depth together for the same reason.\n\nVsync is requested, and whether it was actually granted is remembered -- so EndFrame adds a delay only when it was not. Sleeping on top of a vsynced swap is a double wait, which is why frame pacing is worth owning rather than leaving to each program to hand-roll differently.\n\n## What it does not take away\n\nNothing is capped. GetEvent hands back the SDL Event if you would rather drive the queue yourself, Keyboard->GetState is unaffected by any of this, and every GL, Shader, Mesh and Texture2D call remains available exactly as before.",
 			"functions": {
 				"ApplyDeadzone": {
 					"descriptions": ["**The dead-zone curve on its own, as a pure function.\n\nSplit out from GetPadAxis so it can be TESTED. The rest of the controller path needs hardware to exercise and neither CI nor a build machine has any, so the one piece with actual logic in it is the one piece that must be reachable without a pad plugged in. It is public because a program reading a stick through some other route wants the same curve.**\n\n```function : ApplyDeadzone(raw:Float, deadzone:Float) ~ Float```\n\n\n\nraw: Float\n\ndeadzone: Float\n\nreturn: Float"]
@@ -10987,6 +11354,12 @@
 				},
 				"GetFps": {
 					"descriptions": ["**Frames per second as actually measured, not the target.**\n\n```method : public : GetFps() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetGLMajor": {
+					"descriptions": ["**The OpenGL version of the context this window got. The window asks for 4.1 core and settles for 3.3 core, so a program that wants a 4.x feature asks before using it rather than assuming it.**\n\n```method : public : GetGLMajor() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetGLMinor": {
+					"descriptions": ["****\n\n```method : public : GetGLMinor() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetHeight": {
 					"descriptions": ["**The drawable height in pixels.**\n\n```method : public : GetHeight() ~ Int```\n\n\n\nreturn: Int"]
@@ -11042,6 +11415,9 @@
 				"HasAudio": {
 					"descriptions": ["**Did the audio device open?\n\nFalse when audio was not asked for, and also when it was asked for and the machine has no working output -- which is common on a CI runner and is not a reason to refuse to run. Sound is the thing to make optional here, not the program.**\n\n```method : public : HasAudio() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"HasGL": {
+					"descriptions": ["**Whether this context is at least the given OpenGL version.\n\nif(window->HasGL(4, 0)) {\n# tessellation is available };**\n\n```method : public : HasGL(major:Int, minor:Int) ~ Bool```\n\n\n\nmajor: Int\n\nminor: Int\n\nreturn: Bool"]
+				},
 				"HasPad": {
 					"descriptions": ["**Is a controller attached?\n\nFalse when none is plugged in AND when the controller subsystem could not start at all -- a program should treat both the same way, since in either case there is nothing to read.**\n\n```method : public : HasPad() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -11064,7 +11440,7 @@
 					"descriptions": ["**Did this mouse button come up during the last PollEvents?**\n\n```method : public : MouseReleased(button:Int) ~ Bool```\n\n\n\nbutton: Int\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Open a visible window and a GL 3.3 core context.**\n\n```New(title:String, width:Int, height:Int)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int", "**Open a window with multisampling.\n\nAntialiasing at the framebuffer, which costs nothing in the program: it is two pixel-format attributes, and every edge in the scene stops being a staircase. It has to be asked for BEFORE the window exists, which is why it is a constructor argument rather than a setter -- SDL attributes select a pixel format and setting one afterwards is silently ignored.\n\nAsk for 4. If the driver cannot provide it the window still opens, without it -- so check GetSamples if you care, rather than assuming.**\n\n```New(title:String, width:Int, height:Int, samples:Int)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nsamples: Int", "**Open a window with sound.\n\nGame.OpenGL has no audio of its own and does not need any: Game.SDL2's Mixer, MixChunk and MixMusic need no SDL_Renderer, so a 3D program can use them directly. What was missing was the initialisation -- nothing opened the audio device, and nothing said so, which left a working mixer looking like an absent feature.\n\nThis asks for the audio subsystem alongside video and opens the device. After it, Game.SDL2's mixer is usable as-is:\n\nwindow := GLWindow->New(\"game\", 1024, 640, 4, true); chime := MixChunk->New(\"pickup.wav\"); chime->PlayChannel(-1, 0);\n\nFree the chunks before the window: GLWindow->Free calls Core->Quit, which takes the audio device with it.**\n\n```New(title:String, width:Int, height:Int, samples:Int, audio:Bool)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nsamples: Int\n\naudio: Bool", "**Open a window that may be hidden.\n\nA hidden window still has a real context and still renders, so this is how a test or a headless tool draws and reads pixels back without a window being flashed at anyone.**\n\n```New(title:String, width:Int, height:Int, visible:Bool)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nvisible: Bool"]
+					"descriptions": ["**Open a visible window and a GL core context (4.1, or 3.3 when that is all there is).**\n\n```New(title:String, width:Int, height:Int)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int", "**Open a window with multisampling.\n\nAntialiasing at the framebuffer, which costs nothing in the program: it is two pixel-format attributes, and every edge in the scene stops being a staircase. It has to be asked for BEFORE the window exists, which is why it is a constructor argument rather than a setter -- SDL attributes select a pixel format and setting one afterwards is silently ignored.\n\nAsk for 4. If the driver cannot provide it the window still opens, without it -- so check GetSamples if you care, rather than assuming.**\n\n```New(title:String, width:Int, height:Int, samples:Int)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nsamples: Int", "**Open a window with sound.\n\nGame.OpenGL has no audio of its own and does not need any: Game.SDL2's Mixer, MixChunk and MixMusic need no SDL_Renderer, so a 3D program can use them directly. What was missing was the initialisation -- nothing opened the audio device, and nothing said so, which left a working mixer looking like an absent feature.\n\nThis asks for the audio subsystem alongside video and opens the device. After it, Game.SDL2's mixer is usable as-is:\n\nwindow := GLWindow->New(\"game\", 1024, 640, 4, true); chime := MixChunk->New(\"pickup.wav\"); chime->PlayChannel(-1, 0);\n\nFree the chunks before the window: GLWindow->Free calls Core->Quit, which takes the audio device with it.**\n\n```New(title:String, width:Int, height:Int, samples:Int, audio:Bool)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nsamples: Int\n\naudio: Bool", "**Open a window that may be hidden.\n\nA hidden window still has a real context and still renders, so this is how a test or a headless tool draws and reads pixels back without a window being flashed at anyone.**\n\n```New(title:String, width:Int, height:Int, visible:Bool)```\n\n\n\ntitle: String\n\nwidth: Int\n\nheight: Int\n\nvisible: Bool"]
 				},
 				"OpenPad": {
 					"descriptions": ["**Adopt the first attached controller, if there is one and we have none.\n\nCheap when nothing is plugged in -- one call for the count and then nothing. Called at startup and again whenever SDL reports a device arriving, rather than every frame.**\n\n```method : private : OpenPad() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -12084,7 +12460,7 @@
 					"descriptions": ["**Textured, lit, and shadowed. Use it with a ShadowMap.\n\nAdds \"light_space\", \"shadow_map\", \"shadow_bias\" and \"shadow_texel\" to LitTextured's uniforms, all of which ShadowMap->ApplyTo writes -- so a program sets none of them by hand.**\n\n```function : LitTexturedShadowed() ~ Shader```\n\n\n\nreturn: Shader"]
 				},
 				"New": {
-					"descriptions": ["**Compile and link a program.**\n\n```New(vertex_source:String, fragment_source:String)```\n\n\n\nvertex_source: String\n\nfragment_source: String"]
+					"descriptions": ["**Compile and link a program.**\n\n```New(vertex_source:String, fragment_source:String)```\n\n\n\nvertex_source: String\n\nfragment_source: String", "**Compile and link a program with OpenGL 4.0 tessellation: a control shader that decides how finely each patch is cut, and an evaluation shader that places the new vertices. Draw it with a mesh and DrawMode->GL_PATCHES after GL->SetPatchVertices.\n\nNeeds a 4.0 context, so check GLWindow->HasGL(4, 0) first. On a 3.3 context IsOk is false and GetLog says tessellation needs OpenGL 4.0.**\n\n```New(vertex_source:String, control_source:String, evaluation_source:String, fragment_source:String)```\n\n\n\nvertex_source: String\n\ncontrol_source: String\n\nevaluation_source: String\n\nfragment_source: String"]
 				},
 				"Normals": {
 					"descriptions": ["**Draws each surface's normal as a colour: +X red, +Y green, +Z blue.\n\nA diagnostic, and the one worth reaching for first when geometry looks wrong. A face whose normal points the wrong way, a mesh whose attributes landed in the wrong slots, and a transform that has quietly mirrored something are all invisible under a texture and obvious here.**\n\n```function : Normals() ~ Shader```\n\n\n\nreturn: Shader"]
@@ -30995,6 +31371,108 @@
 				"file": "odbc.obl"
 			}
 		],
+		"Bernoulli": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Beta": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Binomial": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Categorical": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Exponential": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Infer": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Normal": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Poisson": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Posterior": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbError": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbModel": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbOutcome": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbRandom": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbTrace": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"ProbValue": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"Uniform": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
+		"UniformInt": [
+			{
+				"bundle": "Default",
+				"file": "lang.obl"
+			}
+		],
 		"AnimatedImageSprite": [
 			{
 				"bundle": "Game.Framework",
@@ -34641,6 +35119,31 @@
 				{ "name": "SQL_TYPE_TIMESTAMP", "value": "93", "description": "" }
 			]
 		},
+		"ProbTrace#Mode": {
+			"name": "Mode",
+			"bundle": "Default",
+			"class": "ProbTrace",
+			"kind": "enum",
+			"description": "How a run gets its draws.",
+			"items": [
+				{ "name": "SAMPLING", "value": "0", "description": "" },
+				{ "name": "REJECTING", "value": "1", "description": "" },
+				{ "name": "ENUMERATING", "value": "2", "description": "" }
+			]
+		},
+		"ProbValue#Kind": {
+			"name": "Kind",
+			"bundle": "Default",
+			"class": "ProbValue",
+			"kind": "enum",
+			"description": "What a ProbValue holds.",
+			"items": [
+				{ "name": "BOOL", "value": "0", "description": "" },
+				{ "name": "INT", "value": "1", "description": "" },
+				{ "name": "FLOAT", "value": "2", "description": "" },
+				{ "name": "STRING", "value": "3", "description": "" }
+			]
+		},
 		"Game.OpenGL.BlendFactor": {
 			"name": "BlendFactor",
 			"bundle": "Game.OpenGL",
@@ -34730,7 +35233,8 @@
 				{ "name": "GL_LINE_STRIP", "value": "0x0003", "description": "" },
 				{ "name": "GL_TRIANGLES", "value": "0x0004", "description": "" },
 				{ "name": "GL_TRIANGLE_STRIP", "value": "0x0005", "description": "" },
-				{ "name": "GL_TRIANGLE_FAN", "value": "0x0006", "description": "" }
+				{ "name": "GL_TRIANGLE_FAN", "value": "0x0006", "description": "" },
+				{ "name": "GL_PATCHES", "value": "0x000E", "description": "" }
 			]
 		},
 		"Game.OpenGL.Easing": {
