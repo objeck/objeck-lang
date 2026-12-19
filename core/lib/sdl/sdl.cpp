@@ -5700,6 +5700,8 @@ GL_FN(RENDERBUFFERSTORAGE) GL_FN(FRAMEBUFFERRENDERBUFFER)
 GL_FN(GETSTRINGI)
 GL_FN(DRAWELEMENTSINSTANCED) GL_FN(VERTEXATTRIBDIVISOR)
 GL_FN(DRAWARRAYSINSTANCED)
+// OpenGL 4.0: absent from a 3.3 context, so it loads in the optional tier below
+GL_FN(PATCHPARAMETERI)
 #undef GL_FN
 
 static bool objk_gl_loaded = false;
@@ -5824,6 +5826,9 @@ static std::string objk_gl_load_functions() {
     objk_gl_optional_missing += objk_gl_optional_missing.empty() ? "" : ", ";   \
     objk_gl_optional_missing += lower;                                         \
   }
+  // GL 4.0 tessellation. A 3.3 context does not have it, and that is not an
+  // error: the tessellation Shader->New and GL->SetPatchVertices say so when asked.
+  OBJK_GL_LOAD_OPTIONAL("glPatchParameteri", PATCHPARAMETERI)
 #undef OBJK_GL_LOAD_OPTIONAL
 
   objk_gl_loaded = missing.empty();
@@ -5950,6 +5955,89 @@ static GLuint objk_gl_compile_stage(GLenum type, const std::string& source, std:
   return shader;
 }
 
+// One stage of a program: its GL type, the name a failure is reported under, and
+// its source.
+struct ObjkStage {
+  GLenum type;
+  const char* label;
+  std::string source;
+};
+
+// The context's GL_VERSION text, for the messages that say what a context lacks.
+static std::string objk_gl_version_string() {
+  const GLubyte* text = glGetString(GL_VERSION);
+  return text ? std::string((const char*)text) : std::string("unknown");
+}
+
+// Whether THIS CONTEXT has OpenGL 4.0 tessellation. Not the same question as
+// whether glPatchParameteri resolved: Mesa, and some Windows drivers, return a
+// non-null address for an entry point the current context does not support, so a
+// 3.3 context would pass a pointer check and then fail inside the driver. The
+// context's own version is what decides.
+static bool objk_gl_has_tessellation() {
+  if(!objk_glPATCHPARAMETERI) {
+    return false;
+  }
+
+  GLint major = 0;
+  glGetIntegerv(GL_MAJOR_VERSION, &major);
+  // GL_MAJOR_VERSION is itself a 3.0 query; an older context leaves a GL error
+  // behind and the zero above, and either way the answer is no
+  glGetError();
+  return major >= 4;
+}
+
+// Compiles each stage in order, links them, and returns the program, or 0 with the
+// reason in 'log'. The program and shader_create paths both end here, so the
+// cleanup after a failed stage or a failed link is written once.
+static GLuint objk_gl_build_program(const ObjkStage* stages, size_t count, std::string& log) {
+  GLuint compiled[4] = { 0, 0, 0, 0 };
+  for(size_t i = 0; i < count; ++i) {
+    std::string stage_log;
+    compiled[i] = objk_gl_compile_stage(stages[i].type, stages[i].source, stage_log);
+    if(!compiled[i]) {
+      for(size_t j = 0; j < i; ++j) {
+        objk_glDELETESHADER(compiled[j]);
+      }
+      log = std::string(stages[i].label) + ": " + stage_log;
+      return 0;
+    }
+  }
+
+  const GLuint program = objk_glCREATEPROGRAM();
+  for(size_t i = 0; i < count; ++i) {
+    objk_glATTACHSHADER(program, compiled[i]);
+  }
+  objk_glLINKPROGRAM(program);
+
+  // the stages are linked into the program now; the objects themselves are no
+  // longer needed whether or not the link succeeded
+  for(size_t i = 0; i < count; ++i) {
+    objk_glDELETESHADER(compiled[i]);
+  }
+
+  GLint linked = GL_FALSE;
+  objk_glGETPROGRAMIV(program, GL_LINK_STATUS, &linked);
+  if(linked != GL_TRUE) {
+    GLint length = 0;
+    objk_glGETPROGRAMIV(program, GL_INFO_LOG_LENGTH, &length);
+    std::string buffer;
+    if(length > 0) {
+      buffer.assign((size_t)length, '\0');
+      objk_glGETPROGRAMINFOLOG(program, length, nullptr, &buffer[0]);
+    }
+    else {
+      buffer = "program link failed with no log";
+    }
+    objk_glDELETEPROGRAM(program);
+    log = "link: " + buffer;
+    return 0;
+  }
+
+  log.clear();
+  return program;
+}
+
 extern "C" {
   //
   // Resolves the GL 2.0+ entry points. Call once after the context is current.
@@ -5999,56 +6087,78 @@ extern "C" {
       return;
     }
 
-    const std::string vertex_source = UnicodeToBytes(APITools_GetStringValue(context, 1));
-    const std::string fragment_source = UnicodeToBytes(APITools_GetStringValue(context, 2));
+    const ObjkStage stages[] = {
+      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetStringValue(context, 1)) },
+      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetStringValue(context, 2)) }
+    };
 
     std::string log;
-    const GLuint vertex = objk_gl_compile_stage(GL_VERTEX_SHADER, vertex_source, log);
-    if(!vertex) {
-      APITools_SetIntValue(context, 0, 0);
-      APITools_SetStringValue(context, 3, BytesToUnicode("vertex shader: " + log));
-      return;
-    }
-
-    const GLuint fragment = objk_gl_compile_stage(GL_FRAGMENT_SHADER, fragment_source, log);
-    if(!fragment) {
-      objk_glDELETESHADER(vertex);
-      APITools_SetIntValue(context, 0, 0);
-      APITools_SetStringValue(context, 3, BytesToUnicode("fragment shader: " + log));
-      return;
-    }
-
-    const GLuint program = objk_glCREATEPROGRAM();
-    objk_glATTACHSHADER(program, vertex);
-    objk_glATTACHSHADER(program, fragment);
-    objk_glLINKPROGRAM(program);
-
-    // the stages are linked into the program now; the objects themselves are no
-    // longer needed whether or not the link succeeded
-    objk_glDELETESHADER(vertex);
-    objk_glDELETESHADER(fragment);
-
-    GLint linked = GL_FALSE;
-    objk_glGETPROGRAMIV(program, GL_LINK_STATUS, &linked);
-    if(linked != GL_TRUE) {
-      GLint length = 0;
-      objk_glGETPROGRAMIV(program, GL_INFO_LOG_LENGTH, &length);
-      std::string buffer;
-      if(length > 0) {
-        buffer.assign((size_t)length, '\0');
-        objk_glGETPROGRAMINFOLOG(program, length, nullptr, &buffer[0]);
-      }
-      else {
-        buffer = "program link failed with no log";
-      }
-      objk_glDELETEPROGRAM(program);
-      APITools_SetIntValue(context, 0, 0);
-      APITools_SetStringValue(context, 3, BytesToUnicode("link: " + buffer));
-      return;
-    }
-
+    const GLuint program = objk_gl_build_program(stages, 2, log);
     APITools_SetIntValue(context, 0, program);
-    APITools_SetStringValue(context, 3, BytesToUnicode(""));
+    APITools_SetStringValue(context, 3, BytesToUnicode(log));
+  }
+
+  //
+  // The same, with the two OpenGL 4.0 tessellation stages between the vertex
+  // and the fragment shader.
+  //
+  // slot 0 = program id (0 on failure), 1 = vertex, 2 = tessellation control,
+  // 3 = tessellation evaluation, 4 = fragment, slot 5 receives the log.
+  //
+#ifdef _WIN32
+  __declspec(dllexport)
+#endif
+  void sdl_gl_program_create_tess(VMContext& context) {
+    if(!objk_gl_loaded) {
+      objk_gl_fail(std::string("Shader->New (tessellation): ") + OBJK_GL_NOT_LOADED);
+      APITools_SetIntValue(context, 0, 0);
+      APITools_SetStringValue(context, 5, BytesToUnicode(OBJK_GL_NOT_LOADED));
+      return;
+    }
+
+    // A 3.3 context has no glPatchParameteri and no tessellation stages. Say so
+    // here, rather than letting glCreateShader fail with a bare GL error.
+    if(!objk_gl_has_tessellation()) {
+      const std::string reason = "tessellation needs OpenGL 4.0 or better; this context is " + objk_gl_version_string();
+      objk_gl_fail("Shader->New (tessellation): " + reason);
+      APITools_SetIntValue(context, 0, 0);
+      APITools_SetStringValue(context, 5, BytesToUnicode(reason));
+      return;
+    }
+
+    const ObjkStage stages[] = {
+      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetStringValue(context, 1)) },
+      { GL_TESS_CONTROL_SHADER, "tessellation control shader", UnicodeToBytes(APITools_GetStringValue(context, 2)) },
+      { GL_TESS_EVALUATION_SHADER, "tessellation evaluation shader", UnicodeToBytes(APITools_GetStringValue(context, 3)) },
+      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetStringValue(context, 4)) }
+    };
+
+    std::string log;
+    const GLuint program = objk_gl_build_program(stages, 4, log);
+    APITools_SetIntValue(context, 0, program);
+    APITools_SetStringValue(context, 5, BytesToUnicode(log));
+  }
+
+  //
+  // How many vertices make one patch for a GL_PATCHES draw (OpenGL 4.0). Slot 0
+  // is the count; slot 1 receives 1 when it was set and 0 when this context has
+  // no tessellation.
+  //
+#ifdef _WIN32
+  __declspec(dllexport)
+#endif
+  void sdl_gl_patch_vertices(VMContext& context) {
+    const GLint count = (GLint)APITools_GetIntValue(context, 0);
+    if(!objk_gl_loaded || count < 1 || !objk_gl_has_tessellation()) {
+      objk_gl_fail(!objk_gl_loaded ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
+        count < 1 ? std::string("GL->SetPatchVertices: a patch needs at least one vertex") :
+        "GL->SetPatchVertices: tessellation needs OpenGL 4.0 or better; this context is " + objk_gl_version_string());
+      APITools_SetIntValue(context, 1, 0);
+      return;
+    }
+
+    objk_glPATCHPARAMETERI(GL_PATCH_VERTICES, count);
+    APITools_SetIntValue(context, 1, 1);
   }
 
 #ifdef _WIN32

@@ -1,7 +1,7 @@
 # OpenGL (`Game.OpenGL`)
 
-Hardware-accelerated 3D for Objeck, built on an OpenGL 3.3 core context created
-through SDL2. The binding lives in `sdl_gl.obl` and is used alongside `sdl2.obl`:
+Hardware-accelerated 3D for Objeck, built on an OpenGL core context created
+through SDL2: 4.1 where the driver has it, 3.3 where that is all there is. The binding lives in `sdl_gl.obl` and is used alongside `sdl2.obl`:
 
 ```objeck
 use Game.SDL2;
@@ -155,7 +155,7 @@ class GLClear {
 }
 ```
 
-`GLWindow` handles what a GL 3.3 core context needs and is easy to get wrong:
+`GLWindow` handles what a GL core context needs and is easy to get wrong:
 the six context attributes, set in order and before the window is created; the
 version assertion macOS requires; resolving the GL entry points; taking the
 viewport from the *drawable* size rather than the requested size (they differ on
@@ -177,8 +177,48 @@ a HiDPI display); and shutting everything down in an order that works.
 | `Overlay`, `Box` | 2D overlay and bounding volumes |
 | `Scene`, `PropBatch` | A scene of solids with raycasting and sliding movement (`Scene->Raycast`, `Scene->SlideMove`), and instanced props drawn in one call |
 
+## OpenGL versions and tessellation
+
+`GLWindow` asks for a **4.1 core** context first and settles for **3.3 core** if the driver
+refuses. 4.1 is the newest version every desktop platform can give (macOS stops there); 3.3 is
+the floor the whole binding is written for, so every program runs on either. Ask the window which
+one it got before using anything newer:
+
+```objeck
+window := GLWindow->New("demo", 800, 600);
+"context {$window->GetGLMajor()}.{$window->GetGLMinor()}"->PrintLine();
+
+if(window->HasGL(4, 0)) {
+  # tessellation is available
+};
+```
+
+**Tessellation (4.0)** is the first 4.x feature exposed. A `Shader` built from four sources adds
+a control stage, which decides how finely each patch is cut, and an evaluation stage, which
+places the new vertices. Draw it with `DrawMode->GL_PATCHES`:
+
+```objeck
+shader := Shader->New(vertex, control, evaluation, fragment);   # "#version 410 core" sources
+if(shader->IsOk() & GL->SetPatchVertices(3)) {
+  shader->Use();
+  shader->SetFloat("level", 8.0);
+  mesh->Draw(DrawMode->GL_PATCHES);                             # the mesh's indices are patches
+};
+```
+
+On a 3.3 context `Shader->New` with four sources is not `IsOk`, its `GetLog` says tessellation
+needs OpenGL 4.0, and `GL->SetPatchVertices` returns false with the reason in `GL->GetLastError`;
+nothing crashes. The check uses the context's reported version rather than whether the driver
+handed back a function pointer, because Mesa returns one for functions the context does not have.
+
+Nothing else in 4.0 or 4.1 is bound. Compute shaders and shader storage buffers are 4.3, which
+macOS does not have.
+
 ### How it is validated, and how to check
 
+`programs/regression/gl_tessellation_test.obs` checks the negotiated version and, on a 4.0 or
+better context, that a patch draws and that the tessellation level changes the pixels; on a 3.3
+context it checks that tessellation is refused rather than crashed on.
 `programs/regression/gl_context_test.obs` (`# EXTRA_LIBS: sdl2,sdl_gl`) creates a real context and
 checks what it draws by reading pixels back, not by completing without a crash; it skips when
 there is no display. `programs/regression/gl_quaternion_test.obs` is pure arithmetic and runs
@@ -189,7 +229,8 @@ programs/examples/run_gl.sh --verify
 ```
 
 The pixel-level checks have not been run for this page; whether they pass on a given machine is
-what `--verify` tells you. Known limits: OpenGL 3.3 core only; the binding is coarse-grained by
+what `--verify` tells you. Known limits: 3.3 core everywhere, 4.1 where the driver has it, and tessellation is the only 4.x
+feature; the binding is coarse-grained by
 design, so there is no one-to-one wrapper of the GL API.
 
 ## Why the calls are coarse-grained

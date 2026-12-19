@@ -8,16 +8,18 @@ use System.API;
 use Collection;
 
 #~
-OpenGL 3.3 core rendering on top of SDL2. Builds on sdl2.obl for the window and
+OpenGL 3.3 to 4.1 core rendering on top of SDL2. Builds on sdl2.obl for the window and
 context; this bundle is the GL side. Compile with -lib sdl2.
 
 Layers, thinnest first: GLWindow (window and context), GL (state), Shader, Mesh,
 Texture2D, Light, RenderTarget, Material, Frustum, ShadowMap, PointShadow,
 Overlay, Transform, and Box/Scene. All public, so nothing is capped.
 
-Targets the 3.3 core profile, forward-compatible: the highest common denominator
-across the desktop platforms Objeck ships, since macOS caps at 4.1 core.
-GLES-only hardware is out of scope by construction.
+Targets the core profile, forward-compatible. GLWindow asks for 4.1, the newest
+version every desktop platform can give (macOS caps there), and settles for 3.3
+when the driver has nothing newer. Everything here is written for 3.3 and runs on
+either; the 4.x additions (tessellation, today) are opt-in and checked with
+GLWindow->HasGL. GLES-only hardware is out of scope by construction.
 
 See docs/opengl.md for setup, a minimal program, why the calls are
 coarse-grained, and how to add one.
@@ -64,7 +66,11 @@ bundle Game.OpenGL {
 		GL_LINE_STRIP := 0x0003,
 		GL_TRIANGLES := 0x0004,
 		GL_TRIANGLE_STRIP := 0x0005,
-		GL_TRIANGLE_FAN := 0x0006
+		GL_TRIANGLE_FAN := 0x0006,
+		# OpenGL 4.0 tessellation: the indices describe PATCHES of GL->SetPatchVertices
+		# vertices each, for a Shader built with the four-source Shader->New to subdivide.
+		# A 3.3 context refuses it.
+		GL_PATCHES := 0x000E
 	}
 
 	#~
@@ -244,6 +250,7 @@ bundle Game.OpenGL {
 		@fn_sdl_gl_is_enabled : static : String;
 		@fn_sdl_gl_last_error : static : String;
 		@fn_sdl_gl_line_width : static : String;
+		@fn_sdl_gl_patch_vertices : static : String;
 		@fn_sdl_gl_load_functions : static : String;
 		@fn_sdl_gl_max_anisotropy : static : String;
 		@fn_sdl_gl_optional_missing : static : String;
@@ -396,6 +403,29 @@ bundle Game.OpenGL {
 
 			if(@fn_sdl_gl_line_width = Nil) { @fn_sdl_gl_line_width := "sdl_gl_line_width"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_sdl_gl_line_width, array_args);
+		}
+
+		#~
+		How many vertices make one patch when a mesh is drawn with
+		DrawMode->GL_PATCHES. The tessellation control shader's
+		`layout(vertices = N) out;` is the number it produces; this is the number it
+		consumes, and the two are independent. 3 for triangles and 4 for quads are
+		the usual values. The setting belongs to the context, so it is made once
+		rather than per draw.
+
+		Needs OpenGL 4.0: on a 3.3 context this returns false and GL->GetLastError
+		says why. Check GLWindow->HasGL(4, 0) first when that is a possibility.
+		@param count vertices per patch, at least 1
+		@return true when the count was set
+		~#
+		function : SetPatchVertices(count : Int) ~ Bool {
+			array_args := Base->New[2];
+			array_args[0] := IntRef->New(count);
+			array_args[1] := IntRef->New();
+
+			if(@fn_sdl_gl_patch_vertices = Nil) { @fn_sdl_gl_patch_vertices := "sdl_gl_patch_vertices"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_sdl_gl_patch_vertices, array_args);
+			return array_args[1]->As(IntRef)->Get() = 1;
 		}
 
 		#~
@@ -884,7 +914,8 @@ bundle Game.OpenGL {
 	}
 
 	#~
-	A window with a GL 3.3 core context, ready to draw into.
+	A window with a GL core context, ready to draw into: 4.1 when the driver has it,
+	3.3 otherwise. GetGLMajor, GetGLMinor and HasGL say which.
 
 	This exists because opening one by hand takes about thirty lines that are the
 	same in every program: initialise SDL, set six context attributes in the right
@@ -933,6 +964,9 @@ bundle Game.OpenGL {
 		@event : Event;
 		@error : String;
 		@version : String;
+		# the context's OpenGL version, 0.0 until a context opens
+		@gl_major : Int;
+		@gl_minor : Int;
 		@ok : Bool;
 
 		# the DRAWABLE size in pixels, which is what GL works in. Not the window
@@ -1000,7 +1034,7 @@ bundle Game.OpenGL {
 		@pad_deadzone : Float;
 
 		#~
-		Open a visible window and a GL 3.3 core context.
+		Open a visible window and a GL core context (4.1, or 3.3 when that is all there is).
 		@param title the window title
 		@param width width in points
 		@param height height in points
@@ -1091,6 +1125,8 @@ bundle Game.OpenGL {
 			@ok := false;
 			@error := "";
 			@version := "";
+			@gl_major := 0;
+			@gl_minor := 0;
 			@audio_ok := false;
 			@pixel_w := 0;
 			@drawable_generation := 0;
@@ -1144,8 +1180,13 @@ bundle Game.OpenGL {
 
 			# Attributes select a pixel format, so every one of these must precede
 			# window creation. Setting them afterwards is silently ignored.
-			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, 3);
+			#
+			# 4.1 first, because it is the newest version every desktop platform
+			# can give: macOS stops there, and Windows and Linux drivers return
+			# 4.1 or better for a 4.1 core request. 3.3 is the floor everything
+			# here is written for; Open settles for it when 4.1 is refused.
+			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, 1);
 			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_PROFILE_MASK, GLProfile->SDL_GL_CONTEXT_PROFILE_CORE);
 			# required alongside a core profile on macOS
 			Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_FLAGS, GLContextFlag->SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
@@ -1222,7 +1263,16 @@ bundle Game.OpenGL {
 
 			@context := @window->GLCreateContext();
 			if(@context->IsNull()) {
-				@error := "cannot create a GL 3.3 core context: {$Core->GetError()}";
+				# A driver that tops out at 3.3 refuses a 4.1 request rather than
+				# handing back what it has. The version is not part of the window's
+				# pixel format, so the same window takes a second attempt.
+				Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+				Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, 3);
+				@context := @window->GLCreateContext();
+			};
+
+			if(@context->IsNull()) {
+				@error := "cannot create a GL 3.3 core context (4.1 was tried first): {$Core->GetError()}";
 				return;
 			};
 
@@ -1269,6 +1319,8 @@ bundle Game.OpenGL {
 			Core->GLGetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, minor);
 			got_major := major->Get();
 			got_minor := minor->Get();
+			@gl_major := got_major;
+			@gl_minor := got_minor;
 
 			if(got_major < 3 | (got_major = 3 & got_minor < 3)) {
 				@error := "got GL {$got_major}.{$got_minor} ({$version}), need 3.3 or better";
@@ -1417,6 +1469,37 @@ bundle Game.OpenGL {
 		~#
 		method : public : GetVersion() ~ String {
 			return @version;
+		}
+
+		#~
+		The OpenGL version of the context this window got. The window asks for 4.1
+		core and settles for 3.3 core, so a program that wants a 4.x feature asks
+		before using it rather than assuming it.
+		@return the major version, 0 when the context never opened
+		~#
+		method : public : GetGLMajor() ~ Int {
+			return @gl_major;
+		}
+
+		#~
+		@return the minor version, 0 when the context never opened
+		~#
+		method : public : GetGLMinor() ~ Int {
+			return @gl_minor;
+		}
+
+		#~
+		Whether this context is at least the given OpenGL version.
+
+		  if(window->HasGL(4, 0)) {
+		    # tessellation is available
+		  };
+		@param major required major version
+		@param minor required minor version
+		@return true when the context is that version or newer
+		~#
+		method : public : HasGL(major : Int, minor : Int) ~ Bool {
+			return @gl_major > major | (@gl_major = major & @gl_minor >= minor);
 		}
 
 		#~
@@ -2363,6 +2446,42 @@ bundle Game.OpenGL {
 			value := array_args[0]->As(IntRef);
 			@program := value->Get();
 			@log := array_args[3]->As(String);
+		}
+
+		#~
+		Compile and link a program with OpenGL 4.0 tessellation: a control shader
+		that decides how finely each patch is cut, and an evaluation shader that
+		places the new vertices. Draw it with a mesh and DrawMode->GL_PATCHES after
+		GL->SetPatchVertices.
+
+		Needs a 4.0 context, so check GLWindow->HasGL(4, 0) first. On a 3.3 context
+		IsOk is false and GetLog says tessellation needs OpenGL 4.0.
+		@param vertex_source GLSL vertex shader source, starting with "#version 410 core"
+		@param control_source GLSL tessellation control shader source
+		@param evaluation_source GLSL tessellation evaluation shader source
+		@param fragment_source GLSL fragment shader source
+		~#
+		New(vertex_source : String, control_source : String, evaluation_source : String, fragment_source : String) {
+			@program := 0;
+			@log := "";
+
+			if(vertex_source = Nil | control_source = Nil | evaluation_source = Nil | fragment_source = Nil) {
+				@log := "shader source was Nil";
+				return;
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New();
+			array_args[1] := vertex_source;
+			array_args[2] := control_source;
+			array_args[3] := evaluation_source;
+			array_args[4] := fragment_source;
+			array_args[5] := Nil;
+
+			Proxy->GetDllProxy()->CallFunction("sdl_gl_program_create_tess", array_args);
+
+			@program := array_args[0]->As(IntRef)->Get();
+			@log := array_args[5]->As(String);
 		}
 
 		#~

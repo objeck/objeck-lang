@@ -169,7 +169,7 @@ flowchart TB
         T_ODBC["ODBC driver manager"]
         T_ORT["ONNX Runtime<br/>CPU · DirectML · QNN<br/>CUDA · CoreML"]
         T_CV["OpenCV"]
-        T_SDL["SDL2 · image · mixer · ttf<br/>OpenGL 3.3 core"]
+        T_SDL["SDL2 · image · mixer · ttf<br/>OpenGL 3.3 – 4.1 core"]
         T_LAME["LAME (MP3)"]
         T_ZLIB["zlib"]
         T_CC["obc front end"]

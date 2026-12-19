@@ -1,0 +1,287 @@
+# SKIP_ALLOWED: no OpenGL core context available on this platform
+# EXTRA_LIBS: sdl2,sdl_gl
+#~
+Regression test for the OpenGL version GLWindow negotiates and for what 4.0
+gives a program that asks for it: tessellation.
+
+GLWindow asks for a 4.1 core context and settles for 3.3. Either is a valid
+outcome, so this test checks what each owes the caller:
+
+  * the version the window reports is the version the context has, and HasGL
+    agrees with it, on every context;
+  * on a 3.3 context a tessellated shader refuses to build and says why, and
+    GL->SetPatchVertices reports false -- a program can find out, not crash;
+  * on a 4.0 or better context a patch draws, the evaluation shader runs, and
+    the tessellation level changes what is rendered.
+
+The last one reads PIXELS BACK. A tessellated draw that silently emits nothing
+exits 0 just as a working one does. The evaluation shader lifts every generated
+vertex that is not a corner, so at level 1 (the corners alone) the triangle's
+bottom edge is straight and at level 4 its middle is bent upward; a probe just
+above the straight edge is covered in the first case and clear in the second.
+
+With no GL at all this prints SKIP and exits 0. OBJECK_GL_REQUIRED makes that a
+failure, as it does for gl_context_test; a 3.3 context is NOT a failure, because
+macOS and old drivers legitimately stop there.
+~#
+use System;
+use Game.SDL2;
+use Game.OpenGL;
+
+class GlTessellationTest {
+	@gl : GLWindow;
+	@required : Bool;
+	@failures : Int;
+	@pixel_w : Int;
+	@pixel_h : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		GlTessellationTest->New()->Run();
+	}
+
+	New() {
+		@required := Runtime->HasEnvironmentVariable("OBJECK_GL_REQUIRED");
+		@failures := 0;
+		@pixel_w := 0;
+		@pixel_h := 0;
+	}
+
+	method : Run() ~ Nil {
+		if(<>OpenContext()) {
+			if(@required) {
+				"FAIL: OBJECK_GL_REQUIRED is set but no GL core context could be created"->PrintLine();
+				Cleanup();
+				Runtime->Exit(1);
+			};
+
+			"SKIP: no OpenGL core context available on this platform"->PrintLine();
+			Cleanup();
+			return;
+		};
+
+		CheckNegotiatedVersion();
+		if(@gl->HasGL(4, 0)) {
+			CheckTessellation();
+		}
+		else {
+			CheckNoTessellation();
+		};
+
+		Cleanup();
+
+		if(@failures > 0) {
+			count := @failures;
+			"FAIL: {$count} OpenGL tessellation check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		"PASS: OpenGL version negotiation and tessellation"->PrintLine();
+	}
+
+	method : Check(name : String, ok : Bool) ~ Bool {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			@failures += 1;
+			"  FAILED: {$name}"->PrintLine();
+		};
+
+		return ok;
+	}
+
+	method : OpenContext() ~ Bool {
+		if(TryOpen()) {
+			return true;
+		};
+
+		Cleanup();
+		Runtime->SetEnvironmentVariable("SDL_VIDEODRIVER", "offscreen");
+		"  (retrying with SDL_VIDEODRIVER=offscreen)"->PrintLine();
+		return TryOpen();
+	}
+
+	method : TryOpen() ~ Bool {
+		@gl := GLWindow->New("objeck gl tessellation test", 64, 64, false);
+		if(<>@gl->IsOk()) {
+			error := @gl->GetError();
+			"  (no GL: {$error})"->PrintLine();
+			return false;
+		};
+
+		@pixel_w := @gl->GetWidth();
+		@pixel_h := @gl->GetHeight();
+		return true;
+	}
+
+	method : CheckNegotiatedVersion() ~ Nil {
+		major := @gl->GetGLMajor();
+		minor := @gl->GetGLMinor();
+		"  negotiated context: {$major}.{$minor}"->PrintLine();
+
+		# what SDL says the context is must be what the window reports
+		sdl_major := IntRef->New();
+		sdl_minor := IntRef->New();
+		Core->GLGetAttribute(GLattr->SDL_GL_CONTEXT_MAJOR_VERSION, sdl_major);
+		Core->GLGetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, sdl_minor);
+		Check("GetGLMajor/GetGLMinor match the context",
+			major = sdl_major->Get() & minor = sdl_minor->Get());
+
+		# 4.1 is asked for first, so a driver able to give it must have
+		Check("the window got 3.3 or better", @gl->HasGL(3, 3));
+		Check("HasGL is true for the exact version", @gl->HasGL(major, minor));
+		Check("HasGL is false for the next minor version", <>@gl->HasGL(major, minor + 1));
+		Check("HasGL is false for the next major version", <>@gl->HasGL(major + 1, 0));
+		Check("HasGL is true for an older minor of the same major", minor = 0 | @gl->HasGL(major, minor - 1));
+		Check("HasGL is true for an older major", @gl->HasGL(major - 1, 9));
+	}
+
+	#~
+	A 3.3 context: tessellation is refused with a reason, and nothing is left
+	half-built.
+	~#
+	method : CheckNoTessellation() ~ Nil {
+		"  (3.3 context: checking that tessellation is refused, not crashed on)"->PrintLine();
+
+		shader := Shader->New(VertexSource(), ControlSource(), EvaluationSource(), FragmentSource());
+		Check("a tessellated shader does not build on 3.3", <>shader->IsOk());
+		log := shader->GetLog();
+		Check("the log says tessellation needs OpenGL 4.0", log <> Nil & log->Find("OpenGL 4.0") >= 0);
+
+		Check("SetPatchVertices reports false on 3.3", <>GL->SetPatchVertices(3));
+		reason := GL->GetLastError();
+		Check("and GetLastError says why", reason <> Nil & reason->Find("OpenGL 4.0") >= 0);
+		shader->Free();
+	}
+
+	method : CheckTessellation() ~ Nil {
+		shader := Shader->New(VertexSource(), ControlSource(), EvaluationSource(), FragmentSource());
+		Check("a tessellated shader builds", shader->IsOk());
+		if(<>shader->IsOk()) {
+			log := shader->GetLog();
+			"  log: {$log}"->PrintLine();
+			shader->Free();
+			return;
+		};
+
+		# a stage that does not compile names itself in the log
+		broken := Shader->New(VertexSource(), "#version 410 core\nlayout(vertices = 3) out;\nvoid main() { nonsense }\n",
+			EvaluationSource(), FragmentSource());
+		Check("a broken control shader is refused", <>broken->IsOk());
+		log := broken->GetLog();
+		Check("and the log names the tessellation control shader",
+			log <> Nil & log->Find("tessellation control shader") >= 0);
+		broken->Free();
+
+		Check("SetPatchVertices succeeds on 4.0", GL->SetPatchVertices(3));
+		Check("a patch needs at least one vertex", <>GL->SetPatchVertices(0));
+		GL->GetLastError();
+		Check("SetPatchVertices(3) again", GL->SetPatchVertices(3));
+
+		# one triangle patch: bottom edge at y = -0.5, apex at y = 0.8
+		vertices := [-0.8, -0.5, 0.0,  0.8, -0.5, 0.0,  0.0, 0.8, 0.0];
+		mesh := Mesh->New(vertices, [0, 1, 2], [3]);
+		Check("the patch mesh uploads", mesh->IsOk());
+		if(<>mesh->IsOk()) {
+			shader->Free();
+			return;
+		};
+
+		# a pixel just above the middle of the bottom edge, and the middle
+		probe_x := @pixel_w / 2;
+		probe_y := (@pixel_h * 275) / 1000;
+		mid_x := @pixel_w / 2;
+		mid_y := @pixel_h / 2;
+		clear := 0xFF0000FF;
+		green := 0xFF00FF00;
+
+		# level 1: the corners and nothing between them, so nothing is lifted
+		Render(shader, mesh, 1.0);
+		edge_flat := GL->ReadPixel(probe_x, probe_y);
+		middle_flat := GL->ReadPixel(mid_x, mid_y);
+		"  level 1: edge probe=0x{$edge_flat} middle=0x{$middle_flat}"->PrintLine();
+		Check("level 1 draws the triangle (middle is green)", middle_flat = green);
+		Check("level 1 leaves the bottom edge straight (probe is green)", edge_flat = green);
+
+		# level 4: the evaluation shader lifts the generated vertices
+		Render(shader, mesh, 4.0);
+		edge_bent := GL->ReadPixel(probe_x, probe_y);
+		middle_bent := GL->ReadPixel(mid_x, mid_y);
+		"  level 4: edge probe=0x{$edge_bent} middle=0x{$middle_bent}"->PrintLine();
+		Check("level 4 still covers the middle", middle_bent = green);
+		Check("level 4 bends the bottom edge upward (probe is clear)", edge_bent = clear);
+
+		errors := GL->DrainErrors();
+		count := errors->Size();
+		Check("no GL errors were raised", count = 0);
+		if(count > 0) {
+			first := errors[0];
+			"  first error: 0x{$first}"->PrintLine();
+		};
+
+		mesh->Free();
+		shader->Free();
+	}
+
+	method : Render(shader : Shader, mesh : Mesh, level : Float) ~ Nil {
+		GL->Viewport(0, 0, @pixel_w, @pixel_h);
+		GL->ClearColor(0.0, 0.0, 1.0, 1.0);
+		GL->Clear(ClearBit->GL_COLOR_BUFFER_BIT or ClearBit->GL_DEPTH_BUFFER_BIT);
+		shader->Use();
+		shader->SetFloat("level", level);
+		mesh->Draw(DrawMode->GL_PATCHES);
+	}
+
+	method : VertexSource() ~ String {
+		source := "#version 410 core\n";
+		source += "layout (location = 0) in vec3 in_position;\n";
+		source += "void main() { gl_Position = vec4(in_position, 1.0); }\n";
+		return source;
+	}
+
+	method : ControlSource() ~ String {
+		source := "#version 410 core\n";
+		source += "layout (vertices = 3) out;\n";
+		source += "uniform float level;\n";
+		source += "void main() {\n";
+		source += "  gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;\n";
+		source += "  if(gl_InvocationID == 0) {\n";
+		source += "    gl_TessLevelOuter[0] = level;\n";
+		source += "    gl_TessLevelOuter[1] = level;\n";
+		source += "    gl_TessLevelOuter[2] = level;\n";
+		source += "    gl_TessLevelInner[0] = level;\n";
+		source += "  }\n";
+		source += "}\n";
+		return source;
+	}
+
+	method : EvaluationSource() ~ String {
+		source := "#version 410 core\n";
+		source += "layout (triangles, equal_spacing, ccw) in;\n";
+		source += "void main() {\n";
+		source += "  vec3 tc = gl_TessCoord;\n";
+		source += "  vec4 p = tc.x * gl_in[0].gl_Position + tc.y * gl_in[1].gl_Position + tc.z * gl_in[2].gl_Position;\n";
+		source += "  float corner = max(tc.x, max(tc.y, tc.z));\n";
+		source += "  p.y += 0.4 * (1.0 - corner);\n";
+		source += "  gl_Position = p;\n";
+		source += "}\n";
+		return source;
+	}
+
+	method : FragmentSource() ~ String {
+		source := "#version 410 core\n";
+		source += "out vec4 frag_color;\n";
+		source += "void main() { frag_color = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+		return source;
+	}
+
+	method : Cleanup() ~ Nil {
+		if(@gl <> Nil) {
+			@gl->Free();
+			@gl := Nil;
+		}
+		else {
+			Core->Quit();
+		};
+	}
+}
