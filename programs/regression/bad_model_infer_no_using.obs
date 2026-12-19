@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (15,29): Expected 'using' after 'infer Coin(...)'
+# EXPECT_ERROR_COUNT: 1
+#~
+'infer' must say how to infer: there is no default method.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+}
+
+class BadModelInferNoUsing {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Coin() importance(100, 1);
+	}
+}

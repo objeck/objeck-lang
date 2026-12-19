@@ -29,7 +29,7 @@
   "ai": {
    "deps": ["gen_collect"],
    "bundles": {
-    "System.AI": ["AStar", "BreadthFirst", "DepthFirst", "Dijkstra", "EnergyFunction", "Environment", "FitnessFunction", "GameState", "GeneticAlgorithm", "Graph", "HillClimbing", "MarkovDecisionProcess", "Minimax", "MonteCarloTreeSearch", "QLearning", "Sarsa", "SearchResult", "SimulatedAnnealing", "StepResult"]
+    "System.AI": ["AStar", "Bernoulli", "Beta", "Binomial", "BreadthFirst", "Categorical", "DepthFirst", "Dijkstra", "EnergyFunction", "Environment", "Exponential", "FitnessFunction", "GameState", "GeneticAlgorithm", "Graph", "HillClimbing", "Infer", "MarkovDecisionProcess", "Minimax", "MonteCarloTreeSearch", "Normal", "Poisson", "Posterior", "ProbError", "ProbModel", "ProbOutcome", "ProbRandom", "ProbTrace", "ProbValue", "QLearning", "Sarsa", "SearchResult", "SimulatedAnnealing", "StepResult", "Uniform", "UniformInt"]
    }
   },
   "ai_hub": {

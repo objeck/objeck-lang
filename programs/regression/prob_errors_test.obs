@@ -1,0 +1,243 @@
+# EXTRA_LIBS: ai
+#~
+A distribution with parameters it cannot be built from, a trace asked for the impossible,
+and a posterior asked a question it cannot answer must say so by raising ProbError, with a
+message that names the class and the value, and must not hand back a number that looks
+like an answer. NaN is checked for every parameter, since a comparison with NaN is false
+and a bounds check written as 'p < 0 | p > 1' lets it through.
+~#
+use System.AI;
+
+class ProbErrorsTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		# each row: a constructor call, and what its message must say
+		Refuses(0, "Bernoulli");           # p = -0.1
+		Refuses(1, "Bernoulli");           # p = 1.1
+		Refuses(2, "Bernoulli");           # p = NaN
+		Refuses(3, "at least one outcome");     # Categorical, no weights
+		Refuses(4, "negative");            # Categorical, weight -1
+		Refuses(5, "add up");              # Categorical, all zero
+		Refuses(6, "negative");            # Categorical, NaN weight
+		Refuses(7, "add up");              # Categorical, infinite weight
+		Refuses(8, "UniformInt");          # high below low
+		Refuses(9, "Binomial");            # n = -1
+		Refuses(10, "Binomial");           # n = 100001
+		Refuses(11, "Binomial");           # p = 2
+		Refuses(12, "Binomial");           # p = NaN
+		Refuses(13, "Poisson");            # rate 0
+		Refuses(14, "Poisson");            # rate 701
+		Refuses(15, "Poisson");            # rate NaN
+		Refuses(16, "Uniform");            # high = low
+		Refuses(17, "Uniform");            # high < low
+		Refuses(18, "Uniform");            # NaN bound
+		Refuses(19, "Normal");             # sd 0
+		Refuses(20, "Normal");             # sd negative
+		Refuses(21, "Normal");             # sd NaN
+		Refuses(22, "Normal");             # sd infinite
+		Refuses(23, "Exponential");        # rate 0
+		Refuses(24, "Exponential");        # rate NaN
+		Refuses(25, "Beta");               # a = 0
+		Refuses(26, "Beta");               # b negative
+		Refuses(27, "Beta");               # a NaN
+
+		# and the edges that are fine
+		Accepts(0, "Bernoulli(0) and Bernoulli(1) are certain");
+		Accepts(1, "Binomial(0, p), Binomial(100000, p) and p = 0 or 1");
+		Accepts(2, "UniformInt(3, 3) has one outcome");
+		Accepts(3, "Categorical with one outcome, or a zero weight among others");
+		Accepts(4, "Poisson(700)");
+
+		# the trace, used directly
+		Trace();
+
+		# the message names the value that was wrong
+		Says(0, "-0.1");
+		Says(8, "3");
+		Says(11, "2");
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob errors ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Build(which : Int) ~ Nil {
+		nan := Float->NaN();
+		inf := Float->Inf();
+		select(which) {
+			label 0: { Bernoulli->New(-0.1); }
+			label 1: { Bernoulli->New(1.1); }
+			label 2: { Bernoulli->New(nan); }
+			label 3: { Categorical->New(Float->New[0]); }
+			label 4: { Categorical->New(Weights(1.0, -1.0, 2.0)); }
+			label 5: { Categorical->New(Weights(0.0, 0.0, 0.0)); }
+			label 6: { Categorical->New(Weights(1.0, nan, 2.0)); }
+			label 7: { Categorical->New(Weights(1.0, inf, 2.0)); }
+			label 8: { UniformInt->New(5, 3); }
+			label 9: { Binomial->New(-1, 0.5); }
+			label 10: { Binomial->New(100001, 0.5); }
+			label 11: { Binomial->New(10, 2.0); }
+			label 12: { Binomial->New(10, nan); }
+			label 13: { Poisson->New(0.0); }
+			label 14: { Poisson->New(701.0); }
+			label 15: { Poisson->New(nan); }
+			label 16: { Uniform->New(2.0, 2.0); }
+			label 17: { Uniform->New(3.0, 2.0); }
+			label 18: { Uniform->New(nan, 2.0); }
+			label 19: { Normal->New(0.0, 0.0); }
+			label 20: { Normal->New(0.0, -1.0); }
+			label 21: { Normal->New(0.0, nan); }
+			label 22: { Normal->New(0.0, inf); }
+			label 23: { Exponential->New(0.0); }
+			label 24: { Exponential->New(nan); }
+			label 25: { Beta->New(0.0, 1.0); }
+			label 26: { Beta->New(1.0, -1.0); }
+			label 27: { Beta->New(nan, 1.0); }
+		};
+	}
+
+	function : Weights(a : Float, b : Float, c : Float) ~ Float[] {
+		w := Float->New[3];
+		w[0] := a; w[1] := b; w[2] := c;
+		return w;
+	}
+
+	function : Refuses(which : Int, part : String) ~ Nil {
+		refused := false;
+		msg := "";
+		try {
+			Build(which);
+		}
+		on(e : ProbError) {
+			refused := true;
+			msg := e->GetMessage();
+		};
+
+		if(<>refused) {
+			"FAIL row {$which} was accepted"->PrintLine();
+			@fails += 1;
+		}
+		else if(<>msg->Has(part)) {
+			"FAIL row {$which}: message '{$msg}' lacks '{$part}'"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Says(which : Int, value : String) ~ Nil {
+		msg := "";
+		try {
+			Build(which);
+		}
+		on(e : ProbError) {
+			msg := e->GetMessage();
+		};
+
+		if(<>msg->Has(value)) {
+			"FAIL row {$which}: message '{$msg}' does not show {$value}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Accepts(which : Int, what : String) ~ Nil {
+		ok := true;
+		try {
+			select(which) {
+				label 0: { Bernoulli->New(0.0); Bernoulli->New(1.0); }
+				label 1: { Binomial->New(0, 0.5); Binomial->New(100000, 0.5); Binomial->New(5, 0.0); Binomial->New(5, 1.0); }
+				label 2: { UniformInt->New(3, 3); }
+				label 3: { Categorical->New(Weights(1.0, 0.0, 0.0)); Categorical->New(Weights(0.0, 2.0, 0.0)); }
+				label 4: { Poisson->New(700.0); Poisson->New(0.001); }
+			};
+		}
+		on(e : ProbError) {
+			ok := false;
+			"FAIL {$what}: {$e->GetMessage()}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Trace() ~ Nil {
+		# Condition and Score on a plain trace
+		t := ProbTrace->Sampling(5);
+		Check(<>t->IsRuledOut(), "a new trace is not ruled out");
+		Near(t->GetLogWeight(), 0.0, "and has weight 1");
+		t->Score(-1.5);
+		Near(t->GetLogWeight(), -1.5, "Score adds to the log weight");
+		t->Score(-0.5);
+		Near(t->GetLogWeight(), -2.0, "Score accumulates");
+		t->Condition(true);
+		Check(<>t->IsRuledOut(), "a true condition changes nothing");
+		t->Condition(false);
+		Check(t->IsRuledOut(), "a false condition rules the run out");
+		Check(t->GetLogWeight() = Float->NegInf(), "with no weight");
+		t->Score(-1.0);
+		Check(t->GetLogWeight() = Float->NegInf(), "which nothing restores");
+
+		# a likelihood that is not a number is refused, not folded into the weight
+		Check(Refused(0), "Score(NaN)");
+		Check(Refused(1), "a choice with no outcomes");
+		Check(Refused(2), "a choice with a negative probability");
+		Check(Refused(3), "a choice whose probabilities are all 0");
+		Check(Refused(4), "ChooseUniform of 0");
+		Check(Refused(5), "rejection with an observed value");
+
+		# Unit draws are recorded, in order, with the site and occurrence
+		r := ProbTrace->Sampling(9);
+		a := r->Unit(4);
+		b := r->Unit(4);
+		c := r->Unit(7);
+		Check(a <> b & c > 0.0 & c < 1.0, "two draws differ, and lie between 0 and 1");
+		Check(r->GetCount() = 3, "three choices recorded");
+		Check(r->GetSite(0) = 4 & r->GetSite(1) = 4 & r->GetSite(2) = 7, "their sites");
+		Check(r->GetOccurrence(0) = 0 & r->GetOccurrence(1) = 1 & r->GetOccurrence(2) = 0, "the second draw at a site is occurrence 1");
+		Near(r->GetValue(0), a, "the value is recorded");
+
+		# a certain choice is not a choice: weight 1, outcome 0 only
+		e := ProbTrace->Enumerating(Int->New[0]);
+		w := Float->New[1];
+		w[0] := 1.0;
+		Check(e->Choose(0, w) = 0, "one outcome, outcome 0");
+		Check(e->GetArity(0) = 1, "of arity 1");
+	}
+
+	function : Refused(which : Int) ~ Bool {
+		refused := false;
+		try {
+			t := ProbTrace->Sampling(1);
+			select(which) {
+				label 0: { t->Score(Float->NaN()); }
+				label 1: { t->Choose(0, Float->New[0]); }
+				label 2: { t->Choose(0, Weights(0.5, -0.5, 1.0)); }
+				label 3: { t->Choose(0, Weights(0.0, 0.0, 0.0)); }
+				label 4: { t->ChooseUniform(0, 0); }
+				label 5: { ProbTrace->Rejecting(1)->Score(-1.0); }
+			};
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+
+		return refused;
+	}
+
+	function : Near(got : Float, want : Float, what : String) ~ Nil {
+		if((got - want)->Abs() > 0.000000001) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

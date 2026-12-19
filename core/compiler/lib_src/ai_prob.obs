@@ -1,0 +1,2076 @@
+#~
+Probabilistic execution: a program whose random choices are recorded and conditioned on
+what was observed, run many times, and summarized as a distribution over its result
+Copyright (c) 2026 Randy Hollines
+~#
+
+use Collection;
+
+#~
+Probabilistic execution (-lib ai). A model is a function that makes random choices and
+may rule worlds out; running it many times, or exhaustively, gives the distribution of
+its result given what was observed. Every part of the language syntax for this is also a
+plain library call, so nothing here needs the syntax: a ProbModel wraps a function of a
+ProbTrace, a distribution draws and scores through the trace, and Infer runs the model.
+
+The pieces, in the order a run meets them:
+
+* A distribution (Bernoulli, Categorical, UniformInt, Binomial, Poisson, Uniform, Normal,
+  Exponential, Beta) has Draw(trace, site), which makes the random choice and returns it
+  in its own type, and Observe(trace, site, value), which scores a value that was seen.
+  Any class with those two methods can be sampled.
+* ProbTrace is one execution: it supplies the randomness, records every choice, and
+  accumulates the weight of the observations.
+* ProbModel is the program; Infer runs it by importance sampling, rejection sampling or
+  exact enumeration and answers a Posterior.
+
+A model's result is a Bool, an Int, a Float or a String, carried as a ProbValue.
+
+A model body runs thousands of times. It must not perform input or output and must not
+change anything outside itself: only its own choices may differ between runs.
+
+Failures that mean the program is wrong (a probability outside 0 to 1, a posterior with
+nothing left after the observations, an enumeration of a continuous distribution) are
+raised as ProbError.
+~#
+bundle System.AI {
+	#~
+	Raised by the probabilistic execution classes for a call that cannot be answered: a
+	probability outside 0 to 1, a distribution parameter that is not valid, an observation
+	that ruled out every run, an enumeration of a continuous choice. The message names the
+	problem. Uncaught, the program ends printing it; catch it with
+	try { } on(e : ProbError) { }.
+	~#
+	class ProbError from Error {
+		#~
+		Constructor
+		@param message what was refused and why
+		~#
+		New(message : String) {
+			Parent(message);
+		}
+	}
+
+	#~
+	A seedable random number generator for probabilistic execution: L'Ecuyer's MRG32k3a, two
+	linear recurrences of order three combined, with a period near 2^191. It is used in place
+	of the MINSTD generator behind the rest of System.AI because a model draws pairs of
+	numbers (a normal variate takes two) and a generator of period 2^31 shows its structure
+	in pairs. Every operation is integer arithmetic that stays inside 63 bits, so the same
+	seed gives the same stream on every platform and with and without the JIT.
+	~#
+	class ProbRandom {
+		@s10 : Int;
+		@s11 : Int;
+		@s12 : Int;
+		@s20 : Int;
+		@s21 : Int;
+		@s22 : Int;
+
+		#~
+		Constructor
+		@param seed seed of the stream; equal seeds give equal streams
+		~#
+		New(seed : Int) {
+			# six words from the MINSTD sequence of the seed: always in 1..2^31-2, so below both
+			# moduli and never all zero, which the recurrences forbid
+			x := seed % 2147483647;
+			if(x < 0) {
+				x += 2147483647;
+			};
+			if(x = 0) {
+				x := 1;
+			};
+
+			x := x * 16807 % 2147483647;
+			@s10 := x;
+			x := x * 16807 % 2147483647;
+			@s11 := x;
+			x := x * 16807 % 2147483647;
+			@s12 := x;
+			x := x * 16807 % 2147483647;
+			@s20 := x;
+			x := x * 16807 % 2147483647;
+			@s21 := x;
+			x := x * 16807 % 2147483647;
+			@s22 := x;
+		}
+
+		#~
+		The next number, strictly between 0 and 1.
+		~#
+		method : public : NextReal() ~ Float {
+			m1 := 4294967087;
+			m2 := 4294944443;
+
+			p1 := 1403580 * @s11 - 810728 * @s10;
+			p1 := p1 % m1;
+			if(p1 < 0) {
+				p1 += m1;
+			};
+			@s10 := @s11;
+			@s11 := @s12;
+			@s12 := p1;
+
+			p2 := 527612 * @s22 - 1370589 * @s20;
+			p2 := p2 % m2;
+			if(p2 < 0) {
+				p2 += m2;
+			};
+			@s20 := @s21;
+			@s21 := @s22;
+			@s22 := p2;
+
+			z := p1 - p2;
+			if(z <= 0) {
+				z += m1;
+			};
+
+			return z->As(Float) / 4294967088.0;
+		}
+
+		#~
+		The next integer in 0 to bound - 1.
+		~#
+		method : public : NextInt(bound : Int) ~ Int {
+			n := (NextReal() * bound->As(Float))->As(Int);
+			if(n >= bound) {
+				n := bound - 1;
+			};
+
+			return n;
+		}
+	}
+
+	#~
+	The value a model returns, or a distribution draws, carried in one type: a Bool, an Int,
+	a Float or a String. It exists so that a posterior can hold the results of runs whatever
+	their type, and compare them.
+
+```
+value := ProbValue->Of(3);
+value->GetKind()->PrintLine();      # ProbValue->INT
+value->AsInt()->PrintLine();        # 3
+```
+	~#
+	class ProbValue {
+		#~
+		What a ProbValue holds.
+		~#
+		enum Kind {
+			BOOL,
+			INT,
+			FLOAT,
+			STRING
+		}
+
+		@kind : ProbValue->Kind;
+		@whole : Int;
+		@real : Float;
+		@text : String;
+
+		New(kind : ProbValue->Kind, whole : Int, real : Float, text : String) {
+			@kind := kind;
+			@whole := whole;
+			@real := real;
+			@text := text;
+		}
+
+		#~
+		A Bool value.
+		~#
+		function : Of(value : Bool) ~ ProbValue {
+			whole := 0;
+			if(value) {
+				whole := 1;
+			};
+
+			return ProbValue->New(ProbValue->Kind->BOOL, whole, whole->As(Float), "");
+		}
+
+		#~
+		An Int value.
+		~#
+		function : Of(value : Int) ~ ProbValue {
+			return ProbValue->New(ProbValue->Kind->INT, value, value->As(Float), "");
+		}
+
+		#~
+		A Float value.
+		~#
+		function : Of(value : Float) ~ ProbValue {
+			return ProbValue->New(ProbValue->Kind->FLOAT, 0, value, "");
+		}
+
+		#~
+		A String value.
+		~#
+		function : Of(value : String) ~ ProbValue {
+			return ProbValue->New(ProbValue->Kind->STRING, 0, 0.0, value);
+		}
+
+		#~
+		@return the kind of value held
+		~#
+		method : public : GetKind() ~ ProbValue->Kind {
+			return @kind;
+		}
+
+		#~
+		@return true when this holds a Bool, an Int or a Float, which have a numeric view
+		~#
+		method : public : IsNumeric() ~ Bool {
+			return @kind <> ProbValue->Kind->STRING;
+		}
+
+		#~
+		@return the Bool held; false when this holds another kind
+		~#
+		method : public : AsBool() ~ Bool {
+			return @kind = ProbValue->Kind->BOOL & @whole = 1;
+		}
+
+		#~
+		@return the Int held; 0 when this holds another kind
+		~#
+		method : public : AsInt() ~ Int {
+			# a Bool keeps its 0 or 1 in @whole, which is not an Int it holds
+			if(@kind = ProbValue->Kind->INT) {
+				return @whole;
+			};
+
+			return 0;
+		}
+
+		#~
+		@return the Float held; 0.0 when this holds another kind (use ToNumber for the numeric view)
+		~#
+		method : public : AsFloat() ~ Float {
+			if(@kind = ProbValue->Kind->FLOAT) {
+				return @real;
+			};
+
+			return 0.0;
+		}
+
+		#~
+		@return the String held; empty when this holds another kind
+		~#
+		method : public : AsString() ~ String {
+			if(@text = Nil) {
+				return "";
+			};
+
+			return @text;
+		}
+
+		#~
+		The numeric view: a Bool is 0.0 or 1.0, an Int and a Float are themselves.
+		@return the number, 0.0 for a String
+		~#
+		method : public : ToNumber() ~ Float {
+			return @real;
+		}
+
+		#~
+		A key that is equal for equal values of the same kind and differs otherwise, for
+		counting results.
+		~#
+		method : public : Key() ~ String {
+			select(@kind) {
+				label ProbValue->Kind->BOOL: {
+					return @whole = 1 ? "b1" : "b0";
+				}
+
+				label ProbValue->Kind->INT: {
+					return "i{$@whole}";
+				}
+
+				label ProbValue->Kind->FLOAT: {
+					return "f{$@real}";
+				}
+
+				other: {
+					return "s{$@text}";
+				}
+			};
+		}
+
+		#~
+		@param rhs the value to compare with
+		@return true when the kind and the value are equal
+		~#
+		method : public : Equals(rhs : ProbValue) ~ Bool {
+			if(rhs = Nil | rhs->GetKind() <> @kind) {
+				return false;
+			};
+
+			select(@kind) {
+				label ProbValue->Kind->FLOAT: {
+					return @real = rhs->AsFloat();
+				}
+
+				label ProbValue->Kind->STRING: {
+					return AsString()->Equals(rhs->AsString());
+				}
+
+				label ProbValue->Kind->BOOL: {
+					return AsBool() = rhs->AsBool();
+				}
+
+				other: {
+					return @whole = rhs->AsInt();
+				}
+			};
+		}
+
+		#~
+		@return the value as text: true, 3, 0.25 or the string itself
+		~#
+		method : public : ToString() ~ String {
+			select(@kind) {
+				label ProbValue->Kind->BOOL: {
+					return @whole = 1 ? "true" : "false";
+				}
+
+				label ProbValue->Kind->INT: {
+					return @whole->ToString();
+				}
+
+				label ProbValue->Kind->FLOAT: {
+					return @real->ToString();
+				}
+
+				other: {
+					return AsString();
+				}
+			};
+		}
+	}
+
+	#~
+	One run of a model: the source of its randomness, the record of every random draw it
+	made, and the weight its observations gave it.
+
+	A model does not make a ProbTrace; Infer does, one per run, and hands it to the model.
+	The distribution classes are what call it. A program that writes its own distribution
+	calls Unit for continuous randomness and Choose for a choice among a few outcomes.
+
+	A draw is identified by its site, a number that names the place in the model's source
+	that made it (the syntax numbers the sites of a model in the order they are written) and
+	by its occurrence, how many times that site has drawn so far in this run: the third trip
+	round a loop is occurrence 2 of the loop body's site. The record keeps both, and the
+	value drawn, so a run can be inspected and, later, replayed.
+	~#
+	class ProbTrace {
+		@mode : ProbTrace->Mode;
+		@rand : ProbRandom;
+		@log_weight : Float;
+		@ruled_out : Bool;
+
+		# the record: one entry per draw
+		@sites : Int[];
+		@occurrences : Int[];
+		@values : Float[];
+		@count : Int;
+		@site_counts : Map<IntRef, IntRef>;
+
+		# enumeration: the choice indexes to take for the first draws of a run, and what each
+		# draw offered, so the next run can take the next path
+		@path : Int[];
+		@path_length : Int;
+		@taken : Int[];
+		@arity : Int[];
+		@log_prior : Float;
+
+		#~
+		How a run gets its draws.
+		~#
+		enum Mode {
+			SAMPLING,
+			REJECTING,
+			ENUMERATING
+		}
+
+		New(mode : ProbTrace->Mode, rand : ProbRandom, path : Int[]) {
+			@mode := mode;
+			@rand := rand;
+			@log_weight := 0.0;
+			@ruled_out := false;
+			@sites := Int->New[8];
+			@occurrences := Int->New[8];
+			@values := Float->New[8];
+			@count := 0;
+			@site_counts := Map->New()<IntRef, IntRef>;
+			@path := path;
+			if(path <> Nil) {
+				@path_length := path->Size();
+			}
+			else {
+				@path_length := 0;
+			};
+			@taken := Int->New[8];
+			@arity := Int->New[8];
+			@log_prior := 0.0;
+		}
+
+		#~
+		A trace that samples, for a model run by hand or a test. Infer makes its own.
+		@param seed seed of the random stream; equal seeds give equal runs
+		@return the trace
+		~#
+		function : Sampling(seed : Int) ~ ProbTrace {
+			return ProbTrace->New(ProbTrace->Mode->SAMPLING, ProbRandom->New(seed), Nil);
+		}
+
+		#~
+		A trace that samples from a generator that is shared with other runs, as Infer does:
+		successive runs then draw from one stream instead of from streams that merely have
+		neighbouring seeds.
+		@param rand the generator
+		@return the trace
+		~#
+		function : Sampling(rand : ProbRandom) ~ ProbTrace {
+			return ProbTrace->New(ProbTrace->Mode->SAMPLING, rand, Nil);
+		}
+
+		#~
+		A trace that samples and rejects: an observation that fails ends the run's chance of
+		being counted, and an observation that carries a weight is an error.
+		@param seed seed of the random stream
+		@return the trace
+		~#
+		function : Rejecting(seed : Int) ~ ProbTrace {
+			return ProbTrace->New(ProbTrace->Mode->REJECTING, ProbRandom->New(seed), Nil);
+		}
+
+		#~
+		A rejecting trace that draws from a shared generator, as Infer does.
+		@param rand the generator
+		@return the trace
+		~#
+		function : Rejecting(rand : ProbRandom) ~ ProbTrace {
+			return ProbTrace->New(ProbTrace->Mode->REJECTING, rand, Nil);
+		}
+
+		#~
+		A trace for one path of an enumeration: the first draws take the given choice indexes
+		and the rest take choice 0.
+		@param path choice indexes for the first draws, or Nil for none
+		@return the trace
+		~#
+		function : Enumerating(path : Int[]) ~ ProbTrace {
+			return ProbTrace->New(ProbTrace->Mode->ENUMERATING, Nil, path);
+		}
+
+		# records a draw
+		method : Record(site : Int, value : Float) ~ Nil {
+			key := IntRef->New(site);
+			seen := @site_counts->Find(key);
+			occurrence := 0;
+			if(seen = Nil) {
+				@site_counts->Insert(key, IntRef->New(1));
+			}
+			else {
+				occurrence := seen->Get();
+				seen->Set(occurrence + 1);
+			};
+
+			if(@count = @sites->Size()) {
+				size := @count * 2;
+				sites := Int->New[size];
+				occurrences := Int->New[size];
+				values := Float->New[size];
+				each(i : @count) {
+					sites[i] := @sites[i];
+					occurrences[i] := @occurrences[i];
+					values[i] := @values[i];
+				};
+				@sites := sites;
+				@occurrences := occurrences;
+				@values := values;
+			};
+
+			@sites[@count] := site;
+			@occurrences[@count] := occurrence;
+			@values[@count] := value;
+			@count += 1;
+		}
+
+		#~
+		A uniform random number strictly between 0 and 1: the source of every continuous draw.
+		Not available while enumerating, which can only follow choices among a finite number of
+		outcomes.
+		@param site the place in the model that is drawing
+		@return the number
+		~#
+		method : public : Unit(site : Int) ~ Float {
+			if(@mode = ProbTrace->Mode->ENUMERATING) {
+				Runtime->Raise(ProbError->New("a continuous or unbounded draw cannot be enumerated: use importance or rejection sampling, or a distribution with finitely many outcomes"));
+			};
+
+			value := @rand->NextReal();
+			Record(site, value);
+			return value;
+		}
+
+		#~
+		A choice among outcomes 0 to n - 1 with the given weights, which need not add up to 1.
+		While enumerating, every outcome with a weight above zero is followed in turn.
+		@param site the place in the model that is drawing
+		@param weights the weight of each outcome; none negative, at least one above zero
+		@return the outcome chosen
+		~#
+		method : public : Choose(site : Int, weights : Float[]) ~ Int {
+			if(weights = Nil | weights->Size() = 0) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
+			};
+
+			total := 0.0;
+			each(i : weights) {
+				w := weights[i];
+				if(w < 0.0 | w <> w) {
+					Runtime->Raise(ProbError->New("a probability cannot be negative or not a number"));
+				};
+				total += w;
+			};
+			if(total <= 0.0 | total = Float->Inf()) {
+				Runtime->Raise(ProbError->New("the probabilities of a choice must add up to a positive, finite number"));
+			};
+
+			return ChooseNormalized(site, weights, total);
+		}
+
+		#~
+		A choice among n equally likely outcomes, 0 to n - 1.
+		@param site the place in the model that is drawing
+		@param n the number of outcomes, at least 1
+		@return the outcome chosen
+		~#
+		method : public : ChooseUniform(site : Int, n : Int) ~ Int {
+			if(n < 1) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
+			};
+
+			if(@mode = ProbTrace->Mode->ENUMERATING) {
+				index := NextPathIndex(n);
+				@log_prior -= n->As(Float)->Log();
+				Record(site, index->As(Float));
+				return index;
+			};
+
+			index := @rand->NextInt(n);
+			Record(site, index->As(Float));
+			return index;
+		}
+
+		method : ChooseNormalized(site : Int, weights : Float[], total : Float) ~ Int {
+			if(@mode = ProbTrace->Mode->ENUMERATING) {
+				index := NextPathIndex(weights->Size());
+				@log_prior += (weights[index] / total)->Log();
+				Record(site, index->As(Float));
+				return index;
+			};
+
+			target := @rand->NextReal() * total;
+			index := weights->Size() - 1;
+			cumulative := 0.0;
+			found := false;
+			each(i : weights) {
+				if(<>found) {
+					cumulative += weights[i];
+					if(target < cumulative & weights[i] > 0.0) {
+						index := i;
+						found := true;
+					};
+				};
+			};
+
+			# rounding can leave the target just past the last cumulative sum: take the last
+			# outcome that has any weight
+			if(<>found) {
+				while(index > 0 & weights[index] <= 0.0) {
+					index -= 1;
+				};
+			};
+
+			Record(site, index->As(Float));
+			return index;
+		}
+
+		# the choice index this draw takes while enumerating, remembering what it offered
+		method : NextPathIndex(options : Int) ~ Int {
+			position := @count;
+			index := 0;
+			if(position < @path_length) {
+				index := @path[position];
+			};
+
+			if(position >= @taken->Size()) {
+				size := @taken->Size() * 2;
+				taken := Int->New[size];
+				arity := Int->New[size];
+				each(i : @taken->Size()) {
+					taken[i] := @taken[i];
+					arity[i] := @arity[i];
+				};
+				@taken := taken;
+				@arity := arity;
+			};
+			@taken[position] := index;
+			@arity[position] := options;
+			return index;
+		}
+
+		#~
+		Rule out this run unless a condition holds, which is what 'observe condition' does.
+		While sampling a false condition gives the run weight 0; while rejecting it discards the
+		run.
+		@param holds the condition that was observed
+		~#
+		method : public : Condition(holds : Bool) ~ Nil {
+			if(<>holds) {
+				@ruled_out := true;
+			};
+		}
+
+		#~
+		Weight this run by the likelihood of what was observed, which is what
+		'observe value ~ Distribution' does: the logarithm of the probability, or the density, of
+		the value under the distribution. Not available while rejecting, which can only discard
+		runs and cannot weight them.
+		@param log_likelihood the natural logarithm of the likelihood; negative infinity rules the run out
+		~#
+		method : public : Score(log_likelihood : Float) ~ Nil {
+			if(@mode = ProbTrace->Mode->REJECTING) {
+				Runtime->Raise(ProbError->New("rejection sampling cannot weight a run by an observed value: use importance sampling, or observe a condition instead"));
+			};
+
+			if(log_likelihood <> log_likelihood) {
+				Runtime->Raise(ProbError->New("an observation scored a likelihood that is not a number"));
+			};
+
+			@log_weight += log_likelihood;
+		}
+
+		#~
+		@return the logarithm of the weight the observations gave this run; negative infinity when ruled out
+		~#
+		method : public : GetLogWeight() ~ Float {
+			if(@ruled_out) {
+				return Float->NegInf();
+			};
+
+			return @log_weight;
+		}
+
+		#~
+		@return true when a condition observed in this run was false
+		~#
+		method : public : IsRuledOut() ~ Bool {
+			return @ruled_out;
+		}
+
+		#~
+		@return how many random draws this run made
+		~#
+		method : public : GetCount() ~ Int {
+			return @count;
+		}
+
+		#~
+		@param index which draw, from 0
+		@return the site that made it
+		~#
+		method : public : GetSite(index : Int) ~ Int {
+			return @sites[index];
+		}
+
+		#~
+		@param index which draw, from 0
+		@return how many times that site had drawn before this one in the run
+		~#
+		method : public : GetOccurrence(index : Int) ~ Int {
+			return @occurrences[index];
+		}
+
+		#~
+		@param index which draw, from 0
+		@return the value drawn: the number for a continuous draw, the outcome index for a choice
+		~#
+		method : public : GetValue(index : Int) ~ Float {
+			return @values[index];
+		}
+
+		# for the enumeration driver
+		method : public : GetLogPrior() ~ Float {
+			return @log_prior;
+		}
+
+		method : public : GetTaken(index : Int) ~ Int {
+			return @taken[index];
+		}
+
+		method : public : GetArity(index : Int) ~ Int {
+			return @arity[index];
+		}
+	}
+
+	#~
+	A probabilistic program: a name and a function from a ProbTrace to the ProbValue it
+	results in. The 'model' declaration makes one of these for each use; building one by hand
+	is the same:
+
+```
+model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
+  return ProbValue->Of(Bernoulli->New(0.5)->Draw(trace, 0));
+});
+```
+	~#
+	class ProbModel {
+		@name : String;
+		@body : (ProbTrace) ~ ProbValue;
+
+		#~
+		Constructor
+		@param name the model's name, used in messages
+		@param body the program
+		~#
+		New(name : String, body : (ProbTrace) ~ ProbValue) {
+			@name := name;
+			@body := body;
+		}
+
+		#~
+		@return the model's name
+		~#
+		method : public : GetName() ~ String {
+			return @name;
+		}
+
+		#~
+		Run the program once.
+		@param trace the run to execute it in
+		@return the result of the run
+		~#
+		method : public : Run(trace : ProbTrace) ~ ProbValue {
+			return @body(trace);
+		}
+	}
+
+	#~
+	The numeric helpers the distributions share.
+	~#
+	class : private : ProbMath {
+		#~
+		The natural logarithm of the gamma function, by the Lanczos approximation (g = 7, nine
+		terms), good to about 15 digits for x above 0.
+		~#
+		function : LogGamma(x : Float) ~ Float {
+			if(x < 0.5) {
+				# reflection: gamma(x) * gamma(1 - x) = pi / sin(pi x)
+				return (Float->Pi() / (Float->Pi() * x)->Sin()->Abs())->Log() - LogGamma(1.0 - x);
+			};
+
+			coefficients := [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+				-176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+			x -= 1.0;
+			sum := coefficients[0];
+			t := x + 7.5;
+			for(i := 1; i < 9; i += 1;) {
+				sum += coefficients[i] / (x + i->As(Float));
+			};
+
+			return 0.5 * (2.0 * Float->Pi())->Log() + (x + 0.5) * t->Log() - t + sum->Log();
+		}
+
+		#~
+		The natural logarithm of n!.
+		~#
+		function : LogFactorial(n : Int) ~ Float {
+			if(n < 2) {
+				return 0.0;
+			};
+
+			return LogGamma(n->As(Float) + 1.0);
+		}
+
+		#~
+		The natural logarithm of x, with the logarithm of 0 given as negative infinity.
+		~#
+		function : SafeLog(x : Float) ~ Float {
+			if(x <= 0.0) {
+				return Float->NegInf();
+			};
+
+			return x->Log();
+		}
+
+		function : IsNaN(x : Float) ~ Bool {
+			return x <> x;
+		}
+
+		#~
+		log(sum(exp(values))) computed without overflow or underflow; negative infinity for none.
+		~#
+		function : LogSumExp(values : Float[], count : Int) ~ Float {
+			largest := Float->NegInf();
+			each(i : count) {
+				if(values[i] > largest) {
+					largest := values[i];
+				};
+			};
+
+			if(largest = Float->NegInf()) {
+				return largest;
+			};
+
+			total := 0.0;
+			each(i : count) {
+				total += Float->Exp(values[i] - largest);
+			};
+
+			return largest + total->Log();
+		}
+	}
+
+	#~
+	A coin that comes up true with probability p.
+
+```
+heads := Bernoulli->New(0.7);
+flip := heads->Draw(trace, 0);                   # a Bool
+heads->Observe(trace, 1, true);                  # weight the run by 0.7
+```
+	~#
+	class Bernoulli {
+		@p : Float;
+		@weights : Float[];
+
+		#~
+		Constructor
+		@param p the probability of true, 0 to 1
+		~#
+		New(p : Float) {
+			if(ProbMath->IsNaN(p) | p < 0.0 | p > 1.0) {
+				Runtime->Raise(ProbError->New("Bernoulli: the probability must be between 0 and 1, not {$p}"));
+			};
+
+			@p := p;
+			@weights := [1.0 - p, p];
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return true with probability p
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Bool {
+			return trace->Choose(site, @weights) = 1;
+		}
+
+		#~
+		Weight the run by the probability of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Bool) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its probability
+		~#
+		method : public : LogProb(value : Bool) ~ Float {
+			if(value) {
+				return ProbMath->SafeLog(@p);
+			};
+
+			return ProbMath->SafeLog(1.0 - @p);
+		}
+	}
+
+	#~
+	A choice among outcomes 0 to n - 1 with the given weights, which are scaled to add up to 1.
+
+```
+die := Categorical->New([0.5, 0.25, 0.25]);
+face := die->Draw(trace, 0);                     # an Int, 0 to 2
+```
+	~#
+	class Categorical {
+		@weights : Float[];
+
+		#~
+		Constructor
+		@param weights the weight of each outcome; none negative, at least one above zero
+		~#
+		New(weights : Float[]) {
+			if(weights = Nil | weights->Size() = 0) {
+				Runtime->Raise(ProbError->New("Categorical: it needs at least one outcome"));
+			};
+
+			total := 0.0;
+			each(i : weights) {
+				if(ProbMath->IsNaN(weights[i]) | weights[i] < 0.0) {
+					Runtime->Raise(ProbError->New("Categorical: a weight cannot be negative or not a number"));
+				};
+				total += weights[i];
+			};
+			if(total <= 0.0 | total = Float->Inf()) {
+				Runtime->Raise(ProbError->New("Categorical: the weights must add up to a positive, finite number"));
+			};
+
+			@weights := Float->New[weights->Size()];
+			each(i : weights) {
+				@weights[i] := weights[i] / total;
+			};
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return the outcome, 0 to n - 1
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
+			return trace->Choose(site, @weights);
+		}
+
+		#~
+		Weight the run by the probability of an outcome that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed outcome
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Int) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value an outcome
+		@return the natural logarithm of its probability; negative infinity outside 0 to n - 1
+		~#
+		method : public : LogProb(value : Int) ~ Float {
+			if(value < 0 | value >= @weights->Size()) {
+				return Float->NegInf();
+			};
+
+			return ProbMath->SafeLog(@weights[value]);
+		}
+	}
+
+	#~
+	An integer from low to high, both included, each equally likely.
+
+```
+die := UniformInt->New(1, 6);
+roll := die->Draw(trace, 0);
+```
+	~#
+	class UniformInt {
+		@low : Int;
+		@high : Int;
+
+		#~
+		Constructor
+		@param low the smallest value
+		@param high the largest value, not below low
+		~#
+		New(low : Int, high : Int) {
+			if(high < low) {
+				Runtime->Raise(ProbError->New("UniformInt: the upper bound {$high} is below the lower bound {$low}"));
+			};
+
+			@low := low;
+			@high := high;
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return a value from low to high
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
+			return @low + trace->ChooseUniform(site, @high - @low + 1);
+		}
+
+		#~
+		Weight the run by the probability of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Int) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its probability; negative infinity outside low to high
+		~#
+		method : public : LogProb(value : Int) ~ Float {
+			if(value < @low | value > @high) {
+				return Float->NegInf();
+			};
+
+			return -1.0 * (@high - @low + 1)->As(Float)->Log();
+		}
+	}
+
+	#~
+	The number of successes in n independent trials that each succeed with probability p.
+
+```
+hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
+```
+	~#
+	class Binomial {
+		@n : Int;
+		@p : Float;
+		@log_pmf : Float[];
+		@pmf : Float[];
+
+		#~
+		Constructor
+		@param n the number of trials, 0 to 100000
+		@param p the probability of success in a trial, 0 to 1
+		~#
+		New(n : Int, p : Float) {
+			if(n < 0 | n > 100000) {
+				Runtime->Raise(ProbError->New("Binomial: the number of trials must be between 0 and 100000, not {$n}"));
+			};
+			if(ProbMath->IsNaN(p) | p < 0.0 | p > 1.0) {
+				Runtime->Raise(ProbError->New("Binomial: the probability must be between 0 and 1, not {$p}"));
+			};
+
+			@n := n;
+			@p := p;
+			size := n + 1;
+			@log_pmf := Float->New[size];
+			@pmf := Float->New[size];
+
+			# built by the ratio of neighbouring terms, in logarithms so that a large n cannot
+			# underflow to a table of zeros
+			if(p = 0.0) {
+				each(k : size) {
+					@log_pmf[k] := Float->NegInf();
+				};
+				@log_pmf[0] := 0.0;
+			}
+			else if(p = 1.0) {
+				each(k : size) {
+					@log_pmf[k] := Float->NegInf();
+				};
+				@log_pmf[n] := 0.0;
+			}
+			else {
+				ratio := (p / (1.0 - p))->Log();
+				@log_pmf[0] := n->As(Float) * (1.0 - p)->Log();
+				for(k := 0; k < n; k += 1;) {
+					@log_pmf[k + 1] := @log_pmf[k] + ((n - k)->As(Float) / (k + 1)->As(Float))->Log() + ratio;
+				};
+			};
+
+			each(k : size) {
+				@pmf[k] := Float->Exp(@log_pmf[k]);
+			};
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return the number of successes, 0 to n
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
+			return trace->Choose(site, @pmf);
+		}
+
+		#~
+		Weight the run by the probability of a count that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed number of successes
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Int) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a number of successes
+		@return the natural logarithm of its probability; negative infinity outside 0 to n
+		~#
+		method : public : LogProb(value : Int) ~ Float {
+			if(value < 0 | value > @n) {
+				return Float->NegInf();
+			};
+
+			return @log_pmf[value];
+		}
+	}
+
+	#~
+	The number of events in a fixed interval when they arrive independently at an average
+	rate of lambda. Its outcomes have no upper limit, so it can be sampled but not enumerated.
+
+```
+arrivals := Poisson->New(4.5)->Draw(trace, 0);   # an Int, 0 or more
+```
+	~#
+	class Poisson {
+		@lambda : Float;
+
+		#~
+		Constructor
+		@param lambda the average count, above 0 and at most 700
+		~#
+		New(lambda : Float) {
+			if(ProbMath->IsNaN(lambda) | lambda <= 0.0 | lambda > 700.0) {
+				Runtime->Raise(ProbError->New("Poisson: the rate must be above 0 and at most 700, not {$lambda}"));
+			};
+
+			@lambda := lambda;
+		}
+
+		#~
+		Make the random choice, by inversion of the cumulative distribution.
+		@param trace the run
+		@param site the place in the model
+		@return the count, 0 or more
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
+			target := trace->Unit(site);
+			term := Float->Exp(-1.0 * @lambda);
+			cumulative := term;
+			k := 0;
+			# the series sums to 1, so the loop ends; the bound only guards against a target
+			# that rounding places beyond the last representable term
+			while(target > cumulative & k < 100000) {
+				k += 1;
+				term *= @lambda / k->As(Float);
+				cumulative += term;
+				if(term = 0.0) {
+					return k;
+				};
+			};
+
+			return k;
+		}
+
+		#~
+		Weight the run by the probability of a count that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed count
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Int) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a count
+		@return the natural logarithm of its probability; negative infinity below 0
+		~#
+		method : public : LogProb(value : Int) ~ Float {
+			if(value < 0) {
+				return Float->NegInf();
+			};
+
+			return -1.0 * @lambda + value->As(Float) * @lambda->Log() - ProbMath->LogFactorial(value);
+		}
+	}
+
+	#~
+	A real number from low to high, every value equally likely.
+
+```
+x := Uniform->New(0.0, 10.0)->Draw(trace, 0);    # a Float
+```
+	~#
+	class Uniform {
+		@low : Float;
+		@high : Float;
+
+		#~
+		Constructor
+		@param low the lower bound
+		@param high the upper bound, above low
+		~#
+		New(low : Float, high : Float) {
+			if(ProbMath->IsNaN(low) | ProbMath->IsNaN(high) | high <= low) {
+				Runtime->Raise(ProbError->New("Uniform: the upper bound {$high} must be above the lower bound {$low}"));
+			};
+
+			@low := low;
+			@high := high;
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return a number between low and high
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Float {
+			return @low + (@high - @low) * trace->Unit(site);
+		}
+
+		#~
+		Weight the run by the probability density of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its density; negative infinity outside low to high
+		~#
+		method : public : LogProb(value : Float) ~ Float {
+			if(value < @low | value > @high) {
+				return Float->NegInf();
+			};
+
+			return -1.0 * (@high - @low)->Log();
+		}
+	}
+
+	#~
+	The normal, or Gaussian, distribution.
+
+```
+height := Normal->New(170.0, 8.0)->Draw(trace, 0);
+Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 with error 2
+```
+	~#
+	class Normal {
+		@mean : Float;
+		@sd : Float;
+
+		#~
+		Constructor
+		@param mean the centre
+		@param sd the standard deviation, above 0
+		~#
+		New(mean : Float, sd : Float) {
+			if(ProbMath->IsNaN(mean) | ProbMath->IsNaN(sd) | sd <= 0.0 | sd = Float->Inf()) {
+				Runtime->Raise(ProbError->New("Normal: the standard deviation must be above 0 and finite, not {$sd}"));
+			};
+
+			@mean := mean;
+			@sd := sd;
+		}
+
+		#~
+		Make the random choice, by the Box-Muller transform of two uniform draws.
+		@param trace the run
+		@param site the place in the model
+		@return a number
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Float {
+			u1 := trace->Unit(site);
+			u2 := trace->Unit(site);
+			z := (-2.0 * u1->Log())->Sqrt() * (2.0 * Float->Pi() * u2)->Cos();
+			return @mean + @sd * z;
+		}
+
+		#~
+		Weight the run by the probability density of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its density
+		~#
+		method : public : LogProb(value : Float) ~ Float {
+			z := (value - @mean) / @sd;
+			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
+		}
+	}
+
+	#~
+	The time between events that arrive independently at a given rate.
+
+```
+wait := Exponential->New(0.5)->Draw(trace, 0);    # a Float above 0, 2.0 on average
+```
+	~#
+	class Exponential {
+		@rate : Float;
+
+		#~
+		Constructor
+		@param rate the events per unit of time, above 0
+		~#
+		New(rate : Float) {
+			if(ProbMath->IsNaN(rate) | rate <= 0.0 | rate = Float->Inf()) {
+				Runtime->Raise(ProbError->New("Exponential: the rate must be above 0 and finite, not {$rate}"));
+			};
+
+			@rate := rate;
+		}
+
+		#~
+		Make the random choice.
+		@param trace the run
+		@param site the place in the model
+		@return a number above 0
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Float {
+			return -1.0 * trace->Unit(site)->Log() / @rate;
+		}
+
+		#~
+		Weight the run by the probability density of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its density; negative infinity below 0
+		~#
+		method : public : LogProb(value : Float) ~ Float {
+			if(value < 0.0) {
+				return Float->NegInf();
+			};
+
+			return @rate->Log() - @rate * value;
+		}
+	}
+
+	#~
+	The beta distribution on 0 to 1, the usual prior for an unknown probability: Beta(1, 1) is
+	flat, and after seeing h successes and t failures Beta(1 + h, 1 + t) is what remains.
+
+```
+bias := Beta->New(1.0, 1.0)->Draw(trace, 0);      # a Float from 0 to 1
+Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
+```
+	~#
+	class Beta {
+		@a : Float;
+		@b : Float;
+		@log_norm : Float;
+
+		#~
+		Constructor
+		@param a the first shape, above 0
+		@param b the second shape, above 0
+		~#
+		New(a : Float, b : Float) {
+			if(ProbMath->IsNaN(a) | ProbMath->IsNaN(b) | a <= 0.0 | b <= 0.0 | a = Float->Inf() | b = Float->Inf()) {
+				Runtime->Raise(ProbError->New("Beta: both shapes must be above 0 and finite, not {$a} and {$b}"));
+			};
+
+			@a := a;
+			@b := b;
+			@log_norm := ProbMath->LogGamma(a + b) - ProbMath->LogGamma(a) - ProbMath->LogGamma(b);
+		}
+
+		#~
+		Make the random choice, as the share of one gamma variate in the sum of two.
+		@param trace the run
+		@param site the place in the model
+		@return a number between 0 and 1
+		~#
+		method : public : Draw(trace : ProbTrace, site : Int) ~ Float {
+			x := Gamma(trace, site, @a);
+			y := Gamma(trace, site, @b);
+			return x / (x + y);
+		}
+
+		# a gamma variate with shape k and scale 1 (Marsaglia and Tsang)
+		method : Gamma(trace : ProbTrace, site : Int, k : Float) ~ Float {
+			if(k < 1.0) {
+				# gamma(k) = gamma(k + 1) * u^(1/k)
+				boosted := Gamma(trace, site, k + 1.0);
+				return boosted * Float->Pow(trace->Unit(site), 1.0 / k);
+			};
+
+			d := k - 1.0 / 3.0;
+			c := 1.0 / (9.0 * d)->Sqrt();
+			attempts := 0;
+			while(attempts < 1000) {
+				attempts += 1;
+				u1 := trace->Unit(site);
+				u2 := trace->Unit(site);
+				z := (-2.0 * u1->Log())->Sqrt() * (2.0 * Float->Pi() * u2)->Cos();
+				v := 1.0 + c * z;
+				if(v > 0.0) {
+					v := v * v * v;
+					u := trace->Unit(site);
+					if(u->Log() < 0.5 * z * z + d - d * v + d * v->Log()) {
+						return d * v;
+					};
+				};
+			};
+
+			return d;
+		}
+
+		#~
+		Weight the run by the probability density of a value that was seen.
+		@param trace the run
+		@param site the place in the model
+		@param value the observed value
+		~#
+		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
+			trace->Score(LogProb(value));
+		}
+
+		#~
+		@param value a value
+		@return the natural logarithm of its density; negative infinity outside 0 to 1
+		~#
+		method : public : LogProb(value : Float) ~ Float {
+			if(value <= 0.0 | value >= 1.0) {
+				return Float->NegInf();
+			};
+
+			return @log_norm + (@a - 1.0) * value->Log() + (@b - 1.0) * (1.0 - value)->Log();
+		}
+	}
+
+	#~
+	One distinct result of a model and the probability of it, as listed by Posterior->Outcomes.
+	~#
+	class ProbOutcome {
+		@value : ProbValue;
+		@probability : Float;
+
+		#~
+		Constructor
+		@param value the result
+		@param probability its probability, 0 to 1
+		~#
+		New(value : ProbValue, probability : Float) {
+			@value := value;
+			@probability := probability;
+		}
+
+		#~
+		@return the result
+		~#
+		method : public : GetValue() ~ ProbValue {
+			return @value;
+		}
+
+		#~
+		@return its probability
+		~#
+		method : public : GetProbability() ~ Float {
+			return @probability;
+		}
+
+		# adds to the probability while the outcomes are being counted
+		method : public : Add(more : Float) ~ Nil {
+			@probability += more;
+		}
+	}
+
+	#~
+	What a model says about its result once the observations are taken into account: a set of
+	results, each with a weight, the weights adding up to 1. It comes from Infer, and answers
+	the questions one asks of a distribution.
+
+	Questions about a number (Mean, Variance, Quantile and the rest) are answered for Bool, Int
+	and Float results, a Bool counting as 0 or 1, and raise ProbError for a String result.
+	Probability(value) must be asked with the type the model returns, and raises ProbError
+	otherwise, since the answer 0 would only hide the mistake.
+
+```
+posterior := infer Rain(0.2) using enumerate();
+posterior->Probability(true)->PrintLine();     # P(rain | wet grass)
+posterior->Mean()->PrintLine();                # the same, as the mean of 0 and 1
+posterior->Outcomes();                         # every distinct result, most probable first
+```
+	~#
+	class Posterior {
+		@how : String;
+		@values : ProbValue[];
+		@weights : Float[];
+		@count : Int;
+		@runs : Int;
+		@log_evidence : Float;
+
+		#~
+		Constructor, used by Infer
+		@param how how the results were found
+		@param values the result of each kept run
+		@param weights the weight of each, adding up to 1
+		@param count how many runs were kept
+		@param runs how many runs were executed, kept or not
+		@param log_evidence the logarithm of the probability of the observations
+		~#
+		New(how : String, values : ProbValue[], weights : Float[], count : Int, runs : Int, log_evidence : Float) {
+			@how := how;
+			@values := values;
+			@weights := weights;
+			@count := count;
+			@runs := runs;
+			@log_evidence := log_evidence;
+		}
+
+		#~
+		@return how the results were found: "importance", "rejection" or "enumerate"
+		~#
+		method : public : GetMethod() ~ String {
+			return @how;
+		}
+
+		#~
+		@return how many results the posterior holds: the samples kept, or the paths enumerated
+		~#
+		method : public : Size() ~ Int {
+			return @count;
+		}
+
+		#~
+		@return how many times the model was run, including runs that were discarded
+		~#
+		method : public : GetRuns() ~ Int {
+			return @runs;
+		}
+
+		#~
+		The probability of the observations, which enumeration finds exactly and the sampling
+		methods estimate: for rejection the share of runs that were kept, for importance sampling
+		the mean weight.
+		@return the natural logarithm of that probability
+		~#
+		method : public : GetLogEvidence() ~ Float {
+			return @log_evidence;
+		}
+
+		#~
+		@return the probability of the observations; see GetLogEvidence
+		~#
+		method : public : GetEvidence() ~ Float {
+			return Float->Exp(@log_evidence);
+		}
+
+		#~
+		How many independent samples the weighted results are worth: the number of results when
+		they are equally weighted, fewer when a few carry most of the weight. A value far below
+		Size() says the observations were unlikely under the model and the estimate is poor.
+		@return the effective sample size
+		~#
+		method : public : GetEffectiveSampleSize() ~ Float {
+			squares := 0.0;
+			each(i : @count) {
+				squares += @weights[i] * @weights[i];
+			};
+
+			return 1.0 / squares;
+		}
+
+		#~
+		@param value a Bool result
+		@return its probability
+		~#
+		method : public : Probability(value : Bool) ~ Float {
+			return Probability(ProbValue->Of(value), ProbValue->Kind->BOOL);
+		}
+
+		#~
+		@param value an Int result
+		@return its probability
+		~#
+		method : public : Probability(value : Int) ~ Float {
+			return Probability(ProbValue->Of(value), ProbValue->Kind->INT);
+		}
+
+		#~
+		@param value a String result
+		@return its probability
+		~#
+		method : public : Probability(value : String) ~ Float {
+			return Probability(ProbValue->Of(value), ProbValue->Kind->STRING);
+		}
+
+		function : KindName(kind : ProbValue->Kind) ~ String {
+			select(kind) {
+				label ProbValue->Kind->BOOL: {
+					return "Bool";
+				}
+
+				label ProbValue->Kind->INT: {
+					return "Int";
+				}
+
+				label ProbValue->Kind->FLOAT: {
+					return "Float";
+				}
+
+				other: {
+					return "String";
+				}
+			};
+		}
+
+		method : Probability(wanted : ProbValue, kind : ProbValue->Kind) ~ Float {
+			total := 0.0;
+			each(i : @count) {
+				if(@values[i]->GetKind() <> kind) {
+					asked := KindName(kind);
+					held := KindName(@values[i]->GetKind());
+					Runtime->Raise(ProbError->New("Posterior: asked for the probability of a {$asked} result, but this posterior holds {$held} results"));
+				};
+
+				if(@values[i]->Equals(wanted)) {
+					total += @weights[i];
+				};
+			};
+
+			return total;
+		}
+
+		#~
+		The probability that a numeric result lies in a range.
+		@param low the lower end, included
+		@param high the upper end, included
+		@return the probability
+		~#
+		method : public : ProbabilityBetween(low : Float, high : Float) ~ Float {
+			RequireNumeric();
+			total := 0.0;
+			each(i : @count) {
+				x := @values[i]->ToNumber();
+				if(x >= low & x <= high) {
+					total += @weights[i];
+				};
+			};
+
+			return total;
+		}
+
+		method : RequireNumeric() ~ Nil {
+			each(i : @count) {
+				if(<>@values[i]->IsNumeric()) {
+					Runtime->Raise(ProbError->New("Posterior: this posterior holds String results, which have no numeric summary"));
+				};
+			};
+		}
+
+		#~
+		@return the mean of a numeric result
+		~#
+		method : public : Mean() ~ Float {
+			RequireNumeric();
+			total := 0.0;
+			each(i : @count) {
+				total += @weights[i] * @values[i]->ToNumber();
+			};
+
+			return total;
+		}
+
+		#~
+		@return the variance of a numeric result
+		~#
+		method : public : Variance() ~ Float {
+			mean := Mean();
+			total := 0.0;
+			each(i : @count) {
+				d := @values[i]->ToNumber() - mean;
+				total += @weights[i] * d * d;
+			};
+
+			return total;
+		}
+
+		#~
+		@return the standard deviation of a numeric result
+		~#
+		method : public : StdDev() ~ Float {
+			return Variance()->Sqrt();
+		}
+
+		#~
+		@return the smallest numeric result with any weight
+		~#
+		method : public : Min() ~ Float {
+			RequireNumeric();
+			low := Float->Inf();
+			each(i : @count) {
+				x := @values[i]->ToNumber();
+				if(@weights[i] > 0.0 & x < low) {
+					low := x;
+				};
+			};
+
+			return low;
+		}
+
+		#~
+		@return the largest numeric result with any weight
+		~#
+		method : public : Max() ~ Float {
+			RequireNumeric();
+			high := Float->NegInf();
+			each(i : @count) {
+				x := @values[i]->ToNumber();
+				if(@weights[i] > 0.0 & x > high) {
+					high := x;
+				};
+			};
+
+			return high;
+		}
+
+		#~
+		The value below which a share of the probability lies.
+		@param q the share, 0 to 1: 0.5 is the median
+		@return the smallest numeric result whose cumulative probability reaches q
+		~#
+		method : public : Quantile(q : Float) ~ Float {
+			if(ProbMath->IsNaN(q) | q < 0.0 | q > 1.0) {
+				Runtime->Raise(ProbError->New("Posterior: a quantile must be between 0 and 1, not {$q}"));
+			};
+
+			RequireNumeric();
+			ordered := Vector->New()<ProbOutcome>;
+			each(i : @count) {
+				if(@weights[i] > 0.0) {
+					ordered->AddBack(ProbOutcome->New(@values[i], @weights[i]));
+				};
+			};
+			ordered->Sort(\(a, b) => {
+				x := a->GetValue()->ToNumber();
+				y := b->GetValue()->ToNumber();
+				if(x < y) {
+					return -1;
+				};
+				if(x > y) {
+					return 1;
+				};
+				return 0;
+			});
+
+			cumulative := 0.0;
+			last := 0.0;
+			each(i : ordered) {
+				last := ordered->Get(i)->GetValue()->ToNumber();
+				cumulative += ordered->Get(i)->GetProbability();
+				# the small allowance keeps a sum of weights that falls a rounding error short of q
+				if(cumulative >= q - 0.000000000001) {
+					return last;
+				};
+			};
+
+			return last;
+		}
+
+		#~
+		Every distinct result and its probability, the most probable first and, among equally
+		probable results, in the order they were first met. A continuous result is distinct at
+		every sample, so for one prefer Mean, Quantile and ProbabilityBetween.
+		@return the outcomes
+		~#
+		method : public : Outcomes() ~ Vector<ProbOutcome> {
+			found := Map->New()<String, ProbOutcome>;
+			order := Vector->New()<ProbOutcome>;
+			each(i : @count) {
+				if(@weights[i] > 0.0) {
+					key := @values[i]->Key();
+					outcome := found->Find(key);
+					if(outcome = Nil) {
+						outcome := ProbOutcome->New(@values[i], 0.0);
+						found->Insert(key, outcome);
+						order->AddBack(outcome);
+					};
+					outcome->Add(@weights[i]);
+				};
+			};
+
+			# merge sort is stable, so equal probabilities keep the order they were met in
+			order->Sort(\(a, b) => {
+				if(a->GetProbability() > b->GetProbability()) {
+					return -1;
+				};
+				if(a->GetProbability() < b->GetProbability()) {
+					return 1;
+				};
+				return 0;
+			});
+
+			return order;
+		}
+
+		#~
+		@return the most probable distinct result; Nil when no result has any weight
+		~#
+		method : public : Mode() ~ ProbValue {
+			outcomes := Outcomes();
+			if(outcomes->Size() = 0) {
+				return Nil;
+			};
+
+			return outcomes->Get(0)->GetValue();
+		}
+
+		function : Round4(x : Float) ~ String {
+			return (Float->Round(x * 10000.0) / 10000.0)->ToString();
+		}
+
+		#~
+		A one-line summary: the method, the effective sample size and the results with their
+		probabilities (the first six), or the mean and standard deviation of a numeric result
+		with more than six.
+		@return the summary
+		~#
+		method : public : ToString() ~ String {
+			ess := Round4(GetEffectiveSampleSize());
+			head := "Posterior({$@how}, {$@count} results, effective sample size {$ess}): ";
+			outcomes := Outcomes();
+			if(outcomes->Size() = 0) {
+				return head + "no result has any weight";
+			};
+
+			if(outcomes->Size() <= 6) {
+				text := head;
+				each(i : outcomes) {
+					if(i > 0) {
+						text += ", ";
+					};
+					name := outcomes->Get(i)->GetValue()->ToString();
+					share := Round4(outcomes->Get(i)->GetProbability());
+					text += "{$name}={$share}";
+				};
+
+				return text;
+			};
+
+			if(outcomes->Get(0)->GetValue()->IsNumeric()) {
+				mean := Round4(Mean());
+				sd := Round4(StdDev());
+				return head + "mean {$mean}, standard deviation {$sd}";
+			};
+
+			return head + "{$outcomes->Size()} distinct results";
+		}
+	}
+
+	#~
+	Inference: running a model to find the distribution of its result given what it observed.
+
+	Three methods, which differ in what they can answer and what they cost:
+
+	* Importance runs the model a fixed number of times, weighting each run by the likelihood
+	  of its observations. It answers any model, discrete or continuous, with any kind of
+	  observation. How good the answer is depends on how well the observations fit what the
+	  model would have produced unaided; Posterior->GetEffectiveSampleSize says.
+	* Rejection runs the model until a fixed number of runs satisfy every observed condition.
+	  Its answers are exact samples of the posterior and need no weights, but it can only use
+	  conditions ('observe holds;'), and it is slow when the conditions are rarely true.
+	* Enumerate follows every combination of choices, exactly. It needs every distribution to
+	  have finitely many outcomes, and the number of runs is their product.
+
+	Every method that samples is seeded: the same model, count and seed give the same
+	posterior, on every platform.
+
+The syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives
+a nearby number):
+
+```
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);
+  sprinkler := sample Bernoulli(rain ? 0.01 : 0.4);
+  observe rain | sprinkler;
+  return rain;
+}
+
+posterior := infer Rain(0.2) using enumerate();
+posterior->Probability(true)->PrintLine();    # 0.384615
+```
+	~#
+	class Infer {
+		#~
+		Importance sampling (likelihood weighting).
+		@param model the program
+		@param samples how many runs, at least 1
+		@param seed seed of the random stream
+		@return the weighted results
+		~#
+		function : Importance(model : ProbModel, samples : Int, seed : Int) ~ Posterior {
+			Require(model, samples);
+
+			rand := ProbRandom->New(seed);
+			values := ProbValue->New[samples];
+			log_weights := Float->New[samples];
+			each(i : samples) {
+				trace := ProbTrace->Sampling(rand);
+				values[i] := Result(model, trace);
+				log_weights[i] := trace->GetLogWeight();
+			};
+
+			total := ProbMath->LogSumExp(log_weights, samples);
+			if(total = Float->NegInf()) {
+				Runtime->Raise(ProbError->New("Infer->Importance: every one of {$samples} runs of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize; check that the observations can happen under the model"));
+			};
+
+			weights := Float->New[samples];
+			each(i : samples) {
+				weights[i] := Float->Exp(log_weights[i] - total);
+			};
+
+			return Posterior->New("importance", values, weights, samples, samples, total - samples->As(Float)->Log());
+		}
+
+		#~
+		Rejection sampling: runs are discarded until the requested number have satisfied every
+		observed condition. Raises ProbError when 'observe value ~ Distribution' is used (that
+		needs importance sampling) or when too few runs are accepted in 1000 attempts per
+		requested sample.
+		@param model the program
+		@param samples how many accepted runs to collect, at least 1
+		@param seed seed of the random stream
+		@return the results, equally weighted
+		~#
+		function : Rejection(model : ProbModel, samples : Int, seed : Int) ~ Posterior {
+			Require(model, samples);
+
+			rand := ProbRandom->New(seed);
+			values := ProbValue->New[samples];
+			accepted := 0;
+			attempts := 0;
+			limit := samples * 1000;
+			while(accepted < samples & attempts < limit) {
+				trace := ProbTrace->Rejecting(rand);
+				value := Result(model, trace);
+				attempts += 1;
+				if(<>trace->IsRuledOut()) {
+					values[accepted] := value;
+					accepted += 1;
+				};
+			};
+
+			if(accepted < samples) {
+				Runtime->Raise(ProbError->New("Infer->Rejection: only {$accepted} of {$samples} runs of '{$model->GetName()}' satisfied the observations in {$attempts} attempts; the observations are too unlikely for rejection, use importance sampling"));
+			};
+
+			weights := Float->New[samples];
+			each(i : samples) {
+				weights[i] := 1.0 / samples->As(Float);
+			};
+
+			return Posterior->New("rejection", values, weights, samples, attempts, (samples->As(Float) / attempts->As(Float))->Log());
+		}
+
+		#~
+		Exact inference by enumeration, with at most one million runs.
+		@param model the program
+		@return the exact posterior, one result per path through the choices
+		~#
+		function : Enumerate(model : ProbModel) ~ Posterior {
+			return Enumerate(model, 1000000);
+		}
+
+		#~
+		Exact inference by enumeration: the model is run once for every combination of its
+		choices, each weighted by the probability of the choices and of the observations.
+		@param model the program
+		@param max_runs the most runs allowed; ProbError is raised beyond it
+		@return the exact posterior, one result per path through the choices
+		~#
+		function : Enumerate(model : ProbModel, max_runs : Int) ~ Posterior {
+			Require(model, max_runs);
+
+			values := ProbValue->New[16];
+			log_weights := Float->New[16];
+			count := 0;
+			path : Int[];
+			done := false;
+			while(<>done) {
+				if(count >= max_runs) {
+					Runtime->Raise(ProbError->New("Infer->Enumerate: '{$model->GetName()}' has more than {$max_runs} paths through its choices; enumerate a smaller model, raise the limit, or use importance sampling"));
+				};
+
+				trace := ProbTrace->Enumerating(path);
+				value := Result(model, trace);
+
+				if(count = values->Size()) {
+					size := count * 2;
+					grown_values := ProbValue->New[size];
+					grown_weights := Float->New[size];
+					each(i : count) {
+						grown_values[i] := values[i];
+						grown_weights[i] := log_weights[i];
+					};
+					values := grown_values;
+					log_weights := grown_weights;
+				};
+				values[count] := value;
+				log_weights[count] := trace->GetLogPrior() + trace->GetLogWeight();
+				count += 1;
+
+				# the next path: advance the last choice that has another outcome, and drop the
+				# choices after it, which the next run will make afresh
+				i := trace->GetCount() - 1;
+				while(i >= 0 & trace->GetTaken(i) + 1 >= trace->GetArity(i)) {
+					i -= 1;
+				};
+				if(i < 0) {
+					done := true;
+				}
+				else {
+					path := Int->New[i + 1];
+					each(j : i) {
+						path[j] := trace->GetTaken(j);
+					};
+					path[i] := trace->GetTaken(i) + 1;
+				};
+			};
+
+			total := ProbMath->LogSumExp(log_weights, count);
+			if(total = Float->NegInf()) {
+				Runtime->Raise(ProbError->New("Infer->Enumerate: every path of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize"));
+			};
+
+			weights := Float->New[count];
+			each(i : count) {
+				weights[i] := Float->Exp(log_weights[i] - total);
+			};
+
+			return Posterior->New("enumerate", values, weights, count, count, total);
+		}
+
+		function : Require(model : ProbModel, count : Int) ~ Nil {
+			if(model = Nil) {
+				Runtime->Raise(ProbError->New("Infer: the model is Nil"));
+			};
+
+			if(count < 1) {
+				Runtime->Raise(ProbError->New("Infer: the number of runs must be at least 1, not {$count}"));
+			};
+		}
+
+		function : Result(model : ProbModel, trace : ProbTrace) ~ ProbValue {
+			value := model->Run(trace);
+			if(value = Nil) {
+				Runtime->Raise(ProbError->New("Infer: the model '{$model->GetName()}' returned Nil"));
+			};
+
+			return value;
+		}
+	}
+}

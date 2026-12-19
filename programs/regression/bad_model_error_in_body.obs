@@ -1,0 +1,15 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,26): Undefined variable: 'missing'
+#~
+A mistake in a model's body is reported where the user wrote it, not at a line of generated code.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(missing);
+}
+
+class BadModelErrorInBody {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (10,11): 'observe' needs a condition that is true or false
+# EXPECT_ERROR_COUNT: 1
+#~
+A number is not a condition: it is refused where it is written.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	observe 3;
+	return sample Bernoulli(0.5);
+}
+
+class BadModelObserveLiteral {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

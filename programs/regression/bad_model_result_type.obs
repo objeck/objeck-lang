@@ -1,0 +1,16 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,16): The model 'Coin' returns identifier 'Vector'
+# EXPECT_ERROR_COUNT: 1
+#~
+A model returns what 'infer' can count: a Bool, an Int, a Float or a String. Another class is refused at the type.
+~#
+use System.AI;
+
+model Coin() ~ Vector {
+	return Nil;
+}
+
+class BadModelResultType {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

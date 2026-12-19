@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (15,35): 'using importance' takes two settings
+# EXPECT_ERROR_COUNT: 1
+#~
+importance(samples, seed) takes both: the seed is not optional, so that a run is reproducible.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+}
+
+class BadModelInferSettings {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Coin() using importance(100);
+	}
+}

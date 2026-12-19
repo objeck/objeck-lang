@@ -107,6 +107,7 @@ set -o pipefail
   "$SRC/ai_game.obs" \
   "$SRC/ai_optimize.obs" \
   "$SRC/ai_rl.obs" \
+  "$SRC/ai_prob.obs" \
   "$SRC/openai.obs" \
   "$SRC/gemini.obs" \
   "$SRC/ollama.obs" \

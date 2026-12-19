@@ -1,0 +1,48 @@
+# EXTRA_LIBS: ai
+#~
+A model declared inside a bundle is the class of that name in the bundle, and is inferred by its
+qualified name, as any class is. (A file with a 'bundle' holds nothing but bundles, which is why
+this is not part of prob_model_syntax_test.)
+~#
+use System.AI;
+
+bundle Games {
+	model Dice(sides : Int) ~ Int {
+		return sample UniformInt(1, sides);
+	}
+
+	# two dice, doubles thrown: the pair is the same
+	model Doubles() ~ Int {
+		a := sample UniformInt(1, 6);
+		b := sample UniformInt(1, 6);
+		observe a = b;
+		return a;
+	}
+
+	class Check {
+		function : Main(args : String[]) ~ Nil {
+			fails := 0;
+
+			d := infer Games.Dice(6) using enumerate();
+			if((d->Mean() - 3.5)->Abs() > 0.000000001 | (d->Probability(6) - 1.0 / 6.0)->Abs() > 0.000000001) {
+				"FAIL die: mean {$d->Mean()}, P(6) {$d->Probability(6)}"->PrintLine();
+				fails += 1;
+			};
+
+			# six of the 36 throws are doubles, each equally likely
+			q := infer Games.Doubles() using enumerate();
+			if((q->GetEvidence() - 6.0 / 36.0)->Abs() > 0.000000001 | (q->Probability(4) - 1.0 / 6.0)->Abs() > 0.000000001) {
+				"FAIL doubles: evidence {$q->GetEvidence()}, P(4) {$q->Probability(4)}"->PrintLine();
+				fails += 1;
+			};
+
+			if(fails = 0) {
+				"OK"->PrintLine();
+			}
+			else {
+				"FAIL: prob model bundle ({$fails})"->PrintLine();
+				Runtime->Exit(1);
+			};
+		}
+	}
+}

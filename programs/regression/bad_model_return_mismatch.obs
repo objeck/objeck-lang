@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (11,9): Invalid cast with classes: System.Bool and Int
+# EXPECT_ERROR_COUNT: 1
+#~
+A model's return is checked against its declared result type like any function's.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	flip := sample Bernoulli(0.5);
+	return 3;
+}
+
+class BadModelReturnMismatch {
+	function : Main(args : String[]) ~ Nil {
+	}
+}
