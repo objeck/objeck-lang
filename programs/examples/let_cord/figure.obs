@@ -5,6 +5,7 @@
 
 use Game.SDL2;
 use Game.OpenGL;
+use Collection;
 
 # materials by colour, so that each paint is made once however often it is used
 class LcPaints {
@@ -55,17 +56,23 @@ class LcParts {
   @window : GLWindow;
 
   @pelvis : Mesh;
+  @waistband : Mesh;
   @thigh : Mesh;
   @short_leg : Mesh;
   @shin : Mesh;
   @sock : Mesh;
   @shoe : Mesh;
   @sole : Mesh;
+  @flash : Mesh;
   @torso : Mesh;
   @stripe : Mesh;
+  @collar : Mesh;
   @neck : Mesh;
   @head : Mesh;
-  @nose : Mesh;
+  @eyes : Mesh;
+  @pupils : Mesh;
+  @brows : Mesh;
+  @lips : Mesh;
   @hair : Mesh;
   @tail : Mesh;
   @band : Mesh;
@@ -84,86 +91,123 @@ class LcParts {
     @window := window;
 
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.13, -0.10, -0.02, 0.08, 0.11], [0.0, 0.13, 0.158, 0.146, 0.0], 1.08, 0.74, 14);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.14, -0.11, -0.04, 0.03, 0.08, 0.11], [0.0, 0.118, 0.160, 0.150, 0.136, 0.0], 1.08, 0.74, 20);
     @pelvis := Keep(shape);
     shape := LcShape->New();
-    shape->Limb(0.43, 0.082, 0.056, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [0.045, 0.085], [0.147, 0.139], 1.085, 0.75, 20);
+    @waistband := Keep(shape);
+    # thigh and calf have their muscle where a leg does
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.47, -0.43, -0.36, -0.24, -0.11, 0.01, 0.07], [0.0, 0.054, 0.063, 0.083, 0.090, 0.074, 0.0], 1.0, 1.02, 18);
     @thigh := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.21, -0.20, -0.05, 0.04], [0.084, 0.092, 0.096, 0.07], 1.0, 1.0, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.23, -0.22, -0.11, 0.0, 0.06], [0.086, 0.094, 0.101, 0.097, 0.05], 1.0, 1.02, 18);
     @short_leg := Keep(shape);
     shape := LcShape->New();
-    shape->Limb(0.42, 0.056, 0.038, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.45, -0.42, -0.33, -0.23, -0.13, -0.05, 0.0, 0.05], [0.0, 0.035, 0.038, 0.050, 0.060, 0.052, 0.054, 0.0], 1.0, 1.05, 18);
     @shin := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.43, -0.40, -0.31, -0.30], [0.042, 0.045, 0.053, 0.048], 1.0, 1.0, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.43, -0.40, -0.33, -0.29], [0.042, 0.045, 0.044, 0.045], 1.0, 1.05, 14);
     @sock := Keep(shape);
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, -0.448, -0.045, 0.062, 0.050, 0.130, 10, 7);
+    shape->Ellipsoid(0.0, -0.448, -0.040, 0.060, 0.050, 0.118, 16, 10);
+    shape->Ellipsoid(0.0, -0.462, -0.120, 0.056, 0.036, 0.062, 14, 8);
+    shape->Ellipsoid(0.0, -0.430, 0.030, 0.052, 0.050, 0.055, 14, 8);
     @shoe := Keep(shape);
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, -0.482, -0.045, 0.066, 0.022, 0.136, 10, 5);
+    shape->Ellipsoid(0.0, -0.486, -0.050, 0.065, 0.020, 0.140, 16, 6);
     @sole := Keep(shape);
-
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.02, 0.0, 0.10, 0.22, 0.33, 0.43, 0.49, 0.53, 0.55],
-      [0.0, 0.140, 0.137, 0.163, 0.190, 0.188, 0.140, 0.055, 0.0], 1.06, 0.68, 16);
+    shape->Rod(-0.060, -0.450, -0.005, -0.050, -0.462, -0.115, 0.008, 8);
+    shape->Rod(0.060, -0.450, -0.005, 0.050, -0.462, -0.115, 0.008, 8);
+    @flash := Keep(shape);
+
+    # narrow at the waist, broad across the chest and shoulders
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [-0.02, 0.0, 0.06, 0.13, 0.21, 0.29, 0.36, 0.43, 0.48, 0.52, 0.55],
+      [0.0, 0.138, 0.131, 0.136, 0.156, 0.180, 0.195, 0.193, 0.158, 0.078, 0.0], 1.09, 0.66, 24);
     @torso := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [0.295, 0.33, 0.365], [0.186, 0.195, 0.196], 1.065, 0.69, 16);
+    shape->Lathe(0.0, 0.0, 0.0, [0.295, 0.325, 0.355], [0.186, 0.194, 0.198], 1.10, 0.675, 24);
     @stripe := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [0.50, 0.64], [0.052, 0.048], 1.0, 1.0, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [0.522, 0.556], [0.078, 0.056], 1.05, 0.95, 18);
+    @collar := Keep(shape);
+    shape := LcShape->New();
+    shape->Lathe(0.0, 0.0, 0.0, [0.50, 0.57, 0.66], [0.060, 0.048, 0.048], 1.0, 1.0, 14);
     @neck := Keep(shape);
+
+    # skull, jaw, nose and ears
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, 0.725, 0.0, 0.106, 0.130, 0.113, 14, 10);
+    shape->Ellipsoid(0.0, 0.735, 0.004, 0.098, 0.120, 0.108, 22, 16);
+    shape->Ellipsoid(0.0, 0.688, -0.022, 0.074, 0.060, 0.080, 18, 12);
+    shape->Ellipsoid(0.0, 0.716, -0.106, 0.015, 0.028, 0.020, 8, 6);
+    each(i : 2) {
+      across := -0.097 + i->As(Float) * 0.194;
+      shape->Ellipsoid(across, 0.722, 0.008, 0.014, 0.030, 0.021, 8, 6);
+    };
     @head := Keep(shape);
+    white := LcShape->New();
+    pupils := LcShape->New();
+    brows := LcShape->New();
+    each(i : 2) {
+      side := -1.0 + i->As(Float) * 2.0;
+      white->Ellipsoid(side * 0.035, 0.738, -0.096, 0.017, 0.010, 0.009, 8, 6);
+      pupils->Ellipsoid(side * 0.035, 0.738, -0.105, 0.0075, 0.0085, 0.004, 8, 6);
+      brows->Rod(side * 0.017, 0.759, -0.105, side * 0.055, 0.758, -0.094, 0.0055, 6);
+    };
+    @eyes := Keep(white);
+    @pupils := Keep(pupils);
+    @brows := Keep(brows);
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, 0.715, -0.110, 0.018, 0.026, 0.022, 6, 4);
-    @nose := Keep(shape);
+    shape->Rod(-0.024, 0.678, -0.099, 0.024, 0.678, -0.099, 0.0065, 6);
+    @lips := Keep(shape);
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, 0.758, 0.022, 0.118, 0.114, 0.124, 14, 9);
+    shape->Ellipsoid(0.0, 0.772, 0.022, 0.110, 0.098, 0.116, 22, 14);
+    shape->Ellipsoid(0.0, 0.728, 0.048, 0.104, 0.108, 0.082, 18, 12);
     @hair := Keep(shape);
     shape := LcShape->New();
-    shape->Rod(0.0, 0.76, 0.12, 0.0, 0.66, 0.19, 0.034, 8);
-    shape->Ellipsoid(0.0, 0.61, 0.195, 0.036, 0.075, 0.036, 8, 6);
+    shape->Rod(0.0, 0.76, 0.12, 0.0, 0.66, 0.19, 0.034, 10);
+    shape->Ellipsoid(0.0, 0.61, 0.195, 0.036, 0.075, 0.036, 12, 8);
     @tail := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [0.762, 0.797], [0.119, 0.112], 1.0, 1.05, 14);
+    shape->Lathe(0.0, 0.0, 0.0, [0.771, 0.801], [0.113, 0.106], 1.0, 1.07, 22);
     @band := Keep(shape);
 
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, -0.01, 0.0, 0.068, 0.068, 0.064, 10, 7);
+    shape->Ellipsoid(0.0, -0.015, 0.0, 0.068, 0.074, 0.064, 16, 12);
     @shoulder := Keep(shape);
     shape := LcShape->New();
-    shape->Limb(0.28, 0.050, 0.037, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.31, -0.28, -0.20, -0.12, -0.04, 0.03], [0.0, 0.035, 0.044, 0.051, 0.050, 0.0], 1.0, 1.0, 16);
     @upper := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.15, -0.14, -0.02, 0.04], [0.050, 0.056, 0.064, 0.045], 1.0, 1.0, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.15, -0.14, -0.05, 0.02, 0.05], [0.052, 0.058, 0.064, 0.056, 0.0], 1.0, 1.0, 16);
     @sleeve := Keep(shape);
     shape := LcShape->New();
-    shape->Limb(0.25, 0.039, 0.027, 8);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.27, -0.25, -0.19, -0.10, -0.03, 0.02, 0.035], [0.0, 0.025, 0.029, 0.042, 0.041, 0.034, 0.0], 1.0, 1.0, 14);
     @forearm := Keep(shape);
     shape := LcShape->New();
-    shape->Lathe(0.0, 0.0, 0.0, [-0.235, -0.185], [0.033, 0.036], 1.0, 1.0, 10);
+    shape->Lathe(0.0, 0.0, 0.0, [-0.232, -0.186], [0.032, 0.035], 1.0, 1.0, 14);
     @wristband := Keep(shape);
     shape := LcShape->New();
-    shape->Ellipsoid(0.0, -0.045, 0.0, 0.033, 0.052, 0.036, 8, 6);
+    shape->Ellipsoid(0.0, -0.048, 0.0, 0.031, 0.048, 0.024, 12, 8);
+    shape->Ellipsoid(0.0, -0.085, -0.006, 0.026, 0.028, 0.022, 10, 7);
+    shape->Rod(0.0, -0.022, -0.016, 0.0, -0.062, -0.038, 0.011, 8);
     @hand := Keep(shape);
 
     shape := LcShape->New();
-    shape->Rod(0.0, -0.005, 0.0, 0.0, -0.20, 0.0, 0.019, 8);
-    shape->Ellipsoid(0.0, -0.005, 0.0, 0.024, 0.016, 0.024, 8, 4);
+    shape->Rod(0.0, -0.005, 0.0, 0.0, -0.20, 0.0, 0.019, 10);
+    shape->Ellipsoid(0.0, -0.005, 0.0, 0.024, 0.016, 0.024, 10, 6);
     @grip := Keep(shape);
     shape := LcShape->New();
-    shape->Rod(0.0, -0.19, 0.0, -0.085, -0.335, 0.0, 0.012, 6);
-    shape->Rod(0.0, -0.19, 0.0, 0.085, -0.335, 0.0, 0.012, 6);
+    shape->Rod(0.0, -0.19, 0.0, -0.085, -0.335, 0.0, 0.012, 8);
+    shape->Rod(0.0, -0.19, 0.0, 0.085, -0.335, 0.0, 0.012, 8);
     @throat := Keep(shape);
     shape := LcShape->New();
-    shape->Hoop(0.0, -0.44, 0.125, 0.158, 0.015, 24);
+    shape->Hoop(0.0, -0.44, 0.125, 0.158, 0.015, 32);
     @hoop := Keep(shape);
     shape := LcShape->New();
-    shape->Disc(0.0, -0.44, 0.118, 0.150, 24);
+    shape->Disc(0.0, -0.44, 0.118, 0.150, 32);
     @strings := Keep(shape);
   }
 
@@ -172,17 +216,23 @@ class LcParts {
   }
 
   method : public : Pelvis() ~ Mesh { return @pelvis; }
+  method : public : Waistband() ~ Mesh { return @waistband; }
   method : public : Thigh() ~ Mesh { return @thigh; }
   method : public : ShortLeg() ~ Mesh { return @short_leg; }
   method : public : Shin() ~ Mesh { return @shin; }
   method : public : Sock() ~ Mesh { return @sock; }
   method : public : Shoe() ~ Mesh { return @shoe; }
   method : public : Sole() ~ Mesh { return @sole; }
+  method : public : Flash() ~ Mesh { return @flash; }
   method : public : Torso() ~ Mesh { return @torso; }
   method : public : Stripe() ~ Mesh { return @stripe; }
+  method : public : Collar() ~ Mesh { return @collar; }
   method : public : Neck() ~ Mesh { return @neck; }
   method : public : Head() ~ Mesh { return @head; }
-  method : public : Nose() ~ Mesh { return @nose; }
+  method : public : Eyes() ~ Mesh { return @eyes; }
+  method : public : Pupils() ~ Mesh { return @pupils; }
+  method : public : Brows() ~ Mesh { return @brows; }
+  method : public : Lips() ~ Mesh { return @lips; }
   method : public : Hair() ~ Mesh { return @hair; }
   method : public : Tail() ~ Mesh { return @tail; }
   method : public : Band() ~ Mesh { return @band; }
@@ -202,15 +252,28 @@ class LcParts {
 class LcBuilder {
   @scene : Scene;
   @cube : Mesh;
+  # every prop put down, kept when the caller draws them itself
+  @kept : Vector<Prop>;
 
   New(scene : Scene, cube : Mesh) {
     @scene := scene;
     @cube := cube;
   }
 
+  method : public : Keep() ~ Nil {
+    @kept := Vector->New()<Prop>;
+  }
+
+  method : public : Kept() ~ Vector<Prop> {
+    return @kept;
+  }
+
   method : public : Put(mesh : Mesh, material : Material, x : Float, y : Float, z : Float) ~ Prop {
     prop := @scene->AddProp(Prop->New(mesh, material));
     prop->GetTransform()->SetPosition(x, y, z);
+    if(@kept <> Nil) {
+      @kept->AddBack(prop);
+    };
     return prop;
   }
 
@@ -264,8 +327,10 @@ class LcFigure {
   @right_leg : LcLimbs;
   @racket_arm : LcLimbs;
   @free_arm : LcLimbs;
+  @motion : LcMotion;
 
-  New(build : LcBuilder, paints : LcPaints, parts : LcParts, profile : LcProfile, racket : LcRacket) {
+  New(build : LcBuilder, paints : LcPaints, parts : LcParts, profile : LcProfile, racket : LcRacket, clips : LcPosePaths) {
+    @motion := LcMotion->New(clips);
     name := profile->Short();
     skin_color := 0xd29a74;
     hair_color := 0x6a3c1c;
@@ -290,6 +355,32 @@ class LcFigure {
       band_color := 0x14503a;
       long_hair := true;
       stripe_color := 0x1c6c4c;
+    }
+    else if(name->Equals("VERHOEVEN")) {
+      skin_color := 0xe8b896;
+      hair_color := 0xd8c078;
+      band_color := 0x1c2c6c;
+      stripe_color := 0x1c2c6c;
+    }
+    else if(name->Equals("DIALLO")) {
+      skin_color := 0x6e4430;
+      hair_color := 0x100c0a;
+      short_color := 0x141418;
+      band_color := 0xf0c020;
+      long_hair := true;
+    }
+    else if(name->Equals("SATO")) {
+      skin_color := 0xd8a67c;
+      hair_color := 0x14100e;
+      short_color := 0x2a2e36;
+      band_color := 0x3a8ad0;
+    }
+    else if(name->Equals("SERRANO")) {
+      skin_color := 0xbe8660;
+      hair_color := 0x3a1c10;
+      band_color := 0xffffff;
+      long_hair := true;
+      stripe_color := 0x30204c;
     };
 
     frame_color := 0xb01830;
@@ -318,6 +409,7 @@ class LcFigure {
     @body := build->Joint(shirt, @root, 0.0, 0.0, 0.0);
     pelvis := build->Joint(shirt, @body, 0.0, 0.97, 0.0);
     build->Part(parts->Pelvis(), shorts, pelvis);
+    build->Part(parts->Waistband(), dark, pelvis);
 
     legs := LcLimbs->New[2];
     each(i : 2) {
@@ -333,6 +425,7 @@ class LcFigure {
       build->Part(parts->Sock(), white, knee);
       build->Part(parts->Shoe(), white, knee);
       build->Part(parts->Sole(), dark, knee);
+      build->Part(parts->Flash(), shirt, knee);
       legs[i] := LcLimbs->New(hip, knee, knee);
     };
     @left_leg := legs[0];
@@ -343,7 +436,11 @@ class LcFigure {
     build->Part(parts->Stripe(), paints->Get(stripe_color), @waist);
     build->Part(parts->Neck(), skin, @waist);
     build->Part(parts->Head(), skin, @waist);
-    build->Part(parts->Nose(), skin, @waist);
+    build->Part(parts->Collar(), paints->Get(stripe_color), @waist);
+    build->Part(parts->Eyes(), white, @waist);
+    build->Part(parts->Pupils(), dark, @waist);
+    build->Part(parts->Brows(), hair, @waist);
+    build->Part(parts->Lips(), paints->Get(0x9a5048), @waist);
     build->Part(parts->Hair(), hair, @waist);
     build->Part(parts->Band(), paints->Get(band_color), @waist);
     if(long_hair) {
@@ -380,9 +477,9 @@ class LcFigure {
     @racket_arm := arms[1];
   }
 
-  # put the figure on court and pose it for what the player is doing. ball_x is the ball's
-  # place across the court, which says which side a wind-up goes to.
-  method : public : Pose(player : LcPlayer, x : Float, z : Float, serving : Bool, time : Float, ball_x : Float) ~ Nil {
+  # put the figure on court and pose it for what the player is doing. "serve" is the server's
+  # state (an LcMotion), NONE for anyone else.
+  method : public : Pose(player : LcPlayer, x : Float, z : Float, serve : Int, time : Float, ball : LcBall) ~ Nil {
     side := 1.0;
     yaw := 0.0;
     if(player->Side() < 0.0) {
@@ -390,14 +487,9 @@ class LcFigure {
       yaw := Float->Pi();
     };
     speed := player->Speed();
-    since := player->Swung();
-    wing := player->Forehand();
-    if(player->Armed() <> 0 & since >= 0.32) {
-      wing := (ball_x - x) * side > -0.2;
-    };
     at_net := player->Depth() < 7.5;
-    smashing := since < 0.32 & (player->SwingKind() = LcButton->TOSS() | player->Style() = LcStyle->SMASH());
-    volleying := since < 0.26 & (player->Style() = LcStyle->VOLLEY() | player->Style() = LcStyle->DROP_VOLLEY());
+    @motion->Update(player, ball, serve, time);
+    busy := serve <> LcMotion->NONE() | player->Armed() <> 0 | player->Swung() < 0.5;
 
     # a split step is a small hop
     hop := 0.0;
@@ -412,14 +504,20 @@ class LcFigure {
       bend := 0.62;
     };
     if(player->Armed() <> 0) {
-      bend := 0.68;
+      bend := 0.60;
     };
     if(split > 0.0) {
       bend := 0.78;
     };
-    if(serving) {
-      bend := 0.42;
+    if(serve <> LcMotion->NONE()) {
+      bend := 0.34;
     };
+    extra := @motion->Get(LcJoint->BEND());
+    # driving up into a serve or a smash lifts the feet
+    if(extra < -0.2) {
+      hop += (0.0 - extra - 0.2) * 0.7;
+    };
+    bend := LcMath->Max(0.04, bend + extra);
 
     amount := LcMath->Min(1.0, speed / 2.6);
     phase := player->Run() * 3.4;
@@ -435,113 +533,45 @@ class LcFigure {
 
     drop := 0.86 * (1.0 - (bend * 0.5)->Cos());
     @root->SetPosition(x, 0.0, z);
-    @root->SetRotation(yaw, 0.0, 0.0);
+    turn := @motion->Get(LcJoint->TWIST());
+    @root->SetRotation(yaw + turn * 0.55, 0.0, 0.0);
     @body->SetPosition(0.0, hop - drop + lift->Abs() * 0.03, 0.0);
 
     spread := 0.07 + bend * 0.08;
     reach := swing * 0.75 * forward;
     shuffle := swing * 0.30 * lateral;
-    @left_leg->Top(0.0, bend * 0.5 + reach, 0.0 - spread - shuffle);
-    @right_leg->Top(0.0, bend * 0.5 - reach, spread - shuffle);
-    @left_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, lift) * 1.1, spread * 0.5);
-    @right_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, 0.0 - lift) * 1.1, 0.0 - spread * 0.5);
+    # the left foot steps into the shot
+    stride := @motion->Get(LcJoint->STEP());
+    kick := @motion->Get(LcJoint->KICK());
+    @left_leg->Top(0.0, bend * 0.5 + reach + stride, 0.0 - spread - shuffle);
+    @right_leg->Top(0.0, bend * 0.5 - reach - stride * 0.5 - kick * 0.55, spread - shuffle);
+    @left_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, lift) * 1.1 - stride->Abs() * 0.5, spread * 0.5);
+    @right_leg->Middle(0.0, 0.0 - bend - LcMath->Max(0.0, 0.0 - lift) * 1.1 - kick * 1.3, 0.0 - spread * 0.5);
 
-    breathe := (time * 2.2)->Sin() * 0.04;
-    lean := LcMath->Clamp(player->Vx() * side * -0.028, -0.17, 0.17);
-    twist := 0.0;
-    tip := 0.0 - 0.06 - bend * 0.28 - forward * amount * 0.10;
-
-    if(serving) {
-      # the trophy position: tossing arm up, racket cocked behind the head
-      @free_arm->Top(0.0, 2.95, -0.12);
-      @free_arm->Middle(0.0, 0.12, 0.0);
-      @free_arm->End(0.0, 0.2, 0.0);
-      @racket_arm->Top(0.0, -0.35, 1.62);
-      @racket_arm->Middle(0.0, -0.45, 1.75);
-      @racket_arm->End(0.0, -0.5, 0.45);
-      tip := 0.16;
-      lean := 0.16;
-      twist := -0.55;
-    }
-    else if(smashing) {
-      part := since / 0.32;
-      @free_arm->Top(0.0, 0.7, -0.25);
-      @free_arm->Middle(0.0, 1.1, 0.0);
-      @free_arm->End(0.0, 0.0, 0.0);
-      @racket_arm->Top(0.0, 3.1 - part * 2.6, 0.28);
-      @racket_arm->Middle(0.0, 0.1 + part * 0.7, 0.0);
-      @racket_arm->End(0.0, 0.1 + part * 0.5, 0.0);
-      tip := 0.05 - part * 0.55;
-      twist := -0.3 + part * 0.7;
-    }
-    else if(volleying) {
-      # a punch from in front of the shoulder, with hardly any swing
-      part := since / 0.26;
-      @free_arm->Top(0.0, 0.8, -0.45);
-      @free_arm->Middle(0.0, 0.9, 0.0);
-      @free_arm->End(0.0, 0.0, 0.0);
-      if(wing) {
-        @racket_arm->Top(0.55 + part * 0.7, 0.45 + part * 0.3, 0.95);
-        twist := -0.35 + part * 0.45;
-      }
-      else {
-        @racket_arm->Top(2.15 - part * 0.7, 0.55 + part * 0.3, 0.95);
-        twist := 0.45 - part * 0.45;
-      };
-      @racket_arm->Middle(0.0, 0.85 - part * 0.4, 0.3);
-      @racket_arm->End(0.0, 0.15, 0.3);
-    }
-    else if(since < 0.32) {
-      part := since / 0.32;
-      @free_arm->Top(0.0, 0.5, -0.65);
-      @free_arm->Middle(0.0, 0.7, 0.0);
-      @free_arm->End(0.0, 0.0, 0.0);
-      if(wing) {
-        @racket_arm->Top(0.3 + part * 1.9, 0.2 + part * 0.6, 1.30 + part * 0.5);
-        twist := -0.45 + part * 1.05;
-      }
-      else {
-        @racket_arm->Top(2.0 - part * 1.9, 0.3 + part * 0.6, 1.30 + part * 0.4);
-        twist := 0.55 - part * 1.0;
-      };
-      @racket_arm->Middle(0.0, 0.25 + part * 1.0, 0.0);
-      @racket_arm->End(0.0, 0.1, 0.2 + part * 0.4);
-    }
-    else if(player->Armed() <> 0) {
-      # wound up: further back the longer the button is held
-      back := player->Charge();
-      if(wing) {
-        @racket_arm->Top(-0.55 - back * 0.75, 0.0, 1.15);
-        @free_arm->Top(0.0, 1.25, 0.15);
-        twist := -0.35 - back * 0.45;
-      }
-      else {
-        @racket_arm->Top(2.65 + back * 0.55, 0.35, 0.85);
-        @free_arm->Top(0.0, 0.95, 0.35);
-        twist := 0.40 + back * 0.45;
-      };
-      @racket_arm->Middle(0.0, 0.55, 0.15);
-      @racket_arm->End(0.0, 0.0, 0.45);
-      @free_arm->Middle(0.0, 0.45, 0.0);
-      @free_arm->End(0.0, 0.0, 0.0);
-    }
-    else {
-      # waiting: the racket carried in front, higher at the net
-      carry := 0.30;
-      crook := 1.15;
-      if(at_net) {
-        carry := 0.65;
-        crook := 1.45;
-      };
+    # waiting and running, the arms are not still
+    racket_sway := 0.0;
+    free_sway := 0.0;
+    if(<>busy) {
+      breathe := (time * 2.2)->Sin() * 0.04;
       arm_swing := swing * 0.65;
-      @racket_arm->Top(0.0, carry + breathe + arm_swing * 0.4, 0.20);
-      @racket_arm->Middle(0.0, crook, -0.25);
-      @racket_arm->End(0.0, 0.25, -0.20);
-      @free_arm->Top(0.0, carry + breathe - arm_swing, -0.20);
-      @free_arm->Middle(0.0, crook - 0.15, 0.30);
-      @free_arm->End(0.0, 0.0, 0.0);
+      racket_sway := breathe + arm_swing * 0.4;
+      free_sway := breathe - arm_swing;
     };
 
-    @waist->SetRotation(twist, tip, lean);
+    arm := LcJoint->ARM();
+    elbow := LcJoint->ELBOW();
+    wrist := LcJoint->WRIST();
+    free := LcJoint->FREE();
+    free_elbow := LcJoint->FREE_ELBOW();
+    @racket_arm->Top(@motion->Get(arm), @motion->Get(arm + 1) + racket_sway, @motion->Get(arm + 2));
+    @racket_arm->Middle(@motion->Get(elbow), @motion->Get(elbow + 1), @motion->Get(elbow + 2));
+    @racket_arm->End(@motion->Get(wrist), @motion->Get(wrist + 1), @motion->Get(wrist + 2));
+    @free_arm->Top(@motion->Get(free), @motion->Get(free + 1) + free_sway, @motion->Get(free + 2));
+    @free_arm->Middle(@motion->Get(free_elbow), @motion->Get(free_elbow + 1), @motion->Get(free_elbow + 2));
+    @free_arm->End(0.0, 0.0, 0.0);
+
+    lean := LcMath->Clamp(player->Vx() * side * -0.028, -0.17, 0.17) + @motion->Get(LcJoint->LEAN());
+    tip := 0.0 - 0.06 - bend * 0.28 - forward * amount * 0.10 + @motion->Get(LcJoint->TIP());
+    @waist->SetRotation(turn * 0.45, tip, lean);
   }
 }

@@ -1,0 +1,196 @@
+#~
+# A knockout of eight: quarter-finals, semi-finals and the final. The person's player is one
+# entrant and plays their own matches; the others are decided from the players' ratings and the
+# surface. No Game.* imports, so the headless tests can run it.
+#
+# Matches are numbered 0 to 3 (quarter-finals), 4 and 5 (semi-finals) and 6 (the final). The two
+# sides of a later match are the winners of the two that feed it.
+~#
+
+class LcTour {
+  function : ENTRANTS() ~ Int { return 8; }
+  function : MATCHES() ~ Int { return 7; }
+  function : ROUNDS() ~ Int { return 3; }
+
+  # profile numbers, in the order of the draw; the person is 0
+  @entrant : Int[];
+  @winner : Int[];
+  @score : String[];
+  @round : Int;
+  @out : Bool;
+  @surface : Int;
+  @sets : Int;
+  @games : Int;
+  @rng : LcRandom;
+
+  New(seed : Int, surface : Int, sets : Int, games : Int) {
+    @surface := surface;
+    @sets := sets;
+    @games := games;
+    @rng := LcRandom->New(seed);
+    @entrant := Int->New[LcTour->ENTRANTS()];
+    @winner := Int->New[LcTour->MATCHES()];
+    @score := String->New[LcTour->MATCHES()];
+    each(i : @winner->Size()) {
+      @winner[i] := -1;
+      @score[i] := "";
+    };
+    each(i : @entrant->Size()) {
+      @entrant[i] := i;
+    };
+    # the person stays at the top of the draw; the rest are drawn around them
+    for(i := @entrant->Size() - 1; i > 1; i -= 1;) {
+      j := 1 + (@rng->Next() * i->As(Float))->As(Int);
+      if(j > i) {
+        j := i;
+      };
+      held := @entrant[i];
+      @entrant[i] := @entrant[j];
+      @entrant[j] := held;
+    };
+  }
+
+  # the round about to be played, 0 to 2; 3 once there is a champion
+  method : public : Round() ~ Int { return @round; }
+  method : public : IsOut() ~ Bool { return @out; }
+  method : public : Entrant(slot : Int) ~ Int { return @entrant[slot]; }
+  method : public : Winner(match : Int) ~ Int { return @winner[match]; }
+  method : public : Result(match : Int) ~ String { return @score[match]; }
+  method : public : Champion() ~ Int { return @winner[6]; }
+
+  function : RoundName(round : Int) ~ String {
+    if(round = 0) {
+      return "QUARTER-FINAL";
+    };
+    if(round = 1) {
+      return "SEMI-FINAL";
+    };
+    return "FINAL";
+  }
+
+  # the profile playing this side (0 or 1) of a match, or -1 while that is not decided
+  method : public : Side(match : Int, side : Int) ~ Int {
+    if(match < 4) {
+      return @entrant[match * 2 + side];
+    };
+    return @winner[(match - 4) * 2 + side];
+  }
+
+  # who the person meets next, or -1 when they are out or have won it
+  method : public : Opponent() ~ Int {
+    if(@out | @round >= LcTour->ROUNDS()) {
+      return -1;
+    };
+    return Side(First(@round), 1);
+  }
+
+  # the person's match is over: note it, decide the rest of the round, and move on. After a
+  # defeat the tournament is played out to its champion.
+  method : public : Record(won : Bool, score : String) ~ Nil {
+    if(@out | @round >= LcTour->ROUNDS()) {
+      return;
+    };
+    mine := First(@round);
+    against := Side(mine, 1);
+    if(won) {
+      @winner[mine] := 0;
+    }
+    else {
+      @winner[mine] := against;
+      @out := true;
+    };
+    @score[mine] := score;
+    Decide(@round);
+    @round += 1;
+    while(@out & @round < LcTour->ROUNDS()) {
+      Decide(@round);
+      @round += 1;
+    };
+  }
+
+  # the first match of a round, which while the person is in it is theirs
+  method : First(round : Int) ~ Int {
+    if(round = 0) {
+      return 0;
+    };
+    if(round = 1) {
+      return 4;
+    };
+    return 6;
+  }
+
+  method : Decide(round : Int) ~ Nil {
+    count := 4;
+    if(round = 1) {
+      count := 2;
+    }
+    else if(round = 2) {
+      count := 1;
+    };
+    each(i : count) {
+      match := First(round) + i;
+      if(@winner[match] < 0) {
+        one := Side(match, 0);
+        two := Side(match, 1);
+        if(@rng->Next() < Chance(one, two, @surface)) {
+          @winner[match] := one;
+        }
+        else {
+          @winner[match] := two;
+        };
+        @score[match] := Score();
+      };
+    };
+  }
+
+  # how likely the first of two is to beat the second here
+  function : Chance(one : Int, two : Int, surface : Int) ~ Float {
+    gap := Strength(one, surface) - Strength(two, surface);
+    return 1.0 / (1.0 + (gap * -0.23)->Exp());
+  }
+
+  function : Strength(who : Int, surface : Int) ~ Float {
+    profile := LcProfile->Make(who);
+    total := (profile->Serve() + profile->Power() + profile->Control() + profile->Spin() + profile->Speed()
+      + profile->Net() + profile->Stamina())->As(Float) * 0.5;
+    if(surface = LcSurface->GRASS() | surface = LcSurface->CARPET()) {
+      total += (profile->Serve() + profile->Net())->As(Float) * 0.35;
+    }
+    else if(surface = LcSurface->CLAY()) {
+      total += (profile->Spin() + profile->Stamina())->As(Float) * 0.35;
+    }
+    else {
+      total += (profile->Power() + profile->Control())->As(Float) * 0.35;
+    };
+    return total;
+  }
+
+  # a score for a match nobody watched, from the winner's side
+  method : Score() ~ String {
+    line := "";
+    lost := @sets = 2 & @rng->Next() < 0.4;
+    count := @sets;
+    if(lost) {
+      count += 1;
+    };
+    each(set : count) {
+      dropped := (@rng->Next() * (@games - 1)->As(Float))->As(Int);
+      won := @games;
+      if(dropped = @games - 2 & @rng->Next() < 0.5) {
+        dropped := @games - 1;
+        won := @games + 1;
+      };
+      if(set > 0) {
+        line += "  ";
+      };
+      # the set a winner drops in a three-setter is the second
+      if(lost & set = 1) {
+        line += "{$dropped}-{$won}";
+      }
+      else {
+        line += "{$won}-{$dropped}";
+      };
+    };
+    return line;
+  }
+}

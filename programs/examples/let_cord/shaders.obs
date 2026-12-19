@@ -13,6 +13,10 @@ use Game.OpenGL;
 
 class LcShaders {
   function : Solid() ~ Shader {
+    return Shader->New(Vertex()->Build(), SolidFragment());
+  }
+
+  function : SolidFragment() ~ String {
     f := Fragment();
     f->Add("uniform sampler2D tex;");
     f->Add("uniform vec3 tint;");
@@ -39,7 +43,7 @@ class LcShaders {
     Haze(f);
     f->Add("  frag_color = vec4(c, opacity);");
     f->Add("}");
-    return Shader->New(Vertex()->Build(), f->Build());
+    return f->Build();
   }
 
   function : Court() ~ Shader {
@@ -150,6 +154,10 @@ class LcShaders {
 
   # texcoord is (metres across the court, metres below the top of the tape)
   function : Net() ~ Shader {
+    return Shader->New(Vertex()->Build(), NetFragment());
+  }
+
+  function : NetFragment() ~ String {
     f := Fragment();
     f->Add("uniform float opacity;");
     f->Add("uniform vec3 light_level;");
@@ -173,7 +181,7 @@ class LcShaders {
     f->Add("  alpha = mix(alpha, 1.0, white);");
     f->Add("  frag_color = vec4(c * light_level, alpha * opacity);");
     f->Add("}");
-    return Shader->New(Vertex()->Build(), f->Build());
+    return f->Build();
   }
 
   # texcoord runs -1..1 across the patch. A material with some emissive red draws a ring.

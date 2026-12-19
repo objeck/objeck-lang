@@ -1,0 +1,439 @@
+#~
+# How a player moves through a stroke: the angles of the arms and body as keys in time, and
+# the choice of which motion to play from what the player and the ball are doing. No Game.*
+# imports, so the headless tests can check it; figure.obs only hangs the meshes on the result.
+~#
+
+# the channels of a pose: three angles (yaw, pitch, roll) for each arm joint, then the body
+class LcJoint {
+  function : ARM() ~ Int { return 0; }          # racket shoulder
+  function : ELBOW() ~ Int { return 3; }
+  function : WRIST() ~ Int { return 6; }
+  function : FREE() ~ Int { return 9; }         # the other shoulder
+  function : FREE_ELBOW() ~ Int { return 12; }
+  function : TWIST() ~ Int { return 15; }       # shoulders turned from the hips
+  function : TIP() ~ Int { return 16; }         # added to the lean forward
+  function : LEAN() ~ Int { return 17; }        # to the side
+  function : BEND() ~ Int { return 18; }        # added to the knee bend; below 0 is a drive up
+  function : STEP() ~ Int { return 19; }        # the front foot forward
+  function : KICK() ~ Int { return 20; }        # the back foot kicked up behind
+  function : COUNT() ~ Int { return 21; }
+}
+
+# one motion: poses at times, joined by a smooth curve
+class LcPosePath {
+  @time : Float[];
+  @pose : Float[];
+  @count : Int;
+
+  New() {
+    @time := Float->New[8];
+    @pose := Float->New[8 * LcJoint->COUNT()];
+  }
+
+  method : public : Key(time : Float, pose : Float[]) ~ LcPosePath {
+    each(i : pose->Size()) {
+      @pose[@count * LcJoint->COUNT() + i] := pose[i];
+    };
+    @time[@count] := time;
+    @count += 1;
+    return @self;
+  }
+
+  method : public : Length() ~ Float {
+    return @time[@count - 1];
+  }
+
+  # the pose at "time", held at both ends
+  method : public : Sample(time : Float, out : Float[]) ~ Nil {
+    size := LcJoint->COUNT();
+    at := 0;
+    while(at < @count - 1 & time > @time[at + 1]) {
+      at += 1;
+    };
+    if(@count = 1 | time <= @time[0] | time >= @time[@count - 1]) {
+      end := 0;
+      if(time >= @time[@count - 1]) {
+        end := @count - 1;
+      };
+      each(i : size) {
+        out[i] := @pose[end * size + i];
+      };
+      return;
+    };
+
+    span := @time[at + 1] - @time[at];
+    u := (time - @time[at]) / span;
+    u2 := u * u;
+    u3 := u2 * u;
+    each(i : size) {
+      p0 := @pose[at * size + i];
+      p1 := @pose[(at + 1) * size + i];
+      # the slope through a key is that of the keys either side of it (Catmull-Rom)
+      m0 := 0.0;
+      if(at > 0) {
+        m0 := (p1 - @pose[(at - 1) * size + i]) / (@time[at + 1] - @time[at - 1]) * span;
+      };
+      m1 := 0.0;
+      if(at + 2 < @count) {
+        m1 := (@pose[(at + 2) * size + i] - p0) / (@time[at + 2] - @time[at]) * span;
+      };
+      out[i] := (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * m0
+        + (3.0 * u2 - 2.0 * u3) * p1 + (u3 - u2) * m1;
+    };
+  }
+}
+
+# every motion there is, shared by both players
+class LcPosePaths {
+  @ready : LcPosePath;
+  @ready_net : LcPosePath;
+  @serve_ready : LcPosePath;
+  @serve_toss : LcPosePath;       # by time since the toss
+  @serve_drop : LcPosePath;       # by how far the toss has fallen, 0 to 1
+  @serve_hit : LcPosePath;        # this and every "hit": by time since contact
+  @smash_back : LcPosePath;
+  @smash_hit : LcPosePath;
+  @fh_back : LcPosePath;          # every "back": by how long the button has been held, 0 to 1
+  @fh_hit : LcPosePath;
+  @fh_top_back : LcPosePath;
+  @fh_top_hit : LcPosePath;
+  @fh_slice_back : LcPosePath;
+  @fh_slice_hit : LcPosePath;
+  @bh_back : LcPosePath;
+  @bh_hit : LcPosePath;
+  @bh_slice_back : LcPosePath;
+  @bh_slice_hit : LcPosePath;
+  @fv_back : LcPosePath;          # forehand and backhand volleys
+  @fv_hit : LcPosePath;
+  @bv_back : LcPosePath;
+  @bv_hit : LcPosePath;
+
+  # order: racket shoulder, elbow, wrist, free shoulder, free elbow (yaw, pitch, roll each),
+  # then twist, tip, lean, bend, step
+  New() {
+    @ready := LcPosePath->New()->Key(0.0, [0.0, 0.30, 0.20,  0.0, 1.15, -0.25,  0.0, 0.25, -0.20,
+      0.0, 0.30, -0.20,  0.0, 1.00, 0.30,  0.0, 0.0, 0.0, 0.0, 0.0]);
+    @ready_net := LcPosePath->New()->Key(0.0, [0.0, 0.68, 0.20,  0.0, 1.45, -0.25,  0.0, 0.25, -0.20,
+      0.0, 0.68, -0.20,  0.0, 1.30, 0.30,  0.0, -0.06, 0.0, 0.10, 0.0]);
+
+    # serve: ball and racket together, then the tossing arm goes up as the racket goes down
+    # and back into the trophy position, drops behind the back and is thrown up at the ball
+    @serve_ready := LcPosePath->New()->Key(0.0, [0.75, 0.75, 0.20,  0.0, 0.95, 0.0,  0.0, 0.1, 0.0,
+      0.45, 0.85, -0.05,  0.0, 0.55, 0.0,  -1.15, -0.06, 0.0, 0.06, 0.16]);
+    @serve_toss := LcPosePath->New()->Key(0.0, [0.75, 0.75, 0.20,  0.0, 0.95, 0.0,  0.0, 0.1, 0.0,
+      0.45, 0.85, -0.05,  0.0, 0.55, 0.0,  -1.15, -0.06, 0.0, 0.06, 0.16])
+      ->Key(0.20, [-0.15, -0.35, 0.70,  0.0, 0.25, 0.0,  0.0, -0.1, 0.0,
+      0.20, 2.10, -0.10,  0.0, 0.10, 0.0,  -1.30, 0.20, 0.08, 0.30, 0.10])
+      ->Key(0.42, [-0.20, -0.10, 1.62,  0.0, 1.75, 0.55,  0.0, -0.30, 0.30,
+      0.10, 2.98, -0.12,  0.0, 0.05, 0.0,  -1.25, 0.42, 0.18, 0.62, 0.08]);
+    @serve_drop := LcPosePath->New()->Key(0.0, [-0.20, -0.10, 1.62,  0.0, 1.75, 0.55,  0.0, -0.30, 0.30,
+      0.10, 2.98, -0.12,  0.0, 0.05, 0.0,  -1.25, 0.42, 0.18, 0.62, 0.08])
+      ->Key(0.5, [-0.20, 2.35, 0.70,  0.0, 2.45, 0.20,  0.0, -0.45, 0.20,
+      0.0, 1.90, -0.20,  0.0, 0.70, 0.0,  -0.70, 0.28, 0.12, 0.20, 0.08])
+      ->Key(1.0, [0.10, 2.95, 0.28,  0.0, 0.10, 0.0,  0.0, 0.15, 0.0,
+      0.0, 0.90, -0.30,  0.0, 1.20, 0.0,  0.0, -0.02, 0.05, -0.34, 0.15]);
+    @serve_hit := LcPosePath->New()->Key(0.0, [0.10, 2.95, 0.28,  0.0, 0.10, 0.0,  0.0, 0.15, 0.0,
+      0.0, 0.90, -0.30,  0.0, 1.20, 0.0,  0.0, -0.02, 0.05, -0.34, 0.15])
+      ->Key(0.11, [0.70, 2.00, 0.30,  0.0, 0.20, 0.0,  0.0, 0.70, -0.30,
+      0.0, 0.75, -0.25,  0.0, 1.50, 0.0,  0.25, -0.48, -0.04, -0.15, 0.28, 0.45])
+      ->Key(0.26, [1.55, 0.95, 0.35,  0.0, 0.40, 0.0,  0.0, 0.40, -0.30,
+      0.0, 0.60, -0.20,  0.0, 1.60, 0.0,  0.50, -0.92, -0.08, 0.14, 0.34, 1.0])
+      ->Key(0.50, [2.20, 0.55, 0.20,  0.0, 0.75, 0.0,  0.0, 0.20, 0.0,
+      0.0, 0.50, -0.20,  0.0, 1.50, 0.0,  0.60, -0.66, -0.08, 0.20, 0.34, 0.55]);
+
+    # the overhead: turn side on, point at the ball, then throw the racket up and through
+    @smash_back := LcPosePath->New()->Key(0.0, [-0.35, -0.10, 1.62,  0.0, 1.75, 0.55,  0.0, -0.30, 0.30,
+      0.0, 2.65, -0.20,  0.0, 0.15, 0.0,  -0.65, 0.25, 0.10, 0.08, -0.12]);
+    @smash_hit := LcPosePath->New()->Key(0.0, [0.10, 2.95, 0.28,  0.0, 0.10, 0.0,  0.0, 0.15, 0.0,
+      0.0, 1.20, -0.30,  0.0, 1.10, 0.0,  0.0, -0.02, 0.05, -0.22, 0.10])
+      ->Key(0.14, [0.90, 1.70, 0.30,  0.0, 0.30, 0.0,  0.0, 0.65, -0.20,
+      0.0, 0.75, -0.25,  0.0, 1.40, 0.0,  0.40, -0.30, -0.04, 0.05, 0.22])
+      ->Key(0.45, [1.90, 0.60, 0.25,  0.0, 0.75, 0.0,  0.0, 0.20, 0.0,
+      0.0, 0.50, -0.20,  0.0, 1.40, 0.0,  0.62, -0.30, -0.06, 0.12, 0.26]);
+
+    # forehand: unit turn and racket back, through contact beside the body, finish over the
+    # other shoulder
+    @fh_back := LcPosePath->New()->Key(0.0, [-0.45, 0.35, 1.15,  0.0, 0.75, 0.15,  0.0, 0.0, 0.45,
+      0.0, 1.30, 0.25,  0.0, 0.35, 0.0,  -0.45, 0.0, 0.0, 0.14, 0.10])
+      ->Key(1.0, [-1.30, 0.10, 1.25,  0.0, 0.45, 0.15,  0.0, -0.15, 0.55,
+      0.0, 1.40, 0.45,  0.0, 0.20, 0.0,  -0.95, 0.02, 0.0, 0.30, 0.16]);
+    @fh_hit := LcPosePath->New()->Key(0.0, [0.80, 0.35, 1.35,  0.0, 0.35, 0.0,  0.0, 0.05, 0.25,
+      0.0, 0.80, -0.55,  0.0, 0.90, 0.0,  0.05, -0.03, 0.0, 0.12, 0.24])
+      ->Key(0.12, [1.80, 0.70, 1.50,  0.0, 0.55, 0.0,  0.0, 0.10, 0.20,
+      0.0, 0.50, -0.65,  0.0, 1.20, 0.0,  0.48, -0.05, 0.0, 0.06, 0.24])
+      ->Key(0.28, [2.55, 1.15, 1.25,  0.0, 1.75, 0.0,  0.0, 0.75, 0.10,
+      0.0, 0.45, -0.55,  0.0, 1.45, 0.0,  0.75, -0.04, 0.0, 0.03, 0.20])
+      ->Key(0.48, [2.95, 1.30, 0.75,  0.0, 2.25, 0.0,  0.0, 1.15, 0.0,
+      0.0, 0.45, -0.40,  0.0, 1.30, 0.0,  0.70, -0.02, 0.0, 0.02, 0.14]);
+    # topspin: the racket drops under the ball and brushes steeply up it
+    @fh_top_back := LcPosePath->New()->Key(0.0, [-0.40, 0.15, 1.05,  0.0, 0.65, 0.15,  0.0, -0.2, 0.45,
+      0.0, 1.30, 0.25,  0.0, 0.35, 0.0,  -0.45, -0.02, 0.0, 0.20, 0.10])
+      ->Key(1.0, [-1.15, -0.35, 1.05,  0.0, 0.35, 0.15,  0.0, -0.45, 0.55,
+      0.0, 1.40, 0.45,  0.0, 0.20, 0.0,  -0.90, -0.04, 0.06, 0.42, 0.16]);
+    @fh_top_hit := LcPosePath->New()->Key(0.0, [0.80, 0.25, 1.30,  0.0, 0.45, 0.0,  0.0, -0.20, 0.30,
+      0.0, 0.80, -0.55,  0.0, 0.90, 0.0,  0.05, -0.03, 0.03, 0.14, 0.22])
+      ->Key(0.12, [1.60, 1.35, 1.55,  0.0, 0.70, 0.0,  0.0, 0.45, -0.20,
+      0.0, 0.50, -0.65,  0.0, 1.20, 0.0,  0.45, 0.02, -0.02, -0.08, 0.22])
+      ->Key(0.28, [2.10, 2.35, 1.20,  0.0, 1.60, 0.0,  0.0, 0.40, -0.30,
+      0.0, 0.45, -0.55,  0.0, 1.45, 0.0,  0.70, 0.04, -0.05, -0.10, 0.18])
+      ->Key(0.48, [2.55, 2.00, 0.80,  0.0, 2.10, 0.0,  0.0, 0.20, 0.0,
+      0.0, 0.45, -0.40,  0.0, 1.30, 0.0,  0.65, 0.0, -0.03, 0.0, 0.12]);
+    # slice: taken high, cut down and out through the ball
+    @fh_slice_back := LcPosePath->New()->Key(0.0, [-0.20, 1.05, 1.20,  0.0, 1.00, 0.20,  0.0, 0.3, 0.45,
+      0.0, 1.20, 0.20,  0.0, 0.45, 0.0,  -0.40, 0.02, 0.0, 0.10, 0.10])
+      ->Key(1.0, [-0.60, 1.45, 1.30,  0.0, 1.15, 0.20,  0.0, 0.35, 0.55,
+      0.0, 1.30, 0.40,  0.0, 0.30, 0.0,  -0.70, 0.05, 0.0, 0.16, 0.14]);
+    @fh_slice_hit := LcPosePath->New()->Key(0.0, [0.85, 0.40, 1.25,  0.0, 0.40, 0.0,  0.0, 0.35, 0.45,
+      0.0, 0.70, -0.70,  0.0, 0.70, 0.0,  -0.10, -0.08, 0.0, 0.22, 0.28])
+      ->Key(0.16, [1.45, 0.10, 1.20,  0.0, 0.20, 0.0,  0.0, 0.40, 0.55,
+      0.0, 0.30, -0.80,  0.0, 0.60, 0.0,  0.15, -0.14, 0.0, 0.26, 0.30])
+      ->Key(0.48, [1.95, 0.75, 1.10,  0.0, 0.60, 0.0,  0.0, 0.20, 0.30,
+      0.0, 0.20, -0.60,  0.0, 0.70, 0.0,  0.20, -0.06, 0.0, 0.10, 0.20]);
+
+    # backhand, one-handed: the free hand holds the throat on the way back, then the arm
+    # opens out toward the target and the free arm trails behind
+    @bh_back := LcPosePath->New()->Key(0.0, [2.65, 0.45, 0.85,  0.0, 0.70, 0.15,  0.0, 0.0, 0.45,
+      0.0, 0.95, 0.40,  0.0, 0.70, 0.0,  0.50, 0.0, 0.0, 0.16, -0.08])
+      ->Key(1.0, [3.15, 0.30, 0.85,  0.0, 0.50, 0.15,  0.0, -0.1, 0.55,
+      0.0, 0.75, 0.55,  0.0, 0.85, 0.0,  0.98, 0.0, 0.0, 0.32, -0.14]);
+    @bh_hit := LcPosePath->New()->Key(0.0, [1.95, 0.60, 1.15,  0.0, 0.20, 0.0,  0.0, 0.0, 0.25,
+      0.0, -0.10, -0.55,  0.0, 0.40, 0.0,  0.18, -0.03, 0.0, 0.14, -0.22])
+      ->Key(0.12, [1.05, 1.05, 1.45,  0.0, 0.15, 0.0,  0.0, 0.05, 0.10,
+      0.0, -0.45, -0.75,  0.0, 0.25, 0.0,  -0.20, 0.0, 0.0, 0.06, -0.22])
+      ->Key(0.28, [0.45, 1.75, 1.35,  0.0, 0.20, 0.0,  0.0, 0.15, 0.0,
+      0.0, -0.65, -0.85,  0.0, 0.20, 0.0,  -0.50, 0.03, 0.0, 0.0, -0.18])
+      ->Key(0.48, [0.30, 2.45, 0.85,  0.0, 0.40, 0.0,  0.0, 0.20, 0.0,
+      0.0, -0.45, -0.70,  0.0, 0.35, 0.0,  -0.55, 0.02, 0.0, 0.0, -0.10]);
+    @bh_slice_back := LcPosePath->New()->Key(0.0, [2.55, 1.25, 1.00,  0.0, 1.20, 0.20,  0.0, 0.3, 0.45,
+      0.0, 1.25, 0.45,  0.0, 0.85, 0.0,  0.45, 0.02, 0.0, 0.10, -0.08])
+      ->Key(1.0, [2.95, 1.60, 1.00,  0.0, 1.35, 0.20,  0.0, 0.35, 0.55,
+      0.0, 1.40, 0.55,  0.0, 0.95, 0.0,  0.80, 0.05, 0.0, 0.16, -0.14]);
+    @bh_slice_hit := LcPosePath->New()->Key(0.0, [1.90, 0.55, 1.20,  0.0, 0.25, 0.0,  0.0, 0.35, 0.45,
+      0.0, -0.20, -0.80,  0.0, 0.25, 0.0,  0.30, -0.08, 0.0, 0.24, -0.28])
+      ->Key(0.16, [1.20, 0.20, 1.20,  0.0, 0.10, 0.0,  0.0, 0.40, 0.55,
+      0.0, -0.45, -0.95,  0.0, 0.20, 0.0,  0.10, -0.14, 0.0, 0.28, -0.30])
+      ->Key(0.48, [0.55, 0.85, 1.20,  0.0, 0.35, 0.0,  0.0, 0.20, 0.30,
+      0.0, -0.35, -0.75,  0.0, 0.30, 0.0,  -0.05, -0.05, 0.0, 0.10, -0.18]);
+
+    # volleys: no swing to speak of, a short punch from in front with a step into it
+    @fv_back := LcPosePath->New()->Key(0.0, [0.15, 0.80, 1.00,  0.0, 1.20, 0.30,  0.0, 0.15, 0.40,
+      0.0, 1.00, -0.40,  0.0, 0.80, 0.0,  -0.32, -0.05, 0.0, 0.14, 0.0]);
+    @fv_hit := LcPosePath->New()->Key(0.0, [0.80, 0.80, 1.00,  0.0, 0.60, 0.30,  0.0, 0.15, 0.35,
+      0.0, 0.80, -0.55,  0.0, 0.95, 0.0,  -0.05, -0.12, 0.0, 0.22, 0.42])
+      ->Key(0.12, [1.10, 0.65, 0.95,  0.0, 0.40, 0.25,  0.0, 0.20, 0.35,
+      0.0, 0.70, -0.60,  0.0, 1.00, 0.0,  0.08, -0.14, 0.0, 0.24, 0.46])
+      ->Key(0.34, [0.45, 0.75, 0.75,  0.0, 1.15, -0.05,  0.0, 0.20, 0.0,
+      0.0, 0.70, -0.30,  0.0, 1.10, 0.0,  -0.05, -0.08, 0.0, 0.16, 0.20]);
+    @bv_back := LcPosePath->New()->Key(0.0, [2.40, 0.85, 0.95,  0.0, 1.25, 0.30,  0.0, 0.15, 0.40,
+      0.0, 1.10, 0.20,  0.0, 0.90, 0.0,  0.40, -0.05, 0.0, 0.14, 0.0]);
+    @bv_hit := LcPosePath->New()->Key(0.0, [1.75, 0.85, 1.00,  0.0, 0.45, 0.20,  0.0, 0.15, 0.35,
+      0.0, 0.05, -0.65,  0.0, 0.40, 0.0,  0.18, -0.12, 0.0, 0.22, -0.42])
+      ->Key(0.12, [1.40, 0.70, 1.05,  0.0, 0.20, 0.10,  0.0, 0.20, 0.35,
+      0.0, -0.20, -0.75,  0.0, 0.30, 0.0,  0.02, -0.14, 0.0, 0.24, -0.46])
+      ->Key(0.34, [1.90, 0.80, 0.75,  0.0, 1.10, -0.10,  0.0, 0.20, 0.0,
+      0.0, 0.50, -0.35,  0.0, 0.95, 0.0,  0.10, -0.08, 0.0, 0.16, -0.20]);
+  }
+
+  method : public : Ready() ~ LcPosePath { return @ready; }
+  method : public : ReadyNet() ~ LcPosePath { return @ready_net; }
+  method : public : ServeReady() ~ LcPosePath { return @serve_ready; }
+  method : public : ServeToss() ~ LcPosePath { return @serve_toss; }
+  method : public : ServeDrop() ~ LcPosePath { return @serve_drop; }
+  method : public : ServeHit() ~ LcPosePath { return @serve_hit; }
+  method : public : SmashBack() ~ LcPosePath { return @smash_back; }
+  method : public : SmashHit() ~ LcPosePath { return @smash_hit; }
+
+  # the wind-up and the swing for a ground stroke of this kind (an LcButton) on this wing
+  method : public : Back(kind : Int, forehand : Bool) ~ LcPosePath {
+    if(kind = LcButton->SLICE()) {
+      if(forehand) { return @fh_slice_back; };
+      return @bh_slice_back;
+    };
+    if(<>forehand) { return @bh_back; };
+    if(kind = LcButton->TOP() | kind = LcButton->LOB()) { return @fh_top_back; };
+    return @fh_back;
+  }
+
+  method : public : Through(kind : Int, forehand : Bool) ~ LcPosePath {
+    if(kind = LcButton->SLICE()) {
+      if(forehand) { return @fh_slice_hit; };
+      return @bh_slice_hit;
+    };
+    if(<>forehand) { return @bh_hit; };
+    if(kind = LcButton->TOP() | kind = LcButton->LOB()) { return @fh_top_hit; };
+    return @fh_hit;
+  }
+
+  method : public : VolleyBack(forehand : Bool) ~ LcPosePath {
+    if(forehand) { return @fv_back; };
+    return @bv_back;
+  }
+
+  method : public : VolleyThrough(forehand : Bool) ~ LcPosePath {
+    if(forehand) { return @fv_hit; };
+    return @bv_hit;
+  }
+}
+
+# what one player's body is doing: picks the motion and eases from one into the next
+class LcMotion {
+  # the server's state, for Update
+  function : NONE() ~ Int { return 0; }
+  function : TO_SERVE() ~ Int { return 1; }
+  function : TOSSING() ~ Int { return 2; }
+
+  # how long before contact the racket starts forward
+  function : LEAD() ~ Float { return 0.18; }
+
+  @clips : LcPosePaths;
+  @shown : Float[];
+  @want : Float[];
+  @other : Float[];
+  @time : Float;
+  @tossed_at : Float;
+  @since : Float;
+  # the height the last ball was met at
+  @contact : Float;
+  @started : Bool;
+
+  New(clips : LcPosePaths) {
+    @clips := clips;
+    @shown := Float->New[LcJoint->COUNT()];
+    @want := Float->New[LcJoint->COUNT()];
+    @other := Float->New[LcJoint->COUNT()];
+    @tossed_at := -1.0;
+    @since := 10.0;
+    @contact := 1.0;
+  }
+
+  method : public : Get(channel : Int) ~ Float {
+    return @shown[channel];
+  }
+
+  method : public : Update(player : LcPlayer, ball : LcBall, serve : Int, time : Float) ~ Nil {
+    step := time - @time;
+    @time := time;
+    since := player->Swung();
+    if(since < @since) {
+      @contact := ball->Y();
+    };
+    @since := since;
+
+    # how quickly the body follows: fast through a stroke, easier when settling
+    ease := 0.030;
+    side := player->Side();
+    wing := player->Forehand();
+    if(player->Armed() <> 0) {
+      wing := (ball->X() - player->X()) * side > -0.2;
+      ease := 0.060;
+    };
+    at_net := player->Depth() < 7.5;
+    kind := player->SwingKind();
+    style := player->Style();
+
+    if(serve <> LcMotion->TOSSING()) {
+      @tossed_at := -1.0;
+    };
+
+    if(serve = LcMotion->TOSSING()) {
+      if(@tossed_at < 0.0) {
+        @tossed_at := time;
+      };
+      @clips->ServeToss()->Sample(time - @tossed_at, @want);
+      # once the toss is coming down, the racket drops and goes up to meet it
+      if(ball->Vy() < 0.6 & ball->Y() < 3.20) {
+        fallen := LcMath->Clamp((3.20 - ball->Y()) / 0.45, 0.0, 1.0);
+        ready := LcMath->Clamp((time - @tossed_at - 0.30) / 0.15, 0.0, 1.0);
+        @clips->ServeDrop()->Sample(fallen * ready, @other);
+        Blend(ready);
+      };
+    }
+    else if(serve = LcMotion->TO_SERVE()) {
+      @clips->ServeReady()->Sample(0.0, @want);
+      ease := 0.12;
+    }
+    else if(kind = LcButton->TOSS() & since < @clips->ServeHit()->Length()) {
+      @clips->ServeHit()->Sample(since, @want);
+    }
+    else if(style = LcStyle->SMASH() & since < @clips->SmashHit()->Length()) {
+      @clips->SmashHit()->Sample(since, @want);
+    }
+    else if((style = LcStyle->VOLLEY() | style = LcStyle->DROP_VOLLEY()) & since < 0.34) {
+      @clips->VolleyThrough(player->Forehand())->Sample(since, @want);
+      AtHeight(0.9);
+    }
+    else if(since < 0.48) {
+      @clips->Through(kind, player->Forehand())->Sample(since, @want);
+      AtHeight(0.9);
+    }
+    else if(player->Armed() <> 0) {
+      Winding(player, ball, wing, at_net);
+    }
+    else {
+      if(at_net) {
+        @clips->ReadyNet()->Sample(0.0, @want);
+      }
+      else {
+        @clips->Ready()->Sample(0.0, @want);
+      };
+      ease := 0.11;
+    };
+
+    part := 1.0;
+    if(@started & step >= 0.0 & step < 0.25) {
+      part := 1.0 - Float->Exp(0.0 - step / ease);
+    };
+    @started := true;
+    each(i : LcJoint->COUNT()) {
+      @shown[i] += (@want[i] - @shown[i]) * part;
+    };
+  }
+
+  # wound up and waiting, then starting forward as the ball arrives
+  method : Winding(player : LcPlayer, ball : LcBall, forehand : Bool, at_net : Bool) ~ Nil {
+    side := player->Side();
+    coming := ball->Vz() * side;
+    # seconds until the ball is where it is met, a little in front of the body
+    left := 10.0;
+    if(coming > 2.0) {
+      left := (player->Z() - side * 0.45 - ball->Z()) / ball->Vz();
+    };
+    close := (ball->X() - player->X())->Abs() < 2.6;
+    overhead := close & ball->Y() > 2.3 & (player->Z() - ball->Z())->Abs() < 6.0;
+
+    if(overhead) {
+      @clips->SmashBack()->Sample(0.0, @want);
+      @clips->SmashHit()->Sample(0.0, @other);
+    }
+    else if(at_net) {
+      @clips->VolleyBack(forehand)->Sample(0.0, @want);
+      @clips->VolleyThrough(forehand)->Sample(0.0, @other);
+    }
+    else {
+      @clips->Back(player->Armed(), forehand)->Sample(player->Charge(), @want);
+      @clips->Through(player->Armed(), forehand)->Sample(0.0, @other);
+    };
+
+    if(close & left > -0.05 & left < LcMotion->LEAD()) {
+      part := LcMath->Clamp(1.0 - left / LcMotion->LEAD(), 0.0, 1.0);
+      Blend(part * part);
+    };
+  }
+
+  # move @want this far toward @other
+  method : Blend(part : Float) ~ Nil {
+    each(i : LcJoint->COUNT()) {
+      @want[i] += (@other[i] - @want[i]) * part;
+    };
+  }
+
+  # a low ball is bent down to, a high one reached up for
+  method : AtHeight(usual : Float) ~ Nil {
+    off := @contact - usual;
+    bend := LcJoint->BEND();
+    @want[bend] += LcMath->Clamp(0.0 - off * 0.55, 0.0, 0.45);
+    pitch := LcJoint->ARM() + 1;
+    @want[pitch] += LcMath->Clamp(off * 0.45, -0.25, 0.60);
+  }
+}

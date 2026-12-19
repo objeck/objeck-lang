@@ -1,0 +1,166 @@
+#~
+# The two things drawn with OpenGL 4.1 tessellation shaders. The players: each triangle is split
+# more finely the nearer it is, and bowed out along its normals, so limbs and heads are round
+# right to their outline. The net: split finely enough to give where a ball hits it.
+#
+# A context older than 4.0 cannot build these; the view then draws both the plain way.
+~#
+
+use Game.SDL2;
+use Game.OpenGL;
+use Collection;
+
+class LcLifelike {
+  # the players' shader: the game's solid look, with the surface smoothed between the corners
+  function : Body() ~ Shader {
+    v := "#version 410 core\n";
+    v += "layout (location = 0) in vec3 in_position;\n";
+    v += "layout (location = 1) in vec3 in_normal;\n";
+    v += "layout (location = 2) in vec2 in_texcoord;\n";
+    v += "uniform mat4 model;\n";
+    v += "out vec3 v_position;\n";
+    v += "out vec3 v_normal;\n";
+    v += "out vec2 v_texcoord;\n";
+    v += "void main() {\n";
+    v += "  v_position = (model * vec4(in_position, 1.0)).xyz;\n";
+    v += "  v_normal = normalize(mat3(transpose(inverse(model))) * in_normal);\n";
+    v += "  v_texcoord = in_texcoord;\n";
+    v += "  gl_Position = vec4(v_position, 1.0);\n";
+    v += "}\n";
+
+    c := "#version 410 core\n";
+    c += "layout (vertices = 3) out;\n";
+    c += "in vec3 v_position[];\n";
+    c += "in vec3 v_normal[];\n";
+    c += "in vec2 v_texcoord[];\n";
+    c += "out vec3 c_position[];\n";
+    c += "out vec3 c_normal[];\n";
+    c += "out vec2 c_texcoord[];\n";
+    c += "uniform vec3 view_position;\n";
+    # by the middle of the edge, so that two triangles sharing it split it alike
+    c += "float level(vec3 a, vec3 b) { return clamp(110.0 / distance((a + b) * 0.5, view_position), 1.0, 5.0); }\n";
+    c += "void main() {\n";
+    c += "  c_position[gl_InvocationID] = v_position[gl_InvocationID];\n";
+    c += "  c_normal[gl_InvocationID] = v_normal[gl_InvocationID];\n";
+    c += "  c_texcoord[gl_InvocationID] = v_texcoord[gl_InvocationID];\n";
+    c += "  if(gl_InvocationID == 0) {\n";
+    c += "    gl_TessLevelOuter[0] = level(v_position[1], v_position[2]);\n";
+    c += "    gl_TessLevelOuter[1] = level(v_position[2], v_position[0]);\n";
+    c += "    gl_TessLevelOuter[2] = level(v_position[0], v_position[1]);\n";
+    c += "    gl_TessLevelInner[0] = max(gl_TessLevelOuter[0], max(gl_TessLevelOuter[1], gl_TessLevelOuter[2]));\n";
+    c += "  }\n";
+    c += "}\n";
+
+    e := "#version 410 core\n";
+    e += "layout (triangles, fractional_odd_spacing, ccw) in;\n";
+    e += "in vec3 c_position[];\n";
+    e += "in vec3 c_normal[];\n";
+    e += "in vec2 c_texcoord[];\n";
+    e += "uniform mat4 view_projection;\n";
+    e += "uniform mat4 light_space;\n";
+    e += "out vec3 normal;\n";
+    e += "out vec2 texcoord;\n";
+    e += "out vec3 world_position;\n";
+    e += "out vec4 light_position;\n";
+    # Phong tessellation: the flat point, drawn toward the planes the corners' normals describe
+    e += "vec3 onto(vec3 q, int i) { return q - dot(q - c_position[i], c_normal[i]) * c_normal[i]; }\n";
+    e += "void main() {\n";
+    e += "  vec3 b = gl_TessCoord;\n";
+    e += "  vec3 flat_at = b.x * c_position[0] + b.y * c_position[1] + b.z * c_position[2];\n";
+    e += "  vec3 bowed = b.x * onto(flat_at, 0) + b.y * onto(flat_at, 1) + b.z * onto(flat_at, 2);\n";
+    e += "  world_position = mix(flat_at, bowed, 0.72);\n";
+    e += "  normal = b.x * c_normal[0] + b.y * c_normal[1] + b.z * c_normal[2];\n";
+    e += "  texcoord = b.x * c_texcoord[0] + b.y * c_texcoord[1] + b.z * c_texcoord[2];\n";
+    e += "  light_position = light_space * vec4(world_position, 1.0);\n";
+    e += "  gl_Position = view_projection * vec4(world_position, 1.0);\n";
+    e += "}\n";
+
+    f := LcShaders->SolidFragment()->Replace("#version 330 core", "#version 410 core");
+    return Shader->New(v, c, e, f);
+  }
+
+  # the net: the same strip and threads, but it bulges where the ball hits and settles again
+  function : Net() ~ Shader {
+    v := "#version 410 core\n";
+    v += "layout (location = 0) in vec3 in_position;\n";
+    v += "layout (location = 2) in vec2 in_texcoord;\n";
+    v += "out vec3 v_position;\n";
+    v += "out vec2 v_texcoord;\n";
+    v += "void main() { v_position = in_position; v_texcoord = in_texcoord; gl_Position = vec4(in_position, 1.0); }\n";
+
+    c := "#version 410 core\n";
+    c += "layout (vertices = 3) out;\n";
+    c += "in vec3 v_position[];\n";
+    c += "in vec2 v_texcoord[];\n";
+    c += "out vec3 c_position[];\n";
+    c += "out vec2 c_texcoord[];\n";
+    c += "void main() {\n";
+    c += "  c_position[gl_InvocationID] = v_position[gl_InvocationID];\n";
+    c += "  c_texcoord[gl_InvocationID] = v_texcoord[gl_InvocationID];\n";
+    c += "  if(gl_InvocationID == 0) {\n";
+    c += "    gl_TessLevelOuter[0] = 14.0;\n";
+    c += "    gl_TessLevelOuter[1] = 14.0;\n";
+    c += "    gl_TessLevelOuter[2] = 14.0;\n";
+    c += "    gl_TessLevelInner[0] = 14.0;\n";
+    c += "  }\n";
+    c += "}\n";
+
+    e := "#version 410 core\n";
+    e += "layout (triangles, equal_spacing, ccw) in;\n";
+    e += "in vec3 c_position[];\n";
+    e += "in vec2 c_texcoord[];\n";
+    e += "uniform mat4 mvp;\n";
+    # where the ball hit (across, height), how hard, how long ago and which way it pushed
+    e += "uniform vec4 hit;\n";
+    e += "uniform float push;\n";
+    e += "uniform float time;\n";
+    e += "out vec2 texcoord;\n";
+    e += "void main() {\n";
+    e += "  vec3 b = gl_TessCoord;\n";
+    e += "  vec3 p = b.x * c_position[0] + b.y * c_position[1] + b.z * c_position[2];\n";
+    e += "  texcoord = b.x * c_texcoord[0] + b.y * c_texcoord[1] + b.z * c_texcoord[2];\n";
+    # held along the ground, freest in the middle and a little at the tape
+    e += "  float give = smoothstep(0.02, 0.45, p.y) * (0.45 + 0.55 * smoothstep(0.02, 0.35, texcoord.y));\n";
+    e += "  vec2 d = p.xy - hit.xy;\n";
+    e += "  float wave = hit.z * exp(-dot(d, d) * 5.0) * exp(-hit.w * 3.2) * cos(hit.w * 21.0);\n";
+    e += "  p.z += give * (wave * 0.34 * push + sin(p.x * 2.1 + time * 1.3) * sin(p.y * 3.0) * 0.007);\n";
+    e += "  p.y -= give * abs(wave) * 0.05;\n";
+    e += "  gl_Position = mvp * vec4(p, 1.0);\n";
+    e += "}\n";
+
+    f := LcShaders->NetFragment()->Replace("#version 330 core", "#version 410 core");
+    return Shader->New(v, c, e, f);
+  }
+}
+
+# draws a list of props through the tessellating shader, solid ones first
+class LcCrew {
+  @props : Vector<Prop>;
+
+  New(props : Vector<Prop>) {
+    @props := props;
+  }
+
+  method : public : Draw(shader : Shader) ~ Nil {
+    Pass(shader, true);
+    GL->BeginTransparency();
+    Pass(shader, false);
+    GL->EndTransparency();
+  }
+
+  method : Pass(shader : Shader, solid : Bool) ~ Nil {
+    last : Material;
+    each(i : @props->Size()) {
+      prop := @props->Get(i);
+      if(prop->IsVisible() & prop->IsOpaque() = solid) {
+        material := prop->GetMaterial();
+        if(material <> last) {
+          material->ApplyTo(shader, 0);
+          last := material;
+        };
+        shader->SetMatrix4("model", prop->GetModelMatrix());
+        prop->GetMesh()->Draw(DrawMode->GL_PATCHES);
+      };
+    };
+  }
+}
