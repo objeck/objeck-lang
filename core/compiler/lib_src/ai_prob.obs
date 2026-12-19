@@ -9,30 +9,16 @@ use Collection;
 #~
 Probabilistic execution (-lib ai). A model is a function that makes random choices and
 may rule worlds out; running it many times, or exhaustively, gives the distribution of
-its result given what was observed. The language syntax for this is
-
-```
-model Rain(p_rain : Float) ~ Bool {
-  rain := sample Bernoulli(p_rain);
-  sprinkler := sample Bernoulli(rain ? 0.01 : 0.4);
-  observe rain | sprinkler;
-  return rain;
-}
-
-posterior := infer Rain(0.2) using importance(10000, 42);
-posterior->Probability(true)->PrintLine();    # about 0.36
-```
-
-and every part of it is also a plain library call, so nothing here needs the syntax:
-a ProbModel wraps a function of a ProbTrace, a distribution draws and scores through the
-trace, and Infer runs the model.
+its result given what was observed. Every part of the language syntax for this is also a
+plain library call, so nothing here needs the syntax: a ProbModel wraps a function of a
+ProbTrace, a distribution draws and scores through the trace, and Infer runs the model.
 
 The pieces, in the order a run meets them:
 
 * A distribution (Bernoulli, Categorical, UniformInt, Binomial, Poisson, Uniform, Normal,
-  Exponential) has Draw(trace, site), which makes the random choice and returns it in its
-  own type, and Observe(trace, site, value), which scores a value that was seen. Any class
-  with those two methods can be sampled.
+  Exponential, Beta) has Draw(trace, site), which makes the random choice and returns it
+  in its own type, and Observe(trace, site, value), which scores a value that was seen.
+  Any class with those two methods can be sampled.
 * ProbTrace is one execution: it supplies the randomness, records every choice, and
   accumulates the weight of the observations.
 * ProbModel is the program; Infer runs it by importance sampling, rejection sampling or
@@ -46,6 +32,21 @@ change anything outside itself: only its own choices may differ between runs.
 Failures that mean the program is wrong (a probability outside 0 to 1, a posterior with
 nothing left after the observations, an enumeration of a continuous distribution) are
 raised as ProbError.
+
+The syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives
+a nearby number):
+
+```
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);
+  sprinkler := sample Bernoulli(rain ? 0.01 : 0.4);
+  observe rain | sprinkler;
+  return rain;
+}
+
+posterior := infer Rain(0.2) using enumerate();
+posterior->Probability(true)->PrintLine();    # 0.384615
+```
 ~#
 bundle System.AI {
 	#~
@@ -1497,17 +1498,17 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 	results, each with a weight, the weights adding up to 1. It comes from Infer, and answers
 	the questions one asks of a distribution.
 
+	Questions about a number (Mean, Variance, Quantile and the rest) are answered for Bool, Int
+	and Float results, a Bool counting as 0 or 1, and raise ProbError for a String result.
+	Probability(value) must be asked with the type the model returns, and raises ProbError
+	otherwise, since the answer 0 would only hide the mistake.
+
 ```
 posterior := infer Rain(0.2) using enumerate();
 posterior->Probability(true)->PrintLine();     # P(rain | wet grass)
 posterior->Mean()->PrintLine();                # the same, as the mean of 0 and 1
 posterior->Outcomes();                         # every distinct result, most probable first
 ```
-
-	Questions about a number (Mean, Variance, Quantile and the rest) are answered for Bool, Int
-	and Float results, a Bool counting as 0 or 1, and raise ProbError for a String result.
-	Probability(value) must be asked with the type the model returns, and raises ProbError
-	otherwise, since the answer 0 would only hide the mistake.
 	~#
 	class Posterior {
 		@how : String;

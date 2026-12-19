@@ -10306,7 +10306,7 @@
 			}
 		},
 		"Default.Posterior": {
-			"description": "What a model says about its result once the observations are taken into account: a set of results, each with a weight, the weights adding up to 1. It comes from Infer, and answers the questions one asks of a distribution.",
+			"description": "What a model says about its result once the observations are taken into account: a set of results, each with a weight, the weights adding up to 1. It comes from Infer, and answers the questions one asks of a distribution.\n\nQuestions about a number (Mean, Variance, Quantile and the rest) are answered for Bool, Int and Float results, a Bool counting as 0 or 1, and raise ProbError for a String result. Probability(value) must be asked with the type the model returns, and raises ProbError otherwise, since the answer 0 would only hide the mistake.",
 			"functions": {
 				"GetEffectiveSampleSize": {
 					"descriptions": ["**How many independent samples the weighted results are worth: the number of results when they are equally weighted, fewer when a few carry most of the weight. A value far below Size() says the observations were unlikely under the model and the estimate is poor.**\n\n```method : public : GetEffectiveSampleSize() ~ Float```\n\n\n\nreturn: Float"]
