@@ -1,15 +1,26 @@
 {
 	"version": {
-		"string": "2026.12.0",
+		"string": "2026.12.1",
 		"year": 2026
 	},
-	"title": "v2026.12.0",
+	"title": "v2026.12.1",
 	"files": {
 		"html_template": "readme.in.html",
 		"html_out": "readme.html",
 		"markdown_out": "readme.md"
 	},
 	"features": [
+		{
+			"version": "v2026.12.1",
+			"items": [
+				"AI libraries brought up to the providers' current APIs: streaming for OpenAI, Gemini and Ollama, function calling, conversations, file search and realtime. Some OpenAI and Gemini classes were removed.",
+				"Security: no API key is sent over a TLS connection the VM does not verify, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.",
+				"JSON: the parsers now refuse what is not JSON (a change in behaviour), the stream parser reports the right tokens and levels, and strings that need escaping are written much faster.",
+				"Game.OpenGL opens a 4.1 core context where the driver has one, and adds tessellation.",
+				"Three games in the release packages, under examples/games: Checkers, Draughts Arena and Lifter One.",
+				"Compiler fixes: a constructor can build its own class through its own overload; Parent(...) from an ordinary method passes the instance, and from a function it is now a compile error."
+			]
+		},
 		{
 			"version": "v2026.12.0",
 			"items": [
