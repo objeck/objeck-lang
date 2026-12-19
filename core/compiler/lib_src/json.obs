@@ -529,7 +529,20 @@ if(doc <> Nil) {
 # "--- Start Parsing --"->PrintLine();
 				@root := ParseValue();
 # "--- End Parsing --"->PrintLine();
-				return @root <> Nil;
+				if(@root = Nil) {
+					return false;
+				};
+
+				# RFC 8259: a document is ONE value. The scanner pads the end of the
+				# input with value-less OTHER tokens, so anything else here is content
+				# the parser never looked at ('{} x', '[1][2]', '1 2').
+				if(@cur_token->GetType() <> Token->Type->OTHER | @cur_token->GetValue() <> Nil) {
+					@error_msg := TokenError("*** Unexpected content after the document *** ");
+					@root := Nil;
+					return false;
+				};
+
+				return true;
 			};
 
 			# a document that is one refused string
@@ -637,46 +650,49 @@ if(doc <> Nil) {
 			elements := Map->New()<String, JsonElement>;
 
 			NextToken();
-			while(@cur_token->GetType() <> Token->Type->EOS &
-				@cur_token->GetType() <> Token->Type->CCBR) {
-
-				# parse name
-				elem_name : Token;
-				if(Match(Token->Type->IDENT) = false) {
-					@error_msg := TokenError("*** Expected identifier *** ");
-# @cur_token->GetType()->As(Int)->PrintLine();
-					@depth -= 1;
-					return Nil;
-				};
-				elem_name := @cur_token;
-				NextToken();
-
-				if(Match(Token->Type->COLON) = false) {
-					@error_msg := "*** Expected ':' *** ";
-# @cur_token->GetType()->As(Int)->PrintLine();
-					@depth -= 1;
-					return Nil;
-				};
-				NextToken();
-
-				# parse value
-				value := ParseValue();
-				if(value = Nil) {
-					@depth -= 1;
-					return Nil;
-				};
-# IO.Console->Print("insert=")->PrintLine(elem_name->GetValue());
-				elements->Insert(elem_name->GetValue(), value);
-
-				# update
-				if(Match(Token->Type->COMMA)) {
+			# RFC 8259: members are separated by exactly one comma, and a comma must
+			# be followed by another member. The loop used to treat the comma as
+			# optional, so '{"a":1 "b":2}' and '{"a":1,}' both parsed.
+			if(<>Match(Token->Type->CCBR)) {
+				more := true;
+				while(more) {
+					# parse name
+					elem_name : Token;
+					if(Match(Token->Type->IDENT) = false) {
+						@error_msg := TokenError("*** Expected identifier *** ");
+						@depth -= 1;
+						return Nil;
+					};
+					elem_name := @cur_token;
 					NextToken();
-# "comma"->PrintLine();
+
+					if(Match(Token->Type->COLON) = false) {
+						@error_msg := TokenError("*** Expected ':' *** ");
+						@depth -= 1;
+						return Nil;
+					};
+					NextToken();
+
+					# parse value
+					value := ParseValue();
+					if(value = Nil) {
+						@depth -= 1;
+						return Nil;
+					};
+					elements->Insert(elem_name->GetValue(), value);
+
+					# update
+					if(Match(Token->Type->COMMA)) {
+						NextToken();
+					}
+					else {
+						more := false;
+					};
 				};
 			};
 
 			if(Match(Token->Type->CCBR) = false) {
-				@error_msg := "*** Expected '}' *** ";
+				@error_msg := TokenError("*** Expected ',' or '}' *** ");
 # @cur_token->GetType()->As(Int)->PrintLine();
 				@depth -= 1;
 				return Nil;
@@ -697,24 +713,29 @@ if(doc <> Nil) {
 			elements := Vector->New()<JsonElement>;
 
 			NextToken();
-			while(@cur_token->GetType() <> Token->Type->EOS &
-				@cur_token->GetType() <> Token->Type->CBR) {
-				value := ParseValue();
-				if(value = Nil) {
-					@depth -= 1;
-					return Nil;
-				};
-				elements->AddBack(value);
+			# the same rule as an object: one comma between elements, none after the last
+			if(<>Match(Token->Type->CBR)) {
+				more := true;
+				while(more) {
+					value := ParseValue();
+					if(value = Nil) {
+						@depth -= 1;
+						return Nil;
+					};
+					elements->AddBack(value);
 
-				# update
-				if(Match(Token->Type->COMMA)) {
-					NextToken();
-# "comma"->PrintLine();
+					# update
+					if(Match(Token->Type->COMMA)) {
+						NextToken();
+					}
+					else {
+						more := false;
+					};
 				};
 			};
 
 			if(Match(Token->Type->CBR) = false) {
-				@error_msg := "*** Expected ']' *** ";
+				@error_msg := TokenError("*** Expected ',' or ']' *** ");
 # @cur_token->GetType()->As(Int)->PrintLine();
 				@depth -= 1;
 				return Nil;
@@ -880,7 +901,11 @@ if(doc <> Nil) {
 										AddToken(@null_token);
 									}
 									else if(len > 0) {
-										AddToken(Token->New(Token->Type->IDENT, String->New(@input, offset, len)));
+										# RFC 8259 has three bare words: true, false and null. Any other
+										# ('{a:1}', '[foo]') used to become a string; it is refused, and
+										# the error travels in the token like an unterminated string's
+										word := String->New(@input, offset, len);
+										AddToken(Token->New(Token->Type->OTHER, "*** Unexpected bare word '{$word}' at offset {$offset} ***"));
 									}
 									else {
 										AddToken(Token->New(Token->Type->IDENT, ""));
@@ -1012,10 +1037,11 @@ if(doc <> Nil) {
 									}
 
 									other: {
-										if(@other_token = Nil) {
-											@other_token := Token->New(Token->Type->OTHER);
-										};
-										AddToken(@other_token);
+										# a character no token starts with: it carries its own error, so
+										# it is not mistaken for the end of the input, which is the
+										# value-less OTHER token below
+										stray := @input_index;
+										AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
 									}
 								};
 								# update

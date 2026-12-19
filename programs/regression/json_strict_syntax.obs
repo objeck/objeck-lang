@@ -1,0 +1,155 @@
+#~
+JsonParser refuses what RFC 8259 does not allow. Its object and array loops treated
+the comma as optional and never looked past the root value, so '[1 2 3]',
+'{"a":1 "b":2}', '[1,]', '{"a":1,}', '{"a":1} garbage' and '[1][2]' all parsed, and a
+bare word ('{a:1}', '[foo]') became a string. MCP and web services parse input
+somebody else wrote, so a document read as something it is not is a correctness
+problem and not only a style one. Valid documents must keep parsing, with the same
+structure, and a refusal must say what was wrong.
+~#
+use Data.JSON;
+use Collection;
+
+class JsonStrictSyntax {
+	function : Main(args : String[]) ~ Nil {
+		fails := 0;
+
+		# accepted, with the text each one serializes back to
+		good := Vector->New()<String>;
+		want := Vector->New()<String>;
+		good->AddBack("[]"); want->AddBack("[]");
+		good->AddBack("{}"); want->AddBack("{}");
+		good->AddBack("  [ ]  "); want->AddBack("[]");
+		good->AddBack("[1,2,3]"); want->AddBack("[1,2,3]");
+		good->AddBack("[ 1 , 2 , 3 ]"); want->AddBack("[1,2,3]");
+		good->AddBack("{\"a\":1,\"b\":2}"); want->AddBack("{\"a\":1,\"b\":2}");
+		good->AddBack("{\"a\":[1,{\"b\":null}],\"c\":\"x\"}"); want->AddBack("{\"a\":[1,{\"b\":null}],\"c\":\"x\"}");
+		good->AddBack("[true,false,null]"); want->AddBack("[true,false,null]");
+		good->AddBack("[[],[[]],{}]"); want->AddBack("[[],[[]],{}]");
+		good->AddBack("[\"a,b\",\"{x:1}\"]"); want->AddBack("[\"a,b\",\"{x:1}\"]");
+		good->AddBack("5"); want->AddBack("5");
+		good->AddBack("null"); want->AddBack("null");
+		good->AddBack("\"s\""); want->AddBack("\"s\"");
+		good->AddBack("[1,2]\n"); want->AddBack("[1,2]");
+		good->AddBack("{\"a\":1} // note"); want->AddBack("{\"a\":1}");
+
+		each(i : good) {
+			doc := good->Get(i);
+			elem := JsonParser->TextToElement(doc);
+			if(elem = Nil) {
+				"FAIL valid document refused: {$doc}"->PrintLine();
+				fails += 1;
+			}
+			else {
+				text := elem->ToString();
+				expected := want->Get(i);
+				if(<>text->Equals(expected)) {
+					"FAIL {$doc} read as {$text}, want {$expected}"->PrintLine();
+					fails += 1;
+				};
+			};
+		};
+
+		# refused
+		bad := Vector->New()<String>;
+		# a missing comma
+		bad->AddBack("[1 2 3]");
+		bad->AddBack("[\"a\" \"b\"]");
+		bad->AddBack("[[] []]");
+		bad->AddBack("[1 [2]]");
+		bad->AddBack("{\"a\":1 \"b\":2}");
+		bad->AddBack("{\"a\":{} \"b\":2}");
+		# a trailing, leading or doubled comma
+		bad->AddBack("[1,]");
+		bad->AddBack("[,1]");
+		bad->AddBack("[1,,2]");
+		bad->AddBack("[,]");
+		bad->AddBack("{\"a\":1,}");
+		bad->AddBack("{,\"a\":1}");
+		bad->AddBack("{\"a\":1,,\"b\":2}");
+		bad->AddBack("{,}");
+		bad->AddBack("[[1,],2]");
+		# content after the root value
+		bad->AddBack("{\"a\":1} garbage");
+		bad->AddBack("[1][2]");
+		bad->AddBack("{}{}");
+		bad->AddBack("1 2");
+		bad->AddBack("null null");
+		bad->AddBack("[1] ]");
+		bad->AddBack("{\"a\":1}}");
+		bad->AddBack("[1]x");
+		bad->AddBack("[1] @");
+		bad->AddBack("{} ,");
+		# a bare word that is not true, false or null
+		bad->AddBack("{a:1}");
+		bad->AddBack("[foo]");
+		bad->AddBack("[1,bar]");
+		bad->AddBack("{\"a\":baz}");
+		bad->AddBack("hello");
+		bad->AddBack("[nul]");
+		bad->AddBack("[True]");
+		# a character no token starts with
+		bad->AddBack("[1,@]");
+		bad->AddBack("{\"a\":#}");
+		bad->AddBack("@");
+		# still malformed, as before
+		bad->AddBack("");
+		bad->AddBack("[1,2");
+		bad->AddBack("{\"a\":1");
+		bad->AddBack("{\"a\" 1}");
+		bad->AddBack("{\"a\":}");
+		bad->AddBack("{1:2}");
+		bad->AddBack("[\"unterminated]");
+
+		each(i : bad) {
+			doc := bad->Get(i);
+			if(JsonParser->TextToElement(doc) <> Nil) {
+				"FAIL malformed document accepted: {$doc}"->PrintLine();
+				fails += 1;
+			};
+		};
+
+		# a refusal says what was wrong
+		fails += Expect("[1 2]", "Expected ',' or ']'");
+		fails += Expect("{\"a\":1 \"b\":2}", "Expected ',' or '}'");
+		fails += Expect("[1,]", "Unexpected value");
+		fails += Expect("{\"a\":1,}", "Expected identifier");
+		fails += Expect("{\"a\":1} 2", "Unexpected content after the document");
+		fails += Expect("[foo]", "Unexpected bare word 'foo'");
+		fails += Expect("{a:1}", "Unexpected bare word 'a'");
+		fails += Expect("[1,@]", "Unexpected character");
+
+		# the same input, read in one pass and through Parse(), agrees
+		parser := JsonParser->New("[1,2] tail");
+		if(parser->Parse() | parser->GetRoot() <> Nil) {
+			"FAIL Parse() accepted trailing content, or kept a root"->PrintLine();
+			fails += 1;
+		};
+
+		if(fails = 0) {
+			"PASS: json strict syntax"->PrintLine();
+		}
+		else {
+			"FAIL: json strict syntax ({$fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# 1 when the document is accepted or the error does not contain 'part'
+	function : Expect(doc : String, part : String) ~ Int {
+		parser := JsonParser->New(doc);
+		if(parser->Parse()) {
+			"FAIL accepted: {$doc}"->PrintLine();
+			return 1;
+		};
+
+		error := parser->GetError();
+		if(error = Nil | error->Find(part) < 0) {
+			shown := error = Nil ? "<none>" : error;
+			"FAIL {$doc}: error '{$shown}' lacks '{$part}'"->PrintLine();
+			return 1;
+		};
+
+		return 0;
+	}
+}

@@ -335,7 +335,7 @@ edges->Save("edges.jpg");
 
 `gl_walkthrough.obs` is a first-person walk around a room built from boxes, with mouse look,
 sliding collision, one directional light and a shadow map. It uses `Game.OpenGL`, the 3D
-framework: OpenGL 3.3 core over SDL2, on Windows, Linux and macOS.
+framework: OpenGL core over SDL2 (4.1 where the driver has it, 3.3 otherwise), on Windows, Linux and macOS.
 
 ```
 compile: obc -src gl_walkthrough.obs -lib sdl2,sdl_gl

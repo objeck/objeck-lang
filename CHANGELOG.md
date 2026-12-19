@@ -2,6 +2,17 @@
 
 All notable changes to Objeck will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **`Game.OpenGL` opens a 4.1 core context and settles for 3.3**: `GLWindow` asked for 3.3 and stopped there, so nothing newer could be used even where the driver had it. It now requests 4.1 (the newest version every desktop platform can give; macOS stops there) and retries on the same window for 3.3 when the driver refuses, so a program written for 3.3 runs on either. `GLWindow->GetGLMajor`, `GetGLMinor` and `HasGL(major, minor)` report what it got.
+- **`Game.OpenGL` tessellation (OpenGL 4.0)**: `Shader->New(vertex, control, evaluation, fragment)`, `GL->SetPatchVertices` and `DrawMode->GL_PATCHES`. On a 3.3 context the shader is not `IsOk`, its log says tessellation needs OpenGL 4.0, and `SetPatchVertices` returns false with the reason in `GL->GetLastError`. The check reads the context's version, not whether `glPatchParameteri` resolved: Mesa returns a non-null address for functions a 3.3 context does not have, and trusting it compiled 4.0 stages into a 3.3 context and crashed the driver. Tests: `gl_tessellation_test` (reads pixels back: the evaluation shader runs and the level changes the result; run it under `MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330` to take the fallback path).
+
+### Behavior changes
+
+- **`JsonParser` refuses what RFC 8259 does not allow**: the comma between members and elements was optional and nothing was checked after the root value, so `[1 2 3]`, `{"a":1 "b":2}`, `[1,]`, `{"a":1,}`, `{"a":1} garbage` and `[1][2]` all parsed, and a bare word (`{a:1}`, `[foo]`) became a string. All of them now fail with an error that names the problem (`Expected ',' or ']'`, `Unexpected content after the document`, `Unexpected bare word 'foo' at offset 1`). A character no token starts with carries its own error and is no longer mistaken for the end of the input. Valid documents parse to the same tree as before; `//` comments are still skipped. Code that relied on the lenient reading, such as hand-written config with unquoted keys, must quote them. Test: `json_strict_syntax`.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added
