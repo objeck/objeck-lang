@@ -1,3 +1,4 @@
+# EXTRA_LIBS: ai
 #~
 Infer->Enumerate follows every combination of a model's choices, so its answers are exact:
 each expected value below is worked out by hand from the model and must match to 1e-9.

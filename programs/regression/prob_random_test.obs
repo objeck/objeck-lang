@@ -1,3 +1,4 @@
+# EXTRA_LIBS: ai
 #~
 ProbRandom is the one random stream every probabilistic run draws from. Inference is only
 reproducible, across runs and across platforms, if the stream is: so its first values are

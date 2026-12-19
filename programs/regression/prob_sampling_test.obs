@@ -1,3 +1,4 @@
+# EXTRA_LIBS: ai
 #~
 Importance and rejection sampling against answers known in closed form. Every sampler is
 seeded, so the run is the same everywhere; the tolerances are set from the standard error

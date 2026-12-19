@@ -1,3 +1,4 @@
+# EXTRA_LIBS: ai
 #~
 A distribution with parameters it cannot be built from, a trace asked for the impossible,
 and a posterior asked a question it cannot answer must say so by raising ProbError, with a
