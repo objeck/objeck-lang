@@ -34,6 +34,8 @@ class LcEvent {
   function : SET() ~ Int { return 11; }
   function : MATCH() ~ Int { return 12; }
   function : ENDS() ~ Int { return 13; }
+  # a quick read paid off: the stroke just made went for a winner
+  function : SWEET() ~ Int { return 14; }
 }
 
 # what happened since the reader last cleared the list; a fixed pool, so no allocation
@@ -95,6 +97,8 @@ class LcMatch {
   @serving : Bool;
   @corded : Bool;
   @last_hitter : Int;
+  # when that hit was made
+  @hit_time : Float;
   @bounces : Int;
   # strokes in this point, and in the whole match
   @rally : Int;
@@ -294,6 +298,7 @@ class LcMatch {
       @serving := true;
       @corded := false;
       @last_hitter := server;
+      @hit_time := @time;
       @bounces := 0;
       @rally := 1;
       @strokes += 1;
@@ -328,6 +333,10 @@ class LcMatch {
   method : Arm(who : Int, input : LcInput) ~ Nil {
     shot := input->Pressed() and 15;
     if(shot <> 0 & who <> @last_hitter) {
+      # the first press of the shot is the one that is timed
+      if(@players[who]->Armed() = 0) {
+        @players[who]->React(@time - @hit_time);
+      };
       @players[who]->Arm(First(shot));
     };
   }
@@ -472,10 +481,26 @@ class LcMatch {
     if(ahead >= -0.45 | away > before + 0.0005 | (@bounces > 0 & @ball->Vy() < 0.0 & y < 0.5)) {
       across := (x - player->X()) * side;
       kind := player->Armed();
+      chance := LcTiming->Chance(player->Reaction());
+      sweet := false;
+      if(chance > 0.0) {
+        # harder to take on a ball that has to be stretched or run for
+        if(away > 1.3) {
+          chance *= 0.5;
+        };
+        if(player->Speed() > player->TopSpeed() * 0.6) {
+          chance *= 0.6;
+        };
+        if(@rng->Range(0.0, 1.0) < chance) {
+          sweet := true;
+          @stroke->Prime(@players[1 - who]->X());
+        };
+      };
       speed := @stroke->Hit(player, @ball, input, @bounces, @rally = 1, @rng);
       @style := @stroke->Style();
       player->Swing(kind, across >= -0.15, @style);
       @last_hitter := who;
+      @hit_time := @time;
       @bounces := 0;
       @corded := false;
       @rally += 1;
@@ -483,6 +508,9 @@ class LcMatch {
       @near[1 - who] := 100.0;
       @players[1 - who]->SplitStep();
       @events->Add(LcEvent->HIT(), who, speed, x, z);
+      if(sweet) {
+        @events->Add(LcEvent->SWEET(), who, speed, x, z);
+      };
     };
   }
 }

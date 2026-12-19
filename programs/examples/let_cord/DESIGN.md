@@ -39,8 +39,8 @@ replace the presentation files without touching the simulation.
 
 | Part | Files |
 |---|---|
-| Simulation | `math`, `court`, `data` (surfaces, rackets, players), `ball`, `input`, `player`, `score`, `shot`, `match`, `computer` |
-| Presentation | `view`, `figure`, `stadium`, `shapes`, `shaders`, `hud`, `sound` |
+| Simulation | `math`, `court`, `data` (surfaces, rackets, players), `ball`, `input`, `player`, `score`, `shot`, `match`, `computer`, `tour` |
+| Presentation | `view`, `motion`, `figure`, `lifelike`, `stadium`, `shapes`, `shaders`, `hud`, `sound` |
 | Program | `let_cord` (menus and loop), `controls`, `play.cmd`, `play.sh` |
 | Tests | `tests` |
 
@@ -106,6 +106,10 @@ net cord is judgment, with no data found.
 | Dee Ashcombe (1990s) | serve and volley | 8 | 6 | 7 | 5 | 8 | 10 | 6 |
 | Tess Okada (1990s) | counterpuncher | 5 | 4 | 8 | 6 | 9 | 5 | 9 |
 | Mateo Arrieta (2000s) | heavy topspin | 6 | 7 | 7 | 9 | 8 | 4 | 9 |
+| Nico Verhoeven | big server | 10 | 9 | 5 | 5 | 5 | 7 | 6 |
+| Amara Diallo | all-out attacker | 7 | 9 | 6 | 7 | 7 | 6 | 8 |
+| Jun Sato | quick-footed retriever | 5 | 5 | 8 | 7 | 10 | 5 | 10 |
+| Lucia Serrano | clay-court spinner | 6 | 7 | 8 | 10 | 8 | 4 | 9 |
 
 | Frame | Power | Spin | Scatter | Forgiveness | Wind-up |
 |---|---|---|---|---|---|
@@ -128,6 +132,39 @@ net cord is judgment, with no data found.
 - **Return.** A blocking swing: being hurried costs less than half as much.
 - **Jam.** A ball at the body comes off weaker and less accurately.
 - **Drop shot.** Slice with the stick right back: short, heavily cut, harder from deep.
+- **Timing bonus.** The time from the opponent's hit to the first press of the shot button gives a
+  chance of a winner attempt (`LcTiming`): none under 0.12 s, 0.3 up to 0.25 s, fading to none at
+  0.6 s, halved when stretched and cut when running. The attempt is 22% faster (not for lobs and
+  drop shots), has 35% of the scatter and goes into the open court. It is still a real ball, so it
+  can miss or be reached. The computer is under the same rule; its slower reading means it
+  seldom earns it.
+
+## Stroke motions
+
+`motion` holds each stroke as a few key poses in time (serve toss, trophy, racket drop, contact and
+follow-through, ground strokes by spin and wing, volleys and the smash) and blends between them.
+It has no `Game.*` imports, so the tests can run it; `figure` hangs the meshes on the result and
+adds the legs. It follows the match and never changes it.
+
+The serve was retimed after watching slow-motion video of professional serves: side-on stance,
+arms dropping and rising together, a deep trophy position, and a finish folded at the waist on the
+front foot with the back leg kicked up.
+
+## OpenGL 4.1
+
+`lifelike` holds two tessellation shaders. The players' triangles are split more finely the nearer
+they are and bowed out along their normals (Phong tessellation), so limbs and heads are round to
+the outline. The net is split finely enough to bulge and settle where the ball hits it; this is
+drawing only, and the ball's own path off the net comes from the simulation. A context without
+tessellation draws both the plain way; that path was run by switching tessellation off, not on an
+older graphics card.
+
+## Tournament
+
+`tour` is a knockout of eight with the person at the top of the draw. Matches the person does not
+play are decided by one random draw weighted by the two players' ratings, with more weight on the
+ratings that matter on that surface, and given a made-up score. It is part of the simulation, so
+the tests cover it.
 
 ## Net play
 
@@ -158,10 +195,10 @@ Computer against computer, the latest run:
 
 | | Clay | Hard | Grass | Carpet |
 |---|---|---|---|---|
-| Seconds a point | 6.3 to 7.7 | 6.3 to 7.1 | 4.9 to 5.3 | 5.5 to 6.4 |
+| Seconds a point | 6.1 to 6.8 | 6.4 to 6.5 | 4.5 to 5.0 | 5.8 to 6.2 |
 | Published, 1997-99 | 7.7 | 5.8 to 6.3 | 4.3 | none found |
-| Net approaches won | 64 to 75% | 69 to 80% | 70 to 71% | 66 to 74% |
-| First serves in | 48 to 50% | 52 to 57% | 52 to 53% | 54 to 58% |
+| Net approaches won | 63 to 70% | 69 to 71% | 70 to 73% | 65 to 68% |
+| First serves in | 49 to 54% | 44 to 52% | 54 to 55% | 53 to 56% |
 
 ## Footwork and fatigue
 
@@ -188,15 +225,16 @@ been tried on real hardware.**
 ## Tests
 
 `tests.obs` covers scoring, line calls, ball flight and bounce, the shot solver, serving, the
-speeds and pace ratings above, drop shots and jamming, and computer-against-computer matches on
-each surface. A long mode (any argument) plays more games.
+speeds and pace ratings above, drop shots and jamming, the timing bonus, the stroke motions (no
+joint jumps between frames, racket up at the serve), the tournament draw and computer-against-
+computer matches on each surface. A long mode (any argument) plays more games.
 
 ## Not built yet
 
 | Stage | Contents |
 |---|---|
-| Looks | replays, a close camera for serves, player faces, real textures |
-| Tour | more players and frames, strings and tension, difficulty levels, a tournament |
+| Looks | replays, a close camera for serves, real textures |
+| Tour | more frames, strings and tension, difficulty levels, a saved or longer tournament |
 | Ship | a regression test, `games.txt`, deploy |
 
 ## Known limits

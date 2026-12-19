@@ -4,6 +4,8 @@
 #
 # Four scenes are drawn in turn, one for each shader: the ground with its lines, everything
 # solid, the net, and then the soft patches lying over the top (shadow, marker, dust, glow).
+# Where the context has OpenGL 4.1 the players and the net are drawn by tessellating shaders
+# instead (see lifelike).
 ~#
 
 use Game.SDL2;
@@ -15,6 +17,18 @@ class LcView {
   @court : Shader;
   @mesh_net : Shader;
   @spot : Shader;
+  # tessellating shaders, when the context has them
+  @body : Shader;
+  @lace : Shader;
+  @lifelike : Bool;
+  @crew : LcCrew;
+  @figure_scene : Scene;
+  # the last time the ball hit the net: where, how hard, when and which way
+  @hit_x : Float;
+  @hit_y : Float;
+  @hit_power : Float;
+  @hit_when : Float;
+  @hit_push : Float;
   @shadows : ShadowMap;
   @sun : Light;
   @camera : Camera;
@@ -48,6 +62,7 @@ class LcView {
   @puff_paint : Material[];
 
   @figures : LcFigure[];
+  @clips : LcPosePaths;
   @ball : Prop;
   @halo : Prop;
   @shadow : Prop;
@@ -73,12 +88,29 @@ class LcView {
   New(window : GLWindow) {
     @window := window;
     @aim_help := true;
+    @hit_when := -100.0;
     @ghost := LcBall->New();
     @trail_at := Float->New[10 * 3];
   }
 
   method : public : IsOk() ~ Bool {
     return @solid <> Nil & @solid->IsOk() & @shadows <> Nil & @shadows->IsOk();
+  }
+
+  method : public : IsLifelike() ~ Bool {
+    return @lifelike;
+  }
+
+  # the ball has hit the net: "power" 1 for a full hit, less for a clipped cord
+  method : public : Ripple(ball : LcBall, power : Float) ~ Nil {
+    @hit_x := ball->X();
+    @hit_y := LcMath->Clamp(ball->Y(), 0.1, 1.0);
+    @hit_power := power;
+    @hit_when := @clock;
+    @hit_push := 1.0;
+    if(ball->Z() > 0.0) {
+      @hit_push := -1.0;
+    };
   }
 
   method : public : ToggleLandingMarker() ~ Nil {
@@ -104,12 +136,27 @@ class LcView {
       return false;
     };
 
+    @body := LcLifelike->Body();
+    @lace := LcLifelike->Net();
+    @lifelike := @body->IsOk() & @lace->IsOk();
+    if(@lifelike) {
+      @window->Own(@body);
+      @window->Own(@lace);
+      GL->SetPatchVertices(3);
+    }
+    else {
+      "Tessellation is not available: players and net are drawn without it"->ErrorLine();
+      @body->GetLog()->ErrorLine();
+      @lace->GetLog()->ErrorLine();
+    };
+
     @cube := @window->Own(Mesh->Cube())->As(Mesh);
     @round := @window->Own(Mesh->Sphere(20, 14))->As(Mesh);
     MakeFlats();
     MakeNet();
     @paints := LcPaints->New(@window);
     @parts := LcParts->New(@window);
+    @clips := LcPosePaths->New();
     @stadium := LcStadium->New(@window, @paints);
     @stadium->Open();
     MakePaints();
@@ -118,6 +165,8 @@ class LcView {
     @solid_scene := Scene->New(@cube, @solid);
     @net_scene := Scene->New(@cube, @mesh_net);
     @spot_scene := Scene->New(@cube, @spot);
+    @figure_scene := Scene->New(@cube, @solid);
+    @figure_scene->SetCulling(false);
     # the merged meshes are far wider than any one bounding sphere should be trusted for
     @ground_scene->SetCulling(false);
     @solid_scene->SetCulling(false);
@@ -244,6 +293,8 @@ class LcView {
     @solid_scene->Clear();
     @net_scene->Clear();
     @spot_scene->Clear();
+    @figure_scene->Clear();
+    @hit_when := -100.0;
     if(indoors) {
       @clear_r := 0.02;
       @clear_g := 0.02;
@@ -258,6 +309,17 @@ class LcView {
     Weather(@solid, indoors);
     Weather(@court, indoors);
     @solid->SetFloat("gloss", 0.14);
+    if(@lifelike) {
+      Weather(@body, indoors);
+      @body->SetFloat("gloss", 0.14);
+      @body->SetVec3("emissive", 0.0, 0.0, 0.0);
+      if(indoors) {
+        @lace->SetVec3("light_level", 0.72, 0.75, 0.90);
+      }
+      else {
+        @lace->SetVec3("light_level", 1.0, 1.0, 1.0);
+      };
+    };
     Tone(@court, "court_color", surface->Court(), 1.0);
     Tone(@court, "surround_color", surface->Surround(), 1.0);
     Tone(@court, "line_color", surface->Line(), 1.0);
@@ -283,9 +345,17 @@ class LcView {
     build := LcBuilder->New(@solid_scene, @cube);
     @stadium->Furnish(build, indoors);
     @figures := LcFigure->New[2];
+    cast := build;
+    if(@lifelike) {
+      cast := LcBuilder->New(@figure_scene, @cube);
+      cast->Keep();
+    };
     each(i : 2) {
       player := match->Player(i);
-      @figures[i] := LcFigure->New(build, @paints, @parts, player->Profile(), player->Racket());
+      @figures[i] := LcFigure->New(cast, @paints, @parts, player->Profile(), player->Racket(), @clips);
+    };
+    if(@lifelike) {
+      @crew := LcCrew->New(cast->Kept());
     };
     @ball := build->Put(@round, @ball_paint, 0.0, 1.0, 0.0);
 
@@ -406,7 +476,14 @@ class LcView {
     each(i : 2) {
       x := Mix(was, now, 3 + i * 2, blend);
       z := Mix(was, now, 4 + i * 2, blend);
-      @figures[i]->Pose(match->Player(i), x, z, phase = LcPhase->TOSS() & server = i, @clock, bx);
+      serve := LcMotion->NONE();
+      if(server = i & phase = LcPhase->TOSS()) {
+        serve := LcMotion->TOSSING();
+      }
+      else if(server = i & phase = LcPhase->READY()) {
+        serve := LcMotion->TO_SERVE();
+      };
+      @figures[i]->Pose(match->Player(i), x, z, serve, @clock, match->Ball());
     };
 
     PlaceBall(was, now, bx, by, bz);
@@ -482,6 +559,7 @@ class LcView {
   method : Render() ~ Nil {
     @shadows->Begin();
     @shadows->Capture(@solid_scene);
+    @shadows->Capture(@figure_scene);
     @shadows->End(@window);
 
     GL->ClearColor(@clear_r, @clear_g, @clear_b, 1.0);
@@ -512,8 +590,32 @@ class LcView {
     @solid_scene->SetEye(eye);
     @solid_scene->Draw(seen);
 
-    @net_scene->SetEye(eye);
-    @net_scene->Draw(seen);
+    if(@lifelike) {
+      @body->Use();
+      @shadows->ApplyTo(@body);
+      @body->SetVec3("view_position", eye);
+      @body->SetMatrix4("view_projection", seen);
+      @crew->Draw(@body);
+
+      @lace->Use();
+      @lace->SetMatrix4("mvp", seen);
+      @lace->SetFloat("opacity", 0.999);
+      age := LcMath->Clamp(@clock - @hit_when, 0.0, 10.0);
+      power := 0.0;
+      if(age < 2.0) {
+        power := @hit_power;
+      };
+      @lace->SetVec4("hit", @hit_x, @hit_y, power, age);
+      @lace->SetFloat("push", @hit_push);
+      @lace->SetFloat("time", @clock);
+      GL->BeginTransparency();
+      @net->Draw(DrawMode->GL_PATCHES);
+      GL->EndTransparency();
+    }
+    else {
+      @net_scene->SetEye(eye);
+      @net_scene->Draw(seen);
+    };
 
     @spot_scene->SetEye(eye);
     @spot_scene->Draw(seen);
