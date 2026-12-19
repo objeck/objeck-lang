@@ -11457,7 +11457,21 @@ PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
   const int pos = GetLinePosition();
   NextToken();
 
-  Expression* value = ParseExpression(depth + 1);
+  // 'observe (a + b) ~ Dist(...)': a parenthesis followed by '~' is how a function type reads, so the value is read
+  // here, up to its ')', and not by the expression parser
+  Expression* value = nullptr;
+  if(Match(TOKEN_OPEN_PAREN) && scanner->PeekAfterParens(1) == TOKEN_TILDE) {
+    NextToken();
+    value = ParseExpression(depth + 1);
+    if(!Match(TOKEN_CLOSED_PAREN)) {
+      ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
+      return nullptr;
+    }
+    NextToken();
+  }
+  else {
+    value = ParseExpression(depth + 1);
+  }
   if(!value) {
     return nullptr;
   }

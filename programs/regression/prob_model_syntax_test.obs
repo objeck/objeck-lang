@@ -93,6 +93,18 @@ model Reading(y : Float, sd : Float) ~ Float {
 	return x;
 }
 
+# the value observed may start with a parenthesis; '(a) ~ Type' is how a function type reads, and is not taken for one
+model Shifted(parenthesized : Bool) ~ Float {
+	x := sample Normal(0.0, 1.0);
+	if(parenthesized) {
+		observe (x + 1.0) ~ Normal(0.0, 1.0);
+	}
+	else {
+		observe x + 1.0 ~ Normal(0.0, 1.0);
+	};
+	return x;
+}
+
 # a distribution written in the program: sampled like the library's, since it has the same two methods
 class Skewed {
 	@p : Float;
@@ -187,6 +199,12 @@ class ProbModelSyntaxTest {
 
 		# a call on the posterior, with no parentheses around infer
 		Near(infer Rain(0.2) using enumerate()->Probability(false), 0.32 / 0.52, "a call on the posterior");
+
+		# a parenthesized value, and the same value without the parentheses: the same posterior
+		p1 := infer Shifted(true) using importance(2000, 3);
+		p2 := infer Shifted(false) using importance(2000, 3);
+		Check(p1->Mean() = p2->Mean(), "a parenthesized observed value reads as the value");
+		Near(p1->Mean(), -0.5, 0.06, "the posterior of x when x + 1 was observed at 0");
 
 		# seeded: the same seed repeats
 		a := infer Reading(1.0, 1.0) using importance(500, 5);
