@@ -1061,8 +1061,9 @@ word. Four of them read as ordinary identifiers and are worth knowing about:
 `Byte`, `Int`, `Float`, `Char`, `Bool`, `Nil`, `New`, `Parent`, `As` and `TypeOf` are
 keywords of the scanner too (`ident_map` in `scanner.cpp`), so they cannot name a
 variable either. `ref`, `try`, `on`, `finally`, `out`, `is`, `json`, `match`, `spawn`, `assert`,
-`using`, `prompt`, `agent`, `get` and `set` are **contextual**: a keyword only where the grammar
-expects it, so they remain usable as names. `prompt` is the keyword only directly before a string
+`using`, `prompt`, `agent`, `model`, `infer`, `sample`, `observe`, `get` and `set` are **contextual**: a keyword only where the grammar
+expects it, so they remain usable as names. `model` starts a declaration, `infer` is followed by a model's name, and `sample`
+and `observe` are keywords only inside the body of a `model` (see [Probabilistic programs](AI.md#probabilistic-programs-systemai)). `prompt` is the keyword only directly before a string
 literal that opens on the same line: a `prompt` that ends a line is a variable, and a string on
 the next line starts the next statement.
 

@@ -39,6 +39,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
 - [Model Context Protocol (API.MCP)](#model-context-protocol-apimcp)
 - [Retrieval-augmented generation (System.ML.Rag)](#retrieval-augmented-generation-systemmlrag)
 - [Actors and supervision (System.Actor)](#actors-and-supervision-systemactor)
+- [Probabilistic programs (System.AI)](#probabilistic-programs-systemai)
 - [Inference telemetry (System.Telemetry)](#inference-telemetry-systemtelemetry)
 - [LLM utilities (API.LlmUtil)](#llm-utilities-apillmutil)
 - [LLM evaluation (System.LLM.Eval)](#llm-evaluation-systemllmeval)
@@ -1837,6 +1838,107 @@ The 5 sent before the failure is gone: the new incarnation answers 7, not 12.
 Tests: `actor_mailbox_test`, `actor_mailbox_stress_test` (eight producers, one consumer), `actor_core_test`, `actor_supervisor_test` and `actor_agents_test`, with scripted handlers and latches, no network and no key. The two programs above were compiled and run for this guide; the `actor_agents` library was not run here (see `actor_agents_test`). Example: `programs/examples/actor_supervision_demo.obs`; the full reference is [ai_sections/actor.md](ai_sections/actor.md).
 
 ---
+
+## Probabilistic programs (System.AI)
+
+A *model* is a function that makes random choices and states what it saw. Asking the model a question runs it many times and reports what the choices were likely to have been, given what was seen. This is how a program reasons under uncertainty: a diagnosis from symptoms, the bias of a coin from its flips, the true value behind noisy readings.
+
+```
+use System.AI;
+
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);           # it rains with probability p_rain
+	chance := 0.4;
+	if(rain) {
+		chance := 0.01;                          # the sprinkler runs less often when it rains
+	};
+	sprinkler := sample Bernoulli(chance);
+	observe rain | sprinkler;                   # the grass is wet: one of them happened
+	return rain;
+}
+
+class Demo {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Rain(0.2) using enumerate();
+		posterior->Probability(true)->PrintLine();       # 0.384615 = 0.2 / 0.52
+	}
+}
+```
+
+Compile with `obc -src rain.obs -lib ai,gen_collect`. `programs/deploy/probabilistic_53.obs` is a longer example with its output, and `docs/design/PROBABILISTIC_SYNTAX.md` is the design, with what each construct becomes.
+
+### Writing a model
+
+`model Name(parameters) ~ Type { statements }` declares a class `Name`. Its result type is a `Bool`, `Int`, `Float` or `String`: the values `infer` can count. Inside the body, and only there:
+
+| written | meaning |
+|---|---|
+| `x := sample Dist(args);` | a random value, drawn from `Dist`. Each `sample` is a separate choice, also when it runs in a loop |
+| `observe holds;` | the run counts only if `holds` is true. A run where it is false is discarded |
+| `observe value ~ Dist(args);` | the run counts in proportion to how likely `Dist` makes `value`. This is how data enters a model |
+| `return value;` | what this run found out. `infer` reports the distribution of these |
+
+`sample` and `observe` are words only inside a model. Elsewhere `sample`, `observe`, `infer` and `model` remain ordinary names, and a model's body is otherwise ordinary Objeck: `if`, loops, calls, `return` from inside a loop, your own classes. The body runs thousands of times, so keep it free of side effects: printing, writing files or changing a field of another object would repeat that many times.
+
+### Asking a question
+
+`infer Name(arguments) using method(settings)` returns a `Posterior`. There is no default method, because the three answer different questions:
+
+| method | what it does | use it when |
+|---|---|---|
+| `enumerate()` | follows every combination of choices; the answer is exact | every distribution is discrete and there are not too many paths. `enumerate(n)` stops with an error beyond `n` runs (default 1,000,000) |
+| `importance(runs, seed)` | runs the model `runs` times and weighs each run by how likely its observations were | anything: continuous values, observed data, many choices |
+| `rejection(runs, seed)` | keeps `runs` runs where every `observe holds;` held | the conditions are not rare. Cannot use `observe value ~ Dist` |
+
+The seed makes a sampling run repeatable: the same model, count and seed give the same posterior, on every platform. A `Posterior` answers:
+
+```
+posterior->Probability(true);          # Probability(Bool), (Int) or (String): the type the model returns
+posterior->Mean();                     # Mean, Variance, StdDev, Min, Max of a Bool, Int or Float result
+posterior->Quantile(0.95);             # the value below which 95% of the probability lies
+posterior->ProbabilityBetween(a, b);
+posterior->Mode();                     # the most probable result
+posterior->Outcomes();                 # every distinct result with its probability, most probable first
+posterior->GetEvidence();              # the probability of the observations under the model
+posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
+```
+
+`GetEffectiveSampleSize` is how to tell an importance estimate is poor: far below `Size()` means the observations were unlikely under the model, and few runs carry the answer. Raise the number of runs, or reorder the model so the observed value is chosen first. A call can follow `infer` directly: `infer Rain(0.2) using enumerate()->Probability(true)`.
+
+### Distributions
+
+| class | arguments | draws | enumerate |
+|---|---|---|---|
+| `Bernoulli(p)` | chance of `true` | `Bool` | yes |
+| `Categorical(weights)` | a `Float[]`, normalized for you | `Int`, the index | yes |
+| `UniformInt(low, high)` | both included | `Int` | yes |
+| `Binomial(n, p)` | trials up to 100,000 | `Int` | yes |
+| `Poisson(rate)` | above 0, at most 700 | `Int` | no |
+| `Uniform(low, high)` | `high` above `low` | `Float` | no |
+| `Normal(mean, sd)` | `sd` above 0 | `Float` | no |
+| `Exponential(rate)` | above 0 | `Float` | no |
+| `Beta(a, b)` | both above 0 | `Float` | no |
+
+Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises `ProbError` naming the class and the value. Any class with `Draw(trace : ProbTrace, site : Int)` is a distribution you can `sample`, and one that also has `Observe(trace, site, value)` can follow `~` in an `observe`: wrap a library distribution, as `Skewed` does in `programs/regression/prob_model_syntax_test.obs`.
+
+### What the compiler tells you
+
+| mistake | message (the start of it) |
+|---|---|
+| no `~ Type` | `The model 'Coin' does not say what it returns` |
+| a result that is not Bool, Int, Float or String | `The model 'Coin' returns identifier 'Vector'` |
+| `sample` or `observe` outside a model | `'sample' is only meaningful in the body of a 'model'` |
+| `infer` with no `using`, or an unknown method | `Expected 'using' after 'infer Coin(...)'`, `Unknown method 'magic' after 'using'` |
+| the wrong number of settings | `'using importance' takes two settings`, `'using enumerate' takes no settings or the most runs allowed` |
+| `observe 3;` | `'observe' needs a condition that is true or false` |
+| `sample` with no distribution | `Expected a distribution after 'sample'` |
+| a model body never closed | `The model 'Coin' is not closed: expected '}'` |
+
+An error in a model's own text, a misspelled variable or a type that does not match, is reported at the line and column where you wrote it.
+
+### Without the syntax
+
+The syntax is a convenience over a library. `ProbModel->New(name, \(ProbTrace) ~ ProbValue : (t) => ...)` takes a function of a `ProbTrace`, which hands out choices (`Bernoulli->New(p)->Draw(t, site)`, with your own number for each site) and records observations (`t->Condition(holds)`, `Normal->New(m, s)->Observe(t, site, value)`); `Infer->Importance`, `Infer->Rejection` and `Infer->Enumerate` run it. Use it to build models from data at run time, which a `model` declaration, being fixed text, cannot.
 
 ## Inference telemetry (System.Telemetry)
 
