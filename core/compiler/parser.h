@@ -462,8 +462,8 @@ class Parser {
 
   // 'model Name(' or 'model Name ~' where a class may be declared (docs/design/PROBABILISTIC_SYNTAX.md)
   inline bool IsModelDeclaration() {
-    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && (Match(TOKEN_OPEN_PAREN, 2) || Match(TOKEN_TILDE, 2) || Match(TOKEN_OPEN_BRACE, 2)) &&
-           scanner->GetToken()->GetIdentifier() == L"model";
+    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && (Match(TOKEN_OPEN_PAREN, 2) || Match(TOKEN_TILDE, 2) || Match(TOKEN_OPEN_BRACE, 2) ||
+            Match(TOKEN_PERIOD, 2)) && scanner->GetToken()->GetIdentifier() == L"model";
   }
   // the model whose body is being parsed; null at any other time
   ModelState* model_state = nullptr;

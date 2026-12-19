@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,18): Expected '(' after the model 'Coin'
+# EXPECT_ERROR_COUNT: 1
+#~
+'infer' calls the model it names.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample Bernoulli(0.5);
+	return x;
+}
+
+class BadModelInferNoParen {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin;
+	}
+}

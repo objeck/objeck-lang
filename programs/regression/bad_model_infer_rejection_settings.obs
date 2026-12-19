@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,27): 'using rejection' takes two settings
+# EXPECT_ERROR_COUNT: 1
+#~
+Rejection sampling takes a number of samples and a seed.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample Bernoulli(0.5);
+	return x;
+}
+
+class BadModelInferRejectionSettings {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin() using rejection(10);
+	}
+}

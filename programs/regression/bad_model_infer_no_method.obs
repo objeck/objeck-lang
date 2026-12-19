@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,27): Expected a method after 'using'
+# EXPECT_ERROR_COUNT: 1
+#~
+'using' is followed by an inference method.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample Bernoulli(0.5);
+	return x;
+}
+
+class BadModelInferNoMethod {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin() using ;
+	}
+}

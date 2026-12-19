@@ -234,7 +234,12 @@ value->AsInt()->PrintLine();        # 3
 		@return the Int held; 0 when this holds another kind
 		~#
 		method : public : AsInt() ~ Int {
-			return @whole;
+			# a Bool keeps its 0 or 1 in @whole, which is not an Int it holds
+			if(@kind = ProbValue->Kind->INT) {
+				return @whole;
+			};
+
+			return 0;
 		}
 
 		#~
@@ -307,6 +312,10 @@ value->AsInt()->PrintLine();        # 3
 
 				label ProbValue->Kind->STRING: {
 					return AsString()->Equals(rhs->AsString());
+				}
+
+				label ProbValue->Kind->BOOL: {
+					return AsBool() = rhs->AsBool();
 				}
 
 				other: {

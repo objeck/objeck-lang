@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,36): Expected '(' after 'enumerate'
+# EXPECT_ERROR_COUNT: 1
+#~
+An inference method takes its settings in parentheses.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample Bernoulli(0.5);
+	return x;
+}
+
+class BadModelInferMethodNoParen {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin() using enumerate;
+	}
+}

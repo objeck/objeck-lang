@@ -11663,8 +11663,10 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
     }
   };
 
-  if(name.find(L'.') != std::wstring::npos) {
+  if(Match(TOKEN_PERIOD)) {
     fail(name_line, name_pos, L"A model's name is one word; put the declaration in a 'bundle' to give it a bundle's name");
+    skip_body();
+    return nullptr;
   }
 
   std::vector<AgentSplice> splices;
