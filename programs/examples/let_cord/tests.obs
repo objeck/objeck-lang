@@ -1,8 +1,8 @@
 #~
-# Headless tests of the rules, the ball, the shot solver and whole matches, computer against
-# computer. They compile without SDL or OpenGL.
+# Headless tests of the rules, the ball, the shot solver, the stroke motions and whole matches,
+# computer against computer. They compile without SDL or OpenGL.
 #
-# compile: obc -src tests.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs -dest tests.obe
+# compile: obc -src tests.obs,math.obs,court.obs,data.obs,ball.obs,input.obs,player.obs,score.obs,shot.obs,match.obs,computer.obs,tour.obs,motion.obs -dest tests.obe
 # run:     obr tests.obe            (add "stats" for longer matches and a table per surface)
 ~#
 
@@ -199,6 +199,9 @@ class LcTests {
     Serving();
     Measured();
     Shots();
+    Timing();
+    Motion();
+    Tournament();
     Matches(args->Size() > 0);
     if(@failures = 0) {
       "all tests passed"->PrintLine();
@@ -552,6 +555,196 @@ class LcTests {
     return stroke;
   }
 
+  function : Timing() ~ Nil {
+    "timing"->PrintLine();
+    Check(LcTiming->Chance(0.05) = 0.0, "a press before the ball can be seen earns nothing");
+    Check(LcTiming->Chance(0.20) = LcTiming->BEST(), "a sharp press has the best chance");
+    middle := LcTiming->Chance(0.42);
+    Check(middle > 0.0 & middle < LcTiming->BEST(), "a slower one has less ({$middle})");
+    Check(LcTiming->Chance(0.70) = 0.0 & LcTiming->Chance(-1.0) = 0.0, "a late one, or none, has no chance");
+
+    # the winner itself: faster, into the open court, and still a shot that has to go in
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    ball := LcBall->New();
+    rng := LcRandom->New(9);
+    plain_speed := 0.0;
+    winner_speed := 0.0;
+    in_court := 0;
+    open_side := 0;
+    each(n : 200) {
+      primed := n % 2 = 1;
+      player := LcPlayer->New(LcProfile->Make(0), LcRacket->Make(0), 1.0);
+      player->Stand(0.0, 11.0);
+      player->Arm(LcButton->FLAT());
+      input := LcInput->New();
+      player->Step(0.5, input, hard);
+      player->Stand(0.0, 11.0);
+      player->Arm(LcButton->FLAT());
+      player->Step(0.3, input, hard);
+      ball->Place(0.8, 1.0, 11.0);
+      ball->Push(0.0, -1.0, 14.0);
+      ball->Twist(0.0, 0.0, 0.0);
+      stroke := LcStroke->New();
+      if(primed) {
+        stroke->Prime(2.0);
+      };
+      speed := stroke->Hit(player, ball, input, 1, false, rng);
+      if(primed) {
+        winner_speed += speed / 100.0;
+        for(k := 0; k < 1600; k += 1;) {
+          flags := ball->Step(0.004166667, hard, Nil);
+          if((flags and 4) <> 0) {
+            k := 1600;
+          };
+          if((flags and 1) <> 0) {
+            if(LcCourt->InSingles(ball->BounceX(), ball->BounceZ(), -1.0) & ball->BounceZ() < 0.0) {
+              in_court += 1;
+              if(ball->BounceX() < 0.0) {
+                open_side += 1;
+              };
+            };
+            k := 1600;
+          };
+        };
+      }
+      else {
+        plain_speed += speed / 100.0;
+      };
+    };
+    "  winner attempts: {$in_court} of 100 land in, {$open_side} on the open side; {$winner_speed} m/s against {$plain_speed}"->PrintLine();
+    Check(winner_speed > plain_speed * 1.10, "a winner attempt is hit harder");
+    Check(in_court >= 80, "and mostly stays in ({$in_court})");
+    Check(open_side >= in_court - 3, "on the side away from the opponent ({$open_side} of {$in_court})");
+  }
+
+  # every motion over a match between computers: the pose moves without jumps, the racket is
+  # up where the ball is met on a serve, and beside the body on a ground stroke
+  function : Motion() ~ Nil {
+    "motion"->PrintLine();
+    clips := LcPosePaths->New();
+    match := LcMatch->New(LcSurface->Make(LcSurface->HARD(), 0), LcProfile->Make(0), LcRacket->Make(0),
+      LcProfile->Make(1), LcRacket->Make(0), 1, 4, 77);
+    computers := LcComputer->New[2];
+    computers[0] := LcComputer->New(0, 11);
+    computers[1] := LcComputer->New(1, 12);
+    inputs := LcInput->New[2];
+    motions := LcMotion->New[2];
+    before := Float->New[2 * LcJoint->COUNT()];
+    each(i : 2) {
+      inputs[i] := LcInput->New();
+      motions[i] := LcMotion->New(clips);
+    };
+
+    frame := 1.0 / 60.0;
+    biggest := 0.0;
+    lowest_serve := 10.0;
+    serves := 0;
+    frames := 0;
+    pitch := LcJoint->ARM() + 1;
+    while(match->Phase() <> LcPhase->DONE() & frames < 60 * 600) {
+      each(t : 4) {
+        each(i : 2) {
+          computers[i]->Think(match, inputs[i], frame / 4.0);
+        };
+        match->Tick(inputs[0], inputs[1], frame / 4.0);
+        match->Events()->Clear();
+      };
+      frames += 1;
+      phase := match->Phase();
+      server := match->Score()->Server();
+      each(i : 2) {
+        serve := LcMotion->NONE();
+        if(server = i & phase = LcPhase->TOSS()) {
+          serve := LcMotion->TOSSING();
+        }
+        else if(server = i & phase = LcPhase->READY()) {
+          serve := LcMotion->TO_SERVE();
+        };
+        player := match->Player(i);
+        motions[i]->Update(player, match->Ball(), serve, match->Time());
+        each(j : LcJoint->COUNT()) {
+          at := i * LcJoint->COUNT() + j;
+          value := motions[i]->Get(j);
+          if(frames > 1) {
+            biggest := LcMath->Max(biggest, (value - before[at])->Abs());
+          };
+          before[at] := value;
+        };
+        # two frames after a serve is struck the racket arm is still up
+        since := player->Swung();
+        if(player->SwingKind() = LcButton->TOSS() & since > 0.02 & since <= 0.02 + frame) {
+          serves += 1;
+          lowest_serve := LcMath->Min(lowest_serve, motions[i]->Get(pitch));
+        };
+      };
+    };
+    "  {$serves} serves seen, racket arm raised at least {$lowest_serve} rad; largest change in a frame {$biggest} rad"->PrintLine();
+    Check(serves > 10, "serves were played ({$serves})");
+    Check(lowest_serve > 2.0, "the racket is high when a serve is struck ({$lowest_serve})");
+    Check(biggest < 1.6, "no joint jumps between frames ({$biggest})");
+  }
+
+  # the draw: everyone in it once, a champion whatever happens, and the better players
+  # winning more of it
+  function : Tournament() ~ Nil {
+    "tournament"->PrintLine();
+    whole := true;
+    crowned := true;
+    out_ok := true;
+    titles := Int->New[LcProfile->COUNT()];
+    each(seed : 400) {
+      tour := LcTour->New(seed, LcSurface->HARD(), 1, 6);
+      seen := Int->New[LcProfile->COUNT()];
+      each(i : LcTour->ENTRANTS()) {
+        seen[tour->Entrant(i)] += 1;
+      };
+      each(i : seen->Size()) {
+        if(seen[i] <> 1) {
+          whole := false;
+        };
+      };
+      if(tour->Entrant(0) <> 0 | tour->Opponent() <> tour->Entrant(1)) {
+        whole := false;
+      };
+
+      if(seed % 2 = 0) {
+        # three wins and the title is the person's
+        each(round : LcTour->ROUNDS()) {
+          if(tour->Opponent() < 0) {
+            crowned := false;
+          };
+          tour->Record(true, "6-3");
+        };
+        if(tour->Champion() <> 0 | tour->IsOut() | tour->Opponent() >= 0) {
+          crowned := false;
+        };
+      }
+      else {
+        # beaten at once: the rest is played out without them
+        beater := tour->Opponent();
+        tour->Record(false, "6-1");
+        if(<>tour->IsOut() | tour->Champion() < 1 | tour->Opponent() >= 0 | tour->Winner(0) <> beater) {
+          out_ok := false;
+        };
+        titles[tour->Champion()] += 1;
+      };
+      each(match : LcTour->MATCHES()) {
+        result := tour->Result(match);
+        if(tour->Winner(match) < 0 | result->Size() < 3) {
+          crowned := false;
+        };
+      };
+    };
+    Check(whole, "every draw has all eight players, the person at the top");
+    Check(crowned, "three wins take the title, and every match has a winner and a score");
+    Check(out_ok, "a defeat ends the person's run and the draw is played out");
+    strong := titles[4] + titles[5];
+    weak := titles[1] + titles[6];
+    "  titles in 200 draws: Verhoeven and Diallo {$strong}, Okada and Sato {$weak}"->PrintLine();
+    better := LcTour->Chance(5, 1, LcSurface->HARD());
+    Check(better > 0.5 & better < 0.95, "the better player is favoured, not certain ({$better})");
+  }
+
   function : Shots() ~ Nil {
     "shots"->PrintLine();
     hard := LcSurface->Make(LcSurface->HARD(), 0);
@@ -641,6 +834,8 @@ class LcTests {
       sets := 2;
     };
     rallies := Float->New[4];
+    served := 0;
+    first_in := 0;
     each(kind : 4) {
       tally := LcTally->New();
       Play(kind, 0, 1, sets, games, 1000 + kind, tally);
@@ -653,7 +848,12 @@ class LcTests {
       rallies[kind] := tally->Rally();
       Check(tally->Matches() = 2, "both matches finish");
       Check(tally->Rally() > 2.0 & tally->Rally() < 14.0, "rallies are a believable length");
-      Check(tally->FirstIn() > 40 & tally->FirstIn() < 85, "first serve percentage is believable");
+      # a short run has too few points on one court to judge a percentage: see below
+      served += tally->Points();
+      first_in += tally->FirstIn() * tally->Points();
+      if(long) {
+        Check(tally->FirstIn() > 40 & tally->FirstIn() < 85, "first serve percentage is believable");
+      };
       Check(tally->Doubles() * 8 < tally->Points(), "double faults are rare");
 
       # against a serve-and-volleyer the net is busy and the points are short
@@ -676,6 +876,8 @@ class LcTests {
       Check(attack->Volleys() * volleyed > attack->Points(), "and volleys often");
     };
     Check(rallies[LcSurface->CLAY()] > rallies[LcSurface->GRASS()], "clay rallies are longer than grass");
+    pooled := first_in / served;
+    Check(pooled > 40 & pooled < 85, "first serve percentage is believable over all four ({$pooled}%)");
 
     # the same seed plays the same match
     one := LcTally->New();

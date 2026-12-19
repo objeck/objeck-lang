@@ -1,0 +1,54 @@
+# Live check of the Anthropic library. It calls the real service and costs money.
+# The number is that of docs/AI_LIVE_TESTS_2026_12.md. The key comes from
+# ANTHROPIC_API_KEY.
+use API.Anthropic;
+use Data.JSON;
+use Collection;
+
+class AnthropicLive {
+	function : Main(args : String[]) ~ Nil {
+		key := System.Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
+		if(key = Nil | key->IsEmpty()) {
+			"SKIP: ANTHROPIC_API_KEY is not set"->PrintLine();
+			return;
+		};
+
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New("get_weather", "Get the weather", schema));
+
+		chat := Chat->New("claude-haiku-5-5", key);
+		chat->SetMaxTokens(1024);
+		stream := chat->Stream("What is the weather in Paris? Use the get_weather tool.", tools);
+		if(stream = Nil) {
+			Fail("no stream");
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		if(reply = Nil) {
+			Fail("no reply from the stream");
+		};
+		if(<>reply->HasToolUses()) {
+			Fail("the stream asked for no tool");
+		};
+		call := reply->GetToolUses()->Get(0);
+		chat->AddToolResult(call->GetId(), "18 degrees and sunny");
+		final := chat->SendReply(Nil, tools);
+		if(final = Nil) {
+			Fail("the tool result was refused");
+		};
+		text := final->GetText();
+		if(text = Nil | text->Find("18") = -1) {
+			Fail("final reply: {$text}");
+		};
+		"PASS 11 Anthropic Stream with a tool"->PrintLine();
+	}
+
+	function : Fail(detail : String) ~ Nil {
+		error := EndPoint->GetLastError();
+		"FAIL 11 Anthropic Stream with a tool: {$detail} | last error: {$error}"->PrintLine();
+		System.Runtime->Exit(1);
+	}
+}

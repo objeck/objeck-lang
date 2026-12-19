@@ -2085,16 +2085,18 @@ obj->ToString()->PrintLine();
 		@param buffer buffer to append to
 		~#
 		function : AppendHexEscape(code : Int, buffer : String) ~ Nil {
-			str_hex := code->ToHexString();
-			if(str_hex->StartsWith("0x")) {
-				str_hex := str_hex->SubString(2, str_hex->Size() - 2);
+			buffer->Append('\\');
+			buffer->Append('u');
+			# digit by digit: building the hex as a String cost two Strings an escape
+			for(shift := 12; shift >= 0; shift -= 4;) {
+				digit := (code >> shift) and 0x0F;
+				if(digit < 10) {
+					buffer->Append((digit + '0'->As(Int))->As(Char));
+				}
+				else {
+					buffer->Append((digit - 10 + 'a'->As(Int))->As(Char));
+				};
 			};
-
-			buffer->Append("\\u");
-			for(i := str_hex->Size(); i < 4; i += 1;) {
-				buffer->Append('0');
-			};
-			buffer->Append(str_hex);
 		}
 
 		#~
@@ -2112,93 +2114,7 @@ obj->ToString()->PrintLine();
 		~#
 		function : native : Encode(str : String) ~ String {
 			buffer := String->New();
-			size := str->Size();
-
-			i := 0;
-			while(i < size) {
-				c := str->Get(i);
-
-				if(c > 127) {
-					code := c->As(Int);
-					if(code > 0xFFFF) {
-						# outside the BMP: JSON escapes need a UTF-16 surrogate pair
-						code -= 0x10000;
-						AppendHexEscape(0xD800 + (code / 0x400), buffer);
-						AppendHexEscape(0xDC00 + (code % 0x400), buffer);
-					}
-					else if(code >= 0xD800 & code <= 0xDBFF) {
-						# a high surrogate is half of a pair where strings are UTF-16,
-						# kept whole; alone it is not a character
-						low := 0;
-						if(i + 1 < size) {
-							low := str->Get(i + 1)->As(Int);
-						};
-
-						if(low >= 0xDC00 & low <= 0xDFFF) {
-							AppendHexEscape(code, buffer);
-							AppendHexEscape(low, buffer);
-							i += 1;
-						}
-						else {
-							AppendHexEscape(0xFFFD, buffer);
-						};
-					}
-					else if(code >= 0xDC00 & code <= 0xDFFF) {
-						AppendHexEscape(0xFFFD, buffer);
-					}
-					else {
-						AppendHexEscape(code, buffer);
-					};
-				}
-				else {
-					select(c) {
-						# 0x08 and 0x0C; these matched 0x10 and 0x14
-						label 0x08: {
-							buffer->Append("\\b");
-						}
-
-						label 0x0C: {
-							buffer->Append("\\f");
-						}
-
-						label '\n': {
-							buffer->Append("\\n");
-						}
-
-						label '\r': {
-							buffer->Append("\\r");
-						}
-
-						label '\t': {
-							buffer->Append("\\t");
-						}
-
-						label '\\': {
-							buffer->Append("\\\\");
-						}
-
-						label '"': {
-							buffer->Append("\\\"");
-						}
-
-						other: {
-							# JSON forbids a raw control character in a string; it was
-							# copied through and produced text no parser accepts. The
-							# slash falls through to here: it needs no escape, and was
-							# written as one, which only made the text longer.
-							if(c < 0x20) {
-								AppendHexEscape(c->As(Int), buffer);
-							}
-							else {
-								buffer->Append(c);
-							};
-						}
-					};
-				};
-
-				i += 1;
-			};
-
+			AppendEncoded(str, buffer);
 			return buffer;
 		}
 
@@ -2427,12 +2343,10 @@ obj->ToString()->PrintLine();
 		}
 
 		#
-		# Appends 'str' as the content of a JSON string, escaped as Encode escapes it.
+		# Appends 'str' as the content of a JSON string, escaped as Encode describes.
 		# Text with nothing to escape (plain ASCII without a quote, a backslash or a
 		# control character: most keys and most values) is appended in one piece.
-		# Encode builds its result a character at a time and the result was then
-		# copied into the output, about 540 instructions a character; this is one
-		# pass over the characters and one copy. Anything else goes through Encode.
+		# Anything else goes to AppendEscaped, kept apart so that this stays small.
 		#
 		function : native : AppendEncoded(str : String, output : String) ~ Nil {
 			chars := str->ToCharArray();
@@ -2440,11 +2354,108 @@ obj->ToString()->PrintLine();
 			for(i := 0; i < size; i += 1;) {
 				c := chars[i];
 				if(c < 0x20 | c > 127 | c = '"' | c = '\\') {
-					output->Append(JsonElement->Encode(str));
+					AppendEscaped(chars, i, output);
 					return;
 				};
 			};
 			output->Append(chars, 0, size);
+		}
+
+		#
+		# 'first' is the first character that needs an escape. One pass: each run that
+		# needs none is copied in one piece, and only the others are written one at a
+		# time. No string literal appears in the loop: a literal is a new String each
+		# time it is evaluated.
+		#
+		function : native : AppendEscaped(chars : Char[], first : Int, output : String) ~ Nil {
+			size := chars->Size();
+			start := 0;
+			for(i := first; i < size; i += 1;) {
+				c := chars[i];
+				if(c < 0x20 | c > 127 | c = '"' | c = '\\') {
+					if(i > start) {
+						output->Append(chars, start, i - start);
+					};
+
+					if(c > 127) {
+						code := c->As(Int);
+						if(code > 0xFFFF) {
+							# outside the BMP: JSON escapes need a UTF-16 surrogate pair
+							code -= 0x10000;
+							AppendHexEscape(0xD800 + (code / 0x400), output);
+							AppendHexEscape(0xDC00 + (code % 0x400), output);
+						}
+						else if(code >= 0xD800 & code <= 0xDBFF) {
+							# a high surrogate is half of a pair where strings are UTF-16,
+							# kept whole; alone it is not a character
+							low := 0;
+							if(i + 1 < size) {
+								low := chars[i + 1]->As(Int);
+							};
+
+							if(low >= 0xDC00 & low <= 0xDFFF) {
+								AppendHexEscape(code, output);
+								AppendHexEscape(low, output);
+								i += 1;
+							}
+							else {
+								AppendHexEscape(0xFFFD, output);
+							};
+						}
+						else if(code >= 0xDC00 & code <= 0xDFFF) {
+							AppendHexEscape(0xFFFD, output);
+						}
+						else {
+							AppendHexEscape(code, output);
+						};
+					}
+					else {
+						select(c) {
+							label '"'
+							label '\\': {
+								output->Append('\\');
+								output->Append(c);
+							}
+
+							label 0x08: {
+								output->Append('\\');
+								output->Append('b');
+							}
+
+							label 0x0C: {
+								output->Append('\\');
+								output->Append('f');
+							}
+
+							label '\n': {
+								output->Append('\\');
+								output->Append('n');
+							}
+
+							label '\r': {
+								output->Append('\\');
+								output->Append('r');
+							}
+
+							label '\t': {
+								output->Append('\\');
+								output->Append('t');
+							}
+
+							# the other control characters; the slash needs no escape
+							other: {
+								AppendHexEscape(c->As(Int), output);
+							}
+						};
+					};
+
+					start := i + 1;
+				};
+			};
+
+			if(size > start) {
+				output->Append(chars, start, size - start);
+			};
 		}
 
 		method : FormatPadding(output : String, depth : Int) ~ Nil {

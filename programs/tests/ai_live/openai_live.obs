@@ -1,0 +1,202 @@
+# Live checks of the OpenAI library. These call the real service and cost money.
+# The numbers are those of docs/AI_LIVE_TESTS_2026_12.md. The key comes from
+# OPENAI_API_KEY. What a check creates, it deletes.
+use API.OpenAI, API.OpenAI.Chat, API.OpenAI.Responses;
+use Data.JSON;
+use Collection, System.Concurrency;
+
+class OpenAiLive {
+	@key : static : String;
+	@model : static : String;
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@key := System.Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
+		if(@key = Nil | @key->IsEmpty()) {
+			"SKIP: OPENAI_API_KEY is not set"->PrintLine();
+			return;
+		};
+		@model := "gpt-6-luna";
+
+		ChatStreaming();
+		ResponsesToolStream();
+		Conversation();
+		VectorSearch();
+		Background();
+		RealtimeText();
+
+		if(@failed > 0) {
+			System.Runtime->Exit(1);
+		};
+	}
+
+	function : Report(number : Int, name : String, ok : Bool, detail : String) ~ Nil {
+		if(ok) {
+			"PASS {$number} OpenAI {$name}"->PrintLine();
+		}
+		else {
+			@failed += 1;
+			error := EndPoint->GetLastError();
+			"FAIL {$number} OpenAI {$name}: {$detail} | last error: {$error}"->PrintLine();
+		};
+	}
+
+	function : Schema() ~ JsonElement {
+		return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false}");
+	}
+
+	function : ChatStreaming() ~ Nil {
+		messages := Vector->New()<Pair<String, String>>;
+		messages->AddBack(Pair->New("user", "Count from one to ten in words.")<String, String>);
+		stream := Completion->Stream(@model, messages, @key);
+		if(stream = Nil) {
+			Report(1, "chat streaming", false, "no stream");
+			return;
+		};
+		text := "";
+		pieces := 0;
+		while(stream->HasNext()) {
+			text += stream->Next();
+			pieces += 1;
+		};
+		Report(1, "chat streaming", pieces > 1 & text->ToLower()->Find("ten") > -1, "{$pieces} pieces: {$text}");
+	}
+
+	function : ResponsesToolStream() ~ Nil {
+		question := "What is the weather in Paris? Use the get_weather tool.";
+		request := ResponseRequest->New(@model, question);
+		request->AddTool(API.OpenAI.Responses.Tool->FromSchema("get_weather", "Get the weather for a city", Schema()));
+		stream := request->Stream(@key);
+		if(stream = Nil) {
+			Report(2, "responses stream with a function call", false, "no stream");
+			return;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		response := stream->GetResponse();
+		if(response = Nil) {
+			Report(2, "responses stream with a function call", false, "no completed response");
+			return;
+		};
+		calls := response->GetFunctionCalls();
+		if(calls->Size() = 0) {
+			Report(2, "responses stream with a function call", false, "no function call");
+			return;
+		};
+		call := calls->Get(0);
+		follow := ResponseRequest->New(@model, question);
+		follow->AddTool(API.OpenAI.Responses.Tool->FromSchema("get_weather", "Get the weather for a city", Schema()));
+		follow->AddOutputs(response)->AddFunctionOutput(call->GetCallId(), "18 degrees and sunny");
+		reply := follow->Send(@key);
+		if(reply = Nil) {
+			Report(2, "responses stream with a function call", false, "the answer to the call was refused");
+			return;
+		};
+		text := reply->GetText();
+		Report(2, "responses stream with a function call", text <> Nil & text->Find("18") > -1, "final reply: {$text}");
+	}
+
+	function : Conversation() ~ Nil {
+		info := Conversations->Create(@key);
+		if(info = Nil) {
+			Report(3, "conversation across two turns", false, "not created");
+			return;
+		};
+		id := info->GetId();
+		first := ResponseRequest->New(@model, "My name is Ada. Reply with OK.")->SetConversation(id)->Send(@key);
+		second := ResponseRequest->New(@model, "What is my name? Reply with the name only.")->SetConversation(id)->Send(@key);
+		text := "";
+		if(second <> Nil) {
+			text := second->GetText();
+		};
+		Report(3, "conversation across two turns", first <> Nil & second <> Nil & text->Find("Ada") > -1, "second reply: {$text}");
+		Conversations->Delete(id, @key);
+	}
+
+	function : VectorSearch() ~ Nil {
+		name := "objeck-live-test.txt";
+		content := "Returns policy: items can be returned within 37 days of purchase."->ToByteArray();
+		if(<>API.OpenAI.File->Create(name, "assistants", content, @key)) {
+			Report(4, "vector store with a file, then search", false, "file upload refused");
+			return;
+		};
+		file := API.OpenAI.File->LoadByName(name, @key);
+		if(file = Nil) {
+			Report(4, "vector store with a file, then search", false, "uploaded file not found by name");
+			return;
+		};
+		file_id := file->GetId();
+		files := Vector->New()<API.OpenAI.File>;
+		files->AddBack(file);
+		store := VectorStore->Create("objeck-live-test", files, @key);
+		if(store = Nil) {
+			Report(4, "vector store with a file, then search", false, "store not created");
+			API.OpenAI.File->Delete(file_id, @key);
+			return;
+		};
+		store_id := store->GetId();
+
+		done := 0;
+		for(i := 0; i < 30 & done = 0; i += 1;) {
+			Thread->Sleep(2000);
+			loaded := VectorStore->Load(store_id, @key);
+			if(loaded <> Nil) {
+				done := loaded->CompletedCount();
+			};
+		};
+
+		found := false;
+		results := VectorStore->Search(store_id, "How many days do I have to return an item?", 5, @key);
+		if(results <> Nil) {
+			each(i : results) {
+				text := results->Get(i)->GetText();
+				if(text <> Nil & text->Find("37 days") > -1) {
+					found := true;
+				};
+			};
+		};
+		Report(4, "vector store with a file, then search", done > 0 & found, "files indexed: {$done}, found: {$found}");
+
+		if(<>VectorStore->Delete(store_id, @key)) {
+			"  cleanup: vector store {$store_id} was not deleted"->PrintLine();
+		};
+		if(<>API.OpenAI.File->Delete(file_id, @key)) {
+			"  cleanup: file {$file_id} was not deleted"->PrintLine();
+		};
+	}
+
+	function : Background() ~ Nil {
+		queued := ResponseRequest->New(@model, "Reply with the word done.")->SetBackground(true)->Send(@key);
+		if(queued = Nil) {
+			Report(12, "background call, polled to completion", false, "not queued");
+			return;
+		};
+		id := queued->GetId();
+		done := API.OpenAI.Responses.Response->Wait(id, 1000, 60000, @key);
+		text := "";
+		if(done <> Nil) {
+			text := done->GetText();
+		};
+		Report(12, "background call, polled to completion", done <> Nil & text <> Nil & text->Size() > 0, "reply: {$text}");
+		API.OpenAI.Responses.Response->Delete(id, @key);
+	}
+
+	function : RealtimeText() ~ Nil {
+		reply := Realtime->Respond("Say the word hello.", "gpt-realtime-2.1-mini", @key);
+		if(reply = Nil) {
+			Report(13, "realtime text exchange", false, "no reply");
+		}
+		else {
+			transcript := reply->GetFirst();
+			bytes := reply->GetSecond()->Get()->Size();
+			Report(13, "realtime text exchange", transcript <> Nil & bytes > 0, "transcript: {$transcript}, audio bytes: {$bytes}");
+		};
+
+		session := LiveSession->Open("gpt-live-1.1", "Be brief", "marin", @key);
+		Report(13, "LiveSession opens", session <> Nil, "no session");
+		if(session <> Nil) {
+			session->Close();
+		};
+	}
+}

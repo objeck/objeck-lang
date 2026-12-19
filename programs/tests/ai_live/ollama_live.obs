@@ -1,0 +1,142 @@
+# Live checks of the Ollama library against a running server. The numbers are
+# those of docs/AI_LIVE_TESTS_2026_12.md. OLLAMA_HOST names the server; the
+# model is the first one that can use tools, or OLLAMA_MODEL. With OLLAMA_PULL
+# set, that model is pulled first and the progress stream is checked.
+use API.Ollama;
+use Data.JSON;
+use Collection;
+
+class OllamaLive {
+	@model : static : String;
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		host := System.Runtime->GetEnvironmentVariable("OLLAMA_HOST");
+		if(host <> Nil & host->Size() > 0) {
+			if(<>host->StartsWith("http")) {
+				host := "http://{$host}";
+			};
+			EndPoint->SetHost(host);
+		};
+
+		pull := System.Runtime->GetEnvironmentVariable("OLLAMA_PULL");
+		if(pull <> Nil & pull->Size() > 0) {
+			PullProgress(pull);
+		};
+
+		models := Model->List();
+		if(models = Nil) {
+			"SKIP: no Ollama server answers"->PrintLine();
+			return;
+		};
+		@model := System.Runtime->GetEnvironmentVariable("OLLAMA_MODEL");
+		if(@model = Nil | @model->IsEmpty()) {
+			@model := Nil;
+			each(i : models) {
+				pulled := models->Get(i)->GetPulled();
+				if(@model = Nil & pulled <> Nil & HasCapability(pulled->GetCapabilities(), "tools")) {
+					@model := pulled->GetName();
+				};
+			};
+		};
+		if(@model = Nil) {
+			"SKIP: no model on the server can use tools"->PrintLine();
+			return;
+		};
+		"model: {$@model}"->PrintLine();
+
+		GenerateStreaming();
+		ChatStreaming();
+		ToolLoop();
+
+		if(@failed > 0) {
+			System.Runtime->Exit(1);
+		};
+	}
+
+	function : PullProgress(name : String) ~ Nil {
+		progress := Model->PullStream(name);
+		steps := 0;
+		sized := 0;
+		success := false;
+		if(progress <> Nil) {
+			while(progress->HasNext()) {
+				step := progress->Next();
+				steps += 1;
+				if(step <> Nil & step->GetTotal() > 0) {
+					sized += 1;
+				};
+			};
+			success := progress->IsSuccess();
+		};
+		Report(18, "pull progress stream", success & steps > 1, "{$steps} steps, {$sized} with a size");
+	}
+
+	function : HasCapability(capabilities : Vector<String>, name : String) ~ Bool {
+		each(i : capabilities) {
+			if(capabilities->Get(i)->Equals(name)) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	function : Report(number : Int, name : String, ok : Bool, detail : String) ~ Nil {
+		if(ok) {
+			"PASS {$number} Ollama {$name}"->PrintLine();
+		}
+		else {
+			@failed += 1;
+			error := EndPoint->GetLastError();
+			"FAIL {$number} Ollama {$name}: {$detail} | last error: {$error}"->PrintLine();
+		};
+	}
+
+	function : Drain(stream : ReplyStream) ~ Int {
+		pieces := 0;
+		while(stream->HasNext()) {
+			stream->Next();
+			pieces += 1;
+		};
+		return pieces;
+	}
+
+	function : GenerateStreaming() ~ Nil {
+		stream := Completion->GenerateStream(@model, "Count from one to ten in words.", Nil);
+		pieces := 0;
+		if(stream <> Nil) {
+			pieces := Drain(stream);
+		};
+		Report(9, "generate streaming", pieces > 1, "{$pieces} pieces");
+	}
+
+	function : ChatStreaming() ~ Nil {
+		stream := Chat->New(@model, false)->Stream("Count from one to ten in words.");
+		pieces := 0;
+		if(stream <> Nil) {
+			pieces := Drain(stream);
+		};
+		Report(9, "chat streaming", pieces > 1, "{$pieces} pieces");
+	}
+
+	function : ToolLoop() ~ Nil {
+		params := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New("get_weather", "Get the weather", params));
+
+		chat := Chat->New(@model, false);
+		reply := chat->SendReply("What is the weather in Paris? Use the get_weather tool.", Options->New(), tools);
+		if(reply = Nil) {
+			Report(10, "tool loop", false, "no reply");
+			return;
+		};
+		calls := reply->GetToolCalls();
+		if(calls->Size() = 0) {
+			Report(10, "tool loop", false, "the model asked for no tool");
+			return;
+		};
+		chat->AddToolResult(calls->Get(0), "18 degrees and sunny");
+		final := chat->SendReply(Nil, Options->New(), tools);
+		Report(10, "tool loop", final <> Nil, "the tool result was refused");
+	}
+}

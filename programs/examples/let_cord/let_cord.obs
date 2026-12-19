@@ -15,6 +15,8 @@ class LcScreen {
   function : PLAY() ~ Int { return 1; }
   function : PAUSE() ~ Int { return 2; }
   function : OVER() ~ Int { return 3; }
+  # the tournament's draw, between matches
+  function : DRAW() ~ Int { return 4; }
 }
 
 class LetCord {
@@ -36,8 +38,11 @@ class LetCord {
   @row : Int;
   @venue : Int;
   @era : Int;
-  # 0 serve and volley, 1 counterpuncher, 2 heavy topspin
+  # which of the seven others an exhibition is against
   @opponent : Int;
+  # the menu is set to a tournament, and the one being played
+  @knockout : Bool;
+  @tour : LcTour;
   @racket : Int;
   @sets : Int;
   @games : Int;
@@ -66,7 +71,7 @@ class LetCord {
     @far_input := LcInput->New();
     @was := LcSnapshot->New();
     @now := LcSnapshot->New();
-    @rows := String->New[7];
+    @rows := String->New[8];
     @pause_rows := ["Back to the match", "Start this match again", "Leave for the menu"];
     @help := [
       "Move and aim: arrows, WASD or left stick.   Topspin J, slice K, flat L, lob I   (pad A, B, X, Y)",
@@ -141,7 +146,7 @@ class LetCord {
       @window->BeginFrame();
       Menus(elapsed);
 
-      if(@screen = LcScreen->PLAY() | @screen = LcScreen->OVER() | @screen = LcScreen->MENU()) {
+      if(@screen <> LcScreen->PAUSE()) {
         bank += elapsed;
         while(bank >= step) {
           Tick(step);
@@ -160,10 +165,13 @@ class LetCord {
   method : NewMatch() ~ Nil {
     @seed += 7919;
     far := Rival();
+    if(@tour <> Nil & @tour->Opponent() >= 0) {
+      far := @tour->Opponent();
+    };
     # each opponent plays with their own frame
     frame := 0;
     if(far <> 3) {
-      frame := far;
+      frame := far % LcRacket->Count();
     };
     @match := LcMatch->New(LcSurface->Make(@venue, @era), LcProfile->Make(0), LcRacket->Make(@racket),
       LcProfile->Make(far), LcRacket->Make(frame), @sets, @games, @seed);
@@ -176,16 +184,14 @@ class LetCord {
     @now->Capture(@match);
   }
 
-  # the profile of the chosen opponent
+  # the profile of the chosen opponent: the serve and volleyer first, as the menu always had
   method : Rival() ~ Int {
-    if(@opponent = 0) {
-      return 3;
-    };
-    return @opponent;
+    order := [3, 1, 2, 4, 5, 6, 7];
+    return order[@opponent];
   }
 
   method : Watching() ~ Bool {
-    return @demo | @screen = LcScreen->MENU();
+    return @demo | @screen = LcScreen->MENU() | @screen = LcScreen->DRAW();
   }
 
   method : Tick(step : Float) ~ Nil {
@@ -216,7 +222,7 @@ class LetCord {
   # sounds, calls and ball marks for what the last tick did
   method : React() ~ Nil {
     events := @match->Events();
-    quiet := @screen = LcScreen->MENU();
+    quiet := @screen = LcScreen->MENU() | @screen = LcScreen->DRAW();
     each(i : events->Count()) {
       kind := events->Kind(i);
       if(kind = LcEvent->BOUNCE()) {
@@ -239,7 +245,17 @@ class LetCord {
           @hud->Speed(LcMath->Kmh(pace));
         };
       }
+      else if(kind = LcEvent->SWEET()) {
+        if(<>quiet) {
+          @hud->Call("GREAT TIMING", @match->Player(events->Who(i))->Profile()->Name(), 0.7);
+        };
+      }
       else if(kind = LcEvent->CORD() | kind = LcEvent->NET()) {
+        power := 1.0;
+        if(kind = LcEvent->CORD()) {
+          power := 0.35;
+        };
+        @view->Ripple(@match->Ball(), power);
         if(<>quiet) {
           @sound->Play(LcSound->TAPE(), 0.8);
         };
@@ -360,9 +376,56 @@ class LetCord {
     else if(@screen = LcScreen->PAUSE()) {
       Paused();
     }
+    else if(@screen = LcScreen->DRAW()) {
+      Drawn();
+    }
     else if(@controls->Accept() | @controls->Back()) {
+      if(@tour <> Nil) {
+        Report();
+        @screen := LcScreen->DRAW();
+      }
+      else {
+        @screen := LcScreen->MENU();
+      };
+      NewMatch();
+      @controls->Forget();
+    };
+  }
+
+  # tell the tournament how the match just played went
+  method : Report() ~ Nil {
+    score := @match->Score();
+    winner := score->Winner();
+    line := "";
+    each(set : score->SetsPlayed()) {
+      mine := score->History(set, winner);
+      theirs := score->History(set, 1 - winner);
+      if(set > 0) {
+        line += "  ";
+      };
+      line += "{$mine}-{$theirs}";
+    };
+    @tour->Record(winner = 0, line);
+  }
+
+  # on the draw: play the next match, or leave
+  method : Drawn() ~ Nil {
+    if(@controls->Back()) {
+      @tour := Nil;
       @screen := LcScreen->MENU();
       NewMatch();
+      @controls->Forget();
+    }
+    else if(@controls->Accept()) {
+      if(@tour->Opponent() >= 0) {
+        @screen := LcScreen->PLAY();
+      }
+      else {
+        @tour := Nil;
+        @screen := LcScreen->MENU();
+      };
+      NewMatch();
+      @controls->Forget();
     };
   }
 
@@ -383,27 +446,38 @@ class LetCord {
     if(@controls->Right()) {
       turn := 1;
     };
-    if(@row = 0 & @controls->Accept() | @row = 6 & @controls->Accept()) {
+    if(@row = 0 & @controls->Accept() | @row = 7 & @controls->Accept()) {
       @demo := false;
+      if(@knockout) {
+        surface := LcSurface->Make(@venue, @era);
+        @tour := LcTour->New(Timer->GetTicks() + @seed, surface->Kind(), @sets, @games);
+        @screen := LcScreen->DRAW();
+      }
+      else {
+        @screen := LcScreen->PLAY();
+      };
       NewMatch();
-      @screen := LcScreen->PLAY();
+      @controls->Forget();
       return;
     };
     if(turn = 0 & @controls->Accept()) {
       turn := 1;
     };
-    if(turn <> 0 & @row > 0 & @row < 6) {
+    if(turn <> 0 & @row > 0 & @row < 7) {
       @sound->Play(LcSound->TICK(), 0.7);
       if(@row = 1) {
-        @venue := (@venue + turn + LcSurface->Count()) % LcSurface->Count();
+        @knockout := <>@knockout;
       }
       else if(@row = 2) {
-        @era := 1 - @era;
+        @venue := (@venue + turn + LcSurface->Count()) % LcSurface->Count();
       }
       else if(@row = 3) {
-        @opponent := (@opponent + turn + 3) % 3;
+        @era := 1 - @era;
       }
       else if(@row = 4) {
+        @opponent := (@opponent + turn + 7) % 7;
+      }
+      else if(@row = 5) {
         @racket := (@racket + turn + LcRacket->Count()) % LcRacket->Count();
       }
       else {
@@ -453,11 +527,36 @@ class LetCord {
       }
       else if(@pause_row = 2) {
         @demo := false;
+        @tour := Nil;
         @screen := LcScreen->MENU();
         NewMatch();
       };
       @controls->Forget();
     };
+  }
+
+  method : DrawSheet() ~ Nil {
+    title := "";
+    foot := "";
+    opponent := @tour->Opponent();
+    if(opponent >= 0) {
+      round := LcTour->RoundName(@tour->Round());
+      profile := LcProfile->Make(opponent);
+      name := profile->Name();
+      style := profile->Style();
+      title := "{$round}: you play {$name}, {$style}";
+      foot := "Enter or A to play the match.   Esc to leave the tournament.";
+    }
+    else {
+      champion := LcProfile->Make(@tour->Champion());
+      name := champion->Name();
+      title := "{$name} takes the title";
+      if(@tour->Champion() = 0) {
+        title := "YOU ARE THE CHAMPION";
+      };
+      foot := "Enter or A for the menu.";
+    };
+    @hud->Bracket(@tour, title, foot);
   }
 
   method : Overlay() ~ Nil {
@@ -484,14 +583,23 @@ class LetCord {
         length := "short set to four";
       };
       @rows[0] := "Play as Kit Larkin";
-      @rows[1] := "<  {$venue}: {$kind}, pace {$pace}  >";
-      @rows[2] := "<  {$era}  >";
-      @rows[3] := "<  against {$name}: {$style}  >";
-      @rows[4] := "<  {$frame}  >";
-      @rows[5] := "<  {$length}  >";
-      @rows[6] := "Start";
-      @hud->Menu("LET CORD", @rows, 7, @row, note);
+      @rows[1] := "<  Exhibition match  >";
+      @rows[4] := "<  against {$name}: {$style}  >";
+      if(@knockout) {
+        @rows[1] := "<  Tournament: eight players, knockout  >";
+        @rows[4] := "opponents come from the draw";
+      };
+      @rows[2] := "<  {$venue}: {$kind}, pace {$pace}  >";
+      @rows[3] := "<  {$era}  >";
+      @rows[5] := "<  {$frame}  >";
+      @rows[6] := "<  {$length}  >";
+      @rows[7] := "Start";
+      @hud->Menu("LET CORD", @rows, 8, @row, note);
       @hud->Lines(@help);
+      return;
+    };
+    if(@screen = LcScreen->DRAW()) {
+      DrawSheet();
       return;
     };
     @hud->Match(@match);
@@ -512,7 +620,11 @@ class LetCord {
         line->Append("{$first}-{$second}   ");
       };
       rows[1] := line;
-      @hud->Menu("MATCH", rows, 2, 0, "Enter or A for the menu");
+      foot := "Enter or A for the menu";
+      if(@tour <> Nil) {
+        foot := "Enter or A for the draw";
+      };
+      @hud->Menu("MATCH", rows, 2, 0, foot);
     };
   }
 }

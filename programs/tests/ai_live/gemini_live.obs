@@ -1,0 +1,244 @@
+# Live checks of the Gemini library. These call the real service and cost money.
+# The numbers are those of docs/AI_LIVE_TESTS_2026_12.md. The key comes from
+# GOOGLE_API_KEY. What a check creates, it deletes.
+use API.Google.Gemini;
+use Data.JSON, Data.JSON.Scheme;
+use Collection, System.Concurrency;
+
+class GeminiLive {
+	@key : static : String;
+	@model : static : String;
+	@failed : static : Int;
+	@tool_calls : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@key := System.Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+		if(@key = Nil | @key->IsEmpty()) {
+			"SKIP: GOOGLE_API_KEY is not set"->PrintLine();
+			return;
+		};
+		@model := Model->GEMINI_3_8_FLASH();
+
+		# "calls" runs check 6 alone
+		if(args->Size() > 0 & args[0]->Equals("calls")) {
+			ParallelCalls();
+			return;
+		};
+
+		Streaming();
+		ParallelCalls();
+		FileUpload();
+		Embedding();
+		Interactions();
+		JsonSchema();
+		Media(Model->GEMINI_3_1_FLASH_LITE_IMAGE(), "IMAGE", "A small red circle on a white background.", "image output");
+		Media(Model->GEMINI_3_8_FLASH_LITE_TTS(), "AUDIO", "Say: hello.", "speech output");
+		FileSearch();
+
+		if(@failed > 0) {
+			System.Runtime->Exit(1);
+		};
+	}
+
+	function : Report(number : Int, name : String, ok : Bool, detail : String) ~ Nil {
+		if(ok) {
+			"PASS {$number} Gemini {$name}"->PrintLine();
+		}
+		else {
+			@failed += 1;
+			error := EndPoint->GetLastError();
+			"FAIL {$number} Gemini {$name}: {$detail} | last error: {$error}"->PrintLine();
+		};
+	}
+
+	function : User(text : String) ~ Content {
+		return Content->New("user")->AddPart(TextPart->New(text));
+	}
+
+	function : FirstText(candidates : Vector<Candidate>) ~ String {
+		if(candidates = Nil | candidates->Size() = 0) {
+			return "";
+		};
+		text := candidates->Get(0)->GetAllText();
+		if(text = Nil) {
+			return "";
+		};
+		return text;
+	}
+
+	function : Streaming() ~ Nil {
+		stream := Model->StreamContent(@model, User("Write four short sentences about rivers."), @key);
+		if(stream = Nil) {
+			Report(5, "StreamContent", false, "no stream");
+			return;
+		};
+		text := "";
+		pieces := 0;
+		while(stream->HasNext()) {
+			text += stream->Next();
+			pieces += 1;
+		};
+		tokens := 0;
+		candidate := stream->GetCandidate();
+		if(candidate <> Nil) {
+			usage := candidate->GetUsage();
+			if(usage <> Nil) {
+				tokens := usage->GetTotalTokens();
+			};
+		};
+		size := text->Size();
+		Report(5, "StreamContent", pieces > 1 & size > 0 & tokens > 0, "{$pieces} pieces, {$size} characters, {$tokens} tokens");
+	}
+
+	function : Weather(args : JsonElement) ~ JsonElement {
+		@tool_calls += 1;
+		city := args->Get("city");
+		if(city <> Nil & city->GetString()->Find("Rome") > -1) {
+			return JsonElement->New("27 degrees and cloudy");
+		};
+		return JsonElement->New("18 degrees and sunny");
+	}
+
+	function : ParallelCalls() ~ Nil {
+		params := Map->New()<String, ParameterType>;
+		params->Insert("city", ParameterType->New(ParameterType->Type->STRING, "City name"));
+		declaration := FunctionType->New("get_weather", params, ["city"], "Gets the weather for one city");
+		callback := Func2Ref->New(GeminiLive->Weather(JsonElement) ~ JsonElement)<JsonElement, JsonElement>;
+		funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
+		funcs->Insert("get_weather", Pair->New(declaration, callback)<FunctionType, Func2Ref<JsonElement, JsonElement>>);
+
+		# one round only, so both calls have to arrive in the same reply
+		request := ContentRequest->New(@model)->AddContent(User("What is the weather in Paris and in Rome? Call get_weather once for each city, both at once."));
+		request->SetFunctions(funcs)->SetMaxFunctionRounds(1);
+		candidates := Model->GenerateContent(request, @key);
+		text := FirstText(candidates);
+		calls := @tool_calls;
+		Report(6, "two parallel function calls", calls = 2 & text->Find("18") > -1 & text->Find("27") > -1, "calls: {$calls}, reply: {$text}");
+	}
+
+	function : FileUpload() ~ Nil {
+		bytes := "The secret word is marmalade."->ToByteArray();
+		file := FileManager->Upload("objeck-live-test", bytes, "text/plain", @key);
+		if(file = Nil) {
+			Report(7, "file upload, then a question about it", false, "upload failed");
+			return;
+		};
+		content := Content->New("user")->AddPart(FileDataPart->New(file->GetUri(), "text/plain"));
+		content->AddPart(TextPart->New("What is the secret word in the file? Reply with the word only."));
+		text := FirstText(Model->GenerateContent(@model, content, @key));
+		Report(7, "file upload, then a question about it", text->ToLower()->Find("marmalade") > -1, "reply: {$text}");
+		name := file->GetName();
+		if(<>FileManager->Delete(name, @key)) {
+			"  cleanup: file {$name} was not deleted"->PrintLine();
+		};
+	}
+
+	function : Embedding() ~ Nil {
+		vector := Model->EmbedContent(User("hello"), @key);
+		size := 0;
+		if(vector <> Nil) {
+			size := vector->Size();
+		};
+		Report(8, "EmbedContent", size > 0, "no vector");
+	}
+
+	function : Interactions() ~ Nil {
+		request := InteractionRequest->New(@model)->SetInput("Count from one to five in words.");
+		stream := Interaction->Stream(request, @key);
+		if(stream = Nil) {
+			Report(14, "Interactions API, streamed", false, "no stream");
+			return;
+		};
+		text := "";
+		pieces := 0;
+		while(stream->HasNext()) {
+			text += stream->Next();
+			pieces += 1;
+		};
+		interaction := stream->GetInteraction();
+		Report(14, "Interactions API, streamed", text->ToLower()->Find("five") > -1 & interaction <> Nil, "{$pieces} pieces: {$text}");
+		if(interaction <> Nil) {
+			id := interaction->GetId();
+			if(id <> Nil) {
+				Interaction->Delete(id, @key);
+			};
+		};
+	}
+
+	function : JsonSchema() ~ Nil {
+		config := GenerationConfig->New();
+		config->SetResponseJsonSchema(JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"));
+		request := ContentRequest->New(@model)->AddContent(User("Name the capital of France."))->SetConfig(config);
+		text := FirstText(Model->GenerateContent(request, @key));
+		parsed := JsonParser->TextToElement(text);
+		ok := false;
+		if(parsed <> Nil) {
+			city := parsed->Get("city");
+			ok := city <> Nil & city->GetString()->Find("Paris") > -1;
+		};
+		Report(15, "JSON schema", ok, "reply: {$text}");
+	}
+
+	function : Media(model : String, modality : String, prompt : String, name : String) ~ Nil {
+		config := GenerationConfig->New()->AddResponseModality(modality);
+		if(modality->Equals("AUDIO")) {
+			config->SetVoice("Kore");
+		};
+		request := ContentRequest->New(model)->AddContent(User(prompt))->SetConfig(config);
+		candidates := Model->GenerateContent(request, @key);
+		bytes := 0;
+		mime := "";
+		if(candidates <> Nil & candidates->Size() > 0) {
+			parts := candidates->Get(0)->GetParts();
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->TypeOf(AudioPart)) {
+					audio := part->As(AudioPart);
+					bytes := audio->GetData()->Size();
+					mime := audio->GetMimeType();
+				}
+				else if(part->TypeOf(BinaryPart)) {
+					binary := part->As(BinaryPart);
+					bytes := binary->GetData()->Size();
+					mime := binary->GetMimeType();
+				};
+			};
+		};
+		Report(15, name, bytes > 0, "no data from {$model}");
+		if(bytes > 0) {
+			"  {$mime}, {$bytes} bytes"->PrintLine();
+		};
+	}
+
+	function : FileSearch() ~ Nil {
+		store := FileSearchStore->Create("objeck-live-test", "gemini-embedding-2", @key);
+		if(store = Nil) {
+			Report(16, "File Search store", false, "store not created");
+			return;
+		};
+		store_name := store->GetName();
+		file := FileManager->Upload("objeck-live-search", "Returns are accepted within 37 days of purchase."->ToByteArray(), "text/plain", @key);
+		if(file = Nil) {
+			Report(16, "File Search store", false, "upload failed");
+		}
+		else {
+			operation := FileSearchStore->ImportFile(store_name, file->GetName(), Nil, @key);
+			done := false;
+			for(i := 0; i < 30 & operation <> Nil & <>done; i += 1;) {
+				done := operation->IsDone();
+				if(<>done) {
+					Thread->Sleep(2000);
+					operation := GeminiOperation->Get(operation->GetName(), @key);
+				};
+			};
+			request := ContentRequest->New(@model)->AddContent(User("Within how many days are returns accepted?"));
+			request->AddFileSearch([store_name], 4, Nil);
+			text := FirstText(Model->GenerateContent(request, @key));
+			Report(16, "File Search store: create, add, query", done & text->Find("37") > -1, "imported: {$done}, reply: {$text}");
+			FileManager->Delete(file->GetName(), @key);
+		};
+		if(<>FileSearchStore->Delete(store_name, true, @key)) {
+			"  cleanup: File Search store {$store_name} was not deleted"->PrintLine();
+		};
+	}
+}
