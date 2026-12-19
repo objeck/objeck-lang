@@ -2398,6 +2398,7 @@ bundle Game.OpenGL {
 		# copy per call. Static because these are class-wide constants and a
 		# static function cannot read an instance field.
 		@fn_sdl_gl_program_create : static : String;
+		@fn_sdl_gl_program_create_tess : static : String;
 		@fn_sdl_gl_program_delete : static : String;
 		@fn_sdl_gl_uniform_exists : static : String;
 		@program : Int;
@@ -2478,7 +2479,8 @@ bundle Game.OpenGL {
 			array_args[4] := fragment_source;
 			array_args[5] := Nil;
 
-			Proxy->GetDllProxy()->CallFunction("sdl_gl_program_create_tess", array_args);
+			if(@fn_sdl_gl_program_create_tess = Nil) { @fn_sdl_gl_program_create_tess := "sdl_gl_program_create_tess"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_sdl_gl_program_create_tess, array_args);
 
 			@program := array_args[0]->As(IntRef)->Get();
 			@log := array_args[5]->As(String);
