@@ -133,6 +133,22 @@ struct AgentSplice {
   std::wstring what;
   int line = 0;
   int pos = 0;
+  int kind = 0;   // SPLICE_PLAIN, or a piece of a 'model' declaration (docs/design/PROBABILISTIC_SYNTAX.md)
+};
+
+// what a placeholder of the class written for a declaration stands for
+enum SpliceKind {
+  SPLICE_PLAIN = 0,         // an 'agent' piece: a parameter list, an expression or a class name
+  SPLICE_MODEL_PARAMS = 1,  // a model's parameter list, which gets the trace as its first parameter
+  SPLICE_MODEL_BODY = 2     // a model's statements, in which 'sample' and 'observe' mean something
+};
+
+// The 'model' whose body is being parsed: a 'sample' or an 'observe ... ~' is given the next number of its
+// sites, which names the random choice to the trace (docs/design/PROBABILISTIC_SYNTAX.md). Null at any
+// other time, so outside a model 'sample' and 'observe' are ordinary names.
+struct ModelState {
+  std::wstring name;
+  int sites = 0;
 };
 
 // a class named in 'tools' of an 'agent' declaration, checked when every file has been parsed
@@ -443,6 +459,32 @@ class Parser {
   // Out of line on purpose: the token's text is a copy, and inline the copy would sit in the frame of each
   // caller, which are the functions that recurse once per nesting level (the nesting limit is a stack budget).
   bool IsAgentSpliceName();
+
+  // 'model Name(' or 'model Name ~' where a class may be declared (docs/design/PROBABILISTIC_SYNTAX.md)
+  inline bool IsModelDeclaration() {
+    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && (Match(TOKEN_OPEN_PAREN, 2) || Match(TOKEN_TILDE, 2) || Match(TOKEN_OPEN_BRACE, 2)) &&
+           scanner->GetToken()->GetIdentifier() == L"model";
+  }
+  // the model whose body is being parsed; null at any other time
+  ModelState* model_state = nullptr;
+  inline bool InModel() {
+    return model_state != nullptr;
+  }
+  // a word that is a keyword only in a model's body: 'sample', 'observe'
+  inline bool IsModelWord(const wchar_t* word) {
+    return Match(TOKEN_IDENT) && scanner->GetToken()->GetIdentifier() == word;
+  }
+  // 'infer Name(': a contextual keyword, taken where a name could not follow a name
+  inline bool IsInferStart() {
+    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && scanner->GetToken()->GetIdentifier() == L"infer";
+  }
+  int CurrentSpliceKind();
+  Class* ParseModel(const std::wstring& bundle_name, int depth);
+  DeclarationList* ParseModelParameters(int depth);
+  void ParseModelBody(StatementList* statements, int depth);
+  Expression* ParseSample(int depth);
+  Statement* ParseObserve(int depth);
+  Expression* ParseInfer(int depth);
   Class* ParseAgent(const std::wstring& bundle_name, int depth);
   Expression* ParseAgentSplice(DeclarationList** declarations, int depth);
   Statement* ParseAgentName(int depth);

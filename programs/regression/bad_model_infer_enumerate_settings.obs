@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (15,35): 'using enumerate' takes no settings or the most runs allowed
+# EXPECT_ERROR_COUNT: 1
+#~
+enumerate() takes at most one setting, the most runs allowed.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+}
+
+class BadModelInferEnumerateSettings {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Coin() using enumerate(1, 2);
+	}
+}
