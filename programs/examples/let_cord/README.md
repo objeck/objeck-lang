@@ -23,8 +23,16 @@ venue the menu starts on.
 | Pause | P or Esc | Start |
 | Landing marker, sound | H, M | |
 
-During a rally a guide in the bottom right shows the four shot buttons, what each one's spin does
-and the spin and speed of the ball in the air. The shot you have wound up is lit.
+During a rally a guide in the bottom right shows the four shot buttons and what each is for. It
+changes when you or the other player are at the net. The shot you have wound up is lit.
+
+Choose by what you want the ball to do:
+
+- **Topspin (J)** is the attacking ball. With no direction held it goes away from the other player.
+  Aim wide, and back for short, to open an angle; aim wide and forward for down the line.
+- **Slice (K)** slows the game down, so you can work position and angles and get back.
+- **Flat (L)** goes for the winner: hardest, deep and near the lines, and it misses more.
+- **Lob (I)** goes over a player at the net.
 
 One direction does both jobs: while you wait for the ball it moves you, and at contact it aims
 (left or right, and forward for deep, back for short).
@@ -44,11 +52,11 @@ One direction does both jobs: while you wait for the ball it moves you, and at c
   firmest volley, K the softer one, I lifts it deep. The first volley, on the way in, goes deep.
 - **Drop shot.** Slice (K) with the stick held right back. It is harder from well behind the
   baseline.
-- **Short balls.** A high ball inside the court can be put away with L.
+- **Short balls.** A high ball inside the court is the one to put away with L.
 - **At the body.** A ball, or a serve, straight at you jams the swing. A return of serve is a short
   block, so being hurried costs less.
-- **Passing shots.** Against a player at the net, topspin pulled back dips at their feet, flat goes
-  past them, and I lobs.
+- **Passing shots.** Against a player at the net, topspin passes with an angle or down the line
+  (pulled back it dips at their feet), flat is drilled past, and I lobs.
 - **Footwork.** Get there and stop before contact: running, stretching and late swings miss more,
   and tend to find the net.
 - **Fatigue.** The bar beside each name is that player's legs. Long rallies drain it.

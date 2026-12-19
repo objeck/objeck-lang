@@ -166,22 +166,39 @@ class LcStroke {
   @scatter : Float;
   # how the last ball was met
   @style : Int;
-  # the next hit goes for a winner, away from an opponent standing at @rival
+  # the next hit goes for a winner, cleaner and harder than the shot alone
   @primed : Bool;
-  @rival : Float;
+  # where the other player is across the court, and how far from the net
+  @rival_x : Float;
+  @rival_depth : Float;
 
   New() {
     @solver := LcSolver->New();
+    @rival_depth := 11.9;
   }
 
   method : public : Style() ~ Int { return @style; }
 
   method : public : Scatter() ~ Float { return @scatter; }
 
+  # the other player, as the one striking sees them
+  method : public : Facing(across : Float, depth : Float) ~ Nil {
+    @rival_x := across;
+    @rival_depth := depth;
+  }
+
   # make the next rally stroke a winner attempt: harder, cleaner and into the open court
   method : public : Prime(rival_x : Float) ~ Nil {
     @primed := true;
-    @rival := rival_x;
+    @rival_x := rival_x;
+  }
+
+  # which side of the court the other player has left: -1 or 1
+  method : Away() ~ Float {
+    if(@rival_x > 0.0) {
+      return -1.0;
+    };
+    return 1.0;
   }
 
   # where a winner is aimed: the way the player points, or else away from the opponent
@@ -192,10 +209,7 @@ class LcStroke {
       };
       return -3.5;
     };
-    if(@rival > 0.0) {
-      return -3.4;
-    };
-    return 3.4;
+    return Away() * 3.4;
   }
 
   # hit the ball in play; returns how fast it left the racket
@@ -221,10 +235,26 @@ class LcStroke {
     turn := 0.45;
     margin := 0.07;
     depth := 8.8;
+    # how near a side line an aimed ball goes; where it goes with no direction held (metres
+    # toward the open side, 0 for down the middle); how short a sharp angle gets; how risky
+    wide := 3.6;
+    away := 0.0;
+    angle := 2.2;
+    risk := 1.0;
     if(kind = LcButton->TOP()) {
+      # the attacking ball: away from the other player, and its dip makes angles others cannot
       pace := 0.87;
       turn := 1.0;
       margin := 0.34;
+      wide := 3.75;
+      away := 2.7;
+      angle := 3.0;
+      if(@rival_depth < 8.0) {
+        # they are at the net: pass them, low over it and into the side they have left
+        margin := 0.16;
+        depth := 8.2;
+        away := 3.4;
+      };
     }
     else if(kind = LcButton->SLICE()) {
       pace := 0.70;
@@ -235,6 +265,15 @@ class LcStroke {
     else if(kind = LcButton->LOB()) {
       turn := 0.45;
       depth := 9.6;
+    }
+    else if(kind = LcButton->FLAT()) {
+      # going for the winner: hard, deep and near the lines, with little to spare over the net
+      pace := 1.12;
+      margin := 0.04;
+      depth := 9.5;
+      wide := 3.8;
+      away := 3.2;
+      risk := 1.3;
     };
 
     # timing: a swing needs its wind-up, and pressing late cuts it short
@@ -276,17 +315,21 @@ class LcStroke {
     if(<>forehand) {
       speed *= 0.93;
     };
+    speed := LcMath->Min(44.0, speed);
 
     aim := input->AimRight();
     deep := input->AimDeep();
-    tx := side * aim * 3.6;
+    tx := side * aim * wide;
+    if(aim->Abs() <= 0.2 & away > 0.0) {
+      tx := Away() * away;
+    };
     tz := 0.0 - side * (depth + deep * 1.8);
     # radians a second. Pros of the 1990s averaged about 1,700 to 2,400 rpm of topspin, more on
     # clay, and about 2,400 rpm of slice (Yandell's high-speed film).
     spin := (80.0 + profile->Spin()->As(Float) * 20.0) * racket->Spin() * turn;
     # aiming wide and short at once opens a sharp angle across the court
     if(deep < 0.0) {
-      tz := 0.0 - side * (depth + deep * 1.8 + deep * aim->Abs() * 2.2);
+      tz := 0.0 - side * (depth + deep * 1.8 + deep * aim->Abs() * angle);
     };
 
     # picked up just after it bounces, inside the court
@@ -329,8 +372,8 @@ class LcStroke {
     # pace is what hurts: a ball off a fast court leaves less time to set the racket
     trouble += 1.3 * LcMath->Max(0.0, incoming - 18.0) / 12.0;
     trouble += 0.8 * tired + 0.2 * charge * charge;
-    trouble += 0.15 * aim->Abs() + 0.15 * LcMath->Max(0.0, deep) + pickup + touch + 1.4 * jam;
-    @scatter := LcMath->Min(4.5, (1.65 - profile->Control()->As(Float) * 0.09) * racket->Scatter() * trouble);
+    trouble += 0.15 * LcMath->Min(1.0, tx->Abs() / 3.6) + 0.15 * LcMath->Max(0.0, deep) + pickup + touch + 1.4 * jam;
+    @scatter := LcMath->Min(4.5, (1.65 - profile->Control()->As(Float) * 0.09) * racket->Scatter() * trouble * risk);
     if(@primed) {
       @scatter *= 0.35;
       @primed := false;
