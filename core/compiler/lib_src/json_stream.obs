@@ -11,6 +11,12 @@ bundle Data.JSON.Stream {
 	#~
 	Event driven stream JSON parser
 
+	The input is one JSON document (RFC 8259). Next() reports its tokens in order
+	and returns false at the end of the document, or at the first thing that is not
+	JSON, after which HasError() is true. Level 0 is outside the document's object
+	or array, level 1 is inside it. Sockets and pipes return a very long line in
+	pieces, so a line of 2000 characters or more is joined to the next one.
+
 	```
 stream := FileReader->New(filename);
 if(stream->IsOpen()) {
@@ -40,15 +46,24 @@ stream->Close();
 		@stream_offset : Int;
 		@stream_line : Int;
 		@cur_char : Char;
+		@eof : Bool;
 
+		# a socket's ReadLine() returns "" for ever once the connection is closed
+		@empty_lines : Int;
+
+		# the containers open around the cursor, true for an object
 		@level : Int;
-		@skip_next : Bool;
+		@objects : Bool[];
 
-		@is_delim : Bool;
+		# what the grammar allows next: ',' or a close; else a name; else a value.
+		# @first is set just inside a '{' or '[', where its close may also come
+		@after_value : Bool;
+		@want_name : Bool;
+		@first : Bool;
+
 		@type : StreamParser->Type;
 		@value : String;
 
-		@is_debug : Bool;
 		@has_error : Bool;
 
 		#~
@@ -81,21 +96,9 @@ stream->Close();
 		~#
 		New(input : InputStream) {
 			@input := input;
-
-			# @is_debug := true;
-
-			stream_str := @input->ReadLine();
-			if(stream_str <> Nil) {
-				@stream_line += 1;
-				@stream := stream_str->ToCharArray();
-				@stream_offset := 0;
-				if(@stream->Size() > 0) {
-					@cur_char := @stream[@stream_offset];
-				};
-			}
-			else {
-				@cur_char := '\0';
-			};
+			@objects := Bool->New[64];
+			@stream := Char->New[0];
+			NextChar();
 		}
 
 		#~
@@ -197,161 +200,196 @@ stream->Close();
 			return false;
 		}
 
-		method : native : Transition() ~ Nil {
-			string_buffer : String;
-			num_buffer : String;
+		# Reads one token; false at the end of the document and at an error
+		method : native : ReadToken() ~ Bool {
+			Whitespace();
 
-			if(@level < 0) {
-				SetError("invalid json");
-			};
-
-			while(@cur_char <> '\0' & <>@is_delim) {
-				Whitespace();
-
-				if(@cur_char = '{' ) {
-					@type := StreamParser->Type->OBJECT;
-					@level += 1;
-					@is_delim := true;
-				}
-				else if(@cur_char = '[') {
-					@type := StreamParser->Type->ARRAY;
-					@level += 1;
-					@is_delim := true;
-				}
-				else if(@cur_char = '}' ) {
-					if(num_buffer <> Nil) {
-						EndNumber(num_buffer);
-						num_buffer := Nil;
-
-						@skip_next := true;
-					}
-					else {
-						if(@level > 0) {
-							@level -= 1;
-						};
-						@type := StreamParser->Type->OBJECT_END;
-						@is_delim := true;
+			if(@after_value) {
+				if(@level = 0) {
+					if(<>@eof) {
+						SetError("unexpected content after the document");
 					};
-				}
-				else if(@cur_char = ']') {
-					if(num_buffer <> Nil) {
-						EndNumber(num_buffer);
-						num_buffer := Nil;
-
-						@skip_next := true;
-					}
-					else {
-						if(@level > 0) {
-							@level -= 1;
-						};
-						@type := StreamParser->Type->ARRAY_END;
-						@is_delim := true;
-					};
-				}
-				else if(@cur_char = '"') {
-					if(string_buffer = Nil) {
-						string_buffer := String->New();
-
-						# Decoded as read, the same as JsonParser (RFC 8259 section 7). The
-						# loop appended each character before looking at the next, so the
-						# letter of every escape was appended twice ("a\nb" read as a,
-						# newline, n, b), an escaped quote ended the string, an escape at
-						# the start was kept raw, and \b and \f produced 0x10 and 0x14.
-						NextChar();
-						while(@cur_char <> '\0' & @cur_char <> '"') {
-							if(@cur_char = '\\') {
-								NextChar();
-								ReadEscape(string_buffer);
-							}
-							else {
-								string_buffer->Append(@cur_char);
-								NextChar();
-							};
-						};
-
-						if(@has_error) {
-							return;
-						};
-
-						if(@cur_char <> '"') {
-							SetError("unterminated string");
-							return;
-						};
-						NextChar();
-
-						@skip_next := true;
-						Whitespace();
-
-						if(@cur_char = ':') {
-							@type := StreamParser->Type->LABEL;
-							@is_delim := true;
-						}
-						else {
-							@type := StreamParser->Type->STRING;
-							@is_delim := true;
-						};
-						@value := String->New(string_buffer);
-
-						string_buffer := Nil;
-					};
-				}
-				else if(@cur_char->IsDigit() | @cur_char = '-' | @cur_char = '.' | (num_buffer <> Nil & (@cur_char = 'e' | @cur_char = 'E' | @cur_char = '+'))) {
-					if(string_buffer = Nil) {
-						num_buffer := num_buffer ?? String->New();
-						num_buffer->Append(@cur_char);
-					}
-					else {
-						string_buffer->Append(@cur_char);
-					};
-				}
-				else if(string_buffer = Nil & num_buffer = Nil) {
-					if(@cur_char = 'n') {
-						if(<>Match("null")) {
-							SetError("expected 'null'")
-						}
-						else {
-							@type := StreamParser->Type->NULL;
-							@is_delim := true;
-						};
-					}
-					else if(@cur_char = 't') {
-						if(<>Match("true")) {
-							SetError("expected 'true'")
-						}
-						else {
-							@type := StreamParser->Type->TRUE;
-							@is_delim := true;
-						};
-					}
-					else if(@cur_char = 'f') {
-						if(<>Match("false")) {
-							SetError("expected 'false'")
-						}
-						else {
-							@type := StreamParser->Type->FALSE;
-							@is_delim := true;
-						};
-					}
-					else {
-						if(@cur_char <> ',' & @cur_char <> ':') {
-							SetError("expected : [':' or ',' or '\"']")
-						};
-					};
-				}
-				else {
-					if(num_buffer <> Nil) {
-						EndNumber(num_buffer);
-						num_buffer := Nil;
-					};
+					return false;
 				};
 
-				if(@skip_next) {
-					@skip_next := false;
+				in_object := @objects[@level - 1];
+				if(@cur_char = ',') {
+					NextChar();
+					@after_value := false;
+					@want_name := in_object;
+					@first := false;
+					Whitespace();
+				}
+				else if(in_object & @cur_char = '}') {
+					return Pop(StreamParser->Type->OBJECT_END);
+				}
+				else if(<>in_object & @cur_char = ']') {
+					return Pop(StreamParser->Type->ARRAY_END);
 				}
 				else {
+					if(in_object) {
+						Expected("',' or '}'");
+					}
+					else {
+						Expected("',' or ']'");
+					};
+					return false;
+				};
+			};
+
+			if(@want_name) {
+				if(@cur_char = '}' & @first) {
+					return Pop(StreamParser->Type->OBJECT_END);
+				};
+
+				if(@cur_char <> '"') {
+					Expected("a name");
+					return false;
+				};
+
+				if(<>ReadString()) {
+					return false;
+				};
+
+				Whitespace();
+				if(@cur_char <> ':') {
+					Expected("':'");
+					return false;
+				};
+				NextChar();
+
+				@type := StreamParser->Type->LABEL;
+				@want_name := false;
+				@first := false;
+				return true;
+			};
+
+			if(@cur_char = ']' & @first) {
+				return Pop(StreamParser->Type->ARRAY_END);
+			};
+
+			if(@cur_char = '{') {
+				return Push(true);
+			};
+
+			if(@cur_char = '[') {
+				return Push(false);
+			};
+
+			@after_value := true;
+
+			if(@cur_char = '"') {
+				@type := StreamParser->Type->STRING;
+				return ReadString();
+			};
+
+			if(@cur_char = '-' | @cur_char->IsDigit()) {
+				return ReadNumber();
+			};
+
+			if(@cur_char = 'n') {
+				@type := StreamParser->Type->NULL;
+				return Match("null");
+			};
+
+			if(@cur_char = 't') {
+				@type := StreamParser->Type->TRUE;
+				return Match("true");
+			};
+
+			if(@cur_char = 'f') {
+				@type := StreamParser->Type->FALSE;
+				return Match("false");
+			};
+
+			Expected("a value");
+			return false;
+		}
+
+		# @cur_char is the '{' or '['
+		method : Push(is_object : Bool) ~ Bool {
+			if(@level = @objects->Size()) {
+				objects := Bool->New[@level * 2];
+				each(i : @level) {
+					objects[i] := @objects[i];
+				};
+				@objects := objects;
+			};
+			@objects[@level] := is_object;
+			@level += 1;
+
+			if(is_object) {
+				@type := StreamParser->Type->OBJECT;
+			}
+			else {
+				@type := StreamParser->Type->ARRAY;
+			};
+			@want_name := is_object;
+			@first := true;
+			NextChar();
+
+			return true;
+		}
+
+		# @cur_char is the '}' or ']' that closes the innermost container
+		method : Pop(type : StreamParser->Type) ~ Bool {
+			@level -= 1;
+			@type := type;
+			@after_value := true;
+			NextChar();
+
+			return true;
+		}
+
+		# Reads a string into @value, decoded as JsonParser does (RFC 8259 section 7);
+		# @cur_char is the opening quote. A string does not continue on the next line.
+		method : native : ReadString() ~ Bool {
+			buffer := String->New();
+
+			NextChar();
+			while(<>@eof & @cur_char <> '"' & <>AtLineEnd()) {
+				if(@cur_char = '\\') {
+					NextChar();
+					ReadEscape(buffer);
+				}
+				else {
+					buffer->Append(@cur_char);
 					NextChar();
 				};
 			};
+
+			if(@has_error) {
+				return false;
+			};
+
+			if(@eof | @cur_char <> '"') {
+				SetError("unterminated string");
+				return false;
+			};
+			NextChar();
+			@value := buffer;
+
+			return true;
+		}
+
+		# Collects any run of digits, '-', '+', '.', 'e' and 'E', and checks it
+		# against the RFC 8259 grammar, so "1-2", "01" and "1." are errors
+		method : native : ReadNumber() ~ Bool {
+			buffer := String->New();
+			while(<>@eof & (@cur_char->IsDigit() | @cur_char = '-' | @cur_char = '+' | @cur_char = '.' | @cur_char = 'e' | @cur_char = 'E')) {
+				buffer->Append(@cur_char);
+				NextChar();
+			};
+
+			if(<>IsNumber(buffer)) {
+				SetError("invalid number '{$buffer}'");
+				return false;
+			};
+
+			@type := StreamParser->Type->NUMBER;
+			@value := buffer;
+
+			return true;
 		}
 
 		#~
@@ -398,7 +436,7 @@ stream->Close();
 				}
 
 				label StreamParser->Type->ARRAY_END {
-					return "(+) array-end";
+					return "(-) array-end";
 				}
 
 				label StreamParser->Type->LABEL {
@@ -537,54 +575,37 @@ stream->Close();
 
 		#~
 		Checks for the next JSON token
-		@return true if next token exists, false otherwise
+		@return true if a token was read, false at the end of the document or at an error
 		```
-		stream := FileReader->New("data.json");
-		parser := Data.JSON.Stream.StreamParser->New(stream);
-		while(parser->Next()) { # iterate all tokens
-		  parser->GetTypeName()->Print();
-		  " => "->Print();
-		  parser->GetTypeValue()->PrintLine();
-		};
-		stream->Close();
+stream := FileReader->New("data.json");
+parser := Data.JSON.Stream.StreamParser->New(stream);
+while(parser->Next()) { # iterate all tokens
+  parser->GetTypeName()->Print();
+  " => "->Print();
+  parser->GetTypeValue()->PrintLine();
+};
+stream->Close();
 		```
 		~#
 		method : public : Next() ~ Bool {
-			if(@cur_char = '\0') {
+			if(@has_error) {
 				return false;
 			};
 
-			@is_delim := false;
-			Transition();
-
-			if(@is_debug) {
-				"stream_line={$@stream_line}, stream_offset={$@stream_offset}, cur_char='{$@cur_char}'"->PrintLine();
-				debug_str := @stream->ToString()->Trim();
-				"[{$debug_str}]"->PrintLine();
-				"---"->PrintLine();
-			};
-
-			return @cur_char <> '\0';
+			return ReadToken();
 		}
 
 		method : SetError(message : String) ~ Nil {
 			">>> ({$@stream_line},{$@stream_offset}) {$message} <<<"->PrintLine();
-			@cur_char := '\0';
-			@skip_next := true;
 			@has_error := true;
 		}
 
-		# Ends a number token. The scanner collects any run of digits, '-', '+',
-		# '.', 'e' and 'E', so "1-2", "01" and "1." reached the caller as numbers;
-		# check the text against the RFC 8259 grammar before handing it out.
-		method : EndNumber(num_buffer : String) ~ Nil {
-			if(IsNumber(num_buffer)) {
-				@type := StreamParser->Type->NUMBER;
-				@value := String->New(num_buffer);
-				@is_delim := true;
+		method : Expected(what : String) ~ Nil {
+			if(@eof) {
+				SetError("unexpected end of input, expected {$what}");
 			}
 			else {
-				SetError("invalid number '{$num_buffer}'");
+				SetError("expected {$what}");
 			};
 		}
 
@@ -658,7 +679,7 @@ stream->Close();
 					};
 				};
 			}
-			else if(c = '\0') {
+			else if(@eof | AtLineEnd()) {
 				SetError("unterminated string");
 			}
 			else {
@@ -746,37 +767,67 @@ stream->Close();
 			return i = size;
 		}
 
-		method : Whitespace() ~ Nil {
+		method : native : Whitespace() ~ Nil {
 			while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n') {
 				NextChar();
 			};
 		}
 
+		# true on the '\n' NextChar() puts where ReadLine() removed a line break
+		method : AtLineEnd() ~ Bool {
+			return @stream_offset > @stream->Size();
+		}
+
+		# Moves to the next character; @eof once there is none. The next line is read
+		# only when the current one is used up, after its line break.
 		method : native : NextChar() ~ Nil {
-			if(@stream_offset < @stream->Size()) {
-				@cur_char := @stream[@stream_offset];
+			size := @stream->Size();
+			if(@stream_offset < size) {
+				@cur_char := @stream[@stream_offset++];
+			}
+			# A line of 2000 or more characters may be a piece of one that a socket or
+			# pipe cut (at 8191 bytes), so no break goes after it: that never changes
+			# the tokens of valid JSON, and a break inside a token would
+			else if(@stream_offset = size & @stream_line > 0 & size < 2000) {
+				@cur_char := '\n';
+				@stream_offset += 1;
 			}
 			else {
-				stream_str := @input->ReadLine();
-				if(stream_str <> Nil) {
-					@stream_line += 1;
-					@stream := stream_str->ToCharArray();
-					@stream_offset := 0;
-					if(@stream->Size() > 0) {
-						@cur_char := @stream[@stream_offset];
+				ReadNextLine();
+			};
+		}
+
+		method : ReadNextLine() ~ Nil {
+			if(<>@eof) {
+				line := @input->ReadLine();
+				if(line <> Nil) {
+					if(line->IsEmpty()) {
+						@empty_lines += 1;
+					}
+					else {
+						@empty_lines := 0;
 					};
-				}
-				else {
-					@cur_char := '\0';
+
+					if(@empty_lines <= 65536) {
+						@stream := line->ToCharArray();
+						@stream_offset := 0;
+						@stream_line += 1;
+						NextChar();
+						return;
+					};
+					# the source is closed: errors name the last line it sent
+					@stream_line -= @empty_lines - 1;
 				};
 			};
 
-			@stream_offset += 1;
+			@eof := true;
+			@cur_char := '\0';
 		}
 
 		method : native : Match(string : String) ~ Bool {
 			each(c in string) {
-				if(@cur_char = '\0' | c <> @cur_char) {
+				if(@eof | c <> @cur_char) {
+					SetError("expected '{$string}'");
 					return false;
 				};
 				NextChar();
