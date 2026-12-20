@@ -87,6 +87,27 @@ class ProbSamplingTest {
 		Near(p->Mean(), 0.5, 0.01, "Beta(0.5, 0.5) mean");
 		Near(p->Variance(), 0.125, 0.005, "Beta(0.5, 0.5) variance");
 
+		# shapes so small that both gamma variates underflow: the draws stay numbers, at the ends
+		tiny := ProbModel->New("beta tiny", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Beta->New(0.000001, 0.000001)->Draw(t, 0));
+		});
+		p := Infer->Importance(tiny, n, 42);
+		Check(p->Min() >= 0.0 & p->Max() <= 1.0, "Beta with tiny shapes stays inside [0, 1]");
+		Near(p->Mean(), 0.5, 0.02, "Beta with tiny shapes, mean");
+
+		# outcomes that print alike are still two
+		Check(<>ProbValue->Of(1.0000001)->Key()->Equals(ProbValue->Of(1.0000002)->Key()), "floats that differ have different keys");
+		Check(ProbValue->Of(0.1)->Key()->Equals(ProbValue->Of(0.1)->Key()) &
+			ProbValue->Of(0.0)->Key()->Equals(ProbValue->Of(-0.0)->Key()), "equal floats have one key");
+		close := ProbModel->New("close", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Bernoulli->New(0.75)->Draw(t, 0) ? 1.0000002 : 1.0000001);
+		});
+		found := Infer->Enumerate(close)->Outcomes();
+		Check(found->Size() = 2, "close outcomes are counted apart");
+		if(found->Size() = 2) {
+			Near(found->Get(0)->GetProbability(), 0.75, 1.0e-12, "the likelier of them");
+		};
+
 		poisson := ProbModel->New("poisson", \(ProbTrace) ~ ProbValue : (t) => {
 			return ProbValue->Of(Poisson->New(4.0)->Draw(t, 0));
 		});
