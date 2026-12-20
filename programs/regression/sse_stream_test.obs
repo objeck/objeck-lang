@@ -365,13 +365,19 @@ class SseStreamTest {
 
 		# an error the server sends after its end mark is not thrown away with the rest
 		after := ["event: error\ndata: {}\n\n", "data: {\"error\":{\"message\":\"late\"}}\n\n",
-			"data: {\"type\":\"error\",\"code\":\"x\"}\n\n", "{\"error\":\"late\"}\n"];
+			"data: {\"type\":\"error\",\"code\":\"x\"}\n\n", "{\"error\":\"late\"}\n",
+			"data: {\"type\" : \"error\",\"message\":\"late\"}\n\n", "data: {\"request_id\":\"r\",\"error\":{\"message\":\"late\"}}\n\n",
+			"data: {\"a\":[1,{\"b\":\"}\"}],\ndata:  \"error\" : {}}\n\n",
+			"data: {\"seq\":2,\ndata:  \"type\":\"response.failed\"}\n\n", "event: response.failed\ndata: {}\n\n",
+			"data: [ {\"error\":{\"code\":500}} ]\n\n", "data: {\"\\u0065rror\":\"late\"}"];
 		each(i : after) {
 			trailing := after[i];
 			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
 			Check("an error after DONE is seen: {$i}", @error <> Nil);
 		};
-		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", "{\n", "data: two\n\n"];
+		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", "{\n", "data: two\n\n",
+			"data: {\"error\" : false}\n\n", "data: {\"usage\":{\"error\":1}}\n\n",
+			"data: {\"note\":\"\\\"error\\\": {}\",\"type\":\"ping\"}\n\n", "data: {\"delta\":{\"type\":\"error\"}}\n\n"];
 		each(i : calm) {
 			trailing := calm[i];
 			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
