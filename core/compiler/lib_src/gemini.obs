@@ -5919,11 +5919,49 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				if(<>TextOf(streamed)->Equals(TextOf(listed))) {
 					return false;
 				};
-				# and media is as much of the reply as text is
-				return MediaIn(streamed) = MediaIn(listed);
+				# and media is as much of the reply as text is, and says the same
+				if(MediaIn(streamed) <> MediaIn(listed)) {
+					return false;
+				};
+				return SameMedia(streamed, listed);
 			};
 
 			return true;
+		}
+
+		# whether the media of two steps, one by one, say the same of what they are
+		function : SameMedia(streamed : JsonElement, listed : JsonElement) ~ Bool {
+			ones := MediaOf(streamed);
+			others := MediaOf(listed);
+			for(i := 0; i < ones->Size() & i < others->Size(); i += 1;) {
+				members := ["type", "mime_type", "data", "uri"];
+				each(j : members) {
+					held := EndPoint->JsonString(ones->Get(i), members[j]);
+					said := EndPoint->JsonString(others->Get(i), members[j]);
+					if(held <> Nil & said <> Nil) {
+						if(<>held->Equals(said)) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# the items of the content of a step that are not text
+		function : MediaOf(step_json : JsonElement) ~ Vector<JsonElement> {
+			media := Vector->New()<JsonElement>;
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					if(EndPoint->JsonString(items_json->Get(i), "text") = Nil) {
+						media->AddBack(items_json->Get(i));
+					};
+				};
+			};
+
+			return media;
 		}
 
 		# how many items of the content of a step are not text
@@ -9666,6 +9704,12 @@ reply := stream->GetInteraction();
 
 		# a step that cannot be used is an error, not a step the caller trips over
 		function : Usable(response_json : JsonElement) ~ Bool {
+			# steps of another kind are not steps left out
+			if(<>ReplyCheck->Kind(response_json, "steps", JsonElement->JsonType->ARRAY)) {
+				SetLastError("The interaction's steps are not a list");
+				return false;
+			};
+
 			steps_json := JsonArray(response_json, "steps");
 			if(steps_json <> Nil) {
 				for(i := 0; i < steps_json->Size(); i += 1;) {
@@ -10599,7 +10643,8 @@ stream->Close();
 		# interaction waiting on its calls, or cut short by a limit, has completed
 		method : private : IsCompleted(completed_json : JsonElement) ~ Bool {
 			if(<>ReplyCheck->Texts(completed_json, ["id", "model", "agent", "status"]) |
-					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps")) {
+					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps") |
+					<>ReplyCheck->Kind(completed_json, "steps", JsonElement->JsonType->ARRAY)) {
 				Unread();
 				return false;
 			};

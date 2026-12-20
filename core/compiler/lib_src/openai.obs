@@ -3641,8 +3641,14 @@ if(stream <> Nil) {
 				return true;
 			};
 
+			listed := Vector->New()<String>;
 			each(item in outputs) {
 				if(API.OpenAI.EndPoint->TextMember(item, "type")->Equals("function_call")) {
+					listed_id := API.OpenAI.EndPoint->TextMember(item, "id");
+					if(listed_id <> Nil) {
+						listed->AddBack(listed_id);
+					};
+
 					arguments := API.OpenAI.EndPoint->TextMember(item, "arguments");
 					if(arguments <> Nil) {
 						if(type->Equals("response.completed") & <>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
@@ -3658,6 +3664,22 @@ if(stream <> Nil) {
 								};
 							};
 						};
+					};
+				};
+			};
+
+			# a call that was streamed is a call the finished reply holds, or it is lost
+			if(type->Equals("response.completed")) {
+				ids := @calls->GetKeys();
+				each(i : ids) {
+					found := false;
+					each(held in listed) {
+						if(held->Equals(ids->Get(i))) {
+							found := true;
+						};
+					};
+					if(<>found) {
+						return false;
 					};
 				};
 			};

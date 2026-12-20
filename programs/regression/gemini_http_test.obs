@@ -2587,6 +2587,20 @@ class GeminiHttpTest {
 		Check("a completed interaction with media the stream never had", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'},{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") = Nil);
 		Check("and with the same text alone", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]}") <> Nil);
 
+		# media that disagrees with what streamed, and steps of the wrong kind
+		image := "{'type':'image','mime_type':'image/png','data':'aGk='}";
+		shown := Start(1, "{'type':'model_output'}") + Delta(1, image);
+		Check("a completed interaction whose image is another", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'Ynll'}]}]}") = Nil);
+		Check("and whose image is the same", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") <> Nil);
+		Check("a completed interaction whose steps are an object", Interacted(text, "{'id':'i1','status':'completed','steps':{}}") = Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':{}}");
+		EndPoint->SetLastError(Nil);
+		Check("a stored interaction whose steps are an object", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':'none'}");
+		Check("a created interaction whose steps are a string", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
