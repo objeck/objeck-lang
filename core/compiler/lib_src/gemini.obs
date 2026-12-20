@@ -815,7 +815,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		# strikes an upload address, its query, each of its values and each piece of its path,
-		# leaving alone a value or piece shorter than 'least'
+		# leaving alone a path piece shorter than 'least'
 		function : private : StrikePieces(text : String, upload_url : Url, least : Int) ~ String {
 			text := StrikeGrant(text, upload_url->GetUrl(), false);
 			query := upload_url->GetQuery();
@@ -828,7 +828,8 @@ EndPoint->SetCertificate("gateway.pem");
 						value := part->SubString(equals + 1, part->Size() - equals - 1);
 						# a gateway's grant may be short; the protocol's own word is not one
 						protocol := part->StartsWith("upload_protocol=");
-						if(value->Size() >= least & <>(protocol & least > 0)) {
+						# a value of any length, down to the few characters nothing is struck under
+						if(<>(protocol & least > 0)) {
 							text := StrikeGrant(text, value, <>protocol);
 						};
 					};
@@ -5733,8 +5734,10 @@ stream->Close();
 					@raw_parts->AddBack(part_json);
 					part := Part->FromJson(part_json);
 					# a tool call or a file's bytes that cannot be read must not just vanish
-					if(part = Nil & (Holds(part_json, "functionCall") | Holds(part_json, "inlineData") |
-							Holds(part_json, "inline_data"))) {
+					if(part = Nil & (Holds(part_json, "text") | Holds(part_json, "functionCall") |
+							Holds(part_json, "functionResponse") | Holds(part_json, "inlineData") |
+							Holds(part_json, "inline_data") | Holds(part_json, "fileData") |
+							Holds(part_json, "file_data"))) {
 						Unread();
 						return Nil;
 					};

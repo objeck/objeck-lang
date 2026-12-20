@@ -1993,7 +1993,15 @@ if(stream <> Nil) {
 				if(function_json = Nil) {
 					return false;
 				};
-				if(Field->Text(function_json, "name") = Nil) {
+				# a name is text and arguments are an object: anything else is no call to run
+				name_json := function_json->Get("name");
+				if(name_json = Nil) {
+					return false;
+				};
+				if(name_json->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+				if(<>Fits(function_json, "arguments", JsonElement->JsonType->OBJECT)) {
 					return false;
 				};
 			};
