@@ -270,6 +270,19 @@ EndPoint->SetCertificate("gateway.pem");
 			return Holds(text, key) | Holds(text, @api_key);
 		}
 
+		# whether a part is thought text: the flag has to be true, not merely there
+		#~
+		@hidden
+		~#
+		function : IsThought(part_json : JsonElement) ~ Bool {
+			thought := part_json->Get("thought");
+			if(thought = Nil) {
+				return false;
+			};
+
+			return thought->GetType() = JsonElement->JsonType->TRUE;
+		}
+
 		# the end of the pieces so far, as long as a key: what the next piece could complete
 		#~
 		@hidden
@@ -697,13 +710,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : Replaced(text : String, secret : String) ~ String {
-			quoted := JsonElement->New(secret)->ToString();
-			escaped := quoted->SubString(1, quoted->Size() - 2);
-			if(<>escaped->Equals(secret)) {
-				text := text->ReplaceAll(escaped, "[redacted]");
-			};
-
-			return text->ReplaceAll(secret, "[redacted]");
+			return Web.HTTP.WebCommon->StrikeSpelled(text, secret);
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the
@@ -3053,13 +3060,7 @@ part := Part->FromJson(JsonParser->TextToElement("{\"text\":\"hi\"}"));
 
 			text := EndPoint->JsonString(part_json, "text");
 			if(text <> Nil) {
-				thought_json := part_json->Get("thought");
-				is_thought := false;
-				if(thought_json <> Nil) {
-					is_thought := thought_json->GetType() = JsonElement->JsonType->TRUE;
-				};
-
-				if(is_thought) {
+				if(EndPoint->IsThought(part_json)) {
 					part := ThoughtPart->New(text);
 				}
 				else {
@@ -5442,7 +5443,7 @@ stream->Close();
 				each(part_json in parts_json) {
 					words := EndPoint->JsonString(part_json, "text");
 					if(words <> Nil) {
-						is_thought := part_json->Has("thought");
+						is_thought := EndPoint->IsThought(part_json);
 						before : String := @said;
 						if(is_thought) {
 							before := @thought;
@@ -8778,7 +8779,14 @@ stream->Close();
 			};
 			interaction_json->Insert("steps", steps_json);
 			# again, over the whole: a function call's arguments and a thought come in pieces
-			@interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
+			interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
+			# the text and the thoughts are read joined across the steps, where halves of the key meet
+			if(EndPoint->Spells(interaction->GetText(), @key) | EndPoint->Spells(interaction->GetThoughts(), @key)) {
+				@failed := true;
+				EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+				return;
+			};
+			@interaction := interaction;
 		}
 	}
 }

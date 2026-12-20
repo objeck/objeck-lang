@@ -88,6 +88,10 @@ class GeminiHttpTest {
 	@finalize_redirect : static : String;
 	# a refusal's message repeats the key and the upload URL, as a careless server might
 	@echo : static : Bool;
+	# true to end the reply to a start request before the blank line of its head
+	@cut_head : static : Bool;
+	# header lines put ahead of the others in every reply
+	@head : static : String;
 	@say : static : String;
 	@grant : static : String;
 
@@ -206,7 +210,8 @@ class GeminiHttpTest {
 	function : Answer(client : TCPSecureSocket, code : Int, extra : String, reply : String) ~ Nil {
 		content := reply->ToByteArray();
 		size := content->Size();
-		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
+		head := @head ?? "";
+		client->WriteString("HTTP/1.1 {$code} Reply\r\n{$head}Content-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
 		if(size > 0) {
 			client->WriteBuffer(0, size, content);
 		};
@@ -272,6 +277,11 @@ class GeminiHttpTest {
 		@session_name := name;
 
 		location := @upload_url ?? "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		if(@cut_head) {
+			client->WriteString("HTTP/1.1 200 Reply\r\nContent-Length: 0\r\nX-Goog-Upload-URL: {$location}\r\n");
+			client->Flush();
+			return;
+		};
 		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
 		Answer(client, 200, extra, "");
 	}
@@ -316,6 +326,7 @@ class GeminiHttpTest {
 		@start_redirect := Nil;
 		@finalize_redirect := Nil;
 		@echo := false;
+		@head := Nil;
 		@say := Nil;
 		@grant := Nil;
 	}
@@ -1319,6 +1330,28 @@ class GeminiHttpTest {
 
 	function : TestUploadRefusals() ~ Nil {
 		"-- uploads that fail"->PrintLine();
+
+		# a head that stops before its blank line may hold half an address: nothing is sent to it
+		ResetUpload();
+		@cut_head := true;
+		Fails("a head cut off", "Upload start failed", 1);
+		@cut_head := false;
+
+		# a header longer than a socket's line buffer, and a line that is no field: each was read
+		# as headers, and the one without a colon ended the program
+		ResetUpload();
+		pad := String->New();
+		each(i : 3000) {
+			pad->Append("0123456789");
+		};
+		@head := "X-Pad: {$pad}\r\nno colon here\r\n";
+		long_file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("an upload reads past a long header", long_file <> Nil);
+		Push(200, "{'files':[]}");
+		long_files := FileManager->List("test-key");
+		Check("and so does a request that only reads", long_files <> Nil);
+		@head := Nil;
+
 		ResetUpload();
 		@start_code := 403;
 		Fails("start refused", "Upload start failed: HTTP 403: PERMISSION_DENIED: uploads are not allowed", 1);
@@ -1788,6 +1821,30 @@ class GeminiHttpTest {
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
 		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
 		Check("thoughts that add up to the key give no reply", content <> Nil & content->GetCandidate() = Nil);
+
+		# an interaction's thoughts are read joined across its steps
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream <> Nil ? stream->GetInteraction() : Nil;
+		joined := reply <> Nil ? reply->GetThoughts() : "";
+		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & stream <> Nil & reply = Nil);
+
+		# a reply that is not an object is quoted in the error: an escape in it hides no key
+		Reset();
+		Push(400, "\"Rejected test-\\u0073ecret-123456\"");
+		Interaction->Get("i1", secret);
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("Rejected") > -1 & error->Find("ecret-123456") < 0);
+
+		# a part is thought only when its flag is true: one marked false is text like the one before
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'123456','thought':false}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		Check("a part whose thought flag is false is text", content <> Nil & content->GetCandidate() = Nil);
 
 		# a key too short to take out of a reply's words still goes from why the reply ended
 		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";

@@ -238,6 +238,9 @@ class Mock {
 			else if(text->Find("\"model\":\"leaky\"") > -1) {
 				lines->AddBack("{\"error\":\"pull denied for " + (auth ?? "none") + "\"}");
 			}
+			else if(text->Find("\"model\":\"leaky-status\"") > -1) {
+				lines->AddBack("{\"status\":\"denied " + (auth ?? "none") + "\"}");
+			}
 			else if(text->Find("\"model\":\"success-then-error\"") > -1) {
 				lines->AddBack("{\"status\":\"success\"}");
 				lines->AddBack("{\"error\":\"the layer failed to verify\"}");
@@ -298,6 +301,22 @@ class Mock {
 			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
 			lines->AddBack("{\"error\":\"upstream refused " + (auth ?? "none") + "\"}");
 			Chunked(output, lines, 4096, true);
+		}
+		else if(text->Find("\"model\":\"leaky-escaped\"") > -1) {
+			# the same, with a letter of the key written as a JSON escape
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + echoed + "\"}");
+		}
+		else if(text->Find("\"model\":\"leaky-mid-escaped\"") > -1) {
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":{\"message\":\"upstream refused " + echoed + "\"}}");
+			Chunked(output, lines, 4096, true);
+		}
+		else if(text->Find("\"model\":\"leaky-coding\"") > -1) {
+			EndPoint->SetApiKey("sk-dummy-changed-while-waiting");
+			Send(output, "200 OK", "application/json", ""->ToByteArray(), "Transfer-Encoding: " + (auth ?? "none") + "\r\n");
 		}
 		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
@@ -821,12 +840,73 @@ class OllamaHttpTest {
 		EndPoint->SetLastError("echo sk-dummy-unsent-99");
 		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
 
-		# a key that was replaced is remembered from when it was set, whether or not a request
-		# carried it: requests do not write the list, so none can lose a key from it
+		# a key replaced while a reply is still to be read is struck from it: each request
+		# strikes its own
 		EndPoint->SetApiKey("sk-dummy-replaced-31");
+		chat := Chat->New("leaky-mid", false);
+		stream := chat->Stream("hi");
 		EndPoint->SetApiKey("sk-dummy-after-32");
-		EndPoint->SetLastError("echo sk-dummy-replaced-31");
-		Check("a replaced key is redacted", EndPoint->GetLastError()->Find("replaced-31") < 0);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a reply loses the key its request carried", Has(error, "upstream refused") & error->Find("replaced-31") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-replaced-33");
+		progress := Model->PullStream("leaky");
+		EndPoint->SetApiKey("sk-dummy-after-34");
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("and so does a pull's", Has(error, "pull denied for") & error->Find("replaced-33") < 0 & Has(error, "[redacted]"));
+
+		# a connection's own error quotes a header the server sent, here one that echoes the key.
+		# The mock changes the key before it answers, as a program might while a request waits
+		EndPoint->SetApiKey("sk-dummy-coding-41");
+		chat := Chat->New("leaky-coding", false);
+		stream := chat->Stream("hi");
+		error := EndPoint->GetLastError();
+		Check("a stream that cannot open loses its request's key", stream = Nil & Has(error, "Transfer-Encoding") & error->Find("coding-41") < 0);
+
+		EndPoint->SetApiKey("sk-dummy-coding-43");
+		chat := Chat->New("leaky-coding", false);
+		reply := chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("and so does a plain request", reply = Nil & error <> Nil & error->Find("coding-43") < 0);
+
+		# a status that echoes a short key, from a request made before the key changed
+		EndPoint->SetApiKey("secret");
+		progress := Model->PullStream("leaky-status");
+		EndPoint->SetApiKey("sk-dummy-after-45");
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a short key is struck from a status", Has(error, "status: denied") & error->Find("secret") < 0);
+
+		# however the server spells the key: a JSON escape for one of its letters
+		EndPoint->SetApiKey("sk-dummy-escaped-35");
+		chat := Chat->New("leaky-mid-escaped", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-36");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from a stream's error", Has(error, "upstream refused") & error->Find("escaped-35") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-escaped-37");
+		chat := Chat->New("leaky-escaped", false);
+		chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("and from a refused request", Has(error, "rejected") & error->Find("escaped-37") < 0 & Has(error, "[redacted]"));
+
+		# only what reports an error is rewritten: a key that is also a JSON word breaks nothing
+		EndPoint->SetApiKey("true");
+		chat := Chat->New("m", false);
+		reply := chat->Send("hi");
+		Check("a reply is left as it came", reply <> Nil);
 
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");

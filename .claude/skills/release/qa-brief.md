@@ -46,7 +46,17 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - a key left in downloaded batch results, in an error with no message, and in a refused upload host;
 - an escaped or short key left in an error, and half of a streamed call's arguments accepted;
 - a short key spelled with an escape in downloaded batch results, a key left partly shown by a cut
-  header value, and an Ollama key lost when two first requests ran at once.
+  header value, and an Ollama key lost when two first requests ran at once;
+- an upload address only mentioned in a refused start, a key put together from a stream's pieces, a
+  short key in a finish message, and an Ollama key lost while keys were being changed;
+- a Gemini part marked `thought: false`, a long response header in `HttpClient` and `HttpsClient`, and
+  an Ollama environment key that changed before the reply came;
+- a shared list of Ollama keys behind a lazily made lock (gone: each request strikes its own), thoughts of
+  two interaction steps joining into a key, and a response head cut off before its blank line;
+- a key spelled with JSON escapes in a server's error, and Ollama masking that rewrote good replies (it now
+  rewrites only the `error` and `status` members, and only when they spell the key);
+- Ollama connection errors that quote a server's header without the request's key being struck, a short key
+  in a status, and a release dry run that could repair and re-sign a published checksum file.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 
