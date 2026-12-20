@@ -599,6 +599,11 @@ bundle API.Anthropic {
 
 			json := JsonParser->TextToElement(data);
 			if(json = Nil) {
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					EndPoint->SetLastError("the stream held an event that is not JSON");
+					@failed := true;
+				};
 				return Nil;
 			};
 

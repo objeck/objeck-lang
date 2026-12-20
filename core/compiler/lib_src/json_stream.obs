@@ -27,7 +27,7 @@ if(stream->IsOpen()) {
 
   found := false;
   do {
-    if(parser->FindElement("Value", 4)) {
+    if(parser->FindElement("Value", 3)) {
       parser->Next();
       if(parser->GetTypeValue()->Equals("{d4db6850-5385-11d0-89e9-00a0c90a90ac}")) {
         found := true;
@@ -378,7 +378,8 @@ stream->Close();
 			buffer := String->New();
 
 			NextChar();
-			while(<>@eof & @cur_char <> '"' & <>AtLineEnd()) {
+			# a bad escape ends it: a source could go on sending for ever
+			while(<>@eof & <>@has_error & @cur_char <> '"' & <>AtLineEnd()) {
 				if(@cur_char = '\\') {
 					NextChar();
 					ReadEscape(buffer);

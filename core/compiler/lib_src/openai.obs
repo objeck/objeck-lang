@@ -3075,6 +3075,12 @@ if(stream <> Nil) {
 					Apply(event_json);
 					return event_json;
 				};
+
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					Fail("The stream held an event that is not a JSON object");
+					return Nil;
+				};
 			};
 
 			return Nil;
@@ -4736,8 +4742,14 @@ if(completion <> Nil) {
 				return false;
 			};
 
-			chunk_json := JsonParser->TextToElement(@events->Next()->GetData());
+			data := @events->Next()->GetData();
+			chunk_json := JsonParser->TextToElement(data);
 			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					Fail("The stream held an event that is not a JSON object");
+					return false;
+				};
 				return true;
 			};
 

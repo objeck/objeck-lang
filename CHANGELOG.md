@@ -46,6 +46,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **OpenAI:** MCP tools no longer send a fixed `allowed_tools`; `VectorStore->Create` sends `file_ids`; `DeleteAll` deletes empty stores; `FileQuery` keeps tools, reasoning and verbosity.
 - **Gemini:** function schemas are nested under `parameters`; every parallel call is answered with its id; `FileManager->Upload` sent zeros instead of the file.
 - **`obd --dap`** exits 1 when it ends with program output still unsent.
+- **Streams with an event that is not JSON** (OpenAI, Anthropic and Gemini Interactions) now fail. The event was skipped, so a reply with a piece missing was reported as complete.
+- **`StreamParser`** stops reading at a bad escape in a string.
 - **Gemini streams:** a connection cut after the finish reason arrived is a failed reply, not a complete one.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.

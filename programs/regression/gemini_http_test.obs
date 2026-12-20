@@ -1480,6 +1480,12 @@ class GeminiHttpTest {
 		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
 
 		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("an event that is not JSON gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+
+		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("[DONE]"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("a cut-off stream gives none", stream <> Nil & stream->GetInteraction() = Nil);

@@ -8270,6 +8270,10 @@ stream->Close();
 
 			event_json := JsonParser->TextToElement(data);
 			if(event_json = Nil) {
+				if(data->Trim()->Size() > 0) {
+					@failed := true;
+					EndPoint->SetLastError("Unable to parse a stream event");
+				};
 				return Nil;
 			};
 

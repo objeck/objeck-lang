@@ -62,6 +62,17 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a delta that did not arrive as JSON, in a message that otherwise finishes
+		if(key->Equals("bad-event") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_b\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {oops\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
 		if(key->Equals("mid-fail") & body->Find("\"stream\"") > -1) {
 			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_m\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
@@ -368,6 +379,17 @@ class AnthropicHttpTest {
 		err := EndPoint->GetLastError();
 		Check("the error carries its type", err <> Nil & err->Find("overloaded_error") > -1);
 		Check("the user message is rolled back", chat->GetMessages()->Size() = 0);
+
+		"-- a stream with an event that is not JSON"->PrintLine();
+		chat := Chat->New("claude-sonnet-5-5", "bad-event");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		Check("it opens as well", stream <> Nil);
+		if(stream <> Nil) {
+			Check("there is no reply from it", stream->GetReply() = Nil);
+			err := EndPoint->GetLastError();
+			Check("the error says the event was not JSON", err <> Nil & err->Find("not JSON") > -1);
+		};
 
 		"-- a stream the reader cuts off"->PrintLine();
 		chat := Chat->New("claude-sonnet-5-5", "long-key");

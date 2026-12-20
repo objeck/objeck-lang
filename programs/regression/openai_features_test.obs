@@ -339,6 +339,15 @@ class OpenAIFeaturesTest {
 		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\n";
 	}
 
+	# a delta that did not arrive as JSON, between two that did
+	function : StreamBadReply() ~ String {
+		return StreamCutReply() + "data: {oops\n\n" + StreamCutReply() + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_b\",\"status\":\"completed\",\"output\":[]}}\n\n";
+	}
+
+	function : ChatBadReply() ~ String {
+		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\ndata: {oops\n\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"C\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+	}
+
 	# an event over SSEStream's line limit, 1 MiB
 	function : LongData() ~ String {
 		text := "x";
@@ -532,6 +541,9 @@ class OpenAIFeaturesTest {
 				if(body->Find("m-s-fail") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamFailReply());
 				};
+				if(body->Find("m-s-bad") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamBadReply());
+				};
 				if(body->Find("m-s-cut") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamCutReply());
 				};
@@ -569,6 +581,9 @@ class OpenAIFeaturesTest {
 
 		if(path->Equals("/v1/chat/completions")) {
 			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-c-bad") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatBadReply());
+				};
 				if(body->Find("m-c-long") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatLongReply());
 				};
@@ -923,6 +938,10 @@ class OpenAIFeaturesTest {
 		Check("a failed stream has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
 		Check("with the error message", Same(EndPoint->GetLastError(), "The model broke"));
 
+		stream := ResponseRequest->New("m-s-bad", "x")->Stream("test-key");
+		Check("an event that is not JSON fails the stream", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		Check("and the error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+
 		stream := ResponseRequest->New("m-s-cut", "x")->Stream("test-key");
 		Check("a cut stream has no response", stream <> Nil & stream->GetResponse() = Nil);
 		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
@@ -1031,6 +1050,11 @@ class OpenAIFeaturesTest {
 		short := Completion->StreamWithTools("m-c-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		Check("a reply cut after its finish reason is no completion", short <> Nil & short->GetCompletion() = Nil & short->IsFailed());
 		Check("and the error says why", Has(EndPoint->GetLastError(), "ended before the response was complete: "));
+		EndPoint->SetLastError(Nil);
+		bad := Completion->StreamWithTools("m-c-bad", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("a chunk that is not JSON fails the chat stream", bad <> Nil & bad->GetCompletion() = Nil & bad->IsFailed());
+		Check("and the chat error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+
 		EndPoint->SetLastError(Nil);
 		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		Check("it opens", stream <> Nil);
