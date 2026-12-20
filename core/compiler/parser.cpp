@@ -11337,10 +11337,11 @@ namespace {
 
   // 'Dist->New(args)->Method(prob__trace, site[, value])', the way the expression parser builds a call chain
   MethodCall* MakeTraceCall(const std::wstring& file_name, const std::wstring& class_name, const std::wstring& dist, ExpressionList* args,
-                            const std::wstring& method, Expression* value, int site, int line, int pos, int end_line, int end_pos)
+                            const std::wstring& method, Expression* value, int site, int line, int pos, int dist_line, int dist_pos, int end_line, int end_pos)
   {
-    MethodCall* head = TreeFactory::Instance()->MakeMethodCall(file_name, line, pos, end_line, end_pos, NEW_INST_CALL, dist, args);
-    head->SetMidLinePosition(line, pos);
+    // the construction of the distribution is where its name is written, so that what an editor finds there is the distribution
+    MethodCall* head = TreeFactory::Instance()->MakeMethodCall(file_name, dist_line, dist_pos, end_line, end_pos, NEW_INST_CALL, dist, args);
+    head->SetMidLinePosition(dist_line, dist_pos);
 
     ExpressionList* trace_args = TreeFactory::Instance()->MakeExpressionList();
     trace_args->AddExpression(TreeFactory::Instance()->MakeVariable(file_name, line, pos, MODEL_TRACE));
@@ -11463,6 +11464,8 @@ PARSER_NO_INLINE Expression* Parser::ParseSample(int depth)
     ProcessError(L"Expected a distribution after 'sample', as in 'sample Bernoulli(0.5)'", TOKEN_SEMI_COLON);
     return nullptr;
   }
+  const int dist_line = GetLineNumber();
+  const int dist_pos = GetLinePosition();
   const std::wstring dist = ParseBundleName();
   if(!Match(TOKEN_OPEN_PAREN)) {
     ProcessError(L"Expected '(' after the distribution '" + dist + L"', as in 'sample " + dist + L"(...)'", TOKEN_OPEN_PAREN);
@@ -11471,7 +11474,7 @@ PARSER_NO_INLINE Expression* Parser::ParseSample(int depth)
 
   int end_pos = 0;
   ExpressionList* args = ParseCallArguments(end_pos, depth + 1, L"New");
-  MethodCall* drawn = MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Draw", nullptr, site, line, pos, GetLineNumber(), end_pos);
+  MethodCall* drawn = MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Draw", nullptr, site, line, pos, dist_line, dist_pos, GetLineNumber(), end_pos);
 
   // calls and a cast on the value drawn, as on any other call
   if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
@@ -11546,6 +11549,8 @@ PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
     return nullptr;
   }
   const int site = model_state->sites++;
+  const int dist_line = GetLineNumber();
+  const int dist_pos = GetLinePosition();
   const std::wstring dist = ParseBundleName();
   if(!Match(TOKEN_OPEN_PAREN)) {
     ProcessError(L"Expected '(' after the distribution '" + dist + L"', as in 'observe value ~ " + dist + L"(...)'", TOKEN_OPEN_PAREN);
@@ -11554,7 +11559,7 @@ PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
 
   int end_pos = 0;
   ExpressionList* args = ParseCallArguments(end_pos, depth + 1, L"New");
-  return MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Observe", value, site, line, pos, GetLineNumber(), end_pos);
+  return MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Observe", value, site, line, pos, dist_line, dist_pos, GetLineNumber(), end_pos);
 }
 
 /****************************
@@ -11873,6 +11878,8 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
     return nullptr;
   }
   body.text = scanner->GetSourceBefore(GetLineNumber(), GetLinePosition());
+  const int close_line = GetLineNumber();
+  const int close_pos = GetLinePosition();
   NextToken();
 
   if(!ok) {
@@ -11913,6 +11920,21 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   }
   if(!Match(TOKEN_END_OF_STREAM) && !diagnostics.HasErrors()) {
     ProcessError(L"The code written for the model '" + name + L"' has an extra " + scanner->DescribeToken(scanner->GetToken()));
+  }
+
+  // The generated text is one line, so the class and its Run function ended where it did: on the line of '~ Result',
+  // and a position inside the written body was in neither. They end where the user's model does. A function ends
+  // on the line after its closing brace, as one that was written does (see ParsedProgram::FindMethodOrClass).
+  if(klass) {
+    klass->SetEndLineNumber(close_line);
+    klass->SetEndLinePosition(close_pos);
+    const std::vector<Method*> methods = klass->GetMethods();
+    for(size_t i = 0; i < methods.size(); ++i) {
+      if(methods[i]->GetName() == name + L":Run") {
+        methods[i]->SetEndLineNumber(close_line + 1);
+        methods[i]->SetEndLinePosition(close_pos + 1);
+      }
+    }
   }
 
   return klass;

@@ -16,8 +16,30 @@ lex:add_rule('keyword', token(lexer.KEYWORD, word_match{
   'Parent', 'As', 'from', 'implements', 'interface', 'enum', 'alias', 'consts', 'bundle',
   'use', 'in', 'leaving', 'if', 'else', 'do', 'while', 'select', 'break', 'continue', 'other',
   'for', 'not', 'each', 'reverse', 'label', 'return', 'critical', 'New', 'and', 'or', 'xor',
-  'true', 'false', 'TypeOf', 'Try', 'Otherwise'--, 'Nil'
+  'true', 'false', 'TypeOf', 'Try', 'Otherwise', 'record', 'readonly'--, 'Nil'
 }))
+
+-- Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md). Each is a keyword only where a
+-- name cannot follow it, and an ordinary name elsewhere, so none of them is in the word list above: the rule looks
+-- ahead (the # predicate) at what must come next and consumes only the word. 'observe' is left out on purpose, because
+-- it is a keyword only at the start of a statement and this rule cannot see that; 'agent' settings (backend, budget,
+-- steps...) and the holes of a prompt string are left out for the same reason (they need to know the enclosing braces).
+local word = lexer.word
+local space, opt_space = lexer.space^1, lexer.space^0
+local function contextual(name, ahead)
+  return P(name) * -(lexer.alnum + '_') * #ahead
+end
+lex:add_rule('contextual', token(lexer.KEYWORD,
+  contextual('model', space * word * opt_space * S('(~{')) +  -- model Name(...) ~ Type {
+  contextual('agent', space * word * opt_space * S('({')) +   -- agent Name(...) {
+  contextual('sample', space * (word + '.')^1 * opt_space * '(') +
+  contextual('infer', space * (word + '.')^1 * opt_space * '(') +
+  contextual('using', space * (P('importance') + 'rejection' + 'enumerate') * opt_space * '(') +
+  contextual('prompt', opt_space * '"') +                      -- prompt "..."
+  contextual('json', opt_space * '{') +                        -- json{ ... } and class Name : json { }
+  contextual('is', space * (word + '.')^1 * space * word * opt_space * ')') +
+  contextual('match', space * (lexer.alpha + S('_@')))
+))
 
 -- Types.
 lex:add_rule('type', token(lexer.TYPE, word_match{

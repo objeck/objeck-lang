@@ -105,6 +105,7 @@
       </li>
       <li><a href="#opencv">Computer Vision (OpenCV)</a></li>
       <li><a href="#nlp">Natural Language Processing</a></li>
+      <li><a href="#prob">Probabilistic Programs</a></li>
       <li><a href="#hf">Hugging Face Models</a></li>
       <li><a href="#ref">Quick Reference</a></li>
      </ul>
@@ -788,6 +789,45 @@ session<span class="t-op">-&gt;</span>Close();
     <pre class="cmd">&gt; obc -src nlp.obs -lib gen_collect,nlp
 &gt; obr nlp</pre>
 
+    <!-- ═══════════════════════════════════════ Probabilistic ═══ -->
+    <h2 id="prob">Probabilistic Programs</h2>
+    <div class="lib-flag">gen_collect,ai</div>
+    <p>A <code>model</code> is a function that makes random choices and states what it saw. <code>infer</code> runs it many times and returns a <code>Posterior</code>, the distribution of what the model returned among the runs that agree with what was observed. <code>sample Dist(args)</code> draws a value, <code>observe holds;</code> keeps the runs where <code>holds</code> is true, and <code>observe value ~ Dist(args);</code> weighs a run by how likely the distribution makes <code>value</code>. <code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> are keywords only where the grammar expects them and remain ordinary names elsewhere.</p>
+
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-com"># the grass is wet: did it rain, or was it the sprinkler?</span>
+<span class="t-kw">model</span> <span class="t-cls">Rain</span>(p_rain : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  rain <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(p_rain);
+  chance <span class="t-op">:=</span> <span class="t-num">0.4</span>;
+  <span class="t-kw">if</span>(rain) {
+    chance <span class="t-op">:=</span> <span class="t-num">0.01</span>;
+  };
+  sprinkler <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(chance);
+  <span class="t-kw">observe</span> rain | sprinkler;
+  <span class="t-kw">return</span> rain;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    exact <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    <span class="t-str">"exact:   it rained with probability {$Pct(exact-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    sampled <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">importance</span>(<span class="t-num">20000</span>, <span class="t-num">7</span>);
+    <span class="t-str">"sampled: it rained with probability {$Pct(sampled-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-com"># a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere</span>
+  <span class="t-kw">function</span> : <span class="t-fn">Pct</span>(x : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">String</span> {
+    tenths <span class="t-op">:=</span> (x * <span class="t-num">1000.0</span> + <span class="t-num">0.5</span>)<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>);
+    <span class="t-kw">return</span> <span class="t-str">"{$(tenths / 10)}.{$(tenths % 10)}%"</span>;
+  }
+}
+</code></pre>
+    <pre class="cmd">&gt; obc -src model.obs -lib ai,gen_collect
+&gt; obr model</pre>
+    <p>The output is <code>exact:   it rained with probability 38.5%</code> and <code>sampled: it rained with probability 38.6%</code>. The method after <code>using</code> is <code>enumerate()</code> (exact, for discrete choices), <code>importance(runs, seed)</code> or <code>rejection(runs, seed)</code>; there is no default. The same model, run count and seed give the same posterior. Nine distributions are built in (<code>Bernoulli</code>, <code>Categorical</code>, <code>UniformInt</code>, <code>Binomial</code>, <code>Poisson</code>, <code>Uniform</code>, <code>Normal</code>, <code>Exponential</code>, <code>Beta</code>), and a class with <code>Draw</code> and <code>Observe</code> methods is one too. See <a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs</a> in the AI reference and <a href="doc_features.html#probabilistic-models">the language reference</a>.</p>
+
     <!-- ═══════════════════════════════════════ Hugging Face ═══ -->
     <h2 id="hf">Hugging Face Models</h2>
     <div class="lib-flag">cipher,gen_collect,json,net,ai_hub,models,opencv,onnx,nlp,nlp_onnx</div>
@@ -859,6 +899,7 @@ session<span class="t-op">-&gt;</span>Close();
       <tr><td>Local SLM</td><td><code>Phi3Session</code></td><td><code>onnx</code></td><td>None</td></tr>
       <tr><td>Computer vision</td><td><code>Image</code>, <code>VideoCapture</code></td><td><code>opencv</code></td><td>None</td></tr>
       <tr><td>Sentiment / TF-IDF</td><td><code>SentimentAnalyzer</code>, <code>TF_IDF</code></td><td><code>nlp</code></td><td>None</td></tr>
+      <tr><td>Probabilistic programs</td><td><code>model</code>, <code>infer</code>, <code>Posterior</code></td><td><code>ai,gen_collect</code></td><td>None</td></tr>
       <tr><td>Hugging Face models</td><td><code>HubClient</code>, <code>TextClassifier</code></td><td><code>ai_hub</code>, <code>nlp_onnx</code></td><td>Optional (<code>HF_TOKEN</code>)</td></tr>
      </tbody>
     </table>

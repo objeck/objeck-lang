@@ -476,6 +476,7 @@ def run_standalone_tests(bin_dir):
                            ("dap_drilldown_test.obs", "gen_collect"),
                            ("dap_databreak_test.obs", None),
                            ("dap_frame_eval_test.obs", None),
+                           ("dap_model_test.obs", "ai,gen_collect"),
                            ("debugger_thread_test.obs", None),
                            ("dap_setvar_test.obs", None),
                            # obd_teardown_test.py debugs the VM-side #681
@@ -494,7 +495,7 @@ def run_standalone_tests(bin_dir):
     for name in ("dap_print_test.py", "dap_stepin_test.py",
                  "dap_stepout_types_test.py", "dap_drilldown_test.py",
                  "dap_protocol_test.py", "dap_databreak_test.py",
-                 "dap_frame_eval_test.py", "dap_thread_test.py", "dap_setvar_test.py",
+                 "dap_frame_eval_test.py", "dap_model_test.py", "dap_thread_test.py", "dap_setvar_test.py",
                  "dap_robustness_test.py", "dap_pause_test.py",
                  "dap_breakpoint_keys_test.py", "dap_halt_running_test.py", "dap_stdin_test.py",
                  "dap_breakpoint_verify_test.py",

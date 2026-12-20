@@ -23,6 +23,8 @@
       <item>leaving</item>
       <item>critical</item>
       <item>spawn</item>
+      <item>record</item>
+      <item>readonly</item>
       <item>As</item>
       <item>TypeOf</item>
       <item>New</item>
@@ -94,6 +96,23 @@
     <contexts>
       <context name="normal" attribute="Normal Text" lineEndContext="#stay">
         <DetectSpaces />
+        <!-- Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md): each is a keyword only
+             where a name cannot follow it and an ordinary name elsewhere, so none of them is in a keyword list above.
+             Do not add 'model', 'agent', 'sample', 'observe', 'infer', 'prompt', 'json', 'match', 'is' or 'using' to a list. -->
+        <!-- 'model Name(...) ~ Type { ... }' and 'agent Name(...) { ... }': a word only at the start of a declaration -->
+        <RegExpr attribute="Keyword" context="#stay" String="model(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[(~{])" firstNonSpace="true" />
+        <RegExpr attribute="Keyword" context="AgentHead" String="agent(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])" firstNonSpace="true" />
+        <!-- 'x := sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)' -->
+        <RegExpr attribute="Keyword" context="#stay" String="sample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()" />
+        <RegExpr attribute="Keyword" context="#stay" String="observe(?=\s+(?:[A-Za-z_0-9&quot;'(!]|-(?!&gt;)))" firstNonSpace="true" />
+        <RegExpr attribute="Keyword" context="#stay" String="infer(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()" />
+        <RegExpr attribute="Keyword" context="UsingMethod" String="using(?=\s+(?:importance|rejection|enumerate)\s*\()" />
+        <!-- 'prompt "...{hole}..."': a word only directly before a string -->
+        <RegExpr attribute="Keyword" context="PromptStart" String="prompt(?=\s*&quot;)" />
+        <!-- 'json{ ... }' literals and 'class Name : json { }', 'if(value is Type name)', 'match subject { ... }' -->
+        <RegExpr attribute="Keyword" context="#stay" String="json(?=\s*\{)" />
+        <RegExpr attribute="Keyword" context="#stay" String="is(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\))" />
+        <RegExpr attribute="Keyword" context="#stay" String="match(?=\s+[A-Za-z_@])" />
         <keyword attribute="Keyword" context="#stay" String="keywords" />
         <keyword attribute="Control Flow" context="#stay" String="controlflow" />
         <keyword attribute="Predeclared Identifier" context="#stay" String="predeclared" />
@@ -101,13 +120,45 @@
         <DetectIdentifier />
         <DetectChar attribute="Symbol" context="#stay" char="{" beginRegion="Brace1" />
         <DetectChar attribute="Symbol" context="#stay" char="}" endRegion="Brace1"   />
-        <Detect2Chars attribute="Comment" context="Commentar 1" char="#" char1="#"   />
         <Detect2Chars attribute="Comment" context="Commentar 2" char="#" char1="~" beginRegion="Comment" />
+        <DetectChar attribute="Comment" context="Commentar 1" char="#" />
         <RegExpr context="Number" String="\.?[0-9]" lookAhead="true" />
         <AnyChar attribute="Symbol" context="#stay" String=":!%&amp;()+,-/.*&lt;=&gt;?[]|~^;"/>
         <DetectChar attribute="String" context="String" char="&quot;" />
         <DetectChar attribute="Char" context="Char" char="'" />
         <DetectChar attribute="String" context="Multiline String" char="`"/>
+      </context>
+
+      <!-- agent Name(...) { backend : ...; budget { steps : 8; } }: the setting names are words only inside the braces -->
+      <context attribute="Normal Text" lineEndContext="#stay" name="AgentHead">
+        <DetectChar attribute="Symbol" context="#pop!AgentBody" char="{" beginRegion="Brace1" />
+        <IncludeRules context="normal" />
+      </context>
+      <context attribute="Normal Text" lineEndContext="#stay" name="AgentBody">
+        <DetectChar attribute="Symbol" context="AgentBody" char="{" beginRegion="Brace1" />
+        <DetectChar attribute="Symbol" context="#pop" char="}" endRegion="Brace1" />
+        <RegExpr attribute="Keyword" context="#stay" String="(?:backend|instructions|tools|mcp|allow|deny|trace)(?=\s*:(?!=))" />
+        <RegExpr attribute="Keyword" context="#stay" String="budget(?=\s*\{)" />
+        <RegExpr attribute="Agent Limit" context="#stay" String="(?:steps|tokens|tool_calls|model_calls|wall_ms|model_call_ms|cost)(?=\s*:(?!=))" />
+        <IncludeRules context="normal" />
+      </context>
+
+      <context attribute="Normal Text" lineEndContext="#pop" name="UsingMethod" fallthroughContext="#pop">
+        <DetectSpaces />
+        <RegExpr attribute="Builtin Function" context="#pop" String="(?:importance|rejection|enumerate)(?=\s*\()" />
+      </context>
+
+      <!-- prompt "...": {name} and {name : Type} are holes, {{ and }} literal braces, {$expr} an interpolation -->
+      <context attribute="Normal Text" lineEndContext="#pop" name="PromptStart">
+        <DetectSpaces />
+        <DetectChar attribute="String" context="#pop!PromptString" char="&quot;" />
+      </context>
+      <context attribute="String" lineEndContext="#pop" name="PromptString">
+        <DetectChar attribute="String" context="#pop" char="&quot;" />
+        <IncludeRules context="FindEscape" />
+        <RegExpr attribute="String Char" context="#stay" String="\{\{|\}\}" />
+        <RegExpr attribute="Prompt Hole" context="#stay" String="\{\$[^}&quot;]*\}" />
+        <RegExpr attribute="Prompt Hole" context="#stay" String="\{\s*@?[A-Za-z_][A-Za-z0-9_]*\s*(?::\s*(?:String|Int|Float|Bool|Char|Byte)\s*)?\}" />
       </context>
 
       <context attribute="Comment" lineEndContext="#pop" name="Commentar 1">
@@ -190,11 +241,13 @@
       <itemData name="Char"         defStyleNum="dsChar"     spellChecking="false"/>
       <itemData name="Symbol"       defStyleNum="dsOperator" spellChecking="false"/>
       <itemData name="Error"        defStyleNum="dsError"    spellChecking="false"/>
+      <itemData name="Prompt Hole"  defStyleNum="dsVariable" spellChecking="false"/>
+      <itemData name="Agent Limit"  defStyleNum="dsVariable" spellChecking="false"/>
     </itemDatas>
     </highlighting>
   <general>
     <comments>
-      <comment name="singleLine" start="##" position="afterwhitespace" />
+      <comment name="singleLine" start="#" position="afterwhitespace" />
       <comment name="multiLine" start="#~" end="~#" region="Comment"/>
     </comments>
     <keywords casesensitive="1" additionalDeliminator="'&quot;" />

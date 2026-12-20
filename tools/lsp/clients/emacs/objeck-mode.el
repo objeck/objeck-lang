@@ -26,6 +26,52 @@
 (setenv "OBJECK_LIB_PATH" "<objeck_server_path>/lib")
 (setenv "OBJECK_STDIO" "binary")
 
+;; Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md): 'model', 'agent',
+;; 'sample', 'observe', 'infer', 'prompt' and 'json' are keywords only where a name cannot follow them, and
+;; are plain names elsewhere, so none of them is in a word list here.  Emacs regexps have no lookahead, so
+;; each rule matches the context too and colours only the word (the numbered groups).
+(defun objeck--in-agent-p (pos)
+  "Non-nil when POS is inside the braces of an agent declaration (`agent Name(...) {')."
+  (save-excursion
+    (let ((open (nth 1 (syntax-ppss pos)))
+          (found nil))
+      (while (and open (not found))
+        (goto-char open)
+        (if (and (eq (char-after) ?{)
+                 (save-excursion
+                   (beginning-of-line)
+                   (looking-at "[ \t]*agent[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*[({]")))
+            (setq found t)
+          (setq open (nth 1 (syntax-ppss open)))))
+      found)))
+
+(defun objeck--agent-matcher (regexp)
+  "Return a font-lock matcher for REGEXP that accepts only matches inside an agent's braces."
+  (lambda (limit)
+    (let (found)
+      (while (and (not found) (re-search-forward regexp limit t))
+        (when (objeck--in-agent-p (match-beginning 1))
+          (setq found t)))
+      found)))
+
+(defun objeck--prompt-hole-matcher (limit)
+  "Font-lock matcher for a `{name}' or `{name : Type}' hole inside a `prompt \"...\"' string."
+  (let (found)
+    (while (and (not found)
+                (re-search-forward
+                 "{[ \t]*@?[A-Za-z_][A-Za-z0-9_]*[ \t]*\\(?::[ \t]*\\(?:String\\|Int\\|Float\\|Bool\\|Char\\|Byte\\)[ \t]*\\)?}"
+                 limit t))
+      (let ((state (syntax-ppss (match-beginning 0))))
+        (when (and (nth 3 state)
+                   (not (eq (char-before (match-beginning 0)) ?{))
+                   (not (eq (char-after (match-end 0)) ?}))
+                   (save-excursion
+                     (goto-char (nth 8 state))
+                     (and (eq (char-after) ?\")
+                          (looking-back "\\<prompt[ \t]*" (line-beginning-position)))))
+          (setq found t))))
+    found))
+
 ;; Syntax highlighting
 (defvar objeck-mode-font-lock-keywords
   (let ((keywords '("use" "leaving" "if" "else" "do" "while" "select" "break"
@@ -41,8 +87,26 @@
         (modifiers '("public" "private" "static" "native"))
         (operators '("As" "TypeOf" "and" "or" "xor" "not"))
         (declarations '("class" "method" "function" "interface" "enum"
-                        "alias" "consts" "bundle")))
+                        "alias" "consts" "bundle" "record" "readonly")))
     `(
+      ;; contextual words, coloured only where they are words (see `objeck--in-agent-p')
+      ("\\<class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*\\(json\\)\\>" (1 font-lock-keyword-face))
+      ("^[ \t]*\\(model\\)[ \t]+\\([A-Za-z_][A-Za-z0-9_]*\\)[ \t]*[(~{]"
+       (1 font-lock-keyword-face) (2 font-lock-type-face))
+      ("\\<\\(sample\\)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(" (1 font-lock-keyword-face))
+      ("\\(?:^\\|[;{}]\\)[ \t]*\\(observe\\)[ \t]+\\(?:[A-Za-z_0-9\"'(!]\\|-[^>]\\)" (1 font-lock-keyword-face))
+      ("\\<\\(infer\\)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(" (1 font-lock-keyword-face))
+      ("\\<\\(using\\)[ \t]+\\(importance\\|rejection\\|enumerate\\)[ \t]*("
+       (1 font-lock-keyword-face) (2 font-lock-builtin-face))
+      ("\\<\\(prompt\\)[ \t]*\"" (1 font-lock-keyword-face))
+      (objeck--prompt-hole-matcher (0 font-lock-variable-name-face t))
+      ("^[ \t]*\\(agent\\)[ \t]+\\([A-Za-z_][A-Za-z0-9_]*\\)[ \t]*[({]"
+       (1 font-lock-keyword-face) (2 font-lock-type-face))
+      (,(objeck--agent-matcher "\\<\\(backend\\|instructions\\|tools\\|mcp\\|allow\\|deny\\|trace\\)[ \t]*:\\(?:[^=]\\|$\\)")
+       (1 font-lock-keyword-face))
+      (,(objeck--agent-matcher "\\<\\(budget\\)[ \t]*{") (1 font-lock-keyword-face))
+      (,(objeck--agent-matcher "\\<\\(steps\\|tokens\\|tool_calls\\|model_calls\\|wall_ms\\|model_call_ms\\|cost\\)[ \t]*:\\(?:[^=]\\|$\\)")
+       (1 font-lock-variable-name-face))
       ;; declarations
       (,(concat "\\<\\(" (regexp-opt declarations) "\\)\\>") . font-lock-keyword-face)
       ;; keywords

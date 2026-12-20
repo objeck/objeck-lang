@@ -12,6 +12,7 @@ with `obr --jit=off t.obe`.
 ## Table of Contents
 - [Object-Oriented Programming](#oop)
 - [Functional Programming](#functional)
+- [Probabilistic Models](#models)
 - [Integer Arithmetic](#integers)
 - [Strings & Formatting](#strings)
 - [Platform Support](#platform)
@@ -19,6 +20,7 @@ with `obr --jit=off t.obe`.
 ---
 
 <a name="oop"></a>
+
 ## Object-Oriented Programming
 
 ### Inheritance
@@ -826,6 +828,7 @@ bytes->Size()->PrintLine();
 ---
 
 <a name="functional"></a>
+
 ## Functional Programming
 
 ### Closures and Lambda Expressions
@@ -1033,7 +1036,51 @@ at once.
 
 ---
 
+<a name="models"></a>
+
+## Probabilistic Models
+
+`model`, `sample`, `observe` and `infer` write a program that makes random choices, states what it saw, and asks what the choices were likely to have been. A `model` is a function that returns `Bool`, `Int`, `Float` or `String`; `infer Name(args) using method(settings)` runs it many times and returns a `Posterior`.
+
+```ruby
+use System.AI;
+
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);        # a random choice
+  chance := 0.4;
+  if(rain) {
+    chance := 0.01;
+  };
+  sprinkler := sample Bernoulli(chance);
+  observe rain | sprinkler;                # keep the runs where the grass is wet
+  return rain;
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    posterior := infer Rain(0.2) using enumerate();
+    posterior->Probability(true)->PrintLine();
+  }
+}
+```
+
+```
+$ obc -src rain.obs -lib ai,gen_collect
+$ obr rain.obe
+0.384615
+```
+
+- `sample Dist(args)` draws a value; `observe holds;` keeps the runs where `holds` is true; `observe value ~ Dist(args);` weighs a run by how likely `Dist` makes `value`.
+- The method is `enumerate()` (exact, discrete choices), `importance(runs, seed)` or `rejection(runs, seed)`. There is no default. The same model, count and seed give the same posterior; every platform draws the same random stream, and the last digits can differ between platforms.
+- `model`, `sample`, `observe` and `infer` are contextual: they remain ordinary names, and `sample` and `observe` are keywords only inside a model's body.
+- A model becomes a class, so an error in its text is reported at the line and column where it was written, and a program that uses none of this compiles to the same `.obe` as before.
+
+The distributions, the `Posterior` calls, the compile errors and the library underneath are in [Probabilistic programs](AI.md#probabilistic-programs-systemai); the design is [PROBABILISTIC_SYNTAX.md](design/PROBABILISTIC_SYNTAX.md); the runnable example is `programs/deploy/probabilistic_53.obs`. Tests: `prob_model_syntax_test`, `prob_model_bundle_test`, `prob_errors_test` and the `bad_model_*` tests.
+
+---
+
 <a name="reserved"></a>
+
 ## Reserved Words
 
 These 40 words cannot be used as identifiers:
@@ -1070,6 +1117,7 @@ the next line starts the next statement.
 ---
 
 <a name="integers"></a>
+
 ## Integer Arithmetic
 
 - **Width:** `Int` is 64-bit two's-complement; `Byte` and `Char` widen to `Int`.
@@ -1152,6 +1200,7 @@ Before v2026.11.4 a `while` or `for` condition made the change inside the loop b
 ---
 
 <a name="strings"></a>
+
 ## Strings & Formatting
 
 ### Interpolation
@@ -1248,6 +1297,7 @@ buffer->ToString()->PrintLine();           # count=7
 ---
 
 <a name="platform"></a>
+
 ## Platform Support
 
 ### Unicode

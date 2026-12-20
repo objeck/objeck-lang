@@ -103,7 +103,7 @@ Hello, Ada</pre>
       <li><h3>Declare tools</h3><p>A doc comment with <code>@tool</code>, <code>@resource</code> or <code>@prompt</code>. The schema comes from the types.</p></li>
       <li><h3>Serve over MCP</h3><p><code>obr --mcp prog.obe</code>. No server code, stdio or HTTP.</p></li>
       <li><h3>Typed MCP clients</h3><p>One method per tool. A changed server fails the build.</p></li>
-      <li><h3>Agents with limits</h3><p>Budgets, cancel, approval from effect hints, a trace. <code>AgentScope</code> bounds a whole block.</p></li>
+      <li><h3>Agents with limits</h3><p>Budgets, cancel, approval from effect hints, a trace. <code>AgentScope</code> bounds a whole block, and a tape records a run and replays it with no model.</p></li>
       <li><h3>Local models</h3><p>Ollama with no key, or Claude, OpenAI and Gemini. Same code.</p></li>
       <li><h3>Built to run them</h3><p>Collector-cooperative inference, actors with supervision, telemetry.</p></li>
      </ul>
@@ -118,7 +118,7 @@ Hello, Ada</pre>
       <li><h3>Compiled to native code by a JIT</h3><p>Hot methods on AMD64 and ARM64. Call: 26.5 &rarr; 5.5 ns.</p></li>
       <li><h3>SQL in the language</h3><p>Typed in-memory tables, joins, indexes.</p></li>
       <li><h3>Network built in</h3><p>HTTP/1.1, HTTP/2, HTTP/3, WebSocket, TLS, server.</p></li>
-      <li><h3>ML and AI</h3><p>Trees, SVMs, ONNX, OpenCV, LLM clients, RAG.</p></li>
+      <li><h3>ML and AI</h3><p>Trees, SVMs, ONNX, OpenCV, LLM clients, RAG, <code>model</code> and <code>infer</code> for probabilistic programs.</p></li>
       <li><h3>Generational GC</h3><p>Nursery, write barrier, parallel marking.</p></li>
       <li><h3>Tooling</h3><p>Language server, debugger, REPL, browser playground.</p></li>
      </ul>

@@ -39,7 +39,7 @@ syn match objeckControl "\<match\>\ze\s\+[A-Za-z_@]"
 " Declaration keywords
 syn keyword objeckDecl class interface enum consts bundle alias
 syn keyword objeckDecl method function native virtual static
-syn keyword objeckDecl public private
+syn keyword objeckDecl public private record readonly
 
 " Type keywords
 syn keyword objeckType Nil Int IntRef Float FloatRef Char CharRef
@@ -67,6 +67,36 @@ syn match objeckOperator '??'
 syn match objeckOperator '->'
 syn keyword objeckOperator and or not xor
 
+" Contextual words. Each is a keyword only where a name cannot follow it, so a variable, a
+" parameter or a method with the same name keeps its colour (docs/design/AGENT_SYNTAX.md,
+" docs/design/PROBABILISTIC_SYNTAX.md). Add none of them to a plain keyword list above.
+" 'class Name : json { }': the class modifier
+syn match objeckDecl /\%(\<class\s\+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\)\@<=json\>/
+" 'model Name(...) ~ Type { ... }': a word only at the start of a declaration
+syn match objeckDecl /^\s*\zsmodel\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*[(~{]/
+" 'sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)'
+syn match objeckControl /\<sample\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
+syn match objeckControl /\%(^\s*\|[;{}]\s*\)\@<=observe\>\%(\s*\%(:=\|->\)\)\@!\ze\s\+[A-Za-z_0-9"'(!-]/
+syn match objeckControl /\<infer\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
+syn match objeckControl /\<using\>\ze\s\+\%(importance\|rejection\|enumerate\)\s*(/
+syn match objeckInferMethod /\%(\<using\s\+\)\@<=\%(importance\|rejection\|enumerate\)\ze\s*(/
+" 'prompt "...{hole}..."': a word only before a string; {name} and {name : Type} are holes,
+" {{ and }} literal braces, {$expr} an interpolation
+syn match objeckControl /\<prompt\>\ze\s*"/
+syn region objeckPrompt start=/\%(\<prompt\s*\)\@<="/ skip=/\\./ end=/"/ contains=objeckPromptBrace,objeckPromptHole,objeckPromptInterp
+syn match objeckPromptBrace /{{\|}}/ contained
+syn match objeckPromptHole /{\s*@\=[A-Za-z_][A-Za-z0-9_]*\s*\%(:\s*\%(String\|Int\|Float\|Bool\|Char\|Byte\)\s*\)\=}/ contained
+syn match objeckPromptInterp /{\$[^}"]*}/ contained
+" 'agent Name(...) { backend : ...; budget { steps : 8; } }': a word only at the start of a declaration;
+" the setting names are words only inside its braces
+syn match objeckDecl /^\s*\zsagent\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*[({]/ nextgroup=objeckAgentName skipwhite
+syn match objeckAgentName /[A-Za-z_][A-Za-z0-9_]*/ contained nextgroup=objeckAgentHead,objeckAgentBody skipwhite skipempty
+syn region objeckAgentHead start=/(/ end=/)/ contained contains=ALLBUT,objeckAgentName,objeckAgentBody,objeckAgentSetting,objeckAgentLimit,objeckPromptBrace,objeckPromptHole,objeckPromptInterp nextgroup=objeckAgentBody skipwhite skipempty
+syn region objeckAgentBody start=/{/ end=/}/ contained contains=ALLBUT,objeckAgentName,objeckAgentHead,objeckPromptBrace,objeckPromptHole,objeckPromptInterp
+syn match objeckAgentSetting /\<\%(backend\|instructions\|tools\|mcp\|allow\|deny\|trace\)\>\ze\s*:=\@!/ contained
+syn match objeckAgentSetting /\<budget\>\ze\s*{/ contained
+syn match objeckAgentLimit /\<\%(steps\|tokens\|tool_calls\|model_calls\|wall_ms\|model_call_ms\|cost\)\>\ze\s*:=\@!/ contained
+
 " Highlight links
 hi def link objeckLineComment Comment
 hi def link objeckBlockComment Comment
@@ -80,5 +110,14 @@ hi def link objeckType Type
 hi def link objeckKeyword Keyword
 hi def link objeckConstant Constant
 hi def link objeckOperator Operator
+
+hi def link objeckInferMethod Function
+hi def link objeckPrompt String
+hi def link objeckPromptBrace SpecialChar
+hi def link objeckPromptHole Special
+hi def link objeckPromptInterp Special
+hi def link objeckAgentName Type
+hi def link objeckAgentSetting Keyword
+hi def link objeckAgentLimit Identifier
 
 let b:current_syntax = "objeck"

@@ -20,6 +20,7 @@
 		<PROPERTY NAME="electricKeys" VALUE=":" />
 	</PROPS>
 	<RULES IGNORE_CASE="FALSE"
+		NO_WORD_SEP="_"
 		HIGHLIGHT_DIGITS="TRUE"
 		DIGIT_RE="(0x[\p{XDigit}]+[lL]?|[\p{Digit}]+(e[\p{Digit}]*)?[lLdDfF]?)">
 
@@ -29,6 +30,27 @@
 		</SPAN>
 
 		<EOL_SPAN TYPE="COMMENT2">#</EOL_SPAN>
+
+		<!-- Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md): each is a keyword only where a
+		     name cannot follow it, and an ordinary name elsewhere, so none of them is in KEYWORDS below. The lookahead keeps the
+		     rest of the line out of the match, so only the word is coloured. -->
+		<!-- 'model Name(...) ~ Type { ... }' and 'agent Name(...) { ... }': at the start of a declaration -->
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="m" AT_WHITESPACE_END="TRUE">model(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[(~{])</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="a" AT_WHITESPACE_END="TRUE">agent(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])</SEQ_REGEXP>
+		<!-- 'x := sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)' -->
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="s" AT_WORD_START="TRUE">sample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="o" AT_WHITESPACE_END="TRUE">observe(?=\s+(?:[A-Za-z_0-9"'(!]|-(?!&gt;)))</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="i" AT_WORD_START="TRUE">infer(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="u" AT_WORD_START="TRUE">using(?=\s+(?:importance|rejection|enumerate)\s*\()</SEQ_REGEXP>
+		<!-- 'json{ ... }' and 'class Name : json { }', 'if(value is Type name)', 'match subject { ... }' -->
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="j" AT_WORD_START="TRUE">json(?=\s*\{)</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="i" AT_WORD_START="TRUE">is(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\))</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="m" AT_WORD_START="TRUE">match(?=\s+[A-Za-z_@])</SEQ_REGEXP>
+		<!-- 'prompt "...{hole}..."': a word only directly before a string; the holes are coloured by the PROMPT rules below -->
+		<SPAN_REGEXP HASH_CHAR="p" AT_WORD_START="TRUE" TYPE="LITERAL1" MATCH_TYPE="KEYWORD1" DELEGATE="PROMPT" ESCAPE="\" NO_LINE_BREAK="FALSE">
+			<BEGIN>prompt\s*"</BEGIN>
+			<END>"</END>
+		</SPAN_REGEXP>
 
 		<SPAN TYPE="LITERAL1" ESCAPE="\" NO_LINE_BREAK="FALSE">
 			<BEGIN>"</BEGIN>
@@ -90,6 +112,8 @@
 			<KEYWORD1>label</KEYWORD1>
 			<KEYWORD1>return</KEYWORD1>
 			<KEYWORD1>critical</KEYWORD1>
+			<KEYWORD1>record</KEYWORD1>
+			<KEYWORD1>readonly</KEYWORD1>
 			<KEYWORD1>spawn</KEYWORD1>
 			<KEYWORD1>New</KEYWORD1>
 			<KEYWORD1>Parent</KEYWORD1>
@@ -142,6 +166,14 @@
 			<LITERAL2>false</LITERAL2>
 			<!--<LITERAL2>Nil</LITERAL2>-->
 		</KEYWORDS>
+	</RULES>
+
+	<!-- the inside of a prompt string: {name} and {name : Type} are holes, {{ and }} literal braces, {$expr} an interpolation -->
+	<RULES SET="PROMPT" DEFAULT="LITERAL1" ESCAPE="\" NO_WORD_SEP="_">
+		<SEQ TYPE="LITERAL3">{{</SEQ>
+		<SEQ TYPE="LITERAL3">}}</SEQ>
+		<SEQ_REGEXP TYPE="LITERAL2" HASH_CHAR="{">\{\$[^}"]*\}</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="LITERAL2" HASH_CHAR="{">\{\s*@?[A-Za-z_][A-Za-z0-9_]*\s*(?::\s*(?:String|Int|Float|Bool|Char|Byte)\s*)?\}</SEQ_REGEXP>
 	</RULES>
 
 </MODE>

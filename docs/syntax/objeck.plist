@@ -12,6 +12,8 @@
 	<array>
 		<string>critical</string>
 		<string>spawn</string>
+		<string>record</string>
+		<string>readonly</string>
 		<string>use</string>
 		<string>leaving</string>
 		<string>and</string>

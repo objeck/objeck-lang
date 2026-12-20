@@ -45,7 +45,7 @@
   </header>
   <main id="main" tabindex="-1">
    <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li><a href="docs.html">Docs</a></li><li><a href="docs.html#language-and-libraries">Language and libraries</a></li><li aria-current="page">Objeck Language Features</li></ol></nav>
-  <div class="layout has-side">
+  <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
     <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_assessment.html">Architecture assessment, November 2026</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
@@ -575,8 +575,8 @@ bytes <span class="t-op">:=</span> serializer<span class="t-op">-&gt;</span>Seri
 bytes<span class="t-op">-&gt;</span>Size()<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
     <hr class="section-end">
-    <div class="raw"><a name="functional"></a>
-    ## Functional Programming</div>
+    <div class="raw"><a name="functional"></a></div>
+    <h2 id="functional-programming">Functional Programming</h2>
     <h3 id="closures-and-lambda-expressions">Closures and Lambda Expressions</h3>
     <p>A lambda is written one of two ways, and which you need depends on whether it takes parameters.</p>
     <p><strong>No parameters — the shorthand <code>\() =&gt; body</code>.</strong> When the surrounding context expects a <code>FuncRef&lt;R&gt;</code> — an assignment target, a <code>return</code>, a method argument, or a collection element — the return type is inferred and the lambda <strong>auto-wraps</strong> into a <code>FuncRef&lt;R&gt;</code> (no explicit <code>FuncRef-&gt;New(...)&lt;R&gt;</code> or <code>~ R :</code> annotation). Call a <code>FuncRef</code> <strong>directly</strong> with <code>v()</code> — no <code>-&gt;Get()</code>/<code>-&gt;Call()</code> step — and chain on the result (<code>v()-&gt;Get()</code>).</p>
@@ -679,8 +679,42 @@ next : <span class="t-type">FuncRef</span>&lt;<span class="t-type">IntRef</span>
     <p>Each call to <code>Compose</code> produces an independent function, so several may be live at once.</p>
     <div class="note"><strong>Do not route the captures through static fields.</strong> It is the obvious way to write this without a lambda, because a plain function reference has nowhere to put <code>f</code> and <code>g</code> — and it is wrong:  ``<code>ruby @f : static : (Int) ~ Int; @g : static : (Int) ~ Int;  function : native : BadCompose(x : Int) ~ Int { return @f(@g(x)); }  function : BadComposer(f : (Int) ~ Int, g : (Int) ~ Int) ~ (Int) ~ Int { @f := f;  @g := g; return BadCompose(Int) ~ Int; } </code>`<code>  Every result refers to the same </code>BadCompose`, which reads whichever pair was stored last. Build two and the first silently changes meaning — no error, no warning, just a wrong number. Use the lambda above.</div>
     <hr class="section-end">
-    <div class="raw"><a name="reserved"></a>
-    ## Reserved Words</div>
+    <div class="raw"><a name="models"></a></div>
+    <h2 id="probabilistic-models">Probabilistic Models</h2>
+    <p><code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> write a program that makes random choices, states what it saw, and asks what the choices were likely to have been. A <code>model</code> is a function that returns <code>Bool</code>, <code>Int</code>, <code>Float</code> or <code>String</code>; <code>infer Name(args) using method(settings)</code> runs it many times and returns a <code>Posterior</code>.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-kw">model</span> <span class="t-cls">Rain</span>(p_rain : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  rain <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(p_rain);        <span class="t-com"># a random choice</span>
+  chance <span class="t-op">:=</span> <span class="t-num">0.4</span>;
+  <span class="t-kw">if</span>(rain) {
+    chance <span class="t-op">:=</span> <span class="t-num">0.01</span>;
+  };
+  sprinkler <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(chance);
+  <span class="t-kw">observe</span> rain | sprinkler;                <span class="t-com"># keep the runs where the grass is wet</span>
+  <span class="t-kw">return</span> rain;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    posterior <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    posterior<span class="t-op">-&gt;</span>Probability(<span class="t-const">true</span>)<span class="t-op">-&gt;</span>PrintLine();
+  }
+}
+</code></pre>
+<pre class="plain">$ obc -src rain.obs -lib ai,gen_collect
+$ obr rain.obe
+0.384615</pre>
+    <ul>
+     <li><code>sample Dist(args)</code> draws a value; <code>observe holds;</code> keeps the runs where <code>holds</code> is true; <code>observe value ~ Dist(args);</code> weighs a run by how likely <code>Dist</code> makes <code>value</code>.</li>
+     <li>The method is <code>enumerate()</code> (exact, discrete choices), <code>importance(runs, seed)</code> or <code>rejection(runs, seed)</code>. There is no default. The same model, count and seed give the same posterior; every platform draws the same random stream, and the last digits can differ between platforms.</li>
+     <li><code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> are contextual: they remain ordinary names, and <code>sample</code> and <code>observe</code> are keywords only inside a model's body.</li>
+     <li>A model becomes a class, so an error in its text is reported at the line and column where it was written, and a program that uses none of this compiles to the same <code>.obe</code> as before.</li>
+    </ul>
+    <p>The distributions, the <code>Posterior</code> calls, the compile errors and the library underneath are in <a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs</a>; the design is <a href="https://github.com/objeck/objeck-lang/blob/master/docs/design/PROBABILISTIC_SYNTAX.md" target="_blank" rel="noopener">PROBABILISTIC_SYNTAX.md</a>; the runnable example is <code>programs/deploy/probabilistic_53.obs</code>. Tests: <code>prob_model_syntax_test</code>, <code>prob_model_bundle_test</code>, <code>prob_errors_test</code> and the <code>bad_model_*</code> tests.</p>
+    <hr class="section-end">
+    <div class="raw"><a name="reserved"></a></div>
+    <h2 id="reserved-words">Reserved Words</h2>
     <p>These 40 words cannot be used as identifiers:</p>
 <pre class="plain">alias      and        break      bundle     class      consts     continue
 critical   do         each       else       enum       false      for
@@ -702,8 +736,8 @@ true       use        virtual    while      xor</pre>
     </table>
     <p><code>self</code>, <code>parent</code> and <code>value</code> are <strong>not</strong> reserved as identifiers. The capitalized <code>Byte</code>, <code>Int</code>, <code>Float</code>, <code>Char</code>, <code>Bool</code>, <code>Nil</code>, <code>New</code>, <code>Parent</code>, <code>As</code> and <code>TypeOf</code> are keywords of the scanner too (<code>ident_map</code> in <code>scanner.cpp</code>), so they cannot name a variable either. <code>ref</code>, <code>try</code>, <code>on</code>, <code>finally</code>, <code>out</code>, <code>is</code>, <code>json</code>, <code>match</code>, <code>spawn</code>, <code>assert</code>, <code>using</code>, <code>prompt</code>, <code>agent</code>, <code>model</code>, <code>infer</code>, <code>sample</code>, <code>observe</code>, <code>get</code> and <code>set</code> are <strong>contextual</strong>: a keyword only where the grammar expects it, so they remain usable as names. <code>model</code> starts a declaration, <code>infer</code> is followed by a model's name, and <code>sample</code> and <code>observe</code> are keywords only inside the body of a <code>model</code> (see <a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs</a>). <code>prompt</code> is the keyword only directly before a string literal that opens on the same line: a <code>prompt</code> that ends a line is a variable, and a string on the next line starts the next statement.</p>
     <hr class="section-end">
-    <div class="raw"><a name="integers"></a>
-    ## Integer Arithmetic</div>
+    <div class="raw"><a name="integers"></a></div>
+    <h2 id="integer-arithmetic">Integer Arithmetic</h2>
     <ul>
      <li><strong>Width:</strong> <code>Int</code> is 64-bit two's-complement; <code>Byte</code> and <code>Char</code> widen to <code>Int</code>.</li>
      <li><strong>Overflow:</strong> <code>+ - *</code> wrap and never trap.</li>
@@ -776,8 +810,8 @@ j<span class="t-op">-&gt;</span>PrintLine();                <span class="t-com">
 </code></pre>
     <p>Before v2026.11.4 a <code>while</code> or <code>for</code> condition made the change inside the loop body, after its first statement: that statement read the old value, the failing test changed nothing (<code>i</code> ended at 0 above), and a skipped operand changed it anyway. A loop written to that rule needs its body or the test after the loop adjusted.</p>
     <hr class="section-end">
-    <div class="raw"><a name="strings"></a>
-    ## Strings & Formatting</div>
+    <div class="raw"><a name="strings"></a></div>
+    <h2 id="strings--formatting">Strings &amp; Formatting</h2>
     <h3 id="interpolation">Interpolation</h3>
     <p>Embed a value in a string literal with <code>{$...}</code>. The braces may hold any expression — a bare variable, a field, an arithmetic / comparison / logical expression, an array access, or a method call:</p>
 <pre class="line-numbers"><code class="language-objeck">name <span class="t-op">:=</span> <span class="t-str">"World"</span>;
@@ -842,8 +876,8 @@ buffer<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>Pr
 <span class="t-str">"42"</span><span class="t-op">-&gt;</span>PadTo(<span class="t-num">5</span>, <span class="t-str">'0'</span>, <span class="t-const">true</span>)<span class="t-op">-&gt;</span>PrintLine();     <span class="t-com"># 00042</span>
 </code></pre>
     <hr class="section-end">
-    <div class="raw"><a name="platform"></a>
-    ## Platform Support</div>
+    <div class="raw"><a name="platform"></a></div>
+    <h2 id="platform-support">Platform Support</h2>
     <h3 id="unicode">Unicode</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-str">"Καλημέρα κόσμε"</span><span class="t-op">-&gt;</span>PrintLine();
 <span class="t-str">"こんにちは 世界"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -1014,6 +1048,10 @@ yesterday<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span
     </ul>
 <!-- content:end -->
    </div>
+   <nav class="toc" aria-label="On this page">
+    <p class="nav-title">On this page</p>
+    <ul><li><a href="#object-oriented-programming">Object-Oriented Programming</a></li><li><a href="#functional-programming">Functional Programming</a></li><li><a href="#probabilistic-models">Probabilistic Models</a></li><li><a href="#reserved-words">Reserved Words</a></li><li><a href="#integer-arithmetic">Integer Arithmetic</a></li><li><a href="#strings--formatting">Strings &amp; Formatting</a></li><li><a href="#platform-support">Platform Support</a></li><li><a href="#more-information">More Information</a></li></ul>
+   </nav>
   </div>
   </main>
   <footer class="site-footer">

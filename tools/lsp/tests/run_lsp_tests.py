@@ -3498,6 +3498,188 @@ def check_hardening(obr, server_obe, apis_json, bin_dir):
     check_tcp_limits(obr, server_obe, apis_json, bin_dir)
 
 
+PROB_DIR = os.path.join(TESTS_DIR, "ws_prob")
+
+
+def check_probabilistic(obr, server_obe, apis_json, bin_dir):
+    """The probabilistic syntax: model, sample, observe and infer (2026.12.1).
+
+    The parser writes a model out as a class, and reads its body in place from the user's lines.
+    The analyzer sees that class, so what it reports has to be brought back to the file: a model's
+    lines are inside its function, a name the compiler writes is not offered, and nothing is
+    reported at a column past the end of its line (the generated code is one line long).
+    """
+    probe = os.path.join(PROB_DIR, "model_probe.obs")
+    with open(probe, encoding="utf-8") as fh:
+        text = fh.read()
+    uri = path_to_uri(probe)
+    lines = text.split("\n")
+    ws_uri = path_to_uri(PROB_DIR)
+
+    def slice_of(rng):
+        line = lines[rng["start"]["line"]] if rng["start"]["line"] < len(lines) else ""
+        return line[rng["start"]["character"]:rng["end"]["character"]]
+
+    def on_text(rng, word=None):
+        """The range lies inside its line, and (given a word) holds that word."""
+        if rng["start"]["line"] != rng["end"]["line"] or rng["start"]["line"] >= len(lines):
+            return False
+        line = lines[rng["start"]["line"]]
+        if rng["end"]["character"] > len(line):
+            return False
+        return word is None or slice_of(rng) == word
+
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        init = c.request("initialize", {
+            "processId": os.getpid(), "rootUri": ws_uri,
+            "capabilities": {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}},
+            "workspaceFolders": [{"uri": ws_uri, "name": "ws_prob"}],
+        }, timeout=90)
+        caps = (result_of(init) or {}).get("capabilities") or {}
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+        diags = c.diagnostics_for(uri, timeout=90)
+        log_result("a program with models and infer has no diagnostics", diags == [],
+                   f"{[d.get('message') for d in diags or []]}")
+
+        def at(needle, occurrence=1, offset=0):
+            return position_in(text, uri, needle, occurrence, offset)
+
+        # the outline: each model is a class that holds the lines of its body
+        symbols = result_of(c.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})) or []
+        by_name = {sym.get("name"): sym for sym in symbols}
+        log_result("documentSymbol lists each model beside the class",
+                   {"Rain", "Reading", "ModelProbe"} <= set(by_name), f"got {sorted(by_name)}")
+        for name, last in (("Rain", "\treturn rain;"), ("Reading", "\treturn level;")):
+            sym = by_name.get(name) or {}
+            close_line = find_pos(text, last)[0] + 1
+            sel = sym.get("selectionRange") or {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+            log_result(f"the symbol of model {name} ends on its closing brace",
+                       (sym.get("range") or {}).get("end", {}).get("line") == close_line
+                       and lines[close_line].rstrip("\r") == "}", f"got {sym.get('range')}")
+            log_result(f"and selects the name of model {name}", slice_of(sel) == name, f"got {slice_of(sel)!r}")
+            log_result(f"and holds no Run or Model function the compiler wrote",
+                       not (sym.get("children") or []), f"got {[ch.get('name') for ch in sym.get('children') or []]}")
+
+        # hover and references inside a body find what the user wrote
+        hover = result_of(c.request("textDocument/hover", at("Bernoulli(p_rain", 1, 10))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on a parameter inside a model body answers its type",
+                   "Float" in value and "ProbTrace" not in value, f"got {value[:80]!r}")
+        hover = result_of(c.request("textDocument/hover", at("observe rain | sprinkler", 1, 9))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on a variable in an observe is the variable, not the trace the compiler passes",
+                   bool(value) and "ProbTrace" not in value, f"got {value[:80]!r}")
+        hover = result_of(c.request("textDocument/hover", at("sample Bernoulli(p_rain", 1, 10))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on the distribution of a sample is not the trace the compiler passes to it",
+                   "ProbTrace" not in value, f"got {value[:80]!r}")
+
+        refs = result_of(c.request("textDocument/references", dict(at("Bernoulli(p_rain", 1, 10), context={"includeDeclaration": True}))) or []
+        log_result("references of a model's parameter are the user's text",
+                   bool(refs) and all(on_text(r["range"], "p_rain") for r in refs),
+                   f"got {[(r['range']['start'], slice_of(r['range'])) for r in refs]}")
+        lights = result_of(c.request("textDocument/documentHighlight", at("observe rain | sprinkler", 1, 9))) or []
+        log_result("document highlight in a model body marks only the variable's own words",
+                   len(lights) >= 3 and all(on_text(h["range"], "rain") for h in lights),
+                   f"got {[(h['range']['start'], slice_of(h['range'])) for h in lights]}")
+        rename = result_of(c.request("textDocument/rename", dict(at("Bernoulli(p_rain", 1, 10), newName="chance_of_rain"))) or {}
+        edits = [e for ch in rename.get("documentChanges") or [] for e in ch.get("edits") or []]
+        log_result("a rename edits the user's words and nothing the compiler wrote",
+                   bool(edits) and all(on_text(e["range"], "p_rain") for e in edits),
+                   f"got {[(e['range']['start'], slice_of(e['range'])) for e in edits]}")
+
+        # semantic tokens: each is a whole word of the file, and a model's name is a class
+        legend = (caps.get("semanticTokensProvider") or {}).get("legend", {}).get("tokenTypes", [])
+        full = result_of(c.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})) or {}
+        tokens = decode_tokens(full.get("data"))
+        stray = []
+        for line, char, length, kind, mods in tokens:
+            word = lines[line][char:char + length] if line < len(lines) else ""
+            before = lines[line][char - 1:char] if line < len(lines) and char > 0 else ""
+            after = lines[line][char + length:char + length + 1] if line < len(lines) else ""
+            whole = (len(word) == length and re.fullmatch(r"@?[A-Za-z_][A-Za-z_0-9]*", word) is not None
+                     and not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"))
+            if not whole:
+                stray.append((line, char, length, legend[kind] if kind < len(legend) else kind, word))
+        log_result("every semantic token covers a whole word of the file", bool(tokens) and not stray,
+                   f"{len(stray)} of {len(tokens)}: {stray[:4]}")
+        rain_line, rain_char = find_pos(text, "model Rain(", 1, len("model "))
+        want_class = (rain_line, rain_char, 4, legend.index("class") if "class" in legend else -1)
+        log_result("the name of a model is a class token on the name",
+                   any(t[:4] == want_class for t in tokens), f"wanted {want_class}")
+        param_line, param_char = find_pos(text, "model Rain(p_rain", 1, len("model Rain("))
+        want_param = (param_line, param_char, 6, legend.index("parameter") if "parameter" in legend else -1)
+        log_result("a model's parameter is a parameter token", any(t[:4] == want_param for t in tokens),
+                   f"wanted {want_param}")
+        log_result("the model's own variables have tokens in its body",
+                   any(t[0] == find_pos(text, "\tprobability := 0.4;")[0] for t in tokens))
+
+        # inlay hints: none past the end of a line, and the parameter's name before the model's argument
+        hints = result_of(c.request("textDocument/inlayHint", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": len(lines), "character": 0}}})) or []
+        past = [h for h in hints if h["position"]["line"] >= len(lines)
+                or h["position"]["character"] > len(lines[h["position"]["line"]])]
+        log_result("no inlay hint is beyond the end of its line", bool(hints) and not past,
+                   f"{[(h['label'], h['position']) for h in past[:4]]}")
+        infer_line = find_pos(text, "exact := infer Rain(0.2)")[0]
+        log_result("infer's model arguments get their parameter's name",
+                   any(h["label"] == "p_rain:" and h["position"]["line"] == infer_line for h in hints),
+                   f"got {[(h['label'], h['position']['line']) for h in hints]}")
+
+        # completion: the words of the syntax where they are words, and not the compiler's names
+        def completion(needle, offset):
+            items = completion_items(c.request("textDocument/completion", at(needle, 1, offset), timeout=30))
+            return ({i["label"] for i in items if i.get("kind") == 14}, {i["label"] for i in items if i.get("kind") != 14})
+        words, names = completion("probability * 2.0", 4)
+        log_result("a model body is offered sample, observe, infer and prompt",
+                   {"sample", "observe", "infer", "prompt"} <= words, f"got {sorted(words)}")
+        log_result("and its own variables, not the trace the compiler passes",
+                   "probability" in names and not any(n.startswith("prob__") for n in names), f"got {sorted(names)}")
+        words, names = completion("sampled->Probability", 3)
+        log_result("an ordinary function is offered infer and prompt, but not sample or observe",
+                   {"infer", "prompt"} <= words and not ({"sample", "observe"} & words), f"got {sorted(words)}")
+        log_result("and its variables", "sampled" in names, f"got {sorted(names)}")
+    finally:
+        c.close()
+
+    # formatting writes the syntax as it is written everywhere else
+    messy = ("use System.AI;\n\nmodel   Coin( p : Float )~Bool{\nloaded:=sample Bernoulli( p );\n"
+             "  chance := 0.5;\nif(loaded){\nchance:=0.9;\n};\nobserve true~Bernoulli(chance);\n return loaded;\n}\n\n"
+             "model Weather ~ String {\n\treturn \"sun\";\n}\n\n"
+             "class Main {\nfunction:Main(args:String[])~Nil{\npost:=infer Coin(0.2)using importance(100,1);\n"
+             "post2 := infer   Coin( 0.3 )  using   enumerate( );\npost->Probability(true)->PrintLine();\npost2->Probability(true)->PrintLine();\n}\n}\n")
+    tidy = ("use System.AI;\n\nmodel Coin(p : Float) ~ Bool {\n\tloaded := sample Bernoulli(p);\n"
+            "\tchance := 0.5;\n\tif(loaded) {\n\t\tchance := 0.9;\n\t};\n\tobserve true ~ Bernoulli(chance);\n\treturn loaded;\n}\n\n"
+            "model Weather ~ String {\n\treturn \"sun\";\n}\n\n"
+            "class Main {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tpost := infer Coin(0.2) using importance(100, 1);\n"
+            "\t\tpost2 := infer Coin(0.3) using enumerate();\n\t\tpost->Probability(true)->PrintLine();\n\t\tpost2->Probability(true)->PrintLine();\n\t}\n}\n")
+    fmt_uri = path_to_uri(os.path.join(PROB_DIR, "model_format.obs"))
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        c.request("initialize", {"processId": os.getpid(), "rootUri": None, "capabilities": {}}, timeout=90)
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": fmt_uri, "languageId": "objeck", "version": 1, "text": messy}})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        # the formatter does not write the file's last newline
+        formatted = apply_edits(messy, edits) if edits else None
+        log_result("formatting lays out model, sample, observe and infer",
+                   formatted is not None and formatted.rstrip("\n") == tidy.rstrip("\n"), f"got {formatted!r}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 2},
+                                            "contentChanges": [{"text": tidy}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        again = apply_edits(tidy, edits) if edits else tidy
+        log_result("and the result is what formatting leaves alone", again.rstrip("\n") == tidy.rstrip("\n"), f"got {again!r}")
+    finally:
+        c.close()
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -3522,6 +3704,12 @@ def main():
     if os.environ.get("LSP_TEST_ONLY") == "hardening":
         print("Objeck LSP hardening tests only")
         check_hardening(obr, server_obe, apis_json, bin_dir)
+        print(f"\n  Results: {PASS} passed, {FAIL} failed")
+        return 1 if FAIL else 0
+
+    if os.environ.get("LSP_TEST_ONLY") == "probabilistic":
+        print("Objeck LSP probabilistic-syntax tests only")
+        check_probabilistic(obr, server_obe, apis_json, bin_dir)
         print(f"\n  Results: {PASS} passed, {FAIL} failed")
         return 1 if FAIL else 0
 
@@ -4167,6 +4355,7 @@ def main():
     check_hardening(obr, server_obe, apis_json, bin_dir)
     check_multi_root(obr, server_obe, apis_json, bin_dir)
     check_will_rename(obr, server_obe, apis_json, bin_dir)
+    check_probabilistic(obr, server_obe, apis_json, bin_dir)
     check_program_reuse(obr, server_obe, apis_json, bin_dir)
     check_other_folder_kept(obr, server_obe, apis_json, bin_dir)
     check_library_cache_invalidation(obr, server_obe, apis_json, bin_dir)

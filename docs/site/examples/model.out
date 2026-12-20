@@ -1,0 +1,4 @@
+$ obc -src model.obs -lib ai,gen_collect
+$ obr model.obe
+exact:   it rained with probability 38.5%
+sampled: it rained with probability 38.6%

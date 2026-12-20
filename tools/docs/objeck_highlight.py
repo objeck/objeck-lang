@@ -106,6 +106,27 @@ def highlight_objeck(text):
                 out.append(_span("kw", tok))
                 prev = "class"
                 continue
+            elif (tok == "model" and re.match(r"\s+[A-Za-z_]\w*\s*[(~{]", text[last:last + 120]) and
+                  re.search(r"(^|\n)[ \t]*$", text[:m.start()])):
+                # a model declaration: 'model' is a keyword only at the start of one; the name after it is a class
+                out.append(_span("kw", tok))
+                prev = "class"
+                continue
+            elif tok == "sample" and re.match(r"\s+[A-Za-z_][\w.]*\s*\(", text[last:last + 120]):
+                # in a model: 'sample Dist(...)', a name never follows a name
+                out.append(_span("kw", tok))
+            elif (tok == "observe" and re.match(r"\s+[A-Za-z_0-9\"'(!-]", text[last:last + 4]) and
+                  not re.match(r"\s*(:=|->)", text[last:last + 4]) and re.search(r"(^|[;{}])\s*$", text[:m.start()])):
+                # 'observe holds;' and 'observe value ~ Dist(...);' at the start of a statement
+                out.append(_span("kw", tok))
+            elif tok == "using" and re.match(r"\s+(importance|rejection|enumerate)\s*\(", text[last:last + 40]):
+                out.append(_span("kw", tok))
+            elif tok == "infer" and re.match(r"\s+[A-Za-z_][\w.]*\s*\(", text[last:last + 120]):
+                out.append(_span("kw", tok))
+            elif (tok in ("importance", "rejection", "enumerate") and prev == "using" and
+                  re.match(r"\s*\(", text[last:last + 4])):
+                # the method after 'infer Model(...) using'
+                out.append(_span("kw", tok))
             elif prev in DECL or (tok[:1].isupper() and re.match(r"\s*(->|\.)", text[last:last + 4])):
                 out.append(_span("cls", tok))
             elif (prev in MODIFIERS or prev in ("method", "function")) and re.match(r"\s*\(", text[last:last + 4]):

@@ -1459,7 +1459,12 @@ bundle LSP {
 						each(j : children) {
 							node->AddChild(children->Get(j));
 						};
-						nodes->AddBack(node);
+
+						# a method, a constructor or a function whose name is not in the file was written by the compiler
+						kind := node->GetKind();
+						if(node->IsWritten() | (kind <> 6 & kind <> 9 & kind <> 12)) {
+							nodes->AddBack(node);
+						};
 					}
 					else {
 						each(j : children) {
@@ -2139,6 +2144,7 @@ bundle LSP {
 		@children : Vector<SymbolNode>;
 		@lines : String[];
 		@detail : String;
+		@written : Bool;
 
 		New(name : String, kind : Int, start_line : Int, start_char : Int, end_line : Int, lines : String[]) {
 			# 'JsonBuilder' under its bundle, with 'Data.JSON.JsonBuilder' beside it;
@@ -2179,6 +2185,13 @@ bundle LSP {
 				@select_start := found;
 				@select_end := found + name->Size();
 			};
+			@written := found > -1;
+		}
+
+		# whether the name is where the symbol starts; a function the compiler writes into a class
+		# (the 'Run' and 'Model' of a model) starts on the line of its declaration and is not there
+		method : public : IsWritten() ~ Bool {
+			return @written;
 		}
 
 		function : Clamp(value : Int, low : Int, high : Int) ~ Int {

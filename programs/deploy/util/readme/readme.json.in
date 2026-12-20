@@ -13,6 +13,8 @@
 		{
 			"version": "v2026.12.1",
 			"items": [
+				"Probabilistic programs as syntax: model, sample, observe and infer (infer Name(args) using enumerate(), importance(runs, seed) or rejection(runs, seed)) return a Posterior, the distribution of what a model returned among the runs that agree with the observations; see probabilistic_53.obs.",
+				"Record and replay for agents: an AgentTape records a run's model replies and tool results, and replaying it repeats the run with no model, no tool and no key; a run that differs from the recording stops as replay_mismatch.",
 				"AI libraries brought up to the providers' current APIs: streaming for OpenAI, Gemini and Ollama, function calling, conversations, file search and realtime. Some OpenAI and Gemini classes were removed.",
 				"Security: no API key is sent over a TLS connection the VM does not verify, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.",
 				"JSON: the parsers now refuse what is not JSON (a change in behaviour), the stream parser reports the right tokens and levels, and strings that need escaping are written much faster.",

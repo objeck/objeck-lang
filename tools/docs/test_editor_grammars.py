@@ -7,7 +7,8 @@ its holes and must leave a variable, a parameter or a method called 'prompt' alo
 start of a declaration, and 'backend', 'budget', 'steps' and the other setting names are words inside one. The rules' regular
 expressions are run here as Python regular expressions, which agree with the editors' engines for these patterns.
 Checked: tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json (also the source of the site highlighter's word
-lists) and tools/lsp/clients/sublime/objeck.sublime-syntax.
+lists) and tools/lsp/clients/sublime/objeck.sublime-syntax; that the copies in docs/syntax are the same files; that
+no plain word list of another editor holds a contextual word; and the Vim and Neovim files, run in vim.
 """
 import io
 import json
@@ -91,6 +92,142 @@ def agent_checks(label, head, settings, limits, budget):
     check("%s: 'budget' before '{'" % label, budget.search("  budget { steps : 8; }") is not None and budget.search("  budget := 3;") is None)
 
 
+CONTEXTUAL = ("prompt", "agent", "model", "infer", "sample", "observe", "json", "match", "is", "using", "assert")
+
+# where each editor keeps a plain word list (a regular expression whose group 1 is one listed word)
+PLAIN_LISTS = {
+    "docs/syntax/geany/filetypes.Objeck.conf": r"^(?:primary|secondary)=[^\n]*",
+    "docs/syntax/notepadxx/objeck.xml": r'<Keywords name="Keywords\d">([^<]*)</Keywords>',
+    "docs/syntax/lite-xl/language_objeck.lua": r'\["(\w+)"\]\s*=\s*"(?:keyword|keyword2)"',
+    "docs/syntax/objeck.plist": r"<string>(\w+)</string>",
+    "docs/syntax/objeck-syntax.php": r"'KEYWORDS' => array\([^\n]*",
+    "docs/syntax/kate/objeck.xml": r"<item>(\w+)</item>",
+    "docs/syntax/jedit/objeck.xml": r"<KEYWORD\d>(\w+)</KEYWORD\d>",
+    "docs/syntax/objeck.lang": r"<keyword>(\w+)</keyword>",
+    "docs/syntax/textadept/objeck.lua": r"(?s:word_match\{(.*?)\})",
+    "docs/syntax/emacs/objeck-mode.el": r'\(\w+-keywords \'\(([^)]*)\)',
+    "tools/lsp/clients/emacs/objeck-mode.el": r'\(\(?\w+ \'\(([^)]*)\)',
+}
+
+
+def plain_list_checks():
+    """No editor puts a contextual word in a plain word list, and the reserved words record and readonly are in each."""
+    for rel, pattern in sorted(PLAIN_LISTS.items()):
+        with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            text = f.read()
+        words = set()
+        for found in re.finditer(pattern, text, re.M):
+            words.update(re.findall(r"[A-Za-z_]\w*", found.group(found.lastindex or 0)))
+        check("%s: no contextual word in a plain word list" % rel, not (words & set(CONTEXTUAL)))
+        check("%s: the reserved words record and readonly are listed" % rel, {"record", "readonly"} <= words)
+
+
+def mirror_checks():
+    """The copies shipped in docs/syntax are the reference grammars."""
+    for copy, original in (("docs/syntax/vscode/syntaxes/objeck.tmLanguage.json", "tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json"),
+                           ("docs/syntax/sublime/objeck.sublime-syntax", "tools/lsp/clients/sublime/objeck.sublime-syntax")):
+        with io.open(os.path.join(ROOT, copy), encoding="utf-8") as a, io.open(os.path.join(ROOT, original), encoding="utf-8") as b:
+            mine, theirs = a.read(), b.read()
+            check("%s is the reference grammar" % copy, mine == theirs or mine.replace("\t", "  ") == theirs.replace("\t", "  "))
+
+
+VIM_SAMPLE = """class Weather : json { }
+class Foo {
+  model Coin(p : Float) ~ Bool {
+    b := sample Bernoulli(p);
+    observe (b + 1.0) ~ Normal(m, s);
+    observe b;
+    sample := 1;
+    observe := 2;
+    observe->Add(1);
+  }
+  agent Helper(script : Vector<AgentReply>) {
+    backend : ScriptedBackend->New(script);
+    tools := 3;
+    budget { steps : 8; }
+    instructions : prompt "Hi {name} {count : Int} {{lit}} {$x}";
+  }
+  function : Main() ~ Nil {
+    x := infer Coin(0.5) using enumerate();
+    model := 3;
+    infer->Size();
+    my_model Name;
+    agent_count := 4;
+    prompt := "x";
+    prompt->Size();
+    steps : 3;
+    agent := 3;
+  }
+}
+"""
+
+VIM_DUMP = r"""set nocompatible
+syntax on
+execute 'source ' . $SYNFILE
+let out = []
+for l in range(1, line('$'))
+  let s = getline(l)
+  let runs = []
+  let prev = ''
+  let cur = ''
+  for c in range(1, len(s))
+    let n = synIDattr(synID(l, c, 1), 'name')
+    if n !=# prev
+      if prev !=# '' | call add(runs, prev . '[' . cur . ']') | endif
+      let prev = n
+      let cur = ''
+    endif
+    let cur .= s[c-1]
+  endfor
+  if prev !=# '' | call add(runs, prev . '[' . cur . ']') | endif
+  call add(out, join(runs, ' '))
+endfor
+call writefile(out, $OUTF)
+qa!
+"""
+
+
+def vim_checks():
+    """The Vim and Neovim syntax files, run in Vim itself (skipped when no vim is installed)."""
+    import shutil
+    import subprocess
+    import tempfile
+    vim = shutil.which("vim")
+    if not vim:
+        print("  [SKIP] Vim syntax files: no vim on PATH")
+        return
+    files = (("docs/syntax/vim/objeck.vim", "objeckControl", "objeckDecl"),
+             ("tools/lsp/clients/vim/syntax/objeck.vim", "objeckControl", "objeckDecl"),
+             ("tools/lsp/clients/neovim/objeck.vim", "objeckKeyword", "objeckDeclaration"))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in (("sample.obs", VIM_SAMPLE), ("dump.vim", VIM_DUMP)):
+            with io.open(os.path.join(tmp, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        for rel, control, decl in files:
+            out = os.path.join(tmp, "out.txt")
+            env = dict(os.environ, SYNFILE=os.path.join(ROOT, rel).replace("\\", "/"), OUTF=out.replace("\\", "/"))
+            if os.path.exists(out):
+                os.remove(out)
+            subprocess.run([vim, "-es", "-u", "NONE", "-N", "-S", os.path.join(tmp, "dump.vim").replace("\\", "/"), os.path.join(tmp, "sample.obs").replace("\\", "/")],
+                           env=env, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if not os.path.exists(out):
+                check("%s: runs in vim" % rel, False)
+                continue
+            with io.open(out, encoding="utf-8") as f:
+                lines = f.read().split("\n")
+            check("%s: class Name : json" % rel, "%s[json]" % decl in lines[0])
+            check("%s: a model declaration" % rel, lines[2].startswith("%s[model]" % decl))
+            check("%s: sample, observe" % rel, "%s[sample]" % control in lines[3] and "%s[observe]" % control in lines[4] and "%s[observe]" % control in lines[5])
+            check("%s: a variable called sample or observe is left alone" % rel, all("[sample]" not in lines[i] and "[observe]" not in lines[i] for i in (6, 7, 8)))
+            check("%s: an agent declaration" % rel, lines[10].startswith("%s[agent]" % decl))
+            check("%s: agent setting and limit names inside the braces" % rel, "objeckAgentSetting[backend]" in lines[11] and "objeckAgentSetting[budget]" in lines[13] and "objeckAgentLimit[steps]" in lines[13])
+            check("%s: an assigned setting name is left alone" % rel, "[tools]" not in lines[12])
+            check("%s: a prompt literal and its holes" % rel, "%s[prompt]" % control in lines[14] and "objeckPromptHole[{name}]" in lines[14] and "objeckPromptHole[{count : Int}]" in lines[14] and "objeckPromptBrace[{{]" in lines[14])
+            check("%s: infer and its method" % rel, "%s[infer]" % control in lines[17] and "objeckInferMethod[enumerate]" in lines[17])
+            check("%s: model, infer, prompt, agent as names are left alone" % rel,
+                  all(("[model]" not in lines[i] and "[infer]" not in lines[i] and "[prompt]" not in lines[i] and "[agent]" not in lines[i] and "[steps]" not in lines[i]) for i in range(18, 26)))
+
+
 def main():
     with io.open(VSCODE, encoding="utf-8") as f:
         grammar = json.load(f)
@@ -162,6 +299,10 @@ def main():
         check("Sublime: prompt literals are tried before plain strings", bool(plain) and main_rules.index(begins[0]) < plain[0])
     else:
         check("Sublime: the prompt literal rule exists", False)
+
+    plain_list_checks()
+    mirror_checks()
+    vim_checks()
 
     if failures:
         print("FAIL: %d check(s) failed" % len(failures))

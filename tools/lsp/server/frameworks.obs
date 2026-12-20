@@ -2665,13 +2665,13 @@ bundle LSP {
 		method : public : FindReferences(line_pos : Int, char_pos : Int) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
 
-			return proxy->FindReferences(line_pos, char_pos, @uri, @workspace->GetLibs(@uri));
+			return WrittenRanges(proxy->FindReferences(line_pos, char_pos, @uri, @workspace->GetLibs(@uri)));
 		}
 
 		method : public : CodeRename(new_name : String, line_pos : Int, char_pos : Int) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
 
-			return proxy->CodeRename(new_name, line_pos, char_pos, @uri, @workspace->GetLibs(@uri));
+			return WrittenEdits(proxy->CodeRename(new_name, line_pos, char_pos, @uri, @workspace->GetLibs(@uri)));
 		}
 
 		#
@@ -3396,7 +3396,7 @@ bundle LSP {
 		method : public : InlayHint(start_line : Int, end_line : Int) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
 
-			return proxy->InlayHints(start_line, end_line, @uri, @workspace->GetLibs(@uri));
+			return WrittenHints(proxy->InlayHints(start_line, end_line, @uri, @workspace->GetLibs(@uri)));
 		}
 
 		#
@@ -3417,7 +3417,7 @@ bundle LSP {
 			};
 
 			proxy := @workspace->GetProxy(@uri, false);
-			rows := proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri));
+			rows := CleanRows(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri)));
 			if(rows = Nil) {
 				return Nil;
 			};
@@ -3498,7 +3498,7 @@ bundle LSP {
 
 			proxy := @workspace->GetProxy(@uri, false);
 			libs := @workspace->GetLibs(@uri);
-			rows := proxy->SemanticTokenRows(@uri, libs);
+			rows := CleanRows(proxy->SemanticTokenRows(@uri, libs));
 			if(rows = Nil) {
 				return Nil;
 			};
@@ -3695,7 +3695,7 @@ bundle LSP {
 		#
 		method : public : SemanticTokensFull() ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
-			rows := TokenUnits(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri)));
+			rows := TokenUnits(CleanRows(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri))));
 			if(rows = Nil) {
 				return Nil;
 			};
@@ -3710,7 +3710,7 @@ bundle LSP {
 		# semanticTokens/range: the tokens of these lines
 		method : public : SemanticTokensRange(start_line : Int, end_line : Int) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
-			rows := TokenUnits(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri)));
+			rows := TokenUnits(CleanRows(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri))));
 			if(rows = Nil) {
 				return Nil;
 			};
@@ -3728,7 +3728,7 @@ bundle LSP {
 		#
 		method : public : SemanticTokensDelta(previous_id : String) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
-			rows := TokenUnits(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri)));
+			rows := TokenUnits(CleanRows(proxy->SemanticTokenRows(@uri, @workspace->GetLibs(@uri))));
 			if(rows = Nil) {
 				return Nil;
 			};
@@ -3802,6 +3802,259 @@ bundle LSP {
 				index += units - counted;
 			};
 			return index;
+		}
+
+		#
+		# What the analyzer reports that is not in the file. A model, a json class and
+		# the like are written out as a class that the analyzer reads from text of its
+		# own, and a name in that text lands on the line of the declaration it was made
+		# for: past the line's end, or on the middle of the user's own words (the
+		# trace a 'sample' passes shows as a token over 'sample Bern'). A row, a hint
+		# or a range is passed on only where it is on text the user wrote.
+		#
+
+		# a whole word of this line: an identifier, with its '@' if it is an instance variable
+		function : IsWordAt(line_text : String, start : Int, length : Int) ~ Bool {
+			if(start < 0 | length < 1 | start + length > line_text->Size()) {
+				return false;
+			};
+
+			first := start;
+			if(line_text->Get(start) = '@') {
+				first += 1;
+			};
+			if(first >= start + length) {
+				return false;
+			};
+
+			for(i := first; i < start + length; i += 1;) {
+				if(<>IsIdentifierChar(line_text->Get(i))) {
+					return false;
+				};
+			};
+
+			if(start > 0 & IsIdentifierChar(line_text->Get(start - 1))) {
+				return false;
+			};
+
+			end := start + length;
+			return end >= line_text->Size() | <>IsIdentifierChar(line_text->Get(end));
+		}
+
+		# a stretch of this line that could be a name: in the line, and with no space, bracket or comma in it
+		function : IsNameSpan(line_text : String, start : Int, end : Int) ~ Bool {
+			if(start < 0 | end <= start | end > line_text->Size()) {
+				return false;
+			};
+
+			for(i := start; i < end; i += 1;) {
+				c := line_text->Get(i);
+				if(c = ' ' | c = '\t' | c = '(' | c = ')' | c = '{' | c = '}' | c = ',' | c = ';') {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		function : IsDeclarationKeyword(word : String) ~ Bool {
+			return word->Equals("class") | word->Equals("interface") | word->Equals("record") |
+				word->Equals("model") | word->Equals("agent");
+		}
+
+		#
+		# The column of a class's name. The analyzer keeps the column of the word that
+		# begins the declaration -- 'class', 'interface', 'record' or, for a model or an
+		# agent, its own word -- and the length of the name, so the row covers the
+		# keyword and what follows it. -1 where the name is not found.
+		#
+		function : ClassNameColumn(line_text : String, column : Int, length : Int) ~ Int {
+			size := line_text->Size();
+			index := column;
+			if(index < 0 | index >= size) {
+				return -1;
+			};
+
+			start := index;
+			while(index < size & IsIdentifierChar(line_text->Get(index))) {
+				index += 1;
+			};
+			if(<>IsDeclarationKeyword(line_text->SubString(start, index - start))) {
+				# it is already on the name
+				return column;
+			};
+
+			found := -1;
+			done := false;
+			while(<>done & index < size) {
+				c := line_text->Get(index);
+				if(c = ' ' | c = '\t' | c = ':') {
+					index += 1;
+				}
+				else if(IsIdentifierChar(c)) {
+					start := index;
+					while(index < size & IsIdentifierChar(line_text->Get(index))) {
+						index += 1;
+					};
+
+					word := line_text->SubString(start, index - start);
+					if(<>(word->Equals("public") | word->Equals("private") | word->Equals("readonly"))) {
+						if(word->Size() = length) {
+							found := start;
+						};
+						done := true;
+					};
+				}
+				else {
+					done := true;
+				};
+			};
+
+			return found;
+		}
+
+		# the token rows (line, column, length, type, modifiers) that are on words of the file
+		method : CleanRows(rows : Int[]) ~ Int[] {
+			if(rows = Nil | @text = Nil) {
+				return rows;
+			};
+
+			kept := Int->New[rows->Size()];
+			count := 0;
+			line_index := -1;
+			line_text := "";
+			for(i := 0; i < rows->Size(); i += 5;) {
+				if(rows[i] <> line_index) {
+					line_index := rows[i];
+					line_text := LineText(line_index);
+				};
+
+				column := rows[i + 1];
+				length := rows[i + 2];
+				token_type := rows[i + 3];
+				if((token_type = 2 | token_type = 4) & rows[i + 4] % 2 = 1) {
+					column := ClassNameColumn(line_text, column, length);
+				};
+
+				if(IsWordAt(line_text, column, length)) {
+					kept[count] := rows[i];
+					kept[count + 1] := column;
+					kept[count + 2] := length;
+					kept[count + 3] := token_type;
+					kept[count + 4] := rows[i + 4];
+					count += 5;
+				};
+			};
+
+			if(count = rows->Size()) {
+				return kept;
+			};
+
+			cleaned := Int->New[count];
+			for(i := 0; i < count; i += 1;) {
+				cleaned[i] := kept[i];
+			};
+			return cleaned;
+		}
+
+		# whether a range of this document, as the analyzer gave it, is on text of the file
+		method : RangeIsWritten(entry : JsonElement) ~ Bool {
+			start_line := entry->FindElements("range/start/line");
+			end_line := entry->FindElements("range/end/line");
+			start_char := entry->FindElements("range/start/character");
+			end_char := entry->FindElements("range/end/character");
+			if(start_line = Nil | end_line = Nil | start_char = Nil | end_char = Nil) {
+				return true;
+			};
+
+			if(start_line->GetInt() <> end_line->GetInt()) {
+				return true;
+			};
+
+			return IsNameSpan(LineText(start_line->GetInt()), start_char->GetInt(), end_char->GetInt());
+		}
+
+		# whether an entry is of this document, and not of another file's
+		method : IsOfThisDocument(entry : JsonElement) ~ Bool {
+			found_uri := entry->Get("uri");
+			return found_uri = Nil | found_uri->GetValue()->Equals(@uri);
+		}
+
+		# references or highlights, less those that are not on text of this file
+		method : WrittenRanges(found : JsonElement) ~ JsonElement {
+			if(found = Nil | @text = Nil | found->GetType() <> JsonElement->JsonType->ARRAY) {
+				return found;
+			};
+
+			kept := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(entry in found) {
+				if(<>IsOfThisDocument(entry) | RangeIsWritten(entry)) {
+					kept->Add(entry);
+				};
+			};
+
+			return kept;
+		}
+
+		# a rename's edits, less those that are not on text of this file
+		method : WrittenEdits(rename : JsonElement) ~ JsonElement {
+			if(rename = Nil | @text = Nil) {
+				return rename;
+			};
+
+			changes := rename->Get("documentChanges");
+			if(changes = Nil | changes->GetType() <> JsonElement->JsonType->ARRAY) {
+				return rename;
+			};
+
+			kept_changes := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(change in changes) {
+				text_document := change->Get("textDocument");
+				edits := change->Get("edits");
+				uri_json : JsonElement;
+				if(text_document <> Nil) {
+					uri_json := text_document->Get("uri");
+				};
+
+				if(edits <> Nil & uri_json <> Nil & uri_json->GetValue()->Equals(@uri) & edits->GetType() = JsonElement->JsonType->ARRAY) {
+					kept_edits := JsonElement->New(JsonElement->JsonType->ARRAY);
+					each(edit in edits) {
+						if(RangeIsWritten(edit)) {
+							kept_edits->Add(edit);
+						};
+					};
+
+					kept_change := JsonElement->New(JsonElement->JsonType->OBJECT);
+					kept_change->Insert("textDocument", text_document);
+					kept_change->Insert("edits", kept_edits);
+					kept_changes->Add(kept_change);
+				}
+				else {
+					kept_changes->Add(change);
+				};
+			};
+
+			result := JsonElement->New(JsonElement->JsonType->OBJECT);
+			result->Insert("documentChanges", kept_changes);
+			return result;
+		}
+
+		# inlay hints, less those that sit beyond the end of their line
+		method : WrittenHints(hints : JsonElement) ~ JsonElement {
+			if(hints = Nil | @text = Nil | hints->GetType() <> JsonElement->JsonType->ARRAY) {
+				return hints;
+			};
+
+			kept := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(hint in hints) {
+				line_json := hint->FindElements("position/line");
+				char_json := hint->FindElements("position/character");
+				if(line_json = Nil | char_json = Nil | char_json->GetInt() <= LineText(line_json->GetInt())->Size()) {
+					kept->Add(hint);
+				};
+			};
+
+			return kept;
 		}
 
 		# the text of one line of this document
@@ -4039,7 +4292,7 @@ bundle LSP {
 		method : public : DocumentHighlight(line_pos : Int, char_pos : Int) ~ JsonElement {
 			proxy := @workspace->GetProxy(@uri, false);
 
-			return proxy->DocumentHighlight(line_pos, char_pos, @uri, @workspace->GetLibs(@uri));
+			return WrittenRanges(proxy->DocumentHighlight(line_pos, char_pos, @uri, @workspace->GetLibs(@uri)));
 		}
 
 		method : public : PrepareTypeHierarchy(line_pos : Int, char_pos : Int) ~ JsonElement {

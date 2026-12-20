@@ -44,6 +44,8 @@
         <style id="octal"             _name="Octal number"        map-to="def:base-n-integer"/>
         <style id="hexadecimal"       _name="Hexadecimal number"  map-to="def:base-n-integer"/>
         <style id="boolean"           _name="Boolean value"       map-to="def:boolean"/>
+        <style id="builtin"           _name="Built-in function"   map-to="def:builtin"/>
+        <style id="prompt-hole"       _name="Prompt hole / limit" map-to="def:identifier"/>
     </styles>
 
     <definitions>
@@ -81,6 +83,96 @@
                     <match>#/(?!#)</match>
                 </context>
 		
+                <!-- Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md): each is a keyword only
+                     where a name cannot follow it, and an ordinary name elsewhere, so none of them is in the keyword lists
+                     below. Do not add 'model', 'agent', 'sample', 'observe', 'infer', 'prompt', 'json', 'match', 'is' or
+                     'using' to a list. -->
+
+                <!-- model Name(...) ~ Type { ... }: only at the start of a declaration -->
+                <context id="model-decl">
+                    <match>^\s*(model)(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[(~{])</match>
+                    <include>
+                        <context sub-pattern="1" style-ref="keyword"/>
+                    </include>
+                </context>
+
+                <!-- x := sample Dist(...);  observe cond;  infer Model(...) using method(...) -->
+                <context id="sample-word" style-ref="keyword" class="keyword">
+                    <match>\bsample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</match>
+                </context>
+                <context id="observe-word">
+                    <match>(?:^|(?&lt;=[;{}]))\s*\b(observe)(?=\s+(?:[A-Za-z_0-9"'(!]|-(?!&gt;)))</match>
+                    <include>
+                        <context sub-pattern="1" style-ref="keyword"/>
+                    </include>
+                </context>
+                <context id="infer-word" style-ref="keyword" class="keyword">
+                    <match>\binfer(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</match>
+                </context>
+                <context id="using-word">
+                    <match>\b(using)\s+(importance|rejection|enumerate)(?=\s*\()</match>
+                    <include>
+                        <context sub-pattern="1" style-ref="keyword"/>
+                        <context sub-pattern="2" style-ref="builtin"/>
+                    </include>
+                </context>
+
+                <!-- json{ ... } and class Name : json { }, if(value is Type name), match subject { ... } -->
+                <context id="json-word" style-ref="keyword" class="keyword">
+                    <match>\bjson(?=\s*\{)</match>
+                </context>
+                <context id="is-word" style-ref="keyword" class="keyword">
+                    <match>\bis(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\))</match>
+                </context>
+                <context id="match-word" style-ref="keyword" class="keyword">
+                    <match>\bmatch(?=\s+[A-Za-z_@])</match>
+                </context>
+
+                <!-- agent Name(...) { backend : ...; budget { steps : 8; } }: 'agent' only at the start of a declaration, the
+                     setting names only inside its braces -->
+                <context id="agent-decl">
+                    <start>^\s*(agent)(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])</start>
+                    <end>(?&lt;=\})</end>
+                    <include>
+                        <context sub-pattern="1" where="start" style-ref="keyword"/>
+                        <context id="agent-braces">
+                            <start>\{</start>
+                            <end>\}</end>
+                            <include>
+                                <context id="agent-setting" style-ref="keyword">
+                                    <match>\b(?:backend|instructions|tools|mcp|allow|deny|trace)\b(?=\s*:(?!=))</match>
+                                </context>
+                                <context id="agent-budget" style-ref="keyword">
+                                    <match>\bbudget\b(?=\s*\{)</match>
+                                </context>
+                                <context id="agent-limit" style-ref="prompt-hole">
+                                    <match>\b(?:steps|tokens|tool_calls|model_calls|wall_ms|model_call_ms|cost)\b(?=\s*:(?!=))</match>
+                                </context>
+                                <context ref="agent-braces"/>
+                                <context ref="objeck"/>
+                            </include>
+                        </context>
+                        <context ref="objeck"/>
+                    </include>
+                </context>
+
+                <!-- prompt "...": a word only directly before a string; {name} and {name : Type} are holes, {{ and }} literal
+                     braces, {$expr} an interpolation -->
+                <context id="prompt-string" style-ref="string" class="string" class-disabled="no-spell-check">
+                    <start>\b(prompt)\s*(")</start>
+                    <end>"</end>
+                    <include>
+                        <context sub-pattern="1" where="start" style-ref="keyword"/>
+                        <context ref="escaped-character"/>
+                        <context id="prompt-braces" style-ref="escaped-character">
+                            <match>\{\{|\}\}|\{\$[^}"]*\}</match>
+                        </context>
+                        <context id="prompt-hole" style-ref="prompt-hole">
+                            <match>\{\s*@?[A-Za-z_][A-Za-z0-9_]*\s*(?::\s*(?:String|Int|Float|Bool|Char|Byte)\s*)?\}</match>
+                        </context>
+                    </include>
+                </context>
+
                 <context id="string" style-ref="string" end-at-line-end="true" class="string" class-disabled="no-spell-check">
                     <start>L?"</start>
                     <end>"</end>
@@ -167,6 +259,8 @@
                     <keyword>return</keyword>
                     <keyword>critical</keyword>
                     <keyword>spawn</keyword>
+                    <keyword>record</keyword>
+                    <keyword>readonly</keyword>
                     <keyword>leaving</keyword>
                     <keyword>use</keyword>
                     <keyword>New</keyword>

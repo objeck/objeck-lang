@@ -16196,6 +16196,9 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
   found_completion.push_back(std::pair<int, std::wstring>(14, L"method"));
   found_completion.push_back(std::pair<int, std::wstring>(14, L"function"));
   found_completion.push_back(std::pair<int, std::wstring>(14, L"class"));
+  // words that begin an expression where they are words, and are ordinary names elsewhere: 'infer Model(..) using ..' and 'prompt "..."'
+  found_completion.push_back(std::pair<int, std::wstring>(14, L"infer"));
+  found_completion.push_back(std::pair<int, std::wstring>(14, L"prompt"));
 
   // search code
   Class* context_klass = method->GetClass();
@@ -16207,6 +16210,17 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
     return false;
   }
   std::vector<SymbolEntry*> entries = sym_tbl->GetEntries();
+
+  // 'sample' and 'observe' are words in the body of a model only, which is the function that is given the trace
+  for(size_t i = 0; i < entries.size(); ++i) {
+    const std::wstring full_name = entries[i]->GetName();
+    const size_t name_pos = full_name.find_last_of(L':');
+    if(full_name.substr(name_pos == std::wstring::npos ? 0 : name_pos + 1) == L"prob__trace") {
+      found_completion.push_back(std::pair<int, std::wstring>(14, L"sample"));
+      found_completion.push_back(std::pair<int, std::wstring>(14, L"observe"));
+      break;
+    }
+  }
 
   std::set<std::wstring> unique_names;
 
@@ -16368,6 +16382,14 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
           }
         }
       }
+    }
+  }
+
+  // the names the compiler writes into a model or an agent are not the user's to offer
+  for(size_t i = found_completion.size(); i > 0; --i) {
+    const std::wstring& name = found_completion[i - 1].second;
+    if(name.compare(0, 6, L"prob__") == 0 || name.compare(0, 7, L"agent__") == 0) {
+      found_completion.erase(found_completion.begin() + (i - 1));
     }
   }
 
@@ -17190,6 +17212,10 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
         Variable* variable = static_cast<Variable*>(expression);
         found_name = variable->GetName();
         end_pos += (int)found_name.size();
+        // the trace of a model is the compiler's, and is written at the 'sample' or 'observe' that passes it on
+        if(found_name.compare(0, 6, L"prob__") == 0) {
+          start_pos = end_pos = -1;
+        }
       }
         break;
 
@@ -17251,6 +17277,11 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
           if(head_call->GetVariableName().empty() || found_name == L"@self") {
             start_pos = end_pos = -1;
           }
+        }
+
+        // 'observe holds;' is 'prob__trace->Condition(holds)' at the 'observe': no trace and no 'Condition' is written there
+        if(head_call->GetVariableName().compare(0, 6, L"prob__") == 0) {
+          start_pos = end_pos = alt_start_pos = alt_end_pos = -1;
         }
       }
 
