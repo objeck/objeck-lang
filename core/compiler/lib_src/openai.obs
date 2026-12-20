@@ -3340,6 +3340,8 @@ if(stream <> Nil) {
 		@text : String;
 		@summary : String;
 		@calls : Map<String, String>;
+		@call_names : Map<String, String>;
+		@call_ids : Map<String, String>;
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -3353,6 +3355,8 @@ if(stream <> Nil) {
 			@text := "";
 			@summary := "";
 			@calls := Map->New()<String, String>;
+			@call_names := Map->New()<String, String>;
+			@call_ids := Map->New()<String, String>;
 		}
 
 		#~
@@ -3364,6 +3368,8 @@ if(stream <> Nil) {
 			@text := "";
 			@summary := "";
 			@calls := Map->New()<String, String>;
+			@call_names := Map->New()<String, String>;
+			@call_ids := Map->New()<String, String>;
 		}
 
 		#~
@@ -3620,6 +3626,27 @@ if(stream <> Nil) {
 					Finish();
 				};
 			}
+			else if(type->Equals("response.output_item.added")) {
+				# a call announced here is the one that has to finish
+				item_json := event_json->Get("item");
+				if(item_json <> Nil) {
+					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
+						if("function_call"->Equals(API.OpenAI.EndPoint->TextMember(item_json, "type"))) {
+							item := API.OpenAI.EndPoint->TextMember(item_json, "id");
+							if(item <> Nil) {
+								name := API.OpenAI.EndPoint->TextMember(item_json, "name");
+								if(name <> Nil) {
+									@call_names->Insert(item, name);
+								};
+								call_id := API.OpenAI.EndPoint->TextMember(item_json, "call_id");
+								if(call_id <> Nil) {
+									@call_ids->Insert(item, call_id);
+								};
+							};
+						};
+					};
+				};
+			}
 			else if(type->Equals("error")) {
 				# the event carries 'message'; a WebSocket may nest it in 'error'
 				message := API.OpenAI.EndPoint->TextMember(event_json, "message");
@@ -3641,6 +3668,7 @@ if(stream <> Nil) {
 			};
 
 			listed := Vector->New()<String>;
+			listed_args := Vector->New()<String>;
 			calls := 0;
 			each(item in outputs) {
 				if(API.OpenAI.EndPoint->TextMember(item, "type")->Equals("function_call")) {
@@ -3650,8 +3678,25 @@ if(stream <> Nil) {
 						listed->AddBack(listed_id);
 					};
 
+					# the call that was announced is the one that finished
+					if(listed_id <> Nil) {
+						announced := @call_names->Find(listed_id);
+						if(announced <> Nil) {
+							if(<>announced->Equals(API.OpenAI.EndPoint->TextMember(item, "name") ?? "")) {
+								return false;
+							};
+						};
+						announced := @call_ids->Find(listed_id);
+						if(announced <> Nil) {
+							if(<>announced->Equals(API.OpenAI.EndPoint->TextMember(item, "call_id") ?? "")) {
+								return false;
+							};
+						};
+					};
+
 					arguments := API.OpenAI.EndPoint->TextMember(item, "arguments");
 					if(arguments <> Nil) {
+						listed_args->AddBack(arguments);
 						if(type->Equals("response.completed") & <>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
 							return false;
 						};
@@ -3676,7 +3721,12 @@ if(stream <> Nil) {
 					found := false;
 					# a piece sent with no item says nothing of which call it was
 					if(ids->Get(i)->Size() = 0) {
-						found := calls > 0;
+						streamed := @calls->Find("");
+						each(held in listed_args) {
+							if(held->Equals(streamed)) {
+								found := true;
+							};
+						};
 					};
 					each(held in listed) {
 						if(held->Equals(ids->Get(i))) {
@@ -6633,7 +6683,7 @@ if(reply <> Nil) {
 						return Nil;
 					};
 
-					if(<>IsWholeDone(done_json, text->Size() > 0 | size > 0)) {
+					if(<>IsWholeDone(done_json, text->Size() > 0 | size > 0, text)) {
 						return Nil;
 					};
 
@@ -6664,7 +6714,7 @@ if(reply <> Nil) {
 
 		# whether the output of a finished response, where it is sent, agrees with what arrived. It
 		# may be left out; words in it with no piece received are a reply that was lost
-		function : private : IsWholeDone(done_json : JsonElement, received : Bool) ~ Bool {
+		function : private : IsWholeDone(done_json : JsonElement, received : Bool, streamed : String) ~ Bool {
 			outputs := done_json->Get("output");
 			if(outputs = Nil) {
 				return true;
@@ -6677,6 +6727,7 @@ if(reply <> Nil) {
 				return false;
 			};
 
+			said_all := "";
 			each(item in outputs) {
 				if(item->GetType() <> JsonElement->JsonType->OBJECT) {
 					API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
@@ -6684,6 +6735,18 @@ if(reply <> Nil) {
 				};
 
 				contents := item->Get("content");
+				if(contents <> Nil) {
+					if(contents->GetType() = JsonElement->JsonType->ARRAY) {
+						each(content in contents) {
+							part := API.OpenAI.EndPoint->TextMember(content, "text");
+							part := part ?? API.OpenAI.EndPoint->TextMember(content, "transcript");
+							if(part <> Nil) {
+								said_all += part;
+							};
+						};
+					};
+				};
+
 				if(<>received & contents <> Nil) {
 					if(contents->GetType() = JsonElement->JsonType->ARRAY) {
 						each(content in contents) {
@@ -6698,6 +6761,12 @@ if(reply <> Nil) {
 						};
 					};
 				};
+			};
+
+			# what was streamed as text is what the finished response says, or a part of the reply was lost
+			if(streamed->Size() > 0 & said_all->Size() > 0 & <>said_all->Equals(streamed)) {
+				API.OpenAI.EndPoint->SetLastError("The finished response did not hold the transcript that was streamed");
+				return false;
 			};
 
 			return true;

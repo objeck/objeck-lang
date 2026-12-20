@@ -6489,6 +6489,31 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return kind->Equals("image") | kind->Equals("audio") | kind->Equals("video") | kind->Equals("document");
 		}
 
+		# whether two calls in a list of steps share an ID: their results could not be told apart
+		function : SharesCallId(steps_json : JsonElement) ~ Bool {
+			if(steps_json = Nil) {
+				return false;
+			};
+
+			seen := Vector->New()<String>;
+			for(i := 0; i < steps_json->Size(); i += 1;) {
+				step_json := steps_json->Get(i);
+				if("function_call"->Equals(EndPoint->JsonString(step_json, "type"))) {
+					id := EndPoint->JsonString(step_json, "id");
+					if(id <> Nil) {
+						each(held in seen) {
+							if(held->Equals(id)) {
+								return true;
+							};
+						};
+						seen->AddBack(id);
+					};
+				};
+			};
+
+			return false;
+		}
+
 		# what a step of an interaction must hold, streamed or listed when it completes
 		function : Step(step_json : JsonElement) ~ Bool {
 			if(<>Named(step_json, "type") | <>Texts(step_json, ["signature"])) {
@@ -9709,6 +9734,10 @@ reply := stream->GetInteraction();
 				SetLastError("The interaction's steps are not a list");
 				return false;
 			};
+			if(ReplyCheck->SharesCallId(JsonArray(response_json, "steps"))) {
+				SetLastError("The interaction held two calls with one ID");
+				return false;
+			};
 
 			steps_json := JsonArray(response_json, "steps");
 			if(steps_json <> Nil) {
@@ -10636,6 +10665,20 @@ stream->Close();
 				return false;
 			};
 
+			# two calls with one ID cannot each be answered
+			if("function_call"->Equals(EndPoint->JsonString(start_json, "type"))) {
+				id := EndPoint->JsonString(start_json, "id");
+				if(id <> Nil) {
+					each(step in @steps) {
+						held_json := step->ToJson();
+						if("function_call"->Equals(EndPoint->JsonString(held_json, "type")) & id->Equals(EndPoint->JsonString(held_json, "id"))) {
+							Unread();
+							return false;
+						};
+					};
+				};
+			};
+
 			return true;
 		}
 
@@ -10644,7 +10687,8 @@ stream->Close();
 		method : private : IsCompleted(completed_json : JsonElement) ~ Bool {
 			if(<>ReplyCheck->Texts(completed_json, ["id", "model", "agent", "status"]) |
 					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps") |
-					<>ReplyCheck->Kind(completed_json, "steps", JsonElement->JsonType->ARRAY)) {
+					<>ReplyCheck->Kind(completed_json, "steps", JsonElement->JsonType->ARRAY) |
+					ReplyCheck->SharesCallId(EndPoint->JsonArray(completed_json, "steps"))) {
 				Unread();
 				return false;
 			};
