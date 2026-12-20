@@ -5502,7 +5502,15 @@ each(i : cities) {
 		New(array : Char[], offset : Int, length : Int) {
 			Parent();
 
+			# room for the characters and the zero that ends them, so there is one allocation:
+			# starting at 8 made Append allocate again, at twice the length
+			# Only for a range that is in the array: a bad one, or a length too large to add to, starts at 8
 			@max := 8;
+			if(array <> Nil & offset > -1 & length > 7) {
+				if(length <= array->Size() - offset) {
+					@max := length + 1;
+				};
+			};
 			@string := Char->New[@max];
 			@pos := 0;
 
@@ -6605,14 +6613,18 @@ each(i : cities) {
 		~#
 		method : public : Delete(offset : Int, length : Int) ~ Bool {
 			space := offset + length;
-			if(offset < 0 | offset > @pos | space < 0 | space > @pos) {
+			if(offset < 0 | length < 0 | offset > @pos | space < 0 | space > @pos) {
 				return false;
 			};
 
 			len := @pos - length;
 			end := offset + length;
 			Runtime->Copy(@string, offset, @string, end, @pos - end);
-			@string[len] := '\0';
+			# zero all that is left behind, for Insert() to write into. A full buffer has no element
+			# past its last character: the VM keeps the zero there
+			for(i := len; i <= @pos & i < @string->Size(); i += 1;) {
+				@string[i] := '\0';
+			};
 			@pos := len;
 
 			return true;
