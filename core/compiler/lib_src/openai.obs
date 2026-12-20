@@ -909,6 +909,10 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			if(error_json <> Nil) {
 				@error_code := TextMember(error_json, "code");
 				@error_message := TextMember(error_json, "message");
+				# a gateway may send the message alone
+				if(error_json->GetType() = JsonElement->JsonType->STRING) {
+					@error_message := error_json->GetString();
+				};
 			};
 
 			details_json := json_elem->Get("incomplete_details");
@@ -919,6 +923,10 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			conversation_json := json_elem->Get("conversation");
 			if(conversation_json <> Nil) {
 				@conversation_id := TextMember(conversation_json, "id");
+				# the request names a conversation by its ID, and a gateway may echo that
+				if(conversation_json->GetType() = JsonElement->JsonType->STRING) {
+					@conversation_id := conversation_json->GetString();
+				};
 			};
 
 			usage_json := json_elem->Get("usage");
@@ -954,57 +962,197 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			return Response->New(body_json);
 		}
 
-		# whether each item of a response's output can be read. A piece that cannot would be left
-		# out, and what is left would read as the whole reply
+		# whether a response can be read: its own members and each item of its output. A piece that
+		# cannot would be left out or read as something else, and what is left would read as the
+		# whole reply. A member that may be left out or null is otherwise held to its kind
 		#~
 		@hidden
 		~#
 		function : IsWholeOutput(response_json : JsonElement) ~ Bool {
-			outputs := response_json->Get("output");
-			if(outputs = Nil | outputs->GetType() <> JsonElement->JsonType->ARRAY) {
-				return true;
+			if(<>IsWholeHead(response_json)) {
+				return false;
 			};
 
+			outputs := response_json->Get("output");
+			if(outputs = Nil) {
+				return true;
+			};
+			if(outputs->IsNull()) {
+				return true;
+			};
+			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+
+			# a reply that says it was cut short keeps what arrived
+			status := TextMember(response_json, "status");
+			cut := false;
+			if(status <> Nil) {
+				cut := status->Equals("incomplete");
+			};
+
+			call_ids := Vector->New()<String>;
 			each(item in outputs) {
-				if(item->GetType() <> JsonElement->JsonType->OBJECT) {
+				if(<>IsWholeItem(item, cut)) {
 					return false;
 				};
 
+				# two calls with one ID cannot each be answered
 				type := TextMember(item, "type");
-				if(type = Nil) {
-					return false;
+				call_id : String := Nil;
+				if(type->Equals("function_call") | type->Equals("custom_tool_call") | type->Equals("computer_call") |
+						type->Equals("shell_call") | type->Equals("local_shell_call") | type->Equals("apply_patch_call")) {
+					call_id := TextMember(item, "call_id");
+				}
+				else if(type->Equals("mcp_approval_request")) {
+					call_id := TextMember(item, "id");
 				};
 
-				if(<>AreWholeParts(item->Get("content"), type->Equals("message"))) {
-					return false;
-				};
-
-				if(<>AreWholeParts(item->Get("summary"), false)) {
-					return false;
-				};
-
-				if(type->Equals("function_call")) {
-					if(<>(IsString(item, "call_id") & IsString(item, "name") & IsString(item, "arguments"))) {
-						return false;
-					};
-					if(TextMember(item, "call_id")->Size() = 0 | TextMember(item, "name")->Size() = 0) {
-						return false;
-					};
-					# a reply that says it was cut short keeps what arrived
-					status := TextMember(response_json, "status");
-					cut := false;
-					if(status <> Nil) {
-						cut := status->Equals("incomplete");
-					};
-					if(<>cut) {
-						parsed := JsonParser->TextToElement(TextMember(item, "arguments"));
-						if(parsed = Nil) {
-							return false;
-						};
-						if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+				if(call_id <> Nil) {
+					each(held in call_ids) {
+						if(held->Equals(call_id)) {
 							return false;
 						};
 					};
+					call_ids->AddBack(call_id);
+				};
+			};
+
+			return true;
+		}
+
+		# the response's own members
+		function : private : IsWholeHead(response_json : JsonElement) ~ Bool {
+			if(<>(IsKind(response_json, "id", JsonElement->JsonType->STRING) &
+					IsKind(response_json, "object", JsonElement->JsonType->STRING) &
+					IsKind(response_json, "model", JsonElement->JsonType->STRING) &
+					IsKind(response_json, "status", JsonElement->JsonType->STRING) &
+					IsKind(response_json, "previous_response_id", JsonElement->JsonType->STRING) &
+					IsKind(response_json, "created_at", JsonElement->JsonType->NUMBER) &
+					IsKind(response_json, "incomplete_details", JsonElement->JsonType->OBJECT))) {
+				return false;
+			};
+
+			details_json := response_json->Get("incomplete_details");
+			if(<>IsKind(details_json, "reason", JsonElement->JsonType->STRING)) {
+				return false;
+			};
+
+			# an error is an object, or from a gateway the message alone
+			error_json := response_json->Get("error");
+			if(error_json <> Nil) {
+				if(<>error_json->IsNull()) {
+					kind := error_json->GetType();
+					if(kind <> JsonElement->JsonType->OBJECT & kind <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+					if(<>IsKind(error_json, "message", JsonElement->JsonType->STRING)) {
+						return false;
+					};
+					# some gateways number their errors
+					code_json := error_json->Get("code");
+					if(code_json <> Nil) {
+						if(<>code_json->IsNull() & code_json->GetType() <> JsonElement->JsonType->STRING &
+								code_json->GetType() <> JsonElement->JsonType->NUMBER) {
+							return false;
+						};
+					};
+				};
+			};
+
+			conversation_json := response_json->Get("conversation");
+			if(conversation_json <> Nil) {
+				if(conversation_json->GetType() <> JsonElement->JsonType->STRING) {
+					if(<>(IsKind(response_json, "conversation", JsonElement->JsonType->OBJECT) &
+							IsKind(conversation_json, "id", JsonElement->JsonType->STRING))) {
+						return false;
+					};
+				};
+			};
+
+			return API.OpenAI.Responses.TokenUsage->IsWhole(response_json->Get("usage"));
+		}
+
+		# one output item. 'cut' is true for a response that says it is incomplete
+		function : private : IsWholeItem(item : JsonElement, cut : Bool) ~ Bool {
+			if(item->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			if(<>HasText(item, "type")) {
+				return false;
+			};
+			type := TextMember(item, "type");
+
+			if(<>(IsKind(item, "id", JsonElement->JsonType->STRING) &
+					IsKind(item, "status", JsonElement->JsonType->STRING) &
+					IsKind(item, "role", JsonElement->JsonType->STRING) &
+					IsKind(item, "call_id", JsonElement->JsonType->STRING) &
+					IsKind(item, "name", JsonElement->JsonType->STRING) &
+					IsKind(item, "server_label", JsonElement->JsonType->STRING))) {
+				return false;
+			};
+
+			if(<>AreWholeParts(item->Get("content"), type->Equals("message"))) {
+				return false;
+			};
+
+			if(<>AreWholeParts(item->Get("summary"), false)) {
+				return false;
+			};
+
+			# 'arguments' is not the same kind for every item (a tool search's is an object), so
+			# only the items read here are held to one
+			if(type->Equals("function_call")) {
+				if(<>(HasText(item, "call_id") & HasText(item, "name") & IsString(item, "arguments"))) {
+					return false;
+				};
+				if(<>cut) {
+					arguments := TextMember(item, "arguments");
+					if(<>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
+						return false;
+					};
+					parsed := JsonParser->TextToElement(arguments);
+					if(parsed = Nil) {
+						return false;
+					};
+					if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+						return false;
+					};
+				};
+			}
+			else if(type->Equals("custom_tool_call")) {
+				if(<>(HasText(item, "call_id") & HasText(item, "name") & IsString(item, "input"))) {
+					return false;
+				};
+			}
+			else if(type->Equals("mcp_approval_request")) {
+				if(<>(HasText(item, "id") & HasText(item, "name") & IsKind(item, "arguments", JsonElement->JsonType->STRING))) {
+					return false;
+				};
+			}
+			else if(type->Equals("mcp_call")) {
+				if(<>IsKind(item, "arguments", JsonElement->JsonType->STRING)) {
+					return false;
+				};
+			}
+			else if(type->Equals("computer_call")) {
+				# one 'action', or in the newer tool a list of 'actions'
+				if(<>(HasText(item, "call_id") & IsKind(item, "action", JsonElement->JsonType->OBJECT) &
+						IsKind(item, "actions", JsonElement->JsonType->ARRAY))) {
+					return false;
+				};
+				if(<>cut & <>HasValue(item, "action") & <>HasValue(item, "actions")) {
+					return false;
+				};
+			}
+			else if(type->Equals("shell_call") | type->Equals("local_shell_call") | type->Equals("apply_patch_call")) {
+				member := type->Equals("apply_patch_call") ? "operation" : "action";
+				if(<>(HasText(item, "call_id") & IsKind(item, member, JsonElement->JsonType->OBJECT))) {
+					return false;
+				};
+				if(<>cut & <>HasValue(item, member)) {
+					return false;
 				};
 			};
 
@@ -1018,6 +1166,42 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			};
 
 			return member->GetType() = JsonElement->JsonType->STRING;
+		}
+
+		# a string with something in it
+		function : private : HasText(json : JsonElement, name : String) ~ Bool {
+			if(<>IsString(json, name)) {
+				return false;
+			};
+
+			member := json->Get(name);
+			return member->GetString()->Size() > 0;
+		}
+
+		function : private : HasValue(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+
+			return <>member->IsNull();
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind
+		#~
+		@hidden
+		~#
+		function : IsKind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			if(json = Nil) {
+				return true;
+			};
+
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+
+			return member->IsNull() | member->GetType() = kind;
 		}
 
 		function : private : AreWholeParts(parts : JsonElement, required : Bool) ~ Bool {
@@ -1034,8 +1218,13 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					return false;
 				};
 
+				if(<>HasText(part, "type")) {
+					return false;
+				};
 				type := TextMember(part, "type");
-				if(type = Nil) {
+
+				if(<>(IsKind(part, "text", JsonElement->JsonType->STRING) &
+						IsKind(part, "refusal", JsonElement->JsonType->STRING))) {
 					return false;
 				};
 
@@ -1045,6 +1234,43 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					};
 				}
 				else if(type->Equals("refusal") & <>IsString(part, "refusal")) {
+					return false;
+				};
+
+				if(<>AreWholeAnnotations(part->Get("annotations"))) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# citations: a list of objects whose members are of their kinds
+		function : private : AreWholeAnnotations(annotations : JsonElement) ~ Bool {
+			if(annotations = Nil) {
+				return true;
+			};
+			if(annotations->IsNull()) {
+				return true;
+			};
+			if(annotations->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+
+			each(annotation in annotations) {
+				if(annotation->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				if(<>(IsKind(annotation, "type", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "url", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "title", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "file_id", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "filename", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "container_id", JsonElement->JsonType->STRING) &
+						IsKind(annotation, "start_index", JsonElement->JsonType->NUMBER) &
+						IsKind(annotation, "end_index", JsonElement->JsonType->NUMBER) &
+						IsKind(annotation, "index", JsonElement->JsonType->NUMBER))) {
 					return false;
 				};
 			};
@@ -2065,6 +2291,45 @@ resp->GetText()->PrintLine();
 			@total := API.OpenAI.EndPoint->IntMember(json, "total_tokens");
 		}
 
+		# whether a 'usage' member, from either API, can be read: it and its details are objects
+		# and the counts numbers, where they are there at all
+		#~
+		@hidden
+		~#
+		function : IsWhole(json : JsonElement) ~ Bool {
+			if(json = Nil) {
+				return true;
+			};
+			if(json->IsNull()) {
+				return true;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			counts := ["input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"];
+			each(i : counts) {
+				if(<>API.OpenAI.Responses.Response->IsKind(json, counts[i], JsonElement->JsonType->NUMBER)) {
+					return false;
+				};
+			};
+
+			details := ["input_tokens_details", "output_tokens_details", "prompt_tokens_details", "completion_tokens_details"];
+			each(i : details) {
+				if(<>API.OpenAI.Responses.Response->IsKind(json, details[i], JsonElement->JsonType->OBJECT)) {
+					return false;
+				};
+
+				detail_json := json->Get(details[i]);
+				if(<>(API.OpenAI.Responses.Response->IsKind(detail_json, "cached_tokens", JsonElement->JsonType->NUMBER) &
+						API.OpenAI.Responses.Response->IsKind(detail_json, "reasoning_tokens", JsonElement->JsonType->NUMBER))) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
 		#~ @return input (prompt) tokens ~#
 		method : public : GetInputTokens() ~ Int { return @input; }
 		#~ @return output (completion) tokens, reasoning included ~#
@@ -2185,7 +2450,11 @@ resp->GetText()->PrintLine();
 				each(summary_json in summaries_json) {
 					role_json := summary_json->Get("type");
 					text_json := summary_json->Get("text");
-					if(role_json <> Nil & text_json <> Nil) {
+					if(role_json <> Nil & text_json <> Nil &
+							API.OpenAI.Responses.Response->IsKind(summary_json, "text", JsonElement->JsonType->STRING)) {
+						if(text_json->IsNull()) {
+							continue;
+						};
 						@summaries->AddBack(Pair->New(role_json->GetString(), text_json->GetString())<String, String>);
 					};
 				};
@@ -3118,7 +3387,7 @@ if(stream <> Nil) {
 				if(events <> Nil) {
 					status := events->GetStatusCode();
 				};
-				API.OpenAI.EndPoint->SetLastReply(status, client->GetResponseHeaders());
+				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(client->GetResponseHeaders(), token));
 
 				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, Nil);
 				if(delay >= 0) {
@@ -3203,8 +3472,21 @@ if(stream <> Nil) {
 		}
 
 		method : Apply(event_json : JsonElement) ~ Nil {
+			# which event this is decides what is done with it: a name that is not text is no name
+			if(<>API.OpenAI.Responses.Response->IsKind(event_json, "type", JsonElement->JsonType->STRING)) {
+				Fail("Unable to parse a stream event");
+				return;
+			};
+
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 			if(type = Nil) {
+				# a gateway may send its error with no name
+				bare_json := event_json->Get("error");
+				if(bare_json <> Nil) {
+					if(<>bare_json->IsNull()) {
+						Fail(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
+					};
+				};
 				return;
 			};
 
@@ -3223,6 +3505,15 @@ if(stream <> Nil) {
 				};
 				@summary->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
 			}
+			else if(type->Equals("response.refusal.delta") | type->Equals("response.reasoning_text.delta") |
+					type->Equals("response.function_call_arguments.delta") | type->Equals("response.custom_tool_call_input.delta") |
+					type->Equals("response.mcp_call_arguments.delta") | type->Equals("response.code_interpreter_call_code.delta")) {
+				# NextEvent hands these to a caller to join, and a piece that is lost leaves a gap
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
+			}
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
 				response_json := event_json->Get("response");
 				whole := IsMember(event_json, "response", JsonElement->JsonType->OBJECT);
@@ -3234,6 +3525,17 @@ if(stream <> Nil) {
 					};
 				};
 
+				# an error inside an event that says the reply ended well
+				error_json : JsonElement := Nil;
+				if(IsMember(event_json, "response", JsonElement->JsonType->OBJECT)) {
+					error_json := response_json->Get("error");
+					if(error_json <> Nil) {
+						if(error_json->IsNull()) {
+							error_json := Nil;
+						};
+					};
+				};
+
 				if(type->Equals("response.failed")) {
 					message := "The response failed";
 					if(@response <> Nil) {
@@ -3241,8 +3543,18 @@ if(stream <> Nil) {
 					};
 					Fail(message);
 				}
+				else if(error_json <> Nil) {
+					Fail(API.OpenAI.EndPoint->ParseErrorMessage(response_json));
+				}
 				else if(<>whole) {
 					Fail("Unable to parse a stream event");
+				}
+				else if(<>AgreesWith(response_json, type)) {
+					Fail("The finished response's status does not match its event");
+				}
+				else if(type->Equals("response.completed") & @text->Size() > 0 & @response->GetText() = Nil) {
+					# the whole response would read as an empty reply that succeeded
+					Fail("The finished response did not hold the text that was streamed");
 				}
 				else if(@events <> Nil & <>@events->FinishBody()) {
 					# the last event is not the end of the body: one cut after it is not whole
@@ -3260,6 +3572,20 @@ if(stream <> Nil) {
 				message := message ?? "The stream reported an error";
 				Fail(message);
 			};
+		}
+
+		# whether the status of a finished response can go with its event: one that says it failed,
+		# was cancelled or is still running cannot, and a status left out says nothing
+		method : private : AgreesWith(response_json : JsonElement, type : String) ~ Bool {
+			status := API.OpenAI.EndPoint->TextMember(response_json, "status");
+			if(status = Nil) {
+				return true;
+			};
+			if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("in_progress") | status->Equals("queued")) {
+				return false;
+			};
+
+			return <>(type->Equals("response.incomplete") & status->Equals("completed"));
 		}
 
 		method : Fail(message : String) ~ Nil {
@@ -4696,6 +5022,8 @@ if(stream <> Nil) {
 		@call_ids : Vector<String>;
 		@call_names : Vector<String>;
 		@call_arguments : Vector<String>;
+		# the older function_call was streamed
+		@legacy_call : Bool;
 		@done : Bool;
 		@failed : Bool;
 
@@ -4911,13 +5239,41 @@ if(completion <> Nil) {
 				return false;
 			};
 
-			@id := @id ?? API.OpenAI.EndPoint->TextMember(chunk_json, "id");
-			@model := @model ?? API.OpenAI.EndPoint->TextMember(chunk_json, "model");
+			if(<>Fits(chunk_json, "id", JsonElement->JsonType->STRING) |
+					<>Fits(chunk_json, "model", JsonElement->JsonType->STRING) |
+					<>Fits(chunk_json, "object", JsonElement->JsonType->STRING) |
+					<>Fits(chunk_json, "created", JsonElement->JsonType->NUMBER)) {
+				return false;
+			};
+
+			# a gateway's first chunk may carry an empty id and model: the first real ones are kept
+			chunk_id := API.OpenAI.EndPoint->TextMember(chunk_json, "id");
+			if(chunk_id <> Nil) {
+				if(@id = Nil) {
+					@id := chunk_id;
+				}
+				else if(@id->Size() = 0) {
+					@id := chunk_id;
+				};
+			};
+			chunk_model := API.OpenAI.EndPoint->TextMember(chunk_json, "model");
+			if(chunk_model <> Nil) {
+				if(@model = Nil) {
+					@model := chunk_model;
+				}
+				else if(@model->Size() = 0) {
+					@model := chunk_model;
+				};
+			};
 			if(chunk_json->Has("created")) {
 				@created_at := API.OpenAI.EndPoint->IntMember(chunk_json, "created");
 			};
 
 			usage_json := chunk_json->Get("usage");
+			if(<>API.OpenAI.Responses.TokenUsage->IsWhole(usage_json)) {
+				Fail("The stream held a 'usage' of the wrong kind");
+				return false;
+			};
 			if(usage_json <> Nil & usage_json->GetType() = JsonElement->JsonType->OBJECT) {
 				@usage_json := usage_json;
 			};
@@ -4929,6 +5285,10 @@ if(completion <> Nil) {
 			if(choices_json <> Nil & choices_json->GetType() = JsonElement->JsonType->ARRAY) {
 				each(choice_json in choices_json) {
 					if(<>IsObjectPiece(choice_json)) {
+						return false;
+					};
+					# read as a number, one of another kind would be taken for the first choice
+					if(<>IsIndex(choice_json, "index")) {
 						return false;
 					};
 					if(API.OpenAI.EndPoint->IntMember(choice_json, "index") = 0) {
@@ -4954,9 +5314,17 @@ if(completion <> Nil) {
 			if(<>Fits(choice_json, "finish_reason", JsonElement->JsonType->STRING)) {
 				return;
 			};
+			finished := @finish_reason <> Nil;
 			reason := API.OpenAI.EndPoint->TextMember(choice_json, "finish_reason");
 			if(reason <> Nil) {
 				if(reason->Size() > 0) {
+					if(finished) {
+						# said again it changes nothing, and a content filter may speak late
+						if(<>@finish_reason->Equals(reason) & <>reason->Equals("content_filter")) {
+							Fail("The stream held two different finish reasons");
+							return;
+						};
+					};
 					@finish_reason := reason;
 				};
 			};
@@ -4975,8 +5343,48 @@ if(completion <> Nil) {
 			};
 			if(<>Fits(delta_json, "content", JsonElement->JsonType->STRING) |
 					<>Fits(delta_json, "refusal", JsonElement->JsonType->STRING) |
-					<>Fits(delta_json, "tool_calls", JsonElement->JsonType->ARRAY)) {
+					<>Fits(delta_json, "tool_calls", JsonElement->JsonType->ARRAY) |
+					<>Fits(delta_json, "role", JsonElement->JsonType->STRING) |
+					<>Fits(delta_json, "function_call", JsonElement->JsonType->OBJECT)) {
 				return;
+			};
+
+			# the reply is the assistant's: another author's words are not part of it
+			role := API.OpenAI.EndPoint->TextMember(delta_json, "role");
+			if(role <> Nil) {
+				if(role->Equals("user") | role->Equals("system") | role->Equals("developer") |
+						role->Equals("tool") | role->Equals("function")) {
+					Fail("The stream held a message that is not the assistant's");
+					return;
+				};
+			};
+
+			# the call of the older 'functions' API, which is not assembled
+			legacy := false;
+			legacy_json := delta_json->Get("function_call");
+			if(legacy_json <> Nil) {
+				if(<>legacy_json->IsNull()) {
+					legacy_name := API.OpenAI.EndPoint->TextMember(legacy_json, "name");
+					legacy_arguments := API.OpenAI.EndPoint->TextMember(legacy_json, "arguments");
+					if(legacy_name <> Nil) {
+						legacy := legacy_name->Size() > 0;
+					};
+					if(legacy_arguments <> Nil) {
+						if(legacy_arguments->Size() > 0) {
+							legacy := true;
+						};
+					};
+				};
+			};
+			if(legacy) {
+				@legacy_call := true;
+			};
+
+			if(finished) {
+				if(legacy | HasPiece(delta_json)) {
+					Fail("The stream held more of the reply after its finish reason");
+					return;
+				};
 			};
 
 			content := API.OpenAI.EndPoint->TextMember(delta_json, "content");
@@ -5001,6 +5409,51 @@ if(completion <> Nil) {
 					};
 				};
 			};
+		}
+
+		# whether a delta adds to the reply: text, a refusal or a tool call
+		method : private : HasPiece(delta_json : JsonElement) ~ Bool {
+			content := API.OpenAI.EndPoint->TextMember(delta_json, "content");
+			if(content <> Nil) {
+				if(content->Size() > 0) {
+					return true;
+				};
+			};
+
+			refusal := API.OpenAI.EndPoint->TextMember(delta_json, "refusal");
+			if(refusal <> Nil) {
+				if(refusal->Size() > 0) {
+					return true;
+				};
+			};
+
+			calls_json := delta_json->Get("tool_calls");
+			if(calls_json <> Nil) {
+				if(<>calls_json->IsNull()) {
+					return calls_json->Size() > 0;
+				};
+			};
+
+			return false;
+		}
+
+		# whether an index, where there is one, is a whole number; if not, the stream fails
+		method : private : IsIndex(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull()) {
+				return true;
+			};
+			if(member->GetType() = JsonElement->JsonType->NUMBER) {
+				if(member->GetFloat() = member->GetInt()->As(Float)) {
+					return true;
+				};
+			};
+
+			Fail("The stream held an '{$name}' that is not a whole number");
+			return false;
 		}
 
 		# whether a member that may be left out or null is otherwise of its kind; if not, the stream fails
@@ -5034,6 +5487,18 @@ if(completion <> Nil) {
 				cut := @finish_reason->Equals("length") | @finish_reason->Equals("content_filter");
 			};
 
+			# the caller is told to run calls, and there are none to run
+			if(@call_ids->Size() = 0) {
+				if(@legacy_call) {
+					return "The stream held a legacy 'function_call', which is not read";
+				};
+				if(@finish_reason <> Nil) {
+					if(@finish_reason->Equals("tool_calls") | @finish_reason->Equals("function_call")) {
+						return "The stream finished for tool calls and held none";
+					};
+				};
+			};
+
 			each(i : @call_names) {
 				# a call whose first piece was lost, or a gap in the indexes
 				name : String := @call_names->Get(i);
@@ -5044,8 +5509,18 @@ if(completion <> Nil) {
 				if(id->Size() = 0) {
 					return "The stream held a tool call with no id";
 				};
+				# two calls with one id cannot each be answered
+				for(j := 0; j < i; j += 1;) {
+					other_id : String := @call_ids->Get(j);
+					if(other_id->Equals(id)) {
+						return "The stream held two tool calls with one id";
+					};
+				};
 				arguments : String := @call_arguments->Get(i);
 				if(<>cut & arguments->Trim()->Size() > 0) {
+					if(<>ToolCall->IsStrictObject(arguments)) {
+						return "The stream held a tool call whose arguments were not finished";
+					};
 					parsed := JsonParser->TextToElement(arguments);
 					if(parsed = Nil) {
 						return "The stream held a tool call whose arguments were not finished";
@@ -5060,7 +5535,7 @@ if(completion <> Nil) {
 
 		# a tool call arrives in pieces: the first names it, the rest add to its arguments
 		method : ReadCall(call_json : JsonElement) ~ Nil {
-			if(<>Fits(call_json, "index", JsonElement->JsonType->NUMBER)) {
+			if(<>IsIndex(call_json, "index")) {
 				return;
 			};
 			index := API.OpenAI.EndPoint->IntMember(call_json, "index");
@@ -5077,8 +5552,20 @@ if(completion <> Nil) {
 				};
 			};
 			if(<>Fits(call_json, "id", JsonElement->JsonType->STRING) |
+					<>Fits(call_json, "type", JsonElement->JsonType->STRING) |
 					<>Fits(call_json, "function", JsonElement->JsonType->OBJECT)) {
 				return;
+			};
+
+			# the completion built from the pieces calls every call a function
+			kind := API.OpenAI.EndPoint->TextMember(call_json, "type");
+			if(kind <> Nil) {
+				if(kind->Size() > 0) {
+					if(<>kind->Equals("function")) {
+						Fail("The stream held a tool call that is not a function call");
+						return;
+					};
+				};
 			};
 
 			while(@call_ids->Size() <= index) {
@@ -5742,6 +6229,12 @@ if(reply <> Nil) {
 			if(event_json = Nil) {
 				return Nil;
 			};
+			first_type := API.OpenAI.EndPoint->TextMember(event_json, "type");
+			first_type := first_type ?? "";
+			if(<>first_type->Equals("session.created")) {
+				API.OpenAI.EndPoint->SetLastError("Unexpected response: no 'session.created'");
+				return Nil;
+			};
 
 			if(<>client->WriteSocket(SessionUpdate(voice)->ToString())) {
 				API.OpenAI.EndPoint->SetLastError("Unable to write to the WebSocket");
@@ -5768,6 +6261,8 @@ if(reply <> Nil) {
 			text := "";
 			chunks := Vector->New()<ByteArrayRef>;
 			size := 0;
+			# the response the pieces belong to, once one names it
+			reply_id := "";
 			while(true) {
 				event_json := Read(client, token);
 				if(event_json = Nil) {
@@ -5776,6 +6271,38 @@ if(reply <> Nil) {
 
 				type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 				type := type ?? "";
+
+				# the pieces and the end of one response; another's are not part of this reply
+				piece_id : String := Nil;
+				if(type->Equals("response.output_text.delta") | type->Equals("response.output_audio_transcript.delta") |
+						type->Equals("response.output_audio.delta")) {
+					if(<>API.OpenAI.Responses.Response->IsKind(event_json, "response_id", JsonElement->JsonType->STRING) |
+							<>IsText(event_json, "delta")) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
+					};
+					piece_id := API.OpenAI.EndPoint->TextMember(event_json, "response_id");
+				}
+				else if(type->Equals("response.done")) {
+					ended_json := event_json->Get("response");
+					if(ended_json <> Nil) {
+						if(<>API.OpenAI.Responses.Response->IsKind(ended_json, "id", JsonElement->JsonType->STRING)) {
+							API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+							return Nil;
+						};
+						piece_id := API.OpenAI.EndPoint->TextMember(ended_json, "id");
+					};
+				};
+				if(piece_id <> Nil) {
+					if(piece_id->Size() > 0) {
+						if(reply_id->Size() > 0 & <>reply_id->Equals(piece_id)) {
+							API.OpenAI.EndPoint->SetLastError("The WebSocket mixed the events of two responses");
+							return Nil;
+						};
+						reply_id := piece_id;
+					};
+				};
+
 				if(type->Equals("response.output_text.delta") | type->Equals("response.output_audio_transcript.delta")) {
 					delta := API.OpenAI.EndPoint->TextMember(event_json, "delta");
 					if(delta = Nil) {
@@ -5818,8 +6345,9 @@ if(reply <> Nil) {
 						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 						return Nil;
 					};
-					# an incomplete one is cut short, and the pair has nothing to say so with
-					if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("incomplete")) {
+					# an incomplete one is cut short, and the pair has nothing to say so with: only a
+					# completed one is a reply
+					if(<>status->Equals("completed")) {
 						details_json := done_json->Get("status_details");
 						message : String;
 						if(details_json <> Nil) {
@@ -5827,6 +6355,10 @@ if(reply <> Nil) {
 						};
 						message := message ?? "The response was {$status}";
 						API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(message, token));
+						return Nil;
+					};
+
+					if(<>IsWholeDone(done_json, text->Size() > 0 | size > 0)) {
 						return Nil;
 					};
 
@@ -5845,6 +6377,57 @@ if(reply <> Nil) {
 			return Nil;
 		}
 
+		# a member that is a string
+		function : private : IsText(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+
+			return member->GetType() = JsonElement->JsonType->STRING;
+		}
+
+		# whether the output of a finished response, where it is sent, agrees with what arrived. It
+		# may be left out; words in it with no piece received are a reply that was lost
+		function : private : IsWholeDone(done_json : JsonElement, received : Bool) ~ Bool {
+			outputs := done_json->Get("output");
+			if(outputs = Nil) {
+				return true;
+			};
+			if(outputs->IsNull()) {
+				return true;
+			};
+			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+				return false;
+			};
+
+			each(item in outputs) {
+				if(item->GetType() <> JsonElement->JsonType->OBJECT) {
+					API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+					return false;
+				};
+
+				contents := item->Get("content");
+				if(<>received & contents <> Nil) {
+					if(contents->GetType() = JsonElement->JsonType->ARRAY) {
+						each(content in contents) {
+							said := API.OpenAI.EndPoint->TextMember(content, "text");
+							said := said ?? API.OpenAI.EndPoint->TextMember(content, "transcript");
+							if(said <> Nil) {
+								if(said->Size() > 0) {
+									API.OpenAI.EndPoint->SetLastError("The finished response held words that were not streamed");
+									return false;
+								};
+							};
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
 		# the next event; an 'error' event and a closed connection are failures
 		function : private : Read(client : SecureWebSocket, token : String) ~ JsonElement {
 			message := client->ReadSocketText();
@@ -5861,8 +6444,24 @@ if(reply <> Nil) {
 				return Nil;
 			};
 
+			if(<>API.OpenAI.Responses.Response->IsKind(event_json, "type", JsonElement->JsonType->STRING)) {
+				API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+				return Nil;
+			};
+
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
-			if(type <> Nil & type->Equals("error")) {
+			failed := false;
+			if(type = Nil) {
+				# a gateway may send its error with no name
+				error_json := event_json->Get("error");
+				if(error_json <> Nil) {
+					failed := <>error_json->IsNull();
+				};
+			}
+			else {
+				failed := type->Equals("error");
+			};
+			if(failed) {
 				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(API.OpenAI.EndPoint->ParseErrorMessage(event_json), token));
 				return Nil;
 			};
@@ -6003,7 +6602,15 @@ if(session <> Nil) {
 				type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 				if(type <> Nil) {
 					if(type->Equals("session.started")) {
-						session->SetId(API.OpenAI.EndPoint->TextMember(event_json->Get("session"), "id"));
+						# the session and its ID may be left out, and are otherwise what they say
+						started_json := event_json->Get("session");
+						if(<>API.OpenAI.Responses.Response->IsKind(event_json, "session", JsonElement->JsonType->OBJECT) |
+								<>API.OpenAI.Responses.Response->IsKind(started_json, "id", JsonElement->JsonType->STRING)) {
+							API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+							session->Close();
+							return Nil;
+						};
+						session->SetId(API.OpenAI.EndPoint->TextMember(started_json, "id"));
 						return session;
 					};
 
@@ -8969,6 +9576,26 @@ seconds := EndPoint->GetRetryAfter();
 			@last_code := Nil;
 		}
 
+		# reply headers without the key the request went out with: a gateway may send it back in
+		# one, and GetResponseHeader would hand it out
+		#~
+		@hidden
+		~#
+		function : StruckHeaders(headers : Hash<String, String>, key : String) ~ Hash<String, String> {
+			if(headers = Nil) {
+				return Nil;
+			};
+
+			struck := Hash->New()<String, String>;
+			names := headers->GetKeys();
+			each(i : names) {
+				name := names->Get(i);
+				struck->Insert(name, Struck(headers->Find(name), key));
+			};
+
+			return struck;
+		}
+
 		#~
 		The wait before the next retry of a request
 		@param status HTTP status of the reply
@@ -9057,7 +9684,7 @@ seconds := EndPoint->GetRetryAfter();
 				if(response <> Nil) {
 					status := response->GetCode();
 				};
-				SetLastReply(status, client->GetResponseHeaders());
+				SetLastReply(status, StruckHeaders(client->GetResponseHeaders(), token));
 
 				delay := RetryDelay(status, attempt, ResponseText(response));
 				if(delay >= 0) {
@@ -9076,7 +9703,9 @@ seconds := EndPoint->GetRetryAfter();
 
 		# a reply which quotes the key its request sent is replaced by one without it. A reply that
 		# worked, an object with no 'error', is left as it came, and so are the bytes a caller asked
-		# for: a file's contents, or speech
+		# for: a file's contents, or speech. An upload's reply is struck even when it worked, for a
+		# key of 12 characters or more: the shorter stand-ins local servers take ("lm-studio",
+		# "EMPTY") are words a transcript may hold
 		#~
 		@hidden
 		~#
@@ -9103,7 +9732,8 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			code := response->GetCode();
-			if(code >= 200 & code < 300) {
+			upload := path->Equals("/files") | path->Equals("/images/edits") | path->Equals("/audio/transcriptions");
+			if(code >= 200 & code < 300 & (<>upload | key->Size() < 12)) {
 				json := JsonParser->TextToElement(text);
 				if(json <> Nil & json->GetType() = JsonElement->JsonType->OBJECT) {
 					# a reply that worked may carry "error": null

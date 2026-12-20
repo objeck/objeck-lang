@@ -198,6 +198,9 @@ class Replies {
 		else if(path->Equals("/done_short")) {
 			return Head("Content-Length: 50") + first;
 		}
+		else if(path->Equals("/done_error")) {
+			return Head("Content-Length: 25") + first + "{\"error\":\"late\"}\n";
+		}
 		else if(path->Equals("/long_header")) {
 			# the first header line fills a socket ReadLine()'s buffer exactly
 			pad := Pad(8191 - "X-Pad: "->Size());
@@ -544,6 +547,7 @@ class HttpStreamChunkedTest {
 		# FinishBody: the end of the body after the line a caller needed
 		Check("cut after the line: FinishBody fails", <>Finished(cert, "/done_cut") & @truncated & @error <> Nil);
 		Check("short of the length after the line: FinishBody fails", <>Finished(cert, "/done_short") & @truncated & @error <> Nil);
+		Check("an error after the line: FinishBody fails", <>Finished(cert, "/done_error") & @error <> Nil);
 		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
 		Check("quiet after the line: FinishBody lets go", Finished(cert, "/idle_chunk") & @error = Nil & <>@truncated);
 		Check("quiet after the line: not waited out", @elapsed < 2.9);

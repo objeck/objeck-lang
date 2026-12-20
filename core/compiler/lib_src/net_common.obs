@@ -711,9 +711,55 @@ bundle Web.HTTP {
 						more := true;
 					};
 				};
+				# and percent escapes, as an address writes them
+				if(<>more & level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						if(plain->Size() < level->Size()) {
+							if(depth = 8) {
+								return "[redacted]";
+							};
+							level := plain;
+							depth += 1;
+							more := true;
+						};
+					};
+				};
 			};
 
 			return result;
+		}
+
+		# true for an "error" event line, or data or a line that is an error object
+		#~
+		@hidden
+		~#
+		function : IsErrorLine(line : String) ~ Bool {
+			data := line;
+			if(line->StartsWith("event:")) {
+				return line->SubString(6, line->Size() - 6)->Trim()->Equals("error");
+			};
+			if(line->StartsWith("data:")) {
+				data := line->SubString(5, line->Size() - 5);
+			};
+			data := data->Trim();
+			if(<>data->StartsWith("{") | data->Size() < 9) {
+				return false;
+			};
+
+			if(data->Has("\"type\":\"error\"") | data->Has("\"type\": \"error\"")) {
+				return true;
+			};
+
+			rest := data->SubString(1, data->Size() - 1)->Trim();
+			if(<>rest->StartsWith("\"error\"") | rest->Size() < 9) {
+				return false;
+			};
+			rest := rest->SubString(7, rest->Size() - 7)->Trim();
+			if(<>rest->StartsWith(":")) {
+				return false;
+			};
+			return <>rest->SubString(1, rest->Size() - 1)->Trim()->StartsWith("null");
 		}
 
 		# text with one level of JSON's escapes undone
@@ -2645,10 +2691,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Reads and discards the rest of the body, the part after a "[DONE]" event
 		included, so that a body cut short is seen (see GetError) and a whole one ends
-		(see IsBodyComplete). Without SetTail first this waits for as long as the server
+		(see IsBodyComplete). An error the server sent in what is left, an "error" event
+		or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server
 		keeps the body open.
 		~#
 		method : public : Drain() ~ Nil {
+			# read by lines, not thrown away: an error the server sent after its end mark must
+			# not go with the rest
+			line := ReadStreamLine();
+			while(line <> Nil) {
+				if(Web.HTTP.WebCommon->IsErrorLine(line)) {
+					@error := @error ?? "the server reported an error after the end of the reply";
+				};
+				line := ReadStreamLine();
+			};
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;

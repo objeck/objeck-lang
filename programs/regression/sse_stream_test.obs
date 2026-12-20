@@ -363,6 +363,26 @@ class SseStreamTest {
 		Check("DONE, then the zero chunk: complete", AfterDone("19\r\ndata: one\n\ndata: [DONE]\n\n\r\n0\r\n\r\n", "chunked", Nil)->Equals("one") & @error = Nil & @complete);
 		Check("DONE, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
 
+		# an error the server sends after its end mark is not thrown away with the rest
+		after := ["event: error\ndata: {}\n\n", "data: {\"error\":{\"message\":\"late\"}}\n\n",
+			"data: {\"type\":\"error\",\"code\":\"x\"}\n\n", "{\"error\":\"late\"}\n"];
+		each(i : after) {
+			trailing := after[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("an error after DONE is seen: {$i}", @error <> Nil);
+		};
+		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", "{\n", "data: two\n\n"];
+		each(i : calm) {
+			trailing := calm[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("what is not an error after DONE is let be: {$i}", @error = Nil);
+		};
+
+		# a secret written with percent escapes, once or twice over, is struck
+		Check("a percent-spelled secret is struck", Web.HTTP.WebCommon->StrikeSpelled("at %6Bey123", "key123")->Equals("at [redacted]"));
+		Check("and one escaped twice", Web.HTTP.WebCommon->StrikeSpelled("at %256Bey123", "key123")->Equals("at [redacted]"));
+		Check("text with a percent sign is kept", Web.HTTP.WebCommon->StrikeSpelled("50% of 100%", "key123")->Equals("50% of 100%"));
+
 		# the tail: a body kept open is let go when a limit runs out, with no error
 		Check("quiet chunked tail", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
 		Check("quiet chunked tail: no error", @error = Nil & <>@complete);
