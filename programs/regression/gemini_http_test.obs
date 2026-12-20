@@ -1716,6 +1716,13 @@ class GeminiHttpTest {
 		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
 		Check("a replacement grant", file <> Nil & file->GetDisplayName()->Find("rotated") < 0);
 
+		# and when that reply is an error, it is masked where it is printed as well
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
+		@stored := J("{'error':{'message':'Invalid session rotated-grant-77'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("a replacement grant in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+
 		# an ordinary reply that uses the protocol's words comes through as it is
 		file := Stored("", "{'name':'files/f1','displayName':'resumable upload of files v1beta, 100% done.txt','sizeBytes':'6'," +
 			"'uri':'https://generativelanguage.googleapis.com/v1beta/files/f1','state':'ACTIVE'}", key);

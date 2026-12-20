@@ -730,36 +730,140 @@ bundle Web.HTTP {
 			return result;
 		}
 
-		# true for an "error" event line, or data or a line that is an error object
+		# true for an "error" or ".failed" event line, or data or a line that is an error object
 		#~
 		@hidden
 		~#
 		function : IsErrorLine(line : String) ~ Bool {
-			data := line;
 			if(line->StartsWith("event:")) {
-				return line->SubString(6, line->Size() - 6)->Trim()->Equals("error");
+				return IsFailureName(line->SubString(6, line->Size() - 6)->Trim());
 			};
 			if(line->StartsWith("data:")) {
-				data := line->SubString(5, line->Size() - 5);
+				return IsErrorJson(line->SubString(5, line->Size() - 5));
 			};
-			data := data->Trim();
-			if(<>data->StartsWith("{") | data->Size() < 9) {
+			return IsErrorJson(line);
+		}
+
+		function : private : IsFailureName(name : String) ~ Bool {
+			if(name = Nil) {
+				return false;
+			};
+			return name->Equals("error") | name->EndsWith(".failed");
+		}
+
+		# true for an object, or a list starting with one, whose own members hold an "error"
+		# that is not null or false, or a "type" or "event_type" that names an error or a
+		# failure. Members may come in any order and spacing; what is nested is not looked at.
+		#~
+		@hidden
+		~#
+		function : IsErrorJson(data : String) ~ Bool {
+			if(data = Nil) {
 				return false;
 			};
 
-			if(data->Has("\"type\":\"error\"") | data->Has("\"type\": \"error\"")) {
-				return true;
+			size := data->Size();
+			i := 0;
+			while(i < size & IsGap(data, i, '[')) {
+				i += 1;
+			};
+			if(i >= size) {
+				return false;
+			};
+			if(data->Get(i) <> '{') {
+				return false;
 			};
 
-			rest := data->SubString(1, data->Size() - 1)->Trim();
-			if(<>rest->StartsWith("\"error\"") | rest->Size() < 9) {
-				return false;
+			depth := 0;
+			name : String := Nil;
+			valued := false;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					i := start;
+					while(i < size & <>IsAt(data, i, '"')) {
+						i += IsAt(data, i, '\\') ? 2 : 1;
+					};
+					if(i >= size) {
+						return false;
+					};
+
+					if(depth = 1) {
+						text := "";
+						if(i > start) {
+							text := UndoEscapes(data->SubString(start, i - start));
+						};
+
+						if(valued) {
+							if(name->Equals("error")) {
+								return true;
+							};
+							if((name->Equals("type") | name->Equals("event_type")) & IsFailureName(text)) {
+								return true;
+							};
+							name := Nil;
+							valued := false;
+						}
+						else {
+							name := text;
+						};
+					};
+					i += 1;
+				}
+				else if(c = '{' | c = '[') {
+					if(depth = 1 & valued) {
+						if(name->Equals("error")) {
+							return true;
+						};
+						name := Nil;
+						valued := false;
+					};
+					depth += 1;
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					depth -= 1;
+					if(depth = 0) {
+						return false;
+					};
+					i += 1;
+				}
+				else if(c = ':') {
+					if(depth = 1 & name <> Nil) {
+						valued := true;
+					};
+					i += 1;
+				}
+				else if(IsGap(data, i, ',')) {
+					i += 1;
+				}
+				else {
+					# a number, true, false or null
+					if(depth = 1 & valued) {
+						if(name->Equals("error") & c <> 'n' & c <> 'f') {
+							return true;
+						};
+						name := Nil;
+						valued := false;
+					};
+					while(i < size & <>IsGap(data, i, ',') & <>IsAt(data, i, '}') & <>IsAt(data, i, ']')) {
+						i += 1;
+					};
+				};
 			};
-			rest := rest->SubString(7, rest->Size() - 7)->Trim();
-			if(<>rest->StartsWith(":")) {
-				return false;
-			};
-			return <>rest->SubString(1, rest->Size() - 1)->Trim()->StartsWith("null");
+
+			return false;
+		}
+
+		function : private : IsAt(text : String, i : Int, c : Char) ~ Bool {
+			return text->Get(i) = c;
+		}
+
+		# blank space, or the separator given
+		function : private : IsGap(text : String, i : Int, separator : Char) ~ Bool {
+			c := text->Get(i);
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = separator;
 		}
 
 		# text with one level of JSON's escapes undone
@@ -2564,6 +2668,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@max_line : Int;
 		@max_event : Int;
 		@line_bytes : Int;          # bytes of the line ReadStreamLine returned last
+		@cut_line : String;         # what the body ended on without a line ending
 		@line_buf : Byte[];
 		@one : Byte[];
 		@error : String;
@@ -2698,12 +2803,45 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : public : Drain() ~ Nil {
 			# read by lines, not thrown away: an error the server sent after its end mark must
 			# not go with the rest
+			# an event's data may take several lines, which are one value
+			data := "";
+			parts := 0;
+			reported := false;
 			line := ReadStreamLine();
 			while(line <> Nil) {
 				if(Web.HTTP.WebCommon->IsErrorLine(line)) {
-					@error := @error ?? "the server reported an error after the end of the reply";
+					reported := true;
+				};
+
+				if(line->IsEmpty()) {
+					if(parts > 1 & Web.HTTP.WebCommon->IsErrorJson(data)) {
+						reported := true;
+					};
+					data := "";
+					parts := 0;
+				}
+				else if(line->StartsWith("data:") & data->Size() <= @max_event) {
+					data += line->SubString(5, line->Size() - 5);
+					data += "\n";
+					parts += 1;
 				};
 				line := ReadStreamLine();
+			};
+			# a last line with no ending
+			if(@cut_line <> Nil) {
+				if(Web.HTTP.WebCommon->IsErrorLine(@cut_line)) {
+					reported := true;
+				};
+				if(@cut_line->StartsWith("data:")) {
+					data += @cut_line->SubString(5, @cut_line->Size() - 5);
+					parts += 1;
+				};
+			};
+			if(parts > 1 & Web.HTTP.WebCommon->IsErrorJson(data)) {
+				reported := true;
+			};
+			if(reported) {
+				@error := @error ?? "the server reported an error after the end of the reply";
 			};
 			while(ReadBodyByte() >= 0) {
 			};
@@ -2946,6 +3084,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			if(value < 0) {
+				# not a line of an event, but a drain still looks at it for an error
+				part := Byte->New[size];
+				Runtime->Copy(part, 0, @line_buf, 0, size);
+				chars := Byte->ToUnicode(part);
+				if(chars <> Nil) {
+					@cut_line := String->New(chars);
+				};
 				return Nil;
 			};
 

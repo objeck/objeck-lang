@@ -163,13 +163,13 @@ EndPoint->SetCertificate("gateway.pem");
 		@return parsed JSON, or Nil on failure
 		~#
 		function : ParseBody(body : String) ~ JsonElement {
-			return CheckBody(body, Nil, Nil);
+			return CheckBody(body, Nil, Nil, Nil);
 		}
 
 		# a server, or a gateway in front of it, may echo what it was sent, so the key and the
 		# upload URL are struck from its words before they are stored or printed. It is done
 		# after decoding, as JSON may spell either with escapes
-		function : private : CheckBody(body : String, key : String, upload_url : Url) ~ JsonElement {
+		function : private : CheckBody(body : String, key : String, upload_url : Url, renamed : Url) ~ JsonElement {
 			response_json := ParseObject(body, key, upload_url);
 			if(response_json = Nil) {
 				return Nil;
@@ -178,6 +178,10 @@ EndPoint->SetCertificate("gateway.pem");
 			error_json := response_json->Get("error");
 			if(error_json <> Nil & <>error_json->IsNull()) {
 				error_message := Redact(Redact(ErrorText(error_json), @api_key, Nil), key, upload_url);
+				# a grant the reply renamed goes before the words are stored or printed
+				if(renamed <> Nil) {
+					error_message := Redact(error_message, key, renamed);
+				};
 				SetLastError(error_message);
 				">>> Error: {$error_message} <<<"->ErrorLine();
 				return Nil;
@@ -556,6 +560,10 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url) ~ JsonElement {
+			return ReadReply(response, is_operation, key, upload_url, Nil);
+		}
+
+		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url, renamed : Url) ~ JsonElement {
 			if(response = Nil) {
 				return Nil;
 			};
@@ -568,7 +576,7 @@ EndPoint->SetCertificate("gateway.pem");
 				response_json := ParseObject(body, key, upload_url);
 			}
 			else {
-				response_json := CheckBody(body, key, upload_url);
+				response_json := CheckBody(body, key, upload_url, renamed);
 			};
 
 			if(response_json <> Nil) {
@@ -657,14 +665,14 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 
-			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url)) {
+			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url, replaced)) {
 				if(replaced <> Nil) {
 					SetLastError(Redact(GetLastError(), key, replaced));
 				};
 				return Nil;
 			};
 
-			reply := ReadReply(response, false, key, upload_url);
+			reply := ReadReply(response, false, key, upload_url, replaced);
 			if(reply <> Nil) {
 				reply := Unaddressed(reply, key, upload_url);
 				if(replaced <> Nil) {
@@ -887,6 +895,10 @@ EndPoint->SetCertificate("gateway.pem");
 		# true for a 2xx reply, else the last error names the step and says why, with the key and
 		# the upload URL struck from it
 		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url) ~ Bool {
+			return UploadAccepted(client, response, step, key, upload_url, Nil);
+		}
+
+		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url, renamed : Url) ~ Bool {
 			if(response = Nil | response->GetCode() = 0) {
 				# a start has no upload URL yet, and the error may name one: every address goes
 				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
@@ -904,7 +916,7 @@ EndPoint->SetCertificate("gateway.pem");
 				# a start that is refused has named no upload URL: this one stands for it, so that
 				# the server's words lose every address as they would with one
 				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
-				ReadReply(response, false, key, grant);
+				ReadReply(response, false, key, grant, renamed);
 				reason := Redact(GetLastError(), key, grant);
 				SetLastError("{$step}: {$reason}");
 			}
