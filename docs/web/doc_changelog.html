@@ -118,6 +118,7 @@
      <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> report failure when an error follows <code>success</code>.</li>
      <li><strong>OpenAI <code>ChatStream</code>:</strong> closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.</li>
      <li><strong><code>HttpStream</code> and <code>HttpsClient-&gt;StreamPost</code></strong> read a header line over 8 KB whole, and refuse headers cut before their blank line or a status line over 1 MB.</li>
+     <li><strong>A status line too short to hold a code</strong> (<code>HTTP/1.1</code> alone) no longer ends the program, in <code>HttpStream</code> or in the HTTP and HTTPS clients.</li>
      <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> no longer wait on a server that keeps the connection open after <code>success</code> (new <code>HttpStream-&gt;SetTail</code>).</li>
      <li><strong><code>net</code> library:</strong> <code>SSEStream-&gt;IsFramed</code>, <code>IsBodyComplete</code>, <code>SetTail</code>, <code>Drain</code> and <code>FinishBody</code>, and <code>HttpStream-&gt;FinishBody</code>.</li>
      <li><strong><code>JsonElement-&gt;AppendHexEscape</code></strong> writes a code point above U+FFFF as its surrogate pair.</li>

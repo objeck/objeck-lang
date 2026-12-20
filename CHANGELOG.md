@@ -60,6 +60,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Ollama `Pull`, `Push` and `Create`** report failure when an error follows `success`.
 - **OpenAI `ChatStream`:** closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.
 - **`HttpStream` and `HttpsClient->StreamPost`** read a header line over 8 KB whole, and refuse headers cut before their blank line or a status line over 1 MB.
+- **A status line too short to hold a code** (`HTTP/1.1` alone) no longer ends the program, in `HttpStream` or in the HTTP and HTTPS clients.
 - **Ollama `Pull`, `Push` and `Create`** no longer wait on a server that keeps the connection open after `success` (new `HttpStream->SetTail`).
 - **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.

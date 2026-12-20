@@ -207,6 +207,12 @@ class Mock {
 			# the success line whole, then the connection ends inside the next line
 			CutInsideLine(output, "{\"status\":\"success\"}\n{\"status\":\"veri");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-quiet\"") > -1) {
+			# no length and no chunks, so the body runs to the close; the connection stays
+			# open and quiet for 6 s after the success line
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"status\":\"success\"}\n");
+			@linger_ms := 6000;
+		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-pings\"") > -1) {
 			# the success line, then blank lines and no last chunk for 6 s
 			reply := ByteBuffer->New();
@@ -330,6 +336,11 @@ class Mock {
 		else if(text->Find("\"model\":\"done-then-open\"") > -1) {
 			# the done line whole, then the connection stays open, quiet, for 6 s with no last chunk
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			@linger_ms := 6000;
+		}
+		else if(text->Find("\"model\":\"done-then-quiet\"") > -1) {
+			# the same, with no length or chunks: the body runs to the close
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
 			@linger_ms := 6000;
 		}
 		else if(text->Find("\"model\":\"done-cut\"") > -1) {
@@ -1027,7 +1038,22 @@ class OllamaHttpTest {
 		};
 		Check("an error after success, read late: no success", progress <> Nil & <>progress->IsSuccess());
 
-		# that pull also waited for the mock to be free, so this one is timed from the start
+		# the mock is free again after each case's 6 s, so the next one is timed by itself
+		System.Concurrency.Thread->Sleep(1000);
+		timer := System.Time.Timer->New(true);
+		pulled := Model->Pull("success-then-quiet");
+		Check("an unframed pull that goes quiet after success: success", pulled);
+		Check("an unframed pull that goes quiet after success: let go", timer->GetElapsedTime() < 5.0);
+		System.Concurrency.Thread->Sleep(5000);
+
+		timer := System.Time.Timer->New(true);
+		chat := Chat->New("done-then-quiet", false);
+		stream := chat->Stream("hi");
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("an unframed reply that goes quiet after done: kept", reply <> Nil & Same(reply->GetText(), "Hel"));
+		Check("an unframed reply that goes quiet after done: let go", timer->GetElapsedTime() < 5.0);
+		System.Concurrency.Thread->Sleep(5000);
+
 		timer := System.Time.Timer->New(true);
 		pulled := Model->Pull("success-then-pings");
 		Check("a pull that reports success, then only blank lines: success", pulled);

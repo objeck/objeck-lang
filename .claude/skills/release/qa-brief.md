@@ -36,7 +36,8 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - HTTP reading: chunk sizes and their overflow, `Content-Length` values and repeats, and the time limit on the read after the last event;
 - `HttpStream->ReadLine` returning a line as soon as it arrives, empty data events in Gemini `StreamContent`, and the status of Ollama `Pull`, `Push` and `Create` when an error follows success;
 - early `Close()` and the wait after the finish reason on OpenAI chat streams, and long or cut-off response headers in `HttpStream` and `StreamPost`;
-- what Ollama `Pull`, `Push` and `Create` read after `success`, and an over-long status line.
+- what Ollama `Pull`, `Push` and `Create` read after `success`, and over-long or codeless status lines;
+- replies with no length or chunk framing that go quiet after their last line.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 

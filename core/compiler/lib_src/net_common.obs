@@ -1149,6 +1149,11 @@ bundle Web.HTTP {
 		# dead transport and a garbage reply land in the same bucket, and neither can
 		# be mistaken for something the server actually returned.
 		function : ParseStatusCode(status_line : String) ~ Int {
+			# a status line too short to hold a code leaves nothing to slice off
+			if(status_line = Nil) {
+				return 0;
+			};
+
 			index := status_line->Find(' ');
 			if(index > 0) {
 				return status_line->SubString(index)->ToInt();
