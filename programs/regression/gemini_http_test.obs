@@ -1061,6 +1061,20 @@ class GeminiHttpTest {
 			stream->Close();
 		};
 		Check("an early close drops the turn", chat->GetAllParts()->Size() = 0);
+
+		"-- a stream error that echoes the key"->PrintLine();
+		Reset();
+		PushEvents(Data("{'error':{'code':400,'message':'Invalid key test-secret-123','status':'INVALID_ARGUMENT'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
+		Check("it gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("42") + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("an event that is not an object gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
 	}
 
 	# which candidate a stream puts together, and when its reply is complete
@@ -1636,6 +1650,19 @@ class GeminiHttpTest {
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("an event that is not JSON gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+
+		Reset();
+		PushEvents(Data("{'event_type':'error','error':{'code':'invalid_argument','message':'Invalid key test-secret-123'}}"));
+		stream := Interaction->Stream(request, "test-secret-123");
+		Check("an error that echoes the key gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		Reset();
+		PushEvents(Data("42") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("an event that is not an object gives none", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
 
 		Reset();

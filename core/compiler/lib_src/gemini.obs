@@ -107,6 +107,7 @@ bundle API.Google.Gemini {
 	class EndPoint {
 		@last_message : static : String;
 		@api_key : static : String;
+		@sent_keys : static : Vector<String>;
 		@base_url : static : String;
 		@pem : static : String;
 
@@ -244,7 +245,25 @@ EndPoint->SetCertificate("gateway.pem");
 				return false;
 			};
 
+			Remember(key);
 			return true;
+		}
+
+		# every key that was sent, so that SetLastError can strike one passed to a single call. The
+		# list is replaced, never changed; one lost to another thread is added by its next request
+		function : private : Remember(key : String) ~ Nil {
+			sent := @sent_keys;
+			next := Vector->New()<String>;
+			if(sent <> Nil) {
+				each(i : sent) {
+					if(sent->Get(i)->Equals(key)) {
+						return;
+					};
+					next->AddBack(sent->Get(i));
+				};
+			};
+			next->AddBack(key);
+			@sent_keys := next;
 		}
 
 		# one HTTPS exchange; Nil, with the last error set, when there is no reply
@@ -810,7 +829,15 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := last_message;
+			# a server may echo the key it was sent, in a reply or part way through a stream
+			message := Redact(last_message, @api_key, Nil);
+			sent := @sent_keys;
+			if(sent <> Nil) {
+				each(k : sent) {
+					message := Redact(message, sent->Get(k), Nil);
+				};
+			};
+			@last_message := message;
 		}
 
 		#~
@@ -5088,7 +5115,7 @@ stream->Close();
 			};
 
 			chunk_json := JsonParser->TextToElement(data);
-			if(chunk_json = Nil) {
+			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				@failed := true;
 				EndPoint->SetLastError("Unable to parse a stream event");
 				return Nil;
@@ -8337,7 +8364,7 @@ stream->Close();
 			};
 
 			event_json := JsonParser->TextToElement(data);
-			if(event_json = Nil) {
+			if(event_json = Nil | event_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				if(data->Trim()->Size() > 0) {
 					@failed := true;
 					EndPoint->SetLastError("Unable to parse a stream event");
