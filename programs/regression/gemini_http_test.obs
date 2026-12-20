@@ -588,6 +588,7 @@ class GeminiHttpTest {
 		TestWebhooks();
 		TestInteractions();
 		TestInteractionStream();
+		TestKeyInPieces();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -1358,6 +1359,18 @@ class GeminiHttpTest {
 		Fails("a refused start that names its address", "[redacted]", 1);
 		Check("it does not repeat that address", EndPoint->GetLastError()->Find("private-grant") < 0);
 
+		# a refused start may name an address of any shape without ever sending it as a header
+		ResetUpload();
+		@start_code := 403;
+		@say := "Session refused: https://localhost:{$@port}/sessions/private-grant-abcdef99";
+		Fails("a refused start that only mentions its address", "Session refused: [redacted]", 1);
+		Check("it does not repeat what it mentioned", EndPoint->GetLastError()->Find("private-grant") < 0);
+		ResetUpload();
+		@start_code := 403;
+		@say := "Session refused: /sessions/private-grant-abcdef99";
+		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
+		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
+
 		# a gateway may put the grant in the path, and an error may hold the path alone
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
@@ -1732,6 +1745,71 @@ class GeminiHttpTest {
 		Push(400, "{'error':{'code':400,'message':'no such model','status':'INVALID_ARGUMENT'}}");
 		Check("an error yields Nil", Interaction->Create(request, "test-key") = Nil);
 		Has("with the message", EndPoint->GetLastError(), "no such model");
+	}
+
+	# a key handed out in halves, and a short one in the words that say why a reply ended
+	function : TestKeyInPieces() ~ Nil {
+		"-- a key in pieces"->PrintLine();
+		secret := "test-secret-123456";
+		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'123456\\'}'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action'}}"));
+		stream := Interaction->Stream(request, secret);
+		reply := stream <> Nil ? stream->GetInteraction() : Nil;
+		calls := reply <> Nil ? reply->GetFunctionCalls() : Nil;
+		city := calls <> Nil & calls->Size() = 1 ? Value(calls->Get(0)->GetArgs(), "city") : "";
+		Same("arguments that add up to the key are masked", city, "[redacted]");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'it is test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'123456'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		pieces := "";
+		while(stream <> Nil & stream->HasNext()) {
+			pieces += stream->Next();
+		};
+		Check("an interaction's pieces never add up to the key", pieces->Find(secret) < 0 & pieces->Find("123456") < 0);
+		Check("and it gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says why", EndPoint->GetLastError(), "spelled out the API key");
+
+		# the halves may be in different events, or in one event's parts, of the text or the thoughts
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test-secret-'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		pieces := "";
+		while(content <> Nil & content->HasNext()) {
+			pieces += content->Next();
+		};
+		Check("a reply's pieces never add up to the key", pieces->Find("123456") < 0);
+		Check("and it gives no reply", content <> Nil & content->GetCandidate() = Nil);
+		Has("for the same reason", EndPoint->GetLastError(), "spelled out the API key");
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		Check("thoughts that add up to the key give no reply", content <> Nil & content->GetCandidate() = Nil);
+
+		# a key too short to take out of a reply's words still goes from why the reply ended
+		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";
+		Reset();
+		Push(200, refusal);
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "a7Z9!q");
+		message := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetFinishMessage() : "";
+		Same("a finish message loses a short key", message, "Rejected credential [redacted]");
+
+		Reset();
+		PushEvents(Data(refusal));
+		content := Model->StreamContent("gemini-3.8-flash", User("q"), "a7Z9!q");
+		candidate := content <> Nil ? content->GetCandidate() : Nil;
+		message := candidate <> Nil ? candidate->GetFinishMessage() : "";
+		Same("a streamed one too", message, "Rejected credential [redacted]");
+
+		Reset();
+		Push(200, "{'name':'batches/b11','done':true,'response':{'responsesFile':'files/out11'}}");
+		Push(200, "{'key':'r1','response':{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}}");
+		batch := GeminiBatch->Get("b11", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
 	}
 
 	function : TestInteractionStream() ~ Nil {

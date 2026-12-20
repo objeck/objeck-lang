@@ -23,7 +23,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **No API key is sent over a TLS connection the VM does not verify.** This covers the OpenAI, Gemini, Anthropic and Ollama libraries, the agent backends and the model hub, including a key passed straight to a request. `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1` allows it on purpose.
 - **`x-api-key`, `x-goog-api-key` and `api-key` headers are dropped on a cross-origin redirect**, as `Authorization` already was.
-- **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too. A key under 4 characters is not treated as one. An Interactions stream whose function-call arguments arrive incomplete now fails instead of returning the call without them.
+- **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too. A key under 4 characters is not treated as one. The same goes for a finish message that names the key, and a refused upload's error loses every address and path. A stream whose text pieces add up to the key is stopped, and a key in a function call's arguments is masked once they are put together. `API.Ollama` errors also mask a key that `SetApiKey` has since replaced. An Interactions stream whose function-call arguments arrive incomplete now fails instead of returning the call without them.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
 - **A Gemini delete trusts the certificate set with `EndPoint->SetCertificate`**, as the other calls do. `HttpsClient` gains `Delete(url, content_type, pem)`, and `QuickDelete` with a certificate now uses it.
 

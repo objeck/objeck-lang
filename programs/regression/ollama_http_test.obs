@@ -821,6 +821,13 @@ class OllamaHttpTest {
 		EndPoint->SetLastError("echo sk-dummy-unsent-99");
 		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
 
+		# a key that was replaced is remembered from when it was set, whether or not a request
+		# carried it: requests do not write the list, so none can lose a key from it
+		EndPoint->SetApiKey("sk-dummy-replaced-31");
+		EndPoint->SetApiKey("sk-dummy-after-32");
+		EndPoint->SetLastError("echo sk-dummy-replaced-31");
+		Check("a replaced key is redacted", EndPoint->GetLastError()->Find("replaced-31") < 0);
+
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");
 		Check("other text is untouched", Same(EndPoint->GetLastError(), "rate limit exceeded"));
