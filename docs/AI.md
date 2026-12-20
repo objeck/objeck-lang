@@ -1468,6 +1468,8 @@ What a tape covers, and what it does not:
   with `Redactor->Add`.
 - A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
   not on the tape, so a replay keeps what it had.
+- A tool or approver that changes the arguments of a call other than its own can't be replayed: the
+  replay ends as `replay_mismatch` and says so.
 - What a tool or approver did to a call's arguments comes back as their values. Which objects inside
   them are the same ones is restored only for a member written or replaced in place; code that holds a
   nested object across a tool call, after it was moved or shared, may read something else in a replay.

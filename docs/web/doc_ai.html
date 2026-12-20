@@ -1158,6 +1158,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
      <li>Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way, such as base64 or a URL escape, is not found.</li>
      <li>The token after <code>Bearer</code> is masked by its shape. Written <code>bearer</code> or <code>BEARER</code>, a word of under 16 letters is taken for prose unless <code>Authorization</code> is named just before it, so register such a token with <code>Redactor-&gt;Add</code>.</li>
      <li>A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are not on the tape, so a replay keeps what it had.</li>
+     <li>A tool or approver that changes the arguments of a call other than its own can't be replayed: the replay ends as <code>replay_mismatch</code> and says so.</li>
      <li>What a tool or approver did to a call's arguments comes back as their values. Which objects inside them are the same ones is restored only for a member written or replaced in place; code that holds a nested object across a tool call, after it was moved or shared, may read something else in a replay.</li>
      <li><code>Load</code> and <code>Parse</code> return <code>Nil</code> for a tape that can't be read. Check for it: <code>SetTape(Nil)</code> removes the tape, so the agent would call the real model and run real tools.</li>
      <li><code>Keep</code> records nothing during a tool call or from a trace sink; a replay that reaches such a call ends as <code>replay_mismatch</code>.</li>
