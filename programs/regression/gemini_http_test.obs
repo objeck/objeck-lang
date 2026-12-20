@@ -1400,6 +1400,16 @@ class GeminiHttpTest {
 		Check("it does not repeat what it mentioned", EndPoint->GetLastError()->Find("private-grant") < 0);
 		ResetUpload();
 		@start_code := 403;
+		# a path dressed up, and one with no leading slash
+		ResetUpload();
+		@start_code := 403;
+		@say := "Session refused: path=/sessions/private-grant-abcdef99 (sessions/private-grant-abcdef99) for image/png";
+		Fails("a refused start naming a dressed path", "Upload start failed", 1);
+		error := EndPoint->GetLastError();
+		Check("it loses both, and keeps a content type", error->Find("private-grant") < 0 & error->Find("image/png") > -1);
+		ResetUpload();
+		@start_code := 403;
+
 		@say := "Session refused: /sessions/private-grant-abcdef99";
 		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
 		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
@@ -1839,6 +1849,13 @@ class GeminiHttpTest {
 		Interaction->Get("i1", secret);
 		error := EndPoint->GetLastError();
 		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("Rejected") > -1 & error->Find("ecret-123456") < 0);
+
+		# a key made of digits that comes back as a number
+		Reset();
+		Push(400, "{\"error\":{\"message\":12345678}}");
+		Interaction->Get("i1", "12345678");
+		error := EndPoint->GetLastError();
+		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0);
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
 		Reset();
