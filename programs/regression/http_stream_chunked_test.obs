@@ -187,6 +187,10 @@ class Replies {
 			# one chunk holding both lines, its second line sent after a pause (see Serve)
 			return Head("Transfer-Encoding: chunked") + "8\r\none\n";
 		}
+		else if(path->Equals("/pause_end")) {
+			# the line ends its chunk, and the chunk's terminator comes after the pause
+			return Head("Transfer-Encoding: chunked") + "4\r\none\n";
+		}
 		else if(path->Equals("/done_cut")) {
 			# a whole line, then the connection closes with no last chunk
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
@@ -327,11 +331,14 @@ class Replies {
 		};
 
 		# the rest of a body after a pause of 2.5 s
-		if(parts[1]->Equals("/pause_length") | parts[1]->Equals("/pause_chunked")) {
+		if(parts[1]->Equals("/pause_length") | parts[1]->Equals("/pause_chunked") | parts[1]->Equals("/pause_end")) {
 			System.Concurrency.Thread->Sleep(2500);
 			rest := "two\n";
 			if(parts[1]->Equals("/pause_chunked")) {
 				rest := "two\n\r\n0\r\n\r\n";
+			};
+			if(parts[1]->Equals("/pause_end")) {
+				rest := "\r\n4\r\ntwo\n\r\n0\r\n\r\n";
 			};
 			bytes := rest->ToByteArray();
 			output->WriteBuffer(0, bytes->Size(), bytes);
@@ -524,6 +531,10 @@ class HttpStreamChunkedTest {
 		Check("TLS, one chunk in pieces: the first line comes before the pause", Paused(cert, secure + "/pause_chunked"));
 		Check("plain, Content-Length: the first line comes before the pause", Paused(cert, plain + "/pause_length"));
 		Check("plain, one chunk in pieces: the first line comes before the pause", Paused(cert, plain + "/pause_chunked"));
+		Check("TLS, a chunk's terminator late: the line comes before the pause", Paused(cert, secure + "/pause_end"));
+		Check("plain, a chunk's terminator late: the line comes before the pause", Paused(cert, plain + "/pause_end"));
+		Check("nothing may follow chunked", WebCommon->TransferCoding("chunked, identity") = -1
+			& WebCommon->TransferCoding("identity, chunked") = 1);
 	}
 
 	# "one" arrives well before the pause ends, then "two", then the end of a whole body

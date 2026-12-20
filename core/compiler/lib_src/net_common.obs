@@ -836,11 +836,18 @@ bundle Web.HTTP {
 					token := token->SubString(parameter)->Trim();
 				};
 
-				if(<>token->IsEmpty() & <>token->Equals("identity")) {
-					if(chunked | <>token->Equals("chunked")) {
+				if(<>token->IsEmpty()) {
+					# nothing may follow "chunked", "identity" included
+					if(chunked) {
 						return -1;
 					};
-					chunked := true;
+
+					if(<>token->Equals("identity")) {
+						if(<>token->Equals("chunked")) {
+							return -1;
+						};
+						chunked := true;
+					};
 				};
 			};
 

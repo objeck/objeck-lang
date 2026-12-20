@@ -1684,6 +1684,7 @@ stream->Close();
 		@chunked : Bool;
 		# bytes left of the current chunk, or of a Content-Length body; -1: read until the close
 		@remaining : Int;
+		@chunk_end_pending : Bool;  # the line break that closes the last chunk is still unread
 		@done : Bool;
 		@truncated : Bool;
 		@error : String;
@@ -2024,6 +2025,7 @@ stream->Close();
 			@in_tail := false;
 			@tail_cut := false;
 			@chunked := false;
+			@chunk_end_pending := false;
 			@done := false;
 			@remaining := 0;
 			@head := 0;
@@ -2240,6 +2242,14 @@ stream->Close();
 			};
 
 			if(@chunked & @remaining = 0) {
+				if(@chunk_end_pending) {
+					@chunk_end_pending := false;
+					if(<>ReadChunkEnd()) {
+						Truncated();
+						return false;
+					};
+				};
+
 				size_line := ReadChunkLine();
 				if(size_line = Nil) {
 					return false;
@@ -2285,11 +2295,9 @@ stream->Close();
 				@remaining -= read;
 				if(@remaining = 0) {
 					if(@chunked) {
-						if(<>ReadChunkEnd()) {
-							# what was read of the chunk stays readable; the body is not whole
-							Truncated();
-							return true;
-						};
+						# read with the next chunk, so a line that ends this one is not held
+						# back while its terminator is on the way
+						@chunk_end_pending := true;
 					}
 					else {
 						@done := true;
