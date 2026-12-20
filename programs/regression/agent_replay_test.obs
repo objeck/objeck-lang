@@ -677,6 +677,37 @@ class Splits implements AgentApprover {
   }
 }
 
+# writes over a member that sits under the header's name
+class Strips implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Get("Authorization")->Insert("token", JsonElement->New("removed"));
+    return "stripped";
+  }
+}
+
+# leaves its arguments alone the first time; then writes into them and stops the run
+class Marks implements AgentToolHandler {
+  @cancel : AgentCancel;
+  @calls : Int;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+    @calls := 0;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @calls += 1;
+    if(@calls > 1) {
+      arguments->Insert("added", JsonElement->New(1));
+      @cancel->Cancel("enough");
+    };
+    return "marked";
+  }
+}
+
 class AgentReplayTest {
   @failures : static : Int;
 
@@ -722,6 +753,7 @@ class AgentReplayTest {
     TestLate();
     TestDamaged();
     TestKeptApart();
+    TestNestedAndShared();
     File->Delete(path);
 
     if(@failures > 0) {
@@ -2185,6 +2217,62 @@ class AgentReplayTest {
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));
     Check("and the same spelling replays",
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345\\u0021\"}")->Equals("completed"));
+  }
+
+  function : TestNestedAndShared() ~ Nil {
+    "-- under a header's name, between two secrets, and across replies"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("strip", "Removes a token", Schema(), Strips->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    Check("and that recording replays", replay->Run("go")->GetStopReason()->Equals("completed"));
+
+    before := "{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
+    after := "\\\",\\\"Authorization\\\":\\\"Bearer qrstuvwxyz\\\"}\"}";
+    escaped := "{$before}\\u0041{$after}";
+    plain := "{$before}A{$after}";
+    Check("spelling between two struck values is compared", Prompted(escaped, plain)->Equals("replay_mismatch"));
+    Check("and the same spelling replays", Prompted(escaped, escaped)->Equals("completed"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(AgentCancel->New())));
+    Check("arguments two replies share are not written by a replay, so it stops", Spread(registry)->Equals("replay_mismatch"));
+  }
+
+  # two replies that ask with one object, recorded and replayed
+  function : Spread(unused : ToolRegistry) ~ String {
+    token := AgentCancel->New();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(token)));
+    shared := JsonElement->New(JsonElement->JsonType->OBJECT);
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(Twice(shared)), registry);
+    live->SetCancel(token);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  function : Twice(shared : JsonElement) ~ Vector<AgentReply> {
+    script := Vector->New()<AgentReply>;
+    each(i : 2) {
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("c{$i}", "mark", shared));
+      script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    };
+    return script;
   }
 
   function : TestDeeperSecrets() ~ Nil {

@@ -4970,7 +4970,7 @@ result->GetText()->PrintLine();
 
 		# the text of the arguments of every call but this one, and but those that share its object,
 		# whose changes are replayed with its own
-		method : private : OtherArguments(own : AgentToolCall, arguments : JsonElement) ~ String {
+		method : private : OtherArguments(own : AgentToolCall, arguments : JsonElement, batch : Vector<AgentToolCall>) ~ String {
 			text := String->New();
 			entries := @conversation->GetEntries();
 			each(i : entries) {
@@ -4981,7 +4981,13 @@ result->GetText()->PrintLine();
 						if(one <> own) {
 							held := one->GetArguments();
 							if(held <> Nil) {
-								if(held <> arguments) {
+								# one of this reply that shares the object is shared again by a replay;
+								# one of an earlier reply is not
+								apart := held <> arguments;
+								if(<>apart) {
+									apart := <>Holds(batch, one);
+								};
+								if(apart) {
 									text->Append(held->ToString());
 								};
 							};
@@ -4991,6 +4997,16 @@ result->GetText()->PrintLine();
 				};
 			};
 			return text;
+		}
+
+		method : private : Holds(calls : Vector<AgentToolCall>, call : AgentToolCall) ~ Bool {
+			each(i : calls) {
+				if(calls->Get(i) = call) {
+					return true;
+				};
+			};
+
+			return false;
 		}
 
 		# whether another call holds the same arguments object
@@ -5157,7 +5173,7 @@ result->GetText()->PrintLine();
 					others : String;
 					shared : String;
 					if(@tape <> Nil & <>@replaying) {
-						others := OtherArguments(call, original);
+						others := OtherArguments(call, original, calls);
 						if(Shared(call, original)) {
 							shared := original->ToString();
 						};
@@ -5172,7 +5188,7 @@ result->GetText()->PrintLine();
 						};
 					};
 					if(others <> Nil) {
-						if(<>OtherArguments(call, original)->Equals(others)) {
+						if(<>OtherArguments(call, original, calls)->Equals(others)) {
 							@edited_elsewhere := true;
 						};
 					};
@@ -7225,23 +7241,59 @@ if(tape->GetMismatch() <> Nil) {
 			return out;
 		}
 
-		# the quoted token for 'masked', keeping as the old token spelled it what comes before and
-		# after the part that changed, so that two texts which differ there still differ
+		# the quoted token for 'masked', keeping as the old token spelled it every stretch that did
+		# not change, so that two texts which differ there still differ. Masking puts [REDACTED] in
+		# place of what it takes out, so what lies between the marks is what was kept
 		function : private : Respelled(token : String, value : String, masked : String) ~ String {
-			shorter := value->Size() < masked->Size() ? value->Size() : masked->Size();
-			same_start := 0;
-			while(same_start < shorter & value->Get(same_start) = masked->Get(same_start)) {
-				same_start += 1;
-			};
-			same_end := 0;
-			while(same_end < shorter - same_start & value->Get(value->Size() - 1 - same_end) = masked->Get(masked->Size() - 1 - same_end)) {
-				same_end += 1;
+			plain := JsonElement->New(masked)->ToString();
+			mark := "[REDACTED]";
+
+			# where in the value each kept stretch starts and ends
+			starts := Vector->New()<IntRef>;
+			ends := Vector->New()<IntRef>;
+			taken := 0;
+			at := 0;
+			done := false;
+			while(<>done) {
+				next := masked->Find(taken, mark);
+				stop := next < 0 ? masked->Size() : next;
+				kept := masked->SubString(taken, stop - taken);
+				done := next < 0;
+
+				found := at;
+				if(starts->Size() = 0) {
+					if(kept->Size() > value->Size()) {
+						return plain;
+					};
+				}
+				else if(done) {
+					found := value->Size() - kept->Size();
+				}
+				else if(kept->Size() > 0 & at < value->Size()) {
+					found := value->Find(at + 1, kept);
+				}
+				else {
+					return plain;
+				};
+				if(found < at | found + kept->Size() > value->Size()) {
+					return plain;
+				};
+				if(<>value->SubString(found, kept->Size())->Equals(kept)) {
+					return plain;
+				};
+				starts->AddBack(IntRef->New(found));
+				at := found + kept->Size();
+				ends->AddBack(IntRef->New(at));
+				taken := stop + mark->Size();
 			};
 
 			# where each character of the value is written: an escape is several characters for one
-			starts := Vector->New()<IntRef>;
-			counts := Vector->New()<IntRef>;
+			written := Int->New[value->Size() + 1];
+			each(k : written) {
+				written[k] := -1;
+			};
 			last := token->Size() - 1;
+			decoded := 0;
 			i := 1;
 			while(i < last) {
 				size := 1;
@@ -7254,37 +7306,32 @@ if(tape->GetMismatch() <> Nil) {
 					size += 6;
 					unit := Literal("\"{$token->SubString(i, size)}\"");
 				};
-				if(unit = Nil) {
-					return JsonElement->New(masked)->ToString();
+				if(unit = Nil | decoded >= value->Size()) {
+					return plain;
 				};
-				starts->AddBack(IntRef->New(i));
-				counts->AddBack(IntRef->New(unit->Size()));
+				written[decoded] := i;
+				decoded += unit->Size();
 				i += size;
 			};
-
-			# the units wholly before the change, then those wholly after it
-			head := 1;
-			kept_start := 0;
-			u := 0;
-			while(u < starts->Size() & kept_start + counts->Get(u)->Get() <= same_start) {
-				kept_start += counts->Get(u)->Get();
-				u += 1;
-				head := u < starts->Size() ? starts->Get(u)->Get() : last;
+			if(decoded <> value->Size()) {
+				return plain;
 			};
-			tail := last;
-			kept_end := 0;
-			v := starts->Size() - 1;
-			while(v >= u & kept_end + counts->Get(v)->Get() <= same_end) {
-				kept_end += counts->Get(v)->Get();
-				tail := starts->Get(v)->Get();
-				v -= 1;
-			};
+			written[decoded] := last;
 
-			middle := JsonElement->New(masked->SubString(kept_start, masked->Size() - kept_end - kept_start))->ToString();
 			out := String->New();
-			out->Append(token->SubString(0, head));
-			out->Append(middle->SubString(1, middle->Size() - 2));
-			out->Append(token->SubString(tail, token->Size() - tail));
+			out->Append('"');
+			for(k := 0; k < starts->Size(); k += 1;) {
+				if(k > 0) {
+					out->Append(mark);
+				};
+				first := written[starts->Get(k)->Get()];
+				after := written[ends->Get(k)->Get()];
+				if(first < 0 | after < first) {
+					return plain;
+				};
+				out->Append(token->SubString(first, after - first));
+			};
+			out->Append('"');
 			return out;
 		}
 
@@ -7344,7 +7391,7 @@ if(tape->GetMismatch() <> Nil) {
 						numbered->Remove(masked);
 						numbered->Insert(masked, IntRef->New(count + 1));
 					};
-					copy->Insert(unique, Masked(elem->Get(name), IsHeaderName(name)));
+					copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name)));
 				};
 				return copy;
 			};
@@ -8148,7 +8195,7 @@ if(tape->GetMismatch() <> Nil) {
 				step := steps->Get(i)->GetString();
 				# an item of an array keeps the name the array has
 				if(<>IsIndex(step)) {
-					header := IsHeaderName(step);
+					header := header | IsHeaderName(step);
 				};
 				names->Add(MaskedString(step));
 			};
