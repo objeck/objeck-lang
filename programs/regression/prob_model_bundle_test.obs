@@ -24,14 +24,14 @@ bundle Games {
 			fails := 0;
 
 			d := infer Games.Dice(6) using enumerate();
-			if((d->Mean() - 3.5)->Abs() > 0.000000001 | (d->Probability(6) - 1.0 / 6.0)->Abs() > 0.000000001) {
+			if(<>((d->Mean() - 3.5)->Abs() <= 0.000000001 & (d->Probability(6) - 1.0 / 6.0)->Abs() <= 0.000000001)) {
 				"FAIL die: mean {$d->Mean()}, P(6) {$d->Probability(6)}"->PrintLine();
 				fails += 1;
 			};
 
 			# six of the 36 throws are doubles, each equally likely
 			q := infer Games.Doubles() using enumerate();
-			if((q->GetEvidence() - 6.0 / 36.0)->Abs() > 0.000000001 | (q->Probability(4) - 1.0 / 6.0)->Abs() > 0.000000001) {
+			if(<>((q->GetEvidence() - 6.0 / 36.0)->Abs() <= 0.000000001 & (q->Probability(4) - 1.0 / 6.0)->Abs() <= 0.000000001)) {
 				"FAIL doubles: evidence {$q->GetEvidence()}, P(4) {$q->Probability(4)}"->PrintLine();
 				fails += 1;
 			};
