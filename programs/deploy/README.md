@@ -68,6 +68,7 @@ install): two of them read files from `data/`, which ships alongside.
 | [`assert_50.obs`](assert_50.obs) | none | assert: a check that stops the program with the file, line and values when it fails |
 | [`using_51.obs`](using_51.obs) | none | using: a file, connection or your own class closed on every way out of a block |
 | [`local_model_52.obs`](local_model_52.obs) | `-lib agent,json,net,cipher,misc` | an agent on a model on your own machine (Ollama), with a scripted stand-in by default |
+| [`probabilistic_53.obs`](probabilistic_53.obs) | `-lib ai,gen_collect` | probabilistic models: sample, observe and infer, with exact, importance and rejection inference |
 
 ## Games
 

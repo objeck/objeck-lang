@@ -35,6 +35,25 @@ contexts:
         2: entity.name.class.objeck-obs
       push: agent_head
 
+    # model Name(...) ~ Type { ... }: 'model' is a word only at the start of a declaration; 'sample',
+    # 'observe' and 'infer ... using' are words only where a name cannot follow a name
+    # (docs/design/PROBABILISTIC_SYNTAX.md)
+    - match: '^\s*(model)\s+({{identifier}})(?=\s*[(~{])'
+      captures:
+        1: storage.type.class.objeck-obs
+        2: entity.name.class.objeck-obs
+    - match: '\b(sample)(?=\s+[A-Za-z_][\w.]*\s*\()'
+      scope: keyword.control.objeck-obs
+    - match: '^\s*(observe)(?=\s+[A-Za-z_0-9"''(!-])'
+      captures:
+        1: keyword.control.objeck-obs
+    - match: '\b(infer)(?=\s+[A-Za-z_][\w.]*\s*\()'
+      scope: keyword.control.objeck-obs
+    - match: '\b(using)\s+(importance|rejection|enumerate)(?=\s*\()'
+      captures:
+        1: keyword.control.objeck-obs
+        2: support.function.objeck-obs
+
     # prompt "...": 'prompt' is a word only before a string; {name} and {name : Type} are
     # holes, {{ and }} literal braces (docs/design/AGENT_SYNTAX.md)
     - match: '\b(prompt)(\s*)(")'

@@ -17398,11 +17398,79 @@
 				}
 			}
 		},
+		"System.AI.Bernoulli": {
+			"description": "A coin that comes up true with probability p.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Bool```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Bool"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(p:Float)```\n\n\n\np: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Bool) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Bool\n\nreturn: Nil"]
+				}
+			}
+		},
+		"System.AI.Beta": {
+			"description": "The beta distribution on 0 to 1, the usual prior for an unknown probability: Beta(1, 1) is flat, and after seeing h successes and t failures Beta(1 + h, 1 + t) is what remains.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, as the share of one gamma variate in the sum of two.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(a:Float, b:Float)```\n\n\n\na: Float\n\nb: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"System.AI.Binomial": {
+			"description": "The number of successes in n independent trials that each succeed with probability p.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(n:Int, p:Float)```\n\n\n\nn: Int\n\np: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a count that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
 		"System.AI.BreadthFirst": {
 			"description": "Breadth-first search: fewest-hops path, ignoring edge weights. The result cost is the hop count.",
 			"functions": {
 				"FindPath": {
 					"descriptions": ["**Finds the fewest-hops path between two nodes.**\n\n```function : FindPath(graph:Graph, start:Int, goal:Int) ~ SearchResult```\n\n\n\ngraph: Graph\n\nstart: Int\n\ngoal: Int\n\nreturn: SearchResult"]
+				}
+			}
+		},
+		"System.AI.Categorical": {
+			"description": "A choice among outcomes 0 to n - 1 with the given weights, which are scaled to add up to 1.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(weights:Float[])```\n\n\n\nweights: Float[]"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of an outcome that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -17444,6 +17512,23 @@
 				},
 				"Step": {
 					"descriptions": ["**Takes an action in a state.**\n\n```method : public : virutal : Step(state:Int, action:Int) ~ System.AI.StepResult```\n\n\n\nstate: Int\n\naction: Int\n\nreturn: System.AI.StepResult"]
+				}
+			}
+		},
+		"System.AI.Exponential": {
+			"description": "The time between events that arrive independently at a given rate.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(rate:Float)```\n\n\n\nrate: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -17520,6 +17605,20 @@
 				}
 			}
 		},
+		"System.AI.Infer": {
+			"description": "Inference: running a model to find the distribution of its result given what it observed.\n\nThree methods, which differ in what they can answer and what they cost:\n\n* Importance runs the model a fixed number of times, weighting each run by the likelihood of its observations. It answers any model, discrete or continuous, with any kind of observation. How good the answer is depends on how well the observations fit what the model would have produced unaided; Posterior->GetEffectiveSampleSize says.\n* Rejection runs the model until a fixed number of runs satisfy every observed condition. Its answers are exact samples of the posterior and need no weights, but it can only use conditions ('observe holds;'), and it is slow when the conditions are rarely true.\n* Enumerate follows every combination of choices, exactly. It needs every distribution to have finitely many outcomes, and the number of runs is their product.\n\nEvery method that samples is seeded: the same model, count and seed give the same posterior, on every platform.\n\nThe syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives a nearby number):",
+			"functions": {
+				"Enumerate": {
+					"descriptions": ["**Exact inference by enumeration, with at most one million runs.**\n\n```function : Enumerate(model:ProbModel) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nreturn: Posterior", "**Exact inference by enumeration: the model is run once for every combination of its choices, each weighted by the probability of the choices and of the observations.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nreturn: Posterior"]
+				},
+				"Importance": {
+					"descriptions": ["**Importance sampling (likelihood weighting).**\n\n```function : Importance(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+				},
+				"Rejection": {
+					"descriptions": ["**Rejection sampling: runs are discarded until the requested number have satisfied every observed condition. Raises ProbError when 'observe value ~ Distribution' is used (that needs importance sampling) or when too few runs are accepted in 1000 attempts per requested sample.**\n\n```function : Rejection(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+				}
+			}
+		},
 		"System.AI.MarkovDecisionProcess": {
 			"description": "An explicit finite Markov decision process solved by value iteration. Transitions are added as (state, action) -> (next, probability, reward) tuples; probabilities for each (state, action) should sum to 1.",
 			"functions": {
@@ -17565,6 +17664,234 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(playouts:Int, exploration:Float, seed:Int)```\n\n\n\nplayouts: Int\n\nexploration: Float\n\nseed: Int"]
+				}
+			}
+		},
+		"System.AI.Normal": {
+			"description": "The normal, or Gaussian, distribution.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, by the Box-Muller transform of two uniform draws.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(mean:Float, sd:Float)```\n\n\n\nmean: Float\n\nsd: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"System.AI.Poisson": {
+			"description": "The number of events in a fixed interval when they arrive independently at an average rate of lambda. Its outcomes have no upper limit, so it can be sampled but not enumerated.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice, by inversion of the cumulative distribution.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(lambda:Float)```\n\n\n\nlambda: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a count that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
+			}
+		},
+		"System.AI.Posterior": {
+			"description": "What a model says about its result once the observations are taken into account: a set of results, each with a weight, the weights adding up to 1. It comes from Infer, and answers the questions one asks of a distribution.\n\nQuestions about a number (Mean, Variance, Quantile and the rest) are answered for Bool, Int and Float results, a Bool counting as 0 or 1, and raise ProbError for a String result. Probability(value) must be asked with the type the model returns, and raises ProbError otherwise, since the answer 0 would only hide the mistake.",
+			"functions": {
+				"GetEffectiveSampleSize": {
+					"descriptions": ["**How many independent samples the weighted results are worth: the number of results when they are equally weighted, fewer when a few carry most of the weight. A value far below Size() says the observations were unlikely under the model and the estimate is poor.**\n\n```method : public : GetEffectiveSampleSize() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetEvidence": {
+					"descriptions": ["****\n\n```method : public : GetEvidence() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetLogEvidence": {
+					"descriptions": ["**The probability of the observations, which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept, for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetMethod": {
+					"descriptions": ["****\n\n```method : public : GetMethod() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRuns": {
+					"descriptions": ["****\n\n```method : public : GetRuns() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Max": {
+					"descriptions": ["****\n\n```method : public : Max() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Mean": {
+					"descriptions": ["****\n\n```method : public : Mean() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Min": {
+					"descriptions": ["****\n\n```method : public : Min() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Mode": {
+					"descriptions": ["****\n\n```method : public : Mode() ~ ProbValue```\n\n\n\nreturn: ProbValue"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
+				},
+				"Outcomes": {
+					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
+				},
+				"Probability": {
+					"descriptions": ["****\n\n```method : public : Probability(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float", "****\n\n```method : public : Probability(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float", "****\n\n```method : public : Probability(value:String) ~ Float```\n\n\n\nvalue: String\n\nreturn: Float"]
+				},
+				"ProbabilityBetween": {
+					"descriptions": ["**The probability that a numeric result lies in a range.**\n\n```method : public : ProbabilityBetween(low:Float, high:Float) ~ Float```\n\n\n\nlow: Float\n\nhigh: Float\n\nreturn: Float"]
+				},
+				"Quantile": {
+					"descriptions": ["**The value below which a share of the probability lies.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
+				},
+				"Size": {
+					"descriptions": ["****\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"StdDev": {
+					"descriptions": ["****\n\n```method : public : StdDev() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"ToString": {
+					"descriptions": ["**A one-line summary: the method, the effective sample size and the results with their probabilities (the first six), or the mean and standard deviation of a numeric result with more than six.**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Variance": {
+					"descriptions": ["****\n\n```method : public : Variance() ~ Float```\n\n\n\nreturn: Float"]
+				}
+			}
+		},
+		"System.AI.ProbError": {
+			"description": "Raised by the probabilistic execution classes for a call that cannot be answered: a probability outside 0 to 1, a distribution parameter that is not valid, an observation that ruled out every run, an enumeration of a continuous choice. The message names the problem. Uncaught, the program ends printing it; catch it with try { } on(e : ProbError) { }.",
+			"functions": {
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(message:String)```\n\n\n\nmessage: String"]
+				}
+			}
+		},
+		"System.AI.ProbModel": {
+			"description": "A probabilistic program: a name and a function from a ProbTrace to the ProbValue it results in. The 'model' declaration makes one of these for each use; building one by hand is the same:",
+			"functions": {
+				"GetName": {
+					"descriptions": ["****\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(name:String, body:(ProbTrace)~ProbValue)```\n\n\n\nname: String\n\nbody: (ProbTrace)~ProbValue"]
+				},
+				"Run": {
+					"descriptions": ["**Run the program once.**\n\n```method : public : Run(trace:ProbTrace) ~ ProbValue```\n\n\n\ntrace: ProbTrace\n\nreturn: ProbValue"]
+				}
+			}
+		},
+		"System.AI.ProbOutcome": {
+			"description": "One distinct result of a model and the probability of it, as listed by Posterior->Outcomes.",
+			"functions": {
+				"GetProbability": {
+					"descriptions": ["****\n\n```method : public : GetProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetValue": {
+					"descriptions": ["****\n\n```method : public : GetValue() ~ ProbValue```\n\n\n\nreturn: ProbValue"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(value:ProbValue, probability:Float)```\n\n\n\nvalue: ProbValue\n\nprobability: Float"]
+				}
+			}
+		},
+		"System.AI.ProbRandom": {
+			"description": "A seedable random number generator for probabilistic execution: L'Ecuyer's MRG32k3a, two linear recurrences of order three combined, with a period near 2^191. It is used in place of the MINSTD generator behind the rest of System.AI because a model draws pairs of numbers (a normal variate takes two) and a generator of period 2^31 shows its structure in pairs. Every operation is integer arithmetic that stays inside 63 bits, so the same seed gives the same stream on every platform and with and without the JIT.",
+			"functions": {
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(seed:Int)```\n\n\n\nseed: Int"]
+				},
+				"NextInt": {
+					"descriptions": ["**The next integer in 0 to bound - 1.**\n\n```method : public : NextInt() ~ Int```\n\n\n\nbound: Int\n\nreturn: Int"]
+				},
+				"NextReal": {
+					"descriptions": ["**The next number, strictly between 0 and 1.**\n\n```method : public : NextReal() ~ Float```\n\n\n\nreturn: Float"]
+				}
+			}
+		},
+		"System.AI.ProbTrace": {
+			"description": "One run of a model: the source of its randomness, the record of every random draw it made, and the weight its observations gave it.\n\nA model does not make a ProbTrace; Infer does, one per run, and hands it to the model. The distribution classes are what call it. A program that writes its own distribution calls Unit for continuous randomness and Choose for a choice among a few outcomes.\n\nA draw is identified by its site, a number that names the place in the model's source that made it (the syntax numbers the sites of a model in the order they are written) and by its occurrence, how many times that site has drawn so far in this run: the third trip round a loop is occurrence 2 of the loop body's site. The record keeps both, and the value drawn, so a run can be inspected and, later, replayed.",
+			"functions": {
+				"Choose": {
+					"descriptions": ["**A choice among outcomes 0 to n - 1 with the given weights, which need not add up to 1. While enumerating, every outcome with a weight above zero is followed in turn.**\n\n```method : public : Choose(site:Int, weights:Float[]) ~ Int```\n\n\n\nsite: Int\n\nweights: Float[]\n\nreturn: Int"]
+				},
+				"ChooseUniform": {
+					"descriptions": ["**A choice among n equally likely outcomes, 0 to n - 1.**\n\n```method : public : ChooseUniform(site:Int, n:Int) ~ Int```\n\n\n\nsite: Int\n\nn: Int\n\nreturn: Int"]
+				},
+				"Condition": {
+					"descriptions": ["**Rule out this run unless a condition holds, which is what 'observe condition' does. While sampling a false condition gives the run weight 0; while rejecting it discards the run.**\n\n```method : public : Condition(holds:Bool) ~ Nil```\n\n\n\nholds: Bool\n\nreturn: Nil"]
+				},
+				"Enumerating": {
+					"descriptions": ["**A trace for one path of an enumeration: the first draws take the given choice indexes and the rest take choice 0.**\n\n```function : Enumerating(path:Int[]) ~ ProbTrace```\n\n\n\npath: Int[]\n\nreturn: ProbTrace"]
+				},
+				"GetCount": {
+					"descriptions": ["****\n\n```method : public : GetCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLogWeight": {
+					"descriptions": ["****\n\n```method : public : GetLogWeight() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetOccurrence": {
+					"descriptions": ["****\n\n```method : public : GetOccurrence(index:Int) ~ Int```\n\n\n\nindex: Int\n\nreturn: Int"]
+				},
+				"GetSite": {
+					"descriptions": ["****\n\n```method : public : GetSite(index:Int) ~ Int```\n\n\n\nindex: Int\n\nreturn: Int"]
+				},
+				"GetValue": {
+					"descriptions": ["****\n\n```method : public : GetValue(index:Int) ~ Float```\n\n\n\nindex: Int\n\nreturn: Float"]
+				},
+				"IsRuledOut": {
+					"descriptions": ["****\n\n```method : public : IsRuledOut() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Rejecting": {
+					"descriptions": ["**A trace that samples and rejects: an observation that fails ends the run's chance of being counted, and an observation that carries a weight is an error.**\n\n```function : Rejecting(seed:Int) ~ ProbTrace```\n\n\n\nseed: Int\n\nreturn: ProbTrace", "**A rejecting trace that draws from a shared generator, as Infer does.**\n\n```function : Rejecting(rand:ProbRandom) ~ ProbTrace```\n\n\n\nrand: ProbRandom\n\nreturn: ProbTrace"]
+				},
+				"Sampling": {
+					"descriptions": ["**A trace that samples, for a model run by hand or a test. Infer makes its own.**\n\n```function : Sampling(seed:Int) ~ ProbTrace```\n\n\n\nseed: Int\n\nreturn: ProbTrace", "**A trace that samples from a generator that is shared with other runs, as Infer does: successive runs then draw from one stream instead of from streams that merely have neighbouring seeds.**\n\n```function : Sampling(rand:ProbRandom) ~ ProbTrace```\n\n\n\nrand: ProbRandom\n\nreturn: ProbTrace"]
+				},
+				"Score": {
+					"descriptions": ["**Weight this run by the likelihood of what was observed, which is what 'observe value ~ Distribution' does: the logarithm of the probability, or the density, of the value under the distribution. Not available while rejecting, which can only discard runs and cannot weight them.**\n\n```method : public : Score(log_likelihood:Float) ~ Nil```\n\n\n\nlog_likelihood: Float\n\nreturn: Nil"]
+				},
+				"Unit": {
+					"descriptions": ["**A uniform random number strictly between 0 and 1: the source of every continuous draw. Not available while enumerating, which can only follow choices among a finite number of outcomes.**\n\n```method : public : Unit(site:Int) ~ Float```\n\n\n\nsite: Int\n\nreturn: Float"]
+				}
+			}
+		},
+		"System.AI.ProbValue": {
+			"description": "The value a model returns, or a distribution draws, carried in one type: a Bool, an Int, a Float or a String. It exists so that a posterior can hold the results of runs whatever their type, and compare them.",
+			"functions": {
+				"AsBool": {
+					"descriptions": ["****\n\n```method : public : AsBool() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"AsFloat": {
+					"descriptions": ["****\n\n```method : public : AsFloat() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"AsInt": {
+					"descriptions": ["****\n\n```method : public : AsInt() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"AsString": {
+					"descriptions": ["****\n\n```method : public : AsString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Equals": {
+					"descriptions": ["****\n\n```method : public : Equals(rhs:ProbValue) ~ Bool```\n\n\n\nrhs: ProbValue\n\nreturn: Bool"]
+				},
+				"GetKind": {
+					"descriptions": ["****\n\n```method : public : GetKind() ~ ProbValue-&gt;Kind```\n\n\n\nreturn: ProbValue-&gt;Kind"]
+				},
+				"IsNumeric": {
+					"descriptions": ["****\n\n```method : public : IsNumeric() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Key": {
+					"descriptions": ["**A key that is equal for equal values of the same kind and differs otherwise, for counting results.**\n\n```method : public : Key() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Of": {
+					"descriptions": ["**A Bool value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Bool\n\nreturn: ProbValue", "**An Int value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Int\n\nreturn: ProbValue", "**A Float value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: Float\n\nreturn: ProbValue", "**A String value.**\n\n```function : Of() ~ ProbValue```\n\n\n\nvalue: String\n\nreturn: ProbValue"]
+				},
+				"ToNumber": {
+					"descriptions": ["**The numeric view: a Bool is 0.0 or 1.0, an Int and a Float are themselves.**\n\n```method : public : ToNumber() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"ToString": {
+					"descriptions": ["****\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -17643,6 +17970,40 @@
 			"description": "One environment transition: the next state, the reward received, and whether the episode ended.",
 			"functions": {
 
+			}
+		},
+		"System.AI.Uniform": {
+			"description": "A real number from low to high, every value equally likely.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Float```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Float"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(low:Float, high:Float)```\n\n\n\nlow: Float\n\nhigh: Float"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability density of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Float) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Float\n\nreturn: Nil"]
+				}
+			}
+		},
+		"System.AI.UniformInt": {
+			"description": "An integer from low to high, both included, each equally likely.",
+			"functions": {
+				"Draw": {
+					"descriptions": ["**Make the random choice.**\n\n```method : public : Draw(trace:ProbTrace, site:Int) ~ Int```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nreturn: Int"]
+				},
+				"LogProb": {
+					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(low:Int, high:Int)```\n\n\n\nlow: Int\n\nhigh: Int"]
+				},
+				"Observe": {
+					"descriptions": ["**Weight the run by the probability of a value that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
+				}
 			}
 		},
 		"System.AI.Hub.HubClient": {
@@ -32103,7 +32464,31 @@
 				"file": "ai_search.obl"
 			}
 		],
+		"Bernoulli": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Beta": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Binomial": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
 		"BreadthFirst": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Categorical": [
 			{
 				"bundle": "System.AI",
 				"file": "ai_search.obl"
@@ -32128,6 +32513,12 @@
 			}
 		],
 		"Environment": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Exponential": [
 			{
 				"bundle": "System.AI",
 				"file": "ai_search.obl"
@@ -32163,6 +32554,12 @@
 				"file": "ai_search.obl"
 			}
 		],
+		"Infer": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
 		"MarkovDecisionProcess": [
 			{
 				"bundle": "System.AI",
@@ -32176,6 +32573,60 @@
 			}
 		],
 		"MonteCarloTreeSearch": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Normal": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Poisson": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Posterior": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbError": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbModel": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbOutcome": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbRandom": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbTrace": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"ProbValue": [
 			{
 				"bundle": "System.AI",
 				"file": "ai_search.obl"
@@ -32206,6 +32657,18 @@
 			}
 		],
 		"StepResult": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"Uniform": [
+			{
+				"bundle": "System.AI",
+				"file": "ai_search.obl"
+			}
+		],
+		"UniformInt": [
 			{
 				"bundle": "System.AI",
 				"file": "ai_search.obl"
@@ -35980,6 +36443,31 @@
 				{ "name": "SIGINT", "value": "-37", "description": "" },
 				{ "name": "SIGSEGV", "value": "-36", "description": "" },
 				{ "name": "SIGTERM", "value": "-35", "description": "" }
+			]
+		},
+		"System.AI.ProbTrace#Mode": {
+			"name": "Mode",
+			"bundle": "System.AI",
+			"class": "System.AI.ProbTrace",
+			"kind": "enum",
+			"description": "How a run gets its draws.",
+			"items": [
+				{ "name": "SAMPLING", "value": "0", "description": "" },
+				{ "name": "REJECTING", "value": "1", "description": "" },
+				{ "name": "ENUMERATING", "value": "2", "description": "" }
+			]
+		},
+		"System.AI.ProbValue#Kind": {
+			"name": "Kind",
+			"bundle": "System.AI",
+			"class": "System.AI.ProbValue",
+			"kind": "enum",
+			"description": "What a ProbValue holds.",
+			"items": [
+				{ "name": "BOOL", "value": "0", "description": "" },
+				{ "name": "INT", "value": "1", "description": "" },
+				{ "name": "FLOAT", "value": "2", "description": "" },
+				{ "name": "STRING", "value": "3", "description": "" }
 			]
 		},
 		"System.Actor.CallResult#Status": {

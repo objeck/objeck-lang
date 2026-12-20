@@ -1,0 +1,124 @@
+# EXTRA_LIBS: ai
+#~
+ProbRandom is the one random stream every probabilistic run draws from. Inference is only
+reproducible, across runs and across platforms, if the stream is: so its first values are
+pinned here to the output of an independent Python port of the same MRG32k3a generator
+(L'Ecuyer 1999, seeded through three-by-two MINSTD steps), and its range, mean and
+spread are checked over a long run.
+~#
+use System.AI;
+
+class ProbRandomTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		# the stream for a seed is fixed: a change here changes every seeded posterior
+		Pinned(1, [0.766936415462469, 0.728617688303925, 0.589094606817625, 0.248065572603987, 0.274189403287926]);
+		Pinned(42, [0.898766643121713, 0.659889254778848, 0.513995852533527, 0.789534092467067, 0.871195001576226]);
+		Pinned(12345, [0.662200989606279, 0.845989431013773, 0.786464718306591, 0.771659880761349, 0.473726915553026]);
+		Pinned(-7, [0.422917774172243, 0.315928802991563, 0.405250522608894, 0.863465637108510, 0.813043065162598]);
+
+		# a seed of 0 is not a degenerate stream: it is seeded as 1
+		Pinned(0, [0.766936415462469, 0.728617688303925, 0.589094606817625, 0.248065572603987, 0.274189403287926]);
+
+		# equal seeds, equal streams; different seeds, different ones
+		a := ProbRandom->New(99);
+		b := ProbRandom->New(99);
+		c := ProbRandom->New(100);
+		same := true;
+		differs := false;
+		each(i : 1000) {
+			x := a->NextReal();
+			if(x <> b->NextReal()) {
+				same := false;
+			};
+			if(x <> c->NextReal()) {
+				differs := true;
+			};
+		};
+		Check(same, "equal seeds give equal streams");
+		Check(differs, "different seeds give different streams");
+
+		# range, mean and variance of a uniform on (0, 1): 1/2 and 1/12
+		r := ProbRandom->New(2024);
+		n := 200000;
+		lowest := 1.0;
+		highest := 0.0;
+		sum := 0.0;
+		squares := 0.0;
+		each(i : n) {
+			x := r->NextReal();
+			if(x < lowest) {
+				lowest := x;
+			};
+			if(x > highest) {
+				highest := x;
+			};
+			sum += x;
+			squares += x * x;
+		};
+		mean := sum / n->As(Float);
+		variance := squares / n->As(Float) - mean * mean;
+		Check(lowest > 0.0 & highest < 1.0, "every draw lies strictly between 0 and 1");
+		Check(Near(mean, 0.5, 0.005), "mean of uniform draws is 1/2, got {$mean}");
+		Check(Near(variance, 1.0 / 12.0, 0.003), "variance of uniform draws is 1/12, got {$variance}");
+
+		# NextInt covers 0 to bound - 1 and nothing else, about evenly
+		r := ProbRandom->New(7);
+		bound := 6;
+		counts := Int->New[bound];
+		inside := true;
+		each(i : 60000) {
+			k := r->NextInt(bound);
+			if(k < 0 | k >= bound) {
+				inside := false;
+			}
+			else {
+				counts[k] += 1;
+			};
+		};
+		Check(inside, "NextInt stays within 0 to bound - 1");
+		each(k : bound) {
+			Check(counts[k] > 9400 & counts[k] < 10600, "NextInt face {$k} came up {$counts[k]} times of 60000");
+		};
+
+		# NextInt(1) has one answer
+		r := ProbRandom->New(3);
+		only := true;
+		each(i : 100) {
+			if(r->NextInt(1) <> 0) {
+				only := false;
+			};
+		};
+		Check(only, "NextInt(1) is always 0");
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob random ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Pinned(seed : Int, want : Float[]) ~ Nil {
+		r := ProbRandom->New(seed);
+		each(i : want) {
+			got := r->NextReal();
+			Check(Near(got, want[i], 0.000000000001), "seed {$seed} draw {$i}: got {$got}, want {$want[i]}");
+		};
+	}
+
+	function : Near(a : Float, b : Float, tolerance : Float) ~ Bool {
+		return (a - b)->Abs() <= tolerance;
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

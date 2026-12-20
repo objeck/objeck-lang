@@ -1,0 +1,15 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,21): The model 'Coin' is not closed: expected '}'
+# EXPECT_ERROR_COUNT: 1
+#~
+A model whose body is never closed is reported at its '{'.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+
+class BadModelUnclosed {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

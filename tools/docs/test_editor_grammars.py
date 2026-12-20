@@ -58,6 +58,25 @@ def prompt_checks(label, begin, hole):
     check("%s: two words are not a hole" % label, hole.search("{user name}") is None)
 
 
+def model_checks(label, head, sample, observe, infer, using):
+    found = head.search("model Rain(p : Float) ~ Bool {")
+    check("%s: a model declaration" % label, found is not None and found.group(1) == "model" and found.group(2) == "Rain")
+    check("%s: a model without parameters, indented" % label, head.search("  model Coin ~ Bool {") is not None)
+    check("%s: a variable called model is left alone" % label, head.search("    model := 3;") is None and head.search("model->Run();") is None)
+    check("%s: 'model' in the middle of a line is left alone" % label, head.search("x := model Rain(1) {") is None)
+    check("%s: 'sample' before a distribution" % label, sample.search("rain := sample Bernoulli(p);") is not None)
+    check("%s: 'sample' before a qualified distribution" % label, sample.search("x := sample System.AI.Normal(0.0, 1.0);") is not None)
+    check("%s: a variable called sample is left alone" % label, sample.search("sample := 3;") is None and sample.search("sample->Size();") is None and sample.search("x := sample + 1;") is None)
+    check("%s: 'observe' before a condition" % label, observe.search("    observe rain | sprinkler;") is not None)
+    check("%s: 'observe' before a value" % label, observe.search("\tobserve 3.5 ~ Normal(x, 1.0);") is not None)
+    check("%s: a variable called observe is left alone" % label, observe.search("    observe := 3;") is None and observe.search("    observe->Add(1);") is None)
+    check("%s: 'infer' before a model" % label, infer.search("posterior := infer Rain(0.2) using enumerate();") is not None)
+    check("%s: a variable called infer is left alone" % label, infer.search("infer := 3;") is None and infer.search("infer->Run();") is None)
+    found = using.search("infer Rain(0.2) using importance(10000, 42);")
+    check("%s: 'using' and its method" % label, found is not None and found.group(1) == "using" and found.group(2) == "importance")
+    check("%s: the plain 'using' statement is left alone" % label, using.search("using(w := Open()) {") is None)
+
+
 def agent_checks(label, head, settings, limits, budget):
     found = head.search("agent Helper(script : Vector<AgentReply>) {")
     check("%s: an agent declaration" % label, found is not None and found.group(1) == "agent" and found.group(2) == "Helper")
@@ -105,6 +124,18 @@ def main():
     else:
         check("VS Code: the agent declaration rules exist", False)
 
+    model_rules = repo.get("model-declarations", {}).get("patterns", [])
+    wanted = [r"^\s*(model)", r"(sample)", r"(observe)", r"(infer)", r"(using)"]
+    found_rules = [next((re.compile(r["match"]) for r in model_rules if "match" in r and w in r["match"]), None) for w in wanted]
+    if all(found_rules):
+        model_checks("VS Code", *found_rules)
+        check("VS Code: model declarations are tried before the general rules",
+              "#model-declarations" in order and order.index("#model-declarations") < order.index("#entities"))
+        check("VS Code: 'model', 'sample', 'observe' and 'infer' are in no plain keyword list",
+              not ({"model", "sample", "observe", "infer"} & set(words)))
+    else:
+        check("VS Code: the model rules exist", False)
+
     with io.open(SUBLIME, encoding="utf-8") as f:
         sublime = f.read()
     main_rules = sublime_rules(sublime, "main")
@@ -117,6 +148,11 @@ def main():
         agent_checks("Sublime", heads[0], named[0], limited[0], budgeted[0])
     else:
         check("Sublime: the agent declaration rules exist", False)
+    pieces = [next((r for r in main_rules if w in r.pattern), None) for w in (r"^\s*(model)", r"\b(sample)", r"^\s*(observe)", r"\b(infer)", r"\b(using)\s+(importance")]
+    if all(pieces):
+        model_checks("Sublime", *pieces)
+    else:
+        check("Sublime: the model rules exist", False)
     begins = [r for r in main_rules if r.pattern.startswith(r"\b(prompt)")]
     string_rules = sublime_rules(sublime, "prompt_string")
     holes = [r for r in string_rules if "String|Int|Float|Bool|Char|Byte" in r.pattern]

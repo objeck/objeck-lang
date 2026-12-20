@@ -1,0 +1,248 @@
+# EXTRA_LIBS: ai
+#~
+The 'model', 'sample', 'observe' and 'infer' syntax (docs/design/PROBABILISTIC_SYNTAX.md) against
+answers worked out by hand. Every model is run by exact enumeration, so each expected value is a
+fraction to 1e-9, and a few are run by sampling to show the three methods agree. What the syntax
+promises is checked here as well as what it computes:
+
+  * 'sample' and 'observe' are keywords in a model's body and nowhere else; 'model', 'sample',
+    'observe' and 'infer' stay ordinary names in the rest of a program
+  * a model is a function of its parameters, and may loop, branch and return early
+  * every 'sample' is its own random choice, also when it is run in a loop
+  * 'observe holds' keeps the runs where it holds; 'observe v ~ Dist' weighs a run by how likely
+    Dist makes v
+  * any class with Draw(ProbTrace, Int) can be sampled, so distributions are not a closed set
+  * 'infer' can be followed by a call on the posterior
+~#
+use System.AI;
+
+# P(rain) = p; the sprinkler runs with .4, or .01 when it rains; the grass is wet
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);
+	chance := 0.4;
+	if(rain) {
+		chance := 0.01;
+	};
+	sprinkler := sample Bernoulli(chance);
+	observe rain | sprinkler;
+	return rain;
+}
+
+# a coin is fair or loaded (.9 heads); the flips seen are heads, `heads` times, then tails
+model Loaded(heads : Int, tails : Int) ~ Bool {
+	loaded := sample Bernoulli(0.5);
+	chance := 0.5;
+	if(loaded) {
+		chance := 0.9;
+	};
+	each(i : heads) {
+		observe true ~ Bernoulli(chance);
+	};
+	each(i : tails) {
+		observe false ~ Bernoulli(chance);
+	};
+	return loaded;
+}
+
+# the number of heads in n fair flips: one 'sample' run n times is n choices
+model Heads(n : Int) ~ Int {
+	count := 0;
+	each(i : n) {
+		if(sample Bernoulli(0.5)) {
+			count += 1;
+		};
+	};
+	return count;
+}
+
+# which flip is the first head; 5 when there is none: an early return, and runs of different length
+model First() ~ Int {
+	each(i : 5) {
+		if(sample Bernoulli(0.5)) {
+			return i;
+		};
+	};
+	return 5;
+}
+
+# the probability of the second flip depends on the first, and a 'sample' may be an argument of another
+model Nested() ~ Bool {
+	return sample Bernoulli(sample Bernoulli(0.5) ? 0.9 : 0.1);
+}
+
+# a String result, and a model with no parameters written without parentheses
+model Weather ~ String {
+	w := Float->New[3];
+	w[0] := 1.0;
+	w[1] := 2.0;
+	w[2] := 7.0;
+	day := sample Categorical(w);
+	if(day = 0) {
+		return "snow";
+	};
+	if(day = 1) {
+		return "rain";
+	};
+	return "sun";
+}
+
+# two parameters, and a Float result found by sampling: N(0, 1) prior, one reading y ~ N(x, sd)
+model Reading(y : Float, sd : Float) ~ Float {
+	x := sample Normal(0.0, 1.0);
+	observe y ~ Normal(x, sd);
+	return x;
+}
+
+# the value observed may start with a parenthesis; '(a) ~ Type' is how a function type reads, and is not taken for one
+model Shifted(parenthesized : Bool) ~ Float {
+	x := sample Normal(0.0, 1.0);
+	if(parenthesized) {
+		observe (x + 1.0) ~ Normal(0.0, 1.0);
+	}
+	else {
+		observe x + 1.0 ~ Normal(0.0, 1.0);
+	};
+	return x;
+}
+
+# a distribution written in the program: sampled like the library's, since it has the same two methods
+class Skewed {
+	@p : Float;
+
+	New(p : Float) {
+		@p := p;
+	}
+
+	method : public : Draw(trace : ProbTrace, site : Int) ~ Bool {
+		return Bernoulli->New(@p)->Draw(trace, site);
+	}
+
+	method : public : Observe(trace : ProbTrace, site : Int, value : Bool) ~ Nil {
+		Bernoulli->New(@p)->Observe(trace, site, value);
+	}
+}
+
+model Custom() ~ Bool {
+	a := sample Skewed(0.3);
+	observe a ~ Skewed(0.9);
+	return a;
+}
+
+class ProbModelSyntaxTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		# the names are keywords inside a model only
+		sample := 3;
+		infer := sample + 1;
+		observe := infer * 2;
+		model := observe + sample;
+		Same(model, 11, "'model', 'sample', 'observe' and 'infer' are ordinary names here");
+
+		# P(rain | wet) = .2 / (.2 + .8 * .4)
+		rain := infer Rain(0.2) using enumerate();
+		Near(rain->Probability(true), 0.2 / 0.52, "rain given wet grass");
+		Near(rain->GetEvidence(), 0.52, "probability of wet grass");
+		Same(rain->Size(), 4, "two choices, four paths");
+		Near((infer Rain(0.5) using enumerate())->Probability(true), 0.5 / (0.5 + 0.5 * 0.4), "the parameter is a parameter");
+
+		# the same model, three ways
+		Near((infer Rain(0.2) using importance(30000, 1))->Probability(true), 0.2 / 0.52, 0.015, "importance");
+		Near((infer Rain(0.2) using rejection(6000, 2))->Probability(true), 0.2 / 0.52, 0.03, "rejection");
+
+		# three heads in a row: .9^3 against .5^3
+		Near((infer Loaded(3, 0) using enumerate())->Probability(true), 0.729 / (0.729 + 0.125), "loaded after three heads");
+		Near((infer Loaded(0, 1) using enumerate())->Probability(true), 0.1 / (0.1 + 0.5), "loaded after one tail");
+		Near((infer Loaded(2, 1) using enumerate())->Probability(true), 0.081 / (0.081 + 0.125), "loaded after two heads and a tail");
+		Near((infer Loaded(0, 0) using enumerate())->Probability(true), 0.5, "no flips seen: the prior");
+
+		# each 'sample' run in the loop is its own choice
+		h := infer Heads(3) using enumerate();
+		Same(h->Size(), 8, "three flips: eight paths");
+		Near(h->Probability(0), 0.125, "no heads in three");
+		Near(h->Probability(1), 0.375, "one head in three");
+		Near(h->Probability(3), 0.125, "three heads in three");
+		Near(h->Mean(), 1.5, "mean heads");
+		Near((infer Heads(0) using enumerate())->Probability(0), 1.0, "no flips, no heads");
+
+		# 1/2, 1/4, 1/8, 1/16, 1/32, and 1/32 for none
+		f := infer First() using enumerate();
+		Near(f->Probability(0), 0.5, "first head at 0");
+		Near(f->Probability(1), 0.25, "first head at 1");
+		Near(f->Probability(4), 1.0 / 32.0, "first head at 4");
+		Near(f->Probability(5), 1.0 / 32.0, "no head");
+		Same(f->Size(), 6, "six paths, of different length");
+
+		# P(true) = .5 * .9 + .5 * .1
+		n := infer Nested() using enumerate();
+		Near(n->Probability(true), 0.5, "a sample as the argument of a sample");
+		Same(n->Size(), 4, "two choices");
+
+		w := infer Weather() using enumerate();
+		Near(w->Probability("snow"), 0.1, "snow");
+		Near(w->Probability("rain"), 0.2, "rain");
+		Near(w->Probability("sun"), 0.7, "sun");
+		Check(w->Mode()->AsString()->Equals("sun"), "the most likely weather");
+		Same(w->Outcomes()->Size(), 3, "three outcomes");
+
+		# a prior on the mean and one reading: the posterior is N(y / (1 + sd^2), sd^2 / (1 + sd^2))
+		r := infer Reading(1.0, 1.0) using importance(60000, 99);
+		Near(r->Mean(), 0.5, 0.03, "posterior mean after one reading");
+		Near(r->StdDev(), 0.5->Sqrt(), 0.03, "posterior spread after one reading");
+		r2 := infer Reading(2.0, 0.5) using importance(80000, 98);
+		Near(r2->Mean(), 2.0 / 1.25, 0.04, "a sharper reading pulls harder");
+
+		# a class with Draw and Observe is a distribution: .3 * .9 against .7 * .1
+		Near((infer Custom() using enumerate())->Probability(true), 0.27 / (0.27 + 0.07), "a distribution of the program's own");
+
+		# a call on the posterior, with no parentheses around infer
+		Near(infer Rain(0.2) using enumerate()->Probability(false), 0.32 / 0.52, "a call on the posterior");
+
+		# a parenthesized value, and the same value without the parentheses: the same posterior
+		p1 := infer Shifted(true) using importance(2000, 3);
+		p2 := infer Shifted(false) using importance(2000, 3);
+		Check(p1->Mean() = p2->Mean(), "a parenthesized observed value reads as the value");
+		Near(p1->Mean(), -0.5, 0.06, "the posterior of x when x + 1 was observed at 0");
+
+		# seeded: the same seed repeats
+		a := infer Reading(1.0, 1.0) using importance(500, 5);
+		b := infer Reading(1.0, 1.0) using importance(500, 5);
+		Check(a->Mean() = b->Mean(), "the same seed gives the same posterior");
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob model syntax ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# exact enumeration: equal to rounding
+	function : Near(got : Float, want : Float, what : String) ~ Nil {
+		Near(got, want, 0.000000001, what);
+	}
+
+	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {
+		if((got - want)->Abs() > tolerance) {
+			"FAIL {$what}: got {$got}, want {$want} within {$tolerance}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Same(got : Int, want : Int, what : String) ~ Nil {
+		if(got <> want) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

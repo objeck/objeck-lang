@@ -1554,6 +1554,101 @@ stopped</pre>
     </ul>
     <p>Tests: <code>actor_mailbox_test</code>, <code>actor_mailbox_stress_test</code> (eight producers, one consumer), <code>actor_core_test</code>, <code>actor_supervisor_test</code> and <code>actor_agents_test</code>, with scripted handlers and latches, no network and no key. The two programs above were compiled and run for this guide; the <code>actor_agents</code> library was not run here (see <code>actor_agents_test</code>). Example: <code>programs/examples/actor_supervision_demo.obs</code>; the full reference is <a href="https://github.com/objeck/objeck-lang/blob/master/docs/ai_sections/actor.md" target="_blank" rel="noopener">ai_sections/actor.md</a>.</p>
     <hr class="section-end">
+    <h2 id="probabilistic-programs-systemai">Probabilistic programs (System.AI)</h2>
+    <p>A <em>model</em> is a function that makes random choices and states what it saw. Asking the model a question runs it many times and reports what the choices were likely to have been, given what was seen. This is how a program reasons under uncertainty: a diagnosis from symptoms, the bias of a coin from its flips, the true value behind noisy readings.</p>
+<pre class="plain">use System.AI;
+
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);           # it rains with probability p_rain
+	chance := 0.4;
+	if(rain) {
+		chance := 0.01;                          # the sprinkler runs less often when it rains
+	};
+	sprinkler := sample Bernoulli(chance);
+	observe rain | sprinkler;                   # the grass is wet: one of them happened
+	return rain;
+}
+
+class Demo {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Rain(0.2) using enumerate();
+		posterior-&gt;Probability(true)-&gt;PrintLine();       # 0.384615 = 0.2 / 0.52
+	}
+}</pre>
+    <p>Compile with <code>obc -src rain.obs -lib ai,gen_collect</code>. <code>programs/deploy/probabilistic_53.obs</code> is a longer example with its output, and <code>docs/design/PROBABILISTIC_SYNTAX.md</code> is the design, with what each construct becomes.</p>
+    <h3 id="writing-a-model">Writing a model</h3>
+    <p><code>model Name(parameters) ~ Type { statements }</code> declares a class <code>Name</code>. Its result type is a <code>Bool</code>, <code>Int</code>, <code>Float</code> or <code>String</code>: the values <code>infer</code> can count. Inside the body, and only there:</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>written</th><th>meaning</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="written"><code>x := sample Dist(args);</code></td><td data-label="meaning">a random value, drawn from <code>Dist</code>. Each <code>sample</code> is a separate choice, also when it runs in a loop</td></tr>
+      <tr><td data-label="written"><code>observe holds;</code></td><td data-label="meaning">the run counts only if <code>holds</code> is true. A run where it is false is discarded</td></tr>
+      <tr><td data-label="written"><code>observe value ~ Dist(args);</code></td><td data-label="meaning">the run counts in proportion to how likely <code>Dist</code> makes <code>value</code>. This is how data enters a model</td></tr>
+      <tr><td data-label="written"><code>return value;</code></td><td data-label="meaning">what this run found out. <code>infer</code> reports the distribution of these</td></tr>
+     </tbody>
+    </table>
+    <p><code>sample</code> and <code>observe</code> are words only inside a model. Elsewhere <code>sample</code>, <code>observe</code>, <code>infer</code> and <code>model</code> remain ordinary names, and a model's body is otherwise ordinary Objeck: <code>if</code>, loops, calls, <code>return</code> from inside a loop, your own classes. The body runs thousands of times, so keep it free of side effects: printing, writing files or changing a field of another object would repeat that many times.</p>
+    <h3 id="asking-a-question">Asking a question</h3>
+    <p><code>infer Name(arguments) using method(settings)</code> returns a <code>Posterior</code>. There is no default method, because the three answer different questions:</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>method</th><th>what it does</th><th>use it when</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="method"><code>enumerate()</code></td><td data-label="what it does">follows every combination of choices; the answer is exact</td><td data-label="use it when">every distribution is discrete and there are not too many paths. <code>enumerate(n)</code> stops with an error beyond <code>n</code> runs (default 1,000,000)</td></tr>
+      <tr><td data-label="method"><code>importance(runs, seed)</code></td><td data-label="what it does">runs the model <code>runs</code> times and weighs each run by how likely its observations were</td><td data-label="use it when">anything: continuous values, observed data, many choices</td></tr>
+      <tr><td data-label="method"><code>rejection(runs, seed)</code></td><td data-label="what it does">keeps <code>runs</code> runs where every <code>observe holds;</code> held</td><td data-label="use it when">the conditions are not rare. Cannot use <code>observe value ~ Dist</code></td></tr>
+     </tbody>
+    </table>
+    <p>The seed makes a sampling run repeatable: the same model, count and seed give the same posterior, on every platform. A <code>Posterior</code> answers:</p>
+<pre class="plain">posterior-&gt;Probability(true);          # Probability(Bool), (Int) or (String): the type the model returns
+posterior-&gt;Mean();                     # Mean, Variance, StdDev, Min, Max of a Bool, Int or Float result
+posterior-&gt;Quantile(0.95);             # the value below which 95% of the probability lies
+posterior-&gt;ProbabilityBetween(a, b);
+posterior-&gt;Mode();                     # the most probable result
+posterior-&gt;Outcomes();                 # every distinct result with its probability, most probable first
+posterior-&gt;GetEvidence();              # the probability of the observations under the model
+posterior-&gt;GetEffectiveSampleSize();   # how many independent samples the weights are worth</pre>
+    <p><code>GetEffectiveSampleSize</code> is how to tell an importance estimate is poor: far below <code>Size()</code> means the observations were unlikely under the model, and few runs carry the answer. Raise the number of runs, or reorder the model so the observed value is chosen first. A call can follow <code>infer</code> directly: <code>infer Rain(0.2) using enumerate()-&gt;Probability(true)</code>.</p>
+    <h3 id="distributions">Distributions</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>class</th><th>arguments</th><th>draws</th><th>enumerate</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="class"><code>Bernoulli(p)</code></td><td data-label="arguments">chance of <code>true</code></td><td data-label="draws"><code>Bool</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Categorical(weights)</code></td><td data-label="arguments">a <code>Float[]</code>, normalized for you</td><td data-label="draws"><code>Int</code>, the index</td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>UniformInt(low, high)</code></td><td data-label="arguments">both included</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Binomial(n, p)</code></td><td data-label="arguments">trials up to 100,000</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Poisson(rate)</code></td><td data-label="arguments">above 0, at most 700</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Uniform(low, high)</code></td><td data-label="arguments"><code>high</code> above <code>low</code></td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Normal(mean, sd)</code></td><td data-label="arguments"><code>sd</code> above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Exponential(rate)</code></td><td data-label="arguments">above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Beta(a, b)</code></td><td data-label="arguments">both above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+     </tbody>
+    </table>
+    <p>Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises <code>ProbError</code> naming the class and the value. Any class with <code>Draw(trace : ProbTrace, site : Int)</code> is a distribution you can <code>sample</code>, and one that also has <code>Observe(trace, site, value)</code> can follow <code>~</code> in an <code>observe</code>: wrap a library distribution, as <code>Skewed</code> does in <code>programs/regression/prob_model_syntax_test.obs</code>.</p>
+    <h3 id="what-the-compiler-tells-you">What the compiler tells you</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>mistake</th><th>message (the start of it)</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="mistake">no <code>~ Type</code></td><td data-label="message (the start of it)"><code>The model 'Coin' does not say what it returns</code></td></tr>
+      <tr><td data-label="mistake">a result that is not Bool, Int, Float or String</td><td data-label="message (the start of it)"><code>The model 'Coin' returns identifier 'Vector'</code></td></tr>
+      <tr><td data-label="mistake"><code>sample</code> or <code>observe</code> outside a model</td><td data-label="message (the start of it)"><code>'sample' is only meaningful in the body of a 'model'</code></td></tr>
+      <tr><td data-label="mistake"><code>infer</code> with no <code>using</code>, or an unknown method</td><td data-label="message (the start of it)"><code>Expected 'using' after 'infer Coin(...)'</code>, <code>Unknown method 'magic' after 'using'</code></td></tr>
+      <tr><td data-label="mistake">the wrong number of settings</td><td data-label="message (the start of it)"><code>'using importance' takes two settings</code>, <code>'using enumerate' takes no settings or the most runs allowed</code></td></tr>
+      <tr><td data-label="mistake"><code>observe 3;</code></td><td data-label="message (the start of it)"><code>'observe' needs a condition that is true or false</code></td></tr>
+      <tr><td data-label="mistake"><code>sample</code> with no distribution</td><td data-label="message (the start of it)"><code>Expected a distribution after 'sample'</code></td></tr>
+      <tr><td data-label="mistake">a model body never closed</td><td data-label="message (the start of it)"><code>The model 'Coin' is not closed: expected '}'</code></td></tr>
+     </tbody>
+    </table>
+    <p>An error in a model's own text, a misspelled variable or a type that does not match, is reported at the line and column where you wrote it.</p>
+    <h3 id="without-the-syntax">Without the syntax</h3>
+    <p>The syntax is a convenience over a library. <code>ProbModel-&gt;New(name, \(ProbTrace) ~ ProbValue : (t) =&gt; ...)</code> takes a function of a <code>ProbTrace</code>, which hands out choices (<code>Bernoulli-&gt;New(p)-&gt;Draw(t, site)</code>, with your own number for each site) and records observations (<code>t-&gt;Condition(holds)</code>, <code>Normal-&gt;New(m, s)-&gt;Observe(t, site, value)</code>); <code>Infer-&gt;Importance</code>, <code>Infer-&gt;Rejection</code> and <code>Infer-&gt;Enumerate</code> run it. Use it to build models from data at run time, which a <code>model</code> declaration, being fixed text, cannot.</p>
     <h2 id="inference-telemetry-systemtelemetry">Inference telemetry (System.Telemetry)</h2>
     <p><code>System.Telemetry</code> is the measurement base for resource-aware inference: it times a call, keeps latency statistics per (model, device, batch, tag) in bounded memory, samples the resources around the call, estimates energy from sampled power, saves the result as a profile and answers <code>Predict</code> from it. It is pure Objeck, in its own library with no dependency on <code>onnx</code>: wrap your own session calls with it. Compile with <code>-lib telemetry,gen_collect,json</code> or <code>-lib @telemetry</code>. Every latency is in <strong>milliseconds</strong>, a <code>Float</code>.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.Telemetry;
@@ -2976,7 +3071,7 @@ obr ml_kernel_svm_reference.obe</pre>
    </div>
    <nav class="toc" aria-label="On this page">
     <p class="nav-title">On this page</p>
-    <ul><li><a href="#authentication">Authentication</a></li><li><a href="#openai-1">OpenAI</a></li><li><a href="#anthropic-claude">Anthropic (Claude)</a></li><li><a href="#gemini-1">Gemini</a></li><li><a href="#ollama-local-models">Ollama (Local Models)</a></li><li><a href="#onnx-local-inference">ONNX Local Inference</a></li><li><a href="#remote-inference-servers">Remote Inference Servers</a></li><li><a href="#agents-apiagent">Agents (API.Agent)</a></li><li><a href="#model-context-protocol-apimcp">Model Context Protocol (API.MCP)</a></li><li><a href="#retrieval-augmented-generation-systemmlrag">Retrieval-augmented generation (System.ML.Rag)</a></li><li><a href="#actors-and-supervision-systemactor">Actors and supervision (System.Actor)</a></li><li><a href="#inference-telemetry-systemtelemetry">Inference telemetry (System.Telemetry)</a></li><li><a href="#llm-utilities-apillmutil">LLM utilities (API.LlmUtil)</a></li><li><a href="#llm-evaluation-systemllmeval">LLM evaluation (System.LLM.Eval)</a></li><li><a href="#computer-vision-opencv">Computer Vision (OpenCV)</a></li><li><a href="#natural-language-processing">Natural Language Processing</a></li><li><a href="#machine-learning-systemml">Machine Learning (System.ML)</a></li><li><a href="#classic-ai-systemai">Classic AI (System.AI)</a></li><li><a href="#library-aliases">Library Aliases</a></li><li><a href="#quick-reference">Quick Reference</a></li></ul>
+    <ul><li><a href="#authentication">Authentication</a></li><li><a href="#openai-1">OpenAI</a></li><li><a href="#anthropic-claude">Anthropic (Claude)</a></li><li><a href="#gemini-1">Gemini</a></li><li><a href="#ollama-local-models">Ollama (Local Models)</a></li><li><a href="#onnx-local-inference">ONNX Local Inference</a></li><li><a href="#remote-inference-servers">Remote Inference Servers</a></li><li><a href="#agents-apiagent">Agents (API.Agent)</a></li><li><a href="#model-context-protocol-apimcp">Model Context Protocol (API.MCP)</a></li><li><a href="#retrieval-augmented-generation-systemmlrag">Retrieval-augmented generation (System.ML.Rag)</a></li><li><a href="#actors-and-supervision-systemactor">Actors and supervision (System.Actor)</a></li><li><a href="#probabilistic-programs-systemai">Probabilistic programs (System.AI)</a></li><li><a href="#inference-telemetry-systemtelemetry">Inference telemetry (System.Telemetry)</a></li><li><a href="#llm-utilities-apillmutil">LLM utilities (API.LlmUtil)</a></li><li><a href="#llm-evaluation-systemllmeval">LLM evaluation (System.LLM.Eval)</a></li><li><a href="#computer-vision-opencv">Computer Vision (OpenCV)</a></li><li><a href="#natural-language-processing">Natural Language Processing</a></li><li><a href="#machine-learning-systemml">Machine Learning (System.ML)</a></li><li><a href="#classic-ai-systemai">Classic AI (System.AI)</a></li><li><a href="#library-aliases">Library Aliases</a></li><li><a href="#quick-reference">Quick Reference</a></li></ul>
    </nav>
   </div>
   </main>

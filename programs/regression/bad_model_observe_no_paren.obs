@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (10,22): Expected '(' after the distribution 'Normal'
+# EXPECT_ERROR_COUNT: 1
+#~
+The distribution after '~' takes its parameters in parentheses.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	observe 1.0 ~ Normal;
+	return true;
+}
+
+class BadModelObserveNoParen {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

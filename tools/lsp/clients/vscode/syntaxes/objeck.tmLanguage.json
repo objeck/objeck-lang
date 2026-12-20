@@ -15,6 +15,9 @@
 			"include": "#agent-declarations"
 		},
 		{
+			"include": "#model-declarations"
+		},
+		{
 			"include": "#storage-modifiers"
 		},
 		{
@@ -182,6 +185,49 @@
 				{
 					"name": "storage.modifier.objeck",
 					"match": "\\b(public|private|static|native|virtual)\\b"
+				}
+			]
+		},
+		"model-declarations": {
+			"comment": "model Name(...) ~ Type { ... sample Dist(...); observe ...; }: 'model' is a word only at the start of a declaration; 'sample', 'observe' and 'infer ... using' are words only where a name cannot follow a name (docs/design/PROBABILISTIC_SYNTAX.md)",
+			"patterns": [
+				{
+					"match": "^\\s*(model)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[(~{])",
+					"captures": {
+						"1": {
+							"name": "entity.name.type.class"
+						},
+						"2": {
+							"name": "entity.name.type.model.objeck"
+						}
+					}
+				},
+				{
+					"name": "keyword.control.objeck",
+					"match": "\\b(sample)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*\\()"
+				},
+				{
+					"name": "keyword.control.objeck",
+					"match": "(?:^|(?<=[;{}]))\\s*\\b(observe)(?=\\s+[A-Za-z_0-9\"'(!-])(?!\\s*(?::=|->))"
+				},
+				{
+					"match": "\\b(infer)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*\\()",
+					"captures": {
+						"1": {
+							"name": "keyword.control.objeck"
+						}
+					}
+				},
+				{
+					"match": "\\b(using)\\s+(importance|rejection|enumerate)(?=\\s*\\()",
+					"captures": {
+						"1": {
+							"name": "keyword.control.objeck"
+						},
+						"2": {
+							"name": "support.function.objeck"
+						}
+					}
 				}
 			]
 		},

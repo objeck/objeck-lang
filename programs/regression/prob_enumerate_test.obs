@@ -1,0 +1,464 @@
+# EXTRA_LIBS: ai
+#~
+Infer->Enumerate follows every combination of a model's choices, so its answers are exact:
+each expected value below is worked out by hand from the model and must match to 1e-9.
+This is the test that says the trace, the distributions and the posterior agree about what
+a probability is, with no sampling noise to hide behind. It covers conditions, observed
+values, loops that reuse a site, runs of different length, the ways enumeration is refused,
+and the questions a Posterior answers.
+~#
+use System.AI;
+use Collection;
+
+class ProbEnumerateTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		RainAndSprinkler();
+		Coins();
+		Dice();
+		Binomials();
+		ObservedValues();
+		Loops();
+		Refusals();
+		Summaries();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob enumerate ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# P(rain) = .2; sprinkler .01 if rain, else .4; the grass is wet (rain or sprinkler)
+	#   P(wet) = .2 + .8 * .4 = .52      P(rain | wet) = .2 / .52
+	function : RainAndSprinkler() ~ Nil {
+		model := ProbModel->New("rain", \(ProbTrace) ~ ProbValue : (t) => {
+			rain := Bernoulli->New(0.2)->Draw(t, 0);
+			p := 0.4;
+			if(rain) {
+				p := 0.01;
+			};
+			sprinkler := Bernoulli->New(p)->Draw(t, 1);
+			t->Condition(rain | sprinkler);
+			return ProbValue->Of(rain);
+		});
+
+		post := Infer->Enumerate(model);
+		Near(post->Probability(true), 0.2 / 0.52, "rain given wet grass");
+		Near(post->Probability(false), 0.32 / 0.52, "no rain given wet grass");
+		Near(post->GetEvidence(), 0.52, "probability of wet grass");
+		Near(post->GetLogEvidence(), 0.52->Log(), "log of that");
+		Same(post->Size(), 4, "four paths through two flips");
+		Same(post->GetRuns(), 4, "four runs");
+		Check(post->GetMethod()->Equals("enumerate"), "method is named");
+
+		# nothing observed: the answer is the prior
+		prior := ProbModel->New("prior", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Bernoulli->New(0.2)->Draw(t, 0));
+		});
+		p := Infer->Enumerate(prior);
+		Near(p->Probability(true), 0.2, "prior");
+		Near(p->GetEvidence(), 1.0, "no observation, evidence 1");
+		Near(p->GetEffectiveSampleSize(), 1.0 / (0.04 + 0.64), "effective sample size of weights .2 and .8");
+	}
+
+	# the number of heads in two and in three fair flips
+	function : Coins() ~ Nil {
+		two := Heads(2);
+		Near(two->Probability(0), 0.25, "no heads in two");
+		Near(two->Probability(1), 0.5, "one head in two");
+		Near(two->Probability(2), 0.25, "two heads in two");
+		Near(two->Mean(), 1.0, "mean heads in two");
+		Near(two->Variance(), 0.5, "variance of heads in two");
+		Same(two->Size(), 4, "2 flips: 4 paths");
+
+		three := Heads(3);
+		Same(three->Size(), 8, "3 flips: 8 paths");
+		Near(three->Probability(0), 0.125, "no heads in three");
+		Near(three->Probability(1), 0.375, "one head in three");
+		Near(three->Probability(3), 0.125, "all heads in three");
+		Near(three->ProbabilityBetween(1.0, 2.0), 0.75, "one or two heads in three");
+
+		# the same count, one site drawn three times: each draw is its own choice
+		again := ProbModel->New("again", \(ProbTrace) ~ ProbValue : (t) => {
+			heads := 0;
+			each(i : 3) {
+				if(Bernoulli->New(0.5)->Draw(t, 0)) {
+					heads += 1;
+				};
+			};
+			return ProbValue->Of(heads);
+		});
+		a := Infer->Enumerate(again);
+		Same(a->Size(), 8, "one site drawn three times: 8 paths");
+		Near(a->Probability(1), 0.375, "one head in three, one site");
+
+		# conditioning on at least one head among three keeps 7 of 8 paths
+		some := ProbModel->New("some", \(ProbTrace) ~ ProbValue : (t) => {
+			heads := 0;
+			each(i : 3) {
+				if(Bernoulli->New(0.5)->Draw(t, i)) {
+					heads += 1;
+				};
+			};
+			t->Condition(heads > 0);
+			return ProbValue->Of(heads);
+		});
+		s := Infer->Enumerate(some);
+		Near(s->GetEvidence(), 0.875, "at least one head");
+		Near(s->Probability(1), 0.375 / 0.875, "one head given at least one");
+		Near(s->Probability(0), 0.0, "no heads is ruled out");
+	}
+
+	function : Heads(flips : Int) ~ Posterior {
+		model := ProbModel->New("heads", \(ProbTrace) ~ ProbValue : (t) => {
+			heads := 0;
+			each(i : flips) {
+				if(Bernoulli->New(0.5)->Draw(t, i)) {
+					heads += 1;
+				};
+			};
+			return ProbValue->Of(heads);
+		});
+
+		return Infer->Enumerate(model);
+	}
+
+	function : Dice() ~ Nil {
+		# Categorical normalizes its weights
+		cat := ProbModel->New("cat", \(ProbTrace) ~ ProbValue : (t) => {
+			w := Float->New[3];
+			w[0] := 1.0; w[1] := 2.0; w[2] := 7.0;
+			return ProbValue->Of(Categorical->New(w)->Draw(t, 0));
+		});
+		c := Infer->Enumerate(cat);
+		Near(c->Probability(0), 0.1, "category 0");
+		Near(c->Probability(1), 0.2, "category 1");
+		Near(c->Probability(2), 0.7, "category 2");
+		Near(c->Mean(), 1.6, "mean category");
+
+		# two dice: 36 paths, P(sum = 7) = 6/36, P(sum = 2) = 1/36, mean 7
+		two := ProbModel->New("dice", \(ProbTrace) ~ ProbValue : (t) => {
+			a := UniformInt->New(1, 6)->Draw(t, 0);
+			b := UniformInt->New(1, 6)->Draw(t, 1);
+			return ProbValue->Of(a + b);
+		});
+		d := Infer->Enumerate(two);
+		Same(d->Size(), 36, "two dice: 36 paths");
+		Near(d->Probability(7), 6.0 / 36.0, "a seven");
+		Near(d->Probability(2), 1.0 / 36.0, "a two");
+		Near(d->Mean(), 7.0, "mean of two dice");
+		Near(d->Variance(), 70.0 / 12.0, "variance of two dice");
+		Near(d->Min(), 2.0, "least sum");
+		Near(d->Max(), 12.0, "greatest sum");
+
+		# the second die depends on the first: it is the first, or one more
+		dep := ProbModel->New("dependent", \(ProbTrace) ~ ProbValue : (t) => {
+			a := UniformInt->New(1, 3)->Draw(t, 0);
+			b := UniformInt->New(a, a + 1)->Draw(t, 1);
+			return ProbValue->Of(b);
+		});
+		e := Infer->Enumerate(dep);
+		Near(e->Probability(1), 1.0 / 6.0, "dependent: 1");
+		Near(e->Probability(2), 2.0 / 6.0, "dependent: 2");
+		Near(e->Probability(3), 2.0 / 6.0, "dependent: 3");
+		Near(e->Probability(4), 1.0 / 6.0, "dependent: 4");
+	}
+
+	function : Binomials() ~ Nil {
+		model := ProbModel->New("binomial", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Binomial->New(10, 0.3)->Draw(t, 0));
+		});
+		b := Infer->Enumerate(model);
+		Same(b->Size(), 11, "Binomial(10): 11 outcomes");
+		# C(10,3) * .3^3 * .7^7
+		Near(b->Probability(3), 120.0 * Float->Pow(0.3, 3.0) * Float->Pow(0.7, 7.0), "Binomial(10, .3) at 3");
+		Near(b->Probability(0), Float->Pow(0.7, 10.0), "Binomial(10, .3) at 0");
+		Near(b->Mean(), 3.0, "Binomial mean");
+		Near(b->Variance(), 2.1, "Binomial variance");
+
+		# Binomial(n, p) is the sum of n Bernoulli(p): the two agree
+		sum := ProbModel->New("sum", \(ProbTrace) ~ ProbValue : (t) => {
+			heads := 0;
+			each(i : 10) {
+				if(Bernoulli->New(0.3)->Draw(t, i)) {
+					heads += 1;
+				};
+			};
+			return ProbValue->Of(heads);
+		});
+		s := Infer->Enumerate(sum);
+		Same(s->Size(), 1024, "ten Bernoulli: 1024 paths");
+		each(k : 11) {
+			Near(s->Probability(k), b->Probability(k), "sum of Bernoulli equals Binomial at {$k}");
+		};
+	}
+
+	# a coin is fair or loaded (.9 heads), equally likely; three heads in a row are seen
+	#   P(heads x3 | loaded) = .729     P(heads x3 | fair) = .125
+	#   P(loaded | data) = .729 / (.729 + .125)
+	function : ObservedValues() ~ Nil {
+		model := ProbModel->New("loaded", \(ProbTrace) ~ ProbValue : (t) => {
+			loaded := Bernoulli->New(0.5)->Draw(t, 0);
+			p := 0.5;
+			if(loaded) {
+				p := 0.9;
+			};
+			each(i : 3) {
+				Bernoulli->New(p)->Observe(t, 1 + i, true);
+			};
+			return ProbValue->Of(loaded);
+		});
+		post := Infer->Enumerate(model);
+		Near(post->Probability(true), 0.729 / (0.729 + 0.125), "loaded coin after three heads");
+		Near(post->GetEvidence(), 0.5 * (0.729 + 0.125), "evidence of three heads");
+
+		# an observation of the other face weighs the other way
+		tails := ProbModel->New("tails", \(ProbTrace) ~ ProbValue : (t) => {
+			loaded := Bernoulli->New(0.5)->Draw(t, 0);
+			p := 0.5;
+			if(loaded) {
+				p := 0.9;
+			};
+			Bernoulli->New(p)->Observe(t, 1, false);
+			return ProbValue->Of(loaded);
+		});
+		tp := Infer->Enumerate(tails);
+		Near(tp->Probability(true), 0.1 / (0.1 + 0.5), "loaded coin after one tail");
+
+		# Categorical and UniformInt observations: which of three urns, given a draw
+		urns := ProbModel->New("urns", \(ProbTrace) ~ ProbValue : (t) => {
+			urn := UniformInt->New(0, 2)->Draw(t, 0);
+			w := Float->New[3];
+			w[0] := 0.1; w[1] := 0.3; w[2] := 0.6;
+			if(urn = 1) {
+				w[0] := 0.5; w[1] := 0.25; w[2] := 0.25;
+			};
+			if(urn = 2) {
+				w[0] := 0.2; w[1] := 0.2; w[2] := 0.6;
+			};
+			Categorical->New(w)->Observe(t, 1, 2);
+			return ProbValue->Of(urn);
+		});
+		u := Infer->Enumerate(urns);
+		total := 0.6 + 0.25 + 0.6;
+		Near(u->Probability(0), 0.6 / total, "urn 0");
+		Near(u->Probability(1), 0.25 / total, "urn 1");
+		Near(u->Probability(2), 0.6 / total, "urn 2");
+	}
+
+	# runs of different length: flip until heads, but no more than four flips
+	#   P(1) = 1/2   P(2) = 1/4   P(3) = 1/8   P(4) = 1/8
+	function : Loops() ~ Nil {
+		model := ProbModel->New("until heads", \(ProbTrace) ~ ProbValue : (t) => {
+			flips := 0;
+			heads := false;
+			while(<>heads & flips < 4) {
+				heads := Bernoulli->New(0.5)->Draw(t, flips);
+				flips += 1;
+			};
+			return ProbValue->Of(flips);
+		});
+		post := Infer->Enumerate(model);
+		Same(post->Size(), 5, "five paths of different length: H, TH, TTH, TTTH and TTTT");
+		Near(post->Probability(1), 0.5, "one flip");
+		Near(post->Probability(2), 0.25, "two flips");
+		Near(post->Probability(3), 0.125, "three flips");
+		Near(post->Probability(4), 0.125, "four flips");
+		Near(post->Mean(), 0.5 + 0.5 + 0.375 + 0.5, "mean flips");
+
+		# a choice made only on some paths
+		branch := ProbModel->New("branch", \(ProbTrace) ~ ProbValue : (t) => {
+			first := Bernoulli->New(0.3)->Draw(t, 0);
+			if(first) {
+				return ProbValue->Of(UniformInt->New(10, 12)->Draw(t, 1));
+			};
+			return ProbValue->Of(0);
+		});
+		b := Infer->Enumerate(branch);
+		Same(b->Size(), 4, "1 path for tails, 3 for heads");
+		Near(b->Probability(0), 0.7, "the short path");
+		Near(b->Probability(11), 0.1, "one of the long paths");
+	}
+
+	# the ways a model cannot be enumerated
+	function : Refusals() ~ Nil {
+		never := ProbModel->New("never", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Bernoulli->New(0.5)->Draw(t, 0);
+			t->Condition(x & <>x);
+			return ProbValue->Of(x);
+		});
+		Check(Refused(never, 0, "'never' was ruled out") | Refused(never, 0, "path of 'never'"), "every path ruled out, naming the model");
+
+		normal := ProbModel->New("normal", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Normal->New(0.0, 1.0)->Draw(t, 0));
+		});
+		Check(Refused(normal, 0, "enumerat"), "a continuous draw cannot be enumerated");
+
+		poisson := ProbModel->New("poisson", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Poisson->New(2.0)->Draw(t, 0));
+		});
+		Check(Refused(poisson, 0, "enumerat"), "a Poisson draw cannot be enumerated");
+
+		many := Heads(1);
+		Check(many->Size() = 2, "setup");
+		big := ProbModel->New("big", \(ProbTrace) ~ ProbValue : (t) => {
+			heads := 0;
+			each(i : 5) {
+				if(Bernoulli->New(0.5)->Draw(t, i)) {
+					heads += 1;
+				};
+			};
+			return ProbValue->Of(heads);
+		});
+		Check(Refused(big, 10, "'big' has more than 10 paths"), "more paths than the limit, naming the model");
+		ok := Infer->Enumerate(big, 32);
+		Same(ok->Size(), 32, "exactly at the limit is fine");
+
+		Check(Refused(Nil, 0, "Nil"), "a Nil model");
+		Check(Refused(big, -1, "at least 1") | Refused(big, 0, "at least 1"), "a run limit below 1");
+	}
+
+	# a limit of 0 means: no limit argument, run Enumerate(model)
+	function : Refused(model : ProbModel, limit : Int, part : String) ~ Bool {
+		refused := false;
+		msg := "";
+		try {
+			if(limit = 0) {
+				Infer->Enumerate(model);
+			}
+			else {
+				Infer->Enumerate(model, limit);
+			};
+		}
+		on(e : ProbError) {
+			refused := true;
+			msg := e->GetMessage();
+		};
+
+		if(refused & <>msg->Has(part)) {
+			"FAIL refusal message '{$msg}' lacks '{$part}'"->PrintLine();
+			@fails += 1;
+		};
+
+		return refused;
+	}
+
+	function : Summaries() ~ Nil {
+		# a posterior over three results, most probable first
+		model := ProbModel->New("three", \(ProbTrace) ~ ProbValue : (t) => {
+			w := Float->New[3];
+			w[0] := 0.2; w[1] := 0.5; w[2] := 0.3;
+			names := String->New[3];
+			names[0] := "a"; names[1] := "b"; names[2] := "c";
+			return ProbValue->Of(names[Categorical->New(w)->Draw(t, 0)]);
+		});
+		post := Infer->Enumerate(model);
+		out := post->Outcomes();
+		Same(out->Size(), 3, "three distinct results");
+		Check(out->Get(0)->GetValue()->AsString()->Equals("b"), "most probable first");
+		Check(out->Get(1)->GetValue()->AsString()->Equals("c"), "then the next");
+		Check(out->Get(2)->GetValue()->AsString()->Equals("a"), "least probable last");
+		Near(out->Get(0)->GetProbability(), 0.5, "its probability");
+		Check(post->Mode()->AsString()->Equals("b"), "mode");
+		Near(post->Probability("c"), 0.3, "Probability of a String");
+
+		text := post->ToString();
+		Check(text->Has("enumerate") & text->Has("b=0.5"), "ToString names the method and the results: {$text}");
+
+		# a String result has no numeric summary
+		Check(Rejects(post, 0), "Mean of Strings");
+		Check(Rejects(post, 1), "Probability(Bool) on Strings");
+		Check(Rejects(post, 2), "Probability(Int) on Strings");
+
+		# quantiles of the two-dice sum
+		dice := ProbModel->New("dice", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(UniformInt->New(1, 6)->Draw(t, 0) + UniformInt->New(1, 6)->Draw(t, 1));
+		});
+		d := Infer->Enumerate(dice);
+		Near(d->Quantile(0.5), 7.0, "median of two dice");
+		Near(d->Quantile(0.0), 2.0, "quantile 0 is the least");
+		Near(d->Quantile(1.0), 12.0, "quantile 1 is the greatest");
+		Near(d->Quantile(1.0 / 36.0), 2.0, "the first sliver of probability");
+		Near(d->Quantile(2.0 / 36.0), 3.0, "just past it");
+		Check(RejectsQuantile(d, 1.5), "quantile above 1");
+		Check(RejectsQuantile(d, -0.1), "quantile below 0");
+		Near(d->ProbabilityBetween(2.0, 4.0), 6.0 / 36.0, "a sum of 2 to 4");
+		Check(d->Mode()->AsInt() = 7, "most probable sum");
+
+		# a Bool counts as 0 or 1 in a numeric summary
+		coin := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Bernoulli->New(0.25)->Draw(t, 0));
+		});
+		c := Infer->Enumerate(coin);
+		Near(c->Mean(), 0.25, "mean of a Bool");
+		Near(c->StdDev(), (0.25 * 0.75)->Sqrt(), "standard deviation of a Bool");
+		Check(RejectsKind(c), "asking a Bool posterior for an Int probability");
+	}
+
+	function : Rejects(post : Posterior, which : Int) ~ Bool {
+		refused := false;
+		try {
+			select(which) {
+				label 0: { post->Mean(); }
+				label 1: { post->Probability(true); }
+				label 2: { post->Probability(1); }
+			};
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+
+		return refused;
+	}
+
+	function : RejectsQuantile(post : Posterior, q : Float) ~ Bool {
+		refused := false;
+		try {
+			post->Quantile(q);
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+
+		return refused;
+	}
+
+	function : RejectsKind(post : Posterior) ~ Bool {
+		refused := false;
+		try {
+			post->Probability(1);
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+
+		return refused;
+	}
+
+	function : Near(got : Float, want : Float, what : String) ~ Nil {
+		if((got - want)->Abs() > 0.000000001) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Same(got : Int, want : Int, what : String) ~ Nil {
+		if(got <> want) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (10,16): Expected a distribution after '~'
+# EXPECT_ERROR_COUNT: 1
+#~
+'~' in an observation is followed by a distribution.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	observe 1.0 ~ ;
+	return true;
+}
+
+class BadModelObserveNoDist {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

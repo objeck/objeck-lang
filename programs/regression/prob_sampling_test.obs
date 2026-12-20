@@ -1,0 +1,378 @@
+# EXTRA_LIBS: ai
+#~
+Importance and rejection sampling against answers known in closed form. Every sampler is
+seeded, so the run is the same everywhere; the tolerances are set from the standard error
+of each estimate (at least four of them), not tuned to the output, so a regression in a
+distribution, in the weighting, or in the random stream shows up as a failure and a
+different seed would almost always still pass.
+
+  * the moments of each distribution, drawn with nothing observed
+  * conjugate models, whose posterior is a known distribution: Normal-Normal and
+    Beta-Bernoulli, plus the probability of the data
+  * discrete models, compared with exact enumeration
+  * seeding: the same seed repeats, another seed does not
+  * the effective sample size, which must say when observations are unlikely
+  * rejection's own rules: conditions only, a bounded number of attempts
+~#
+use System.AI;
+use Collection;
+
+class ProbSamplingTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		Moments();
+		NormalNormal();
+		BetaBernoulli();
+		Discrete();
+		Seeding();
+		EffectiveSampleSize();
+		RejectionRules();
+		ImportanceRules();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob sampling ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# nothing is observed, so the weights are equal and the posterior is the distribution
+	function : Moments() ~ Nil {
+		n := 100000;
+
+		normal := ProbModel->New("normal", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Normal->New(3.0, 2.0)->Draw(t, 0));
+		});
+		p := Infer->Importance(normal, n, 11);
+		Near(p->Mean(), 3.0, 0.04, "Normal(3, 2) mean");
+		Near(p->StdDev(), 2.0, 0.04, "Normal(3, 2) standard deviation");
+		Near(p->Quantile(0.5), 3.0, 0.05, "Normal(3, 2) median");
+		Near(p->ProbabilityBetween(1.0, 5.0), 0.682689492, 0.01, "within one standard deviation");
+		Near(p->GetEffectiveSampleSize(), n->As(Float), 0.5, "equal weights, full effective sample size");
+
+		expo := ProbModel->New("exponential", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Exponential->New(2.0)->Draw(t, 0));
+		});
+		p := Infer->Importance(expo, n, 12);
+		Near(p->Mean(), 0.5, 0.01, "Exponential(2) mean");
+		Near(p->StdDev(), 0.5, 0.01, "Exponential(2) standard deviation");
+		Check(p->Min() >= 0.0, "Exponential never draws below 0");
+
+		uniform := ProbModel->New("uniform", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Uniform->New(2.0, 6.0)->Draw(t, 0));
+		});
+		p := Infer->Importance(uniform, n, 13);
+		Near(p->Mean(), 4.0, 0.03, "Uniform(2, 6) mean");
+		Near(p->Variance(), 16.0 / 12.0, 0.03, "Uniform(2, 6) variance");
+		Check(p->Min() >= 2.0 & p->Max() <= 6.0, "Uniform stays in its range");
+
+		beta := ProbModel->New("beta", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Beta->New(2.0, 5.0)->Draw(t, 0));
+		});
+		p := Infer->Importance(beta, n, 14);
+		Near(p->Mean(), 2.0 / 7.0, 0.004, "Beta(2, 5) mean");
+		Near(p->Variance(), 10.0 / (49.0 * 8.0), 0.002, "Beta(2, 5) variance");
+		Check(p->Min() > 0.0 & p->Max() < 1.0, "Beta stays inside (0, 1)");
+
+		# shapes below 1 take a different route through the gamma sampler
+		small := ProbModel->New("beta small", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Beta->New(0.5, 0.5)->Draw(t, 0));
+		});
+		p := Infer->Importance(small, n, 15);
+		Near(p->Mean(), 0.5, 0.01, "Beta(0.5, 0.5) mean");
+		Near(p->Variance(), 0.125, 0.005, "Beta(0.5, 0.5) variance");
+
+		poisson := ProbModel->New("poisson", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Poisson->New(4.0)->Draw(t, 0));
+		});
+		p := Infer->Importance(poisson, n, 16);
+		Near(p->Mean(), 4.0, 0.03, "Poisson(4) mean");
+		Near(p->Variance(), 4.0, 0.08, "Poisson(4) variance");
+		Check(p->Min() >= 0.0, "Poisson never draws below 0");
+
+		binomial := ProbModel->New("binomial", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Binomial->New(20, 0.25)->Draw(t, 0));
+		});
+		p := Infer->Importance(binomial, n, 17);
+		Near(p->Mean(), 5.0, 0.03, "Binomial(20, .25) mean");
+		Near(p->Variance(), 3.75, 0.06, "Binomial(20, .25) variance");
+		Check(p->Min() >= 0.0 & p->Max() <= 20.0, "Binomial stays within 0 to n");
+
+		bernoulli := ProbModel->New("bernoulli", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Bernoulli->New(0.3)->Draw(t, 0));
+		});
+		p := Infer->Importance(bernoulli, n, 18);
+		Near(p->Probability(true), 0.3, 0.01, "Bernoulli(.3)");
+
+		w := Float->New[4];
+		w[0] := 1.0; w[1] := 3.0; w[2] := 0.0; w[3] := 4.0;
+		cat := ProbModel->New("categorical", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Categorical->New(w)->Draw(t, 0));
+		});
+		p := Infer->Importance(cat, n, 19);
+		Near(p->Probability(0), 0.125, 0.006, "Categorical 0");
+		Near(p->Probability(1), 0.375, 0.008, "Categorical 1");
+		Near(p->Probability(2), 0.0, 0.0, "Categorical 2 has weight 0 and is never drawn");
+		Near(p->Probability(3), 0.5, 0.008, "Categorical 3");
+
+		uint := ProbModel->New("uniform int", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(UniformInt->New(-2, 2)->Draw(t, 0));
+		});
+		p := Infer->Importance(uint, n, 20);
+		each(k : 5) {
+			Near(p->Probability(k - 2), 0.2, 0.008, "UniformInt(-2, 2) at {$(k - 2)}");
+		};
+		Near(p->Probability(3), 0.0, 0.0, "UniformInt never draws 3");
+	}
+
+	# the prior N(0, 1) on x, one observation y = 1 from N(x, 1):
+	#   posterior N(1/2, 1/2)     probability of the data N(1; 0, 2) = 0.2196956
+	function : NormalNormal() ~ Nil {
+		model := ProbModel->New("normal-normal", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 1.0)->Observe(t, 1, 1.0);
+			return ProbValue->Of(x);
+		});
+		p := Infer->Importance(model, 60000, 2024);
+		Near(p->Mean(), 0.5, 0.03, "posterior mean");
+		Near(p->StdDev(), 0.5->Sqrt(), 0.03, "posterior standard deviation");
+		Near(p->GetEvidence(), 0.2196956, 0.008, "probability of the data");
+		Check(p->GetEffectiveSampleSize() > 20000.0, "this observation is not surprising: ESS {$p->GetEffectiveSampleSize()}");
+		Near(p->Quantile(0.5), 0.5, 0.04, "posterior median");
+
+		# two observations pull the posterior further: y = 1 and y = 2 give N(1, 1/3)
+		two := ProbModel->New("normal-normal 2", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 1.0)->Observe(t, 1, 1.0);
+			Normal->New(x, 1.0)->Observe(t, 2, 2.0);
+			return ProbValue->Of(x);
+		});
+		q := Infer->Importance(two, 80000, 2025);
+		Near(q->Mean(), 1.0, 0.04, "two observations: mean");
+		Near(q->StdDev(), (1.0 / 3.0)->Sqrt(), 0.03, "two observations: standard deviation");
+	}
+
+	# a uniform prior on a coin's bias, seven heads in ten flips:
+	#   posterior Beta(8, 4): mean 2/3, variance 32 / (144 * 13)
+	function : BetaBernoulli() ~ Nil {
+		model := ProbModel->New("beta-bernoulli", \(ProbTrace) ~ ProbValue : (t) => {
+			bias := Beta->New(1.0, 1.0)->Draw(t, 0);
+			each(i : 10) {
+				Bernoulli->New(bias)->Observe(t, 1 + i, i < 7);
+			};
+			return ProbValue->Of(bias);
+		});
+		p := Infer->Importance(model, 100000, 99);
+		Near(p->Mean(), 2.0 / 3.0, 0.015, "bias mean");
+		Near(p->Variance(), 32.0 / (144.0 * 13.0), 0.003, "bias variance");
+		Near(p->ProbabilityBetween(0.5, 1.0), 0.8867, 0.02, "P(bias > 1/2) is 0.8867 under Beta(8, 4)");
+		# the probability of this data: 1 / (11 * C(10, 7)) for one ordering, = 1 / (11 * 120)
+		Near(p->GetEvidence(), 1.0 / (11.0 * 120.0), 0.0001, "probability of the flips");
+	}
+
+	function : Discrete() ~ Nil {
+		# a coin is fair or loaded; heads are seen twice. Compare with the exact answer.
+		model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (t) => {
+			loaded := Bernoulli->New(0.5)->Draw(t, 0);
+			p := 0.5;
+			if(loaded) {
+				p := 0.9;
+			};
+			Bernoulli->New(p)->Observe(t, 1, true);
+			Bernoulli->New(p)->Observe(t, 2, true);
+			return ProbValue->Of(loaded);
+		});
+		exact := Infer->Enumerate(model);
+		Near(exact->Probability(true), 0.81 / (0.81 + 0.25), 0.000000001, "exact");
+
+		imp := Infer->Importance(model, 40000, 5);
+		Near(imp->Probability(true), exact->Probability(true), 0.015, "importance agrees with enumeration");
+		Near(imp->GetEvidence(), exact->GetEvidence(), 0.01, "importance estimates the evidence");
+
+		# a condition instead of an observed value: rain and sprinkler
+		rain := ProbModel->New("rain", \(ProbTrace) ~ ProbValue : (t) => {
+			r := Bernoulli->New(0.2)->Draw(t, 0);
+			p := 0.4;
+			if(r) {
+				p := 0.01;
+			};
+			s := Bernoulli->New(p)->Draw(t, 1);
+			t->Condition(r | s);
+			return ProbValue->Of(r);
+		});
+		want := 0.2 / 0.52;
+		a := Infer->Importance(rain, 40000, 6);
+		b := Infer->Rejection(rain, 8000, 6);
+		Near(a->Probability(true), want, 0.015, "importance: rain given wet grass");
+		Near(b->Probability(true), want, 0.03, "rejection: rain given wet grass");
+		Near(a->GetEvidence(), 0.52, 0.015, "importance: wet grass");
+		Near(b->GetEvidence(), 0.52, 0.02, "rejection: share of runs kept");
+		Same(b->Size(), 8000, "rejection keeps what was asked");
+		Check(b->GetRuns() > 8000 & b->GetRuns() < 20000, "rejection ran {$b->GetRuns()} times for 8000 accepted");
+		Check(b->GetMethod()->Equals("rejection") & a->GetMethod()->Equals("importance"), "methods are named");
+		Near(b->GetEffectiveSampleSize(), 8000.0, 0.5, "rejected samples are equally weighted");
+	}
+
+	function : Seeding() ~ Nil {
+		model := ProbModel->New("seeded", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 1.0)->Observe(t, 1, 1.0);
+			return ProbValue->Of(x);
+		});
+
+		s1 := Infer->Importance(model, 2000, 31337);
+		s2 := Infer->Importance(model, 2000, 31337);
+		s3 := Infer->Importance(model, 2000, 31338);
+		Check(s1->Mean() = s2->Mean() & s1->Variance() = s2->Variance(), "importance: the same seed gives the same posterior");
+		Check(s1->Mean() <> s3->Mean(), "importance: another seed gives another one");
+		Check(s1->GetLogEvidence() = s2->GetLogEvidence(), "importance: and the same evidence");
+
+		coin := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (t) => {
+			a := Bernoulli->New(0.5)->Draw(t, 0);
+			b := Bernoulli->New(0.5)->Draw(t, 1);
+			t->Condition(a | b);
+			return ProbValue->Of(a);
+		});
+		r1 := Infer->Rejection(coin, 500, 8);
+		r2 := Infer->Rejection(coin, 500, 8);
+		r3 := Infer->Rejection(coin, 500, 9);
+		Check(r1->Probability(true) = r2->Probability(true) & r1->GetRuns() = r2->GetRuns(), "rejection: the same seed repeats");
+		Check(r1->GetRuns() <> r3->GetRuns() | r1->Probability(true) <> r3->Probability(true), "rejection: another seed does not");
+
+		# a run's draws do not depend on how many runs came before it: the first N of M samples
+		# are the first N samples
+		few := Infer->Importance(model, 50, 4);
+		more := Infer->Importance(model, 51, 4);
+		Check(few->Size() = 50 & more->Size() = 51, "sizes");
+		Check(few->Mean() <> more->Mean(), "a different count is a different estimate");
+	}
+
+	# the effective sample size is what says an estimate is poor
+	function : EffectiveSampleSize() ~ Nil {
+		# a surprising observation: the data sit 30 standard deviations of the prior's likelihood away
+		hard := ProbModel->New("surprising", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 0.1)->Observe(t, 1, 3.0);
+			return ProbValue->Of(x);
+		});
+		p := Infer->Importance(hard, 20000, 77);
+		Check(p->GetEffectiveSampleSize() < 400.0, "a surprising observation leaves few effective samples: {$p->GetEffectiveSampleSize()} of 20000");
+		Check(p->GetEffectiveSampleSize() >= 1.0, "but at least one");
+
+		easy := ProbModel->New("expected", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 1.0)->Observe(t, 1, 0.0);
+			return ProbValue->Of(x);
+		});
+		q := Infer->Importance(easy, 20000, 77);
+		Check(q->GetEffectiveSampleSize() > 10000.0, "an expected observation keeps most of them: {$q->GetEffectiveSampleSize()}");
+	}
+
+	function : RejectionRules() ~ Nil {
+		# an observed value has a likelihood and no yes/no answer: rejection cannot use it
+		scored := ProbModel->New("scored", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Normal->New(0.0, 1.0)->Draw(t, 0);
+			Normal->New(x, 1.0)->Observe(t, 1, 1.0);
+			return ProbValue->Of(x);
+		});
+		Check(Raises(scored, 0, "importance"), "rejection refuses 'observe value ~ Distribution'");
+
+		# a condition that cannot hold: the attempts are bounded
+		never := ProbModel->New("never", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Bernoulli->New(0.5)->Draw(t, 0);
+			t->Condition(x & <>x);
+			return ProbValue->Of(x);
+		});
+		Check(Raises(never, 0, "satisfied the observations"), "rejection gives up on an impossible condition");
+
+		# a condition that is rare, 1 run in 1024: found within the 1000-per-sample budget
+		rare := ProbModel->New("rare", \(ProbTrace) ~ ProbValue : (t) => {
+			all := true;
+			each(i : 10) {
+				if(<>Bernoulli->New(0.5)->Draw(t, i)) {
+					all := false;
+				};
+			};
+			t->Condition(all);
+			return ProbValue->Of(all);
+		});
+		p := Infer->Rejection(rare, 20, 3);
+		Same(p->Size(), 20, "a rare condition is still met");
+		Near(p->Probability(true), 1.0, 0.000000001, "and always holds in what is kept");
+		Check(p->GetRuns() > 3000, "after many runs: {$p->GetRuns()}");
+
+		Check(Raises(never, 1, "at least 1"), "rejection needs at least one sample");
+	}
+
+	function : ImportanceRules() ~ Nil {
+		never := ProbModel->New("never", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Bernoulli->New(0.5)->Draw(t, 0);
+			t->Condition(x & <>x);
+			return ProbValue->Of(x);
+		});
+		Check(Raises(never, 2, "ruled out"), "importance refuses when every run is ruled out");
+		Check(Raises(never, 3, "at least 1"), "importance needs at least one sample");
+		Check(Raises(Nil, 4, "Nil"), "importance needs a model");
+
+		# a likelihood of exactly zero rules a run out; the others still count
+		zero := ProbModel->New("zero", \(ProbTrace) ~ ProbValue : (t) => {
+			x := Bernoulli->New(0.5)->Draw(t, 0);
+			Bernoulli->New(0.0)->Observe(t, 1, x);
+			return ProbValue->Of(x);
+		});
+		p := Infer->Importance(zero, 400, 1);
+		Near(p->Probability(false), 1.0, 0.000000001, "the runs that could not have produced the data weigh nothing");
+	}
+
+	# which: 0 Rejection(scored), 1 Rejection(never, n = 5, seed 1), ..., see below
+	function : Raises(model : ProbModel, which : Int, part : String) ~ Bool {
+		refused := false;
+		msg := "";
+		try {
+			select(which) {
+				label 0: { Infer->Rejection(model, 50, 1); }
+				label 1: { Infer->Rejection(model, 0, 1); }
+				label 2: { Infer->Importance(model, 50, 1); }
+				label 3: { Infer->Importance(model, 0, 1); }
+				label 4: { Infer->Importance(model, 50, 1); }
+			};
+		}
+		on(e : ProbError) {
+			refused := true;
+			msg := e->GetMessage();
+		};
+
+		if(refused & <>msg->Has(part)) {
+			"FAIL refusal message '{$msg}' lacks '{$part}'"->PrintLine();
+			@fails += 1;
+		};
+
+		return refused;
+	}
+
+	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {
+		if((got - want)->Abs() > tolerance) {
+			"FAIL {$what}: got {$got}, want {$want} within {$tolerance}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Same(got : Int, want : Int, what : String) ~ Nil {
+		if(got <> want) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

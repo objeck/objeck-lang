@@ -1,0 +1,129 @@
+# Probabilistic programs: `model`, `sample`, `observe`, `infer`
+
+Status: shipped. Library `System.AI` (`core/compiler/lib_src/ai_prob.obs`, in `ai.obl`); syntax in `core/compiler/parser.cpp`.
+The user guide is [AI.md](../AI.md#probabilistic-programs-systemai); this file is the design: what each construct means, what it
+becomes, and what it deliberately does not do.
+
+## Why
+
+Objeck had search, Monte Carlo tree search, Naive Bayes and bandits, each with a private random-number generator and no common way to
+state "this value is uncertain, and I saw that". A probabilistic program separates the two halves of reasoning under uncertainty:
+the **model** says how the world could produce what was seen, and **inference** works backwards from what was seen. Writing the
+first half as ordinary code, and getting the second from the runtime, is the whole feature.
+
+## Syntax
+
+```
+model Name(parameters) ~ Result { statements }          # declaration, at class position
+x := sample Dist(arguments);                             # inside a model only
+observe condition;                                       # inside a model only
+observe value ~ Dist(arguments);                         # inside a model only
+infer Name(arguments) using method(settings)             # an expression, anywhere
+```
+
+* `Result` is `Bool`, `Int`, `Float` or `String`: the types a `Posterior` can count.
+* `method` is `enumerate()`, `enumerate(max_runs)`, `importance(runs, seed)` or `rejection(runs, seed)`. There is no default, because
+  they answer different questions and a silent default would hide which one was used.
+* **Contextual words.** `model` is a keyword only at a declaration position (`model Name (`, `model Name ~`, `model Name {`), `infer`
+  only before an identifier, `sample` and `observe` only inside a model body. Everywhere else all four are ordinary names, so no
+  existing program changes meaning. A program that uses none of the syntax compiles to the same `.obe` as before; this was checked
+  by compiling all 1,329 sources in `programs/regression` with the old and the new compiler.
+* `observe (x + 1.0) ~ Normal(m, s);` is read as a value, not as the start of a function type (`(Int) ~ Int`), by looking past the
+  matching parenthesis for the `~`.
+
+## Lowering
+
+The parser rewrites a model to a class, in the way `agent` declarations are written to a class (see [AGENT_SYNTAX.md](AGENT_SYNTAX.md)):
+
+```
+model Coin(p : Float) ~ Bool { ... }
+
+class Coin {
+  function : public : Run(prob__trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
+  function : public : Model(p : Float) ~ System.AI.ProbModel {
+    return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob__t) => {
+      return System.AI.ProbValue->Of(Coin->Run(prob__t, p));
+    });
+  }
+}
+```
+
+| written | becomes |
+|---|---|
+| `sample Dist(args)` | `Dist->New(args)->Draw(prob__trace, site)` |
+| `observe cond;` | `prob__trace->Condition(cond);` |
+| `observe v ~ Dist(args);` | `Dist->New(args)->Observe(prob__trace, site, v);` |
+| `infer M(args) using importance(n, s)` | `System.AI.Infer->Importance(M->Model(args), n, s)` |
+| `infer M(args) using rejection(n, s)` | `System.AI.Infer->Rejection(M->Model(args), n, s)` |
+| `infer M(args) using enumerate()` | `System.AI.Infer->Enumerate(M->Model(args))` |
+
+* **Sites.** `site` is a number the parser gives each `sample` and `observe` in source order, per model. It labels where a choice came
+  from, and the trace records it with the value. A site inside a loop is one site that is hit many times, and every visit is its own
+  choice, taken in order. A library user writes the numbers by hand. Sites are what a trace-based sampler would use to propose a
+  change to one choice and keep the rest.
+* **Reading in place.** The generated class text holds the user's text only as placeholders. The body, the parameter list and the
+  expressions in `sample` and `observe` are read by a second scanner positioned at the original line and column, so a type error or a
+  misspelled variable in a model is reported where the user wrote it (the `agent` mechanism). Diagnostics are de-duplicated, so an
+  error in a body that is read twice is reported once.
+* **Hygiene.** The names the lowering adds start `prob__`. A user variable cannot clash with them by accident.
+
+## Semantics
+
+A run of a model is a path: the sequence of `(value, probability)` of each `sample`, ended by the model's `return`. The program's
+meaning is the distribution over returns, weighted by how well each path explains what `observe` saw.
+
+* `observe cond;` gives a path weight 1 if `cond` holds and 0 if not. In `rejection` the path is thrown away and another is drawn.
+* `observe v ~ Dist;` multiplies a path's weight by the probability (density, for a continuous `Dist`) of `v`.
+* **Enumerate** walks every path with an odometer over the choices: the first run takes the first outcome of each choice, the next run
+  advances the last choice, and so on; the run's prior is the product of the outcomes' probabilities. The answer is exact, to rounding.
+  It needs every `sample` to be discrete with a known number of outcomes, which `Bernoulli`, `Categorical`, `UniformInt` and `Binomial` have;
+  a `Normal` raises `ProbError`. It also assumes the *number* of choices on a path depends only on earlier choices, which holds for any
+  model that is a function of its samples.
+* **Importance** draws every `sample` from its own distribution (the prior) and weighs by the observations. It is a self-normalized
+  estimator: the evidence is the mean weight, and `GetEffectiveSampleSize` is `(sum w)^2 / sum w^2`, which falls when few runs carry the weight.
+* **Rejection** keeps a run if no `observe cond;` failed. It stops after `runs * 1000` attempts with a `ProbError` saying how many of the
+  wanted runs were accepted, so a condition that can never hold is an error and not a hang.
+* **Randomness.** A seeded MRG32k3a stream (L'Ecuyer), seeded through six steps of MINSTD so nearby seeds are not correlated. It is
+  integer arithmetic and one division to the unit interval, so the same seed gives the same posterior on every platform and in the
+  interpreter and the JIT. `prob_random_test` pins the first draws for five seeds against an independent port.
+
+## Library surface
+
+`ProbError` (an `Error`), `ProbRandom`, `ProbValue`, `ProbTrace`, `ProbModel`, the distributions, `ProbOutcome`, `Posterior` and `Infer`.
+A distribution is any class with `Draw(trace : ProbTrace, site : Int)`, plus `Observe(trace : ProbTrace, site : Int, value : T)` if it
+can be observed. `Normal`, `Bernoulli` and the others follow it; `programs/regression/prob_model_syntax_test.obs` has a user-written
+`Skewed` that wraps `Bernoulli`. Constructors validate: a probability outside 0 to 1, a non-positive spread, NaN or an infinity raises
+`ProbError` naming the class and the value (`prob_errors_test`, 28 cases).
+
+## Diagnostics
+
+Each message is pinned by a `bad_model_*` test with its line and column and `# EXPECT_ERROR_COUNT: 1`, except one that checks an
+error in a body is reported once. They are: a model with no result type, a result type that is not Bool, Int, Float or String
+(a name, and a name followed by `[`), an unclosed body, `sample` or `observe` outside a model, `sample` with no distribution,
+`observe` of a literal, `infer` with no `using`, an unknown method, a wrong number of settings for `importance` or `enumerate`, and an error inside the body.
+After a malformed header the parser skips the body, so one mistake gives one message and not a cascade.
+
+## Non-goals, and what would come next
+
+* **No MCMC or variational inference.** Importance and rejection are weak when the observation is unlikely under the prior; the effective
+  sample size says so. Metropolis-Hastings over a trace is the natural next step, and the site numbering exists to support it.
+* **No nested models.** A `sample` from another model's posterior needs site names qualified by path.
+* **Purity is not checked.** A model runs thousands of times; I/O or changes to shared state in the body repeat that often. The compiler
+  cannot see this, and the guide says so.
+* **Enumeration is discrete only**, and exponential in the number of choices; `enumerate(max_runs)` caps it.
+* **Not a probabilistic-agent construct.** Sampling an LLM N times and voting is a use of `ProbModel`, not part of this design.
+
+## Tests
+
+| test | covers |
+|---|---|
+| `prob_random_test` | the stream, against an independent port |
+| `prob_enumerate_test` | exact posteriors, to 1e-9 |
+| `prob_sampling_test` | importance and rejection against exact answers, within tolerances taken from the standard error |
+| `prob_errors_test` | constructor validation, trace misuse |
+| `prob_model_syntax_test` | every construct, parenthesized observed values, user distributions, loops, early `return` |
+| `prob_model_bundle_test` | models inside a `bundle` and next to other classes |
+| `bad_model_*` (14) | the diagnostics above |
+| `test_editor_grammars.py` | the VS Code and Sublime grammars highlight the four words |
+
+Example: `programs/deploy/probabilistic_53.obs`.

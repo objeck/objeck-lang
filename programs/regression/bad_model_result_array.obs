@@ -1,0 +1,16 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,16): The model 'Coin' returns 'Float' and then '['
+# EXPECT_ERROR_COUNT: 1
+#~
+An array is not one of the four result types.
+~#
+use System.AI;
+
+model Coin() ~ Float[] {
+	return Float->New[1];
+}
+
+class BadModelResultArray {
+	function : Main(args : String[]) ~ Nil {
+	}
+}
