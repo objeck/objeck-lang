@@ -182,6 +182,34 @@ class AtEnd implements AgentTraceSink {
   }
 }
 
+# a sink that writes into the arguments of the last call the model made
+class SinkMark implements AgentTraceSink {
+  @agent : Agent;
+  @mark : String;
+  @at : String;
+
+  New(agent : Agent, mark : String, at : String) {
+    @agent := agent;
+    @mark := mark;
+    @at := at;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals(@at)) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->GetArguments()->Insert("marker", @mark);
+          };
+        };
+      };
+    };
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -258,6 +286,8 @@ class AgentReplayTest {
     TestKeptTypes();
     TestSinks();
     TestQuotedSecret();
+    TestMarkedArguments();
+    TestDeeperSecrets();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -969,6 +999,76 @@ class AgentReplayTest {
     replay->SetTrace(AtEnd->New(tape));
     replay->SetTape(tape);
     Check("a mismatch in run_end reaches the result", replay->Run(Asked())->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  # a run with one tool call, recorded with a sink that marks its arguments, or with none
+  function : Marked(mark : String) ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
+  }
+
+  function : Remarked(tape : AgentTape, mark : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    tape->Rewind();
+    agent := Agent->New(Silent(), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    return agent->Run("go")->GetStopReason();
+  }
+
+  function : TestMarkedArguments() ~ Nil {
+    "-- a sink that changes a call's arguments"->PrintLine();
+    Check("the same sink replays", Remarked(Marked("old"), "old")->Equals("completed"));
+    Check("another sink's change is seen", Remarked(Marked("old"), "new")->Equals("replay_mismatch"));
+    Check("so is a sink that is gone", Remarked(Marked("old"), Nil)->Equals("replay_mismatch"));
+    Check("and one that is new", Remarked(Marked(Nil), "new")->Equals("replay_mismatch"));
+    Check("no sink either time", Remarked(Marked(Nil), Nil)->Equals("completed"));
+  }
+
+  # one run with a prompt, recorded and replayed with another
+  function : Prompted(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run(recorded);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    return replay->Run(replayed)->GetStopReason();
+  }
+
+  function : TestDeeperSecrets() ~ Nil {
+    "-- a key at two depths of escaping, and text beside one"->PrintLine();
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("credentials", "{\"a\":\"\\u0065xamplepassword\",\"b\":\"{\\\"key\\\":\\\"\\\\u0065xamplepassword\\\"}\"}");
+    text := tape->ToString();
+    Check("neither depth is kept", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+
+    spelled := "Credential: {\"key\":\"\\u0065xamplepassword\"}";
+    literal := "Print the literal notation \\u0041. {$spelled}";
+    plain := "Print the literal notation A. {$spelled}";
+    Check("the same prompt replays", Prompted(literal, literal)->Equals("completed"));
+    Check("text beside a key is compared as written", Prompted(literal, plain)->Equals("replay_mismatch"));
+
+    altered := AgentTape->Parse(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\""));
+    Check("a status that is none is damage", altered <> Nil & Remarked(altered, Nil)->Equals("replay_mismatch") & (altered->GetMismatch() ?? "")->Has("damaged"));
   }
 
   function : TestQuotedSecret() ~ Nil {

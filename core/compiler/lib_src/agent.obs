@@ -3807,6 +3807,10 @@ result->GetText()->PrintLine();
 		@tape : AgentTape;
 		# the recorded event of the tool call being replayed
 		@replayed : JsonElement;
+		# the call a tape is being kept of or replayed, and whether a trace sink changed its
+		# arguments
+		@watched : AgentToolCall;
+		@sink_changed : Bool;
 		# the backend name the replayed reply was recorded under
 		@replayed_provider : String;
 		# set for a run whose tape hands answers back
@@ -4859,6 +4863,10 @@ result->GetText()->PrintLine();
 				held := @tape->IsHeld();
 				@tape->Hold(true);
 			};
+			shown : String;
+			if(@watched <> Nil) {
+				shown := ArgumentText(@watched);
+			};
 			try {
 				if(@trace <> Nil) {
 					@trace->OnEvent(event);
@@ -4871,6 +4879,11 @@ result->GetText()->PrintLine();
 			finally {
 				if(@tape <> Nil) {
 					@tape->Hold(held);
+				};
+			};
+			if(@watched <> Nil & shown <> Nil) {
+				if(<>ArgumentText(@watched)->Equals(shown)) {
+					@sink_changed := true;
 				};
 			};
 		}
@@ -4917,7 +4930,12 @@ result->GetText()->PrintLine();
 				};
 				halt_before := @halt;
 				# as asked for: an approver or a tool may change the object
-				given := ArgumentText(call);
+				given : String;
+				if(@tape <> Nil) {
+					given := ArgumentText(call);
+					@watched := call;
+					@sink_changed := false;
+				};
 
 				if(<>skip & @halt = Nil) {
 					Checkpoint();
@@ -4980,11 +4998,11 @@ result->GetText()->PrintLine();
 					# halt_before is what a check inside the budget test above found, or before it
 					before : String := halt_before;
 					before := before ?? (outcome->GetStatus()->Equals("skipped") ? @halt : Nil);
-					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason());
+					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
-					changed := AgentJs->Text(recorded, "changed");
+					changed := @tape->Settle(recorded, call->GetArguments(), @sink_changed);
 					if(changed <> Nil) {
 						call->SetArguments(JsonParser->TextToElement(changed));
 					};
@@ -4995,6 +5013,7 @@ result->GetText()->PrintLine();
 					};
 				};
 
+				@watched := Nil;
 				step->AddResult(outcome);
 				@conversation->AddToolResult(call->GetId(), call->GetName(), outcome->GetContent(), <>outcome->IsOk());
 				if(@observer <> Nil) {
@@ -5862,6 +5881,53 @@ result->GetText()->PrintLine();
 		@param min_size fewest token characters that make it a key
 		@return the scrubbed text
 		~#
+		# which characters of a text Scrub would take out: true for each one that is part of a key
+		#~
+		@hidden
+		~#
+		function : Spans(text : String) ~ Bool[] {
+			marks := Bool->New[text->Size()];
+			secrets := @secrets;
+			if(secrets <> Nil) {
+				i := 0;
+				while(i < secrets->Size()) {
+					secret := secrets->Get(i);
+					at := text->Find(0, secret);
+					while(at > -1) {
+						for(j := at; j < at + secret->Size(); j += 1;) {
+							marks[j] := true;
+						};
+						at := text->Find(at + 1, secret);
+					};
+					i += 1;
+				};
+			};
+
+			MarkPrefix(text, "sk-", 16, marks);
+			MarkPrefix(text, "AIza", 16, marks);
+			MarkPrefix(text, "Bearer ", 8, marks);
+			return marks;
+		}
+
+		# marks what ScrubPrefix would replace
+		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, marks : Bool[]) ~ Nil {
+			at := text->Find(0, prefix);
+			while(at > -1) {
+				end := at + prefix->Size();
+				while(end < text->Size() & KeyChar(text->Get(end))) {
+					end += 1;
+				};
+
+				starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
+				if(starts_word & end - at - prefix->Size() >= min_size) {
+					for(j := at; j < end; j += 1;) {
+						marks[j] := true;
+					};
+				};
+				at := end < text->Size() ? text->Find(end, prefix) : -1;
+			};
+		}
+
 		# replaces prefix plus the token characters after it when the token is long enough to be a key
 		function : ScrubPrefix(text : String, prefix : String, min_size : Int) ~ String {
 			if(<>text->Has(prefix)) {
@@ -6442,35 +6508,73 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		# a string with keys masked. A key can be spelled with JSON escapes that the text does not
-		# show, in a document or in part of one, so the escapes are undone and it is looked for
-		# again; only a string that hid one is stored undone
+		# show, in a document or in part of one, so each level of escapes is undone in turn and
+		# every key found is marked where it was written. Only those characters change: the rest
+		# stays as it was, so two texts that differ outside a key still differ
 		function : MaskedString(text : String) ~ String {
-			masked := Redactor->Scrub(text);
-			plain := masked;
-			for(depth := 0; depth < 3; depth += 1;) {
-				next := Unescaped(plain);
-				if(next->Equals(plain)) {
-					return masked;
-				};
+			size := text->Size();
+			if(size = 0 | <>text->Has("\\")) {
+				return Redactor->Scrub(text);
+			};
 
+			# where in the text each character of the current level was written
+			begins := Int->New[size];
+			ends := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				begins[i] := i;
+				ends[i] := i + 1;
+			};
+
+			marked := Bool->New[size];
+			found := false;
+			plain := text;
+			for(depth := 0; depth < 16 & plain->Has("\\"); depth += 1;) {
+				next_begins := Int->New[plain->Size()];
+				next_ends := Int->New[plain->Size()];
+				next := Unescaped(plain, begins, ends, next_begins, next_ends);
+				if(next->Size() = plain->Size()) {
+					break;
+				};
 				plain := next;
-				scrubbed := Redactor->Scrub(plain);
-				if(<>scrubbed->Equals(plain)) {
-					return scrubbed;
+				begins := next_begins;
+				ends := next_ends;
+
+				hits := Redactor->Spans(plain);
+				for(i := 0; i < plain->Size(); i += 1;) {
+					if(hits[i]) {
+						found := true;
+						for(j := begins[i]; j < ends[i]; j += 1;) {
+							marked[j] := true;
+						};
+					};
 				};
 			};
-			return masked;
-		}
 
-		# text with one level of JSON's \u, quote, slash and backslash escapes undone
-		function : private : Unescaped(text : String) ~ String {
-			if(<>text->Has("\\")) {
-				return text;
+			if(<>found) {
+				return Redactor->Scrub(text);
 			};
 
 			out := String->New();
+			inside := false;
+			for(i := 0; i < size; i += 1;) {
+				if(<>marked[i]) {
+					out->Append(text->Get(i));
+				}
+				else if(<>inside) {
+					out->Append("[REDACTED]");
+				};
+				inside := marked[i];
+			};
+			return Redactor->Scrub(out);
+		}
+
+		# text with one level of JSON's \u, quote, slash and backslash escapes undone, and for each
+		# character left, where it was written
+		function : private : Unescaped(text : String, begins : Int[], ends : Int[], out_begins : Int[], out_ends : Int[]) ~ String {
+			out := String->New();
 			size := text->Size();
 			for(i := 0; i < size; i += 1;) {
+				written := i;
 				c := text->Get(i);
 				next := i + 1 < size ? text->Get(i + 1) : ' ';
 				if(c <> '\\') {
@@ -6490,6 +6594,8 @@ if(tape->GetMismatch() <> Nil) {
 						i += 5;
 					};
 				};
+				out_begins[out->Size() - 1] := begins[written];
+				out_ends[out->Size() - 1] := ends[i];
 			};
 			return out;
 		}
@@ -6561,7 +6667,9 @@ if(tape->GetMismatch() <> Nil) {
 				each(i : calls) {
 					call := calls->Get(i);
 					one := AgentJs->Object();
-					one->Insert("id", call->GetId() ?? "");
+					if(call->GetId() <> Nil) {
+						one->Insert("id", call->GetId());
+					};
 					one->Insert("name", call->GetName() ?? "");
 					if(call->GetArguments() <> Nil) {
 						one->Insert("arguments", MaskedText(call->GetArguments()));
@@ -6657,7 +6765,9 @@ if(tape->GetMismatch() <> Nil) {
 					each(i : calls) {
 						call := calls->Get(i);
 						one := AgentJs->Object();
-						one->Insert("id", call->GetId() ?? "");
+						if(call->GetId() <> Nil) {
+							one->Insert("id", call->GetId());
+						};
 						one->Insert("name", call->GetName() ?? "");
 						if(call->GetArguments() <> Nil) {
 							one->Insert("arguments", MaskedText(call->GetArguments()));
@@ -6687,6 +6797,21 @@ if(tape->GetMismatch() <> Nil) {
 				event->Insert("why", why);
 			};
 			Add(event);
+		}
+
+		# whether text is one of the ways a tool call can end
+		function : private : IsStatus(status : String) ~ Bool {
+			if(status = Nil) {
+				return false;
+			};
+
+			known := ["ok", "error", "unknown", "denied", "invalid", "refused", "skipped", "timeout", "cancelled"];
+			each(i : known) {
+				if(status->Equals(known[i])) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# whether a model event holds what a replay reads from it, so that a damaged one is not filled in
@@ -6729,7 +6854,8 @@ if(tape->GetMismatch() <> Nil) {
 				};
 				for(i := 0; i < calls->Size(); i += 1;) {
 					one := calls->Get(i);
-					if(<>IsString(AgentJs->Child(one, "id")) | <>IsString(AgentJs->Child(one, "name"))) {
+					id := AgentJs->Child(one, "id");
+					if((id <> Nil & <>IsString(id)) | <>IsString(AgentJs->Child(one, "name"))) {
 						return false;
 					};
 
@@ -6829,7 +6955,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, observed : Bool) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -6843,6 +6969,10 @@ if(tape->GetMismatch() <> Nil) {
 			now := MaskedText(arguments) ?? "null";
 			if(<>now->Equals(asked)) {
 				event->Insert("changed", now);
+			};
+			# a trace sink had a hand in it, and a replay's sinks have to do the same themselves
+			if(observed) {
+				event->Insert("observed", true);
 			};
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
@@ -6873,7 +7003,8 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>IsString(AgentJs->Child(event, "name")) | <>IsString(AgentJs->Child(event, "arguments")) |
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
 					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsJson(changed)) |
-					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why")) {
+					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
+					<>IsStatus(AgentJs->Text(event, "status"))) {
 				Fail("the recording of the tool '{$name}' is damaged");
 				return Nil;
 			};
@@ -6891,6 +7022,31 @@ if(tape->GetMismatch() <> Nil) {
 				return Nil;
 			};
 			return event;
+		}
+
+		# what a replayed call's arguments are to be changed to, or Nil to leave them: what the
+		# tool or its approver made of them, which a replay does not run. A change that a trace
+		# sink made is not put back, as the replay's own sinks run: they have to make it again
+		#~
+		@hidden
+		~#
+		method : public : Settle(event : JsonElement, arguments : JsonElement, sink_changed : Bool) ~ String {
+			name := AgentJs->Text(event, "name");
+			changed := AgentJs->Text(event, "changed");
+			if(event->Has("observed")) {
+				wanted := changed ?? AgentJs->Text(event, "arguments");
+				now := Redactor->Scrub(MaskedText(arguments) ?? "null");
+				if(<>AgentJs->Same(wanted, now)) {
+					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and they are {$now}, not {$wanted}");
+				};
+				return Nil;
+			};
+
+			if(sink_changed) {
+				Fail("a trace sink changes the arguments of the tool '{$name}', which none did when it was recorded");
+				return Nil;
+			};
+			return changed;
 		}
 
 		# a call that ended otherwise than recorded, such as one a step limit now skips
