@@ -5916,10 +5916,29 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				if(items_json->Size() = 0) {
 					return true;
 				};
-				return TextOf(streamed)->Equals(TextOf(listed));
+				if(<>TextOf(streamed)->Equals(TextOf(listed))) {
+					return false;
+				};
+				# and media is as much of the reply as text is
+				return MediaIn(streamed) = MediaIn(listed);
 			};
 
 			return true;
+		}
+
+		# how many items of the content of a step are not text
+		function : MediaIn(step_json : JsonElement) ~ Int {
+			count := 0;
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					if(EndPoint->JsonString(items_json->Get(i), "text") = Nil) {
+						count += 1;
+					};
+				};
+			};
+
+			return count;
 		}
 
 		# the text of the content of a step, joined
@@ -9612,15 +9631,8 @@ interaction := Interaction->New(JsonParser->TextToElement("{\"id\":\"v1_1\",\"st
 		function : Create(request : InteractionRequest, key : String) ~ Interaction {
 			response_json := PostJson("/v1beta/interactions", request->ToJson(false), key);
 			if(response_json <> Nil) {
-				# a step that cannot be used is an error, not a step the caller trips over
-				steps_json := JsonArray(response_json, "steps");
-				if(steps_json <> Nil) {
-					for(i := 0; i < steps_json->Size(); i += 1;) {
-						if(<>ReplyCheck->Listed(steps_json->Get(i))) {
-							SetLastError("The interaction held a step that cannot be used");
-							return Nil;
-						};
-					};
+				if(<>Usable(response_json)) {
+					return Nil;
 				};
 
 				return Interaction->New(response_json);
@@ -9652,6 +9664,21 @@ reply := stream->GetInteraction();
 			return stream;
 		}
 
+		# a step that cannot be used is an error, not a step the caller trips over
+		function : Usable(response_json : JsonElement) ~ Bool {
+			steps_json := JsonArray(response_json, "steps");
+			if(steps_json <> Nil) {
+				for(i := 0; i < steps_json->Size(); i += 1;) {
+					if(<>ReplyCheck->Listed(steps_json->Get(i))) {
+						SetLastError("The interaction held a step that cannot be used");
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
 		#~
 		Gets a stored interaction
 		@param id interaction id
@@ -9665,6 +9692,10 @@ reply := Interaction->Get(id, key);
 		function : Get(id : String, key : String) ~ Interaction {
 			response_json := GetJson("/v1beta/interactions/{$id}", key);
 			if(response_json <> Nil) {
+				if(<>Usable(response_json)) {
+					return Nil;
+				};
+
 				return Interaction->New(response_json);
 			};
 

@@ -2574,6 +2574,19 @@ class GeminiHttpTest {
 		Check("a call listed with another name", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_time','arguments':{'city':'Cairo'}}]}") = Nil);
 		Check("an output listed with other text", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Howdy'}]}]}") = Nil);
 
+		# a stored interaction holds what a created one does
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
+		EndPoint->SetLastError(Nil);
+		Check("a stored interaction holding a call with no arguments", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}");
+		Check("a whole stored interaction", Interaction->Get("i1", "test-key") <> Nil);
+
+		# media that only the completed interaction has
+		Check("a completed interaction with media the stream never had", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'},{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") = Nil);
+		Check("and with the same text alone", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]}") <> Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
