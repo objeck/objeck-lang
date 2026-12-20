@@ -1529,6 +1529,13 @@ class GeminiHttpTest {
 		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
 		Check("a short key leaves a reply's words alone", said->Has("the word test stays"));
 
+		Reset();
+		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key a7\\u005a9!q'}}");
+		batch := GeminiBatch->Get("b9", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("a short key escaped in a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find("u005a") < 0 & text->Find("a7Z9!q") < 0);
+
 		# only the key is taken from what the model says
 		Reset();
 		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));

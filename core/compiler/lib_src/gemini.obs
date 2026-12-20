@@ -776,7 +776,8 @@ EndPoint->SetCertificate("gateway.pem");
 					if(line->Has("\\")) {
 						parsed := JsonParser->TextToElement(line);
 						if(parsed <> Nil) {
-							clean := Clean(parsed, key);
+							# a failed line is masked as an error is, so a short key is looked for too
+							clean := line->Has("\"error\"") ? Keyless(parsed, key) : Clean(parsed, key);
 							if(<>clean->ToString()->Equals(parsed->ToString())) {
 								line := clean->ToString();
 							};
