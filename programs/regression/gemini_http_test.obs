@@ -1536,6 +1536,14 @@ class GeminiHttpTest {
 		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
 		Check("a short key escaped in a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find("u005a") < 0 & text->Find("a7Z9!q") < 0);
 
+		# the member's name may be spelled with an escape as well as its value
+		Reset();
+		Push(200, "{'name':'batches/b10','done':true,'response':{'responsesFile':'files/out10'}}");
+		Push(200, "{'key':'r1','\\u0065rror':{'message':'Invalid key a7Z9!q'}}");
+		batch := GeminiBatch->Get("b10", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("an error under an escaped name is masked", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+
 		# only the key is taken from what the model says
 		Reset();
 		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));

@@ -816,6 +816,11 @@ class OllamaHttpTest {
 		error := EndPoint->GetLastError();
 		Check("the key now in use is redacted", error <> Nil & error->Find("sk-dummy-rotated-7") < 0 & Has(error, "[redacted]"));
 
+		# the key in use is struck even before any request has carried it
+		EndPoint->SetApiKey("sk-dummy-unsent-99");
+		EndPoint->SetLastError("echo sk-dummy-unsent-99");
+		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
+
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");
 		Check("other text is untouched", Same(EndPoint->GetLastError(), "rate limit exceeded"));

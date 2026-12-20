@@ -776,8 +776,10 @@ EndPoint->SetCertificate("gateway.pem");
 					if(line->Has("\\")) {
 						parsed := JsonParser->TextToElement(line);
 						if(parsed <> Nil) {
-							# a failed line is masked as an error is, so a short key is looked for too
-							clean := line->Has("\"error\"") ? Keyless(parsed, key) : Clean(parsed, key);
+							# a failed line is masked as an error is, so a short key is looked for too. The
+							# name is read from the parsed line, as it may be spelled with an escape itself
+							failed := parsed->GetType() = JsonElement->JsonType->OBJECT & parsed->Has("error");
+							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
 							if(<>clean->ToString()->Equals(parsed->ToString())) {
 								line := clean->ToString();
 							};

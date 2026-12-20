@@ -295,6 +295,9 @@ class Replies {
 		else if(path->Equals("/sse_gzip")) {
 			return Head("Content-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: 11") + "data: one\n\n";
 		}
+		else if(path->Equals("/sse_gzip_long")) {
+			return Head("Content-Type: text/event-stream\r\nContent-Encoding: gzip,xxxxxxxxxxxxxxxxxxxxxtest-secret-123456789012345678901234567\r\nContent-Length: 11") + "data: one\n\n";
+		}
 		else if(path->Equals("/sse_gzip_chunked")) {
 			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: gzip, chunked") + events;
 		};
@@ -704,6 +707,7 @@ class HttpStreamChunkedTest {
 
 		Check("https, Content-Encoding: gzip", Events("/sse_gzip", cert)->Equals("") & @error <> Nil & @error->Has("Content-Encoding"));
 		Check("https gzip: no wait", @elapsed < 2.0);
+		Check("https, a long Content-Encoding is not shown in part", Events("/sse_gzip_long", cert)->Equals("") & @error <> Nil & @error->Has("Content-Encoding") & @error->Find("test-secret") < 0);
 		Check("https, Transfer-Encoding: gzip, chunked", Events("/sse_gzip_chunked", cert)->Equals("") & @error <> Nil & @error->Has("Transfer-Encoding"));
 
 		Check("https, two different Content-Lengths", Events("/sse_two_lengths", cert)->Equals("") & @error <> Nil & @error->Has("Content-Length"));
