@@ -3218,6 +3218,10 @@ scope->GetStepsUsed()->PrintLine();
 			@sinks := sinks;
 		}
 
+		method : public : GetSinks() ~ Vector<AgentTraceSink> {
+			return @sinks;
+		}
+
 		method : public : OnEvent(event : AgentEvent) ~ Nil {
 			i := 0;
 			while(i < @sinks->Size()) {
@@ -3814,6 +3818,7 @@ result->GetText()->PrintLine();
 		@halted_in_call : Bool;    # whether a halt was traced before its tool_end
 		# whether a trace sink changed a tool call's arguments, which no replay can repeat
 		@sink_edited : Bool;
+		@asked_text : String;    # a replayed call's arguments, before the recorded change
 		@gave_up_before : Int;    # see AgentTape->GaveUp, at the start of the run
 		# the backend name the replayed reply was recorded under
 		@replayed_provider : String;
@@ -4920,11 +4925,11 @@ result->GetText()->PrintLine();
 			};
 			try {
 				if(@trace <> Nil) {
-					@trace->OnEvent(event);
+					Deliver(@trace, event, arguments);
 				};
 
 				if(@observer <> Nil & @observer->TypeOf(AgentTraceSink)) {
-					@observer->As(AgentTraceSink)->OnEvent(event);
+					Deliver(@observer->As(AgentTraceSink), event, arguments);
 				};
 			}
 			finally {
@@ -4932,6 +4937,19 @@ result->GetText()->PrintLine();
 					@tape->Hold(held);
 				};
 			};
+		}
+
+		# hands an event to a sink, and sees whether that one changed a tool call's arguments
+		method : private : Deliver(sink : AgentTraceSink, event : AgentEvent, arguments : String) ~ Nil {
+			if(sink->TypeOf(AgentScopeTee)) {
+				sinks := sink->As(AgentScopeTee)->GetSinks();
+				each(i : sinks) {
+					Deliver(sinks->Get(i), event, arguments);
+				};
+				return;
+			};
+
+			sink->OnEvent(event);
 			if(arguments <> Nil) {
 				if(<>AllArguments()->Equals(arguments)) {
 					@sink_edited := true;
@@ -4976,6 +4994,7 @@ result->GetText()->PrintLine();
 
 					# what the tool or its approver made of the arguments, which a replay does not run.
 					# Before anything is traced, as they made it before the halt or the tool_end
+					@asked_text := ArgumentText(call);
 					if(recorded <> Nil) {
 						Restore(call, recorded);
 					};
@@ -5190,7 +5209,8 @@ result->GetText()->PrintLine();
 		method : Execute(call : AgentToolCall) ~ AgentToolResult {
 			id := call->GetId();
 			name := call->GetName();
-			arguments := ArgumentText(call);
+			# a replayed call has what the recorded tool made of its arguments already
+			arguments := @replaying ? @asked_text : ArgumentText(call);
 
 			# a replay asks no one and runs nothing, whatever else is wrong
 			if(@replaying) {
@@ -5271,6 +5291,14 @@ result->GetText()->PrintLine();
 				return Nil;
 			};
 
+			parsed : JsonElement;
+			raw := AgentJs->Text(event, "raw");
+			if(raw <> Nil) {
+				parsed := JsonParser->TextToElement(raw);
+			};
+			nodes := Vector->New()<JsonElement>;
+			AgentTape->Nodes(parsed, nodes);
+
 			calls := Vector->New()<AgentToolCall>;
 			list := AgentJs->Child(event, "calls");
 			if(AgentJs->IsArray(list)) {
@@ -5281,6 +5309,16 @@ result->GetText()->PrintLine();
 					if(text <> Nil) {
 						arguments := JsonParser->TextToElement(text);
 					};
+					node := AgentJs->Child(one, "raw_node");
+					if(node <> Nil & arguments <> Nil) {
+						at := AgentJs->IntOf(one, "raw_node");
+						if(at > -1 & at < nodes->Size()) {
+							part := nodes->Get(at);
+							if(part->ToString()->Equals(arguments->ToString())) {
+								arguments := part;
+							};
+						};
+					};
 					calls->AddBack(AgentToolCall->New(AgentJs->Text(one, "id"), AgentJs->Text(one, "name"), arguments));
 				};
 			};
@@ -5288,9 +5326,8 @@ result->GetText()->PrintLine();
 			@replayed_provider := AgentJs->Text(event, "provider");
 			reply := AgentReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
 				AgentJs->IntOf(event, "input_tokens"), AgentJs->IntOf(event, "output_tokens"));
-			raw := AgentJs->Text(event, "raw");
 			if(raw <> Nil) {
-				reply->SetRaw(JsonParser->TextToElement(raw));
+				reply->SetRaw(parsed);
 			};
 			return reply;
 		}
@@ -6560,12 +6597,21 @@ if(tape->GetMismatch() <> Nil) {
 				if(value <> Nil) {
 					event->Insert("value", value);
 				};
+				before := @gave_up;
 				Add(event);
+				if(@gave_up <> before) {
+					RecordUnreplayable("deep");
+				};
 				return value;
 			};
 
 			event := Take("value", "the program asks for the kept value '{$name}'");
 			if(event = Nil) {
+				return value;
+			};
+
+			if(event->Has("deep")) {
+				Fail("the value '{$name}' was escaped too many times over to mask, so it can't be replayed");
 				return value;
 			};
 
@@ -7027,6 +7073,11 @@ if(tape->GetMismatch() <> Nil) {
 						};
 						if(call->GetArguments() <> Nil) {
 							one->Insert("arguments", MaskedText(call->GetArguments()));
+							# Gemini and Anthropic hand out a piece of the raw reply as the arguments
+							node := NodeIndex(reply->GetRaw(), call->GetArguments());
+							if(node > -1) {
+								one->Insert("raw_node", node);
+							};
 						};
 						list->Add(one);
 					};
@@ -7053,6 +7104,38 @@ if(tape->GetMismatch() <> Nil) {
 				event->Insert("why", why);
 			};
 			Add(event);
+		}
+
+		# the parts of a JSON value, itself first, in an order a reparse keeps
+		function : Nodes(elem : JsonElement, nodes : Vector<JsonElement>) ~ Nil {
+			if(elem = Nil) {
+				return;
+			};
+
+			nodes->AddBack(elem);
+			if(AgentJs->IsObject(elem)) {
+				names := elem->GetNames();
+				each(i : names) {
+					Nodes(elem->Get(names->Get(i)), nodes);
+				};
+			}
+			else if(AgentJs->IsArray(elem)) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					Nodes(elem->Get(i), nodes);
+				};
+			};
+		}
+
+		# where in a value one of its parts is, or -1 when it is no part of it
+		function : private : NodeIndex(elem : JsonElement, part : JsonElement) ~ Int {
+			nodes := Vector->New()<JsonElement>;
+			Nodes(elem, nodes);
+			each(i : nodes) {
+				if(nodes->Get(i) = part) {
+					return i;
+				};
+			};
+			return -1;
 		}
 
 		# whether text is one of the ways a tool call can end
@@ -7237,7 +7320,9 @@ if(tape->GetMismatch() <> Nil) {
 
 			event := AgentJs->Object();
 			event->Insert("event", "tool");
-			event->Insert("name", name ?? "");
+			if(name <> Nil) {
+				event->Insert("name", name);
+			};
 			asked := given->Size() = 0 ? "" : MaskedArguments(JsonParser->TextToElement(given));
 			event->Insert("arguments", asked);
 			# what the tool or its approver made of them, which the conversation then holds
@@ -7280,7 +7365,8 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			changed := AgentJs->Child(event, "changed");
-			if(<>IsString(AgentJs->Child(event, "name")) | <>IsString(AgentJs->Child(event, "arguments")) |
+			named := AgentJs->Child(event, "name");
+			if((named <> Nil & <>IsString(named)) | <>IsString(AgentJs->Child(event, "arguments")) |
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
 					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
 					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
@@ -7291,7 +7377,11 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			recorded := AgentJs->Text(event, "name");
-			if(<>AgentJs->Same(recorded, MaskedString(name ?? ""))) {
+			same := recorded = Nil & name = Nil;
+			if(<>same & name <> Nil) {
+				same := AgentJs->Same(recorded, MaskedString(name));
+			};
+			if(<>same) {
 				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
 				return Nil;
 			};
@@ -7368,7 +7458,8 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
-			if(AgentJs->Same(AgentJs->Text(event, "event"), "end")) {
+			kind := AgentJs->Text(event, "event");
+			if(AgentJs->Same(kind, "end") | AgentJs->Same(kind, "value")) {
 				event->Insert(why, true);
 				@events->RemoveBack();
 				@events->AddBack(event->ToString());

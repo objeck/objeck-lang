@@ -351,6 +351,68 @@ class SinkRead implements AgentTraceSink {
   }
 }
 
+# keeps the arguments a result carries, and what the reply's raw form holds then
+class Keeps implements AgentObserver {
+  @arguments : String;
+  @raw : JsonElement;
+  @saw : String;
+
+  New() {
+    @arguments := "nothing";
+    @saw := "nothing";
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    if(reply->GetRaw() <> Nil) {
+      @raw := reply->GetRaw();
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+    @arguments := result->GetArguments();
+    if(@raw <> Nil) {
+      @saw := @raw->ToString();
+    };
+  }
+
+  method : public : Arguments() ~ String {
+    return @arguments;
+  }
+
+  method : public : Raw() ~ String {
+    return @saw;
+  }
+}
+
+# puts back what another sink changed
+class Undoes implements AgentObserver, AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->SetArguments(JsonElement->New(JsonElement->JsonType->OBJECT));
+          };
+        };
+      };
+    };
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -500,6 +562,7 @@ class AgentReplayTest {
     TestLateCorners();
     TestWhatOthersSee();
     TestNamelessCall();
+    TestSharedParts();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1556,6 +1619,68 @@ class AgentReplayTest {
       };
     };
     Check("is replayed with no name", tape->GetMismatch() = Nil & again->Equals(stop) & nameless);
+  }
+
+  function : TestSharedParts() ~ Nil {
+    "-- a result's arguments, a raw reply, two sinks, a value too deep, a nameless tool event"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
+    args := raw->Get("parts")->Get(0)->Get("functionCall")->Get("args");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("e", "escaped", args));
+    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    asked->SetRaw(raw);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(asked);
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := Keeps->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := Keeps->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a result's arguments are the ones asked for",
+      tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("seen"));
+    Check("the raw reply shows the tool's change as it did", live->Raw()->Has("seen") & again->Raw()->Equals(live->Raw()));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkMark->New(agent, "new", "tool_end"));
+    agent->SetObserver(Undoes->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetObserver(Undoes->New(replay));
+    replay->SetTape(tape);
+    Check("an edit another callback undoes is still an edit", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    deep := String->New();
+    deep->Append('\\');
+    for(i := 0; i < 4500; i += 1;) {
+      deep->Append("u005c");
+    };
+    tape := AgentTape->New();
+    tape->Keep("value", deep);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    given := tape->Keep("value", "different");
+    why := tape->GetMismatch();
+    Check("a kept value too deep to mask is not replayed as its mask",
+      given->Equals("different") & why <> Nil & why->Has("escaped"));
   }
 
   # one run with a prompt, recorded and replayed with another
