@@ -1384,10 +1384,9 @@ messages, tools and schemas, tool name and arguments). If it does not, the run e
 `replay_mismatch` and `GetMismatch()` says where. So a tape also catches a change to the program that
 alters what the model sees; testing such a change needs a new recording.
 
-A trace sink that writes into a call's arguments has to make the same change during the replay, at
-`tool_end`, the one tool event a replay has, or at the later event where it made it, or the run ends
-as `replay_mismatch`. As in a recording, `tool_end` comes only for a call that reached its tool. A call whose
-arguments both a sink and the tool or its approver changed cannot be replayed.
+A trace sink only reads: it must not change a tool call's arguments. A recording in which one did, and a
+replay whose sink does, end the replay as `replay_mismatch`, and `GetMismatch()` says why. As in a
+recording, `tool_end` comes only for a call that reached its tool.
 
 ```ruby
 use API.Agent;

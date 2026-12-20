@@ -266,6 +266,20 @@ class Drops implements AgentApprover {
   }
 }
 
+# cancels its own run from inside the tool
+class Stops implements AgentToolHandler {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @cancel->Cancel("inside the tool");
+    return "ok";
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -1157,7 +1171,7 @@ class AgentReplayTest {
 
   function : TestMarkedArguments() ~ Nil {
     "-- a sink that changes a call's arguments"->PrintLine();
-    Check("the same sink replays", Remarked(Marked("old"), "old")->Equals("completed"));
+    Check("a run a sink edited cannot be replayed, with the same sink", Remarked(Marked("old"), "old")->Equals("replay_mismatch"));
     Check("another sink's change is seen", Remarked(Marked("old"), "new")->Equals("replay_mismatch"));
     Check("so is a sink that is gone", Remarked(Marked("old"), Nil)->Equals("replay_mismatch"));
     Check("and one that is new", Remarked(Marked(Nil), "new")->Equals("replay_mismatch"));
@@ -1277,7 +1291,7 @@ class AgentReplayTest {
     replay := Agent->New(Silent(), registry);
     replay->SetTrace(SinkAt->New("run_end", Nil, replay));
     replay->SetTape(tape);
-    Check("and one it does make matches", replay->Run("go")->GetStopReason()->Equals("completed"));
+    Check("nor can one that makes the same change", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     Redactor->Add("password123");
     Check("a token right after a registered key is one too",
@@ -1308,7 +1322,32 @@ class AgentReplayTest {
     replay->SetTrace(SinkAt->New("halt", Nil, replay));
     replay->SetTape(tape);
     again := replay->Run("go")->GetStopReason();
-    Check("a sink that changes the pending call at the halt replays", stop->Equals("cancelled") & again->Equals(stop));
+    why := tape->GetMismatch();
+    Check("a sink that changes the pending call at the halt is a mismatch that says why",
+      stop->Equals("cancelled") & again->Equals("replay_mismatch") & why <> Nil & why->Has("trace sink"));
+
+    # a tool that cancels its own run: the halt comes before its tool_end, in a replay too
+    stopping := AgentCancel->New();
+    cancels := ToolRegistry->New();
+    cancels->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Stops->New(stopping)));
+    one := Vector->New()<AgentReply>;
+    one->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    one->AddBack(AgentReply->Say("done"));
+    recording := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(one), cancels);
+    agent->SetCancel(stopping);
+    before := AgentTraceBuffer->New();
+    agent->SetTrace(before);
+    agent->SetTape(recording);
+    agent->Run("go");
+    recording->Rewind();
+    replay := Agent->New(Silent(), cancels);
+    after := AgentTraceBuffer->New();
+    replay->SetTrace(after);
+    replay->SetTape(recording);
+    stop := replay->Run("go")->GetStopReason();
+    seen := before->Kinds()->ReplaceAll(",tool_start", "");
+    Check("a halt during a call is traced where it was", stop->Equals("cancelled") & after->Kinds()->Equals(seen));
 
     asks := ToolRegistry->New();
     dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());

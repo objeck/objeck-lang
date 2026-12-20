@@ -3810,14 +3810,11 @@ result->GetText()->PrintLine();
 		@tape : AgentTape;
 		# the recorded event of the tool call being replayed
 		@replayed : JsonElement;
-		# the call a tape is being kept of or replayed, and whether a trace sink changed its
-		# arguments
-		@watched : AgentToolCall;
+		@current : AgentToolCall;    # the call being answered
 		@invoked : Bool;    # whether the call reached its tool, and so was traced
-		@sink_changed : Bool;
-		# whether the tool or its approver changed them, and the text last seen, to tell the two apart
-		@program_changed : Bool;
-		@last_seen : String;
+		@halted_in_call : Bool;    # whether a halt was traced before its tool_end
+		# whether a trace sink changed a tool call's arguments, which no replay can repeat
+		@sink_edited : Bool;
 		# the backend name the replayed reply was recorded under
 		@replayed_provider : String;
 		# set for a run whose tape hands answers back
@@ -4220,6 +4217,7 @@ result->GetText()->PrintLine();
 			@tokens_used := 0;
 			@cost_used := 0.0;
 			@event_seq := 0;
+			@sink_edited := false;
 			@tracing := @trace <> Nil | (@observer <> Nil & @observer->TypeOf(AgentTraceSink));
 			if(@tracing) {
 				data := AgentJs->Object();
@@ -4375,15 +4373,9 @@ result->GetText()->PrintLine();
 				data->Insert("elapsed_ms", elapsed);
 				Emit("run_end", step_number, data);
 			};
-			# a sink may have changed a call's arguments after the last comparison, or asked the tape
-			# for a value in run_end, after the run was judged
-			if(@tape <> Nil) {
-				if(<>@replaying) {
-					@tape->RecordArguments(AllArguments());
-				}
-				else {
-					@tape->CheckArguments(AllArguments());
-				};
+			# a sink may have edited a call, or asked the tape for a value, after the run was judged
+			if(@tape <> Nil & <>@replaying & @sink_edited) {
+				@tape->RecordEdited();
 			};
 			if(@tape <> Nil & @replaying) {
 				mismatch := @tape->GetMismatch();
@@ -4912,14 +4904,9 @@ result->GetText()->PrintLine();
 				held := @tape->IsHeld();
 				@tape->Hold(true);
 			};
-			# what changed since the last event was the tool or the approver; what changes during one
-			# is a sink
-			shown : String;
-			if(@watched <> Nil) {
-				shown := ArgumentText(@watched);
-				if(<>shown->Equals(@last_seen)) {
-					@program_changed := true;
-				};
+			arguments : String;
+			if(@tape <> Nil) {
+				arguments := AllArguments();
 			};
 			try {
 				if(@trace <> Nil) {
@@ -4935,10 +4922,12 @@ result->GetText()->PrintLine();
 					@tape->Hold(held);
 				};
 			};
-			if(@watched <> Nil & shown <> Nil) {
-				@last_seen := ArgumentText(@watched);
-				if(<>@last_seen->Equals(shown)) {
-					@sink_changed := true;
+			if(arguments <> Nil) {
+				if(<>AllArguments()->Equals(arguments)) {
+					@sink_edited := true;
+					if(@replaying) {
+						@tape->Fail("a trace sink changes a tool call's arguments, which can't be replayed");
+					};
 				};
 			};
 		}
@@ -4982,16 +4971,14 @@ result->GetText()->PrintLine();
 				};
 				halt_before := @halt;
 				@invoked := false;
+				@halted_in_call := false;
+				@current := call;
 				# as asked for: an approver or a tool may change the object
 				given : String;
 				asked_for : String;
 				if(@tape <> Nil) {
 					given := ArgumentText(call);
 					asked_for := call->GetArguments() = Nil ? "" : given;
-					@watched := call;
-					@sink_changed := false;
-					@program_changed := false;
-					@last_seen := given;
 				};
 				# once the call is watched: a sink may change its arguments at the halt
 				if(recorded <> Nil) {
@@ -5059,14 +5046,12 @@ result->GetText()->PrintLine();
 					# halt_before is what a check inside the budget test above found, or before it
 					before : String := halt_before;
 					before := before ?? (outcome->GetStatus()->Equals("skipped") ? @halt : Nil);
-					if(<>ArgumentText(call)->Equals(@last_seen)) {
-						@program_changed := true;
-					};
-					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed, @program_changed, @invoked);
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
-					changed := @tape->Settle(recorded, call->GetArguments(), @sink_changed);
+					# what the tool or its approver made of the arguments, which a replay does not run
+					changed := AgentJs->Text(recorded, "changed");
 					if(changed <> Nil) {
 						call->SetArguments(JsonParser->TextToElement(changed));
 					};
@@ -5077,7 +5062,7 @@ result->GetText()->PrintLine();
 					};
 				};
 
-				@watched := Nil;
+				@current := Nil;
 				step->AddResult(outcome);
 				@conversation->AddToolResult(call->GetId(), call->GetName(), outcome->GetContent(), <>outcome->IsOk());
 				if(@observer <> Nil) {
@@ -5114,8 +5099,8 @@ result->GetText()->PrintLine();
 				calls := entries->Get(i)->GetToolCalls();
 				if(calls <> Nil) {
 					each(j : calls) {
-						# masked one by one, as a tool's are: a replay's calls hold what was recorded
-						text->Append(@tape->MaskedArguments(calls->Get(j)->GetArguments()));
+						arguments := calls->Get(j)->GetArguments();
+						text->Append(arguments = Nil ? "-" : arguments->ToString());
 						text->Append('\n');
 					};
 				};
@@ -5199,7 +5184,7 @@ result->GetText()->PrintLine();
 				why := why ?? halt;
 				@token->Cancel(why);
 				@halt := halt;
-				EmitHalt(halt, step);
+				EmitHalt(halt, 0);
 			};
 		}
 
@@ -5255,12 +5240,13 @@ result->GetText()->PrintLine();
 			status := AgentJs->Text(@replayed, "status");
 			status := status ?? "error";
 			millis := AgentJs->IntOf(@replayed, "millis");
-			# a change a sink had no part in is put back before the sinks look, as they saw it then
-			if(@watched <> Nil & <>@replayed->Has("observed")) {
-				changed := AgentJs->Text(@replayed, "changed");
-				if(changed <> Nil) {
-					@watched->SetArguments(JsonParser->TextToElement(changed));
-				};
+			# put back before the sinks look, as they saw them then
+			changed := AgentJs->Text(@replayed, "changed");
+			if(changed <> Nil & @current <> Nil) {
+				@current->SetArguments(JsonParser->TextToElement(changed));
+			};
+			if(@replayed->Has("halted")) {
+				ReplayHalt(AgentJs->Text(@replayed, "halt"), AgentJs->Text(@replayed, "why"), 0);
 			};
 			if(@tracing & @replayed->Has("ran")) {
 				data := AgentJs->Object();
@@ -5420,6 +5406,7 @@ result->GetText()->PrintLine();
 				data->Insert("status", outcome->GetStatus());
 				data->Insert("ms", millis);
 				data->Insert("chars", outcome->GetContent()->Size());
+				@halted_in_call := @halt <> Nil;
 				Emit("tool_end", 0, data);
 			};
 			return outcome;
@@ -6333,7 +6320,6 @@ if(tape->GetMismatch() <> Nil) {
 		@sent_head : String;
 		@replaying : Bool;
 		@next : Int;
-		@kept : String;    # what the recorded run's calls held after run_end
 		@mismatch : String;
 		@seen : Vector<String>;
 		@head : String;
@@ -7176,7 +7162,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, observed : Bool, both : Bool, ran : Bool) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -7191,19 +7177,14 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>now->Equals(asked)) {
 				event->Insert("changed", now);
 			};
-			# a trace sink had a hand in it, and a replay's sinks have to do the same themselves
-			if(observed) {
-				event->Insert("observed", true);
-				# and where the tool or its approver had one too, no replay can tell the two apart
-				if(both) {
-					event->Insert("both", true);
-				};
-			};
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
 			event->Insert("millis", outcome->GetMillis());
 			if(ran) {
 				event->Insert("ran", true);
+			};
+			if(halted) {
+				event->Insert("halted", true);
 			};
 			if(before <> Nil) {
 				event->Insert("halt_before", before);
@@ -7232,7 +7213,7 @@ if(tape->GetMismatch() <> Nil) {
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
 					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
 					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
-					<>IsFlag(event, "ran") | <>IsFlag(event, "observed") | <>IsFlag(event, "both") |
+					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") |
 					<>IsStatus(AgentJs->Text(event, "status"))) {
 				Fail("the recording of the tool '{$name}' is damaged");
 				return Nil;
@@ -7251,40 +7232,6 @@ if(tape->GetMismatch() <> Nil) {
 				return Nil;
 			};
 			return event;
-		}
-
-		# what a replayed call's arguments are to be changed to, or Nil to leave them: what the
-		# tool or its approver made of them, which a replay does not run. A change that a trace
-		# sink made is not put back, as the replay's own sinks run: they have to make it again
-		#~
-		@hidden
-		~#
-		method : public : Settle(event : JsonElement, arguments : JsonElement, sink_changed : Bool) ~ String {
-			name := AgentJs->Text(event, "name");
-			changed := AgentJs->Text(event, "changed");
-			if(event->Has("both")) {
-				Fail("the tool '{$name}' and a trace sink both changed its arguments when it was recorded, which can't be replayed");
-				return Nil;
-			};
-
-			if(event->Has("observed")) {
-				wanted := changed ?? AgentJs->Text(event, "arguments");
-				now := MaskedArguments(arguments);
-				if(<>sink_changed) {
-					# one that changed them and changed them back leaves no trace in the value
-					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and none does now");
-				}
-				else if(<>AgentJs->Same(wanted, now)) {
-					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and they are {$now}, not {$wanted}");
-				};
-				return Nil;
-			};
-
-			if(sink_changed) {
-				Fail("a trace sink changes the arguments of the tool '{$name}', which none did when it was recorded");
-				return Nil;
-			};
-			return changed;
 		}
 
 		# a call that ended otherwise than recorded, such as one a step limit now skips
@@ -7332,29 +7279,20 @@ if(tape->GetMismatch() <> Nil) {
 			return MaskedString(MaskedText(arguments) ?? "null");
 		}
 
+		# marks the run's end: a trace sink changed a tool call's arguments while it was recorded
 		#~
 		@hidden
 		~#
-		method : public : RecordArguments(arguments : String) ~ Nil {
+		method : public : RecordEdited() ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner | @events->Size() = 0) {
 				return;
 			};
 
 			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
 			if(AgentJs->Same(AgentJs->Text(event, "event"), "end")) {
-				event->Insert("kept", arguments);
+				event->Insert("edited", true);
 				@events->RemoveBack();
 				@events->AddBack(event->ToString());
-			};
-		}
-
-		# after a replay's run_end: the calls hold what they held when the run was recorded
-		#~
-		@hidden
-		~#
-		method : public : CheckArguments(arguments : String) ~ Nil {
-			if(@mismatch = Nil & @kept <> Nil & <>AgentJs->Same(@kept, arguments)) {
-				Fail("a trace sink changed a tool's arguments late in the run, differently from the recording");
 			};
 		}
 
@@ -7407,15 +7345,16 @@ if(tape->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : NextEnd(stop : String, model_calls : Int, tool_calls : Int) ~ Nil {
-			@kept := Nil;
 			event := Take("end", "the run ends ({$stop})");
 			if(event <> Nil) {
-				@kept := AgentJs->Text(event, "kept");
 				recorded := AgentJs->Text(event, "stop");
 				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
 						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls")) |
-						<>IsOptional(event, "kept")) {
+						<>IsFlag(event, "edited")) {
 					Fail("the recording of the run's end is damaged");
+				}
+				else if(event->Has("edited")) {
+					Fail("a trace sink changed a tool call's arguments when this run was recorded, so it can't be replayed");
 				}
 				else if(<>AgentJs->Same(recorded, stop)) {
 					Fail("the run ends with '{$stop}', recorded '{$recorded}'");
