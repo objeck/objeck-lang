@@ -6145,7 +6145,9 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
     method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, -1, -1,
                                                           GetLineNumber(), end_pos, klass_name, ident, exprs);
-    if(Match(TOKEN_TILDE)) {
+    // in a model's body 'f(x) ~ Normal(...)' is an observation, as for a call on a name above
+    if(Match(TOKEN_TILDE) && !(model_state && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                               (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
       NextToken();
       method_call->SetFunctionalReturn(ParseType(depth + 1));
     }
@@ -11837,7 +11839,7 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   const int open_pos = GetLinePosition();
   NextToken();
   int braces = 1;
-  bool named = false;
+  bool named = !ok;  // a parameter of such a name has been reported already
   while(!Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
     // a local of one of these names would take the place of one the compiler writes, the trace above all
     if(!named && Match(TOKEN_IDENT)) {

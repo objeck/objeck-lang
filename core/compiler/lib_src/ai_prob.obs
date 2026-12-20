@@ -52,6 +52,77 @@ bundle System.AI {
 	}
 
 	#~
+	@hidden
+	A sum of Floats that keeps what each addition rounds off (Shewchuk's expansion), so that terms
+	of any sizes, and ones that cancel, add up as they would without rounding.
+	~#
+	class ProbSum {
+		@parts : Float[];  # they do not overlap, and grow in size
+		@count : Int;
+
+		New() {
+			@parts := Float->New[4];
+			@count := 0;
+		}
+
+		method : public : Add(value : Float) ~ Nil {
+			x := value;
+			kept := 0;
+			each(i : @count) {
+				y := @parts[i];
+				if(x->Abs() < y->Abs()) {
+					t := x;
+					x := y;
+					y := t;
+				};
+				high := x + y;
+				low := y - (high - x);
+				if(low <> 0.0) {
+					@parts[kept] := low;
+					kept += 1;
+				};
+				x := high;
+			};
+
+			if(kept = @parts->Size()) {
+				grown := Float->New[kept * 2];
+				each(i : kept) {
+					grown[i] := @parts[i];
+				};
+				@parts := grown;
+			};
+			@parts[kept] := x;
+			@count := kept + 1;
+		}
+
+		method : public : Total() ~ Float {
+			total := 0.0;
+			each(i : @count) {
+				total += @parts[i];
+			};
+
+			return total;
+		}
+
+		# this sum less another
+		method : public : Less(rhs : ProbSum) ~ Float {
+			difference := ProbSum->New();
+			each(i : @count) {
+				difference->Add(@parts[i]);
+			};
+			rhs->TakeFrom(difference);
+
+			return difference->Total();
+		}
+
+		method : public : TakeFrom(sum : ProbSum) ~ Nil {
+			each(i : @count) {
+				sum->Add(0.0 - @parts[i]);
+			};
+		}
+	}
+
+	#~
 	A seedable random number generator for probabilistic execution: L'Ecuyer's MRG32k3a, two
 	linear recurrences of order three combined, with a period near 2^191. It is used in place
 	of the MINSTD generator behind the rest of System.AI because a model draws pairs of
@@ -443,10 +514,8 @@ value->AsInt()->PrintLine();        # 3
 	class ProbTrace {
 		@mode : ProbTrace->Mode;
 		@rand : ProbRandom;
-		# the logarithm of the weight, times 2 to the -64 so that many huge ones still add up, and
-		# what that sum rounded off
-		@log_weight : Float;
-		@log_low : Float;
+		# the logarithm of the weight, times 2 to the -64 so that many huge ones still add up
+		@weight : ProbSum;
 		@ruled_out : Bool;
 		@branches : Int;
 		@max_branches : Int;
@@ -478,8 +547,7 @@ value->AsInt()->PrintLine();        # 3
 		New(mode : ProbTrace->Mode, rand : ProbRandom, path : Int[]) {
 			@mode := mode;
 			@rand := rand;
-			@log_weight := 0.0;
-			@log_low := 0.0;
+			@weight := ProbSum->New();
 			@ruled_out := false;
 			@branches := 0;
 			@max_branches := 0;
@@ -818,16 +886,7 @@ value->AsInt()->PrintLine();        # 3
 				return;
 			};
 
-			# Neumaier's sum: a small term beside a huge one is kept in the low part
-			term := log_likelihood / ProbMath->Scale();
-			sum := @log_weight + term;
-			if(@log_weight->Abs() >= term->Abs()) {
-				@log_low += (@log_weight - sum) + term;
-			}
-			else {
-				@log_low += (term - sum) + @log_weight;
-			};
-			@log_weight := sum;
+			@weight->Add(log_likelihood / ProbMath->Scale());
 		}
 
 		#~
@@ -838,25 +897,19 @@ value->AsInt()->PrintLine();        # 3
 				return Float->NegInf();
 			};
 
-			return (@log_weight + @log_low) * ProbMath->Scale();
+			return @weight->Total() * ProbMath->Scale();
 		}
 
+		# the sum itself, or Nil for a run ruled out
 		#~
 		@hidden
 		~#
-		method : public : GetScaledHigh() ~ Float {
+		method : public : GetWeight() ~ ProbSum {
 			if(@ruled_out) {
-				return Float->NegInf();
+				return Nil;
 			};
 
-			return @log_weight;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : GetScaledLow() ~ Float {
-			return @log_low;
+			return @weight;
 		}
 
 		# enumeration: a path with this many real choices on it means more paths than were allowed
@@ -1014,17 +1067,17 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 		}
 
 		#~
-		The run with the largest likelihood, given each as its two scaled parts.
+		The run with the largest likelihood.
 		@return its index, or -1 when every run has been ruled out
 		~#
-		function : Best(highs : Float[], lows : Float[], count : Int) ~ Int {
+		function : Best(sums : ProbSum[], count : Int) ~ Int {
 			best := -1;
 			each(i : count) {
-				if(highs[i] > Float->NegInf()) {
+				if(sums[i] <> Nil) {
 					if(best < 0) {
 						best := i;
 					}
-					else if((highs[i] - highs[best]) + (lows[i] - lows[best]) > 0.0) {
+					else if(sums[i]->Less(sums[best]) > 0.0) {
 						best := i;
 					};
 				};
@@ -1035,18 +1088,18 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 
 		#~
 		The weights, adding up to 1, of runs with these likelihoods and log probabilities. The largest
-		likelihood is taken out before the probabilities are added, so that one common to the runs,
-		however large, leaves what tells them apart. 'logs' is filled with the logarithm of each
-		weight, negative infinity for a run ruled out, which holds what a weight too small to be a
-		number cannot.
+		likelihood is taken out, exactly, before the probabilities are added, so that what is common
+		to the runs, however large, leaves what tells them apart. 'logs' is filled with the logarithm
+		of each weight, negative infinity for a run ruled out, which holds what a weight too small to
+		be a number cannot.
 		@return the logarithm of the sum of the runs' weights
 		~#
-		function : Normalize(priors : Float[], highs : Float[], lows : Float[], count : Int, best : Int, weights : Float[], logs : Float[]) ~ Float {
+		function : Normalize(priors : Float[], sums : ProbSum[], count : Int, best : Int, weights : Float[], logs : Float[]) ~ Float {
 			largest := Float->NegInf();
 			each(i : count) {
 				logs[i] := Float->NegInf();
-				if(highs[i] > Float->NegInf()) {
-					logs[i] := ((highs[i] - highs[best]) + (lows[i] - lows[best])) * Scale() + priors[i];
+				if(sums[i] <> Nil) {
+					logs[i] := sums[i]->Less(sums[best]) * Scale() + priors[i];
 					if(logs[i] > largest) {
 						largest := logs[i];
 					};
@@ -1064,7 +1117,17 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 			};
 
 			# added here and not inside: beside a huge logarithm the sum's own would be lost
-			return (highs[best] + lows[best]) * Scale() + (largest + total->Log());
+			return sums[best]->Total() * Scale() + (largest + total->Log());
+		}
+
+		# A finite value of a density which is nowhere 0 has a logarithm, though it may be past what a
+		# Float holds: the lowest there is near it then, not negative infinity, which rules a run out
+		function : Density(log_density : Float, value : Float) ~ Float {
+			if(log_density = Float->NegInf() & value - value = 0.0) {
+				return -1.0e308;
+			};
+
+			return log_density;
 		}
 
 		# 2 to the 64th, which log likelihoods are divided by while they are added up
@@ -1179,23 +1242,23 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 				Runtime->Raise(ProbError->New("Categorical: the weights must add up to a positive number"));
 			};
 
-			# finite weights whose sum is not are shares of the largest instead
+			# finite weights whose sum is not are added as shares of the largest. The logarithms come
+			# from the weights as given: a share of a tiny one is no number at all
+			scale := 1.0;
 			if(total = Float->Inf()) {
-				shares := Float->New[weights->Size()];
+				scale := largest;
 				total := 0.0;
 				each(i : weights) {
-					shares[i] := weights[i] / largest;
-					total += shares[i];
+					total += weights[i] / scale;
 				};
-				weights := shares;
 			};
 
 			@weights := Float->New[weights->Size()];
 			@log_weights := Float->New[weights->Size()];
 			each(i : weights) {
-				@weights[i] := weights[i] / total;
+				@weights[i] := weights[i] / scale / total;
 				# from the weight as given: one far smaller than the rest has no share to take the logarithm of
-				@log_weights[i] := ProbMath->SafeLog(weights[i]) - total->Log();
+				@log_weights[i] := ProbMath->SafeLog(weights[i]) - (scale->Log() + total->Log());
 			};
 		}
 
@@ -1350,7 +1413,19 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 				};
 			};
 
+			# the errors of up to 100000 steps add up, and no probability may pass 1
+			top := Float->NegInf();
 			each(k : size) {
+				if(@log_pmf[k] > top) {
+					top := @log_pmf[k];
+				};
+			};
+			total := 0.0;
+			each(k : size) {
+				total += Float->Exp(@log_pmf[k] - top);
+			};
+			each(k : size) {
+				@log_pmf[k] := @log_pmf[k] - top - total->Log();
 				@pmf[k] := Float->Exp(@log_pmf[k]);
 			};
 		}
@@ -1583,7 +1658,7 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 		~#
 		method : public : LogProb(value : Float) ~ Float {
 			z := (value - @mean) / @sd;
-			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
+			return ProbMath->Density(-0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log(), value);
 		}
 	}
 
@@ -1638,7 +1713,7 @@ wait := Exponential->New(0.5)->Draw(trace, 0);    # a Float above 0, 2.0 on aver
 				return Float->NegInf();
 			};
 
-			return @rate->Log() - @rate * value;
+			return ProbMath->Density(@rate->Log() - @rate * value, value);
 		}
 	}
 
@@ -2011,23 +2086,50 @@ posterior->Outcomes();                         # every distinct result, most pro
 		~#
 		method : public : Mean() ~ Float {
 			RequireNumeric();
-			total := 0.0;
+			sum := ProbSum->New();
+			unbounded := 0.0;
 			each(i : @count) {
 				# a result that was ruled out may be infinite, and 0 times that is not a number
 				if(Possible(i)) {
 					x := @values[i]->ToNumber();
-					if(@weights[i] >= 1.0e-300) {
-						total += @weights[i] * x;
+					if(x - x <> 0.0) {
+						unbounded += x;
 					}
-					else if(x <> 0.0) {
-						# too small a weight to multiply by: added as logarithms
-						term := Float->Exp(x->Abs()->Log() + @logs[i]);
-						total += x > 0.0 ? term : 0.0 - term;
+					else {
+						sum->Add(Share(i, x));
 					};
 				};
 			};
 
-			return total;
+			# an infinite result, or one that is not a number, decides the mean
+			return unbounded = 0.0 ? sum->Total() : unbounded;
+		}
+
+		# x times the weight of result i, through logarithms when the weight is too small to multiply by
+		method : private : Share(i : Int, x : Float) ~ Float {
+			if(@weights[i] >= 1.0e-300 | x = 0.0) {
+				return @weights[i] * x;
+			};
+
+			term := Float->Exp(x->Abs()->Log() + @logs[i]);
+			return x > 0.0 ? term : 0.0 - term;
+		}
+
+		# half of how far result i lies from result 'anchor': halves, so that opposite huge results
+		# do not overflow, and Ints subtracted as Ints, so that neighbours past 2 to the 53rd differ
+		method : private : HalfFrom(i : Int, anchor : Int) ~ Float {
+			x := @values[i];
+			start := @values[anchor];
+			if(x->GetKind() = ProbValue->Kind->INT & start->GetKind() = ProbValue->Kind->INT) {
+				a := x->AsInt();
+				b := start->AsInt();
+				limit := 4611686018427387903;
+				if(a > -limit & a < limit & b > -limit & b < limit) {
+					return (a - b)->As(Float) * 0.5;
+				};
+			};
+
+			return x->ToNumber() * 0.5 - start->ToNumber() * 0.5;
 		}
 
 		#~
@@ -2047,15 +2149,40 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		# the logarithm of the variance, added up as logarithms; negative infinity when there is none
 		method : private : LogVariance() ~ Float {
-			mean := Mean();
+			# measured from the most probable result: from a rare one far away, what the common ones
+			# round off would outweigh their spread
+			anchor := -1;
+			each(i : @count) {
+				if(Possible(i)) {
+					if(anchor < 0) {
+						anchor := i;
+					}
+					else if(@logs[i] > @logs[anchor]) {
+						anchor := i;
+					};
+				};
+			};
+			if(anchor < 0) {
+				return Float->NegInf();
+			};
+
+			# the mean of the halved distances, then each result's distance from that
+			sum := ProbSum->New();
+			each(i : @count) {
+				if(Possible(i)) {
+					sum->Add(Share(i, HalfFrom(i, anchor)));
+				};
+			};
+			mean := sum->Total();
+
 			terms := Float->New[@count];
 			largest := Float->NegInf();
 			each(i : @count) {
 				terms[i] := Float->NegInf();
 				if(Possible(i)) {
-					d := @values[i]->ToNumber() - mean;
+					d := HalfFrom(i, anchor) - mean;
 					if(d <> 0.0) {
-						terms[i] := @logs[i] + 2.0 * d->Abs()->Log();
+						terms[i] := @logs[i] + 2.0 * (d->Abs()->Log() + 2.0->Log());
 						# a result that is not a number, or infinitely far off, makes the variance so
 						if(terms[i] <> terms[i]) {
 							return terms[i];
@@ -2315,23 +2442,21 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 
 			rand := ProbRandom->New(seed);
 			values := ProbValue->New[samples];
-			highs := Float->New[samples];
-			lows := Float->New[samples];
+			sums := ProbSum->New[samples];
 			each(i : samples) {
 				trace := ProbTrace->Sampling(rand);
 				values[i] := Result(model, trace);
-				highs[i] := trace->GetScaledHigh();
-				lows[i] := trace->GetScaledLow();
+				sums[i] := trace->GetWeight();
 			};
 
-			best := ProbMath->Best(highs, lows, samples);
+			best := ProbMath->Best(sums, samples);
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Importance: every one of {$samples} runs of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize; check that the observations can happen under the model"));
 			};
 
 			weights := Float->New[samples];
 			logs := Float->New[samples];
-			total := ProbMath->Normalize(Float->New[samples], highs, lows, samples, best, weights, logs);
+			total := ProbMath->Normalize(Float->New[samples], sums, samples, best, weights, logs);
 			return Posterior->New("importance", values, weights, logs, samples, samples, total - samples->As(Float)->Log());
 		}
 
@@ -2398,8 +2523,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 
 			values := ProbValue->New[16];
 			priors := Float->New[16];
-			highs := Float->New[16];
-			lows := Float->New[16];
+			sums := ProbSum->New[16];
 			count := 0;
 			path : Int[];
 			done := false;
@@ -2416,23 +2540,19 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 					size := count * 2;
 					grown_values := ProbValue->New[size];
 					grown_priors := Float->New[size];
-					grown_highs := Float->New[size];
-					grown_lows := Float->New[size];
+					grown_sums := ProbSum->New[size];
 					each(i : count) {
 						grown_values[i] := values[i];
 						grown_priors[i] := priors[i];
-						grown_highs[i] := highs[i];
-						grown_lows[i] := lows[i];
+						grown_sums[i] := sums[i];
 					};
 					values := grown_values;
 					priors := grown_priors;
-					highs := grown_highs;
-					lows := grown_lows;
+					sums := grown_sums;
 				};
 				values[count] := value;
 				priors[count] := trace->GetLogPrior();
-				highs[count] := trace->GetScaledHigh();
-				lows[count] := trace->GetScaledLow();
+				sums[count] := trace->GetWeight();
 				count += 1;
 
 				# the next path: advance the last choice that has another outcome, and drop the
@@ -2453,14 +2573,14 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 				};
 			};
 
-			best := ProbMath->Best(highs, lows, count);
+			best := ProbMath->Best(sums, count);
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Enumerate: every path of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize"));
 			};
 
 			weights := Float->New[count];
 			logs := Float->New[count];
-			total := ProbMath->Normalize(priors, highs, lows, count, best, weights, logs);
+			total := ProbMath->Normalize(priors, sums, count, best, weights, logs);
 			return Posterior->New("enumerate", values, weights, logs, count, count, total);
 		}
 

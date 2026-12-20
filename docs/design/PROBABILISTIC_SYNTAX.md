@@ -97,6 +97,9 @@ can be observed. `Normal`, `Bernoulli` and the others follow it; `programs/regre
 `Skewed` that wraps `Bernoulli`. Constructors validate: a probability outside 0 to 1, a non-positive spread, NaN or an infinity raises
 `ProbError`, as does a parameter past what can be computed with (`Uniform` and `Normal` beyond 1e300, an `Exponential` rate
 outside 1e-300 to 1e300, a `Beta` shape outside 1e-12 to 1e9, a `UniformInt` range too wide to count), naming the class and the value (`prob_errors_test`, 28 cases).
+Log likelihoods are added exactly (an expansion sum), so one common to every run, however large, leaves what tells
+them apart. A `Normal` or `Exponential` value so far out that its log density overflows scores the lowest a `Float`
+holds rather than negative infinity: it outweighs nothing, and rules no run out on its own.
 
 ## Diagnostics
 
