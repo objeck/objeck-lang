@@ -3571,8 +3571,8 @@ if(stream <> Nil) {
 				else if(<>AgreesWith(response_json, type)) {
 					Fail("The finished response's status does not match its event");
 				}
-				else if(type->Equals("response.completed") & @text->Size() > 0 & @response->GetText() = Nil) {
-					# the whole response would read as an empty reply that succeeded
+				else if(type->Equals("response.completed") & @text->Size() > 0 & <>SaysWhatWasStreamed()) {
+					# the text read piece by piece is the reply, and the whole must say the same
 					Fail("The finished response did not hold the text that was streamed");
 				}
 				else if(@events <> Nil & <>@events->FinishBody()) {
@@ -3591,6 +3591,16 @@ if(stream <> Nil) {
 				message := message ?? "The stream reported an error";
 				Fail(message);
 			};
+		}
+
+		# whether the finished response holds exactly the text the pieces added up to
+		method : private : SaysWhatWasStreamed() ~ Bool {
+			whole := @response->GetText();
+			if(whole = Nil) {
+				return false;
+			};
+
+			return whole->Equals(@text);
 		}
 
 		# whether the status of a finished response can go with its event: one that says it failed,
@@ -3704,6 +3714,11 @@ if(stream <> Nil) {
 		Closes a server-sent event stream early
 		~#
 		method : public : Close() ~ Nil {
+			# a WebSocket still holds this response's events, which the next request would read
+			# as its own
+			if(@socket <> Nil & <>@done) {
+				@socket->CloseSocket();
+			};
 			Finish();
 		}
 	}
