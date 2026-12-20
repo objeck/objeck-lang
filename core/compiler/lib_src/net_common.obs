@@ -905,6 +905,32 @@ bundle Web.HTTP {
 			return line;
 		}
 
+		# One header line of an ordinary response, whole however long it is: a socket's ReadLine()
+		# hands a long one over in pieces, and the later pieces were read as headers of their own.
+		# Where the input ends, what had arrived is returned, as ReadLine() would. A line of more
+		# than `max` bytes is returned longer than `max`, for the caller to refuse.
+		function : ReadFieldLine(input : System.IO.InputStream, max : Int) ~ String {
+			line := "";
+			count := 0;
+			one := Byte->New[1];
+			read := input->ReadBuffer(0, 1, one);
+			while(read = 1 & one[0] <> 10 & count <= max) {
+				value := one[0]->As(Int) and 0xff;
+				line->Append(value->As(Char));
+				count += 1;
+				read := input->ReadBuffer(0, 1, one);
+			};
+
+			size := line->Size();
+			if(count <= max & size > 0) {
+				if(line->Get(size - 1)->As(Int) = 13) {
+					line := line->SubString(0, size - 1);
+				};
+			};
+
+			return line;
+		}
+
 		# Why a response header line cannot be taken as it is, or Nil when it can. A line
 		# folded onto the one before (obs-fold) and blanks between the field name and its
 		# colon are refused, as RFC 9112 sec. 5.1 and 5.2 allow a client to: either could

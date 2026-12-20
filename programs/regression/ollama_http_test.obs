@@ -867,6 +867,19 @@ class OllamaHttpTest {
 		EndPoint->SetCertificate(Nil);
 		EndPoint->SetHost(Local());
 		EndPoint->SetApiKey(Nil);
+
+		# the environment's key is kept from the request that took it, so a changed variable does
+		# not let it through. Checking is off, so nothing is sent and no connection is made
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key-before-881");
+		EndPoint->SetHost("https://ollama.com");
+		Check("the environment's key is refused unchecked", Completion->Generate("m", "hi") = Nil & Has(EndPoint->GetLastError(), "refusing to use an API key"));
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key-after-882");
+		EndPoint->SetLastError("echo env-key-before-881");
+		Check("the key a request took stays redacted", EndPoint->GetLastError()->Find("before-881") < 0);
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		EndPoint->SetHost(Local());
 	}
 
 	function : TestStreamToolLoop() ~ Nil {

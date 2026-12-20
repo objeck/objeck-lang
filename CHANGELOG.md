@@ -43,6 +43,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`HttpClient` and `HttpsClient` read a long response header whole.** A header longer than the socket's line buffer was read as several, and a header line with no colon ended the program. A header line over 1 MiB is refused.
 - **A constructor can build its own class through its own overload.** The compiler emitted bytecode the VM refused.
 - **`Parent(...)` called from an ordinary method** with a parent class from a library now passes the current instance.
 - **Event streams** no longer hang when a server closes early or keeps the connection open, decode chunked bodies, and report why a stream was cut off.

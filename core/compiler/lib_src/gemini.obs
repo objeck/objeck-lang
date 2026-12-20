@@ -270,6 +270,19 @@ EndPoint->SetCertificate("gateway.pem");
 			return Holds(text, key) | Holds(text, @api_key);
 		}
 
+		# whether a part is thought text: the flag has to be true, not merely there
+		#~
+		@hidden
+		~#
+		function : IsThought(part_json : JsonElement) ~ Bool {
+			thought := part_json->Get("thought");
+			if(thought = Nil) {
+				return false;
+			};
+
+			return thought->GetType() = JsonElement->JsonType->TRUE;
+		}
+
 		# the end of the pieces so far, as long as a key: what the next piece could complete
 		#~
 		@hidden
@@ -3053,13 +3066,7 @@ part := Part->FromJson(JsonParser->TextToElement("{\"text\":\"hi\"}"));
 
 			text := EndPoint->JsonString(part_json, "text");
 			if(text <> Nil) {
-				thought_json := part_json->Get("thought");
-				is_thought := false;
-				if(thought_json <> Nil) {
-					is_thought := thought_json->GetType() = JsonElement->JsonType->TRUE;
-				};
-
-				if(is_thought) {
+				if(EndPoint->IsThought(part_json)) {
 					part := ThoughtPart->New(text);
 				}
 				else {
@@ -5442,7 +5449,7 @@ stream->Close();
 				each(part_json in parts_json) {
 					words := EndPoint->JsonString(part_json, "text");
 					if(words <> Nil) {
-						is_thought := part_json->Has("thought");
+						is_thought := EndPoint->IsThought(part_json);
 						before : String := @said;
 						if(is_thought) {
 							before := @thought;

@@ -1025,17 +1025,24 @@ if(html <> Nil) {
 					# and body are read like any other response.
 					if(status_code <> 0) {
 						do {
-							line := socket->ReadLine();
+							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+								socket->Close();
+								return Nil;
+							};
 							if(line <> Nil & line->Size() > 0) {
+								# a line with no colon is not a field
 								index := line->Find(':');
-								name := line->SubString(index);
-								value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
+								if(index > 0) {
+									name := line->SubString(index);
+									value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
 
-								if(@cookies_enabled & name->Equals("Set-Cookie")) {
-									@cookies->AddBack(Cookie->New(value));
-								}
-								else {
-									@response_headers->Insert(name->ToLower(), value);
+									if(@cookies_enabled & name->Equals("Set-Cookie")) {
+										@cookies->AddBack(Cookie->New(value));
+									}
+									else {
+										@response_headers->Insert(name->ToLower(), value);
+									};
 								};
 							};
 						}
@@ -1548,17 +1555,24 @@ if(response <> Nil & response->GetCode() = 200) {
 					# and body are read like any other response.
 					if(status_code <> 0) {
 						do {
-							line := socket->ReadLine();
+							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+								socket->Close();
+								return Nil;
+							};
 							if(line <> Nil & line->Size() > 0) {
+								# a line with no colon is not a field
 								index := line->Find(':');
-								name := line->SubString(index);
-								value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
+								if(index > 0) {
+									name := line->SubString(index);
+									value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
 
-								if(@cookies_enabled & name->Equals("Set-Cookie")) {
-									@cookies->AddBack(Cookie->New(value));
-								}
-								else {
-									@response_headers->Insert(name->ToLower(), value);
+									if(@cookies_enabled & name->Equals("Set-Cookie")) {
+										@cookies->AddBack(Cookie->New(value));
+									}
+									else {
+										@response_headers->Insert(name->ToLower(), value);
+									};
 								};
 							};
 						}
