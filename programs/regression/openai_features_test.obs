@@ -673,7 +673,8 @@ class OpenAIFeaturesTest {
 			"{'type':'keepalive'}\n\nevent: error\ndata: [DONE]",
 			"{'type':'keepalive'}\n\nevent: error",
 			"{'type':'keepalive'}\n\nevent: response.failed\ndata: {'type':'keepalive'}",
-			"{'type':'upstream_timeout','error':{'message':'Gateway failed'}}"];
+			"{'type':'upstream_timeout','error':{'message':'Gateway failed'}}",
+			"{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'parrot'}]}]}}"];
 		fault := faults[index];
 		fault := Q(fault->ReplaceAll("%", head));
 		end := Q(good);
@@ -1368,7 +1369,7 @@ class OpenAIFeaturesTest {
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
-		each(i : 19) {
+		each(i : 20) {
 			EndPoint->SetLastError(Nil);
 			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
 			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
@@ -1856,6 +1857,18 @@ class OpenAIFeaturesTest {
 			Check("a socket response with a piece that cannot be read fails", bad = Nil & EndPoint->GetLastError() <> Nil);
 			next := socket->Send(ResponseRequest->New("m", "Another"));
 			Check("and the next request does not read the events of the last", next = Nil);
+			socket->Close();
+		};
+
+		# a stream closed before its end leaves the same events on the connection
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
+			if(first <> Nil) {
+				first->Close();
+			};
+			Check("a request after a stream was closed early does not read its events", first <> Nil & socket->Send(ResponseRequest->New("m", "Another")) = Nil);
 			socket->Close();
 		};
 
