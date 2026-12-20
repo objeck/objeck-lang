@@ -377,7 +377,7 @@ class ProbSamplingTest {
 	}
 
 	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {
-		if((got - want)->Abs() > tolerance) {
+		if(<>((got - want)->Abs() <= tolerance)) {
 			"FAIL {$what}: got {$got}, want {$want} within {$tolerance}"->PrintLine();
 			@fails += 1;
 		};

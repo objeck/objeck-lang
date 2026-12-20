@@ -22,7 +22,7 @@ infer Name(arguments) using method(settings)             # an expression, anywhe
 ```
 
 * `Result` is `Bool`, `Int`, `Float` or `String`: the types a `Posterior` can count.
-* `method` is `enumerate()`, `enumerate(max_runs)`, `importance(runs, seed)` or `rejection(runs, seed)`. There is no default, because
+* `method` is `enumerate()`, `enumerate(max_runs)`, `importance(samples, seed)` or `rejection(samples, seed)`. There is no default, because
   they answer different questions and a silent default would hide which one was used.
 * **Contextual words.** `model` is a keyword only at a declaration position (`model Name (`, `model Name ~`, `model Name {`), `infer`
   only before an identifier, `sample` and `observe` only inside a model body. Everywhere else all four are ordinary names, so no
@@ -65,7 +65,8 @@ class Coin {
   expressions in `sample` and `observe` are read by a second scanner positioned at the original line and column, so a type error or a
   misspelled variable in a model is reported where the user wrote it (the `agent` mechanism). Diagnostics are de-duplicated, so an
   error in a body that is read twice is reported once.
-* **Hygiene.** The names the lowering adds start `prob__`. A user variable cannot clash with them by accident.
+* **Hygiene.** The names the lowering adds start `prob__`, and a model or one of its parameters may not start that way
+  or with `agent__`.
 
 ## Semantics
 
@@ -74,7 +75,7 @@ meaning is the distribution over returns, weighted by how well each path explain
 
 * `observe cond;` gives a path weight 1 if `cond` holds and 0 if not. In `rejection` the path is thrown away and another is drawn.
 * `observe v ~ Dist;` multiplies a path's weight by the probability (density, for a continuous `Dist`) of `v`.
-* **Enumerate** walks every path with an odometer over the choices: the first run takes the first outcome of each choice, the next run
+* **Enumerate** walks every path that can happen, never an outcome of probability zero, with an odometer over the choices: the first run takes the first outcome of each choice, the next run
   advances the last choice, and so on; the run's prior is the product of the outcomes' probabilities. The answer is exact, to rounding.
   It needs every `sample` to be discrete with a known number of outcomes, which `Bernoulli`, `Categorical`, `UniformInt` and `Binomial` have;
   a `Normal` raises `ProbError`. It also assumes the *number* of choices on a path depends only on earlier choices, which holds for any
@@ -84,8 +85,9 @@ meaning is the distribution over returns, weighted by how well each path explain
 * **Rejection** keeps a run if no `observe cond;` failed. It stops after `runs * 1000` attempts with a `ProbError` saying how many of the
   wanted runs were accepted, so a condition that can never hold is an error and not a hang.
 * **Randomness.** A seeded MRG32k3a stream (L'Ecuyer), seeded through six steps of MINSTD so nearby seeds are not correlated. It is
-  integer arithmetic and one division to the unit interval, so the same seed gives the same posterior on every platform and in the
-  interpreter and the JIT. `prob_random_test` pins the first draws for five seeds against an independent port.
+  integer arithmetic and one division to the unit interval, so the same seed gives the same stream on every platform and
+  in the interpreter and the JIT. A posterior computed from it goes through the platform's `log`, `cos` and `exp`, so two
+  platforms can differ in its last digits. `prob_random_test` pins the first draws for five seeds against an independent port.
 
 ## Library surface
 
@@ -93,7 +95,8 @@ meaning is the distribution over returns, weighted by how well each path explain
 A distribution is any class with `Draw(trace : ProbTrace, site : Int)`, plus `Observe(trace : ProbTrace, site : Int, value : T)` if it
 can be observed. `Normal`, `Bernoulli` and the others follow it; `programs/regression/prob_model_syntax_test.obs` has a user-written
 `Skewed` that wraps `Bernoulli`. Constructors validate: a probability outside 0 to 1, a non-positive spread, NaN or an infinity raises
-`ProbError` naming the class and the value (`prob_errors_test`, 28 cases).
+`ProbError`, as does a parameter past what can be computed with (`Uniform` and `Normal` beyond 1e300, an `Exponential` rate
+outside 1e-300 to 1e300, a `Beta` shape outside 1e-12 to 1e9, a `UniformInt` range too wide to count), naming the class and the value (`prob_errors_test`, 28 cases).
 
 ## Diagnostics
 
@@ -118,12 +121,13 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 | test | covers |
 |---|---|
 | `prob_random_test` | the stream, against an independent port |
+| `prob_numerics_test` | extreme weights and parameters, outcomes that cannot happen, tails, settings by name |
 | `prob_enumerate_test` | exact posteriors, to 1e-9 |
 | `prob_sampling_test` | importance and rejection against exact answers, within tolerances taken from the standard error |
 | `prob_errors_test` | constructor validation, trace misuse |
 | `prob_model_syntax_test` | every construct, parenthesized observed values, user distributions, loops, early `return` |
 | `prob_model_bundle_test` | models inside a `bundle` and next to other classes |
-| `bad_model_*` (14) | the diagnostics above |
+| `bad_model_*` (25) | the diagnostics above |
 | `test_editor_grammars.py` | the VS Code and Sublime grammars highlight the four words |
 
 Example: `programs/deploy/probabilistic_53.obs`.

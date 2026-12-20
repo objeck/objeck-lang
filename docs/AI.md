@@ -1887,10 +1887,10 @@ Compile with `obc -src rain.obs -lib ai,gen_collect`. `programs/deploy/probabili
 | method | what it does | use it when |
 |---|---|---|
 | `enumerate()` | follows every combination of choices; the answer is exact | every distribution is discrete and there are not too many paths. `enumerate(n)` stops with an error beyond `n` runs (default 1,000,000) |
-| `importance(runs, seed)` | runs the model `runs` times and weighs each run by how likely its observations were | anything: continuous values, observed data, many choices |
-| `rejection(runs, seed)` | keeps `runs` runs where every `observe holds;` held | the conditions are not rare. Cannot use `observe value ~ Dist` |
+| `importance(samples, seed)` | runs the model `samples` times and weighs each run by how likely its observations were | anything: continuous values, observed data, many choices |
+| `rejection(samples, seed)` | keeps `samples` runs where every `observe holds;` held | the conditions are not rare. Cannot use `observe value ~ Dist` |
 
-The seed makes a sampling run repeatable: the same model, count and seed give the same posterior, on every platform. A `Posterior` answers:
+The seed makes a sampling run repeatable: the same model, count and seed give the same posterior. Every platform draws the same random stream; what is computed from it goes through the platform's own logarithm and exponential, so two platforms can differ in the last digits. A `Posterior` answers:
 
 ```
 posterior->Probability(true);          # Probability(Bool), (Int) or (String): the type the model returns
@@ -1915,9 +1915,9 @@ posterior->GetEffectiveSampleSize();   # how many independent samples the weight
 | `Binomial(n, p)` | trials up to 100,000 | `Int` | yes |
 | `Poisson(rate)` | above 0, at most 700 | `Int` | no |
 | `Uniform(low, high)` | `high` above `low` | `Float` | no |
-| `Normal(mean, sd)` | `sd` above 0 | `Float` | no |
-| `Exponential(rate)` | above 0 | `Float` | no |
-| `Beta(a, b)` | both above 0 | `Float` | no |
+| `Normal(mean, sd)` | `sd` above 0; both at most 1e300 in size | `Float` | no |
+| `Exponential(rate)` | from 1e-300 to 1e300 | `Float` | no |
+| `Beta(a, b)` | both from 1e-12 to 1e9 | `Float` | no |
 
 Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises `ProbError` naming the class and the value. Any class with `Draw(trace : ProbTrace, site : Int)` is a distribution you can `sample`, and one that also has `Observe(trace, site, value)` can follow `~` in an `observe`: wrap a library distribution, as `Skewed` does in `programs/regression/prob_model_syntax_test.obs`.
 

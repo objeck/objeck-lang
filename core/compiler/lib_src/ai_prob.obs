@@ -100,6 +100,11 @@ bundle System.AI {
 		The next number, strictly between 0 and 1.
 		~#
 		method : public : NextReal() ~ Float {
+			return Step()->As(Float) / 4294967088.0;
+		}
+
+		# the next word of the stream, 1 to 4294967087
+		method : private : Step() ~ Int {
 			m1 := 4294967087;
 			m2 := 4294944443;
 
@@ -126,19 +131,57 @@ bundle System.AI {
 				z += m1;
 			};
 
-			return z->As(Float) / 4294967088.0;
+			return z;
 		}
 
 		#~
 		The next integer in 0 to bound - 1.
 		~#
 		method : public : NextInt(bound : Int) ~ Int {
-			n := (NextReal() * bound->As(Float))->As(Int);
-			if(n >= bound) {
-				n := bound - 1;
+			if(bound <= 1048576) {
+				n := (NextReal() * bound->As(Float))->As(Int);
+				if(n >= bound) {
+					n := bound - 1;
+				};
+
+				return n;
 			};
 
-			return n;
+			# a range this wide has more values than one draw can tell apart, so the number is built
+			# sixteen bits at a time, and drawn again when it falls past the range
+			bits := 0;
+			rest := bound - 1;
+			while(rest > 0) {
+				rest /= 2;
+				bits += 1;
+			};
+
+			while(true) {
+				n := 0;
+				have := 0;
+				while(have < bits) {
+					take := bits - have;
+					if(take > 16) {
+						take := 16;
+					};
+					scale := 1;
+					each(i : take) {
+						scale *= 2;
+					};
+
+					word := Step() - 1;
+					while(word >= 4294901760) {
+						word := Step() - 1;
+					};
+					n := n * scale + (word % 65536) / (65536 / scale);
+					have += take;
+				};
+				if(n < bound) {
+					return n;
+				};
+			};
+
+			return 0;
 		}
 	}
 
@@ -599,10 +642,75 @@ value->AsInt()->PrintLine();        # 3
 			return index;
 		}
 
-		method : ChooseNormalized(site : Int, weights : Float[], total : Float) ~ Int {
+		#~
+		A choice among outcomes whose probabilities are known as logarithms too, so that one too
+		small to hold as a number is still followed while enumerating.
+		@param site the place in the model that is drawing
+		@param log_probabilities the logarithm of each outcome's probability; negative infinity for one that cannot happen
+		@param probabilities the same probabilities as numbers, which sampling draws from
+		@return the outcome chosen
+		~#
+		method : public : ChooseLog(site : Int, log_probabilities : Float[], probabilities : Float[]) ~ Int {
+			if(log_probabilities = Nil | probabilities = Nil) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
+			};
+			if(log_probabilities->Size() = 0 | log_probabilities->Size() <> probabilities->Size()) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome, each with its probability"));
+			};
+
 			if(@mode = ProbTrace->Mode->ENUMERATING) {
-				index := NextPathIndex(weights->Size());
-				@log_prior += (weights[index] / total)->Log();
+				live := Bool->New[log_probabilities->Size()];
+				each(i : log_probabilities) {
+					live[i] := log_probabilities[i] > Float->NegInf();
+				};
+				index := NextLive(live);
+				@log_prior += log_probabilities[index];
+				Record(site, index->As(Float));
+				return index;
+			};
+
+			total := 0.0;
+			each(i : probabilities) {
+				total += probabilities[i];
+			};
+
+			return ChooseNormalized(site, probabilities, total);
+		}
+
+		# while enumerating, only the outcomes that can happen are followed: the one whose turn it is
+		method : private : NextLive(live : Bool[]) ~ Int {
+			count := 0;
+			each(i : live) {
+				if(live[i]) {
+					count += 1;
+				};
+			};
+			if(count = 0) {
+				Runtime->Raise(ProbError->New("the probabilities of a choice must add up to a positive, finite number"));
+			};
+
+			position := NextPathIndex(count);
+			seen := 0;
+			each(i : live) {
+				if(live[i]) {
+					if(seen = position) {
+						return i;
+					};
+					seen += 1;
+				};
+			};
+
+			return live->Size() - 1;
+		}
+
+		method : private : ChooseNormalized(site : Int, weights : Float[], total : Float) ~ Int {
+			if(@mode = ProbTrace->Mode->ENUMERATING) {
+				live := Bool->New[weights->Size()];
+				each(i : weights) {
+					live[i] := weights[i] > 0.0;
+				};
+				index := NextLive(live);
+				@log_prior += weights[index]->Log() - total->Log();
 				Record(site, index->As(Float));
 				return index;
 			};
@@ -683,6 +791,9 @@ value->AsInt()->PrintLine();        # 3
 
 			if(log_likelihood <> log_likelihood) {
 				Runtime->Raise(ProbError->New("an observation scored a likelihood that is not a number"));
+			};
+			if(log_likelihood = Float->Inf()) {
+				Runtime->Raise(ProbError->New("an observation scored an infinite likelihood, which no weighting of runs can hold"));
 			};
 
 			@log_weight += log_likelihood;
@@ -846,13 +957,15 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 		}
 
 		#~
-		log(sum(exp(values))) computed without overflow or underflow; negative infinity for none.
+		The weights, adding up to 1, of runs with these logarithms of weight. The largest is
+		taken out first, so that neither overflow nor underflow can lose them.
+		@return the logarithm of the sum of the weights; negative infinity when every run has none
 		~#
-		function : LogSumExp(values : Float[], count : Int) ~ Float {
+		function : Normalize(log_weights : Float[], count : Int, weights : Float[]) ~ Float {
 			largest := Float->NegInf();
 			each(i : count) {
-				if(values[i] > largest) {
-					largest := values[i];
+				if(log_weights[i] > largest) {
+					largest := log_weights[i];
 				};
 			};
 
@@ -862,10 +975,23 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 
 			total := 0.0;
 			each(i : count) {
-				total += Float->Exp(values[i] - largest);
+				weights[i] := Float->Exp(log_weights[i] - largest);
+				total += weights[i];
+			};
+			each(i : count) {
+				weights[i] := weights[i] / total;
 			};
 
+			# added here and not inside: beside a huge logarithm the sum's own would be lost
 			return largest + total->Log();
+		}
+
+		#~
+		Whether a number can be a parameter: no NaN, no infinity, and small enough that sums and
+		differences of two stay finite.
+		~#
+		function : IsBounded(x : Float) ~ Bool {
+			return x >= -1.0e300 & x <= 1.0e300;
 		}
 	}
 
@@ -938,6 +1064,7 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 	~#
 	class Categorical {
 		@weights : Float[];
+		@log_weights : Float[];
 
 		#~
 		Constructor
@@ -960,8 +1087,11 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 			};
 
 			@weights := Float->New[weights->Size()];
+			@log_weights := Float->New[weights->Size()];
 			each(i : weights) {
 				@weights[i] := weights[i] / total;
+				# from the weight as given: one far smaller than the rest has no share to take the logarithm of
+				@log_weights[i] := ProbMath->SafeLog(weights[i]) - total->Log();
 			};
 		}
 
@@ -972,7 +1102,7 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 		@return the outcome, 0 to n - 1
 		~#
 		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
-			return trace->Choose(site, @weights);
+			return trace->ChooseLog(site, @log_weights, @weights);
 		}
 
 		#~
@@ -994,7 +1124,7 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 				return Float->NegInf();
 			};
 
-			return ProbMath->SafeLog(@weights[value]);
+			return @log_weights[value];
 		}
 	}
 
@@ -1018,6 +1148,11 @@ roll := die->Draw(trace, 0);
 		New(low : Int, high : Int) {
 			if(high < low) {
 				Runtime->Raise(ProbError->New("UniformInt: the upper bound {$high} is below the lower bound {$low}"));
+			};
+
+			span := high - low;
+			if(span < 0 | span >= 9223372036854775807) {
+				Runtime->Raise(ProbError->New("UniformInt: the range {$low} to {$high} holds more values than an Int can count"));
 			};
 
 			@low := low;
@@ -1123,7 +1258,7 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 		@return the number of successes, 0 to n
 		~#
 		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
-			return trace->Choose(site, @pmf);
+			return trace->ChooseLog(site, @log_pmf, @pmf);
 		}
 
 		#~
@@ -1237,7 +1372,10 @@ x := Uniform->New(0.0, 10.0)->Draw(trace, 0);    # a Float
 		@param high the upper bound, above low
 		~#
 		New(low : Float, high : Float) {
-			if(ProbMath->IsNaN(low) | ProbMath->IsNaN(high) | high <= low) {
+			if(<>ProbMath->IsBounded(low) | <>ProbMath->IsBounded(high)) {
+				Runtime->Raise(ProbError->New("Uniform: the bounds must be numbers from -1e300 to 1e300, not {$low} and {$high}"));
+			};
+			if(high <= low) {
 				Runtime->Raise(ProbError->New("Uniform: the upper bound {$high} must be above the lower bound {$low}"));
 			};
 
@@ -1270,6 +1408,11 @@ x := Uniform->New(0.0, 10.0)->Draw(trace, 0);    # a Float
 		@return the natural logarithm of its density; negative infinity outside low to high
 		~#
 		method : public : LogProb(value : Float) ~ Float {
+			# not a number stays one, for Score to refuse: it is outside no range and inside none
+			if(ProbMath->IsNaN(value)) {
+				return value;
+			};
+
 			if(value < @low | value > @high) {
 				return Float->NegInf();
 			};
@@ -1296,8 +1439,11 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 		@param sd the standard deviation, above 0
 		~#
 		New(mean : Float, sd : Float) {
-			if(ProbMath->IsNaN(mean) | ProbMath->IsNaN(sd) | sd <= 0.0 | sd = Float->Inf()) {
-				Runtime->Raise(ProbError->New("Normal: the standard deviation must be above 0 and finite, not {$sd}"));
+			if(<>ProbMath->IsBounded(mean)) {
+				Runtime->Raise(ProbError->New("Normal: the mean must be a number from -1e300 to 1e300, not {$mean}"));
+			};
+			if(<>ProbMath->IsBounded(sd) | sd <= 0.0) {
+				Runtime->Raise(ProbError->New("Normal: the standard deviation must be above 0 and at most 1e300, not {$sd}"));
 			};
 
 			@mean := mean;
@@ -1352,8 +1498,8 @@ wait := Exponential->New(0.5)->Draw(trace, 0);    # a Float above 0, 2.0 on aver
 		@param rate the events per unit of time, above 0
 		~#
 		New(rate : Float) {
-			if(ProbMath->IsNaN(rate) | rate <= 0.0 | rate = Float->Inf()) {
-				Runtime->Raise(ProbError->New("Exponential: the rate must be above 0 and finite, not {$rate}"));
+			if(<>ProbMath->IsBounded(rate) | rate < 1.0e-300) {
+				Runtime->Raise(ProbError->New("Exponential: the rate must be from 1e-300 to 1e300, not {$rate}"));
 			};
 
 			@rate := rate;
@@ -1412,8 +1558,9 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		@param b the second shape, above 0
 		~#
 		New(a : Float, b : Float) {
-			if(ProbMath->IsNaN(a) | ProbMath->IsNaN(b) | a <= 0.0 | b <= 0.0 | a = Float->Inf() | b = Float->Inf()) {
-				Runtime->Raise(ProbError->New("Beta: both shapes must be above 0 and finite, not {$a} and {$b}"));
+			# past these the logarithms of the gamma function cancel to noise
+			if(<>(a >= 1.0e-12 & a <= 1.0e9 & b >= 1.0e-12 & b <= 1.0e9)) {
+				Runtime->Raise(ProbError->New("Beta: both shapes must be from 1e-12 to 1e9, not {$a} and {$b}"));
 			};
 
 			@a := a;
@@ -1431,18 +1578,25 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 			x := Gamma(trace, site, @a);
 			y := Gamma(trace, site, @b);
 			total := x[0] + y[0];
+			share := 0.0;
 			if(total > 1.0e-300) {
-				return x[0] / total;
+				share := x[0] / total;
+			}
+			else {
+				# small shapes give variates too small to hold: their logarithms still compare them
+				difference := y[1] - x[1];
+				share := 1.0 / (1.0 + difference->Exp());
 			};
 
-			# small shapes give variates too small to hold: their logarithms still compare them
-			difference := y[1] - x[1];
-			if(ProbMath->IsNaN(difference)) {
-				# neither has even a logarithm: the draw is 1 with probability a / (a + b)
-				return trace->Unit(site) * (@a + @b) < @a ? 1.0 : 0.0;
+			# the ends are not part of the distribution, and a share can round to one
+			if(share < 1.0e-300) {
+				return 1.0e-300;
+			};
+			if(share > 0.9999999999999999) {
+				return 0.9999999999999999;
 			};
 
-			return 1.0 / (1.0 + difference->Exp());
+			return share;
 		}
 
 		# a gamma variate with shape k and scale 1 (Marsaglia and Tsang), and its logarithm
@@ -1709,9 +1863,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 			RequireNumeric();
 			total := 0.0;
 			each(i : @count) {
-				x := @values[i]->ToNumber();
-				if(x >= low & x <= high) {
-					total += @weights[i];
+				if(@weights[i] > 0.0) {
+					x := @values[i]->ToNumber();
+					if(x >= low & x <= high) {
+						total += @weights[i];
+					};
 				};
 			};
 
@@ -1720,7 +1876,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		method : RequireNumeric() ~ Nil {
 			each(i : @count) {
-				if(<>@values[i]->IsNumeric()) {
+				if(@weights[i] > 0.0 & <>@values[i]->IsNumeric()) {
 					Runtime->Raise(ProbError->New("Posterior: this posterior holds String results, which have no numeric summary"));
 				};
 			};
@@ -1733,7 +1889,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 			RequireNumeric();
 			total := 0.0;
 			each(i : @count) {
-				total += @weights[i] * @values[i]->ToNumber();
+				# a result that was ruled out may be infinite, and 0 times that is not a number
+				if(@weights[i] > 0.0) {
+					total += @weights[i] * @values[i]->ToNumber();
+				};
 			};
 
 			return total;
@@ -1746,8 +1905,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 			mean := Mean();
 			total := 0.0;
 			each(i : @count) {
-				d := @values[i]->ToNumber() - mean;
-				total += @weights[i] * d * d;
+				if(@weights[i] > 0.0) {
+					d := @values[i]->ToNumber() - mean;
+					total += @weights[i] * d * d;
+				};
 			};
 
 			return total;
@@ -1821,18 +1982,34 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return 0;
 			});
 
-			cumulative := 0.0;
-			last := 0.0;
-			each(i : ordered) {
-				last := ordered->Get(i)->GetValue()->ToNumber();
-				cumulative += ordered->Get(i)->GetProbability();
-				# the small allowance keeps a sum of weights that falls a rounding error short of q
-				if(cumulative >= q - 0.000000000001) {
-					return last;
+			# the allowance for rounding is a share of the tail being measured, never a fixed amount,
+			# which would swallow a tail smaller than itself
+			last := ordered->Size() - 1;
+			if(q <= 0.5) {
+				cumulative := 0.0;
+				each(i : ordered) {
+					cumulative += ordered->Get(i)->GetProbability();
+					if(cumulative >= q * (1.0 - 1.0e-9)) {
+						return ordered->Get(i)->GetValue()->ToNumber();
+					};
 				};
+
+				return ordered->Get(last)->GetValue()->ToNumber();
 			};
 
-			return last;
+			# from the top: the smallest result with no more than 1 - q above it
+			found := ordered->Get(last)->GetValue()->ToNumber();
+			above := 0.0;
+			limit := (1.0 - q) * (1.0 + 1.0e-9);
+			for(i := last; i > 0; i -= 1;) {
+				above += ordered->Get(i)->GetProbability();
+				if(above > limit) {
+					return found;
+				};
+				found := ordered->Get(i - 1)->GetValue()->ToNumber();
+			};
+
+			return found;
 		}
 
 		#~
@@ -1940,8 +2117,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 	* Enumerate follows every combination of choices, exactly. It needs every distribution to
 	  have finitely many outcomes, and the number of runs is their product.
 
-	Every method that samples is seeded: the same model, count and seed give the same
-	posterior, on every platform.
+	Every method that samples is seeded: the same model, count and seed give the same random
+	stream on every platform, and so the same posterior to the last digits, which the
+	platform's own logarithm and exponential decide.
 
 The syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives
 a nearby number):
@@ -1978,14 +2156,10 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 				log_weights[i] := trace->GetLogWeight();
 			};
 
-			total := ProbMath->LogSumExp(log_weights, samples);
+			weights := Float->New[samples];
+			total := ProbMath->Normalize(log_weights, samples, weights);
 			if(total = Float->NegInf()) {
 				Runtime->Raise(ProbError->New("Infer->Importance: every one of {$samples} runs of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize; check that the observations can happen under the model"));
-			};
-
-			weights := Float->New[samples];
-			each(i : samples) {
-				weights[i] := Float->Exp(log_weights[i] - total);
 			};
 
 			return Posterior->New("importance", values, weights, samples, samples, total - samples->As(Float)->Log());
@@ -2096,14 +2270,10 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 				};
 			};
 
-			total := ProbMath->LogSumExp(log_weights, count);
+			weights := Float->New[count];
+			total := ProbMath->Normalize(log_weights, count, weights);
 			if(total = Float->NegInf()) {
 				Runtime->Raise(ProbError->New("Infer->Enumerate: every path of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize"));
-			};
-
-			weights := Float->New[count];
-			each(i : count) {
-				weights[i] := Float->Exp(log_weights[i] - total);
 			};
 
 			return Posterior->New("enumerate", values, weights, count, count, total);
