@@ -652,7 +652,39 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return ReadReply(response, false, key, upload_url);
+			reply := ReadReply(response, false, key, upload_url);
+			if(reply <> Nil) {
+				reply := Unaddressed(reply, upload_url);
+			};
+			return reply;
+		}
+
+		# a copy of a reply with the upload address, a grant in itself, struck from its strings
+		function : private : Unaddressed(elem : JsonElement, upload_url : Url) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				text := StrikeGrant(elem->GetString(), upload_url->GetUrl(), false);
+				text := StrikeGrant(text, upload_url->GetQuery(), false);
+				return JsonElement->New(text);
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(name in names) {
+					copy->Insert(name, Unaddressed(elem->Get(name), upload_url));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Unaddressed(elem->Get(i), upload_url));
+				};
+				return copy;
+			};
+
+			return elem;
 		}
 
 		# the start request: the URL the file's bytes are to be sent to, or Nil
@@ -5604,6 +5636,10 @@ stream->Close();
 				@model_version := model_version;
 			};
 
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			if(<>Fits(chunk_json, "candidates", JsonElement->JsonType->ARRAY)) {
+				return Nil;
+			};
 			candidates_json := EndPoint->JsonArray(chunk_json, "candidates");
 			if(candidates_json = Nil) {
 				block_reason_json := chunk_json->FindElements("promptFeedback/blockReason");
@@ -5619,6 +5655,10 @@ stream->Close();
 			# put together
 			candidate_json : JsonElement := Nil;
 			each(i : candidates_json->Size()) {
+				if(candidates_json->Get(i)->GetType() <> JsonElement->JsonType->OBJECT) {
+					Unread();
+					return Nil;
+				};
 				# JsonInt answers 0 for a candidate with no index
 				if(candidate_json = Nil & EndPoint->JsonInt(candidates_json->Get(i), "index") = 0) {
 					candidate_json := candidates_json->Get(i);
@@ -5632,6 +5672,15 @@ stream->Close();
 
 			text := "";
 			content_json := candidate_json->Get("content");
+			if(<>Fits(candidate_json, "content", JsonElement->JsonType->OBJECT)) {
+				return Nil;
+			};
+			if(content_json <> Nil) {
+				if(content_json->GetType() = JsonElement->JsonType->OBJECT &
+						<>Fits(content_json, "parts", JsonElement->JsonType->ARRAY)) {
+					return Nil;
+				};
+			};
 			role := EndPoint->JsonString(content_json, "role");
 			if(role <> Nil) {
 				@role := role;
@@ -5641,6 +5690,13 @@ stream->Close();
 			if(parts_json <> Nil) {
 				part : Part := Nil;
 				each(part_json in parts_json) {
+					if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						Unread();
+						return Nil;
+					};
+					if(<>Fits(part_json, "text", JsonElement->JsonType->STRING)) {
+						return Nil;
+					};
 					words := EndPoint->JsonString(part_json, "text");
 					if(words <> Nil) {
 						is_thought := EndPoint->IsThought(part_json);
@@ -5667,6 +5723,12 @@ stream->Close();
 					};
 					@raw_parts->AddBack(part_json);
 					part := Part->FromJson(part_json);
+					# a tool call or a file's bytes that cannot be read must not just vanish
+					if(part = Nil & (Holds(part_json, "functionCall") | Holds(part_json, "inlineData") |
+							Holds(part_json, "inline_data"))) {
+						Unread();
+						return Nil;
+					};
 					if(part <> Nil) {
 						if(part->TypeOf(TextPart)) {
 							text_part := part->As(TextPart);
@@ -5677,6 +5739,36 @@ stream->Close();
 			};
 
 			return text;
+		}
+
+		method : private : Unread() ~ Nil {
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind; if not, the stream fails
+		method : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull() | member->GetType() = kind) {
+				return true;
+			};
+
+			Unread();
+			return false;
+		}
+
+		method : private : Holds(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			return <>member->IsNull();
 		}
 
 		# candidate fields arrive on whichever chunk has them; the latest one stands
@@ -8623,9 +8715,11 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 	class : private : InteractionStep {
 		@index : Int;
 		@start : JsonElement;
+		# the items of the output or the summary so far, and the run of text after them
+		@items : Vector<JsonElement>;
+		@annotations : Vector<JsonElement>;
 		@text : String;
 		@arguments : String;
-		@summary : String;
 		@signature : String;
 
 		New(index : Int, start : JsonElement) {
@@ -8633,7 +8727,69 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			@start := start;
 			@text := "";
 			@arguments := "";
-			@summary := "";
+			@items := Vector->New()<JsonElement>;
+			@annotations := Vector->New()<JsonElement>;
+
+			# what the start already carries is part of the reply
+			type := EndPoint->JsonString(start, "type");
+			if(type <> Nil) {
+				items_json : JsonElement := Nil;
+				if(type->Equals("model_output")) {
+					items_json := EndPoint->JsonArray(start, "content");
+				}
+				else if(type->Equals("thought")) {
+					items_json := EndPoint->JsonArray(start, "summary");
+					@signature := EndPoint->JsonString(start, "signature");
+				};
+				if(items_json <> Nil) {
+					for(i := 0; i < items_json->Size(); i += 1;) {
+						@items->AddBack(items_json->Get(i));
+					};
+				};
+			};
+		}
+
+		# whether a delta of this kind belongs to this step
+		method : public : Takes(delta_json : JsonElement) ~ Bool {
+			kind := EndPoint->JsonString(delta_json, "type");
+			type := EndPoint->JsonString(@start, "type");
+			if(kind = Nil | type = Nil) {
+				return false;
+			};
+			if(kind->Equals("text")) {
+				return type->Equals("model_output");
+			};
+			if(kind->Equals("thought_summary")) {
+				return type->Equals("thought");
+			};
+			if(kind->Equals("arguments_delta")) {
+				return <>type->Equals("model_output") & <>type->Equals("thought");
+			};
+			return true;
+		}
+
+		# puts the run of text with the items before it
+		method : private : FlushText() ~ Nil {
+			if(@text->IsEmpty()) {
+				return;
+			};
+
+			if(@items->Size() > 0) {
+				last_json : JsonElement := @items->Get(@items->Size() - 1);
+				held := EndPoint->JsonString(last_json, "text");
+				if(held <> Nil) {
+					joined := held + @text;
+					last_json->Insert("text", JsonElement->New(joined));
+					@text := "";
+					return;
+				};
+			};
+
+			item_json := EndPoint->NewObject();
+			item_json->Insert("type", "text");
+			item_json->Insert("text", @text);
+			@items->AddBack(item_json);
+			@text := "";
 		}
 
 		method : public : GetIndex() ~ Int {
@@ -8709,13 +8865,30 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				};
 			}
 			else if(type->Equals("thought_summary")) {
-				summary := EndPoint->JsonString(delta_json->Get("content"), "text");
+				content_json := delta_json->Get("content");
+				summary := EndPoint->JsonString(content_json, "text");
 				if(summary <> Nil) {
-					@summary->Append(summary);
+					@text->Append(summary);
+				}
+				else {
+					FlushText();
+					@items->AddBack(content_json);
 				};
 			}
 			else if(type->Equals("thought_signature")) {
 				@signature := EndPoint->JsonString(delta_json, "signature");
+			}
+			else if(type->Equals("image") | type->Equals("audio") | type->Equals("video") | type->Equals("document")) {
+				FlushText();
+				@items->AddBack(delta_json);
+			}
+			else {
+				annotations_json := EndPoint->JsonArray(delta_json, "annotations");
+				if(annotations_json <> Nil) {
+					for(i := 0; i < annotations_json->Size(); i += 1;) {
+						@annotations->AddBack(annotations_json->Get(i));
+					};
+				};
 			};
 
 			return Nil;
@@ -8736,13 +8909,44 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			return arguments_json <> Nil & arguments_json->GetType() = JsonElement->JsonType->OBJECT;
 		}
 
-		method : TextItems(text : String) ~ JsonElement {
-			item_json := EndPoint->NewObject();
-			item_json->Insert("type", "text");
-			item_json->Insert("text", text);
+		# the items put together, at least one of text, with the annotations on the last of them
+		method : private : Items() ~ JsonElement {
+			FlushText();
+			if(@items->Size() = 0) {
+				item_json := EndPoint->NewObject();
+				item_json->Insert("type", "text");
+				item_json->Insert("text", "");
+				@items->AddBack(item_json);
+			};
+
+			if(@annotations->Size() > 0) {
+				at := -1;
+				for(i := 0; i < @items->Size(); i += 1;) {
+					if(EndPoint->JsonString(@items->Get(i), "text") <> Nil) {
+						at := i;
+					};
+				};
+				if(at > -1) {
+					item_json : JsonElement := @items->Get(at);
+					all_json := EndPoint->NewArray();
+					held_json := EndPoint->JsonArray(item_json, "annotations");
+					if(held_json <> Nil) {
+						for(i := 0; i < held_json->Size(); i += 1;) {
+							all_json->Add(held_json->Get(i));
+						};
+					};
+					each(annotation_json in @annotations) {
+						all_json->Add(annotation_json);
+					};
+					item_json->Insert("annotations", all_json);
+					@annotations->Empty();
+				};
+			};
 
 			items_json := EndPoint->NewArray();
-			items_json->Add(item_json);
+			each(item_json in @items) {
+				items_json->Add(item_json);
+			};
 			return items_json;
 		}
 
@@ -8755,7 +8959,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			step_json := EndPoint->NewObject();
 			step_json->Insert("type", type);
 			if(type->Equals("model_output")) {
-				step_json->Insert("content", TextItems(@text));
+				step_json->Insert("content", Items());
 			}
 			else if(type->Equals("function_call")) {
 				name := EndPoint->JsonString(@start, "name");
@@ -8782,7 +8986,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				if(@signature <> Nil) {
 					step_json->Insert("signature", @signature);
 				};
-				step_json->Insert("summary", TextItems(@summary));
+				step_json->Insert("summary", Items());
 			}
 			else {
 				return @start;
@@ -8944,9 +9148,16 @@ stream->Close();
 				if(<>IsObjectMember(start_json)) {
 					return Nil;
 				};
+				# a step with no kind, place or name would lose what is added to it
+				if(<>IsStart(event_json, start_json)) {
+					return Nil;
+				};
 				@steps->AddBack(InteractionStep->New(EndPoint->JsonInt(event_json, "index"), start_json));
 			}
 			else if(type->Equals("step.delta")) {
+				if(<>HasIndex(event_json)) {
+					return Nil;
+				};
 				step := Step(EndPoint->JsonInt(event_json, "index"));
 				delta_json := event_json->Get("delta");
 				if(<>IsObjectMember(delta_json)) {
@@ -8957,7 +9168,7 @@ stream->Close();
 					@failed := true;
 					EndPoint->SetLastError("Unable to parse a stream event");
 				}
-				else if(<>step->HasPiece(delta_json)) {
+				else if(<>step->HasPiece(delta_json) | <>step->Takes(delta_json)) {
 					@failed := true;
 					EndPoint->SetLastError("Unable to parse a stream event");
 				}
@@ -9010,6 +9221,39 @@ stream->Close();
 			@failed := true;
 			EndPoint->SetLastError("Unable to parse a stream event");
 			return false;
+		}
+
+		method : private : HasIndex(event_json : JsonElement) ~ Bool {
+			index_json := event_json->Get("index");
+			if(index_json <> Nil) {
+				if(index_json->GetType() = JsonElement->JsonType->NUMBER) {
+					return true;
+				};
+			};
+
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+			return false;
+		}
+
+		method : private : IsStart(event_json : JsonElement, start_json : JsonElement) ~ Bool {
+			if(<>HasIndex(event_json)) {
+				return false;
+			};
+
+			type := EndPoint->JsonString(start_json, "type");
+			whole := type <> Nil;
+			if(whole) {
+				if(type->Equals("function_call")) {
+					whole := EndPoint->JsonString(start_json, "name") <> Nil;
+				};
+			};
+
+			if(<>whole) {
+				@failed := true;
+				EndPoint->SetLastError("Unable to parse a stream event");
+			};
+			return whole;
 		}
 
 		method : Finish(read_rest : Bool) ~ Nil {

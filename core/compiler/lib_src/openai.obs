@@ -3006,6 +3006,7 @@ if(stream <> Nil) {
 
 			while(delay >= 0) {
 				client := HttpsClient->New();
+				API.OpenAI.EndPoint->SentToken(token);
 				client->AddHeader("Authorization", "Bearer {$token}");
 				events := client->StreamPost(url, data, "application/json");
 				status := 0;
@@ -3122,6 +3123,10 @@ if(stream <> Nil) {
 				whole := IsMember(event_json, "response", JsonElement->JsonType->OBJECT);
 				if(whole) {
 					@response := Response->New(response_json);
+					# one with no output would read as an empty reply that succeeded
+					if(<>type->Equals("response.failed")) {
+						whole := IsMember(response_json, "output", JsonElement->JsonType->ARRAY);
+					};
 				};
 
 				if(type->Equals("response.failed")) {
@@ -3273,6 +3278,7 @@ if(socket <> Nil) {
 			};
 
 			socket := SecureWebSocket->New(Url->New(GetWebSocketUrl() + "/responses"));
+			API.OpenAI.EndPoint->SentToken(token);
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
 				reason := socket->GetStatusMessage();
@@ -4746,6 +4752,9 @@ if(completion <> Nil) {
 			if(<>@done & @finish_reason = Nil) {
 				Fail("The stream was closed before the response was complete");
 			}
+			else if(<>@done & HasUnnamedCall()) {
+				Fail("The stream held a tool call with no name");
+			}
 			else {
 				Finish();
 			};
@@ -4766,6 +4775,9 @@ if(completion <> Nil) {
 						message += ": " + reason;
 					};
 					Fail(message);
+				}
+				else if(HasUnnamedCall()) {
+					Fail("The stream held a tool call with no name");
 				}
 				else {
 					Finish();
@@ -4900,8 +4912,22 @@ if(completion <> Nil) {
 			return false;
 		}
 
+		# a call whose first piece was lost, or a gap in the indexes
+		method : private : HasUnnamedCall() ~ Bool {
+			each(i : @call_names) {
+				name : String := @call_names->Get(i);
+				if(name->Size() = 0) {
+					return true;
+				};
+			};
+			return false;
+		}
+
 		# a tool call arrives in pieces: the first names it, the rest add to its arguments
 		method : ReadCall(call_json : JsonElement) ~ Nil {
+			if(<>Fits(call_json, "index", JsonElement->JsonType->NUMBER)) {
+				return;
+			};
 			index := API.OpenAI.EndPoint->IntMember(call_json, "index");
 			if(index < 0 | index > 127) {
 				Fail("The stream held a tool call with no usable index");
@@ -4918,9 +4944,20 @@ if(completion <> Nil) {
 				@call_arguments->AddBack("");
 			};
 
+			# some servers repeat an empty id or name in later pieces
 			id := API.OpenAI.EndPoint->TextMember(call_json, "id");
 			if(id <> Nil) {
-				@call_ids->Set(id, index);
+				if(id->Size() > 0) {
+					held : String := @call_ids->Get(index);
+					# two calls that were sent with no index would be merged into one
+					if(held->Size() > 0) {
+						if(<>held->Equals(id)) {
+							Fail("The stream held two tool calls at one index");
+							return;
+						};
+					};
+					@call_ids->Set(id, index);
+				};
 			};
 
 			function_json := call_json->Get("function");
@@ -4934,7 +4971,9 @@ if(completion <> Nil) {
 				};
 				name := API.OpenAI.EndPoint->TextMember(function_json, "name");
 				if(name <> Nil) {
-					@call_names->Set(name, index);
+					if(name->Size() > 0) {
+						@call_names->Set(name, index);
+					};
 				};
 
 				arguments := API.OpenAI.EndPoint->TextMember(function_json, "arguments");
@@ -5532,6 +5571,7 @@ if(reply <> Nil) {
 
 			url := Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/realtime?model={$model}");
 			client := SecureWebSocket->New(url);
+			API.OpenAI.EndPoint->SentToken(token);
 			client->AddHeader("Authorization", "Bearer {$token}");
 			if(<>client->Connect()) {
 				reason := client->GetStatusMessage();
@@ -5603,7 +5643,13 @@ if(reply <> Nil) {
 					};
 					# each delta is its own base64 text
 					bytes := Cipher.Decrypt->Base64(delta);
-					if(bytes <> Nil) {
+					if(bytes = Nil) {
+						if(delta->Size() > 0) {
+							API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+							return Nil;
+						};
+					}
+					else {
 						chunks->AddBack(ByteArrayRef->New(bytes));
 						size += bytes->Size();
 					};
@@ -5619,7 +5665,11 @@ if(reply <> Nil) {
 						return Nil;
 					};
 					status := API.OpenAI.EndPoint->TextMember(done_json, "status");
-					if(status <> Nil & (status->Equals("failed") | status->Equals("cancelled"))) {
+					if(status = Nil) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
+					};
+					if(status->Equals("failed") | status->Equals("cancelled")) {
 						details_json := done_json->Get("status_details");
 						message : String;
 						if(details_json <> Nil) {
@@ -5776,6 +5826,7 @@ if(session <> Nil) {
 			};
 
 			socket := SecureWebSocket->New(Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/live/sessions"));
+			API.OpenAI.EndPoint->SentToken(token);
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
 				reason := socket->GetStatusMessage();
@@ -5886,6 +5937,11 @@ session->Send(event);
 				event_json := JsonParser->TextToElement(message);
 				if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
 					return event_json;
+				};
+				# skipping it would lose a piece of a reply that then reads as whole
+				if(message->Trim()->Size() > 0) {
+					API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+					return Nil;
 				};
 			};
 
@@ -8713,7 +8769,56 @@ seconds := EndPoint->GetRetryAfter();
 		@param last_message error message
 		~#
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := last_message;
+			@last_message := Redacted(last_message);
+		}
+
+		# the keys requests went out with, the latest few: a server may quote any of them back
+		@sent : static : String[];
+		@sent_count : static : Int;
+
+		#~
+		@hidden
+		~#
+		function : SentToken(token : String) ~ Nil {
+			if(token = Nil) {
+				return;
+			};
+			if(@sent = Nil) {
+				@sent := String->New[8];
+			};
+			each(i : @sent) {
+				held : String := @sent[i];
+				if(held <> Nil) {
+					if(held->Equals(token)) {
+						return;
+					};
+				};
+			};
+			slot := @sent_count % 8;
+			@sent[slot] := token;
+			@sent_count += 1;
+		}
+
+		# text with the keys in use replaced by a marker
+		function : private : Redacted(text : String) ~ String {
+			text := Without(text, @api_key);
+			if(@sent <> Nil) {
+				each(i : @sent) {
+					text := Without(text, @sent[i]);
+				};
+			};
+			return text;
+		}
+
+		function : private : Without(text : String, key : String) ~ String {
+			if(key = Nil) {
+				return text;
+			};
+			# a shorter one is not treated as a key: it would strike ordinary words
+			if(key->Size() < 4) {
+				return text;
+			};
+			return Web.HTTP.WebCommon->StrikeSpelled(text, key);
 		}
 
 		#~
@@ -8797,6 +8902,7 @@ seconds := EndPoint->GetRetryAfter();
 			while(delay >= 0) {
 				client := HttpsClient->New();
 				client->SetRetry(0, 0);
+				API.OpenAI.EndPoint->SentToken(token);
 				client->AddHeader("Authorization", "Bearer {$token}");
 				if(beta <> Nil) {
 					client->AddHeader("OpenAI-Beta", beta);
@@ -8983,7 +9089,9 @@ seconds := EndPoint->GetRetryAfter();
 			# every one of these endpoints answers with an object; the JSON reader
 			# accepts some bare words (a proxy's plain-text error page) as a value
 			if(body_json->GetType() <> JsonElement->JsonType->OBJECT) {
-				SetLastError("Unexpected response: " + body->SubString(body->Size() < 64 ? body->Size() : 64));
+				# struck before it is cut, or half of a key would be left
+				shown := Redacted(body);
+				SetLastError("Unexpected response: " + shown->SubString(shown->Size() < 64 ? shown->Size() : 64));
 				return Nil;
 			};
 
