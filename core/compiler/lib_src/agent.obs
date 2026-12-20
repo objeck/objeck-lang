@@ -7164,8 +7164,9 @@ if(tape->GetMismatch() <> Nil) {
 		# that name masked where they are written, however its brackets and spaces are laid out.
 		# Nothing else of it changes: writing it again from what it parses to would drop a name given
 		# twice, and two texts that differ there would then read as one
-		function : private : Embedded(text : String) ~ String {
-			if(<>(text->ToLower()->Has("authorization") | text->Has("\\u"))) {
+		function : private : Embedded(text : String, under : Bool) ~ String {
+			# under the header's name already, JSON a string carries is under it too
+			if(<>(under | text->ToLower()->Has("authorization") | text->Has("\\u"))) {
 				return text;
 			};
 
@@ -7179,7 +7180,7 @@ if(tape->GetMismatch() <> Nil) {
 			while(i < size) {
 				c := text->Get(i);
 				# outside every bracket a quote is one of prose's, and starts no string
-				if(c = '"' & open->Size() > 0) {
+				if(c = '"' & (under | open->Size() > 0)) {
 					end := i + 1;
 					while(end < size & text->Get(end) <> '"') {
 						end += text->Get(end) = '\\' ? 2 : 1;
@@ -7206,10 +7207,11 @@ if(tape->GetMismatch() <> Nil) {
 						else {
 							header := open->Size() > 0 & open->Get(open->Size() - 1)->Get();
 						};
+						header := header | under;
 						pending := false;
 						if(value <> Nil) {
 							# the string may carry JSON of its own
-							inner := Embedded(value);
+							inner := Embedded(value, header);
 							masked := header ? Authorized(inner) : inner;
 							if(<>masked->Equals(value)) {
 								token := Respelled(token, value, masked);
@@ -7221,8 +7223,8 @@ if(tape->GetMismatch() <> Nil) {
 				}
 				else {
 					if(c = '{' | c = '[') {
-						under := pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
-						open->AddBack(BoolRef->New(under));
+						below := under | pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
+						open->AddBack(BoolRef->New(below));
 						pending := false;
 					}
 					else if(c = '}' | c = ']') {
@@ -7406,9 +7408,9 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				if(header) {
-					return JsonElement->New(Authorized(Embedded(elem->GetString())));
+					return JsonElement->New(Authorized(Embedded(elem->GetString(), true)));
 				};
-				said := MaskedString(Embedded(elem->GetString()));
+				said := MaskedString(Embedded(elem->GetString(), false));
 				# a string that held a key and reads as the mark of a number, below, is marked as a
 				# string. The mark itself holds no key, so masking it again leaves it alone
 				if(elem->GetString()->StartsWith("#number ") & <>said->Equals(elem->GetString())) {

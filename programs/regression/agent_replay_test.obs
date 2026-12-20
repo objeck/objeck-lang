@@ -2209,6 +2209,10 @@ class AgentReplayTest {
     spaced->Keep("header", "Response: {\"Authorization\":                              [\"bearer qrstuvwxyz\"]}");
     Check("a header's value far after its name, in prose, is struck", spaced->ToString()->Find("qrstuvwxyz") < 0);
 
+    stored := AgentTape->New();
+    stored->Keep("header", "{\"Authorization\":\"{\\\"very_long_token_description_field\\\":\\\"bearer qwertyuiopas\\\"}\"}");
+    Check("a token in JSON stored as text under the header's name is struck", stored->ToString()->Find("qwertyuiopas") < 0);
+
     Redactor->Add("123456789012");
     Check("a number that is a key is not the string that marks one",
       Schemed("{\"const\":123456789012}", "{\"const\":\"#number 123456789012\"}")->Equals("replay_mismatch"));
