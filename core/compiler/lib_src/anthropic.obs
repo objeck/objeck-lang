@@ -609,6 +609,7 @@ bundle API.Anthropic {
 		@start : JsonElement;
 		@done : Bool;
 		@failed : Bool;
+		@started : Bool;
 
 		New() {
 			@blocks := Vector->New()<JsonElement>;
@@ -678,6 +679,7 @@ bundle API.Anthropic {
 			};
 
 			if(event->Equals("message_start")) {
+				@started := true;
 				message := json->Get("message");
 				@id := Field->Text(message, "id");
 				@model := Field->Text(message, "model");
@@ -773,6 +775,12 @@ bundle API.Anthropic {
 				@output_tokens := Field->IntOf(Field->Child(json, "usage"), "output_tokens");
 			}
 			else if(event->Equals("message_stop")) {
+				# the end of a message that never began would read as an empty reply
+				if(<>@started) {
+					EndPoint->SetLastError("a stream ended a message it never began");
+					@failed := true;
+					return Nil;
+				};
 				if(@kind <> Nil) {
 					EndPoint->SetLastError("a stream block was not closed");
 					@failed := true;

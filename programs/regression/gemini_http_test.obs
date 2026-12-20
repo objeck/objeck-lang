@@ -1537,6 +1537,13 @@ class GeminiHttpTest {
 		echoed := file = Nil ? "q8Z7a2B" : file->GetDisplayName();
 		Check("a short grant in the path is struck from an accepted reply", echoed->Find("q8Z7a2B") < 0);
 
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc%2Bdef123456&upload_protocol=resumable";
+		@say := "abc%2bdef123456";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "abc%2bdef123456" : file->GetDisplayName();
+		Check("a grant spelled another way is struck from an accepted reply", echoed->Find("def123456") < 0);
+
 		# an error may quote a grant decoded, or with its percent escapes written another way
 		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
 		each(i : grants) {

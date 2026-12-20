@@ -664,7 +664,7 @@ EndPoint->SetCertificate("gateway.pem");
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				# a piece of the address alone is a grant too; a very short one would take the
 				# reply's own text with it
-				return JsonElement->New(StrikePieces(elem->GetString(), upload_url, true));
+				return JsonElement->New(Redact(elem->GetString(), Nil, upload_url, true));
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -765,6 +765,11 @@ EndPoint->SetCertificate("gateway.pem");
 		# text with the key and the upload URL, which is itself a grant, replaced wherever they
 		# appear: whole, or the URL's query on its own
 		function : private : Redact(text : String, key : String, upload_url : Url) ~ String {
+			return Redact(text, key, upload_url, false);
+		}
+
+		# 'accepted' keeps the addresses a reply is made of, and strikes the upload's own
+		function : private : Redact(text : String, key : String, upload_url : Url, accepted : Bool) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
@@ -774,7 +779,7 @@ EndPoint->SetCertificate("gateway.pem");
 			shown := text;
 			level := text;
 			for(depth := 0; depth <= 8; depth += 1;) {
-				clean := RedactPlain(level, key, upload_url);
+				clean := accepted ? StrikeCredential(StrikePieces(level, upload_url, true), key) : RedactPlain(level, key, upload_url);
 				if(<>clean->Equals(level)) {
 					shown := clean;
 					level := clean;
@@ -783,7 +788,7 @@ EndPoint->SetCertificate("gateway.pem");
 				if(level->Find('%') > -1) {
 					plain := Web.HTTP.Url->DecodePath(level);
 					if(plain <> Nil) {
-						clean := RedactPlain(plain, key, upload_url);
+						clean := accepted ? StrikeCredential(StrikePieces(plain, upload_url, true), key) : RedactPlain(plain, key, upload_url);
 						if(<>clean->Equals(plain)) {
 							shown := clean;
 							level := clean;
