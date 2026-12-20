@@ -88,6 +88,8 @@ class GeminiHttpTest {
 	@finalize_redirect : static : String;
 	# a refusal's message repeats the key and the upload URL, as a careless server might
 	@echo : static : Bool;
+	# true to end the reply to a start request before the blank line of its head
+	@cut_head : static : Bool;
 	# header lines put ahead of the others in every reply
 	@head : static : String;
 	@say : static : String;
@@ -275,6 +277,11 @@ class GeminiHttpTest {
 		@session_name := name;
 
 		location := @upload_url ?? "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		if(@cut_head) {
+			client->WriteString("HTTP/1.1 200 Reply\r\nContent-Length: 0\r\nX-Goog-Upload-URL: {$location}\r\n");
+			client->Flush();
+			return;
+		};
 		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
 		Answer(client, 200, extra, "");
 	}
@@ -1324,6 +1331,12 @@ class GeminiHttpTest {
 	function : TestUploadRefusals() ~ Nil {
 		"-- uploads that fail"->PrintLine();
 
+		# a head that stops before its blank line may hold half an address: nothing is sent to it
+		ResetUpload();
+		@cut_head := true;
+		Fails("a head cut off", "Upload start failed", 1);
+		@cut_head := false;
+
 		# a header longer than a socket's line buffer, and a line that is no field: each was read
 		# as headers, and the one without a colon ended the program
 		ResetUpload();
@@ -1808,6 +1821,17 @@ class GeminiHttpTest {
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
 		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
 		Check("thoughts that add up to the key give no reply", content <> Nil & content->GetCandidate() = Nil);
+
+		# an interaction's thoughts are read joined across its steps
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream <> Nil ? stream->GetInteraction() : Nil;
+		joined := reply <> Nil ? reply->GetThoughts() : "";
+		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & stream <> Nil & reply = Nil);
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
 		Reset();

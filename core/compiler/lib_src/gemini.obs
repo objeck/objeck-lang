@@ -8785,7 +8785,14 @@ stream->Close();
 			};
 			interaction_json->Insert("steps", steps_json);
 			# again, over the whole: a function call's arguments and a thought come in pieces
-			@interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
+			interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
+			# the text and the thoughts are read joined across the steps, where halves of the key meet
+			if(EndPoint->Spells(interaction->GetText(), @key) | EndPoint->Spells(interaction->GetThoughts(), @key)) {
+				@failed := true;
+				EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+				return;
+			};
+			@interaction := interaction;
 		}
 	}
 }

@@ -1024,8 +1024,9 @@ if(html <> Nil) {
 					# is not HTTP. A genuine 500 must fall through here so its headers
 					# and body are read like any other response.
 					if(status_code <> 0) {
+						line : String := Nil;
 						do {
-							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
 								socket->Close();
 								return Nil;
@@ -1051,6 +1052,11 @@ if(html <> Nil) {
 						if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
 							socket->Close();
 							return @limits->Failed();
+						};
+						# a head that stopped before its blank line is no reply: what it holds may be cut short
+						if(line = Nil) {
+							socket->Close();
+							return Nil;
 						};
 
 						if(status_code = 301 | status_code = 302 | status_code = 303 |
@@ -1554,8 +1560,9 @@ if(response <> Nil & response->GetCode() = 200) {
 					# is not HTTP. A genuine 500 must fall through here so its headers
 					# and body are read like any other response.
 					if(status_code <> 0) {
+						line : String := Nil;
 						do {
-							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
 								socket->Close();
 								return Nil;
@@ -1581,6 +1588,11 @@ if(response <> Nil & response->GetCode() = 200) {
 						if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
 							socket->Close();
 							return @limits->Failed();
+						};
+						# a head that stopped before its blank line is no reply: what it holds may be cut short
+						if(line = Nil) {
+							socket->Close();
+							return Nil;
 						};
 
 						if(status_code = 301 | status_code = 302 | status_code = 303 |

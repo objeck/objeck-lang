@@ -34,37 +34,72 @@ if(reply = Nil) {
 		@retry_delay_ms : static : Int;
 		@last_status : static : Int;
 		@retry_after : static : Int;
-		# every API key the program has set, so no error text keeps one (see Redacted)
-		@sent_keys : static : Vector<String>;
-		@sent_lock : static : System.Concurrency.ThreadMutex;
 
 		#~
 		Records the message of the last failed request. The text of an error is often the
-		server's own, and a gateway may echo the credential it rejected: any API key that
-		SetApiKey was given, and OLLAMA_API_KEY, is replaced by [redacted] before the
-		message is kept.
+		server's own, and a gateway may echo the credential it rejected: the key in use,
+		from SetApiKey or OLLAMA_API_KEY, is replaced by [redacted] before the message is
+		kept. What comes back from a request has that request's own key struck as it arrives.
 		@param last_error error message
 		~#
 		function : SetLastError(last_error : String) ~ Nil {
 			@last_error := Redacted(last_error);
 		}
 
-		# text with every API key this library may have sent replaced by a marker
+		# text with the keys in use replaced by a marker
 		function : private : Redacted(text : String) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
 
-			# the keys in use are struck along with the ones set earlier, which a reply to a
-			# request already under way may still hold
-			text := Without(Without(text, @api_key), GetApiKey());
-			keys := @sent_keys;
-			if(keys <> Nil) {
-				each(i : keys) {
-					text := Without(text, keys->Get(i));
-				};
+			return Without(Without(text, @api_key), GetApiKey());
+		}
+
+		# text a server sent back, without the key its request carried. Each request strikes its
+		# own, so a key changed since is struck too, and threads share nothing
+		#~
+		@hidden
+		~#
+		function : Struck(text : String, authorization : String) ~ String {
+			if(text = Nil | authorization = Nil) {
+				return text;
 			};
-			return text;
+
+			start := "Bearer "->Size();
+			return Without(text, authorization->SubString(start, authorization->Size() - start));
+		}
+
+		function : private : StruckBytes(content : Byte[], authorization : String) ~ Byte[] {
+			if(content = Nil | authorization = Nil) {
+				return content;
+			};
+
+			text := content->ToString();
+			clean := Struck(text, authorization);
+			if(clean = Nil | clean->Equals(text)) {
+				return content;
+			};
+
+			return clean->ToByteArray();
+		}
+
+		function : private : StruckResponse(response : Web.HTTP.Response, authorization : String) ~ Web.HTTP.Response {
+			if(response = Nil | authorization = Nil) {
+				return response;
+			};
+
+			content := response->GetContent();
+			if(content = Nil) {
+				return response;
+			};
+
+			text := content->ToString();
+			clean := Struck(text, authorization);
+			if(clean = Nil | clean->Equals(text)) {
+				return response;
+			};
+
+			return Web.HTTP.Response->New(clean->ToByteArray(), response->GetCode(), response->GetType());
 		}
 
 		function : private : Without(text : String, key : String) ~ String {
@@ -83,35 +118,6 @@ if(reply = Nil) {
 				text := text->ReplaceAll(key, "[redacted]");
 			};
 			return text;
-		}
-
-		# remembers a key that requests carry, for SetApiKey and for the environment's key
-		function : private : Remember(key : String) ~ Nil {
-			if(key = Nil | key->Size() = 0) {
-				return;
-			};
-
-			if(@sent_lock = Nil) {
-				@sent_lock := System.Concurrency.ThreadMutex->New("ollama_keys");
-			};
-
-			critical(@sent_lock) {
-				# a new list replaces the old one, which another thread may be reading
-				old := @sent_keys;
-				known := false;
-				next := Vector->New()<String>;
-				if(old <> Nil) {
-					each(i : old) {
-						known := known | old->Get(i)->Equals(key);
-						next->AddBack(old->Get(i));
-					};
-				};
-
-				if(<>known) {
-					next->AddBack(key);
-					@sent_keys := next;
-				};
-			};
 		}
 
 		#~
@@ -240,8 +246,6 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		function : SetApiKey(api_key : String) ~ Nil {
 			# both before the change, so a key is never in use and unknown: the one being
 			# replaced may be the environment's, and be on its way in a request
-			Remember(GetApiKey());
-			Remember(api_key);
 			@api_key := api_key;
 		}
 
@@ -452,8 +456,6 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				# the environment's key belongs to the ollama.com origin and goes nowhere else
 				if(IsSecure(url) & IsCloudOrigin(url->GetUrl())) {
 					key := GetApiKey();
-					# the variable may change before the reply comes, which may still hold this key
-					Remember(key);
 				};
 			};
 
@@ -564,7 +566,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				@retry_after := wait->Trim()->ToInt();
 			};
 
-			return response;
+			return StruckResponse(response, authorization);
 		}
 
 		# POST a JSON body to an /api path; the response text, or Nil with the last error set
@@ -662,7 +664,8 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 		# Sends a request whose reply is read as it arrives; Nil, with the last error set,
 		# unless the server answered with a success status
-		function : private : OpenStream(path : String, request : JsonElement) ~ Web.HTTP.HttpStream {
+		# sent[0] gets what the request carried, for the stream's reader to strike
+		function : private : OpenStream(path : String, request : JsonElement, sent : String[]) ~ Web.HTTP.HttpStream {
 			SetLastError(Nil);
 			@last_status := 0;
 			@retry_after := 0;
@@ -675,6 +678,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(refused[0]) {
 				return Nil;
 			};
+			sent[0] := authorization;
 
 			stream := HttpStream->New("POST", url);
 			if(authorization <> Nil) {
@@ -699,7 +703,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			code := stream->GetStatusCode();
 			if(code < 200 | code >= 300) {
-				Failure(code, stream->ReadBody());
+				Failure(code, StruckBytes(stream->ReadBody(), authorization));
 				stream->Close();
 				return Nil;
 			};
@@ -1738,11 +1742,13 @@ if(stream <> Nil) {
 		@settled : Bool;
 		@failed : Bool;
 		@reply : Reply;
+		@sent : String;    # the Authorization value of the request, struck from what comes back
 
 		#~
 		@hidden
 		~#
-		New(stream : Web.HTTP.HttpStream, chat : Chat) {
+		New(stream : Web.HTTP.HttpStream, chat : Chat, sent : String) {
+			@sent := sent;
 			@stream := stream;
 			@chat := chat;
 			@content := "";
@@ -1766,9 +1772,9 @@ if(stream <> Nil) {
 			};
 
 			while(@finished = false) {
-				line := @stream->ReadLine();
+				line := EndPoint->Struck(@stream->ReadLine(), @sent);
 				if(line = Nil) {
-					reason := @stream->GetError();
+					reason := EndPoint->Struck(@stream->GetError(), @sent);
 					message := "the stream ended before the reply was done";
 					if(reason <> Nil) {
 						message += ": " + reason;
@@ -1829,7 +1835,7 @@ if(stream <> Nil) {
 		method : Apply(line : String) ~ Nil {
 			# a line that came with a failed connection is not trusted, though it may parse and
 			# say the reply is done
-			reason := @stream->GetError();
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(reason <> Nil) {
 				EndPoint->SetLastError("the stream ended before the reply was done: " + reason);
 				Fail();
@@ -1932,7 +1938,7 @@ if(stream <> Nil) {
 			# the object that says done is not the end of the body: one cut after it is not
 			# whole, and does not join a chat's history
 			if(<>@stream->FinishBody()) {
-				reason := @stream->GetError();
+				reason := EndPoint->Struck(@stream->GetError(), @sent);
 				EndPoint->SetLastError("the stream ended before the reply was done: {$reason}");
 				Fail();
 				return;
@@ -2054,13 +2060,14 @@ stream := Completion->GenerateStream("llava", "Describe this.", images, Nil);
 				return Nil;
 			};
 
-			stream := OpenStream("/api/generate", request);
+			sent := String->New[1];
+			stream := OpenStream("/api/generate", request, sent);
 			if(stream = Nil) {
 				return Nil;
 			};
 
 			chat : Chat;
-			return ReplyStream->New(stream, chat);
+			return ReplyStream->New(stream, chat, sent[0]);
 		}
 
 		#~
@@ -2603,7 +2610,8 @@ stream := chat->Stream("What does this show?", images, Nil, Nil);
 			};
 
 			format : String;
-			stream := OpenStream("/api/chat", ChatBody(format, options, tools, true));
+			sent := String->New[1];
+			stream := OpenStream("/api/chat", ChatBody(format, options, tools, true), sent);
 			if(stream = Nil) {
 				if(added) {
 					@messages->RemoveBack();
@@ -2612,7 +2620,7 @@ stream := chat->Stream("What does this show?", images, Nil, Nil);
 			};
 
 			@stream_added := added;
-			return ReplyStream->New(stream, @self);
+			return ReplyStream->New(stream, @self, sent[0]);
 		}
 
 		#~
@@ -3620,11 +3628,13 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		@next : Progress;
 		@finished : Bool;
 		@success : Bool;
+		@sent : String;    # the Authorization value of the request, struck from what comes back
 
 		#~
 		@hidden
 		~#
-		New(stream : Web.HTTP.HttpStream) {
+		New(stream : Web.HTTP.HttpStream, sent : String) {
+			@sent := sent;
 			@stream := stream;
 		}
 
@@ -3637,9 +3647,9 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 				return false;
 			};
 
-			line := @stream->ReadLine();
+			line := EndPoint->Struck(@stream->ReadLine(), @sent);
 			while(line <> Nil & line->Trim()->Size() = 0) {
-				line := @stream->ReadLine();
+				line := EndPoint->Struck(@stream->ReadLine(), @sent);
 			};
 
 			if(line = Nil) {
@@ -3648,7 +3658,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			# a line that came with a failed connection is not trusted, even one that reports success
-			reason := @stream->GetError();
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(reason <> Nil) {
 				EndPoint->SetLastError(reason);
 				Fail();
@@ -3715,7 +3725,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 
 		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
-			reason := @stream->GetError();
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(@success & reason <> Nil) {
 				@success := false;
 				EndPoint->SetLastError("the stream ended before it was complete: {$reason}");
@@ -4194,11 +4204,12 @@ progress := Model->PushStream("myuser/mymodel", false);
 			};
 			query_json->Insert("stream", true);
 
-			stream := OpenStream(path, query_json);
+			sent := String->New[1];
+			stream := OpenStream(path, query_json, sent);
 			if(stream = Nil) {
 				return Nil;
 			};
-			return ProgressStream->New(stream);
+			return ProgressStream->New(stream, sent[0]);
 		}
 
 		#~
@@ -4360,7 +4371,7 @@ digest := Model->PushBlob("model.gguf");
 
 			code := stream->GetStatusCode();
 			if(code <> 200 & code <> 201) {
-				Failure(code, stream->ReadBody());
+				Failure(code, StruckBytes(stream->ReadBody(), authorization));
 				stream->Close();
 				return Nil;
 			};
@@ -4693,11 +4704,12 @@ progress := Model->CreateStream("mario", ModelSpec->New()->SetFrom("llama3"));
 ```
 		~#
 		function : CreateStream(name : String, spec : ModelSpec) ~ ProgressStream {
-			stream := OpenStream("/api/create", spec->BuildRequest(name, true));
+			sent := String->New[1];
+			stream := OpenStream("/api/create", spec->BuildRequest(name, true), sent);
 			if(stream = Nil) {
 				return Nil;
 			};
-			return ProgressStream->New(stream);
+			return ProgressStream->New(stream, sent[0]);
 		}
 
 		#~
