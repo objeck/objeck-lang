@@ -6,7 +6,7 @@ Source files that become pages in docs/web:
   * docs/guides/*.md     ->  guides.html and guide_*.html (the getting-started guides)
   * the files in DOCS    ->  docs.html (an index) and doc_*.html (architecture, design notes,
                              the language reference, performance, editors and so on)
-  * the files in SITE    ->  start.html, agents.html, learn.html and community.html (docs/site/*.md)
+  * the files in SITE    ->  start.html, agents.html, probabilistic.html, learn.html and community.html (docs/site/*.md)
   * core/compiler/build_libs.sh + lib_src/*.obs + the LIBS table below  ->  libraries.html
 
 The head, the top navigation, the section list, the breadcrumbs and the footer are written by this script
@@ -474,6 +474,8 @@ SITE = {
                            "Install Objeck on Windows, macOS or Linux, write and run a first program, or skip the install and use the browser playground."),
     "docs/site/agents.md": ("agents.html", "Agents",
                             "Build agents in Objeck: declare tools with a doc comment, serve a program over MCP, call servers through typed clients, run agents with budgets and approval, scope limits, and use local models."),
+    "docs/site/probabilistic.md": ("probabilistic.html", "Probabilistic programs",
+                                   "Probabilistic programs in Objeck: model, sample, observe and infer, what a model is rewritten to, the three inference methods, and the distributions, each with a program that was compiled and run."),
     "docs/site/learn.md": ("learn.html", "Learn",
                            "Where to learn Objeck: the quick start, the task-oriented guides, the AI and ML guide, the language reference and worked examples."),
     "docs/site/community.md": ("community.html", "Community",
@@ -861,7 +863,7 @@ def sidebar(area, current):
                 gl.append(link(esc(guide_short(title)), page))
         parts.append("<p class=\"nav-title\">Guides</p><ul>%s</ul>" % "".join(gl))
         parts.append("<p class=\"nav-title\">AI and ML</p><ul>%s</ul>" % "".join(link(l, p) for l, p in [
-            ("Agents", "agents.html"), ("AI &amp; ML developer guide", "ai_guide.html"), ("Which models run", "doc_models.html"), ("AI examples", "doc_ai.html")]))
+            ("Agents", "agents.html"), ("Probabilistic programs", "probabilistic.html"), ("AI &amp; ML developer guide", "ai_guide.html"), ("Which models run", "doc_models.html"), ("AI examples", "doc_ai.html")]))
         label = "Learn"
     elif area == "docs":
         groups = []
@@ -897,7 +899,7 @@ def classify(name, group=None):
         return "learn", "learn", [("Learn", "learn.html")]
     if name.startswith("guide_"):
         return "learn", "learn", [("Learn", "learn.html"), ("Guides", "guides.html")]
-    if name == "ai_guide.html":
+    if name in ("ai_guide.html", "probabilistic.html"):
         return "ai", "learn", [("Learn", "learn.html")]
     if name == "libraries.html":
         return "libraries", None, []

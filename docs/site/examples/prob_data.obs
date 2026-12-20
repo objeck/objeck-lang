@@ -1,0 +1,25 @@
+use System.AI;
+
+# a thermostat reads 23.1 and then 22.3; each reading is off by about 2 degrees, and before
+# reading it the room could have been anywhere near 20 +/- 5. What is the real temperature?
+model Room(first : Float, second : Float) ~ Float {
+  truth := sample Normal(20.0, 5.0);
+  observe first ~ Normal(truth, 2.0);
+  observe second ~ Normal(truth, 2.0);
+  return truth;
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    posterior := infer Room(23.1, 22.3) using importance(50000, 3);
+    "mean {$Tenths(posterior->Mean())}, spread {$Tenths(posterior->StdDev())}"->PrintLine();
+    "90% between {$Tenths(posterior->Quantile(0.05))} and {$Tenths(posterior->Quantile(0.95))}"->PrintLine();
+    "the runs are worth {$posterior->GetEffectiveSampleSize()->As(Int) / 1000} thousand independent ones"->PrintLine();
+  }
+
+  # a number to one place, worked out in whole numbers so that it prints the same everywhere
+  function : Tenths(x : Float) ~ String {
+    t := (x * 10.0 + 0.5)->As(Int);
+    return "{$(t / 10)}.{$(t % 10)}";
+  }
+}

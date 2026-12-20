@@ -1,0 +1,5 @@
+$ obc -src prob_data.obs -lib ai,gen_collect
+$ obr prob_data.obe
+mean 22.5, spread 1.4
+90% between 20.3 and 24.7
+the runs are worth 16 thousand independent ones

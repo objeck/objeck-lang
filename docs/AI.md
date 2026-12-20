@@ -1980,7 +1980,7 @@ class Demo {
 }
 ```
 
-Compile with `obc -src rain.obs -lib ai,gen_collect`. `programs/deploy/probabilistic_53.obs` is a longer example with its output, and `docs/design/PROBABILISTIC_SYNTAX.md` is the design, with what each construct becomes.
+Compile with `obc -src rain.obs -lib ai,gen_collect`. `programs/deploy/probabilistic_53.obs` is a longer example with its output, and the [Probabilistic programs page](site/probabilistic.md) has the design, with what each construct becomes.
 
 ### Writing a model
 

@@ -1075,7 +1075,7 @@ $ obr rain.obe
 - `model`, `sample`, `observe` and `infer` are contextual: they remain ordinary names, and `sample` and `observe` are keywords only inside a model's body.
 - A model becomes a class, so an error in its text is reported at the line and column where it was written, and a program that uses none of this compiles to the same `.obe` as before.
 
-The distributions, the `Posterior` calls, the compile errors and the library underneath are in [Probabilistic programs](AI.md#probabilistic-programs-systemai); the design is [PROBABILISTIC_SYNTAX.md](design/PROBABILISTIC_SYNTAX.md); the runnable example is `programs/deploy/probabilistic_53.obs`. Tests: `prob_model_syntax_test`, `prob_model_bundle_test`, `prob_errors_test` and the `bad_model_*` tests.
+The distributions, the `Posterior` calls, the compile errors and the library underneath are in [Probabilistic programs](AI.md#probabilistic-programs-systemai); what a model is rewritten to, the contextual words and the inference methods are on the [Probabilistic programs page](site/probabilistic.md); the runnable example is `programs/deploy/probabilistic_53.obs`. Tests: `prob_model_syntax_test`, `prob_model_bundle_test`, `prob_errors_test` and the `bad_model_*` tests.
 
 ---
 

@@ -14,3 +14,5 @@ local = agent,json,net,cipher,misc
 client = gen_collect,json,net,net_server,cipher,misc,mcp
 replay = agent,json,net,cipher,misc
 model = ai,gen_collect
+prob_methods = ai,gen_collect
+prob_data = ai,gen_collect

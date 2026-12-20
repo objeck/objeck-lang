@@ -1577,7 +1577,7 @@ class Demo {
 		posterior-&gt;Probability(true)-&gt;PrintLine();       # 0.384615 = 0.2 / 0.52
 	}
 }</pre>
-    <p>Compile with <code>obc -src rain.obs -lib ai,gen_collect</code>. <code>programs/deploy/probabilistic_53.obs</code> is a longer example with its output, and <code>docs/design/PROBABILISTIC_SYNTAX.md</code> is the design, with what each construct becomes.</p>
+    <p>Compile with <code>obc -src rain.obs -lib ai,gen_collect</code>. <code>programs/deploy/probabilistic_53.obs</code> is a longer example with its output, and the <a href="probabilistic.html">Probabilistic programs page</a> has the design, with what each construct becomes.</p>
     <h3 id="writing-a-model">Writing a model</h3>
     <p><code>model Name(parameters) ~ Type { statements }</code> declares a class <code>Name</code>. Its result type is a <code>Bool</code>, <code>Int</code>, <code>Float</code> or <code>String</code>: the values <code>infer</code> can count. Inside the body, and only there:</p>
     <table class="ref-table">
