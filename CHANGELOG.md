@@ -91,6 +91,19 @@ Record and replay; each needs unusual input:
   reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.
 - A tape edited so that a model reply's tool call is `null` is not always reported as damaged.
 
+### Known limitations
+
+Probabilistic programs; each is at the edge of what a `Float` holds:
+
+- Two `Poisson` rates that differ only in their last digits, observed with a count near 9×10^18, are not told
+  apart, because their logarithms are the same `Float`.
+- `Normal->LogProb` returns negative infinity for a value and mean whose difference is past the largest
+  `Float` (about 1.8×10^308). `observe` inside a model is not affected.
+- `StdDev` returns 0 when the results differ only by the smallest `Float` values.
+- `Mean` of results near ±10^300 that cancel loses a result near 10^-310 beside them.
+- Outcomes whose paths are each less likely than the smallest `Float` count as 0, even where together they
+  would not.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added

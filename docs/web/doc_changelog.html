@@ -145,6 +145,15 @@
      <li>An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.</li>
      <li>A tape edited so that a model reply's tool call is <code>null</code> is not always reported as damaged.</li>
     </ul>
+    <h3 id="known-limitations">Known limitations</h3>
+    <p>Probabilistic programs; each is at the edge of what a <code>Float</code> holds:</p>
+    <ul>
+     <li>Two <code>Poisson</code> rates that differ only in their last digits, observed with a count near 9×10^18, are not told apart, because their logarithms are the same <code>Float</code>.</li>
+     <li><code>Normal-&gt;LogProb</code> returns negative infinity for a value and mean whose difference is past the largest <code>Float</code> (about 1.8×10^308). <code>observe</code> inside a model is not affected.</li>
+     <li><code>StdDev</code> returns 0 when the results differ only by the smallest <code>Float</code> values.</li>
+     <li><code>Mean</code> of results near ±10^300 that cancel loses a result near 10^-310 beside them.</li>
+     <li>Outcomes whose paths are each less likely than the smallest <code>Float</code> count as 0, even where together they would not.</li>
+    </ul>
     <h2 id="v2026120---2026-12-06">[v2026.12.0] - 2026-12-06</h2>
     <h3 id="added-1">Added</h3>
     <ul>
