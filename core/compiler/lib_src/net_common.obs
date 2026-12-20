@@ -773,7 +773,6 @@ bundle Web.HTTP {
 
 			size := 0;
 			digits := 0;
-			significant := 0;
 			scanning := true;
 			while(scanning & i < end) {
 				c := line->Get(i);
@@ -792,15 +791,13 @@ bundle Web.HTTP {
 					scanning := false;
 				}
 				else {
-					size := size * 16 + value;
-					digits += 1;
-					if(size > 0) {
-						significant += 1;
-					};
-					# 16 significant hex digits would wrap a 64-bit Int
-					if(significant > 15) {
+					# the largest Int is 9223372036854775807: one more digit on a size past
+					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
+					if(size > 576460752303423487) {
 						return -1;
 					};
+					size := size * 16 + value;
+					digits += 1;
 					i += 1;
 				};
 			};
@@ -869,6 +866,48 @@ bundle Web.HTTP {
 			};
 
 			return true;
+		}
+
+		# Why a response header line cannot be taken as it is, or Nil when it can. A line
+		# folded onto the one before (obs-fold) and blanks between the field name and its
+		# colon are refused, as RFC 9112 sec. 5.1 and 5.2 allow a client to: either could
+		# hide a framing field such as Content-Length or Transfer-Encoding from one reader
+		# and not from another.
+		function : HeaderLineError(line : String) ~ String {
+			if(line = Nil | line->IsEmpty()) {
+				return Nil;
+			};
+
+			first := line->Get(0);
+			if(first = ' ' | first = '\t') {
+				return "a folded header line";
+			};
+
+			colon := line->Find(':');
+			if(colon > 0) {
+				last := line->Get(colon - 1);
+				if(last = ' ' | last = '\t') {
+					return "blanks before a header's colon";
+				};
+			};
+
+			return Nil;
+		}
+
+		# The value a response field holds once it is seen again, `earlier` being what it
+		# held. The framing and coding fields are lists, so a repeat extends them; a repeated
+		# Content-Length is joined the same way, which BodyLength then refuses, so that two
+		# lengths can never be read as whichever came last. Any other field keeps the last.
+		function : MergeField(name : String, earlier : String, value : String) ~ String {
+			if(earlier = Nil) {
+				return value;
+			};
+
+			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length")) {
+				return "{$earlier}, {$value}";
+			};
+
+			return value;
 		}
 
 		# A Content-Length header as a byte count: -1 when there is none, -2 when it is
@@ -2816,7 +2855,6 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : ParseChunkSize(line : String) ~ Int {
 			size := 0;
 			digits := 0;
-			significant := 0;
 			i := 0;
 			scanning := true;
 			while(scanning & i < line->Size()) {
@@ -2836,15 +2874,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					scanning := false;
 				}
 				else {
-					size := size * 16 + digit;
-					digits += 1;
-					if(size > 0) {
-						significant += 1;
-					};
-					# 16 significant hex digits would wrap a 64-bit Int
-					if(significant > 15) {
+					# the largest Int is 9223372036854775807: one more digit on a size past
+					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
+					if(size > 576460752303423487) {
 						return -1;
 					};
+					size := size * 16 + digit;
+					digits += 1;
 					i += 1;
 				};
 			};
@@ -2941,7 +2977,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 			@tail_spent += @tail_clock->GetElapsedTime();
 			@tail_clock->Start();
-			return @tail_spent * 1000.0 < @tail_ms->As(Float);
+			left := @tail_ms - (@tail_spent * 1000.0)->As(Int);
+			if(left <= 0) {
+				return false;
+			};
+
+			# the next read waits no longer than the time that is left, so a server that
+			# sends a byte now and then cannot stretch one read past the limit
+			if(@socket->TypeOf(TCPSecureSocket)) {
+				@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
+			}
+			else if(@socket->TypeOf(TCPSocket)) {
+				@socket->As(TCPSocket)->SetRecvTimeout(left);
+			};
+			return true;
 		}
 
 		# a tail limit ends the body; what the cut leaves unfinished is not an error

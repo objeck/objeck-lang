@@ -4921,14 +4921,6 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 	#~
 	A streamed reply. Read it text first, then ask for the whole candidate:
 
-```
-stream := Model->StreamContent(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());
-while(stream <> Nil & stream->HasNext()) {
-  stream->Next()->Print();
-};
-candidate := stream->GetCandidate();
-```
-
 	Only the first candidate (no "index", or "index" 0) is put together; with
 	GenerationConfig->SetCandidateCount above 1 the others are skipped.
 
@@ -4939,6 +4931,14 @@ candidate := stream->GetCandidate();
 	checked, so one cut short fails the reply, and a trailing usageMetadata event is
 	kept; a server that keeps the body open longer (keep-alive comments, or silence)
 	ends the read there and the reply counts as complete.
+
+```
+stream := Model->StreamContent(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());
+while(stream <> Nil & stream->HasNext()) {
+  stream->Next()->Print();
+};
+candidate := stream->GetCandidate();
+```
 	~#
 	class ContentStream {
 		#~
@@ -8208,6 +8208,13 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 	#~
 	A streamed interaction
 
+	When the interaction is complete: after the interaction.completed event the rest
+	of a chunked body, or of one of a declared length, is read (and its events
+	skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS
+	milliseconds, so a body cut short within them fails the interaction. A server
+	that keeps the body open longer ends the read there, and a body that runs to
+	the close is not read on at all, as its end cannot show a cut.
+
 ```
 stream := Interaction->Stream(request, key);
 while(stream <> Nil & stream->HasNext()) {
@@ -8215,13 +8222,6 @@ while(stream <> Nil & stream->HasNext()) {
 };
 reply := stream->GetInteraction();
 ```
-
-	When the interaction is complete: after the interaction.completed event the rest
-	of a chunked body, or of one of a declared length, is read (and its events
-	skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS
-	milliseconds, so a body cut short within them fails the interaction. A server
-	that keeps the body open longer ends the read there, and a body that runs to
-	the close is not read on at all, as its end cannot show a cut.
 	~#
 	class InteractionStream {
 		@events : SSEStream;

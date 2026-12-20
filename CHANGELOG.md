@@ -54,6 +54,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`Game.OpenGL`:** a window that asks for no multisampling no longer inherits an earlier window's.
 - **OpenAI, Anthropic and Ollama streams** check the rest of a chunked or `Content-Length` body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.
 - **`Web.HTTP.HttpStream`** refuses a malformed chunk size or `Content-Length`; `ReadChunked` and `CopyChunked` are as strict about chunk sizes.
+- **Streaming HTTP clients** also refuse a repeated `Content-Length`, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
 - **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.

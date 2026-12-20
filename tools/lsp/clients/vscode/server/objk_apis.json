@@ -1654,7 +1654,7 @@
 			}
 		},
 		"API.Google.Gemini.ContentStream": {
-			"description": "A streamed reply. Read it text first, then ask for the whole candidate:",
+			"description": "A streamed reply. Read it text first, then ask for the whole candidate:\n\nOnly the first candidate (no \"index\", or \"index\" 0) is put together; with GenerationConfig->SetCandidateCount above 1 the others are skipped.\n\nWhen the reply is complete: once the model has given its finish reason, a body that runs to the close is not read any further, as its end cannot show a cut anyway. A chunked body, or one of a declared length, is read on for at most TAIL_BYTES more bytes and TAIL_MS milliseconds: a body that ends within them is checked, so one cut short fails the reply, and a trailing usageMetadata event is kept; a server that keeps the body open longer (keep-alive comments, or silence) ends the read there and the reply counts as complete.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the connection; nothing more is read. A reply whose finish reason has already arrived is complete: it is put together (see GetCandidate) and, in a chat, joins the history. Because the rest of the body is not read, a cut after the finish reason is not seen; read to the end with HasNext() or GetCandidate() to have it checked. Closed before the finish reason, the reply is dropped and the exchange leaves a chat's history, as a failed one does.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
@@ -2245,7 +2245,7 @@
 			}
 		},
 		"API.Google.Gemini.InteractionStream": {
-			"description": "A streamed interaction",
+			"description": "A streamed interaction\n\nWhen the interaction is complete: after the interaction.completed event the rest of a chunked body, or of one of a declared length, is read (and its events skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS milliseconds, so a body cut short within them fails the interaction. A server that keeps the body open longer ends the read there, and a body that runs to the close is not read on at all, as its end cannot show a cut.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the connection early**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]

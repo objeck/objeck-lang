@@ -34,16 +34,26 @@ class DelayedSend from System.Concurrency.Thread {
 	}
 }
 
-# sends keep-alive comments every 50 ms for 4 s
+# sends keep-alive comments every 50 ms for 4 s, or with `drip` one byte of a line every 100 ms
 class Pinger from System.Concurrency.Thread {
 	@peer : TCPSocket;
+	@drip : Bool;
 
-	New(peer : TCPSocket) {
+	New(peer : TCPSocket, drip : Bool) {
 		Parent("sse-pinger");
 		@peer := peer;
+		@drip := drip;
 	}
 
 	method : public : Run(param : System.Base) ~ Nil {
+		if(@drip) {
+			each(i : 40) {
+				System.Concurrency.Thread->Sleep(100);
+				@peer->WriteString("x");
+			};
+			return;
+		};
+
 		each(i : 80) {
 			System.Concurrency.Thread->Sleep(50);
 			@peer->WriteString(": ping\n\n");
@@ -215,6 +225,11 @@ class SseStreamTest {
 		Check("garbage after the size", FromOpen("b x\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
 		Check("a size that would wrap", FromOpen("ffffffffffffffffff\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
 		Check("a negative size", FromOpen("-1\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		# 2^67 wraps a 64-bit Int to 0, the last chunk; 2^63 wraps it negative
+		Check("a size that wraps to 0", FromClosed("80000000000000000\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("a size that wraps negative", FromClosed("8000000000000000\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("the largest size that fits is a size", FromClosed("7fffffffffffffff\r\ndata: one\n\n", "chunked", Nil, Nil)->Equals("one"));
+		Check("many leading zeros", FromClosed("0000000000000000000b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("one") & @error = Nil);
 
 		# the chunk is not followed by a line break
 		Check("missing chunk delimiter", FromOpen("b\r\ndata: one\n\nXY0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one") & @error <> Nil);
@@ -365,6 +380,10 @@ class SseStreamTest {
 		Check("keep-alive past the time limit", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
 		Check("keep-alive past the time limit: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
 
+		# a byte every 100 ms: each read is bounded, not only each event
+		Check("a tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
+		Check("a tail dripped a byte at a time: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+
 		# within the limits the end is still checked
 		Check("tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 3000, "0\r\n\r\n")->Equals("one"));
 		Check("tail that ends whole: complete", @error = Nil & @complete);
@@ -438,8 +457,8 @@ class SseStreamTest {
 
 		pinger : Pinger := Nil;
 		if(rest <> Nil) {
-			if(rest->Equals("pings")) {
-				pinger := Pinger->New(peer);
+			if(rest->Equals("pings") | rest->Equals("drip")) {
+				pinger := Pinger->New(peer, rest->Equals("drip"));
 				pinger->Execute(Nil);
 			}
 			else {
