@@ -710,13 +710,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : Replaced(text : String, secret : String) ~ String {
-			quoted := JsonElement->New(secret)->ToString();
-			escaped := quoted->SubString(1, quoted->Size() - 2);
-			if(<>escaped->Equals(secret)) {
-				text := text->ReplaceAll(escaped, "[redacted]");
-			};
-
-			return text->ReplaceAll(secret, "[redacted]");
+			return Web.HTTP.WebCommon->StrikeSpelled(text, secret);
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the

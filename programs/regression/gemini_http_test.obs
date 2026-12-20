@@ -1833,6 +1833,13 @@ class GeminiHttpTest {
 		joined := reply <> Nil ? reply->GetThoughts() : "";
 		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & stream <> Nil & reply = Nil);
 
+		# a reply that is not an object is quoted in the error: an escape in it hides no key
+		Reset();
+		Push(400, "\"Rejected test-\\u0073ecret-123456\"");
+		Interaction->Get("i1", secret);
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("Rejected") > -1 & error->Find("ecret-123456") < 0);
+
 		# a part is thought only when its flag is true: one marked false is text like the one before
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'123456','thought':false}]},'finishReason':'STOP'}]}"));
