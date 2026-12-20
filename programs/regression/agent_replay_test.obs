@@ -210,6 +210,17 @@ class SinkMark implements AgentTraceSink {
   }
 }
 
+# a tool that writes into what it was given
+class Writes implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("seen", "yes");
+    return "written";
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -288,6 +299,9 @@ class AgentReplayTest {
     TestQuotedSecret();
     TestMarkedArguments();
     TestDeeperSecrets();
+    TestRefusedRun();
+    TestToolAndSink();
+    TestEveryEscape();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1069,6 +1083,104 @@ class AgentReplayTest {
 
     altered := AgentTape->Parse(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\""));
     Check("a status that is none is damage", altered <> Nil & Remarked(altered, Nil)->Equals("replay_mismatch") & (altered->GetMismatch() ?? "")->Has("damaged"));
+  }
+
+  # a run refused by a scope, then one that runs: the replay has to see both
+  function : TestRefusedRun() ~ Nil {
+    "-- a run a scope refused"->PrintLine();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    # its one step goes to another agent
+    spent := AgentScope->New()->SetMaxSteps(1);
+    unrelated := Vector->New()<AgentReply>;
+    unrelated->AddBack(AgentReply->Say("first"));
+    spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+    first := spent->RunAgent(live, "go")->GetStopReason();
+    second := live->Run("go")->GetStopReason();
+    Check("recorded as refused, then run", first->Equals("budget_steps") & second->Equals("completed"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    first := replay->Run("go")->GetStopReason();
+    second := replay->Run("go")->GetStopReason();
+    Check("replayed the same way", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
+
+    altered := AgentTape->Parse(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\""));
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(altered);
+    Check("a reason that is none is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestToolAndSink() ~ Nil {
+    "-- a tool and a sink that change one call"->PrintLine();
+    Check("cannot be replayed, and says so", Remarked(Changed("new"), "new")->Equals("replay_mismatch"));
+    Check("the tool alone can", Remarked(Changed(Nil), Nil)->Equals("completed"));
+  }
+
+  # as Marked, with a tool that also writes into its arguments
+  function : Changed(mark : String) ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
+  }
+
+  function : Kept(secret : String, value : String) ~ String {
+    Redactor->Add(secret);
+    tape := AgentTape->New();
+    tape->Keep("value", value);
+    return tape->ToString();
+  }
+
+  function : TestEveryEscape() ~ Nil {
+    "-- control escapes, deep wrapping, numbers and versions"->PrintLine();
+    text := Kept("abc\ndefghij", "{\"k\":\"\\u0061bc\\ndefghij\"}");
+    Check("a key behind a newline escape", text->Find("defghij") < 0);
+    text := Kept("tab\tkey-0123456", "{\"k\":\"\\u0074ab\\tkey-0123456\"}");
+    Check("and behind a tab escape", text->Find("key-0123456") < 0);
+    text := Kept("face-\ud83d\ude00-secret", "{\"k\":\"\\u0066ace-\\ud83d\\ude00-secret\"}");
+    Check("and past U+FFFF, spelled as a pair", text->Find("-secret") < 0);
+
+    deep := String->New("\\u0065xamplepassword");
+    each(i : 24) {
+      deep := deep->ReplaceAll("\\", "\\u005c");
+    };
+    text := Kept("examplepassword", deep);
+    Check("twenty-five levels down", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+    deep := String->New("\\u0041");
+    each(i : 90) {
+      deep := deep->ReplaceAll("\\", "\\u005c");
+    };
+    text := Kept("examplepassword", deep);
+    Check("past any real depth it is masked whole", text->Has("[REDACTED]") & text->Find("u005c") < 0);
+
+    Redactor->Add("123456789012");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\",\"pin\":123456789012}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a number that is a key is masked", tape->ToString()->Find("123456789012") < 0);
+    Check("and the recording still replays", Remarked(tape, Nil)->Equals("completed"));
+
+    Check("a version with a fraction", AgentTape->Parse("{\"event\":\"tape\",\"version\":1.5}\n") = Nil);
   }
 
   function : TestQuotedSecret() ~ Nil {

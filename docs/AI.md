@@ -1456,7 +1456,8 @@ What a tape covers, and what it does not:
   `tape->Keep("name", value)`, which records the value and gives it back on replay.
 - A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock.
   A live cancel, or an `AgentScope` with nothing left, does not keep a replay from starting. Step, call and
-  token budgets are counted again.
+  token budgets are counted again. A run that a scope refused while recording, for want of a
+  limit or after a cancel, is on the tape too, and replays as refused.
 - The model's name and settings belong to the backend and are not checked.
 - Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
   prompts and tool results. Treat the file as you would those.
