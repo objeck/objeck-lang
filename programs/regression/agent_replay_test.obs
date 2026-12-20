@@ -437,6 +437,29 @@ class SinkSwap implements AgentTraceSink {
   }
 }
 
+class SinkCopies implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            call := calls->Get(j);
+            call->SetArguments(JsonParser->TextToElement(call->GetArguments()->ToString()));
+          };
+        };
+      };
+    };
+  }
+}
+
 class SinkMark implements AgentTraceSink {
   @agent : Agent;
   @mark : String;
@@ -486,6 +509,10 @@ class Configures implements AgentToolHandler {
   method : public : Run(arguments : JsonElement) ~ String {
     if(@with = Nil) {
       arguments->Get("config")->Insert("x", JsonElement->New(2));
+    }
+    else if(@with->StartsWith("after:")) {
+      arguments->Get("config")->Insert("x", JsonElement->New(2));
+      arguments->Insert("config", JsonParser->TextToElement(@with->SubString(6, @with->Size() - 6)));
     }
     else if(@with->StartsWith("below:")) {
       arguments->Get("config")->Insert("a", JsonParser->TextToElement(@with->SubString(6, @with->Size() - 6)));
@@ -1737,6 +1764,7 @@ class AgentReplayTest {
     Swapped("a swapped object that drops a member", "{\"config\":{\"x\":1,\"extra\":true}}", "{\"x\":2}");
     Swapped("a swapped object with the same members", "{\"config\":{\"x\":1}}", "{\"x\":2}");
     Swapped("a write into the object", "{\"config\":{\"x\":1}}", Nil);
+    Swapped("a write, then a swap", "{\"config\":{\"x\":1}}", "after:{\"x\":3}");
     Swapped("a swap below a kept object", "{\"config\":{\"a\":{\"b\":1},\"k\":1}}", "below:{\"b\":2}");
     Swapped("a swap deeper down", "{\"config\":{\"a\":{\"b\":[1,{\"c\":1}]}}}", "{\"a\":{\"b\":[1]}}");
 
@@ -1744,6 +1772,10 @@ class AgentReplayTest {
     Check("letters alone after an Authorization header are struck",
       Redactor->Scrub("Authorization: bearer abcdefghijklmnop")->Find("abcdefgh") < 0 &
       Redactor->Scrub("\"authorization\":\"BEARER abcdefgh\"")->Find("abcdefgh") < 0);
+    Check("however far the header's value is spaced",
+      Redactor->Scrub("Authorization:                              bearer abcdefghijkl")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("Authorization:\n\t  bearer abcdefghijkl")->Find("abcdefgh") < 0);
+    Check("a sink that swaps arguments for a copy is seen", Remarked(Copied(), Nil)->Equals("replay_mismatch"));
     Check("so are many letters, or letters cased at random",
       Redactor->Scrub("x bearer abcdefghijklmnopqrst y")->Find("abcdefgh") < 0 &
       Redactor->Scrub("x bearer aBcDeFgHiJ y")->Find("aBcD") < 0);
@@ -1777,6 +1809,21 @@ class AgentReplayTest {
     held := live->Held();
     later := again->Held();
     Check("{$name}: the object held before reads the same", held->Equals(later));
+  }
+
+  # a run whose trace sink swapped a call's arguments for a copy that reads the same
+  function : Copied() ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkCopies->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
   }
 
   function : Arguments(agent : Agent) ~ String {
@@ -2078,6 +2125,9 @@ class AgentReplayTest {
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts}}", "a reply with no text", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},\"text\":\"x\"}", "a reply with no token counts", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"text\":\"x\",\"raw\":\"{oops\"}", "a raw reply that is not JSON", "damaged");
+    shared := "\"text\":\"\",\"calls\":[{\"id\":\"a\",\"name\":\"x\",\"arguments\":\"{}\",";
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"same_as\":\"invalid\"}]}", "a shared call that is not a number", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"raw_node\":-1}]}", "a shared part below zero", "damaged");
     Damaged("{\"event\":5}", "an event of no kind", "a '5' event");
     Damaged("{}", "an empty event", "the recording has ended");
   }

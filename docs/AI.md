@@ -1468,6 +1468,9 @@ What a tape covers, and what it does not:
   with `Redactor->Add`.
 - A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
   not on the tape, so a replay keeps what it had.
+- What a tool or approver did to a call's arguments comes back as their values. Which objects inside
+  them are the same ones is restored only for a member written or replaced in place; code that holds a
+  nested object across a tool call, after it was moved or shared, may read something else in a replay.
 - `Load` and `Parse` return `Nil` for a tape that can't be read. Check for it: `SetTape(Nil)` removes
   the tape, so the agent would call the real model and run real tools.
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call

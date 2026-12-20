@@ -4920,16 +4920,18 @@ result->GetText()->PrintLine();
 				@tape->Hold(true);
 			};
 			arguments : String;
+			objects : Vector<JsonElement>;
 			if(@tape <> Nil) {
 				arguments := AllArguments();
+				objects := AllObjects();
 			};
 			try {
 				if(@trace <> Nil) {
-					Deliver(@trace, event, arguments);
+					Deliver(@trace, event, arguments, objects);
 				};
 
 				if(@observer <> Nil & @observer->TypeOf(AgentTraceSink)) {
-					Deliver(@observer->As(AgentTraceSink), event, arguments);
+					Deliver(@observer->As(AgentTraceSink), event, arguments, objects);
 				};
 			}
 			finally {
@@ -4940,24 +4942,53 @@ result->GetText()->PrintLine();
 		}
 
 		# hands an event to a sink, and sees whether that one changed a tool call's arguments
-		method : private : Deliver(sink : AgentTraceSink, event : AgentEvent, arguments : String) ~ Nil {
+		method : private : Deliver(sink : AgentTraceSink, event : AgentEvent, arguments : String, objects : Vector<JsonElement>) ~ Nil {
 			if(sink->TypeOf(AgentScopeTee)) {
 				sinks := sink->As(AgentScopeTee)->GetSinks();
 				each(i : sinks) {
-					Deliver(sinks->Get(i), event, arguments);
+					Deliver(sinks->Get(i), event, arguments, objects);
 				};
 				return;
 			};
 
 			sink->OnEvent(event);
 			if(arguments <> Nil) {
-				if(<>AllArguments()->Equals(arguments)) {
+				if(<>AllArguments()->Equals(arguments) | <>Holds(objects)) {
 					@sink_edited := true;
 					if(@replaying) {
 						@tape->Fail("a trace sink changes a tool call's arguments, which can't be replayed");
 					};
 				};
 			};
+		}
+
+		# every object and value of every call's arguments
+		method : private : AllObjects() ~ Vector<JsonElement> {
+			objects := Vector->New()<JsonElement>;
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				calls := entries->Get(i)->GetToolCalls();
+				if(calls <> Nil) {
+					each(j : calls) {
+						AgentTape->Nodes(calls->Get(j)->GetArguments(), objects);
+					};
+				};
+			};
+			return objects;
+		}
+
+		# whether those are still the ones held: one may be swapped for a copy that reads the same
+		method : private : Holds(objects : Vector<JsonElement>) ~ Bool {
+			now := AllObjects();
+			if(now->Size() <> objects->Size()) {
+				return false;
+			};
+			each(i : now) {
+				if(now->Get(i) <> objects->Get(i)) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		#~
@@ -5208,7 +5239,7 @@ result->GetText()->PrintLine();
 
 		# writes wanted into target, which CanMerge has allowed. What the recording swapped is
 		# swapped, so code holding the old one sees it as it was
-		method : private : Merge(target : JsonElement, wanted : JsonElement, path : String, swapped : Hash<String, String>) ~ Nil {
+		method : private : Merge(target : JsonElement, wanted : JsonElement, path : String, swapped : Hash<String, JsonElement>) ~ Nil {
 			if(target->GetType() = JsonElement->JsonType->OBJECT) {
 				names := wanted->GetNames();
 				each(i : names) {
@@ -5216,7 +5247,15 @@ result->GetText()->PrintLine();
 					old := target->Get(name);
 					value := wanted->Get(name);
 					under := PathStep(path, name);
-					if(old = Nil | swapped->Find(under) <> Nil) {
+					was := swapped->Find(under);
+					if(old = Nil) {
+						target->Insert(name, value);
+					}
+					else if(was <> Nil) {
+						# what was done to the old one before it was swapped out, for code holding it
+						if(CanMerge(old, was)) {
+							Merge(old, was, under, swapped);
+						};
 						target->Insert(name, value);
 					}
 					else if(CanMerge(old, value)) {
@@ -5245,17 +5284,18 @@ result->GetText()->PrintLine();
 			return "{$path}{$size}:{$name}";
 		}
 
-		method : private : SwappedPaths(event : JsonElement) ~ Hash<String, String> {
-			paths := Hash->New()<String, String>;
+		# by path, how each object that was swapped out stood in the end
+		method : private : SwappedPaths(event : JsonElement) ~ Hash<String, JsonElement> {
+			paths := Hash->New()<String, JsonElement>;
 			swapped := event->Get("swapped");
 			if(swapped <> Nil) {
 				for(i := 0; i < swapped->Size(); i += 1;) {
-					steps := swapped->Get(i);
+					steps := swapped->Get(i)->Get("at");
 					path := "";
 					for(j := 0; j < steps->Size(); j += 1;) {
 						path := PathStep(path, steps->Get(j)->GetString());
 					};
-					paths->Insert(path, path);
+					paths->Insert(path, swapped->Get(i)->Get("was"));
 				};
 			};
 			return paths;
@@ -5283,7 +5323,7 @@ result->GetText()->PrintLine();
 			};
 		}
 
-		# adds to found the path, name by name, of each object or array that is now another one
+		# adds to found each object or array that is now another one: where it was, and how it stands
 		method : private : Swaps(elem : JsonElement, path : String, steps : Vector<String>, held : Hash<String, JsonElement>, found : JsonElement) ~ Nil {
 			names := Vector->New()<String>;
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -5312,7 +5352,10 @@ result->GetText()->PrintLine();
 							each(j : steps) {
 								path_json->Add(steps->Get(j));
 							};
-							found->Add(path_json);
+							entry_json := AgentJs->Object();
+							entry_json->Insert("at", path_json);
+							entry_json->Insert("was", was);
+							found->Add(entry_json);
 						};
 						steps->RemoveBack();
 					};
@@ -6357,8 +6400,16 @@ result->GetText()->PrintLine();
 
 		# whether "authorization" is named just before, in the lowercased text
 		function : private : Headed(lower : String, at : Int) ~ Bool {
-			first := at > 24 ? at - 24 : 0;
-			return lower->SubString(first, at - first)->Has("authorization");
+			last := at;
+			while(last > 0) {
+				c := lower->Get(last - 1);
+				if(c <> ' ' & c <> '\t' & c <> '\r' & c <> '\n' & c <> '"' & c <> '\'' & c <> ':' & c <> '=' & c <> '\\') {
+					break;
+				};
+				last -= 1;
+			};
+			first := last > 24 ? last - 24 : 0;
+			return lower->SubString(first, last - first)->Has("authorization");
 		}
 
 		#~
@@ -7454,6 +7505,19 @@ if(tape->GetMismatch() <> Nil) {
 					if(arguments <> Nil & <>IsJson(arguments)) {
 						return false;
 					};
+
+					shares := ["raw_node", "same_as"];
+					each(j : shares) {
+						part := AgentJs->Child(one, shares[j]);
+						if(part <> Nil) {
+							if(part->GetType() <> JsonElement->JsonType->NUMBER) {
+								return false;
+							};
+							if(<>IsCount(part)) {
+								return false;
+							};
+						};
+					};
 				};
 			};
 			return true;
@@ -7483,7 +7547,14 @@ if(tape->GetMismatch() <> Nil) {
 				return false;
 			};
 			for(i := 0; i < paths->Size(); i += 1;) {
-				steps := paths->Get(i);
+				entry := paths->Get(i);
+				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>entry->Has("at") | <>entry->Has("was")) {
+					return false;
+				};
+				steps := entry->Get("at");
 				if(steps->GetType() <> JsonElement->JsonType->ARRAY) {
 					return false;
 				};
