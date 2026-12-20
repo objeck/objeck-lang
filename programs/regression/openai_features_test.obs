@@ -394,7 +394,9 @@ class OpenAIFeaturesTest {
 			"{\"tool_calls\":[{\"index\":\"0\",\"function\":{\"arguments\":\"\"}}]}",
 			"{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"arguments\":\"\"}}]}",
 			"{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{}\"}}]}",
-			"{\"tool_calls\":[{\"index\":0,\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"\"}}]}"];
+			"{\"tool_calls\":[{\"index\":0,\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}},{\"function\":{\"arguments\":\"1\"}}]}",
+			"{\"tool_calls\":[{\"function\":{\"name\":\"refund\",\"arguments\":\"\"}}]}"];
 		delta := deltas[index];
 		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
 		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";

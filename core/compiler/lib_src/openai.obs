@@ -5023,6 +5023,14 @@ if(completion <> Nil) {
 				Fail("The stream held a tool call with no usable index");
 				return;
 			};
+			# a piece with no index can only be placed where there is one call to place it in
+			index_json := call_json->Get("index");
+			if(index_json = Nil | index_json->IsNull()) {
+				if(@call_ids->Size() > 1) {
+					Fail("The stream held a tool call piece with no index among several calls");
+					return;
+				};
+			};
 			if(<>Fits(call_json, "id", JsonElement->JsonType->STRING) |
 					<>Fits(call_json, "function", JsonElement->JsonType->OBJECT)) {
 				return;
@@ -5062,6 +5070,13 @@ if(completion <> Nil) {
 				name := API.OpenAI.EndPoint->TextMember(function_json, "name");
 				if(name <> Nil) {
 					if(name->Size() > 0) {
+						held_name : String := @call_names->Get(index);
+						if(held_name->Size() > 0) {
+							if(<>held_name->Equals(name)) {
+								Fail("The stream held two tool calls at one index");
+								return;
+							};
+						};
 						@call_names->Set(name, index);
 					};
 				};

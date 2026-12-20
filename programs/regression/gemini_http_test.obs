@@ -1227,7 +1227,10 @@ class GeminiHttpTest {
 			"'candidates':[{'content':{'parts':{}}}]", "'candidates':[{'content':{'parts':['x']}}]",
 			"'candidates':[{'content':{'parts':[{'text':{}}]}}]",
 			"'candidates':[{'content':{'parts':[{'inlineData':{'mimeType':'audio/pcm','data':'!!!'}}]}}]",
-			"'candidates':[{'content':{'parts':[{'functionCall':{'args':{}}}]}}]"];
+			"'candidates':[{'content':{'parts':[{'functionCall':{'args':{}}}]}}]",
+			"'candidates':[{'content':{'parts':[{'fileData':{}}]}}]",
+			"'candidates':[{'content':{'parts':[{'file_data':{'mimeType':'audio/mp3'}}]}}]",
+			"'candidates':[{'content':{'parts':[{'text':7}]}}]"];
 		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
 		each(i : parts) {
 			part := parts[i];
@@ -1518,6 +1521,13 @@ class GeminiHttpTest {
 		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
 		Check("a grant alone in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc123&upload_protocol=resumable";
+		@say := "abc123";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "abc123" : file->GetDisplayName();
+		Check("a short grant alone in an accepted reply is struck", echoed->Find("abc123") < 0);
 
 		# an error may quote a grant decoded, or with its percent escapes written another way
 		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
