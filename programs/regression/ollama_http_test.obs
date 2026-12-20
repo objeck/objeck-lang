@@ -299,6 +299,18 @@ class Mock {
 			lines->AddBack("{\"error\":\"upstream refused " + (auth ?? "none") + "\"}");
 			Chunked(output, lines, 4096, true);
 		}
+		else if(text->Find("\"model\":\"leaky-escaped\"") > -1) {
+			# the same, with a letter of the key written as a JSON escape
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + echoed + "\"}");
+		}
+		else if(text->Find("\"model\":\"leaky-mid-escaped\"") > -1) {
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":{\"message\":\"upstream refused " + echoed + "\"}}");
+			Chunked(output, lines, 4096, true);
+		}
 		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
 		}
@@ -841,6 +853,29 @@ class OllamaHttpTest {
 		};
 		error := EndPoint->GetLastError();
 		Check("and so does a pull's", Has(error, "pull denied for") & error->Find("replaced-33") < 0 & Has(error, "[redacted]"));
+
+		# however the server spells the key: a JSON escape for one of its letters
+		EndPoint->SetApiKey("sk-dummy-escaped-35");
+		chat := Chat->New("leaky-mid-escaped", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-36");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from a stream's error", Has(error, "upstream refused") & error->Find("escaped-35") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-escaped-37");
+		chat := Chat->New("leaky-escaped", false);
+		chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("and from a refused request", Has(error, "rejected") & error->Find("escaped-37") < 0 & Has(error, "[redacted]"));
+
+		# only what reports an error is rewritten: a key that is also a JSON word breaks nothing
+		EndPoint->SetApiKey("true");
+		chat := Chat->New("m", false);
+		reply := chat->Send("hi");
+		Check("a reply is left as it came", reply <> Nil);
 
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");
