@@ -3683,6 +3683,10 @@ if(stream <> Nil) {
 											Fail("A call finished with arguments other than the ones that were streamed");
 											return;
 										};
+									}
+									else {
+										# arguments that came whole are the arguments the end has to hold
+										@calls->Insert(item, done_args);
 									};
 								};
 							};
