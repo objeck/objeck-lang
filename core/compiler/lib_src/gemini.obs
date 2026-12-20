@@ -6460,7 +6460,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# the content of a model_output step, or the summary of a thought
 		function : Items(step_json : JsonElement, name : String) ~ Bool {
-			if(<>Objects(step_json, name)) {
+			if(<>Objects(step_json, name) | <>Kind(step_json, name, JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -10687,6 +10687,10 @@ stream->Close();
 			listed_json := EndPoint->JsonArray(completed_json, "steps");
 			if(listed_json <> Nil & <>@steps->IsEmpty() & listed_json->Size() > 0) {
 				agrees := listed_json->Size() = @steps->Size();
+				# the listed steps are held to what a step is, as when nothing streamed
+				for(i := 0; agrees & i < listed_json->Size(); i += 1;) {
+					agrees := ReplyCheck->Listed(listed_json->Get(i));
+				};
 				for(i := 0; agrees & i < @steps->Size(); i += 1;) {
 					kind := EndPoint->JsonString(@steps->Get(i)->ToJson(), "type");
 					listed_kind := EndPoint->JsonString(listed_json->Get(i), "type");

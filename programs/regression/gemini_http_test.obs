@@ -2601,6 +2601,11 @@ class GeminiHttpTest {
 		Push(200, "{'id':'i1','status':'completed','steps':'none'}");
 		Check("a created interaction whose steps are a string", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil);
 
+		# listed steps of the wrong kind, beside streamed ones as without
+		Check("a completed interaction whose content is an object", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':{}}]}") = Nil);
+		Check("and whose content is a string", Interacted("", "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':'Hi'}]}") = Nil);
+		Check("and whose call has no arguments beside a streamed output", Interacted(text, "{'id':'i1','status':'requires_action','steps':[{'type':'model_output'},{'type':'function_call','id':'s1','name':'f'}]}") = Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
