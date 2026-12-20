@@ -1371,6 +1371,89 @@ cancel: cancelled after 231 ms
 
 Compiled and run with the current toolchain; the elapsed time varies. `agent_control_test` in the regression suite covers each budget and stop reason, the cancel cases, a hung tool with an abandoned worker, the trace and its key redaction, and retries, all on a scripted model. The provider backends' own total deadline is not covered.
 
+### Record and replay
+
+A model answers differently each time, and so can a tool. `AgentTape` makes a run repeatable: it records
+each model reply and tool result, and a replay hands them back in order. No model is asked, no tool handler
+runs and no approver is asked, so a replay costs nothing, needs no key and has no side effects.
+
+Before each answer is used, the replay checks that the agent asks for the same thing (system prompt,
+messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason
+`replay_mismatch` and `GetMismatch()` says where. So a tape also catches a change to the program that
+alters what the model sees; testing such a change needs a new recording.
+
+```ruby
+use API.Agent;
+use Data.JSON;
+use Collection;
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    registry := ToolRegistry->New();
+    schema := JsonParser->TextToElement("{\"type\":\"object\"}");
+    registry->Add(AgentTool->New("roll", "Rolls a die", schema, Func2Ref->New(Demo->Roll(JsonElement) ~ String)<JsonElement, String>));
+
+    # record: a real model would go here; a scripted one needs no key
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "roll", "{}"));
+    script->AddBack(AgentReply->Say("You rolled it."));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    Show("recorded", agent->Run("Roll the die"));
+    tape->Save("die.tape");
+
+    # replay: no model is asked and the die is not rolled again
+    tape := AgentTape->Load("die.tape");
+    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent->SetTape(tape);
+    Show("replayed", agent->Run("Roll the die"));
+
+    # a run that differs is stopped, and says where
+    tape->Rewind();
+    agent->Reset();
+    agent->SetTape(tape);
+    result := agent->Run("Roll two dice");
+    result->GetStopReason()->PrintLine();
+    tape->GetMismatch()->PrintLine();
+  }
+
+  function : Show(when : String, result : AgentResult) ~ Nil {
+    rolled := result->GetSteps()->Get(0)->GetResults()->Get(0)->GetContent();
+    "{$when}: {$rolled}, {$result->GetStopReason()}"->PrintLine();
+  }
+
+  function : Roll(arguments : JsonElement) ~ String {
+    face := (Float->Random() * 6.0)->As(Int) + 1;
+    return "a {$face}";
+  }
+}
+```
+
+```
+recorded: a 2, completed
+replayed: a 2, completed
+replay_mismatch
+model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"}, now {"role":"user","text":"Roll two dice"}
+```
+
+The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile
+with `-lib agent,net,json,cipher,misc`.
+
+What a tape covers, and what it does not:
+
+- A clock, a random number or a file that your own code reads **outside a tool** goes through
+  `tape->Keep("name", value)`, which records the value and gives it back on replay.
+- A cancel or a passed deadline is replayed at the same step. Step, call and token budgets are counted again.
+- The model's name and settings belong to the backend and are not checked.
+- Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
+  prompts and tool results. Treat the file as you would those.
+- One tape serves one agent at a time. An agent run from inside a tool is replaced by that tool's recorded
+  result.
+- Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
+
+`agent_replay_test` in the regression suite covers these cases.
+
 ### Local models with Ollama
 
 `OllamaBackend` runs the same loop on a model served by [Ollama](https://ollama.com): no API key, and no data

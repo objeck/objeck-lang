@@ -23,6 +23,9 @@ wall-clock time, model calls, tool calls, tokens and cost, and AgentTool->Mode p
 the loop's own thread (IN_THREAD) or on a worker the loop can stop waiting for (BOUNDED_THREAD). A trace sink
 (AgentTraceSink; AgentTraceBuffer keeps the events) receives an event when the run starts and ends and for each
 model call, tool call, budget check and halt, with secrets scrubbed. AgentResult's stop reason says why a run ended.
+
+AgentTape records what a run got from outside (model replies, tool results, values the program keeps) and replays
+it, so a run can be repeated exactly without the model or the tools.
 ~#
 bundle API.Agent {
 	#~
@@ -1145,7 +1148,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		#~
 		Gets why the run stopped, in one vocabulary: completed, cancelled, deadline, budget_steps (the step
 		limit, SetMaxSteps or the budget's), budget_model_calls, budget_tool_calls, budget_tokens,
-		budget_cost or error. GetStatus gives the same word, except max_steps for the SetMaxSteps limit.
+		budget_cost, replay_mismatch (an AgentTape replay found the run different from the recording)
+		or error. GetStatus gives the same word, except max_steps for the SetMaxSteps limit.
 		@return the stop reason
 		~#
 		method : public : GetStopReason() ~ String {
@@ -3789,6 +3793,9 @@ result->GetText()->PrintLine();
 		@scope_spent : Bool;
 		@wall_charged : Int;
 
+		@tape : AgentTape;
+		# the recorded event of the tool call being replayed
+		@replayed : JsonElement;
 		#~
 		Constructor
 		@param backend the model
@@ -3905,6 +3912,17 @@ result->GetText()->PrintLine();
 		~#
 		method : public : SetApproveUnlessReadOnly(on : Bool) ~ Agent {
 			@approve_unless_read_only := on;
+			return @self;
+		}
+
+		#~
+		Records the runs that follow on a tape, or replays them from it (a tape from AgentTape->Load or
+		one that was rewound)
+		@param tape the tape, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetTape(tape : AgentTape) ~ Agent {
+			@tape := tape;
 			return @self;
 		}
 
@@ -4263,6 +4281,9 @@ result->GetText()->PrintLine();
 			};
 
 			Reap();
+			if(@tape <> Nil) {
+				EndTape(result);
+			};
 			elapsed := @clock->Ms();
 			ChargeWall(elapsed);
 			result->SetStats(@model_calls, elapsed, @cost_used);
@@ -4308,8 +4329,12 @@ result->GetText()->PrintLine();
 				};
 			}
 			else if(reason->Equals("deadline")) {
-				limit := @budget->GetMaxWallMs();
-				message := "the run passed its {$limit} ms deadline";
+				# a replay of a run that passed its deadline may have no budget set
+				limit := @budget = Nil ? 0 : @budget->GetMaxWallMs();
+				message := limit > 0 ? "the run passed its {$limit} ms deadline" : "the run passed its deadline";
+			}
+			else if(reason->Equals("replay_mismatch")) {
+				message := @tape->GetMismatch();
 			}
 			else if(reason->Equals("budget_steps")) {
 				limit := @budget->GetMaxSteps();
@@ -4534,11 +4559,15 @@ result->GetText()->PrintLine();
 
 				reply := Nil;
 				@last_error := Nil;
-				if(@backend->TypeOf(AgentDeadlineAware)) {
+				replaying := @tape <> Nil & @tape->IsReplaying();
+				if(<>replaying & @backend->TypeOf(AgentDeadlineAware)) {
 					@backend->As(AgentDeadlineAware)->SetDeadlineMs(limit);
 				};
 
-				if(@bounded_model) {
+				if(replaying) {
+					reply := ReplayModel(tools, step_number);
+				}
+				else if(@bounded_model) {
 					slot := AgentSlot->New();
 					Reap();
 					worker := AgentWorker->New(slot)->ForModel(@backend, Snapshot(), tools)->Under(@scope);
@@ -4609,6 +4638,10 @@ result->GetText()->PrintLine();
 					};
 				};
 
+				if(@tape <> Nil & <>replaying) {
+					@tape->RecordModel(@conversation, tools, reply, @last_error, @halt);
+				};
+
 				if(@tracing) {
 					data := AgentJs->Object();
 					data->Insert("ok", reply <> Nil);
@@ -4632,7 +4665,9 @@ result->GetText()->PrintLine();
 				};
 
 				if(reply = Nil & <>finished) {
-					Pause(@retry_delay_ms);
+					if(<>replaying) {
+						Pause(@retry_delay_ms);
+					};
 					if(Checkpoint() <> Nil) {
 						finished := true;
 					};
@@ -4815,6 +4850,20 @@ result->GetText()->PrintLine();
 					};
 				};
 
+				recorded : JsonElement := Nil;
+				replaying := @tape <> Nil & @tape->IsReplaying();
+				if(replaying & @tape->GetMismatch() = Nil) {
+					recorded := @tape->NextTool(call->GetName(), call->GetArguments());
+					if(recorded = Nil) {
+						@halt := "replay_mismatch";
+						EmitHalt(@halt, step->GetIndex());
+					}
+					else {
+						ReplayHalt(AgentJs->Text(recorded, "halt_before"), step->GetIndex());
+					};
+				};
+				halt_before := @halt;
+
 				outcome : AgentToolResult;
 				if(skip) {
 					outcome := AgentToolResult->New(call->GetId(), call->GetName(), ArgumentText(call), "Error: the step limit was reached, so this call was not run", "skipped", 0);
@@ -4830,7 +4879,20 @@ result->GetText()->PrintLine();
 					# any budget.
 					@tool_calls += 1;
 
-					outcome := Execute(call);
+					# what a tool or an approver does with the tape is not recorded: a replay runs neither
+					if(@tape <> Nil) {
+						@tape->Hold(true);
+					};
+					@replayed := recorded;
+					try {
+						outcome := Execute(call);
+					}
+					finally {
+						@replayed := Nil;
+						if(@tape <> Nil) {
+							@tape->Hold(false);
+						};
+					};
 					if(outcome->GetStatus()->Equals("skipped")) {
 						@tool_calls -= 1;
 						if(@scope <> Nil) {
@@ -4840,6 +4902,13 @@ result->GetText()->PrintLine();
 					if(@scope <> Nil) {
 						ChargeWall(@clock->Ms());
 					};
+				};
+
+				if(@tape <> Nil & <>replaying) {
+					@tape->RecordTool(call->GetName(), call->GetArguments(), outcome, halt_before, @halt);
+				}
+				else if(recorded <> Nil) {
+					ReplayHalt(AgentJs->Text(recorded, "halt"), step->GetIndex());
 				};
 
 				step->AddResult(outcome);
@@ -4906,6 +4975,12 @@ result->GetText()->PrintLine();
 				return AgentToolResult->New(id, name, arguments, message, "invalid", 0);
 			};
 
+			# the gates above are the program's own decisions and are made again on replay; the approval
+			# and the tool's work came from outside, so they come from the tape
+			if(@replayed <> Nil) {
+				return Replayed(id, name, arguments);
+			};
+
 			if(tool->NeedsApproval() | @approve_all | (@approve_unless_read_only & <>tool->IsReadOnly())) {
 				if(@approver = Nil) {
 					return AgentToolResult->New(id, name, arguments, "Error: the tool '{$name}' needs approval and none is available, so it was not run", "refused", 0);
@@ -4924,6 +4999,97 @@ result->GetText()->PrintLine();
 			};
 
 			return Invoke(tool, call, arguments);
+		}
+
+		# a cancel and a deadline come from outside the program, so a replay takes them from the tape;
+		# budgets are counted again
+		method : ReplayHalt(halt : String, step : Int) ~ Nil {
+			if(halt <> Nil & @halt = Nil & (halt->Equals("cancelled") | halt->Equals("deadline"))) {
+				@halt := halt;
+				EmitHalt(halt, step);
+			};
+		}
+
+		# the recorded answer of a model call, in place of asking the backend
+		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AgentReply {
+			# a run that was cancelled between two steps has nothing recorded but its end
+			ReplayHalt(@tape->PeekStop(), step_number);
+			if(@halt <> Nil) {
+				return Nil;
+			};
+
+			event := @tape->NextModel(@conversation, tools);
+			if(event = Nil) {
+				@halt := "replay_mismatch";
+				@last_error := @tape->GetMismatch();
+				EmitHalt(@halt, step_number);
+				return Nil;
+			};
+			ReplayHalt(AgentJs->Text(event, "halt"), step_number);
+
+			failure := AgentJs->Text(event, "failure");
+			if(failure <> Nil) {
+				@last_error := failure;
+				return Nil;
+			};
+
+			calls := Vector->New()<AgentToolCall>;
+			list := AgentJs->Child(event, "calls");
+			if(AgentJs->IsArray(list)) {
+				for(i := 0; i < list->Size(); i += 1;) {
+					one := list->Get(i);
+					arguments : JsonElement := Nil;
+					text := AgentJs->Text(one, "arguments");
+					if(text <> Nil) {
+						arguments := JsonParser->TextToElement(text);
+					};
+					calls->AddBack(AgentToolCall->New(AgentJs->Text(one, "id"), AgentJs->Text(one, "name"), arguments));
+				};
+			};
+
+			reply := AgentReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
+				AgentJs->IntOf(event, "input_tokens"), AgentJs->IntOf(event, "output_tokens"));
+			raw := AgentJs->Text(event, "raw");
+			if(raw <> Nil) {
+				reply->SetRaw(JsonParser->TextToElement(raw));
+			};
+			return reply;
+		}
+
+		# the recorded result of the tool call, in place of asking for approval and running it
+		method : Replayed(id : String, name : String, arguments : String) ~ AgentToolResult {
+			content := AgentJs->Text(@replayed, "content");
+			content := content ?? "";
+			status := AgentJs->Text(@replayed, "status");
+			status := status ?? "error";
+			millis := AgentJs->IntOf(@replayed, "millis");
+			if(@tracing) {
+				data := AgentJs->Object();
+				data->Insert("id", id ?? "");
+				data->Insert("tool", name);
+				data->Insert("status", status);
+				data->Insert("ms", millis);
+				data->Insert("chars", content->Size());
+				data->Insert("replayed", true);
+				Emit("tool_end", 0, data);
+			};
+			return AgentToolResult->New(id, name, arguments, content, status, millis);
+		}
+
+		# notes the end of the run on the tape, or checks it against the recording
+		method : EndTape(result : AgentResult) ~ Nil {
+			if(<>@tape->IsReplaying()) {
+				@tape->RecordEnd(result->GetStopReason());
+				return;
+			};
+
+			if(@tape->GetMismatch() = Nil) {
+				@tape->NextEnd(result->GetStopReason());
+			};
+			mismatch := @tape->GetMismatch();
+			if(mismatch <> Nil) {
+				result->Finish(result->GetText(), "replay_mismatch", mismatch);
+			};
 		}
 
 		#~
@@ -5790,6 +5956,589 @@ result->GetText()->PrintLine();
 				return Nil;
 			};
 			return JsonParser->TextToElement(elem->ToString());
+		}
+	}
+
+	#~
+	A recording of what reaches an agent from outside: each model reply, each tool result and each value
+	the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and
+	later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is
+	replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are
+	handed back in order, so the run comes out the same, with no network, no cost and no side effects.
+
+	Before each recorded answer is used, the replay checks that the agent asks for the same thing: the
+	system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does
+	not, the run ends with the stop reason "replay_mismatch" and GetMismatch() says where. The model's
+	name and settings belong to the backend and are not checked.
+
+	Only what goes through the tape repeats. A clock, a random number or a file that your own code reads
+	outside a tool goes through Keep(). Keys and key-shaped text are replaced with [REDACTED] before they
+	are recorded (see Redactor), but a tape holds prompts and tool results: treat the file as you would
+	those. A tape serves one agent at a time.
+
+```
+# record
+tape := AgentTape->New();
+agent->SetTape(tape);
+result := agent->Run("What is on my calendar?");
+tape->Save("calendar.tape");
+
+# replay: the same program, no model and no tools
+tape := AgentTape->Load("calendar.tape");
+agent->Reset();
+agent->SetTape(tape);
+result := agent->Run("What is on my calendar?");
+if(tape->GetMismatch() <> Nil) {
+  tape->GetMismatch()->PrintLine();
+};
+```
+	~#
+	class AgentTape {
+		@events : Vector<String>;
+		@replaying : Bool;
+		@next : Int;
+		@mismatch : String;
+		@seen : Vector<String>;
+		@head : String;
+		@held : Bool;
+		@asked : Int;
+
+		#~
+		Constructor: an empty tape, which records
+		~#
+		New() {
+			@events := Vector->New()<String>;
+			@seen := Vector->New()<String>;
+		}
+
+		#~
+		Reads a saved tape, to replay it
+		@param path the file Save wrote
+		@return the tape, or Nil when the file cannot be read or is not a tape
+		~#
+		function : Load(path : String) ~ AgentTape {
+			if(path = Nil) {
+				return Nil;
+			};
+			return Parse(System.IO.Filesystem.FileReader->ReadFile(path));
+		}
+
+		#~
+		Reads a tape from text, to replay it
+		@param text what ToString() returned
+		@return the tape, or Nil when the text is not a tape
+		~#
+		function : Parse(text : String) ~ AgentTape {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			tape := AgentTape->New();
+			lines := text->Split("\n");
+			header := false;
+			each(i : lines) {
+				line := lines[i]->Trim();
+				if(line->Size() > 0) {
+					json := JsonParser->TextToElement(line);
+					if(<>AgentJs->IsObject(json)) {
+						return Nil;
+					};
+
+					if(<>header) {
+						if(<>AgentJs->Same(AgentJs->Text(json, "event"), "tape") | AgentJs->IntOf(json, "version") <> 1) {
+							return Nil;
+						};
+						header := true;
+					}
+					else {
+						tape->Append(line);
+					};
+				};
+			};
+
+			if(<>header) {
+				return Nil;
+			};
+			tape->Rewind();
+			return tape;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Append(line : String) ~ Nil {
+			@events->AddBack(line);
+		}
+
+		#~
+		Writes the tape to a file, one JSON object per line
+		@param path the file, replaced when it exists
+		@return true when it was written
+		~#
+		method : public : Save(path : String) ~ Bool {
+			if(path = Nil) {
+				return false;
+			};
+			return System.IO.Filesystem.FileWriter->WriteFile(path, ToString());
+		}
+
+		#~
+		The tape as text
+		@return one JSON object per line
+		~#
+		method : public : ToString() ~ String {
+			text := String->New();
+			text->Append("{\"event\":\"tape\",\"version\":1}\n");
+			each(i : @events) {
+				text->Append(@events->Get(i));
+				text->Append('\n');
+			};
+			return text;
+		}
+
+		#~
+		Starts replaying from the first event
+		~#
+		method : public : Rewind() ~ Nil {
+			@replaying := true;
+			@next := 0;
+			@asked := 0;
+			@mismatch := Nil;
+			@head := Nil;
+			@held := false;
+			@seen := Vector->New()<String>;
+		}
+
+		#~
+		Says whether the tape hands answers back rather than recording them
+		@return true after Load, Parse or Rewind
+		~#
+		method : public : IsReplaying() ~ Bool {
+			return @replaying;
+		}
+
+		#~
+		Says whether a replay has used every event
+		@return true when replaying and nothing is left
+		~#
+		method : public : IsDone() ~ Bool {
+			return @replaying & @next >= @events->Size();
+		}
+
+		#~
+		The number of recorded events: model calls, tool calls, kept values and run ends
+		@return the count
+		~#
+		method : public : Size() ~ Int {
+			return @events->Size();
+		}
+
+		#~
+		Says where a replay stopped agreeing with the recording
+		@return what differs, or Nil while the replay agrees
+		~#
+		method : public : GetMismatch() ~ String {
+			return @mismatch;
+		}
+
+		#~
+		Records a value your own code got from outside the program, such as the time or a random number,
+		or gives the recorded one back on replay. Call it from your own code around and between tool calls,
+		not inside a tool: a replay does not run tools, so a value kept inside one is not recorded.
+		@param name what the value is; a replay expects the same names in the same order
+		@param value the value got this time; ignored on replay
+		@return the value to use
+		~#
+		method : public : Keep(name : String, value : String) ~ String {
+			if(name = Nil | value = Nil | @held) {
+				return value;
+			};
+
+			if(<>@replaying) {
+				event := AgentJs->Object();
+				event->Insert("event", "value");
+				event->Insert("name", name);
+				event->Insert("value", Redactor->Scrub(value));
+				@events->AddBack(event->ToString());
+				return value;
+			};
+
+			event := Take("value", "the program asks for the kept value '{$name}'");
+			if(event = Nil) {
+				return value;
+			};
+
+			recorded := AgentJs->Text(event, "name");
+			if(<>AgentJs->Same(recorded, name)) {
+				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
+				return value;
+			};
+			return AgentJs->Text(event, "value");
+		}
+
+		# a tool or an approver is running: a replay runs neither, so nothing they keep is recorded
+		#~
+		@hidden
+		~#
+		method : public : Hold(held : Bool) ~ Nil {
+			@held := held;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Fail(why : String) ~ Nil {
+			if(@mismatch = Nil) {
+				@mismatch := why;
+			};
+		}
+
+		# the kind of the next event of a replay, or Nil at the end
+		#~
+		@hidden
+		~#
+		method : public : PeekKind() ~ String {
+			if(@next >= @events->Size()) {
+				return Nil;
+			};
+			return AgentJs->Text(JsonParser->TextToElement(@events->Get(@next)), "event");
+		}
+
+		# the stop reason of the next event when it ends a run
+		#~
+		@hidden
+		~#
+		method : public : PeekStop() ~ String {
+			if(<>AgentJs->Same(PeekKind(), "end")) {
+				return Nil;
+			};
+			return AgentJs->Text(JsonParser->TextToElement(@events->Get(@next)), "stop");
+		}
+
+		# the next event, which has to be of this kind
+		method : Take(kind : String, doing : String) ~ JsonElement {
+			if(@mismatch <> Nil) {
+				return Nil;
+			};
+
+			found := PeekKind();
+			if(found = Nil) {
+				Fail("{$doing} where the recording has ended");
+				return Nil;
+			};
+
+			if(<>found->Equals(kind)) {
+				Fail("{$doing} where the recording has a '{$found}' event");
+				return Nil;
+			};
+
+			event := JsonParser->TextToElement(@events->Get(@next));
+			@next += 1;
+			return event;
+		}
+
+		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
+		# that starts a line, which is written after the two characters of an escape
+		function : Masked(elem : JsonElement) ~ JsonElement {
+			if(AgentJs->IsObject(elem)) {
+				copy := AgentJs->Object();
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					item := elem->Get(name);
+					if(item->GetType() = JsonElement->JsonType->STRING) {
+						copy->Insert(name, Redactor->Scrub(item->GetString()));
+					}
+					else {
+						copy->Insert(name, Masked(item));
+					};
+				};
+				return copy;
+			};
+
+			if(AgentJs->IsArray(elem)) {
+				copy := AgentJs->Array();
+				for(i := 0; i < elem->Size(); i += 1;) {
+					item := elem->Get(i);
+					if(item->GetType() = JsonElement->JsonType->STRING) {
+						copy->Add(Redactor->Scrub(item->GetString()));
+					}
+					else {
+						copy->Add(Masked(item));
+					};
+				};
+				return copy;
+			};
+			return elem;
+		}
+
+		# the text of a value with keys masked, or Nil for none
+		function : MaskedText(elem : JsonElement) ~ String {
+			return elem = Nil ? Nil : Masked(elem)->ToString();
+		}
+
+		# the system prompt and the tools of a request, as one string to compare
+		method : Head(conversation : AgentConversation, tools : Vector<AgentTool>) ~ String {
+			head := AgentJs->Object();
+			system := conversation->GetSystem();
+			system := system ?? "";
+			head->Insert("system", Redactor->Scrub(system));
+
+			list := AgentJs->Array();
+			if(tools <> Nil) {
+				each(i : tools) {
+					tool := tools->Get(i);
+					item := AgentJs->Object();
+					item->Insert("name", tool->GetName());
+					description := tool->GetDescription();
+					description := description ?? "";
+					item->Insert("description", Redactor->Scrub(description));
+					if(tool->GetSchema() <> Nil) {
+						item->Insert("schema", MaskedText(tool->GetSchema()));
+					};
+					list->Add(item);
+				};
+			};
+			head->Insert("tools", list);
+			return head->ToString();
+		}
+
+		# one message of the conversation, as one string to compare
+		method : Describe(entry : AgentEntry) ~ String {
+			item := AgentJs->Object();
+			item->Insert("role", entry->GetRole());
+			item->Insert("text", Redactor->Scrub(entry->GetText()));
+
+			calls := entry->GetToolCalls();
+			if(calls <> Nil & calls->Size() > 0) {
+				list := AgentJs->Array();
+				each(i : calls) {
+					call := calls->Get(i);
+					one := AgentJs->Object();
+					one->Insert("id", call->GetId() ?? "");
+					one->Insert("name", call->GetName() ?? "");
+					if(call->GetArguments() <> Nil) {
+						one->Insert("arguments", MaskedText(call->GetArguments()));
+					};
+					list->Add(one);
+				};
+				item->Insert("calls", list);
+			};
+
+			if(entry->GetCallId() <> Nil) {
+				item->Insert("call_id", entry->GetCallId());
+			};
+			if(entry->GetToolName() <> Nil) {
+				item->Insert("tool", entry->GetToolName());
+			};
+			if(entry->IsError()) {
+				item->Insert("error", true);
+			};
+			return item->ToString();
+		}
+
+		# the conversation now, and how many of its messages the last model call already had
+		method : Messages(conversation : AgentConversation, same : Int[]) ~ Vector<String> {
+			entries := conversation->GetEntries();
+			messages := Vector->New()<String>;
+			same[0] := 0;
+			agreeing := true;
+			each(i : entries) {
+				message := Describe(entries->Get(i));
+				messages->AddBack(message);
+				if(agreeing & i < @seen->Size() & message->Equals(@seen->Get(i))) {
+					same[0] += 1;
+				}
+				else {
+					agreeing := false;
+				};
+			};
+			return messages;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(conversation : AgentConversation, tools : Vector<AgentTool>, reply : AgentReply, failure : String, halt : String) ~ Nil {
+			same := Int->New[1];
+			messages := Messages(conversation, same);
+
+			event := AgentJs->Object();
+			event->Insert("event", "model");
+			head := Head(conversation, tools);
+			if(@head = Nil | <>head->Equals(@head)) {
+				event->Insert("head", head);
+				@head := head;
+			};
+			event->Insert("from", same[0]);
+			added := AgentJs->Array();
+			for(i := same[0]; i < messages->Size(); i += 1;) {
+				added->Add(messages->Get(i));
+			};
+			event->Insert("added", added);
+			@seen := messages;
+
+			if(reply <> Nil) {
+				event->Insert("text", Redactor->Scrub(reply->GetText()));
+				if(reply->HasToolCalls()) {
+					list := AgentJs->Array();
+					calls := reply->GetToolCalls();
+					each(i : calls) {
+						call := calls->Get(i);
+						one := AgentJs->Object();
+						one->Insert("id", call->GetId() ?? "");
+						one->Insert("name", call->GetName() ?? "");
+						if(call->GetArguments() <> Nil) {
+							one->Insert("arguments", MaskedText(call->GetArguments()));
+						};
+						list->Add(one);
+					};
+					event->Insert("calls", list);
+				};
+				if(reply->GetStopReason() <> Nil) {
+					event->Insert("stop", reply->GetStopReason());
+				};
+				event->Insert("input_tokens", reply->GetInputTokens());
+				event->Insert("output_tokens", reply->GetOutputTokens());
+				if(reply->GetRaw() <> Nil) {
+					event->Insert("raw", MaskedText(reply->GetRaw()));
+				};
+			}
+			else {
+				failure := failure ?? "the backend returned no reply";
+				event->Insert("failure", Redactor->Scrub(failure));
+			};
+
+			if(halt <> Nil) {
+				event->Insert("halt", halt);
+			};
+			@events->AddBack(event->ToString());
+		}
+
+		# the recorded answer to this request: the event, or Nil with the mismatch set
+		#~
+		@hidden
+		~#
+		method : public : NextModel(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
+			@asked += 1;
+			call := @asked;
+			event := Take("model", "the agent asks the model (call {$call})");
+			if(event = Nil) {
+				return Nil;
+			};
+
+			head := AgentJs->Text(event, "head");
+			if(head <> Nil) {
+				@head := head;
+			};
+			if(@head = Nil | <>Head(conversation, tools)->Equals(@head)) {
+				Fail("model call {$call}: the system prompt or the tools differ from the recording");
+				return Nil;
+			};
+
+			same := AgentJs->IntOf(event, "from");
+			added := AgentJs->Child(event, "added");
+			if(<>AgentJs->IsArray(added) | same < 0 | same > @seen->Size()) {
+				Fail("model call {$call}: the recording is damaged");
+				return Nil;
+			};
+
+			expected := Vector->New()<String>;
+			for(i := 0; i < same; i += 1;) {
+				expected->AddBack(@seen->Get(i));
+			};
+			for(i := 0; i < added->Size(); i += 1;) {
+				expected->AddBack(AgentJs->Text(added->Get(i)));
+			};
+
+			unused := Int->New[1];
+			messages := Messages(conversation, unused);
+			count := messages->Size();
+			recorded := expected->Size();
+			for(i := 0; i < count & i < recorded; i += 1;) {
+				if(<>messages->Get(i)->Equals(expected->Get(i))) {
+					number := i + 1;
+					now := messages->Get(i)->Truncate(300, "...");
+					was := expected->Get(i)->Truncate(300, "...");
+					Fail("model call {$call}: message {$number} differs; recorded {$was}, now {$now}");
+					return Nil;
+				};
+			};
+
+			if(count <> recorded) {
+				Fail("model call {$call}: the conversation has {$count} messages, the recording {$recorded}");
+				return Nil;
+			};
+			@seen := messages;
+			return event;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordTool(name : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String) ~ Nil {
+			event := AgentJs->Object();
+			event->Insert("event", "tool");
+			event->Insert("name", name ?? "");
+			event->Insert("arguments", MaskedText(arguments) ?? "null");
+			event->Insert("content", Redactor->Scrub(outcome->GetContent()));
+			event->Insert("status", outcome->GetStatus());
+			event->Insert("millis", outcome->GetMillis());
+			if(before <> Nil) {
+				event->Insert("halt_before", before);
+			};
+			if(after <> Nil) {
+				event->Insert("halt", after);
+			};
+			@events->AddBack(event->ToString());
+		}
+
+		# the recorded result of this call: the event, or Nil with the mismatch set
+		#~
+		@hidden
+		~#
+		method : public : NextTool(name : String, arguments : JsonElement) ~ JsonElement {
+			event := Take("tool", "the agent calls the tool '{$name}'");
+			if(event = Nil) {
+				return Nil;
+			};
+
+			recorded := AgentJs->Text(event, "name");
+			if(<>AgentJs->Same(recorded, name ?? "")) {
+				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
+				return Nil;
+			};
+
+			given := AgentJs->Text(event, "arguments");
+			now := MaskedText(arguments) ?? "null";
+			if(<>AgentJs->Same(given, now)) {
+				Fail("the tool '{$name}' is called with {$now}, recorded {$given}");
+				return Nil;
+			};
+			return event;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordEnd(stop : String) ~ Nil {
+			event := AgentJs->Object();
+			event->Insert("event", "end");
+			event->Insert("stop", stop);
+			@events->AddBack(event->ToString());
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : NextEnd(stop : String) ~ Nil {
+			event := Take("end", "the run ends ({$stop})");
+			if(event <> Nil) {
+				recorded := AgentJs->Text(event, "stop");
+				if(<>AgentJs->Same(recorded, stop)) {
+					Fail("the run ends with '{$stop}', recorded '{$recorded}'");
+				};
+			};
 		}
 	}
 

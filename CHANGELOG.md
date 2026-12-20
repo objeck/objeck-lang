@@ -32,6 +32,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Ollama library:** HTTPS and API keys (Ollama Cloud), streaming, thinking, call ids in tool loops, logprobs, speech and web search.
 - **`net` library:** `Web.HTTP.HttpStream` for line-by-line streaming, `Web.HTTP.KeyGuard`, `SSEStream->GetRetry`, and limits on line, event and body sizes.
 - **`OpenAIBackend->SetReasoningEffort`** in the agent library.
+- **Record and replay for agents** (`AgentTape`, `Agent->SetTape`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
 - **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
 - **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
 - **Opt-in signing of the Windows executables,** not only the installers.

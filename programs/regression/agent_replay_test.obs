@@ -1,0 +1,333 @@
+# EXTRA_LIBS: agent,net,json,cipher,misc
+#~
+Record and replay for API.Agent (AgentTape): a run is recorded against a scripted model and real tool
+handlers, saved, loaded and replayed. The replay must give the same answer and transcript without
+asking the model, running a tool or asking the approver, and must say so when the run differs: another
+prompt, system prompt, tool description or call. Errors and retries, kept values, several runs on one
+tape, a cancelled run, secrets and awkward characters are covered too. No key and no network.
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.IO.Filesystem;
+
+class Clock implements AgentToolHandler {
+  @ran : static : Int;
+
+  New() {}
+
+  function : GetRan() ~ Int {
+    return @ran;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @ran += 1;
+    ran := @ran;
+    return "tick {$ran}: \"quoted\"\r\n\ttab \\ slash, caf\u00e9 \u0001 \u4e16\nsk-toolresultkey0123456789";
+  }
+}
+
+class Failing implements AgentToolHandler {
+  New() {}
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    Runtime->Raise(Error->New("the disk is full"));
+    return Nil;
+  }
+}
+
+class Keeper implements AgentToolHandler {
+  @tape : AgentTape;
+
+  New(tape : AgentTape) {
+    @tape := tape;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    # ignored: a replay does not run this
+    return @tape->Keep("inside", "seen");
+  }
+}
+
+class Yes implements AgentApprover {
+  @asked : static : Int;
+
+  New() {}
+
+  function : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    @asked += 1;
+    return true;
+  }
+}
+
+class Canceller implements AgentObserver {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    if(@cancel <> Nil & step_index = 1) {
+      @cancel->Cancel("stop now");
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+}
+
+class AgentReplayTest {
+  @failures : static : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    path := "agent-replay-test.tape";
+    TestRoundTrip(path);
+    TestMismatches(path);
+    TestRetries();
+    TestKeptAndRuns();
+    TestCancelled();
+    TestDamaged();
+    File->Delete(path);
+
+    if(@failures > 0) {
+      "FAIL: agent_replay_test"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: agent_replay_test"->PrintLine();
+  }
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Schema() ~ JsonElement {
+    return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"zone\":{\"type\":\"string\"}}}");
+  }
+
+  function : Registry(description : String) ~ ToolRegistry {
+    registry := ToolRegistry->New();
+    clock := AgentTool->New("clock", description, Schema(), Clock->New()->As(AgentToolHandler));
+    clock->SetDangerous(true);
+    registry->Add(clock);
+    registry->Add(AgentTool->New("save", "Saves a note", Schema(), Failing->New()->As(AgentToolHandler)));
+    return registry;
+  }
+
+  function : Script(zone : String) ~ ScriptedBackend {
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("c1", "clock", JsonParser->TextToElement("{\"zone\":\"{$zone}\"}")));
+    calls->AddBack(AgentToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"x\\nsk-argumentkey0123456789\",\"n\":1.50,\"list\":[true,null,-3]}")));
+    calls->AddBack(AgentToolCall->New("c3", "nothing", JsonParser->TextToElement("{}")));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->AskAll(calls));
+    script->AddBack(AgentReply->Say("done: \"yes\"\nsecond line, key sk-abcdefghijklmnopqrstuvwxyz"));
+    return ScriptedBackend->New(script);
+  }
+
+  # a model that must not be asked
+  function : Silent() ~ ScriptedBackend {
+    return ScriptedBackend->New(Vector->New()<AgentReply>);
+  }
+
+  function : NewAgent(backend : ScriptedBackend, description : String) ~ Agent {
+    agent := Agent->New(backend, Registry(description));
+    agent->SetSystem("Be brief.");
+    agent->SetApprover(Yes->New());
+    return agent;
+  }
+
+  function : Contents(result : AgentResult) ~ String {
+    text := String->New();
+    steps := result->GetSteps();
+    each(i : steps) {
+      results := steps->Get(i)->GetResults();
+      each(j : results) {
+        one := results->Get(j);
+        text->Append(one->GetStatus());
+        text->Append('|');
+        text->Append(one->GetContent());
+        text->Append(';');
+      };
+    };
+    return text;
+  }
+
+  function : TestRoundTrip(path : String) ~ Nil {
+    "-- record, save, replay"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    first := live->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("the recorded run completes", first->GetStopReason()->Equals("completed"));
+    Check("records two model calls, three tool calls and the end", tape->Size() = 6);
+    Check("the tool ran and was approved", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
+    Check("saves", tape->Save(path));
+    saved := FileReader->ReadFile(path);
+    Check("a key is not written", saved <> Nil & <>saved->Has("sk-abcdefghij") & saved->Has("[REDACTED]"));
+    Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-argumentkey")
+      & <>saved->Has("sk-promptkey"));
+
+    loaded := AgentTape->Load(path);
+    Check("loads", loaded <> Nil & loaded->IsReplaying());
+    if(loaded = Nil) {
+      return;
+    };
+
+    silent := Silent();
+    replay := NewAgent(silent, "Tells the time");
+    replay->SetTape(loaded);
+    second := replay->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("the replay completes", second->GetStopReason()->Equals("completed"));
+    mismatch := loaded->GetMismatch();
+    if(mismatch <> Nil) {
+      mismatch->PrintLine();
+    };
+    Check("and agrees to the end", mismatch = Nil & loaded->IsDone());
+    Check("the model is not asked", silent->GetAskedCount() = 0);
+    Check("no tool runs, nobody is asked", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
+    # the recording has keys masked, so the results are compared masked
+    Check("the same tool results", Contents(second)->Equals(Redactor->Scrub(Contents(first))));
+    Check("the same answer", second->GetText()->StartsWith("done: \"yes\"\nsecond line, key [REDACTED]"));
+    Check("the same number of model calls", second->GetModelCalls() = first->GetModelCalls());
+
+    # a tape just recorded replays after Rewind()
+    tape->Rewind();
+    again := NewAgent(Silent(), "Tells the time");
+    again->SetTape(tape);
+    third := again->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("rewound: the same answer", tape->GetMismatch() = Nil & third->GetText()->Equals(second->GetText()));
+  }
+
+  function : Asked() ~ String {
+    return "What time is it?\nsk-promptkey0123456789abc";
+  }
+
+  function : Mismatch(path : String, agent : Agent, prompt : String, name : String, expect : String) ~ Nil {
+    tape := AgentTape->Load(path);
+    if(tape = Nil) {
+      Check("{$name}: loads", false);
+      return;
+    };
+    agent->SetTape(tape);
+    ran := Clock->GetRan();
+    result := agent->Run(prompt);
+    why := tape->GetMismatch();
+    Check("{$name}: stops", result->GetStopReason()->Equals("replay_mismatch"));
+    Check("{$name}: says why", why <> Nil & why->Has(expect));
+    Check("{$name}: runs no tool", Clock->GetRan() = ran);
+  }
+
+  function : TestMismatches(path : String) ~ Nil {
+    "-- a run that differs from the recording"->PrintLine();
+    Mismatch(path, NewAgent(Silent(), "Tells the time"), "What day is it?", "another prompt", "message 1 differs");
+    changed := NewAgent(Silent(), "Tells the time");
+    changed->SetSystem("Be long.");
+    Mismatch(path, changed, Asked(), "another system prompt", "system prompt or the tools differ");
+    Mismatch(path, NewAgent(Silent(), "Tells the date"), Asked(), "another tool description", "system prompt or the tools differ");
+    short := NewAgent(Silent(), "Tells the time");
+    short->SetMaxSteps(1);
+    tape := AgentTape->Load(path);
+    short->SetTape(tape);
+    result := short->Run(Asked());
+    Check("a lower step limit: stops", result->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestRetries() ~ Nil {
+    "-- a failed model call and its retry"->PrintLine();
+    # the script runs out after one reply, so the second run fails
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("one"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetModelRetries(2, 1);
+    live->SetTape(tape);
+    live->Run("a");
+    failed := live->Run("b");
+    Check("the recorded run fails after its retries", failed->GetStopReason()->Equals("error") & failed->GetModelCalls() = 3);
+
+    tape->Rewind();
+    silent := Silent();
+    replay := Agent->New(silent, ToolRegistry->New());
+    replay->SetModelRetries(2, 60000);
+    replay->SetTape(tape);
+    first := replay->Run("a");
+    timer := System.Time.Timer->New(true);
+    second := replay->Run("b");
+    Check("replayed: the same answer", first->GetText()->Equals("one"));
+    Check("replayed: the same error", second->GetStopReason()->Equals("error") & second->GetError()->Equals(failed->GetError()));
+    Check("replayed: the same calls, with no wait between retries", second->GetModelCalls() = 3 & timer->GetElapsedTime() < 30.0);
+    Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone() & silent->GetAskedCount() = 0);
+  }
+
+  function : TestKeptAndRuns() ~ Nil {
+    "-- kept values"->PrintLine();
+    tape := AgentTape->New();
+    seed := tape->Keep("seed", "41");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("keep", "Keeps", Schema(), Keeper->New(tape)->As(AgentToolHandler)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("k", "keep", "{}"));
+    script->AddBack(AgentReply->Say("kept"));
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    Check("a value kept by a tool is not recorded", tape->Size() = 5 & seed->Equals("41"));
+
+    tape->Rewind();
+    again := tape->Keep("seed", "99");
+    Check("replayed: the recorded value", again->Equals("41"));
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    result := replay->Run("go");
+    Check("replayed: agrees", result->GetText()->Equals("kept") & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    changed := tape->Keep("time", "0");
+    Check("another name: a mismatch, and the value given", changed->Equals("0") & tape->GetMismatch() <> Nil);
+  }
+
+  function : TestCancelled() ~ Nil {
+    "-- a cancelled run"->PrintLine();
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetObserver(Canceller->New(cancel));
+    live->SetTape(tape);
+    first := live->Run("What time is it?");
+    Check("the recorded run is cancelled", first->GetStopReason()->Equals("cancelled"));
+
+    tape->Rewind();
+    ran := Clock->GetRan();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetObserver(Canceller->New(Nil));
+    replay->SetTape(tape);
+    second := replay->Run("What time is it?");
+    Check("replayed: cancelled without anyone cancelling", second->GetStopReason()->Equals("cancelled"));
+    Check("replayed: the same skipped calls", Contents(second)->Equals(Contents(first)));
+    Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone() & Clock->GetRan() = ran);
+  }
+
+  function : TestDamaged() ~ Nil {
+    "-- files that are not tapes"->PrintLine();
+    Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
+    Check("not a tape", AgentTape->Parse("hello") = Nil & AgentTape->Parse("{\"a\":1}") = Nil);
+    Check("a later version", AgentTape->Parse("{\"event\":\"tape\",\"version\":2}\n") = Nil);
+    empty := AgentTape->Parse("{\"event\":\"tape\",\"version\":1}\n");
+    Check("an empty tape", empty <> Nil);
+    agent := Agent->New(Silent(), ToolRegistry->New());
+    agent->SetTape(empty);
+    result := agent->Run("a");
+    Check("replaying it stops", result->GetStopReason()->Equals("replay_mismatch"));
+  }
+}

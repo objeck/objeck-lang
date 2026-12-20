@@ -90,6 +90,7 @@
      <li><strong>Ollama library:</strong> HTTPS and API keys (Ollama Cloud), streaming, thinking, call ids in tool loops, logprobs, speech and web search.</li>
      <li><strong><code>net</code> library:</strong> <code>Web.HTTP.HttpStream</code> for line-by-line streaming, <code>Web.HTTP.KeyGuard</code>, <code>SSEStream-&gt;GetRetry</code>, and limits on line, event and body sizes.</li>
      <li><strong><code>OpenAIBackend-&gt;SetReasoningEffort</code></strong> in the agent library.</li>
+     <li><strong>Record and replay for agents</strong> (<code>AgentTape</code>, <code>Agent-&gt;SetTape</code>): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with <code>replay_mismatch</code> and says where.</li>
      <li><strong>Three games in the release packages,</strong> under <code>examples/games</code>: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).</li>
      <li><strong>More examples in the source repository</strong> (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.</li>
      <li><strong>Opt-in signing of the Windows executables,</strong> not only the installers.</li>
