@@ -645,6 +645,38 @@ class Late implements AgentToolHandler {
   }
 }
 
+# gives back the same string each time, written over
+class Reuses implements AgentToolHandler {
+  @buffer : String;
+  @calls : Int;
+
+  New() {
+    @buffer := String->New();
+    @calls := 0;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @buffer->Clear();
+    @calls += 1;
+    @buffer->Append(@calls = 1 ? "first" : "second");
+    return @buffer;
+  }
+}
+
+# writes into the arguments two calls share, and gives the second call others
+class Splits implements AgentApprover {
+  New() {
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    if(call->GetId()->Equals("b")) {
+      call->GetArguments()->Insert("x", JsonElement->New(2));
+      call->SetArguments(JsonParser->TextToElement("{\"x\":3}"));
+    };
+    return true;
+  }
+}
+
 class AgentReplayTest {
   @failures : static : Int;
 
@@ -689,6 +721,7 @@ class AgentReplayTest {
     TestRawAndClock();
     TestLate();
     TestDamaged();
+    TestKeptApart();
     File->Delete(path);
 
     if(@failures > 0) {
@@ -2093,6 +2126,65 @@ class AgentReplayTest {
     replay := Agent->New(Silent(), later);
     replay->SetTape(tape);
     return replay->Run("go")->GetStopReason();
+  }
+
+  function : TestKeptApart() ~ Nil {
+    "-- what two things share, and what reads alike"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("reuse", "Says which call", Schema(), Reuses->New()));
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    calls->AddBack(AgentToolCall->New("b", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->Run("go");
+    said := agent->GetConversation()->GetEntries();
+    results := String->New();
+    each(i : said) {
+      results->Append(said->Get(i)->GetText() ?? "");
+      results->Append(' ');
+    };
+    Check("a result keeps what its own call returned", results->Has("first") & results->Has("second"));
+
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("t", "A tool", Schema(), Spelled->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    shared := JsonParser->TextToElement("{\"x\":1}");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "t", shared));
+    calls->AddBack(AgentToolCall->New("b", "t", shared));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), asks);
+    live->SetApprover(Splits->New());
+    live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetApprover(Splits->New());
+    replay->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("a change to shared arguments that a replay cannot make stops it", stop->Equals("replay_mismatch"));
+
+    spaced := AgentTape->New();
+    spaced->Keep("header", "Response: {\"Authorization\":                              [\"bearer qrstuvwxyz\"]}");
+    Check("a header's value far after its name, in prose, is struck", spaced->ToString()->Find("qrstuvwxyz") < 0);
+
+    Redactor->Add("123456789012");
+    Check("a number that is a key is not the string that marks one",
+      Schemed("{\"const\":123456789012}", "{\"const\":\"#number 123456789012\"}")->Equals("replay_mismatch"));
+
+    Check("spelling beside a struck value is compared",
+      Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));
+    Check("and the same spelling replays",
+      Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345\\u0021\"}")->Equals("completed"));
   }
 
   function : TestDeeperSecrets() ~ Nil {
