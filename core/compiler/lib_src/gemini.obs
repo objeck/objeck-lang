@@ -5867,7 +5867,130 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return false;
 			};
 
-			return EndPoint->JsonString(json, member) = Nil;
+			# and the data's kind is the event's name
+			kind := EndPoint->JsonString(json, member);
+			if(kind = Nil) {
+				return true;
+			};
+
+			return <>kind->Equals(named);
+		}
+
+		# whether a streamed step and the one the completed interaction lists for it are the same
+		# step: a call with one id, name and arguments, an output with one text
+		function : SameStep(streamed : JsonElement, listed : JsonElement) ~ Bool {
+			type := EndPoint->JsonString(streamed, "type");
+			if(type = Nil) {
+				return true;
+			};
+
+			if(type->Equals("function_call")) {
+				for(i := 0; i < 2; i += 1;) {
+					name := i = 0 ? "id" : "name";
+					said := EndPoint->JsonString(listed, name);
+					if(said <> Nil) {
+						held := EndPoint->JsonString(streamed, name);
+						if(held = Nil) {
+							return false;
+						};
+						if(<>held->Equals(said)) {
+							return false;
+						};
+					};
+				};
+
+				listed_args := listed->Get("arguments");
+				if(listed_args <> Nil) {
+					if(<>listed_args->IsNull()) {
+						return SameJson(streamed->Get("arguments"), listed_args);
+					};
+				};
+				return true;
+			};
+
+			if(type->Equals("model_output")) {
+				items_json := EndPoint->JsonArray(listed, "content");
+				if(items_json = Nil) {
+					return true;
+				};
+				if(items_json->Size() = 0) {
+					return true;
+				};
+				return TextOf(streamed)->Equals(TextOf(listed));
+			};
+
+			return true;
+		}
+
+		# the text of the content of a step, joined
+		function : TextOf(step_json : JsonElement) ~ String {
+			text := "";
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					piece := EndPoint->JsonString(items_json->Get(i), "text");
+					if(piece <> Nil) {
+						text += piece;
+					};
+				};
+			};
+
+			return text;
+		}
+
+		# whether two values are the same JSON, whatever order an object's members come in
+		function : SameJson(one : JsonElement, second : JsonElement) ~ Bool {
+			if(one = Nil | second = Nil) {
+				return one = Nil & second = Nil;
+			};
+			if(one->GetType() <> second->GetType()) {
+				return false;
+			};
+
+			if(one->GetType() = JsonElement->JsonType->OBJECT) {
+				ones := 0;
+				seconds := 0;
+				names := one->GetNames();
+				each(name in names) {
+					ones += 1;
+					if(<>SameJson(one->Get(name), second->Get(name))) {
+						return false;
+					};
+				};
+				names := second->GetNames();
+				each(name in names) {
+					seconds += 1;
+				};
+				return ones = seconds;
+			};
+
+			if(one->GetType() = JsonElement->JsonType->ARRAY) {
+				if(one->Size() <> second->Size()) {
+					return false;
+				};
+				for(i := 0; i < one->Size(); i += 1;) {
+					if(<>SameJson(one->Get(i), second->Get(i))) {
+						return false;
+					};
+				};
+				return true;
+			};
+
+			return one->ToString()->Equals(second->ToString());
+		}
+
+		# what a step listed whole holds: as a streamed one must, and a call has its arguments
+		function : Listed(step_json : JsonElement) ~ Bool {
+			if(<>Step(step_json)) {
+				return false;
+			};
+
+			type := step_json->Get("type")->GetString();
+			if(type->Equals("function_call")) {
+				return Holds(step_json, "arguments") & Kind(step_json, "arguments", JsonElement->JsonType->OBJECT);
+			};
+
+			return true;
 		}
 
 		# the member is of the kind
@@ -9489,6 +9612,17 @@ interaction := Interaction->New(JsonParser->TextToElement("{\"id\":\"v1_1\",\"st
 		function : Create(request : InteractionRequest, key : String) ~ Interaction {
 			response_json := PostJson("/v1beta/interactions", request->ToJson(false), key);
 			if(response_json <> Nil) {
+				# a step that cannot be used is an error, not a step the caller trips over
+				steps_json := JsonArray(response_json, "steps");
+				if(steps_json <> Nil) {
+					for(i := 0; i < steps_json->Size(); i += 1;) {
+						if(<>ReplyCheck->Listed(steps_json->Get(i))) {
+							SetLastError("The interaction held a step that cannot be used");
+							return Nil;
+						};
+					};
+				};
+
 				return Interaction->New(response_json);
 			};
 
@@ -9958,6 +10092,14 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 		# false when arguments came in pieces and do not add up to an object
 		method : public : IsWhole() ~ Bool {
 			if(@arguments->IsEmpty()) {
+				# a call that took no pieces has its arguments from where it started
+				type := EndPoint->JsonString(@start, "type");
+				if(type <> Nil) {
+					if(type->Equals("function_call")) {
+						started_json := @start->Get("arguments");
+						return started_json <> Nil & started_json->GetType() = JsonElement->JsonType->OBJECT;
+					};
+				};
 				return true;
 			};
 
@@ -10475,6 +10617,9 @@ stream->Close();
 					if(kind <> Nil & listed_kind <> Nil) {
 						agrees := kind->Equals(listed_kind);
 					};
+					if(agrees) {
+						agrees := ReplyCheck->SameStep(@steps->Get(i)->ToJson(), listed_json->Get(i));
+					};
 				};
 				if(<>agrees) {
 					@failed := true;
@@ -10487,7 +10632,7 @@ stream->Close();
 			steps_json := EndPoint->JsonArray(completed_json, "steps");
 			if(steps_json <> Nil & @steps->IsEmpty()) {
 				for(i := 0; i < steps_json->Size(); i += 1;) {
-					if(<>ReplyCheck->Step(steps_json->Get(i))) {
+					if(<>ReplyCheck->Listed(steps_json->Get(i))) {
 						Unread();
 						return false;
 					};

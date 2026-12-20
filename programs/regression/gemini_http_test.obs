@@ -1982,7 +1982,7 @@ class GeminiHttpTest {
 
 		events := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}") + Data("{}") +
 			Data("{'event_type':'interaction.status_update','status':'in_progress'}");
-		events += Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':null}");
+		events += Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{}}");
 		events += Delta(0, "{'type':'thought_signature','signature':'callsig'}");
 		events += Data("{'event_type':'step.stop'}");
 		events += Start(2, "{'type':'google_search_call','id':'g1'}");
@@ -1999,8 +1999,8 @@ class GeminiHttpTest {
 			steps := reply->GetJson()->ToString();
 			Check("a call's signature is kept", steps->Has("callsig"));
 			Check("so is one sent to the output", steps->Has("outsig"));
-			Check("its null arguments are no arguments", reply->GetFunctionCalls()->Size() = 1 &
-				reply->GetFunctionCalls()->Get(0)->GetArgs() = Nil);
+			Check("its empty arguments are its arguments", reply->GetFunctionCalls()->Size() = 1 &
+				reply->GetFunctionCalls()->Get(0)->GetArgs() <> Nil);
 			Check("a tool step keeps the arguments streamed to it", steps->Has("queries"));
 			Check("an annotation beside media alone is kept", reply->GetCitations()->Size() = 1);
 		};
@@ -2557,6 +2557,25 @@ class GeminiHttpTest {
 		Check("a completed interaction with a call the stream never had", Interacted(text, "{'id':'i1','status':'requires_action','steps':[{'type':'model_output'}," + call + "]}") = Nil);
 		Check("and with fewer steps", Interacted(text + Start(1, "{'type':'thought'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") = Nil);
 		Check("and with the same steps it is whole", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") <> Nil);
+
+		# a call with no arguments at all, streamed or whole
+		bare := "{'type':'function_call','id':'s1','name':'get_weather'}";
+		Check("a streamed call that never got arguments", Interacted(Start(0, bare), "{'id':'i1','status':'requires_action'}") = Nil);
+		Check("nor one whose arguments are null", Interacted(Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':null}"), "{'id':'i1','status':'requires_action'}") = Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
+		EndPoint->SetLastError(Nil);
+		Check("a whole interaction holding one", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+
+		# a completed interaction that says something else than what streamed
+		cairo := Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}");
+		Check("a call listed with the same arguments", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}]}") <> Nil);
+		Check("a call listed with other arguments", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Kyiv'}}]}") = Nil);
+		Check("a call listed with another name", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_time','arguments':{'city':'Cairo'}}]}") = Nil);
+		Check("an output listed with other text", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Howdy'}]}]}") = Nil);
+
+		# an event whose name says one thing and whose data another
+		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
 
 	function : TestInteractionStream() ~ Nil {
