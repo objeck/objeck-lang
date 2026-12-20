@@ -642,6 +642,9 @@ class OpenAIFeaturesTest {
 		else if(@realtime_odd = 13) {
 			events := [said, "{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hi there'}]}]}}"];
 		}
+		else if(@realtime_odd = 14) {
+			events := ["{'type':'response.output_audio.delta','delta':'YWI='}", "{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hello'}]}]}}"];
+		}
 		else {
 			# a whole reply, with the IDs and output a server sends and an event that is new
 			events := ["{'type':'rate_limits.updated','rate_limits':[]}",
@@ -687,7 +690,8 @@ class OpenAIFeaturesTest {
 			"{'type':'response.function_call_arguments.delta','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
 			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':'{}'}]}}",
 			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c9','name':'weather','arguments':'{}'}]}}",
-			"{'type':'response.function_call_arguments.delta','delta':'{\\'a\\':1}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'a\\':2}'}]}}"];
+			"{'type':'response.function_call_arguments.delta','delta':'{\\'a\\':1}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'a\\':2}'}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc2','call_id':'c2','name':'delete','arguments':'{}'}]}}"];
 		fault := faults[index];
 		fault := Q(fault->ReplaceAll("%", head));
 		end := Q(good);
@@ -1384,7 +1388,7 @@ class OpenAIFeaturesTest {
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
-		each(i : 30) {
+		each(i : 31) {
 			EndPoint->SetLastError(Nil);
 			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
 			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
@@ -1797,7 +1801,7 @@ class OpenAIFeaturesTest {
 		odd := ["a done event with no status", "audio that is not base64", "a response cut short", "a response still running",
 			"a text delta that is a number", "a transcript delta that is true", "no session.created", "pieces of two responses",
 			"an output that is not a list", "words that were never streamed", "an event name that is a number", "an error with no event name",
-			"a transcript the end contradicts"];
+			"a transcript the end contradicts", "audio and a transcript only at the end"];
 		each(i : odd) {
 			@messages := Vector->New()<String>;
 			@realtime_odd := i + 1;
@@ -1807,7 +1811,7 @@ class OpenAIFeaturesTest {
 			Check("a realtime reply with {$note} is Nil", answer = Nil & EndPoint->GetLastError() <> Nil);
 		};
 		@messages := Vector->New()<String>;
-		@realtime_odd := 14;
+		@realtime_odd := 15;
 		whole := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
 		Check("a reply with its IDs, its output and a new event is read", whole <> Nil & Same(whole->GetFirst(), "Hi"));
 		@realtime_odd := 0;

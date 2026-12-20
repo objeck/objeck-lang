@@ -3716,6 +3716,19 @@ if(stream <> Nil) {
 
 			# a call that was streamed is a call the finished reply holds, or it is lost
 			if(type->Equals("response.completed")) {
+				names := @call_names->GetKeys();
+				each(i : names) {
+					found := false;
+					each(held in listed) {
+						if(held->Equals(names->Get(i))) {
+							found := true;
+						};
+					};
+					if(<>found) {
+						return false;
+					};
+				};
+
 				ids := @calls->GetKeys();
 				each(i : ids) {
 					found := false;
@@ -6747,13 +6760,13 @@ if(reply <> Nil) {
 					};
 				};
 
-				if(<>received & contents <> Nil) {
+				if(contents <> Nil) {
 					if(contents->GetType() = JsonElement->JsonType->ARRAY) {
 						each(content in contents) {
 							said := API.OpenAI.EndPoint->TextMember(content, "text");
 							said := said ?? API.OpenAI.EndPoint->TextMember(content, "transcript");
 							if(said <> Nil) {
-								if(said->Size() > 0) {
+								if(said->Size() > 0 & streamed->Size() = 0) {
 									API.OpenAI.EndPoint->SetLastError("The finished response held words that were not streamed");
 									return false;
 								};
