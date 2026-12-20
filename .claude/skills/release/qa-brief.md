@@ -40,7 +40,7 @@ Two choices made along the way, for you to judge: that read is bounded to 2 seco
 
 ## How the work is checked
 
-A commit under review also gets a Linux build, which may still be running: it rebuilds all the libraries from source, compares them with the committed ones and runs the regression suite.
+A commit under review also gets a Linux build, which may still be running: it rebuilds all the libraries from source, compares them with the committed ones and runs the regression suite. Pull request CI also runs `core/release/deploy_windows.cmd` on Windows, including the example games and the copy steps after them.
 
 ## Verdict
 
