@@ -987,6 +987,24 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					if(<>(IsString(item, "call_id") & IsString(item, "name") & IsString(item, "arguments"))) {
 						return false;
 					};
+					if(TextMember(item, "call_id")->Size() = 0 | TextMember(item, "name")->Size() = 0) {
+						return false;
+					};
+					# a reply that says it was cut short keeps what arrived
+					status := TextMember(response_json, "status");
+					cut := false;
+					if(status <> Nil) {
+						cut := status->Equals("incomplete");
+					};
+					if(<>cut) {
+						parsed := JsonParser->TextToElement(TextMember(item, "arguments"));
+						if(parsed = Nil) {
+							return false;
+						};
+						if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+							return false;
+						};
+					};
 				};
 			};
 
@@ -4842,8 +4860,8 @@ if(completion <> Nil) {
 			if(<>@done & @finish_reason = Nil) {
 				Fail("The stream was closed before the response was complete");
 			}
-			else if(<>@done & HasUnnamedCall()) {
-				Fail("The stream held a tool call with no name");
+			else if(<>@done & CallFault() <> Nil) {
+				Fail(CallFault());
 			}
 			else {
 				Finish();
@@ -4866,8 +4884,8 @@ if(completion <> Nil) {
 					};
 					Fail(message);
 				}
-				else if(HasUnnamedCall()) {
-					Fail("The stream held a tool call with no name");
+				else if(CallFault() <> Nil) {
+					Fail(CallFault());
 				}
 				else {
 					Finish();
@@ -5008,15 +5026,36 @@ if(completion <> Nil) {
 			return false;
 		}
 
-		# a call whose first piece was lost, or a gap in the indexes
-		method : private : HasUnnamedCall() ~ Bool {
+		# why the calls cannot be run and answered, or Nil. A reply cut at a limit keeps what
+		# arrived of its arguments; its finish reason says so
+		method : private : CallFault() ~ String {
+			cut := false;
+			if(@finish_reason <> Nil) {
+				cut := @finish_reason->Equals("length") | @finish_reason->Equals("content_filter");
+			};
+
 			each(i : @call_names) {
+				# a call whose first piece was lost, or a gap in the indexes
 				name : String := @call_names->Get(i);
 				if(name->Size() = 0) {
-					return true;
+					return "The stream held a tool call with no name";
+				};
+				id : String := @call_ids->Get(i);
+				if(id->Size() = 0) {
+					return "The stream held a tool call with no id";
+				};
+				arguments : String := @call_arguments->Get(i);
+				if(<>cut & arguments->Trim()->Size() > 0) {
+					parsed := JsonParser->TextToElement(arguments);
+					if(parsed = Nil) {
+						return "The stream held a tool call whose arguments were not finished";
+					};
+					if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+						return "The stream held a tool call whose arguments are not an object";
+					};
 				};
 			};
-			return false;
+			return Nil;
 		}
 
 		# a tool call arrives in pieces: the first names it, the rest add to its arguments
@@ -5779,7 +5818,8 @@ if(reply <> Nil) {
 						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 						return Nil;
 					};
-					if(status->Equals("failed") | status->Equals("cancelled")) {
+					# an incomplete one is cut short, and the pair has nothing to say so with
+					if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("incomplete")) {
 						details_json := done_json->Get("status_details");
 						message : String;
 						if(details_json <> Nil) {

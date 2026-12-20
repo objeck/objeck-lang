@@ -435,6 +435,15 @@ class Mock {
 			else if(text->Find("\"model\":\"odd-name-kind\"") > -1) {
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":7,\"arguments\":{}}}]},\"done\":true}");
 			}
+			else if(text->Find("\"model\":\"odd-image-entry\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"images\":[null]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-empty-name\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"\",\"arguments\":{}}}]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-content\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":7},\"done\":true}");
+			}
 			else if(text->Find("\"model\":\"odd-arguments\"") > -1) {
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"get_weather\",\"arguments\":[]}}]},\"done\":true}");
 			}
@@ -1107,6 +1116,9 @@ class OllamaHttpTest {
 		StreamFails("odd-name", "of the wrong kind");
 		StreamFails("odd-name-kind", "of the wrong kind");
 		StreamFails("odd-arguments", "of the wrong kind");
+		StreamFails("odd-image-entry", "of the wrong kind");
+		StreamFails("odd-content", "of the wrong kind");
+		StreamFails("odd-empty-name", "of the wrong kind");
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
 		StreamFails("done-cut", "ended before the reply was done: the connection ended");
 		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));

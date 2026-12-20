@@ -95,6 +95,12 @@ class OpenAIParseTest {
     Check("and arguments that are a number", Response->ParseResponse(number) = Nil);
     said := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':true}]}]}");
     Check("and a text that is true", Response->ParseResponse(said) = Nil);
+    torn := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    Check("and arguments that were not finished", Response->ParseResponse(torn) = Nil);
+    nameless := Q("{'status':'completed','output':[{'type':'function_call','call_id':'','name':'f','arguments':'{}'}]}");
+    Check("and a call with an empty id", Response->ParseResponse(nameless) = Nil);
+    short := Q("{'status':'incomplete','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    Check("a reply cut short keeps the arguments that arrived", Response->ParseResponse(short) <> Nil);
     bits := Q("{'status':'completed','output':[{'type':'web_search_call','id':'ws_1'},{'type':'reasoning','summary':[]}]}");
     Check("an item with no content still reads", Response->ParseResponse(bits) <> Nil);
   }

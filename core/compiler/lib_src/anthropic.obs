@@ -609,6 +609,7 @@ bundle API.Anthropic {
 		@start : JsonElement;
 		@done : Bool;
 		@failed : Bool;
+		@started : Bool;
 
 		New() {
 			@blocks := Vector->New()<JsonElement>;
@@ -678,6 +679,7 @@ bundle API.Anthropic {
 			};
 
 			if(event->Equals("message_start")) {
+				@started := true;
 				message := json->Get("message");
 				@id := Field->Text(message, "id");
 				@model := Field->Text(message, "model");
@@ -699,6 +701,18 @@ bundle API.Anthropic {
 				@signature := Nil;
 				@tool_id := Field->Text(block, "id");
 				@tool_name := Field->Text(block, "name");
+				if(@kind <> Nil & @kind->Equals("thinking")) {
+					thought := Field->Text(block, "thinking");
+					if(thought <> Nil) {
+						@text += thought;
+					};
+					signed := Field->Text(block, "signature");
+					if(signed <> Nil) {
+						if(signed->Size() > 0) {
+							@signature := signed;
+						};
+					};
+				};
 				if(@kind <> Nil & @kind->Equals("text")) {
 					start := Field->Text(block, "text");
 					if(start <> Nil & start->Size() > 0) {
@@ -773,6 +787,12 @@ bundle API.Anthropic {
 				@output_tokens := Field->IntOf(Field->Child(json, "usage"), "output_tokens");
 			}
 			else if(event->Equals("message_stop")) {
+				# the end of a message that never began would read as an empty reply
+				if(<>@started) {
+					EndPoint->SetLastError("a stream ended a message it never began");
+					@failed := true;
+					return Nil;
+				};
 				if(@kind <> Nil) {
 					EndPoint->SetLastError("a stream block was not closed");
 					@failed := true;
@@ -880,6 +900,17 @@ bundle API.Anthropic {
 			return piece->GetType() = JsonElement->JsonType->STRING;
 		}
 
+		method : private : IsNamed(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			if(member->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			return member->GetString()->Size() > 0;
+		}
+
 		method : CloseBlock() ~ Nil {
 			if(@kind = Nil) {
 				return;
@@ -903,6 +934,12 @@ bundle API.Anthropic {
 			}
 			else if(@kind->Equals("tool_use") | @kind->Equals("server_tool_use") | @kind->Equals("mcp_tool_use")) {
 				block := @start;
+				if(<>(IsNamed(block, "id") & IsNamed(block, "name"))) {
+					EndPoint->SetLastError("a tool call came without its id or name");
+					@failed := true;
+					@kind := Nil;
+					return;
+				};
 				input : JsonElement;
 				if(@json->Size() > 0) {
 					input := JsonParser->TextToElement(@json);
@@ -914,7 +951,20 @@ bundle API.Anthropic {
 					};
 				}
 				else {
-					input := JsonElement->New(JsonElement->JsonType->OBJECT);
+					# the input may come whole with the block's start
+					input := block->Get("input");
+					if(input <> Nil) {
+						if(input->IsNull()) {
+							input := Nil;
+						};
+					};
+					input := input ?? JsonElement->New(JsonElement->JsonType->OBJECT);
+				};
+				if(input->GetType() <> JsonElement->JsonType->OBJECT) {
+					EndPoint->SetLastError("a tool's input is not an object");
+					@failed := true;
+					@kind := Nil;
+					return;
 				};
 				block->Insert("input", input);
 			}

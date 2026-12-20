@@ -664,7 +664,7 @@ EndPoint->SetCertificate("gateway.pem");
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				# a piece of the address alone is a grant too; a very short one would take the
 				# reply's own text with it
-				return JsonElement->New(StrikePieces(elem->GetString(), upload_url, true));
+				return JsonElement->New(Redact(elem->GetString(), Nil, upload_url, true));
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -765,6 +765,11 @@ EndPoint->SetCertificate("gateway.pem");
 		# text with the key and the upload URL, which is itself a grant, replaced wherever they
 		# appear: whole, or the URL's query on its own
 		function : private : Redact(text : String, key : String, upload_url : Url) ~ String {
+			return Redact(text, key, upload_url, false);
+		}
+
+		# 'accepted' keeps the addresses a reply is made of, and strikes the upload's own
+		function : private : Redact(text : String, key : String, upload_url : Url, accepted : Bool) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
@@ -774,7 +779,7 @@ EndPoint->SetCertificate("gateway.pem");
 			shown := text;
 			level := text;
 			for(depth := 0; depth <= 8; depth += 1;) {
-				clean := RedactPlain(level, key, upload_url);
+				clean := accepted ? StrikeCredential(StrikePieces(level, upload_url, true), key) : RedactPlain(level, key, upload_url);
 				if(<>clean->Equals(level)) {
 					shown := clean;
 					level := clean;
@@ -783,7 +788,7 @@ EndPoint->SetCertificate("gateway.pem");
 				if(level->Find('%') > -1) {
 					plain := Web.HTTP.Url->DecodePath(level);
 					if(plain <> Nil) {
-						clean := RedactPlain(plain, key, upload_url);
+						clean := accepted ? StrikeCredential(StrikePieces(plain, upload_url, true), key) : RedactPlain(plain, key, upload_url);
 						if(<>clean->Equals(plain)) {
 							shown := clean;
 							level := clean;
@@ -5496,6 +5501,8 @@ candidate := stream->GetCandidate();
 		@citation_json : JsonElement;
 		@grounding_json : JsonElement;
 		@url_json : JsonElement;
+		@mean_json : JsonElement;
+		@odds_json : JsonElement;
 		@usage_json : JsonElement;
 		@response_id : String;
 		@model_version : String;
@@ -5733,6 +5740,10 @@ stream->Close();
 						};
 					};
 					@raw_parts->AddBack(part_json);
+					if(<>IsRunnableCall(part_json)) {
+						Unread();
+						return Nil;
+					};
 					part := Part->FromJson(part_json);
 					# a tool call or a file's bytes that cannot be read must not just vanish
 					if(part = Nil & (Holds(part_json, "text") | Holds(part_json, "functionCall") |
@@ -5752,6 +5763,34 @@ stream->Close();
 			};
 
 			return text;
+		}
+
+		# a call with no name, or with arguments that are not an object, cannot be run
+		method : private : IsRunnableCall(part_json : JsonElement) ~ Bool {
+			if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+			call_json := part_json->Get("functionCall");
+			if(call_json = Nil) {
+				return true;
+			};
+			if(call_json->IsNull()) {
+				return true;
+			};
+			if(call_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			name_json := call_json->Get("name");
+			if(name_json = Nil) {
+				return false;
+			};
+			if(name_json->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			if(name_json->GetString()->Size() = 0) {
+				return false;
+			};
+			return Fits(call_json, "args", JsonElement->JsonType->OBJECT);
 		}
 
 		method : private : Unread() ~ Nil {
@@ -5821,6 +5860,16 @@ stream->Close();
 			if(member <> Nil) {
 				@url_json := member;
 			};
+
+			member := candidate_json->Get("avgLogprobs");
+			if(member <> Nil) {
+				@mean_json := member;
+			};
+
+			member := candidate_json->Get("logprobsResult");
+			if(member <> Nil) {
+				@odds_json := member;
+			};
 		}
 
 		method : Finish(read_rest : Bool) ~ Nil {
@@ -5880,6 +5929,12 @@ stream->Close();
 			};
 			if(@url_json <> Nil) {
 				candidate_json->Insert("urlContextMetadata", @url_json);
+			};
+			if(@mean_json <> Nil) {
+				candidate_json->Insert("avgLogprobs", @mean_json);
+			};
+			if(@odds_json <> Nil) {
+				candidate_json->Insert("logprobsResult", @odds_json);
 			};
 
 			response_json := EndPoint->NewObject();
@@ -9255,6 +9310,17 @@ stream->Close();
 			return false;
 		}
 
+		method : private : IsNamed(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			if(member->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			return member->GetString()->Size() > 0;
+		}
+
 		method : private : IsStart(event_json : JsonElement, start_json : JsonElement) ~ Bool {
 			if(<>HasIndex(event_json)) {
 				return false;
@@ -9264,7 +9330,12 @@ stream->Close();
 			whole := type <> Nil;
 			if(whole) {
 				if(type->Equals("function_call")) {
-					whole := EndPoint->JsonString(start_json, "name") <> Nil;
+					# the id answers the call, the name runs it, and arguments are an object
+					whole := IsNamed(start_json, "name") & IsNamed(start_json, "id");
+					arguments_json := start_json->Get("arguments");
+					if(whole & arguments_json <> Nil) {
+						whole := arguments_json->IsNull() | arguments_json->GetType() = JsonElement->JsonType->OBJECT;
+					};
 				};
 			};
 

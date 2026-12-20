@@ -223,6 +223,9 @@ class MockServer from System.Concurrency.Thread {
 					if(OpenAIFeaturesTest->RealtimeOdd() = 1) {
 						Send(client, "{\"type\":\"response.done\",\"response\":{}}");
 					}
+					else if(OpenAIFeaturesTest->RealtimeOdd() = 3) {
+						Send(client, "{\"type\":\"response.done\",\"response\":{\"status\":\"incomplete\",\"output\":[]}}");
+					}
 					else {
 						Send(client, "{\"type\":\"response.output_audio.delta\",\"delta\":\"!!!!\"}");
 						Send(client, OpenAIFeaturesTest->RealtimeDone());
@@ -397,7 +400,9 @@ class OpenAIFeaturesTest {
 			"{\"tool_calls\":[{\"index\":0,\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"\"}}]}",
 			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}},{\"function\":{\"arguments\":\"1\"}}]}",
 			"{\"tool_calls\":[{\"function\":{\"name\":\"refund\",\"arguments\":\"\"}}]}",
-			"{},\"finish_reason\":false"];
+			"{},\"finish_reason\":false",
+			"{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}}]}",
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}"];
 		delta := deltas[index];
 		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
 		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";
@@ -1409,7 +1414,7 @@ class OpenAIFeaturesTest {
 			Is(JsonParser->TextToElement(@messages->Get(2)), "type", "response.create");
 		};
 
-		odd := ["a done event with no status", "audio that is not base64"];
+		odd := ["a done event with no status", "audio that is not base64", "a response cut short"];
 		each(i : odd) {
 			@messages := Vector->New()<String>;
 			@realtime_odd := i + 1;
