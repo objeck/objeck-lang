@@ -2081,10 +2081,18 @@ obj->ToString()->PrintLine();
 		Int->ToHexString returns a '0x'-prefixed, unpadded value, so appending it
 		directly produced escapes carrying the prefix, and short ones were never
 		padded. JSON requires exactly four hex digits with no prefix.
+		A code point above U+FFFF is written as its surrogate pair.
 		@param code code point to escape
 		@param buffer buffer to append to
 		~#
 		function : AppendHexEscape(code : Int, buffer : String) ~ Nil {
+			if(code > 0xFFFF) {
+				pair := code - 0x10000;
+				AppendHexEscape(0xD800 + (pair >> 10), buffer);
+				AppendHexEscape(0xDC00 + (pair and 0x3FF), buffer);
+				return;
+			};
+
 			buffer->Append('\\');
 			buffer->Append('u');
 			# digit by digit: building the hex as a String cost two Strings an escape

@@ -1,3 +1,15 @@
+v2026.12.1 (Unreleased)
+===
+The AI client libraries catch up with the providers' current APIs, no API key goes over a TLS connection the VM does not verify, the JSON parsers refuse input they used to accept, OpenGL gets 4.1 and tessellation, and three games ship with the release.
+
+v2026.12.1
+- AI libraries on the current APIs: OpenAI, Gemini and Ollama gain streaming, function calling and tool loops, plus conversations, file search and realtime where the provider has them; Web.HTTP.HttpStream reads a response line by line. Some OpenAI and Gemini classes and constants were removed.
+- No key over an unverified connection: the AI libraries, agent backends and model hub refuse to send an API key while the VM does not verify TLS certificates, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.
+- Stricter JSON (check your code): JsonParser now refuses missing and trailing commas, bare words and content after the document. StreamParser reports the right tokens and refuses what is not JSON; its levels are one lower than before. Strings that need escaping are written much faster.
+- OpenGL: Game.OpenGL opens a 4.1 core context where the driver has one, falls back to 3.3, and adds tessellation.
+- Games: Checkers, Draughts Arena and Lifter One ship in the release packages, under examples/games.
+- Compiler fixes: a constructor can build its own class through its own overload; Parent(...) from an ordinary method passes the instance, and from a function it is now a compile error.
+
 v2026.12.0 (December 6, 2026)
 ===
 A performance and machine-learning release: interpreted code runs 18 to 41% fewer cycles, repeated expressions are computed once, sparse matrices and a native TF-IDF speed up text models, the CNN library gains layers and faster kernels, and the editor and debugger get fixes. The code is built as C++23.

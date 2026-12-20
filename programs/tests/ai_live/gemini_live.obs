@@ -22,6 +22,9 @@ class GeminiLive {
 		# "calls" runs check 6 alone
 		if(args->Size() > 0 & args[0]->Equals("calls")) {
 			ParallelCalls();
+			if(@failed > 0) {
+				System.Runtime->Exit(1);
+			};
 			return;
 		};
 
@@ -46,8 +49,20 @@ class GeminiLive {
 		}
 		else {
 			@failed += 1;
+			# a provider may echo the key it was sent
 			error := EndPoint->GetLastError();
+			if(error <> Nil & @key <> Nil) {
+				error := error->ReplaceAll(@key, "[key]");
+			};
 			"FAIL {$number} Gemini {$name}: {$detail} | last error: {$error}"->PrintLine();
+		};
+	}
+
+	# a resource left behind may be billed: name it and fail the run
+	function : Cleanup(deleted : Bool, what : String) ~ Nil {
+		if(<>deleted) {
+			@failed += 1;
+			"FAIL cleanup: {$what} was not deleted"->PrintLine();
 		};
 	}
 
@@ -128,9 +143,7 @@ class GeminiLive {
 		text := FirstText(Model->GenerateContent(@model, content, @key));
 		Report(7, "file upload, then a question about it", text->ToLower()->Find("marmalade") > -1, "reply: {$text}");
 		name := file->GetName();
-		if(<>FileManager->Delete(name, @key)) {
-			"  cleanup: file {$name} was not deleted"->PrintLine();
-		};
+		Cleanup(FileManager->Delete(name, @key), "file {$name}");
 	}
 
 	function : Embedding() ~ Nil {
@@ -160,7 +173,7 @@ class GeminiLive {
 		if(interaction <> Nil) {
 			id := interaction->GetId();
 			if(id <> Nil) {
-				Interaction->Delete(id, @key);
+				Cleanup(Interaction->Delete(id, @key), "interaction {$id}");
 			};
 		};
 	}
@@ -188,6 +201,11 @@ class GeminiLive {
 		candidates := Model->GenerateContent(request, @key);
 		bytes := 0;
 		mime := "";
+		# only the kind asked for counts
+		kind := "image/";
+		if(modality->Equals("AUDIO")) {
+			kind := "audio/";
+		};
 		if(candidates <> Nil & candidates->Size() > 0) {
 			parts := candidates->Get(0)->GetParts();
 			each(i : parts) {
@@ -204,7 +222,7 @@ class GeminiLive {
 				};
 			};
 		};
-		Report(15, name, bytes > 0, "no data from {$model}");
+		Report(15, name, bytes > 0 & mime <> Nil & mime->StartsWith(kind), "no {$kind} data from {$model}, got '{$mime}'");
 		if(bytes > 0) {
 			"  {$mime}, {$bytes} bytes"->PrintLine();
 		};
@@ -235,10 +253,9 @@ class GeminiLive {
 			request->AddFileSearch([store_name], 4, Nil);
 			text := FirstText(Model->GenerateContent(request, @key));
 			Report(16, "File Search store: create, add, query", done & text->Find("37") > -1, "imported: {$done}, reply: {$text}");
-			FileManager->Delete(file->GetName(), @key);
+			file_name := file->GetName();
+			Cleanup(FileManager->Delete(file_name, @key), "file {$file_name}");
 		};
-		if(<>FileSearchStore->Delete(store_name, true, @key)) {
-			"  cleanup: File Search store {$store_name} was not deleted"->PrintLine();
-		};
+		Cleanup(FileSearchStore->Delete(store_name, true, @key), "File Search store {$store_name}");
 	}
 }

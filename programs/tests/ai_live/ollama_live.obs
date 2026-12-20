@@ -27,6 +27,7 @@ class OllamaLive {
 		models := Model->List();
 		if(models = Nil) {
 			"SKIP: no Ollama server answers"->PrintLine();
+			ExitIfFailed();
 			return;
 		};
 		@model := System.Runtime->GetEnvironmentVariable("OLLAMA_MODEL");
@@ -41,6 +42,7 @@ class OllamaLive {
 		};
 		if(@model = Nil) {
 			"SKIP: no model on the server can use tools"->PrintLine();
+			ExitIfFailed();
 			return;
 		};
 		"model: {$@model}"->PrintLine();
@@ -48,7 +50,11 @@ class OllamaLive {
 		GenerateStreaming();
 		ChatStreaming();
 		ToolLoop();
+		ExitIfFailed();
+	}
 
+	# a skip after a failed check is still a failed run
+	function : ExitIfFailed() ~ Nil {
 		if(@failed > 0) {
 			System.Runtime->Exit(1);
 		};
@@ -92,11 +98,15 @@ class OllamaLive {
 		};
 	}
 
+	# the pieces of a reply that finished, 0 of one that did not
 	function : Drain(stream : ReplyStream) ~ Int {
 		pieces := 0;
 		while(stream->HasNext()) {
 			stream->Next();
 			pieces += 1;
+		};
+		if(stream->GetReply() = Nil) {
+			return 0;
 		};
 		return pieces;
 	}

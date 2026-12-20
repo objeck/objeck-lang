@@ -36,8 +36,20 @@ class OpenAiLive {
 		}
 		else {
 			@failed += 1;
+			# a provider may echo the key it was sent
 			error := EndPoint->GetLastError();
+			if(error <> Nil & @key <> Nil) {
+				error := error->ReplaceAll(@key, "[key]");
+			};
 			"FAIL {$number} OpenAI {$name}: {$detail} | last error: {$error}"->PrintLine();
+		};
+	}
+
+	# a resource left behind may be billed: name it and fail the run
+	function : Cleanup(deleted : Bool, what : String) ~ Nil {
+		if(<>deleted) {
+			@failed += 1;
+			"FAIL cleanup: {$what} was not deleted"->PrintLine();
 		};
 	}
 
@@ -59,7 +71,8 @@ class OpenAiLive {
 			text += stream->Next();
 			pieces += 1;
 		};
-		Report(1, "chat streaming", pieces > 1 & text->ToLower()->Find("ten") > -1, "{$pieces} pieces: {$text}");
+		whole := <>stream->IsFailed() & stream->GetFinishReason() <> Nil;
+		Report(1, "chat streaming", whole & pieces > 1 & text->ToLower()->Find("ten") > -1, "{$pieces} pieces: {$text}");
 	}
 
 	function : ResponsesToolStream() ~ Nil {
@@ -111,11 +124,13 @@ class OpenAiLive {
 			text := second->GetText();
 		};
 		Report(3, "conversation across two turns", first <> Nil & second <> Nil & text->Find("Ada") > -1, "second reply: {$text}");
-		Conversations->Delete(id, @key);
+		Cleanup(Conversations->Delete(id, @key), "conversation {$id}");
 	}
 
 	function : VectorSearch() ~ Nil {
-		name := "objeck-live-test.txt";
+		# a name of this run's own: the file is found again by name, and then deleted
+		stamp := Int->Random(1000000000);
+		name := "objeck-live-test-{$stamp}.txt";
 		content := "Returns policy: items can be returned within 37 days of purchase."->ToByteArray();
 		if(<>API.OpenAI.File->Create(name, "assistants", content, @key)) {
 			Report(4, "vector store with a file, then search", false, "file upload refused");
@@ -124,6 +139,7 @@ class OpenAiLive {
 		file := API.OpenAI.File->LoadByName(name, @key);
 		if(file = Nil) {
 			Report(4, "vector store with a file, then search", false, "uploaded file not found by name");
+			Cleanup(false, "uploaded file {$name}");
 			return;
 		};
 		file_id := file->GetId();
@@ -132,7 +148,7 @@ class OpenAiLive {
 		store := VectorStore->Create("objeck-live-test", files, @key);
 		if(store = Nil) {
 			Report(4, "vector store with a file, then search", false, "store not created");
-			API.OpenAI.File->Delete(file_id, @key);
+			Cleanup(API.OpenAI.File->Delete(file_id, @key), "file {$file_id}");
 			return;
 		};
 		store_id := store->GetId();
@@ -158,12 +174,8 @@ class OpenAiLive {
 		};
 		Report(4, "vector store with a file, then search", done > 0 & found, "files indexed: {$done}, found: {$found}");
 
-		if(<>VectorStore->Delete(store_id, @key)) {
-			"  cleanup: vector store {$store_id} was not deleted"->PrintLine();
-		};
-		if(<>API.OpenAI.File->Delete(file_id, @key)) {
-			"  cleanup: file {$file_id} was not deleted"->PrintLine();
-		};
+		Cleanup(VectorStore->Delete(store_id, @key), "vector store {$store_id}");
+		Cleanup(API.OpenAI.File->Delete(file_id, @key), "file {$file_id}");
 	}
 
 	function : Background() ~ Nil {
@@ -179,7 +191,7 @@ class OpenAiLive {
 			text := done->GetText();
 		};
 		Report(12, "background call, polled to completion", done <> Nil & text <> Nil & text->Size() > 0, "reply: {$text}");
-		API.OpenAI.Responses.Response->Delete(id, @key);
+		Cleanup(API.OpenAI.Responses.Response->Delete(id, @key), "background response {$id}");
 	}
 
 	function : RealtimeText() ~ Nil {

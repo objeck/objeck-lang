@@ -59,9 +59,19 @@
   </header>
 
   <main style="text-align: left;">
-   <p>A performance and machine-learning release: interpreted code runs 18 to 41% fewer cycles, repeated expressions are computed once, sparse matrices and a native TF-IDF speed up text models, the CNN library gains layers and faster kernels, and the editor and debugger get fixes. The code is built as C++23.</p>
+   <p>The AI client libraries catch up with the providers' current APIs, no API key goes over a TLS connection the VM does not verify, the JSON parsers refuse input they used to accept, OpenGL gets 4.1 and tessellation, and three games ship with the release.</p>
 
-   <h3><u><a href="https://github.com/objeck/objeck-lang/releases/tag/v2026.12.0" style="color: inherit; text-decoration: none;">v2026.12.0</a></u></h3>
+   <h3><u><a href="https://github.com/objeck/objeck-lang/releases/tag/v2026.12.1" style="color: inherit; text-decoration: none;">v2026.12.1</a></u></h3>
+    <ul>
+     <li><strong>AI libraries on the current APIs</strong> &mdash; OpenAI, Gemini and Ollama gain streaming, function calling and tool loops, plus conversations, file search and realtime where the provider has them; <code>Web.HTTP.HttpStream</code> reads a response line by line. Some OpenAI and Gemini classes and constants were removed.</li>
+     <li><strong>No key over an unverified connection</strong> &mdash; the AI libraries, agent backends and model hub refuse to send an API key while the VM does not verify TLS certificates, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.</li>
+     <li><strong>Stricter JSON (check your code)</strong> &mdash; <code>JsonParser</code> now refuses missing and trailing commas, bare words and content after the document. <code>StreamParser</code> reports the right tokens and refuses what is not JSON; its levels are one lower than before. Strings that need escaping are written much faster.</li>
+     <li><strong>OpenGL</strong> &mdash; <code>Game.OpenGL</code> opens a 4.1 core context where the driver has one, falls back to 3.3, and adds tessellation.</li>
+     <li><strong>Games</strong> &mdash; Checkers, Draughts Arena and Lifter One ship in the release packages, under <code>examples/games</code>.</li>
+     <li><strong>Compiler fixes</strong> &mdash; a constructor can build its own class through its own overload; <code>Parent(...)</code> from an ordinary method passes the instance, and from a <code>function</code> it is now a compile error.</li>
+    </ul>
+
+   <h3><a href="https://github.com/objeck/objeck-lang/releases/tag/v2026.12.0" style="color: inherit; text-decoration: none;">v2026.12.0</a></h3>
     <ul>
      <li><strong>Faster interpreter and generated code</strong> &mdash; interpreted code (<code>--jit=off</code>, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated <code>a + b</code> over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; <code>String->Equals</code> and <code>String->Compare</code> are native VM traps.</li>
      <li><strong>Sparse machine learning</strong> &mdash; <code>System.ML.SparseMatrix</code> is a native CSR matrix; <code>LogisticRegression</code> fits it with an L-BFGS solver; <code>DenseNetwork</code> trains and predicts on it (equal to the dense path to about 1e-12) and skips zero entries in matrix products (32x on bag-of-words input); <code>TF_IDF</code> counts terms natively, gives bit-identical results and returns rows as a <code>CsrMatrix</code>.</li>

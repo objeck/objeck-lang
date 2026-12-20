@@ -5963,6 +5963,10 @@ struct ObjkStage {
   std::string source;
 };
 
+#ifndef GL_MAX_PATCH_VERTICES
+#define GL_MAX_PATCH_VERTICES 0x8E7D
+#endif
+
 // The context's GL_VERSION text, for the messages that say what a context lacks.
 static std::string objk_gl_version_string() {
   const GLubyte* text = glGetString(GL_VERSION);
@@ -5979,12 +5983,10 @@ static bool objk_gl_has_tessellation() {
     return false;
   }
 
-  GLint major = 0;
-  glGetIntegerv(GL_MAJOR_VERSION, &major);
-  // GL_MAJOR_VERSION is itself a 3.0 query; an older context leaves a GL error
-  // behind and the zero above, and either way the answer is no
-  glGetError();
-  return major >= 4;
+  // Read from the version text, which raises no GL error. Asking for
+  // GL_MAJOR_VERSION needs a glGetError() after it on an old context, and that
+  // would take the program's own pending error.
+  return atoi(objk_gl_version_string().c_str()) >= 4;
 }
 
 // Compiles each stage in order, links them, and returns the program, or 0 with the
@@ -6148,7 +6150,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_patch_vertices(VMContext& context) {
-    const GLint count = (GLint)APITools_GetIntValue(context, 0);
+    // the count as the program passed it: narrowed first, 2^32 + 3 would read as 3
+    const int64_t count = (int64_t)APITools_GetIntValue(context, 0);
     if(!objk_gl_loaded || count < 1 || !objk_gl_has_tessellation()) {
       objk_gl_fail(!objk_gl_loaded ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
         count < 1 ? std::string("GL->SetPatchVertices: a patch needs at least one vertex") :
@@ -6157,7 +6160,16 @@ extern "C" {
       return;
     }
 
-    objk_glPATCHPARAMETERI(GL_PATCH_VERTICES, count);
+    // GL refuses a count past its limit and keeps the old one
+    GLint limit = 0;
+    glGetIntegerv(GL_MAX_PATCH_VERTICES, &limit);
+    if(count > limit) {
+      objk_gl_fail("GL->SetPatchVertices: a patch holds at most " + std::to_string(limit) + " vertices here");
+      APITools_SetIntValue(context, 1, 0);
+      return;
+    }
+
+    objk_glPATCHPARAMETERI(GL_PATCH_VERTICES, (GLint)count);
     APITools_SetIntValue(context, 1, 1);
   }
 

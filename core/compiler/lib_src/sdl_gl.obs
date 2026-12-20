@@ -1241,11 +1241,32 @@ bundle Game.OpenGL {
 			# antialiasing is a far better outcome than not opening, so drop it and
 			# try once more -- and record that it did not happen, so GetSamples
 			# does not claim otherwise.
+			wanted := @samples;
 			if(@window->IsNull() & @samples > 0) {
 				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLEBUFFERS, 0);
 				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLESAMPLES, 0);
 				@samples := 0;
 				@window := Window->New(title, WindowFlags->SDL_WINDOWPOS_UNDEFINED, WindowFlags->SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+			};
+
+			# a driver may refuse the window itself for a 4.1 request, so 3.3 gets the
+			# same two tries
+			if(@window->IsNull()) {
+				Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+				Core->GLSetAttribute(GLattr->SDL_GL_CONTEXT_MINOR_VERSION, 3);
+				if(wanted > 0) {
+					Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLEBUFFERS, 1);
+					Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLESAMPLES, wanted);
+					@samples := wanted;
+				};
+				@window := Window->New(title, WindowFlags->SDL_WINDOWPOS_UNDEFINED, WindowFlags->SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+
+				if(@window->IsNull() & @samples > 0) {
+					Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLEBUFFERS, 0);
+					Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLESAMPLES, 0);
+					@samples := 0;
+					@window := Window->New(title, WindowFlags->SDL_WINDOWPOS_UNDEFINED, WindowFlags->SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+				};
 			};
 
 			if(@window->IsNull()) {

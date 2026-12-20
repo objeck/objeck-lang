@@ -4981,17 +4981,11 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 					break;
 				};
 
+				# the finish reason does not end the loop: the reply is complete once the
+				# server has ended its body, and only reading on shows a cut one
 				if(text <> Nil & <>text->IsEmpty()) {
 					@pending := text;
-					# the last chunk carries the finish reason and may carry text
-					if(@finish_reason <> Nil) {
-						Finish();
-					};
 					return true;
-				};
-
-				if(@finish_reason <> Nil) {
-					break;
 				};
 			};
 
@@ -5158,11 +5152,12 @@ stream->Close();
 			@finished := true;
 			@events->Close();
 
-			# a stream that ends before the model says why it stopped was cut off
-			if(<>@failed & @finish_reason = Nil) {
+			# a stream that ends before the model says why it stopped was cut off, and so
+			# is one whose connection failed after it did
+			reason := @events->GetError();
+			if(<>@failed & (@finish_reason = Nil | reason <> Nil)) {
 				@failed := true;
 				message := "The stream ended before the reply was complete";
-				reason := @events->GetError();
 				if(reason <> Nil) {
 					message += ": " + reason;
 				};

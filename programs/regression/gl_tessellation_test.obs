@@ -211,6 +211,15 @@ class GlTessellationTest {
 		Check("level 4 still covers the middle", middle_bent = green);
 		Check("level 4 bends the bottom edge upward (probe is clear)", edge_bent = clear);
 
+		# four vertices a patch leaves the three indices short of one, so nothing
+		# draws: the count took effect
+		Check("SetPatchVertices(4) succeeds", GL->SetPatchVertices(4));
+		Render(shader, mesh, 1.0);
+		Check("a patch of four draws nothing from three indices", GL->ReadPixel(mid_x, mid_y) = clear);
+		Check("a patch beyond the limit is refused", <>GL->SetPatchVertices(2147483647));
+		Check("a count that would narrow to 3 is refused", <>GL->SetPatchVertices(4294967299));
+		Check("SetPatchVertices(3) once more", GL->SetPatchVertices(3));
+
 		errors := GL->DrainErrors();
 		count := errors->Size();
 		Check("no GL errors were raised", count = 0);
@@ -218,6 +227,11 @@ class GlTessellationTest {
 			first := errors[0];
 			"  first error: 0x{$first}"->PrintLine();
 		};
+
+		# the program's own pending error survives the tessellation check
+		GL->Enable(0xFFFF);
+		GL->SetPatchVertices(3);
+		Check("a pending GL error is still there after SetPatchVertices", GL->GetError() = 0x0500);
 
 		mesh->Free();
 		shader->Free();
