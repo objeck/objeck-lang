@@ -1737,6 +1737,27 @@ class GeminiHttpTest {
 		file := Stored("&token=q7z", "{'name':'files/f1','displayName':'aq7z q7zb xq7z9'}", key);
 		Check("words that hold a short grant are kept", file <> Nil & file->GetDisplayName()->Equals("aq7z q7zb xq7z9"));
 
+		# a refused start that names two upload URLs: neither grant is shown
+		ResetUpload();
+		@start_code := 403;
+		@grant := "https://localhost:{$@port}/upload?upload_id=first-grant-123\r\nX-Goog-Upload-URL: https://localhost:{$@port}/upload?upload_id=second-grant-456";
+		@say := "Invalid sessions first-grant-123 and second-grant-456";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := EndPoint->GetLastError();
+		Check("two grants in a refused start", file = Nil & said <> Nil & said->Find("first-grant") < 0 & said->Find("second-grant") < 0);
+
+		# an unexpected reply is cut short only after the renamed grant is masked
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-0123456789\r\n";
+		@stored := "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx rotated-grant-0123456789\"";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := EndPoint->GetLastError();
+		Check("a renamed grant where a reply is cut", file = Nil & said <> Nil & said->Has("Unexpected response") & said->Find("rotat") < 0);
+
+		# a three character grant written with percent escapes
+		Loses("an encoded short grant", "&token=%71%37%7A", "session q7z accepted", key, "q7z");
+		Refused("an encoded short grant in an error", "&token=%71%37%7A", "Invalid session q7z", false, key, "q7z");
+
 		# an ordinary reply that uses the protocol's words comes through as it is
 		file := Stored("", "{'name':'files/f1','displayName':'resumable upload of files v1beta, 100% done.txt','sizeBytes':'6'," +
 			"'uri':'https://generativelanguage.googleapis.com/v1beta/files/f1','state':'ACTIVE'}", key);

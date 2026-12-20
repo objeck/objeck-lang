@@ -170,7 +170,7 @@ EndPoint->SetCertificate("gateway.pem");
 		# upload URL are struck from its words before they are stored or printed. It is done
 		# after decoding, as JSON may spell either with escapes
 		function : private : CheckBody(body : String, key : String, upload_url : Url, renamed : String) ~ JsonElement {
-			response_json := ParseObject(body, key, upload_url);
+			response_json := ParseObject(body, key, upload_url, renamed);
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -205,7 +205,7 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# a body that is a JSON object, whatever it holds: a long-running operation
 		# that failed carries an 'error' and is still the answer that was asked for
-		function : private : ParseObject(body : String, key : String, upload_url : Url) ~ JsonElement {
+		function : private : ParseObject(body : String, key : String, upload_url : Url, renamed : String) ~ JsonElement {
 			if(body = Nil | body->IsEmpty()) {
 				SetLastError("Empty response");
 				return Nil;
@@ -223,6 +223,7 @@ EndPoint->SetCertificate("gateway.pem");
 			if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				# struck before it is cut, or half of a secret would be left
 				text := Redact(Redact(body, @api_key, Nil), key, upload_url);
+				text := StrikeRenamed(text, key, renamed);
 				SetLastError("Unexpected response: " + text->SubString(text->Size() < 64 ? text->Size() : 64));
 				return Nil;
 			};
@@ -586,7 +587,7 @@ EndPoint->SetCertificate("gateway.pem");
 
 			response_json : JsonElement := Nil;
 			if(is_operation & code < 400) {
-				response_json := ParseObject(body, key, upload_url);
+				response_json := ParseObject(body, key, upload_url, renamed);
 			}
 			else {
 				response_json := CheckBody(body, key, upload_url, renamed);
@@ -742,29 +743,8 @@ EndPoint->SetCertificate("gateway.pem");
 				return "[redacted]";
 			};
 
-			return StrikeShort(Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true), upload_url);
+			return StrikeShortGrants(Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true), upload_url);
 		}
-
-		# a grant of three characters inside a longer text: struck where no letter or digit
-		# touches it, so words that happen to hold it are left alone
-		function : private : StrikeShort(text : String, upload_url : Url) ~ String {
-			query := upload_url->GetQuery();
-			if(query = Nil) {
-				return text;
-			};
-
-			shown := text;
-			parts := query->Split("&");
-			each(part in parts) {
-				value := Value(part);
-				if(value->Size() = 3 & <>IsProtocolWord(value)) {
-					shown := StrikeWord(shown, value);
-				};
-			};
-
-			return shown;
-		}
-
 
 		# the member names the library reads, which are no grant whatever an address holds
 		function : private : IsReplyName(name : String) ~ Bool {
@@ -803,15 +783,9 @@ EndPoint->SetCertificate("gateway.pem");
 				return false;
 			};
 
-			query := upload_url->GetQuery();
-			if(query = Nil) {
-				return false;
-			};
-
-			parts := query->Split("&");
-			each(part in parts) {
-				value := Value(part);
-				if(text->Equals(value) & <>IsProtocolWord(value)) {
+			grants := ShortGrants(upload_url);
+			each(grant in grants) {
+				if(text->Equals(grant)) {
 					return true;
 				};
 			};
@@ -844,14 +818,22 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Header-Content-Type", mime_type);
 
 			response := client->Post(Url->New(GetBaseUrl() + path), metadata->ToString()->ToByteArray(), "application/json", GetCertificate());
+			# a refusal may name an upload URL, or more than one: each is masked in its words
 			named : Url := Nil;
+			refused : String := Nil;
 			if(response <> Nil) {
 				refused := client->GetResponseHeaders()->Find("x-goog-upload-url");
-				if(refused <> Nil & <>refused->IsEmpty()) {
-					named := Url->New(refused);
+				if(refused <> Nil) {
+					if(refused->IsEmpty()) {
+						refused := Nil;
+					}
+					else {
+						addresses := refused->Split(", ");
+						named := Url->New(addresses[0]);
+					};
 				};
 			};
-			if(<>UploadAccepted(client, response, "Upload start failed", key, named)) {
+			if(<>UploadAccepted(client, response, "Upload start failed", key, named, refused)) {
 				return Nil;
 			};
 
@@ -1087,22 +1069,45 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# a three character query value, struck from an error where it stands as a word of its own
 		function : private : StrikeShortGrants(text : String, upload_url : Url) ~ String {
+			grants := ShortGrants(upload_url);
+			each(grant in grants) {
+				text := StrikeWord(text, grant);
+			};
+
+			return text;
+		}
+
+		# the three character query values of an address, as written and with their percent
+		# escapes undone
+		function : private : ShortGrants(upload_url : Url) ~ Vector<String> {
+			grants := Vector->New()<String>;
 			query := upload_url->GetQuery();
 			if(query = Nil) {
-				return text;
+				return grants;
 			};
 
 			parts := query->Split("&");
 			each(part in parts) {
 				value := Value(part);
-				if(value <> Nil) {
+				for(depth := 0; depth < 8 & value <> Nil; depth += 1;) {
 					if(value->Size() = 3 & <>IsProtocolWord(value)) {
-						text := StrikeWord(text, value);
+						grants->AddBack(value);
 					};
+
+					plain : String := Nil;
+					if(value->Find('%') > -1) {
+						decoded := Web.HTTP.Url->DecodePath(value);
+						if(decoded <> Nil) {
+							if(decoded->Size() < value->Size()) {
+								plain := decoded;
+							};
+						};
+					};
+					value := plain;
 				};
 			};
 
-			return text;
+			return grants;
 		}
 
 		function : private : StrikeWord(text : String, word : String) ~ String {
