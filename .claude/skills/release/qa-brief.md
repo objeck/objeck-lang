@@ -60,7 +60,9 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - an upload path dressed up as `path=/x` in a refused upload's error, and a key of digits that a server
   sends back as a JSON number;
 - an upload path spelled with JSON escapes in a refusal that is not a JSON object, and an Interactions
-  event whose `interaction` or `step` is not an object crashing the program.
+  event whose `interaction` or `step` is not an object crashing the program;
+- a key holding a backslash missed once escapes were undone, and a streamed delta without its piece
+  (Gemini Interactions and Anthropic) leaving a reply or a tool's input that read as whole.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 

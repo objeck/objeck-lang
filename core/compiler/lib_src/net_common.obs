@@ -716,29 +716,11 @@ bundle Web.HTTP {
 			return result;
 		}
 
-		# text with JSON's escapes undone, however many times over it was escaped
+		# text with one level of JSON's escapes undone
 		#~
 		@hidden
 		~#
-		function : Unescaped(text : String) ~ String {
-			plain := text;
-			for(depth := 0; plain <> Nil & plain->Find("\\") > -1; depth += 1;) {
-				decoded := UndoEscapes(plain);
-				if(decoded->Size() = plain->Size()) {
-					return plain;
-				};
-				# nothing real is escaped this many times over, so none of it is shown
-				if(depth = 8) {
-					return "[redacted]";
-				};
-				plain := decoded;
-			};
-
-			return plain;
-		}
-
-		# text with one level of JSON's escapes undone
-		function : private : UndoEscapes(text : String) ~ String {
+		function : UndoEscapes(text : String) ~ String {
 			out := String->New();
 			size := text->Size();
 			for(i := 0; i < size; i += 1;) {
