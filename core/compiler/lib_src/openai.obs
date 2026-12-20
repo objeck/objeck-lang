@@ -3424,15 +3424,12 @@ if(stream <> Nil) {
 			data : String;
 			while(<>@done) {
 				data := Nil;
+				failing := false;
 				if(@events <> Nil) {
 					if(@events->HasNext()) {
 						event := @events->Next();
 						data := event->GetData();
-						# an event named for an error is one; an error object is read below
-						if(event->GetEvent()->Equals("error") & <>Web.HTTP.WebCommon->IsErrorJson(data)) {
-							Fail("The stream reported an error");
-							return Nil;
-						};
+						failing := event->GetEvent()->Equals("error");
 					};
 				}
 				else {
@@ -3453,8 +3450,24 @@ if(stream <> Nil) {
 
 				event_json := JsonParser->TextToElement(data);
 				if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
+					# an event named for an error is one, whatever kind its data says it is
+					error_json := failing ? event_json->Get("error") : Nil;
+					if(error_json <> Nil) {
+						if(<>error_json->IsNull()) {
+							Fail(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
+							return event_json;
+						};
+					};
 					Apply(event_json);
+					if(failing & <>@failed) {
+						Fail("The stream reported an error");
+					};
 					return event_json;
+				};
+
+				if(failing) {
+					Fail("The stream reported an error");
+					return Nil;
 				};
 
 				# skipping it would leave a hole in a reply that then reports success

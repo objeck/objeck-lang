@@ -658,7 +658,10 @@ class OpenAIFeaturesTest {
 			"%'status':'completed','usage':[]}}",
 			"%'status':'cancelled'}}",
 			"{'type':'response.refusal.delta','delta':{}}",
-			"{'type':'keepalive'}\n\nevent: error\ndata: {'message':'Upstream generation failed'}"];
+			"{'type':'keepalive'}\n\nevent: error\ndata: {'message':'Upstream generation failed'}",
+			"{'type':'keepalive'}\n\nevent: error\ndata: {'type':'upstream_timeout','error':{'message':'Gateway failed'}}",
+			"{'type':'keepalive'}\n\nevent: error\ndata: [DONE]",
+			"{'type':'keepalive'}\n\nevent: error"];
 		fault := faults[index];
 		fault := Q(fault->ReplaceAll("%", head));
 		end := Q(good);
@@ -725,6 +728,12 @@ class OpenAIFeaturesTest {
 		}
 		else if(index = 18) {
 			chunks := [text, stop, "{'choices':[]}\n\nevent: error\ndata: {'message':'Upstream generation failed'}"];
+		}
+		else if(index = 19) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: error\ndata: [DONE]"];
+		}
+		else if(index = 20) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: error"];
 		}
 		else if(index = 11) {
 			chunks := ["%{'role':123,'content':'A'}}]}", stop];
@@ -1341,7 +1350,7 @@ class OpenAIFeaturesTest {
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
-		each(i : 14) {
+		each(i : 17) {
 			EndPoint->SetLastError(Nil);
 			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
 			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
@@ -1354,7 +1363,7 @@ class OpenAIFeaturesTest {
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
-		each(i : 19) {
+		each(i : 21) {
 			EndPoint->SetLastError(Nil);
 			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
 			Check("a chat stream with fault {$i} has no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed() &

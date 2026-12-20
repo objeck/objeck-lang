@@ -415,14 +415,30 @@ EndPoint->SetCertificate("gateway.pem");
 			if(@api_key <> Nil) {
 				size := size > @api_key->Size() ? size : @api_key->Size();
 			};
-			# written with percent escapes it takes up to three times the room
-			size *= 3;
+			# what the pieces spell is kept, not how they spell it: escapes nest to any length.
+			# A key that itself looks escaped is kept as written, with room for its escapes
+			if(Unescaped(key) & Unescaped(@api_key)) {
+				text := Web.HTTP.WebCommon->Unspelled(text);
+				# and room for an escape that a piece cut short
+				size += 16;
+			}
+			else {
+				size *= 3;
+			};
 
 			if(text->Size() <= size) {
 				return text;
 			};
 
 			return text->SubString(text->Size() - size, size);
+		}
+
+		function : private : Unescaped(secret : String) ~ Bool {
+			if(secret = Nil) {
+				return true;
+			};
+
+			return secret->Find('%') < 0 & secret->Find('\\') < 0;
 		}
 
 		function : private : Holds(text : String, secret : String) ~ Bool {
