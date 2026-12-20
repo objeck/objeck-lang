@@ -21,57 +21,26 @@ bundle API.Anthropic {
 			@last_error := Redacted(last_error);
 		}
 
-		# every key a request has gone out with: a server may quote any of them back, however long
-		# after, so none is dropped. The array is replaced, never written into, so a reader needs no lock
-		@sent : static : String[];
-		@sent_lock : static : System.Concurrency.ThreadMutex;
-
-		#~
-		@hidden
-		~#
-		function : SentToken(token : String) ~ Nil {
-			if(token = Nil) {
-				return;
-			};
-			if(@sent_lock = Nil) {
-				@sent_lock := System.Concurrency.ThreadMutex->New("anthropic_keys");
-			};
-
-			critical(@sent_lock) {
-				held := @sent;
-				size := held = Nil ? 0 : held->Size();
-				known := false;
-				each(i : size) {
-					if(held[i]->Equals(token)) {
-						known := true;
-					};
-				};
-
-				if(<>known) {
-					grown := String->New[size + 1];
-					each(i : size) {
-						grown[i] := held[i];
-					};
-					grown[size] := token->Clone();
-					@sent := grown;
-				};
-			};
-		}
-
-		# text with the keys in use replaced by a marker
+		# text with the key from SetApiKey replaced by a marker. Each request strikes the key it
+		# sent, which may be another, from what comes back to it, so threads share nothing
 		function : private : Redacted(text : String) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
 
-			text := Without(text, @api_key);
-			held := @sent;
-			if(held <> Nil) {
-				each(i : held) {
-					text := Without(text, held[i]);
-				};
+			return Without(text, @api_key);
+		}
+
+		# 'text' without the key a request went out with: a server may quote it back
+		#~
+		@hidden
+		~#
+		function : Struck(text : String, key : String) ~ String {
+			if(text = Nil) {
+				return Nil;
 			};
-			return text;
+
+			return Without(text, key);
 		}
 
 		function : private : Without(text : String, key : String) ~ String {
@@ -268,7 +237,6 @@ bundle API.Anthropic {
 
 			url := Url->New(GetBaseUrl() + "/messages");
 			client := HttpsClient->New();
-			API.Anthropic.EndPoint->SentToken(key);
 			client->AddHeader("x-api-key", key);
 			client->AddHeader("anthropic-version", "2023-06-01");
 			response := client->Post(url, request->ToString()->ToByteArray(), "application/json", GetCertificate());
@@ -284,7 +252,20 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			return content->ToString();
+			text := content->ToString();
+			# a reply that says why it failed may quote the key; a message is left as it came
+			struck := Struck(text, key);
+			if(<>struck->Equals(text)) {
+				reply := JsonParser->TextToElement(text);
+				if(response->GetCode() <> 200 | reply = Nil) {
+					return struck;
+				};
+				if(reply->GetType() <> JsonElement->JsonType->OBJECT | Field->Is(reply, "type", "error")) {
+					return struck;
+				};
+			};
+
+			return text;
 		}
 	}
 
@@ -611,6 +592,7 @@ bundle API.Anthropic {
 	it returns the text that event added. Public so a recorded stream can be replayed without a server.
 	~#
 	class StreamAssembler {
+		@key : String;  # the one the request sent, to strike from what comes back
 		@id : String;
 		@model : String;
 		@stop_reason : String;
@@ -628,6 +610,18 @@ bundle API.Anthropic {
 		@failed : Bool;
 
 		New() {
+			@blocks := Vector->New()<JsonElement>;
+			@text := "";
+			@json := "";
+			@done := false;
+			@failed := false;
+		}
+
+		#~
+		@hidden
+		~#
+		New(key : String) {
+			@key := key;
 			@blocks := Vector->New()<JsonElement>;
 			@text := "";
 			@json := "";
@@ -657,7 +651,7 @@ bundle API.Anthropic {
 		@param message the reason, set as the last error
 		~#
 		method : public : Fail(message : String) ~ Nil {
-			EndPoint->SetLastError(message);
+			EndPoint->SetLastError(EndPoint->Struck(message, @key));
 			@failed := true;
 		}
 
@@ -777,7 +771,7 @@ bundle API.Anthropic {
 				if(kind <> Nil) {
 					message := "{$kind}: {$message}";
 				};
-				EndPoint->SetLastError(message);
+				EndPoint->SetLastError(EndPoint->Struck(message, @key));
 				@failed := true;
 			};
 
@@ -949,10 +943,10 @@ reply := stream->GetReply();
 		#~
 		@hidden
 		~#
-		New(events : SSEStream, chat : Chat) {
+		New(events : SSEStream, chat : Chat, key : String) {
 			@events := events;
 			@chat := chat;
-			@assembler := StreamAssembler->New();
+			@assembler := StreamAssembler->New(key);
 			@finished := false;
 			@settled := false;
 		}
@@ -1448,7 +1442,6 @@ reply->GetText()->PrintLine();
 
 			request := Build(@messages, tools, Nil, true);
 			client := HttpsClient->New();
-			API.Anthropic.EndPoint->SentToken(key);
 			client->AddHeader("x-api-key", key);
 			client->AddHeader("anthropic-version", "2023-06-01");
 			events := client->StreamPost(Url->New(GetBaseUrl() + "/messages"), request->ToString()->ToByteArray(), "application/json", GetCertificate());
@@ -1472,7 +1465,7 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 
-			return ReplyStream->New(events, @self);
+			return ReplyStream->New(events, @self, key);
 		}
 
 		#~

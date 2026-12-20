@@ -2952,7 +2952,7 @@ if(stream <> Nil) {
 				return Nil;
 			};
 
-			return ResponseStream->New(events);
+			return ResponseStream->New(events, token);
 		}
 	}
 
@@ -2963,6 +2963,7 @@ if(stream <> Nil) {
 	class ResponseStream {
 		@events : SSEStream;
 		@socket : SecureWebSocket;
+		@token : String;
 		@pending : String;
 		@text : String;
 		@summary : String;
@@ -2973,8 +2974,9 @@ if(stream <> Nil) {
 		#~
 		@hidden
 		~#
-		New(events : SSEStream) {
+		New(events : SSEStream, token : String) {
 			@events := events;
+			@token := token;
 			@text := "";
 			@summary := "";
 		}
@@ -2982,8 +2984,9 @@ if(stream <> Nil) {
 		#~
 		@hidden
 		~#
-		New(socket : SecureWebSocket) {
+		New(socket : SecureWebSocket, token : String) {
 			@socket := socket;
+			@token := token;
 			@text := "";
 			@summary := "";
 		}
@@ -3006,7 +3009,6 @@ if(stream <> Nil) {
 
 			while(delay >= 0) {
 				client := HttpsClient->New();
-				API.OpenAI.EndPoint->SentToken(token);
 				client->AddHeader("Authorization", "Bearer {$token}");
 				events := client->StreamPost(url, data, "application/json");
 				status := 0;
@@ -3158,7 +3160,7 @@ if(stream <> Nil) {
 		}
 
 		method : Fail(message : String) ~ Nil {
-			API.OpenAI.EndPoint->SetLastError(message);
+			API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(message, @token));
 			@failed := true;
 			Finish();
 		}
@@ -3261,10 +3263,12 @@ if(socket <> Nil) {
 	~#
 	class ResponsesSocket from EndPoint {
 		@socket : SecureWebSocket;
+		@token : String;
 
-		New : private (socket : SecureWebSocket) {
+		New : private (socket : SecureWebSocket, token : String) {
 			Parent();
 			@socket := socket;
+			@token := token;
 		}
 
 		#~
@@ -3278,17 +3282,16 @@ if(socket <> Nil) {
 			};
 
 			socket := SecureWebSocket->New(Url->New(GetWebSocketUrl() + "/responses"));
-			API.OpenAI.EndPoint->SentToken(token);
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
 				reason := socket->GetStatusMessage();
 				reason := reason ?? "no answer";
-				SetLastError("Unable to open the WebSocket: {$reason}");
+				SetLastError(Struck("Unable to open the WebSocket: {$reason}", token));
 				return Nil;
 			};
 			socket->SetReceiveTimeout(300000);
 
-			return ResponsesSocket->New(socket);
+			return ResponsesSocket->New(socket, token);
 		}
 
 		#~
@@ -3309,7 +3312,7 @@ if(socket <> Nil) {
 				return Nil;
 			};
 
-			return ResponseStream->New(@socket);
+			return ResponseStream->New(@socket, @token);
 		}
 
 		#~
@@ -3920,7 +3923,7 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 				return Nil;
 			};
 
-			return ChatStream->New(events);
+			return ChatStream->New(events, token);
 		}
 
 		# What every chat completions call (Complete, the image forms, CompleteWithTools) does with
@@ -4577,6 +4580,7 @@ if(stream <> Nil) {
 ```
 	~#
 	class ChatStream {
+		@token : String;
 		@events : SSEStream;
 		@pending : String;
 		@text : String;
@@ -4595,8 +4599,9 @@ if(stream <> Nil) {
 		#~
 		@hidden
 		~#
-		New(events : SSEStream) {
+		New(events : SSEStream, token : String) {
 			@events := events;
+			@token := token;
 			@text := "";
 			@refusal := "";
 			@call_ids := Vector->New()<String>;
@@ -4985,7 +4990,7 @@ if(completion <> Nil) {
 		}
 
 		method : Fail(message : String) ~ Nil {
-			API.OpenAI.EndPoint->SetLastError(message);
+			API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(message, @token));
 			@failed := true;
 			Finish();
 		}
@@ -5571,25 +5576,24 @@ if(reply <> Nil) {
 
 			url := Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/realtime?model={$model}");
 			client := SecureWebSocket->New(url);
-			API.OpenAI.EndPoint->SentToken(token);
 			client->AddHeader("Authorization", "Bearer {$token}");
 			if(<>client->Connect()) {
 				reason := client->GetStatusMessage();
 				reason := reason ?? "no answer";
-				API.OpenAI.EndPoint->SetLastError("Unable to open the WebSocket: {$reason}");
+				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck("Unable to open the WebSocket: {$reason}", token));
 				return Nil;
 			};
 			client->SetReceiveTimeout(120000);
 
-			reply := Talk(client, part_json, voice);
+			reply := Talk(client, part_json, voice, token);
 			client->CloseSocket();
 
 			return reply;
 		}
 
-		function : private : Talk(client : SecureWebSocket, part_json : JsonElement, voice : String) ~ Pair<String, ByteArrayRef> {
+		function : private : Talk(client : SecureWebSocket, part_json : JsonElement, voice : String, token : String) ~ Pair<String, ByteArrayRef> {
 			# session.created comes first; the settings go once it has
-			event_json := Read(client);
+			event_json := Read(client, token);
 			if(event_json = Nil) {
 				return Nil;
 			};
@@ -5620,7 +5624,7 @@ if(reply <> Nil) {
 			chunks := Vector->New()<ByteArrayRef>;
 			size := 0;
 			while(true) {
-				event_json := Read(client);
+				event_json := Read(client, token);
 				if(event_json = Nil) {
 					return Nil;
 				};
@@ -5676,7 +5680,7 @@ if(reply <> Nil) {
 							message := API.OpenAI.EndPoint->TextMember(details_json->Get("error"), "message");
 						};
 						message := message ?? "The response was {$status}";
-						API.OpenAI.EndPoint->SetLastError(message);
+						API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(message, token));
 						return Nil;
 					};
 
@@ -5696,12 +5700,12 @@ if(reply <> Nil) {
 		}
 
 		# the next event; an 'error' event and a closed connection are failures
-		function : private : Read(client : SecureWebSocket) ~ JsonElement {
+		function : private : Read(client : SecureWebSocket, token : String) ~ JsonElement {
 			message := client->ReadSocketText();
 			if(message = Nil) {
 				reason := client->GetStatusMessage();
 				reason := reason ?? "no answer";
-				API.OpenAI.EndPoint->SetLastError("The WebSocket closed: {$reason}");
+				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck("The WebSocket closed: {$reason}", token));
 				return Nil;
 			};
 
@@ -5713,7 +5717,7 @@ if(reply <> Nil) {
 
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 			if(type <> Nil & type->Equals("error")) {
-				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
+				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(API.OpenAI.EndPoint->ParseErrorMessage(event_json), token));
 				return Nil;
 			};
 
@@ -5779,8 +5783,11 @@ if(session <> Nil) {
 		@socket : SecureWebSocket;
 		@id : String;
 
-		New : private (socket : SecureWebSocket) {
+		@token : String;
+
+		New : private (socket : SecureWebSocket, token : String) {
 			@socket := socket;
+			@token := token;
 		}
 
 		#~
@@ -5826,17 +5833,16 @@ if(session <> Nil) {
 			};
 
 			socket := SecureWebSocket->New(Url->New(API.OpenAI.EndPoint->GetWebSocketUrl() + "/live/sessions"));
-			API.OpenAI.EndPoint->SentToken(token);
 			socket->AddHeader("Authorization", "Bearer {$token}");
 			if(<>socket->Connect()) {
 				reason := socket->GetStatusMessage();
 				reason := reason ?? "no answer";
-				API.OpenAI.EndPoint->SetLastError("Unable to open the WebSocket: {$reason}");
+				API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck("Unable to open the WebSocket: {$reason}", token));
 				return Nil;
 			};
 			socket->SetReceiveTimeout(120000);
 
-			session := LiveSession->New(socket);
+			session := LiveSession->New(socket, token);
 
 			start_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			start_json->Insert("type", "session.start");
@@ -5856,7 +5862,7 @@ if(session <> Nil) {
 					};
 
 					if(type->Equals("error")) {
-						API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
+						API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(API.OpenAI.EndPoint->ParseErrorMessage(event_json), token));
 						session->Close();
 						return Nil;
 					};
@@ -5930,7 +5936,7 @@ session->Send(event);
 				if(message = Nil) {
 					reason := @socket->GetStatusMessage();
 					reason := reason ?? "no answer";
-					API.OpenAI.EndPoint->SetLastError("The WebSocket closed: {$reason}");
+					API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck("The WebSocket closed: {$reason}", @token));
 					return Nil;
 				};
 
@@ -8772,57 +8778,26 @@ seconds := EndPoint->GetRetryAfter();
 			@last_message := Redacted(last_message);
 		}
 
-		# every key a request has gone out with: a server may quote any of them back, however long
-		# after, so none is dropped. The array is replaced, never written into, so a reader needs no lock
-		@sent : static : String[];
-		@sent_lock : static : System.Concurrency.ThreadMutex;
-
-		#~
-		@hidden
-		~#
-		function : SentToken(token : String) ~ Nil {
-			if(token = Nil) {
-				return;
-			};
-			if(@sent_lock = Nil) {
-				@sent_lock := System.Concurrency.ThreadMutex->New("openai_keys");
-			};
-
-			critical(@sent_lock) {
-				held := @sent;
-				size := held = Nil ? 0 : held->Size();
-				known := false;
-				each(i : size) {
-					if(held[i]->Equals(token)) {
-						known := true;
-					};
-				};
-
-				if(<>known) {
-					grown := String->New[size + 1];
-					each(i : size) {
-						grown[i] := held[i];
-					};
-					grown[size] := token->Clone();
-					@sent := grown;
-				};
-			};
-		}
-
-		# text with the keys in use replaced by a marker
+		# text with the key from SetApiKey replaced by a marker. Each request strikes the key it
+		# sent, which may be another, from what comes back to it, so threads share nothing
 		function : private : Redacted(text : String) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
 
-			text := Without(text, @api_key);
-			held := @sent;
-			if(held <> Nil) {
-				each(i : held) {
-					text := Without(text, held[i]);
-				};
+			return Without(text, @api_key);
+		}
+
+		# 'text' without the key a request went out with: a server may quote it back
+		#~
+		@hidden
+		~#
+		function : Struck(text : String, key : String) ~ String {
+			if(text = Nil) {
+				return Nil;
 			};
-			return text;
+
+			return Without(text, key);
 		}
 
 		function : private : Without(text : String, key : String) ~ String {
@@ -8917,7 +8892,6 @@ seconds := EndPoint->GetRetryAfter();
 			while(delay >= 0) {
 				client := HttpsClient->New();
 				client->SetRetry(0, 0);
-				API.OpenAI.EndPoint->SentToken(token);
 				client->AddHeader("Authorization", "Bearer {$token}");
 				if(beta <> Nil) {
 					client->AddHeader("OpenAI-Beta", beta);
@@ -8946,11 +8920,41 @@ seconds := EndPoint->GetRetryAfter();
 				};
 			};
 
+			response := StruckReply(response, token);
 			if(IsDebug()) {
 				ResponseText(response)->PrintLine();
 			};
 
 			return response;
+		}
+
+		# a reply which quotes the key its request sent is replaced by one without it. A reply that
+		# worked, an object with no 'error', is left as it came
+		#~
+		@hidden
+		~#
+		function : StruckReply(response : Web.HTTP.Response, key : String) ~ Web.HTTP.Response {
+			if(response = Nil) {
+				return Nil;
+			};
+
+			text := ResponseText(response);
+			struck := Struck(text, key);
+			if(struck->Equals(text)) {
+				return response;
+			};
+
+			code := response->GetCode();
+			if(code >= 200 & code < 300) {
+				json := JsonParser->TextToElement(text);
+				if(json <> Nil & json->GetType() = JsonElement->JsonType->OBJECT) {
+					if(<>json->Has("error")) {
+						return response;
+					};
+				};
+			};
+
+			return Web.HTTP.Response->New(struck->ToByteArray(), code, response->GetType());
 		}
 
 		#~

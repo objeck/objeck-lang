@@ -42,6 +42,17 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		if(key->Equals("echo-key-7Qp2x9")) {
+			response->SetCodeContent(401, "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key echo-key-7Qp2x9\"}}");
+			return false;
+		};
+
+		if(key->Equals("echo-stream-5Rt8w1")) {
+			echoed := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"refused echo-stream-5Rt8w1\"}}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", echoed->ToByteArray());
+			return false;
+		};
+
 		if(key->Equals("refuse-key")) {
 			response->SetCodeContent(200, "{\"id\":\"msg_x\",\"model\":\"m\",\"content\":[],\"stop_reason\":\"refusal\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}");
 			return false;
@@ -309,15 +320,27 @@ class AnthropicHttpTest {
 	}
 
 
-	function : TestKeptKeys() ~ Nil {
-		# more keys go out than a few while the first request is still unanswered
-		EndPoint->SentToken("sk-ant-first-3Kd9q4");
-		each(i : 40) {
-			EndPoint->SentToken("sk-ant-later-{$i}-abcd");
+	# the server quotes back the key each request sent, which is not the one SetApiKey holds
+	function : TestEchoedKeys() ~ Nil {
+		"-- a reply that quotes the key"->PrintLine();
+		key := "echo-key-7Qp2x9";
+		chat := Chat->New("claude-sonnet-5-5", key);
+		EndPoint->SetLastError(Nil);
+		text := chat->Send("hello");
+		err := EndPoint->GetLastError();
+		Check("a refusal's copy of the key is struck", text = Nil & err <> Nil & err->Find(key) < 0 & err->Find("[redacted]") > -1);
+
+		key := "echo-stream-5Rt8w1";
+		chat := Chat->New("claude-sonnet-5-5", key);
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		if(stream <> Nil) {
+			while(stream->HasNext()) {
+				stream->Next();
+			};
 		};
-		EndPoint->SetLastError("refused sk-ant-first-3Kd9q4");
-		kept := EndPoint->GetLastError();
-		Check("a key is struck however many went out after it", kept <> Nil & kept->Find("sk-ant-first-3Kd9q4") < 0);
+		err := EndPoint->GetLastError();
+		Check("and a stream event's", stream <> Nil & err <> Nil & err->Find(key) < 0 & err->Find("[redacted]") > -1);
 	}
 
 	function : Main(args : String[]) ~ Nil {
@@ -366,7 +389,7 @@ class AnthropicHttpTest {
 		TestRefusedAndEmpty();
 		TestThinking();
 		TestCutAfterStop(cert, key);
-		TestKeptKeys();
+		TestEchoedKeys();
 
 		File->Delete(cert);
 		File->Delete(key);
