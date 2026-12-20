@@ -309,6 +309,17 @@ class AnthropicHttpTest {
 	}
 
 
+	function : TestKeptKeys() ~ Nil {
+		# more keys go out than a few while the first request is still unanswered
+		EndPoint->SentToken("sk-ant-first-3Kd9q4");
+		each(i : 40) {
+			EndPoint->SentToken("sk-ant-later-{$i}-abcd");
+		};
+		EndPoint->SetLastError("refused sk-ant-first-3Kd9q4");
+		kept := EndPoint->GetLastError();
+		Check("a key is struck however many went out after it", kept <> Nil & kept->Find("sk-ant-first-3Kd9q4") < 0);
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@port := 0;
@@ -355,6 +366,7 @@ class AnthropicHttpTest {
 		TestRefusedAndEmpty();
 		TestThinking();
 		TestCutAfterStop(cert, key);
+		TestKeptKeys();
 
 		File->Delete(cert);
 		File->Delete(key);
