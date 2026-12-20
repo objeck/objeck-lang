@@ -88,6 +88,7 @@ class GeminiHttpTest {
 	@finalize_redirect : static : String;
 	# a refusal's message repeats the key and the upload URL, as a careless server might
 	@echo : static : Bool;
+	@say : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -152,7 +153,7 @@ class GeminiHttpTest {
 		@bodies->AddBack(body);
 		@upload_headers->AddBack(headers);
 
-		if(path->Equals("/upload/v1beta/files")) {
+		if(path->Equals("/upload/v1beta/files") | path->Equals("/upload/private-grant-abcdef99")) {
 			ServeUpload(client, verb, query, key, headers, body, buffer);
 			return;
 		};
@@ -214,6 +215,9 @@ class GeminiHttpTest {
 	function : Refuse(client : TCPSecureSocket, code : Int, status : String, message : String) ~ Nil {
 		if(@echo) {
 			message := "you sent test-key to https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		};
+		if(@say <> Nil) {
+			message := @say;
 		};
 		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
 	}
@@ -310,6 +314,7 @@ class GeminiHttpTest {
 		@start_redirect := Nil;
 		@finalize_redirect := Nil;
 		@echo := false;
+		@say := Nil;
 	}
 
 	# a header of the index-th request, "" when it was not sent
@@ -1320,6 +1325,15 @@ class GeminiHttpTest {
 		@start_code := 403;
 		Fails("a start error that echoes", "[redacted]", 1);
 		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
+		Check("nor an upload address it never read", EndPoint->GetLastError()->Find("session-1") < 0);
+
+		# a gateway may put the grant in the path, and an error may hold the path alone
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "no such session /upload/private-grant-abcdef99";
+		Fails("an error that holds only the path", "[redacted]", 2);
+		Check("it does not repeat the path", EndPoint->GetLastError()->Find("private-grant") < 0);
 
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
