@@ -3650,7 +3650,7 @@ if(stream <> Nil) {
 					};
 				};
 			}
-			else if(type->Equals("response.output_item.added")) {
+			else if(type->Equals("response.output_item.added") | type->Equals("response.output_item.done")) {
 				# a call announced here is the one that has to finish
 				item_json := event_json->Get("item");
 				if(item_json <> Nil) {
@@ -3672,6 +3672,18 @@ if(stream <> Nil) {
 								};
 								if(call_id <> Nil) {
 									@call_ids->Insert(item, call_id);
+								};
+
+								# a call finished here has the arguments that came for it
+								done_args := API.OpenAI.EndPoint->TextMember(item_json, "arguments");
+								if(type->Equals("response.output_item.done") & done_args <> Nil) {
+									came := @calls->Find(item);
+									if(came <> Nil) {
+										if(<>came->Equals(done_args)) {
+											Fail("A call finished with arguments other than the ones that were streamed");
+											return;
+										};
+									};
 								};
 							};
 						};
