@@ -1444,12 +1444,15 @@ What a tape covers, and what it does not:
 
 - A clock, a random number or a file that your own code reads **outside a tool** goes through
   `tape->Keep("name", value)`, which records the value and gives it back on replay.
-- A cancel or a passed deadline is replayed at the same step. Step, call and token budgets are counted again.
+- A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock.
+  Step, call and token budgets are counted again.
 - The model's name and settings belong to the backend and are not checked.
 - Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
   prompts and tool results. Treat the file as you would those.
-- One tape serves one agent at a time. An agent run from inside a tool is replaced by that tool's recorded
-  result.
+- The check compares the masked text, so two requests that differ only in a key look the same. A secret
+  you register with `Redactor->Add` has to be registered for the replay too.
+- One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
+  inside a tool is replaced by that tool's recorded result.
 - Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
 
 `agent_replay_test` in the regression suite covers these cases.
