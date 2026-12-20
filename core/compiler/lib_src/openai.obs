@@ -4803,10 +4803,19 @@ if(completion <> Nil) {
 			};
 
 			choices_json := chunk_json->Get("choices");
+			if(<>Fits(chunk_json, "choices", JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
 			if(choices_json <> Nil & choices_json->GetType() = JsonElement->JsonType->ARRAY) {
 				each(choice_json in choices_json) {
+					if(<>IsObjectPiece(choice_json)) {
+						return false;
+					};
 					if(API.OpenAI.EndPoint->IntMember(choice_json, "index") = 0) {
 						ReadChoice(choice_json);
+						if(@failed) {
+							return false;
+						};
 					};
 				};
 			};
@@ -4831,6 +4840,19 @@ if(completion <> Nil) {
 				return;
 			};
 
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			if(<>Fits(choice_json, "delta", JsonElement->JsonType->OBJECT)) {
+				return;
+			};
+			if(delta_json->IsNull()) {
+				return;
+			};
+			if(<>Fits(delta_json, "content", JsonElement->JsonType->STRING) |
+					<>Fits(delta_json, "refusal", JsonElement->JsonType->STRING) |
+					<>Fits(delta_json, "tool_calls", JsonElement->JsonType->ARRAY)) {
+				return;
+			};
+
 			content := API.OpenAI.EndPoint->TextMember(delta_json, "content");
 			if(content <> Nil) {
 				@text->Append(content);
@@ -4844,15 +4866,49 @@ if(completion <> Nil) {
 			calls_json := delta_json->Get("tool_calls");
 			if(calls_json <> Nil & calls_json->GetType() = JsonElement->JsonType->ARRAY) {
 				each(call_json in calls_json) {
+					if(<>IsObjectPiece(call_json)) {
+						return;
+					};
 					ReadCall(call_json);
+					if(@failed) {
+						return;
+					};
 				};
 			};
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind; if not, the stream fails
+		method : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull() | member->GetType() = kind) {
+				return true;
+			};
+
+			Fail("The stream held a '{$name}' of the wrong kind");
+			return false;
+		}
+
+		method : private : IsObjectPiece(element : JsonElement) ~ Bool {
+			if(element->GetType() = JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+
+			Fail("The stream held a piece that is not a JSON object");
+			return false;
 		}
 
 		# a tool call arrives in pieces: the first names it, the rest add to its arguments
 		method : ReadCall(call_json : JsonElement) ~ Nil {
 			index := API.OpenAI.EndPoint->IntMember(call_json, "index");
 			if(index < 0 | index > 127) {
+				Fail("The stream held a tool call with no usable index");
+				return;
+			};
+			if(<>Fits(call_json, "id", JsonElement->JsonType->STRING) |
+					<>Fits(call_json, "function", JsonElement->JsonType->OBJECT)) {
 				return;
 			};
 
@@ -4869,6 +4925,13 @@ if(completion <> Nil) {
 
 			function_json := call_json->Get("function");
 			if(function_json <> Nil) {
+				if(function_json->IsNull()) {
+					return;
+				};
+				if(<>Fits(function_json, "name", JsonElement->JsonType->STRING) |
+						<>Fits(function_json, "arguments", JsonElement->JsonType->STRING)) {
+					return;
+				};
 				name := API.OpenAI.EndPoint->TextMember(function_json, "name");
 				if(name <> Nil) {
 					@call_names->Set(name, index);

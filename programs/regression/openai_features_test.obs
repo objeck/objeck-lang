@@ -370,6 +370,21 @@ class OpenAIFeaturesTest {
 		return StreamCutReply() + "data: {$event}\n\n";
 	}
 
+	# a tool call in pieces with one of them the wrong kind, then a whole end
+	function : ChatShapeReply(index : Int) ~ String {
+		deltas := ["{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":[]}}]}",
+			"{\"tool_calls\":[{\"index\":0,\"function\":7}]}",
+			"{\"tool_calls\":[7]}",
+			"{\"tool_calls\":{}}",
+			"{\"content\":[]}",
+			"{\"tool_calls\":[{\"index\":999,\"function\":{\"arguments\":\"5\"}}]}"];
+		delta := deltas[index];
+		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
+		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";
+		head := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":";
+		return "{$head}{$first}}]}\n\n{$head}{$delta}}]}\n\n{$head}{$last},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+	}
+
 	function : ChatBadReply() ~ String {
 		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\ndata: {oops\n\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"C\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 	}
@@ -613,6 +628,10 @@ class OpenAIFeaturesTest {
 			if(body->Find("\"stream\":true") > -1) {
 				if(body->Find("m-c-bad") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatBadReply());
+				};
+				if(body->Find("m-c-shape-") > -1) {
+					at := body->Find("m-c-shape-") + 10;
+					return MockReply->New(200, "text/event-stream", ChatShapeReply(body->SubString(at, 1)->ToInt()));
 				};
 				if(body->Find("m-c-long") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatLongReply());
@@ -1146,6 +1165,13 @@ class OpenAIFeaturesTest {
 		bad := Completion->StreamWithTools("m-c-bad", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		Check("a chunk that is not JSON fails the chat stream", bad <> Nil & bad->GetCompletion() = Nil & bad->IsFailed());
 		Check("and the chat error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+
+		each(i : 6) {
+			EndPoint->SetLastError(Nil);
+			shaped := Completion->StreamWithTools("m-c-shape-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat piece of the wrong kind fails the stream: {$i}",
+				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+		};
 
 		EndPoint->SetLastError(Nil);
 		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");

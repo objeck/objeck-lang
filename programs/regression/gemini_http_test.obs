@@ -1458,6 +1458,16 @@ class GeminiHttpTest {
 		@say := "no such grant private-grant-abcdef99 for the upload of files";
 		Fails("an error that holds a piece of the path", "no such grant [redacted] for the upload of files", 2);
 
+		# an error may quote a grant decoded, or with its percent escapes written another way
+		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
+		each(i : grants) {
+			ResetUpload();
+			@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=abc%2Bdef123456&upload_protocol=resumable";
+			@finalize_code := 400;
+			@say := grants[i];
+			Fails("an error that holds an encoded grant", "Invalid grant [redacted]", 2);
+		};
+
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
 		ResetUpload();
@@ -1594,6 +1604,14 @@ class GeminiHttpTest {
 		batch := GeminiBatch->Get("b8", secret);
 		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
 		Check("a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find(secret) < 0);
+
+		# a downloaded reply is read joined too
+		Reset();
+		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
+		Push(200, "{'key':'r1','response':{'candidates':[{'content':{'parts':[{'text':'test-secret-'},{'text':'123456'}]}}]}}");
+		batch := GeminiBatch->Get("b9", secret);
+		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		Check("halves of a key in a downloaded reply are struck", text <> Nil & text->Has("[redacted]") & <>text->Has("123456"));
 
 		# an error with no message is printed as it is written, escapes and all
 		Reset();

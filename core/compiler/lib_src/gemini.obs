@@ -747,6 +747,17 @@ EndPoint->SetCertificate("gateway.pem");
 					shown := clean;
 					level := clean;
 				};
+				# and percent escapes, which an error may quote from an address
+				if(level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						clean := RedactPlain(plain, key, upload_url);
+						if(<>clean->Equals(plain)) {
+							shown := clean;
+							level := clean;
+						};
+					};
+				};
 				if(level->Find("\\") < 0) {
 					return shown;
 				};
@@ -765,22 +776,17 @@ EndPoint->SetCertificate("gateway.pem");
 			# an upload's grant may be any address, one this code was never told among them
 			text := upload_url <> Nil ? StripWords(text, true) : StripUploads(text);
 			if(upload_url <> Nil) {
-				text := Strike(text, upload_url->GetUrl());
+				text := StrikeGrant(text, upload_url->GetUrl(), false);
 				query := upload_url->GetQuery();
 				if(query <> Nil) {
-					text := Strike(text, query);
+					text := StrikeGrant(text, query, false);
 					parts := query->Split("&");
 					each(part in parts) {
 						equals := part->Find('=');
 						if(equals > -1) {
 							value := part->SubString(equals + 1, part->Size() - equals - 1);
 							# a gateway's grant may be short; the protocol's own word is not one
-							if(part->StartsWith("upload_protocol=")) {
-								text := Strike(text, value);
-							}
-							else {
-								text := StrikeCredential(text, value);
-							};
+							text := StrikeGrant(text, value, <>part->StartsWith("upload_protocol="));
 						};
 					};
 				};
@@ -789,18 +795,34 @@ EndPoint->SetCertificate("gateway.pem");
 			if(upload_url <> Nil) {
 				# some gateways put the grant in the path, and an error may hold that piece alone
 				path := upload_url->GetPath();
-				text := Strike(text, path);
+				text := StrikeGrant(text, path, false);
 				if(path <> Nil) {
 					segments := path->Split("/");
 					each(segment in segments) {
 						if(<>(segment->Equals("upload") | segment->Equals("v1beta") | segment->Equals("files"))) {
-							text := StrikeCredential(text, segment);
+							text := StrikeGrant(text, segment, true);
 						};
 					};
 				};
 			};
 
 			return StrikeCredential(text, key);
+		}
+
+		# strikes a piece of an upload address, as written there and percent-decoded
+		function : private : StrikeGrant(text : String, value : String, short : Bool) ~ String {
+			if(value = Nil) {
+				return text;
+			};
+
+			forms := [value, Web.HTTP.Url->Decode(value), Web.HTTP.Url->DecodePath(value)];
+			each(i : forms) {
+				form : String := forms[i];
+				if(form <> Nil) {
+					text := short ? StrikeCredential(text, form) : Strike(text, form);
+				};
+			};
+			return text;
 		}
 
 		# strikes anything that reads as an upload address: an error on the start request can
@@ -999,7 +1021,7 @@ EndPoint->SetCertificate("gateway.pem");
 				if(i = size | (i < size & text->Get(i) = '\n')) {
 					line := text->SubString(start, i - start);
 					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
-							line->Has("\"blockReason")) {
+							line->Has("\"blockReason") | line->Has("\"candidates\"") | line->Has("\"steps\"")) {
 						parsed := JsonParser->TextToElement(line);
 						if(parsed <> Nil) {
 							# a failed line is masked as an error is, so a short key is looked for too. The
@@ -1008,6 +1030,8 @@ EndPoint->SetCertificate("gateway.pem");
 							# taken now: cleaning changes the parsed value itself
 							before := parsed->ToString();
 							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
+							# a reply's parts and steps are read joined, as one answered directly is
+							StrikeJoined(clean, key);
 							if(<>clean->ToString()->Equals(before)) {
 								line := clean->ToString();
 							};
