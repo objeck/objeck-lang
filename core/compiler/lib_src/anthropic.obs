@@ -21,9 +21,10 @@ bundle API.Anthropic {
 			@last_error := Redacted(last_error);
 		}
 
-		# the keys requests went out with, the latest few: a server may quote any of them back
+		# every key a request has gone out with: a server may quote any of them back, however long
+		# after, so none is dropped. The array is replaced, never written into, so a reader needs no lock
 		@sent : static : String[];
-		@sent_count : static : Int;
+		@sent_lock : static : System.Concurrency.ThreadMutex;
 
 		#~
 		@hidden
@@ -32,28 +33,42 @@ bundle API.Anthropic {
 			if(token = Nil) {
 				return;
 			};
-			if(@sent = Nil) {
-				@sent := String->New[8];
+			if(@sent_lock = Nil) {
+				@sent_lock := System.Concurrency.ThreadMutex->New("anthropic_keys");
 			};
-			each(i : @sent) {
-				held : String := @sent[i];
-				if(held <> Nil) {
-					if(held->Equals(token)) {
-						return;
+
+			critical(@sent_lock) {
+				held := @sent;
+				size := held = Nil ? 0 : held->Size();
+				known := false;
+				each(i : size) {
+					if(held[i]->Equals(token)) {
+						known := true;
 					};
 				};
+
+				if(<>known) {
+					grown := String->New[size + 1];
+					each(i : size) {
+						grown[i] := held[i];
+					};
+					grown[size] := token->Clone();
+					@sent := grown;
+				};
 			};
-			slot := @sent_count % 8;
-			@sent[slot] := token;
-			@sent_count += 1;
 		}
 
 		# text with the keys in use replaced by a marker
 		function : private : Redacted(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
 			text := Without(text, @api_key);
-			if(@sent <> Nil) {
-				each(i : @sent) {
-					text := Without(text, @sent[i]);
+			held := @sent;
+			if(held <> Nil) {
+				each(i : held) {
+					text := Without(text, held[i]);
 				};
 			};
 			return text;

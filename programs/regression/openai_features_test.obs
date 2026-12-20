@@ -571,6 +571,9 @@ class OpenAIFeaturesTest {
 		};
 
 		if(path->Equals("/v1/responses")) {
+			if(body->Find("m-code-key") > -1) {
+				return MockReply->New(400, "{\"error\":{\"message\":\"Invalid request\",\"code\":\"sk-code-5Rt8w1\"}}");
+			};
 			if(body->Find("m-echo-key") > -1) {
 				return MockReply->New(401, "{\"error\":{\"message\":\"Incorrect API key provided: sk-echo-7Qp2x9\",\"code\":\"invalid_api_key\"}}");
 			};
@@ -1205,6 +1208,19 @@ class OpenAIFeaturesTest {
 		quoted := EndPoint->GetLastError();
 		Check("the key sent with a call is struck from its error",
 			quoted <> Nil & quoted->Has("[redacted]") & quoted->Find("sk-echo-7Qp2x9") < 0);
+
+		ResponseRequest->New("m-code-key", "x")->Send("sk-code-5Rt8w1");
+		code := EndPoint->GetLastErrorCode();
+		Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-code-5Rt8w1") < 0);
+
+		# more keys go out than a few while the first request is still unanswered
+		EndPoint->SentToken("sk-first-3Kd9q4");
+		each(i : 40) {
+			EndPoint->SentToken("sk-later-{$i}-abcd");
+		};
+		EndPoint->SetLastError("refused sk-first-3Kd9q4");
+		kept := EndPoint->GetLastError();
+		Check("a key is struck however many went out after it", kept <> Nil & kept->Find("sk-first-3Kd9q4") < 0);
 
 		each(i : 9) {
 			EndPoint->SetLastError(Nil);
