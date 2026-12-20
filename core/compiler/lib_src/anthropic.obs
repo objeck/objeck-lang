@@ -813,11 +813,16 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
+			# an event named for a failure is one, with data or without
+			failing := event->Equals("error") | event->EndsWith(".failed");
 			json := JsonParser->TextToElement(data);
 			if(json = Nil) {
 				# skipping it would leave a hole in a reply that then reports success
 				if(data->Trim()->Size() > 0) {
 					Refuse("the stream held an event that is not JSON");
+				}
+				else if(failing) {
+					Refuse("the stream carried an error");
 				};
 				return Nil;
 			};
@@ -832,7 +837,7 @@ bundle API.Anthropic {
 			};
 
 			# an error is one, whatever the event is called
-			if(event->Equals("error") | (named <> Nil & named->Equals("error"))) {
+			if(failing | (named <> Nil & named->Equals("error")) | Field->Given(json, "error") <> Nil) {
 				StreamError(json);
 				return Nil;
 			};

@@ -1065,7 +1065,7 @@ class GeminiHttpTest {
 		Check("an error event fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
 
 		# nor is one the end-of-stream signal, or nothing for want of data
-		ends := ["event: error\ndata: [DONE]\n\n", "event: error\n\n"];
+		ends := ["event: error\ndata: [DONE]\n\n", "event: error\n\n", "event: response.failed\ndata: {}\n\n"];
 		each(i : ends) {
 			Reset();
 			PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") + ends[i]);
@@ -2360,6 +2360,14 @@ class GeminiHttpTest {
 		Check("and it gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and says why", EndPoint->GetLastError(), "spelled out the API key");
 
+		Reset();
+		PushEvents(Data("{'event_type':'upstream_timeout','error':{'message':'Gateway failed'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		Check("an interaction event with an error fails the stream", stream <> Nil & stream->GetInteraction() = Nil);
+
 		# the halves may be in different events, or in one event's parts, of the text or the thoughts
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test-secret-'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
@@ -2398,6 +2406,15 @@ class GeminiHttpTest {
 			content->Next();
 		};
 		Check("long encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+
+		# a key that itself holds a percent sign
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%2525%257a%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret%z123456");
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("halves never add up to a key holding a percent sign", content <> Nil & content->GetCandidate() = Nil);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
