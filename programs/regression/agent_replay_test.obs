@@ -1714,7 +1714,8 @@ class AgentReplayTest {
 
     Redactor->Add("123456789012");
     Check("a number key and the same key as text stay apart",
-      Prompted("{\"const\":123456789012}", "{\"const\":\"123456789012\"}")->Equals("replay_mismatch"));
+      Schemed("{\"const\":123456789012}", "{\"const\":\"123456789012\"}")->Equals("replay_mismatch"));
+    Check("and the same number replays", Schemed("{\"const\":123456789012}", "{\"const\":123456789012}")->Equals("completed"));
 
     Check("a bearer token holding + / = is struck whole",
       Redactor->Scrub("x Bearer abc+def/ghijklmnop== y")->Equals("x [REDACTED] y"));
@@ -1766,6 +1767,24 @@ class AgentReplayTest {
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetTape(tape);
     return replay->Run(replayed)->GetStopReason();
+  }
+
+  # one run with a tool of one schema, replayed with a tool of another
+  function : Schemed(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(recorded), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    later := ToolRegistry->New();
+    later->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(replayed), Spelled->New()));
+    replay := Agent->New(Silent(), later);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
   }
 
   function : TestDeeperSecrets() ~ Nil {
