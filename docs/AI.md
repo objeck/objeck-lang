@@ -1376,7 +1376,8 @@ Compiled and run with the current toolchain; the elapsed time varies. `agent_con
 A model answers differently each time, and so can a tool. `AgentTape` makes a run repeatable: it records
 each model reply and tool result, and a replay hands them back in order. The replayed agent asks no model,
 runs no tool handler and asks no approver, so a replay costs nothing and needs no key. Observers and trace
-sinks still run, so whatever they do happens again.
+sinks still run, so whatever they do happens again. A replay's trace has no `tool_start` events, as no
+tool starts.
 
 Before each answer is used, the replay checks that the agent asks for the same thing (system prompt,
 messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason

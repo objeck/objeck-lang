@@ -84,6 +84,24 @@ class Marker implements AgentToolHandler {
   }
 }
 
+class Rewriter implements ChatBackend {
+  New() {
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    conversation->SetSystem("replacement");
+    return AgentReply->Say("about the original");
+  }
+
+  method : public : GetLastError() ~ String {
+    return Nil;
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -151,6 +169,9 @@ class AgentReplayTest {
     TestEscapes();
     TestUnset();
     TestChangedArguments();
+    TestAlikeNames();
+    TestTampered();
+    TestRewritten();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -679,6 +700,97 @@ class AgentReplayTest {
     Check("and the call shows the change", call->GetArguments()->Get("seen") <> Nil);
   }
 
+  function : TestAlikeNames() ~ Nil {
+    "-- two names that mask alike"->PrintLine();
+    one := "sk-aaaaaaaaaaaaaaaa";
+    two := "sk-bbbbbbbbbbbbbbbb";
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Agent->New(ScriptedBackend->New(script), Keyed(one, two, "string"));
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    same := Agent->New(Silent(), Keyed(one, two, "string"));
+    same->SetTape(tape);
+    Check("the same schema replays", same->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
+
+    tape->Rewind();
+    changed := Agent->New(Silent(), Keyed(one, two, "integer"));
+    changed->SetTape(tape);
+    Check("a change under a masked name is a mismatch", changed->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    "-- a registered key with a quote in it"->PrintLine();
+    secret := "example\"password";
+    Redactor->Add(secret);
+    note := JsonElement->New(JsonElement->JsonType->OBJECT);
+    note->Insert("note", secret);
+    Check("masked in JSON held in a string", Redactor->Scrub(note->ToString())->Find("password") < 0);
+    held := JsonElement->New(JsonElement->JsonType->OBJECT);
+    held->Insert("inner", note->ToString());
+    Check("and in JSON held in JSON", Redactor->Scrub(held->ToString())->Find("password") < 0);
+  }
+
+  function : Keyed(one : String, two : String, type : String) ~ ToolRegistry {
+    schema := "{\"type\":\"object\",\"properties\":{\"{$one}\":{\"type\":\"{$type}\"},\"{$two}\":{\"type\":\"string\"}}}";
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("clock", "Tells the time", JsonParser->TextToElement(schema), Clock->New()->As(AgentToolHandler)));
+    return registry;
+  }
+
+  function : TestTampered() ~ Nil {
+    "-- a tape with a field lost or altered"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    text := tape->ToString();
+
+    Tampered(text, "\"from\":", "\"form\":", "no from");
+    Tampered(text, "\"provider\":", "\"vendor\":", "no provider");
+    Tampered(text, "\"millis\":", "\"mills\":", "no millis");
+    Tampered(text, "\"tool_calls\":", "\"tools_called\":", "no call count at the end");
+    Tampered(text, "\"input_tokens\":0", "\"input_tokens\":0.5", "a fraction of a token");
+    Tampered(text, "\"millis\":", "\"changed\":\"{oops\",\"millis\":", "changed arguments that are not JSON");
+  }
+
+  function : Tampered(text : String, was : String, now : String, name : String) ~ Nil {
+    altered := text->ReplaceAll(was, now);
+    Check("{$name}: the tape was altered", <>altered->Equals(text));
+    tape := AgentTape->Parse(altered);
+    if(tape = Nil) {
+      Check("{$name}: parses", false);
+      return;
+    };
+    agent := NewAgent(Silent(), "Tells the time");
+    agent->SetTape(tape);
+    result := agent->Run(Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("{$name}: refused as damaged", result->GetStopReason()->Equals("replay_mismatch") & why->Has("damaged"));
+  }
+
+  function : TestRewritten() ~ Nil {
+    "-- a backend that changes what it is handed"->PrintLine();
+    tape := AgentTape->New();
+    live := Agent->New(Rewriter->New(), ToolRegistry->New());
+    live->SetSystem("original");
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("replacement");
+    replay->SetTape(tape);
+    Check("what it left behind is not what was sent", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("original");
+    replay->SetTape(tape);
+    Check("what was sent replays", replay->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
+  }
+
   function : TestDamaged() ~ Nil {
     "-- files that are not tapes"->PrintLine();
     Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
@@ -698,7 +810,7 @@ class AgentReplayTest {
     Damaged("{\"event\":\"model\",{$head},\"from\":9,\"added\":[]}", "more messages than there are", "damaged");
     Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"],\"calls\":[{}]}", "a call with no name", "damaged");
     said := "\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"]";
-    counts := "\"input_tokens\":1,\"output_tokens\":1";
+    counts := "\"input_tokens\":1,\"output_tokens\":1,\"provider\":\"scripted\"";
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts}}", "a reply with no text", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},\"text\":\"x\"}", "a reply with no token counts", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"text\":\"x\",\"raw\":\"{oops\"}", "a raw reply that is not JSON", "damaged");

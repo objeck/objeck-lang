@@ -4584,6 +4584,9 @@ result->GetText()->PrintLine();
 			attempt := 0;
 			finished := false;
 			@last_error := Nil;
+			if(@tape <> Nil & <>@replaying) {
+				@tape->Sent(@conversation, tools);
+			};
 			while(<>finished) {
 				@model_calls += 1;
 				limit := CallLimit();
@@ -4680,7 +4683,7 @@ result->GetText()->PrintLine();
 				};
 
 				if(@tape <> Nil & <>@replaying) {
-					@tape->RecordModel(@conversation, tools, reply, @backend->GetName(), @last_error, @halt, CancelReason());
+					@tape->RecordModel(reply, @backend->GetName(), @last_error, @halt, CancelReason());
 				};
 
 				if(@tracing) {
@@ -5809,7 +5812,15 @@ result->GetText()->PrintLine();
 			if(secrets <> Nil) {
 				i := 0;
 				while(i < secrets->Size()) {
-					result := result->ReplaceAll(secrets->Get(i), "[REDACTED]");
+					secret := secrets->Get(i);
+					# inside JSON that is held in a string, a key with a quote or a backslash is written
+					# with escapes, twice over when that JSON holds JSON
+					once := Escaped(secret);
+					if(<>once->Equals(secret)) {
+						result := result->ReplaceAll(Escaped(once), "[REDACTED]");
+						result := result->ReplaceAll(once, "[REDACTED]");
+					};
+					result := result->ReplaceAll(secret, "[REDACTED]");
 					i += 1;
 				};
 			};
@@ -5864,6 +5875,12 @@ result->GetText()->PrintLine();
 				};
 			};
 			return out;
+		}
+
+		# a text as it is written inside a JSON string
+		function : private : Escaped(text : String) ~ String {
+			quoted := JsonElement->New(text)->ToString();
+			return quoted->SubString(1, quoted->Size() - 2);
 		}
 
 		# whether the characters before `at` are an escape, as in JSON held in a string: the n of \n is
@@ -6073,6 +6090,9 @@ if(tape->GetMismatch() <> Nil) {
 	~#
 	class AgentTape {
 		@events : Vector<String>;
+		@sent : Vector<String>;
+		@sent_same : Int[];
+		@sent_head : String;
 		@replaying : Bool;
 		@next : Int;
 		@mismatch : String;
@@ -6349,7 +6369,15 @@ if(tape->GetMismatch() <> Nil) {
 				names := elem->GetNames();
 				each(i : names) {
 					name := names->Get(i);
-					copy->Insert(Redactor->Scrub(name), Masked(elem->Get(name)));
+					# two names can mask alike, and the second must not take the place of the first
+					masked := Redactor->Scrub(name);
+					unique := masked;
+					count := 2;
+					while(copy->Has(unique)) {
+						unique := "{$masked}#{$count}";
+						count += 1;
+					};
+					copy->Insert(unique, Masked(elem->Get(name)));
 				};
 				return copy;
 			};
@@ -6463,31 +6491,42 @@ if(tape->GetMismatch() <> Nil) {
 			return messages;
 		}
 
+		# the request as it is about to be sent. The backend is handed the conversation and the tools
+		# themselves, so they are read before it can change them
 		#~
 		@hidden
 		~#
-		method : public : RecordModel(conversation : AgentConversation, tools : Vector<AgentTool>, reply : AgentReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
+		method : public : Sent(conversation : AgentConversation, tools : Vector<AgentTool>) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
 
-			same := Int->New[1];
-			messages := Messages(conversation, same);
+			@sent_same := Int->New[1];
+			@sent := Messages(conversation, @sent_same);
+			@sent_head := Head(conversation, tools);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(reply : AgentReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner) {
+				return;
+			};
 
 			event := AgentJs->Object();
 			event->Insert("event", "model");
-			head := Head(conversation, tools);
-			if(@head = Nil | <>head->Equals(@head)) {
-				event->Insert("head", head);
-				@head := head;
+			if(@head = Nil | <>@sent_head->Equals(@head)) {
+				event->Insert("head", @sent_head);
+				@head := @sent_head;
 			};
-			event->Insert("from", same[0]);
+			event->Insert("from", @sent_same[0]);
 			added := AgentJs->Array();
-			for(i := same[0]; i < messages->Size(); i += 1;) {
-				added->Add(messages->Get(i));
+			for(i := @sent_same[0]; i < @sent->Size(); i += 1;) {
+				added->Add(@sent->Get(i));
 			};
 			event->Insert("added", added);
-			@seen := messages;
+			@seen := @sent;
 
 			if(reply <> Nil) {
 				event->Insert("text", reply->GetText());
@@ -6540,12 +6579,17 @@ if(tape->GetMismatch() <> Nil) {
 				};
 			};
 
+			if(<>IsWhole(AgentJs->Child(event, "from")) | <>IsOptional(event, "halt") | <>IsOptional(event, "why")) {
+				return false;
+			};
+
 			failure := AgentJs->Child(event, "failure");
 			if(failure <> Nil) {
 				return IsString(failure);
 			};
 
-			if(<>IsString(AgentJs->Child(event, "text")) | <>IsNumber(AgentJs->Child(event, "input_tokens")) | <>IsNumber(AgentJs->Child(event, "output_tokens"))) {
+			if(<>IsString(AgentJs->Child(event, "text")) | <>IsString(AgentJs->Child(event, "provider")) |
+					<>IsWhole(AgentJs->Child(event, "input_tokens")) | <>IsWhole(AgentJs->Child(event, "output_tokens"))) {
 				return false;
 			};
 
@@ -6579,8 +6623,20 @@ if(tape->GetMismatch() <> Nil) {
 			return true;
 		}
 
-		function : IsNumber(elem : JsonElement) ~ Bool {
-			return elem <> Nil & elem->GetType() = JsonElement->JsonType->NUMBER;
+		# a number with no fraction or exponent, as the recorder writes every count
+		function : IsWhole(elem : JsonElement) ~ Bool {
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+
+			text := elem->ToString();
+			return <>text->Has(".") & <>text->Has("e") & <>text->Has("E");
+		}
+
+		# a member that may be left out, and is a string when it is there
+		function : IsOptional(event : JsonElement, name : String) ~ Bool {
+			elem := AgentJs->Child(event, name);
+			return elem = Nil | IsString(elem);
 		}
 
 		# a string that holds JSON
@@ -6693,7 +6749,11 @@ if(tape->GetMismatch() <> Nil) {
 				return Nil;
 			};
 
-			if(<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status"))) {
+			changed := AgentJs->Child(event, "changed");
+			if(<>IsString(AgentJs->Child(event, "name")) | <>IsString(AgentJs->Child(event, "arguments")) |
+					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
+					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsJson(changed)) |
+					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why")) {
 				Fail("the recording of the tool '{$name}' is damaged");
 				return Nil;
 			};
@@ -6766,7 +6826,11 @@ if(tape->GetMismatch() <> Nil) {
 			event := Take("end", "the run ends ({$stop})");
 			if(event <> Nil) {
 				recorded := AgentJs->Text(event, "stop");
-				if(<>AgentJs->Same(recorded, stop)) {
+				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
+						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls"))) {
+					Fail("the recording of the run's end is damaged");
+				}
+				else if(<>AgentJs->Same(recorded, stop)) {
 					Fail("the run ends with '{$stop}', recorded '{$recorded}'");
 				}
 				else if(AgentJs->IntOf(event, "model_calls") <> model_calls | AgentJs->IntOf(event, "tool_calls") <> tool_calls) {
