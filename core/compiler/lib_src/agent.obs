@@ -5038,12 +5038,20 @@ result->GetText()->PrintLine();
 				};
 
 				outcome : AgentToolResult;
+				# a replayed call has had the recorded change put back by now
+				unrun : String;
+				if(@replaying) {
+					unrun := @asked_text;
+				}
+				else if(skip | @halt <> Nil) {
+					unrun := ArgumentText(call);
+				};
 				if(skip) {
-					outcome := AgentToolResult->New(call->GetId(), call->GetName(), ArgumentText(call), "Error: the step limit was reached, so this call was not run", "skipped", 0);
+					outcome := AgentToolResult->New(call->GetId(), call->GetName(), unrun, "Error: the step limit was reached, so this call was not run", "skipped", 0);
 				}
 				else if(@halt <> Nil) {
 					reason := @halt;
-					outcome := AgentToolResult->New(call->GetId(), call->GetName(), ArgumentText(call), "Error: the run was stopped ({$reason}), so this call was not run", "skipped", 0);
+					outcome := AgentToolResult->New(call->GetId(), call->GetName(), unrun, "Error: the run was stopped ({$reason}), so this call was not run", "skipped", 0);
 				}
 				else {
 					# counted before it runs (the scope was charged just above), so a run the tool starts finds
@@ -5316,6 +5324,18 @@ result->GetText()->PrintLine();
 							part := nodes->Get(at);
 							if(part->ToString()->Equals(arguments->ToString())) {
 								arguments := part;
+							};
+						};
+					};
+					earlier := AgentJs->Child(one, "same_as");
+					if(earlier <> Nil & arguments <> Nil) {
+						at := AgentJs->IntOf(one, "same_as");
+						if(at > -1 & at < calls->Size()) {
+							shared := calls->Get(at)->GetArguments();
+							if(shared <> Nil) {
+								if(shared->ToString()->Equals(arguments->ToString())) {
+									arguments := shared;
+								};
 							};
 						};
 					};
@@ -6132,7 +6152,7 @@ result->GetText()->PrintLine();
 				# where the run of token characters ends is the same for every start inside it
 				if(end < at + prefix->Size()) {
 					end := at + prefix->Size();
-					while(end < text->Size() & KeyChar(text->Get(end))) {
+					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
 						end += 1;
 					};
 				};
@@ -6179,7 +6199,7 @@ result->GetText()->PrintLine();
 				else {
 					start := at + prefix->Size();
 					end := start;
-					while(end < text->Size() & KeyChar(text->Get(end))) {
+					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
 						end += 1;
 					};
 
@@ -6214,7 +6234,43 @@ result->GetText()->PrintLine();
 				return c = 'n' | c = 'r' | c = 't' | c = 'b' | c = 'f';
 			};
 
-			return at >= 6 & text->Get(at - 6) = '\\' & text->Get(at - 5) = 'u';
+			if(at < 6) {
+				return false;
+			};
+			if(text->Get(at - 6) <> '\\' | text->Get(at - 5) <> 'u') {
+				return false;
+			};
+
+			# an escape that spells a letter or digit is part of the word, as that character would be
+			value := 0;
+			for(i := at - 4; i < at; i += 1;) {
+				c := text->Get(i);
+				digit := -1;
+				if(c >= '0' & c <= '9') {
+					digit := c->As(Int) - '0'->As(Int);
+				}
+				else if(c >= 'a' & c <= 'f') {
+					digit := c->As(Int) - 'a'->As(Int) + 10;
+				}
+				else if(c >= 'A' & c <= 'F') {
+					digit := c->As(Int) - 'A'->As(Int) + 10;
+				};
+				if(digit < 0) {
+					return false;
+				};
+				value := value * 16 + digit;
+			};
+
+			return value > 127 | <>KeyChar(value->As(Char));
+		}
+
+		# whether a character continues the token after a prefix: a bearer token may also hold + / = ~
+		function : private : TokenChar(c : Char, prefix : String) ~ Bool {
+			if(KeyChar(c)) {
+				return true;
+			};
+
+			return prefix->Equals("Bearer ") & (c = '+' | c = '/' | c = '=' | c = '~');
 		}
 
 		#~
@@ -6751,7 +6807,9 @@ if(tape->GetMismatch() <> Nil) {
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
 				written := elem->ToString();
 				if(<>Redactor->Scrub(written)->Equals(written)) {
-					return JsonElement->New(Redactor->Scrub(written));
+					# marked, so that it never compares equal to the same key written as a string
+					masked := Redactor->Scrub(written);
+					return JsonElement->New("#number {$masked}");
 				};
 			};
 			return elem;
@@ -7077,6 +7135,12 @@ if(tape->GetMismatch() <> Nil) {
 							node := NodeIndex(reply->GetRaw(), call->GetArguments());
 							if(node > -1) {
 								one->Insert("raw_node", node);
+							};
+							for(j := 0; j < i; j += 1;) {
+								if(calls->Get(j)->GetArguments() = call->GetArguments()) {
+									one->Insert("same_as", j);
+									j := i;
+								};
 							};
 						};
 						list->Add(one);

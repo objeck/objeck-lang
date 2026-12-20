@@ -563,6 +563,7 @@ class AgentReplayTest {
     TestWhatOthersSee();
     TestNamelessCall();
     TestSharedParts();
+    TestMaskEdges();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1681,6 +1682,76 @@ class AgentReplayTest {
     why := tape->GetMismatch();
     Check("a kept value too deep to mask is not replayed as its mask",
       given->Equals("different") & why <> Nil & why->Has("escaped"));
+  }
+
+  function : TestMaskEdges() ~ Nil {
+    "-- an approval cancelled, a number key, a bearer token, an escaped letter, shared arguments"->PrintLine();
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Adds->New(token));
+    live := Keeps->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    again := Keeps->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a cancelled approval leaves the result's arguments as asked",
+      tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("approved"));
+
+    Redactor->Add("123456789012");
+    Check("a number key and the same key as text stay apart",
+      Prompted("{\"const\":123456789012}", "{\"const\":\"123456789012\"}")->Equals("replay_mismatch"));
+
+    Check("a bearer token holding + / = is struck whole",
+      Redactor->Scrub("x Bearer abc+def/ghijklmnop== y")->Equals("x [REDACTED] y"));
+
+    Check("an escaped letter is part of the word",
+      Prompted("x\\u0041sk-abcdefghijklmnop", "x\\u0041sk-qrstuvwxyzabcdef")->Equals("replay_mismatch"));
+    Check("an escaped space is not",
+      Redactor->Scrub("x\\u0020sk-abcdefghijklmnop")->Equals("x\\u0020[REDACTED]"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    shared := JsonElement->New(JsonElement->JsonType->OBJECT);
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "escaped", shared));
+    calls->AddBack(AgentToolCall->New("b", "escaped", shared));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    replay->Run("go");
+    one : JsonElement;
+    two : JsonElement;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 2) {
+        one := asked->Get(0)->GetArguments();
+        two := asked->Get(1)->GetArguments();
+      };
+    };
+    Check("arguments two calls shared are shared again", tape->GetMismatch() = Nil & one <> Nil & one = two);
   }
 
   # one run with a prompt, recorded and replayed with another
