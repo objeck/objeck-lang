@@ -1409,6 +1409,26 @@ class GeminiHttpTest {
 			Has("with its error", batch->GetError(), "the batch broke");
 		};
 
+		"-- errors that echo the key"->PrintLine();
+		secret := "test-secret-123456";
+		Reset();
+		Push(200, "{'name':'batches/b4','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
+		batch := GeminiBatch->Get("b4", secret);
+		failure := batch <> Nil ? batch->GetError() : Nil;
+		Check("a batch error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'batches/b5','done':true,'response':{'inlinedResponses':{'inlinedResponses':[{'error':{'message':'Invalid key test-secret-123456'}}]}}}");
+		batch := GeminiBatch->Get("b5", secret);
+		failure := batch <> Nil ? batch->GetResponseError(0) : Nil;
+		Check("a request's error in a batch is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'operations/op9','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
+		failed := GeminiOperation->Get("operations/op9", secret);
+		failure := failed <> Nil ? failed->GetError() : Nil;
+		Check("an operation error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
 		Reset();
 		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
 		Push(200, "{'line':1}");

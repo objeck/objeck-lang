@@ -229,7 +229,20 @@ EndPoint->SetCertificate("gateway.pem");
 				error_message := "{$status}: {$error_message}";
 			};
 
-			return error_message;
+			# the callers hand this on as it is, a batch's or an operation's error among them
+			return Mask(error_message);
+		}
+
+		# text with every key that was sent struck from it: a server may echo what it was given
+		function : private : Mask(text : String) ~ String {
+			masked := Redact(text, @api_key, Nil);
+			sent := @sent_keys;
+			if(sent <> Nil) {
+				each(i : sent) {
+					masked := Redact(masked, sent->Get(i), Nil);
+				};
+			};
+			return masked;
 		}
 
 		# true when a request may be sent with key, else the last error says why: the TLS rule
@@ -829,15 +842,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			# a server may echo the key it was sent, in a reply or part way through a stream
-			message := Redact(last_message, @api_key, Nil);
-			sent := @sent_keys;
-			if(sent <> Nil) {
-				each(k : sent) {
-					message := Redact(message, sent->Get(k), Nil);
-				};
-			};
-			@last_message := message;
+			@last_message := Mask(last_message);
 		}
 
 		#~
