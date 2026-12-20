@@ -3813,6 +3813,7 @@ result->GetText()->PrintLine();
 		# the call a tape is being kept of or replayed, and whether a trace sink changed its
 		# arguments
 		@watched : AgentToolCall;
+		@invoked : Bool;    # whether the call reached its tool, and so was traced
 		@sink_changed : Bool;
 		# whether the tool or its approver changed them, and the text last seen, to tell the two apart
 		@program_changed : Bool;
@@ -4374,7 +4375,16 @@ result->GetText()->PrintLine();
 				data->Insert("elapsed_ms", elapsed);
 				Emit("run_end", step_number, data);
 			};
-			# a sink may have asked the tape for a value in run_end, after the run was judged
+			# a sink may have changed a call's arguments after the last comparison, or asked the tape
+			# for a value in run_end, after the run was judged
+			if(@tape <> Nil) {
+				if(<>@replaying) {
+					@tape->RecordArguments(AllArguments());
+				}
+				else {
+					@tape->CheckArguments(AllArguments());
+				};
+			};
 			if(@tape <> Nil & @replaying) {
 				mismatch := @tape->GetMismatch();
 				if(mismatch <> Nil) {
@@ -4712,9 +4722,6 @@ result->GetText()->PrintLine();
 					@last_error := @last_error ?? "the backend returned no reply";
 
 					NearDeadline();
-					if(@replaying) {
-						ReplayHalt(@tape->PeekStop(), @tape->PeekWhy(), step_number);
-					};
 					if(Checkpoint() <> Nil) {
 						finished := true;
 					}
@@ -4762,6 +4769,11 @@ result->GetText()->PrintLine();
 				if(reply = Nil & <>finished) {
 					if(<>@replaying) {
 						Pause(@retry_delay_ms);
+					}
+					else {
+						# a cancel or the deadline during the wait is recorded only as how the run ended.
+						# After model_retry, so that a sink sees it as it did
+						ReplayHalt(@tape->PeekStop(), @tape->PeekWhy(), step_number);
 					};
 					if(Checkpoint() <> Nil) {
 						finished := true;
@@ -4972,6 +4984,7 @@ result->GetText()->PrintLine();
 					};
 				};
 				halt_before := @halt;
+				@invoked := false;
 				# as asked for: an approver or a tool may change the object
 				given : String;
 				if(@tape <> Nil) {
@@ -5046,7 +5059,7 @@ result->GetText()->PrintLine();
 					if(<>ArgumentText(call)->Equals(@last_seen)) {
 						@program_changed := true;
 					};
-					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed, @program_changed);
+					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed, @program_changed, @invoked);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
@@ -5090,6 +5103,23 @@ result->GetText()->PrintLine();
 		@param call the call
 		@return JSON text, or null when the arguments could not be read
 		~#
+		# the arguments of every call in the conversation, as they are now
+		method : AllArguments() ~ String {
+			text := String->New();
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				calls := entries->Get(i)->GetToolCalls();
+				if(calls <> Nil) {
+					each(j : calls) {
+						# masked one by one, as a tool's are: a replay's calls hold what was recorded
+						text->Append(@tape->MaskedArguments(calls->Get(j)->GetArguments()));
+						text->Append('\n');
+					};
+				};
+			};
+			return text;
+		}
+
 		method : ArgumentText(call : AgentToolCall) ~ String {
 			if(call->GetArguments() = Nil) {
 				return "null";
@@ -5229,7 +5259,7 @@ result->GetText()->PrintLine();
 					@watched->SetArguments(JsonParser->TextToElement(changed));
 				};
 			};
-			if(@tracing) {
+			if(@tracing & @replayed->Has("ran")) {
 				data := AgentJs->Object();
 				data->Insert("id", id ?? "");
 				data->Insert("tool", name);
@@ -5288,6 +5318,7 @@ result->GetText()->PrintLine();
 		@return the result
 		~#
 		method : Invoke(tool : AgentTool, call : AgentToolCall, arguments : String) ~ AgentToolResult {
+			@invoked := true;
 			id := call->GetId();
 			name := call->GetName();
 			output : String;
@@ -5954,9 +5985,19 @@ result->GetText()->PrintLine();
 				};
 			};
 
-			found := MarkPrefix(text, "sk-", 16, until) | found;
-			found := MarkPrefix(text, "AIza", 16, until) | found;
-			found := MarkPrefix(text, "Bearer ", 8, until) | found;
+			# which characters those keys take: a token right after one starts a word
+			taken := Bool->New[text->Size()];
+			covered := 0;
+			for(i := 0; i < text->Size(); i += 1;) {
+				if(until[i] > covered) {
+					covered := until[i];
+				};
+				taken[i] := i < covered;
+			};
+
+			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
+			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
+			found := MarkPrefix(text, "Bearer ", 8, until, taken) | found;
 			return found ? until : Nil;
 		}
 
@@ -5995,7 +6036,7 @@ result->GetText()->PrintLine();
 		}
 
 		# marks what ScrubPrefix would replace, leaving a token that is already taken out whole
-		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[]) ~ Bool {
+		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[], taken : Bool[]) ~ Bool {
 			found := false;
 			at := text->Find(0, prefix);
 			while(at > -1) {
@@ -6004,7 +6045,10 @@ result->GetText()->PrintLine();
 					end += 1;
 				};
 
-				starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
+				starts_word := at = 0;
+				if(<>starts_word) {
+					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
+				};
 				if(starts_word & end - at - prefix->Size() >= min_size) {
 					if(until[at + prefix->Size()] < end & end > until[at]) {
 						until[at] := end;
@@ -6280,6 +6324,7 @@ if(tape->GetMismatch() <> Nil) {
 		@sent_head : String;
 		@replaying : Bool;
 		@next : Int;
+		@kept : String;    # what the recorded run's calls held after run_end
 		@mismatch : String;
 		@seen : Vector<String>;
 		@head : String;
@@ -7108,7 +7153,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, observed : Bool, both : Bool) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, observed : Bool, both : Bool, ran : Bool) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -7134,6 +7179,9 @@ if(tape->GetMismatch() <> Nil) {
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
 			event->Insert("millis", outcome->GetMillis());
+			if(ran) {
+				event->Insert("ran", true);
+			};
 			if(before <> Nil) {
 				event->Insert("halt_before", before);
 			};
@@ -7253,6 +7301,39 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
+		method : public : MaskedArguments(arguments : JsonElement) ~ String {
+			return MaskedString(MaskedText(arguments) ?? "null");
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordArguments(arguments : String) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner | @events->Size() = 0) {
+				return;
+			};
+
+			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
+			if(AgentJs->Same(AgentJs->Text(event, "event"), "end")) {
+				event->Insert("kept", arguments);
+				@events->RemoveBack();
+				@events->AddBack(event->ToString());
+			};
+		}
+
+		# after a replay's run_end: the calls hold what they held when the run was recorded
+		#~
+		@hidden
+		~#
+		method : public : CheckArguments(arguments : String) ~ Nil {
+			if(@mismatch = Nil & @kept <> Nil & <>AgentJs->Same(@kept, arguments)) {
+				Fail("a trace sink changed a tool's arguments late in the run, differently from the recording");
+			};
+		}
+
+		#~
+		@hidden
+		~#
 		method : public : RecordRefused(reason : String) ~ Nil {
 			event := AgentJs->Object();
 			event->Insert("event", "refused");
@@ -7299,11 +7380,14 @@ if(tape->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : NextEnd(stop : String, model_calls : Int, tool_calls : Int) ~ Nil {
+			@kept := Nil;
 			event := Take("end", "the run ends ({$stop})");
 			if(event <> Nil) {
+				@kept := AgentJs->Text(event, "kept");
 				recorded := AgentJs->Text(event, "stop");
 				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
-						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls"))) {
+						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls")) |
+						<>IsOptional(event, "kept")) {
 					Fail("the recording of the run's end is damaged");
 				}
 				else if(<>AgentJs->Same(recorded, stop)) {

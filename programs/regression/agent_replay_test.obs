@@ -213,6 +213,44 @@ class SinkLook implements AgentTraceSink {
   }
 }
 
+# counts events of one kind, and may cancel the run or mark the first call's arguments there
+class SinkAt implements AgentTraceSink {
+  @kind : String;
+  @cancel : AgentCancel;
+  @agent : Agent;
+  @count : Int;
+
+  New(kind : String, cancel : AgentCancel, agent : Agent) {
+    @kind := kind;
+    @cancel := cancel;
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals(@kind)) {
+      @count += 1;
+      if(@cancel <> Nil) {
+        @cancel->Cancel("seen enough");
+      };
+      if(@agent <> Nil) {
+        entries := @agent->GetConversation()->GetEntries();
+        each(i : entries) {
+          calls := entries->Get(i)->GetToolCalls();
+          if(calls <> Nil) {
+            each(j : calls) {
+              calls->Get(j)->SetArguments(Data.JSON.JsonParser->TextToElement("{\"late\":true}"));
+            };
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Count() ~ Int {
+    return @count;
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -358,6 +396,7 @@ class AgentReplayTest {
     TestEveryEscape();
     TestChangedBack();
     TestSinkSeesTheTool();
+    TestSinkEvents();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1156,6 +1195,77 @@ class AgentReplayTest {
     Check("a number that holds a key keeps its other digits", Redactor->Scrub("912345678")->Equals("9[REDACTED]") &
       Kept("n", "{\"minimum\":912345678}")->Find("12345678") < 0);
     Check("a bearer token reads as before", Redactor->Scrub("Authorization: Bearer sk-abcdefghijklmnopqrst")->Equals("Authorization: Bearer [REDACTED]"));
+  }
+
+  function : TestSinkEvents() ~ Nil {
+    "-- the events a sink acts on are the same in a replay"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+
+    # a model that fails, and a sink that cancels at the retry
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent->SetModelRetries(3, 1);
+    agent->SetCancel(token);
+    live := SinkAt->New("model_retry", token, Nil);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+
+    tape->Rewind();
+    token := AgentCancel->New();
+    replay := Agent->New(Silent(), registry);
+    replay->SetModelRetries(3, 1);
+    replay->SetCancel(token);
+    again := SinkAt->New("model_retry", token, Nil);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    Check("a sink that cancels at model_retry is called again", replay->Run("go")->GetStopReason()->Equals(stop) &
+      live->Count() = 1 & again->Count() = 1);
+
+    # a tool that is not there never started, so it never ends
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("u", "nothing_such", "{}"));
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    seen := SinkAt->New("tool_end", Nil, Nil);
+    agent->SetTrace(seen);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    seen_again := SinkAt->New("tool_end", Nil, Nil);
+    replay->SetTrace(seen_again);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("tool_end only for a call that ran", stop->Equals("completed") & seen->Count() = 1 & seen_again->Count() = 1);
+
+    # arguments changed when the run is over
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkAt->New("run_end", Nil, agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    Check("a change at run_end that a replay does not make is a mismatch",
+      replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTrace(SinkAt->New("run_end", Nil, replay));
+    replay->SetTape(tape);
+    Check("and one it does make matches", replay->Run("go")->GetStopReason()->Equals("completed"));
+
+    Redactor->Add("password123");
+    Check("a token right after a registered key is one too",
+      Redactor->Scrub("password123sk-0123456789abcdef")->Equals("[REDACTED][REDACTED]"));
   }
 
   # one run with a prompt, recorded and replayed with another
