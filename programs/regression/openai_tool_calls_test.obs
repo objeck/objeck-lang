@@ -87,7 +87,7 @@ class ToolCallsMock from HttpsRequestHandler {
 		};
 		if(body->Find("m-call-fault-") > -1) {
 			at := body->Find("m-call-fault-") + 13;
-			response->SetCodeContent(200, OpenAIToolCallsTest->CallFaultReply(body->SubString(at, 1)->ToInt()));
+			response->SetCodeContent(200, OpenAIToolCallsTest->CallFaultReply(body->SubString(at, 2)->ToInt()));
 			return false;
 		};
 		if(body->Find("m-call-cut") > -1) {
@@ -114,9 +114,28 @@ class OpenAIToolCallsTest {
 	@last_body : static : String;
 	@last_auth : static : String;
 
+	# an object nested this deep, as the text of a JSON string
+	function : Nested(depth : Int) ~ String {
+		text := "";
+		each(i : depth) {
+			text += "{\\\"a\\\":";
+		};
+		text += "1";
+		each(i : depth) {
+			text += "}";
+		};
+		return text;
+	}
+
 	# a whole reply with one thing wrong with its tool calls
 	function : CallFaultReply(index : Int) ~ String {
+		if(index = 11) {
+			# no message at all, and the finish reason says there are calls
+			return "{'choices':[{'index':0,'finish_reason':'tool_calls'}]}"->ReplaceAll("'", "\"");
+		};
+
 		fn := "'function':{'name':'f','arguments':'{}'}";
+		nested := Nested(65);
 		messages := ["'tool_calls':[7]",
 			"'tool_calls':{}",
 			"'tool_calls':[{'id':'c1','function':7}]",
@@ -126,7 +145,8 @@ class OpenAIToolCallsTest {
 			"'tool_calls':[{'id':'c1','function':{'name':'f','arguments':''}}]",
 			"'tool_calls':[{'id':'c1','function':{'name':'f','arguments':'[1]'}}]",
 			"'content':'hi'",
-			"'tool_calls':[{'id':'c1','function':7},'junk',{'id':'call_ok','function':{'name':'f','arguments':7}}]"];
+			"'tool_calls':[{'id':'c1','function':7},'junk',{'id':'call_ok','function':{'name':'f','arguments':7}}]",
+			"'tool_calls':[{'id':'c1','function':{'name':'f','arguments':'{$nested}'}}]"];
 		reply := "{'choices':[{'index':0,'message':{'role':'assistant'," + messages[index] + "},'finish_reason':'tool_calls'}]}";
 		return reply->ReplaceAll("'", "\"");
 	}
@@ -439,9 +459,10 @@ class OpenAIToolCallsTest {
 		# a call that cannot be run and answered is an error, not one dropped or read as empty
 		completion := Ask("m-bad-calls");
 		Check("tool calls of the wrong types are an error", completion = Nil & EndPoint->GetLastError() <> Nil);
-		each(i : 10) {
+		each(i : 12) {
 			EndPoint->SetLastError(Nil);
-			completion := Ask("m-call-fault-{$i}");
+			padded := i < 10 ? "0{$i}" : "{$i}";
+			completion := Ask("m-call-fault-{$padded}");
 			Check("a whole reply with fault {$i} is an error", completion = Nil & EndPoint->GetLastError() <> Nil);
 		};
 
