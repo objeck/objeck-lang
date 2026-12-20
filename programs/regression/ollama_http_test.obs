@@ -288,6 +288,11 @@ class Mock {
 		else if(text->Find("\"model\":\"leaky-text\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
 		}
+		else if(text->Find("\"model\":\"leaky-bare\"") > -1) {
+			# no message, so the object is printed as it was sent, escapes and all
+			echoed := (auth ?? "none")->ReplaceAll("\\", "\\\\");
+			Whole(output, "401 Unauthorized", "{\"error\":{\"credential\":\"" + echoed + "\"}}");
+		}
 		else if(text->Find("\"model\":\"leaky-mid\"") > -1) {
 			lines := Vector->New()<String>;
 			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
@@ -797,6 +802,12 @@ class OllamaHttpTest {
 		Check("a refused pull", <>Model->Pull("leaky"));
 		error := EndPoint->GetLastError();
 		Check("is the server's error without the key", Has(error, "pull denied for") & error->Find(key) < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy\\back-4242");
+		chat := Chat->New("leaky-bare", false);
+		Check("an error with no message: the call fails", chat->Send("hi") = Nil);
+		error := EndPoint->GetLastError();
+		Check("without the escaped key", error <> Nil & error->Find("back-4242") < 0 & Has(error, "[redacted]"));
 
 		# a key that was rotated is still not kept
 		EndPoint->SetApiKey("sk-dummy-rotated-7");

@@ -36,6 +36,7 @@ if(reply = Nil) {
 		@retry_after : static : Int;
 		# every API key a request carried, so no error text keeps one (see Redacted)
 		@sent_keys : static : Vector<String>;
+		@sent_lock : static : System.Concurrency.ThreadMutex;
 
 		#~
 		Records the message of the last failed request. The text of an error is often the
@@ -49,14 +50,24 @@ if(reply = Nil) {
 
 		# text with every API key this library sent replaced by a marker
 		function : private : Redacted(text : String) ~ String {
-			if(text = Nil | @sent_keys = Nil) {
+			keys := @sent_keys;
+			if(text = Nil | keys = Nil) {
 				return text;
 			};
 
-			each(i : @sent_keys) {
-				key := @sent_keys->Get(i);
-				if(key->Size() > 0 & text->Find(key) > -1) {
-					text := text->ReplaceAll(key, "[redacted]");
+			each(i : keys) {
+				key := keys->Get(i);
+				if(key->Size() > 0) {
+					# JSON writes a backslash or a quote with an escape, as in an error printed as it was sent
+					quoted := JsonElement->New(key)->ToString();
+					escaped := quoted->SubString(1, quoted->Size() - 2);
+					if(<>escaped->Equals(key) & text->Find(escaped) > -1) {
+						text := text->ReplaceAll(escaped, "[redacted]");
+					};
+
+					if(text->Find(key) > -1) {
+						text := text->ReplaceAll(key, "[redacted]");
+					};
 				};
 			};
 			return text;
@@ -68,16 +79,27 @@ if(reply = Nil) {
 				return;
 			};
 
-			if(@sent_keys = Nil) {
-				@sent_keys := Vector->New()<String>;
+			if(@sent_lock = Nil) {
+				@sent_lock := System.Concurrency.ThreadMutex->New("ollama_keys");
 			};
 
-			each(i : @sent_keys) {
-				if(@sent_keys->Get(i)->Equals(key)) {
-					return;
+			critical(@sent_lock) {
+				# a new list replaces the old one, which another thread may be reading
+				old := @sent_keys;
+				known := false;
+				next := Vector->New()<String>;
+				if(old <> Nil) {
+					each(i : old) {
+						known := known | old->Get(i)->Equals(key);
+						next->AddBack(old->Get(i));
+					};
+				};
+
+				if(<>known) {
+					next->AddBack(key);
+					@sent_keys := next;
 				};
 			};
-			@sent_keys->AddBack(key);
 		}
 
 		#~

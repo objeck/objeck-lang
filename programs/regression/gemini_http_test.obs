@@ -1510,6 +1510,25 @@ class GeminiHttpTest {
 		Has("its details are kept", EndPoint->GetLastError(), "400");
 		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
 
+		# a gateway's key may be short
+		Reset();
+		Push(400, "{'error':{'message':'Rejected credential a7Z9!q','status':'UNAUTHENTICATED'}}");
+		Check("it is refused", Model->Get("gemini-3.8-flash", "a7Z9!q") = Nil);
+		Has("a short key is masked in an error", EndPoint->GetLastError(), "[redacted]");
+		Check("and is not kept", EndPoint->GetLastError()->Find("a7Z9!q") < 0);
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'Invalid key a7Z9!q'}}");
+		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), "a7Z9!q");
+		failure := EndPoint->GetLastError();
+		Check("and in a block reason", failure <> Nil & failure->Has("[redacted]") & failure->Find("a7Z9!q") < 0);
+
+		Reset();
+		Push(200, TextReply("the word test stays"));
+		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), "test");
+		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
+		Check("a short key leaves a reply's words alone", said->Has("the word test stays"));
+
 		# only the key is taken from what the model says
 		Reset();
 		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));
@@ -1753,6 +1772,12 @@ class GeminiHttpTest {
 		stream := Interaction->Stream(request, "test-key");
 		Check("an error event gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s2','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'requires_action'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("half of a call's arguments gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says so", EndPoint->GetLastError(), "arguments incomplete");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
