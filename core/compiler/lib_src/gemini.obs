@@ -416,15 +416,15 @@ EndPoint->SetCertificate("gateway.pem");
 				size := size > @api_key->Size() ? size : @api_key->Size();
 			};
 			# what the pieces spell is kept, not how they spell it: escapes nest to any length.
-			# A key that itself looks escaped is kept as written, with room for its escapes
-			if(Unescaped(key) & Unescaped(@api_key)) {
-				text := Web.HTTP.WebCommon->Unspelled(text);
-				# and room for an escape that a piece cut short
-				size += 16;
-			}
-			else {
-				size *= 3;
+			# A key that itself looks escaped cannot be told apart from what spells it, so all
+			# that was said is kept and checked
+			if(<>(Unescaped(key) & Unescaped(@api_key))) {
+				return text;
 			};
+
+			text := Web.HTTP.WebCommon->Unspelled(text);
+			# room for an escape that a piece cut short
+			size += 16;
 
 			if(text->Size() <= size) {
 				return text;
@@ -6394,7 +6394,7 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				event := @events->Next();
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
-				if(<>@failed & event->GetEvent()->Equals("error")) {
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed"))) {
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
 				};
@@ -10126,7 +10126,7 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				event := @events->Next();
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
-				if(<>@failed & event->GetEvent()->Equals("error")) {
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed"))) {
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
 				};
@@ -10222,6 +10222,18 @@ stream->Close();
 					Unread();
 				};
 				return Nil;
+			};
+
+			# an event of another kind that carries an error is reporting one
+			if(<>type->Equals("error")) {
+				own_json := event_json->Get("error");
+				if(own_json <> Nil) {
+					if(<>own_json->IsNull()) {
+						@failed := true;
+						EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(own_json), @key));
+						return Nil;
+					};
+				};
 			};
 
 			if(type->Equals("interaction.created")) {

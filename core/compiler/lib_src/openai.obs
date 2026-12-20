@@ -3429,7 +3429,8 @@ if(stream <> Nil) {
 					if(@events->HasNext()) {
 						event := @events->Next();
 						data := event->GetData();
-						failing := event->GetEvent()->Equals("error");
+						# not every ".failed" name ends the response: a tool call may fail within it
+						failing := event->GetEvent()->Equals("error") | event->GetEvent()->Equals("response.failed");
 					};
 				}
 				else {
@@ -3451,13 +3452,6 @@ if(stream <> Nil) {
 				event_json := JsonParser->TextToElement(data);
 				if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
 					# an event named for an error is one, whatever kind its data says it is
-					error_json := failing ? event_json->Get("error") : Nil;
-					if(error_json <> Nil) {
-						if(<>error_json->IsNull()) {
-							Fail(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
-							return event_json;
-						};
-					};
 					Apply(event_json);
 					if(failing & <>@failed) {
 						Fail("The stream reported an error");
@@ -3498,14 +3492,20 @@ if(stream <> Nil) {
 			};
 
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
-			if(type = Nil) {
-				# a gateway may send its error with no name
+
+			# an event that carries an error of its own is reporting one, whatever its kind or
+			# with none; the "error" kind is read below
+			if(type = Nil | <>type->Equals("error")) {
 				bare_json := event_json->Get("error");
 				if(bare_json <> Nil) {
 					if(<>bare_json->IsNull()) {
 						Fail(API.OpenAI.EndPoint->ParseErrorMessage(event_json));
+						return;
 					};
 				};
+			};
+
+			if(type = Nil) {
 				return;
 			};
 
@@ -5245,7 +5245,7 @@ if(completion <> Nil) {
 			data := event->GetData();
 			chunk_json := JsonParser->TextToElement(data);
 			# an event named for an error is one; one with an 'error' member is reported below
-			if(event->GetEvent()->Equals("error")) {
+			if(event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed")) {
 				reported := false;
 				if(chunk_json <> Nil) {
 					if(chunk_json->GetType() = JsonElement->JsonType->OBJECT) {
