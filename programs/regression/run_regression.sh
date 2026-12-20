@@ -234,6 +234,17 @@ for test in *.obs; do
         continue
     fi
 
+    # A test with many server exchanges may ask for longer than the default with a
+    # '# TIMEOUT: <seconds>' line; TEST_TIMEOUT still applies when it is larger.
+    RUN_LIMIT=("${TIMEOUT[@]}")
+    LIMIT=$TEST_TIMEOUT
+    ASKED=$(sed -n 's/^# TIMEOUT: *\([0-9][0-9]*\).*$/\1/p' "$test" 2>/dev/null | head -n 1)
+    if [ -n "$ASKED" ] && [ "$ASKED" -gt "$LIMIT" ] && [ ${#RUN_LIMIT[@]} -gt 0 ]; then
+        LIMIT=$ASKED
+        # the limit is the last word of each of the commands above
+        RUN_LIMIT[${#RUN_LIMIT[@]}-1]=$LIMIT
+    fi
+
     # Per-test opt-out for auto-JIT (some analyzer tests hit a known
     # arm64 JIT bug; the marker keeps JIT coverage on for everything else).
     SECONDS=0
@@ -242,9 +253,9 @@ for test in *.obs; do
     # marker -- including five written to catch JIT bugs, whose "do NOT add a
     # '# JIT_DISABLE' marker" sentence did exactly that (2026-09-09).
     if grep -qE '^# JIT_DISABLE$' "$test" 2>/dev/null; then
-        "${TIMEOUT[@]}" env OBJECK_JIT_DISABLE=1 "$ABS_VM" "${VM_ARGS[@]}" "$NAME.obe" > "$RESULTS_DIR/${NAME}_output.txt" 2>&1
+        "${RUN_LIMIT[@]}" env OBJECK_JIT_DISABLE=1 "$ABS_VM" "${VM_ARGS[@]}" "$NAME.obe" > "$RESULTS_DIR/${NAME}_output.txt" 2>&1
     else
-        "${TIMEOUT[@]}" "$ABS_VM" "${VM_ARGS[@]}" "$NAME.obe" > "$RESULTS_DIR/${NAME}_output.txt" 2>&1
+        "${RUN_LIMIT[@]}" "$ABS_VM" "${VM_ARGS[@]}" "$NAME.obe" > "$RESULTS_DIR/${NAME}_output.txt" 2>&1
     fi
     RUN_EXIT=$?
     ELAPSED=$SECONDS
@@ -252,7 +263,7 @@ for test in *.obs; do
     # 124 = killed by 'timeout'. Always a hard FAIL — never let a hang masquerade
     # as an expected runtime error (which only needs a non-zero exit + output).
     if [ $RUN_EXIT -eq 124 ]; then
-        record_fail "timed out after ${TEST_TIMEOUT}s (possible hang / infinite loop)"
+        record_fail "timed out after ${LIMIT}s (possible hang / infinite loop)"
         continue
     fi
 

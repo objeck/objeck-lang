@@ -1197,7 +1197,9 @@ bundle Web.HTTP {
 				return value;
 			};
 
-			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length")) {
+			# every upload URL a reply names is a grant its reader has to know of
+			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length") |
+					name->Equals("x-goog-upload-url")) {
 				return "{$earlier}, {$value}";
 			};
 
@@ -2669,6 +2671,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@max_event : Int;
 		@line_bytes : Int;          # bytes of the line ReadStreamLine returned last
 		@cut_line : String;         # what the body ended on without a line ending
+		@reported : Bool;           # a drain met an error the server sent
 		@line_buf : Byte[];
 		@one : Byte[];
 		@error : String;
@@ -2842,6 +2845,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 			if(reported) {
 				@error := @error ?? "the server reported an error after the end of the reply";
+				@reported := true;
 			};
 			while(ReadBodyByte() >= 0) {
 			};
@@ -2854,13 +2858,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits
 		already set): a body cut short or malformed within them is reported; a server
 		that keeps the body open longer is let go, and the reply counts as whole. A body
-		that runs to the close is not read on, as its end cannot show a cut.
-		@return false when the body was cut short or is malformed, see GetError
+		that runs to the close is read on in the same way, for an error the server sent
+		there; its end cannot show a cut.
+		@return false when the body was cut short, is malformed or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
-			if(IsFramed() & <>@body_ended) {
+			if(<>@body_ended) {
+				earlier := @error;
+				@reported := false;
 				SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
 				Drain();
+				# with no framing, only what the server said counts against the reply
+				if(<>IsFramed() & <>@reported) {
+					@error := earlier;
+				};
 			};
 			return @error = Nil;
 		}
