@@ -149,6 +149,7 @@ enum SpliceKind {
 struct ModelState {
   std::wstring name;
   int sites = 0;
+  bool observing = false;  // reading the value of an 'observe', where '~' names its distribution
 };
 
 // a class named in 'tools' of an 'agent' declaration, checked when every file has been parsed

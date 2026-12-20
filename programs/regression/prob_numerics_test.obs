@@ -144,12 +144,58 @@ model Scales() ~ Bool {
 	return x;
 }
 
-# squared, these distances are past what a Float holds, and the densities are not 0
+# squared, the distance from the wrong mean is past what a Float holds
 model Narrow() ~ Bool {
 	x := sample Bernoulli(0.2);
-	observe 1.0 ~ Normal(0.0, 1.0e-200);
-	observe 1.0e300 ~ Exponential(1.0e300);
+	observe 1.0 ~ Normal(x ? 1.0 : 0.0, 1.0e-200);
 	return x;
+}
+
+# a mean the value's own rounding would swallow
+model Shift() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.0e10 ~ Normal(b ? 1.0e-10 : 0.0, 1.0);
+	return b;
+}
+
+# one log density is within a Float and the other, twice it, is not
+model Waiting() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.5e308 ~ Exponential(b ? 2.0 : 1.0);
+	return b;
+}
+
+# many observations of a density with a large shape, against one of the same height
+model BetaEvidence() ~ Bool {
+	b := sample Bernoulli(0.5);
+	each(i : 100000) {
+		if(b) {
+			observe 1.0e-20 ~ Beta(1.0, 1.0e9);
+		}
+		else {
+			observe 1.0e-20 ~ Uniform(0.0, 1.0e-9);
+		};
+	};
+	return b;
+}
+
+model WideInts() ~ Int {
+	return sample Bernoulli(0.5) ? 9007199254740993 : -9007199254740992;
+}
+
+model LastInts() ~ Int {
+	return sample UniformInt(9223372036854775806, 9223372036854775807);
+}
+
+# finite log likelihoods, further apart than a Float can say
+model FarBehind() ~ Int {
+	if(sample Bernoulli(0.5)) {
+		each(i : 4) {
+			observe 1.0e154 ~ Normal(0.0, 1.0);
+		};
+		return 1;
+	};
+	return 0;
 }
 
 model Balance() ~ Float {
@@ -426,7 +472,31 @@ class ProbNumericsTest {
 		p := infer Scales() using enumerate();
 		Near(p->Probability(true), 0.8, 1.0e-12, "three sizes of log likelihood");
 		p := infer Narrow() using enumerate();
-		Near(p->Probability(true), 0.2, 1.0e-12, "densities whose logarithms overflow");
+		Near(p->Probability(true), 1.0, 1.0e-12, "a density whose logarithm overflows beside one that does not");
+		p := infer Shift() using enumerate();
+		Near(p->Probability(true), 0.7310585786300049, 1.0e-9, "a mean smaller than the value's rounding");
+		p := infer Waiting() using enumerate();
+		Near(p->Probability(true), 0.0, 1.0e-12, "the less likely rate does not win by overflow");
+		p := infer BetaEvidence() using enumerate();
+		Near(p->Probability(true), 0.5, 1.0e-4, "a large Beta shape, observed many times");
+		p := infer WideInts() using enumerate();
+		Near(p->Mean(), 0.5, 1.0e-12, "the mean of Ints past 2 to the 53rd");
+		p := infer LastInts() using enumerate();
+		Near(p->Variance(), 0.25, 1.0e-12, "the variance of the last two Ints");
+		p := infer FarBehind() using enumerate();
+		Near(p->Max(), 1.0, 1.0e-12, "a result of next to no weight can still happen");
+		draws := ProbTrace->Sampling(42);
+		tiny := Float->New[2];
+		tiny[0] := Float->Pow(2.0, -1074.0);
+		tiny[1] := tiny[0];
+		first := 0;
+		each(i : 1000) {
+			if(draws->Choose(0, tiny) = 0) {
+				first += 1;
+			};
+		};
+		Check(first > 420 & first < 580, "two equal tiny weights are drawn equally: {$first} of 1000");
+		infer Shift() using enumerate()->Probability(true)->PrintLine();
 		p := infer Balance() using enumerate();
 		Near(p->Mean(), 1.0 / 3.0, 1.0e-12, "a mean of results that cancel");
 		p := infer Opposite() using enumerate();

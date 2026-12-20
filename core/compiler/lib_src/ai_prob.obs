@@ -95,6 +95,31 @@ bundle System.AI {
 			@count := kept + 1;
 		}
 
+		# a times b, which must not overflow, with what rounding the product leaves off (Dekker)
+		method : public : AddProduct(a : Float, b : Float) ~ Nil {
+			high := a * b;
+			Add(high);
+
+			a_top := Top(a);
+			a_rest := a - a_top;
+			b_top := Top(b);
+			b_rest := b - b_top;
+			low := ((a_top * b_top - high) + a_top * b_rest + a_rest * b_top) + a_rest * b_rest;
+			if(low - low = 0.0 & low <> 0.0) {
+				Add(low);
+			};
+		}
+
+		# the upper half of a Float's digits (Veltkamp), so that products of halves are exact
+		function : private : Top(x : Float) ~ Float {
+			if(x->Abs() > 1.0e280) {
+				return Top(x / 268435456.0) * 268435456.0;
+			};
+
+			t := 134217729.0 * x;
+			return t - (t - x);
+		}
+
 		method : public : Total() ~ Float {
 			total := 0.0;
 			each(i : @count) {
@@ -517,6 +542,7 @@ value->AsInt()->PrintLine();        # 3
 		# the logarithm of the weight, times 2 to the -64 so that many huge ones still add up
 		@weight : ProbSum;
 		@ruled_out : Bool;
+		@beyond : Bool;  # ruled out only because a logarithm overflowed
 		@branches : Int;
 		@max_branches : Int;
 
@@ -549,6 +575,7 @@ value->AsInt()->PrintLine();        # 3
 			@rand := rand;
 			@weight := ProbSum->New();
 			@ruled_out := false;
+			@beyond := false;
 			@branches := 0;
 			@max_branches := 0;
 			@sites := Int->New[8];
@@ -791,6 +818,17 @@ value->AsInt()->PrintLine();        # 3
 				return index;
 			};
 
+			# a draw times a total this small would round to a few values only
+			if(total < 1.0e-290) {
+				scaled := Float->New[weights->Size()];
+				total := 0.0;
+				each(i : weights) {
+					scaled[i] := weights[i] * 1.0e280;
+					total += scaled[i];
+				};
+				weights := scaled;
+			};
+
 			target := @rand->NextReal() * total;
 			index := weights->Size() - 1;
 			cumulative := 0.0;
@@ -887,6 +925,32 @@ value->AsInt()->PrintLine();        # 3
 			};
 
 			@weight->Add(log_likelihood / ProbMath->Scale());
+		}
+
+		#~
+		@hidden
+		~#
+		# adds a times b to the log likelihood, exactly: a finite product, the larger factor first
+		method : public : ScoreProduct(a : Float, b : Float) ~ Nil {
+			@weight->AddProduct(a / ProbMath->Scale(), b);
+		}
+
+		#~
+		@hidden
+		~#
+		# an observation whose density is above 0 and too small for even its logarithm to be a Float:
+		# the run weighs nothing beside one that can be weighed
+		method : public : Beyond() ~ Nil {
+			Score(0.0);
+			@ruled_out := true;
+			@beyond := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsBeyond() ~ Bool {
+			return @beyond;
 		}
 
 		#~
@@ -1100,6 +1164,10 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 				logs[i] := Float->NegInf();
 				if(sums[i] <> Nil) {
 					logs[i] := sums[i]->Less(sums[best]) * Scale() + priors[i];
+					# too far behind for a Float to say: it weighs nothing, and can still happen
+					if(logs[i] = Float->NegInf()) {
+						logs[i] := -1.0e308;
+					};
 					if(logs[i] > largest) {
 						largest := logs[i];
 					};
@@ -1120,14 +1188,54 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 			return sums[best]->Total() * Scale() + (largest + total->Log());
 		}
 
-		# A finite value of a density which is nowhere 0 has a logarithm, though it may be past what a
-		# Float holds: the lowest there is near it then, not negative infinity, which rules a run out
-		function : Density(log_density : Float, value : Float) ~ Float {
-			if(log_density = Float->NegInf() & value - value = 0.0) {
-				return -1.0e308;
+		# runs left out because a logarithm overflowed are safely weightless only beside one whose
+		# likelihood is itself within a Float
+		function : CheckComparable(sums : ProbSum[], best : Int, beyond : Bool, method_name : String, model : String) ~ Nil {
+			if(beyond) {
+				far := best < 0;
+				if(<>far) {
+					far := sums[best]->Total() * Scale() = Float->NegInf();
+				};
+				if(far) {
+					Runtime->Raise(ProbError->New("Infer->{$method_name}: the observations of '{$model}' are so far from what the model predicts that the logarithms of their likelihoods are past what a Float holds, and its runs cannot be compared"));
+				};
+			};
+		}
+
+		# the logarithm of 1 + x, accurate for a small x too
+		function : Log1p(x : Float) ~ Float {
+			u := 1.0 + x;
+			if(u = 1.0) {
+				return x;
 			};
 
-			return log_density;
+			return u->Log() * (x / (u - 1.0));
+		}
+
+		# what Stirling's formula leaves of the logarithm of the gamma function, for x of 10 or more
+		function : private : Stirling(x : Float) ~ Float {
+			y := 1.0 / (x * x);
+			return (1.0 / 12.0 - y * (1.0 / 360.0 - y * (1.0 / 1260.0 - y / 1680.0))) / x;
+		}
+
+		# the logarithm of gamma(a + b) / (gamma(a) gamma(b)). For a large shape the three logarithms
+		# nearly cancel, so their difference is written out, term by term
+		function : LogBetaNorm(a : Float, b : Float) ~ Float {
+			small := a < b ? a : b;
+			large := a < b ? b : a;
+			if(large < 10.0) {
+				return LogGamma(a + b) - LogGamma(a) - LogGamma(b);
+			};
+
+			sum := small + large;
+			if(small < 10.0) {
+				return small * sum->Log() + (large - 0.5) * Log1p(small / large) - small +
+					Stirling(sum) - Stirling(large) - LogGamma(small);
+			};
+
+			return small * Log1p(large / small) + (large - 0.5) * Log1p(small / large) +
+				0.5 * small->Log() - 0.5 * (2.0 * Float->Pi())->Log() +
+				Stirling(sum) - Stirling(small) - Stirling(large);
 		}
 
 		# 2 to the 64th, which log likelihoods are divided by while they are added up
@@ -1649,7 +1757,37 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 		@param value the observed value
 		~#
 		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
-			trace->Score(LogProb(value));
+			if(value - value <> 0.0) {
+				# not a number is an error, and an infinite value cannot happen
+				trace->Score(LogProb(value));
+				return;
+			};
+
+			# the distance from the mean and its quotient, each with what rounding left off, so that a
+			# mean far smaller than the value still tells two runs apart
+			d := value - @mean;
+			if(d - d <> 0.0) {
+				trace->Beyond();
+				return;
+			};
+			v := d - value;
+			d_low := (value - (d - v)) + ((0.0 - @mean) - v);
+
+			z := d / @sd;
+			square := -0.5 * z * z;
+			if(square - square <> 0.0) {
+				trace->Beyond();
+				return;
+			};
+			left := ProbSum->New();
+			left->Add(d);
+			left->AddProduct(0.0 - z, @sd);
+			z_low := (left->Total() + d_low) / @sd;
+
+			trace->Score(0.0 - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log());
+			trace->ScoreProduct(-0.5 * z, z);
+			trace->ScoreProduct(0.0 - z, z_low);
+			trace->ScoreProduct(-0.5 * z_low, z_low);
 		}
 
 		#~
@@ -1658,7 +1796,7 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 		~#
 		method : public : LogProb(value : Float) ~ Float {
 			z := (value - @mean) / @sd;
-			return ProbMath->Density(-0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log(), value);
+			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
 		}
 	}
 
@@ -1701,7 +1839,24 @@ wait := Exponential->New(0.5)->Draw(trace, 0);    # a Float above 0, 2.0 on aver
 		@param value the observed value
 		~#
 		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
-			trace->Score(LogProb(value));
+			if(value < 0.0 | value - value <> 0.0) {
+				trace->Score(LogProb(value));
+				return;
+			};
+
+			product := @rate * value;
+			if(product - product <> 0.0) {
+				trace->Beyond();
+				return;
+			};
+
+			trace->Score(@rate->Log());
+			if(value > @rate) {
+				trace->ScoreProduct(0.0 - value, @rate);
+			}
+			else {
+				trace->ScoreProduct(0.0 - @rate, value);
+			};
 		}
 
 		#~
@@ -1713,7 +1868,7 @@ wait := Exponential->New(0.5)->Draw(trace, 0);    # a Float above 0, 2.0 on aver
 				return Float->NegInf();
 			};
 
-			return ProbMath->Density(@rate->Log() - @rate * value, value);
+			return @rate->Log() - @rate * value;
 		}
 	}
 
@@ -1744,7 +1899,7 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 
 			@a := a;
 			@b := b;
-			@log_norm := ProbMath->LogGamma(a + b) - ProbMath->LogGamma(a) - ProbMath->LogGamma(b);
+			@log_norm := ProbMath->LogBetaNorm(a, b);
 		}
 
 		#~
@@ -1845,7 +2000,7 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 				return Float->NegInf();
 			};
 
-			return @log_norm + (@a - 1.0) * value->Log() + (@b - 1.0) * (1.0 - value)->Log();
+			return @log_norm + (@a - 1.0) * value->Log() + (@b - 1.0) * ProbMath->Log1p(0.0 - value);
 		}
 	}
 
@@ -2092,7 +2247,14 @@ posterior->Outcomes();                         # every distinct result, most pro
 				# a result that was ruled out may be infinite, and 0 times that is not a number
 				if(Possible(i)) {
 					x := @values[i]->ToNumber();
-					if(x - x <> 0.0) {
+					if(@values[i]->GetKind() = ProbValue->Kind->INT & @weights[i] >= 1.0e-300) {
+						# in two parts, each of which a Float holds exactly
+						n := @values[i]->AsInt();
+						low := n % 4294967296;
+						sum->AddProduct(@weights[i], (n - low)->As(Float));
+						sum->AddProduct(@weights[i], low->As(Float));
+					}
+					else if(x - x <> 0.0) {
 						unbounded += x;
 					}
 					else {
@@ -2123,8 +2285,8 @@ posterior->Outcomes();                         # every distinct result, most pro
 			if(x->GetKind() = ProbValue->Kind->INT & start->GetKind() = ProbValue->Kind->INT) {
 				a := x->AsInt();
 				b := start->AsInt();
-				limit := 4611686018427387903;
-				if(a > -limit & a < limit & b > -limit & b < limit) {
+				# two of one sign cannot overflow when subtracted
+				if((a >= 0 & b >= 0) | (a < 0 & b < 0)) {
 					return (a - b)->As(Float) * 0.5;
 				};
 			};
@@ -2443,13 +2605,16 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			rand := ProbRandom->New(seed);
 			values := ProbValue->New[samples];
 			sums := ProbSum->New[samples];
+			beyond := false;
 			each(i : samples) {
 				trace := ProbTrace->Sampling(rand);
 				values[i] := Result(model, trace);
 				sums[i] := trace->GetWeight();
+				beyond := beyond | trace->IsBeyond();
 			};
 
 			best := ProbMath->Best(sums, samples);
+			ProbMath->CheckComparable(sums, best, beyond, "Importance", model->GetName());
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Importance: every one of {$samples} runs of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize; check that the observations can happen under the model"));
 			};
@@ -2524,6 +2689,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			values := ProbValue->New[16];
 			priors := Float->New[16];
 			sums := ProbSum->New[16];
+			beyond := false;
 			count := 0;
 			path : Int[];
 			done := false;
@@ -2553,6 +2719,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 				values[count] := value;
 				priors[count] := trace->GetLogPrior();
 				sums[count] := trace->GetWeight();
+				beyond := beyond | trace->IsBeyond();
 				count += 1;
 
 				# the next path: advance the last choice that has another outcome, and drop the
@@ -2574,6 +2741,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			};
 
 			best := ProbMath->Best(sums, count);
+			ProbMath->CheckComparable(sums, best, beyond, "Enumerate", model->GetName());
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Enumerate: every path of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize"));
 			};

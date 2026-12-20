@@ -2781,6 +2781,13 @@ Statement* Parser::ParseStatement(int depth, bool semi_colon)
   else if(IsAgentSplice()) {
     statement = ParseAgentName(depth);
   }
+  // 'infer M(a) using enumerate()->Probability(true)->PrintLine();', a call on a posterior
+  else if(IsInferStart()) {
+    Expression* inferred = ParseInfer(depth + 1);
+    if(inferred && inferred->GetExpressionType() == METHOD_CALL_EXPR) {
+      statement = static_cast<MethodCall*>(inferred);
+    }
+  }
   // identifier
   else if(Match(TOKEN_IDENT) && !IsPromptLiteral()) {
     const std::wstring ident = ParseBundleName();
@@ -6012,9 +6019,9 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
         method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos,
                                                               GetLineNumber(), end_pos, ident, method_ident, exprs);
-        // function. In a model's body 'x->Abs() ~ Normal(...)' is an observation: a return type is
+        // function. In 'observe x->Abs() ~ Normal(...)' it names a distribution: a return type is
         // never followed by '(' or '.' there
-        if(Match(TOKEN_TILDE) && !(model_state && Match(TOKEN_IDENT, SECOND_INDEX) &&
+        if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
                                    (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
           NextToken();
           Type* func_rtrn = ParseType(depth + 1);
@@ -6145,8 +6152,8 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
     method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, -1, -1,
                                                           GetLineNumber(), end_pos, klass_name, ident, exprs);
-    // in a model's body 'f(x) ~ Normal(...)' is an observation, as for a call on a name above
-    if(Match(TOKEN_TILDE) && !(model_state && Match(TOKEN_IDENT, SECOND_INDEX) &&
+    // in 'observe f(x) ~ Normal(...)' it names a distribution, as for a call on a name above
+    if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
                                (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
       NextToken();
       method_call->SetFunctionalReturn(ParseType(depth + 1));
@@ -11494,9 +11501,11 @@ PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
   // 'observe (a + b) ~ Dist(...)': a parenthesis followed by '~' is how a function type reads, so the value is read
   // here, up to its ')', and not by the expression parser
   Expression* value = nullptr;
+  model_state->observing = true;
   if(Match(TOKEN_OPEN_PAREN) && scanner->PeekAfterParens(1) == TOKEN_TILDE) {
     NextToken();
     value = ParseExpression(depth + 1);
+    model_state->observing = false;
     if(!Match(TOKEN_CLOSED_PAREN)) {
       ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
       return nullptr;
@@ -11506,6 +11515,7 @@ PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
   else {
     value = ParseExpression(depth + 1);
   }
+  model_state->observing = false;
   if(!value) {
     return nullptr;
   }
