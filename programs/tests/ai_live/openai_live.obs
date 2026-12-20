@@ -36,20 +36,24 @@ class OpenAiLive {
 		}
 		else {
 			@failed += 1;
-			# a provider may echo the key it was sent
 			error := EndPoint->GetLastError();
-			if(error <> Nil & @key <> Nil) {
-				error := error->ReplaceAll(@key, "[key]");
-			};
-			"FAIL {$number} OpenAI {$name}: {$detail} | last error: {$error}"->PrintLine();
+			PrintRedacted("FAIL {$number} OpenAI {$name}: {$detail} | last error: {$error}");
 		};
+	}
+
+	# a provider may echo the key it was sent: a line with provider text goes through here
+	function : PrintRedacted(line : String) ~ Nil {
+		if(@key <> Nil) {
+			line := line->ReplaceAll(@key, "[key]");
+		};
+		line->PrintLine();
 	}
 
 	# a resource left behind may be billed: name it and fail the run
 	function : Cleanup(deleted : Bool, what : String) ~ Nil {
 		if(<>deleted) {
 			@failed += 1;
-			"FAIL cleanup: {$what} was not deleted"->PrintLine();
+			PrintRedacted("FAIL cleanup: {$what} was not deleted");
 		};
 	}
 
@@ -79,6 +83,8 @@ class OpenAiLive {
 		question := "What is the weather in Paris? Use the get_weather tool.";
 		request := ResponseRequest->New(@model, question);
 		request->AddTool(API.OpenAI.Responses.Tool->FromSchema("get_weather", "Get the weather for a city", Schema()));
+		# nothing is stored, so the reasoning items come back encrypted for the follow-up to resend
+		request->SetStore(false)->Include("reasoning.encrypted_content");
 		stream := request->Stream(@key);
 		if(stream = Nil) {
 			Report(2, "responses stream with a function call", false, "no stream");
@@ -101,6 +107,7 @@ class OpenAiLive {
 		follow := ResponseRequest->New(@model, question);
 		follow->AddTool(API.OpenAI.Responses.Tool->FromSchema("get_weather", "Get the weather for a city", Schema()));
 		follow->AddOutputs(response)->AddFunctionOutput(call->GetCallId(), "18 degrees and sunny");
+		follow->SetStore(false);
 		reply := follow->Send(@key);
 		if(reply = Nil) {
 			Report(2, "responses stream with a function call", false, "the answer to the call was refused");

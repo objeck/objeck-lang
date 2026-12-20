@@ -96,7 +96,8 @@ def main(argv):
         block += '\n'
 
     web = rd('docs/web/readme.html')
-    if tag + '"' not in web:
+    # the notes are present when their heading is; a link to the tag elsewhere on the page is not enough
+    if not re.search(r'<h2>\s*<a href="%s"' % re.escape(tag), web):
         m = re.search(r'^[ \t]*<h2><a href="https://github\.com/objeck/objeck-lang/releases/tag/v', web, re.M)
         if not m:
             raise SystemExit('FAIL: docs/web/readme.html has no release heading to put v%s above' % new)

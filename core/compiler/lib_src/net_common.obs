@@ -751,16 +751,31 @@ bundle Web.HTTP {
 			return output;
 		}
 
-		# The size on a chunk's header line, hexadecimal, ignoring any ";extension"
-		# (RFC 9112 sec. 7.1.1); -1 when there is no line or no hex digit.
+		# The size on a chunk's header line (RFC 9112 sec. 7.1.1): hexadecimal digits,
+		# then optional blanks and nothing more or a ";" and the chunk extension, which is
+		# ignored. Blanks before the digits and a CR left at the end are allowed. -1 when
+		# there is no line, no hex digit, anything else after the digits ("1Z"), or a size
+		# that would not fit.
 		function : ChunkSize(line : String) ~ Int {
 			if(line = Nil) {
 				return -1;
 			};
 
+			end := line->Size();
+			if(end > 0 & line->Get(end - 1) = '\r') {
+				end -= 1;
+			};
+
+			i := 0;
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+
 			size := 0;
 			digits := 0;
-			each(c in line) {
+			scanning := true;
+			while(scanning & i < end) {
+				c := line->Get(i);
 				value := -1;
 				if(c >= '0' & c <= '9') {
 					value := c->As(Int) - '0'->As(Int);
@@ -770,24 +785,35 @@ bundle Web.HTTP {
 				}
 				else if(c >= 'A' & c <= 'F') {
 					value := c->As(Int) - 'A'->As(Int) + 10;
-				}
-				else if(digits > 0 | (c <> ' ' & c <> '\t')) {
-					break;
 				};
 
-				if(value >= 0) {
-					size := size * 16 + value;
-					digits += 1;
-					# 16 hex digits would wrap a 64-bit Int
-					if(size > 0 & digits > 15) {
+				if(value < 0) {
+					scanning := false;
+				}
+				else {
+					# the largest Int is 9223372036854775807: one more digit on a size past
+					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
+					if(size > 576460752303423487) {
 						return -1;
 					};
+					size := size * 16 + value;
+					digits += 1;
+					i += 1;
 				};
 			};
 
 			if(digits = 0) {
 				return -1;
 			};
+
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+
+			if(i < end & line->Get(i) <> ';') {
+				return -1;
+			};
+
 			return size;
 		}
 
@@ -810,11 +836,18 @@ bundle Web.HTTP {
 					token := token->SubString(parameter)->Trim();
 				};
 
-				if(<>token->IsEmpty() & <>token->Equals("identity")) {
-					if(chunked | <>token->Equals("chunked")) {
+				if(<>token->IsEmpty()) {
+					# nothing may follow "chunked", "identity" included
+					if(chunked) {
 						return -1;
 					};
-					chunked := true;
+
+					if(<>token->Equals("identity")) {
+						if(<>token->Equals("chunked")) {
+							return -1;
+						};
+						chunked := true;
+					};
 				};
 			};
 
@@ -840,6 +873,78 @@ bundle Web.HTTP {
 			};
 
 			return true;
+		}
+
+		# One line of a response head without its line break, or Nil when the input ends
+		# before the line does. A socket's ReadLine() cannot be used: it hands over a longer
+		# line in pieces of its buffer's size, so the tail of one was taken for a header, or
+		# for the blank line that ends the head. A line of more than `max` bytes is returned
+		# as far as it was read, longer than `max`, for the caller to refuse.
+		function : ReadHeadLine(input : System.IO.InputStream, max : Int) ~ String {
+			line := "";
+			count := 0;
+			one := Byte->New[1];
+			read := input->ReadBuffer(0, 1, one);
+			# one byte over may be the CR of the CR LF that ends the line
+			while(read = 1 & one[0] <> 10 & count <= max) {
+				value := one[0]->As(Int) and 0xff;
+				line->Append(value->As(Char));
+				count += 1;
+				read := input->ReadBuffer(0, 1, one);
+			};
+
+			if(read <> 1) {
+				return Nil;
+			};
+
+			size := line->Size();
+			if(one[0] = 10 & size > 0 & line->Get(size - 1)->As(Int) = 13) {
+				line := line->SubString(0, size - 1);
+			};
+
+			return line;
+		}
+
+		# Why a response header line cannot be taken as it is, or Nil when it can. A line
+		# folded onto the one before (obs-fold) and blanks between the field name and its
+		# colon are refused, as RFC 9112 sec. 5.1 and 5.2 allow a client to: either could
+		# hide a framing field such as Content-Length or Transfer-Encoding from one reader
+		# and not from another.
+		function : HeaderLineError(line : String) ~ String {
+			if(line = Nil | line->IsEmpty()) {
+				return Nil;
+			};
+
+			first := line->Get(0);
+			if(first = ' ' | first = '\t') {
+				return "a folded header line";
+			};
+
+			colon := line->Find(':');
+			if(colon > 0) {
+				last := line->Get(colon - 1);
+				if(last = ' ' | last = '\t') {
+					return "blanks before a header's colon";
+				};
+			};
+
+			return Nil;
+		}
+
+		# The value a response field holds once it is seen again, `earlier` being what it
+		# held. The framing and coding fields are lists, so a repeat extends them; a repeated
+		# Content-Length is joined the same way, which BodyLength then refuses, so that two
+		# lengths can never be read as whichever came last. Any other field keeps the last.
+		function : MergeField(name : String, earlier : String, value : String) ~ String {
+			if(earlier = Nil) {
+				return value;
+			};
+
+			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length")) {
+				return "{$earlier}, {$value}";
+			};
+
+			return value;
 		}
 
 		# A Content-Length header as a byte count: -1 when there is none, -2 when it is
@@ -2281,7 +2386,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			LINE_BYTES := 1048576,
 			EVENT_BYTES := 16777216,
 			FRAMING_BYTES := 4096,
-			TRAILER_LINES := 64
+			TRAILER_LINES := 64,
+			TAIL_BYTES := 65536,
+			TAIL_MS := 2000
 		}
 
 		@socket : System.IO.InputStream;
@@ -2303,6 +2410,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@one : Byte[];
 		@error : String;
 		@retry : Int;               # the last valid "retry" field, -1 before one
+		@tail_bytes : Int;          # most raw bytes SetTail lets through, -1 before it is called
+		@tail_ms : Int;             # most milliseconds SetTail lets the rest take
+		@tail_read : Int;
+		@tail_clock : System.Time.Timer;
+		@tail_spent : Float;        # seconds the tail has taken, read from the clock
+		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
 
 		#~
 		@hidden
@@ -2364,6 +2477,86 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_event := 16777216;
 			@one := Byte->New[1];
 			@retry := -1;
+			@tail_bytes := -1;
+		}
+
+		#~
+		Checks whether the headers frame the body, as chunked or with a Content-Length.
+		Only a framed body can show that it was cut short: one that runs to the close
+		ends the same way whole or cut.
+		@return true when the body is chunked or of a declared length
+		~#
+		method : public : IsFramed() ~ Bool {
+			return @is_chunked | @content_length >= 0;
+		}
+
+		#~
+		Checks whether the body was read to its end: the last chunk and its trailer, the
+		declared Content-Length, or, for a body that runs to the close, the close. False
+		while it is still open, after an error, and when a SetTail limit ended it first.
+		@return true when the whole body has been read
+		~#
+		method : public : IsBodyComplete() ~ Bool {
+			return @body_ended & @error = Nil & <>@tail_cut;
+		}
+
+		#~
+		Bounds the rest of the stream, for a caller that has what it needs (the last
+		event of a reply) and reads on only to see the body end or to pick up a trailing
+		event. From now on at most max_bytes more raw bytes are read, framing included,
+		and for at most about max_ms milliseconds; when either runs out the stream ends
+		with no error, and IsBodyComplete() is false. A cut connection or bad framing met
+		within the limits is still an error. The connection's read timeout is lowered to
+		max_ms, so close the stream afterwards rather than reuse the connection.
+		@param max_bytes most raw bytes still to read, 0 or more
+		@param max_ms most milliseconds still to read for, 1 or more
+		~#
+		method : public : SetTail(max_bytes : Int, max_ms : Int) ~ Nil {
+			if(@tail_bytes >= 0) {
+				return;
+			};
+
+			@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
+			@tail_ms := max_ms < 1 ? 1 : max_ms;
+			@tail_read := 0;
+			@tail_spent := 0.0;
+			@tail_clock := System.Time.Timer->New(true);
+
+			if(@socket->TypeOf(TCPSecureSocket)) {
+				@socket->As(TCPSecureSocket)->SetRecvTimeout(@tail_ms);
+			}
+			else if(@socket->TypeOf(TCPSocket)) {
+				@socket->As(TCPSocket)->SetRecvTimeout(@tail_ms);
+			};
+		}
+
+		#~
+		Reads and discards the rest of the body, the part after a "[DONE]" event
+		included, so that a body cut short is seen (see GetError) and a whole one ends
+		(see IsBodyComplete). Without SetTail first this waits for as long as the server
+		keeps the body open.
+		~#
+		method : public : Drain() ~ Nil {
+			while(ReadBodyByte() >= 0) {
+			};
+			@is_done := true;
+		}
+
+		#~
+		Checks the end of the body once the event that completes a reply has been read.
+		A chunked body, or one of a declared length, is read to its end and discarded,
+		bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits
+		already set): a body cut short or malformed within them is reported; a server
+		that keeps the body open longer is let go, and the reply counts as whole. A body
+		that runs to the close is not read on, as its end cannot show a cut.
+		@return false when the body was cut short or is malformed, see GetError
+		~#
+		method : public : FinishBody() ~ Bool {
+			if(IsFramed() & <>@body_ended) {
+				SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
+				Drain();
+			};
+			return @error = Nil;
 		}
 
 		#~
@@ -2699,7 +2892,6 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : ParseChunkSize(line : String) ~ Int {
 			size := 0;
 			digits := 0;
-			significant := 0;
 			i := 0;
 			scanning := true;
 			while(scanning & i < line->Size()) {
@@ -2719,15 +2911,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					scanning := false;
 				}
 				else {
-					size := size * 16 + digit;
-					digits += 1;
-					if(size > 0) {
-						significant += 1;
-					};
-					# 16 significant hex digits would wrap a 64-bit Int
-					if(significant > 15) {
+					# the largest Int is 9223372036854775807: one more digit on a size past
+					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
+					if(size > 576460752303423487) {
 						return -1;
 					};
+					size := size * 16 + digit;
+					digits += 1;
 					i += 1;
 				};
 			};
@@ -2791,15 +2981,59 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		method : ReadRawByte() ~ Int {
+			if(@tail_bytes >= 0 & <>TailLeft()) {
+				CutTail();
+				return -1;
+			};
+
 			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
 				# a body that runs to the close would otherwise end here as if it were whole
 				if(TimedOut()) {
+					# in the tail a quiet server is the limit running out, not a failure
+					if(@tail_bytes >= 0) {
+						CutTail();
+						return -1;
+					};
 					Fail("the stream timed out waiting for the server");
 				};
 				return -1;
 			};
 
+			if(@tail_bytes >= 0) {
+				@tail_read += 1;
+			};
+
 			return @one[0]->As(Int) and 0xff;
+		}
+
+		# whether the SetTail limits let one more byte be read
+		method : TailLeft() ~ Bool {
+			if(@tail_read >= @tail_bytes) {
+				return false;
+			};
+
+			@tail_spent += @tail_clock->GetElapsedTime();
+			@tail_clock->Start();
+			left := @tail_ms - (@tail_spent * 1000.0)->As(Int);
+			if(left <= 0) {
+				return false;
+			};
+
+			# the next read waits no longer than the time that is left, so a server that
+			# sends a byte now and then cannot stretch one read past the limit
+			if(@socket->TypeOf(TCPSecureSocket)) {
+				@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
+			}
+			else if(@socket->TypeOf(TCPSocket)) {
+				@socket->As(TCPSocket)->SetRecvTimeout(left);
+			};
+			return true;
+		}
+
+		# a tail limit ends the body; what the cut leaves unfinished is not an error
+		method : CutTail() ~ Nil {
+			@tail_cut := true;
+			@body_ended := true;
 		}
 
 		# whether the read that just returned nothing did so because a time limit was reached
@@ -2817,7 +3051,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		# ends the body at once; the first reason given is kept
 		method : Fail(reason : String) ~ Nil {
-			if(@error = Nil) {
+			if(@error = Nil & <>@tail_cut) {
 				@error := reason;
 			};
 			@body_ended := true;

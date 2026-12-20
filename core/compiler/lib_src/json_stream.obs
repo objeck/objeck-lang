@@ -27,7 +27,7 @@ if(stream->IsOpen()) {
 
   found := false;
   do {
-    if(parser->FindElement("Value", 4)) {
+    if(parser->FindElement("Value", 3)) {
       parser->Next();
       if(parser->GetTypeValue()->Equals("{d4db6850-5385-11d0-89e9-00a0c90a90ac}")) {
         found := true;
@@ -112,7 +112,8 @@ stream->Close();
 		~#
 		New(input : System.IO.Filesystem.FileReader) {
 			@input := input;
-			@whole_lines := true;
+			# a FIFO or device has no size and may never end, so it is read as a stream
+			@whole_lines := input->Size() > 0;
 			Start();
 		}
 
@@ -122,7 +123,7 @@ stream->Close();
 		~#
 		New(input : System.IO.Filesystem.FileReaderWriter) {
 			@input := input;
-			@whole_lines := true;
+			@whole_lines := input->Size() > 0;
 			Start();
 		}
 
@@ -378,7 +379,8 @@ stream->Close();
 			buffer := String->New();
 
 			NextChar();
-			while(<>@eof & @cur_char <> '"' & <>AtLineEnd()) {
+			# a bad escape ends it: a source could go on sending for ever
+			while(<>@eof & <>@has_error & @cur_char <> '"' & <>AtLineEnd()) {
 				if(@cur_char = '\\') {
 					NextChar();
 					ReadEscape(buffer);

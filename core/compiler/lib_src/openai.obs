@@ -3075,6 +3075,12 @@ if(stream <> Nil) {
 					Apply(event_json);
 					return event_json;
 				};
+
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					Fail("The stream held an event that is not a JSON object");
+					return Nil;
+				};
 			};
 
 			return Nil;
@@ -3110,6 +3116,11 @@ if(stream <> Nil) {
 						message := @response->GetErrorMessage() ?? message;
 					};
 					Fail(message);
+				}
+				else if(@events <> Nil & <>@events->FinishBody()) {
+					# the last event is not the end of the body: one cut after it is not whole
+					reason := @events->GetError();
+					Fail("The stream ended before the response was complete: {$reason}");
 				}
 				else {
 					Finish();
@@ -4711,16 +4722,26 @@ if(completion <> Nil) {
 		}
 
 		#~
-		Closes the stream early
+		Closes the stream early. Without a finish reason the reply is not whole: IsFailed()
+		is true and GetCompletion() returns Nil, while the getters keep what was read.
 		~#
 		method : public : Close() ~ Nil {
-			Finish();
+			if(<>@done & @finish_reason = Nil) {
+				Fail("The stream was closed before the response was complete");
+			}
+			else {
+				Finish();
+			};
 		}
 
 		# false once the stream has ended
 		method : ReadChunk() ~ Bool {
 			if(<>@events->HasNext()) {
 				# a connection that failed leaves the reply unfinished, finish reason or not
+				# "[DONE]" ends the events, not the body: a cut after it leaves it unfinished
+				if(@finish_reason <> Nil & @events->GetError() = Nil) {
+					@events->FinishBody();
+				};
 				reason := @events->GetError();
 				if(@finish_reason = Nil | reason <> Nil) {
 					message := "The stream ended before the response was complete";
@@ -4736,8 +4757,14 @@ if(completion <> Nil) {
 				return false;
 			};
 
-			chunk_json := JsonParser->TextToElement(@events->Next()->GetData());
+			data := @events->Next()->GetData();
+			chunk_json := JsonParser->TextToElement(data);
 			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					Fail("The stream held an event that is not a JSON object");
+					return false;
+				};
 				return true;
 			};
 
@@ -4765,6 +4792,12 @@ if(completion <> Nil) {
 						ReadChoice(choice_json);
 					};
 				};
+			};
+
+			# the usage and [DONE] may still be on their way; a server that only sends
+			# keep-alives after the finish reason is not waited for
+			if(@finish_reason <> Nil) {
+				@events->SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
 			};
 
 			return true;

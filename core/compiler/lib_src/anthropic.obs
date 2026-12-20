@@ -587,6 +587,16 @@ bundle API.Anthropic {
 		}
 
 		#~
+		Marks the stream failed for a reason found outside its events, such as a body cut
+		short after message_stop
+		@param message the reason, set as the last error
+		~#
+		method : public : Fail(message : String) ~ Nil {
+			EndPoint->SetLastError(message);
+			@failed := true;
+		}
+
+		#~
 		Handles one event
 		@param event event name (message_start, content_block_delta, ...)
 		@param data event data, JSON text
@@ -599,6 +609,11 @@ bundle API.Anthropic {
 
 			json := JsonParser->TextToElement(data);
 			if(json = Nil) {
+				# skipping it would leave a hole in a reply that then reports success
+				if(data->Trim()->Size() > 0) {
+					EndPoint->SetLastError("the stream held an event that is not JSON");
+					@failed := true;
+				};
 				return Nil;
 			};
 
@@ -816,6 +831,11 @@ reply := stream->GetReply();
 				};
 
 				if(@assembler->IsDone()) {
+					# message_stop is not the end of the body: one cut after it is not whole
+					if(<>@events->FinishBody()) {
+						reason := @events->GetError();
+						@assembler->Fail("the stream ended after message_stop, before its body did: {$reason}");
+					};
 					break;
 				};
 			};

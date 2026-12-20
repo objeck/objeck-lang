@@ -1666,7 +1666,9 @@ stream->Close();
 			LINE_BYTES := 16777216,
 			FRAMING_BYTES := 4096,
 			BODY_BYTES := 268435456,
-			TRAILER_LINES := 100
+			TRAILER_LINES := 100,
+			TAIL_BYTES := 65536,
+			TAIL_MS := 2000
 		}
 
 		@verb : String;
@@ -1682,6 +1684,7 @@ stream->Close();
 		@chunked : Bool;
 		# bytes left of the current chunk, or of a Content-Length body; -1: read until the close
 		@remaining : Int;
+		@chunk_end_pending : Bool;  # the line break that closes the last chunk is still unread
 		@done : Bool;
 		@truncated : Bool;
 		@error : String;
@@ -1693,6 +1696,13 @@ stream->Close();
 		@block : Byte[];
 		@max_line : Int;
 		@max_body : Int;
+		# FinishBody is reading the rest; a limit it runs out of is not a failure
+		@in_tail : Bool;
+		@by_line : Bool;
+		@tail_cut : Bool;
+		@tail_clock : System.Time.Timer;
+		@tail_spent : Float;        # seconds the tail has taken
+		@tail_read : Int;           # raw bytes the tail has read, framing included
 
 		#~
 		Constructor; nothing is sent until Send or SendFile
@@ -1890,7 +1900,11 @@ stream->Close();
 						LineTooLong();
 						return Nil;
 					};
+					# a line is handed over as soon as its newline arrives, so the body is read a
+					# byte at a time here: a larger read would wait for all of it
+					@by_line := true;
 					more := Fill();
+					@by_line := false;
 				};
 			};
 
@@ -1956,6 +1970,39 @@ stream->Close();
 		}
 
 		#~
+		Checks the end of the body once the line or object that completes a reply has
+		been read. A chunked body, or one of a declared length, is read to its end and
+		discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS
+		milliseconds (the read timeout is lowered to that, so close the stream after): a
+		body cut short or malformed within them is reported; a server that keeps the body
+		open longer is let go, and the reply counts as whole. A body that runs to the close
+		is not read on, as its end cannot show a cut.
+		@return false when the body was cut short or is malformed, see GetError
+		~#
+		method : public : FinishBody() ~ Bool {
+			if(@done | @input = Nil | (<>@chunked & @remaining < 0)) {
+				return <>@truncated;
+			};
+
+			# the limits are checked before every socket read (see Raw), so a server that
+			# sends one byte at a time, inside a chunk-size line or a trailer, cannot hold
+			# the read past them
+			@in_tail := true;
+			@tail_clock := System.Time.Timer->New(true);
+			@tail_spent := 0.0;
+			@tail_read := 0;
+			more := true;
+			while(more) {
+				more := Fill();
+				@head := @tail;
+				@scan := @tail;
+			};
+			@in_tail := false;
+
+			return <>@truncated;
+		}
+
+		#~
 		Closes the connection. A body not yet read is dropped.
 		~#
 		method : public : Close() ~ Nil {
@@ -1975,7 +2022,10 @@ stream->Close();
 			@status := 0;
 			@error := Nil;
 			@truncated := false;
+			@in_tail := false;
+			@tail_cut := false;
 			@chunked := false;
+			@chunk_end_pending := false;
 			@done := false;
 			@remaining := 0;
 			@head := 0;
@@ -2079,9 +2129,10 @@ stream->Close();
 			return true;
 		}
 
-		# reads the status line and headers, and works out how the body is framed
-		method : ReadHead() ~ Bool {
-			status_line := @input->ReadLine();
+		# one status line and its header fields into @status and @response_headers
+		method : ReadResponseHead() ~ Bool {
+			@status := 0;
+			status_line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 			if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
 				status_line := status_line->SubString("HTTP/1."->Size() + 2,
 					status_line->Size() - "HTTP/1."->Size() - 2);
@@ -2097,7 +2148,7 @@ stream->Close();
 
 			head_bytes := 0;
 			head_lines := 0;
-			line := @input->ReadLine();
+			line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 			while(line <> Nil & line->Size() > 0) {
 				head_bytes += line->Size();
 				head_lines += 1;
@@ -2107,21 +2158,54 @@ stream->Close();
 					return false;
 				};
 
+				refused := WebCommon->HeaderLineError(line);
+				if(refused <> Nil) {
+					Close();
+					@error := "malformed response headers: {$refused}";
+					return false;
+				};
+
 				index := line->Find(':');
 				if(index > 0) {
 					name := line->SubString(index);
 					value := line->SubString(index + 1, line->Size() - index - 1)->Trim();
 					key := name->ToLower();
-					# Transfer-Encoding is a list: a repeated line extends it
-					if(key->Equals("transfer-encoding")) {
-						earlier := @response_headers->Find(key);
-						if(earlier <> Nil) {
-							value := "{$earlier}, {$value}";
-						};
-					};
-					@response_headers->Insert(key, value);
+					# a framing field seen twice is a list, or two lengths that are refused
+					@response_headers->Insert(key, WebCommon->MergeField(key, @response_headers->Find(key), value));
 				};
-				line := @input->ReadLine();
+				line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+			};
+
+			# the blank line that ends the head never came
+			if(line = Nil) {
+				Failed(SocketError(), false);
+				Close();
+				@error := @error ?? "the connection ended inside the response headers";
+				return false;
+			};
+
+			return true;
+		}
+
+		# reads the status line and headers, and works out how the body is framed. An
+		# interim response (1xx other than 101) comes before the real one and has no body:
+		# it is read past (RFC 9110 sec. 15.2), up to a limit
+		method : ReadHead() ~ Bool {
+			interim := 0;
+			if(<>ReadResponseHead()) {
+				return false;
+			};
+			while(@status >= 100 & @status < 200 & @status <> 101) {
+				interim += 1;
+				if(interim > 8) {
+					Close();
+					@error := "too many interim responses";
+					return false;
+				};
+				@response_headers->Empty();
+				if(<>ReadResponseHead()) {
+					return false;
+				};
 			};
 
 			encoding : String := @response_headers->Find("transfer-encoding");
@@ -2142,7 +2226,14 @@ stream->Close();
 				@chunked := true;
 			}
 			else if(length <> Nil) {
-				@remaining := length->ToInt();
+				body_length := WebCommon->BodyLength(length);
+				if(body_length < 0) {
+					# a length that is not a plain number cannot say where the body ends
+					Close();
+					@error := "invalid Content-Length";
+					return false;
+				};
+				@remaining := body_length;
 				@done := @remaining <= 0;
 			}
 			else {
@@ -2159,6 +2250,14 @@ stream->Close();
 			};
 
 			if(@chunked & @remaining = 0) {
+				if(@chunk_end_pending) {
+					@chunk_end_pending := false;
+					if(<>ReadChunkEnd()) {
+						Truncated();
+						return false;
+					};
+				};
+
 				size_line := ReadChunkLine();
 				if(size_line = Nil) {
 					return false;
@@ -2181,13 +2280,14 @@ stream->Close();
 			};
 
 			# a socket read waits until it has all it was asked for, so a body that ends at
-			# the close, whose size is unknown, is read a byte at a time
+			# the close, whose size is unknown, is read a byte at a time, as is a body read
+			# line by line, where a server may pause between lines
 			wanted := 1;
-			if(@remaining > 0) {
+			if(@remaining > 0 & <>@by_line) {
 				wanted := @remaining < @block->Size() ? @remaining : @block->Size();
 			};
 
-			read := @input->ReadBuffer(0, wanted, @block);
+			read := Raw(0, wanted, @block);
 			if(read <= 0) {
 				if(@remaining < 0 & <>Failed(SocketError(), false)) {
 					@done := true;
@@ -2203,11 +2303,9 @@ stream->Close();
 				@remaining -= read;
 				if(@remaining = 0) {
 					if(@chunked) {
-						if(<>ReadChunkEnd()) {
-							# what was read of the chunk stays readable; the body is not whole
-							Truncated();
-							return true;
-						};
+						# read with the next chunk, so a line that ends this one is not held
+						# back while its terminator is on the way
+						@chunk_end_pending := true;
 					}
 					else {
 						@done := true;
@@ -2226,7 +2324,7 @@ stream->Close();
 			line := "";
 			count := 0;
 			one := Byte->New[1];
-			read := @input->ReadBuffer(0, 1, one);
+			read := Raw(0, 1, one);
 			while(read = 1 & one[0] <> 10) {
 				limit := HttpStream->Limit->FRAMING_BYTES->As(Int);
 				# one byte over may be the CR of the CR LF that ends the line
@@ -2238,7 +2336,7 @@ stream->Close();
 				value := one[0]->As(Int) and 0xff;
 				line->Append(value->As(Char));
 				count += 1;
-				read := @input->ReadBuffer(0, 1, one);
+				read := Raw(0, 1, one);
 			};
 
 			if(read <> 1) {
@@ -2256,11 +2354,11 @@ stream->Close();
 		# the CR LF, or bare LF, that closes a chunk
 		method : ReadChunkEnd() ~ Bool {
 			one := Byte->New[1];
-			if(@input->ReadBuffer(0, 1, one) <> 1) {
+			if(Raw(0, 1, one) <> 1) {
 				return false;
 			};
 
-			if(one[0] = 13 & @input->ReadBuffer(0, 1, one) <> 1) {
+			if(one[0] = 13 & Raw(0, 1, one) <> 1) {
 				return false;
 			};
 
@@ -2339,7 +2437,58 @@ stream->Close();
 			return false;
 		}
 
+		# One socket read of the body. In FinishBody's tail it reads one byte, after checking
+		# the limits: when one has run out the body ends there with no error (-1), and the
+		# read timeout is cut to the time that is left, so no single read outlasts it.
+		method : Raw(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+			if(<>@in_tail) {
+				return @input->ReadBuffer(offset, num, buffer);
+			};
+
+			if(@tail_cut) {
+				return -1;
+			};
+
+			@tail_spent += @tail_clock->GetElapsedTime();
+			@tail_clock->Start();
+			left := HttpStream->Limit->TAIL_MS->As(Int) - (@tail_spent * 1000.0)->As(Int);
+			if(left <= 0 | @tail_read >= HttpStream->Limit->TAIL_BYTES->As(Int)) {
+				@tail_cut := true;
+				@done := true;
+				return -1;
+			};
+
+			if(@input->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				@input->As(System.IO.Net.TCPSecureSocket)->SetRecvTimeout(left);
+			}
+			else if(@input->TypeOf(System.IO.Net.TCPSocket)) {
+				@input->As(System.IO.Net.TCPSocket)->SetRecvTimeout(left);
+			};
+
+			read := @input->ReadBuffer(offset, 1, buffer);
+			if(read > 0) {
+				@tail_read += read;
+			};
+			return read;
+		}
+
 		method : Truncated() ~ Nil {
+			# a tail limit ended the body: what it leaves unfinished is not a cut
+			if(@tail_cut) {
+				@done := true;
+				return;
+			};
+
+			# in FinishBody a server that goes quiet is the tail running out, not a cut
+			if(@in_tail) {
+				error := SocketError();
+				if(error <> Nil & error->ToLower()->Has("timed out")) {
+					@tail_cut := true;
+					@done := true;
+					return;
+				};
+			};
+
 			if(<>Failed(SocketError(), false)) {
 				@error := "the connection ended before the response did";
 			};

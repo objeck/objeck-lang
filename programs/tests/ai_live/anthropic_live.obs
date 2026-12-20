@@ -47,13 +47,14 @@ class AnthropicLive {
 	}
 
 	function : Fail(detail : String) ~ Nil {
-		# a provider may echo the key it was sent
 		error := EndPoint->GetLastError();
+		line := "FAIL 11 Anthropic Stream with a tool: {$detail} | last error: {$error}";
+		# a provider may echo the key it was sent, in the reply or in the error
 		key := System.Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
-		if(error <> Nil & key <> Nil) {
-			error := error->ReplaceAll(key, "[key]");
+		if(key <> Nil & <>key->IsEmpty()) {
+			line := line->ReplaceAll(key, "[key]");
 		};
-		"FAIL 11 Anthropic Stream with a tool: {$detail} | last error: {$error}"->PrintLine();
+		line->PrintLine();
 		System.Runtime->Exit(1);
 	}
 }

@@ -52,6 +52,8 @@ class Mock {
 	@read_in_time : static : Bool;
 	# the connection of the reply being written is left for the client to close
 	@hold : static : Bool;
+	# milliseconds the connection of the reply being written stays open before the mock closes it
+	@linger_ms : static : Int;
 
 	function : Reset() ~ Nil {
 		@requests := Vector->New()<Seen>;
@@ -107,6 +109,12 @@ class Mock {
 
 		@requests->AddBack(Seen->New(verb, path, headers, body));
 		Route(verb, path, body, output, headers->Find("authorization"));
+
+		if(@linger_ms > 0) {
+			linger := @linger_ms;
+			@linger_ms := 0;
+			System.Concurrency.Thread->Sleep(linger);
+		};
 
 		# a reply too long for the client to take is not closed under it: it closes first
 		if(@hold) {
@@ -191,6 +199,14 @@ class Mock {
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"cut-line\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"pull");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-cut\"") > -1) {
+			# the success line whole, then the connection ends with no last chunk
+			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}\n");
+		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-part\"") > -1) {
+			# the success line whole, then the connection ends inside the next line
+			CutInsideLine(output, "{\"status\":\"success\"}\n{\"status\":\"veri");
+		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}");
 		}
@@ -202,6 +218,14 @@ class Mock {
 			}
 			else if(text->Find("\"model\":\"leaky\"") > -1) {
 				lines->AddBack("{\"error\":\"pull denied for " + (auth ?? "none") + "\"}");
+			}
+			else if(text->Find("\"model\":\"success-then-error\"") > -1) {
+				lines->AddBack("{\"status\":\"success\"}");
+				lines->AddBack("{\"error\":\"the layer failed to verify\"}");
+			}
+			else if(text->Find("\"model\":\"success-then-garbage\"") > -1) {
+				lines->AddBack("{\"status\":\"success\"}");
+				lines->AddBack("not json");
 			}
 			else {
 				lines->AddBack("{\"status\":\"pulling abc\",\"digest\":\"sha256:abc\",\"total\":200,\"completed\":50}");
@@ -279,6 +303,21 @@ class Mock {
 		}
 		else if(text->Find("\"model\":\"cut-line\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"mess");
+		}
+		else if(text->Find("\"model\":\"done-then-cut\"") > -1) {
+			# the done line whole, then the connection ends with no last chunk
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+		}
+		else if(text->Find("\"model\":\"done-then-short\"") > -1) {
+			# the done line whole, in a body declared 100 bytes longer than what is sent
+			body := "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n";
+			declared := body->ToByteArray()->Size() + 100;
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$body}");
+		}
+		else if(text->Find("\"model\":\"done-then-open\"") > -1) {
+			# the done line whole, then the connection stays open, quiet, for 6 s with no last chunk
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			@linger_ms := 6000;
 		}
 		else if(text->Find("\"model\":\"done-cut\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
@@ -612,6 +651,7 @@ class OllamaHttpTest {
 		TestCloud();
 		TestModels();
 		TestTimeout();
+		TestOpenAfterDone();
 
 		File->Delete(@cert);
 		File->Delete(@key);
@@ -900,6 +940,20 @@ class OllamaHttpTest {
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
 		StreamFails("done-cut", "ended before the reply was done: the connection ended");
 		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));
+		# the line that ends the reply arrives whole, and the body is cut after it
+		StreamFails("done-then-cut", "ended before the reply was done: the connection ended");
+		StreamFails("done-then-short", "ended before the reply was done: the connection ended");
+		EndPoint->SetLastError(Nil);
+		Check("a pull cut after its success line", <>Model->Pull("success-then-cut"));
+		Check("says it was not complete", Has(EndPoint->GetLastError(), "ended before it was complete"));
+		# a later line undoes an earlier "success"
+		Check("a pull whose success line is followed by an error", <>Model->Pull("success-then-error"));
+		Check("a pull whose success line is followed by an error: reported", Has(EndPoint->GetLastError(), "failed to verify"));
+		Check("a pull whose success line is followed by a line that is not JSON", <>Model->Pull("success-then-garbage"));
+		Check("a pull whose success line is followed by a cut line", <>Model->Pull("success-then-part"));
+
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
 		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
 		# mock's connection for 30 s after the client has closed its own
 		EndPoint->SetHost(Secure());
@@ -932,6 +986,23 @@ class OllamaHttpTest {
 			Check("closing early ends the stream", <>stream->HasNext() & stream->GetReply() = Nil);
 		};
 		Check("and drops the exchange", chat->GetMessages()->Size() = 0);
+	}
+
+	# Run last: the mock keeps this connection open after the reply, and serves one
+	# connection at a time, so nothing comes after it
+	function : TestOpenAfterDone() ~ Nil {
+		"-- a stream kept open after its done line"->PrintLine();
+		# the body kept open after the done line: let go, and the reply kept (over https,
+		# as for long-line)
+		EndPoint->SetHost(Secure());
+		EndPoint->SetCertificate(@cert);
+		chat := Chat->New("done-then-open", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("open after the done line: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
+		Check("open after the done line: let go", timer->GetElapsedTime() < 5.0);
+		Check("open after the done line: the exchange is kept", chat->GetMessages()->Size() = 2);
 	}
 
 	function : StreamFails(model : String, expect : String) ~ Nil {

@@ -1890,6 +1890,15 @@ if(stream <> Nil) {
 		}
 
 		method : Finish() ~ Nil {
+			# the object that says done is not the end of the body: one cut after it is not
+			# whole, and does not join a chat's history
+			if(<>@stream->FinishBody()) {
+				reason := @stream->GetError();
+				EndPoint->SetLastError("the stream ended before the reply was done: {$reason}");
+				Fail();
+				return;
+			};
+
 			@finished := true;
 			@stream->Close();
 			@reply := Reply->New(Assemble());
@@ -3603,20 +3612,20 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			reason := @stream->GetError();
 			if(reason <> Nil) {
 				EndPoint->SetLastError(reason);
-				Close();
+				Fail();
 				return false;
 			};
 
 			json := EndPoint->ParseResponse(line);
 			if(json = Nil) {
-				Close();
+				Fail();
 				return false;
 			};
 
 			status := Field->Text(json, "status");
 			if(status = Nil | json->Has("error")) {
 				EndPoint->ReportError(json);
-				Close();
+				Fail();
 				return false;
 			};
 
@@ -3653,10 +3662,21 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			@stream->Close();
 		}
 
-		# the body ended: an error unless the last event was "success"
+		# a later error, a line that is not JSON or a failed connection undoes an earlier
+		# "success": the operation did not end as reported
+		method : Fail() ~ Nil {
+			@success := false;
+			Close();
+		}
+
+		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
-			if(<>@success) {
-				reason := @stream->GetError();
+			reason := @stream->GetError();
+			if(@success & reason <> Nil) {
+				@success := false;
+				EndPoint->SetLastError("the stream ended before it was complete: {$reason}");
+			}
+			else if(<>@success) {
 				if(reason <> Nil) {
 					EndPoint->SetLastError(reason);
 				}

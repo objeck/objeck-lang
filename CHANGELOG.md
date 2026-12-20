@@ -46,7 +46,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **OpenAI:** MCP tools no longer send a fixed `allowed_tools`; `VectorStore->Create` sends `file_ids`; `DeleteAll` deletes empty stores; `FileQuery` keeps tools, reasoning and verbosity.
 - **Gemini:** function schemas are nested under `parameters`; every parallel call is answered with its id; `FileManager->Upload` sent zeros instead of the file.
 - **`obd --dap`** exits 1 when it ends with program output still unsent.
-- **Gemini streams:** a connection cut after the finish reason arrived is a failed reply, not a complete one.
+- **Streams with an event that is not JSON** (OpenAI, Anthropic and Gemini Interactions) now fail. The event was skipped, so a reply with a piece missing was reported as complete.
+- **`StreamParser`** stops reading at a bad escape in a string.
+- **Gemini streams:** a chunked or `Content-Length` reply is checked past its finish reason, so one cut short there fails, including after `[DONE]`; this covers `StreamContent` and the Interactions API. The check is bounded to 2 seconds and 64 KiB, so a server that holds the body open longer ends the reply as complete. A reply that runs to the connection's close ends at the finish reason.
+- **Gemini `StreamContent`:** an empty data event no longer fails the stream; with several candidates only the first is assembled, and `Close()` after the finish reason keeps the reply and its chat turn.
+- **`StreamParser` on a FIFO or device** opened as a file is read as a stream.
+- **`Game.OpenGL`:** a window that asks for no multisampling no longer inherits an earlier window's.
+- **OpenAI, Anthropic and Ollama streams** check the rest of a chunked or `Content-Length` body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.
+- **`Web.HTTP.HttpStream`** refuses a malformed chunk size or `Content-Length`; `ReadChunked` and `CopyChunked` are as strict about chunk sizes.
+- **Streaming HTTP clients** also refuse a repeated `Content-Length`, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
+- **`HttpStream->ReadLine`** returns a line as soon as it arrives; it waited for up to 64 KiB of the body.
+- **Ollama `Pull`, `Push` and `Create`** report failure when an error follows `success`.
+- **OpenAI `ChatStream`:** closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.
+- **`HttpStream` and `HttpsClient->StreamPost`** read a header line over 8 KB whole, and refuse headers cut before their blank line.
+- **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.
 - **Release signing** can resume a failed publish, and a failed upload now exits with an error.

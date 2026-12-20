@@ -34,10 +34,38 @@ class DelayedSend from System.Concurrency.Thread {
 	}
 }
 
+# sends keep-alive comments every 50 ms for 4 s, or with `drip` one byte of a line every 100 ms
+class Pinger from System.Concurrency.Thread {
+	@peer : TCPSocket;
+	@drip : Bool;
+
+	New(peer : TCPSocket, drip : Bool) {
+		Parent("sse-pinger");
+		@peer := peer;
+		@drip := drip;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		if(@drip) {
+			each(i : 40) {
+				System.Concurrency.Thread->Sleep(100);
+				@peer->WriteString("x");
+			};
+			return;
+		};
+
+		each(i : 80) {
+			System.Concurrency.Thread->Sleep(50);
+			@peer->WriteString(": ping\n\n");
+		};
+	}
+}
+
 class SseStreamTest {
 	@failed : static : Bool;
 	@error : static : String;
 	@elapsed : static : Float;
+	@complete : static : Bool;
 
 	function : Main(args : String[]) ~ Nil {
 		first := "data: one\n\n";
@@ -84,6 +112,7 @@ class SseStreamTest {
 		Codings();
 		Retry();
 		Timeouts();
+		Tails();
 
 		if(@failed) {
 			"FAIL: sse_stream_test"->PrintLine();
@@ -196,6 +225,11 @@ class SseStreamTest {
 		Check("garbage after the size", FromOpen("b x\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
 		Check("a size that would wrap", FromOpen("ffffffffffffffffff\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
 		Check("a negative size", FromOpen("-1\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("") & @error <> Nil);
+		# 2^67 wraps a 64-bit Int to 0, the last chunk; 2^63 wraps it negative
+		Check("a size that wraps to 0", FromClosed("80000000000000000\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("a size that wraps negative", FromClosed("8000000000000000\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("") & @error <> Nil);
+		Check("the largest size that fits is a size", FromClosed("7fffffffffffffff\r\ndata: one\n\n", "chunked", Nil, Nil)->Equals("one"));
+		Check("many leading zeros", FromClosed("0000000000000000000b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil)->Equals("one") & @error = Nil);
 
 		# the chunk is not followed by a line break
 		Check("missing chunk delimiter", FromOpen("b\r\ndata: one\n\nXY0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one") & @error <> Nil);
@@ -309,6 +343,152 @@ class SseStreamTest {
 		Check("quiet between chunks: a timeout", @error <> Nil & @error->Has("timed out"));
 		Check("quiet short of the length", FromOpen("data: one\n\n", Nil, "50", Nil, 0)->Equals("one"));
 		Check("quiet short of the length: a timeout", @error <> Nil & @error->Has("timed out"));
+	}
+
+	# The end of a body after the event a caller needed: Drain reads past "[DONE]" to the
+	# framed end, so a body cut short there is seen, and SetTail bounds that read so a
+	# server that keeps the body open cannot hold the caller.
+	function : Tails() ~ Nil {
+		Check("chunked is framed", Framed("chunked", Nil));
+		Check("a Content-Length is framed", Framed(Nil, "11"));
+		Check("no length is not framed", <>Framed(Nil, Nil));
+
+		# a cut after "[DONE]" is seen once the rest is drained
+		Check("DONE, then short of the length", AfterDone("data: one\n\ndata: [DONE]\n\n", Nil, "80")->Equals("one"));
+		Check("DONE, then short of the length: an error", @error <> Nil & @error->Has("Content-Length"));
+		Check("DONE, then short of the length: not complete", <>@complete);
+		Check("DONE, then a cut chunked body", AfterDone("19\r\ndata: one\n\ndata: [DONE]\n\n\r\n", "chunked", Nil)->Equals("one"));
+		Check("DONE, then a cut chunked body: an error", @error <> Nil);
+		Check("DONE, then the length: complete", AfterDone("data: one\n\ndata: [DONE]\n\n", Nil, "25")->Equals("one") & @error = Nil & @complete);
+		Check("DONE, then the zero chunk: complete", AfterDone("19\r\ndata: one\n\ndata: [DONE]\n\n\r\n0\r\n\r\n", "chunked", Nil)->Equals("one") & @error = Nil & @complete);
+		Check("DONE, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
+
+		# the tail: a body kept open is let go when a limit runs out, with no error
+		Check("quiet chunked tail", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
+		Check("quiet chunked tail: no error", @error = Nil & <>@complete);
+		Check("quiet chunked tail: let go in time", @elapsed < 2.0);
+		Check("quiet tail short of the length", Tail("data: one\n\n", Nil, "500", 4096, 400, Nil)->Equals("one"));
+		Check("quiet tail short of the length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+
+		# keep-alive comments that never end: the byte limit, then the time limit
+		pings := "";
+		each(i : 200) {
+			pings->Append(": ping\n\n");
+		};
+		Check("keep-alive past the byte limit", Tail("data: one\n\n{$pings}", Nil, "100000", 100, 5000, Nil)->Equals("one"));
+		Check("keep-alive past the byte limit: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("keep-alive past the time limit", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
+		Check("keep-alive past the time limit: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
+
+		# a byte every 100 ms: each read is bounded, not only each event
+		Check("a tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
+		Check("a tail dripped a byte at a time: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+
+		# within the limits the end is still checked
+		Check("tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 3000, "0\r\n\r\n")->Equals("one"));
+		Check("tail that ends whole: complete", @error = Nil & @complete);
+		Check("tail with bad framing", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 3000, "zz\r\n")->Equals("one"));
+		Check("tail with bad framing: an error", @error <> Nil & <>@complete);
+		Check("tail cut short of the length", TailClosed("data: one\n\n", Nil, "500")->Equals("one"));
+		Check("tail cut short of the length: an error", @error <> Nil & <>@complete);
+		Check("tail cut inside a chunk", TailClosed("40\r\ndata: one\n\n", "chunked", Nil)->Equals("one"));
+		Check("tail cut inside a chunk: an error", @error <> Nil & <>@complete);
+	}
+
+	function : Framed(transfer_encoding : String, content_length : String) ~ Bool {
+		stream := SSEStream->New(Nil, Nil, 200, transfer_encoding, content_length, Nil);
+		return stream->IsFramed();
+	}
+
+	# the events up to "[DONE]", then the rest drained; the body ends as a file does
+	function : AfterDone(body : String, transfer_encoding : String, content_length : String) ~ String {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200, transfer_encoding, content_length, Nil);
+		events := Drain(stream);
+		stream->Drain();
+		@error := stream->GetError();
+		@complete := stream->IsBodyComplete();
+		reader->Close();
+		File->Delete(path);
+
+		return events;
+	}
+
+	# the first event, then the rest of the body drained in a tail, the body ending as a file does
+	function : TailClosed(body : String, transfer_encoding : String, content_length : String) ~ String {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200, transfer_encoding, content_length, Nil);
+		events := "";
+		if(stream->HasNext()) {
+			events := stream->Next()->GetData();
+		};
+		stream->SetTail(4096, 3000);
+		stream->Drain();
+		@error := stream->GetError();
+		@complete := stream->IsBodyComplete();
+		reader->Close();
+		File->Delete(path);
+
+		return events;
+	}
+
+	# The first event, then the rest of the body drained within the tail limits, over a
+	# socket kept open with a read timeout of 10 s, so only the tail can end the read in
+	# time. `rest` is sent after a pause; "pings" sends keep-alive comments for 4 s.
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String) ~ String {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			return "no listener";
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		client->SetRecvTimeout(10000);
+		peer->WriteString(body);
+
+		pinger : Pinger := Nil;
+		if(rest <> Nil) {
+			if(rest->Equals("pings") | rest->Equals("drip")) {
+				pinger := Pinger->New(peer, rest->Equals("drip"));
+				pinger->Execute(Nil);
+			}
+			else {
+				DelayedSend->New(peer, rest)->Execute(Nil);
+			};
+		};
+
+		stream := SSEStream->New(client, client, 200, transfer_encoding, content_length, Nil);
+		timer := System.Time.Timer->New(true);
+		events := "";
+		if(stream->HasNext()) {
+			events := stream->Next()->GetData();
+		};
+		stream->SetTail(max_bytes, max_ms);
+		while(stream->HasNext()) {
+			events += "|" + stream->Next()->GetData();
+		};
+		stream->Drain();
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+		@complete := stream->IsBodyComplete();
+
+		if(pinger <> Nil) {
+			pinger->Join();
+		};
+		client->Close();
+		peer->Close();
+		server->Close();
+
+		return events;
 	}
 
 	# the reconnection time a body leaves behind

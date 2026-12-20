@@ -1214,6 +1214,11 @@ bundle Game.OpenGL {
 				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLEBUFFERS, 1);
 				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLESAMPLES, want);
 				@samples := want;
+			}
+			else {
+				# SDL keeps attributes between windows, so an earlier request is cleared
+				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLEBUFFERS, 0);
+				Core->GLSetAttribute(GLattr->SDL_GL_MULTISAMPLESAMPLES, 0);
 			};
 
 			visibility := WindowFlags->SDL_WINDOW_HIDDEN;

@@ -45,6 +45,7 @@ class JsonStreamParserTest {
 		LineBoundary();
 		CutLines();
 		ClosedSocket();
+		BadEscape();
 		Files();
 		FileLineBreaks();
 
@@ -386,6 +387,25 @@ class JsonStreamParserTest {
 		Check(<>stream->GaveUp(), "the parser stops reading a closed socket");
 	}
 
+	# nothing more is read once an escape is bad, however much the source holds
+	function : BadEscape() ~ Nil {
+		piece := String->New();
+		each(i : 2000) {
+			piece->Append('a');
+		};
+		lines := String->New[50];
+		each(i : lines) {
+			lines[i] := piece;
+		};
+		lines[0] := "[\"\\q" + piece;
+
+		stream := LinesStream->New(lines);
+		parser := StreamParser->New(stream);
+		Tokens(parser);
+		read := stream->Read();
+		Check(parser->HasError() & read = 1, "a bad escape stops the reading [{$read} lines]");
+	}
+
 	function : Files() ~ Nil {
 		suffix := Int->Random(1000000000);
 		name := "json_stream_parser_{$suffix}.tmp";
@@ -445,13 +465,15 @@ class JsonStreamParserTest {
 		writer->WriteString(text);
 		writer->Close();
 
+		# a missing file is an error too, and would pass the cases that expect one
 		reader := FileReader->New(path);
+		ready := reader->IsOpen() & File->Size(path) > 0;
 		parser := StreamParser->New(reader);
 		got := Tokens(parser);
 		reader->Close();
 		File->Delete(path);
 
-		ok := parser->HasError() = error & (want = Nil | got->StartsWith(want));
+		ok := ready & parser->HasError() = error & (want = Nil | got->StartsWith(want));
 		Check(ok, "{$name} [error {$parser->HasError()}]");
 	}
 }
@@ -483,6 +505,11 @@ class LinesStream implements System.IO.InputStream {
 		};
 
 		return Nil;
+	}
+
+	# lines handed out so far
+	method : public : Read() ~ Int {
+		return @next;
 	}
 
 	method : public : Close() ~ Nil {

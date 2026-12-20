@@ -62,6 +62,17 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a delta that did not arrive as JSON, in a message that otherwise finishes
+		if(key->Equals("bad-event") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_b\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {oops\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
 		if(key->Equals("mid-fail") & body->Find("\"stream\"") > -1) {
 			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_m\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
@@ -120,6 +131,68 @@ class AnthropicMock from HttpsRequestHandler {
 			text := text + text;
 		};
 		return "data: " + text + "\n\n";
+	}
+}
+
+# A raw TLS server for a streamed reply the framework cannot send: one whose body is
+# declared 100 bytes longer than what is written, then closed (@open false) or kept open.
+class RawStreamMock from System.Concurrency.Thread {
+	@server : System.IO.Net.TCPSecureSocketServer;
+	@open : static : Bool;
+
+	New(server : System.IO.Net.TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	function : SetOpen(open : Bool) ~ Nil {
+		@open := open;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		kept := Vector->New()<System.IO.Net.TCPSecureSocket>;
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				body := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, body);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			declared := events->ToByteArray()->Size() + 100;
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$events}");
+			client->Flush();
+			if(@open) {
+				kept->AddBack(client);
+			}
+			else {
+				# time for the reply to arrive before the cut
+				System.Concurrency.Thread->Sleep(500);
+				client->Close();
+			};
+		};
 	}
 }
 
@@ -225,6 +298,7 @@ class AnthropicHttpTest {
 		TestStreamHistory();
 		TestRefusedAndEmpty();
 		TestThinking();
+		TestCutAfterStop(cert, key);
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -301,6 +375,40 @@ class AnthropicHttpTest {
 		Check("a one-shot question leaves the history alone", chat->GetMessages()->Size() = 0);
 	}
 
+	# a body cut short of its Content-Length after message_stop, or kept open after it
+	function : TestCutAfterStop(cert : String, key : String) ~ Nil {
+		"-- a stream cut after message_stop"->PrintLine();
+		raw := System.IO.Net.TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>raw->Listen()) {
+			Check("the raw server listens", false);
+			return;
+		};
+		RawStreamMock->New(raw)->Execute(Nil);
+		port := raw->GetPort();
+		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+
+		RawStreamMock->SetOpen(false);
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("message_stop, then short of the length: no reply", stream <> Nil & reply = Nil);
+		err := EndPoint->GetLastError();
+		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
+		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+
+		RawStreamMock->SetOpen(true);
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("message_stop, then kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		Check("message_stop, then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+
+		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+	}
+
 	function : TestStream() ~ Nil {
 		"-- streaming"->PrintLine();
 		chat := Chat->New("claude-sonnet-5-5", "test-key");
@@ -368,6 +476,17 @@ class AnthropicHttpTest {
 		err := EndPoint->GetLastError();
 		Check("the error carries its type", err <> Nil & err->Find("overloaded_error") > -1);
 		Check("the user message is rolled back", chat->GetMessages()->Size() = 0);
+
+		"-- a stream with an event that is not JSON"->PrintLine();
+		chat := Chat->New("claude-sonnet-5-5", "bad-event");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		Check("it opens as well", stream <> Nil);
+		if(stream <> Nil) {
+			Check("there is no reply from it", stream->GetReply() = Nil);
+			err := EndPoint->GetLastError();
+			Check("the error says the event was not JSON", err <> Nil & err->Find("not JSON") > -1);
+		};
 
 		"-- a stream the reader cuts off"->PrintLine();
 		chat := Chat->New("claude-sonnet-5-5", "long-key");
