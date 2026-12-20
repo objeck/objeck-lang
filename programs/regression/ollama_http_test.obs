@@ -318,6 +318,14 @@ class Mock {
 			EndPoint->SetApiKey("sk-dummy-changed-while-waiting");
 			Send(output, "200 OK", "application/json", ""->ToByteArray(), "Transfer-Encoding: " + (auth ?? "none") + "\r\n");
 		}
+		else if(text->Find("\"model\":\"leaky-number\"") > -1) {
+			bearer := auth ?? "Bearer 0";
+			number := bearer->SubString(7, bearer->Size() - 7);
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":{\"message\":" + number + "}}");
+			Chunked(output, lines, 4096, true);
+		}
 		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
 		}
@@ -884,6 +892,17 @@ class OllamaHttpTest {
 		};
 		error := EndPoint->GetLastError();
 		Check("a short key is struck from a status", Has(error, "status: denied") & error->Find("secret") < 0);
+
+		# a key made of digits that comes back as a number
+		EndPoint->SetApiKey("12345678");
+		chat := Chat->New("leaky-number", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-47");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0 & Has(error, "[redacted]"));
 
 		# however the server spells the key: a JSON escape for one of its letters
 		EndPoint->SetApiKey("sk-dummy-escaped-35");

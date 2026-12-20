@@ -114,10 +114,17 @@ if(reply = Nil) {
 			return authorization->SubString(start, authorization->Size() - start);
 		}
 
-		# a copy of a value with the key struck from its names and strings
+		# a copy of a value with the key struck from its names, strings and numbers
 		function : private : StruckValue(elem : JsonElement, key : String) ~ JsonElement {
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				return JsonElement->New(Without(elem->GetString(), key));
+			};
+
+			# a key made of digits can come back as a number
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := Without(written, key);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {

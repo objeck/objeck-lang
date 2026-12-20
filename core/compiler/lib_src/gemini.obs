@@ -310,10 +310,17 @@ EndPoint->SetCertificate("gateway.pem");
 			return text->Has(secret) | text->Has(quoted->SubString(1, quoted->Size() - 2));
 		}
 
-		# a copy of a value with the key struck from its names and strings
+		# a copy of a value with the key struck from its names, strings and numbers: a key made
+		# of digits can come back as a number
 		function : private : Keyless(elem : JsonElement, key : String) ~ JsonElement {
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				return JsonElement->New(StrikeKey(elem->GetString(), key));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := StrikeKey(written, key);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -365,6 +372,12 @@ EndPoint->SetCertificate("gateway.pem");
 		function : private : Struck(elem : JsonElement, key : String, upload_url : Url) ~ JsonElement {
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				return JsonElement->New(Redact(Redact(elem->GetString(), @api_key, Nil), key, upload_url));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := Redact(Redact(written, @api_key, Nil), key, upload_url);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -675,7 +688,7 @@ EndPoint->SetCertificate("gateway.pem");
 					word := text->SubString(pos, end - pos);
 					address := word->Has("://") | word->Has(":\\/");
 					if(word->Has("upload_id=") | (address & (every | word->Has("upload"))) |
-							(every & word->Size() > 1 & word->Get(0) = '/')) {
+							(every & IsPath(word))) {
 						out->Append("[redacted]");
 					}
 					else {
@@ -685,6 +698,23 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 			return out;
+		}
+
+		# whether a word may be a path, however it is dressed (path=/x, (x/y)): any with a slash
+		# but a content type such as image/png
+		function : private : IsPath(word : String) ~ Bool {
+			slash := word->Find('/');
+			if(slash < 0 | word->Size() < 2) {
+				return false;
+			};
+
+			if(word->Find(slash + 1, '/') > -1) {
+				return true;
+			};
+
+			kind := word->SubString(slash);
+			return <>(kind->Equals("application") | kind->Equals("image") | kind->Equals("audio") |
+				kind->Equals("video") | kind->Equals("text"));
 		}
 
 		function : private : Ends(c : Char) ~ Bool {
