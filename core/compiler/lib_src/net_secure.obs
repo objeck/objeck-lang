@@ -1313,7 +1313,7 @@ if(html <> Nil) {
 				};
 			};
 
-			return client->Delete(url, content_type);
+			return client->Delete(url, content_type, pem);
 		}
 
 		#~
@@ -1324,6 +1324,17 @@ if(html <> Nil) {
 		~#
 		method : public : Delete(url : Web.HTTP.Url, content_type : String) ~ Web.HTTP.Response {
 			return PullOperation(url, content_type, HttpsClient->Task->DELETE, Nil);
+		}
+
+		#~
+		Performs a HTTPS DELETE, trusting the certificates in a PEM file
+		@param url URL
+		@param content_type content type
+		@param pem the PEM file of trusted certificates; Nil for the system's
+		@return string read
+		~#
+		method : public : Delete(url : Web.HTTP.Url, content_type : String, pem : String) ~ Web.HTTP.Response {
+			return PullOperation(url, content_type, HttpsClient->Task->DELETE, pem);
 		}
 
 		#~

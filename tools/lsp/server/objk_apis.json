@@ -6559,7 +6559,7 @@
 			"description": "A streamed chat completion. HasNext/Next give the text as it is written; GetCompletion reads to the end and returns the whole completion, tool calls included.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the stream early**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetCompletion": {
 					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\r\nif(completion <> Nil) {\r\ncalls := completion->GetFirstChoice()->GetToolCalls();\r\n};\n```"]
@@ -27981,6 +27981,9 @@
 				},
 				"SetReadTimeout": {
 					"descriptions": ["**Sets the longest a read waits for the server to send; it starts again with every byte received. The default is HttpClient->Timeout->DEFAULT_READ_MS, 30 seconds.**\n\n```method : public : SetReadTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
+				},
+				"SetTail": {
+					"descriptions": ["**Bounds what is left of the body, once the reply in it is complete but lines are still being read: ReadLine() ends the body after at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds of reading (the read timeout is lowered to that, so close the stream after), and a server that keeps it open longer is let go, with no error. A body cut short or malformed within the limits is still reported. Time the caller spends between reads is not counted.**\n\n```method : public : SetTail() ~ Nil```\n\n\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -27991,7 +27994,7 @@
 					"descriptions": ["**Adds a HTTPS request header**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil\n\n```\nclient := Web.HTTP.HttpsClient->New();\nclient->AddHeader(\"Authorization\", \"Bearer token123\");\nclient->AddHeader(\"Accept\", \"application/json\");\nresponse := client->Get(Web.HTTP.Url->New(\"https://api.example.com/users\"));\nresponse->GetCode()->PrintLine();\n```"]
 				},
 				"Delete": {
-					"descriptions": ["**Performs a HTTPS DELETE**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\nreturn: Web.HTTP.Response"]
+					"descriptions": ["**Performs a HTTPS DELETE**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\nreturn: Web.HTTP.Response", "**Performs a HTTPS DELETE, trusting the certificates in a PEM file**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String, pem:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\npem: String\n\nreturn: Web.HTTP.Response"]
 				},
 				"EnableCookies": {
 					"descriptions": ["**Sets cookie support**\n\n```method : public : EnableCookies(cookies_enabled:Bool) ~ Nil```\n\n\n\ncookies_enabled: Bool\n\nreturn: Nil\n\n```\nclient := Web.HTTP.HttpsClient->New();\nclient->EnableCookies(true);\nclient->Get(Web.HTTP.Url->New(\"https://example.com/login\"));  # server sets cookie\nclient->Get(Web.HTTP.Url->New(\"https://example.com/profile\")); # cookie sent automatically\n```"]

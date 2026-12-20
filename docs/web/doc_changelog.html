@@ -83,6 +83,7 @@
      <li><strong><code>x-api-key</code>, <code>x-goog-api-key</code> and <code>api-key</code> headers are dropped on a cross-origin redirect</strong>, as <code>Authorization</code> already was.</li>
      <li><strong>A Gemini error that echoes the key or an upload address</strong> is masked before it is printed, stored or handed on, in streaming, batch and operation errors too.</li>
      <li><strong>The Ollama environment key goes only to <code>https://ollama.com</code> on port 443.</strong></li>
+     <li><strong>A Gemini delete trusts the certificate set with <code>EndPoint-&gt;SetCertificate</code></strong>, as the other calls do. <code>HttpsClient</code> gains <code>Delete(url, content_type, pem)</code>, and <code>QuickDelete</code> with a certificate now uses it.</li>
     </ul>
     <h3 id="added">Added</h3>
     <ul>
@@ -113,7 +114,7 @@
      <li><strong><code>Game.OpenGL</code>:</strong> a window that asks for no multisampling no longer inherits an earlier window's.</li>
      <li><strong>OpenAI, Anthropic and Ollama streams</strong> check the rest of a chunked or <code>Content-Length</code> body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.</li>
      <li><strong><code>Web.HTTP.HttpStream</code></strong> refuses a malformed chunk size or <code>Content-Length</code>; <code>ReadChunked</code> and <code>CopyChunked</code> are as strict about chunk sizes.</li>
-     <li><strong>Streaming HTTP clients</strong> also refuse a repeated <code>Content-Length</code>, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an <code>Int</code> is an error everywhere, where it could wrap to zero.</li>
+     <li><strong>Streaming HTTP clients</strong> also refuse a repeated <code>Content-Length</code> (where chunk framing does not already decide the length), a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an <code>Int</code> is an error everywhere, where it could wrap to zero.</li>
      <li><strong><code>HttpStream-&gt;ReadLine</code></strong> returns a line as soon as it arrives; it waited for up to 64 KiB of the body.</li>
      <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> report failure when an error follows <code>success</code>.</li>
      <li><strong>OpenAI <code>ChatStream</code>:</strong> closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.</li>
