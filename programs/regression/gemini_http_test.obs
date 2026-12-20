@@ -616,6 +616,7 @@ class GeminiHttpTest {
 		TestWebhooks();
 		TestInteractions();
 		TestInteractionStream();
+		TestInteractionFaults();
 		TestStreamShapes();
 		TestKeyInPieces();
 		TestCandidateKinds();
@@ -2534,6 +2535,28 @@ class GeminiHttpTest {
 		batch := GeminiBatch->Get("b11", "a7Z9!q");
 		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
 		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+	}
+
+	# what an interaction stream that loses something must not hand out
+	function : TestInteractionFaults() ~ Nil {
+		"-- a streamed interaction that lost something"->PrintLine();
+		text := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'text','text':'Hel'}");
+		whole := "{'id':'i1','status':'completed'}";
+
+		# a named event with no data, or with data of no kind
+		named := ["event: step.delta\n\n", "event: step.delta\ndata:\n\n", "event: step.delta\ndata: {}\n\n"];
+		each(i : named) {
+			Check("an event named but without its payload: {$i}", Interacted(text + named[i] + Delta(0, "{'type':'text','text':'lo'}"), whole) = Nil);
+		};
+
+		# an error of its own on a completed interaction
+		Check("a completed interaction with an error", Interacted(text, "{'id':'i1','status':'completed','error':{'message':'Upstream generation failed'}}") = Nil);
+
+		# steps listed with streamed ones: the same, or no interaction
+		call := "{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}";
+		Check("a completed interaction with a call the stream never had", Interacted(text, "{'id':'i1','status':'requires_action','steps':[{'type':'model_output'}," + call + "]}") = Nil);
+		Check("and with fewer steps", Interacted(text + Start(1, "{'type':'thought'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") = Nil);
+		Check("and with the same steps it is whole", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") <> Nil);
 	}
 
 	function : TestInteractionStream() ~ Nil {
