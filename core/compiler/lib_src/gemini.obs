@@ -164,14 +164,21 @@ EndPoint->SetCertificate("gateway.pem");
 		@return parsed JSON, or Nil on failure
 		~#
 		function : ParseBody(body : String) ~ JsonElement {
-			response_json := ParseObject(body);
+			return CheckBody(body, Nil, Nil);
+		}
+
+		# a server, or a gateway in front of it, may echo what it was sent, so the key and the
+		# upload URL are struck from its words before they are stored or printed. It is done
+		# after decoding, as JSON may spell either with escapes
+		function : private : CheckBody(body : String, key : String, upload_url : Url) ~ JsonElement {
+			response_json := ParseObject(body, key, upload_url);
 			if(response_json = Nil) {
 				return Nil;
 			};
 
 			error_json := response_json->Get("error");
 			if(error_json <> Nil & <>error_json->IsNull()) {
-				error_message := ErrorText(error_json);
+				error_message := Redact(Redact(ErrorText(error_json), @api_key, Nil), key, upload_url);
 				SetLastError(error_message);
 				">>> Error: {$error_message} <<<"->ErrorLine();
 				return Nil;
@@ -182,7 +189,7 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# a body that is a JSON object, whatever it holds: a long-running operation
 		# that failed carries an 'error' and is still the answer that was asked for
-		function : private : ParseObject(body : String) ~ JsonElement {
+		function : private : ParseObject(body : String, key : String, upload_url : Url) ~ JsonElement {
 			if(body = Nil | body->IsEmpty()) {
 				SetLastError("Empty response");
 				return Nil;
@@ -198,7 +205,9 @@ EndPoint->SetCertificate("gateway.pem");
 			# every one of these endpoints answers with an object; the JSON reader
 			# accepts some bare words (a proxy's plain-text error page) as a value
 			if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
-				SetLastError("Unexpected response: " + body->SubString(body->Size() < 64 ? body->Size() : 64));
+				# struck before it is cut, or half of a secret would be left
+				text := Redact(Redact(body, @api_key, Nil), key, upload_url);
+				SetLastError("Unexpected response: " + text->SubString(text->Size() < 64 ? text->Size() : 64));
 				return Nil;
 			};
 
@@ -271,7 +280,7 @@ EndPoint->SetCertificate("gateway.pem");
 			return response;
 		}
 
-		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool) ~ JsonElement {
+		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url) ~ JsonElement {
 			if(response = Nil) {
 				return Nil;
 			};
@@ -281,10 +290,10 @@ EndPoint->SetCertificate("gateway.pem");
 
 			response_json : JsonElement := Nil;
 			if(is_operation & code < 400) {
-				response_json := ParseObject(body);
+				response_json := ParseObject(body, key, upload_url);
 			}
 			else {
-				response_json := ParseBody(body);
+				response_json := CheckBody(body, key, upload_url);
 			};
 
 			if(code >= 400) {
@@ -305,28 +314,28 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : GetJson(path : String, key : String) ~ JsonElement {
-			return ReadReply(Exchange("GET", path, Nil, Nil, key), false);
+			return ReadReply(Exchange("GET", path, Nil, Nil, key), false, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : GetOperationJson(path : String, key : String) ~ JsonElement {
-			return ReadReply(Exchange("GET", path, Nil, Nil, key), true);
+			return ReadReply(Exchange("GET", path, Nil, Nil, key), true, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : PostJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), false);
+			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), false, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : PostOperationJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), true);
+			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), true, key, Nil);
 		}
 
 		# The Files API's resumable upload: a start request that gives the file's size
@@ -364,7 +373,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return ReadReply(response, false);
+			return ReadReply(response, false, key, upload_url);
 		}
 
 		# the start request: the URL the file's bytes are to be sent to, or Nil
@@ -419,7 +428,7 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(code >= 400) {
-				ReadReply(response, false);
+				ReadReply(response, false, key, upload_url);
 				reason := Redact(GetLastError(), key, upload_url);
 				SetLastError("{$step}: {$reason}");
 			}
@@ -527,7 +536,7 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : PatchJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("PATCH", path, request->ToString()->ToByteArray(), "application/json", key), false);
+			return ReadReply(Exchange("PATCH", path, request->ToString()->ToByteArray(), "application/json", key), false, key, Nil);
 		}
 
 		#~
@@ -544,7 +553,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return true;
 			};
 
-			ReadReply(response, false);
+			ReadReply(response, false, key, Nil);
 			return false;
 		}
 
@@ -558,7 +567,7 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(response->GetCode() >= 400) {
-				ReadReply(response, false);
+				ReadReply(response, false, key, Nil);
 				return Nil;
 			};
 
