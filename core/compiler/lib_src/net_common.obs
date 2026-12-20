@@ -751,16 +751,32 @@ bundle Web.HTTP {
 			return output;
 		}
 
-		# The size on a chunk's header line, hexadecimal, ignoring any ";extension"
-		# (RFC 9112 sec. 7.1.1); -1 when there is no line or no hex digit.
+		# The size on a chunk's header line (RFC 9112 sec. 7.1.1): hexadecimal digits,
+		# then optional blanks and nothing more or a ";" and the chunk extension, which is
+		# ignored. Blanks before the digits and a CR left at the end are allowed. -1 when
+		# there is no line, no hex digit, anything else after the digits ("1Z"), or a size
+		# that would not fit.
 		function : ChunkSize(line : String) ~ Int {
 			if(line = Nil) {
 				return -1;
 			};
 
+			end := line->Size();
+			if(end > 0 & line->Get(end - 1) = '\r') {
+				end -= 1;
+			};
+
+			i := 0;
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+
 			size := 0;
 			digits := 0;
-			each(c in line) {
+			significant := 0;
+			scanning := true;
+			while(scanning & i < end) {
+				c := line->Get(i);
 				value := -1;
 				if(c >= '0' & c <= '9') {
 					value := c->As(Int) - '0'->As(Int);
@@ -770,24 +786,37 @@ bundle Web.HTTP {
 				}
 				else if(c >= 'A' & c <= 'F') {
 					value := c->As(Int) - 'A'->As(Int) + 10;
-				}
-				else if(digits > 0 | (c <> ' ' & c <> '\t')) {
-					break;
 				};
 
-				if(value >= 0) {
+				if(value < 0) {
+					scanning := false;
+				}
+				else {
 					size := size * 16 + value;
 					digits += 1;
-					# 16 hex digits would wrap a 64-bit Int
-					if(size > 0 & digits > 15) {
+					if(size > 0) {
+						significant += 1;
+					};
+					# 16 significant hex digits would wrap a 64-bit Int
+					if(significant > 15) {
 						return -1;
 					};
+					i += 1;
 				};
 			};
 
 			if(digits = 0) {
 				return -1;
 			};
+
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+
+			if(i < end & line->Get(i) <> ';') {
+				return -1;
+			};
+
 			return size;
 		}
 
@@ -2281,7 +2310,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			LINE_BYTES := 1048576,
 			EVENT_BYTES := 16777216,
 			FRAMING_BYTES := 4096,
-			TRAILER_LINES := 64
+			TRAILER_LINES := 64,
+			TAIL_BYTES := 65536,
+			TAIL_MS := 2000
 		}
 
 		@socket : System.IO.InputStream;
@@ -2433,6 +2464,23 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;
+		}
+
+		#~
+		Checks the end of the body once the event that completes a reply has been read.
+		A chunked body, or one of a declared length, is read to its end and discarded,
+		bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits
+		already set): a body cut short or malformed within them is reported; a server
+		that keeps the body open longer is let go, and the reply counts as whole. A body
+		that runs to the close is not read on, as its end cannot show a cut.
+		@return false when the body was cut short or is malformed, see GetError
+		~#
+		method : public : FinishBody() ~ Bool {
+			if(IsFramed() & <>@body_ended) {
+				SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
+				Drain();
+			};
+			return @error = Nil;
 		}
 
 		#~

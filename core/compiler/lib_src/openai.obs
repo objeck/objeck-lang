@@ -3117,6 +3117,11 @@ if(stream <> Nil) {
 					};
 					Fail(message);
 				}
+				else if(@events <> Nil & <>@events->FinishBody()) {
+					# the last event is not the end of the body: one cut after it is not whole
+					reason := @events->GetError();
+					Fail("The stream ended before the response was complete: {$reason}");
+				}
 				else {
 					Finish();
 				};
@@ -4727,6 +4732,10 @@ if(completion <> Nil) {
 		method : ReadChunk() ~ Bool {
 			if(<>@events->HasNext()) {
 				# a connection that failed leaves the reply unfinished, finish reason or not
+				# "[DONE]" ends the events, not the body: a cut after it leaves it unfinished
+				if(@finish_reason <> Nil & @events->GetError() = Nil) {
+					@events->FinishBody();
+				};
 				reason := @events->GetError();
 				if(@finish_reason = Nil | reason <> Nil) {
 					message := "The stream ended before the response was complete";

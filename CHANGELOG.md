@@ -52,7 +52,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Gemini `StreamContent`:** with several candidates only the first is assembled, and `Close()` after the finish reason keeps the reply and its chat turn.
 - **`StreamParser` on a FIFO or device** opened as a file is read as a stream.
 - **`Game.OpenGL`:** a window that asks for no multisampling no longer inherits an earlier window's.
-- **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail` and `Drain`.
+- **OpenAI, Anthropic and Ollama streams** check the rest of a chunked or `Content-Length` body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.
+- **`Web.HTTP.HttpStream`** refuses a malformed chunk size or `Content-Length`; `ReadChunked` and `CopyChunked` are as strict about chunk sizes.
+- **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.
 - **Release signing** can resume a failed publish, and a failed upload now exits with an error.

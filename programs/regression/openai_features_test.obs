@@ -160,6 +160,14 @@ class MockServer from System.Concurrency.Thread {
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$event}");
 			return true;
 		};
+		# a stream that completes and is then cut short of its Content-Length ("-short",
+		# closed), or kept open ("-open")
+		crafted := OpenAIFeaturesTest->Crafted(body);
+		if(crafted <> Nil) {
+			declared := crafted->ToByteArray()->Size() + 100;
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$crafted}");
+			return body->Find("-open") < 0;
+		};
 		if(headers->Find("sec-websocket-key") <> Nil) {
 			Socket(client, request);
 		}
@@ -1042,6 +1050,47 @@ class OpenAIFeaturesTest {
 		};
 	}
 
+	# the events of a stream whose body then stops short; Nil for any other request
+	function : Crafted(body : String) ~ String {
+		if(body->Find("m-r-done-") > -1) {
+			return StreamReply();
+		};
+		if(body->Find("m-c-done-") > -1) {
+			return ChatStreamReply();
+		};
+		return Nil;
+	}
+
+	# a body cut, or kept open, after the event that completes the reply
+	function : TestCutAfterCompletion() ~ Nil {
+		"-- a stream cut after it completes --"->PrintLine();
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-short", "x")->Stream("test-key");
+		Check("response.completed, then short of the length: no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		Check("and says why", Has(EndPoint->GetLastError(), "Content-Length"));
+
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-open", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, then kept open: a response", response <> Nil);
+		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 5.0);
+
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("[DONE], then short of the length: no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
+		Check("and says why", Has(EndPoint->GetLastError(), "Content-Length"));
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		timer := System.Time.Timer->New(true);
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], then kept open: a completion", completion <> Nil);
+		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 5.0);
+	}
+
 	function : TestChatCutOff() ~ Nil {
 		"-- a chat stream the reader cuts off --"->PrintLine();
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
@@ -1325,6 +1374,7 @@ class OpenAIFeaturesTest {
 		TestStored();
 		TestChat();
 		TestChatCutOff();
+		TestCutAfterCompletion();
 		TestMedia();
 		TestStoresAndModels();
 		TestSockets();

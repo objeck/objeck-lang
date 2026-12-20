@@ -1890,6 +1890,15 @@ if(stream <> Nil) {
 		}
 
 		method : Finish() ~ Nil {
+			# the object that says done is not the end of the body: one cut after it is not
+			# whole, and does not join a chat's history
+			if(<>@stream->FinishBody()) {
+				reason := @stream->GetError();
+				EndPoint->SetLastError("the stream ended before the reply was done: {$reason}");
+				Fail();
+				return;
+			};
+
 			@finished := true;
 			@stream->Close();
 			@reply := Reply->New(Assemble());
@@ -3653,10 +3662,14 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			@stream->Close();
 		}
 
-		# the body ended: an error unless the last event was "success"
+		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
-			if(<>@success) {
-				reason := @stream->GetError();
+			reason := @stream->GetError();
+			if(@success & reason <> Nil) {
+				@success := false;
+				EndPoint->SetLastError("the stream ended before it was complete: {$reason}");
+			}
+			else if(<>@success) {
 				if(reason <> Nil) {
 					EndPoint->SetLastError(reason);
 				}

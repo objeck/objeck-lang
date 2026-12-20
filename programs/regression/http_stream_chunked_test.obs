@@ -132,6 +132,26 @@ class Replies {
 			};
 			return head;
 		}
+		else if(path->Equals("/bad_size")) {
+			# a chunk size with a stray character after its digits
+			return Head("Transfer-Encoding: chunked") + "8Z\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/size_blank_extension")) {
+			return Head("Transfer-Encoding: chunked") + "8 ;x=\"y\"\r\n{$first}\r\n0\r\n\r\n";
+		}
+		else if(path->Equals("/bad_length")) {
+			return Head("Content-Length: 8x") + first;
+		}
+		else if(path->Equals("/list_length")) {
+			return Head("Content-Length: 8, 8") + first;
+		}
+		else if(path->Equals("/done_cut")) {
+			# a whole line, then the connection closes with no last chunk
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/done_short")) {
+			return Head("Content-Length: 50") + first;
+		}
 		else if(path->Equals("/idle_chunk")) {
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
 		}
@@ -249,7 +269,7 @@ class Replies {
 		output->WriteBuffer(0, reply->Size(), reply);
 
 		# the one body that ends at the close
-		if(parts[1]->Equals("/sse_close")) {
+		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")) {
 			return;
 		};
 
@@ -379,6 +399,38 @@ class HttpStreamChunkedTest {
 
 		Check("quiet between chunks", Lines(cert, "/idle_chunk")->Equals(first));
 		Check("quiet between chunks: a timeout", Reported("timed out"));
+
+		# strict framing: a chunk size and a Content-Length are plain numbers
+		Check("a chunk size with a stray character", Lines(cert, "/bad_size")->Equals("") & @truncated & @error <> Nil);
+		Check("a chunk size, blanks, then an extension", Lines(cert, "/size_blank_extension")->Equals(first) & @error = Nil & <>@truncated);
+		Check("a Content-Length that is not a number", Lines(cert, "/bad_length")->Equals("send failed") & @error <> Nil & @error->Has("Content-Length"));
+		Check("a Content-Length list", Lines(cert, "/list_length")->Equals("send failed") & @error <> Nil & @error->Has("Content-Length"));
+
+		# FinishBody: the end of the body after the line a caller needed
+		Check("cut after the line: FinishBody fails", <>Finished(cert, "/done_cut") & @truncated & @error <> Nil);
+		Check("short of the length after the line: FinishBody fails", <>Finished(cert, "/done_short") & @truncated & @error <> Nil);
+		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
+		Check("quiet after the line: FinishBody lets go", Finished(cert, "/idle_chunk") & @error = Nil & <>@truncated);
+		Check("quiet after the line: not waited out", @elapsed < 2.9);
+	}
+
+	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took
+	function : Finished(cert : String, path : String) ~ Bool {
+		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(3000);
+		whole := false;
+		if(stream->Send(Nil, Nil)) {
+			stream->ReadLine();
+			timer := System.Time.Timer->New(true);
+			whole := stream->FinishBody();
+			@elapsed := timer->GetElapsedTime();
+		};
+		@error := stream->GetError();
+		@truncated := stream->IsTruncated();
+		stream->Close();
+
+		return whole;
 	}
 
 	# how many bytes ReadBody returns under a limit

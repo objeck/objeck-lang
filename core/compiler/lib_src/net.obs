@@ -1666,7 +1666,9 @@ stream->Close();
 			LINE_BYTES := 16777216,
 			FRAMING_BYTES := 4096,
 			BODY_BYTES := 268435456,
-			TRAILER_LINES := 100
+			TRAILER_LINES := 100,
+			TAIL_BYTES := 65536,
+			TAIL_MS := 2000
 		}
 
 		@verb : String;
@@ -1693,6 +1695,9 @@ stream->Close();
 		@block : Byte[];
 		@max_line : Int;
 		@max_body : Int;
+		# FinishBody is reading the rest; a limit it runs out of is not a failure
+		@in_tail : Bool;
+		@tail_cut : Bool;
 
 		#~
 		Constructor; nothing is sent until Send or SendFile
@@ -1956,6 +1961,54 @@ stream->Close();
 		}
 
 		#~
+		Checks the end of the body once the line or object that completes a reply has
+		been read. A chunked body, or one of a declared length, is read to its end and
+		discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS
+		milliseconds (the read timeout is lowered to that, so close the stream after): a
+		body cut short or malformed within them is reported; a server that keeps the body
+		open longer is let go, and the reply counts as whole. A body that runs to the close
+		is not read on, as its end cannot show a cut.
+		@return false when the body was cut short or is malformed, see GetError
+		~#
+		method : public : FinishBody() ~ Bool {
+			if(@done | @input = Nil | (<>@chunked & @remaining < 0)) {
+				return <>@truncated;
+			};
+
+			max_bytes := HttpStream->Limit->TAIL_BYTES->As(Int);
+			max_ms := HttpStream->Limit->TAIL_MS->As(Int);
+			if(@input->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				@input->As(System.IO.Net.TCPSecureSocket)->SetRecvTimeout(max_ms);
+			}
+			else if(@input->TypeOf(System.IO.Net.TCPSocket)) {
+				@input->As(System.IO.Net.TCPSocket)->SetRecvTimeout(max_ms);
+			};
+
+			@in_tail := true;
+			clock := System.Time.Timer->New(true);
+			spent := 0.0;
+			read := 0;
+			more := true;
+			while(more) {
+				more := Fill();
+				read += @tail - @head;
+				@head := @tail;
+				@scan := @tail;
+
+				spent += clock->GetElapsedTime();
+				clock->Start();
+				if(more & (read >= max_bytes | spent * 1000.0 >= max_ms->As(Float))) {
+					@tail_cut := true;
+					@done := true;
+					more := false;
+				};
+			};
+			@in_tail := false;
+
+			return <>@truncated;
+		}
+
+		#~
 		Closes the connection. A body not yet read is dropped.
 		~#
 		method : public : Close() ~ Nil {
@@ -1975,6 +2028,8 @@ stream->Close();
 			@status := 0;
 			@error := Nil;
 			@truncated := false;
+			@in_tail := false;
+			@tail_cut := false;
 			@chunked := false;
 			@done := false;
 			@remaining := 0;
@@ -2142,7 +2197,14 @@ stream->Close();
 				@chunked := true;
 			}
 			else if(length <> Nil) {
-				@remaining := length->ToInt();
+				body_length := WebCommon->BodyLength(length);
+				if(body_length < 0) {
+					# a length that is not a plain number cannot say where the body ends
+					Close();
+					@error := "invalid Content-Length";
+					return false;
+				};
+				@remaining := body_length;
 				@done := @remaining <= 0;
 			}
 			else {
@@ -2340,6 +2402,16 @@ stream->Close();
 		}
 
 		method : Truncated() ~ Nil {
+			# in FinishBody a server that goes quiet is the tail running out, not a cut
+			if(@in_tail) {
+				error := SocketError();
+				if(error <> Nil & error->ToLower()->Has("timed out")) {
+					@tail_cut := true;
+					@done := true;
+					return;
+				};
+			};
+
 			if(<>Failed(SocketError(), false)) {
 				@error := "the connection ended before the response did";
 			};
