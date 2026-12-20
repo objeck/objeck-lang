@@ -75,6 +75,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the `int:string:format` property set to `dec` or `oct`, a `\u` escape had been written with those digits, and is now always hex.
 
+### Known limitations
+
+Record and replay; each needs unusual input:
+
+- In a tool's parameter schema, a string that itself begins with the masking marker `#number ` and holds a
+  secret can compare equal to the same string with `#string ` in front of it, so that change replays.
+- Where a prompt holds the text `[REDACTED]` right beside a secret, a change only in how a character is
+  escaped (`\u0021` for `!`) can go unnoticed.
+- An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed
+  reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.
+- A tape edited so that a model reply's tool call is `null` is not always reported as damaged.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added
