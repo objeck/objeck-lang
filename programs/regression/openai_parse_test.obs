@@ -68,6 +68,9 @@ class OpenAIParseTest {
     worked := "{\"text\":\"{$key}\"}";
     kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), "/responses", key);
     Check("a reply that worked is left as it came", EndPoint->ResponseText(kept)->Equals(worked));
+    nulled := "{\"error\":null,\"text\":\"{$key}\"}";
+    kept := EndPoint->StruckReply(Web.HTTP.Response->New(nulled->ToByteArray(), 200, "application/json"), "/responses", key);
+    Check("also one that says its error is null", EndPoint->ResponseText(kept)->Equals(nulled));
 
     data := "config {$key}";
     file := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "text/plain"), "/files/file-1/content", key);
@@ -88,6 +91,10 @@ class OpenAIParseTest {
     Check("and an item that is not an object", Response->ParseResponse(bare) = Nil);
     call := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f'}]}");
     Check("and a function call with no arguments", Response->ParseResponse(call) = Nil);
+    number := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':123}]}");
+    Check("and arguments that are a number", Response->ParseResponse(number) = Nil);
+    said := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':true}]}]}");
+    Check("and a text that is true", Response->ParseResponse(said) = Nil);
     bits := Q("{'status':'completed','output':[{'type':'web_search_call','id':'ws_1'},{'type':'reasoning','summary':[]}]}");
     Check("an item with no content still reads", Response->ParseResponse(bits) <> Nil);
   }

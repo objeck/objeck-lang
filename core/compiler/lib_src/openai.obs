@@ -984,13 +984,22 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				};
 
 				if(type->Equals("function_call")) {
-					if(TextMember(item, "call_id") = Nil | TextMember(item, "name") = Nil | TextMember(item, "arguments") = Nil) {
+					if(<>(IsString(item, "call_id") & IsString(item, "name") & IsString(item, "arguments"))) {
 						return false;
 					};
 				};
 			};
 
 			return true;
+		}
+
+		function : private : IsString(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+
+			return member->GetType() = JsonElement->JsonType->STRING;
 		}
 
 		function : private : AreWholeParts(parts : JsonElement, required : Bool) ~ Bool {
@@ -1013,11 +1022,11 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				};
 
 				if(type->Equals("output_text") | type->Equals("summary_text") | type->Equals("reasoning_text")) {
-					if(TextMember(part, "text") = Nil) {
+					if(<>IsString(part, "text")) {
 						return false;
 					};
 				}
-				else if(type->Equals("refusal") & TextMember(part, "refusal") = Nil) {
+				else if(type->Equals("refusal") & <>IsString(part, "refusal")) {
 					return false;
 				};
 			};
@@ -9036,7 +9045,12 @@ seconds := EndPoint->GetRetryAfter();
 			if(code >= 200 & code < 300) {
 				json := JsonParser->TextToElement(text);
 				if(json <> Nil & json->GetType() = JsonElement->JsonType->OBJECT) {
-					if(<>json->Has("error")) {
+					# a reply that worked may carry "error": null
+					error_json := json->Get("error");
+					if(error_json = Nil) {
+						return response;
+					};
+					if(error_json->IsNull()) {
 						return response;
 					};
 				};

@@ -662,9 +662,9 @@ EndPoint->SetCertificate("gateway.pem");
 		# a copy of a reply with the upload address, a grant in itself, struck from its strings
 		function : private : Unaddressed(elem : JsonElement, upload_url : Url) ~ JsonElement {
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
-				text := StrikeGrant(elem->GetString(), upload_url->GetUrl(), false);
-				text := StrikeGrant(text, upload_url->GetQuery(), false);
-				return JsonElement->New(text);
+				# a piece of the address alone is a grant too; a very short one would take the
+				# reply's own text with it
+				return JsonElement->New(StrikePieces(elem->GetString(), upload_url, 8));
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
@@ -808,37 +808,46 @@ EndPoint->SetCertificate("gateway.pem");
 			# an upload's grant may be any address, one this code was never told among them
 			text := upload_url <> Nil ? StripWords(text, true) : StripUploads(text);
 			if(upload_url <> Nil) {
-				text := StrikeGrant(text, upload_url->GetUrl(), false);
-				query := upload_url->GetQuery();
-				if(query <> Nil) {
-					text := StrikeGrant(text, query, false);
-					parts := query->Split("&");
-					each(part in parts) {
-						equals := part->Find('=');
-						if(equals > -1) {
-							value := part->SubString(equals + 1, part->Size() - equals - 1);
-							# a gateway's grant may be short; the protocol's own word is not one
-							text := StrikeGrant(text, value, <>part->StartsWith("upload_protocol="));
-						};
-					};
-				};
-			};
-
-			if(upload_url <> Nil) {
-				# some gateways put the grant in the path, and an error may hold that piece alone
-				path := upload_url->GetPath();
-				text := StrikeGrant(text, path, false);
-				if(path <> Nil) {
-					segments := path->Split("/");
-					each(segment in segments) {
-						if(<>(segment->Equals("upload") | segment->Equals("v1beta") | segment->Equals("files"))) {
-							text := StrikeGrant(text, segment, true);
-						};
-					};
-				};
+				text := StrikePieces(text, upload_url, 0);
 			};
 
 			return StrikeCredential(text, key);
+		}
+
+		# strikes an upload address, its query, each of its values and each piece of its path,
+		# leaving alone a value or piece shorter than 'least'
+		function : private : StrikePieces(text : String, upload_url : Url, least : Int) ~ String {
+			text := StrikeGrant(text, upload_url->GetUrl(), false);
+			query := upload_url->GetQuery();
+			if(query <> Nil) {
+				text := StrikeGrant(text, query, false);
+				parts := query->Split("&");
+				each(part in parts) {
+					equals := part->Find('=');
+					if(equals > -1) {
+						value := part->SubString(equals + 1, part->Size() - equals - 1);
+						# a gateway's grant may be short; the protocol's own word is not one
+						protocol := part->StartsWith("upload_protocol=");
+						if(value->Size() >= least & <>(protocol & least > 0)) {
+							text := StrikeGrant(text, value, <>protocol);
+						};
+					};
+				};
+			};
+
+			# some gateways put the grant in the path, and an error may hold that piece alone
+			path := upload_url->GetPath();
+			text := StrikeGrant(text, path, false);
+			if(path <> Nil) {
+				segments := path->Split("/");
+				each(segment in segments) {
+					if(<>(segment->Equals("upload") | segment->Equals("v1beta") | segment->Equals("files")) & segment->Size() >= least) {
+						text := StrikeGrant(text, segment, true);
+					};
+				};
+			};
+
+			return text;
 		}
 
 		# strikes a piece of an upload address, as written there and percent-decoded

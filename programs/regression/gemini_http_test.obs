@@ -1511,6 +1511,14 @@ class GeminiHttpTest {
 		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
 		Check("a grant in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
 
+		# a piece of the address alone
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		@say := "grant-echoed-91";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
+		Check("a grant alone in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
+
 		# an error may quote a grant decoded, or with its percent escapes written another way
 		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
 		each(i : grants) {
