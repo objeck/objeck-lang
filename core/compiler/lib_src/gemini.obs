@@ -169,7 +169,7 @@ EndPoint->SetCertificate("gateway.pem");
 		# a server, or a gateway in front of it, may echo what it was sent, so the key and the
 		# upload URL are struck from its words before they are stored or printed. It is done
 		# after decoding, as JSON may spell either with escapes
-		function : private : CheckBody(body : String, key : String, upload_url : Url, renamed : Url) ~ JsonElement {
+		function : private : CheckBody(body : String, key : String, upload_url : Url, renamed : String) ~ JsonElement {
 			response_json := ParseObject(body, key, upload_url);
 			if(response_json = Nil) {
 				return Nil;
@@ -179,15 +179,28 @@ EndPoint->SetCertificate("gateway.pem");
 			if(error_json <> Nil & <>error_json->IsNull()) {
 				error_message := Redact(Redact(ErrorText(error_json), @api_key, Nil), key, upload_url);
 				# a grant the reply renamed goes before the words are stored or printed
-				if(renamed <> Nil) {
-					error_message := Redact(error_message, key, renamed);
-				};
+				error_message := StrikeRenamed(error_message, key, renamed);
 				SetLastError(error_message);
 				">>> Error: {$error_message} <<<"->ErrorLine();
 				return Nil;
 			};
 
 			return response_json;
+		}
+
+		# text with the grant of each upload URL a reply named struck; Nil names none
+		function : private : StrikeRenamed(text : String, key : String, renamed : String) ~ String {
+			if(renamed = Nil) {
+				return text;
+			};
+
+			shown := text;
+			addresses := renamed->Split(", ");
+			each(address in addresses) {
+				shown := Redact(shown, key, Url->New(address));
+			};
+
+			return shown;
 		}
 
 		# a body that is a JSON object, whatever it holds: a long-running operation
@@ -563,7 +576,7 @@ EndPoint->SetCertificate("gateway.pem");
 			return ReadReply(response, is_operation, key, upload_url, Nil);
 		}
 
-		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url, renamed : Url) ~ JsonElement {
+		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url, renamed : String) ~ JsonElement {
 			if(response = Nil) {
 				return Nil;
 			};
@@ -657,18 +670,16 @@ EndPoint->SetCertificate("gateway.pem");
 
 			response := client->Post(upload_url, data, mime_type, GetCertificate());
 			# the reply may name a session of its own, another grant than the one used
-			replaced : Url := Nil;
+			replaced : String := Nil;
 			if(response <> Nil) {
 				named := client->GetResponseHeaders()->Find("x-goog-upload-url");
 				if(named <> Nil & <>named->IsEmpty()) {
-					replaced := Url->New(named);
+					replaced := named;
 				};
 			};
 
 			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url, replaced)) {
-				if(replaced <> Nil) {
-					SetLastError(Redact(GetLastError(), key, replaced));
-				};
+				SetLastError(StrikeRenamed(GetLastError(), key, replaced));
 				return Nil;
 			};
 
@@ -676,11 +687,14 @@ EndPoint->SetCertificate("gateway.pem");
 			if(reply <> Nil) {
 				reply := Unaddressed(reply, key, upload_url);
 				if(replaced <> Nil) {
-					reply := Unaddressed(reply, key, replaced);
+					others := replaced->Split(", ");
+					each(other_url in others) {
+						reply := Unaddressed(reply, key, Url->New(other_url));
+					};
 				};
 			}
-			else if(replaced <> Nil) {
-				SetLastError(Redact(GetLastError(), key, replaced));
+			else {
+				SetLastError(StrikeRenamed(GetLastError(), key, replaced));
 			};
 			return reply;
 		}
@@ -728,8 +742,29 @@ EndPoint->SetCertificate("gateway.pem");
 				return "[redacted]";
 			};
 
-			return Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true);
+			return StrikeShort(Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true), upload_url);
 		}
+
+		# a grant of three characters inside a longer text: struck where no letter or digit
+		# touches it, so words that happen to hold it are left alone
+		function : private : StrikeShort(text : String, upload_url : Url) ~ String {
+			query := upload_url->GetQuery();
+			if(query = Nil) {
+				return text;
+			};
+
+			shown := text;
+			parts := query->Split("&");
+			each(part in parts) {
+				value := Value(part);
+				if(value->Size() = 3 & <>IsProtocolWord(value)) {
+					shown := StrikeWord(shown, value);
+				};
+			};
+
+			return shown;
+		}
+
 
 		# the member names the library reads, which are no grant whatever an address holds
 		function : private : IsReplyName(name : String) ~ Bool {
@@ -821,6 +856,12 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			location := client->GetResponseHeaders()->Find("x-goog-upload-url");
+			if(location <> Nil) {
+				if(location->Has(", ")) {
+					SetLastError("Upload start failed: the response names more than one upload URL");
+					return Nil;
+				};
+			};
 			if(location = Nil | location->IsEmpty()) {
 				SetLastError("Upload start failed: the response has no x-goog-upload-url header");
 				return Nil;
@@ -898,7 +939,7 @@ EndPoint->SetCertificate("gateway.pem");
 			return UploadAccepted(client, response, step, key, upload_url, Nil);
 		}
 
-		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url, renamed : Url) ~ Bool {
+		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url, renamed : String) ~ Bool {
 			if(response = Nil | response->GetCode() = 0) {
 				# a start has no upload URL yet, and the error may name one: every address goes
 				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
@@ -6324,12 +6365,10 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				# a cut one and keeps a trailing event, within the tail limits
 				if(@finish_reason <> Nil & <>@in_tail) {
 					@in_tail := true;
-					if(@events->IsFramed()) {
-						@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
-					}
-					else {
-						@reading_done := true;
-					};
+					# a body that runs to the close is read on only briefly, for what was sent with
+					# the finish reason: its end shows no cut, and a server may hold it open
+					tail_ms := @events->IsFramed() ? ContentStream->Tail->TAIL_MS->As(Int) : 300;
+					@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), tail_ms);
 				};
 
 				if(text <> Nil & <>text->IsEmpty()) {
@@ -6727,8 +6766,8 @@ stream->Close();
 
 			# a "[DONE]" event ends the events, not the body: read what is left of a framed
 			# one, within the tail limits, to see that it ends whole
-			if(read_rest & <>@failed & @in_tail & @events->IsFramed()) {
-				@events->Drain();
+			if(read_rest & <>@failed & @in_tail) {
+				@events->FinishBody();
 			};
 			@events->Close();
 
@@ -10339,9 +10378,9 @@ stream->Close();
 
 			# the completed event is not the end of a framed body: read the rest, within the
 			# tail limits, to see that it ends whole
-			if(read_rest & <>@failed & @completed <> Nil & @events->IsFramed()) {
+			if(read_rest & <>@failed & @completed <> Nil) {
 				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
-				@events->Drain();
+				@events->FinishBody();
 			};
 			@events->Close();
 

@@ -2010,14 +2010,19 @@ stream->Close();
 		milliseconds (the read timeout is lowered to that, so close the stream after): a
 		body cut short or malformed within them is reported; a server that keeps the body
 		open longer is let go, and the reply counts as whole. A body that runs to the close
-		is not read on, as its end cannot show a cut. An error the server sent in what is
-		left, an "error" event or a line holding an error object, fails the check too.
+		is read on in the same way, though its end cannot show a cut. An error the server
+		sent in what is left, an "error" event or a line holding an error object, fails the
+		check too.
 		@return false when the body was cut short or is malformed, or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
-			if(@done | @input = Nil | (<>@chunked & @remaining < 0)) {
+			if(@done | @input = Nil) {
 				return <>@truncated;
 			};
+
+			framed := @chunked | @remaining >= 0;
+			cut := @truncated;
+			earlier := @error;
 
 			# the limits are checked before every socket read (see Raw), so a server that
 			# sends one byte at a time, inside a chunk-size line or a trailer, cannot hold
@@ -2041,6 +2046,12 @@ stream->Close();
 				@scan := @tail;
 			};
 			@in_tail := false;
+
+			# with no framing, only what the server said counts against the reply
+			if(<>framed & <>reported) {
+				@truncated := cut;
+				@error := earlier;
+			};
 
 			return <>(@truncated | reported);
 		}

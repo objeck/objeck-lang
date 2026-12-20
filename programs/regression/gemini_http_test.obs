@@ -1,4 +1,5 @@
 # EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# TIMEOUT: 180
 #~
 The Gemini client over the wire, against a local HTTPS server that records what
 the client sends and answers with replies shaped as the Gemini API documents
@@ -1722,6 +1723,19 @@ class GeminiHttpTest {
 		@stored := J("{'error':{'message':'Invalid session rotated-grant-77'}}");
 		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
 		Check("a replacement grant in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+
+		# the header may come twice: each grant it names is struck
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n" +
+			"X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-88\r\n";
+		@stored := J("{'error':{'message':'Invalid session rotated-grant-77 and rotated-grant-88'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("two replacement grants in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+
+		# a three character grant inside a longer text, and words that only hold it
+		Loses("a short grant within text", "&token=q7z", "session q7z accepted", key, "q7z");
+		file := Stored("&token=q7z", "{'name':'files/f1','displayName':'aq7z q7zb xq7z9'}", key);
+		Check("words that hold a short grant are kept", file <> Nil & file->GetDisplayName()->Equals("aq7z q7zb xq7z9"));
 
 		# an ordinary reply that uses the protocol's words comes through as it is
 		file := Stored("", "{'name':'files/f1','displayName':'resumable upload of files v1beta, 100% done.txt','sizeBytes':'6'," +

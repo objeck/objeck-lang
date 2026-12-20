@@ -384,6 +384,10 @@ class SseStreamTest {
 			Check("what is not an error after DONE is let be: {$i}", @error = Nil);
 		};
 
+		# FinishBody reads on in a body that runs to the close too
+		Check("a body that runs to the close, an error after DONE: FinishBody fails", <>Finishes("data: one\n\ndata: [DONE]\n\ndata: {\"error\":\"late\"}\n\n"));
+		Check("a body that runs to the close, nothing after DONE: FinishBody passes", Finishes("data: one\n\ndata: [DONE]\n\n"));
+
 		# a secret written with percent escapes, once or twice over, is struck
 		Check("a percent-spelled secret is struck", Web.HTTP.WebCommon->StrikeSpelled("at %6Bey123", "key123")->Equals("at [redacted]"));
 		Check("and one escaped twice", Web.HTTP.WebCommon->StrikeSpelled("at %256Bey123", "key123")->Equals("at [redacted]"));
@@ -427,6 +431,23 @@ class SseStreamTest {
 	}
 
 	# the events up to "[DONE]", then the rest drained; the body ends as a file does
+	# FinishBody's answer for a body with no length and no chunks, after its events are read
+	function : Finishes(body : String) ~ Bool {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200, Nil, Nil, Nil);
+		Drain(stream);
+		whole := stream->FinishBody();
+		reader->Close();
+		File->Delete(path);
+
+		return whole;
+	}
+
 	function : AfterDone(body : String, transfer_encoding : String, content_length : String) ~ String {
 		path := "sse_stream_test.tmp";
 		writer := FileWriter->New(path);

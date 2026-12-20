@@ -403,6 +403,10 @@ class Mock {
 			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
 			@linger_ms := 6000;
 		}
+		else if(text->Find("\"model\":\"done-then-error\"") > -1) {
+			# no length and no chunks, with an error after the line that ends the reply
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":true}\n{\"error\":\"late\"}\n");
+		}
 		else if(text->Find("\"model\":\"done-cut\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
 		}
@@ -1294,6 +1298,13 @@ class OllamaHttpTest {
 		pulled := Model->Pull("success-then-pings");
 		Check("a pull that reports success, then only blank lines: success", pulled);
 		Check("a pull that reports success, then only blank lines: let go", timer->GetElapsedTime() < 5.0);
+		System.Concurrency.Thread->Sleep(5000);
+
+		EndPoint->SetLastError(Nil);
+		failing := Chat->New("done-then-error", false);
+		errored := failing->Stream("hi");
+		said := errored = Nil ? Nil : errored->GetReply();
+		Check("an unframed reply with an error after done: no reply", errored <> Nil & said = Nil);
 	}
 
 	function : StreamFails(model : String, expect : String) ~ Nil {
