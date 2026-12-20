@@ -1599,11 +1599,11 @@ class Demo {
      </thead>
      <tbody>
       <tr><td data-label="method"><code>enumerate()</code></td><td data-label="what it does">follows every combination of choices; the answer is exact</td><td data-label="use it when">every distribution is discrete and there are not too many paths. <code>enumerate(n)</code> stops with an error beyond <code>n</code> runs (default 1,000,000)</td></tr>
-      <tr><td data-label="method"><code>importance(runs, seed)</code></td><td data-label="what it does">runs the model <code>runs</code> times and weighs each run by how likely its observations were</td><td data-label="use it when">anything: continuous values, observed data, many choices</td></tr>
-      <tr><td data-label="method"><code>rejection(runs, seed)</code></td><td data-label="what it does">keeps <code>runs</code> runs where every <code>observe holds;</code> held</td><td data-label="use it when">the conditions are not rare. Cannot use <code>observe value ~ Dist</code></td></tr>
+      <tr><td data-label="method"><code>importance(samples, seed)</code></td><td data-label="what it does">runs the model <code>samples</code> times and weighs each run by how likely its observations were</td><td data-label="use it when">anything: continuous values, observed data, many choices</td></tr>
+      <tr><td data-label="method"><code>rejection(samples, seed)</code></td><td data-label="what it does">keeps <code>samples</code> runs where every <code>observe holds;</code> held</td><td data-label="use it when">the conditions are not rare. Cannot use <code>observe value ~ Dist</code></td></tr>
      </tbody>
     </table>
-    <p>The seed makes a sampling run repeatable: the same model, count and seed give the same posterior, on every platform. A <code>Posterior</code> answers:</p>
+    <p>The seed makes a sampling run repeatable: the same model, count and seed give the same posterior. Every platform draws the same random stream; what is computed from it goes through the platform's own logarithm and exponential, so two platforms can differ in the last digits. A <code>Posterior</code> answers:</p>
 <pre class="plain">posterior-&gt;Probability(true);          # Probability(Bool), (Int) or (String): the type the model returns
 posterior-&gt;Mean();                     # Mean, Variance, StdDev, Min, Max of a Bool, Int or Float result
 posterior-&gt;Quantile(0.95);             # the value below which 95% of the probability lies
@@ -1625,9 +1625,9 @@ posterior-&gt;GetEffectiveSampleSize();   # how many independent samples the wei
       <tr><td data-label="class"><code>Binomial(n, p)</code></td><td data-label="arguments">trials up to 100,000</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">yes</td></tr>
       <tr><td data-label="class"><code>Poisson(rate)</code></td><td data-label="arguments">above 0, at most 700</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">no</td></tr>
       <tr><td data-label="class"><code>Uniform(low, high)</code></td><td data-label="arguments"><code>high</code> above <code>low</code></td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
-      <tr><td data-label="class"><code>Normal(mean, sd)</code></td><td data-label="arguments"><code>sd</code> above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
-      <tr><td data-label="class"><code>Exponential(rate)</code></td><td data-label="arguments">above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
-      <tr><td data-label="class"><code>Beta(a, b)</code></td><td data-label="arguments">both above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Normal(mean, sd)</code></td><td data-label="arguments"><code>sd</code> above 0; both at most 1e300 in size</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Exponential(rate)</code></td><td data-label="arguments">from 1e-300 to 1e300</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Beta(a, b)</code></td><td data-label="arguments">both from 1e-12 to 1e9</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
      </tbody>
     </table>
     <p>Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises <code>ProbError</code> naming the class and the value. Any class with <code>Draw(trace : ProbTrace, site : Int)</code> is a distribution you can <code>sample</code>, and one that also has <code>Observe(trace, site, value)</code> can follow <code>~</code> in an <code>observe</code>: wrap a library distribution, as <code>Skewed</code> does in <code>programs/regression/prob_model_syntax_test.obs</code>.</p>

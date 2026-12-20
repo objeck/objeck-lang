@@ -474,9 +474,15 @@ class Parser {
   inline bool IsModelWord(const wchar_t* word) {
     return Match(TOKEN_IDENT) && scanner->GetToken()->GetIdentifier() == word;
   }
-  // 'infer Name(': a contextual keyword, taken where a name could not follow a name
+  // a name followed by a name on its own line. The ';' between statements is optional, so a name that starts
+  // the next line starts the next statement
+  inline bool IsNameOnSameLine() {
+    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && scanner->GetToken()->GetLineNumber() == scanner->GetToken(1)->GetLineNumber();
+  }
+  // 'infer Name(': a contextual keyword, taken where a name could not follow a name.
+  // 'infer is Type' tests the type of a value named 'infer'
   inline bool IsInferStart() {
-    return Match(TOKEN_IDENT) && Match(TOKEN_IDENT, 1) && scanner->GetToken()->GetIdentifier() == L"infer";
+    return IsNameOnSameLine() && scanner->GetToken()->GetIdentifier() == L"infer" && scanner->GetToken(1)->GetIdentifier() != L"is";
   }
   int CurrentSpliceKind();
   Class* ParseModel(const std::wstring& bundle_name, int depth);

@@ -162,7 +162,7 @@ class ProbApiTest {
 	}
 
 	function : Near(got : Float, want : Float, what : String) ~ Nil {
-		if((got - want)->Abs() > 0.00000001) {
+		if(<>((got - want)->Abs() <= 0.00000001)) {
 			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
 			@fails += 1;
 		};

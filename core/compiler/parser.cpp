@@ -2771,7 +2771,7 @@ Statement* Parser::ParseStatement(int depth, bool semi_colon)
   }
   // 'observe' where no model is being written: a name cannot be followed by a name, so this is the keyword out of place
   else if(!InModel() && IsModelWord(L"observe") &&
-          (Match(TOKEN_IDENT, 1) || Match(TOKEN_TRUE_ID, 1) || Match(TOKEN_FALSE_ID, 1) || Match(TOKEN_INT_LIT, 1) || Match(TOKEN_FLOAT_LIT, 1))) {
+          (IsNameOnSameLine() || Match(TOKEN_TRUE_ID, 1) || Match(TOKEN_FALSE_ID, 1) || Match(TOKEN_INT_LIT, 1) || Match(TOKEN_FLOAT_LIT, 1))) {
     ProcessError(L"'observe' is only meaningful in the body of a 'model'\n\tA model states what a program believes: "
                  L"'model Name(...) ~ Bool { ...; observe holds; ...; return value; }' (docs/design/PROBABILISTIC_SYNTAX.md)",
                  TOKEN_SEMI_COLON);
@@ -5460,7 +5460,7 @@ Expression* Parser::ParseSimpleExpression(int depth)
   if(IsInferStart()) {
     return ParseInfer(depth + 1);
   }
-  if(!InModel() && IsModelWord(L"sample") && Match(TOKEN_IDENT, 1) && Match(TOKEN_OPEN_PAREN, 2)) {
+  if(!InModel() && IsModelWord(L"sample") && IsNameOnSameLine() && Match(TOKEN_OPEN_PAREN, 2)) {
     ProcessError(L"'sample' is only meaningful in the body of a 'model'\n\tA model draws its random values with 'sample', as in "
                  L"'rain := sample Bernoulli(0.2);' (docs/design/PROBABILISTIC_SYNTAX.md)", TOKEN_SEMI_COLON);
     return nullptr;
@@ -10599,7 +10599,23 @@ namespace {
 
 bool Parser::IsAgentSpliceName()
 {
-  return Match(TOKEN_IDENT) && scanner->GetToken()->GetIdentifier().compare(0, AGENT_SPLICE_PREFIX.size(), AGENT_SPLICE_PREFIX) == 0;
+  if(!Match(TOKEN_IDENT)) {
+    return false;
+  }
+
+  // the prefix and then the number of a piece: a user's name may start the same way
+  const std::wstring ident = scanner->GetToken()->GetIdentifier();
+  const size_t start = AGENT_SPLICE_PREFIX.size();
+  if(ident.size() <= start || ident.size() > start + 6 || ident.compare(0, start, AGENT_SPLICE_PREFIX) != 0) {
+    return false;
+  }
+  for(size_t i = start; i < ident.size(); ++i) {
+    if(ident[i] < L'0' || ident[i] > L'9') {
+      return false;
+    }
+  }
+
+  return agent_splices && (size_t)std::stoi(ident.substr(start)) < agent_splices->size();
 }
 
 /****************************
@@ -11591,9 +11607,16 @@ PARSER_NO_INLINE Expression* Parser::ParseInfer(int depth)
   ExpressionList* args = TreeFactory::Instance()->MakeExpressionList();
   args->AddExpression(model_call);
   if(settings) {
+    // a setting given by name keeps its name, and is bound by it as in any other call
     const std::vector<Expression*> written = settings->GetExpressions();
+    const std::vector<std::wstring> names = settings->GetNames();
     for(size_t i = 0; i < written.size(); ++i) {
-      args->AddExpression(written[i]);
+      if(i < names.size() && !names[i].empty()) {
+        args->AddNamedExpression(written[i], names[i]);
+      }
+      else {
+        args->AddExpression(written[i]);
+      }
     }
   }
 
@@ -11672,6 +11695,12 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   std::vector<AgentSplice> splices;
   std::vector<std::wstring> parameters;
 
+  if(name.compare(0, 6, L"prob__") == 0 || name.compare(0, 7, L"agent__") == 0) {
+    fail(name_line, name_pos, L"A model's name may not start with 'prob__' or 'agent__': the names the compiler writes do");
+    skip_body();
+    return nullptr;
+  }
+
   // the parameter list, kept as written, its names noted for the function that makes the model
   AgentSplice written;
   written.file_name = file_name;
@@ -11712,6 +11741,14 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
       return nullptr;
     }
     written.text = scanner->GetSourceBefore(close_line, close_pos + 1);
+
+    // the code written for the model has names of its own, which a parameter's would hide or be taken for
+    for(size_t i = 0; i < parameters.size(); ++i) {
+      if(parameters[i].compare(0, 6, L"prob__") == 0 || parameters[i].compare(0, 7, L"agent__") == 0) {
+        fail(written.line, written.pos, L"A parameter of a model may not start with 'prob__' or 'agent__': the names the compiler writes do");
+        break;
+      }
+    }
   }
   else {
     // no parameter list was written: the text is no piece of the user's file, and starts at its own first character
