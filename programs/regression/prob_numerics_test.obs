@@ -185,6 +185,19 @@ model BetaPeak() ~ Bool {
 	return b;
 }
 
+# an observation so far from the mode that its distance rounds to the mode itself
+model Tail() ~ Bool {
+	observe 1.0e-20 ~ Beta(10001.0, 10001.0);
+	return true;
+}
+
+# parentheses inside an observed expression are not a function type
+model Summed() ~ Bool {
+	x := 2.0;
+	observe 1.0 + (x + 1.0) ~ Normal(0.0, 1.0);
+	return true;
+}
+
 model Echo(text : String) ~ String {
 	return text;
 }
@@ -547,6 +560,13 @@ class ProbNumericsTest {
 		Check(p->Mean() = 1.7976931348623157e308, "the mean of the largest Float");
 		p := infer BetaPeak() using enumerate();
 		Near(p->Probability(true), 0.49999, 1.0e-6, "a peaked Beta, observed a million times");
+		p := infer Tail() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "a Beta far out in its tail");
+		p := infer Summed() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "parentheses in an observed expression");
+		p := infer Echo("same") using enumerate();
+		p->Mode()->AsString()->Append("!");
+		Near(p->Probability("same"), 1.0, 1.0e-12, "a result's text written over");
 		word := String->New("first");
 		p := infer Echo(word) using enumerate();
 		word->Append("!");

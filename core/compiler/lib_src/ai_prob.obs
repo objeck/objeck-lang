@@ -112,7 +112,7 @@ bundle System.AI {
 
 		# the upper half of a Float's digits (Veltkamp), so that products of halves are exact
 		function : private : Top(x : Float) ~ Float {
-			if(x->Abs() > 1.0e280) {
+			if(x->Abs() > 1.0e280 & x - x = 0.0) {
 				return Top(x / 268435456.0) * 268435456.0;
 			};
 
@@ -401,7 +401,7 @@ value->AsInt()->PrintLine();        # 3
 				return "";
 			};
 
-			return @text;
+			return String->New(@text);
 		}
 
 		#~
@@ -2015,8 +2015,13 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 			if(@a > 1.0e4 & @b > 1.0e4 & value > 0.0 & value < 1.0) {
 				mode := (@a - 1.0) / (@a + @b - 2.0);
 				trace->Score(@log_norm + (@a - 1.0) * mode->Log() + (@b - 1.0) * ProbMath->Log1p(0.0 - mode));
-				trace->ScoreProduct(@a - 1.0, ProbMath->Log1p((value - mode) / mode));
-				trace->ScoreProduct(@b - 1.0, ProbMath->Log1p((mode - value) / (1.0 - mode)));
+				# near the mode the difference keeps what a quotient would round off; far from it a
+				# Log1p of the difference has nothing left to take
+				d := value - mode;
+				rise := d->Abs() < 0.5 * mode ? ProbMath->Log1p(d / mode) : (value / mode)->Log();
+				fall := d->Abs() < 0.5 * (1.0 - mode) ? ProbMath->Log1p((0.0 - d) / (1.0 - mode)) : ProbMath->Log1p(0.0 - value) - ProbMath->Log1p(0.0 - mode);
+				trace->ScoreProduct(@a - 1.0, rise);
+				trace->ScoreProduct(@b - 1.0, fall);
 				return;
 			};
 
@@ -2393,6 +2398,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@return the variance of a numeric result
 		~#
 		method : public : Variance() ~ Float {
+			RequireNumeric();
 			return Float->Exp(LogVariance());
 		}
 
@@ -2400,6 +2406,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@return the standard deviation of a numeric result
 		~#
 		method : public : StdDev() ~ Float {
+			RequireNumeric();
 			# from the logarithm: a variance too large or too small to hold has a root that is neither
 			return Float->Exp(0.5 * LogVariance());
 		}

@@ -5658,7 +5658,8 @@ Expression* Parser::ParseSimpleExpression(int depth)
     }
     NextToken();
 
-    if(Match(TOKEN_TILDE)) {
+    if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                               (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
       NextToken();
       std::vector<Type*> func_params;
       for(Expression* item : group) {
