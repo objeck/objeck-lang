@@ -1835,6 +1835,8 @@ class GeminiHttpTest {
 		# pieces of two responses are not one reply
 		Check("a reply of two responses", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
 			Data("{'responseId':'r2','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) = Nil);
+		Check("a reply of two responses with an empty ID between", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") + Data("{'responseId':''}") +
+			Data("{'responseId':'r2','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) = Nil);
 		Check("and one of a single response", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
 			Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) <> Nil);
 
