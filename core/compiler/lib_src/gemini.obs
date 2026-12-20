@@ -5836,6 +5836,40 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 	# null passes unless the reply is nothing without it; members this library does not
 	# read are not looked at
 	class : private : ReplyCheck {
+		# whether an event that was given a name lost what it carried: no data, or, for a stream
+		# whose data names its own kind in a member, not that member
+		function : Lost(event : SSEEvent, member : String) ~ Bool {
+			named := event->GetEvent();
+			if(named = Nil) {
+				return false;
+			};
+			if(named->Size() = 0 | named->Equals("message") | named->Equals("error") | named->EndsWith(".failed")) {
+				return false;
+			};
+
+			data := event->GetData();
+			if(data = Nil) {
+				return true;
+			};
+			if(data->Trim()->Size() = 0) {
+				return true;
+			};
+			if(member = Nil) {
+				return false;
+			};
+
+			# data that is not JSON is for the reader of it to refuse
+			json := JsonParser->TextToElement(data);
+			if(json = Nil) {
+				return false;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			return EndPoint->JsonString(json, member) = Nil;
+		}
+
 		# the member is of the kind
 		function : Kind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := json->Get(name);
@@ -6397,6 +6431,11 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed"))) {
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
+				};
+				# one that was given a name has to carry what that name promises
+				if(<>@failed & ReplyCheck->Lost(event, Nil)) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event with no data");
 				};
 				if(@failed) {
 					break;
@@ -10130,6 +10169,11 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
 				};
+				# one that was given a name has to carry what that name promises
+				if(<>@failed & ReplyCheck->Lost(event, "event_type")) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event with no data");
+				};
 				if(@failed | @completed <> Nil) {
 					break;
 				};
@@ -10405,6 +10449,36 @@ stream->Close();
 						message += ": {$error_text}";
 					};
 					EndPoint->SetLastError(EndPoint->StrikeKey(message, @key));
+					return false;
+				};
+			};
+
+			# an error of its own is one, a status of 'completed' notwithstanding
+			own_json := completed_json->Get("error");
+			if(own_json <> Nil) {
+				if(<>own_json->IsNull()) {
+					@failed := true;
+					error_text := EndPoint->ErrorText(own_json);
+					EndPoint->SetLastError(EndPoint->StrikeKey("The interaction carried an error: {$error_text}", @key));
+					return false;
+				};
+			};
+
+			# steps listed beside streamed ones are the same steps: a call that only the list holds
+			# would be lost
+			listed_json := EndPoint->JsonArray(completed_json, "steps");
+			if(listed_json <> Nil & <>@steps->IsEmpty() & listed_json->Size() > 0) {
+				agrees := listed_json->Size() = @steps->Size();
+				for(i := 0; agrees & i < @steps->Size(); i += 1;) {
+					kind := EndPoint->JsonString(@steps->Get(i)->ToJson(), "type");
+					listed_kind := EndPoint->JsonString(listed_json->Get(i), "type");
+					if(kind <> Nil & listed_kind <> Nil) {
+						agrees := kind->Equals(listed_kind);
+					};
+				};
+				if(<>agrees) {
+					@failed := true;
+					EndPoint->SetLastError("The completed interaction's steps are not the ones that were streamed");
 					return false;
 				};
 			};
