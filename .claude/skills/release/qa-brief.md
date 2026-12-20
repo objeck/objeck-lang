@@ -50,7 +50,9 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - an upload address only mentioned in a refused start, a key put together from a stream's pieces, a
   short key in a finish message, and an Ollama key lost while keys were being changed;
 - a Gemini part marked `thought: false`, a long response header in `HttpClient` and `HttpsClient`, and
-  an Ollama environment key that changed before the reply came.
+  an Ollama environment key that changed before the reply came;
+- a shared list of Ollama keys behind a lazily made lock (gone: each request strikes its own), thoughts of
+  two interaction steps joining into a key, and a response head cut off before its blank line.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 

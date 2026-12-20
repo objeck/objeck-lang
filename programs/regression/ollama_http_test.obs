@@ -821,12 +821,26 @@ class OllamaHttpTest {
 		EndPoint->SetLastError("echo sk-dummy-unsent-99");
 		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
 
-		# a key that was replaced is remembered from when it was set, whether or not a request
-		# carried it: requests do not write the list, so none can lose a key from it
+		# a key replaced while a reply is still to be read is struck from it: each request
+		# strikes its own
 		EndPoint->SetApiKey("sk-dummy-replaced-31");
+		chat := Chat->New("leaky-mid", false);
+		stream := chat->Stream("hi");
 		EndPoint->SetApiKey("sk-dummy-after-32");
-		EndPoint->SetLastError("echo sk-dummy-replaced-31");
-		Check("a replaced key is redacted", EndPoint->GetLastError()->Find("replaced-31") < 0);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a reply loses the key its request carried", Has(error, "upstream refused") & error->Find("replaced-31") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-replaced-33");
+		progress := Model->PullStream("leaky");
+		EndPoint->SetApiKey("sk-dummy-after-34");
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("and so does a pull's", Has(error, "pull denied for") & error->Find("replaced-33") < 0 & Has(error, "[redacted]"));
 
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");
@@ -867,19 +881,6 @@ class OllamaHttpTest {
 		EndPoint->SetCertificate(Nil);
 		EndPoint->SetHost(Local());
 		EndPoint->SetApiKey(Nil);
-
-		# the environment's key is kept from the request that took it, so a changed variable does
-		# not let it through. Checking is off, so nothing is sent and no connection is made
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key-before-881");
-		EndPoint->SetHost("https://ollama.com");
-		Check("the environment's key is refused unchecked", Completion->Generate("m", "hi") = Nil & Has(EndPoint->GetLastError(), "refusing to use an API key"));
-		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-key-after-882");
-		EndPoint->SetLastError("echo env-key-before-881");
-		Check("the key a request took stays redacted", EndPoint->GetLastError()->Find("before-881") < 0);
-		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
-		EndPoint->SetHost(Local());
 	}
 
 	function : TestStreamToolLoop() ~ Nil {

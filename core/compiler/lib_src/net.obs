@@ -1200,7 +1200,7 @@ response->GetStatusCode()->PrintLine();
 					if(status_code <> 0) {
 						line : String := Nil;
 						do {
-							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
 								socket->Close();
 								return Nil;
@@ -1515,7 +1515,7 @@ if(response <> Nil & response->GetCode() = 200) {
 						has_length := false;
 						line : String := Nil;
 						do {
-							line := WebCommon->ReadFieldLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 							if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
 								socket->Close();
 								return Nil;
