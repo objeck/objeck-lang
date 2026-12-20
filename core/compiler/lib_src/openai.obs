@@ -987,6 +987,24 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					if(<>(IsString(item, "call_id") & IsString(item, "name") & IsString(item, "arguments"))) {
 						return false;
 					};
+					if(TextMember(item, "call_id")->Size() = 0 | TextMember(item, "name")->Size() = 0) {
+						return false;
+					};
+					# a reply that says it was cut short keeps what arrived
+					status := TextMember(response_json, "status");
+					cut := false;
+					if(status <> Nil) {
+						cut := status->Equals("incomplete");
+					};
+					if(<>cut) {
+						parsed := JsonParser->TextToElement(TextMember(item, "arguments"));
+						if(parsed = Nil) {
+							return false;
+						};
+						if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+							return false;
+						};
+					};
 				};
 			};
 
@@ -5800,7 +5818,8 @@ if(reply <> Nil) {
 						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 						return Nil;
 					};
-					if(status->Equals("failed") | status->Equals("cancelled")) {
+					# an incomplete one is cut short, and the pair has nothing to say so with
+					if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("incomplete")) {
 						details_json := done_json->Get("status_details");
 						message : String;
 						if(details_json <> Nil) {

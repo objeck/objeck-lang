@@ -223,6 +223,9 @@ class MockServer from System.Concurrency.Thread {
 					if(OpenAIFeaturesTest->RealtimeOdd() = 1) {
 						Send(client, "{\"type\":\"response.done\",\"response\":{}}");
 					}
+					else if(OpenAIFeaturesTest->RealtimeOdd() = 3) {
+						Send(client, "{\"type\":\"response.done\",\"response\":{\"status\":\"incomplete\",\"output\":[]}}");
+					}
 					else {
 						Send(client, "{\"type\":\"response.output_audio.delta\",\"delta\":\"!!!!\"}");
 						Send(client, OpenAIFeaturesTest->RealtimeDone());
@@ -1411,7 +1414,7 @@ class OpenAIFeaturesTest {
 			Is(JsonParser->TextToElement(@messages->Get(2)), "type", "response.create");
 		};
 
-		odd := ["a done event with no status", "audio that is not base64"];
+		odd := ["a done event with no status", "audio that is not base64", "a response cut short"];
 		each(i : odd) {
 			@messages := Vector->New()<String>;
 			@realtime_odd := i + 1;

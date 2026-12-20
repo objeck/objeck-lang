@@ -1231,7 +1231,9 @@ class GeminiHttpTest {
 			"'candidates':[{'content':{'parts':[{'fileData':{}}]}}]",
 			"'candidates':[{'content':{'parts':[{'file_data':{'mimeType':'audio/mp3'}}]}}]",
 			"'candidates':[{'content':{'parts':[{'text':7}]}}]",
-			"'candidates':[{'index':0,'finishReason':false}]"];
+			"'candidates':[{'index':0,'finishReason':false}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'','args':{}}}]}}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'f','args':[]}}]}}]"];
 		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
 		each(i : parts) {
 			part := parts[i];
@@ -1245,6 +1247,19 @@ class GeminiHttpTest {
 			candidate := stream = Nil ? Nil : stream->GetCandidate();
 			Check("a piece that cannot be read fails the stream: {$i}", stream <> Nil & candidate = Nil & EndPoint->GetLastError() <> Nil);
 		};
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0}}]}") + done);
+		scored_stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		while(scored_stream <> Nil & scored_stream->HasNext()) {
+			scored_stream->Next();
+		};
+		scored := scored_stream = Nil ? Nil : scored_stream->GetCandidate();
+		weighed := false;
+		if(scored <> Nil) {
+			weighed := scored->GetAvgLogprobs() < -0.4 & scored->GetLogprobs() <> Nil;
+		};
+		Check("a streamed candidate keeps its log probabilities", weighed);
 
 		# what a step starts with, its media and its annotations are part of the reply
 		Reset();
@@ -2004,7 +2019,10 @@ class GeminiHttpTest {
 			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}",
 			"{'event_type':'step.start','index':0,'step':{}}",
 			"{'event_type':'step.start','step':{'type':'model_output'}}",
-			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1'}}"];
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1'}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','name':'f','arguments':{}}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'','arguments':{}}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'f','arguments':[]}}"];
 		deltas := ["null", "{'text':'x'}", "{'type':'arguments_delta','arguments':null}", "{'type':'arguments_delta'}",
 			"{'type':'text'}", "{'type':'thought_signature','signature':1}", "{'type':'thought_summary'}",
 			"{'type':'thought_summary','content':{'type':'text'}}"];

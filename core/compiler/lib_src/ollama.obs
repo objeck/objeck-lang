@@ -2020,6 +2020,9 @@ if(stream <> Nil) {
 				if(name_json->GetType() <> JsonElement->JsonType->STRING) {
 					return false;
 				};
+				if(name_json->GetString()->Size() = 0) {
+					return false;
+				};
 				if(<>Fits(function_json, "arguments", JsonElement->JsonType->OBJECT)) {
 					return false;
 				};
