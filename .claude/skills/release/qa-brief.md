@@ -8,6 +8,39 @@ You are the independent QA for this release. Review the checked-out commit and d
 - Committed `.obl` libraries are build products of `core/compiler/lib_src`; CI compares them byte for byte with a rebuild.
 - The change log's `Unreleased` date is filled in when the release is made.
 
+## The language
+
+Objeck is a statically typed, object-oriented and functional language, unrelated to Java or C# despite the resemblance. `obc` compiles `.obs` source to bytecode (`.obe` programs, `.obl` libraries) and `obr` runs it on a VM with a JIT and a generational collector. The compiler, VM and libraries are all in this repository, under `core`.
+
+Reading it:
+
+- `#` starts a line comment; `#~ ... ~#` is a block or doc comment.
+- `:=` assigns, `=` compares, `<>` is "not equal" and, before an expression, "not". `&` and `|` are the logical operators.
+- A block ends with `};`, after the last `else` of an `if` chain.
+- `function` is static and `method` belongs to an instance. A method without `public` is private.
+- `@name` is an instance field, `@self` the instance, `New` a constructor, `Parent()` the base constructor, `class B from A` inheritance.
+- `Vector->New()<String>` is a generic type; `->` calls; `x->As(T)` casts; `x->TypeOf(T)` tests the type.
+- `Nil` is null; `a ?? b` takes `b` when `a` is `Nil`; `c ? a : b` is the conditional.
+- `"{$name}"` interpolates a variable into a string.
+- `each(i : n)`, with `n` an `Int`, counts 0 to `n - 1`. `each(i : x)`, with `x` an array or collection (`Vector`, `JsonElement`), gives its indexes. `each(v in x)` gives its elements.
+- `for(i := 0; i < n; i += 1;)` and `while` are the other loops.
+
+More: `docs/web/guide_language_sugar.html`, and the programs in `programs/regression`.
+
+## Earlier rounds
+
+Replace this section for each release. Reviews of earlier commits of this release led to changes in:
+
+- the JSON parsers, the OpenGL bindings, the release scripts and the live AI tests;
+- AI streaming: events that are not JSON, several Gemini candidates, `Close()`, and checking a chunked or `Content-Length` body after a reply's last event;
+- HTTP reading: chunk sizes and their overflow, `Content-Length` values and repeats, and the time limit on the read after the last event.
+
+Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
+
+## How the work is checked
+
+A commit under review also gets a Linux build, which may still be running: it rebuilds all the libraries from source, compares them with the committed ones and runs the regression suite.
+
 ## Verdict
 
 Make the first line of your answer exactly `VERDICT: READY` or `VERDICT: HOLD`.

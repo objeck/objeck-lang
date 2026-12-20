@@ -116,9 +116,11 @@ or a critical problem.
    failed windows-arm64 on an OpenCV cache the dry run had saved hours earlier.
 6. **Independent review, run on this machine.** Codex and Gemini each act as QA on a clean
    copy of the commit and answer `VERDICT: READY` or `VERDICT: HOLD` (same brief:
-   `qa-brief.md` beside this file). Both must say READY. The clean copy has no gitignored
-   key files and both run read-only. This sends the repository's code to OpenAI and to
-   Google on the maintainer's accounts.
+   `qa-brief.md` beside this file; refresh its "Earlier rounds" section first, with facts
+   only). **Codex gates the release. Gemini is advisory**: its HOLD counts only for a
+   claim that proves true when checked. The clean copy has no gitignored key files and both
+   run read-only. This sends the repository's code to OpenAI and to Google on the
+   maintainer's accounts.
    ```bash
    git worktree add --detach ../wt-qa <sha>
    CODEX="$(ls "$LOCALAPPDATA"/OpenAI/Codex/bin/*/codex.exe | head -1)"
@@ -142,7 +144,7 @@ or a critical problem.
                -p "Follow the brief on standard input. You cannot run git. This pass reviews release-$p.diff, all of it; other passes cover the rest of the release." ) \
          > "$TEMP/qa-gemini-$p.md" ) &
    done; wait
-   head -n1 "$TEMP"/qa-gemini-*.md        # every pass must say READY
+   head -n1 "$TEMP"/qa-gemini-*.md        # advisory: check every blocking claim
 
    rm ../wt-qa/release-*.diff && git worktree remove ../wt-qa
    ```
@@ -152,8 +154,11 @@ or a critical problem.
      blocks: the reviewer decides. Report its verdict as given.
    - **Check each finding against the code**, then fix it with a test that fails on
      the old code, and run the review again on the new commit.
-   - **Never overrule a HOLD.** If a finding looks wrong, or the rounds keep holding
+   - **Never overrule a Codex HOLD.** If a finding looks wrong, or the rounds keep holding
      on small things, take it to the maintainer.
+   - **Check every Gemini claim, then judge it.** On v2026.12.1 its first ten blocking
+     claims were all wrong, mostly misreadings of Objeck, so report each with what the
+     check found. A claim that proves true is fixed like any other.
    - **READY is for the commit it reviewed.** Documentation commits may follow it; a
      code change needs a new review. READY does not authorise the tag by itself.
 7. **Then** run the steps below: tag, watch, body, sign, post-release gates.
