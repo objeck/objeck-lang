@@ -3339,6 +3339,7 @@ if(stream <> Nil) {
 		@pending : String;
 		@text : String;
 		@summary : String;
+		@calls : Map<String, String>;
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -3351,6 +3352,7 @@ if(stream <> Nil) {
 			@token := token;
 			@text := "";
 			@summary := "";
+			@calls := Map->New()<String, String>;
 		}
 
 		#~
@@ -3361,6 +3363,7 @@ if(stream <> Nil) {
 			@token := token;
 			@text := "";
 			@summary := "";
+			@calls := Map->New()<String, String>;
 		}
 
 		#~
@@ -3554,6 +3557,15 @@ if(stream <> Nil) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
+
+				# the arguments of a call are kept, to hold the finished call to them
+				if(type->Equals("response.function_call_arguments.delta")) {
+					item := API.OpenAI.EndPoint->TextMember(event_json, "item_id");
+					if(item <> Nil) {
+						held := @calls->Find(item) ?? "";
+						@calls->Insert(item, held + API.OpenAI.EndPoint->TextMember(event_json, "delta"));
+					};
+				};
 			}
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
 				response_json := event_json->Get("response");
@@ -3593,6 +3605,9 @@ if(stream <> Nil) {
 				else if(<>AgreesWith(response_json, type)) {
 					Fail("The finished response's status does not match its event");
 				}
+				else if(<>CallsAgree(response_json, type)) {
+					Fail("The finished response's calls are not the ones that were streamed");
+				}
 				else if(type->Equals("response.completed") & @text->Size() > 0 & <>SaysWhatWasStreamed()) {
 					# the text read piece by piece is the reply, and the whole must say the same
 					Fail("The finished response did not hold the text that was streamed");
@@ -3613,6 +3628,41 @@ if(stream <> Nil) {
 				message := message ?? "The stream reported an error";
 				Fail(message);
 			};
+		}
+
+		# whether the calls of a finished response are whole, and are the ones whose arguments came
+		# in pieces. One that was cut short may hold the arguments that arrived, and no more
+		method : private : CallsAgree(response_json : JsonElement, type : String) ~ Bool {
+			outputs := response_json->Get("output");
+			if(outputs = Nil) {
+				return true;
+			};
+			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+
+			each(item in outputs) {
+				if(API.OpenAI.EndPoint->TextMember(item, "type")->Equals("function_call")) {
+					arguments := API.OpenAI.EndPoint->TextMember(item, "arguments");
+					if(arguments <> Nil) {
+						if(type->Equals("response.completed") & <>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
+							return false;
+						};
+
+						id := API.OpenAI.EndPoint->TextMember(item, "id");
+						if(id <> Nil) {
+							streamed := @calls->Find(id);
+							if(streamed <> Nil) {
+								if(<>streamed->Equals(arguments)) {
+									return false;
+								};
+							};
+						};
+					};
+				};
+			};
+
+			return true;
 		}
 
 		# whether the finished response holds exactly the text the pieces added up to

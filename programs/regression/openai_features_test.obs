@@ -676,7 +676,9 @@ class OpenAIFeaturesTest {
 			"{'type':'upstream_timeout','error':{'message':'Gateway failed'}}",
 			"{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'parrot'}]}]}}",
 			"{'type':'keepalive'}\n\nevent: response.output_text.delta\ndata: {}",
-			"{'type':'keepalive'}\n\nevent: response.reasoning_summary_text.delta\ndata:"];
+			"{'type':'keepalive'}\n\nevent: response.reasoning_summary_text.delta\ndata:",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Kyiv\\'}'}]}}",
+			"{'type':'response.completed','response':{'id':'r','status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{'}]}}"];
 		fault := faults[index];
 		fault := Q(fault->ReplaceAll("%", head));
 		end := Q(good);
@@ -691,7 +693,9 @@ class OpenAIFeaturesTest {
 		events := ["{'type':'response.completed','response':{'status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
 			"{}",
 			"{'type':'response.something_new','delta':{}}",
-			"{'type':'response.completed','response':{'error':null,'output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}"];
+			"{'type':'response.completed','response':{'error':null,'output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{'type':'response.incomplete','response':{'status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{'}]}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}]}}"];
 		event := Q(events[index]);
 		end := Q(done);
 		reply := StreamCutReply();
@@ -1371,12 +1375,12 @@ class OpenAIFeaturesTest {
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
-		each(i : 22) {
+		each(i : 24) {
 			EndPoint->SetLastError(Nil);
 			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
 			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
 		};
-		each(i : 4) {
+		each(i : 6) {
 			stream := ResponseRequest->New("m-s-kept-{$i}", "x")->Stream("test-key");
 			response := stream = Nil ? Nil : stream->GetResponse();
 			Check("a response stream of kind {$i} is read", response <> Nil & Same(response->GetText(), "par"));
