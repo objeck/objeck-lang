@@ -3086,6 +3086,16 @@ if(stream <> Nil) {
 			return Nil;
 		}
 
+		# whether an event has a member of the kind it has to
+		method : private : IsMember(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			member := event_json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+
+			return member->GetType() = kind;
+		}
+
 		method : Apply(event_json : JsonElement) ~ Nil {
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 			if(type = Nil) {
@@ -3093,20 +3103,24 @@ if(stream <> Nil) {
 			};
 
 			if(type->Equals("response.output_text.delta")) {
-				delta := API.OpenAI.EndPoint->TextMember(event_json, "delta");
-				if(delta <> Nil) {
-					@text->Append(delta);
+				# a piece that is lost leaves a reply that reads as whole
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+					Fail("Unable to parse a stream event");
+					return;
 				};
+				@text->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
 			}
 			else if(type->Equals("response.reasoning_summary_text.delta")) {
-				delta := API.OpenAI.EndPoint->TextMember(event_json, "delta");
-				if(delta <> Nil) {
-					@summary->Append(delta);
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+					Fail("Unable to parse a stream event");
+					return;
 				};
+				@summary->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
 			}
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
 				response_json := event_json->Get("response");
-				if(response_json <> Nil) {
+				whole := IsMember(event_json, "response", JsonElement->JsonType->OBJECT);
+				if(whole) {
 					@response := Response->New(response_json);
 				};
 
@@ -3116,6 +3130,9 @@ if(stream <> Nil) {
 						message := @response->GetErrorMessage() ?? message;
 					};
 					Fail(message);
+				}
+				else if(<>whole) {
+					Fail("Unable to parse a stream event");
 				}
 				else if(@events <> Nil & <>@events->FinishBody()) {
 					# the last event is not the end of the body: one cut after it is not whole
@@ -5509,23 +5526,35 @@ if(reply <> Nil) {
 				type := type ?? "";
 				if(type->Equals("response.output_text.delta") | type->Equals("response.output_audio_transcript.delta")) {
 					delta := API.OpenAI.EndPoint->TextMember(event_json, "delta");
-					if(delta <> Nil) {
-						text->Append(delta);
+					if(delta = Nil) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
 					};
+					text->Append(delta);
 				}
 				else if(type->Equals("response.output_audio.delta")) {
 					delta := API.OpenAI.EndPoint->TextMember(event_json, "delta");
-					if(delta <> Nil) {
-						# each delta is its own base64 text
-						bytes := Cipher.Decrypt->Base64(delta);
-						if(bytes <> Nil) {
-							chunks->AddBack(ByteArrayRef->New(bytes));
-							size += bytes->Size();
-						};
+					if(delta = Nil) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
+					};
+					# each delta is its own base64 text
+					bytes := Cipher.Decrypt->Base64(delta);
+					if(bytes <> Nil) {
+						chunks->AddBack(ByteArrayRef->New(bytes));
+						size += bytes->Size();
 					};
 				}
 				else if(type->Equals("response.done")) {
 					done_json := event_json->Get("response");
+					if(done_json = Nil) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
+					};
+					if(done_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return Nil;
+					};
 					status := API.OpenAI.EndPoint->TextMember(done_json, "status");
 					if(status <> Nil & (status->Equals("failed") | status->Equals("cancelled"))) {
 						details_json := done_json->Get("status_details");

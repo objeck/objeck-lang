@@ -1446,6 +1446,18 @@ class GeminiHttpTest {
 		Fails("an error that holds only the path", "[redacted]", 2);
 		Check("it does not repeat the path", EndPoint->GetLastError()->Find("private-grant") < 0);
 
+		# a grant may be short, and a piece of the path may be all an error holds
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=q8Z7a2B&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "Invalid grant q8Z7a2B";
+		Fails("an error that holds a short grant", "Invalid grant [redacted]", 2);
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "no such grant private-grant-abcdef99 for the upload of files";
+		Fails("an error that holds a piece of the path", "no such grant [redacted] for the upload of files", 2);
+
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
 		ResetUpload();

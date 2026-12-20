@@ -361,6 +361,15 @@ class OpenAIFeaturesTest {
 		return StreamCutReply() + "data: {oops\n\n" + StreamCutReply() + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_b\",\"status\":\"completed\",\"output\":[]}}\n\n";
 	}
 
+	# a text delta, then an event that lacks what it must carry, then a whole end
+	function : StreamShapeReply(index : Int) ~ String {
+		events := ["{\"type\":\"response.completed\",\"response\":[]}", "{\"type\":\"response.completed\"}",
+			"{\"type\":\"response.incomplete\",\"response\":null}", "{\"type\":\"response.output_text.delta\"}",
+			"{\"type\":\"response.reasoning_summary_text.delta\",\"delta\":1}"];
+		event := events[index];
+		return StreamCutReply() + "data: {$event}\n\n";
+	}
+
 	function : ChatBadReply() ~ String {
 		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\ndata: {oops\n\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"C\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 	}
@@ -560,6 +569,10 @@ class OpenAIFeaturesTest {
 				};
 				if(body->Find("m-s-bad") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamBadReply());
+				};
+				if(body->Find("m-s-shape-") > -1) {
+					at := body->Find("m-s-shape-") + 10;
+					return MockReply->New(200, "text/event-stream", StreamShapeReply(body->SubString(at, 1)->ToInt()));
 				};
 				if(body->Find("m-s-cut") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamCutReply());
@@ -963,6 +976,12 @@ class OpenAIFeaturesTest {
 		Check("a cut stream has no response", stream <> Nil & stream->GetResponse() = Nil);
 		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
 		Check("with no reason added", Same(EndPoint->GetLastError(), "The stream ended before the response was complete"));
+
+		each(i : 5) {
+			stream := ResponseRequest->New("m-s-shape-{$i}", "x")->Stream("test-key");
+			Check("a stream event without what it must carry fails: {$i}", stream <> Nil & stream->GetResponse() = Nil &
+				stream->IsFailed() & Has(EndPoint->GetLastError(), "Unable to parse"));
+		};
 
 		stream := ResponseRequest->New("m-s-long", "x")->Stream("test-key");
 		Check("a stream the reader cuts off has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());

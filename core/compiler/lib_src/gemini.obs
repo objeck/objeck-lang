@@ -773,15 +773,31 @@ EndPoint->SetCertificate("gateway.pem");
 					each(part in parts) {
 						equals := part->Find('=');
 						if(equals > -1) {
-							text := Strike(text, part->SubString(equals + 1, part->Size() - equals - 1));
+							value := part->SubString(equals + 1, part->Size() - equals - 1);
+							# a gateway's grant may be short; the protocol's own word is not one
+							if(part->StartsWith("upload_protocol=")) {
+								text := Strike(text, value);
+							}
+							else {
+								text := StrikeCredential(text, value);
+							};
 						};
 					};
 				};
 			};
 
 			if(upload_url <> Nil) {
-				# some gateways put the grant in the path
-				text := Strike(text, upload_url->GetPath());
+				# some gateways put the grant in the path, and an error may hold that piece alone
+				path := upload_url->GetPath();
+				text := Strike(text, path);
+				if(path <> Nil) {
+					segments := path->Split("/");
+					each(segment in segments) {
+						if(<>(segment->Equals("upload") | segment->Equals("v1beta") | segment->Equals("files"))) {
+							text := StrikeCredential(text, segment);
+						};
+					};
+				};
 			};
 
 			return StrikeCredential(text, key);
