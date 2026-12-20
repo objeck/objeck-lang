@@ -136,8 +136,7 @@ EndPoint->SetBaseUrl("https://gateway.example.com");
 
 		#~
 		Pins the certificate a gateway or test server presents, a PEM file used as
-		the trust anchor in place of the system store. DELETE requests still use the
-		system store, as HttpsClient has no DELETE with a pinned certificate.
+		the trust anchor in place of the system store, on every request.
 		@param pem PEM file, or Nil to use the system store
 
 ```
@@ -211,7 +210,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return response_json;
+			return Clean(response_json, key);
 		}
 
 		#~
@@ -411,7 +410,6 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(response_json <> Nil) {
-				response_json := Clean(response_json, key);
 				StrikeErrors(response_json, key, upload_url);
 			};
 
@@ -532,7 +530,8 @@ EndPoint->SetCertificate("gateway.pem");
 				# the scheme and host only: the rest of the URL grants the upload
 				scheme := upload_url->GetScheme();
 				host := upload_url->GetHost();
-				SetLastError("Upload start failed: refusing the upload URL, which is not https on the API's host ({$scheme}://{$host})");
+				named_host := StrikeKey("{$scheme}://{$host}", key);
+				SetLastError("Upload start failed: refusing the upload URL, which is not https on the API's host ({$named_host})");
 				return Nil;
 			};
 
@@ -642,6 +641,12 @@ EndPoint->SetCertificate("gateway.pem");
 				return text;
 			};
 
+			quoted := JsonElement->New(secret)->ToString();
+			escaped := quoted->SubString(1, quoted->Size() - 2);
+			if(<>escaped->Equals(secret)) {
+				text := text->ReplaceAll(escaped, "[redacted]");
+			};
+
 			return text->ReplaceAll(secret, "[redacted]");
 		}
 
@@ -742,7 +747,35 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return API.Google.Gemini.OAuthEndPoint->ResponseText(response);
+			return StrikeLines(API.Google.Gemini.OAuthEndPoint->ResponseText(response), key);
+		}
+
+		# downloaded results are JSON Lines, each a reply or an error that may echo the key. A line
+		# with a backslash may spell it with escapes, so that one is read as JSON
+		function : private : StrikeLines(text : String, key : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			start := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | (i < size & text->Get(i) = '\n')) {
+					line := text->SubString(start, i - start);
+					if(line->Has("\\")) {
+						parsed := JsonParser->TextToElement(line);
+						if(parsed <> Nil) {
+							clean := Clean(parsed, key);
+							if(<>clean->ToString()->Equals(parsed->ToString())) {
+								line := clean->ToString();
+							};
+						};
+					};
+					out->Append(StrikeKey(line, key));
+					if(i < size) {
+						out->Append('\n');
+					};
+					start := i + 1;
+				};
+			};
+			return out;
 		}
 
 		# a server-sent event stream for a POST; Nil, with the last error set, on failure
