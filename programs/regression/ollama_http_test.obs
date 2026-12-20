@@ -1,4 +1,5 @@
 # EXTRA_LIBS: ollama,net,json,cipher,misc
+# TIMEOUT: 180
 #~
 API.Ollama over the wire, against a mock on loopback that speaks Ollama's shapes over
 http and https (no model, no key, no network beyond the machine). The mock is written

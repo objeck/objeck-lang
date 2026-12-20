@@ -1053,6 +1053,17 @@ class GeminiHttpTest {
 		Has("the error is kept", EndPoint->GetLastError(), "overloaded");
 		Check("the turn is rolled back", chat->GetAllParts()->Size() = 0);
 
+		# an event named for an error fails the stream whatever its data says
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") +
+			"event: error\n" + Data("{'message':'Upstream generation failed'}"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		Check("an error event fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+
 		# the finish reason arrives and then the connection is cut: with text in the
 		# last chunk and without
 		last := ["{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}",
@@ -1754,6 +1765,9 @@ class GeminiHttpTest {
 		said := EndPoint->GetLastError();
 		Check("a renamed grant where a reply is cut", file = Nil & said <> Nil & said->Has("Unexpected response") & said->Find("rotat") < 0);
 
+		# a short grant the reply itself writes with percent escapes
+		Loses("an encoded short grant in a reply", "&token=q7z", "session q%37z accepted", key, "q%37z");
+
 		# a three character grant written with percent escapes
 		Loses("an encoded short grant", "&token=%71%37%7A", "session q7z accepted", key, "q7z");
 		Refused("an encoded short grant in an error", "&token=%71%37%7A", "Invalid session q7z", false, key, "q7z");
@@ -2344,6 +2358,24 @@ class GeminiHttpTest {
 		Check("a reply's pieces never add up to the key", pieces->Find("123456") < 0);
 		Check("and it gives no reply", content <> Nil & content->GetCandidate() = Nil);
 		Has("for the same reason", EndPoint->GetLastError(), "spelled out the API key");
+
+		# a key written with percent escapes, whole in a reply or in halves across a stream
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test%2Dsecret%2D123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		pieces := "";
+		while(content <> Nil & content->HasNext()) {
+			pieces += content->Next();
+		};
+		Check("an encoded key in a streamed reply is struck", pieces->Has("[redacted]") & pieces->Find("123456") < 0);
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test%2Dsecret%2D'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
