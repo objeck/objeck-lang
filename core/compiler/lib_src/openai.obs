@@ -3425,10 +3425,12 @@ if(stream <> Nil) {
 			while(<>@done) {
 				data := Nil;
 				failing := false;
+				named : String := Nil;
 				if(@events <> Nil) {
 					if(@events->HasNext()) {
 						event := @events->Next();
 						data := event->GetData();
+						named := event->GetEvent();
 						# not every ".failed" name ends the response: a tool call may fail within it
 						failing := event->GetEvent()->Equals("error") | event->GetEvent()->Equals("response.failed");
 					};
@@ -3451,6 +3453,18 @@ if(stream <> Nil) {
 
 				event_json := JsonParser->TextToElement(data);
 				if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
+					# the data names the event a second time, and the two must agree: an event of a
+					# kind that is named but not typed lost what it carried
+					if(<>failing & named <> Nil) {
+						if(named->Size() > 0 & <>named->Equals("message")) {
+							kind := API.OpenAI.EndPoint->TextMember(event_json, "type");
+							if(kind = Nil | <>kind->Equals(named)) {
+								Fail("The stream held an event whose name and type disagree");
+								return Nil;
+							};
+						};
+					};
+
 					# an event named for an error is one, whatever kind its data says it is
 					Apply(event_json);
 					if(failing & <>@failed) {
