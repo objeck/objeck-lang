@@ -54,7 +54,9 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - a shared list of Ollama keys behind a lazily made lock (gone: each request strikes its own), thoughts of
   two interaction steps joining into a key, and a response head cut off before its blank line;
 - a key spelled with JSON escapes in a server's error, and Ollama masking that rewrote good replies (it now
-  rewrites only the `error` and `status` members, and only when they spell the key).
+  rewrites only the `error` and `status` members, and only when they spell the key);
+- Ollama connection errors that quote a server's header without the request's key being struck, a short key
+  in a status, and a release dry run that could repair and re-sign a published checksum file.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 
