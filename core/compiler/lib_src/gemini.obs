@@ -210,7 +210,112 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return Clean(response_json, key);
+			response_json := Clean(response_json, key);
+			StrikeJoined(response_json, key);
+			return response_json;
+		}
+
+		# a reply's text is read joined across its parts and steps, where two halves of a key meet:
+		# the pieces that add up to it are struck
+		function : private : StrikeJoined(elem : JsonElement, key : String) ~ Nil {
+			if(elem = Nil) {
+				return;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					StrikeJoined(elem->Get(i), key);
+				};
+				return;
+			};
+
+			if(elem->GetType() <> JsonElement->JsonType->OBJECT) {
+				return;
+			};
+
+			candidates_json := JsonArray(elem, "candidates");
+			if(candidates_json <> Nil) {
+				each(candidate_json in candidates_json) {
+					said := Vector->New()<JsonElement>;
+					thought := Vector->New()<JsonElement>;
+					if(candidate_json->GetType() = JsonElement->JsonType->OBJECT) {
+						content_json := candidate_json->Get("content");
+						if(content_json <> Nil) {
+							parts_json := JsonArray(content_json, "parts");
+							if(parts_json <> Nil) {
+								each(part_json in parts_json) {
+									if(part_json->GetType() = JsonElement->JsonType->OBJECT) {
+										if(IsThought(part_json)) {
+											thought->AddBack(part_json);
+										}
+										else {
+											said->AddBack(part_json);
+										};
+									};
+								};
+							};
+						};
+					};
+					StrikeGroup(said, key);
+					StrikeGroup(thought, key);
+				};
+			};
+
+			steps_json := JsonArray(elem, "steps");
+			if(steps_json <> Nil) {
+				said := Vector->New()<JsonElement>;
+				thought := Vector->New()<JsonElement>;
+				each(step_json in steps_json) {
+					if(step_json->GetType() = JsonElement->JsonType->OBJECT) {
+						type := JsonString(step_json, "type");
+						if(type <> Nil) {
+							if(type->Equals("model_output")) {
+								Items(step_json, "content", said);
+							}
+							else if(type->Equals("thought")) {
+								Items(step_json, "summary", thought);
+							};
+						};
+					};
+				};
+				StrikeGroup(said, key);
+				StrikeGroup(thought, key);
+			};
+
+			names := elem->GetNames();
+			each(i : names) {
+				StrikeJoined(elem->Get(names->Get(i)), key);
+			};
+		}
+
+		# adds the objects of one array member of a step
+		function : private : Items(step_json : JsonElement, member : String, items : Vector<JsonElement>) ~ Nil {
+			items_json := JsonArray(step_json, member);
+			if(items_json <> Nil) {
+				each(item_json in items_json) {
+					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
+						items->AddBack(item_json);
+					};
+				};
+			};
+		}
+
+		function : private : StrikeGroup(items : Vector<JsonElement>, key : String) ~ Nil {
+			joined := String->New();
+			holders := Vector->New()<JsonElement>;
+			each(i : items) {
+				text := JsonString(items->Get(i), "text");
+				if(text <> Nil) {
+					joined->Append(text);
+					holders->AddBack(items->Get(i));
+				};
+			};
+
+			if(holders->Size() > 1 & Spells(joined, key)) {
+				each(i : holders) {
+					holders->Get(i)->Insert("text", "[redacted]");
+				};
+			};
 		}
 
 		#~
@@ -8512,6 +8617,25 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			}
 			else if(type->Equals("thought_signature")) {
 				member := "signature";
+			}
+			else if(type->Equals("thought_summary")) {
+				# a summary may be an image; a text one carries its text
+				content := delta_json->Get("content");
+				if(content = Nil) {
+					return false;
+				};
+				if(content->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				kind := EndPoint->JsonString(content, "type");
+				if(kind <> Nil & <>kind->Equals("text")) {
+					return true;
+				};
+				text := content->Get("text");
+				if(text = Nil) {
+					return false;
+				};
+				return text->GetType() = JsonElement->JsonType->STRING;
 			}
 			else {
 				return true;
