@@ -137,16 +137,16 @@
      <li><strong><code>JsonParser</code> no longer makes an extra, trimmed copy of a document that needs none.</strong></li>
      <li><strong><code>JsonElement</code> writes strings that need escaping much faster</strong>: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. <code>ToString()</code>, <code>Format()</code> and <code>Encode()</code> now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the <code>int:string:format</code> property set to <code>dec</code> or <code>oct</code>, a <code>\u</code> escape had been written with those digits, and is now always hex.</li>
     </ul>
-    <h3 id="known-limitations">Known limitations</h3>
-    <p>Record and replay; each needs unusual input:</p>
+    <h3 id="known-limitations-of-record-and-replay">Known limitations of record and replay</h3>
+    <p>Each needs unusual input:</p>
     <ul>
      <li>In a tool's parameter schema, a string that itself begins with the masking marker <code>#number </code> and holds a secret can compare equal to the same string with <code>#string </code> in front of it, so that change replays.</li>
      <li>Where a prompt holds the text <code>[REDACTED]</code> right beside a secret, a change only in how a character is escaped (<code>\u0021</code> for <code>!</code>) can go unnoticed.</li>
      <li>An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.</li>
      <li>A tape edited so that a model reply's tool call is <code>null</code> is not always reported as damaged.</li>
     </ul>
-    <h3 id="known-limitations">Known limitations</h3>
-    <p>Probabilistic programs; each is at the edge of what a <code>Float</code> holds:</p>
+    <h3 id="known-limitations-of-probabilistic-programs">Known limitations of probabilistic programs</h3>
+    <p>Each is at the edge of what a <code>Float</code> holds:</p>
     <ul>
      <li>Two <code>Poisson</code> rates that differ only in their last digits, observed with a count near 9×10^18, are not told apart, because their logarithms are the same <code>Float</code>.</li>
      <li><code>Normal-&gt;LogProb</code> returns negative infinity for a value and mean whose difference is past the largest <code>Float</code> (about 1.8×10^308). <code>observe</code> inside a model is not affected.</li>
