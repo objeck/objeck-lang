@@ -53,6 +53,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is unchanged.
 
+### Known limitations
+
+Probabilistic programs; each is at the edge of what a `Float` holds:
+
+- Two `Poisson` rates that differ only in their last digits, observed with a count near 9×10^18, are not told
+  apart, because their logarithms are the same `Float`.
+- `Normal->LogProb` returns negative infinity for a value and mean whose difference is past the largest
+  `Float` (about 1.8×10^308). `observe` inside a model is not affected.
+- `StdDev` returns 0 when the results differ only by the smallest `Float` values.
+- `Mean` of results near ±10^300 that cancel loses a result near 10^-310 beside them.
+- Outcomes whose paths are each less likely than the smallest `Float` count as 0, even where together they
+  would not.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added
