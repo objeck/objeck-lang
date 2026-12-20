@@ -1715,7 +1715,7 @@
 					"descriptions": ["**Sets the API base URL (default https://generativelanguage.googleapis.com), for a gateway, a proxy or a test server**\n\n```function : SetBaseUrl(base_url:String) ~ Nil```\n\n\n\nbase_url: String\n\nreturn: Nil\n\n```\nEndPoint->SetBaseUrl(\"https://gateway.example.com\");\n```"]
 				},
 				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents, a PEM file used as the trust anchor in place of the system store. DELETE requests still use the system store, as HttpsClient has no DELETE with a pinned certificate.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil\n\n```\nEndPoint->SetCertificate(\"gateway.pem\");\n```"]
+					"descriptions": ["**Pins the certificate a gateway or test server presents, a PEM file used as the trust anchor in place of the system store, on every request.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil\n\n```\nEndPoint->SetCertificate(\"gateway.pem\");\n```"]
 				}
 			}
 		},

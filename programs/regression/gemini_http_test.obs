@@ -1324,6 +1324,11 @@ class GeminiHttpTest {
 		Same("it was a start request", Sent(0, "x-goog-upload-command"), "start");
 
 		ResetUpload();
+		@upload_url := "https://test-key.invalid/resume";
+		Fails("a refused host that names the key", "[redacted]", 1);
+		Check("it does not repeat that host", EndPoint->GetLastError()->Find("test-key") < 0);
+
+		ResetUpload();
 		@upload_url := "";
 		Fails("no upload URL", "the response has no x-goog-upload-url header", 1);
 
@@ -1480,6 +1485,30 @@ class GeminiHttpTest {
 		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
 		failure := EndPoint->GetLastError();
 		Check("a block reason is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		# downloaded results are lines of their own, and one may spell the key with an escape
+		Reset();
+		escaped := "gateway\\secret123";
+		Push(200, "{'name':'batches/b7','done':true,'response':{'responsesFile':'files/out7'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key gateway\\\\secret123'}}\n{'key':'r2','note':'test-secret-123456'}");
+		batch := GeminiBatch->Get("b7", escaped);
+		text := batch <> Nil ? batch->DownloadResponses(escaped) : Nil;
+		Check("downloaded results are masked", text <> Nil & text->Has("[redacted]") & text->Find("secret123") < 0);
+		Check("and keep their other lines", text <> Nil & text->Has("test-secret-123456"));
+
+		Reset();
+		Push(200, "{'name':'batches/b8','done':true,'response':{'responsesFile':'files/out8'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key test-secret-123456'}}");
+		batch := GeminiBatch->Get("b8", secret);
+		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		Check("a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find(secret) < 0);
+
+		# an error with no message is printed as it is written, escapes and all
+		Reset();
+		Push(400, "{'error':{'details':'gateway\\\\secret123'}}");
+		Check("it is refused", Model->Get("gemini-3.8-flash", escaped) = Nil);
+		Has("its details are kept", EndPoint->GetLastError(), "400");
+		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
 
 		# only the key is taken from what the model says
 		Reset();
