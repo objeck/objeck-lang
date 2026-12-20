@@ -119,7 +119,7 @@ if [ "$FROM" -le 2 ]; then
   if [ "$DRY" = 1 ]; then
     note "would run: post_release.sh $VERSION $([ $SIGN = 1 ] && echo --sign) --playground --site ${BODY:+--body $BODY}"
     if [ -f "$USERPROFILE/.objeck/token_pin.dpapi" ]; then note "signing mode: UNATTENDED (saved password file present)"; else note "signing mode: ATTENDED (no saved password file: the Token Logon window will ask)"; fi
-    note "read-only gates now:"; ( cd "$WT" && bash tools/cicd/post_release.sh "$VERSION" ) 2>&1 | sed 's/^/     /' | tail -25
+    note "read-only gates now:"; ( cd "$WT" && bash tools/cicd/post_release.sh "$VERSION" --read-only ) 2>&1 | sed 's/^/     /' | tail -25
   else
     if [ $SIGN = 1 ]; then
       if [ -f "$USERPROFILE/.objeck/token_pin.dpapi" ]; then note "signing UNATTENDED with the saved password file"; else note "signing ATTENDED: the Token Logon window will come to the front; type the password there"; fi
@@ -193,7 +193,7 @@ fi
 # ============================================================================================ 5. verify
 if [ "$FROM" -le 5 ]; then
   STEP=5; say "5/5 final gates (read only)"
-  ( cd "$WT" && bash tools/cicd/post_release.sh "$VERSION" ) || die "a gate failed: the release is NOT fully done"
+  ( cd "$WT" && bash tools/cicd/post_release.sh "$VERSION" --read-only ) || die "a gate failed: the release is NOT fully done"
 fi
 
 echo

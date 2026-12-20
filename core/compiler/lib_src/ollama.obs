@@ -97,10 +97,13 @@ if(reply = Nil) {
 				changed := true;
 			};
 
-			# a status also says a pull has succeeded, which a short key must not break
-			if(json->Has("status") & key->Size() >= 8) {
-				json->Insert("status", StruckValue(json->Get("status"), key));
-				changed := true;
+			# a status also says a pull has succeeded, and that one word is left as it is
+			if(json->Has("status")) {
+				status := json->Get("status");
+				if(status->GetType() <> JsonElement->JsonType->STRING | <>status->GetString()->Equals("success")) {
+					json->Insert("status", StruckValue(status, key));
+					changed := true;
+				};
 			};
 
 			return changed ? json->ToString() : text;
@@ -560,7 +563,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 					body := stream->ReadBody();
 					if(stream->IsTruncated()) {
 						error := stream->GetError();
-						SetLastError("the response from {$target} was cut off: {$error}");
+						SetLastError(Struck("the response from {$target} was cut off: {$error}", authorization));
 					}
 					else {
 						response := Web.HTTP.Response->New(body, code, stream->GetHeader("content-type"));
@@ -568,7 +571,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				}
 				else {
 					error := stream->GetError();
-					SetLastError("no response from {$target}: {$error}");
+					SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				};
 				stream->Close();
 			}
@@ -617,6 +620,16 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			};
 			if(wait <> Nil) {
 				@retry_after := wait->Trim()->ToInt();
+			};
+
+			# said here, where the request's key is at hand: the reason may quote a header
+			if(response <> Nil & GetLastError() = Nil) {
+				if(response->GetCode() = 0) {
+					reason := response->GetError();
+					if(reason <> Nil) {
+						SetLastError(Struck("no response from {$target}: {$reason}", authorization));
+					};
+				};
 			};
 
 			return StruckResponse(response, authorization);
@@ -743,7 +756,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			if(<>stream->Send(request->ToString()->ToByteArray(), "application/json")) {
 				error := stream->GetError();
-				SetLastError("no response from {$target}: {$error}");
+				SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				stream->Close();
 				return Nil;
 			};
@@ -4417,7 +4430,7 @@ digest := Model->PushBlob("model.gguf");
 			stream->SetReadTimeout(GetTimeout());
 			if(<>stream->SendFile(path, "application/octet-stream")) {
 				error := stream->GetError();
-				SetLastError("no response from {$target}: {$error}");
+				SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				stream->Close();
 				return Nil;
 			};

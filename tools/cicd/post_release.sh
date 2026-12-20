@@ -25,8 +25,9 @@
 #     (hyphen) which is not an asset                the body against reality
 #   * the body linked compare/v...vX            -> reject unsubstituted markers
 #
-# Exit 0 only when every gate passes. Read-only unless --sign/--body/--playground/--site
-# are given.
+# Exit 0 only when every gate passes. A SHA256SUMS that no longer matches the published
+# files is regenerated, uploaded and re-signed, flags or none; --read-only reports it instead,
+# and refuses the flags that write. release_finish.sh uses it for its dry run and final check.
 set -uo pipefail
 
 VERSION="${1:-}"
@@ -34,17 +35,22 @@ VERSION="${1:-}"
 shift
 TAG="v${VERSION}"
 REPO="objeck/objeck-lang"
-DO_SIGN=0; DO_PLAYGROUND=0; DO_SITE=0; BODY_FILE=""
+DO_SIGN=0; DO_PLAYGROUND=0; DO_SITE=0; BODY_FILE=""; READ_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --sign)       DO_SIGN=1 ;;
     --playground) DO_PLAYGROUND=1 ;;
     --site)       DO_SITE=1 ;;
     --body)       shift; BODY_FILE="${1:-}" ;;
+    --read-only)  READ_ONLY=1 ;;
     *) echo "unknown option: $1"; exit 2 ;;
   esac
   shift
 done
+
+if [ "$READ_ONLY" = 1 ] && [ "$DO_SIGN$DO_PLAYGROUND$DO_SITE" != 000 -o -n "$BODY_FILE" ]; then
+  echo "--read-only cannot be combined with --sign, --body, --playground or --site"; exit 2
+fi
 
 WORK=$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/post_release.$$")
 mkdir -p "$WORK"
@@ -142,7 +148,9 @@ while read -r h n; do
   g=$(sha256sum "$WORK/$n" | awk '{print $1}')
   if [ "$h" = "$g" ]; then note "ok       $n"; else echo "  STALE    $n"; STALE=1; fi
 done < "$WORK/SHA256SUMS"
-if [ "$STALE" -eq 1 ]; then
+if [ "$STALE" -eq 1 ] && [ "$READ_ONLY" = 1 ]; then
+  bad "SHA256SUMS does not match the published files (read-only run: not repaired)"
+elif [ "$STALE" -eq 1 ]; then
   echo "  regenerating SHA256SUMS over the published files..."
   ( cd "$WORK"
     : > SHA256SUMS.new
