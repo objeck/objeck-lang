@@ -2238,7 +2238,7 @@ class AgentReplayTest {
 
     before := "{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
     after := "\\\",\\\"Authorization\\\":\\\"Bearer qrstuvwxyz\\\"}\"}";
-    escaped := "{$before}\\\\u0041{$after}";
+    escaped := "{$before}\\u0041{$after}";
     plain := "{$before}A{$after}";
     Check("spelling between two struck values is compared", Prompted(escaped, plain)->Equals("replay_mismatch"));
     Check("and the same spelling replays", Prompted(escaped, escaped)->Equals("completed"));
