@@ -740,6 +740,9 @@ class OpenAIFeaturesTest {
 		else if(index = 21) {
 			chunks := [text, stop, "{'choices':[]}\n\nevent: response.failed\ndata: {'choices':[]}"];
 		}
+		else if(index = 22) {
+			chunks := ["%{'tool_calls':[{'index':0,'id':'c1','function':{'name':'f','arguments':''}}]}}]}"->ReplaceAll("%", head), tools];
+		}
 		else if(index = 11) {
 			chunks := ["%{'role':123,'content':'A'}}]}", stop];
 		}
@@ -1368,7 +1371,7 @@ class OpenAIFeaturesTest {
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
-		each(i : 22) {
+		each(i : 23) {
 			EndPoint->SetLastError(Nil);
 			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
 			Check("a chat stream with fault {$i} has no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed() &

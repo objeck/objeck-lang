@@ -4403,7 +4403,93 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 				return Nil;
 			};
 
+			# a call that cannot be run and answered is an error, not one left out
+			fault := CallsFault(choices_json);
+			if(fault <> Nil) {
+				SetLastError(fault);
+				return Nil;
+			};
+
 			return Completion->New(body_json);
+		}
+
+		# why the tool calls of a whole reply cannot be run and answered, or Nil; the checks a
+		# streamed reply gets. A reply cut at a limit keeps what arrived of its arguments
+		function : private : CallsFault(choices_json : JsonElement) ~ String {
+			each(choice_json in choices_json) {
+				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					continue;
+				};
+				message_json := choice_json->Get("message");
+				if(message_json = Nil) {
+					continue;
+				};
+				if(message_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					continue;
+				};
+
+				finish := TextMember(choice_json, "finish_reason");
+				cut := false;
+				calls_for := false;
+				if(finish <> Nil) {
+					cut := finish->Equals("length") | finish->Equals("content_filter");
+					calls_for := finish->Equals("tool_calls") | finish->Equals("function_call");
+				};
+
+				count := 0;
+				ids := Vector->New()<String>;
+				calls_json := message_json->Get("tool_calls");
+				if(calls_json <> Nil) {
+					if(<>calls_json->IsNull()) {
+						if(calls_json->GetType() <> JsonElement->JsonType->ARRAY) {
+							return "The reply held tool calls that are not a list";
+						};
+
+						each(call_json in calls_json) {
+							if(call_json->GetType() <> JsonElement->JsonType->OBJECT) {
+								return "The reply held a tool call that is not an object";
+							};
+							function_json := call_json->Get("function");
+							if(function_json = Nil) {
+								return "The reply held a tool call with no function";
+							};
+							if(function_json->GetType() <> JsonElement->JsonType->OBJECT) {
+								return "The reply held a tool call with no function";
+							};
+
+							name := API.OpenAI.Chat.ToolCall->Text(function_json, "name");
+							if(name->Size() = 0) {
+								return "The reply held a tool call with no name";
+							};
+							id := API.OpenAI.Chat.ToolCall->Text(call_json, "id");
+							if(id->Size() = 0) {
+								return "The reply held a tool call with no id";
+							};
+							each(j : ids) {
+								if(ids->Get(j)->Equals(id)) {
+									return "The reply held two tool calls with one id";
+								};
+							};
+							ids->AddBack(id);
+
+							if(<>cut) {
+								arguments := API.OpenAI.Chat.ToolCall->Text(function_json, "arguments");
+								if(<>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
+									return "The reply held a tool call whose arguments are not one JSON object";
+								};
+							};
+							count += 1;
+						};
+					};
+				};
+
+				# the caller is told to run calls, and there are none to run
+				if(count = 0 & calls_for) {
+					return "The reply finished for tool calls and held none";
+				};
+			};
+
+			return Nil;
 		}
 
 		#~
@@ -5554,7 +5640,8 @@ if(completion <> Nil) {
 					};
 				};
 				arguments : String := @call_arguments->Get(i);
-				if(<>cut & arguments->Trim()->Size() > 0) {
+				if(<>cut) {
+					# a call that takes nothing is sent with "{}"; none at all means they were lost
 					if(<>ToolCall->IsStrictObject(arguments)) {
 						return "The stream held a tool call whose arguments were not finished";
 					};
