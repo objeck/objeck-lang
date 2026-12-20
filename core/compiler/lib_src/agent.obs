@@ -3810,11 +3810,11 @@ result->GetText()->PrintLine();
 		@tape : AgentTape;
 		# the recorded event of the tool call being replayed
 		@replayed : JsonElement;
-		@current : AgentToolCall;    # the call being answered
 		@invoked : Bool;    # whether the call reached its tool, and so was traced
 		@halted_in_call : Bool;    # whether a halt was traced before its tool_end
 		# whether a trace sink changed a tool call's arguments, which no replay can repeat
 		@sink_edited : Bool;
+		@gave_up_before : Int;    # see AgentTape->GaveUp, at the start of the run
 		# the backend name the replayed reply was recorded under
 		@replayed_provider : String;
 		# set for a run whose tape hands answers back
@@ -4218,6 +4218,7 @@ result->GetText()->PrintLine();
 			@cost_used := 0.0;
 			@event_seq := 0;
 			@sink_edited := false;
+			@gave_up_before := AgentTape->GaveUp();
 			@tracing := @trace <> Nil | (@observer <> Nil & @observer->TypeOf(AgentTraceSink));
 			if(@tracing) {
 				data := AgentJs->Object();
@@ -4375,7 +4376,16 @@ result->GetText()->PrintLine();
 			};
 			# a sink may have edited a call, or asked the tape for a value, after the run was judged
 			if(@tape <> Nil & <>@replaying & @sink_edited) {
-				@tape->RecordEdited();
+				@tape->RecordUnreplayable("edited");
+			};
+			# a text masked whole compares like any other that reads as its mask, so it is not replayed
+			if(@tape <> Nil & AgentTape->GaveUp() <> @gave_up_before) {
+				if(@replaying) {
+					@tape->Fail("a text is escaped too many times over to mask, so the run can't be replayed");
+				}
+				else {
+					@tape->RecordUnreplayable("deep");
+				};
 			};
 			if(@tape <> Nil & @replaying) {
 				mismatch := @tape->GetMismatch();
@@ -4964,6 +4974,12 @@ result->GetText()->PrintLine();
 						recorded := @tape->NextTool(call->GetName(), call->GetArguments());
 					};
 
+					# what the tool or its approver made of the arguments, which a replay does not run.
+					# Before anything is traced, as they made it before the halt or the tool_end
+					if(recorded <> Nil) {
+						Restore(call, recorded);
+					};
+
 					if(recorded = Nil & @halt = Nil) {
 						@halt := "replay_mismatch";
 						EmitHalt(@halt, step->GetIndex());
@@ -4972,7 +4988,7 @@ result->GetText()->PrintLine();
 				halt_before := @halt;
 				@invoked := false;
 				@halted_in_call := false;
-				@current := call;
+				original := call->GetArguments();
 				# as asked for: an approver or a tool may change the object
 				given : String;
 				asked_for : String;
@@ -5046,15 +5062,10 @@ result->GetText()->PrintLine();
 					# halt_before is what a check inside the budget test above found, or before it
 					before : String := halt_before;
 					before := before ?? (outcome->GetStatus()->Equals("skipped") ? @halt : Nil);
-					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call);
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
-					# what the tool or its approver made of the arguments, which a replay does not run
-					changed := AgentJs->Text(recorded, "changed");
-					if(changed <> Nil) {
-						call->SetArguments(JsonParser->TextToElement(changed));
-					};
 					ReplayHalt(AgentJs->Text(recorded, "halt"), AgentJs->Text(recorded, "why"), step->GetIndex());
 					if(@tape->GetMismatch() <> Nil & @halt = Nil) {
 						@halt := "replay_mismatch";
@@ -5062,7 +5073,6 @@ result->GetText()->PrintLine();
 					};
 				};
 
-				@current := Nil;
 				step->AddResult(outcome);
 				@conversation->AddToolResult(call->GetId(), call->GetName(), outcome->GetContent(), <>outcome->IsOk());
 				if(@observer <> Nil) {
@@ -5106,6 +5116,62 @@ result->GetText()->PrintLine();
 				};
 			};
 			return text;
+		}
+
+		# gives a replayed call what the tool or its approver made of its arguments
+		method : private : Restore(call : AgentToolCall, event : JsonElement) ~ Nil {
+			changed := AgentJs->Text(event, "changed");
+			if(changed = Nil) {
+				return;
+			};
+
+			# into the object the call already holds, as a tool writes into it, so that code still
+			# holding it sees the change. One that was swapped for another is swapped here too
+			wanted := JsonParser->TextToElement(changed);
+			if(<>event->Has("replaced") & call->GetArguments() <> Nil & wanted <> Nil) {
+				if(Merge(call->GetArguments(), wanted)) {
+					return;
+				};
+			};
+			call->SetArguments(wanted);
+		}
+
+		# adds to target what wanted holds beyond it; false when the two cannot be merged
+		method : private : Merge(target : JsonElement, wanted : JsonElement) ~ Bool {
+			if(target->GetType() = JsonElement->JsonType->OBJECT & wanted->GetType() = JsonElement->JsonType->OBJECT) {
+				names := wanted->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					old := target->Get(name);
+					value := wanted->Get(name);
+					merged := false;
+					if(old <> Nil) {
+						merged := old->ToString()->Equals(value->ToString()) | Merge(old, value);
+					};
+					if(<>merged) {
+						target->Insert(name, value);
+					};
+				};
+				return true;
+			};
+
+			if(target->GetType() = JsonElement->JsonType->ARRAY & wanted->GetType() = JsonElement->JsonType->ARRAY) {
+				if(wanted->Size() >= target->Size()) {
+					for(i := 0; i < wanted->Size(); i += 1;) {
+						if(i >= target->Size()) {
+							target->Add(wanted->Get(i));
+						}
+						else if(<>target->Get(i)->ToString()->Equals(wanted->Get(i)->ToString())) {
+							if(<>Merge(target->Get(i), wanted->Get(i))) {
+								return false;
+							};
+						};
+					};
+					return true;
+				};
+			};
+
+			return false;
 		}
 
 		method : ArgumentText(call : AgentToolCall) ~ String {
@@ -5240,11 +5306,6 @@ result->GetText()->PrintLine();
 			status := AgentJs->Text(@replayed, "status");
 			status := status ?? "error";
 			millis := AgentJs->IntOf(@replayed, "millis");
-			# put back before the sinks look, as they saw them then
-			changed := AgentJs->Text(@replayed, "changed");
-			if(changed <> Nil & @current <> Nil) {
-				@current->SetArguments(JsonParser->TextToElement(changed));
-			};
 			if(@replayed->Has("halted")) {
 				ReplayHalt(AgentJs->Text(@replayed, "halt"), AgentJs->Text(@replayed, "why"), 0);
 			};
@@ -6320,6 +6381,7 @@ if(tape->GetMismatch() <> Nil) {
 		@sent_head : String;
 		@replaying : Bool;
 		@next : Int;
+		@gave_up : static : Int;
 		@mismatch : String;
 		@seen : Vector<String>;
 		@head : String;
@@ -6686,6 +6748,7 @@ if(tape->GetMismatch() <> Nil) {
 				# real is masked whole, with its hash so that two such texts still compare as different
 				work += plain->Size();
 				if(work > 33554432) {
+					@gave_up += 1;
 					length := text->Size();
 					hash := text->HashID();
 					return "[REDACTED] {$length} {$hash}";
@@ -6859,7 +6922,9 @@ if(tape->GetMismatch() <> Nil) {
 					if(call->GetId() <> Nil) {
 						one->Insert("id", call->GetId());
 					};
-					one->Insert("name", call->GetName() ?? "");
+					if(call->GetName() <> Nil) {
+						one->Insert("name", call->GetName());
+					};
 					if(call->GetArguments() <> Nil) {
 						one->Insert("arguments", MaskedText(call->GetArguments()));
 					};
@@ -6957,7 +7022,9 @@ if(tape->GetMismatch() <> Nil) {
 						if(call->GetId() <> Nil) {
 							one->Insert("id", call->GetId());
 						};
-						one->Insert("name", call->GetName() ?? "");
+						if(call->GetName() <> Nil) {
+							one->Insert("name", call->GetName());
+						};
 						if(call->GetArguments() <> Nil) {
 							one->Insert("arguments", MaskedText(call->GetArguments()));
 						};
@@ -7044,7 +7111,8 @@ if(tape->GetMismatch() <> Nil) {
 				for(i := 0; i < calls->Size(); i += 1;) {
 					one := calls->Get(i);
 					id := AgentJs->Child(one, "id");
-					if((id <> Nil & <>IsString(id)) | <>IsString(AgentJs->Child(one, "name"))) {
+					name := AgentJs->Child(one, "name");
+					if((id <> Nil & <>IsString(id)) | (name <> Nil & <>IsString(name))) {
 						return false;
 					};
 
@@ -7162,7 +7230,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -7185,6 +7253,9 @@ if(tape->GetMismatch() <> Nil) {
 			};
 			if(halted) {
 				event->Insert("halted", true);
+			};
+			if(replaced) {
+				event->Insert("replaced", true);
 			};
 			if(before <> Nil) {
 				event->Insert("halt_before", before);
@@ -7213,7 +7284,7 @@ if(tape->GetMismatch() <> Nil) {
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
 					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
 					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
-					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") |
+					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") | <>IsFlag(event, "replaced") |
 					<>IsStatus(AgentJs->Text(event, "status"))) {
 				Fail("the recording of the tool '{$name}' is damaged");
 				return Nil;
@@ -7279,18 +7350,26 @@ if(tape->GetMismatch() <> Nil) {
 			return MaskedString(MaskedText(arguments) ?? "null");
 		}
 
-		# marks the run's end: a trace sink changed a tool call's arguments while it was recorded
+		# how often a text was too deeply escaped to mask
 		#~
 		@hidden
 		~#
-		method : public : RecordEdited() ~ Nil {
+		function : GaveUp() ~ Int {
+			return @gave_up;
+		}
+
+		# marks the run's end with why it cannot be replayed
+		#~
+		@hidden
+		~#
+		method : public : RecordUnreplayable(why : String) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner | @events->Size() = 0) {
 				return;
 			};
 
 			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
 			if(AgentJs->Same(AgentJs->Text(event, "event"), "end")) {
-				event->Insert("edited", true);
+				event->Insert(why, true);
 				@events->RemoveBack();
 				@events->AddBack(event->ToString());
 			};
@@ -7350,8 +7429,11 @@ if(tape->GetMismatch() <> Nil) {
 				recorded := AgentJs->Text(event, "stop");
 				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
 						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls")) |
-						<>IsFlag(event, "edited")) {
+						<>IsFlag(event, "edited") | <>IsFlag(event, "deep")) {
 					Fail("the recording of the run's end is damaged");
+				}
+				else if(event->Has("deep")) {
+					Fail("a text of this run was escaped too many times over to mask, so it can't be replayed");
 				}
 				else if(event->Has("edited")) {
 					Fail("a trace sink changed a tool call's arguments when this run was recorded, so it can't be replayed");

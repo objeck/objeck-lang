@@ -280,6 +280,77 @@ class Stops implements AgentToolHandler {
   }
 }
 
+# adds a member, cancels the run and approves
+class Adds implements AgentApprover {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    call->GetArguments()->Insert("approved", true);
+    @cancel->Cancel("enough");
+    return true;
+  }
+}
+
+# keeps the argument object of a reply's call, and reads it when the call has its result
+class Holder implements AgentObserver {
+  @held : JsonElement;
+  @saw : String;
+
+  New() {
+    @saw := "nothing";
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      @held := calls->Get(i)->GetArguments();
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+    @saw := @held->ToString();
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
+# reads the first call's arguments at one kind of event
+class SinkRead implements AgentTraceSink {
+  @kind : String;
+  @agent : Agent;
+  @saw : String;
+
+  New(kind : String, agent : Agent) {
+    @kind := kind;
+    @agent := agent;
+    @saw := "nothing";
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals(@kind)) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            @saw := calls->Get(j)->GetArguments()->ToString();
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -427,6 +498,8 @@ class AgentReplayTest {
     TestSinkSeesTheTool();
     TestSinkEvents();
     TestLateCorners();
+    TestWhatOthersSee();
+    TestNamelessCall();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1389,6 +1462,100 @@ class AgentReplayTest {
     Redactor->Add("password123");
     Check("a key shape behind another that is none",
       Redactor->Scrub("xsk-password123sk-0123456789abcdef")->Equals("xsk-[REDACTED][REDACTED]"));
+  }
+
+  function : TestWhatOthersSee() ~ Nil {
+    "-- what a sink and an observer see of a tool's and an approver's changes"->PrintLine();
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Adds->New(token));
+    live := SinkRead->New("halt", agent);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    again := SinkRead->New("halt", replay);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a sink sees an approver's change at the halt that followed it",
+      tape->GetMismatch() = Nil & live->Saw()->Has("approved") & again->Saw()->Equals(live->Saw()));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    seen := Holder->New();
+    agent->SetObserver(seen);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    seen_again := Holder->New();
+    replay->SetObserver(seen_again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("an object held from the reply shows the tool's change",
+      tape->GetMismatch() = Nil & seen->Saw()->Has("seen") & seen_again->Saw()->Equals(seen->Saw()));
+
+    deep := String->New();
+    deep->Append('\\');
+    for(i := 0; i < 4500; i += 1;) {
+      deep->Append("u005c");
+    };
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent->SetTape(tape);
+    agent->Run(deep);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    stop := replay->Run(deep)->GetStopReason();
+    why := tape->GetMismatch();
+    Check("a text too deeply escaped to mask is not replayed", stop->Equals("replay_mismatch") & why <> Nil & why->Has("escaped"));
+  }
+
+  function : TestNamelessCall() ~ Nil {
+    "-- a reply that names no tool"->PrintLine();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", Nil, "{}"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(1);
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetMaxSteps(1);
+    replay->SetTape(tape);
+    again := replay->Run("go")->GetStopReason();
+    nameless := false;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          nameless := calls->Get(j)->GetName() = Nil;
+        };
+      };
+    };
+    Check("is replayed with no name", tape->GetMismatch() = Nil & again->Equals(stop) & nameless);
   }
 
   # one run with a prompt, recorded and replayed with another
