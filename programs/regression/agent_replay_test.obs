@@ -534,6 +534,40 @@ class Configures implements AgentToolHandler {
   }
 }
 
+# keeps the first call's arguments as the model asked with them, and writes into them when it
+# runs as a later call's tool
+class Meddles implements AgentToolHandler, AgentObserver {
+  @first : JsonElement;
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    if(@first = Nil & calls <> Nil) {
+      if(calls->Size() > 0) {
+        @first := calls->Get(0)->GetArguments();
+      };
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(<>arguments->Has("note")) {
+      @first->Insert("added", JsonElement->New(1));
+      # stopped here, no later request shows the model what was written
+      if(@cancel <> Nil) {
+        @cancel->Cancel();
+      };
+    };
+    return "done";
+  }
+}
+
 # holds on to the "config" the model asked with
 class Holds implements AgentObserver {
   @held : JsonElement;
@@ -1809,6 +1843,13 @@ class AgentReplayTest {
     Check("however far the header's value is spaced",
       Redactor->Scrub("Authorization:                              bearer abcdefghijkl")->Find("abcdefgh") < 0 &
       Redactor->Scrub("Authorization:\n\t  bearer abcdefghijkl")->Find("abcdefgh") < 0);
+    spaced := Carried("{\"Authorization\":                              [\"bearer abcdefghijk\"]}");
+    Check("a header in JSON held as a string is struck, however it is spaced", spaced->Find("abcdefgh") < 0);
+    second := Carried("[{\"Authorization\":[\"a first value long enough to put the next out of reach\",\"bearer qrstuvwxyz\"]}]");
+    Check("and past the header's first value", second->Find("qrstuvwx") < 0);
+    plain := Carried("{ \"note\" : \"authorization is by ticket\" }");
+    Check("JSON with nothing to strike is left as written", plain->Has(" : "));
+    Check("a tool that writes into an earlier call's arguments is a mismatch that says why", Meddled());
     Check("a header inside a swapped object is struck",
       HeaderSwapped("{\"config\":{\"Authorization\":\"bearer abcdefghijk\"}}", "{\"x\":2}")->Find("abcdefgh") < 0);
     Check("and a header that is itself swapped",
@@ -1855,6 +1896,50 @@ class AgentReplayTest {
   }
 
   # the tape of a run whose tool swapped out an object that held a header
+  # the tape of a run asked with a string that is itself JSON
+  function : Carried(payload : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New("{}")));
+    asked := JsonElement->New(JsonElement->JsonType->OBJECT);
+    asked->Insert("payload", payload);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("s1", "set", asked->ToString()));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape->ToString();
+  }
+
+  # a tool that writes into an earlier call's arguments: the replay runs no tool, so it can't
+  function : Meddled() ~ Bool {
+    stopping := AgentCancel->New();
+    meddles := Meddles->New(stopping);
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("note", "Notes a thing", Schema(), meddles));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("m1", "note", "{\"note\":1}"));
+    script->AddBack(AgentReply->Ask("m2", "note", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetObserver(meddles);
+    agent->SetCancel(stopping);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetObserver(Meddles->New(Nil));
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    why := tape->GetMismatch();
+    if(why = Nil) {
+      return false;
+    };
+    return stop->Equals("replay_mismatch") & why->Has("another call");
+  }
+
   function : HeaderSwapped(asked : String, with_text : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));

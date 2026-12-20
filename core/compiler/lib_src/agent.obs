@@ -3818,6 +3818,7 @@ result->GetText()->PrintLine();
 		@halted_in_call : Bool;    # whether a halt was traced before its tool_end
 		# whether a trace sink changed a tool call's arguments, which no replay can repeat
 		@sink_edited : Bool;
+		@edited_elsewhere : Bool;  # a tool or an approver changed the arguments of a call not its own
 		@asked_text : String;    # a replayed call's arguments, before the recorded change
 		@gave_up_before : Int;    # see AgentTape->GaveUp, at the start of the run
 		# the backend name the replayed reply was recorded under
@@ -4223,6 +4224,7 @@ result->GetText()->PrintLine();
 			@cost_used := 0.0;
 			@event_seq := 0;
 			@sink_edited := false;
+			@edited_elsewhere := false;
 			@gave_up_before := AgentTape->GaveUp();
 			@tracing := @trace <> Nil | (@observer <> Nil & @observer->TypeOf(AgentTraceSink));
 			if(@tracing) {
@@ -4382,6 +4384,9 @@ result->GetText()->PrintLine();
 			# a sink may have edited a call, or asked the tape for a value, after the run was judged
 			if(@tape <> Nil & <>@replaying & @sink_edited) {
 				@tape->RecordUnreplayable("edited");
+			};
+			if(@tape <> Nil & <>@replaying & @edited_elsewhere) {
+				@tape->RecordUnreplayable("elsewhere");
 			};
 			# a text masked whole compares like any other that reads as its mask, so it is not replayed
 			if(@tape <> Nil & AgentTape->GaveUp() <> @gave_up_before) {
@@ -4962,6 +4967,31 @@ result->GetText()->PrintLine();
 			};
 		}
 
+		# the text of the arguments of every call but this one, and but those that share its object,
+		# whose changes are replayed with its own
+		method : private : OtherArguments(own : AgentToolCall, arguments : JsonElement) ~ String {
+			text := String->New();
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				calls := entries->Get(i)->GetToolCalls();
+				if(calls <> Nil) {
+					each(j : calls) {
+						one := calls->Get(j);
+						if(one <> own) {
+							held := one->GetArguments();
+							if(held <> Nil) {
+								if(held <> arguments) {
+									text->Append(held->ToString());
+								};
+							};
+						};
+						text->Append('\n');
+					};
+				};
+			};
+			return text;
+		}
+
 		# every object and value of every call's arguments
 		method : private : AllObjects() ~ Vector<JsonElement> {
 			objects := Vector->New()<JsonElement>;
@@ -5101,6 +5131,10 @@ result->GetText()->PrintLine();
 						@tape->Hold(true);
 					};
 					@replayed := recorded;
+					others : String;
+					if(@tape <> Nil & <>@replaying) {
+						others := OtherArguments(call, original);
+					};
 					try {
 						outcome := Execute(call);
 					}
@@ -5108,6 +5142,11 @@ result->GetText()->PrintLine();
 						@replayed := Nil;
 						if(@tape <> Nil) {
 							@tape->Hold(false);
+						};
+					};
+					if(others <> Nil) {
+						if(<>OtherArguments(call, original)->Equals(others)) {
+							@edited_elsewhere := true;
 						};
 					};
 					if(outcome->GetStatus()->Equals("skipped")) {
@@ -5505,6 +5544,8 @@ result->GetText()->PrintLine();
 
 			calls := Vector->New()<AgentToolCall>;
 			list := AgentJs->Child(event, "calls");
+			node_texts := String->New[nodes->Size()];
+			call_texts := Hash->New()<IntRef, String>;
 			if(AgentJs->IsArray(list)) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					one := list->Get(i);
@@ -5518,7 +5559,10 @@ result->GetText()->PrintLine();
 						at := AgentJs->IntOf(one, "raw_node");
 						if(at > -1 & at < nodes->Size()) {
 							part := nodes->Get(at);
-							if(part->ToString()->Equals(arguments->ToString())) {
+							if(node_texts[at] = Nil) {
+								node_texts[at] := part->ToString();
+							};
+							if(node_texts[at]->Equals(arguments->ToString())) {
 								arguments := part;
 							};
 						};
@@ -5529,7 +5573,12 @@ result->GetText()->PrintLine();
 						if(at > -1 & at < calls->Size()) {
 							shared := calls->Get(at)->GetArguments();
 							if(shared <> Nil) {
-								if(shared->ToString()->Equals(arguments->ToString())) {
+								written := call_texts->Find(at);
+								if(written = Nil) {
+									written := shared->ToString();
+									call_texts->Insert(at, written);
+								};
+								if(written->Equals(arguments->ToString())) {
 									arguments := shared;
 								};
 							};
@@ -7055,6 +7104,29 @@ if(tape->GetMismatch() <> Nil) {
 			return step->Size() > 0;
 		}
 
+		# a string that is itself JSON, with a header's name somewhere in it, is masked by its members
+		# too, however its brackets and spaces are laid out. It is written again only when that changes it
+		function : private : Embedded(text : String) ~ String {
+			if(<>(text->ToLower()->Has("authorization") | text->Has("\\u"))) {
+				return text;
+			};
+
+			trimmed := text->Trim();
+			if(<>(trimmed->StartsWith("{") | trimmed->StartsWith("["))) {
+				return text;
+			};
+			parsed := JsonParser->TextToElement(text);
+			if(parsed = Nil) {
+				return text;
+			};
+
+			masked := Masked(parsed, false)->ToString();
+			if(masked->Equals(parsed->ToString())) {
+				return text;
+			};
+			return masked;
+		}
+
 		# a member named for the header, masked as the header line would be
 		function : private : Authorized(value : String) ~ String {
 			line := MaskedString("Authorization: {$value}");
@@ -7104,7 +7176,7 @@ if(tape->GetMismatch() <> Nil) {
 				if(header) {
 					return JsonElement->New(Authorized(elem->GetString()));
 				};
-				return JsonElement->New(MaskedString(elem->GetString()));
+				return JsonElement->New(MaskedString(Embedded(elem->GetString())));
 			};
 			# a key made of digits would be masked in the written text, which would then not read
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
@@ -7558,6 +7630,7 @@ if(tape->GetMismatch() <> Nil) {
 				if(<>AgentJs->IsArray(calls)) {
 					return false;
 				};
+				nodes : Vector<JsonElement>;
 				for(i := 0; i < calls->Size(); i += 1;) {
 					one := calls->Get(i);
 					id := AgentJs->Child(one, "id");
@@ -7584,9 +7657,11 @@ if(tape->GetMismatch() <> Nil) {
 							# a shared call is an earlier one, a raw part one the raw reply has
 							limit := i;
 							if(j = 0) {
-								nodes := Vector->New()<JsonElement>;
-								if(raw <> Nil) {
-									Nodes(JsonParser->TextToElement(raw->GetString()), nodes);
+								if(nodes = Nil) {
+									nodes := Vector->New()<JsonElement>;
+									if(raw <> Nil) {
+										Nodes(JsonParser->TextToElement(raw->GetString()), nodes);
+									};
 								};
 								limit := nodes->Size();
 							};
@@ -7980,11 +8055,14 @@ if(tape->GetMismatch() <> Nil) {
 				recorded := AgentJs->Text(event, "stop");
 				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
 						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls")) |
-						<>IsFlag(event, "edited") | <>IsFlag(event, "deep")) {
+						<>IsFlag(event, "edited") | <>IsFlag(event, "deep") | <>IsFlag(event, "elsewhere")) {
 					Fail("the recording of the run's end is damaged");
 				}
 				else if(event->Has("deep")) {
 					Fail("a text of this run was escaped too many times over to mask, so it can't be replayed");
+				}
+				else if(event->Has("elsewhere")) {
+					Fail("a tool or an approver changed the arguments of another call when this run was recorded, so it can't be replayed");
 				}
 				else if(event->Has("edited")) {
 					Fail("a trace sink changed a tool call's arguments when this run was recorded, so it can't be replayed");
