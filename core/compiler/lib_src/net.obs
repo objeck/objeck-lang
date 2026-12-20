@@ -2010,8 +2010,9 @@ stream->Close();
 		milliseconds (the read timeout is lowered to that, so close the stream after): a
 		body cut short or malformed within them is reported; a server that keeps the body
 		open longer is let go, and the reply counts as whole. A body that runs to the close
-		is not read on, as its end cannot show a cut.
-		@return false when the body was cut short or is malformed, see GetError
+		is not read on, as its end cannot show a cut. An error the server sent in what is
+		left, an "error" event or a line holding an error object, fails the check too.
+		@return false when the body was cut short or is malformed, or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
 			if(@done | @input = Nil | (<>@chunked & @remaining < 0)) {
@@ -2022,6 +2023,17 @@ stream->Close();
 			# sends one byte at a time, inside a chunk-size line or a trailer, cannot hold
 			# the read past them
 			SetTail();
+			# read by lines, not thrown away: an error the server sent after the line that
+			# completed the reply must not go with the rest
+			reported := false;
+			line := ReadLine();
+			while(line <> Nil) {
+				if(Web.HTTP.WebCommon->IsErrorLine(line)) {
+					@error := @error ?? "the server reported an error after the end of the reply";
+					reported := true;
+				};
+				line := ReadLine();
+			};
 			more := true;
 			while(more) {
 				more := Fill();
@@ -2030,7 +2042,7 @@ stream->Close();
 			};
 			@in_tail := false;
 
-			return <>@truncated;
+			return <>(@truncated | reported);
 		}
 
 		#~

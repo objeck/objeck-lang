@@ -80,6 +80,7 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0}\n\n";
 			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
 			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
@@ -89,6 +90,7 @@ class AnthropicMock from HttpsRequestHandler {
 			events := "";
 			events += "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_o\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
@@ -99,6 +101,7 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_o\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
 			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
@@ -110,6 +113,7 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
 			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n";
 			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
@@ -123,6 +127,7 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
 			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
 			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
@@ -144,6 +149,18 @@ class AnthropicMock from HttpsRequestHandler {
 
 		if(key->Equals("odd-stop-only") & body->Find("\"stream\"") > -1) {
 			events := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# a message that ends without saying why it stopped, and one whose first event holds content
+		if((key->Equals("odd-unsaid") | key->Equals("odd-held")) & body->Find("\"stream\"") > -1) {
+			held := key->Equals("odd-held") ? "{\"type\":\"text\",\"text\":\"lost\"}" : "";
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_o\",\"model\":\"m\",\"content\":[{$held}]}}\n\n";
+			if(key->Equals("odd-held")) {
+				events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+			};
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
 			return false;
 		};
@@ -558,7 +575,7 @@ class AnthropicHttpTest {
 
 	function : TestStreamShapes() ~ Nil {
 		"-- blocks that would be dropped"->PrintLine();
-		keys := ["odd-untyped", "odd-nostart", "odd-open", "odd-kind", "odd-twice", "odd-index", "odd-reason", "odd-stop-only"];
+		keys := ["odd-untyped", "odd-nostart", "odd-open", "odd-kind", "odd-twice", "odd-index", "odd-reason", "odd-stop-only", "odd-unsaid", "odd-held"];
 		each(i : keys) {
 			key := keys[i];
 			chat := Chat->New("claude-sonnet-5-5", key);

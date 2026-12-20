@@ -96,6 +96,9 @@ class GeminiHttpTest {
 	# a refusal's whole body, sent as written
 	@raw : static : String;
 	@grant : static : String;
+	# a finalize reply's whole body, sent as written, and header lines of its own
+	@stored : static : String;
+	@stored_head : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -320,7 +323,9 @@ class GeminiHttpTest {
 		file->Insert("state", "ACTIVE");
 		reply := JsonElement->New(JsonElement->JsonType->OBJECT);
 		reply->Insert("file", file);
-		Answer(client, 200, "X-Goog-Upload-Status: final\r\n", reply->ToString());
+		body := @stored ?? reply->ToString();
+		extra := @stored_head ?? "";
+		Answer(client, 200, "{$extra}X-Goog-Upload-Status: final\r\n", body);
 	}
 
 	function : ResetUpload() ~ Nil {
@@ -337,6 +342,8 @@ class GeminiHttpTest {
 		@say := Nil;
 		@raw := Nil;
 		@grant := Nil;
+		@stored := Nil;
+		@stored_head := Nil;
 	}
 
 	# a header of the index-th request, "" when it was not sent
@@ -602,6 +609,7 @@ class GeminiHttpTest {
 		TestCaching();
 		TestFiles();
 		TestUploadRefusals();
+		TestUploadEchoes();
 		TestBatch();
 		TestFileSearch();
 		TestWebhooks();
@@ -609,6 +617,8 @@ class GeminiHttpTest {
 		TestInteractionStream();
 		TestStreamShapes();
 		TestKeyInPieces();
+		TestCandidateKinds();
+		TestInteractionKinds();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -1615,6 +1625,317 @@ class GeminiHttpTest {
 		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain", "");
 		Check("no key, no request", file = Nil & Count() = 0);
 		Has("and says why", EndPoint->GetLastError(), "No API key");
+	}
+
+	# an upload through the URL with 'extra' on its query, whose finalize reply is 'file'
+	function : Stored(extra : String, file : String, key : String) ~ GeminiFile {
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1{$extra}&upload_protocol=resumable";
+		@stored := J("{'file':" + file + "}");
+		return FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+	}
+
+	# the display name of such a reply holds nothing of 'secret'
+	function : Loses(name : String, extra : String, said : String, key : String, secret : String) ~ Nil {
+		file := Stored(extra, "{'name':'files/f1','displayName':'" + said + "'}", key);
+		shown := file = Nil ? Nil : file->GetDisplayName();
+		ok := shown <> Nil;
+		if(ok) {
+			ok := shown->Find(secret) < 0 & shown->Has("[redacted]");
+		};
+		Check(name, ok);
+		if(<>ok) {
+			shown := shown ?? "<Nil>";
+			"         got '{$shown}'"->PrintLine();
+		};
+	}
+
+	# a refused upload's error holds nothing of 'secret'
+	function : Refused(name : String, extra : String, said : String, start : Bool, key : String, secret : String) ~ Nil {
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1{$extra}&upload_protocol=resumable";
+		if(start) {
+			@start_code := 403;
+		}
+		else {
+			@finalize_code := 400;
+		};
+		@say := said;
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		ok := file = Nil & error <> Nil;
+		if(ok) {
+			ok := error->Find(secret) < 0 & error->Has("[redacted]");
+		};
+		Check(name, ok);
+		if(<>ok) {
+			error := error ?? "<Nil>";
+			"         got '{$error}'"->PrintLine();
+		};
+	}
+
+	function : TestUploadEchoes() ~ Nil {
+		"-- uploads whose replies echo a secret"->PrintLine();
+		key := "scoped-key-123";
+
+		Loses("a short key", "", "abc123", "abc123", "abc123");
+		Loses("a percent encoded key", "", "scoped%2Dkey%2D123", key, "key%2D123");
+		Loses("a key escaped once more", "", "scoped\\\\u002dkey\\\\u002d123", key, "u002dkey");
+		Loses("a percent encoded grant", "&token=GrantABC123", "Grant%41BC123", key, "BC123");
+		Loses("a twice encoded grant", "&token=GrantABC123", "Grant%2541BC123", key, "BC123");
+		Loses("a grant of three characters", "&token=q7z", "q7z", key, "q7z");
+		Loses("a token with no name", "&abc123", "abc123", key, "abc123");
+		Loses("a grant that is a query name", "&GrantABC123=1", "GrantABC123", key, "GrantABC123");
+		Loses("a grant in upload_protocol's place", "&upload_protocol=secretgrant7", "secretgrant7", key, "secretgrant7");
+		Loses("a session this code was never told", "", "https://gateway.example/resume?upload_id=NewGrant999", key, "NewGrant999");
+
+		file := Stored("&token=123456789", "{'displayName':'d','sizeBytes':123456789}", key);
+		Check("a grant of digits that comes back as a number", file <> Nil & file->GetSizeBytes() <> Nil &
+			file->GetSizeBytes()->Find("123456789") < 0);
+
+		file := Stored("", "{'name':'scoped-key-','displayName':'123'}", key);
+		joined := "";
+		if(file <> Nil) {
+			left := file->GetName() ?? "";
+			right := file->GetDisplayName() ?? "";
+			joined := left + right;
+		};
+		Check("a key in halves in two fields", file <> Nil & joined->Find("scoped-key-") < 0 & joined->Has("[redacted]"));
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=GrantABC123&upload_protocol=resumable";
+		@stored := J("{'file':{'GrantABC123':'value'}}");
+		raw := EndPoint->UploadResumable("/upload/v1beta/files", JsonParser->TextToElement(J("{'file':{'display_name':'t'}}")),
+			"secret"->ToByteArray(), "text/plain", key);
+		Check("a grant in a member name", raw <> Nil & raw->ToString()->Find("GrantABC123") < 0 & raw->ToString()->Has("[redacted]"));
+
+		# the finalize reply names another session than the one the bytes were sent to
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
+		@say := "rotated-grant-77";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("a replacement grant", file <> Nil & file->GetDisplayName()->Find("rotated") < 0);
+
+		# an ordinary reply that uses the protocol's words comes through as it is
+		file := Stored("", "{'name':'files/f1','displayName':'resumable upload of files v1beta, 100% done.txt','sizeBytes':'6'," +
+			"'uri':'https://generativelanguage.googleapis.com/v1beta/files/f1','state':'ACTIVE'}", key);
+		Check("an ordinary reply: a file", file <> Nil);
+		if(file <> Nil) {
+			Same("an ordinary reply: the name", file->GetName(), "files/f1");
+			Same("an ordinary reply: the display name", file->GetDisplayName(), "resumable upload of files v1beta, 100% done.txt");
+			Same("an ordinary reply: the uri", file->GetUri(), "https://generativelanguage.googleapis.com/v1beta/files/f1");
+			Same("an ordinary reply: the size", file->GetSizeBytes(), "6");
+		};
+
+		Refused("a named token in a refused start", "", "invalid token token=GrantABC123", true, key, "GrantABC123");
+		Refused("a twice encoded key", "", "Rejected scoped%252Dkey%252D123", false, key, "key%25");
+		Refused("a twice encoded grant", "&token=GrantABC123", "Invalid grant Grant%2541BC123", false, key, "BC123");
+		Refused("a grant of three characters in an error", "&token=q7z", "Invalid grant q7z.", false, key, "q7z");
+		Refused("a grant that is a query name, in an error", "&GrantABC123=x", "Invalid grant GrantABC123", false, key, "GrantABC123");
+		Refused("a token with no name, in an error", "&abc123", "Invalid grant abc123", false, key, "abc123");
+
+		ResetUpload();
+		@upload_url := "https://scoped%2Dkey%2D123.invalid/resume";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		Check("a refused host that spells the key with percents", file = Nil & error->Has("refusing the upload URL") &
+			error->Find("key%2D123") < 0 & error->Find(key) < 0);
+
+		ResetUpload();
+		@upload_url := "https://GrantABC123.sessions.invalid/resume";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		Check("a refused host that is itself a grant", file = Nil & error->Has("sessions.invalid") &
+			error->Find("GrantABC123") < 0);
+		ResetUpload();
+	}
+
+	# whether a streamed reply made of these events is handed out
+	function : Reply(events : String) ~ Candidate {
+		Reset();
+		PushEvents(events);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		return stream = Nil ? Nil : stream->GetCandidate();
+	}
+
+	function : TestCandidateKinds() ~ Nil {
+		"-- a streamed reply's fields of the wrong kind"->PrintLine();
+		done := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hi'}]},'finishReason':'STOP'}],'responseId':'r1'}");
+
+		# parts
+		parts := ["{'thought':'true','text':'a'}", "{'text':'a','thoughtSignature':7}", "{'text':'a','thought_signature':{}}",
+			"{'text':'a','functionCall':{'name':'f','args':{}}}",
+			"{'inlineData':{'mimeType':'a/b','data':'aGk='},'functionCall':{'name':'f'}}",
+			"{'inlineData':{'mimeType':123,'data':'aGk='}}", "{'inline_data':{'mime_type':[],'data':'aGk='}}",
+			"{'inlineData':{'mimeType':'a/b','data':7}}",
+			"{'fileData':{'fileUri':7}}", "{'fileData':{'fileUri':''}}", "{'fileData':{'fileUri':'u','mimeType':1}}",
+			"{'fileData':true}",
+			"{'functionCall':{'name':'f','id':7}}", "{'functionResponse':{'name':7,'response':{}}}",
+			"{'functionResponse':{'name':'','response':{}}}", "{'functionResponse':{'name':'f','response':'x'}}",
+			"{'functionResponse':{'name':'f','id':{},'response':{}}}", "{'functionResponse':true}",
+			"{'executableCode':{}}", "{'executableCode':{'code':7}}", "{'codeExecutionResult':true}",
+			"{'codeExecutionResult':{'output':'1'}}", "{'code_execution_result':{'outcome':1}}"];
+		each(i : parts) {
+			part := parts[i];
+			candidate := Reply(Data("{'candidates':[{'content':{'parts':[" + part + "]}}]}") + done);
+			Check("a part that cannot be read fails the stream: {$i}", candidate = Nil);
+		};
+
+		# what is said beside the parts
+		chunks := ["'candidates':[{'content':{'role':7}}]", "'candidates':[{'content':{'role':'user'}}]",
+			"'responseId':7", "'modelVersion':{}", "'usageMetadata':5", "'usageMetadata':{'totalTokenCount':{}}",
+			"'usageMetadata':{'promptTokenCount':'many'}", "'usageMetadata':{'serviceTier':1}",
+			"'candidates':[{'index':'0'}]", "'candidates':[{'index':0.5}]", "'candidates':[{'index':true}]",
+			"'candidates':[{'index':-1}]", "'candidates':[{'content':{'parts':[{'text':'a'}]}},{'content':{'parts':[{'text':'b'}]}}]",
+			"'candidates':[{'finishMessage':7}]", "'candidates':[{'finishReason':'MAX_TOKENS'}]",
+			"'candidates':[{'safetyRatings':{}}]", "'candidates':[{'safetyRatings':['x']}]",
+			"'candidates':[{'safetyRatings':[{'category':1}]}]",
+			"'candidates':[{'citationMetadata':[]}]", "'candidates':[{'citationMetadata':{'citationSources':{}}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[7]}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[{'startIndex':'a'}]}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[{'uri':7}]}}]",
+			"'candidates':[{'groundingMetadata':[]}]", "'candidates':[{'groundingMetadata':{'groundingChunks':{}}}]",
+			"'candidates':[{'groundingMetadata':{'groundingChunks':[{'web':'x'}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingChunks':[{'web':{'uri':7}}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':7}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':{'text':7}}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':['0']}]}}]",
+			"'candidates':[{'groundingMetadata':{'webSearchQueries':[7]}}]",
+			"'candidates':[{'groundingMetadata':{'webSearchQueries':'q'}}]",
+			"'candidates':[{'groundingMetadata':{'searchEntryPoint':{'renderedContent':7}}}]",
+			"'candidates':[{'urlContextMetadata':{'urlMetadata':{}}}]",
+			"'candidates':[{'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':7}]}}]",
+			"'candidates':[{'url_context_metadata':7}]"];
+		each(i : chunks) {
+			chunk := chunks[i];
+			# after a reply that has its role and its reason, then on its own before one
+			events := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a'}]},'finishReason':'STOP'}]}");
+			candidate := Reply(events + Data("{{$chunk}}"));
+			Check("a field that cannot be read fails the stream: {$i}", candidate = Nil);
+		};
+
+		Check("an unspecified finish reason does not end a reply",
+			Reply(Data("{'candidates':[{'finishReason':'FINISH_REASON_UNSPECIFIED'}]}")) = Nil);
+
+		# what a provider does send
+		accepted := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a','thought':false,'thoughtSignature':null}]},'finishReason':'FINISH_REASON_UNSPECIFIED','index':null}],'usageMetadata':null}");
+		accepted += Data("{'usageMetadata':{'promptTokenCount':'3','totalTokenCount':4,'promptTokensDetails':[{'modality':'TEXT'}]}}");
+		accepted += Data("{'candidates':[{'content':{'parts':[{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK'}},{'text':'','thoughtSignature':'s'}]},'safetyRatings':[{'category':'c','blocked':true}],'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':2,'uri':'u'}]},'groundingMetadata':{'groundingChunks':[{'web':{'uri':'u','title':'t'}},{'other':{}}],'groundingSupports':[{'segment':{'endIndex':2,'text':'a'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'webSearchQueries':['q'],'searchEntryPoint':{'renderedContent':'h'}},'url_context_metadata':{'url_metadata':[{'retrieved_url':'u','url_retrieval_status':'OK'}]},'finishReason':'STOP','finishMessage':null,'index':0},{'index':1,'content':{'parts':[{'text':'other'}]}}]}");
+		accepted += Data("{'candidates':[{'finishReason':'STOP','safetyRatings':null}]}");
+		candidate := Reply(accepted);
+		Check("what a provider sends is read", candidate <> Nil);
+		if(candidate <> Nil) {
+			Check("with its sources", candidate->GetCitations()->Size() = 1 & candidate->GetGroundingChunks()->Size() = 2);
+			Check("its safety ratings kept past a null", candidate->GetSafetyRatings() <> Nil);
+			Check("and the URLs read under the other spelling", candidate->GetUrlRetrievals()->Size() = 1);
+		};
+		Check("a candidate stopped by a filter has no content", Reply(Data("{'candidates':[{'finishReason':'SAFETY'}]}")) <> Nil);
+	}
+
+	# a streamed interaction made of these events and a completed one with 'completed'
+	function : Interacted(events : String, completed : String) ~ Interaction {
+		Reset();
+		PushEvents(events + Data("{'event_type':'interaction.completed','interaction':" + completed + "}"));
+		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := Interaction->Stream(request, "test-key");
+		return stream = Nil ? Nil : stream->GetInteraction();
+	}
+
+	function : Start(index : Int, step : String) ~ String {
+		return Data("{'event_type':'step.start','index':{$index},'step':" + step + "}");
+	}
+
+	function : Delta(index : Int, delta : String) ~ String {
+		return Data("{'event_type':'step.delta','index':{$index},'delta':" + delta + "}");
+	}
+
+	function : TestInteractionKinds() ~ Nil {
+		"-- a streamed interaction's fields of the wrong kind"->PrintLine();
+		done := "{'id':'i1','status':'completed'}";
+		output := Start(0, "{'type':'model_output'}");
+		thought := Start(0, "{'type':'thought'}");
+		call := Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{}}");
+
+		ends := ["{'id':'i1','status':'failed'}", "{'status':'cancelled'}", "{'status':'in_progress'}", "{'status':7}",
+			"{'id':7,'status':'completed'}", "{'model':{},'status':'completed'}", "{'status':'completed','usage':[]}",
+			"{'status':'completed','usage':{'total_tokens':'x'}}", "{'status':'completed','steps':{}}",
+			"{'status':'completed','steps':[7]}", "{'status':'completed','steps':[{'type':'function_call','name':'f'}]}",
+			"{'status':'completed','steps':[{'type':'model_output','content':{}}]}"];
+		each(i : ends) {
+			Check("a completed event that cannot be read: {$i}", Interacted("", ends[i]) = Nil);
+		};
+		Interacted("", "{'status':'failed','error':{'message':'it broke'}}");
+		Has("a failed interaction says why", EndPoint->GetLastError(), "status 'failed': it broke");
+
+		cases := Vector->New()<String>;
+		cases->AddBack(Start(0, "{'type':7}"));
+		cases->AddBack(Start(0, "{'type':''}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':{}}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[7]}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{}]}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{'text':false}]}"));
+		cases->AddBack(Start(0, "{'type':'thought','summary':{}}"));
+		cases->AddBack(Start(0, "{'type':'thought','signature':7}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{'type':'text','annotations':{}}]}"));
+		cases->AddBack(output + output);
+		cases->AddBack(Data("{'event_type':'step.start','index':0.5,'step':{'type':'model_output'}}"));
+		cases->AddBack(Data("{'event_type':'step.start','index':-1,'step':{'type':'model_output'}}"));
+		cases->AddBack(Data("{'event_type':'step.stop','index':0}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':1}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':0}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':'0'}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':0}") + Delta(0, "{'type':'text','text':'late'}"));
+		cases->AddBack(output + Delta(0, "{'type':7}"));
+		cases->AddBack(output + Delta(0, "{'type':''}"));
+		cases->AddBack(output + Delta(0, "{'type':'image'}"));
+		cases->AddBack(output + Delta(0, "{'type':'audio','data':7}"));
+		cases->AddBack(output + Delta(0, "{'type':'document','uri':null}"));
+		cases->AddBack(call + Delta(0, "{'type':'image','data':'aGk='}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':{}}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':[7]}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':[{'url':7}]}"));
+		cases->AddBack(thought + Delta(0, "{'type':'thought_summary','content':{'type':7,'text':'x'}}"));
+		cases->AddBack(thought + Delta(0, "{'type':'thought_summary','content':{'type':'image'}}"));
+		cases->AddBack(Start(0, "{'type':'google_search_call'}") + Delta(0, "{'type':'arguments_delta','arguments':'{'}"));
+		cases->AddBack(Data("{'event_type':7}"));
+		cases->AddBack(Data("{'delta':{'type':'text','text':'lost'}}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':7}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':{'id':7}}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':{'id':'other'}}"));
+		each(i : cases) {
+			Check("an event that cannot be read: {$i}", Interacted(cases->Get(i), done) = Nil);
+		};
+
+		reply := Interacted("", "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'final'}]},{'type':'function_call','id':'s1','name':'f','arguments':{'a':1}}]}");
+		Check("steps listed only at the end are the reply", reply <> Nil & reply->GetText()->Equals("final") &
+			reply->GetFunctionCalls()->Size() = 1);
+
+		events := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}") + Data("{}") +
+			Data("{'event_type':'interaction.status_update','status':'in_progress'}");
+		events += Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':null}");
+		events += Delta(0, "{'type':'thought_signature','signature':'callsig'}");
+		events += Data("{'event_type':'step.stop'}");
+		events += Start(2, "{'type':'google_search_call','id':'g1'}");
+		events += Delta(2, "{'type':'arguments_delta','arguments':'{\\'queries\\':[]}'}");
+		events += Start(1, "{'type':'model_output'}");
+		events += Delta(1, "{'type':'image','mime_type':'image/png','data':'aGk='}");
+		events += Delta(1, "{'type':'text_annotation_delta','annotations':[{'type':'url_citation','url':'u'}]}");
+		events += Delta(1, "{'type':'new_kind_of_delta'}");
+		events += Delta(1, "{'type':'thought_signature','signature':'outsig'}");
+		events += Delta(1, "{'type':'audio','data':''}");
+		reply := Interacted(events, "{'status':'requires_action','usage':{'total_tokens':'8'}}");
+		Check("what a provider may send is read", reply <> Nil);
+		if(reply <> Nil) {
+			steps := reply->GetJson()->ToString();
+			Check("a call's signature is kept", steps->Has("callsig"));
+			Check("so is one sent to the output", steps->Has("outsig"));
+			Check("its null arguments are no arguments", reply->GetFunctionCalls()->Size() = 1 &
+				reply->GetFunctionCalls()->Get(0)->GetArgs() = Nil);
+			Check("a tool step keeps the arguments streamed to it", steps->Has("queries"));
+			Check("an annotation beside media alone is kept", reply->GetCitations()->Size() = 1);
+		};
+		Check("an incomplete interaction is handed out", Interacted(output, "{'status':'incomplete'}") <> Nil);
+		Check("so is one that gives no status", Interacted(output, "{}") <> Nil);
 	}
 
 	function : TestBatch() ~ Nil {
