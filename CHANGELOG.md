@@ -25,6 +25,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`x-api-key`, `x-goog-api-key` and `api-key` headers are dropped on a cross-origin redirect**, as `Authorization` already was.
 - **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
+- **A Gemini delete trusts the certificate set with `EndPoint->SetCertificate`**, as the other calls do. `HttpsClient` gains `Delete(url, content_type, pem)`, and `QuickDelete` with a certificate now uses it.
 
 ### Added
 
@@ -56,7 +57,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`Game.OpenGL`:** a window that asks for no multisampling no longer inherits an earlier window's.
 - **OpenAI, Anthropic and Ollama streams** check the rest of a chunked or `Content-Length` body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.
 - **`Web.HTTP.HttpStream`** refuses a malformed chunk size or `Content-Length`; `ReadChunked` and `CopyChunked` are as strict about chunk sizes.
-- **Streaming HTTP clients** also refuse a repeated `Content-Length`, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
+- **Streaming HTTP clients** also refuse a repeated `Content-Length` (where chunk framing does not already decide the length), a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
 - **`HttpStream->ReadLine`** returns a line as soon as it arrives; it waited for up to 64 KiB of the body.
 - **Ollama `Pull`, `Push` and `Create`** report failure when an error follows `success`.
 - **OpenAI `ChatStream`:** closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.

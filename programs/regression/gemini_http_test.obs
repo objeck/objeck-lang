@@ -1078,6 +1078,14 @@ class GeminiHttpTest {
 		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
 		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
 
+		# a key with a backslash is escaped in the event, and must be found all the same
+		Reset();
+		PushEvents(Data("{'error':{'code':400,'message':'Invalid key gateway\\\\secret123','status':'INVALID_ARGUMENT'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "gateway\\secret123");
+		Check("it is refused", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("its reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
+
 		Reset();
 		PushEvents(Data("{'promptFeedback':{'blockReason':'Invalid key test-secret-123'}}"));
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");

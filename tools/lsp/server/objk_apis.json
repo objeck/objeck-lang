@@ -28035,7 +28035,7 @@
 					"descriptions": ["**Adds a HTTPS request header**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil\n\n```\nclient := Web.HTTP.HttpsClient->New();\nclient->AddHeader(\"Authorization\", \"Bearer token123\");\nclient->AddHeader(\"Accept\", \"application/json\");\nresponse := client->Get(Web.HTTP.Url->New(\"https://api.example.com/users\"));\nresponse->GetCode()->PrintLine();\n```"]
 				},
 				"Delete": {
-					"descriptions": ["**Performs a HTTPS DELETE**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\nreturn: Web.HTTP.Response"]
+					"descriptions": ["**Performs a HTTPS DELETE**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\nreturn: Web.HTTP.Response", "**Performs a HTTPS DELETE, trusting the certificates in a PEM file**\n\n```method : public : Delete(url:Web.HTTP.Url, content_type:String, pem:String) ~ Web.HTTP.Response```\n\n\n\nurl: Web.HTTP.Url\n\ncontent_type: String\n\npem: String\n\nreturn: Web.HTTP.Response"]
 				},
 				"EnableCookies": {
 					"descriptions": ["**Sets cookie support**\n\n```method : public : EnableCookies(cookies_enabled:Bool) ~ Nil```\n\n\n\ncookies_enabled: Bool\n\nreturn: Nil\n\n```\nclient := Web.HTTP.HttpsClient->New();\nclient->EnableCookies(true);\nclient->Get(Web.HTTP.Url->New(\"https://example.com/login\"));  # server sets cookie\nclient->Get(Web.HTTP.Url->New(\"https://example.com/profile\")); # cookie sent automatically\n```"]

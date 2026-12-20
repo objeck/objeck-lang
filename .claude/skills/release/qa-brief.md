@@ -41,7 +41,8 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - printing, storing or returning a Gemini error (streamed, batch and operation ones too) before the key and upload address are masked;
 - Windows ARM64 codec DLLs missing from the signing lists;
 - a Gemini upload address echoed before it was read, or by its path, and a key lost from a shared list
-  when two requests ran at once (each reply and stream event now has its own key struck as it arrives).
+  when two requests ran at once (each reply and stream event now has its own key struck as it arrives);
+- a Gemini delete ignoring the configured certificate, and a key with a backslash missed in a stream.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 

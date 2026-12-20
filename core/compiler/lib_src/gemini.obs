@@ -260,7 +260,13 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : Holds(text : String, secret : String) ~ Bool {
-			return secret <> Nil & secret->Size() >= 8 & text->Has(secret);
+			if(secret = Nil | secret->Size() < 8) {
+				return false;
+			};
+
+			# the text is JSON, where a key with a backslash or a quote is written with escapes
+			quoted := JsonElement->New(secret)->ToString();
+			return text->Has(secret) | text->Has(quoted->SubString(1, quoted->Size() - 2));
 		}
 
 		# a copy of a value with the key struck from its names and strings
@@ -376,7 +382,7 @@ EndPoint->SetCertificate("gateway.pem");
 				response := client->Patch(url, data, content_type, GetCertificate());
 			}
 			else {
-				response := client->Delete(url, "application/json");
+				response := client->Delete(url, "application/json", GetCertificate());
 			};
 
 			if(response = Nil | response->GetCode() = 0) {
