@@ -200,6 +200,7 @@ class LcTests {
     Measured();
     Shots();
     Timing();
+    Choice();
     Motion();
     Tournament();
     Matches(args->Size() > 0);
@@ -553,6 +554,97 @@ class LcTests {
     stroke := LcStroke->New();
     stroke->Hit(player, ball, input, 1, false, rng);
     return stroke;
+  }
+
+  # many of one baseline stroke against a player standing at (rival, depth): in "found", the
+  # share that lands in court, then where those land on average across and from the net, and
+  # how fast they leave the racket
+  function : Struck(kind : Int, aim : Float, deep : Float, rival : Float, depth : Float,
+      rng : LcRandom, found : Float[]) ~ Nil {
+    hard := LcSurface->Make(LcSurface->HARD(), 0);
+    ball := LcBall->New();
+    good := 0;
+    across := 0.0;
+    far := 0.0;
+    pace := 0.0;
+    each(n : 300) {
+      player := LcPlayer->New(LcProfile->Make(0), LcRacket->Make(0), 1.0);
+      input := LcInput->New();
+      player->Stand(0.0, 11.0);
+      player->Arm(kind);
+      player->Step(0.5, input, hard);
+      player->Stand(0.0, 11.0);
+      player->Arm(kind);
+      player->Step(0.3, input, hard);
+      input->Aim(aim, deep);
+      ball->Place(0.8, 1.0, 11.0);
+      ball->Push(0.0, -1.0, 14.0);
+      ball->Twist(0.0, 0.0, 0.0);
+      stroke := LcStroke->New();
+      stroke->Facing(rival, depth);
+      pace += stroke->Hit(player, ball, input, 1, false, rng);
+      for(k := 0; k < 1600; k += 1;) {
+        flags := ball->Step(0.004166667, hard, Nil);
+        if((flags and 4) <> 0) {
+          k := 1600;
+        };
+        if((flags and 1) <> 0) {
+          if(ball->BounceZ() < 0.0 & LcCourt->InSingles(ball->BounceX(), ball->BounceZ(), -1.0)) {
+            good += 1;
+            across += ball->BounceX();
+            far += 0.0 - ball->BounceZ();
+          };
+          k := 1600;
+        };
+      };
+    };
+    found[0] := good->As(Float) / 300.0;
+    found[1] := across / LcMath->Max(1.0, good->As(Float));
+    found[2] := far / LcMath->Max(1.0, good->As(Float));
+    found[3] := pace / 300.0 * 3.6;
+  }
+
+  # what each shot is for: topspin goes away from the other player or passes them, slice slows
+  # the game, flat goes for the winner and pays for it in misses
+  function : Choice() ~ Nil {
+    "shot choice"->PrintLine();
+    rng := LcRandom->New(21);
+    top := Float->New[4];
+    mirror := Float->New[4];
+    held := Float->New[4];
+    slice := Float->New[4];
+    flat := Float->New[4];
+    pass := Float->New[4];
+    line := Float->New[4];
+
+    Struck(LcButton->TOP(), 0.0, 0.0, 2.0, 11.9, rng, top);
+    Struck(LcButton->TOP(), 0.0, 0.0, -2.0, 11.9, rng, mirror);
+    x := top[1];
+    y := mirror[1];
+    Check(x < -1.5 & y > 1.5, "topspin with no direction goes away from the other player ({$x}, {$y})");
+    Struck(LcButton->TOP(), 1.0, 0.0, 2.0, 11.9, rng, held);
+    Check(held[1] > 1.5, "a direction held is honoured, even toward them");
+
+    Struck(LcButton->SLICE(), 0.0, 0.0, 2.0, 11.9, rng, slice);
+    Struck(LcButton->FLAT(), 0.0, 0.0, 2.0, 11.9, rng, flat);
+    top_pace := top[3];
+    slice_pace := slice[3];
+    flat_pace := flat[3];
+    top_in := top[0];
+    flat_in := flat[0];
+    "  topspin {$top_pace} km/h, slice {$slice_pace}, flat {$flat_pace}; in: topspin {$top_in}, flat {$flat_in}"->PrintLine();
+    Check(slice_pace < top_pace * 0.9, "slice slows the game");
+    Check(flat_pace > top_pace * 1.15 & flat[1] < -1.5, "flat goes for the winner into the open court");
+    Check(flat_in < top_in - 0.05 & flat_in > 0.55, "and misses more, though mostly it goes in");
+
+    # against a player at the net: the short angle, and down the line
+    Struck(LcButton->TOP(), -1.0, -1.0, 1.0, 4.0, rng, pass);
+    Struck(LcButton->TOP(), 1.0, 0.5, -1.0, 4.0, rng, line);
+    wide := pass[1];
+    short := pass[2];
+    deep := line[2];
+    Check(wide < -2.2 & short < 6.5, "topspin passes with a short angle ({$wide} across, {$short} from the net)");
+    Check(line[1] > 2.2 & deep > 7.0 & line[0] > 0.55, "or down the line");
   }
 
   function : Timing() ~ Nil {
