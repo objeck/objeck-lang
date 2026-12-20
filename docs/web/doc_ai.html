@@ -1158,7 +1158,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
      <li>Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way, such as base64 or a URL escape, is not found.</li>
      <li><code>Load</code> and <code>Parse</code> return <code>Nil</code> for a tape that can't be read. Check for it: <code>SetTape(Nil)</code> removes the tape, so the agent would call the real model and run real tools.</li>
      <li><code>Keep</code> records nothing during a tool call or from a trace sink; a replay that reaches such a call ends as <code>replay_mismatch</code>.</li>
-     <li>The check compares the masked text, so two requests that differ only in a key look the same. A secret you register with <code>Redactor-&gt;Add</code> has to be registered for the replay too.</li>
+     <li>The check compares the masked text, so two requests that differ only in a key look the same, and so does one that writes out the mask itself where the other had the key. A secret you register with <code>Redactor-&gt;Add</code> has to be registered for the replay too.</li>
      <li>One tape serves one agent at a time, and records only on the thread that runs it. An agent run from inside a tool is replaced by that tool's recorded result.</li>
      <li>Only <code>API.Agent</code> records. Calls made straight to the provider libraries are not recorded.</li>
     </ul>

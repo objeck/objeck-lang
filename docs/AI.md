@@ -1467,8 +1467,9 @@ What a tape covers, and what it does not:
   the tape, so the agent would call the real model and run real tools.
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
   ends as `replay_mismatch`.
-- The check compares the masked text, so two requests that differ only in a key look the same. A secret
-  you register with `Redactor->Add` has to be registered for the replay too.
+- The check compares the masked text, so two requests that differ only in a key look the same, and so
+  does one that writes out the mask itself where the other had the key. A secret you register with
+  `Redactor->Add` has to be registered for the replay too.
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
   inside a tool is replaced by that tool's recorded result.
 - Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.

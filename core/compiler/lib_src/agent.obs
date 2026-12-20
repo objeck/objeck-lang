@@ -6105,7 +6105,11 @@ result->GetText()->PrintLine();
 
 			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
 			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
-			found := MarkPrefix(text, "Bearer ", 8, until, taken) | found;
+			# the scheme is written in any of these, with any amount of space before the token. In other
+			# than the usual spelling, a plain word after it is prose
+			found := MarkBearer(text, "Bearer", false, until, taken) | found;
+			found := MarkBearer(text, "bearer", true, until, taken) | found;
+			found := MarkBearer(text, "BEARER", true, until, taken) | found;
 			return found ? until : Nil;
 		}
 
@@ -6170,6 +6174,41 @@ result->GetText()->PrintLine();
 					next := end;
 				};
 				at := next < text->Size() ? text->Find(next, prefix) : -1;
+			};
+			return found;
+		}
+
+		# marks a bearer scheme and its token, of 8 characters or more
+		function : private : MarkBearer(text : String, scheme : String, not_prose : Bool, until : Int[], taken : Bool[]) ~ Bool {
+			found := false;
+			at := text->Find(0, scheme);
+			while(at > -1) {
+				start := at + scheme->Size();
+				while(start < text->Size() & (text->Get(start) = ' ' | text->Get(start) = '\t')) {
+					start += 1;
+				};
+
+				starts_word := at = 0;
+				if(<>starts_word) {
+					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
+				};
+				if(starts_word & start > at + scheme->Size()) {
+					end := start;
+					letters := true;
+					while(end < text->Size() & TokenChar(text->Get(end), "Bearer ")) {
+						c := text->Get(end);
+						letters := letters & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z'));
+						end += 1;
+					};
+					if(end - start >= 8 & <>(not_prose & letters)) {
+						# a token already taken out whole leaves the scheme to be read
+						if(until[start] < end & end > until[at]) {
+							until[at] := end;
+							found := true;
+						};
+					};
+				};
+				at := text->Find(at + 1, scheme);
 			};
 			return found;
 		}

@@ -1720,6 +1720,11 @@ class AgentReplayTest {
     Check("a bearer token holding + / = is struck whole",
       Redactor->Scrub("x Bearer abc+def/ghijklmnop== y")->Equals("x [REDACTED] y"));
 
+    Check("so is one after more space, or in lowercase",
+      Redactor->Scrub("x Bearer  \tabcdefghijklmnop y")->Equals("x [REDACTED] y") &
+      Redactor->Scrub("authorization: bearer abc123def456")->Equals("authorization: [REDACTED]"));
+    Check("and prose is left alone", Redactor->Scrub("the bearer certificates")->Equals("the bearer certificates"));
+
     Check("an escaped letter is part of the word",
       Prompted("x\\u0041sk-abcdefghijklmnop", "x\\u0041sk-qrstuvwxyzabcdef")->Equals("replay_mismatch"));
     Check("an escaped space is not",
