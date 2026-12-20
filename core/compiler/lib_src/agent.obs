@@ -5295,7 +5295,10 @@ result->GetText()->PrintLine();
 					for(j := 0; j < steps->Size(); j += 1;) {
 						path := PathStep(path, steps->Get(j)->GetString());
 					};
-					paths->Insert(path, swapped->Get(i)->Get("was"));
+					was := JsonParser->TextToElement(swapped->Get(i)->Get("was")->GetString());
+					if(was <> Nil) {
+						paths->Insert(path, was);
+					};
 				};
 			};
 			return paths;
@@ -5338,27 +5341,26 @@ result->GetText()->PrintLine();
 			each(i : names) {
 				name := names->Get(i);
 				child : JsonElement := elem->GetType() = JsonElement->JsonType->OBJECT ? elem->Get(name) : elem->Get(i);
-				type := child->GetType();
-				if(type = JsonElement->JsonType->OBJECT | type = JsonElement->JsonType->ARRAY) {
-					under := PathStep(path, name);
-					was := held->Find(under);
-					if(was <> Nil) {
-						steps->AddBack(name);
-						if(was = child) {
-							Swaps(child, under, steps, held, found);
-						}
-						else {
-							path_json := AgentJs->Array();
-							each(j : steps) {
-								path_json->Add(steps->Get(j));
-							};
-							entry_json := AgentJs->Object();
-							entry_json->Insert("at", path_json);
-							entry_json->Insert("was", was);
-							found->Add(entry_json);
+				under := PathStep(path, name);
+				was := held->Find(under);
+				if(was <> Nil) {
+					steps->AddBack(name);
+					if(was = child) {
+						Swaps(child, under, steps, held, found);
+					}
+					else {
+						path_json := AgentJs->Array();
+						each(j : steps) {
+							path_json->Add(steps->Get(j));
 						};
-						steps->RemoveBack();
+						entry_json := AgentJs->Object();
+						entry_json->Insert("at", path_json);
+						entry_json->Insert("was", was);
+						found->Add(entry_json);
+						# what was swapped inside it before it was swapped out
+						Swaps(was, under, steps, held, found);
 					};
+					steps->RemoveBack();
 				};
 			};
 		}
@@ -5679,6 +5681,7 @@ result->GetText()->PrintLine();
 			millis := @clock->Ms() - started;
 
 			outcome := Finish(tool, id, name, arguments, output, failure, how, limit, millis);
+			@halted_in_call := @halt <> Nil;
 			if(@tracing) {
 				data := AgentJs->Object();
 				data->Insert("id", id);
@@ -5686,7 +5689,6 @@ result->GetText()->PrintLine();
 				data->Insert("status", outcome->GetStatus());
 				data->Insert("ms", millis);
 				data->Insert("chars", outcome->GetContent()->Size());
-				@halted_in_call := @halt <> Nil;
 				Emit("tool_end", 0, data);
 			};
 			return outcome;
@@ -7007,6 +7009,15 @@ if(tape->GetMismatch() <> Nil) {
 
 		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
 		# that starts a line, which is written after the two characters of an escape
+		# a member named for the header, masked as the header line would be
+		function : private : Authorized(value : String) ~ String {
+			line := MaskedString("Authorization: {$value}");
+			if(line->StartsWith("Authorization: ")) {
+				return line->SubString(15, line->Size() - 15);
+			};
+			return "[REDACTED]";
+		}
+
 		function : Masked(elem : JsonElement) ~ JsonElement {
 			if(elem = Nil) {
 				return Nil;
@@ -7025,7 +7036,13 @@ if(tape->GetMismatch() <> Nil) {
 						unique := "{$masked}#{$count}";
 						count += 1;
 					};
-					copy->Insert(unique, Masked(elem->Get(name)));
+					value := elem->Get(name);
+					if(name->ToLower()->Has("authorization") & value->GetType() = JsonElement->JsonType->STRING) {
+						copy->Insert(unique, JsonElement->New(Authorized(value->GetString())));
+					}
+					else {
+						copy->Insert(unique, Masked(value));
+					};
 				};
 				return copy;
 			};
@@ -7516,6 +7533,18 @@ if(tape->GetMismatch() <> Nil) {
 							if(<>IsCount(part)) {
 								return false;
 							};
+							# a shared call is an earlier one, a raw part one the raw reply has
+							limit := i;
+							if(j = 0) {
+								nodes := Vector->New()<JsonElement>;
+								if(raw <> Nil) {
+									Nodes(JsonParser->TextToElement(raw->GetString()), nodes);
+								};
+								limit := nodes->Size();
+							};
+							if(part->GetInt() >= limit) {
+								return false;
+							};
 						};
 					};
 				};
@@ -7552,6 +7581,9 @@ if(tape->GetMismatch() <> Nil) {
 					return false;
 				};
 				if(<>entry->Has("at") | <>entry->Has("was")) {
+					return false;
+				};
+				if(<>IsJson(entry->Get("was"))) {
 					return false;
 				};
 				steps := entry->Get("at");
@@ -7670,13 +7702,23 @@ if(tape->GetMismatch() <> Nil) {
 			event->Insert("arguments", asked);
 			# what the tool or its approver made of them, which the conversation then holds
 			now := MaskedArguments(arguments);
-			if(<>now->Equals(asked)) {
+			swaps := 0;
+			if(swapped <> Nil) {
+				swaps := swapped->Size();
+			};
+			# a swap may leave the arguments reading as they did, and code holding the old one not
+			if(<>now->Equals(asked) | swaps > 0) {
 				event->Insert("changed", now);
-				if(swapped <> Nil) {
-					if(swapped->Size() > 0) {
-						event->Insert("swapped", swapped);
-					};
+			};
+			if(swaps > 0) {
+				entries := AgentJs->Array();
+				for(i := 0; i < swaps; i += 1;) {
+					entry := AgentJs->Object();
+					entry->Insert("at", swapped->Get(i)->Get("at"));
+					entry->Insert("was", MaskedArguments(swapped->Get(i)->Get("was")));
+					entries->Add(entry);
 				};
+				event->Insert("swapped", entries);
 			};
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
