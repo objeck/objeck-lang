@@ -184,6 +184,35 @@ class AtEnd implements AgentTraceSink {
 
 # a sink that writes into the arguments of the last call the model made
 # changes a call's argument before the tool runs, and changes it back after
+# notes what the arguments of the last call hold when the tool ends
+class SinkLook implements AgentTraceSink {
+  @agent : Agent;
+  @saw : String;
+
+  New(agent : Agent) {
+    @agent := agent;
+    @saw := "nothing";
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            @saw := calls->Get(j)->GetArguments()->ToString();
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -328,6 +357,7 @@ class AgentReplayTest {
     TestToolAndSink();
     TestEveryEscape();
     TestChangedBack();
+    TestSinkSeesTheTool();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1094,6 +1124,40 @@ class AgentReplayTest {
     Check("what the tool saw is not lost without it", Remarked(tape, Nil)->Equals("replay_mismatch"));
   }
 
+  function : TestSinkSeesTheTool() ~ Nil {
+    "-- what a sink sees of a tool's changes, and keys that run into key shapes"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := SinkLook->New(agent);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := SinkLook->New(replay);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("the sink sees at tool_end what it saw then", stop->Equals("completed") & again->Saw()->Equals(live->Saw()) & live->Saw()->Has("seen"));
+
+    Redactor->Add("12345678");
+    text := Kept("12345678", "sk-12345678ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    Check("a key inside a key shape takes it all", text->Find("ABCDEFGH") < 0);
+    Redactor->Add("raw-credential-XYZ\\n");
+    Redactor->Add("XYZ\nsuffix-credential");
+    text := Kept("raw-credential-XYZ\\n", "raw-credential-XYZ\\nsuffix-credential");
+    Check("keys that run together at different depths", text->Find("raw-cred") < 0 & text->Find("suffix-cred") < 0);
+    Check("a number that holds a key keeps its other digits", Redactor->Scrub("912345678")->Equals("9[REDACTED]") &
+      Kept("n", "{\"minimum\":912345678}")->Find("12345678") < 0);
+    Check("a bearer token reads as before", Redactor->Scrub("Authorization: Bearer sk-abcdefghijklmnopqrst")->Equals("Authorization: Bearer [REDACTED]"));
+  }
+
   # one run with a prompt, recorded and replayed with another
   function : Prompted(recorded : String, replayed : String) ~ String {
     script := Vector->New()<AgentReply>;
@@ -1200,7 +1264,9 @@ class AgentReplayTest {
     Check("a key behind a newline escape", text->Find("defghij") < 0);
     text := Kept("tab\tkey-0123456", "{\"k\":\"\\u0074ab\\tkey-0123456\"}");
     Check("and behind a tab escape", text->Find("key-0123456") < 0);
-    text := Kept("face-\ud83d\ude00-secret", "{\"k\":\"\\u0066ace-\\ud83d\\ude00-secret\"}");
+    # past U+FFFF on every platform, whatever a string stores it as
+    emoji := String->FromCodePoint(0x1F600);
+    text := Kept("face-{$emoji}-secret", "{\"k\":\"\\u0066ace-\\ud83d\\ude00-secret\"}");
     Check("and past U+FFFF, spelled as a pair", text->Find("-secret") < 0);
 
     deep := String->New("\\u0065xamplepassword");

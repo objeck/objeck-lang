@@ -5222,6 +5222,13 @@ result->GetText()->PrintLine();
 			status := AgentJs->Text(@replayed, "status");
 			status := status ?? "error";
 			millis := AgentJs->IntOf(@replayed, "millis");
+			# a change a sink had no part in is put back before the sinks look, as they saw it then
+			if(@watched <> Nil & <>@replayed->Has("observed")) {
+				changed := AgentJs->Text(@replayed, "changed");
+				if(changed <> Nil) {
+					@watched->SetArguments(JsonParser->TextToElement(changed));
+				};
+			};
 			if(@tracing) {
 				data := AgentJs->Object();
 				data->Insert("id", id ?? "");
@@ -5898,13 +5905,40 @@ result->GetText()->PrintLine();
 				return Nil;
 			};
 
-			result := text;
+			until := Reaches(text);
+			if(until = Nil) {
+				return text;
+			};
+			return Struck(text, until);
+		}
+
+		# which characters of a text Scrub would take out: true for each one that is part of a key
+		#~
+		@hidden
+		~#
+		function : Spans(text : String) ~ Bool[] {
+			marks := Bool->New[text->Size()];
+			until := Reaches(text);
+			if(until <> Nil) {
+				covered := 0;
+				for(i := 0; i < text->Size(); i += 1;) {
+					if(until[i] > covered) {
+						covered := until[i];
+					};
+					marks[i] := i < covered;
+				};
+			};
+			return marks;
+		}
+
+		# for each position where a key starts, how far it reaches; Nil when the text holds none.
+		# Everything is looked for in the text as it is: a key taken out first would hide another
+		# that holds it or runs into it
+		function : private : Reaches(text : String) ~ Int[] {
+			until := Int->New[text->Size()];
+			found := false;
 			secrets := @secrets;
 			if(secrets <> Nil) {
-				# all are looked for in the text as it is: one key taken out first would hide another
-				# that holds it or runs into it
-				until := Int->New[text->Size()];
-				found := false;
 				i := 0;
 				while(i < secrets->Size()) {
 					secret := secrets->Get(i);
@@ -5918,51 +5952,12 @@ result->GetText()->PrintLine();
 					};
 					i += 1;
 				};
-
-				if(found) {
-					result := Struck(text, until);
-				};
 			};
 
-			result := ScrubPrefix(result, "sk-", 16);
-			result := ScrubPrefix(result, "AIza", 16);
-			result := ScrubPrefix(result, "Bearer ", 8);
-			return result;
-		}
-
-		#~
-		Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word
-		@param text the text
-		@param prefix the prefix that starts a key
-		@param min_size fewest token characters that make it a key
-		@return the scrubbed text
-		~#
-		# which characters of a text Scrub would take out: true for each one that is part of a key
-		#~
-		@hidden
-		~#
-		function : Spans(text : String) ~ Bool[] {
-			marks := Bool->New[text->Size()];
-			secrets := @secrets;
-			if(secrets <> Nil) {
-				i := 0;
-				while(i < secrets->Size()) {
-					secret := secrets->Get(i);
-					at := text->Find(0, secret);
-					while(at > -1) {
-						for(j := at; j < at + secret->Size(); j += 1;) {
-							marks[j] := true;
-						};
-						at := text->Find(at + 1, secret);
-					};
-					i += 1;
-				};
-			};
-
-			MarkPrefix(text, "sk-", 16, marks);
-			MarkPrefix(text, "AIza", 16, marks);
-			MarkPrefix(text, "Bearer ", 8, marks);
-			return marks;
+			found := MarkPrefix(text, "sk-", 16, until) | found;
+			found := MarkPrefix(text, "AIza", 16, until) | found;
+			found := MarkPrefix(text, "Bearer ", 8, until) | found;
+			return found ? until : Nil;
 		}
 
 		# notes, where the key starts, how far it reaches
@@ -5999,8 +5994,9 @@ result->GetText()->PrintLine();
 			return out;
 		}
 
-		# marks what ScrubPrefix would replace
-		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, marks : Bool[]) ~ Nil {
+		# marks what ScrubPrefix would replace, leaving a token that is already taken out whole
+		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[]) ~ Bool {
+			found := false;
 			at := text->Find(0, prefix);
 			while(at > -1) {
 				end := at + prefix->Size();
@@ -6010,14 +6006,23 @@ result->GetText()->PrintLine();
 
 				starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
 				if(starts_word & end - at - prefix->Size() >= min_size) {
-					for(j := at; j < end; j += 1;) {
-						marks[j] := true;
+					if(until[at + prefix->Size()] < end & end > until[at]) {
+						until[at] := end;
+						found := true;
 					};
 				};
 				at := end < text->Size() ? text->Find(end, prefix) : -1;
 			};
+			return found;
 		}
 
+		#~
+		Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word
+		@param text the text
+		@param prefix the prefix that starts a key
+		@param min_size fewest token characters that make it a key
+		@return the scrubbed text
+		~#
 		# replaces prefix plus the token characters after it when the token is long enough to be a key
 		function : ScrubPrefix(text : String, prefix : String, min_size : Int) ~ String {
 			if(<>text->Has(prefix)) {
@@ -6598,7 +6603,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
 				written := elem->ToString();
 				if(<>Redactor->Scrub(written)->Equals(written)) {
-					return JsonElement->New("[REDACTED]");
+					return JsonElement->New(Redactor->Scrub(written));
 				};
 			};
 			return elem;
@@ -6622,8 +6627,12 @@ if(tape->GetMismatch() <> Nil) {
 				ends[i] := i + 1;
 			};
 
-			marked := Bool->New[size];
+			# the text as written first: a key may be spelled here and run into one that needs decoding
+			marked := Redactor->Spans(text);
 			found := false;
+			for(i := 0; i < size; i += 1;) {
+				found := found | marked[i];
+			};
 			plain := text;
 			work := 0;
 			while(plain->Has("\\")) {
