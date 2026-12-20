@@ -6622,7 +6622,7 @@ each(i : cities) {
 			Runtime->Copy(@string, offset, @string, end, @pos - end);
 			# zero all that is left behind, for Insert() to write into. A full buffer has no element
 			# past its last character: the VM keeps the zero there
-			for(i := len; i < @pos & i < @string->Size(); i += 1;) {
+			for(i := len; i <= @pos & i < @string->Size(); i += 1;) {
 				@string[i] := '\0';
 			};
 			@pos := len;

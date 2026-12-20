@@ -1,6 +1,6 @@
 #~
-String->New(chars, offset, length) is what SubString, Trim, Split and the JSON
-readers build their strings with. It allocates once, to the length it is given
+String->New(chars, offset, length) is what Trim, Split and the JSON readers
+build their strings with. It allocates once, to the length it is given
 plus the zero that native code reads to, so this checks what such a string holds
 at every size around the smallest buffer, that it grows correctly afterwards,
 and that the native readers still find its end.
@@ -204,7 +204,7 @@ class StringFromChars {
     value := String->New(chars, 0, 9);
     value->Compress();
     full->AddBack(value);
-    full->AddBack(String->New("abcdefghi"->ToCharArray()));
+    full->AddBack(String->New("abcdefghi"->ToCharArray(), false));
 
     each(i : full) {
       value := full->Get(i);
@@ -225,6 +225,14 @@ class StringFromChars {
     value->Delete(0, 3);
     value->Insert(3, '7');
     Check("nothing returns after a delete", value->Equals("4567") & value->ToInt() = 4567);
+
+    # over an array it shares, deleting nothing still ends the text where the string does
+    shared := "123x9"->ToCharArray();
+    shared[3] := '\0';
+    value := String->New(shared, false);
+    value->Insert(3, '4');
+    value->Delete(4, 0);
+    Check("a delete of nothing ends the text", value->ToInt() = 1234);
   }
 
   # the methods that build their result this way
