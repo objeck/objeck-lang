@@ -632,6 +632,14 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
+			# looked for with JSON's escapes undone: an address or a key may be spelled with them.
+			# Text that holds neither is left as it was written
+			plain := Web.HTTP.WebCommon->Unescaped(text);
+			redacted := RedactPlain(plain, key, upload_url);
+			return redacted->Equals(plain) ? text : redacted;
+		}
+
+		function : private : RedactPlain(text : String, key : String, upload_url : Url) ~ String {
 			# an upload's grant may be any address, one this code was never told among them
 			text := upload_url <> Nil ? StripWords(text, true) : StripUploads(text);
 			if(upload_url <> Nil) {
@@ -8722,7 +8730,11 @@ stream->Close();
 			};
 
 			if(type->Equals("step.start")) {
-				@steps->AddBack(InteractionStep->New(EndPoint->JsonInt(event_json, "index"), event_json->Get("step")));
+				start_json := event_json->Get("step");
+				if(<>IsObjectMember(start_json)) {
+					return Nil;
+				};
+				@steps->AddBack(InteractionStep->New(EndPoint->JsonInt(event_json, "index"), start_json));
 			}
 			else if(type->Equals("step.delta")) {
 				step := Step(EndPoint->JsonInt(event_json, "index"));
@@ -8745,7 +8757,11 @@ stream->Close();
 				};
 			}
 			else if(type->Equals("interaction.completed")) {
-				@completed := event_json->Get("interaction");
+				completed_json := event_json->Get("interaction");
+				if(<>IsObjectMember(completed_json)) {
+					return Nil;
+				};
+				@completed := completed_json;
 			}
 			else if(type->Equals("error")) {
 				@failed := true;
@@ -8759,6 +8775,19 @@ stream->Close();
 			};
 
 			return Nil;
+		}
+
+		# whether a member an event must carry is an object; a stream that sends otherwise fails
+		method : private : IsObjectMember(member : JsonElement) ~ Bool {
+			if(member <> Nil) {
+				if(member->GetType() = JsonElement->JsonType->OBJECT) {
+					return true;
+				};
+			};
+
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+			return false;
 		}
 
 		method : Finish(read_rest : Bool) ~ Nil {
