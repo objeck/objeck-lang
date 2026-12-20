@@ -2311,7 +2311,14 @@ stream->Close();
 
 			read := Raw(0, wanted, @block);
 			if(read <= 0) {
-				if(@remaining < 0 & <>Failed(SocketError(), false)) {
+				# a body that runs to the close ends here. What the tail ran out on is not a
+				# failure, so it is asked about before any error is recorded
+				ended := false;
+				if(@remaining < 0 & <>TailOver()) {
+					ended := <>Failed(SocketError(), false);
+				};
+
+				if(ended) {
 					@done := true;
 				}
 				else {
@@ -2492,6 +2499,21 @@ stream->Close();
 				@tail_read += read;
 			};
 			return read;
+		}
+
+		# whether a read that returned nothing did so because the tail ran out: a limit was
+		# reached, or in the tail the server went quiet
+		method : TailOver() ~ Bool {
+			if(@tail_cut) {
+				return true;
+			};
+
+			if(<>@in_tail) {
+				return false;
+			};
+
+			error := SocketError();
+			return error <> Nil & error->ToLower()->Has("timed out");
 		}
 
 		method : Truncated() ~ Nil {
