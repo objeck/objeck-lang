@@ -3630,6 +3630,25 @@ if(stream <> Nil) {
 					Finish();
 				};
 			}
+			else if(type->Equals("response.function_call_arguments.done")) {
+				# the whole of a call's arguments, which are the ones that came in pieces
+				whole_args := API.OpenAI.EndPoint->TextMember(event_json, "arguments");
+				if(<>API.OpenAI.Responses.Response->IsKind(event_json, "arguments", JsonElement->JsonType->STRING) | whole_args = Nil) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
+				item := API.OpenAI.EndPoint->TextMember(event_json, "item_id") ?? "";
+				came := @calls->Find(item);
+				if(came <> Nil) {
+					if(<>came->Equals(whole_args)) {
+						Fail("A call finished with arguments other than the ones that were streamed");
+						return;
+					};
+				}
+				else {
+					@calls->Insert(item, whole_args);
+				};
+			}
 			else if(type->Equals("response.created") | type->Equals("response.in_progress") | type->Equals("response.queued")) {
 				# the response this stream is of: the end has to be of the same one
 				started_json := event_json->Get("response");

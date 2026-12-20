@@ -2630,6 +2630,13 @@ class GeminiHttpTest {
 		Check("and an empty ID after one", Interacted(created + text + Data("{'event_type':'interaction.created','interaction':{'id':''}}"), "{'id':'i2','status':'completed'}") = Nil);
 		Check("and one interaction created again", Interacted(created + text + created, "{'id':'i1','status':'completed'}") <> Nil);
 
+		# an error inside an interaction event sent after the end
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'failed','error':{'message':'Generation failed'}}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("an error after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
