@@ -345,7 +345,8 @@ value->AsInt()->PrintLine();        # 3
 		A String value.
 		~#
 		function : Of(value : String) ~ ProbValue {
-			return ProbValue->New(ProbValue->Kind->STRING, 0, 0.0, value);
+			# a copy: the caller may write in the string again
+			return ProbValue->New(ProbValue->Kind->STRING, 0, 0.0, value = Nil ? value : String->New(value));
 		}
 
 		#~
@@ -1626,7 +1627,20 @@ arrivals := Poisson->New(4.5)->Draw(trace, 0);   # an Int, 0 or more
 		@param value the observed count
 		~#
 		method : public : Observe(trace : ProbTrace, site : Int, value : Int) ~ Nil {
-			trace->Score(LogProb(value));
+			whole := LogProb(value);
+			if(value < 0 | whole - whole <> 0.0) {
+				trace->Score(whole);
+				return;
+			};
+
+			# added apart: taken together, the factorial that two rates share swallows what tells
+			# them apart
+			trace->Score(0.0 - @lambda);
+			rate_log := @lambda->Log();
+			low := value % 4294967296;
+			trace->ScoreProduct(rate_log, (value - low)->As(Float));
+			trace->ScoreProduct(rate_log, low->As(Float));
+			trace->Score(0.0 - ProbMath->LogFactorial(value));
 		}
 
 		#~
@@ -1764,16 +1778,18 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 			};
 
 			# the distance from the mean and its quotient, each with what rounding left off, so that a
-			# mean far smaller than the value still tells two runs apart
-			d := value - @mean;
-			if(d - d <> 0.0) {
-				trace->Beyond();
-				return;
-			};
-			v := d - value;
-			d_low := (value - (d - v)) + ((0.0 - @mean) - v);
+			# mean far smaller than the value still tells two runs apart. A value near the largest
+			# Float is measured in quarters, which leaves the quotient as it is
+			factor := value->Abs() > 1.0e300 ? 0.25 : 1.0;
+			x := value * factor;
+			m := @mean * factor;
+			sd := @sd * factor;
 
-			z := d / @sd;
+			d := x - m;
+			v := d - x;
+			d_low := (x - (d - v)) + ((0.0 - m) - v);
+
+			z := d / sd;
 			square := -0.5 * z * z;
 			if(square - square <> 0.0) {
 				trace->Beyond();
@@ -1781,13 +1797,19 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 			};
 			left := ProbSum->New();
 			left->Add(d);
-			left->AddProduct(0.0 - z, @sd);
-			z_low := (left->Total() + d_low) / @sd;
+			left->AddProduct(0.0 - z, sd);
+			# the quotient's error and the difference's are scored apart: added, the larger swallows
+			# what tells two means apart
+			r := left->Total() / sd;
+			e := d_low / sd;
 
 			trace->Score(0.0 - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log());
 			trace->ScoreProduct(-0.5 * z, z);
-			trace->ScoreProduct(0.0 - z, z_low);
-			trace->ScoreProduct(-0.5 * z_low, z_low);
+			trace->ScoreProduct(0.0 - z, r);
+			trace->ScoreProduct(0.0 - z, e);
+			trace->ScoreProduct(-0.5 * r, r);
+			trace->ScoreProduct(0.0 - r, e);
+			trace->ScoreProduct(-0.5 * e, e);
 		}
 
 		#~
@@ -1988,6 +2010,16 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		@param value the observed value
 		~#
 		method : public : Observe(trace : ProbTrace, site : Int, value : Float) ~ Nil {
+			# with both shapes large the two logarithms nearly cancel, so the density is added as its
+			# height at the mode, which every value shares, and the fall from there
+			if(@a > 1.0e4 & @b > 1.0e4 & value > 0.0 & value < 1.0) {
+				mode := (@a - 1.0) / (@a + @b - 2.0);
+				trace->Score(@log_norm + (@a - 1.0) * mode->Log() + (@b - 1.0) * ProbMath->Log1p(0.0 - mode));
+				trace->ScoreProduct(@a - 1.0, ProbMath->Log1p((value - mode) / mode));
+				trace->ScoreProduct(@b - 1.0, ProbMath->Log1p((mode - value) / (1.0 - mode)));
+				return;
+			};
+
 			trace->Score(LogProb(value));
 		}
 
@@ -2213,14 +2245,41 @@ posterior->Outcomes();                         # every distinct result, most pro
 			total := 0.0;
 			each(i : @count) {
 				if(@weights[i] > 0.0) {
-					x := @values[i]->ToNumber();
-					if(x >= low & x <= high) {
+					if(Within(i, low, high)) {
 						total += @weights[i];
 					};
 				};
 			};
 
 			return total;
+		}
+
+		# whether result i lies in the range. An Int past 2 to the 53rd is not rounded to a Float
+		# first: where the two round alike, the Int is compared with the bound as an Int
+		method : private : Within(i : Int, low : Float, high : Float) ~ Bool {
+			x := @values[i]->ToNumber();
+			if(@values[i]->GetKind() <> ProbValue->Kind->INT) {
+				return x >= low & x <= high;
+			};
+
+			n := @values[i]->AsInt();
+			end := 9223372036854775808.0;
+			above := x > low;
+			if(x = low) {
+				above := false;
+				if(low < end) {
+					above := n >= low->As(Int);
+				};
+			};
+			below := x < high;
+			if(x = high) {
+				below := true;
+				if(high < end) {
+					below := n <= high->As(Int);
+				};
+			};
+
+			return above & below;
 		}
 
 		# whether a result can happen, however small its weight
@@ -2241,6 +2300,28 @@ posterior->Outcomes();                         # every distinct result, most pro
 		~#
 		method : public : Mean() ~ Float {
 			RequireNumeric();
+			# the finite results' range, which the mean cannot leave; results near either end of what a
+			# Float holds are summed scaled, so that their shares neither overflow nor vanish
+			least := Float->Inf();
+			most := Float->NegInf();
+			each(i : @count) {
+				if(Possible(i)) {
+					x := @values[i]->ToNumber();
+					if(x - x = 0.0) {
+						least := x < least ? x : least;
+						most := x > most ? x : most;
+					};
+				};
+			};
+			size := least->Abs() > most->Abs() ? least->Abs() : most->Abs();
+			scale := 1.0;
+			if(size > 1.0e290) {
+				scale := Float->Pow(2.0, -64.0);
+			}
+			else if(size < 1.0e-290) {
+				scale := Float->Pow(2.0, 600.0);
+			};
+
 			sum := ProbSum->New();
 			unbounded := 0.0;
 			each(i : @count) {
@@ -2251,20 +2332,34 @@ posterior->Outcomes();                         # every distinct result, most pro
 						# in two parts, each of which a Float holds exactly
 						n := @values[i]->AsInt();
 						low := n % 4294967296;
-						sum->AddProduct(@weights[i], (n - low)->As(Float));
-						sum->AddProduct(@weights[i], low->As(Float));
+						sum->AddProduct(@weights[i], (n - low)->As(Float) * scale);
+						sum->AddProduct(@weights[i], low->As(Float) * scale);
 					}
 					else if(x - x <> 0.0) {
 						unbounded += x;
 					}
 					else {
-						sum->Add(Share(i, x));
+						sum->Add(Share(i, x * scale));
 					};
 				};
 			};
 
 			# an infinite result, or one that is not a number, decides the mean
-			return unbounded = 0.0 ? sum->Total() : unbounded;
+			if(unbounded <> 0.0) {
+				return unbounded;
+			};
+			if(least > most) {
+				return sum->Total() / scale;
+			};
+			if(least = most) {
+				return least;
+			};
+
+			mean := sum->Total() / scale;
+			if(mean < least) {
+				return least;
+			};
+			return mean > most ? most : mean;
 		}
 
 		# x times the weight of result i, through logarithms when the weight is too small to multiply by

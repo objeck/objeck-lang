@@ -151,6 +151,44 @@ model Narrow() ~ Bool {
 	return x;
 }
 
+# the rounding of the quotient is far larger than what tells the means apart
+model FarShift() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.0e100 ~ Normal(b ? 1.0 : 0.0, 3.0);
+	return b;
+}
+
+# two rates, one count: the factorial they share is far larger than their difference
+model LargeCount() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1152921504606846976 ~ Poisson(b ? 1.0000000000000002 : 1.0);
+	return b;
+}
+
+model TinyConstant() ~ Float {
+	sample Bernoulli(0.5);
+	return Float->Pow(2.0, -1074.0);
+}
+
+model HugeConstant() ~ Float {
+	sample Bernoulli(0.0001);
+	return 1.7976931348623157e308;
+}
+
+# a very peaked Beta, observed at its mode and just off it
+model BetaPeak() ~ Bool {
+	b := sample Bernoulli(0.5);
+	reading := b ? 0.5000000001 : 0.5;
+	each(i : 1000000) {
+		observe reading ~ Beta(1.0e9, 1.0e9);
+	};
+	return b;
+}
+
+model Echo(text : String) ~ String {
+	return text;
+}
+
 # a mean the value's own rounding would swallow
 model Shift() ~ Bool {
 	b := sample Bernoulli(0.5);
@@ -497,6 +535,22 @@ class ProbNumericsTest {
 		};
 		Check(first > 420 & first < 580, "two equal tiny weights are drawn equally: {$first} of 1000");
 		infer Shift() using enumerate()->Probability(true)->PrintLine();
+		p := infer FarShift() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-9, "a mean under the quotient's rounding");
+		p := infer LargeCount() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-9, "two rates of a large count");
+		p := infer Neighbors() using enumerate();
+		Near(p->ProbabilityBetween(9007199254740992.0, 9007199254740992.0), 0.5, 1.0e-12, "a range that holds one of two neighbouring Ints");
+		p := infer TinyConstant() using enumerate();
+		Check(p->Mean() = Float->Pow(2.0, -1074.0), "the mean of the smallest Float");
+		p := infer HugeConstant() using enumerate();
+		Check(p->Mean() = 1.7976931348623157e308, "the mean of the largest Float");
+		p := infer BetaPeak() using enumerate();
+		Near(p->Probability(true), 0.49999, 1.0e-6, "a peaked Beta, observed a million times");
+		word := String->New("first");
+		p := infer Echo(word) using enumerate();
+		word->Append("!");
+		Near(p->Probability("first"), 1.0, 1.0e-12, "a result written over after inference");
 		p := infer Balance() using enumerate();
 		Near(p->Mean(), 1.0 / 3.0, 1.0e-12, "a mean of results that cancel");
 		p := infer Opposite() using enumerate();
