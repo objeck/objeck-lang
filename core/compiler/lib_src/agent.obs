@@ -161,6 +161,13 @@ bundle API.Agent {
 		}
 
 		#~
+		@hidden
+		~#
+		method : public : SetArguments(arguments : JsonElement) ~ Nil {
+			@arguments := arguments;
+		}
+
+		#~
 		Gets the call id
 		@return id
 		~#
@@ -2917,7 +2924,11 @@ scope->GetStepsUsed()->PrintLine();
 			};
 
 			reason : String;
-			if(@cancel->IsCancelled()) {
+			if(agent->IsReplaying()) {
+				# a replay spends nothing and takes cancels and deadlines from the tape, so it is let in:
+				# refused here, the tape would go unread and report no mismatch
+			}
+			else if(@cancel->IsCancelled()) {
 				reason := "cancelled";
 			}
 			else if(steps = 0) {
@@ -3796,6 +3807,8 @@ result->GetText()->PrintLine();
 		@tape : AgentTape;
 		# the recorded event of the tool call being replayed
 		@replayed : JsonElement;
+		# the backend name the replayed reply was recorded under
+		@replayed_provider : String;
 		# set for a run whose tape hands answers back
 		@replaying : Bool;
 		#~
@@ -3926,6 +3939,15 @@ result->GetText()->PrintLine();
 		method : public : SetTape(tape : AgentTape) ~ Agent {
 			@tape := tape;
 			return @self;
+		}
+
+		#~
+		Says whether the next run replays a tape. Called by AgentScope.
+		@hidden
+		@return true when a loaded or rewound tape is set
+		~#
+		method : public : IsReplaying() ~ Bool {
+			return @tape <> Nil & @tape->IsReplaying();
 		}
 
 		#~
@@ -4141,7 +4163,8 @@ result->GetText()->PrintLine();
 			if(@arm_delay_ms > 0) {
 				Thread->Sleep(@arm_delay_ms);
 			};
-			@token := AgentCancel->New(@cancel);
+			# a replay is not tied to the live cancel either: a cancelled agent can replay its own tape
+			@token := @replaying ? AgentCancel->New() : AgentCancel->New(@cancel);
 			# the token knows the deadline too: a handler on this thread polls it while the loop can not. It is the
 			# loop's deadline, from the run clock, not one counted from now: time spent between starting the clock
 			# and here must not give the token a later one
@@ -4228,7 +4251,11 @@ result->GetText()->PrintLine();
 							ChargeWall(@clock->Ms());
 						};
 
-						@conversation->AddAssistant(reply, @backend->GetName());
+						provider := @backend->GetName();
+						if(@replaying & @replayed_provider <> Nil) {
+							provider := @replayed_provider;
+						};
+						@conversation->AddAssistant(reply, provider);
 						step := AgentStep->New(step_number, reply);
 						result->AddStep(step);
 
@@ -4653,7 +4680,7 @@ result->GetText()->PrintLine();
 				};
 
 				if(@tape <> Nil & <>@replaying) {
-					@tape->RecordModel(@conversation, tools, reply, @last_error, @halt, CancelReason());
+					@tape->RecordModel(@conversation, tools, reply, @backend->GetName(), @last_error, @halt, CancelReason());
 				};
 
 				if(@tracing) {
@@ -4862,6 +4889,8 @@ result->GetText()->PrintLine();
 					};
 				};
 				halt_before := @halt;
+				# as asked for: an approver or a tool may change the object
+				given := ArgumentText(call);
 
 				if(<>skip & @halt = Nil) {
 					Checkpoint();
@@ -4924,10 +4953,14 @@ result->GetText()->PrintLine();
 					# halt_before is what a check inside the budget test above found, or before it
 					before : String := halt_before;
 					before := before ?? (outcome->GetStatus()->Equals("skipped") ? @halt : Nil);
-					@tape->RecordTool(call->GetName(), call->GetArguments(), outcome, before, @halt, CancelReason());
+					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason());
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
+					changed := AgentJs->Text(recorded, "changed");
+					if(changed <> Nil) {
+						call->SetArguments(JsonParser->TextToElement(changed));
+					};
 					ReplayHalt(AgentJs->Text(recorded, "halt"), AgentJs->Text(recorded, "why"), step->GetIndex());
 					if(@tape->GetMismatch() <> Nil & @halt = Nil) {
 						@halt := "replay_mismatch";
@@ -5074,6 +5107,7 @@ result->GetText()->PrintLine();
 				};
 			};
 
+			@replayed_provider := AgentJs->Text(event, "provider");
 			reply := AgentReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
 				AgentJs->IntOf(event, "input_tokens"), AgentJs->IntOf(event, "output_tokens"));
 			raw := AgentJs->Text(event, "raw");
@@ -5816,7 +5850,7 @@ result->GetText()->PrintLine();
 					};
 
 					out->Append(text->SubString(pos, at - pos));
-					starts_word := at = 0 | <>KeyChar(text->Get(at - 1));
+					starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
 					if(starts_word & end - start >= min_size) {
 						out->Append("[REDACTED]");
 					}
@@ -5830,6 +5864,17 @@ result->GetText()->PrintLine();
 				};
 			};
 			return out;
+		}
+
+		# whether the characters before `at` are an escape, as in JSON held in a string: the n of \n is
+		# not part of the word that follows it
+		function : private : AfterEscape(text : String, at : Int) ~ Bool {
+			if(at >= 2 & text->Get(at - 2) = '\\') {
+				c := text->Get(at - 1);
+				return c = 'n' | c = 'r' | c = 't' | c = 'b' | c = 'f';
+			};
+
+			return at >= 6 & text->Get(at - 6) = '\\' & text->Get(at - 5) = 'u';
 		}
 
 		#~
@@ -6331,9 +6376,11 @@ if(tape->GetMismatch() <> Nil) {
 		# the system prompt and the tools of a request, as one string to compare
 		method : Head(conversation : AgentConversation, tools : Vector<AgentTool>) ~ String {
 			head := AgentJs->Object();
+			# left out when unset: a provider is sent an empty system prompt, and no unset one
 			system := conversation->GetSystem();
-			system := system ?? "";
-			head->Insert("system", system);
+			if(system <> Nil) {
+				head->Insert("system", system);
+			};
 
 			list := AgentJs->Array();
 			if(tools <> Nil) {
@@ -6342,8 +6389,9 @@ if(tape->GetMismatch() <> Nil) {
 					item := AgentJs->Object();
 					item->Insert("name", tool->GetName());
 					description := tool->GetDescription();
-					description := description ?? "";
-					item->Insert("description", description);
+					if(description <> Nil) {
+						item->Insert("description", description);
+					};
 					if(tool->GetSchema() <> Nil) {
 						item->Insert("schema", MaskedText(tool->GetSchema()));
 					};
@@ -6388,6 +6436,10 @@ if(tape->GetMismatch() <> Nil) {
 			# the provider's own form of a reply is sent back to it, so it is part of the request
 			if(entry->GetRaw() <> Nil) {
 				item->Insert("raw", MaskedText(entry->GetRaw()));
+				# whose form it is decides whether it is sent
+				if(entry->GetProvider() <> Nil) {
+					item->Insert("provider", entry->GetProvider());
+				};
 			};
 			return Redactor->Scrub(Masked(item)->ToString());
 		}
@@ -6414,7 +6466,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordModel(conversation : AgentConversation, tools : Vector<AgentTool>, reply : AgentReply, failure : String, halt : String, why : String) ~ Nil {
+		method : public : RecordModel(conversation : AgentConversation, tools : Vector<AgentTool>, reply : AgentReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -6439,6 +6491,8 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(reply <> Nil) {
 				event->Insert("text", reply->GetText());
+				# the replayed turn is tagged as this one was, whatever backend replays it
+				event->Insert("provider", provider);
 				if(reply->HasToolCalls()) {
 					list := AgentJs->Array();
 					calls := reply->GetToolCalls();
@@ -6477,13 +6531,32 @@ if(tape->GetMismatch() <> Nil) {
 			Add(event);
 		}
 
-		# whether a model event's messages are strings and each of its calls has an id and a name
+		# whether a model event holds what a replay reads from it, so that a damaged one is not filled in
 		method : WellFormed(event : JsonElement) ~ Bool {
 			added := AgentJs->Child(event, "added");
 			for(i := 0; i < added->Size(); i += 1;) {
 				if(<>IsString(added->Get(i))) {
 					return false;
 				};
+			};
+
+			failure := AgentJs->Child(event, "failure");
+			if(failure <> Nil) {
+				return IsString(failure);
+			};
+
+			if(<>IsString(AgentJs->Child(event, "text")) | <>IsNumber(AgentJs->Child(event, "input_tokens")) | <>IsNumber(AgentJs->Child(event, "output_tokens"))) {
+				return false;
+			};
+
+			stop := AgentJs->Child(event, "stop");
+			if(stop <> Nil & <>IsString(stop)) {
+				return false;
+			};
+
+			raw := AgentJs->Child(event, "raw");
+			if(raw <> Nil & <>IsJson(raw)) {
+				return false;
 			};
 
 			calls := AgentJs->Child(event, "calls");
@@ -6496,9 +6569,23 @@ if(tape->GetMismatch() <> Nil) {
 					if(<>IsString(AgentJs->Child(one, "id")) | <>IsString(AgentJs->Child(one, "name"))) {
 						return false;
 					};
+
+					arguments := AgentJs->Child(one, "arguments");
+					if(arguments <> Nil & <>IsJson(arguments)) {
+						return false;
+					};
 				};
 			};
 			return true;
+		}
+
+		function : IsNumber(elem : JsonElement) ~ Bool {
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->NUMBER;
+		}
+
+		# a string that holds JSON
+		function : IsJson(elem : JsonElement) ~ Bool {
+			return IsString(elem) & JsonParser->TextToElement(elem->GetString()) <> Nil;
 		}
 
 		function : IsString(elem : JsonElement) ~ Bool {
@@ -6566,7 +6653,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -6574,7 +6661,13 @@ if(tape->GetMismatch() <> Nil) {
 			event := AgentJs->Object();
 			event->Insert("event", "tool");
 			event->Insert("name", name ?? "");
-			event->Insert("arguments", MaskedText(arguments) ?? "null");
+			asked := MaskedText(JsonParser->TextToElement(given)) ?? "null";
+			event->Insert("arguments", asked);
+			# what the tool or its approver made of them, which the conversation then holds
+			now := MaskedText(arguments) ?? "null";
+			if(<>now->Equals(asked)) {
+				event->Insert("changed", now);
+			};
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
 			event->Insert("millis", outcome->GetMillis());

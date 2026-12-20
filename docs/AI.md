@@ -1374,8 +1374,9 @@ Compiled and run with the current toolchain; the elapsed time varies. `agent_con
 ### Record and replay
 
 A model answers differently each time, and so can a tool. `AgentTape` makes a run repeatable: it records
-each model reply and tool result, and a replay hands them back in order. No model is asked, no tool handler
-runs and no approver is asked, so a replay costs nothing, needs no key and has no side effects.
+each model reply and tool result, and a replay hands them back in order. The replayed agent asks no model,
+runs no tool handler and asks no approver, so a replay costs nothing and needs no key. Observers and trace
+sinks still run, so whatever they do happens again.
 
 Before each answer is used, the replay checks that the agent asks for the same thing (system prompt,
 messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason
@@ -1445,7 +1446,8 @@ What a tape covers, and what it does not:
 - A clock, a random number or a file that your own code reads **outside a tool** goes through
   `tape->Keep("name", value)`, which records the value and gives it back on replay.
 - A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock.
-  Step, call and token budgets are counted again.
+  A live cancel, or an `AgentScope` with nothing left, does not keep a replay from starting. Step, call and
+  token budgets are counted again.
 - The model's name and settings belong to the backend and are not checked.
 - Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
   prompts and tool results. Treat the file as you would those.

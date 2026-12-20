@@ -63,6 +63,27 @@ class Yes implements AgentApprover {
   }
 }
 
+class Notes implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    note := JsonElement->New(JsonElement->JsonType->OBJECT);
+    note->Insert("note", "first line\nsk-abcdefghijklmnopqrstuvwxyz");
+    return note->ToString();
+  }
+}
+
+class Marker implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("seen", "yes");
+    return "ok";
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -126,6 +147,10 @@ class AgentReplayTest {
     TestKeptAndRuns();
     TestCancelled();
     TestCancelledEarly();
+    TestCancelledReplay();
+    TestEscapes();
+    TestUnset();
+    TestChangedArguments();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -535,6 +560,125 @@ class AgentReplayTest {
     Check("{$name}: says why", why <> Nil & why->Has(expect));
   }
 
+  function : TestEscapes() ~ Nil {
+    "-- a key behind an escape, as in JSON held in a string"->PrintLine();
+    key := "sk-abcdefghijklmnopqrstuvwxyz";
+    Check("after \\n", Redactor->Scrub("first\\n{$key}")->Find(key) < 0);
+    Check("after \\u000a", Redactor->Scrub("first\\u000a{$key}")->Find(key) < 0);
+    Check("inside a word it is left alone", Redactor->Scrub("risk-abcdefghijklmnopqrstuv")->Equals("risk-abcdefghijklmnopqrstuv"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("notes", "Reads notes", Schema(), Notes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("n", "notes", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a JSON tool result is masked", tape->ToString()->Find("abcdefghijklmnop") < 0);
+  }
+
+  function : TestUnset() ~ Nil {
+    "-- unset is not empty"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    empty := Agent->New(Silent(), ToolRegistry->New());
+    empty->SetSystem("");
+    empty->SetTape(tape);
+    Check("an empty system prompt for none is a mismatch", empty->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    "-- whose form of a reply it is"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Raw(ScriptedBackend->New(script), "{\"signature\":\"a\"}");
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    another := Agent->New(Silent(), ToolRegistry->New());
+    reply := AgentReply->Say("earlier");
+    reply->SetRaw(JsonParser->TextToElement("{\"signature\":\"a\"}"));
+    another->GetConversation()->AddAssistant(reply, "gemini");
+    another->SetTape(tape);
+    Check("another provider's tag is a mismatch", another->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestCancelledReplay() ~ Nil {
+    "-- a live cancel and a spent scope do not stop a replay"->PrintLine();
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetObserver(Canceller->New(cancel));
+    live->SetTape(tape);
+    first := live->Run(Asked());
+    tape->Rewind();
+    live->Reset();
+    live->SetTape(tape);
+    second := live->Run(Asked());
+    Check("the cancelled agent replays its own run", second->GetStopReason()->Equals("cancelled") & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    first := live->Run(Asked());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    stopped := AgentScope->New();
+    stopped->Cancel("stop now");
+    second := stopped->RunAgent(replay, Asked());
+    Check("under a cancelled scope", second->GetStopReason()->Equals(first->GetStopReason()) & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    spent := AgentScope->New()->SetMaxWallMs(1);
+    slow := NewAgent(Script("UTC"), "Tells the time");
+    slow->SetArmDelayMs(20);
+    spent->RunAgent(slow, Asked());
+    second := spent->RunAgent(replay, Asked());
+    Check("under a scope out of time", second->GetStopReason()->Equals(first->GetStopReason()) & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    one := AgentScope->New()->SetMaxSteps(1);
+    one->RunAgent(NewAgent(Script("UTC"), "Tells the time"), Asked());
+    second := one->RunAgent(replay, Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("a scope with no steps left is said to differ", second->GetStopReason()->Equals("replay_mismatch") & why->Has("budget_steps"));
+  }
+
+  function : TestChangedArguments() ~ Nil {
+    "-- a tool that changes its arguments"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks what it is given", Schema(), Marker->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("m", "mark", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("marked"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    first := live->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    second := replay->Run("go");
+    Check("it replays", second->GetText()->Equals(first->GetText()) & tape->GetMismatch() = Nil & tape->IsDone());
+    call := second->GetSteps()->Get(0)->GetReply()->GetToolCalls()->Get(0);
+    Check("and the call shows the change", call->GetArguments()->Get("seen") <> Nil);
+  }
+
   function : TestDamaged() ~ Nil {
     "-- files that are not tapes"->PrintLine();
     Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
@@ -547,12 +691,17 @@ class AgentReplayTest {
     result := agent->Run("a");
     Check("replaying it stops", result->GetStopReason()->Equals("replay_mismatch"));
 
-    head := "\"head\":\"{\\\"system\\\":\\\"\\\",\\\"tools\\\":[]}\"";
+    head := "\"head\":\"{\\\"tools\\\":[]}\"";
     Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[null],\"text\":\"x\"}", "a null message", "damaged");
     Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[1],\"text\":\"x\"}", "a number for a message", "damaged");
     Damaged("{\"event\":\"model\",\"from\":0,\"added\":[]}", "no head", "system prompt or the tools differ");
     Damaged("{\"event\":\"model\",{$head},\"from\":9,\"added\":[]}", "more messages than there are", "damaged");
     Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"],\"calls\":[{}]}", "a call with no name", "damaged");
+    said := "\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"]";
+    counts := "\"input_tokens\":1,\"output_tokens\":1";
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts}}", "a reply with no text", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},\"text\":\"x\"}", "a reply with no token counts", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"text\":\"x\",\"raw\":\"{oops\"}", "a raw reply that is not JSON", "damaged");
     Damaged("{\"event\":5}", "an event of no kind", "a '5' event");
     Damaged("{}", "an empty event", "the recording has ended");
   }
