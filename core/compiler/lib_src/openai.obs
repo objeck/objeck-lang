@@ -3478,6 +3478,14 @@ if(stream <> Nil) {
 					return Nil;
 				};
 
+				# a response event that lost what it carried
+				if(named <> Nil) {
+					if(named->StartsWith("response.")) {
+						Fail("The stream held an event with no data");
+						return Nil;
+					};
+				};
+
 				# skipping it would leave a hole in a reply that then reports success
 				if(data->Trim()->Size() > 0) {
 					Fail("The stream held an event that is not a JSON object");
