@@ -6751,6 +6751,13 @@ stream->Close();
 
 			response_id := EndPoint->JsonString(chunk_json, "responseId");
 			if(response_id <> Nil) {
+				# pieces of two responses are not one reply
+				if(@response_id <> Nil & response_id->Size() > 0 & @response_id->Size() > 0) {
+					if(<>@response_id->Equals(response_id)) {
+						Unread();
+						return Nil;
+					};
+				};
 				@response_id := response_id;
 			};
 

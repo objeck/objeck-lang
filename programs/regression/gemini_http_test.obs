@@ -1832,6 +1832,12 @@ class GeminiHttpTest {
 		"-- a streamed reply's fields of the wrong kind"->PrintLine();
 		done := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hi'}]},'finishReason':'STOP'}],'responseId':'r1'}");
 
+		# pieces of two responses are not one reply
+		Check("a reply of two responses", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
+			Data("{'responseId':'r2','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) = Nil);
+		Check("and one of a single response", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
+			Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) <> Nil);
+
 		# parts
 		parts := ["{'thought':'true','text':'a'}", "{'text':'a','thoughtSignature':7}", "{'text':'a','thought_signature':{}}",
 			"{'text':'a','functionCall':{'name':'f','args':{}}}",
