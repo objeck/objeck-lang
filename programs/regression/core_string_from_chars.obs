@@ -1,0 +1,192 @@
+#~
+String->New(chars, offset, length) is what SubString, Trim, Split and the JSON
+readers build their strings with. It allocates once, to the length it is given
+plus the zero that native code reads to, so this checks what such a string holds
+at every size around the smallest buffer, that it grows correctly afterwards,
+and that the native readers still find its end.
+~#
+use Collection;
+
+class StringFromChars {
+  @fails : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      "FAIL: {$name}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Contents();
+    Growth();
+    Edges();
+    Native();
+    Derived();
+
+    if(@fails > 0) {
+      "FAIL: {$@fails} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: core_string_from_chars"->PrintLine();
+  }
+
+  # 'a' to 'z' over and over, so a shifted copy does not match
+  function : Letters(size : Int) ~ Char[] {
+    chars := Char->New[size];
+    for(i := 0; i < size; i += 1;) {
+      chars[i] := ('a'->As(Int) + i % 26)->As(Char);
+    };
+    return chars;
+  }
+
+  # the same string, built a character at a time
+  function : ByAppend(chars : Char[], offset : Int, length : Int) ~ String {
+    out := String->New();
+    for(i := 0; i < length; i += 1;) {
+      out->Append(chars[offset + i]);
+    };
+    return out;
+  }
+
+  function : Holds(value : String, expected : String) ~ Bool {
+    if(value->Size() <> expected->Size()) {
+      return false;
+    };
+    for(i := 0; i < value->Size(); i += 1;) {
+      if(value->Get(i) <> expected->Get(i)) {
+        return false;
+      };
+    };
+    return value->Equals(expected) & value->HashID() = expected->HashID();
+  }
+
+  function : Sizes() ~ Int[] {
+    return [0, 1, 2, 3, 6, 7, 8, 9, 10, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 1000, 4095, 4096, 100000];
+  }
+
+  function : Contents() ~ Nil {
+    chars := Letters(100010);
+    sizes := Sizes();
+    offsets := [0, 1, 7, 9];
+    each(s : sizes) {
+      each(o : offsets) {
+        length := sizes[s];
+        offset := offsets[o];
+        value := String->New(chars, offset, length);
+        Check("length {$length} at {$offset}", Holds(value, ByAppend(chars, offset, length)));
+      };
+    };
+
+    # it is a copy: the array it came from can change
+    chars := Letters(32);
+    value := String->New(chars, 4, 12);
+    chars[4] := 'Z';
+    Check("a copy of its source", value->Get(0) = 'e');
+  }
+
+  # past the one allocation, by each way of appending
+  function : Growth() ~ Nil {
+    chars := Letters(200);
+    sizes := Sizes();
+    each(s : sizes) {
+      length := sizes[s];
+      if(length < 200) {
+        value := String->New(chars, 0, length);
+        expected := ByAppend(chars, 0, length);
+        value->Append('!');
+        expected->Append('!');
+        Check("{$length} then a character", Holds(value, expected));
+
+        value := String->New(chars, 0, length);
+        value->Append("tail");
+        Check("{$length} then a string", value->Size() = length + 4 & value->EndsWith("tail") &
+          value->StartsWith(ByAppend(chars, 0, length)));
+
+        value := String->New(chars, 0, length);
+        value->Append(chars, 3, 40);
+        Check("{$length} then part of an array", value->Size() = length + 40 &
+          value->SubString(length, 40)->Equals(ByAppend(chars, 3, 40)));
+
+        value := String->New(chars, 0, length);
+        value->Append("0123456789ABCDEF"->ToByteArray());
+        Check("{$length} then bytes", value->Size() = length + 16 & value->EndsWith("0123456789ABCDEF"));
+      };
+    };
+
+    value := String->New(chars, 0, 8);
+    for(i := 0; i < 3000; i += 1;) {
+      value->Append('x');
+    };
+    Check("many appends", value->Size() = 3008 & value->StartsWith("abcdefgh") & value->Get(3007) = 'x');
+
+    value := String->New(chars, 0, 9);
+    value->Append(123456);
+    value->Append(true);
+    Check("a number and a flag", value->Equals("abcdefghi123456true"));
+  }
+
+  function : Edges() ~ Nil {
+    chars := Letters(16);
+    Check("no length", String->New(chars, 3, 0)->IsEmpty());
+    Check("a negative length", String->New(chars, 3, -5)->IsEmpty());
+    Check("a negative offset", String->New(chars, -1, 4)->IsEmpty());
+    Check("a negative offset and a long length", String->New(chars, -1, 1000)->IsEmpty());
+
+    value := String->New(chars, 3, -5);
+    value->Append("abcdefghijklmnop");
+    Check("an empty one grows", value->Equals("abcdefghijklmnop"));
+
+    # a zero inside is a character of the string like any other
+    chars := Letters(20);
+    chars[5] := '\0';
+    value := String->New(chars, 0, 20);
+    Check("a zero is kept", value->Size() = 20 & value->Get(5) = '\0' & value->Get(19) = 't');
+
+    wide := "\u4e16\u754c, caf\u00e9, \u0394x and more text"->ToCharArray();
+    value := String->New(wide, 0, wide->Size());
+    Check("characters past ASCII", value->Equals("\u4e16\u754c, caf\u00e9, \u0394x and more text"));
+  }
+
+  # native code reads a string up to its zero, which has to follow the last character
+  function : Native() ~ Nil {
+    digits := "123456789012345678"->ToCharArray();
+    lengths := [1, 7, 8, 9, 15, 16, 17];
+    want := [1, 1234567, 12345678, 123456789, 123456789012345, 1234567890123456, 12345678901234567];
+    each(i : lengths) {
+      value := String->New(digits, 0, lengths[i]);
+      length := lengths[i];
+      Check("an integer of {$length} digits", value->ToInt() = want[i]);
+      Check("as a float too, {$length}", value->ToFloat() = want[i]->As(Float));
+    };
+
+    name := "core_string_from_chars.obs and then more"->ToCharArray();
+    Check("a file name", System.IO.Filesystem.File->Exists(String->New(name, 0, 26)));
+    Check("a shorter one is another name", <>System.IO.Filesystem.File->Exists(String->New(name, 0, 25)));
+
+    padded := "  value  "->ToCharArray();
+    Check("as bytes", String->New(padded, 2, 5)->ToByteArray()->Size() = 5);
+    Check("as characters", String->New(padded, 2, 5)->ToCharArray()->Size() = 5);
+  }
+
+  # the methods that build their result this way
+  function : Derived() ~ Nil {
+    text := "alpha,beta,,gamma-delta epsilon zeta eta theta";
+    Check("SubString", text->SubString(6, 4)->Equals("beta"));
+    Check("SubString from the start", text->SubString(12)->Equals("alpha,beta,,"));
+    parts := text->Split(",");
+    Check("Split", parts->Size() = 4 & parts[0]->Equals("alpha") & parts[2]->IsEmpty() &
+      parts[3]->Equals("gamma-delta epsilon zeta eta theta"));
+    Check("Trim", "\t  padded text here  \r\n"->Trim()->Equals("padded text here"));
+    Check("TrimFront", "   left"->TrimFront()->Equals("left"));
+    Check("TrimBack", "right   "->TrimBack()->Equals("right"));
+
+    trimmed := "  abcdefgh  "->Trim();
+    trimmed->Append("ij");
+    Check("a trimmed string grows", trimmed->Equals("abcdefghij"));
+
+    part := text->SubString(0, 5);
+    part->Append(part);
+    Check("appending itself", part->Equals("alphaalpha"));
+  }
+}

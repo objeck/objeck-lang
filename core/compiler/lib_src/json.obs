@@ -438,7 +438,15 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
-				@input := stream_in->Trim()->ToCharArray();
+				# Trim() copies, and a document rarely has anything to trim: one that starts and
+				# ends with visible ASCII is read as it is
+				size := stream_in->Size();
+				if(size > 0 & Visible(stream_in->Get(0)) & Visible(stream_in->Get(size - 1))) {
+					@input := stream_in->ToCharArray();
+				}
+				else {
+					@input := stream_in->Trim()->ToCharArray();
+				};
 			};
 			@input_index := 0;
 
@@ -638,6 +646,11 @@ if(doc <> Nil) {
 			};
 
 			return element;
+		}
+
+		# printable ASCII other than a space, which Trim() never takes off
+		function : Visible(c : Char) ~ Bool {
+			return c > ' ' & c < 127->As(Char);
 		}
 
 		method : ParseObject() ~ JsonElement {

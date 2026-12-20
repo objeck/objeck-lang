@@ -5502,7 +5502,12 @@ each(i : cities) {
 		New(array : Char[], offset : Int, length : Int) {
 			Parent();
 
+			# room for the characters and the zero that ends them, so there is one allocation:
+			# starting at 8 made Append allocate again, at twice the length
 			@max := 8;
+			if(offset > -1 & length > 7) {
+				@max := length + 1;
+			};
 			@string := Char->New[@max];
 			@pos := 0;
 
