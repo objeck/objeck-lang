@@ -3560,11 +3560,10 @@ if(stream <> Nil) {
 
 				# the arguments of a call are kept, to hold the finished call to them
 				if(type->Equals("response.function_call_arguments.delta")) {
-					item := API.OpenAI.EndPoint->TextMember(event_json, "item_id");
-					if(item <> Nil) {
-						held := @calls->Find(item) ?? "";
-						@calls->Insert(item, held + API.OpenAI.EndPoint->TextMember(event_json, "delta"));
-					};
+					# a piece with no item to belong to is kept too, to be found among the calls
+					item := API.OpenAI.EndPoint->TextMember(event_json, "item_id") ?? "";
+					held := @calls->Find(item) ?? "";
+					@calls->Insert(item, held + API.OpenAI.EndPoint->TextMember(event_json, "delta"));
 				};
 			}
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
@@ -3642,8 +3641,10 @@ if(stream <> Nil) {
 			};
 
 			listed := Vector->New()<String>;
+			calls := 0;
 			each(item in outputs) {
 				if(API.OpenAI.EndPoint->TextMember(item, "type")->Equals("function_call")) {
+					calls += 1;
 					listed_id := API.OpenAI.EndPoint->TextMember(item, "id");
 					if(listed_id <> Nil) {
 						listed->AddBack(listed_id);
@@ -3673,6 +3674,10 @@ if(stream <> Nil) {
 				ids := @calls->GetKeys();
 				each(i : ids) {
 					found := false;
+					# a piece sent with no item says nothing of which call it was
+					if(ids->Get(i)->Size() = 0) {
+						found := calls > 0;
+					};
 					each(held in listed) {
 						if(held->Equals(ids->Get(i))) {
 							found := true;
