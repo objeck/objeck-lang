@@ -272,6 +272,39 @@ value->AsInt()->PrintLine();        # 3
 			return @real;
 		}
 
+		# a float as a whole number and a power of two, which no two floats share
+		function : private : Exact(value : Float) ~ String {
+			if(ProbMath->IsNaN(value)) {
+				return "nan";
+			};
+			if(value = Float->Inf()) {
+				return "inf";
+			};
+			if(value = Float->NegInf()) {
+				return "-inf";
+			};
+			if(value = 0.0) {
+				return "0";
+			};
+
+			rest := value < 0.0 ? -1.0 * value : value;
+			power := 0;
+			while(rest >= 9007199254740992.0) {
+				rest /= 2.0;
+				power += 1;
+			};
+			while(rest < 4503599627370496.0) {
+				rest *= 2.0;
+				power -= 1;
+			};
+
+			whole := rest->As(Int);
+			if(value < 0.0) {
+				whole := -1 * whole;
+			};
+			return "{$whole}p{$power}";
+		}
+
 		#~
 		A key that is equal for equal values of the same kind and differs otherwise, for
 		counting results.
@@ -287,7 +320,9 @@ value->AsInt()->PrintLine();        # 3
 				}
 
 				label ProbValue->Kind->FLOAT: {
-					return "f{$@real}";
+					# as printed, two floats that differ past the last digit shown would be one
+					exact := Exact(@real);
+					return "f{$exact}";
 				}
 
 				other: {
@@ -1395,15 +1430,31 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		method : public : Draw(trace : ProbTrace, site : Int) ~ Float {
 			x := Gamma(trace, site, @a);
 			y := Gamma(trace, site, @b);
-			return x / (x + y);
+			total := x[0] + y[0];
+			if(total > 1.0e-300) {
+				return x[0] / total;
+			};
+
+			# small shapes give variates too small to hold: their logarithms still compare them
+			difference := y[1] - x[1];
+			if(ProbMath->IsNaN(difference)) {
+				# neither has even a logarithm: the draw is 1 with probability a / (a + b)
+				return trace->Unit(site) * (@a + @b) < @a ? 1.0 : 0.0;
+			};
+
+			return 1.0 / (1.0 + difference->Exp());
 		}
 
-		# a gamma variate with shape k and scale 1 (Marsaglia and Tsang)
-		method : Gamma(trace : ProbTrace, site : Int, k : Float) ~ Float {
+		# a gamma variate with shape k and scale 1 (Marsaglia and Tsang), and its logarithm
+		method : private : Gamma(trace : ProbTrace, site : Int, k : Float) ~ Float[] {
+			variate := Float->New[2];
 			if(k < 1.0) {
 				# gamma(k) = gamma(k + 1) * u^(1/k)
 				boosted := Gamma(trace, site, k + 1.0);
-				return boosted * Float->Pow(trace->Unit(site), 1.0 / k);
+				u := trace->Unit(site);
+				variate[0] := boosted[0] * Float->Pow(u, 1.0 / k);
+				variate[1] := boosted[1] + u->Log() / k;
+				return variate;
 			};
 
 			d := k - 1.0 / 3.0;
@@ -1419,12 +1470,16 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 					v := v * v * v;
 					u := trace->Unit(site);
 					if(u->Log() < 0.5 * z * z + d - d * v + d * v->Log()) {
-						return d * v;
+						variate[0] := d * v;
+						variate[1] := variate[0]->Log();
+						return variate;
 					};
 				};
 			};
 
-			return d;
+			variate[0] := d;
+			variate[1] := d->Log();
+			return variate;
 		}
 
 		#~

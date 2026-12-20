@@ -2,12 +2,6 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [Unreleased]
-
-### Added
-
-- **Probabilistic programs: `model`, `sample`, `observe` and `infer`** (`ai_prob.obs` in `ai.obl`, docs/design/PROBABILISTIC_SYNTAX.md). A `model` is a function that makes random choices and states what it saw; `infer Model(args) using method(...)` runs it many times and returns the distribution of what it returned, as a `Posterior`. `sample Dist(args)` draws a value, `observe holds;` keeps the runs where it holds, and `observe value ~ Dist(args);` weighs a run by how likely the distribution makes the value. There are three methods: `enumerate()` (exact, discrete models), `importance(runs, seed)` and `rejection(runs, seed)`, both seeded and reproducible across platforms (an MRG32k3a stream pinned against an independent port). Nine distributions (`Bernoulli`, `Categorical`, `UniformInt`, `Binomial`, `Poisson`, `Uniform`, `Normal`, `Exponential`, `Beta`), and any class with `Draw` and `Observe` is one too. The words are contextual: `model`, `sample`, `observe` and `infer` remain ordinary names, and `sample`/`observe` are keywords only in a model's body. A model is lowered to a class the parser reads in place, so an error in a model is reported at the line and column where it was written, and a program that uses none of it compiles to the same `.obe` as before (checked over all 1,329 regression sources). Tests: `prob_random_test`, `prob_enumerate_test`, `prob_sampling_test`, `prob_errors_test`, `prob_model_syntax_test`, `prob_model_bundle_test` and 14 `bad_model_*` compile-error tests; example `probabilistic_53.obs`; the editor grammars and the API index know the new words.
-
 ## [v2026.12.1] - Unreleased
 
 ### Breaking changes
@@ -32,6 +26,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Added
 
+- **Probabilistic programs: `model`, `sample`, `observe` and `infer`** (`ai_prob.obs` in `ai.obl`, docs/design/PROBABILISTIC_SYNTAX.md). A `model` is a function that makes random choices and states what it saw; `infer Model(args) using method(...)` runs it many times and returns the distribution of what it returned, as a `Posterior`. `sample Dist(args)` draws a value, `observe holds;` keeps the runs where it holds, and `observe value ~ Dist(args);` weighs a run by how likely the distribution makes the value. There are three methods: `enumerate()` (exact, discrete models), `importance(runs, seed)` and `rejection(runs, seed)`, both seeded and reproducible across platforms (an MRG32k3a stream pinned against an independent port). Nine distributions (`Bernoulli`, `Categorical`, `UniformInt`, `Binomial`, `Poisson`, `Uniform`, `Normal`, `Exponential`, `Beta`), and any class with `Draw` and `Observe` is one too. The words are contextual: `model`, `sample`, `observe` and `infer` remain ordinary names, and `sample`/`observe` are keywords only in a model's body. A model is lowered to a class the parser reads in place, so an error in a model is reported at the line and column where it was written, and a program that uses none of it compiles to the same `.obe` as before (checked over all 1,329 regression sources). Tests: `prob_random_test`, `prob_enumerate_test`, `prob_sampling_test`, `prob_errors_test`, `prob_model_syntax_test`, `prob_model_bundle_test` and 14 `bad_model_*` compile-error tests; example `probabilistic_53.obs`; the editor grammars and the API index know the new words.
 - **OpenAI library:** Responses function calling and streaming, chat streaming, conversations, background calls, GA Realtime and `LiveSession`, vector store search, `/decisions`, and retries on 429.
 - **Gemini library:** streaming, thinking, usage and citations, file parts, image and speech output, JSON schema, batches, File Search stores, webhooks and the Interactions API.
 - **Ollama library:** HTTPS and API keys (Ollama Cloud), streaming, thinking, call ids in tool loops, logprobs, speech and web search.
