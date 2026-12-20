@@ -116,7 +116,8 @@
      <li><strong><code>HttpStream-&gt;ReadLine</code></strong> returns a line as soon as it arrives; it waited for up to 64 KiB of the body.</li>
      <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> report failure when an error follows <code>success</code>.</li>
      <li><strong>OpenAI <code>ChatStream</code>:</strong> closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.</li>
-     <li><strong><code>HttpStream</code> and <code>HttpsClient-&gt;StreamPost</code></strong> read a header line over 8 KB whole, and refuse headers cut before their blank line.</li>
+     <li><strong><code>HttpStream</code> and <code>HttpsClient-&gt;StreamPost</code></strong> read a header line over 8 KB whole, and refuse headers cut before their blank line or a status line over 1 MB.</li>
+     <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> no longer wait on a server that keeps the connection open after <code>success</code> (new <code>HttpStream-&gt;SetTail</code>).</li>
      <li><strong><code>net</code> library:</strong> <code>SSEStream-&gt;IsFramed</code>, <code>IsBodyComplete</code>, <code>SetTail</code>, <code>Drain</code> and <code>FinishBody</code>, and <code>HttpStream-&gt;FinishBody</code>.</li>
      <li><strong><code>JsonElement-&gt;AppendHexEscape</code></strong> writes a code point above U+FFFF as its surrogate pair.</li>
      <li><strong>The SDL framework example's <code>config.json</code></strong> parses again: it had missing and trailing commas that the old parser accepted.</li>

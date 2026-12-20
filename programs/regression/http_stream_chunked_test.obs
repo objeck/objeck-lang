@@ -207,6 +207,11 @@ class Replies {
 			pad := Pad(8191 - "X-Pad: "->Size());
 			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Pad: {$pad}\r\nContent-Encoding: gzip\r\n\r\ndata: one\n\n";
 		}
+		else if(path->Equals("/long_status")) {
+			# a status line over the limit on the whole head
+			pad := Pad(1048576 + 16);
+			return "HTTP/1.1 200 {$pad}\r\nContent-Length: 1\r\n\r\nZ";
+		}
 		else if(path->Equals("/head_cut")) {
 			# the connection closes before the blank line that ends the head
 			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Cut: yes\r\n";
@@ -506,6 +511,9 @@ class HttpStreamChunkedTest {
 		Check("a header line longer than a socket's ReadLine()", Lines(cert, "/long_header")->Equals("Z") & @error = Nil);
 		Check("and on an event stream, the field after it is seen", Events("/long_header_events", cert)->Equals("")
 			& @error <> Nil & @error->Has("Content-Encoding"));
+		Check("a status line over the header limit", Lines(cert, "/long_status")->Equals("send failed")
+			& @error <> Nil & @error->Has("too large"));
+		Check("a status line over the header limit, on an event stream", Events("/long_status", cert)->Equals("no stream"));
 		Check("headers cut before their blank line", Lines(cert, "/head_cut")->Equals("send failed") & @error <> Nil);
 		Check("headers cut before their blank line, on an event stream", Events("/head_cut", cert)->Equals("no stream"));
 		Check("too many header lines", Lines(cert, "/many_headers")->Equals("send failed") & @error <> Nil & @error->Has("too large"));

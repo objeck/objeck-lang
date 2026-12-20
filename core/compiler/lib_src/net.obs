@@ -1910,8 +1910,9 @@ stream->Close();
 
 			end := found;
 			if(found < 0) {
-				# the last line of a body need not end with a newline
-				if(@head >= @tail) {
+				# the last line of a body need not end with a newline; one a tail limit left
+				# unfinished is not a line
+				if(@head >= @tail | @tail_cut) {
 					return Nil;
 				};
 				end := @tail;
@@ -1970,6 +1971,25 @@ stream->Close();
 		}
 
 		#~
+		Bounds what is left of the body, once the reply in it is complete but lines are still
+		being read: ReadLine() ends the body after at most Limit->TAIL_BYTES more bytes and
+		about Limit->TAIL_MS milliseconds of reading (the read timeout is lowered to that, so
+		close the stream after), and a server that keeps it open longer is let go, with no
+		error. A body cut short or malformed within the limits is still reported. Time the
+		caller spends between reads is not counted.
+		~#
+		method : public : SetTail() ~ Nil {
+			if(@in_tail | @done | @input = Nil) {
+				return;
+			};
+
+			@in_tail := true;
+			@tail_clock := System.Time.Timer->New(true);
+			@tail_spent := 0.0;
+			@tail_read := 0;
+		}
+
+		#~
 		Checks the end of the body once the line or object that completes a reply has
 		been read. A chunked body, or one of a declared length, is read to its end and
 		discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS
@@ -1987,10 +2007,7 @@ stream->Close();
 			# the limits are checked before every socket read (see Raw), so a server that
 			# sends one byte at a time, inside a chunk-size line or a trailer, cannot hold
 			# the read past them
-			@in_tail := true;
-			@tail_clock := System.Time.Timer->New(true);
-			@tail_spent := 0.0;
-			@tail_read := 0;
+			SetTail();
 			more := true;
 			while(more) {
 				more := Fill();
@@ -2133,6 +2150,11 @@ stream->Close();
 		method : ReadResponseHead() ~ Bool {
 			@status := 0;
 			status_line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+			if(status_line <> Nil & status_line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+				Close();
+				@error := "the response headers are too large";
+				return false;
+			};
 			if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
 				status_line := status_line->SubString("HTTP/1."->Size() + 2,
 					status_line->Size() - "HTTP/1."->Size() - 2);
@@ -2449,8 +2471,6 @@ stream->Close();
 				return -1;
 			};
 
-			@tail_spent += @tail_clock->GetElapsedTime();
-			@tail_clock->Start();
 			left := HttpStream->Limit->TAIL_MS->As(Int) - (@tail_spent * 1000.0)->As(Int);
 			if(left <= 0 | @tail_read >= HttpStream->Limit->TAIL_BYTES->As(Int)) {
 				@tail_cut := true;
@@ -2465,7 +2485,9 @@ stream->Close();
 				@input->As(System.IO.Net.TCPSocket)->SetRecvTimeout(left);
 			};
 
+			@tail_clock->Start();
 			read := @input->ReadBuffer(offset, 1, buffer);
+			@tail_spent += @tail_clock->GetElapsedTime();
 			if(read > 0) {
 				@tail_read += read;
 			};

@@ -785,6 +785,10 @@ if(html <> Nil) {
 			while(reading) {
 				status_code := 0;
 				status_line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+				if(status_line <> Nil & status_line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+					socket->Close();
+					return Nil;
+				};
 				if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
 					status_line := status_line->SubString("HTTP/1."->Size() + 2,
 						status_line->Size() - "HTTP/1."->Size() - 2);

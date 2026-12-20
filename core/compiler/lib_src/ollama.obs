@@ -3630,6 +3630,11 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			@success := status->Equals("success");
+			# the operation is over: a server that keeps the body open is not waited for, and
+			# what it sends within the tail limits can still report an error
+			if(@success) {
+				@stream->SetTail();
+			};
 			@next := Progress->New(json);
 			return true;
 		}

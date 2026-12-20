@@ -207,6 +207,19 @@ class Mock {
 			# the success line whole, then the connection ends inside the next line
 			CutInsideLine(output, "{\"status\":\"success\"}\n{\"status\":\"veri");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-pings\"") > -1) {
+			# the success line, then blank lines and no last chunk for 6 s
+			reply := ByteBuffer->New();
+			Append(reply, Head());
+			Chunk(reply, "{\"status\":\"success\"}\n"->ToByteArray());
+			Write(output, reply);
+			each(i : 12) {
+				System.Concurrency.Thread->Sleep(500);
+				ping := ByteBuffer->New();
+				Chunk(ping, "\n"->ToByteArray());
+				Write(output, ping);
+			};
+		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}");
 		}
@@ -940,6 +953,14 @@ class OllamaHttpTest {
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
 		StreamFails("done-cut", "ended before the reply was done: the connection ended");
 		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
+		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
+		# mock's connection for 30 s after the client has closed its own
+		EndPoint->SetHost(Secure());
+		EndPoint->SetCertificate(@cert);
+		StreamFails("long-line", "ended before the reply was done: a line of the body is longer than the limit");
+		# (over https too: these need the close to arrive within the tail limit)
 		# the line that ends the reply arrives whole, and the body is cut after it
 		StreamFails("done-then-cut", "ended before the reply was done: the connection ended");
 		StreamFails("done-then-short", "ended before the reply was done: the connection ended");
@@ -952,13 +973,6 @@ class OllamaHttpTest {
 		Check("a pull whose success line is followed by a line that is not JSON", <>Model->Pull("success-then-garbage"));
 		Check("a pull whose success line is followed by a cut line", <>Model->Pull("success-then-part"));
 
-		EndPoint->SetCertificate(Nil);
-		EndPoint->SetHost(Local());
-		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
-		# mock's connection for 30 s after the client has closed its own
-		EndPoint->SetHost(Secure());
-		EndPoint->SetCertificate(@cert);
-		StreamFails("long-line", "ended before the reply was done: a line of the body is longer than the limit");
 		EndPoint->SetCertificate(Nil);
 		EndPoint->SetHost(Local());
 
@@ -1003,6 +1017,21 @@ class OllamaHttpTest {
 		Check("open after the done line: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
 		Check("open after the done line: let go", timer->GetElapsedTime() < 5.0);
 		Check("open after the done line: the exchange is kept", chat->GetMessages()->Size() = 2);
+
+		# a caller that is slow between events still sees an error that follows success
+		progress := Model->PullStream("success-then-error");
+		while(progress <> Nil & progress->HasNext()) {
+			if(Same(progress->Next()->GetStatus(), "success")) {
+				System.Concurrency.Thread->Sleep(2500);
+			};
+		};
+		Check("an error after success, read late: no success", progress <> Nil & <>progress->IsSuccess());
+
+		# that pull also waited for the mock to be free, so this one is timed from the start
+		timer := System.Time.Timer->New(true);
+		pulled := Model->Pull("success-then-pings");
+		Check("a pull that reports success, then only blank lines: success", pulled);
+		Check("a pull that reports success, then only blank lines: let go", timer->GetElapsedTime() < 5.0);
 	}
 
 	function : StreamFails(model : String, expect : String) ~ Nil {

@@ -48,6 +48,8 @@ goto failed
 :have_compiler
 set "PATH=%BUILD_BIN%;%PATH%"
 set "OBJECK_LIB_PATH=%~f1\lib"
+REM Each play.cmd changes folder under its own setlocal, so the folder is restored when it
+REM returns, and the caller of this script stays in core\release.
 for %%g in (checkers draughts lifter_one) do (
 	call "%GAMES_DIR%\%%g\play.cmd" build || goto failed
 )
