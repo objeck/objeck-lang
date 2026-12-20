@@ -4333,6 +4333,13 @@ result->GetText()->PrintLine();
 				data->Insert("elapsed_ms", elapsed);
 				Emit("run_end", step_number, data);
 			};
+			# a sink may have asked the tape for a value in run_end, after the run was judged
+			if(@tape <> Nil & @replaying) {
+				mismatch := @tape->GetMismatch();
+				if(mismatch <> Nil) {
+					result->Finish(result->GetText(), "replay_mismatch", mismatch);
+				};
+			};
 			return result;
 		}
 
@@ -4585,11 +4592,6 @@ result->GetText()->PrintLine();
 			finished := false;
 			@last_error := Nil;
 			while(<>finished) {
-				# before every attempt: a backend that changes what it is handed, then fails, is
-				# answered on the retry from the changed request
-				if(@tape <> Nil & <>@replaying) {
-					@tape->Sent(@conversation, tools);
-				};
 				@model_calls += 1;
 				limit := CallLimit();
 				started := @clock->Ms();
@@ -4605,6 +4607,12 @@ result->GetText()->PrintLine();
 				@last_error := Nil;
 				if(<>@replaying & @backend->TypeOf(AgentDeadlineAware)) {
 					@backend->As(AgentDeadlineAware)->SetDeadlineMs(limit);
+				};
+
+				# read before every attempt and after the trace has seen it start, which is where a
+				# replay compares it: a sink, or a backend that fails, may have changed the request
+				if(@tape <> Nil & <>@replaying) {
+					@tape->Sent(@conversation, tools);
 				};
 
 				if(@replaying) {
@@ -4844,12 +4852,26 @@ result->GetText()->PrintLine();
 		method : Emit(kind : String, step : Int, data : JsonElement) ~ Nil {
 			@event_seq += 1;
 			event := AgentEvent->New(@event_seq, @clock->Ms(), kind, step, data);
-			if(@trace <> Nil) {
-				@trace->OnEvent(event);
+			# a replay does not raise the same events at the same points, so what a sink keeps is
+			# not recorded
+			held := false;
+			if(@tape <> Nil) {
+				held := @tape->IsHeld();
+				@tape->Hold(true);
 			};
+			try {
+				if(@trace <> Nil) {
+					@trace->OnEvent(event);
+				};
 
-			if(@observer <> Nil & @observer->TypeOf(AgentTraceSink)) {
-				@observer->As(AgentTraceSink)->OnEvent(event);
+				if(@observer <> Nil & @observer->TypeOf(AgentTraceSink)) {
+					@observer->As(AgentTraceSink)->OnEvent(event);
+				};
+			}
+			finally {
+				if(@tape <> Nil) {
+					@tape->Hold(held);
+				};
 			};
 		}
 
@@ -6116,7 +6138,8 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		Reads a saved tape, to replay it
 		@param path the file Save wrote
-		@return the tape, or Nil when the file cannot be read or is not a tape
+		@return the tape, or Nil when the file cannot be read or is not a tape. Check before SetTape,
+		which takes Nil for no tape: the agent would then run live
 		~#
 		function : Load(path : String) ~ AgentTape {
 			if(path = Nil) {
@@ -6262,7 +6285,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(@held) {
 				# nothing is recorded during a tool call, so a replay can not give this value back
 				if(@replaying) {
-					Fail("the value '{$name}' is kept during a tool call, where nothing is recorded");
+					Fail("the value '{$name}' is kept during a tool call or an event, where nothing is recorded");
 				};
 				return value;
 			};
@@ -6311,12 +6334,19 @@ if(tape->GetMismatch() <> Nil) {
 			@events->AddBack(Masked(event)->ToString());
 		}
 
-		# a tool or an approver is running: a replay runs neither, so nothing they keep is recorded
+		# a tool, an approver or an event callback is running: nothing they keep is recorded
 		#~
 		@hidden
 		~#
 		method : public : Hold(held : Bool) ~ Nil {
 			@held := held;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsHeld() ~ Bool {
+			return @held;
 		}
 
 		#~
@@ -6411,21 +6441,78 @@ if(tape->GetMismatch() <> Nil) {
 			return elem;
 		}
 
-		# a string with keys masked. One that holds JSON is masked as JSON too, as a key can be
-		# spelled there with escapes that the text does not show
+		# a string with keys masked. A key can be spelled with JSON escapes that the text does not
+		# show, in a document or in part of one, so the escapes are undone and it is looked for
+		# again; only a string that hid one is stored undone
 		function : MaskedString(text : String) ~ String {
 			masked := Redactor->Scrub(text);
-			trimmed := masked->Trim();
-			if(trimmed->StartsWith("{") | trimmed->StartsWith("[")) {
-				held := JsonParser->TextToElement(masked);
-				if(held <> Nil) {
-					inner := Masked(held)->ToString();
-					if(<>inner->Equals(held->ToString())) {
-						return inner;
-					};
+			plain := masked;
+			for(depth := 0; depth < 3; depth += 1;) {
+				next := Unescaped(plain);
+				if(next->Equals(plain)) {
+					return masked;
+				};
+
+				plain := next;
+				scrubbed := Redactor->Scrub(plain);
+				if(<>scrubbed->Equals(plain)) {
+					return scrubbed;
 				};
 			};
 			return masked;
+		}
+
+		# text with one level of JSON's \u, quote, slash and backslash escapes undone
+		function : private : Unescaped(text : String) ~ String {
+			if(<>text->Has("\\")) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				next := i + 1 < size ? text->Get(i + 1) : ' ';
+				if(c <> '\\') {
+					out->Append(c);
+				}
+				else if(next = '"' | next = '\\' | next = '/') {
+					out->Append(next);
+					i += 1;
+				}
+				else {
+					code := next = 'u' & i + 5 < size ? Hex(text->SubString(i + 2, 4)) : -1;
+					if(code < 0) {
+						out->Append(c);
+					}
+					else {
+						out->Append(code->As(Char));
+						i += 5;
+					};
+				};
+			};
+			return out;
+		}
+
+		# the value of hexadecimal digits, or -1
+		function : private : Hex(digits : String) ~ Int {
+			value := 0;
+			for(i := 0; i < digits->Size(); i += 1;) {
+				d := digits->Get(i);
+				if(d >= '0' & d <= '9') {
+					value := value * 16 + (d->As(Int) - '0'->As(Int));
+				}
+				else if(d >= 'a' & d <= 'f') {
+					value := value * 16 + (d->As(Int) - 'a'->As(Int) + 10);
+				}
+				else if(d >= 'A' & d <= 'F') {
+					value := value * 16 + (d->As(Int) - 'A'->As(Int) + 10);
+				}
+				else {
+					return -1;
+				};
+			};
+			return value;
 		}
 
 		# the text of a value with keys masked, or Nil for none

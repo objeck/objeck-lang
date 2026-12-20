@@ -152,6 +152,36 @@ class Stamper implements AgentTraceSink {
   }
 }
 
+class Changer implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("model_start")) {
+      @agent->GetConversation()->SetSystem("B");
+    };
+  }
+}
+
+class AtEnd implements AgentTraceSink {
+  @tape : AgentTape;
+
+  New(tape : AgentTape) {
+    @tape := tape;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("run_end")) {
+      @tape->Keep("first", "42");
+    };
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -226,6 +256,8 @@ class AgentReplayTest {
     TestHeldSecrets();
     TestKeptInTrace();
     TestKeptTypes();
+    TestSinks();
+    TestQuotedSecret();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -399,7 +431,7 @@ class AgentReplayTest {
     tape->Rewind();
     silent := Silent();
     replay := Agent->New(silent, ToolRegistry->New());
-    replay->SetModelRetries(2, 60000);
+    replay->SetModelRetries(2, 1);
     replay->SetTape(tape);
     first := replay->Run("a");
     timer := System.Time.Timer->New(true);
@@ -850,14 +882,14 @@ class AgentReplayTest {
     tape := AgentTape->New();
     live := Agent->New(Flaky->New(), ToolRegistry->New());
     live->SetSystem("original");
-    live->SetModelRetries(2, 60000);
+    live->SetModelRetries(2, 1);
     live->SetTape(tape);
     Check("the retry answers", live->Run("go")->IsCompleted());
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetSystem("original");
-    replay->SetModelRetries(2, 60000);
+    replay->SetModelRetries(2, 1);
     replay->SetTape(tape);
     Check("the answered request is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
   }
@@ -891,7 +923,7 @@ class AgentReplayTest {
     replay->SetTape(tape);
     result := replay->Run(Asked());
     why := tape->GetMismatch() ?? "";
-    Check("the replay says it can not give it back", result->GetStopReason()->Equals("replay_mismatch") & why->Has("kept during a tool call"));
+    Check("the replay says it can not give it back", result->GetStopReason()->Equals("replay_mismatch") & why->Has("kept during a tool call or an event"));
   }
 
   function : TestKeptTypes() ~ Nil {
@@ -910,6 +942,45 @@ class AgentReplayTest {
     live->SetTape(tape);
     live->Run(Asked());
     Tampered(tape->ToString(), "\"input_tokens\":0", "\"input_tokens\":999999999999999999999999", "a count too large for an Int");
+  }
+
+  function : TestSinks() ~ Nil {
+    "-- a sink that changes the request, and one that keeps values"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetSystem("A");
+    live->SetTrace(Changer->New(live));
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("A");
+    replay->SetTape(tape);
+    Check("the request the model was given is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTrace(AtEnd->New(tape));
+    replay->SetTape(tape);
+    Check("a mismatch in run_end reaches the result", replay->Run(Asked())->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestQuotedSecret() ~ Nil {
+    "-- an escaped key in a bare string, and after other text"->PrintLine();
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("quoted", "\"\\u0065xamplepassword\"");
+    tape->Keep("prose", "it said {\"a\":\"\\u0065xamplepassword\"} twice");
+    tape->Keep("plain", "a\\u0041b");
+    text := tape->ToString();
+    Check("both are masked", text->Find("xamplepassword") < 0);
+    Check("text with no key keeps its escapes", text->Has("u0041b"));
   }
 
   function : TestDamaged() ~ Nil {

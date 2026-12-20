@@ -1407,6 +1407,10 @@ class Demo {
 
     # replay: no model is asked and the die is not rolled again
     tape := AgentTape->Load("die.tape");
+    if(tape = Nil) {
+      "no recording, so nothing to replay"->PrintLine();
+      return;
+    };
     agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
     agent->SetTape(tape);
     Show("replayed", agent->Run("Roll the die"));
@@ -1454,8 +1458,10 @@ What a tape covers, and what it does not:
   prompts and tool results. Treat the file as you would those.
 - Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way,
   such as base64 or a URL escape, is not found.
-- `Keep` records nothing during a tool call, a trace sink's `tool_end` included; a replay that reaches
-  such a call ends as `replay_mismatch`.
+- `Load` and `Parse` return `Nil` for a tape that can't be read. Check for it: `SetTape(Nil)` removes
+  the tape, so the agent would call the real model and run real tools.
+- `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
+  ends as `replay_mismatch`.
 - The check compares the masked text, so two requests that differ only in a key look the same. A secret
   you register with `Redactor->Add` has to be registered for the replay too.
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
