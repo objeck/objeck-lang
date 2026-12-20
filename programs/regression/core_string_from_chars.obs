@@ -23,6 +23,9 @@ class StringFromChars {
     Edges();
     Native();
     Derived();
+    Room();
+    Full();
+    Leftovers();
 
     if(@fails > 0) {
       "FAIL: {$@fails} check(s) failed"->PrintLine();
@@ -167,6 +170,61 @@ class StringFromChars {
     padded := "  value  "->ToCharArray();
     Check("as bytes", String->New(padded, 2, 5)->ToByteArray()->Size() = 5);
     Check("as characters", String->New(padded, 2, 5)->ToCharArray()->Size() = 5);
+  }
+
+  function : Room() ~ Nil {
+    chars := Letters(5000);
+    sizes := Sizes();
+    each(s : sizes) {
+      length := sizes[s];
+      if(length < 5000) {
+        room := length > 7 ? length + 1 : 8;
+        Check("room for {$length}", String->New(chars, 0, length)->Capacity() = room);
+      };
+    };
+    Check("a range past the end starts small", String->New(Letters(4), 3, 8)->Capacity() = 24);
+  }
+
+  # a buffer with no element past its last character, taking nothing off used to write one
+  function : Full() ~ Nil {
+    chars := Letters(16);
+    full := Vector->New()<String>;
+    value := String->New(chars, 0, 8);
+    value->Append('i');
+    full->AddBack(value);
+    value := String->New(chars, 0, 8);
+    value->Insert(8, 'i');
+    full->AddBack(value);
+    value := String->New(chars, 0, 8);
+    value->Insert(8, "i");
+    full->AddBack(value);
+    value := String->New(chars, 0, 8);
+    value->Insert(8, "i"->ToCharArray());
+    full->AddBack(value);
+    value := String->New(chars, 0, 9);
+    value->Compress();
+    full->AddBack(value);
+    full->AddBack(String->New("abcdefghi"->ToCharArray()));
+
+    each(i : full) {
+      value := full->Get(i);
+      Check("nothing off a full string, {$i}", value->Delete(0, 0) & value->Delete(9, 0) & value->Equals("abcdefghi"));
+      Check("a negative length is refused, {$i}", <>value->Delete(2, -2) & value->Equals("abcdefghi"));
+      Check("one off a full string, {$i}", value->Delete(8) & value->Equals("abcdefgh"));
+    };
+
+    value := String->New("12345678"->ToCharArray(), 0, 8);
+    value->Append('9');
+    Check("a full one is read to its end", value->ToInt() = 123456789 & value->ToFloat() = 123456789.0 &
+      value->ToByteArray()->Size() = 9);
+  }
+
+  # what a delete leaves behind must not come back after an insert
+  function : Leftovers() ~ Nil {
+    value := String->New("123456"->ToCharArray(), 0, 6);
+    value->Delete(0, 3);
+    value->Insert(3, '7');
+    Check("nothing returns after a delete", value->Equals("4567") & value->ToInt() = 4567);
   }
 
   # the methods that build their result this way

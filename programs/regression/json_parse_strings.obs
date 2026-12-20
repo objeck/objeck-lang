@@ -131,6 +131,20 @@ class JsonParseStrings {
       Check("character {$code} alone", JsonParser->TextToElement(space) = Nil);
     };
 
+    # the parser keeps its own copy, whether or not there was anything to trim
+    given := String->New("[123]");
+    parser := JsonParser->New(given);
+    given->Delete(1, 1);
+    Check("a change to the input is not seen", parser->Parse() & parser->GetRoot()->ToString()->Equals("[123]"));
+
+    # a zero in a string is a character of it
+    zero := String->New("[\"a");
+    zero->Append('\0');
+    zero->Append("b\"]");
+    root := JsonParser->TextToElement(zero);
+    Check("a zero inside a string is kept", root <> Nil & root->Get(0)->GetValue()->Size() = 3);
+    Check("the error names the word and offset", Why("  [tru]  ")->Equals("*** Unexpected bare word 'tru' at offset 1 ***"));
+
     # String->Trim leaves U+0085 where it is, so it is not space to the parser
     Check("a next-line character is not space", Reads("[1]\u0085") = Nil & Reads("\u0085[1]") = Nil);
 
