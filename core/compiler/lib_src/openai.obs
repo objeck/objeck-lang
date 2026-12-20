@@ -946,7 +946,83 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				return Nil;
 			};
 
+			if(<>IsWholeOutput(body_json)) {
+				SetLastError("Unable to parse response");
+				return Nil;
+			};
+
 			return Response->New(body_json);
+		}
+
+		# whether each item of a response's output can be read. A piece that cannot would be left
+		# out, and what is left would read as the whole reply
+		#~
+		@hidden
+		~#
+		function : IsWholeOutput(response_json : JsonElement) ~ Bool {
+			outputs := response_json->Get("output");
+			if(outputs = Nil | outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+
+			each(item in outputs) {
+				if(item->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				type := TextMember(item, "type");
+				if(type = Nil) {
+					return false;
+				};
+
+				if(<>AreWholeParts(item->Get("content"), type->Equals("message"))) {
+					return false;
+				};
+
+				if(<>AreWholeParts(item->Get("summary"), false)) {
+					return false;
+				};
+
+				if(type->Equals("function_call")) {
+					if(TextMember(item, "call_id") = Nil | TextMember(item, "name") = Nil | TextMember(item, "arguments") = Nil) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : private : AreWholeParts(parts : JsonElement, required : Bool) ~ Bool {
+			if(parts = Nil | parts->IsNull()) {
+				return <>required;
+			};
+
+			if(parts->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+
+			each(part in parts) {
+				if(part->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				type := TextMember(part, "type");
+				if(type = Nil) {
+					return false;
+				};
+
+				if(type->Equals("output_text") | type->Equals("summary_text") | type->Equals("reasoning_text")) {
+					if(TextMember(part, "text") = Nil) {
+						return false;
+					};
+				}
+				else if(type->Equals("refusal") & TextMember(part, "refusal") = Nil) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -1061,7 +1137,7 @@ done := Response->Wait(queued->GetId(), 2000, 600000, token);
 			body_json := JsonParser->TextToElement(body);
 			if(body_json <> Nil & body_json->GetType() = JsonElement->JsonType->OBJECT) {
 				object := TextMember(body_json, "object");
-				if(object <> Nil & object->Equals("response")) {
+				if(object <> Nil & object->Equals("response") & IsWholeOutput(body_json)) {
 					return Response->New(body_json);
 				};
 			};
@@ -3127,7 +3203,7 @@ if(stream <> Nil) {
 					@response := Response->New(response_json);
 					# one with no output would read as an empty reply that succeeded
 					if(<>type->Equals("response.failed")) {
-						whole := IsMember(response_json, "output", JsonElement->JsonType->ARRAY);
+						whole := IsMember(response_json, "output", JsonElement->JsonType->ARRAY) & API.OpenAI.Responses.Response->IsWholeOutput(response_json);
 					};
 				};
 
@@ -8920,7 +8996,7 @@ seconds := EndPoint->GetRetryAfter();
 				};
 			};
 
-			response := StruckReply(response, token);
+			response := StruckReply(response, path, token);
 			if(IsDebug()) {
 				ResponseText(response)->PrintLine();
 			};
@@ -8929,13 +9005,25 @@ seconds := EndPoint->GetRetryAfter();
 		}
 
 		# a reply which quotes the key its request sent is replaced by one without it. A reply that
-		# worked, an object with no 'error', is left as it came
+		# worked, an object with no 'error', is left as it came, and so are the bytes a caller asked
+		# for: a file's contents, or speech
 		#~
 		@hidden
 		~#
-		function : StruckReply(response : Web.HTTP.Response, key : String) ~ Web.HTTP.Response {
+		function : StruckReply(response : Web.HTTP.Response, path : String, key : String) ~ Web.HTTP.Response {
 			if(response = Nil) {
 				return Nil;
+			};
+
+			status := response->GetCode();
+			if(status >= 200 & status < 300) {
+				if(path->EndsWith("/content")) {
+					return response;
+				};
+				kind := response->GetType();
+				if(path->Equals("/audio/speech") & (kind = Nil | <>kind->StartsWith("application/json"))) {
+					return response;
+				};
 			};
 
 			text := ResponseText(response);

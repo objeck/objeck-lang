@@ -55,19 +55,41 @@ class OpenAIParseTest {
     key := "sk-first-3Kd9q4";
     body := "{\"error\":{\"message\":\"refused {$key}\",\"code\":\"{$key}\"}}";
     reply := Web.HTTP.Response->New(body->ToByteArray(), 401, "application/json");
-    EndPoint->HttpFailed(EndPoint->StruckReply(reply, key));
+    EndPoint->HttpFailed(EndPoint->StruckReply(reply, "/responses", key));
     message := EndPoint->GetLastError();
     Check("a key in an error reply is struck", message <> Nil & message->Find(key) < 0 & message->Find("[redacted]") > -1);
     code := EndPoint->GetLastErrorCode();
     Check("also when it comes back as the error's code", code <> Nil & code->Find(key) < 0);
 
     page := "proxy says {$key}";
-    struck := EndPoint->StruckReply(Web.HTTP.Response->New(page->ToByteArray(), 200, "text/html"), key);
+    struck := EndPoint->StruckReply(Web.HTTP.Response->New(page->ToByteArray(), 200, "text/html"), "/responses", key);
     Check("a page that is not JSON is struck too", EndPoint->ResponseText(struck)->Find(key) < 0);
 
     worked := "{\"text\":\"{$key}\"}";
-    kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), key);
+    kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), "/responses", key);
     Check("a reply that worked is left as it came", EndPoint->ResponseText(kept)->Equals(worked));
+
+    data := "config {$key}";
+    file := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "text/plain"), "/files/file-1/content", key);
+    Check("a file's bytes are left as they came", EndPoint->ResponseText(file)->Equals(data));
+    speech := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "audio/mpeg"), "/audio/speech", key);
+    Check("so is speech", EndPoint->ResponseText(speech)->Equals(data));
+    failed := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 404, "text/plain"), "/files/file-1/content", key);
+    Check("a failed download is still struck", EndPoint->ResponseText(failed)->Find(key) < 0);
+  }
+
+  # a finished reply with a piece that cannot be read is not whole
+  function : TestTornOutput() ~ Nil {
+    part := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':{}}]}]}");
+    Check("a text that is not a string fails the reply", Response->ParseResponse(part) = Nil);
+    item := Q("{'status':'completed','output':[{'type':'message','content':'Hello'}]}");
+    Check("so does content that is not a list", Response->ParseResponse(item) = Nil);
+    bare := Q("{'status':'completed','output':[7]}");
+    Check("and an item that is not an object", Response->ParseResponse(bare) = Nil);
+    call := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f'}]}");
+    Check("and a function call with no arguments", Response->ParseResponse(call) = Nil);
+    bits := Q("{'status':'completed','output':[{'type':'web_search_call','id':'ws_1'},{'type':'reasoning','summary':[]}]}");
+    Check("an item with no content still reads", Response->ParseResponse(bits) <> Nil);
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -244,6 +266,7 @@ class OpenAIParseTest {
 
     TestStrictArguments();
     TestStruckReplies();
+    TestTornOutput();
   }
 
   # test text with ' for a double quote and ^ for a backslash

@@ -629,6 +629,10 @@ class OpenAIFeaturesTest {
 					return MockReply->New(200, "text/event-stream",
 						"event: error\ndata: {\"type\":\"error\",\"code\":\"x\",\"message\":\"refused sk-stream-2Mn7c4\",\"param\":null}\n\n");
 				};
+				if(body->Find("m-s-torn") > -1) {
+					return MockReply->New(200, "text/event-stream",
+						"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":{}}]}]}}\n\n");
+				};
 				if(body->Find("m-s-denied") > -1) {
 					return MockReply->New(401, "{\"error\":{\"message\":\"Bad key\"}}");
 				};
@@ -1044,6 +1048,9 @@ class OpenAIFeaturesTest {
 		stream := ResponseRequest->New("m-s-echo", "x")->Stream("sk-stream-2Mn7c4");
 		Check("a stream error that quotes the key is struck", stream <> Nil & stream->GetResponse() = Nil &
 			Has(EndPoint->GetLastError(), "[redacted]") & <>Has(EndPoint->GetLastError(), "sk-stream-2Mn7c4"));
+
+		stream := ResponseRequest->New("m-s-torn", "x")->Stream("test-key");
+		Check("a finished reply with a piece that cannot be read fails the stream", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
 
 		Check("a refused stream is Nil", ResponseRequest->New("m-s-denied", "x")->Stream("test-key") = Nil);
 		Check("with the status", Same(EndPoint->GetLastError(), "HTTP 401") & EndPoint->GetLastStatusCode() = 401);
