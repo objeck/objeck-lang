@@ -3612,20 +3612,20 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			reason := @stream->GetError();
 			if(reason <> Nil) {
 				EndPoint->SetLastError(reason);
-				Close();
+				Fail();
 				return false;
 			};
 
 			json := EndPoint->ParseResponse(line);
 			if(json = Nil) {
-				Close();
+				Fail();
 				return false;
 			};
 
 			status := Field->Text(json, "status");
 			if(status = Nil | json->Has("error")) {
 				EndPoint->ReportError(json);
-				Close();
+				Fail();
 				return false;
 			};
 
@@ -3660,6 +3660,13 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		method : public : Close() ~ Nil {
 			@finished := true;
 			@stream->Close();
+		}
+
+		# a later error, a line that is not JSON or a failed connection undoes an earlier
+		# "success": the operation did not end as reported
+		method : Fail() ~ Nil {
+			@success := false;
+			Close();
 		}
 
 		# the body ended: an error unless the last event was "success" and the body ended whole

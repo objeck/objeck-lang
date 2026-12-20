@@ -49,12 +49,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Streams with an event that is not JSON** (OpenAI, Anthropic and Gemini Interactions) now fail. The event was skipped, so a reply with a piece missing was reported as complete.
 - **`StreamParser`** stops reading at a bad escape in a string.
 - **Gemini streams:** a chunked or `Content-Length` reply is checked past its finish reason, so one cut short there fails, including after `[DONE]`; this covers `StreamContent` and the Interactions API. The check is bounded to 2 seconds and 64 KiB, so a server that holds the body open longer ends the reply as complete. A reply that runs to the connection's close ends at the finish reason.
-- **Gemini `StreamContent`:** with several candidates only the first is assembled, and `Close()` after the finish reason keeps the reply and its chat turn.
+- **Gemini `StreamContent`:** an empty data event no longer fails the stream; with several candidates only the first is assembled, and `Close()` after the finish reason keeps the reply and its chat turn.
 - **`StreamParser` on a FIFO or device** opened as a file is read as a stream.
 - **`Game.OpenGL`:** a window that asks for no multisampling no longer inherits an earlier window's.
 - **OpenAI, Anthropic and Ollama streams** check the rest of a chunked or `Content-Length` body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.
 - **`Web.HTTP.HttpStream`** refuses a malformed chunk size or `Content-Length`; `ReadChunked` and `CopyChunked` are as strict about chunk sizes.
 - **Streaming HTTP clients** also refuse a repeated `Content-Length`, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
+- **`HttpStream->ReadLine`** returns a line as soon as it arrives; it waited for up to 64 KiB of the body.
+- **Ollama `Pull`, `Push` and `Create`** report failure when an error follows `success`.
 - **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.

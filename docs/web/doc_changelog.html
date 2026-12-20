@@ -107,12 +107,14 @@
      <li><strong>Streams with an event that is not JSON</strong> (OpenAI, Anthropic and Gemini Interactions) now fail. The event was skipped, so a reply with a piece missing was reported as complete.</li>
      <li><strong><code>StreamParser</code></strong> stops reading at a bad escape in a string.</li>
      <li><strong>Gemini streams:</strong> a chunked or <code>Content-Length</code> reply is checked past its finish reason, so one cut short there fails, including after <code>[DONE]</code>; this covers <code>StreamContent</code> and the Interactions API. The check is bounded to 2 seconds and 64 KiB, so a server that holds the body open longer ends the reply as complete. A reply that runs to the connection's close ends at the finish reason.</li>
-     <li><strong>Gemini <code>StreamContent</code>:</strong> with several candidates only the first is assembled, and <code>Close()</code> after the finish reason keeps the reply and its chat turn.</li>
+     <li><strong>Gemini <code>StreamContent</code>:</strong> an empty data event no longer fails the stream; with several candidates only the first is assembled, and <code>Close()</code> after the finish reason keeps the reply and its chat turn.</li>
      <li><strong><code>StreamParser</code> on a FIFO or device</strong> opened as a file is read as a stream.</li>
      <li><strong><code>Game.OpenGL</code>:</strong> a window that asks for no multisampling no longer inherits an earlier window's.</li>
      <li><strong>OpenAI, Anthropic and Ollama streams</strong> check the rest of a chunked or <code>Content-Length</code> body after the reply's last event, with the same 2 second, 64 KiB bound, so a cut response is no longer reported as complete.</li>
      <li><strong><code>Web.HTTP.HttpStream</code></strong> refuses a malformed chunk size or <code>Content-Length</code>; <code>ReadChunked</code> and <code>CopyChunked</code> are as strict about chunk sizes.</li>
      <li><strong>Streaming HTTP clients</strong> also refuse a repeated <code>Content-Length</code>, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an <code>Int</code> is an error everywhere, where it could wrap to zero.</li>
+     <li><strong><code>HttpStream-&gt;ReadLine</code></strong> returns a line as soon as it arrives; it waited for up to 64 KiB of the body.</li>
+     <li><strong>Ollama <code>Pull</code>, <code>Push</code> and <code>Create</code></strong> report failure when an error follows <code>success</code>.</li>
      <li><strong><code>net</code> library:</strong> <code>SSEStream-&gt;IsFramed</code>, <code>IsBodyComplete</code>, <code>SetTail</code>, <code>Drain</code> and <code>FinishBody</code>, and <code>HttpStream-&gt;FinishBody</code>.</li>
      <li><strong><code>JsonElement-&gt;AppendHexEscape</code></strong> writes a code point above U+FFFF as its surrogate pair.</li>
      <li><strong>The SDL framework example's <code>config.json</code></strong> parses again: it had missing and trailing commas that the old parser accepted.</li>

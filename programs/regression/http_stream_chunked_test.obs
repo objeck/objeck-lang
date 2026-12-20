@@ -179,6 +179,14 @@ class Replies {
 			# the last chunk, then a trailer line sent a byte at a time (see Serve)
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n0\r\n";
 		}
+		else if(path->Equals("/pause_length")) {
+			# one line, then a pause before the second (see Serve)
+			return Head("Content-Length: 8") + "one\n";
+		}
+		else if(path->Equals("/pause_chunked")) {
+			# one chunk holding both lines, its second line sent after a pause (see Serve)
+			return Head("Transfer-Encoding: chunked") + "8\r\none\n";
+		}
 		else if(path->Equals("/done_cut")) {
 			# a whole line, then the connection closes with no last chunk
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
@@ -318,6 +326,17 @@ class Replies {
 			};
 		};
 
+		# the rest of a body after a pause of 2.5 s
+		if(parts[1]->Equals("/pause_length") | parts[1]->Equals("/pause_chunked")) {
+			System.Concurrency.Thread->Sleep(2500);
+			rest := "two\n";
+			if(parts[1]->Equals("/pause_chunked")) {
+				rest := "two\n\r\n0\r\n\r\n";
+			};
+			bytes := rest->ToByteArray();
+			output->WriteBuffer(0, bytes->Size(), bytes);
+		};
+
 		# the one body that ends at the close
 		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")) {
 			return;
@@ -349,9 +368,30 @@ class TlsServer from System.Concurrency.Thread {
 	}
 }
 
+class PlainServer from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("chunked-plain");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil & client->IsOpen()) {
+				client->SetRecvTimeout(5000);
+				Replies->Serve(client, client);
+				client->Close();
+			};
+		};
+	}
+}
+
 class HttpStreamChunkedTest {
 	@failed : static : Bool;
 	@secure_port : static : Int;
+	@plain_port : static : Int;
 	@error : static : String;
 	@elapsed : static : Float;
 	@truncated : static : Bool;
@@ -475,6 +515,37 @@ class HttpStreamChunkedTest {
 		Check("a folded header line", Lines(cert, "/folded")->Equals("send failed") & @error <> Nil & @error->Has("folded"));
 		Check("blanks before a colon", Lines(cert, "/colon_blank")->Equals("send failed") & @error <> Nil & @error->Has("colon"));
 		Check("an interim response is read past", Lines(cert, "/interim")->Equals(first) & @error = Nil);
+
+		# a line is handed over when it arrives, not when the read's buffer would be full:
+		# each server sends "one", waits 2.5 s, then sends "two"
+		secure := "https://localhost:{$@secure_port}";
+		plain := "http://localhost:{$@plain_port}";
+		Check("TLS, Content-Length: the first line comes before the pause", Paused(cert, secure + "/pause_length"));
+		Check("TLS, one chunk in pieces: the first line comes before the pause", Paused(cert, secure + "/pause_chunked"));
+		Check("plain, Content-Length: the first line comes before the pause", Paused(cert, plain + "/pause_length"));
+		Check("plain, one chunk in pieces: the first line comes before the pause", Paused(cert, plain + "/pause_chunked"));
+	}
+
+	# "one" arrives well before the pause ends, then "two", then the end of a whole body
+	function : Paused(cert : String, address : String) ~ Bool {
+		stream := HttpStream->New("GET", Url->New(address));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(5000);
+		ok := false;
+		if(stream->Send(Nil, Nil)) {
+			timer := System.Time.Timer->New(true);
+			one := stream->ReadLine();
+			soon := timer->GetElapsedTime() < 1.5;
+			two := stream->ReadLine();
+			ok := soon & one <> Nil & one->Equals("one") & two <> Nil & two->Equals("two") &
+				stream->ReadLine() = Nil & stream->GetError() = Nil;
+			if(<>soon) {
+				"    the first line took {$timer->GetElapsedTime()} s"->PrintLine();
+			};
+		};
+		stream->Close();
+
+		return ok;
 	}
 
 	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took
@@ -642,7 +713,14 @@ class HttpStreamChunkedTest {
 		@secure_port := secure->GetPort();
 		TlsServer->New(secure)->Execute(Nil);
 
-		return @secure_port > 0;
+		plain := TCPSocketServer->New(0);
+		if(<>plain->Listen(8)) {
+			return false;
+		};
+		@plain_port := plain->GetPort();
+		PlainServer->New(plain)->Execute(Nil);
+
+		return @secure_port > 0 & @plain_port > 0;
 	}
 
 	# A self-signed certificate for the test's server, valid from 2025 rather than from the

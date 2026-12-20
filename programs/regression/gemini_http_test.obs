@@ -992,6 +992,13 @@ class GeminiHttpTest {
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		Check("the call is in the candidate", candidate <> Nil & candidate->GetFunctionCalls()->Size() = 1);
 
+		"-- an empty data event"->PrintLine();
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + "data: \n\n" + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("it is skipped, and the reply is whole", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+
 		"-- streams that fail"->PrintLine();
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("{'error':{'message':'overloaded','status':'UNAVAILABLE'}}"));

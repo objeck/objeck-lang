@@ -1697,6 +1697,7 @@ stream->Close();
 		@max_body : Int;
 		# FinishBody is reading the rest; a limit it runs out of is not a failure
 		@in_tail : Bool;
+		@by_line : Bool;
 		@tail_cut : Bool;
 		@tail_clock : System.Time.Timer;
 		@tail_spent : Float;        # seconds the tail has taken
@@ -1898,7 +1899,11 @@ stream->Close();
 						LineTooLong();
 						return Nil;
 					};
+					# a line is handed over as soon as its newline arrives, so the body is read a
+					# byte at a time here: a larger read would wait for all of it
+					@by_line := true;
 					more := Fill();
+					@by_line := false;
 				};
 			};
 
@@ -2257,9 +2262,10 @@ stream->Close();
 			};
 
 			# a socket read waits until it has all it was asked for, so a body that ends at
-			# the close, whose size is unknown, is read a byte at a time
+			# the close, whose size is unknown, is read a byte at a time, as is a body read
+			# line by line, where a server may pause between lines
 			wanted := 1;
-			if(@remaining > 0) {
+			if(@remaining > 0 & <>@by_line) {
 				wanted := @remaining < @block->Size() ? @remaining : @block->Size();
 			};
 

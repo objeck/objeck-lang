@@ -5073,7 +5073,8 @@ stream->Close();
 		}
 
 		method : Apply(data : String) ~ String {
-			if(data = Nil) {
+			# an event with no data says nothing; the other streams skip it too
+			if(data = Nil | data->Trim()->Size() = 0) {
 				return Nil;
 			};
 

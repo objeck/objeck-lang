@@ -203,6 +203,10 @@ class Mock {
 			# the success line whole, then the connection ends with no last chunk
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}\n");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-part\"") > -1) {
+			# the success line whole, then the connection ends inside the next line
+			CutInsideLine(output, "{\"status\":\"success\"}\n{\"status\":\"veri");
+		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}");
 		}
@@ -214,6 +218,14 @@ class Mock {
 			}
 			else if(text->Find("\"model\":\"leaky\"") > -1) {
 				lines->AddBack("{\"error\":\"pull denied for " + (auth ?? "none") + "\"}");
+			}
+			else if(text->Find("\"model\":\"success-then-error\"") > -1) {
+				lines->AddBack("{\"status\":\"success\"}");
+				lines->AddBack("{\"error\":\"the layer failed to verify\"}");
+			}
+			else if(text->Find("\"model\":\"success-then-garbage\"") > -1) {
+				lines->AddBack("{\"status\":\"success\"}");
+				lines->AddBack("not json");
 			}
 			else {
 				lines->AddBack("{\"status\":\"pulling abc\",\"digest\":\"sha256:abc\",\"total\":200,\"completed\":50}");
@@ -934,6 +946,11 @@ class OllamaHttpTest {
 		EndPoint->SetLastError(Nil);
 		Check("a pull cut after its success line", <>Model->Pull("success-then-cut"));
 		Check("says it was not complete", Has(EndPoint->GetLastError(), "ended before it was complete"));
+		# a later line undoes an earlier "success"
+		Check("a pull whose success line is followed by an error", <>Model->Pull("success-then-error"));
+		Check("a pull whose success line is followed by an error: reported", Has(EndPoint->GetLastError(), "failed to verify"));
+		Check("a pull whose success line is followed by a line that is not JSON", <>Model->Pull("success-then-garbage"));
+		Check("a pull whose success line is followed by a cut line", <>Model->Pull("success-then-part"));
 
 		EndPoint->SetCertificate(Nil);
 		EndPoint->SetHost(Local());
