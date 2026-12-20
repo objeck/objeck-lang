@@ -5227,7 +5227,9 @@ result->GetText()->PrintLine();
 				for(i := 0; i < target->Size(); i += 1;) {
 					if(<>target->Get(i)->ToString()->Equals(wanted->Get(i)->ToString())) {
 						if(<>CanMerge(target->Get(i), wanted->Get(i))) {
-							return false;
+							if(<>HasText(target->Get(i), wanted->Get(i))) {
+								return false;
+							};
 						};
 					};
 				};
@@ -5255,6 +5257,9 @@ result->GetText()->PrintLine();
 						# what was done to the old one before it was swapped out, for code holding it
 						if(CanMerge(old, was)) {
 							Merge(old, was, under, swapped);
+						}
+						else if(HasText(old, was)) {
+							Rewrite(old, was);
 						};
 						target->Insert(name, value);
 					}
@@ -5262,7 +5267,13 @@ result->GetText()->PrintLine();
 						Merge(old, value, under, swapped);
 					}
 					else if(<>old->ToString()->Equals(value->ToString())) {
-						target->Insert(name, value);
+						# one put in its place was recorded as swapped, so this text was changed where it sits
+						if(HasText(old, value)) {
+							Rewrite(old, value);
+						}
+						else {
+							target->Insert(name, value);
+						};
 					};
 				};
 			}
@@ -5273,8 +5284,29 @@ result->GetText()->PrintLine();
 					}
 					else if(CanMerge(target->Get(i), wanted->Get(i))) {
 						Merge(target->Get(i), wanted->Get(i), PathStep(path, i->ToString()), swapped);
+					}
+					else if(HasText(target->Get(i), wanted->Get(i))) {
+						Rewrite(target->Get(i), wanted->Get(i));
 					};
 				};
+			};
+		}
+
+		# whether both are strings, or both numbers, whose text can be written into
+		method : private : HasText(target : JsonElement, wanted : JsonElement) ~ Bool {
+			type := target->GetType();
+			if(type <> wanted->GetType()) {
+				return false;
+			};
+			return type = JsonElement->JsonType->STRING | type = JsonElement->JsonType->NUMBER;
+		}
+
+		method : private : Rewrite(target : JsonElement, wanted : JsonElement) ~ Nil {
+			text := target->GetString();
+			value := wanted->GetString();
+			if(<>text->Equals(value)) {
+				text->Clear();
+				text->Append(value);
 			};
 		}
 
@@ -7009,6 +7041,20 @@ if(tape->GetMismatch() <> Nil) {
 
 		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
 		# that starts a line, which is written after the two characters of an escape
+		function : private : IsHeaderName(name : String) ~ Bool {
+			return name->ToLower()->Has("authorization");
+		}
+
+		function : private : IsIndex(step : String) ~ Bool {
+			each(i : step) {
+				digit := step->Get(i);
+				if(digit < '0' | digit > '9') {
+					return false;
+				};
+			};
+			return step->Size() > 0;
+		}
+
 		# a member named for the header, masked as the header line would be
 		function : private : Authorized(value : String) ~ String {
 			line := MaskedString("Authorization: {$value}");
@@ -7019,6 +7065,11 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		function : Masked(elem : JsonElement) ~ JsonElement {
+			return Masked(elem, false);
+		}
+
+		# 'header' says the value sits under a member named for the Authorization header
+		function : private : Masked(elem : JsonElement, header : Bool) ~ JsonElement {
 			if(elem = Nil) {
 				return Nil;
 			};
@@ -7036,13 +7087,7 @@ if(tape->GetMismatch() <> Nil) {
 						unique := "{$masked}#{$count}";
 						count += 1;
 					};
-					value := elem->Get(name);
-					if(name->ToLower()->Has("authorization") & value->GetType() = JsonElement->JsonType->STRING) {
-						copy->Insert(unique, JsonElement->New(Authorized(value->GetString())));
-					}
-					else {
-						copy->Insert(unique, Masked(value));
-					};
+					copy->Insert(unique, Masked(elem->Get(name), IsHeaderName(name)));
 				};
 				return copy;
 			};
@@ -7050,12 +7095,15 @@ if(tape->GetMismatch() <> Nil) {
 			if(AgentJs->IsArray(elem)) {
 				copy := AgentJs->Array();
 				for(i := 0; i < elem->Size(); i += 1;) {
-					copy->Add(Masked(elem->Get(i)));
+					copy->Add(Masked(elem->Get(i), header));
 				};
 				return copy;
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				if(header) {
+					return JsonElement->New(Authorized(elem->GetString()));
+				};
 				return JsonElement->New(MaskedString(elem->GetString()));
 			};
 			# a key made of digits would be masked in the written text, which would then not read
@@ -7713,10 +7761,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(swaps > 0) {
 				entries := AgentJs->Array();
 				for(i := 0; i < swaps; i += 1;) {
-					entry := AgentJs->Object();
-					entry->Insert("at", swapped->Get(i)->Get("at"));
-					entry->Insert("was", MaskedArguments(swapped->Get(i)->Get("was")));
-					entries->Add(entry);
+					entries->Add(MaskedSwap(swapped->Get(i)));
 				};
 				event->Insert("swapped", entries);
 			};
@@ -7827,6 +7872,27 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
+		# a swap as the tape holds it: the names on the way masked as they are in the arguments, and the
+		# old value masked knowing whether it sat under a header's name
+		method : private : MaskedSwap(swap : JsonElement) ~ JsonElement {
+			steps := swap->Get("at");
+			names := AgentJs->Array();
+			header := false;
+			for(i := 0; i < steps->Size(); i += 1;) {
+				step := steps->Get(i)->GetString();
+				# an item of an array keeps the name the array has
+				if(<>IsIndex(step)) {
+					header := IsHeaderName(step);
+				};
+				names->Add(MaskedString(step));
+			};
+
+			entry := AgentJs->Object();
+			entry->Insert("at", names);
+			entry->Insert("was", MaskedString(Masked(swap->Get("was"), header)->ToString()));
+			return entry;
+		}
+
 		method : public : MaskedArguments(arguments : JsonElement) ~ String {
 			if(arguments = Nil) {
 				return "";
