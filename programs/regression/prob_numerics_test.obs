@@ -135,6 +135,59 @@ model Chained(x : Float) ~ Bool {
 	return distance >= 0.0 & face = 1.0;
 }
 
+# three sizes of log likelihood: the smallest is all that tells the runs apart
+model Scales() ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe 1.0e150 ~ Normal(0.0, 1.0);
+	observe 1.0e100 ~ Normal(0.0, 1.0);
+	observe true ~ Bernoulli(x ? 0.8 : 0.2);
+	return x;
+}
+
+# squared, these distances are past what a Float holds, and the densities are not 0
+model Narrow() ~ Bool {
+	x := sample Bernoulli(0.2);
+	observe 1.0 ~ Normal(0.0, 1.0e-200);
+	observe 1.0e300 ~ Exponential(1.0e300);
+	return x;
+}
+
+model Balance() ~ Float {
+	x := sample UniformInt(0, 2);
+	if(x = 0) {
+		return 1.0e300;
+	};
+	if(x = 1) {
+		return 1.0;
+	};
+	return -1.0e300;
+}
+
+model Opposite() ~ Float {
+	return sample Bernoulli(0.1) ? -1.0e308 : 1.0e308;
+}
+
+model Neighbors() ~ Int {
+	return sample UniformInt(9007199254740992, 9007199254740993);
+}
+
+model Heavy() ~ Int {
+	w := Float->New[3];
+	w[0] := 1.0e308;
+	w[1] := 1.0e308;
+	w[2] := 1.0e-300;
+	x := sample Categorical(w);
+	observe x = 2;
+	return x;
+}
+
+# a call with no name before it, observed
+model Called(f : (Int) ~ Bool) ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe f(1) ~ Bernoulli(x ? 0.8 : 0.2);
+	return x;
+}
+
 class Shape {
 	New() {
 	}
@@ -369,6 +422,23 @@ class ProbNumericsTest {
 
 		p := infer Chained(0.5) using importance(100, 5);
 		Near(p->Probability(true), 1.0, 1.0e-12, "calls on values observed and drawn");
+
+		p := infer Scales() using enumerate();
+		Near(p->Probability(true), 0.8, 1.0e-12, "three sizes of log likelihood");
+		p := infer Narrow() using enumerate();
+		Near(p->Probability(true), 0.2, 1.0e-12, "densities whose logarithms overflow");
+		p := infer Balance() using enumerate();
+		Near(p->Mean(), 1.0 / 3.0, 1.0e-12, "a mean of results that cancel");
+		p := infer Opposite() using enumerate();
+		Near(p->StdDev() / 6.0e307, 1.0, 1.0e-9, "a standard deviation between opposite huge results");
+		p := infer Neighbors() using enumerate();
+		Near(p->Variance(), 0.25, 1.0e-12, "a variance of neighbouring Ints");
+		p := infer Heavy() using enumerate();
+		Near(p->Probability(2), 1.0, 1.0e-12, "a tiny weight beside two whose sum overflows");
+		most := Binomial->New(100000, 0.9999999999999999)->LogProb(100000);
+		Check(most <= 0.0 & most > -1.0e-9, "a Binomial probability never passes 1: {$most}");
+		p := infer Called(\(Int) ~ Bool : (n) => n > 0) using enumerate();
+		Near(p->Probability(true), 0.8, 1.0e-12, "a call of a function value, observed");
 	}
 
 	function : Note(value : Int) ~ Nil {
