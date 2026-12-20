@@ -415,6 +415,8 @@ EndPoint->SetCertificate("gateway.pem");
 			if(@api_key <> Nil) {
 				size := size > @api_key->Size() ? size : @api_key->Size();
 			};
+			# written with percent escapes it takes up to three times the room
+			size *= 3;
 
 			if(text->Size() <= size) {
 				return text;
@@ -430,7 +432,16 @@ EndPoint->SetCertificate("gateway.pem");
 
 			# the text is JSON, where a key with a backslash or a quote is written with escapes
 			quoted := JsonElement->New(secret)->ToString();
-			return text->Has(secret) | text->Has(quoted->SubString(1, quoted->Size() - 2));
+			if(text->Has(secret) | text->Has(quoted->SubString(1, quoted->Size() - 2))) {
+				return true;
+			};
+
+			# or with percent escapes, or escapes of its own
+			if(text->Find('%') < 0 & text->Find('\\') < 0) {
+				return false;
+			};
+
+			return <>Web.HTTP.WebCommon->StrikeSpelled(text, secret)->Equals(text);
 		}
 
 		# a copy of a value with the key struck from its names, strings and numbers: a key made
@@ -743,7 +754,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return "[redacted]";
 			};
 
-			return StrikeShortGrants(Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true), upload_url);
+			return Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true);
 		}
 
 		# the member names the library reads, which are no grant whatever an address holds
@@ -1015,7 +1026,11 @@ EndPoint->SetCertificate("gateway.pem");
 		# one level of Redact
 		function : private : Struck(text : String, key : String, upload_url : Url, accepted : Bool) ~ String {
 			if(accepted) {
-				return StrikeCredential(StrikePieces(StripSessions(text), upload_url, true), key);
+				text := StrikePieces(StripSessions(text), upload_url, true);
+				if(upload_url <> Nil) {
+					text := StrikeShortGrants(text, upload_url);
+				};
+				return StrikeCredential(text, key);
 			};
 
 			return RedactPlain(text, key, upload_url);
@@ -6362,6 +6377,11 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			while(<>@reading_done & @events->HasNext()) {
 				event := @events->Next();
 				text := Apply(event->GetData());
+				# an event named for an error is one, whatever its data says
+				if(<>@failed & event->GetEvent()->Equals("error")) {
+					@failed := true;
+					EndPoint->SetLastError("The stream reported an error");
+				};
 				if(@failed) {
 					break;
 				};
@@ -10089,6 +10109,11 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			while(@events->HasNext()) {
 				event := @events->Next();
 				text := Apply(event->GetData());
+				# an event named for an error is one, whatever its data says
+				if(<>@failed & event->GetEvent()->Equals("error")) {
+					@failed := true;
+					EndPoint->SetLastError("The stream reported an error");
+				};
 				if(@failed | @completed <> Nil) {
 					break;
 				};

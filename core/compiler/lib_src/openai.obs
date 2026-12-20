@@ -3426,7 +3426,13 @@ if(stream <> Nil) {
 				data := Nil;
 				if(@events <> Nil) {
 					if(@events->HasNext()) {
-						data := @events->Next()->GetData();
+						event := @events->Next();
+						data := event->GetData();
+						# an event named for an error is one; an error object is read below
+						if(event->GetEvent()->Equals("error") & <>Web.HTTP.WebCommon->IsErrorJson(data)) {
+							Fail("The stream reported an error");
+							return Nil;
+						};
 					};
 				}
 				else {
@@ -5222,8 +5228,26 @@ if(completion <> Nil) {
 				return false;
 			};
 
-			data := @events->Next()->GetData();
+			event := @events->Next();
+			data := event->GetData();
 			chunk_json := JsonParser->TextToElement(data);
+			# an event named for an error is one; one with an 'error' member is reported below
+			if(event->GetEvent()->Equals("error")) {
+				reported := false;
+				if(chunk_json <> Nil) {
+					if(chunk_json->GetType() = JsonElement->JsonType->OBJECT) {
+						member := chunk_json->Get("error");
+						if(member <> Nil) {
+							reported := <>member->IsNull();
+						};
+					};
+				};
+
+				if(<>reported) {
+					Fail("The stream reported an error");
+					return false;
+				};
+			};
 			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				# skipping it would leave a hole in a reply that then reports success
 				if(data->Trim()->Size() > 0) {
