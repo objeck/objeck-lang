@@ -1463,6 +1463,11 @@ What a tape covers, and what it does not:
   prompts and tool results. Treat the file as you would those.
 - Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way,
   such as base64 or a URL escape, is not found.
+- The token after `Bearer` is masked by its shape. Written `bearer` or `BEARER`, a word of under 16
+  letters is taken for prose unless `Authorization` is named just before it, so register such a token
+  with `Redactor->Add`.
+- A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
+  not on the tape, so a replay keeps what it had.
 - `Load` and `Parse` return `Nil` for a tape that can't be read. Check for it: `SetTape(Nil)` removes
   the tape, so the agent would call the real model and run real tools.
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call

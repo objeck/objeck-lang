@@ -475,6 +475,53 @@ class Writes implements AgentToolHandler {
   }
 }
 
+# puts a new object where "config" was, or writes into the one there
+class Configures implements AgentToolHandler {
+  @with : String;
+
+  New(with_text : String) {
+    @with := with_text;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(@with = Nil) {
+      arguments->Get("config")->Insert("x", JsonElement->New(2));
+    }
+    else if(@with->StartsWith("below:")) {
+      arguments->Get("config")->Insert("a", JsonParser->TextToElement(@with->SubString(6, @with->Size() - 6)));
+    }
+    else {
+      arguments->Insert("config", JsonParser->TextToElement(@with));
+    };
+    return "set";
+  }
+}
+
+# holds on to the "config" the model asked with
+class Holds implements AgentObserver {
+  @held : JsonElement;
+
+  New() {
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    if(calls <> Nil) {
+      if(calls->Size() > 0) {
+        config := calls->Get(0)->GetArguments()->Get("config");
+        @held := config->Has("a") ? config->Get("a") : config;
+      };
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : Held() ~ String {
+    return @held = Nil ? "" : @held->ToString();
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -564,6 +611,7 @@ class AgentReplayTest {
     TestNamelessCall();
     TestSharedParts();
     TestMaskEdges();
+    TestSwapped();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1682,6 +1730,67 @@ class AgentReplayTest {
     why := tape->GetMismatch();
     Check("a kept value too deep to mask is not replayed as its mask",
       given->Equals("different") & why <> Nil & why->Has("escaped"));
+  }
+
+  function : TestSwapped() ~ Nil {
+    "-- a tool that swaps an object inside its arguments, and the ways a bearer scheme is written"->PrintLine();
+    Swapped("a swapped object that drops a member", "{\"config\":{\"x\":1,\"extra\":true}}", "{\"x\":2}");
+    Swapped("a swapped object with the same members", "{\"config\":{\"x\":1}}", "{\"x\":2}");
+    Swapped("a write into the object", "{\"config\":{\"x\":1}}", Nil);
+    Swapped("a swap below a kept object", "{\"config\":{\"a\":{\"b\":1},\"k\":1}}", "below:{\"b\":2}");
+    Swapped("a swap deeper down", "{\"config\":{\"a\":{\"b\":[1,{\"c\":1}]}}}", "{\"a\":{\"b\":[1]}}");
+
+    Check("a scheme in mixed case is struck", Redactor->Scrub("Authorization: bEaReR abcdefgh12345678")->Find("abcdefgh") < 0);
+    Check("letters alone after an Authorization header are struck",
+      Redactor->Scrub("Authorization: bearer abcdefghijklmnop")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("\"authorization\":\"BEARER abcdefgh\"")->Find("abcdefgh") < 0);
+    Check("so are many letters, or letters cased at random",
+      Redactor->Scrub("x bearer abcdefghijklmnopqrst y")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("x bearer aBcDeFgHiJ y")->Find("aBcD") < 0);
+    Check("and words after a lowercase bearer are not",
+      Redactor->Scrub("the Bearer certificates")->Has("[REDACTED]") &
+      Redactor->Scrub("a bearer instrument")->Equals("a bearer instrument") &
+      Redactor->Scrub("BEARER CERTIFICATES")->Equals("BEARER CERTIFICATES"));
+  }
+
+  # records a run whose tool changes its arguments, replays it, and compares what each side holds
+  function : Swapped(name : String, asked : String, with_text : String) ~ Nil {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("s1", "set", asked));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := Holds->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := Holds->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("{$name}: the arguments end the same",
+      tape->GetMismatch() = Nil & Arguments(agent)->Equals(Arguments(replay)));
+    held := live->Held();
+    later := again->Held();
+    Check("{$name}: the object held before reads the same", held->Equals(later));
+  }
+
+  function : Arguments(agent : Agent) ~ String {
+    text := "";
+    entries := agent->GetConversation()->GetEntries();
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          text += calls->Get(j)->GetArguments()->ToString();
+        };
+      };
+    };
+    return text;
   }
 
   function : TestMaskEdges() ~ Nil {

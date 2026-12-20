@@ -5011,9 +5011,14 @@ result->GetText()->PrintLine();
 				# as asked for: an approver or a tool may change the object
 				given : String;
 				asked_for : String;
+				held : Hash<String, JsonElement>;
 				if(@tape <> Nil) {
 					given := ArgumentText(call);
 					asked_for := call->GetArguments() = Nil ? "" : given;
+					if(<>@replaying & original <> Nil) {
+						held := Hash->New()<String, JsonElement>;
+						Hold(original, "", held);
+					};
 				};
 				# once the call is watched: a sink may change its arguments at the halt
 				if(recorded <> Nil) {
@@ -5089,7 +5094,14 @@ result->GetText()->PrintLine();
 					# halt_before is what a check inside the budget test above found, or before it
 					before : String := halt_before;
 					before := before ?? (outcome->GetStatus()->Equals("skipped") ? @halt : Nil);
-					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original);
+					swapped : JsonElement;
+					if(held <> Nil & call->GetArguments() <> Nil) {
+						if(call->GetArguments() = original) {
+							swapped := AgentJs->Array();
+							Swaps(original, "", Vector->New()<String>, held, swapped);
+						};
+					};
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original, swapped);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
@@ -5156,49 +5168,156 @@ result->GetText()->PrintLine();
 			# holding it sees the change. One that was swapped for another is swapped here too
 			wanted := JsonParser->TextToElement(changed);
 			if(<>event->Has("replaced") & call->GetArguments() <> Nil & wanted <> Nil) {
-				if(Merge(call->GetArguments(), wanted)) {
+				if(CanMerge(call->GetArguments(), wanted)) {
+					Merge(call->GetArguments(), wanted, "", SwappedPaths(event));
 					return;
 				};
 			};
 			call->SetArguments(wanted);
 		}
 
-		# adds to target what wanted holds beyond it; false when the two cannot be merged
-		method : private : Merge(target : JsonElement, wanted : JsonElement) ~ Bool {
+		# whether target can be made into wanted by writing into it. A member cannot be taken out
+		# of an object or an array, nor an array's item replaced, so those take a new one
+		method : private : CanMerge(target : JsonElement, wanted : JsonElement) ~ Bool {
 			if(target->GetType() = JsonElement->JsonType->OBJECT & wanted->GetType() = JsonElement->JsonType->OBJECT) {
-				names := wanted->GetNames();
+				names := target->GetNames();
 				each(i : names) {
-					name := names->Get(i);
-					old := target->Get(name);
-					value := wanted->Get(name);
-					merged := false;
-					if(old <> Nil) {
-						merged := old->ToString()->Equals(value->ToString()) | Merge(old, value);
-					};
-					if(<>merged) {
-						target->Insert(name, value);
+					if(<>wanted->Has(names->Get(i))) {
+						return false;
 					};
 				};
 				return true;
 			};
 
 			if(target->GetType() = JsonElement->JsonType->ARRAY & wanted->GetType() = JsonElement->JsonType->ARRAY) {
-				if(wanted->Size() >= target->Size()) {
-					for(i := 0; i < wanted->Size(); i += 1;) {
-						if(i >= target->Size()) {
-							target->Add(wanted->Get(i));
-						}
-						else if(<>target->Get(i)->ToString()->Equals(wanted->Get(i)->ToString())) {
-							if(<>Merge(target->Get(i), wanted->Get(i))) {
-								return false;
-							};
+				if(wanted->Size() < target->Size()) {
+					return false;
+				};
+				for(i := 0; i < target->Size(); i += 1;) {
+					if(<>target->Get(i)->ToString()->Equals(wanted->Get(i)->ToString())) {
+						if(<>CanMerge(target->Get(i), wanted->Get(i))) {
+							return false;
 						};
 					};
-					return true;
 				};
+				return true;
 			};
 
 			return false;
+		}
+
+		# writes wanted into target, which CanMerge has allowed. What the recording swapped is
+		# swapped, so code holding the old one sees it as it was
+		method : private : Merge(target : JsonElement, wanted : JsonElement, path : String, swapped : Hash<String, String>) ~ Nil {
+			if(target->GetType() = JsonElement->JsonType->OBJECT) {
+				names := wanted->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					old := target->Get(name);
+					value := wanted->Get(name);
+					under := PathStep(path, name);
+					if(old = Nil | swapped->Find(under) <> Nil) {
+						target->Insert(name, value);
+					}
+					else if(CanMerge(old, value)) {
+						Merge(old, value, under, swapped);
+					}
+					else if(<>old->ToString()->Equals(value->ToString())) {
+						target->Insert(name, value);
+					};
+				};
+			}
+			else {
+				for(i := 0; i < wanted->Size(); i += 1;) {
+					if(i >= target->Size()) {
+						target->Add(wanted->Get(i));
+					}
+					else if(CanMerge(target->Get(i), wanted->Get(i))) {
+						Merge(target->Get(i), wanted->Get(i), PathStep(path, i->ToString()), swapped);
+					};
+				};
+			};
+		}
+
+		# the path of a member or item, unambiguous whatever a name holds
+		method : private : PathStep(path : String, name : String) ~ String {
+			size := name->Size();
+			return "{$path}{$size}:{$name}";
+		}
+
+		method : private : SwappedPaths(event : JsonElement) ~ Hash<String, String> {
+			paths := Hash->New()<String, String>;
+			swapped := event->Get("swapped");
+			if(swapped <> Nil) {
+				for(i := 0; i < swapped->Size(); i += 1;) {
+					steps := swapped->Get(i);
+					path := "";
+					for(j := 0; j < steps->Size(); j += 1;) {
+						path := PathStep(path, steps->Get(j)->GetString());
+					};
+					paths->Insert(path, path);
+				};
+			};
+			return paths;
+		}
+
+		# the objects and arrays under a value, by path, as they are now
+		method : private : Hold(elem : JsonElement, path : String, held : Hash<String, JsonElement>) ~ Nil {
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					child := elem->Get(name);
+					under := PathStep(path, name);
+					held->Insert(under, child);
+					Hold(child, under, held);
+				};
+			}
+			else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					child := elem->Get(i);
+					under := PathStep(path, i->ToString());
+					held->Insert(under, child);
+					Hold(child, under, held);
+				};
+			};
+		}
+
+		# adds to found the path, name by name, of each object or array that is now another one
+		method : private : Swaps(elem : JsonElement, path : String, steps : Vector<String>, held : Hash<String, JsonElement>, found : JsonElement) ~ Nil {
+			names := Vector->New()<String>;
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				names := elem->GetNames();
+			}
+			else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					names->AddBack(i->ToString());
+				};
+			};
+
+			each(i : names) {
+				name := names->Get(i);
+				child : JsonElement := elem->GetType() = JsonElement->JsonType->OBJECT ? elem->Get(name) : elem->Get(i);
+				type := child->GetType();
+				if(type = JsonElement->JsonType->OBJECT | type = JsonElement->JsonType->ARRAY) {
+					under := PathStep(path, name);
+					was := held->Find(under);
+					if(was <> Nil) {
+						steps->AddBack(name);
+						if(was = child) {
+							Swaps(child, under, steps, held, found);
+						}
+						else {
+							path_json := AgentJs->Array();
+							each(j : steps) {
+								path_json->Add(steps->Get(j));
+							};
+							found->Add(path_json);
+						};
+						steps->RemoveBack();
+					};
+				};
+			};
 		}
 
 		method : ArgumentText(call : AgentToolCall) ~ String {
@@ -6105,11 +6224,7 @@ result->GetText()->PrintLine();
 
 			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
 			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
-			# the scheme is written in any of these, with any amount of space before the token. In other
-			# than the usual spelling, a plain word after it is prose
-			found := MarkBearer(text, "Bearer", false, until, taken) | found;
-			found := MarkBearer(text, "bearer", true, until, taken) | found;
-			found := MarkBearer(text, "BEARER", true, until, taken) | found;
+			found := MarkBearer(text, until, taken) | found;
 			return found ? until : Nil;
 		}
 
@@ -6178,12 +6293,15 @@ result->GetText()->PrintLine();
 			return found;
 		}
 
-		# marks a bearer scheme and its token, of 8 characters or more
-		function : private : MarkBearer(text : String, scheme : String, not_prose : Bool, until : Int[], taken : Bool[]) ~ Bool {
+		# marks a bearer scheme and its token, of 8 characters or more. The scheme is matched in any
+		# case, with any amount of space before the token. Spelled other than "Bearer", a plain word
+		# after it is prose, unless it is long or an Authorization header is being given
+		function : private : MarkBearer(text : String, until : Int[], taken : Bool[]) ~ Bool {
 			found := false;
-			at := text->Find(0, scheme);
+			lower := text->ToLower();
+			at := lower->Find(0, "bearer");
 			while(at > -1) {
-				start := at + scheme->Size();
+				start := at + 6;
 				while(start < text->Size() & (text->Get(start) = ' ' | text->Get(start) = '\t')) {
 					start += 1;
 				};
@@ -6192,25 +6310,55 @@ result->GetText()->PrintLine();
 				if(<>starts_word) {
 					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
 				};
-				if(starts_word & start > at + scheme->Size()) {
+				if(starts_word & start > at + 6) {
 					end := start;
-					letters := true;
 					while(end < text->Size() & TokenChar(text->Get(end), "Bearer ")) {
-						c := text->Get(end);
-						letters := letters & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z'));
 						end += 1;
 					};
-					if(end - start >= 8 & <>(not_prose & letters)) {
+					if(end - start >= 8) {
+						prose := false;
+						if(end - start < 16 & <>text->SubString(at, 6)->Equals("Bearer")) {
+							prose := PlainWord(text, start, end) & <>Headed(lower, at);
+						};
 						# a token already taken out whole leaves the scheme to be read
-						if(until[start] < end & end > until[at]) {
+						if(<>prose & until[start] < end & end > until[at]) {
 							until[at] := end;
 							found := true;
 						};
 					};
 				};
-				at := text->Find(at + 1, scheme);
+				at := lower->Find(at + 1, "bearer");
 			};
 			return found;
+		}
+
+		# letters alone, cased as a word is: all small, all capitals, or a capital first
+		function : private : PlainWord(text : String, start : Int, end : Int) ~ Bool {
+			small := 0;
+			capital := 0;
+			for(i := start; i < end; i += 1;) {
+				c := text->Get(i);
+				if(c >= 'a' & c <= 'z') {
+					small += 1;
+				}
+				else if(c >= 'A' & c <= 'Z') {
+					capital += 1;
+				}
+				else {
+					return false;
+				};
+			};
+			if(small = 0 | capital = 0) {
+				return true;
+			};
+			first := text->Get(start);
+			return capital = 1 & first >= 'A' & first <= 'Z';
+		}
+
+		# whether "authorization" is named just before, in the lowercased text
+		function : private : Headed(lower : String, at : Int) ~ Bool {
+			first := at > 24 ? at - 24 : 0;
+			return lower->SubString(first, at - first)->Has("authorization");
 		}
 
 		#~
@@ -7327,6 +7475,27 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		# a member that may be left out, and is a string when it is there
+		function : IsPaths(paths : JsonElement) ~ Bool {
+			if(paths = Nil) {
+				return true;
+			};
+			if(paths->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			for(i := 0; i < paths->Size(); i += 1;) {
+				steps := paths->Get(i);
+				if(steps->GetType() <> JsonElement->JsonType->ARRAY) {
+					return false;
+				};
+				for(j := 0; j < steps->Size(); j += 1;) {
+					if(steps->Get(j)->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				};
+			};
+			return true;
+		}
+
 		function : IsOptional(event : JsonElement, name : String) ~ Bool {
 			elem := AgentJs->Child(event, name);
 			return elem = Nil | IsString(elem);
@@ -7416,7 +7585,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool, swapped : JsonElement) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -7432,6 +7601,11 @@ if(tape->GetMismatch() <> Nil) {
 			now := MaskedArguments(arguments);
 			if(<>now->Equals(asked)) {
 				event->Insert("changed", now);
+				if(swapped <> Nil) {
+					if(swapped->Size() > 0) {
+						event->Insert("swapped", swapped);
+					};
+				};
 			};
 			event->Insert("content", outcome->GetContent() ?? "");
 			event->Insert("status", outcome->GetStatus());
@@ -7468,6 +7642,10 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			changed := AgentJs->Child(event, "changed");
+			if(<>IsPaths(AgentJs->Child(event, "swapped"))) {
+				Fail("the recording of the tool '{$name}' is damaged");
+				return Nil;
+			};
 			named := AgentJs->Child(event, "name");
 			if((named <> Nil & <>IsString(named)) | <>IsString(AgentJs->Child(event, "arguments")) |
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
