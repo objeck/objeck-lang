@@ -18,7 +18,56 @@ bundle API.Anthropic {
 		@pem : static : String;
 
 		function : SetLastError(last_error : String) ~ Nil {
-			@last_error := last_error;
+			@last_error := Redacted(last_error);
+		}
+
+		# the keys requests went out with, the latest few: a server may quote any of them back
+		@sent : static : String[];
+		@sent_count : static : Int;
+
+		#~
+		@hidden
+		~#
+		function : SentToken(token : String) ~ Nil {
+			if(token = Nil) {
+				return;
+			};
+			if(@sent = Nil) {
+				@sent := String->New[8];
+			};
+			each(i : @sent) {
+				held : String := @sent[i];
+				if(held <> Nil) {
+					if(held->Equals(token)) {
+						return;
+					};
+				};
+			};
+			slot := @sent_count % 8;
+			@sent[slot] := token;
+			@sent_count += 1;
+		}
+
+		# text with the keys in use replaced by a marker
+		function : private : Redacted(text : String) ~ String {
+			text := Without(text, @api_key);
+			if(@sent <> Nil) {
+				each(i : @sent) {
+					text := Without(text, @sent[i]);
+				};
+			};
+			return text;
+		}
+
+		function : private : Without(text : String, key : String) ~ String {
+			if(key = Nil) {
+				return text;
+			};
+			# a shorter one is not treated as a key: it would strike ordinary words
+			if(key->Size() < 4) {
+				return text;
+			};
+			return Web.HTTP.WebCommon->StrikeSpelled(text, key);
 		}
 
 		#~
@@ -204,6 +253,7 @@ bundle API.Anthropic {
 
 			url := Url->New(GetBaseUrl() + "/messages");
 			client := HttpsClient->New();
+			API.Anthropic.EndPoint->SentToken(key);
 			client->AddHeader("x-api-key", key);
 			client->AddHeader("anthropic-version", "2023-06-01");
 			response := client->Post(url, request->ToString()->ToByteArray(), "application/json", GetCertificate());
@@ -625,6 +675,12 @@ bundle API.Anthropic {
 			}
 			else if(event->Equals("content_block_start")) {
 				block := json->Get("content_block");
+				# an earlier block still open, or one with no kind, would be dropped from the reply
+				if(@kind <> Nil | Field->Text(block, "type") = Nil) {
+					EndPoint->SetLastError("a stream block is missing its start or its end");
+					@failed := true;
+					return Nil;
+				};
 				@kind := Field->Text(block, "type");
 				@start := block;
 				@text := "";
@@ -649,6 +705,11 @@ bundle API.Anthropic {
 					return Nil;
 				};
 				kind := Field->Text(delta, "type");
+				if(<>Takes(kind)) {
+					EndPoint->SetLastError("a stream event does not fit its block");
+					@failed := true;
+					return Nil;
+				};
 				if(kind <> Nil) {
 					if(kind->Equals("text_delta")) {
 						part := Field->Text(delta, "text");
@@ -686,6 +747,11 @@ bundle API.Anthropic {
 				@output_tokens := Field->IntOf(Field->Child(json, "usage"), "output_tokens");
 			}
 			else if(event->Equals("message_stop")) {
+				if(@kind <> Nil) {
+					EndPoint->SetLastError("a stream block was not closed");
+					@failed := true;
+					return Nil;
+				};
 				@done := true;
 			}
 			else if(event->Equals("error")) {
@@ -701,6 +767,27 @@ bundle API.Anthropic {
 			};
 
 			return Nil;
+		}
+
+		# whether the open block is one a delta of this kind adds to; other kinds are not read
+		method : private : Takes(kind : String) ~ Bool {
+			if(kind->Equals("text_delta")) {
+				return IsOpen("text");
+			};
+			if(kind->Equals("thinking_delta") | kind->Equals("signature_delta")) {
+				return IsOpen("thinking");
+			};
+			if(kind->Equals("input_json_delta")) {
+				return IsOpen("tool_use") | IsOpen("server_tool_use") | IsOpen("mcp_tool_use");
+			};
+			return true;
+		}
+
+		method : private : IsOpen(kind : String) ~ Bool {
+			if(@kind = Nil) {
+				return false;
+			};
+			return @kind->Equals(kind);
 		}
 
 		# whether a content delta has a kind and, for a kind read here, its piece
@@ -1346,6 +1433,7 @@ reply->GetText()->PrintLine();
 
 			request := Build(@messages, tools, Nil, true);
 			client := HttpsClient->New();
+			API.Anthropic.EndPoint->SentToken(key);
 			client->AddHeader("x-api-key", key);
 			client->AddHeader("anthropic-version", "2023-06-01");
 			events := client->StreamPost(Url->New(GetBaseUrl() + "/messages"), request->ToString()->ToByteArray(), "application/json", GetCertificate());

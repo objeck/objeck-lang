@@ -1929,6 +1929,16 @@ if(stream <> Nil) {
 			};
 
 			message_json := Field->Object(json, "message");
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			piece_json := @chat <> Nil ? message_json : json;
+			if(<>Fits(json, "message", JsonElement->JsonType->OBJECT) |
+					<>Fits(piece_json, "tool_calls", JsonElement->JsonType->ARRAY) |
+					<>Fits(piece_json, "images", JsonElement->JsonType->ARRAY) |
+					<>HasNamedCalls(Field->Array(piece_json, "tool_calls"))) {
+				EndPoint->SetLastError("the stream held a piece of the wrong kind");
+				Fail();
+				return;
+			};
 			if(@chat <> Nil) {
 				if(message_json = Nil & <>Field->BoolOf(json, "done")) {
 					EndPoint->ReportError(json);
@@ -1960,6 +1970,34 @@ if(stream <> Nil) {
 				@last := json;
 				Finish();
 			};
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind
+		method : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			if(json = Nil) {
+				return true;
+			};
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			return member->IsNull() | member->GetType() = kind;
+		}
+
+		method : private : HasNamedCalls(calls_json : JsonElement) ~ Bool {
+			if(calls_json = Nil) {
+				return true;
+			};
+			for(i := 0; i < calls_json->Size(); i += 1;) {
+				function_json := Field->Object(calls_json->Get(i), "function");
+				if(function_json = Nil) {
+					return false;
+				};
+				if(Field->Text(function_json, "name") = Nil) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		method : Collect(source : JsonElement, dest : JsonElement) ~ Nil {

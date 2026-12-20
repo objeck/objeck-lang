@@ -312,7 +312,8 @@ class GeminiHttpTest {
 
 		file := JsonElement->New(JsonElement->JsonType->OBJECT);
 		file->Insert("name", "files/f1");
-		file->Insert("displayName", @session_name);
+		# @say stands in for the name, a server that echoes what it was sent
+		file->Insert("displayName", @say <> Nil ? @say : @session_name);
 		file->Insert("mimeType", @session_type);
 		file->Insert("sizeBytes", @session_size->ToString());
 		file->Insert("uri", "https://example/files/f1");
@@ -606,6 +607,7 @@ class GeminiHttpTest {
 		TestWebhooks();
 		TestInteractions();
 		TestInteractionStream();
+		TestStreamShapes();
 		TestKeyInPieces();
 
 		File->Delete(cert);
@@ -1219,6 +1221,49 @@ class GeminiHttpTest {
 		Check("usage after the finish reason is kept", candidate <> Nil & candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 5);
 	}
 
+	function : TestStreamShapes() ~ Nil {
+		"-- pieces a stream cannot read"->PrintLine();
+		parts := ["'candidates':{}", "'candidates':['x']", "'candidates':[{'content':'Hello'}]",
+			"'candidates':[{'content':{'parts':{}}}]", "'candidates':[{'content':{'parts':['x']}}]",
+			"'candidates':[{'content':{'parts':[{'text':{}}]}}]",
+			"'candidates':[{'content':{'parts':[{'inlineData':{'mimeType':'audio/pcm','data':'!!!'}}]}}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'args':{}}}]}}]"];
+		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
+		each(i : parts) {
+			part := parts[i];
+			Reset();
+			PushEvents(Data("{{$part}}") + done);
+			EndPoint->SetLastError(Nil);
+			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			candidate := stream = Nil ? Nil : stream->GetCandidate();
+			Check("a piece that cannot be read fails the stream: {$i}", stream <> Nil & candidate = Nil & EndPoint->GetLastError() <> Nil);
+		};
+
+		# what a step starts with, its media and its annotations are part of the reply
+		Reset();
+		events := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'Hel'}]}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lo'}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text_annotation_delta','annotations':[{'type':'url_citation','url':'https://example.com/a'}]}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'image','mime_type':'image/png','data':'aGk='}}");
+		events += Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
+		PushEvents(events);
+		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?");
+		stream := Interaction->Stream(request, "test-key");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("a stream with media: a reply", reply <> Nil);
+		if(reply <> Nil) {
+			Same("the start's text is kept with the rest", reply->GetText(), "Hello");
+			Check("its annotation is kept", reply->GetCitations()->Size() = 1);
+			Check("its image is kept", reply->ToString()->Has("aGk="));
+		};
+	}
+
 	function : TestCounting() ~ Nil {
 		"-- token counting"->PrintLine();
 		Reset();
@@ -1446,6 +1491,36 @@ class GeminiHttpTest {
 		Fails("an error that holds only the path", "[redacted]", 2);
 		Check("it does not repeat the path", EndPoint->GetLastError()->Find("private-grant") < 0);
 
+		# a grant may be short, and a piece of the path may be all an error holds
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=q8Z7a2B&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "Invalid grant q8Z7a2B";
+		Fails("an error that holds a short grant", "Invalid grant [redacted]", 2);
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "no such grant private-grant-abcdef99 for the upload of files";
+		Fails("an error that holds a piece of the path", "no such grant [redacted] for the upload of files", 2);
+
+		# a reply that was accepted may echo the address too
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		@say := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
+		Check("a grant in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
+
+		# an error may quote a grant decoded, or with its percent escapes written another way
+		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
+		each(i : grants) {
+			ResetUpload();
+			@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=abc%2Bdef123456&upload_protocol=resumable";
+			@finalize_code := 400;
+			@say := grants[i];
+			Fails("an error that holds an encoded grant", "Invalid grant [redacted]", 2);
+		};
+
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
 		ResetUpload();
@@ -1582,6 +1657,14 @@ class GeminiHttpTest {
 		batch := GeminiBatch->Get("b8", secret);
 		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
 		Check("a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find(secret) < 0);
+
+		# a downloaded reply is read joined too
+		Reset();
+		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
+		Push(200, "{'key':'r1','response':{'candidates':[{'content':{'parts':[{'text':'test-secret-'},{'text':'123456'}]}}]}}");
+		batch := GeminiBatch->Get("b9", secret);
+		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		Check("halves of a key in a downloaded reply are struck", text <> Nil & text->Has("[redacted]") & <>text->Has("123456"));
 
 		# an error with no message is printed as it is written, escapes and all
 		Reset();
@@ -1885,7 +1968,10 @@ class GeminiHttpTest {
 		start := "{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}";
 		events := ["{'event_type':'interaction.completed','interaction':null}", "{'event_type':'step.start','index':0}",
 			"{'event_type':'step.start','index':0,'step':null}",
-			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}"];
+			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}",
+			"{'event_type':'step.start','index':0,'step':{}}",
+			"{'event_type':'step.start','step':{'type':'model_output'}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1'}}"];
 		deltas := ["null", "{'text':'x'}", "{'type':'arguments_delta','arguments':null}", "{'type':'arguments_delta'}",
 			"{'type':'text'}", "{'type':'thought_signature','signature':1}", "{'type':'thought_summary'}",
 			"{'type':'thought_summary','content':{'type':'text'}}"];
@@ -1897,6 +1983,11 @@ class GeminiHttpTest {
 			delta := deltas[i];
 			cases->AddBack(Data(start) + Data("{'event_type':'step.delta','index':0,'delta':{$delta}}"));
 		};
+		# a delta that its step does not take, or one with no place
+		output := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
+		cases->AddBack(Data(start) + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}"));
+		cases->AddBack(output + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{}'}}"));
+		cases->AddBack(output + Data("{'event_type':'step.delta','delta':{'type':'text','text':'lost'}}"));
 		each(i : cases) {
 			Reset();
 			PushEvents(cases->Get(i) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));

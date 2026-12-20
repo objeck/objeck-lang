@@ -420,6 +420,18 @@ class Mock {
 			else if(text->Find("\"model\":\"garbage\"") > -1) {
 				lines->AddBack("<html>gateway</html>");
 			}
+			else if(text->Find("\"model\":\"odd-message\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":\"text\",\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-calls\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":{}},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-images\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"images\":\"x\"},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-name\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[null]},\"done\":true}");
+			}
 			else if(text->Find("\"role\":\"tool\"") > -1) {
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"It is 18C.\"},\"done\":false}");
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}");
@@ -1083,6 +1095,10 @@ class OllamaHttpTest {
 		StreamFails("no-done", "ended before the reply was done");
 		StreamFails("cut", "ended before the reply was done");
 		StreamFails("garbage", "not JSON");
+		StreamFails("odd-message", "of the wrong kind");
+		StreamFails("odd-calls", "of the wrong kind");
+		StreamFails("odd-images", "of the wrong kind");
+		StreamFails("odd-name", "of the wrong kind");
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
 		StreamFails("done-cut", "ended before the reply was done: the connection ended");
 		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));
