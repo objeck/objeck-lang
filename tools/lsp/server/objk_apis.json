@@ -76,6 +76,9 @@
 				"SetSystem": {
 					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ Agent```\n\n\n\nsystem: String\n\nreturn: Agent"]
 				},
+				"SetTape": {
+					"descriptions": ["**Records the runs that follow on a tape, or replays them from it (a tape from AgentTape->Load or one that was rewound)**\n\n```method : public : SetTape(tape:AgentTape) ~ Agent```\n\n\n\ntape: AgentTape\n\nreturn: Agent"]
+				},
 				"SetToolMode": {
 					"descriptions": ["**Sets how tools run unless a tool sets its own mode (default IN_THREAD, as before)**\n\n```method : public : SetToolMode(mode:AgentTool-&gt;Mode) ~ Agent```\n\n\n\nmode: AgentTool-&gt;Mode\n\nreturn: Agent"]
 				},
@@ -389,7 +392,7 @@
 					"descriptions": ["**Gets the steps**\n\n```method : public : GetSteps() ~ Vector&lt;AgentStep&gt;```\n\n\n\nreturn: Vector&lt;AgentStep&gt;"]
 				},
 				"GetStopReason": {
-					"descriptions": ["**Gets why the run stopped, in one vocabulary: completed, cancelled, deadline, budget_steps (the step limit, SetMaxSteps or the budget's), budget_model_calls, budget_tool_calls, budget_tokens, budget_cost or error. GetStatus gives the same word, except max_steps for the SetMaxSteps limit.**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets why the run stopped, in one vocabulary: completed, cancelled, deadline, budget_steps (the step limit, SetMaxSteps or the budget's), budget_model_calls, budget_tool_calls, budget_tokens, budget_cost, replay_mismatch (an AgentTape replay found the run different from the recording) or error. GetStatus gives the same word, except max_steps for the SetMaxSteps limit.**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetText": {
 					"descriptions": ["**Gets the final answer**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
@@ -561,6 +564,44 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(index:Int, reply:AgentReply)```\n\n\n\nindex: Int\n\nreply: AgentReply"]
+				}
+			}
+		},
+		"API.Agent.AgentTape": {
+			"description": "A recording of what reaches an agent from outside: each model reply, each tool result and each value the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the run comes out the same, with no network, no cost and no side effects.\n\nBefore each recorded answer is used, the replay checks that the agent asks for the same thing: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does not, the run ends with the stop reason \"replay_mismatch\" and GetMismatch() says where. The model's name and settings belong to the backend and are not checked.\n\nOnly what goes through the tape repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). Keys and key-shaped text are replaced with [REDACTED] before they are recorded (see Redactor), but a tape holds prompts and tool results: treat the file as you would those. A tape serves one agent at a time.",
+			"functions": {
+				"GetMismatch": {
+					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsDone": {
+					"descriptions": ["**Says whether a replay has used every event**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsReplaying": {
+					"descriptions": ["**Says whether the tape hands answers back rather than recording them**\n\n```method : public : IsReplaying() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Keep": {
+					"descriptions": ["**Records a value your own code got from outside the program, such as the time or a random number, or gives the recorded one back on replay. Call it from your own code around and between tool calls, not inside a tool: a replay does not run tools, so a value kept inside one is not recorded.**\n\n```method : public : Keep(name:String, value:String) ~ String```\n\n\n\nname: String\n\nvalue: String\n\nreturn: String"]
+				},
+				"Load": {
+					"descriptions": ["**Reads a saved tape, to replay it**\n\n```function : Load(path:String) ~ AgentTape```\n\n\n\npath: String\n\nreturn: AgentTape"]
+				},
+				"New": {
+					"descriptions": ["**Constructor: an empty tape, which records**\n\n```New()```\n\n"]
+				},
+				"Parse": {
+					"descriptions": ["**Reads a tape from text, to replay it**\n\n```function : Parse(text:String) ~ AgentTape```\n\n\n\ntext: String\n\nreturn: AgentTape"]
+				},
+				"Rewind": {
+					"descriptions": ["**Starts replaying from the first event**\n\n```method : public : Rewind() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Save": {
+					"descriptions": ["**Writes the tape to a file, one JSON object per line**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+				},
+				"Size": {
+					"descriptions": ["**The number of recorded events: model calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ToString": {
+					"descriptions": ["**The tape as text**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -6559,7 +6600,7 @@
 			"description": "A streamed chat completion. HasNext/Next give the text as it is written; GetCompletion reads to the end and returns the whole completion, tool calls included.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the stream early**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetCompletion": {
 					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\r\nif(completion <> Nil) {\r\ncalls := completion->GetFirstChoice()->GetToolCalls();\r\n};\n```"]
@@ -27981,6 +28022,9 @@
 				},
 				"SetReadTimeout": {
 					"descriptions": ["**Sets the longest a read waits for the server to send; it starts again with every byte received. The default is HttpClient->Timeout->DEFAULT_READ_MS, 30 seconds.**\n\n```method : public : SetReadTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
+				},
+				"SetTail": {
+					"descriptions": ["**Bounds what is left of the body, once the reply in it is complete but lines are still being read: ReadLine() ends the body after at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds of reading (the read timeout is lowered to that, so close the stream after), and a server that keeps it open longer is let go, with no error. A body cut short or malformed within the limits is still reported. Time the caller spends between reads is not counted.**\n\n```method : public : SetTail() ~ Nil```\n\n\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -29352,6 +29396,12 @@
 			}
 		],
 		"AgentStep": [
+			{
+				"bundle": "API.Agent",
+				"file": "agent.obl"
+			}
+		],
+		"AgentTape": [
 			{
 				"bundle": "API.Agent",
 				"file": "agent.obl"
