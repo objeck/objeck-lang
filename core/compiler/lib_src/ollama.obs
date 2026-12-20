@@ -85,8 +85,7 @@ if(reply = Nil) {
 			return text;
 		}
 
-		# remembers a key that requests may carry. SetApiKey does this and requests do not, so
-		# requests made at the same time never write the list
+		# remembers a key that requests carry, for SetApiKey and for the environment's key
 		function : private : Remember(key : String) ~ Nil {
 			if(key = Nil | key->Size() = 0) {
 				return;
@@ -453,6 +452,8 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				# the environment's key belongs to the ollama.com origin and goes nowhere else
 				if(IsSecure(url) & IsCloudOrigin(url->GetUrl())) {
 					key := GetApiKey();
+					# the variable may change before the reply comes, which may still hold this key
+					Remember(key);
 				};
 			};
 
