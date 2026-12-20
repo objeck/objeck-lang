@@ -6758,7 +6758,10 @@ stream->Close();
 						return Nil;
 					};
 				};
-				@response_id := response_id;
+				# an empty one says nothing, and does not take the place of the one that was given
+				if(response_id->Size() > 0) {
+					@response_id := response_id;
+				};
 			};
 
 			model_version := EndPoint->JsonString(chunk_json, "modelVersion");

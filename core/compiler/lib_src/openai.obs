@@ -3342,6 +3342,7 @@ if(stream <> Nil) {
 		@calls : Map<String, String>;
 		@call_names : Map<String, String>;
 		@call_ids : Map<String, String>;
+		@response_id : String;
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -3610,6 +3611,9 @@ if(stream <> Nil) {
 				else if(<>AgreesWith(response_json, type)) {
 					Fail("The finished response's status does not match its event");
 				}
+				else if(<>IsOfStream(response_json)) {
+					Fail("The finished response is not the one that was streamed");
+				}
 				else if(<>CallsAgree(response_json, type)) {
 					Fail("The finished response's calls are not the ones that were streamed");
 				}
@@ -3626,6 +3630,26 @@ if(stream <> Nil) {
 					Finish();
 				};
 			}
+			else if(type->Equals("response.created") | type->Equals("response.in_progress") | type->Equals("response.queued")) {
+				# the response this stream is of: the end has to be of the same one
+				started_json := event_json->Get("response");
+				if(started_json <> Nil) {
+					if(started_json->GetType() = JsonElement->JsonType->OBJECT) {
+						started := API.OpenAI.EndPoint->TextMember(started_json, "id");
+						if(started <> Nil) {
+							if(started->Size() > 0) {
+								if(@response_id <> Nil) {
+									if(<>@response_id->Equals(started)) {
+										Fail("The stream held two responses");
+										return;
+									};
+								};
+								@response_id := started;
+							};
+						};
+					};
+				};
+			}
 			else if(type->Equals("response.output_item.added")) {
 				# a call announced here is the one that has to finish
 				item_json := event_json->Get("item");
@@ -3635,10 +3659,17 @@ if(stream <> Nil) {
 							item := API.OpenAI.EndPoint->TextMember(item_json, "id");
 							if(item <> Nil) {
 								name := API.OpenAI.EndPoint->TextMember(item_json, "name");
+								call_id := API.OpenAI.EndPoint->TextMember(item_json, "call_id");
+								# one announced again as another is not the call that was announced
+								held_name := @call_names->Find(item);
+								held_id := @call_ids->Find(item);
+								if((held_name <> Nil & name <> Nil & <>held_name->Equals(name)) | (held_id <> Nil & call_id <> Nil & <>held_id->Equals(call_id))) {
+									Fail("A call was announced twice as different calls");
+									return;
+								};
 								if(name <> Nil) {
 									@call_names->Insert(item, name);
 								};
-								call_id := API.OpenAI.EndPoint->TextMember(item_json, "call_id");
 								if(call_id <> Nil) {
 									@call_ids->Insert(item, call_id);
 								};
@@ -3654,6 +3685,22 @@ if(stream <> Nil) {
 				message := message ?? "The stream reported an error";
 				Fail(message);
 			};
+		}
+
+		# whether a finished response is the one the stream began with
+		method : private : IsOfStream(response_json : JsonElement) ~ Bool {
+			if(@response_id = Nil) {
+				return true;
+			};
+			finished := API.OpenAI.EndPoint->TextMember(response_json, "id");
+			if(finished = Nil) {
+				return true;
+			};
+			if(finished->Size() = 0) {
+				return true;
+			};
+
+			return finished->Equals(@response_id);
 		}
 
 		# whether the calls of a finished response are whole, and are the ones whose arguments came
@@ -6748,6 +6795,13 @@ if(reply <> Nil) {
 				};
 
 				contents := item->Get("content");
+				# content that is not a list is content lost
+				if(contents <> Nil) {
+					if(<>contents->IsNull() & contents->GetType() <> JsonElement->JsonType->ARRAY) {
+						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
+						return false;
+					};
+				};
 				if(contents <> Nil) {
 					if(contents->GetType() = JsonElement->JsonType->ARRAY) {
 						each(content in contents) {
