@@ -251,6 +251,21 @@ class SinkAt implements AgentTraceSink {
   }
 }
 
+# takes the arguments away, cancels the run and declines
+class Drops implements AgentApprover {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    call->SetArguments(Nil);
+    @cancel->Cancel("enough");
+    return false;
+  }
+}
+
 class SinkSwap implements AgentTraceSink {
   @agent : Agent;
 
@@ -397,6 +412,7 @@ class AgentReplayTest {
     TestChangedBack();
     TestSinkSeesTheTool();
     TestSinkEvents();
+    TestLateCorners();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1266,6 +1282,74 @@ class AgentReplayTest {
     Redactor->Add("password123");
     Check("a token right after a registered key is one too",
       Redactor->Scrub("password123sk-0123456789abcdef")->Equals("[REDACTED][REDACTED]"));
+  }
+
+  function : TestLateCorners() ~ Nil {
+    "-- a cancel a sink sees on a pending call, no arguments, and damaged flags"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetCancel(token);
+    agent->SetObserver(Canceller->New(token));
+    agent->SetTrace(SinkAt->New("halt", Nil, agent));
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    tape->Rewind();
+    token := AgentCancel->New();
+    replay := Agent->New(Silent(), registry);
+    replay->SetCancel(token);
+    replay->SetObserver(Canceller->New(token));
+    replay->SetTrace(SinkAt->New("halt", Nil, replay));
+    replay->SetTape(tape);
+    again := replay->Run("go")->GetStopReason();
+    Check("a sink that changes the pending call at the halt replays", stop->Equals("cancelled") & again->Equals(stop));
+
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Drops->New(token));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    replay->SetApprover(Drops->New(AgentCancel->New()));
+    replay->SetTape(tape);
+    replay->Run("go");
+    entries := replay->GetConversation()->GetEntries();
+    none := false;
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          none := calls->Get(j)->GetArguments() = Nil;
+        };
+      };
+    };
+    Check("arguments taken away are still none in a replay", tape->GetMismatch() = Nil & none);
+
+    damaged := AgentTape->Parse(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":"));
+    replay := Agent->New(Silent(), asks);
+    replay->SetTape(damaged);
+    Check("a flag that is not true is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    Redactor->Add("password123");
+    Check("a key shape behind another that is none",
+      Redactor->Scrub("xsk-password123sk-0123456789abcdef")->Equals("xsk-[REDACTED][REDACTED]"));
   }
 
   # one run with a prompt, recorded and replayed with another

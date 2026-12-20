@@ -4975,10 +4975,7 @@ result->GetText()->PrintLine();
 						recorded := @tape->NextTool(call->GetName(), call->GetArguments());
 					};
 
-					if(recorded <> Nil) {
-						ReplayHalt(AgentJs->Text(recorded, "halt_before"), AgentJs->Text(recorded, "why"), step->GetIndex());
-					}
-					else if(@halt = Nil) {
+					if(recorded = Nil & @halt = Nil) {
 						@halt := "replay_mismatch";
 						EmitHalt(@halt, step->GetIndex());
 					};
@@ -4987,12 +4984,18 @@ result->GetText()->PrintLine();
 				@invoked := false;
 				# as asked for: an approver or a tool may change the object
 				given : String;
+				asked_for : String;
 				if(@tape <> Nil) {
 					given := ArgumentText(call);
+					asked_for := call->GetArguments() = Nil ? "" : given;
 					@watched := call;
 					@sink_changed := false;
 					@program_changed := false;
 					@last_seen := given;
+				};
+				# once the call is watched: a sink may change its arguments at the halt
+				if(recorded <> Nil) {
+					ReplayHalt(AgentJs->Text(recorded, "halt_before"), AgentJs->Text(recorded, "why"), step->GetIndex());
 				};
 
 				if(<>skip & @halt = Nil) {
@@ -5059,7 +5062,7 @@ result->GetText()->PrintLine();
 					if(<>ArgumentText(call)->Equals(@last_seen)) {
 						@program_changed := true;
 					};
-					@tape->RecordTool(call->GetName(), given, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed, @program_changed, @invoked);
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @sink_changed, @program_changed, @invoked);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
@@ -6038,24 +6041,30 @@ result->GetText()->PrintLine();
 		# marks what ScrubPrefix would replace, leaving a token that is already taken out whole
 		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[], taken : Bool[]) ~ Bool {
 			found := false;
+			end := 0;
 			at := text->Find(0, prefix);
 			while(at > -1) {
-				end := at + prefix->Size();
-				while(end < text->Size() & KeyChar(text->Get(end))) {
-					end += 1;
+				# where the run of token characters ends is the same for every start inside it
+				if(end < at + prefix->Size()) {
+					end := at + prefix->Size();
+					while(end < text->Size() & KeyChar(text->Get(end))) {
+						end += 1;
+					};
 				};
 
 				starts_word := at = 0;
 				if(<>starts_word) {
 					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
 				};
+				next := at + 1;
 				if(starts_word & end - at - prefix->Size() >= min_size) {
 					if(until[at + prefix->Size()] < end & end > until[at]) {
 						until[at] := end;
 						found := true;
 					};
+					next := end;
 				};
-				at := end < text->Size() ? text->Find(end, prefix) : -1;
+				at := next < text->Size() ? text->Find(next, prefix) : -1;
 			};
 			return found;
 		}
@@ -7083,6 +7092,20 @@ if(tape->GetMismatch() <> Nil) {
 			return elem = Nil | IsString(elem);
 		}
 
+		# recorded arguments: a string that holds JSON, or an empty one for none
+		function : IsArguments(elem : JsonElement) ~ Bool {
+			if(IsString(elem) & elem->GetString()->Size() = 0) {
+				return true;
+			};
+			return IsJson(elem);
+		}
+
+		# a member that is left out, or is true
+		function : IsFlag(event : JsonElement, name : String) ~ Bool {
+			elem := AgentJs->Child(event, name);
+			return elem = Nil | elem->GetType() = JsonElement->JsonType->TRUE;
+		}
+
 		# a string that holds JSON
 		function : IsJson(elem : JsonElement) ~ Bool {
 			return IsString(elem) & JsonParser->TextToElement(elem->GetString()) <> Nil;
@@ -7161,10 +7184,10 @@ if(tape->GetMismatch() <> Nil) {
 			event := AgentJs->Object();
 			event->Insert("event", "tool");
 			event->Insert("name", name ?? "");
-			asked := MaskedText(JsonParser->TextToElement(given)) ?? "null";
+			asked := given->Size() = 0 ? "" : MaskedArguments(JsonParser->TextToElement(given));
 			event->Insert("arguments", asked);
 			# what the tool or its approver made of them, which the conversation then holds
-			now := MaskedText(arguments) ?? "null";
+			now := MaskedArguments(arguments);
 			if(<>now->Equals(asked)) {
 				event->Insert("changed", now);
 			};
@@ -7207,8 +7230,9 @@ if(tape->GetMismatch() <> Nil) {
 			changed := AgentJs->Child(event, "changed");
 			if(<>IsString(AgentJs->Child(event, "name")) | <>IsString(AgentJs->Child(event, "arguments")) |
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
-					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsJson(changed)) |
+					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
 					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
+					<>IsFlag(event, "ran") | <>IsFlag(event, "observed") | <>IsFlag(event, "both") |
 					<>IsStatus(AgentJs->Text(event, "status"))) {
 				Fail("the recording of the tool '{$name}' is damaged");
 				return Nil;
@@ -7221,7 +7245,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			given := AgentJs->Text(event, "arguments");
-			now := MaskedString(MaskedText(arguments) ?? "null");
+			now := MaskedArguments(arguments);
 			if(<>AgentJs->Same(given, now)) {
 				Fail("the tool '{$name}' is called with {$now}, recorded {$given}");
 				return Nil;
@@ -7245,7 +7269,7 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(event->Has("observed")) {
 				wanted := changed ?? AgentJs->Text(event, "arguments");
-				now := MaskedString(MaskedText(arguments) ?? "null");
+				now := MaskedArguments(arguments);
 				if(<>sink_changed) {
 					# one that changed them and changed them back leaves no trace in the value
 					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and none does now");
@@ -7302,6 +7326,9 @@ if(tape->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : MaskedArguments(arguments : JsonElement) ~ String {
+			if(arguments = Nil) {
+				return "";
+			};
 			return MaskedString(MaskedText(arguments) ?? "null");
 		}
 
