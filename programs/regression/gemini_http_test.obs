@@ -160,7 +160,7 @@ class GeminiHttpTest {
 		@bodies->AddBack(body);
 		@upload_headers->AddBack(headers);
 
-		if(path->Equals("/upload/v1beta/files") | path->Equals("/upload/private-grant-abcdef99")) {
+		if(path->Equals("/upload/v1beta/files") | path->Equals("/upload/private-grant-abcdef99") | path->Equals("/upload/q8Z7a2B")) {
 			ServeUpload(client, verb, query, key, headers, body, buffer);
 			return;
 		};
@@ -1230,7 +1230,8 @@ class GeminiHttpTest {
 			"'candidates':[{'content':{'parts':[{'functionCall':{'args':{}}}]}}]",
 			"'candidates':[{'content':{'parts':[{'fileData':{}}]}}]",
 			"'candidates':[{'content':{'parts':[{'file_data':{'mimeType':'audio/mp3'}}]}}]",
-			"'candidates':[{'content':{'parts':[{'text':7}]}}]"];
+			"'candidates':[{'content':{'parts':[{'text':7}]}}]",
+			"'candidates':[{'index':0,'finishReason':false}]"];
 		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
 		each(i : parts) {
 			part := parts[i];
@@ -1528,6 +1529,13 @@ class GeminiHttpTest {
 		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "abc123" : file->GetDisplayName();
 		Check("a short grant alone in an accepted reply is struck", echoed->Find("abc123") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/q8Z7a2B?upload_id=session-1&upload_protocol=resumable";
+		@say := "q8Z7a2B";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "q8Z7a2B" : file->GetDisplayName();
+		Check("a short grant in the path is struck from an accepted reply", echoed->Find("q8Z7a2B") < 0);
 
 		# an error may quote a grant decoded, or with its percent escapes written another way
 		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];

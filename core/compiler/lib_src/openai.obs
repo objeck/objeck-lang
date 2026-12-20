@@ -4932,9 +4932,15 @@ if(completion <> Nil) {
 		}
 
 		method : ReadChoice(choice_json : JsonElement) ~ Nil {
+			# what is not text must not read as the mark of a whole reply
+			if(<>Fits(choice_json, "finish_reason", JsonElement->JsonType->STRING)) {
+				return;
+			};
 			reason := API.OpenAI.EndPoint->TextMember(choice_json, "finish_reason");
 			if(reason <> Nil) {
-				@finish_reason := reason;
+				if(reason->Size() > 0) {
+					@finish_reason := reason;
+				};
 			};
 
 			delta_json := choice_json->Get("delta");
