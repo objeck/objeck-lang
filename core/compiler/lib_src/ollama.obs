@@ -34,50 +34,85 @@ if(reply = Nil) {
 		@retry_delay_ms : static : Int;
 		@last_status : static : Int;
 		@retry_after : static : Int;
-		# every API key a request carried, so no error text keeps one (see Redacted)
+		# every API key the program has set, so no error text keeps one (see Redacted)
 		@sent_keys : static : Vector<String>;
+		@sent_lock : static : System.Concurrency.ThreadMutex;
 
 		#~
 		Records the message of the last failed request. The text of an error is often the
-		server's own, and a gateway may echo the credential it rejected: any API key a
-		request carried is replaced by [redacted] before the message is kept.
+		server's own, and a gateway may echo the credential it rejected: any API key that
+		SetApiKey was given, and OLLAMA_API_KEY, is replaced by [redacted] before the
+		message is kept.
 		@param last_error error message
 		~#
 		function : SetLastError(last_error : String) ~ Nil {
 			@last_error := Redacted(last_error);
 		}
 
-		# text with every API key this library sent replaced by a marker
+		# text with every API key this library may have sent replaced by a marker
 		function : private : Redacted(text : String) ~ String {
-			if(text = Nil | @sent_keys = Nil) {
-				return text;
+			if(text = Nil) {
+				return Nil;
 			};
 
-			each(i : @sent_keys) {
-				key := @sent_keys->Get(i);
-				if(key->Size() > 0 & text->Find(key) > -1) {
-					text := text->ReplaceAll(key, "[redacted]");
+			# the keys in use are struck along with the ones set earlier, which a reply to a
+			# request already under way may still hold
+			text := Without(Without(text, @api_key), GetApiKey());
+			keys := @sent_keys;
+			if(keys <> Nil) {
+				each(i : keys) {
+					text := Without(text, keys->Get(i));
 				};
 			};
 			return text;
 		}
 
-		# remembers a key a request is about to carry
-		function : private : NoteSent(key : String) ~ Nil {
+		function : private : Without(text : String, key : String) ~ String {
+			if(key = Nil | key->Size() = 0) {
+				return text;
+			};
+
+			# JSON writes a backslash or a quote with an escape, as in an error printed as it was sent
+			quoted := JsonElement->New(key)->ToString();
+			escaped := quoted->SubString(1, quoted->Size() - 2);
+			if(<>escaped->Equals(key) & text->Find(escaped) > -1) {
+				text := text->ReplaceAll(escaped, "[redacted]");
+			};
+
+			if(text->Find(key) > -1) {
+				text := text->ReplaceAll(key, "[redacted]");
+			};
+			return text;
+		}
+
+		# remembers a key that requests may carry. SetApiKey does this and requests do not, so
+		# requests made at the same time never write the list
+		function : private : Remember(key : String) ~ Nil {
 			if(key = Nil | key->Size() = 0) {
 				return;
 			};
 
-			if(@sent_keys = Nil) {
-				@sent_keys := Vector->New()<String>;
+			if(@sent_lock = Nil) {
+				@sent_lock := System.Concurrency.ThreadMutex->New("ollama_keys");
 			};
 
-			each(i : @sent_keys) {
-				if(@sent_keys->Get(i)->Equals(key)) {
-					return;
+			critical(@sent_lock) {
+				# a new list replaces the old one, which another thread may be reading
+				old := @sent_keys;
+				known := false;
+				next := Vector->New()<String>;
+				if(old <> Nil) {
+					each(i : old) {
+						known := known | old->Get(i)->Equals(key);
+						next->AddBack(old->Get(i));
+					};
+				};
+
+				if(<>known) {
+					next->AddBack(key);
+					@sent_keys := next;
 				};
 			};
-			@sent_keys->AddBack(key);
 		}
 
 		#~
@@ -204,6 +239,10 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		@param api_key API key, or Nil for none
 		~#
 		function : SetApiKey(api_key : String) ~ Nil {
+			# both before the change, so a key is never in use and unknown: the one being
+			# replaced may be the environment's, and be on its way in a request
+			Remember(GetApiKey());
+			Remember(api_key);
 			@api_key := api_key;
 		}
 
@@ -432,7 +471,6 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				};
 			};
 
-			NoteSent(key);
 			return "Bearer {$key}";
 		}
 

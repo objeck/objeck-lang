@@ -3062,10 +3062,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@body_ended := true;
 		}
 
-		# a header value as it may go into an error message
+		# a header value as it may go into an error message: whole or not at all, as a caller that
+		# masks a secret in the message could not find one that had been cut
 		method : Shown(value : String) ~ String {
-			if(value->Size() > 64) {
-				return value->SubString(0, 64);
+			size := value->Size();
+			if(size > 64) {
+				return "a value of {$size} characters";
 			};
 			return value;
 		}

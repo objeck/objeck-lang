@@ -288,6 +288,11 @@ class Mock {
 		else if(text->Find("\"model\":\"leaky-text\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
 		}
+		else if(text->Find("\"model\":\"leaky-bare\"") > -1) {
+			# no message, so the object is printed as it was sent, escapes and all
+			echoed := (auth ?? "none")->ReplaceAll("\\", "\\\\");
+			Whole(output, "401 Unauthorized", "{\"error\":{\"credential\":\"" + echoed + "\"}}");
+		}
 		else if(text->Find("\"model\":\"leaky-mid\"") > -1) {
 			lines := Vector->New()<String>;
 			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
@@ -798,12 +803,30 @@ class OllamaHttpTest {
 		error := EndPoint->GetLastError();
 		Check("is the server's error without the key", Has(error, "pull denied for") & error->Find(key) < 0 & Has(error, "[redacted]"));
 
+		EndPoint->SetApiKey("sk-dummy\\back-4242");
+		chat := Chat->New("leaky-bare", false);
+		Check("an error with no message: the call fails", chat->Send("hi") = Nil);
+		error := EndPoint->GetLastError();
+		Check("without the escaped key", error <> Nil & error->Find("back-4242") < 0 & Has(error, "[redacted]"));
+
 		# a key that was rotated is still not kept
 		EndPoint->SetApiKey("sk-dummy-rotated-7");
 		chat := Chat->New("leaky", false);
 		chat->Send("hi");
 		error := EndPoint->GetLastError();
 		Check("the key now in use is redacted", error <> Nil & error->Find("sk-dummy-rotated-7") < 0 & Has(error, "[redacted]"));
+
+		# the key in use is struck even before any request has carried it
+		EndPoint->SetApiKey("sk-dummy-unsent-99");
+		EndPoint->SetLastError("echo sk-dummy-unsent-99");
+		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
+
+		# a key that was replaced is remembered from when it was set, whether or not a request
+		# carried it: requests do not write the list, so none can lose a key from it
+		EndPoint->SetApiKey("sk-dummy-replaced-31");
+		EndPoint->SetApiKey("sk-dummy-after-32");
+		EndPoint->SetLastError("echo sk-dummy-replaced-31");
+		Check("a replaced key is redacted", EndPoint->GetLastError()->Find("replaced-31") < 0);
 
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");

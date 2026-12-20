@@ -43,7 +43,10 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - a Gemini upload address echoed before it was read, or by its path, and a key lost from a shared list
   when two requests ran at once (each reply and stream event now has its own key struck as it arrives);
 - a Gemini delete ignoring the configured certificate, and a key with a backslash missed in a stream;
-- a key left in downloaded batch results, in an error with no message, and in a refused upload host.
+- a key left in downloaded batch results, in an error with no message, and in a refused upload host;
+- an escaped or short key left in an error, and half of a streamed call's arguments accepted;
+- a short key spelled with an escape in downloaded batch results, a key left partly shown by a cut
+  header value, and an Ollama key lost when two first requests ran at once.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 

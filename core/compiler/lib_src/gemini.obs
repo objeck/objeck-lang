@@ -241,7 +241,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			return Strike(Strike(text, @api_key), key);
+			return StrikeCredential(StrikeCredential(text, @api_key), key);
 		}
 
 		# every reply and stream event is passed through this as it arrives, so that nothing built
@@ -250,12 +250,41 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : Clean(elem : JsonElement, key : String) ~ JsonElement {
+			# what says why something failed loses even a short key
+			StrikeErrors(elem, key, Nil);
+
 			text := elem->ToString();
 			if(<>Holds(text, key) & <>Holds(text, @api_key)) {
 				return elem;
 			};
 
 			return Keyless(elem, key);
+		}
+
+		# true when text, put together from a stream's pieces, holds the key: each piece is
+		# clean on its own, but a server may hand the key out in halves
+		#~
+		@hidden
+		~#
+		function : Spells(text : String, key : String) ~ Bool {
+			return Holds(text, key) | Holds(text, @api_key);
+		}
+
+		# the end of the pieces so far, as long as a key: what the next piece could complete
+		#~
+		@hidden
+		~#
+		function : PieceTail(text : String, key : String) ~ String {
+			size := key <> Nil ? key->Size() : 0;
+			if(@api_key <> Nil) {
+				size := size > @api_key->Size() ? size : @api_key->Size();
+			};
+
+			if(text->Size() <= size) {
+				return text;
+			};
+
+			return text->SubString(text->Size() - size, size);
 		}
 
 		function : private : Holds(text : String, secret : String) ~ Bool {
@@ -295,14 +324,16 @@ EndPoint->SetCertificate("gateway.pem");
 			return elem;
 		}
 
-		# strikes the key from every error a reply holds, so that a batch or an operation that
-		# hands one on later needs no key to do it
+		# strikes the key from every member of a reply that says why something failed, so that a
+		# batch or an operation that hands one on later needs no key to do it
 		function : private : StrikeErrors(elem : JsonElement, key : String, upload_url : Url) ~ Nil {
 			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
 				names := elem->GetNames();
 				each(i : names) {
 					name := names->Get(i);
-					if(name->Equals("error")) {
+					# a block reason is put into an error message later, where no key is at hand
+					if(name->Equals("error") | name->Equals("blockReason") |
+							name->Equals("blockReasonMessage") | name->Equals("finishMessage")) {
 						elem->Insert(name, Struck(elem->Get(name), key, upload_url));
 					}
 					else {
@@ -553,8 +584,11 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(code >= 400) {
-				ReadReply(response, false, key, upload_url);
-				reason := Redact(GetLastError(), key, upload_url);
+				# a start that is refused has named no upload URL: this one stands for it, so that
+				# the server's words lose every address as they would with one
+				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
+				ReadReply(response, false, key, grant);
+				reason := Redact(GetLastError(), key, grant);
 				SetLastError("{$step}: {$reason}");
 			}
 			else {
@@ -572,7 +606,8 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			text := StripUploads(text);
+			# an upload's grant may be any address, one this code was never told among them
+			text := upload_url <> Nil ? StripWords(text, true) : StripUploads(text);
 			if(upload_url <> Nil) {
 				text := Strike(text, upload_url->GetUrl());
 				query := upload_url->GetQuery();
@@ -593,7 +628,7 @@ EndPoint->SetCertificate("gateway.pem");
 				text := Strike(text, upload_url->GetPath());
 			};
 
-			return Strike(text, key);
+			return StrikeCredential(text, key);
 		}
 
 		# strikes anything that reads as an upload address: an error on the start request can
@@ -603,6 +638,12 @@ EndPoint->SetCertificate("gateway.pem");
 				return text;
 			};
 
+			return StripWords(text, false);
+		}
+
+		# text with each word that reads as an upload address replaced, or, when every is set,
+		# each word that reads as any address or path
+		function : private : StripWords(text : String, every : Bool) ~ String {
 			out := String->New();
 			size := text->Size();
 			pos := 0;
@@ -619,7 +660,9 @@ EndPoint->SetCertificate("gateway.pem");
 					};
 
 					word := text->SubString(pos, end - pos);
-					if(word->Has("upload_id=") | (word->Has("://") & word->Has("upload"))) {
+					address := word->Has("://") | word->Has(":\\/");
+					if(word->Has("upload_id=") | (address & (every | word->Has("upload"))) |
+							(every & word->Size() > 1 & word->Get(0) = '/')) {
 						out->Append("[redacted]");
 					}
 					else {
@@ -641,6 +684,19 @@ EndPoint->SetCertificate("gateway.pem");
 				return text;
 			};
 
+			return Replaced(text, secret);
+		}
+
+		# a key is a secret whatever its length; under four characters it is no key
+		function : private : StrikeCredential(text : String, key : String) ~ String {
+			if(key = Nil | key->Size() < 4) {
+				return text;
+			};
+
+			return Replaced(text, key);
+		}
+
+		function : private : Replaced(text : String, secret : String) ~ String {
 			quoted := JsonElement->New(secret)->ToString();
 			escaped := quoted->SubString(1, quoted->Size() - 2);
 			if(<>escaped->Equals(secret)) {
@@ -759,16 +815,28 @@ EndPoint->SetCertificate("gateway.pem");
 			for(i := 0; i <= size; i += 1;) {
 				if(i = size | (i < size & text->Get(i) = '\n')) {
 					line := text->SubString(start, i - start);
-					if(line->Has("\\")) {
+					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
+							line->Has("\"blockReason")) {
 						parsed := JsonParser->TextToElement(line);
 						if(parsed <> Nil) {
-							clean := Clean(parsed, key);
-							if(<>clean->ToString()->Equals(parsed->ToString())) {
+							# a failed line is masked as an error is, so a short key is looked for too. The
+							# name is read from the parsed line, as it may be spelled with an escape itself
+							failed := parsed->GetType() = JsonElement->JsonType->OBJECT & parsed->Has("error");
+							# taken now: cleaning changes the parsed value itself
+							before := parsed->ToString();
+							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
+							if(<>clean->ToString()->Equals(before)) {
 								line := clean->ToString();
 							};
 						};
 					};
-					out->Append(StrikeKey(line, key));
+					if(line->Has("\"error\"")) {
+						line := StrikeKey(line, key);
+					}
+					else {
+						line := Strike(Strike(line, @api_key), key);
+					};
+					out->Append(line);
 					if(i < size) {
 						out->Append('\n');
 					};
@@ -5175,6 +5243,8 @@ candidate := stream->GetCandidate();
 		@in_tail : Bool;      # the finish reason has arrived and the read is bounded
 		@reading_done : Bool; # nothing more is read; the reply is put together next
 		@raw_parts : Vector<JsonElement>;
+		@said : String;    # the end of the text so far, see EndPoint->PieceTail
+		@thought : String; # and of the thoughts
 		@role : String;
 		@finish_reason : String;
 		@finish_message : String;
@@ -5314,7 +5384,7 @@ stream->Close();
 			error_json := chunk_json->Get("error");
 			if(error_json <> Nil) {
 				@failed := true;
-				EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+				EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
 				return Nil;
 			};
 
@@ -5339,7 +5409,7 @@ stream->Close();
 				if(block_reason_json <> Nil) {
 					@failed := true;
 					block_reason := block_reason_json->GetString();
-					EndPoint->SetLastError("Prompt blocked: {$block_reason}");
+					EndPoint->SetLastError(EndPoint->StrikeKey("Prompt blocked: {$block_reason}", @key));
 				};
 				return Nil;
 			};
@@ -5370,6 +5440,30 @@ stream->Close();
 			if(parts_json <> Nil) {
 				part : Part := Nil;
 				each(part_json in parts_json) {
+					words := EndPoint->JsonString(part_json, "text");
+					if(words <> Nil) {
+						is_thought := part_json->Has("thought");
+						before : String := @said;
+						if(is_thought) {
+							before := @thought;
+						};
+						said : String := words;
+						if(before <> Nil) {
+							said := before + words;
+						};
+						if(EndPoint->Spells(said, @key)) {
+							@failed := true;
+							EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+							return Nil;
+						};
+
+						if(is_thought) {
+							@thought := EndPoint->PieceTail(said, @key);
+						}
+						else {
+							@said := EndPoint->PieceTail(said, @key);
+						};
+					};
 					@raw_parts->AddBack(part_json);
 					part := Part->FromJson(part_json);
 					if(part <> Nil) {
@@ -8378,6 +8472,21 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			return Nil;
 		}
 
+		# false when a function call's arguments came in pieces and do not add up to an object
+		method : public : IsWhole() ~ Bool {
+			type := EndPoint->JsonString(@start, "type");
+			if(type = Nil | @arguments->IsEmpty()) {
+				return true;
+			};
+
+			if(<>type->Equals("function_call")) {
+				return true;
+			};
+
+			arguments_json := JsonParser->TextToElement(@arguments);
+			return arguments_json <> Nil & arguments_json->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
 		method : TextItems(text : String) ~ JsonElement {
 			item_json := EndPoint->NewObject();
 			item_json->Insert("type", "text");
@@ -8456,6 +8565,7 @@ reply := stream->GetInteraction();
 		@key : String;
 		@events : SSEStream;
 		@steps : Vector<InteractionStep>;
+		@said : String;    # the end of the text so far, see EndPoint->PieceTail
 		@pending : String;
 		@finished : Bool;
 		@failed : Bool;
@@ -8587,7 +8697,20 @@ stream->Close();
 				step := Step(EndPoint->JsonInt(event_json, "index"));
 				delta_json := event_json->Get("delta");
 				if(step <> Nil & delta_json <> Nil) {
-					return step->Apply(delta_json);
+					words := step->Apply(delta_json);
+					if(words <> Nil) {
+						said : String := words;
+						if(@said <> Nil) {
+							said := @said + words;
+						};
+						if(EndPoint->Spells(said, @key)) {
+							@failed := true;
+							EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+							return Nil;
+						};
+						@said := EndPoint->PieceTail(said, @key);
+					};
+					return words;
 				};
 			}
 			else if(type->Equals("interaction.completed")) {
@@ -8597,7 +8720,7 @@ stream->Close();
 				@failed := true;
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
-					EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+					EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
 				}
 				else {
 					EndPoint->SetLastError("The stream reported an error");
@@ -8638,6 +8761,11 @@ stream->Close();
 
 			steps_json := EndPoint->NewArray();
 			each(step in @steps) {
+				if(<>step->IsWhole()) {
+					@failed := true;
+					EndPoint->SetLastError("The stream ended with a function call's arguments incomplete");
+					return;
+				};
 				steps_json->Add(step->ToJson());
 			};
 
@@ -8649,7 +8777,8 @@ stream->Close();
 				};
 			};
 			interaction_json->Insert("steps", steps_json);
-			@interaction := Interaction->New(interaction_json);
+			# again, over the whole: a function call's arguments and a thought come in pieces
+			@interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
 		}
 	}
 }
