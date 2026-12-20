@@ -93,6 +93,8 @@ class GeminiHttpTest {
 	# header lines put ahead of the others in every reply
 	@head : static : String;
 	@say : static : String;
+	# a refusal's whole body, sent as written
+	@raw : static : String;
 	@grant : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
@@ -226,7 +228,11 @@ class GeminiHttpTest {
 			message := @say;
 		};
 		extra := @grant <> Nil ? "X-Goog-Upload-URL: {$@grant}\r\n" : "";
-		Answer(client, code, extra, J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
+		body := J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}");
+		if(@raw <> Nil) {
+			body := @raw;
+		};
+		Answer(client, code, extra, body);
 	}
 
 	function : Header(headers : Map<String, String>, name : String) ~ String {
@@ -328,6 +334,7 @@ class GeminiHttpTest {
 		@echo := false;
 		@head := Nil;
 		@say := Nil;
+		@raw := Nil;
 		@grant := Nil;
 	}
 
@@ -1410,6 +1417,13 @@ class GeminiHttpTest {
 		ResetUpload();
 		@start_code := 403;
 
+		# a body that is one JSON string, with the path's slashes written as escapes
+		@raw := "\"\\u002fsessions\\u002fprivate-grant-abcdef99\"";
+		Fails("a refusal that spells a path with escapes", "Upload start failed", 1);
+		Check("the path does not come through", EndPoint->GetLastError()->Find("private-grant") < 0);
+		ResetUpload();
+		@start_code := 403;
+
 		@say := "Session refused: /sessions/private-grant-abcdef99";
 		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
 		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
@@ -1856,6 +1870,20 @@ class GeminiHttpTest {
 		Interaction->Get("i1", "12345678");
 		error := EndPoint->GetLastError();
 		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0);
+
+		# a completed interaction or a step that is not an object fails the stream
+		events := ["{'event_type':'interaction.completed','interaction':null}", "{'event_type':'step.start','index':0}",
+			"{'event_type':'step.start','index':0,'step':null}"];
+		each(i : events) {
+			Reset();
+			PushEvents(Data(events[i]) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+			stream := Interaction->Stream(request, secret);
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream <> Nil ? stream->GetInteraction() : Nil;
+			Check("an event with no object fails the stream", stream <> Nil & reply = Nil);
+		};
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
 		Reset();
