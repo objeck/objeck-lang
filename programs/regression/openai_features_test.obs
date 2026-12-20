@@ -154,6 +154,15 @@ class MockServer from System.Concurrency.Thread {
 		};
 
 		request := MockRequest->New(verb, target, headers, body);
+		if(body->Find("m-c-pings") > -1) {
+			# a finish reason, then keep-alives with no [DONE] and no close for 6 s
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n");
+			each(i : 12) {
+				System.Concurrency.Thread->Sleep(500);
+				client->WriteString(": ping\n\n");
+			};
+			return true;
+		};
 		if(body->Find("m-c-short") > -1) {
 			event := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n";
 			declared := event->ToByteArray()->Size() + 100;
@@ -1089,6 +1098,21 @@ class OpenAIFeaturesTest {
 		completion := chat = Nil ? Nil : chat->GetCompletion();
 		Check("[DONE], then kept open: a completion", completion <> Nil);
 		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 5.0);
+
+		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		text := chat <> Nil & chat->HasNext() ? chat->Next() : Nil;
+		if(chat <> Nil) {
+			chat->Close();
+		};
+		Check("closed before the finish reason: no completion", text <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
+		Check("the text read is kept", text <> Nil & Same(chat->GetText(), text));
+
+		# last: the mock serves one request at a time, and holds this one
+		chat := Completion->StreamWithTools("m-c-pings", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		timer := System.Time.Timer->New(true);
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("a finish reason, then only keep-alives: a completion", completion <> Nil);
+		Check("a finish reason, then only keep-alives: let go", timer->GetElapsedTime() < 5.0);
 	}
 
 	function : TestChatCutOff() ~ Nil {

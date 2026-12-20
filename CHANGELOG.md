@@ -57,6 +57,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Streaming HTTP clients** also refuse a repeated `Content-Length`, a folded header line and a blank before a header's colon, skip interim 1xx responses, and hold the time limit on each read. A chunk size too large for an `Int` is an error everywhere, where it could wrap to zero.
 - **`HttpStream->ReadLine`** returns a line as soon as it arrives; it waited for up to 64 KiB of the body.
 - **Ollama `Pull`, `Push` and `Create`** report failure when an error follows `success`.
+- **OpenAI `ChatStream`:** closed before its finish reason, it gives no completion; after it, keep-alives are not waited for.
+- **`HttpStream` and `HttpsClient->StreamPost`** read a header line over 8 KB whole, and refuse headers cut before their blank line.
 - **`net` library:** `SSEStream->IsFramed`, `IsBodyComplete`, `SetTail`, `Drain` and `FinishBody`, and `HttpStream->FinishBody`.
 - **`JsonElement->AppendHexEscape`** writes a code point above U+FFFF as its surrogate pair.
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.

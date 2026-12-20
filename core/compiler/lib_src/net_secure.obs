@@ -784,7 +784,7 @@ if(html <> Nil) {
 			reading := true;
 			while(reading) {
 				status_code := 0;
-				status_line := socket->ReadLine();
+				status_line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 				if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
 					status_line := status_line->SubString("HTTP/1."->Size() + 2,
 						status_line->Size() - "HTTP/1."->Size() - 2);
@@ -793,8 +793,9 @@ if(html <> Nil) {
 
 				head_bytes := 0;
 				head_lines := 0;
+				line : String := Nil;
 				do {
-					line := socket->ReadLine();
+					line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 					if(line <> Nil & line->Size() > 0) {
 						head_bytes += line->Size();
 						head_lines += 1;
@@ -819,6 +820,14 @@ if(html <> Nil) {
 					};
 				}
 				while(line <> Nil & line->Size() > 0);
+
+				# a head cut before its blank line is not a response: the framing it would
+				# have named is unknown
+				if(line = Nil & status_code <> 0) {
+					@limits->Timeout(TCPSecureSocket->GetLastError(), false);
+					socket->Close();
+					return Nil;
+				};
 
 				if(status_code >= 100 & status_code < 200 & status_code <> 101) {
 					interim += 1;

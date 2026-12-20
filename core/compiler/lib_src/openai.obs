@@ -4722,10 +4722,16 @@ if(completion <> Nil) {
 		}
 
 		#~
-		Closes the stream early
+		Closes the stream early. Without a finish reason the reply is not whole: IsFailed()
+		is true and GetCompletion() returns Nil, while the getters keep what was read.
 		~#
 		method : public : Close() ~ Nil {
-			Finish();
+			if(<>@done & @finish_reason = Nil) {
+				Fail("The stream was closed before the response was complete");
+			}
+			else {
+				Finish();
+			};
 		}
 
 		# false once the stream has ended
@@ -4786,6 +4792,12 @@ if(completion <> Nil) {
 						ReadChoice(choice_json);
 					};
 				};
+			};
+
+			# the usage and [DONE] may still be on their way; a server that only sends
+			# keep-alives after the finish reason is not waited for
+			if(@finish_reason <> Nil) {
+				@events->SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
 			};
 
 			return true;

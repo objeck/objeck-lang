@@ -2132,7 +2132,7 @@ stream->Close();
 		# one status line and its header fields into @status and @response_headers
 		method : ReadResponseHead() ~ Bool {
 			@status := 0;
-			status_line := @input->ReadLine();
+			status_line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 			if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
 				status_line := status_line->SubString("HTTP/1."->Size() + 2,
 					status_line->Size() - "HTTP/1."->Size() - 2);
@@ -2148,7 +2148,7 @@ stream->Close();
 
 			head_bytes := 0;
 			head_lines := 0;
-			line := @input->ReadLine();
+			line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
 			while(line <> Nil & line->Size() > 0) {
 				head_bytes += line->Size();
 				head_lines += 1;
@@ -2173,7 +2173,15 @@ stream->Close();
 					# a framing field seen twice is a list, or two lengths that are refused
 					@response_headers->Insert(key, WebCommon->MergeField(key, @response_headers->Find(key), value));
 				};
-				line := @input->ReadLine();
+				line := WebCommon->ReadHeadLine(@input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+			};
+
+			# the blank line that ends the head never came
+			if(line = Nil) {
+				Failed(SocketError(), false);
+				Close();
+				@error := @error ?? "the connection ended inside the response headers";
+				return false;
 			};
 
 			return true;

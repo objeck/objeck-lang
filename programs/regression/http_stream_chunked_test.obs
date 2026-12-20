@@ -198,6 +198,19 @@ class Replies {
 		else if(path->Equals("/done_short")) {
 			return Head("Content-Length: 50") + first;
 		}
+		else if(path->Equals("/long_header")) {
+			# the first header line fills a socket ReadLine()'s buffer exactly
+			pad := Pad(8191 - "X-Pad: "->Size());
+			return "HTTP/1.1 200 OK\r\nX-Pad: {$pad}\r\nContent-Length: 1\r\n\r\nZ";
+		}
+		else if(path->Equals("/long_header_events")) {
+			pad := Pad(8191 - "X-Pad: "->Size());
+			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Pad: {$pad}\r\nContent-Encoding: gzip\r\n\r\ndata: one\n\n";
+		}
+		else if(path->Equals("/head_cut")) {
+			# the connection closes before the blank line that ends the head
+			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Cut: yes\r\n";
+		}
 		else if(path->Equals("/idle_chunk")) {
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
 		}
@@ -345,7 +358,8 @@ class Replies {
 		};
 
 		# the one body that ends at the close
-		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")) {
+		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")
+				| parts[1]->Equals("/head_cut") | parts[1]->Equals("/long_header_events")) {
 			return;
 		};
 
@@ -489,6 +503,11 @@ class HttpStreamChunkedTest {
 		Check("a chunk not closed by CR LF", Lines(cert, "/bad_chunk_end")->Equals(first) & @truncated);
 
 		# the response head, and a body read whole
+		Check("a header line longer than a socket's ReadLine()", Lines(cert, "/long_header")->Equals("Z") & @error = Nil);
+		Check("and on an event stream, the field after it is seen", Events("/long_header_events", cert)->Equals("")
+			& @error <> Nil & @error->Has("Content-Encoding"));
+		Check("headers cut before their blank line", Lines(cert, "/head_cut")->Equals("send failed") & @error <> Nil);
+		Check("headers cut before their blank line, on an event stream", Events("/head_cut", cert)->Equals("no stream"));
 		Check("too many header lines", Lines(cert, "/many_headers")->Equals("send failed") & @error <> Nil & @error->Has("too large"));
 		Check("too many header lines on an event stream", Events("/many_headers", cert)->Equals("no stream"));
 		Check("a body within its limit", Body(cert, "/length", 1000) > 0 & @error = Nil);
