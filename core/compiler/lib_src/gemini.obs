@@ -4928,8 +4928,27 @@ while(stream <> Nil & stream->HasNext()) {
 };
 candidate := stream->GetCandidate();
 ```
+
+	Only the first candidate (no "index", or "index" 0) is put together; with
+	GenerationConfig->SetCandidateCount above 1 the others are skipped.
+
+	When the reply is complete: once the model has given its finish reason, a body
+	that runs to the close is not read any further, as its end cannot show a cut
+	anyway. A chunked body, or one of a declared length, is read on for at most
+	TAIL_BYTES more bytes and TAIL_MS milliseconds: a body that ends within them is
+	checked, so one cut short fails the reply, and a trailing usageMetadata event is
+	kept; a server that keeps the body open longer (keep-alive comments, or silence)
+	ends the read there and the reply counts as complete.
 	~#
 	class ContentStream {
+		#~
+		Limits on what is read after the finish reason, see the class notes
+		~#
+		consts Tail {
+			TAIL_BYTES := 65536,
+			TAIL_MS := 2000
+		}
+
 		@events : SSEStream;
 		@chat : Chat;
 		@start : Int;
@@ -4937,6 +4956,8 @@ candidate := stream->GetCandidate();
 		@finished : Bool;
 		@failed : Bool;
 		@settled : Bool;
+		@in_tail : Bool;      # the finish reason has arrived and the read is bounded
+		@reading_done : Bool; # nothing more is read; the reply is put together next
 		@raw_parts : Vector<JsonElement>;
 		@role : String;
 		@finish_reason : String;
@@ -4974,22 +4995,32 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			};
 
 			text : String := Nil;
-			while(@events->HasNext()) {
+			while(<>@reading_done & @events->HasNext()) {
 				event := @events->Next();
 				text := Apply(event->GetData());
 				if(@failed) {
 					break;
 				};
 
-				# the finish reason does not end the loop: the reply is complete once the
-				# server has ended its body, and only reading on shows a cut one
+				# the finish reason does not end a framed body: reading on to its end shows
+				# a cut one and keeps a trailing event, within the tail limits
+				if(@finish_reason <> Nil & <>@in_tail) {
+					@in_tail := true;
+					if(@events->IsFramed()) {
+						@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
+					}
+					else {
+						@reading_done := true;
+					};
+				};
+
 				if(text <> Nil & <>text->IsEmpty()) {
 					@pending := text;
 					return true;
 				};
 			};
 
-			Finish();
+			Finish(true);
 			return false;
 		}
 
@@ -5021,8 +5052,12 @@ candidate := stream->GetCandidate();
 		}
 
 		#~
-		Closes the connection early. The exchange is then dropped from a chat's
-		history, as a failed one is.
+		Closes the connection; nothing more is read. A reply whose finish reason has
+		already arrived is complete: it is put together (see GetCandidate) and, in a
+		chat, joins the history. Because the rest of the body is not read, a cut after
+		the finish reason is not seen; read to the end with HasNext() or GetCandidate()
+		to have it checked. Closed before the finish reason, the reply is dropped and
+		the exchange leaves a chat's history, as a failed one does.
 
 ```
 stream->Close();
@@ -5030,8 +5065,10 @@ stream->Close();
 		~#
 		method : public : Close() ~ Nil {
 			if(<>@finished) {
-				@failed := true;
-				Finish();
+				if(@finish_reason = Nil) {
+					@failed := true;
+				};
+				Finish(false);
 			};
 		}
 
@@ -5080,11 +5117,19 @@ stream->Close();
 				return Nil;
 			};
 
-			if(candidates_json->Size() = 0) {
-				return Nil;
+			# with several candidates an event may carry any of them: only the first is
+			# put together
+			candidate_json : JsonElement := Nil;
+			each(i : candidates_json->Size()) {
+				# JsonInt answers 0 for a candidate with no index
+				if(candidate_json = Nil & EndPoint->JsonInt(candidates_json->Get(i), "index") = 0) {
+					candidate_json := candidates_json->Get(i);
+				};
 			};
 
-			candidate_json := candidates_json->Get(0);
+			if(candidate_json = Nil) {
+				return Nil;
+			};
 			Keep(candidate_json);
 
 			text := "";
@@ -5145,11 +5190,17 @@ stream->Close();
 			};
 		}
 
-		method : Finish() ~ Nil {
+		method : Finish(read_rest : Bool) ~ Nil {
 			if(@finished) {
 				return;
 			};
 			@finished := true;
+
+			# a "[DONE]" event ends the events, not the body: read what is left of a framed
+			# one, within the tail limits, to see that it ends whole
+			if(read_rest & <>@failed & @in_tail & @events->IsFramed()) {
+				@events->Drain();
+			};
 			@events->Close();
 
 			# a stream that ends before the model says why it stopped was cut off, and so
@@ -8164,6 +8215,13 @@ while(stream <> Nil & stream->HasNext()) {
 };
 reply := stream->GetInteraction();
 ```
+
+	When the interaction is complete: after the interaction.completed event the rest
+	of a chunked body, or of one of a declared length, is read (and its events
+	skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS
+	milliseconds, so a body cut short within them fails the interaction. A server
+	that keeps the body open longer ends the read there, and a body that runs to
+	the close is not read on at all, as its end cannot show a cut.
 	~#
 	class InteractionStream {
 		@events : SSEStream;
@@ -8209,7 +8267,7 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				};
 			};
 
-			Finish();
+			Finish(true);
 			return false;
 		}
 
@@ -8249,7 +8307,7 @@ stream->Close();
 		method : public : Close() ~ Nil {
 			if(<>@finished) {
 				@failed := true;
-				Finish();
+				Finish(false);
 			};
 		}
 
@@ -8309,21 +8367,28 @@ stream->Close();
 			return Nil;
 		}
 
-		method : Finish() ~ Nil {
+		method : Finish(read_rest : Bool) ~ Nil {
 			if(@finished) {
 				return;
 			};
 			@finished := true;
+
+			# the completed event is not the end of a framed body: read the rest, within the
+			# tail limits, to see that it ends whole
+			if(read_rest & <>@failed & @completed <> Nil & @events->IsFramed()) {
+				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
+				@events->Drain();
+			};
 			@events->Close();
 
 			if(@failed) {
 				return;
 			};
 
-			if(@completed = Nil) {
+			reason := @events->GetError();
+			if(@completed = Nil | reason <> Nil) {
 				@failed := true;
 				message := "The stream ended before the interaction was complete";
-				reason := @events->GetError();
 				if(reason <> Nil) {
 					message += ": " + reason;
 				};

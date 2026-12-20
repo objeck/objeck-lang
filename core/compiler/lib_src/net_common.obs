@@ -2303,6 +2303,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@one : Byte[];
 		@error : String;
 		@retry : Int;               # the last valid "retry" field, -1 before one
+		@tail_bytes : Int;          # most raw bytes SetTail lets through, -1 before it is called
+		@tail_ms : Int;             # most milliseconds SetTail lets the rest take
+		@tail_read : Int;
+		@tail_clock : System.Time.Timer;
+		@tail_spent : Float;        # seconds the tail has taken, read from the clock
+		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
 
 		#~
 		@hidden
@@ -2364,6 +2370,69 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_event := 16777216;
 			@one := Byte->New[1];
 			@retry := -1;
+			@tail_bytes := -1;
+		}
+
+		#~
+		Checks whether the headers frame the body, as chunked or with a Content-Length.
+		Only a framed body can show that it was cut short: one that runs to the close
+		ends the same way whole or cut.
+		@return true when the body is chunked or of a declared length
+		~#
+		method : public : IsFramed() ~ Bool {
+			return @is_chunked | @content_length >= 0;
+		}
+
+		#~
+		Checks whether the body was read to its end: the last chunk and its trailer, the
+		declared Content-Length, or, for a body that runs to the close, the close. False
+		while it is still open, after an error, and when a SetTail limit ended it first.
+		@return true when the whole body has been read
+		~#
+		method : public : IsBodyComplete() ~ Bool {
+			return @body_ended & @error = Nil & <>@tail_cut;
+		}
+
+		#~
+		Bounds the rest of the stream, for a caller that has what it needs (the last
+		event of a reply) and reads on only to see the body end or to pick up a trailing
+		event. From now on at most max_bytes more raw bytes are read, framing included,
+		and for at most about max_ms milliseconds; when either runs out the stream ends
+		with no error, and IsBodyComplete() is false. A cut connection or bad framing met
+		within the limits is still an error. The connection's read timeout is lowered to
+		max_ms, so close the stream afterwards rather than reuse the connection.
+		@param max_bytes most raw bytes still to read, 0 or more
+		@param max_ms most milliseconds still to read for, 1 or more
+		~#
+		method : public : SetTail(max_bytes : Int, max_ms : Int) ~ Nil {
+			if(@tail_bytes >= 0) {
+				return;
+			};
+
+			@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
+			@tail_ms := max_ms < 1 ? 1 : max_ms;
+			@tail_read := 0;
+			@tail_spent := 0.0;
+			@tail_clock := System.Time.Timer->New(true);
+
+			if(@socket->TypeOf(TCPSecureSocket)) {
+				@socket->As(TCPSecureSocket)->SetRecvTimeout(@tail_ms);
+			}
+			else if(@socket->TypeOf(TCPSocket)) {
+				@socket->As(TCPSocket)->SetRecvTimeout(@tail_ms);
+			};
+		}
+
+		#~
+		Reads and discards the rest of the body, the part after a "[DONE]" event
+		included, so that a body cut short is seen (see GetError) and a whole one ends
+		(see IsBodyComplete). Without SetTail first this waits for as long as the server
+		keeps the body open.
+		~#
+		method : public : Drain() ~ Nil {
+			while(ReadBodyByte() >= 0) {
+			};
+			@is_done := true;
 		}
 
 		#~
@@ -2791,15 +2860,46 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		method : ReadRawByte() ~ Int {
+			if(@tail_bytes >= 0 & <>TailLeft()) {
+				CutTail();
+				return -1;
+			};
+
 			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
 				# a body that runs to the close would otherwise end here as if it were whole
 				if(TimedOut()) {
+					# in the tail a quiet server is the limit running out, not a failure
+					if(@tail_bytes >= 0) {
+						CutTail();
+						return -1;
+					};
 					Fail("the stream timed out waiting for the server");
 				};
 				return -1;
 			};
 
+			if(@tail_bytes >= 0) {
+				@tail_read += 1;
+			};
+
 			return @one[0]->As(Int) and 0xff;
+		}
+
+		# whether the SetTail limits let one more byte be read
+		method : TailLeft() ~ Bool {
+			if(@tail_read >= @tail_bytes) {
+				return false;
+			};
+
+			@tail_spent += @tail_clock->GetElapsedTime();
+			@tail_clock->Start();
+			return @tail_spent * 1000.0 < @tail_ms->As(Float);
+		}
+
+		# a tail limit ends the body; what the cut leaves unfinished is not an error
+		method : CutTail() ~ Nil {
+			@tail_cut := true;
+			@body_ended := true;
 		}
 
 		# whether the read that just returned nothing did so because a time limit was reached
@@ -2817,7 +2917,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		# ends the body at once; the first reason given is kept
 		method : Fail(reason : String) ~ Nil {
-			if(@error = Nil) {
+			if(@error = Nil & <>@tail_cut) {
 				@error := reason;
 			};
 			@body_ended := true;

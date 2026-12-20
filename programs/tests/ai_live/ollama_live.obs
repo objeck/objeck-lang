@@ -45,7 +45,7 @@ class OllamaLive {
 			ExitIfFailed();
 			return;
 		};
-		"model: {$@model}"->PrintLine();
+		PrintRedacted("model: {$@model}");
 
 		GenerateStreaming();
 		ChatStreaming();
@@ -94,8 +94,17 @@ class OllamaLive {
 		else {
 			@failed += 1;
 			error := EndPoint->GetLastError();
-			"FAIL {$number} Ollama {$name}: {$detail} | last error: {$error}"->PrintLine();
+			PrintRedacted("FAIL {$number} Ollama {$name}: {$detail} | last error: {$error}");
 		};
+	}
+
+	# Ollama Cloud and proxied servers take a key, which they may echo back
+	function : PrintRedacted(line : String) ~ Nil {
+		key := EndPoint->GetApiKey();
+		if(key <> Nil) {
+			line := line->ReplaceAll(key, "[key]");
+		};
+		line->PrintLine();
 	}
 
 	# the pieces of a reply that finished, 0 of one that did not

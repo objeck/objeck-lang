@@ -465,13 +465,15 @@ class JsonStreamParserTest {
 		writer->WriteString(text);
 		writer->Close();
 
+		# a missing file is an error too, and would pass the cases that expect one
 		reader := FileReader->New(path);
+		ready := reader->IsOpen() & File->Size(path) > 0;
 		parser := StreamParser->New(reader);
 		got := Tokens(parser);
 		reader->Close();
 		File->Delete(path);
 
-		ok := parser->HasError() = error & (want = Nil | got->StartsWith(want));
+		ok := ready & parser->HasError() = error & (want = Nil | got->StartsWith(want));
 		Check(ok, "{$name} [error {$parser->HasError()}]");
 	}
 }

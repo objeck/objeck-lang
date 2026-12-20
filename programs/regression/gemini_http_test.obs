@@ -57,6 +57,12 @@ class GeminiHttpTest {
 
 	# bytes the next reply declares and does not send
 	@withheld : static : Int;
+	# how long the next reply keeps the connection open once it is sent, sending
+	# keep-alive comments meanwhile when @pinging, and whether it leaves out its
+	# Content-Length (the body then runs to the close)
+	@linger_ms : static : Int;
+	@pinging : static : Bool;
+	@no_length : static : Bool;
 
 	# what to answer, first in first out
 	@codes : static : Vector<IntRef>;
@@ -165,10 +171,34 @@ class GeminiHttpTest {
 		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
 		size := content->Size();
 		declared := size + GeminiHttpTest->TakeWithheld();
-		status += "Content-Length: {$declared}\r\nConnection: close\r\n\r\n";
+		if(@no_length) {
+			@no_length := false;
+		}
+		else {
+			status += "Content-Length: {$declared}\r\n";
+		};
+		status += "Connection: close\r\n\r\n";
 		client->WriteString(status);
 		client->WriteBuffer(0, size, content);
 		client->Flush();
+
+		linger := @linger_ms;
+		pinging := @pinging;
+		@linger_ms := 0;
+		@pinging := false;
+		if(linger > 0) {
+			if(pinging) {
+				pings := linger / 100;
+				each(i : pings) {
+					System.Concurrency.Thread->Sleep(100);
+					client->WriteString(": ping\n\n");
+					client->Flush();
+				};
+			}
+			else {
+				System.Concurrency.Thread->Sleep(linger);
+			};
+		};
 	}
 
 	function : Answer(client : TCPSecureSocket, code : Int, extra : String, reply : String) ~ Nil {
@@ -342,6 +372,21 @@ class GeminiHttpTest {
 	function : PushCutEvents(events : String) ~ Nil {
 		PushEvents(events);
 		@withheld := 100;
+	}
+
+	# events whose connection then stays open for linger_ms, quiet or with keep-alive
+	# comments, in a body declared `withheld` bytes longer than what is sent (-1: with
+	# no Content-Length at all)
+	function : PushOpenEvents(events : String, withheld : Int, linger_ms : Int, pinging : Bool) ~ Nil {
+		PushEvents(events);
+		if(withheld < 0) {
+			@no_length := true;
+		}
+		else {
+			@withheld := withheld;
+		};
+		@linger_ms := linger_ms;
+		@pinging := pinging;
 	}
 
 	function : PushEvents(events : String) ~ Nil {
@@ -525,6 +570,7 @@ class GeminiHttpTest {
 		TestErrors();
 		TestChat();
 		TestStream();
+		TestStreamCompletion();
 		TestCounting();
 		TestCaching();
 		TestFiles();
@@ -1008,6 +1054,106 @@ class GeminiHttpTest {
 			stream->Close();
 		};
 		Check("an early close drops the turn", chat->GetAllParts()->Size() = 0);
+	}
+
+	# which candidate a stream puts together, and when its reply is complete
+	function : TestStreamCompletion() ~ Nil {
+		events := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}");
+		events += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9}}");
+
+		"-- several candidates in a stream"->PrintLine();
+		Reset();
+		two := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'X'}]},'index':1},{'content':{'role':'model','parts':[{'text':'A'}]},'index':0}]}");
+		two += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','index':0}]}");
+		two += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Y'}]},'finishReason':'MAX_TOKENS','index':1}],'usageMetadata':{'totalTokenCount':12}}");
+		PushEvents(two);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		pieces := "";
+		while(stream <> Nil & stream->HasNext()) {
+			pieces += stream->Next();
+		};
+		Same("only the first candidate's text is streamed", pieces, "AB");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("several candidates: a candidate", candidate <> Nil);
+		if(candidate <> Nil) {
+			Same("several candidates: its text alone", candidate->GetAllText(), "AB");
+			Same("several candidates: its finish reason", candidate->GetFinishReason(), "STOP");
+			Check("several candidates: the usage after it is kept", candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 12);
+		};
+
+		"-- closed after the finish reason"->PrintLine();
+		Reset();
+		PushEvents(events);
+		Push(200, TextReply("again"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		pieces := "";
+		while(stream <> Nil & stream->HasNext()) {
+			piece := stream->Next();
+			pieces += piece;
+			if(piece->Equals("lo")) {
+				stream->Close();
+			};
+		};
+		Same("closed after the last chunk: all of the text", pieces, "Hello");
+		Check("closed after the finish reason: the turn is kept", chat->GetAllParts()->Size() = 2);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("closed after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		chat->SendPart(TextPart->New("more"), "user");
+		Same("closed after the finish reason: replayed", At(1, "contents/[1]/parts/[1]/text"), "lo");
+
+		"-- DONE, then a cut body"->PrintLine();
+		Reset();
+		PushCutEvents(events + Data("[DONE]"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("DONE then short of the length: no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("DONE then short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		Reset();
+		PushEvents(events + Data("[DONE]"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("DONE then the end of the body: a candidate", stream <> Nil & stream->GetCandidate() <> Nil);
+
+		"-- a body kept open after the finish reason"->PrintLine();
+		Reset();
+		PushOpenEvents(events, 100, 5000, false);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		timer := System.Time.Timer->New(true);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		elapsed := timer->GetElapsedTime();
+		Check("quiet after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("quiet after the finish reason: not waited out", elapsed < 4.0);
+
+		Reset();
+		PushOpenEvents(events, 100000, 5000, true);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		timer := System.Time.Timer->New(true);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		elapsed := timer->GetElapsedTime();
+		Check("keep-alive after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("keep-alive after the finish reason: not waited out", elapsed < 4.0);
+
+		# a body that runs to the close is not read past the finish reason
+		Reset();
+		PushOpenEvents(events, -1, 5000, false);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		timer := System.Time.Timer->New(true);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		elapsed := timer->GetElapsedTime();
+		Check("no length, open after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("no length, open after the finish reason: no wait", elapsed < 1.5);
+
+		Reset();
+		PushOpenEvents(events, -1, 0, false);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("no length, closed: a candidate", candidate <> Nil & candidate->GetUsage() <> Nil);
+
+		# a usage event after the finish reason, in a framed body
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}") + Data("{'usageMetadata':{'totalTokenCount':5}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("usage after the finish reason is kept", candidate <> Nil & candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 5);
 	}
 
 	function : TestCounting() ~ Nil {
@@ -1497,5 +1643,34 @@ class GeminiHttpTest {
 		Check("a stream the reader cuts off gives none", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
 		Has("and why", EndPoint->GetLastError(), "longer than the limit");
+
+		"-- a streamed interaction whose body is cut after it completes"->PrintLine();
+		done := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
+		done += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		done += Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
+		Reset();
+		PushCutEvents(done);
+		stream := Interaction->Stream(request, "test-key");
+		Check("completed, then short of the length: none", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("completed, then short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+
+		Reset();
+		PushCutEvents(done + "event: done\ndata: [DONE]\n\n");
+		stream := Interaction->Stream(request, "test-key");
+		Check("completed, DONE, then short of the length: none", stream <> Nil & stream->GetInteraction() = Nil);
+
+		Reset();
+		PushEvents(done + "event: done\ndata: [DONE]\n\n");
+		stream := Interaction->Stream(request, "test-key");
+		Check("completed, DONE, whole: an interaction", stream <> Nil & stream->GetInteraction() <> Nil);
+
+		Reset();
+		PushOpenEvents(done, 100, 5000, false);
+		stream := Interaction->Stream(request, "test-key");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		elapsed := timer->GetElapsedTime();
+		Check("quiet after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
+		Check("quiet after completing: not waited out", elapsed < 4.0);
 	}
 }

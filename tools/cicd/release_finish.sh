@@ -149,7 +149,7 @@ if [ "$FROM" -le 3 ]; then
     if echo "$OUT" | grep -q '^nothing to do'; then
       note "markers already name $TAG"
     else
-      ( cd "$WT" && python tools/docs/guides_to_html.py >/dev/null 2>&1 )
+      ( cd "$WT" && python tools/docs/guides_to_html.py >/dev/null ) || die "guides_to_html.py failed (its message is above): fix that on master first"
       BR="docs/flip-markers-$VERSION"
       git -C "$WT" checkout -q -B "$BR"
       git -C "$WT" add -A README.md docs

@@ -112,7 +112,8 @@ stream->Close();
 		~#
 		New(input : System.IO.Filesystem.FileReader) {
 			@input := input;
-			@whole_lines := true;
+			# a FIFO or device has no size and may never end, so it is read as a stream
+			@whole_lines := input->Size() > 0;
 			Start();
 		}
 
@@ -122,7 +123,7 @@ stream->Close();
 		~#
 		New(input : System.IO.Filesystem.FileReaderWriter) {
 			@input := input;
-			@whole_lines := true;
+			@whole_lines := input->Size() > 0;
 			Start();
 		}
 
