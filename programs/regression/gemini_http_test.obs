@@ -89,6 +89,7 @@ class GeminiHttpTest {
 	# a refusal's message repeats the key and the upload URL, as a careless server might
 	@echo : static : Bool;
 	@say : static : String;
+	@grant : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -219,7 +220,8 @@ class GeminiHttpTest {
 		if(@say <> Nil) {
 			message := @say;
 		};
-		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
+		extra := @grant <> Nil ? "X-Goog-Upload-URL: {$@grant}\r\n" : "";
+		Answer(client, code, extra, J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
 	}
 
 	function : Header(headers : Map<String, String>, name : String) ~ String {
@@ -315,6 +317,7 @@ class GeminiHttpTest {
 		@finalize_redirect := Nil;
 		@echo := false;
 		@say := Nil;
+		@grant := Nil;
 	}
 
 	# a header of the index-th request, "" when it was not sent
@@ -1076,6 +1079,13 @@ class GeminiHttpTest {
 		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
 
 		Reset();
+		PushEvents(Data("{'promptFeedback':{'blockReason':'Invalid key test-secret-123'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
+		Check("a blocked stream gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("its reason is masked", EndPoint->GetLastError(), "[redacted]");
+		Check("and holds no key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("42") + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		Check("an event that is not an object gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
@@ -1327,6 +1337,14 @@ class GeminiHttpTest {
 		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
 		Check("nor an upload address it never read", EndPoint->GetLastError()->Find("session-1") < 0);
 
+		# a gateway's upload address need not look like Google's
+		ResetUpload();
+		@grant := "https://localhost:{$@port}/sessions/private-grant-abcdef99";
+		@start_code := 403;
+		@say := "no such session {$@grant}";
+		Fails("a refused start that names its address", "[redacted]", 1);
+		Check("it does not repeat that address", EndPoint->GetLastError()->Find("private-grant") < 0);
+
 		# a gateway may put the grant in the path, and an error may hold the path alone
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
@@ -1442,6 +1460,25 @@ class GeminiHttpTest {
 		failed := GeminiOperation->Get("operations/op9", secret);
 		failure := failed <> Nil ? failed->GetError() : Nil;
 		Check("an operation error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'batches/b6','done':true,'error':{'test-secret-123456':'Invalid credential'}}");
+		batch := GeminiBatch->Get("b6", secret);
+		failure := batch <> Nil ? batch->GetError() : Nil;
+		Check("a key used as a name is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'Invalid key test-secret-123456'}}");
+		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
+		failure := EndPoint->GetLastError();
+		Check("a block reason is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		# only the key is taken from what the model says
+		Reset();
+		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));
+		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
+		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
+		Check("a link in a reply is left, the key is not", said->Has("https://example.com/upload") & said->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
