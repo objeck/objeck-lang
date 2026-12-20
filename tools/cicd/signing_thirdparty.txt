@@ -17,3 +17,11 @@ libwebp*.dll
 libmodplug*.dll
 libmp3lame*.dll
 nghttp2*.dll
+# Image codecs the modular OpenCV build of Windows ARM64 loads (vcpkg)
+z.dll
+libz.dll
+jpeg62.dll
+libpng16.dll
+tiff.dll
+liblzma.dll
+libsharpyuv.dll

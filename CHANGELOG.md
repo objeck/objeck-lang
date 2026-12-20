@@ -23,7 +23,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **No API key is sent over a TLS connection the VM does not verify.** This covers the OpenAI, Gemini, Anthropic and Ollama libraries, the agent backends and the model hub, including a key passed straight to a request. `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1` allows it on purpose.
 - **`x-api-key`, `x-goog-api-key` and `api-key` headers are dropped on a cross-origin redirect**, as `Authorization` already was.
-- **A Gemini error that echoes the key or an upload address** is masked before it is printed, as well as in `GetLastError()`.
+- **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
 
 ### Added

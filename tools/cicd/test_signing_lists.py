@@ -42,6 +42,18 @@ class Lists(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("10 to sign", r.stdout)
 
+    def test_arm64_codecs_are_listed(self):
+        """Every codec DLL the ARM64 deploy may copy, read from the script itself."""
+        script = os.path.join(HERE, "..", "..", "core", "release", "deploy_windows.cmd")
+        with open(script, encoding="utf-8", errors="replace") as f:
+            lines = [ln for ln in f if "for %%c in (" in ln and ".dll" in ln]
+        self.assertEqual(len(lines), 1, "the codec loop moved: update this test")
+        names = lines[0].split("(", 1)[1].split(")", 1)[0].split()
+        with tempfile.TemporaryDirectory() as tmp:
+            make(tmp, TREE + ["bin/" + n for n in names])
+            done = run(tmp)
+            self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_print_lists_only_first_party(self):
         with tempfile.TemporaryDirectory() as tmp:
             make(tmp, TREE)
