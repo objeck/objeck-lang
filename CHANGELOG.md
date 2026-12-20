@@ -53,9 +53,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is unchanged.
 
-### Known limitations
+### Known limitations of probabilistic programs
 
-Probabilistic programs; each is at the edge of what a `Float` holds:
+Each is at the edge of what a `Float` holds:
 
 - Two `Poisson` rates that differ only in their last digits, observed with a count near 9×10^18, are not told
   apart, because their logarithms are the same `Float`.
