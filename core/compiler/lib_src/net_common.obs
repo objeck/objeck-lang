@@ -876,7 +876,7 @@ bundle Web.HTTP {
 						if(name->Equals("error")) {
 							return true;
 						};
-						if(name->Equals("response") & c = '{') {
+						if((name->Equals("response") | name->Equals("interaction")) & c = '{') {
 							in_response := true;
 							response_name := Nil;
 							response_valued := false;

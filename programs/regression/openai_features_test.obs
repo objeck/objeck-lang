@@ -700,6 +700,9 @@ class OpenAIFeaturesTest {
 			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':'{}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{}'}]}}",
 			"{'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Kyiv\\'}'}]}}",
 			"{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}\n\ndata: {'type':'response.completed','response':{'error':{'message':'Generation failed'}}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.function_call_arguments.done','item_id':'fc1','arguments':'{\\'city\\':\\'Kyiv\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}]}}",
+			"{'type':'response.function_call_arguments.done','item_id':'fc1'}",
+			"{'type':'response.function_call_arguments.done','item_id':'fc1','arguments':{}}",
 			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{\\'a\\':1}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{}'}]}}"];
 		fault := faults[index];
 		fault := Q(fault->ReplaceAll("%", head));
@@ -1397,7 +1400,7 @@ class OpenAIFeaturesTest {
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
-		each(i : 37) {
+		each(i : 40) {
 			EndPoint->SetLastError(Nil);
 			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
 			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
