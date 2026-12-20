@@ -1016,7 +1016,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 			@call_id := call_id;
 			@tool_name := tool_name;
 			@arguments := arguments;
-			@content := content;
+			# a copy: a handler may keep the string it returned and write in it again
+			@content := content = Nil ? Nil : String->New(content);
 			@status := status;
 			@millis := millis;
 		}
@@ -4992,6 +4993,28 @@ result->GetText()->PrintLine();
 			return text;
 		}
 
+		# whether another call holds the same arguments object
+		method : private : Shared(own : AgentToolCall, arguments : JsonElement) ~ Bool {
+			if(arguments = Nil) {
+				return false;
+			};
+
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				calls := entries->Get(i)->GetToolCalls();
+				if(calls <> Nil) {
+					each(j : calls) {
+						one := calls->Get(j);
+						if(one <> own & one->GetArguments() = arguments) {
+							return true;
+						};
+					};
+				};
+			};
+
+			return false;
+		}
+
 		# every object and value of every call's arguments
 		method : private : AllObjects() ~ Vector<JsonElement> {
 			objects := Vector->New()<JsonElement>;
@@ -5132,8 +5155,12 @@ result->GetText()->PrintLine();
 					};
 					@replayed := recorded;
 					others : String;
+					shared : String;
 					if(@tape <> Nil & <>@replaying) {
 						others := OtherArguments(call, original);
+						if(Shared(call, original)) {
+							shared := original->ToString();
+						};
 					};
 					try {
 						outcome := Execute(call);
@@ -5147,6 +5174,15 @@ result->GetText()->PrintLine();
 					if(others <> Nil) {
 						if(<>OtherArguments(call, original)->Equals(others)) {
 							@edited_elsewhere := true;
+						};
+					};
+					# a replay writes into the object the call holds, which reaches the calls sharing it.
+					# A call given another object instead leaves them as they were
+					if(shared <> Nil) {
+						if(call->GetArguments() <> original) {
+							if(<>original->ToString()->Equals(shared)) {
+								@edited_elsewhere := true;
+							};
 						};
 					};
 					if(outcome->GetStatus()->Equals("skipped")) {
@@ -6490,7 +6526,7 @@ result->GetText()->PrintLine();
 			last := at;
 			while(last > 0) {
 				c := lower->Get(last - 1);
-				if(c <> ' ' & c <> '\t' & c <> '\r' & c <> '\n' & c <> '"' & c <> '\'' & c <> ':' & c <> '=' & c <> '\\') {
+				if(c <> ' ' & c <> '\t' & c <> '\r' & c <> '\n' & c <> '"' & c <> '\'' & c <> ':' & c <> '=' & c <> '\\' & c <> '[' & c <> '{') {
 					break;
 				};
 				last -= 1;
@@ -7117,11 +7153,6 @@ if(tape->GetMismatch() <> Nil) {
 				return text;
 			};
 
-			trimmed := text->Trim();
-			if(<>(trimmed->StartsWith("{") | trimmed->StartsWith("["))) {
-				return text;
-			};
-
 			out := String->New();
 			# for each object or array still open, whether it sits under the header's name
 			open := Vector->New()<BoolRef>;
@@ -7131,7 +7162,8 @@ if(tape->GetMismatch() <> Nil) {
 			i := 0;
 			while(i < size) {
 				c := text->Get(i);
-				if(c = '"') {
+				# outside every bracket a quote is one of prose's, and starts no string
+				if(c = '"' & open->Size() > 0) {
 					end := i + 1;
 					while(end < size & text->Get(end) <> '"') {
 						end += text->Get(end) = '\\' ? 2 : 1;
@@ -7164,7 +7196,7 @@ if(tape->GetMismatch() <> Nil) {
 							inner := Embedded(value);
 							masked := header ? Authorized(inner) : inner;
 							if(<>masked->Equals(value)) {
-								token := JsonElement->New(masked)->ToString();
+								token := Respelled(token, value, masked);
 							};
 						};
 					};
@@ -7190,6 +7222,69 @@ if(tape->GetMismatch() <> Nil) {
 					i += 1;
 				};
 			};
+			return out;
+		}
+
+		# the quoted token for 'masked', keeping as the old token spelled it what comes before and
+		# after the part that changed, so that two texts which differ there still differ
+		function : private : Respelled(token : String, value : String, masked : String) ~ String {
+			shorter := value->Size() < masked->Size() ? value->Size() : masked->Size();
+			same_start := 0;
+			while(same_start < shorter & value->Get(same_start) = masked->Get(same_start)) {
+				same_start += 1;
+			};
+			same_end := 0;
+			while(same_end < shorter - same_start & value->Get(value->Size() - 1 - same_end) = masked->Get(masked->Size() - 1 - same_end)) {
+				same_end += 1;
+			};
+
+			# where each character of the value is written: an escape is several characters for one
+			starts := Vector->New()<IntRef>;
+			counts := Vector->New()<IntRef>;
+			last := token->Size() - 1;
+			i := 1;
+			while(i < last) {
+				size := 1;
+				if(token->Get(i) = '\\' & i + 1 < last) {
+					size := token->Get(i + 1) = 'u' & i + 5 < last ? 6 : 2;
+				};
+				unit := Literal("\"{$token->SubString(i, size)}\"");
+				# half of a surrogate pair reads only with its other half
+				if((unit = Nil | unit->Size() = 0) & i + size + 6 <= last) {
+					size += 6;
+					unit := Literal("\"{$token->SubString(i, size)}\"");
+				};
+				if(unit = Nil) {
+					return JsonElement->New(masked)->ToString();
+				};
+				starts->AddBack(IntRef->New(i));
+				counts->AddBack(IntRef->New(unit->Size()));
+				i += size;
+			};
+
+			# the units wholly before the change, then those wholly after it
+			head := 1;
+			kept_start := 0;
+			u := 0;
+			while(u < starts->Size() & kept_start + counts->Get(u)->Get() <= same_start) {
+				kept_start += counts->Get(u)->Get();
+				u += 1;
+				head := u < starts->Size() ? starts->Get(u)->Get() : last;
+			};
+			tail := last;
+			kept_end := 0;
+			v := starts->Size() - 1;
+			while(v >= u & kept_end + counts->Get(v)->Get() <= same_end) {
+				kept_end += counts->Get(v)->Get();
+				tail := starts->Get(v)->Get();
+				v -= 1;
+			};
+
+			middle := JsonElement->New(masked->SubString(kept_start, masked->Size() - kept_end - kept_start))->ToString();
+			out := String->New();
+			out->Append(token->SubString(0, head));
+			out->Append(middle->SubString(1, middle->Size() - 2));
+			out->Append(token->SubString(tail, token->Size() - tail));
 			return out;
 		}
 
@@ -7231,15 +7326,23 @@ if(tape->GetMismatch() <> Nil) {
 			if(AgentJs->IsObject(elem)) {
 				copy := AgentJs->Object();
 				names := elem->GetNames();
+				# for a name that has been taken, the next number to try
+				numbered := Hash->New()<String, IntRef>;
 				each(i : names) {
 					name := names->Get(i);
 					# two names can mask alike, and the second must not take the place of the first
 					masked := MaskedString(name);
 					unique := masked;
-					count := 2;
-					while(copy->Has(unique)) {
+					if(copy->Has(unique)) {
+						next := numbered->Find(masked);
+						count := next = Nil ? 2 : next->Get();
 						unique := "{$masked}#{$count}";
-						count += 1;
+						while(copy->Has(unique)) {
+							count += 1;
+							unique := "{$masked}#{$count}";
+						};
+						numbered->Remove(masked);
+						numbered->Insert(masked, IntRef->New(count + 1));
 					};
 					copy->Insert(unique, Masked(elem->Get(name), IsHeaderName(name)));
 				};
@@ -7258,7 +7361,13 @@ if(tape->GetMismatch() <> Nil) {
 				if(header) {
 					return JsonElement->New(Authorized(Embedded(elem->GetString())));
 				};
-				return JsonElement->New(MaskedString(Embedded(elem->GetString())));
+				said := MaskedString(Embedded(elem->GetString()));
+				# a string that held a key and reads as the mark of a number, below, is marked as a
+				# string. The mark itself holds no key, so masking it again leaves it alone
+				if(elem->GetString()->StartsWith("#number ") & <>said->Equals(elem->GetString())) {
+					said := "#string {$said}";
+				};
+				return JsonElement->New(said);
 			};
 			# a key made of digits would be masked in the written text, which would then not read
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
