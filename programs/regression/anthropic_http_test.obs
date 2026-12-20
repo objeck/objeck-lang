@@ -47,6 +47,13 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		if(key->Equals("echo-encoding-9Zk3m2")) {
+			# a gateway that names the key as its Content-Encoding
+			response->SetHeader("Content-Encoding", key);
+			response->SetCodeTypeContent(200, "text/event-stream", "\n"->ToByteArray());
+			return false;
+		};
+
 		if(key->Equals("echo-stream-5Rt8w1")) {
 			echoed := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"refused echo-stream-5Rt8w1\"}}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", echoed->ToByteArray());
@@ -399,6 +406,19 @@ class AnthropicHttpTest {
 		};
 		err := EndPoint->GetLastError();
 		Check("and a stream event's", stream <> Nil & err <> Nil & err->Find(key) < 0 & err->Find("[redacted]") > -1);
+
+		key := "echo-encoding-9Zk3m2";
+		chat := Chat->New("claude-sonnet-5-5", key);
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		if(stream <> Nil) {
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			stream->GetReply();
+		};
+		err := EndPoint->GetLastError();
+		Check("and what the reader says of the encoding", err <> Nil & err->Find(key) < 0);
 	}
 
 	function : Main(args : String[]) ~ Nil {

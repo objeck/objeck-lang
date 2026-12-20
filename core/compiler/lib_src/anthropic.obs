@@ -793,12 +793,22 @@ bundle API.Anthropic {
 		}
 
 		#~
+		Text with the key the request sent struck from it, for what the server or the reader
+		reports
+		@param text text to show
+		@return the text without the key
+		~#
+		method : public : Strike(text : String) ~ String {
+			return EndPoint->Struck(text, @key);
+		}
+
+		#~
 		Marks the stream failed for a reason found outside its events, such as a body cut
 		short after message_stop
 		@param message the reason, set as the last error
 		~#
 		method : public : Fail(message : String) ~ Nil {
-			EndPoint->SetLastError(EndPoint->Struck(message, @key));
+			EndPoint->SetLastError(Strike(message));
 			@failed := true;
 		}
 
@@ -1402,7 +1412,7 @@ reply := stream->GetReply();
 				# why a reply without its message_stop ended, when the reader knows
 				reason := @events->GetError();
 				if(reason <> Nil & <>@assembler->IsDone() & <>@assembler->IsFailed()) {
-					EndPoint->SetLastError("the stream ended before message_stop: {$reason}");
+					EndPoint->SetLastError(@assembler->Strike("the stream ended before message_stop: {$reason}"));
 				};
 			};
 		}
