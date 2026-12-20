@@ -730,6 +730,43 @@ bundle Web.HTTP {
 			return result;
 		}
 
+		# a text with every JSON and percent escape in it undone, as deep as they are nested
+		#~
+		@hidden
+		~#
+		function : Unspelled(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			level := text;
+			depth := 0;
+			more := true;
+			while(more & depth < 8) {
+				more := false;
+				if(level->Find("\\") > -1) {
+					decoded := UndoEscapes(level);
+					if(decoded->Size() < level->Size()) {
+						level := decoded;
+						depth += 1;
+						more := true;
+					};
+				};
+				if(<>more & level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						if(plain->Size() < level->Size()) {
+							level := plain;
+							depth += 1;
+							more := true;
+						};
+					};
+				};
+			};
+
+			return level;
+		}
+
 		# true for an "error" or ".failed" event line, or data or a line that is an error object
 		#~
 		@hidden
@@ -2609,6 +2646,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@return true if done
 		~#
 		method : public : IsDone() ~ Bool {
+			if(@event <> Nil) {
+				if(@event->Equals("error") | @event->EndsWith(".failed")) {
+					return false;
+				};
+			};
+
 			return @data <> Nil & @data->Equals("[DONE]");
 		}
 
@@ -2977,7 +3020,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 				if(line->IsEmpty()) {
 					# Blank line = end of event
-					if(has_data) {
+					# an event named for a failure is told even with nothing to say
+					if(has_data | event_type->Equals("error") | event_type->EndsWith(".failed")) {
 						return SSEEvent->New(event_type, data_buf, id);
 					};
 					# Nothing gathered: the next event starts afresh

@@ -1064,6 +1064,19 @@ class GeminiHttpTest {
 		};
 		Check("an error event fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
 
+		# nor is one the end-of-stream signal, or nothing for want of data
+		ends := ["event: error\ndata: [DONE]\n\n", "event: error\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") + ends[i]);
+			chat := Chat->New("gemini-3.8-flash", "test-key");
+			stream := chat->Stream(TextPart->New("hi"), "user");
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			Check("a bare error event {$i} fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+		};
+
 		# the finish reason arrives and then the connection is cut: with text in the
 		# last chunk and without
 		last := ["{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}",
@@ -2376,6 +2389,15 @@ class GeminiHttpTest {
 			content->Next();
 		};
 		Check("encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+
+		# escaped twice, the first piece is far longer than the key it spells
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%252d%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("long encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
