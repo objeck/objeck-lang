@@ -137,6 +137,14 @@
      <li><strong><code>JsonParser</code> no longer makes an extra, trimmed copy of a document that needs none.</strong></li>
      <li><strong><code>JsonElement</code> writes strings that need escaping much faster</strong>: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. <code>ToString()</code>, <code>Format()</code> and <code>Encode()</code> now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the <code>int:string:format</code> property set to <code>dec</code> or <code>oct</code>, a <code>\u</code> escape had been written with those digits, and is now always hex.</li>
     </ul>
+    <h3 id="known-limitations">Known limitations</h3>
+    <p>Record and replay; each needs unusual input:</p>
+    <ul>
+     <li>In a tool's parameter schema, a string that itself begins with the masking marker <code>#number </code> and holds a secret can compare equal to the same string with <code>#string </code> in front of it, so that change replays.</li>
+     <li>Where a prompt holds the text <code>[REDACTED]</code> right beside a secret, a change only in how a character is escaped (<code>\u0021</code> for <code>!</code>) can go unnoticed.</li>
+     <li>An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.</li>
+     <li>A tape edited so that a model reply's tool call is <code>null</code> is not always reported as damaged.</li>
+    </ul>
     <h2 id="v2026120---2026-12-06">[v2026.12.0] - 2026-12-06</h2>
     <h3 id="added-1">Added</h3>
     <ul>
