@@ -2926,7 +2926,9 @@ scope->GetStepsUsed()->PrintLine();
 			reason : String;
 			if(agent->IsReplaying()) {
 				# a replay spends nothing and takes cancels and deadlines from the tape, so it is let in:
-				# refused here, the tape would go unread and report no mismatch
+				# refused here, the tape would go unread and report no mismatch. A run that was refused
+				# when recording is refused again
+				reason := agent->ReplayRefused();
 			}
 			else if(@cancel->IsCancelled()) {
 				reason := "cancelled";
@@ -4081,18 +4083,15 @@ result->GetText()->PrintLine();
 		@return the transcript; check IsCompleted() before trusting GetText()
 		~#
 		method : public : Run(prompt : String) ~ AgentResult {
-			# a run that a scope refused asked nothing: the recording says so, whatever scope replays it
-			if(@tape <> Nil & @tape->IsReplaying() & AgentJs->Same(@tape->PeekKind(), "refused")) {
-				refused := @tape->NextRefused();
+			scope := AgentScope->Current();
+			if(scope = Nil) {
+				# a run that a scope refused asked nothing: the recording says so, with no scope here
+				refused := ReplayRefused();
 				if(refused <> Nil) {
 					halted := AgentResult->New();
 					halted->Halt(refused, "the run did not start: the agent scope has nothing left of this limit");
 					return halted;
 				};
-			};
-
-			scope := AgentScope->Current();
-			if(scope = Nil) {
 				return RunLoop(prompt);
 			};
 			return scope->RunAgent(@self, prompt);
@@ -4155,6 +4154,18 @@ result->GetText()->PrintLine();
 				@scope := saved_scope;
 			};
 			return result;
+		}
+
+		#~
+		The stop reason of the next run when the tape has it as refused, taking it from the tape
+		@hidden
+		@return the reason, or Nil
+		~#
+		method : public : ReplayRefused() ~ String {
+			if(@tape <> Nil & @tape->IsReplaying() & AgentJs->Same(@tape->PeekKind(), "refused")) {
+				return @tape->NextRefused();
+			};
+			return Nil;
 		}
 
 		#~
@@ -5890,18 +5901,26 @@ result->GetText()->PrintLine();
 			result := text;
 			secrets := @secrets;
 			if(secrets <> Nil) {
+				# all are looked for in the text as it is: one key taken out first would hide another
+				# that holds it or runs into it
+				until := Int->New[text->Size()];
+				found := false;
 				i := 0;
 				while(i < secrets->Size()) {
 					secret := secrets->Get(i);
+					found := MarkKey(text, secret, until) | found;
 					# inside JSON that is held in a string, a key with a quote or a backslash is written
 					# with escapes, twice over when that JSON holds JSON
 					once := Escaped(secret);
 					if(<>once->Equals(secret)) {
-						result := result->ReplaceAll(Escaped(once), "[REDACTED]");
-						result := result->ReplaceAll(once, "[REDACTED]");
+						found := MarkKey(text, once, until) | found;
+						found := MarkKey(text, Escaped(once), until) | found;
 					};
-					result := result->ReplaceAll(secret, "[REDACTED]");
 					i += 1;
+				};
+
+				if(found) {
+					result := Struck(text, until);
 				};
 			};
 
@@ -5944,6 +5963,40 @@ result->GetText()->PrintLine();
 			MarkPrefix(text, "AIza", 16, marks);
 			MarkPrefix(text, "Bearer ", 8, marks);
 			return marks;
+		}
+
+		# notes, where the key starts, how far it reaches
+		function : private : MarkKey(text : String, key : String, until : Int[]) ~ Bool {
+			found := false;
+			at := text->Find(0, key);
+			while(at > -1) {
+				if(at + key->Size() > until[at]) {
+					until[at] := at + key->Size();
+				};
+				found := true;
+				at := text->Find(at + 1, key);
+			};
+			return found;
+		}
+
+		# the text with each marked stretch replaced: keys that overlap are one stretch
+		function : private : Struck(text : String, until : Int[]) ~ String {
+			out := String->New();
+			covered := 0;
+			for(i := 0; i < text->Size(); i += 1;) {
+				if(until[i] > 0) {
+					if(i >= covered) {
+						out->Append("[REDACTED]");
+					};
+					if(until[i] > covered) {
+						covered := until[i];
+					};
+				};
+				if(i >= covered) {
+					out->Append(text->Get(i));
+				};
+			};
+			return out;
 		}
 
 		# marks what ScrubPrefix would replace
@@ -6410,7 +6463,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			recorded := AgentJs->Text(event, "name");
-			if(<>AgentJs->Same(recorded, Redactor->Scrub(name))) {
+			if(<>AgentJs->Same(recorded, MaskedString(name))) {
 				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
 				return value;
 			};
@@ -6518,7 +6571,7 @@ if(tape->GetMismatch() <> Nil) {
 				each(i : names) {
 					name := names->Get(i);
 					# two names can mask alike, and the second must not take the place of the first
-					masked := Redactor->Scrub(name);
+					masked := MaskedString(name);
 					unique := masked;
 					count := 2;
 					while(copy->Has(unique)) {
@@ -6572,16 +6625,21 @@ if(tape->GetMismatch() <> Nil) {
 			marked := Bool->New[size];
 			found := false;
 			plain := text;
-			for(depth := 0; plain->Has("\\"); depth += 1;) {
+			work := 0;
+			while(plain->Has("\\")) {
 				next_begins := Int->New[plain->Size()];
 				next_ends := Int->New[plain->Size()];
 				next := Unescaped(plain, begins, ends, next_begins, next_ends);
 				if(next->Size() = plain->Size()) {
 					break;
 				};
-				# nothing real is wrapped this deep, and looking further costs the square of its length
-				if(depth = 64) {
-					return "[REDACTED]";
+				# looking through every level costs up to the square of the length. Text far past anything
+				# real is masked whole, with its hash so that two such texts still compare as different
+				work += plain->Size();
+				if(work > 33554432) {
+					length := text->Size();
+					hash := text->HashID();
+					return "[REDACTED] {$length} {$hash}";
 				};
 				plain := next;
 				begins := next_begins;
@@ -6653,6 +6711,9 @@ if(tape->GetMismatch() <> Nil) {
 									i += 6;
 								};
 							};
+						};
+						if(code >= 0xD800 & code <= 0xDFFF) {
+							code := 0xFFFD;
 						};
 						out->Append(code->As(Char));
 					};
@@ -6912,7 +6973,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			if(<>IsString(AgentJs->Child(event, "text")) | <>IsString(AgentJs->Child(event, "provider")) |
-					<>IsWhole(AgentJs->Child(event, "input_tokens")) | <>IsWhole(AgentJs->Child(event, "output_tokens"))) {
+					<>IsCount(AgentJs->Child(event, "input_tokens")) | <>IsCount(AgentJs->Child(event, "output_tokens"))) {
 				return false;
 			};
 
@@ -6956,6 +7017,10 @@ if(tape->GetMismatch() <> Nil) {
 			# written back as an Int it is the same text: no fraction, no exponent, and in range
 			number := elem->GetInt();
 			return number->ToString()->Equals(elem->ToString());
+		}
+
+		function : IsCount(elem : JsonElement) ~ Bool {
+			return IsWhole(elem) & elem->GetInt() >= 0;
 		}
 
 		# a member that may be left out, and is a string when it is there
@@ -7093,13 +7158,13 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			recorded := AgentJs->Text(event, "name");
-			if(<>AgentJs->Same(recorded, Redactor->Scrub(name ?? ""))) {
+			if(<>AgentJs->Same(recorded, MaskedString(name ?? ""))) {
 				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
 				return Nil;
 			};
 
 			given := AgentJs->Text(event, "arguments");
-			now := Redactor->Scrub(MaskedText(arguments) ?? "null");
+			now := MaskedString(MaskedText(arguments) ?? "null");
 			if(<>AgentJs->Same(given, now)) {
 				Fail("the tool '{$name}' is called with {$now}, recorded {$given}");
 				return Nil;
@@ -7123,8 +7188,12 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(event->Has("observed")) {
 				wanted := changed ?? AgentJs->Text(event, "arguments");
-				now := Redactor->Scrub(MaskedText(arguments) ?? "null");
-				if(<>AgentJs->Same(wanted, now)) {
+				now := MaskedString(MaskedText(arguments) ?? "null");
+				if(<>sink_changed) {
+					# one that changed them and changed them back leaves no trace in the value
+					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and none does now");
+				}
+				else if(<>AgentJs->Same(wanted, now)) {
 					Fail("a trace sink changed the arguments of the tool '{$name}' when it was recorded, and they are {$now}, not {$wanted}");
 				};
 				return Nil;
@@ -7148,7 +7217,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>AgentJs->Same(recorded, status)) {
 				Fail("the call of '{$name}' ends as '{$status}', recorded '{$recorded}'");
 			}
-			else if(<>AgentJs->Same(AgentJs->Text(event, "content"), Redactor->Scrub(outcome->GetContent() ?? ""))) {
+			else if(<>AgentJs->Same(AgentJs->Text(event, "content"), MaskedString(outcome->GetContent() ?? ""))) {
 				Fail("the result of '{$name}' differs from the recording");
 			};
 		}

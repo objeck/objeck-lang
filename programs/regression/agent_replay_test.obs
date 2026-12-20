@@ -183,6 +183,31 @@ class AtEnd implements AgentTraceSink {
 }
 
 # a sink that writes into the arguments of the last call the model made
+# changes a call's argument before the tool runs, and changes it back after
+class SinkSwap implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("tool_start") | kind->Equals("tool_end")) {
+      zone := kind->Equals("tool_start") ? "b" : "a";
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->GetArguments()->Insert("zone", zone);
+          };
+        };
+      };
+    };
+  }
+}
+
 class SinkMark implements AgentTraceSink {
   @agent : Agent;
   @mark : String;
@@ -302,6 +327,7 @@ class AgentReplayTest {
     TestRefusedRun();
     TestToolAndSink();
     TestEveryEscape();
+    TestChangedBack();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -1053,6 +1079,21 @@ class AgentReplayTest {
     Check("no sink either time", Remarked(Marked(Nil), Nil)->Equals("completed"));
   }
 
+  function : TestChangedBack() ~ Nil {
+    "-- a sink that changes a call and changes it back"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkSwap->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("what the tool saw is not lost without it", Remarked(tape, Nil)->Equals("replay_mismatch"));
+  }
+
   # one run with a prompt, recorded and replayed with another
   function : Prompted(recorded : String, replayed : String) ~ String {
     script := Vector->New()<AgentReply>;
@@ -1113,6 +1154,14 @@ class AgentReplayTest {
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetTape(altered);
     Check("a reason that is none is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    through := AgentScope->New();
+    first := through->RunAgent(replay, "go")->GetStopReason();
+    second := through->RunAgent(replay, "go")->GetStopReason();
+    Check("and the same through a scope", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
   }
 
   function : TestToolAndSink() ~ Nil {
@@ -1165,7 +1214,23 @@ class AgentReplayTest {
       deep := deep->ReplaceAll("\\", "\\u005c");
     };
     text := Kept("examplepassword", deep);
-    Check("past any real depth it is masked whole", text->Has("[REDACTED]") & text->Find("u005c") < 0);
+    Check("and is left as it is where no key is", text->Has("u005c") & text->Find("[REDACTED]") < 0);
+    Check("so two such prompts still differ", Prompted("Approve {$deep}", "Reject {$deep}")->Equals("replay_mismatch"));
+
+    Redactor->Add("prefix1234");
+    text := Kept("prefix1234PRIVATE_SUFFIX", "prefix1234PRIVATE_SUFFIX");
+    Check("a key that holds another is masked whole", text->Find("PRIVATE") < 0);
+    Redactor->Add("abcdefgh-over");
+    text := Kept("over-ijklmnop", "abcdefgh-over-ijklmnop");
+    Check("and keys that run into each other", text->Find("ijklmnop") < 0 & text->Find("abcdefgh") < 0);
+    text := Kept("abc\ufffdsecret123", "{\"k\":\"\\u0061bc\\ud800secret123\"}");
+    Check("an unpaired surrogate is what the parser reads", text->Find("secret123") < 0);
+
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("\\u0065xamplepassword", "v");
+    tape->Rewind();
+    Check("a kept name compares as it was masked", tape->Keep("\\u0065xamplepassword", "w")->Equals("v") & tape->GetMismatch() = Nil);
 
     Redactor->Add("123456789012");
     registry := ToolRegistry->New();
