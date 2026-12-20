@@ -1150,6 +1150,8 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
      <li>A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock. A live cancel, or an <code>AgentScope</code> with nothing left, does not keep a replay from starting. Step, call and token budgets are counted again.</li>
      <li>The model's name and settings belong to the backend and are not checked.</li>
      <li>Keys and key-shaped text are replaced with <code>[REDACTED]</code> before they are recorded, but a tape holds your prompts and tool results. Treat the file as you would those.</li>
+     <li>Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way, such as base64 or a URL escape, is not found.</li>
+     <li><code>Keep</code> records nothing during a tool call, a trace sink's <code>tool_end</code> included; a replay that reaches such a call ends as <code>replay_mismatch</code>.</li>
      <li>The check compares the masked text, so two requests that differ only in a key look the same. A secret you register with <code>Redactor-&gt;Add</code> has to be registered for the replay too.</li>
      <li>One tape serves one agent at a time, and records only on the thread that runs it. An agent run from inside a tool is replaced by that tool's recorded result.</li>
      <li>Only <code>API.Agent</code> records. Calls made straight to the provider libraries are not recorded.</li>

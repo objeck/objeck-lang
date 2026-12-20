@@ -1452,6 +1452,10 @@ What a tape covers, and what it does not:
 - The model's name and settings belong to the backend and are not checked.
 - Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
   prompts and tool results. Treat the file as you would those.
+- Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way,
+  such as base64 or a URL escape, is not found.
+- `Keep` records nothing during a tool call, a trace sink's `tool_end` included; a replay that reaches
+  such a call ends as `replay_mismatch`.
 - The check compares the masked text, so two requests that differ only in a key look the same. A secret
   you register with `Redactor->Add` has to be registered for the replay too.
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from

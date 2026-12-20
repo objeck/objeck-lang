@@ -4584,10 +4584,12 @@ result->GetText()->PrintLine();
 			attempt := 0;
 			finished := false;
 			@last_error := Nil;
-			if(@tape <> Nil & <>@replaying) {
-				@tape->Sent(@conversation, tools);
-			};
 			while(<>finished) {
+				# before every attempt: a backend that changes what it is handed, then fails, is
+				# answered on the retry from the changed request
+				if(@tape <> Nil & <>@replaying) {
+					@tape->Sent(@conversation, tools);
+				};
 				@model_calls += 1;
 				limit := CallLimit();
 				started := @clock->Ms();
@@ -6253,7 +6255,15 @@ if(tape->GetMismatch() <> Nil) {
 		method : public : Keep(name : String, value : String) ~ String {
 			# only the thread that runs the agent records: a tool left running on its own thread
 			# after its time limit is not part of the run
-			if(name = Nil | @held | Thread->GetCurrentId() <> @owner) {
+			if(name = Nil | Thread->GetCurrentId() <> @owner) {
+				return value;
+			};
+
+			if(@held) {
+				# nothing is recorded during a tool call, so a replay can not give this value back
+				if(@replaying) {
+					Fail("the value '{$name}' is kept during a tool call, where nothing is recorded");
+				};
 				return value;
 			};
 
@@ -6276,6 +6286,11 @@ if(tape->GetMismatch() <> Nil) {
 			recorded := AgentJs->Text(event, "name");
 			if(<>AgentJs->Same(recorded, Redactor->Scrub(name))) {
 				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
+				return value;
+			};
+			kept := AgentJs->Child(event, "value");
+			if(kept <> Nil & <>IsString(kept)) {
+				Fail("the recording of the kept value '{$name}' is damaged");
 				return value;
 			};
 			return AgentJs->Text(event, "value");
@@ -6391,9 +6406,26 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
-				return JsonElement->New(Redactor->Scrub(elem->GetString()));
+				return JsonElement->New(MaskedString(elem->GetString()));
 			};
 			return elem;
+		}
+
+		# a string with keys masked. One that holds JSON is masked as JSON too, as a key can be
+		# spelled there with escapes that the text does not show
+		function : MaskedString(text : String) ~ String {
+			masked := Redactor->Scrub(text);
+			trimmed := masked->Trim();
+			if(trimmed->StartsWith("{") | trimmed->StartsWith("[")) {
+				held := JsonParser->TextToElement(masked);
+				if(held <> Nil) {
+					inner := Masked(held)->ToString();
+					if(<>inner->Equals(held->ToString())) {
+						return inner;
+					};
+				};
+			};
+			return masked;
 		}
 
 		# the text of a value with keys masked, or Nil for none
@@ -6629,8 +6661,9 @@ if(tape->GetMismatch() <> Nil) {
 				return false;
 			};
 
-			text := elem->ToString();
-			return <>text->Has(".") & <>text->Has("e") & <>text->Has("E");
+			# written back as an Int it is the same text: no fraction, no exponent, and in range
+			number := elem->GetInt();
+			return number->ToString()->Equals(elem->ToString());
 		}
 
 		# a member that may be left out, and is a string when it is there

@@ -102,6 +102,56 @@ class Rewriter implements ChatBackend {
   }
 }
 
+class Flaky implements ChatBackend {
+  @calls : Int;
+
+  New() {
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    @calls += 1;
+    if(@calls = 1) {
+      conversation->SetSystem("replacement");
+      return Nil;
+    };
+    return AgentReply->Say("about the replacement");
+  }
+
+  method : public : GetLastError() ~ String {
+    return "try again";
+  }
+}
+
+class Spelled implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    return "{\"credential\":\"\\u0065xamplepassword\"}";
+  }
+}
+
+class Stamper implements AgentTraceSink {
+  @tape : AgentTape;
+  @stamp : String;
+
+  New(tape : AgentTape, stamp : String) {
+    @tape := tape;
+    @stamp := stamp;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("tool_end")) {
+      @tape->Keep("stamp", @stamp);
+    };
+  }
+}
+
 class Canceller implements AgentObserver {
   @cancel : AgentCancel;
 
@@ -172,6 +222,10 @@ class AgentReplayTest {
     TestAlikeNames();
     TestTampered();
     TestRewritten();
+    TestRetried();
+    TestHeldSecrets();
+    TestKeptInTrace();
+    TestKeptTypes();
     TestNothingRuns(path);
     TestOutcomes();
     TestMasking();
@@ -789,6 +843,73 @@ class AgentReplayTest {
     replay->SetSystem("original");
     replay->SetTape(tape);
     Check("what was sent replays", replay->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
+  }
+
+  function : TestRetried() ~ Nil {
+    "-- a backend that changes its request and then fails"->PrintLine();
+    tape := AgentTape->New();
+    live := Agent->New(Flaky->New(), ToolRegistry->New());
+    live->SetSystem("original");
+    live->SetModelRetries(2, 60000);
+    live->SetTape(tape);
+    Check("the retry answers", live->Run("go")->IsCompleted());
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("original");
+    replay->SetModelRetries(2, 60000);
+    replay->SetTape(tape);
+    Check("the answered request is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestHeldSecrets() ~ Nil {
+    "-- a registered key spelled with escapes in JSON"->PrintLine();
+    Redactor->Add("examplepassword");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    text := tape->ToString();
+    Check("it is masked", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+  }
+
+  function : TestKeptInTrace() ~ Nil {
+    "-- a value kept while a tool call is traced"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTrace(Stamper->New(tape, "first"));
+    live->SetTape(tape);
+    live->Run(Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTrace(Stamper->New(tape, "second"));
+    replay->SetTape(tape);
+    result := replay->Run(Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("the replay says it can not give it back", result->GetStopReason()->Equals("replay_mismatch") & why->Has("kept during a tool call"));
+  }
+
+  function : TestKeptTypes() ~ Nil {
+    "-- a kept value and a count altered"->PrintLine();
+    tape := AgentTape->New();
+    tape->Keep("number", "7");
+    altered := AgentTape->Parse(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42"));
+    Check("the altered tape parses", altered <> Nil);
+    if(altered <> Nil) {
+      altered->Keep("number", "0");
+      Check("a number for a kept string is damage", altered->GetMismatch() <> Nil);
+    };
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    Tampered(tape->ToString(), "\"input_tokens\":0", "\"input_tokens\":999999999999999999999999", "a count too large for an Int");
   }
 
   function : TestDamaged() ~ Nil {
