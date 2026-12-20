@@ -642,6 +642,12 @@ bundle API.Anthropic {
 			}
 			else if(event->Equals("content_block_delta")) {
 				delta := json->Get("delta");
+				# a piece that is lost leaves a reply, or a tool's input, that reads as whole
+				if(<>HasPiece(delta)) {
+					EndPoint->SetLastError("a stream event is missing its piece");
+					@failed := true;
+					return Nil;
+				};
 				kind := Field->Text(delta, "type");
 				if(kind <> Nil) {
 					if(kind->Equals("text_delta")) {
@@ -695,6 +701,46 @@ bundle API.Anthropic {
 			};
 
 			return Nil;
+		}
+
+		# whether a content delta has a kind and, for a kind read here, its piece
+		method : private : HasPiece(delta : JsonElement) ~ Bool {
+			if(delta = Nil) {
+				return false;
+			};
+
+			if(delta->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			kind := Field->Text(delta, "type");
+			if(kind = Nil) {
+				return false;
+			};
+
+			member : String;
+			if(kind->Equals("text_delta")) {
+				member := "text";
+			}
+			else if(kind->Equals("thinking_delta")) {
+				member := "thinking";
+			}
+			else if(kind->Equals("input_json_delta")) {
+				member := "partial_json";
+			}
+			else if(kind->Equals("signature_delta")) {
+				member := "signature";
+			}
+			else {
+				return true;
+			};
+
+			piece := delta->Get(member);
+			if(piece = Nil) {
+				return false;
+			};
+
+			return piece->GetType() = JsonElement->JsonType->STRING;
 		}
 
 		method : CloseBlock() ~ Nil {
