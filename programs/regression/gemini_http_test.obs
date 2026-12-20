@@ -55,6 +55,9 @@ class GeminiHttpTest {
 	@keys : static : Vector<String>;
 	@bodies : static : Vector<String>;
 
+	# bytes the next reply declares and does not send
+	@withheld : static : Int;
+
 	# what to answer, first in first out
 	@codes : static : Vector<IntRef>;
 	@types : static : Vector<String>;
@@ -161,7 +164,8 @@ class GeminiHttpTest {
 		content := reply->ToByteArray();
 		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
 		size := content->Size();
-		status += "Content-Length: {$size}\r\nConnection: close\r\n\r\n";
+		declared := size + GeminiHttpTest->TakeWithheld();
+		status += "Content-Length: {$declared}\r\nConnection: close\r\n\r\n";
 		client->WriteString(status);
 		client->WriteBuffer(0, size, content);
 		client->Flush();
@@ -326,6 +330,18 @@ class GeminiHttpTest {
 		@codes->AddBack(IntRef->New(code));
 		@types->AddBack("application/json");
 		@replies->AddBack(J(text));
+	}
+
+	function : TakeWithheld() ~ Int {
+		withheld := @withheld;
+		@withheld := 0;
+		return withheld;
+	}
+
+	# events in a body that is declared longer than what is sent
+	function : PushCutEvents(events : String) ~ Nil {
+		PushEvents(events);
+		@withheld := 100;
 	}
 
 	function : PushEvents(events : String) ~ Nil {
@@ -943,6 +959,18 @@ class GeminiHttpTest {
 		Check("no candidate", stream <> Nil & stream->GetCandidate() = Nil);
 		Has("the error is kept", EndPoint->GetLastError(), "overloaded");
 		Check("the turn is rolled back", chat->GetAllParts()->Size() = 0);
+
+		# the finish reason arrives and then the connection is cut: with text in the
+		# last chunk and without
+		last := ["{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}",
+			"{'candidates':[{'content':{'parts':[]},'finishReason':'STOP'}]}"];
+		each(i : last) {
+			Reset();
+			PushCutEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data(last[i]));
+			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			Check("a stream cut after its finish reason has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+			Has("and says it was cut", EndPoint->GetLastError(), "ended before the reply was complete");
+		};
 
 		Reset();
 		# [DONE] ends the event stream here with no finish reason seen

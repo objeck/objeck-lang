@@ -14,8 +14,11 @@ bundle Data.JSON.Stream {
 	The input is one JSON document (RFC 8259). Next() reports its tokens in order
 	and returns false at the end of the document, or at the first thing that is not
 	JSON, after which HasError() is true. Level 0 is outside the document's object
-	or array, level 1 is inside it. Sockets and pipes return a very long line in
-	pieces, so a line of 2000 characters or more is joined to the next one.
+	or array, level 1 is inside it. A FileReader or FileReaderWriter gives whole
+	lines. Sockets and pipes return a very long line in pieces and cannot say where
+	a line ends, so from any other stream a line of 2000 characters or more is
+	joined to the next one, and 65536 empty lines in a row end the input. Pass a
+	file as a FileReader, not as an InputStream, to keep its line breaks.
 
 	```
 stream := FileReader->New(filename);
@@ -50,6 +53,9 @@ stream->Close();
 
 		# a socket's ReadLine() returns "" for ever once the connection is closed
 		@empty_lines : Int;
+
+		# a file's ReadLine() returns whole lines, then Nil
+		@whole_lines : Bool;
 
 		# the containers open around the cursor, true for an object
 		@level : Int;
@@ -96,6 +102,31 @@ stream->Close();
 		~#
 		New(input : InputStream) {
 			@input := input;
+			Start();
+		}
+
+		#~
+		Constructor for a file. Every line break in the file is kept, however long
+		the line, and the input ends at the end of the file.
+		@param input file to read
+		~#
+		New(input : System.IO.Filesystem.FileReader) {
+			@input := input;
+			@whole_lines := true;
+			Start();
+		}
+
+		#~
+		Constructor for a file open for reading and writing, read as a FileReader is
+		@param input file to read
+		~#
+		New(input : System.IO.Filesystem.FileReaderWriter) {
+			@input := input;
+			@whole_lines := true;
+			Start();
+		}
+
+		method : Start() ~ Nil {
 			@objects := Bool->New[64];
 			@stream := Char->New[0];
 			NextChar();
@@ -788,7 +819,7 @@ stream->Close();
 			# A line of 2000 or more characters may be a piece of one that a socket or
 			# pipe cut (at 8191 bytes), so no break goes after it: that never changes
 			# the tokens of valid JSON, and a break inside a token would
-			else if(@stream_offset = size & @stream_line > 0 & size < 2000) {
+			else if(@stream_offset = size & @stream_line > 0 & (@whole_lines | size < 2000)) {
 				@cur_char := '\n';
 				@stream_offset += 1;
 			}
@@ -808,7 +839,7 @@ stream->Close();
 						@empty_lines := 0;
 					};
 
-					if(@empty_lines <= 65536) {
+					if(@whole_lines | @empty_lines <= 65536) {
 						@stream := line->ToCharArray();
 						@stream_offset := 0;
 						@stream_line += 1;

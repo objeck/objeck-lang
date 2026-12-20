@@ -46,6 +46,7 @@ class JsonStreamParserTest {
 		CutLines();
 		ClosedSocket();
 		Files();
+		FileLineBreaks();
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} of {$@checks} JSON stream parser checks failed"->PrintLine();
@@ -410,6 +411,48 @@ class JsonStreamParserTest {
 		Check(<>parser->HasError() & got->Equals(want), "a CR LF file with a long line");
 
 		File->Delete(name);
+	}
+
+	# a file's line breaks are all kept, and only its end ends the input
+	function : FileLineBreaks() ~ Nil {
+		long := Padded(2000);
+		FileRefused(long + "\n34]", "a number across a line of 2000 characters");
+
+		text := String->New("[\"");
+		each(i : 2500) {
+			text->Append('y');
+		};
+		FileRefused(text + "\nz\"]", "a line break inside a long string");
+
+		blanks := String->New();
+		each(i : 70000) {
+			blanks->Append('\n');
+		};
+		FileTokens(blanks + "42", "n:42@0", false, "70,000 blank lines before a document");
+		FileTokens("42" + blanks + "43", "n:42@0", true, "a second document after 70,000 blank lines");
+	}
+
+	function : FileRefused(text : String, name : String) ~ Nil {
+		FileTokens(text, Nil, true, name);
+	}
+
+	# 'want' is Nil when only the error matters
+	function : FileTokens(text : String, want : String, error : Bool, name : String) ~ Nil {
+		suffix := Int->Random(1000000000);
+		path := "json_stream_parser_{$suffix}.tmp";
+
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+
+		reader := FileReader->New(path);
+		parser := StreamParser->New(reader);
+		got := Tokens(parser);
+		reader->Close();
+		File->Delete(path);
+
+		ok := parser->HasError() = error & (want = Nil | got->StartsWith(want));
+		Check(ok, "{$name} [error {$parser->HasError()}]");
 	}
 }
 

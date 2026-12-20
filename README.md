@@ -538,6 +538,14 @@ More: [all the guides](docs/guides/README.md), the 53 numbered programs in [`pro
 
 Full details for every release are in the [CHANGELOG](CHANGELOG.md).
 
+### v2026.12.1
+  * **AI libraries on the current APIs** &mdash; OpenAI, Gemini and Ollama gain streaming, function calling and tool loops, plus conversations, file search and realtime where the provider has them; `Web.HTTP.HttpStream` reads a response line by line. Some OpenAI and Gemini classes and constants were removed.
+  * **No key over an unverified connection** &mdash; the AI libraries, agent backends and model hub refuse to send an API key while the VM does not verify TLS certificates, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.
+  * **Stricter JSON (check your code)** &mdash; `JsonParser` now refuses missing and trailing commas, bare words and content after the document. `StreamParser` reports the right tokens and refuses what is not JSON; its levels are one lower than before. Strings that need escaping are written much faster.
+  * **OpenGL** &mdash; `Game.OpenGL` opens a 4.1 core context where the driver has one, falls back to 3.3, and adds tessellation.
+  * **Games** &mdash; Checkers, Draughts Arena and Lifter One ship in the release packages, under `examples/games`.
+  * **Compiler fixes** &mdash; a constructor can build its own class through its own overload; `Parent(...)` from an ordinary method passes the instance, and from a `function` it is now a compile error.
+
 ### v2026.12.0 ✅
   * **Faster interpreter and generated code** &mdash; interpreted code (`--jit=off`, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated `a + b` over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; `String->Equals` and `String->Compare` are native VM traps.
   * **Sparse machine learning** &mdash; `System.ML.SparseMatrix` is a native CSR matrix; `LogisticRegression` fits it with an L-BFGS solver; `DenseNetwork` trains and predicts on it (equal to the dense path to about 1e-12) and skips zero entries in matrix products (32x on bag-of-words input); `TF_IDF` counts terms natively, gives bit-identical results and returns rows as a `CsrMatrix`.
@@ -596,14 +604,6 @@ agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
 result := agent->Run("What is 17 plus 25? Use the add tool.");
 # answer: The sum of 17 and 25 is **42**.
 ```
-
-### v2026.11.3 
-  * **Regular expressions are 4.5 to 27 times faster** &mdash; `RegEx` finds where the longest match ends with a lazily built DFA, one table lookup per character, and skips start positions that cannot begin a match. On 680 KB of text a class-first search went from 0.55 s to 0.043 s and an alternation with a group from 0.99 s to 0.09 s. Patterns with `\b` or `\B`, or that need more than 1,024 states, run on the NFA as before; capture groups are unchanged. A `RegEx` can now be shared by threads (matching on one instance is serialized).
-  * **RegEx bugs fixed** &mdash; `{n}` was read as `{n,}`, so `a{2}` matched `aaa`; it now means exactly n, and `{n,}` is accepted. `ReplaceAll` matched against text it had already rewritten (`\bx` on `xx` with `-` gave `--`); it now works in one pass over the original. `^a`, `^a+`, `^a$` and `^$` were rejected; they compile. Unknown letter or digit escapes, including the backreference `\1`, were silently read as the literal character; they and a trailing backslash are now an error.
-  * **Parallel vector search** &mdash; `VectorIndex->SetThreads(n)` splits a search over a large index into n parts on their own threads and merges them in the same order a single scan uses, so ids, scores and ties are identical. 100,000 vectors of 128 values, L2, top 10: 66 queries/s on one thread, 315 on sixteen.
-  * **Nearest neighbors and edit distance** &mdash; `KNearestNeighbors->Query` keeps the best k in a heap in one pass instead of building and sorting an object per row: 200 queries over 50,000 rows of 16 values took 15.1 s and now take 0.057 s (13 to 3,506 queries/s). A k below 1 or a Nil query returns no neighbors instead of ending with an allocation error. `TextSimilarity->LevenshteinDistance` keeps two rows instead of the full matrix (20,000 pairs: 0.68 s to 0.12 s), and a new `LevenshteinDistance(a, b, max_distance)` stops at a ceiling; `SpellChecker->Suggest` uses it.
-  * **Nine new collection types and sturdier collections** &mdash; `Deque`, `MultiSet`, `UnionFind`, `Trie`, `OrderedHash`, `BiMap`, `PriorityMap` (with decrease-key), `FenwickTree` and `BloomFilter` join the collections library, with one shared merge sort for `Vector` and `CompareVector`, `Vector` insert, slice and add-all, doubling growth, and a `Stack` that no longer crashes near 500,000 entries. A `Nil` key or value lookup now reports not-found instead of ending the program. Thirteen new regression tests cover them.
-  * **Library workloads are measured** &mdash; `docs/performance.md` has a new Library workloads section with the regex, vector search, nearest-neighbor, edit-distance, string and JSON timings behind these numbers, and what it did not measure.
 
 ## Downloads
 

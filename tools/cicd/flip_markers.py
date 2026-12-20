@@ -10,9 +10,10 @@ on the front page, and flipping them before the tag exists serves a 404 (the v20
 What it changes, and it asserts every one of them, so a marker that has moved fails loudly instead of being skipped:
   README.md            release badge, the .deb and tarball Quick Start URLs and commands, the "what is new" link,
                        the green tick moves from OLD to NEW, "Latest Release"
-  docs/web/index.html  the hero badge
-  docs/web/readme.html the Download button, "is the current release", the underline moves to NEW, and NEW's notes block
-                       (the v<NEW> section of docs/readme.html, written by the update-docs step) is inserted
+  docs/web/readme.html NEW's notes (the v<NEW> section of docs/readme.html, written by the update-docs step) are
+                       inserted above the newest release on the page
+The version numbers on the site's pages are not its business: tools/docs/guides_to_html.py stamps them from
+core/shared/version.h.
 
 Exit 0 and a one-line summary on success; any missing marker exits 1 with the marker named and NOTHING written.
 """
@@ -78,35 +79,28 @@ def main(argv):
     out['README.md'] = s
 
     # ---------------------------------------------------------------- website
-    out['docs/web/index.html'] = rep(rd('docs/web/index.html'),
-                                     'readme.html">v%s &middot; JIT-compiled' % old,
-                                     'readme.html">v%s &middot; JIT-compiled' % new, 'hero badge')
-
     src = rd('docs/readme.html')
-    head_new = '<h3><u><a href="https://github.com/objeck/objeck-lang/releases/tag/v%s"' % new
+    tag = 'https://github.com/objeck/objeck-lang/releases/tag/v%s' % new
     lines = src.split('\n')
-    start = next((k for k, l in enumerate(lines) if head_new in l), None)
+    start = next((k for k, l in enumerate(lines) if l.lstrip().startswith('<h3>') and tag + '"' in l), None)
     if start is None:
         raise SystemExit('FAIL: docs/readme.html has no v%s notes section (run the update-docs step first)' % new)
     end = next((k for k in range(start + 1, len(lines)) if lines[k].lstrip().startswith('<h3>')), None)
     if end is None:
         raise SystemExit('FAIL: could not find the end of the v%s notes section in docs/readme.html' % new)
-    block = '\n'.join(lines[start:end])
+    heading = '   <h2><a href="%s">v%s</a></h2>' % (tag, new)
+    if lines[start].endswith('\r'):
+        heading += '\r'
+    block = '\n'.join([heading] + lines[start + 1:end])
     if not block.endswith('\n'):
         block += '\n'
 
     web = rd('docs/web/readme.html')
-    web = rep(web, '>Download v%s</a>' % old, '>Download v%s</a>' % new, 'Download button')
-    web = rep(web, 'v%s is the current release' % old, 'v%s is the current release' % new, '"is the current release"')
-    old_head = ('<h3><u><a href="https://github.com/objeck/objeck-lang/releases/tag/v%s" '
-                'style="color: inherit; text-decoration: none;">v%s</a></u></h3>') % (old, old)
-    new_head = old_head.replace('<u>', '').replace('</u>', '')
-    i = web.index(old_head) if old_head in web else -1
-    if i < 0:
-        raise SystemExit('FAIL: docs/web/readme.html has no underlined v%s heading' % old)
-    line_start = web.rfind('\n', 0, i) + 1
-    web = web[:line_start] + block + web[line_start:]
-    web = rep(web, old_head, new_head, 'old heading underline')
+    if tag + '"' not in web:
+        m = re.search(r'^[ \t]*<h2><a href="https://github\.com/objeck/objeck-lang/releases/tag/v', web, re.M)
+        if not m:
+            raise SystemExit('FAIL: docs/web/readme.html has no release heading to put v%s above' % new)
+        web = web[:m.start()] + block + web[m.start():]
     out['docs/web/readme.html'] = web
 
     # nothing is written until every marker has been found
