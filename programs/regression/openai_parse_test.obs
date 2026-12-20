@@ -49,20 +49,25 @@ class OpenAIParseTest {
     return err <> Nil & err->Find(text) > -1;
   }
 
-  # offline: the keys are dummies and nothing is sent
-  function : TestKeptKeys() ~ Nil {
-    # more keys go out than a few while the first request is still unanswered
-    EndPoint->SentToken("sk-first-3Kd9q4");
-    each(i : 40) {
-      EndPoint->SentToken("sk-later-{$i}-abcd");
-    };
-    EndPoint->SetLastError("refused sk-first-3Kd9q4");
-    kept := EndPoint->GetLastError();
-    Check("a key is struck however many went out after it", kept <> Nil & kept->Find("sk-first-3Kd9q4") < 0);
-
-    EndPoint->ParseBody("{\"error\":{\"message\":\"Invalid request\",\"code\":\"sk-first-3Kd9q4\"}}");
+  # offline: the key is a dummy and nothing is sent. A reply is struck of the key its own request
+  # carried as it arrives, so nothing is kept for another request to evict or to race on
+  function : TestStruckReplies() ~ Nil {
+    key := "sk-first-3Kd9q4";
+    body := "{\"error\":{\"message\":\"refused {$key}\",\"code\":\"{$key}\"}}";
+    reply := Web.HTTP.Response->New(body->ToByteArray(), 401, "application/json");
+    EndPoint->HttpFailed(EndPoint->StruckReply(reply, key));
+    message := EndPoint->GetLastError();
+    Check("a key in an error reply is struck", message <> Nil & message->Find(key) < 0 & message->Find("[redacted]") > -1);
     code := EndPoint->GetLastErrorCode();
-    Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-first-3Kd9q4") < 0);
+    Check("also when it comes back as the error's code", code <> Nil & code->Find(key) < 0);
+
+    page := "proxy says {$key}";
+    struck := EndPoint->StruckReply(Web.HTTP.Response->New(page->ToByteArray(), 200, "text/html"), key);
+    Check("a page that is not JSON is struck too", EndPoint->ResponseText(struck)->Find(key) < 0);
+
+    worked := "{\"text\":\"{$key}\"}";
+    kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), key);
+    Check("a reply that worked is left as it came", EndPoint->ResponseText(kept)->Equals(worked));
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -238,7 +243,7 @@ class OpenAIParseTest {
     Check("a stray closing brace is Nil", ToolArguments("{\"a\":1}}") = Nil);
 
     TestStrictArguments();
-    TestKeptKeys();
+    TestStruckReplies();
   }
 
   # test text with ' for a double quote and ^ for a backslash

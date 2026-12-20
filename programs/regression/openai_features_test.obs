@@ -625,6 +625,10 @@ class OpenAIFeaturesTest {
 				if(body->Find("m-s-error") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamErrorReply());
 				};
+				if(body->Find("m-s-echo") > -1) {
+					return MockReply->New(200, "text/event-stream",
+						"event: error\ndata: {\"type\":\"error\",\"code\":\"x\",\"message\":\"refused sk-stream-2Mn7c4\",\"param\":null}\n\n");
+				};
 				if(body->Find("m-s-denied") > -1) {
 					return MockReply->New(401, "{\"error\":{\"message\":\"Bad key\"}}");
 				};
@@ -1037,6 +1041,10 @@ class OpenAIFeaturesTest {
 		stream := ResponseRequest->New("m-s-error", "x")->Stream("test-key");
 		Check("an error event fails the stream", stream <> Nil & stream->GetResponse() = Nil & Same(EndPoint->GetLastError(), "Bad stream"));
 
+		stream := ResponseRequest->New("m-s-echo", "x")->Stream("sk-stream-2Mn7c4");
+		Check("a stream error that quotes the key is struck", stream <> Nil & stream->GetResponse() = Nil &
+			Has(EndPoint->GetLastError(), "[redacted]") & <>Has(EndPoint->GetLastError(), "sk-stream-2Mn7c4"));
+
 		Check("a refused stream is Nil", ResponseRequest->New("m-s-denied", "x")->Stream("test-key") = Nil);
 		Check("with the status", Same(EndPoint->GetLastError(), "HTTP 401") & EndPoint->GetLastStatusCode() = 401);
 	}
@@ -1213,14 +1221,6 @@ class OpenAIFeaturesTest {
 		code := EndPoint->GetLastErrorCode();
 		Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-code-5Rt8w1") < 0);
 
-		# more keys go out than a few while the first request is still unanswered
-		EndPoint->SentToken("sk-first-3Kd9q4");
-		each(i : 40) {
-			EndPoint->SentToken("sk-later-{$i}-abcd");
-		};
-		EndPoint->SetLastError("refused sk-first-3Kd9q4");
-		kept := EndPoint->GetLastError();
-		Check("a key is struck however many went out after it", kept <> Nil & kept->Find("sk-first-3Kd9q4") < 0);
 
 		each(i : 9) {
 			EndPoint->SetLastError(Nil);
