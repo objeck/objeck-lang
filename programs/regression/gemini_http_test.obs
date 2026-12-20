@@ -1887,7 +1887,8 @@ class GeminiHttpTest {
 			"{'event_type':'step.start','index':0,'step':null}",
 			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}"];
 		deltas := ["null", "{'text':'x'}", "{'type':'arguments_delta','arguments':null}", "{'type':'arguments_delta'}",
-			"{'type':'text'}", "{'type':'thought_signature','signature':1}"];
+			"{'type':'text'}", "{'type':'thought_signature','signature':1}", "{'type':'thought_summary'}",
+			"{'type':'thought_summary','content':{'type':'text'}}"];
 		cases := Vector->New()<String>;
 		each(i : events) {
 			cases->AddBack(Data(events[i]));
@@ -1905,6 +1906,29 @@ class GeminiHttpTest {
 			};
 			reply := stream <> Nil ? stream->GetInteraction() : Nil;
 			Check("an event with a piece missing fails the stream: {$i}", stream <> Nil & reply = Nil);
+		};
+
+		# a reply that was not streamed is read joined across its parts and steps too
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'why','thought':true},{'text':'123456'}]},'finishReason':'STOP'}]}");
+		candidates := Model->GenerateContent("m", User("q"), secret);
+		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		Check("parts that add up to the key are struck", said->Has("[redacted]") & <>said->Has("123456"));
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true},{'text':'ok'}]},'finishReason':'STOP'}]}");
+		candidates := Model->GenerateContent("m", User("q"), secret);
+		thoughts := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetThoughts() : "";
+		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		Check("so are thoughts, and the text beside them is kept", <>thoughts->Has("123456") & said->Equals("ok"));
+		Reset();
+		steps := "{'id':'i1','status':'completed','steps':[{'type':'thought','summary':[{'type':'text','text':'test-secret-'}]},{'type':'model_output','content':[{'type':'text','text':'test-secret-'}]},{'type':'thought','summary':[{'type':'text','text':'123456'}]},{'type':'model_output','content':[{'type':'text','text':'123456'}]}]}";
+		Push(200, steps);
+		Push(200, steps);
+		replies := [Interaction->Create(request, secret), Interaction->Get("i1", secret)];
+		each(i : replies) {
+			made : Interaction := replies[i];
+			Check("steps that add up to the key are struck: {$i}",
+				made <> Nil & <>made->GetText()->Has("123456") & <>made->GetThoughts()->Has("123456"));
 		};
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
