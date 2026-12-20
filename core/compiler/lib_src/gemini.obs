@@ -10547,7 +10547,20 @@ stream->Close();
 						Unread();
 						return Nil;
 					};
-					@id := EndPoint->JsonString(created_json, "id");
+					created := EndPoint->JsonString(created_json, "id");
+					# a stream is of one interaction: another one created in it, or an empty ID in
+					# the place of the one given, is not the same stream
+					if(created <> Nil) {
+						if(@id <> Nil & @id->Size() > 0) {
+							if(<>@id->Equals(created)) {
+								Unread();
+								return Nil;
+							};
+						};
+						if(created->Size() > 0) {
+							@id := created;
+						};
+					};
 				};
 			}
 			else if(type->Equals("step.stop")) {

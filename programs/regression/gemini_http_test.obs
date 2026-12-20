@@ -2624,6 +2624,12 @@ class GeminiHttpTest {
 		Push(200, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'c1','name':'a','arguments':{}},{'type':'function_call','id':'c1','name':'b','arguments':{}}]}");
 		Check("a stored interaction with two calls of one ID", Interaction->Get("i1", "test-key") = Nil);
 
+		# one stream, one interaction
+		created := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}");
+		Check("a stream that creates two interactions", Interacted(created + text + Data("{'event_type':'interaction.created','interaction':{'id':'i2'}}"), "{'id':'i2','status':'completed'}") = Nil);
+		Check("and an empty ID after one", Interacted(created + text + Data("{'event_type':'interaction.created','interaction':{'id':''}}"), "{'id':'i2','status':'completed'}") = Nil);
+		Check("and one interaction created again", Interacted(created + text + created, "{'id':'i1','status':'completed'}") <> Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}
