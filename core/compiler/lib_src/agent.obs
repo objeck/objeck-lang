@@ -5362,9 +5362,13 @@ result->GetText()->PrintLine();
 			if(swapped <> Nil) {
 				for(i := 0; i < swapped->Size(); i += 1;) {
 					steps := swapped->Get(i)->Get("at");
-					path := "";
+					path := String->New();
 					for(j := 0; j < steps->Size(); j += 1;) {
-						path := PathStep(path, steps->Get(j)->GetString());
+						name := steps->Get(j)->GetString();
+						length := name->Size();
+						path->Append(length);
+						path->Append(':');
+						path->Append(name);
 					};
 					was := JsonParser->TextToElement(swapped->Get(i)->Get("was")->GetString());
 					if(was <> Nil) {
@@ -7104,8 +7108,10 @@ if(tape->GetMismatch() <> Nil) {
 			return step->Size() > 0;
 		}
 
-		# a string that is itself JSON, with a header's name somewhere in it, is masked by its members
-		# too, however its brackets and spaces are laid out. It is written again only when that changes it
+		# a string that is itself JSON, with a header's name somewhere in it, has the strings under
+		# that name masked where they are written, however its brackets and spaces are laid out.
+		# Nothing else of it changes: writing it again from what it parses to would drop a name given
+		# twice, and two texts that differ there would then read as one
 		function : private : Embedded(text : String) ~ String {
 			if(<>(text->ToLower()->Has("authorization") | text->Has("\\u"))) {
 				return text;
@@ -7115,16 +7121,92 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>(trimmed->StartsWith("{") | trimmed->StartsWith("["))) {
 				return text;
 			};
-			parsed := JsonParser->TextToElement(text);
-			if(parsed = Nil) {
-				return text;
-			};
 
-			masked := Masked(parsed, false)->ToString();
-			if(masked->Equals(parsed->ToString())) {
-				return text;
+			out := String->New();
+			# for each object or array still open, whether it sits under the header's name
+			open := Vector->New()<BoolRef>;
+			pending := false;  # a name has been read and its value has not
+			header := false;
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					end := i + 1;
+					while(end < size & text->Get(end) <> '"') {
+						end += text->Get(end) = '\\' ? 2 : 1;
+					};
+					if(end >= size) {
+						out->Append(text->SubString(i, size - i));
+						return out;
+					};
+
+					token := text->SubString(i, end - i + 1);
+					after := end + 1;
+					while(after < size & (text->Get(after) = ' ' | text->Get(after) = '\t' | text->Get(after) = '\r' | text->Get(after) = '\n')) {
+						after += 1;
+					};
+
+					value := Literal(token);
+					if(after < size & text->Get(after) = ':') {
+						pending := value <> Nil & IsHeaderName(value);
+					}
+					else {
+						if(pending) {
+							header := true;
+						}
+						else {
+							header := open->Size() > 0 & open->Get(open->Size() - 1)->Get();
+						};
+						pending := false;
+						if(value <> Nil) {
+							# the string may carry JSON of its own
+							inner := Embedded(value);
+							masked := header ? Authorized(inner) : inner;
+							if(<>masked->Equals(value)) {
+								token := JsonElement->New(masked)->ToString();
+							};
+						};
+					};
+					out->Append(token);
+					i := end + 1;
+				}
+				else {
+					if(c = '{' | c = '[') {
+						under := pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
+						open->AddBack(BoolRef->New(under));
+						pending := false;
+					}
+					else if(c = '}' | c = ']') {
+						if(open->Size() > 0) {
+							open->RemoveBack();
+						};
+						pending := false;
+					}
+					else if(c = ',') {
+						pending := false;
+					};
+					out->Append(c);
+					i += 1;
+				};
 			};
-			return masked;
+			return out;
+		}
+
+		# the string a quoted JSON token stands for, or Nil when it is not one
+		function : private : Literal(token : String) ~ String {
+			list := JsonParser->TextToElement("[{$token}]");
+			if(list = Nil) {
+				return Nil;
+			};
+			if(<>AgentJs->IsArray(list)) {
+				return Nil;
+			};
+			if(list->Size() <> 1) {
+				return Nil;
+			};
+			value := list->Get(0);
+			return value->GetType() = JsonElement->JsonType->STRING ? value->GetString() : Nil;
 		}
 
 		# a member named for the header, masked as the header line would be
@@ -7174,7 +7256,7 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				if(header) {
-					return JsonElement->New(Authorized(elem->GetString()));
+					return JsonElement->New(Authorized(Embedded(elem->GetString())));
 				};
 				return JsonElement->New(MaskedString(Embedded(elem->GetString())));
 			};

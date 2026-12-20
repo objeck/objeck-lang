@@ -1847,6 +1847,11 @@ class AgentReplayTest {
     Check("a header in JSON held as a string is struck, however it is spaced", spaced->Find("abcdefgh") < 0);
     second := Carried("[{\"Authorization\":[\"a first value long enough to put the next out of reach\",\"bearer qrstuvwxyz\"]}]");
     Check("and past the header's first value", second->Find("qrstuvwx") < 0);
+    wrapped := Carried("{\"Authorization\":\"{\\\"Authorization\\\":[\\\"a description long enough to hide the name\\\",\\\"bearer abcdefghijk\\\"]}\"}");
+    Check("a header's value that carries JSON with a header in it is struck", wrapped->Find("abcdefgh") < 0);
+    once := Carried("{\"Authorization\":\"Bearer abcdefghijk\",\"task\":\"delete\",\"task\":\"inspect\"}");
+    changed_task := Carried("{\"Authorization\":\"Bearer abcdefghijk\",\"task\":\"create\",\"task\":\"inspect\"}");
+    Check("striking a header keeps a name given twice", once->Has("delete") & changed_task->Has("create") & once->Find("abcdefgh") < 0);
     plain := Carried("{ \"note\" : \"authorization is by ticket\" }");
     Check("JSON with nothing to strike is left as written", plain->Has(" : "));
     Check("a tool that writes into an earlier call's arguments is a mismatch that says why", Meddled());
