@@ -107,7 +107,6 @@ bundle API.Google.Gemini {
 	class EndPoint {
 		@last_message : static : String;
 		@api_key : static : String;
-		@sent_keys : static : Vector<String>;
 		@base_url : static : String;
 		@pem : static : String;
 
@@ -230,19 +229,65 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			# the callers hand this on as it is, a batch's or an operation's error among them
-			return Mask(error_message);
+			return Redact(error_message, @api_key, Nil);
 		}
 
-		# text with every key that was sent struck from it: a server may echo what it was given
-		function : private : Mask(text : String) ~ String {
-			masked := Redact(text, @api_key, Nil);
-			sent := @sent_keys;
-			if(sent <> Nil) {
-				each(i : sent) {
-					masked := Redact(masked, sent->Get(i), Nil);
+		# text with the default key and the key of this request struck from it: a server may echo
+		# what it was given
+		#~
+		@hidden
+		~#
+		function : StrikeKey(text : String, key : String) ~ String {
+			return Redact(Redact(text, @api_key, Nil), key, Nil);
+		}
+
+		# strikes the key from every error a reply holds, so that a batch or an operation that
+		# hands one on later needs no key to do it
+		function : private : StrikeErrors(elem : JsonElement, key : String, upload_url : Url) ~ Nil {
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					if(name->Equals("error")) {
+						elem->Insert(name, Struck(elem->Get(name), key, upload_url));
+					}
+					else {
+						StrikeErrors(elem->Get(name), key, upload_url);
+					};
+				};
+			}
+			else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					StrikeErrors(elem->Get(i), key, upload_url);
 				};
 			};
-			return masked;
+		}
+
+		# a copy of a value with the key struck from every string in it
+		function : private : Struck(elem : JsonElement, key : String, upload_url : Url) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(Redact(Redact(elem->GetString(), @api_key, Nil), key, upload_url));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					copy->Insert(name, Struck(elem->Get(name), key, upload_url));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Struck(elem->Get(i), key, upload_url));
+				};
+				return copy;
+			};
+
+			return elem;
 		}
 
 		# true when a request may be sent with key, else the last error says why: the TLS rule
@@ -258,25 +303,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return false;
 			};
 
-			Remember(key);
 			return true;
-		}
-
-		# every key that was sent, so that SetLastError can strike one passed to a single call. The
-		# list is replaced, never changed; one lost to another thread is added by its next request
-		function : private : Remember(key : String) ~ Nil {
-			sent := @sent_keys;
-			next := Vector->New()<String>;
-			if(sent <> Nil) {
-				each(i : sent) {
-					if(sent->Get(i)->Equals(key)) {
-						return;
-					};
-					next->AddBack(sent->Get(i));
-				};
-			};
-			next->AddBack(key);
-			@sent_keys := next;
 		}
 
 		# one HTTPS exchange; Nil, with the last error set, when there is no reply
@@ -326,6 +353,10 @@ EndPoint->SetCertificate("gateway.pem");
 			}
 			else {
 				response_json := CheckBody(body, key, upload_url);
+			};
+
+			if(response_json <> Nil) {
+				StrikeErrors(response_json, key, upload_url);
 			};
 
 			if(code >= 400) {
@@ -479,6 +510,7 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
+			text := StripUploads(text);
 			if(upload_url <> Nil) {
 				text := Strike(text, upload_url->GetUrl());
 				query := upload_url->GetQuery();
@@ -494,7 +526,51 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 
+			if(upload_url <> Nil) {
+				# some gateways put the grant in the path
+				text := Strike(text, upload_url->GetPath());
+			};
+
 			return Strike(text, key);
+		}
+
+		# strikes anything that reads as an upload address: an error on the start request can
+		# hold one that was never read from a reply header
+		function : private : StripUploads(text : String) ~ String {
+			if(<>text->Has("upload")) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			pos := 0;
+			while(pos < size) {
+				c := text->Get(pos);
+				if(Ends(c)) {
+					out->Append(c);
+					pos += 1;
+				}
+				else {
+					end := pos;
+					while(end < size & <>Ends(text->Get(end))) {
+						end += 1;
+					};
+
+					word := text->SubString(pos, end - pos);
+					if(word->Has("upload_id=") | (word->Has("://") & word->Has("upload"))) {
+						out->Append("[redacted]");
+					}
+					else {
+						out->Append(word);
+					};
+					pos := end;
+				};
+			};
+			return out;
+		}
+
+		function : private : Ends(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '"' | c = '\'' | c = '<' | c = '>';
 		}
 
 		# a short value is left alone: it is no secret, and striking it would cut up ordinary words
@@ -842,7 +918,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := Mask(last_message);
+			@last_message := Redact(last_message, @api_key, Nil);
 		}
 
 		#~
@@ -1339,7 +1415,9 @@ while(stream <> Nil & stream->HasNext()) {
 				return Nil;
 			};
 
-			return ContentStream->New(events, chat, start);
+			stream := ContentStream->New(events, chat, start);
+			stream->Guard(key);
+			return stream;
 		}
 
 		# sends the request and answers the model's function calls until it stops
@@ -4990,6 +5068,7 @@ candidate := stream->GetCandidate();
 			TAIL_MS := 2000
 		}
 
+		@key : String;
 		@events : SSEStream;
 		@chat : Chat;
 		@start : Int;
@@ -5011,6 +5090,14 @@ candidate := stream->GetCandidate();
 		@response_id : String;
 		@model_version : String;
 		@candidate : Candidate;
+
+		# the key of the request this stream answers, struck from an error part way through
+		#~
+		@hidden
+		~#
+		method : public : Guard(key : String) ~ Nil {
+			@key := key;
+		}
 
 		#~
 		@hidden
@@ -5129,7 +5216,7 @@ stream->Close();
 			error_json := chunk_json->Get("error");
 			if(error_json <> Nil) {
 				@failed := true;
-				EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+				EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
 				return Nil;
 			};
 
@@ -7901,7 +7988,9 @@ reply := stream->GetInteraction();
 				return Nil;
 			};
 
-			return InteractionStream->New(events);
+			stream := InteractionStream->New(events);
+			stream->Guard(key);
+			return stream;
 		}
 
 		#~
@@ -8266,6 +8355,7 @@ reply := stream->GetInteraction();
 ```
 	~#
 	class InteractionStream {
+		@key : String;
 		@events : SSEStream;
 		@steps : Vector<InteractionStep>;
 		@pending : String;
@@ -8273,6 +8363,14 @@ reply := stream->GetInteraction();
 		@failed : Bool;
 		@completed : JsonElement;
 		@interaction : Interaction;
+
+		# the key of the request this stream answers, struck from an error part way through
+		#~
+		@hidden
+		~#
+		method : public : Guard(key : String) ~ Nil {
+			@key := key;
+		}
 
 		#~
 		@hidden
@@ -8399,7 +8497,7 @@ stream->Close();
 				@failed := true;
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
-					EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+					EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
 				}
 				else {
 					EndPoint->SetLastError("The stream reported an error");
