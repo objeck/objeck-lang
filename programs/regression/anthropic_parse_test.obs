@@ -37,6 +37,7 @@ class AnthropicParseTest {
     TestToolResults();
     TestStream();
     TestStreamError();
+    TestStreamMissingPiece();
     TestStreamReplay();
     TestThinkingRequest();
     TestHistoryRules();
@@ -206,6 +207,24 @@ class AnthropicParseTest {
     else {
       Check(what, Same(text, expected));
     };
+  }
+
+  function : TestStreamMissingPiece() ~ Nil {
+    "-- a delta without its piece"->PrintLine();
+    deltas := ["null", "{\"text\":\"x\"}", "{\"type\":\"text_delta\"}", "{\"type\":\"input_json_delta\",\"partial_json\":null}",
+      "{\"type\":\"thinking_delta\",\"thinking\":1}", "{\"type\":\"signature_delta\"}"];
+    each(i : deltas) {
+      delta := deltas[i];
+      assembler := StreamAssembler->New();
+      Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}}", Nil, "a tool block starts");
+      Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{$delta}}", Nil, "a lost piece adds no text");
+      Check("and fails the stream: {$i}", assembler->IsFailed());
+    };
+
+    assembler := StreamAssembler->New();
+    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "a text block starts");
+    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}", Nil, "a kind not read here adds no text");
+    Check("and is let by", <>assembler->IsFailed());
   }
 
   function : TestStream() ~ Nil {

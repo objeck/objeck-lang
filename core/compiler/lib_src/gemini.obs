@@ -632,11 +632,28 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			# looked for with JSON's escapes undone: an address or a key may be spelled with them.
-			# Text that holds neither is left as it was written
-			plain := Web.HTTP.WebCommon->Unescaped(text);
-			redacted := RedactPlain(plain, key, upload_url);
-			return redacted->Equals(plain) ? text : redacted;
+			# struck as written, then with each level of JSON's escapes undone: a key may itself hold a
+			# backslash, and an address may be spelled with escapes. Text that holds neither is left as it was
+			shown := text;
+			level := text;
+			for(depth := 0; depth <= 8; depth += 1;) {
+				clean := RedactPlain(level, key, upload_url);
+				if(<>clean->Equals(level)) {
+					shown := clean;
+					level := clean;
+				};
+				if(level->Find("\\") < 0) {
+					return shown;
+				};
+				decoded := Web.HTTP.WebCommon->UndoEscapes(level);
+				if(decoded->Size() >= level->Size()) {
+					return shown;
+				};
+				level := decoded;
+			};
+
+			# nothing real is escaped this many times over, so none of it is shown
+			return "[redacted]";
 		}
 
 		function : private : RedactPlain(text : String, key : String, upload_url : Url) ~ String {
@@ -8479,6 +8496,35 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 		}
 
 		# returns the output text a delta adds, or Nil
+		# whether a delta of a kind read here carries its piece
+		method : public : HasPiece(delta_json : JsonElement) ~ Bool {
+			type := EndPoint->JsonString(delta_json, "type");
+			if(type = Nil) {
+				return false;
+			};
+
+			member : String;
+			if(type->Equals("text")) {
+				member := "text";
+			}
+			else if(type->Equals("arguments_delta")) {
+				member := "arguments";
+			}
+			else if(type->Equals("thought_signature")) {
+				member := "signature";
+			}
+			else {
+				return true;
+			};
+
+			piece := delta_json->Get(member);
+			if(piece = Nil) {
+				return false;
+			};
+
+			return piece->GetType() = JsonElement->JsonType->STRING;
+		}
+
 		method : public : Apply(delta_json : JsonElement) ~ String {
 			type := EndPoint->JsonString(delta_json, "type");
 			if(type = Nil) {
@@ -8739,7 +8785,19 @@ stream->Close();
 			else if(type->Equals("step.delta")) {
 				step := Step(EndPoint->JsonInt(event_json, "index"));
 				delta_json := event_json->Get("delta");
-				if(step <> Nil & delta_json <> Nil) {
+				if(<>IsObjectMember(delta_json)) {
+					return Nil;
+				};
+				# a piece that is lost leaves a reply that reads as whole
+				if(step = Nil) {
+					@failed := true;
+					EndPoint->SetLastError("Unable to parse a stream event");
+				}
+				else if(<>step->HasPiece(delta_json)) {
+					@failed := true;
+					EndPoint->SetLastError("Unable to parse a stream event");
+				}
+				else {
 					words := step->Apply(delta_json);
 					if(words <> Nil) {
 						said : String := words;

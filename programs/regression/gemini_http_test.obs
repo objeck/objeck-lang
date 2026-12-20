@@ -1424,6 +1424,16 @@ class GeminiHttpTest {
 		ResetUpload();
 		@start_code := 403;
 
+		# a key that holds a backslash is found before an escape in it is read as one
+		ResetUpload();
+		@start_code := 403;
+		@raw := "{\"error\":{\"message\":\"Rejected ab\\\\ncd\"}}";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "ab\\ncd");
+		refused := EndPoint->GetLastError();
+		Check("a key holding a backslash is struck", file = Nil & refused->Find("Rejected") > -1 & refused->Find("cd") < 0);
+		ResetUpload();
+		@start_code := 403;
+
 		@say := "Session refused: /sessions/private-grant-abcdef99";
 		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
 		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
@@ -1871,18 +1881,30 @@ class GeminiHttpTest {
 		error := EndPoint->GetLastError();
 		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0);
 
-		# a completed interaction or a step that is not an object fails the stream
+		# a completed interaction or a step that is not an object, or a delta without its piece, fails the stream
+		start := "{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}";
 		events := ["{'event_type':'interaction.completed','interaction':null}", "{'event_type':'step.start','index':0}",
-			"{'event_type':'step.start','index':0,'step':null}"];
+			"{'event_type':'step.start','index':0,'step':null}",
+			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}"];
+		deltas := ["null", "{'text':'x'}", "{'type':'arguments_delta','arguments':null}", "{'type':'arguments_delta'}",
+			"{'type':'text'}", "{'type':'thought_signature','signature':1}"];
+		cases := Vector->New()<String>;
 		each(i : events) {
+			cases->AddBack(Data(events[i]));
+		};
+		each(i : deltas) {
+			delta := deltas[i];
+			cases->AddBack(Data(start) + Data("{'event_type':'step.delta','index':0,'delta':{$delta}}"));
+		};
+		each(i : cases) {
 			Reset();
-			PushEvents(Data(events[i]) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+			PushEvents(cases->Get(i) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 			stream := Interaction->Stream(request, secret);
 			while(stream <> Nil & stream->HasNext()) {
 				stream->Next();
 			};
 			reply := stream <> Nil ? stream->GetInteraction() : Nil;
-			Check("an event with no object fails the stream", stream <> Nil & reply = Nil);
+			Check("an event with a piece missing fails the stream: {$i}", stream <> Nil & reply = Nil);
 		};
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
