@@ -600,6 +600,7 @@ bundle API.Anthropic {
 		@output_tokens : Int;
 		@blocks : Vector<JsonElement>;
 		@kind : String;
+		@block_index : Int;  # of the open block, or -1 where the server numbers none
 		@text : String;
 		@json : String;
 		@tool_id : String;
@@ -691,6 +692,7 @@ bundle API.Anthropic {
 					return Nil;
 				};
 				@kind := Field->Text(block, "type");
+				@block_index := Numbered(json);
 				@start := block;
 				@text := "";
 				@json := "";
@@ -706,6 +708,9 @@ bundle API.Anthropic {
 				};
 			}
 			else if(event->Equals("content_block_delta")) {
+				if(<>OfOpenBlock(json)) {
+					return Nil;
+				};
 				delta := json->Get("delta");
 				# a piece that is lost leaves a reply, or a tool's input, that reads as whole
 				if(<>HasPiece(delta)) {
@@ -745,10 +750,22 @@ bundle API.Anthropic {
 				};
 			}
 			else if(event->Equals("content_block_stop")) {
+				if(<>OfOpenBlock(json)) {
+					return Nil;
+				};
 				CloseBlock();
 			}
 			else if(event->Equals("message_delta")) {
 				delta := json->Get("delta");
+				# what is not text must not read as the mark of a whole reply
+				said := delta <> Nil ? delta->Get("stop_reason") : Nil;
+				if(said <> Nil) {
+					if(<>(said->IsNull() | said->GetType() = JsonElement->JsonType->STRING)) {
+						EndPoint->SetLastError("a stream gave a stop reason that is not text");
+						@failed := true;
+						return Nil;
+					};
+				};
 				reason := Field->Text(delta, "stop_reason");
 				if(reason <> Nil) {
 					@stop_reason := reason;
@@ -779,6 +796,30 @@ bundle API.Anthropic {
 		}
 
 		# whether the open block is one a delta of this kind adds to; other kinds are not read
+		# the block's number, or -1 where the event carries none
+		method : private : Numbered(json : JsonElement) ~ Int {
+			index_json := json->Get("index");
+			if(index_json = Nil) {
+				return -1;
+			};
+			if(index_json->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1;
+			};
+			return index_json->GetInt();
+		}
+
+		# a piece for another block would be joined to the open one
+		method : private : OfOpenBlock(json : JsonElement) ~ Bool {
+			index := Numbered(json);
+			if(@kind = Nil | index < 0 | @block_index < 0 | index = @block_index) {
+				return true;
+			};
+
+			EndPoint->SetLastError("a stream event is for another block");
+			@failed := true;
+			return false;
+		}
+
 		method : private : Takes(kind : String) ~ Bool {
 			if(kind->Equals("text_delta")) {
 				return IsOpen("text");
