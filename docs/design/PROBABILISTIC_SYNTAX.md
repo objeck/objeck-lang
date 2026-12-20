@@ -97,9 +97,15 @@ can be observed. `Normal`, `Bernoulli` and the others follow it; `programs/regre
 `Skewed` that wraps `Bernoulli`. Constructors validate: a probability outside 0 to 1, a non-positive spread, NaN or an infinity raises
 `ProbError`, as does a parameter past what can be computed with (`Uniform` and `Normal` beyond 1e300, an `Exponential` rate
 outside 1e-300 to 1e300, a `Beta` shape outside 1e-12 to 1e9, a `UniformInt` range too wide to count), naming the class and the value (`prob_errors_test`, 28 cases).
-Log likelihoods are added exactly (an expansion sum), so one common to every run, however large, leaves what tells
-them apart. A `Normal` or `Exponential` value so far out that its log density overflows scores the lowest a `Float`
-holds rather than negative infinity: it outweighs nothing, and rules no run out on its own.
+Log likelihoods are added exactly (an expansion sum), and `Normal` and `Exponential` observations are scored with what
+rounding leaves off, so one term common to every run, however large, leaves what tells them apart. A run whose
+likelihood is above 0 but too small for even its logarithm to be a `Float` weighs nothing; if no run can be weighed
+against it, inference raises a `ProbError` rather than report a posterior.
+
+Precision has limits: parameters and values are 64-bit `Float`s, so a difference lost before a distribution sees it
+(as in `Normal(1.0e10 + 1.0e-10, 1.0)`) is gone; sampling draws have 32 bits, so an outcome rarer than about 1 in
+4,000,000,000 is not drawn by `importance` or `rejection` (`enumerate` follows it); and `Quantile` allows 1e-12 for
+rounding when it compares cumulative probabilities.
 
 ## Diagnostics
 
