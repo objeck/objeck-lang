@@ -114,7 +114,49 @@ or a critical problem.
    saves them where a tag can read them), so a green dry run usually exercised only
    the cache-miss path. It does not prove the cache-hit path: v2026.9.3's tag build
    failed windows-arm64 on an OpenCV cache the dry run had saved hours earlier.
-6. **Then** run the steps below: tag, watch, body, sign, post-release gates.
+6. **Independent review, run on this machine.** Codex and Gemini each act as QA on a clean
+   copy of the commit and answer `VERDICT: READY` or `VERDICT: HOLD` (same brief:
+   `qa-brief.md` beside this file). Both must say READY. The clean copy has no gitignored
+   key files and both run read-only. This sends the repository's code to OpenAI and to
+   Google on the maintainer's accounts.
+   ```bash
+   git worktree add --detach ../wt-qa <sha>
+   CODEX="$(ls "$LOCALAPPDATA"/OpenAI/Codex/bin/*/codex.exe | head -1)"
+   sed -e "s/<VERSION>/$VERSION/g" -e "s/<PREVIOUS>/$PREVIOUS/g" .claude/skills/release/qa-brief.md \
+     | "$CODEX" exec -s read-only -C "$(cygpath -w ../wt-qa)" -o "$(cygpath -w "$TEMP")\qa-codex.md" -
+
+   # Gemini skips the big libraries when handed one large diff, so it reads the release in
+   # passes, run together. Its read-only mode may not run git, so each diff is written for it.
+   L=core/compiler/lib_src
+   declare -A PART=(
+     [openai]="$L/openai.obs"
+     [gemini]="$L/gemini.obs"
+     [chat]="$L/ollama.obs $L/anthropic.obs"
+     [rest]="core tools/cicd .github CHANGELOG.md :(exclude)core/lib/*.obl :(exclude)$L/openai.obs :(exclude)$L/gemini.obs :(exclude)$L/ollama.obs :(exclude)$L/anthropic.obs"
+   )
+   for p in "${!PART[@]}"; do
+     ( set -f
+       git -C ../wt-qa diff "v$PREVIOUS..HEAD" -- ${PART[$p]} > ../wt-qa/release-$p.diff
+       sed -e "s/<VERSION>/$VERSION/g" -e "s/<PREVIOUS>/$PREVIOUS/g" .claude/skills/release/qa-brief.md \
+         | ( cd ../wt-qa && gemini --approval-mode plan --skip-trust \
+               -p "Follow the brief on standard input. You cannot run git. This pass reviews release-$p.diff, all of it; other passes cover the rest of the release." ) \
+         > "$TEMP/qa-gemini-$p.md" ) &
+   done; wait
+   head -n1 "$TEMP"/qa-gemini-*.md        # every pass must say READY
+
+   rm ../wt-qa/release-*.diff && git worktree remove ../wt-qa
+   ```
+   - The two run independently and can run at the same time; neither sees the other's report.
+   - Gemini CLI (`npm install -g @google/gemini-cli`) needs one interactive sign-in first.
+   - **Keep the brief neutral.** No list of things not to report and no bar for what
+     blocks: the reviewer decides. Report its verdict as given.
+   - **Check each finding against the code**, then fix it with a test that fails on
+     the old code, and run the review again on the new commit.
+   - **Never overrule a HOLD.** If a finding looks wrong, or the rounds keep holding
+     on small things, take it to the maintainer.
+   - **READY is for the commit it reviewed.** Documentation commits may follow it; a
+     code change needs a new review. READY does not authorise the tag by itself.
+7. **Then** run the steps below: tag, watch, body, sign, post-release gates.
 
 On the tag push itself, confirm what #808 changed and nothing has exercised yet: Release
 Publish's check-trigger logged `Release Build succeeded on 'v<VERSION>'`. If it skipped:
