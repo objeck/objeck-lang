@@ -64,7 +64,14 @@ Replace this section for each release. Reviews of earlier commits of this releas
 - a key holding a backslash missed once escapes were undone, and a streamed delta without its piece
   (Gemini Interactions and Anthropic) leaving a reply or a tool's input that read as whole;
 - halves of a key in separate parts or steps of a reply that was not streamed (Gemini joins them when
-  read), and a `thought_summary` delta without its text.
+  read), and a `thought_summary` delta without its text;
+- an upload grant under eight characters, or a piece of the upload path alone, left in an error, and an
+  OpenAI Responses stream that finished without a response object or lost a delta in silence;
+- a percent-decoded upload grant in an error, halves of a key in a downloaded batch reply, and OpenAI
+  `ChatStream` dropping a tool-call piece of the wrong kind;
+- after an audit of every stream reader for both of those classes: pieces dropped in silence by the
+  OpenAI, Gemini, Anthropic and Ollama readers, OpenAI and Anthropic errors that quoted the key, and
+  an accepted upload reply that echoed its grant.
 
 Two choices made along the way, for you to judge: that read is bounded to 2 seconds and 64 KiB, so a later cut goes unnoticed, as does any cut of a body that runs to the connection's close; and the JSON parsers accept raw control characters in strings.
 
