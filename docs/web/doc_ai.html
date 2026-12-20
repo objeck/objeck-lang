@@ -1611,7 +1611,7 @@ posterior-&gt;Quantile(0.95);             # the value below which 95% of the pro
 posterior-&gt;ProbabilityBetween(a, b);
 posterior-&gt;Mode();                     # the most probable result
 posterior-&gt;Outcomes();                 # every distinct result with its probability, most probable first
-posterior-&gt;GetEvidence();              # the probability of the observations under the model
+posterior-&gt;GetEvidence();              # the probability (for continuous values, the density) of what was observed
 posterior-&gt;GetEffectiveSampleSize();   # how many independent samples the weights are worth</pre>
     <p><code>GetEffectiveSampleSize</code> is how to tell an importance estimate is poor: far below <code>Size()</code> means the observations were unlikely under the model, and few runs carry the answer. Raise the number of runs, or reorder the model so the observed value is chosen first. A call can follow <code>infer</code> directly: <code>infer Rain(0.2) using enumerate()-&gt;Probability(true)</code>.</p>
     <h3 id="distributions">Distributions</h3>

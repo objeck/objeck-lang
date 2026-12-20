@@ -2014,7 +2014,7 @@ posterior->Quantile(0.95);             # the value below which 95% of the probab
 posterior->ProbabilityBetween(a, b);
 posterior->Mode();                     # the most probable result
 posterior->Outcomes();                 # every distinct result with its probability, most probable first
-posterior->GetEvidence();              # the probability of the observations under the model
+posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed
 posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
 ```
 

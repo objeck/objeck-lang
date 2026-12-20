@@ -6012,8 +6012,10 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
         method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos,
                                                               GetLineNumber(), end_pos, ident, method_ident, exprs);
-        // function
-        if(Match(TOKEN_TILDE)) {
+        // function. In a model's body 'x->Abs() ~ Normal(...)' is an observation: a return type is
+        // never followed by '(' or '.' there
+        if(Match(TOKEN_TILDE) && !(model_state && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                                   (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
           NextToken();
           Type* func_rtrn = ParseType(depth + 1);
           method_call->SetFunctionalReturn(func_rtrn);
@@ -11459,7 +11461,21 @@ PARSER_NO_INLINE Expression* Parser::ParseSample(int depth)
 
   int end_pos = 0;
   ExpressionList* args = ParseCallArguments(end_pos, depth + 1, L"New");
-  return MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Draw", nullptr, site, line, pos, GetLineNumber(), end_pos);
+  MethodCall* drawn = MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Draw", nullptr, site, line, pos, GetLineNumber(), end_pos);
+
+  // calls and a cast on the value drawn, as on any other call
+  if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+    ParseMethodCall(static_cast<Expression*>(drawn), depth + 1);
+  }
+  else {
+    Expression* last = drawn;
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    ParseCastTypeOf(last, depth + 1);
+  }
+
+  return drawn;
 }
 
 /****************************
@@ -11821,7 +11837,16 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   const int open_pos = GetLinePosition();
   NextToken();
   int braces = 1;
+  bool named = false;
   while(!Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
+    // a local of one of these names would take the place of one the compiler writes, the trace above all
+    if(!named && Match(TOKEN_IDENT)) {
+      const std::wstring word = scanner->GetToken()->GetIdentifier();
+      if(word.compare(0, 6, L"prob__") == 0 || word.compare(0, 7, L"agent__") == 0) {
+        fail(GetLineNumber(), GetLinePosition(), L"A name in a model may not start with 'prob__' or 'agent__': the names the compiler writes do");
+        named = true;
+      }
+    }
     if(Match(TOKEN_OPEN_BRACE)) {
       ++braces;
     }
