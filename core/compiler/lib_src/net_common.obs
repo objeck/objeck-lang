@@ -3020,8 +3020,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 				if(line->IsEmpty()) {
 					# Blank line = end of event
-					# an event named for a failure is told even with nothing to say
-					if(has_data | event_type->Equals("error") | event_type->EndsWith(".failed")) {
+					# an event that was given a name is told even with nothing to say: what it should
+					# have carried is missing, and that is for its reader to judge
+					if(has_data | <>event_type->Equals("message")) {
 						return SSEEvent->New(event_type, data_buf, id);
 					};
 					# Nothing gathered: the next event starts afresh

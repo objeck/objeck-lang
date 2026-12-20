@@ -127,10 +127,13 @@ class AnthropicMock from HttpsRequestHandler {
 		};
 
 		# a whole reply with a failure in the middle of it, said three ways
-		if((key->Equals("odd-blank") | key->Equals("odd-failed") | key->Equals("odd-carried")) & body->Find("\"stream\"") > -1) {
+		if((key->Equals("odd-blank") | key->Equals("odd-failed") | key->Equals("odd-carried") | key->Equals("odd-nodata")) & body->Find("\"stream\"") > -1) {
 			failure := "event: error\n\n";
 			if(key->Equals("odd-failed")) {
 				failure := "event: response.failed\ndata: {\"type\":\"ping\"}\n\n";
+			}
+			else if(key->Equals("odd-nodata")) {
+				failure := "event: content_block_delta\ndata:\n\n";
 			}
 			else if(key->Equals("odd-carried")) {
 				failure := "data: {\"type\":\"upstream_timeout\",\"error\":{\"message\":\"Gateway failed\"}}\n\n";
@@ -617,7 +620,7 @@ class AnthropicHttpTest {
 	function : TestStreamShapes() ~ Nil {
 		"-- blocks that would be dropped"->PrintLine();
 		keys := ["odd-untyped", "odd-nostart", "odd-open", "odd-kind", "odd-twice", "odd-index", "odd-reason", "odd-stop-only", "odd-unsaid", "odd-held",
-			"odd-blank", "odd-failed", "odd-carried"];
+			"odd-blank", "odd-failed", "odd-carried", "odd-nodata"];
 		each(i : keys) {
 			key := keys[i];
 			chat := Chat->New("claude-sonnet-5-5", key);

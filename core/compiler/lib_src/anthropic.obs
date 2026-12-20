@@ -833,6 +833,10 @@ bundle API.Anthropic {
 				}
 				else if(failing) {
 					Refuse("the stream carried an error");
+				}
+				else if(IsRead(event)) {
+					# a block, a delta or a stop that lost what it carried
+					Refuse("the stream held an event with no data");
 				};
 				return Nil;
 			};
