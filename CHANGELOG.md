@@ -91,9 +91,9 @@ Each needs unusual input:
   reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.
 - A tape edited so that a model reply's tool call is `null` is not always reported as damaged.
 
-### Known limitations
+### Known limitations of probabilistic programs
 
-Probabilistic programs; each is at the edge of what a `Float` holds:
+Each is at the edge of what a `Float` holds:
 
 - Two `Poisson` rates that differ only in their last digits, observed with a count near 9×10^18, are not told
   apart, because their logarithms are the same `Float`.
