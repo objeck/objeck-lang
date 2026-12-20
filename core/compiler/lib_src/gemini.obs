@@ -238,7 +238,56 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : StrikeKey(text : String, key : String) ~ String {
-			return Redact(Redact(text, @api_key, Nil), key, Nil);
+			if(text = Nil) {
+				return Nil;
+			};
+
+			return Strike(Strike(text, @api_key), key);
+		}
+
+		# every reply and stream event is passed through this as it arrives, so that nothing built
+		# from one holds the key: an error, a block reason, a name or a value
+		#~
+		@hidden
+		~#
+		function : Clean(elem : JsonElement, key : String) ~ JsonElement {
+			text := elem->ToString();
+			if(<>Holds(text, key) & <>Holds(text, @api_key)) {
+				return elem;
+			};
+
+			return Keyless(elem, key);
+		}
+
+		function : private : Holds(text : String, secret : String) ~ Bool {
+			return secret <> Nil & secret->Size() >= 8 & text->Has(secret);
+		}
+
+		# a copy of a value with the key struck from its names and strings
+		function : private : Keyless(elem : JsonElement, key : String) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(StrikeKey(elem->GetString(), key));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					copy->Insert(StrikeKey(name, key), Keyless(elem->Get(name), key));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Keyless(elem->Get(i), key));
+				};
+				return copy;
+			};
+
+			return elem;
 		}
 
 		# strikes the key from every error a reply holds, so that a batch or an operation that
@@ -274,7 +323,7 @@ EndPoint->SetCertificate("gateway.pem");
 				names := elem->GetNames();
 				each(i : names) {
 					name := names->Get(i);
-					copy->Insert(name, Struck(elem->Get(name), key, upload_url));
+					copy->Insert(StrikeKey(name, key), Struck(elem->Get(name), key, upload_url));
 				};
 				return copy;
 			};
@@ -331,7 +380,7 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(response = Nil | response->GetCode() = 0) {
-				reason := client->GetError();
+				reason := StrikeKey(client->GetError(), key);
 				SetLastError("No response from the Gemini API: {$reason}");
 				return Nil;
 			};
@@ -356,6 +405,7 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			if(response_json <> Nil) {
+				response_json := Clean(response_json, key);
 				StrikeErrors(response_json, key, upload_url);
 			};
 
@@ -454,7 +504,14 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Header-Content-Type", mime_type);
 
 			response := client->Post(Url->New(GetBaseUrl() + path), metadata->ToString()->ToByteArray(), "application/json", GetCertificate());
-			if(<>UploadAccepted(client, response, "Upload start failed", key, Nil)) {
+			named : Url := Nil;
+			if(response <> Nil) {
+				refused := client->GetResponseHeaders()->Find("x-goog-upload-url");
+				if(refused <> Nil & <>refused->IsEmpty()) {
+					named := Url->New(refused);
+				};
+			};
+			if(<>UploadAccepted(client, response, "Upload start failed", key, named)) {
 				return Nil;
 			};
 
@@ -5213,10 +5270,12 @@ stream->Close();
 				return Nil;
 			};
 
+			chunk_json := EndPoint->Clean(chunk_json, @key);
+
 			error_json := chunk_json->Get("error");
 			if(error_json <> Nil) {
 				@failed := true;
-				EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
+				EndPoint->SetLastError(EndPoint->ErrorText(error_json));
 				return Nil;
 			};
 
@@ -5339,7 +5398,7 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the reply was complete";
 				if(reason <> Nil) {
-					message += ": " + reason;
+					message += ": " + EndPoint->StrikeKey(reason, @key);
 				};
 				EndPoint->SetLastError(message);
 			};
@@ -8475,6 +8534,8 @@ stream->Close();
 				return Nil;
 			};
 
+			event_json := EndPoint->Clean(event_json, @key);
+
 			type := EndPoint->JsonString(event_json, "event_type");
 			if(type = Nil) {
 				return Nil;
@@ -8497,7 +8558,7 @@ stream->Close();
 				@failed := true;
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
-					EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
+					EndPoint->SetLastError(EndPoint->ErrorText(error_json));
 				}
 				else {
 					EndPoint->SetLastError("The stream reported an error");
@@ -8530,7 +8591,7 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the interaction was complete";
 				if(reason <> Nil) {
-					message += ": " + reason;
+					message += ": " + EndPoint->StrikeKey(reason, @key);
 				};
 				EndPoint->SetLastError(message);
 				return;
