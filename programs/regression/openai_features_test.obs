@@ -283,6 +283,16 @@ class MockServer from System.Concurrency.Thread {
 		if(message = Nil) {
 			return;
 		};
+		if(message->Find("m-ws-bad") > -1) {
+			# a piece that cannot be read, then a response that looks whole
+			Send(client, "{\"type\":\"response.output_text.delta\",\"delta\":7}");
+			Send(client, OpenAIFeaturesTest->SocketFirst());
+			message := Receive(client);
+			if(message <> Nil) {
+				Send(client, OpenAIFeaturesTest->SocketSecond());
+			};
+			return;
+		};
 		Send(client, OpenAIFeaturesTest->SocketDelta());
 		Send(client, OpenAIFeaturesTest->SocketFirst());
 		message := Receive(client);
@@ -1835,6 +1845,26 @@ class OpenAIFeaturesTest {
 			Is(JsonParser->TextToElement(@messages->Get(0)), "type", "response.create");
 			Is(JsonParser->TextToElement(@messages->Get(0)), "model", "m");
 			Is(JsonParser->TextToElement(@messages->Get(1)), "previous_response_id", "resp_ws1");
+			socket->Close();
+		};
+
+		# a response that failed leaves events on the connection: the next request must not read them
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			bad := socket->Send(ResponseRequest->New("m-ws-bad", "x"));
+			Check("a socket response with a piece that cannot be read fails", bad = Nil & EndPoint->GetLastError() <> Nil);
+			next := socket->Send(ResponseRequest->New("m", "Another"));
+			Check("and the next request does not read the events of the last", next = Nil);
+			socket->Close();
+		};
+
+		# a response not read to its end is not the next one's
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
+			Check("a second request before the first is read is refused", first <> Nil & socket->Stream(ResponseRequest->New("m", "Another")) = Nil & EndPoint->GetLastError() <> Nil);
 			socket->Close();
 		};
 	}

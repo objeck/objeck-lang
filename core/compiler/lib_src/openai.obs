@@ -3610,6 +3610,11 @@ if(stream <> Nil) {
 		method : Fail(message : String) ~ Nil {
 			API.OpenAI.EndPoint->SetLastError(API.OpenAI.EndPoint->Struck(message, @token));
 			@failed := true;
+			# a WebSocket still holds this response's events, which the next request would read
+			# as its own
+			if(@socket <> Nil & <>@done) {
+				@socket->CloseSocket();
+			};
 			Finish();
 		}
 
@@ -3620,6 +3625,14 @@ if(stream <> Nil) {
 					@events->Close();
 				};
 			};
+		}
+
+		#~
+		Whether the stream has ended, whole or failed
+		@return true if no more events are to be read
+		~#
+		method : public : IsDone() ~ Bool {
+			return @done;
 		}
 
 		#~
@@ -3712,6 +3725,7 @@ if(socket <> Nil) {
 	class ResponsesSocket from EndPoint {
 		@socket : SecureWebSocket;
 		@token : String;
+		@last : ResponseStream;
 
 		New : private (socket : SecureWebSocket, token : String) {
 			Parent();
@@ -3753,6 +3767,15 @@ if(socket <> Nil) {
 				return Nil;
 			};
 
+			# the events of the last response are read to its end first, or the next request would
+			# take them for its own
+			if(@last <> Nil) {
+				if(<>@last->IsDone()) {
+					SetLastError("The previous response was not read to its end");
+					return Nil;
+				};
+			};
+
 			request_json := request->ToJson();
 			request_json->Insert("type", "response.create");
 			if(<>@socket->WriteSocket(request_json->ToString())) {
@@ -3760,7 +3783,8 @@ if(socket <> Nil) {
 				return Nil;
 			};
 
-			return ResponseStream->New(@socket, @token);
+			@last := ResponseStream->New(@socket, @token);
+			return @last;
 		}
 
 		#~
@@ -4420,20 +4444,25 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
 					continue;
 				};
-				message_json := choice_json->Get("message");
-				if(message_json = Nil) {
-					continue;
-				};
-				if(message_json->GetType() <> JsonElement->JsonType->OBJECT) {
-					continue;
-				};
-
 				finish := TextMember(choice_json, "finish_reason");
 				cut := false;
 				calls_for := false;
 				if(finish <> Nil) {
 					cut := finish->Equals("length") | finish->Equals("content_filter");
 					calls_for := finish->Equals("tool_calls") | finish->Equals("function_call");
+				};
+
+				message_json := choice_json->Get("message");
+				has_message := false;
+				if(message_json <> Nil) {
+					has_message := message_json->GetType() = JsonElement->JsonType->OBJECT;
+				};
+				if(<>has_message) {
+					# with no message there are no calls to run
+					if(calls_for) {
+						return "The reply finished for tool calls and held none";
+					};
+					continue;
 				};
 
 				count := 0;
@@ -4476,6 +4505,14 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 								arguments := API.OpenAI.Chat.ToolCall->Text(function_json, "arguments");
 								if(<>API.OpenAI.Chat.ToolCall->IsStrictObject(arguments)) {
 									return "The reply held a tool call whose arguments are not one JSON object";
+								};
+								# and one the JSON reader takes, which stops at a depth
+								parsed_json := JsonParser->TextToElement(arguments);
+								if(parsed_json = Nil) {
+									return "The reply held a tool call whose arguments cannot be read";
+								};
+								if(parsed_json->GetType() <> JsonElement->JsonType->OBJECT) {
+									return "The reply held a tool call whose arguments cannot be read";
 								};
 							};
 							count += 1;
