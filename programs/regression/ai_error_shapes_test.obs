@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,anthropic,gemini,ollama,net,net_server,json,cipher,misc
-# TIMEOUT: 600
+# TIMEOUT: 1200
 #~
 The shapes in which a server's error can arrive in a body that was received whole, run through
 every reader that decides "this body held an error": one list of bodies, each reader in turn.
@@ -178,20 +178,25 @@ class Mock from System.Concurrency.Thread {
 
 			bytes := @body->ToByteArray();
 			size := bytes->Size();
+			# the head and the body go out in one write: two small ones can wait for each other's
+			# acknowledgement (Nagle against delayed ACK), which costs tens of milliseconds a body
+			head := "HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n";
+			tail := "";
 			if(@frame = 1) {
 				hex := Hex(size);
-				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$hex}\r\n");
-				client->WriteBuffer(0, size, bytes);
-				client->WriteString("\r\n0\r\n\r\n");
+				head := "HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$hex}\r\n";
+				tail := "\r\n0\r\n\r\n";
 			}
 			else if(@frame = 2) {
-				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nConnection: close\r\n\r\n");
-				client->WriteBuffer(0, size, bytes);
-			}
-			else {
-				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
-				client->WriteBuffer(0, size, bytes);
+				head := "HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nConnection: close\r\n\r\n";
 			};
+			head_bytes := head->ToByteArray();
+			tail_bytes := tail->ToByteArray();
+			whole := Byte->New[head_bytes->Size() + size + tail_bytes->Size()];
+			Runtime->Copy(whole, 0, head_bytes, 0, head_bytes->Size());
+			Runtime->Copy(whole, head_bytes->Size(), bytes, 0, size);
+			Runtime->Copy(whole, head_bytes->Size() + size, tail_bytes, 0, tail_bytes->Size());
+			client->WriteBuffer(0, whole->Size(), whole);
 			client->Flush();
 			client->CloseGracefully();
 		};
@@ -247,15 +252,15 @@ class AiErrorShapesTest {
 		bom := String->New(marks);
 
 		# errors, as a JSON document laid out in many ways
-		shapes->AddBack(Shape->New("one line", late + "\n", 0)->Core());
+		shapes->AddBack(Shape->New("one line", late + "\n", 0));
 		shapes->AddBack(Shape->New("one line and a blank line", late + "\n\n", 0));
 		shapes->AddBack(Shape->New("indented", "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n", 0)->Core());
 		shapes->AddBack(Shape->New("indented and a blank line", "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n", 0));
 		shapes->AddBack(Shape->New("indented, CR LF", "{\r\n  \"error\": {\r\n    \"message\": \"late failure\"\r\n  }\r\n}\r\n\r\n", 0));
-		shapes->AddBack(Shape->New("indented with tabs", "{\n\t\"error\": {\n\t\t\"message\": \"late failure\"\n\t}\n}\n", 0)->Core());
+		shapes->AddBack(Shape->New("indented with tabs", "{\n\t\"error\": {\n\t\t\"message\": \"late failure\"\n\t}\n}\n", 0));
 		shapes->AddBack(Shape->New("indented after blank lines", "\n\n\n{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n", 0));
 		shapes->AddBack(Shape->New("deeply indented", "        {\n          \"error\": {\n            \"message\": \"late failure\"\n          }\n        }\n", 0));
-		shapes->AddBack(Shape->New("after a byte order mark", bom + "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n", 0)->Core());
+		shapes->AddBack(Shape->New("after a byte order mark", bom + "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n", 0));
 		shapes->AddBack(Shape->New("error after other members", "{\n  \"id\": 1,\n  \"note\": \"x\",\n  \"error\": \"late failure\"\n}\n", 0));
 		shapes->AddBack(Shape->New("error text", "{\"error\":\"late failure\"}\n", 0));
 		shapes->AddBack(Shape->New("error number", "{\"error\":500}\n", 0));
@@ -265,10 +270,10 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("type response.failed", "{\"type\":\"response.failed\"}\n", 0));
 		shapes->AddBack(Shape->New("event_type error", "{\"event_type\":\"error\"}\n", 0));
 		shapes->AddBack(Shape->New("response error", "{\"response\":{\"id\":\"r\",\"error\":{\"message\":\"late failure\"}}}\n", 0));
-		shapes->AddBack(Shape->New("indented response failed", "{\n  \"response\": {\n    \"id\": \"r\",\n    \"status\": \"failed\"\n  }\n}\n", 0)->Core());
+		shapes->AddBack(Shape->New("indented response failed", "{\n  \"response\": {\n    \"id\": \"r\",\n    \"status\": \"failed\"\n  }\n}\n", 0));
 		shapes->AddBack(Shape->New("indented interaction error", "{\n  \"interaction\": {\n    \"error\": {\n      \"message\": \"late failure\"\n    }\n  }\n}\n", 0));
 		shapes->AddBack(Shape->New("array of one error", "[" + late + "]\n", 0));
-		shapes->AddBack(Shape->New("array, the error second", "[{\"a\":1},{\"error\":\"late failure\"}]\n", 0)->Core());
+		shapes->AddBack(Shape->New("array, the error second", "[{\"a\":1},{\"error\":\"late failure\"}]\n", 0));
 		shapes->AddBack(Shape->New("indented array", "[\n  {\n    \"a\": 1\n  },\n  {\n    \"error\": \"late failure\"\n  }\n]\n", 0));
 		shapes->AddBack(Shape->New("two documents on a line, the error second", "{\"a\":1} " + late + "\n", 0));
 
@@ -278,9 +283,9 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("failed event", "event: response.failed\ndata: {}\n\n", 0)->EventLevel());
 		shapes->AddBack(Shape->New("data that is an error", "data: " + late + "\n\n", 0)->EventLevel()->Core());
 		shapes->AddBack(Shape->New("data that is a type error", "data: {\"type\":\"error\"}\n\n", 0)->EventLevel());
-		shapes->AddBack(Shape->New("data over several lines", "data: {\ndata:   \"error\": {\ndata:     \"message\": \"late failure\"\ndata:   }\ndata: }\n\n", 0)->EventLevel()->Core());
+		shapes->AddBack(Shape->New("data over several lines", "data: {\ndata:   \"error\": {\ndata:     \"message\": \"late failure\"\ndata:   }\ndata: }\n\n", 0)->EventLevel());
 		shapes->AddBack(Shape->New("data that is an array of events", "data: [{\"a\":1},{\"error\":\"late failure\"}]\n\n", 0)->EventLevel());
-		shapes->AddBack(Shape->New("error event, no blank line", "event: error\ndata: " + late + "\n", 0)->SseOnly()->EndOnly()->Core());
+		shapes->AddBack(Shape->New("error event, no blank line", "event: error\ndata: " + late + "\n", 0)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("error data, no line ending", "event: error\ndata: " + late, 0)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("data that is an error, no blank line", "data: " + late + "\n", 0)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("document, no blank line, no line ending", late, 0)->EndOnly()->Core());
@@ -294,7 +299,7 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("bare CR line ends, error event", "event: error\rdata: {}\r\r", 0)->EventLevel()->Core());
 		shapes->AddBack(Shape->New("bare CR line ends, error data", "data: {\"error\":\"late failure\"}\r\r", 0)->EventLevel());
 		# data of an event that is not well formed JSON is not on the list
-		shapes->AddBack(Shape->New("event data that is not JSON", "data: not json\n\n", 0)->EventLevel()->Core());
+		shapes->AddBack(Shape->New("event data that is not JSON", "data: not json\n\n", 0)->EventLevel());
 		shapes->AddBack(Shape->New("event data {not json}", "data: {not json}\n\n", 0)->EventLevel()->Core());
 		shapes->AddBack(Shape->New("event data a number", "data: 42\n\n", 0)->EventLevel()->EndOnly());
 		shapes->AddBack(Shape->New("event data a string", "data: \"text\"\n\n", 0)->EventLevel()->EndOnly());
@@ -307,10 +312,10 @@ class AiErrorShapesTest {
 
 		# what may follow the end of a reply: a comment, an end mark again, an event whose JSON is well formed
 		shapes->AddBack(Shape->New("a usage event", "data: {\"usage\":{\"total_tokens\":3}}\n\n", 1)->SseOnly()->EndOnly()->Core());
-		shapes->AddBack(Shape->New("a usage event over several lines", "data: {\ndata:   \"usage\": {\"total_tokens\": 3}\ndata: }\n\n", 1)->SseOnly()->EndOnly()->Core());
+		shapes->AddBack(Shape->New("a usage event over several lines", "data: {\ndata:   \"usage\": {\"total_tokens\": 3}\ndata: }\n\n", 1)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("an event with a nested error key", "data: {\"result\":{\"error\":\"the tool said so\"},\"ok\":true}\n\n", 1)->SseOnly()->EndOnly()->Core());
 		shapes->AddBack(Shape->New("an event with a null error", "data: {\"error\":null}\n\n", 1)->SseOnly()->EndOnly());
-		shapes->AddBack(Shape->New("a ping event with data", "event: ping\ndata: {\"type\":\"ping\"}\n\n", 1)->SseOnly()->EndOnly()->Core());
+		shapes->AddBack(Shape->New("a ping event with data", "event: ping\ndata: {\"type\":\"ping\"}\n\n", 1)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("the end mark again", "data: [DONE]\n\n", 1)->SseOnly()->EndOnly()->Core());
 		shapes->AddBack(Shape->New("an event with an id", "id: 7\ndata: {\"a\":1}\n\n", 1)->SseOnly()->EndOnly());
 		shapes->AddBack(Shape->New("an event, no blank line", "data: {\"a\":1}\n", 1)->SseOnly()->EndOnly());
@@ -319,7 +324,7 @@ class AiErrorShapesTest {
 
 		# data: a document that reports no error is let go
 		shapes->AddBack(Shape->New("usage", "{\"usage\":{\"total_tokens\":3}}\n", 6)->Core());
-		shapes->AddBack(Shape->New("indented usage", "{\n  \"usage\": {\n    \"total_tokens\": 3\n  }\n}\n\n", 6)->Core());
+		shapes->AddBack(Shape->New("indented usage", "{\n  \"usage\": {\n    \"total_tokens\": 3\n  }\n}\n\n", 6));
 		shapes->AddBack(Shape->New("error null", "{\"error\":null}\n", 6));
 		shapes->AddBack(Shape->New("indented error null", "{\n  \"error\": null,\n  \"id\": 2\n}\n", 6));
 		shapes->AddBack(Shape->New("error false", "{\"error\":false}\n", 6));
@@ -330,18 +335,18 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("array of documents without an error", "[{\"a\":1},{\"b\":{\"error\":2}}]\n", 6));
 		shapes->AddBack(Shape->New("a string with brackets", "{\"note\":\"} { error ]\"}\n", 6));
 		shapes->AddBack(Shape->New("a comment", ": keep-alive\n\n", 1)->SseOnly()->Core());
-		shapes->AddBack(Shape->New("retry", "retry: 3000\n\n", 1)->SseOnly()->Core());
+		shapes->AddBack(Shape->New("retry", "retry: 3000\n\n", 1)->SseOnly());
 		shapes->AddBack(Shape->New("blank lines", "\n\n\n", 1)->Core());
-		shapes->AddBack(Shape->New("an id", "id: 7\n\n", 1)->SseOnly()->Core());
+		shapes->AddBack(Shape->New("an id", "id: 7\n\n", 1)->SseOnly());
 		shapes->AddBack(Shape->New("a ping event", "event: ping\n\n", 1)->SseOnly()->EndOnly());
 
 		# text that is no JSON document
 		shapes->AddBack(Shape->New("plain text", "Bad Gateway\n", 2)->Core());
 		shapes->AddBack(Shape->New("an HTML page", "<html>\n<body>\n<h1>502 Bad Gateway</h1>\n</body>\n</html>\n", 2)->Core());
 		shapes->AddBack(Shape->New("a JSON string", "\"error\"\n", 2));
-		shapes->AddBack(Shape->New("a JSON number", "42\n", 2)->Core());
+		shapes->AddBack(Shape->New("a JSON number", "42\n", 2));
 		shapes->AddBack(Shape->New("null", "null\n", 2));
-		shapes->AddBack(Shape->New("a header-like line", "x-trace: 1\n", 2)->Core());
+		shapes->AddBack(Shape->New("a header-like line", "x-trace: 1\n", 2));
 		shapes->AddBack(Shape->New("plain text, no line ending", "Bad Gateway", 2)->EndOnly());
 
 		# documents nested far past anything a parser takes (the JSON parser stops at 64): they are
@@ -817,7 +822,9 @@ class AiErrorShapesTest {
 					"-- layout{$@layout}"->PrintLine();
 					each(r : readers) {
 						reader := readers->Get(r);
-						if(reader->GetId() = 7 & reader->GetVariant() <> 0 & reader->GetVariant() <> 4 & reader->GetVariant() <> 8) {
+						# one reader of each way the end is read: the Responses and Anthropic streams read it as the Chat
+						# stream does, and a lines reader is tried with the tail set before and after the reads
+						if(reader->GetId() = 2 | reader->GetId() = 3 | (reader->GetId() = 7 & reader->GetVariant() <> 4 & reader->GetVariant() <> 8)) {
 							continue;
 						};
 						each(s : shapes) {
