@@ -7575,10 +7575,10 @@ if(tape->GetMismatch() <> Nil) {
 					if(copy->Has(unique)) {
 						next := numbered->Find(masked);
 						count := next = Nil ? 2 : next->Get();
-						unique := "{$masked}#{$count}";
+						unique := Numbered(masked, count);
 						while(copy->Has(unique)) {
 							count += 1;
-							unique := "{$masked}#{$count}";
+							unique := Numbered(masked, count);
 						};
 						numbered->Remove(masked);
 						numbered->Insert(masked, IntRef->New(count + 1));
@@ -7611,6 +7611,16 @@ if(tape->GetMismatch() <> Nil) {
 				};
 			};
 			return elem;
+		}
+
+		# the name recorded for a member whose masked name another member has taken. The number goes
+		# into each mark, which leaves the name without one: masking only ever writes whole marks, so
+		# no other name, whatever keys it holds, is masked to this one
+		function : private : Numbered(masked : String, count : Int) ~ String {
+			if(masked->Has("[REDACTED]")) {
+				return masked->ReplaceAll("[REDACTED]", "[REDACTED#{$count}]");
+			};
+			return "{$masked}#{$count}";
 		}
 
 		# a number that held a key, as the number that is recorded in its place. It stays a number,

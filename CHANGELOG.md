@@ -88,10 +88,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   change from one to the other replayed, in a tool's parameter schema or in a call's arguments. The number is
   now recorded as a number no one writes (`-0e-15`; a digit beside the key is kept in it, as in `-0e-0915` for
   a 9 in front), strings are recorded with their keys masked and nothing added, and the marks `#number ` and
-  `#string ` are gone. In a replay such an argument comes back as a number. A tape whose run held a number
-  that is a key, or a string with a key that began with `#number `, was recorded differently by an earlier
-  build of this version and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt.
-  Test: `agent_replay_test`.
+  `#string ` are gone. In a replay such an argument comes back as a number. The second of two member names
+  that mask alike is recorded as `[REDACTED#2]` in place of each mask, not with `#2` after the name, which a
+  name with a key and `#2` after it also read as. A tape whose run held a number that is a key, a string with
+  a key that began with `#number `, or two names that mask alike was recorded differently by an earlier build
+  of this version and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt. Test:
+  `agent_replay_test`.
 - **How a prompt spells a character is compared beside a mask the prompt itself holds.** Under a member named
   for the `Authorization` header, a string that held the text `[REDACTED]` right beside a struck token was
   written afresh, so `\u0021` and `!` after it compared equal, and so did `\u005bREDACTED]` and `[REDACTED]`.

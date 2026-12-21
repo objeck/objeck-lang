@@ -1297,6 +1297,15 @@ class AgentReplayTest {
     changed->SetTape(tape);
     Check("a change under a masked name is a mismatch", changed->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
+    # the second of two names that mask alike is recorded under a name no other name is masked to
+    alike := "{\"{$one}\":1,\"{$two}\":2}";
+    Check("a name with a key and what looks like the second one's number is not the second one",
+      Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}", alike)->Equals("replay_mismatch")
+      & Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc\":2,\"sk-dddddddddddddddd\":3}")->Equals("replay_mismatch"));
+    Check("and the two names replay, with neither kept", Schemed(alike, alike)->Equals("completed")
+      & Recorded(alike)->Find("aaaaaaaa") < 0 & Recorded(alike)->Find("bbbbbbbb") < 0);
+
     "-- a registered key with a quote in it"->PrintLine();
     secret := "example\"password";
     Redactor->Add(secret);
