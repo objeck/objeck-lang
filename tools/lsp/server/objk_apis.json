@@ -17680,7 +17680,7 @@
 					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
 				},
 				"LogProbParts": {
-					"descriptions": ["**The same logarithm as two Floats, whose sum is it to a relative 1e-28. Where the logarithm is large (a value many deviations out) one Float has gaps wider than what one unit in the last place of the mean changes, and the pair does not. The logarithm of the density of a value so far out that it is below -1.8e308 is beyond the exponent of any Float, high or low part, and is given as negative infinity and 0.**\n\n```method : public : LogProbParts(value:Float) ~ Float[]```\n\n\n\nvalue: Float\n\nreturn: Float[]"]
+					"descriptions": ["**The same logarithm as two Floats, whose sum is it to a relative 1e-28. Where the logarithm is large (a value many deviations out) one Float has gaps wider than what one unit in the last place of the mean changes, and the pair does not. The logarithm is -z^2 / 2 - ln(sd) - ln(2 pi) / 2 for a value z deviations out. Where it rounds past the largest Float (1.7976931348623157e308 and half a unit in its last place, which is z = 1.8961503816e154 whatever the standard deviation) it is beyond the exponent of any Float, high or low part, and is given as negative infinity and 0. The decision is made on the whole sum, in pairs of Floats, so a logarithm that is a Float is not given as infinite, nor one past it as a Float, except one within 1e-28 of that point.**\n\n```method : public : LogProbParts(value:Float) ~ Float[]```\n\n\n\nvalue: Float\n\nreturn: Float[]"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(mean:Float, sd:Float)```\n\n\n\nmean: Float\n\nsd: Float"]

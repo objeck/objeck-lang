@@ -173,8 +173,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Known limitations of probabilistic programs
 
-- The logarithm of a `Normal` density below -1.8e308 (a value more than 1.3e154 deviations out) has an exponent past
-  that of any `Float`, so `LogProb` and both parts of `LogProbParts` give negative infinity. In a model, an
+- The logarithm of a `Normal` density that rounds past the largest `Float` (1.7976931348623157e308 and half a unit in
+  its last place, which is a value 1.8961503816e154 deviations out, whatever the standard deviation) has an exponent
+  past that of any `Float`, so `LogProb` and both parts of `LogProbParts` give negative infinity. Below that point
+  they give the nearest `Float` and what it leaves, decided on the whole sum in pairs of `Float`s: a logarithm that
+  is a `Float` is never given as infinite, and one past it is never finite, except for one within 1e-28 of the
+  point (tested over 181 values from 1e150 to 2e154 deviations out and at both sides of the point). In a model, an
   `observe` of such a value is not silent: a run whose likelihood cannot be compared with another's raises a
   `ProbError`.
 

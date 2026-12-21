@@ -2048,9 +2048,17 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 
 			z := d / sd;
 			square := -0.5 * z * z;
-			if(square - square <> 0.0) {
+			if(z - z <> 0.0) {
 				trace->Beyond();
 				return;
+			};
+			if(z->Abs() > 1.0e150 | square - square <> 0.0) {
+				# whether the logarithm of the density is a Float is decided on the whole sum, as
+				# LogProbParts decides it: the square alone, rounded, is off by what a unit in z makes
+				if(LogProbParts(value)[0] = Float->NegInf()) {
+					trace->Beyond();
+					return;
+				};
 			};
 			left := ProbSum->New();
 			left->Add(d);
@@ -2071,15 +2079,15 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 
 		#~
 		@param value a value
-		@return the natural logarithm of its density; negative infinity where that is below the smallest Float
+		@return the natural logarithm of its density: the nearest Float to it, negative infinity where it
+		rounds past the largest Float (a value about 1.9e154 deviations out, where it reaches -1.8e308)
 		~#
 		method : public : LogProb(value : Float) ~ Float {
 			z := (value - @mean) / @sd;
-			if(z - z <> 0.0 & value - value = 0.0) {
-				# the difference is past the largest Float and the quotient need not be: measured in
-				# quarters of both. A quotient that is still too large has a square too large to hold, and
-				# the density's logarithm is then below the smallest Float for certain
-				z := ((value * 0.25) - (@mean * 0.25)) / @sd * 4.0;
+			if(value - value = 0.0 & (z - z <> 0.0 | z->Abs() > 1.0e100)) {
+				# the difference may be past the largest Float, or the quotient so large that a rounding
+				# of its square can decide whether the logarithm is a Float: the pair gives the nearest Float
+				return LogProbParts(value)[0];
 			};
 
 			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
@@ -2088,9 +2096,12 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 		#~
 		The same logarithm as two Floats, whose sum is it to a relative 1e-28. Where the logarithm is
 		large (a value many deviations out) one Float has gaps wider than what one unit in the last
-		place of the mean changes, and the pair does not. The logarithm of the density of a value so
-		far out that it is below -1.8e308 is beyond the exponent of any Float, high or low part, and
-		is given as negative infinity and 0.
+		place of the mean changes, and the pair does not. The logarithm is -z^2 / 2 - ln(sd) - ln(2 pi) / 2
+		for a value z deviations out. Where it rounds past the largest Float (1.7976931348623157e308 and
+		half a unit in its last place, which is z = 1.8961503816e154 whatever the standard deviation) it
+		is beyond the exponent of any Float, high or low part, and is given as negative infinity and 0.
+		The decision is made on the whole sum, in pairs of Floats, so a logarithm that is a Float is not
+		given as infinite, nor one past it as a Float, except one within 1e-28 of that point.
 		@param value a value
 		@return the high part and the low part
 		~#
@@ -2107,25 +2118,34 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 			v := d - x;
 			d_low := (x - (d - v)) + ((0.0 - m) - v);
 
-			# half the distance in deviations, w = z / 2, so that z squared / 2 is 2 w^2
-			q := ProbMath->QuotientParts(d, d_low, @sd);
+			# half the distance in deviations, w = z / 2, so that z squared / 2 is 2 w^2. Past 9.6e153
+			# the logarithm is beyond the largest Float by more than the other terms can bring it back
 			factor := quarter ? 2.0 : 0.5;
-			wh := q[0] * factor;
-			wl := q[1] * factor;
-			if(wh->Abs() > 9.4e153 | wh - wh <> 0.0) {
+			plain := d / @sd * factor;
+			if(plain->Abs() > 9.6e153 | plain - plain <> 0.0) {
 				return [Float->NegInf(), 0.0];
 			};
 
-			square := ProbMath->SquareParts(wh, wl);
+			q := ProbMath->QuotientParts(d, d_low, @sd);
+			square := ProbMath->SquareParts(q[0] * factor, q[1] * factor);
 			sd_log := ProbMath->LogParts(@sd);
+
+			# the sum is added up halved, which is exact, so that no part of it is past the largest Float
+			# while the whole is not; a half that does not double to a Float is past the overflow point
 			sum := ProbSum->New();
-			sum->Add(-2.0 * square[0]);
-			sum->Add(-2.0 * square[1]);
-			sum->Add(0.0 - sd_log[0]);
-			sum->Add(0.0 - sd_log[1]);
-			sum->Add(-0.9189385332046728);
-			sum->Add(3.8782941580672414e-17);
-			return ProbMath->Parts(sum);
+			sum->Add(0.0 - square[0]);
+			sum->Add(0.0 - square[1]);
+			sum->Add(-0.5 * sd_log[0]);
+			sum->Add(-0.5 * sd_log[1]);
+			sum->Add(-0.5 * 0.9189385332046728);
+			sum->Add(0.5 * 3.8782941580672414e-17);
+			half := ProbMath->Parts(sum);
+			high := 2.0 * half[0];
+			if(high - high <> 0.0) {
+				return [Float->NegInf(), 0.0];
+			};
+
+			return [high, 2.0 * half[1]];
 		}
 	}
 
