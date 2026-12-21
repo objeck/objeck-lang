@@ -5583,7 +5583,10 @@ if(completion <> Nil) {
 
 		#~
 		Closes the stream early. Without a finish reason the reply is not whole: IsFailed()
-		is true and GetCompletion() returns Nil, while the getters keep what was read.
+		is true and GetCompletion() returns Nil, while the getters keep what was read. Once a
+		finish reason has been read, closing is a cancellation of the rest of the body: what
+		follows the finish reason is then no longer checked, so a body cut short after it is
+		not reported. Read the stream to its end (HasNext() false) to have it checked.
 		~#
 		method : public : Close() ~ Nil {
 			if(<>@done & @finish_reason = Nil) {
@@ -5673,6 +5676,11 @@ if(completion <> Nil) {
 				}
 				else if(@id->Size() = 0) {
 					@id := chunk_id;
+				}
+				else if(chunk_id->Size() > 0 & <>chunk_id->Equals(@id)) {
+					# two completions in one stream: a call split between them was never one call
+					Fail("The stream held chunks of two completions");
+					return false;
 				};
 			};
 			chunk_model := API.OpenAI.EndPoint->TextMember(chunk_json, "model");
