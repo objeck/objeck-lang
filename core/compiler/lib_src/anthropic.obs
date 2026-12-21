@@ -890,12 +890,9 @@ bundle API.Anthropic {
 				Refuse("a stream event is not an object");
 				return Nil;
 			};
-			# the type is there, and is the name: neither says it alone
-			if(typed = Nil) {
-				Refuse("a stream event has no type");
-				return Nil;
-			};
-			if(named = Nil | <>event->Equals(named)) {
+			# the name of the event is the one that decides, so data with no type is let by (a type that is there is
+			# the name, or the event is refused)
+			if(typed <> Nil & (named = Nil | <>event->Equals(named))) {
 				Refuse("a stream event's name and type disagree");
 				return Nil;
 			};
