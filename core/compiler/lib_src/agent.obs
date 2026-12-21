@@ -5301,6 +5301,17 @@ result->GetText()->PrintLine();
 
 			changed := AgentJs->Text(event, "changed");
 			if(changed = Nil) {
+				# given another object that read as the first did when the model asked: the call
+				# has one of its own again, which reads so, whatever the first was left as
+				if(event->Has("replaced")) {
+					asked := AgentJs->Text(event, "arguments");
+					if(asked <> Nil) {
+						again := @tape->Restored(asked);
+						if(again <> Nil) {
+							call->SetArguments(again);
+						};
+					};
+				};
 				return;
 			};
 

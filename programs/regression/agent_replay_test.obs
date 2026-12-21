@@ -150,6 +150,58 @@ class Rewrites implements AgentApprover {
   }
 }
 
+# an approver that writes into a call's arguments or not, then leaves them, sets the same object
+# again, or gives the call an equal object, a different one or none, and approves or not
+class Shapes implements AgentApprover {
+  @writes : Bool;
+  @gives : Int;
+  @approves : Bool;
+
+  New(writes : Bool, gives : Int, approves : Bool) {
+    @writes := writes;
+    @gives := gives;
+    @approves := approves;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    arguments := call->GetArguments();
+    if(@writes) {
+      arguments->Insert("note", "seen");
+      arguments->Get("list")->Add(JsonElement->New("more"));
+    };
+    if(@gives = 1) {
+      call->SetArguments(arguments);
+    }
+    else if(@gives = 2) {
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}"));
+    }
+    else if(@gives = 3) {
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"PST\"}"));
+    }
+    else if(@gives = 4) {
+      nothing : JsonElement;
+      call->SetArguments(nothing);
+    };
+    return @approves;
+  }
+}
+
+# a tool that writes into its arguments, when it is to and has any
+class Touches implements AgentToolHandler {
+  @writes : Bool;
+
+  New(writes : Bool) {
+    @writes := writes;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(@writes & arguments <> Nil) {
+      arguments->Insert("ran", "yes");
+    };
+    return "ok";
+  }
+}
+
 class Pins implements AgentToolHandler {
   New() {
   }
@@ -781,6 +833,7 @@ class AgentReplayTest {
     TestNestedAndShared();
     TestNoTwoAsOne();
     TestWrittenThenReplaced();
+    TestApproverShapes();
     TestEveryMember();
     File->Delete(path);
 
@@ -2713,6 +2766,76 @@ class AgentReplayTest {
     Check("the reply's raw JSON holds what was written before, as it did",
       raws->Size() = 4 & raws->Get(0)->Has("seen") & raws->Get(0)->Has("more") & raws->Get(2)->Equals(raws->Get(0)) & raws->Get(3)->Equals(raws->Get(1)));
     Check("and the tape says how the first arguments were left", tape->ToString()->Has("\"left\":"));
+  }
+
+  # every way an approver can treat a call's arguments, replayed: what the run ends as, what the
+  # tool's result and the conversation hold of the arguments, and the reply's raw JSON, must all
+  # be as they were live
+  function : TestApproverShapes() ~ Nil {
+    "-- an approver that writes or not, and leaves, sets again, or replaces the arguments"->PrintLine();
+    cells := 0;
+    wrong := 0;
+    for(cell := 0; cell < 80; cell += 1;) {
+      writes := cell % 2 = 1;
+      gives := (cell / 2) % 5;
+      node := (cell / 10) % 2 = 1;
+      approves := (cell / 20) % 2 = 1;
+      touches := (cell / 40) % 2 = 1;
+      registry := ToolRegistry->New();
+      registry->Add(Asking("swap", Touches->New(touches)));
+      tape := AgentTape->New();
+      seen := Vector->New()<String>;
+      for(pass := 0; pass < 2; pass += 1;) {
+        raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
+        arguments := raw->Get("parts")->Get(0)->Get("functionCall")->Get("args");
+        if(<>node) {
+          arguments := JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}");
+        };
+        calls := Vector->New()<AgentToolCall>;
+        calls->AddBack(AgentToolCall->New("w", "swap", arguments));
+        asked := AgentReply->New("", calls, "tool_use", 1, 1);
+        asked->SetRaw(raw);
+        script := Vector->New()<AgentReply>;
+        script->AddBack(asked);
+        script->AddBack(AgentReply->Say("done"));
+        agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+        agent->SetApprover(Shapes->New(writes, gives, approves));
+        watch := Keeps->New();
+        agent->SetObserver(watch);
+        agent->SetTape(tape);
+        result := agent->Run("go");
+        all := String->New();
+        all->Append("{$result->GetStopReason()} {$result->GetModelCalls()} {$result->GetText()}\n{$watch->Arguments()}\n{$watch->Raw()}\n");
+        entries := agent->GetConversation()->GetEntries();
+        each(i : entries) {
+          entry := entries->Get(i);
+          if(entry->GetRaw() <> Nil) {
+            all->Append("raw {$entry->GetRaw()->ToString()}\n");
+          };
+          held := entry->GetToolCalls();
+          if(held <> Nil) {
+            each(j : held) {
+              given := held->Get(j)->GetArguments();
+              text := given = Nil ? "none" : given->ToString();
+              all->Append("call {$text}\n");
+            };
+          };
+        };
+        seen->AddBack(all);
+        if(pass = 0) {
+          tape->Rewind();
+        };
+      };
+      cells += 1;
+      why := tape->GetMismatch();
+      if(why <> Nil | <>seen->Get(0)->Equals(seen->Get(1)) | <>seen->Get(0)->StartsWith("completed 2 done")) {
+        wrong += 1;
+        if(wrong < 5) {
+          "    writes={$writes} gives={$gives} node={$node} approves={$approves} tool writes={$touches}: {$why}\n    live   {$seen->Get(0)}\n    replay {$seen->Get(1)}"->PrintLine();
+        };
+      };
+    };
+    Check("each of {$cells} ways replays as it ran", cells = 80 & wrong = 0);
   }
 
   # one program that leaves every kind of event on a tape, with every member a recording writes

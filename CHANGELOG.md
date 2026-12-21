@@ -124,7 +124,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   replay gave the call the new arguments but left the first object as the model sent it, so the raw JSON read
   differently and the replay stopped with `replay_mismatch`. The tape now also
   records how the first object was left (a `left` member of the tool event, written only in this case) and a
-  replay writes that into it before giving the call the other. Test: `agent_replay_test`.
+  replay writes that into it before giving the call the other, also when the other reads as the first did when
+  the model asked. Test: `agent_replay_test` (80 ways an approver can treat the arguments: writing or not;
+  leaving them, setting the same object, an equal one, a different one or none; part of the raw reply or not;
+  approving or not; a tool that writes or not).
 - **An edited tape is reported as damaged, with the event and the member.** The recorder writes no `null`, and
   each member it writes is of one kind. An event with a `null` anywhere (a model reply's tool call, a call's
   id, name or arguments, an item of a list), or with a member of another kind, was reported under whatever
