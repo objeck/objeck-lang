@@ -4392,7 +4392,7 @@ result->GetText()->PrintLine();
 			# a text masked whole compares like any other that reads as its mask, so it is not replayed
 			if(@tape <> Nil & AgentTape->GaveUp() <> @gave_up_before) {
 				if(@replaying) {
-					@tape->Fail("a text is escaped too many times over to mask, so the run can't be replayed");
+					@tape->Fail("a text is escaped too many times over to mask, or masks to what another text does, so the run can't be replayed");
 				}
 				else {
 					@tape->RecordUnreplayable("deep");
@@ -7052,7 +7052,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			recorded := AgentJs->Text(event, "name");
-			if(<>AgentJs->Same(recorded, MaskedString(name))) {
+			if(<>AgentJs->Same(recorded, MaskedString(Embedded(name, false)))) {
 				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
 				return value;
 			};
@@ -7257,7 +7257,11 @@ if(tape->GetMismatch() <> Nil) {
 									spelled := Kept(token, value, masked, taken, struck, i);
 								};
 								if(spelled = Nil) {
+									# which characters were taken out is not known, so how the rest was
+									# spelled can not be kept for certain, and another text could be
+									# written the same: the run is not one to replay
 									lost[0] := true;
+									@gave_up += 1;
 									spelled := Respelled(token, value, masked);
 								};
 								token := spelled;
@@ -7549,10 +7553,31 @@ if(tape->GetMismatch() <> Nil) {
 				};
 				return line->SubString(15, line->Size() - 15);
 			};
-			for(i := 0; i < value->Size(); i += 1;) {
-				struck[i] := true;
+			# too deep to mask: the whole line's mask stands for it, and the run is not replayed
+			if(unknown[0]) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					struck[i] := true;
+				};
+				return line;
 			};
-			return "[REDACTED]";
+			# a key reaches from the header's name into the value. The value is written from what
+			# was taken out of it, so that what is left of it is still told apart
+			out := String->New();
+			inside := taken[14];
+			if(inside) {
+				out->Append("[REDACTED]");
+			};
+			for(i := 0; i < value->Size(); i += 1;) {
+				struck[i] := taken[i + 15];
+				if(<>struck[i]) {
+					out->Append(value->Get(i));
+				}
+				else if(<>inside) {
+					out->Append("[REDACTED]");
+				};
+				inside := struck[i];
+			};
+			return out;
 		}
 
 		function : Masked(elem : JsonElement) ~ JsonElement {
@@ -7569,25 +7594,44 @@ if(tape->GetMismatch() <> Nil) {
 			if(AgentJs->IsObject(elem)) {
 				copy := AgentJs->Object();
 				names := elem->GetNames();
+				# an object a replay handed back has the names the tape holds for it, and they stay.
+				# They go in first, so that no other name takes the place of one
+				held := HandedNames(elem, handed);
+				if(held <> Nil) {
+					each(i : names) {
+						name := names->Get(i);
+						if(held->Has(name)) {
+							copy->Insert(name, Masked(elem->Get(name), header | IsHeaderName(name), handed));
+						};
+					};
+				};
 				# for a name that has been taken, the next number to try
 				numbered := Hash->New()<String, IntRef>;
 				each(i : names) {
 					name := names->Get(i);
-					# two names can mask alike, and the second must not take the place of the first
-					masked := MaskedString(name);
-					unique := masked;
-					if(copy->Has(unique)) {
-						next := numbered->Find(masked);
-						count := next = Nil ? 2 : next->Get();
-						unique := Numbered(masked, count);
-						while(copy->Has(unique)) {
-							count += 1;
+					if(held = Nil | <>held->Has(name)) {
+						# two names can mask alike, and the second must not take the place of the first
+						masked := MaskedName(name);
+						unique := masked;
+						if(copy->Has(unique)) {
+							# two names of the program's that mask alike both hold a key, so both have a
+							# mark to number. A name without one has met a name the tape handed back,
+							# and nothing tells the two apart: the run is not one to replay
+							if(<>masked->Has("[REDACTED]")) {
+								@gave_up += 1;
+							};
+							next := numbered->Find(masked);
+							count := next = Nil ? 2 : next->Get();
 							unique := Numbered(masked, count);
+							while(copy->Has(unique)) {
+								count += 1;
+								unique := Numbered(masked, count);
+							};
+							numbered->Remove(masked);
+							numbered->Insert(masked, IntRef->New(count + 1));
 						};
-						numbered->Remove(masked);
-						numbered->Insert(masked, IntRef->New(count + 1));
+						copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
 					};
-					copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
 				};
 				return copy;
 			};
@@ -7618,12 +7662,8 @@ if(tape->GetMismatch() <> Nil) {
 				# starts with, so that it compares equal to none. The very number a replay handed
 				# back is the recorded one, and stays
 				if(written->StartsWith("-0e-")) {
-					if(handed <> Nil) {
-						each(i : handed) {
-							if(handed->Get(i) = elem) {
-								return elem;
-							};
-						};
+					if(Handed(elem, handed) > -1) {
+						return elem;
 					};
 					rest := written->SubString(4, written->Size() - 4);
 					return JsonElement->New(JsonElement->JsonType->NUMBER, "-0e-16{$rest}");
@@ -7647,14 +7687,72 @@ if(tape->GetMismatch() <> Nil) {
 					if(node->ToString()->StartsWith("-0e-")) {
 						@handed->AddBack(node);
 					};
+				}
+				else if(AgentJs->IsObject(node)) {
+					# an object with a name that masking would write another way: a numbered name, or
+					# one written for a name that looked like one. The names it has now are kept beside
+					# it, as a list that follows it, so that a name the program adds later is masked
+					names := node->GetNames();
+					marked := false;
+					each(j : names) {
+						marked := marked | names->Get(j)->Has("[REDACTED#");
+					};
+					if(marked) {
+						list := AgentJs->Array();
+						each(j : names) {
+							list->Add(names->Get(j));
+						};
+						@handed->AddBack(node);
+						@handed->AddBack(list);
+					};
 				};
 			};
 			return elem;
 		}
 
+		# where in the values a replay handed back this very one is, or -1
+		function : private : Handed(elem : JsonElement, handed : Vector<JsonElement>) ~ Int {
+			if(handed <> Nil) {
+				each(i : handed) {
+					if(handed->Get(i) = elem) {
+						return i;
+					};
+				};
+			};
+			return -1;
+		}
+
+		# the names an object had when a replay handed it back, or Nil for an object that is not one
+		function : private : HandedNames(elem : JsonElement, handed : Vector<JsonElement>) ~ Hash<String, String> {
+			at := Handed(elem, handed);
+			if(at < 0 | at + 1 >= handed->Size()) {
+				return Nil;
+			};
+			list := handed->Get(at + 1);
+			if(<>AgentJs->IsArray(list)) {
+				return Nil;
+			};
+			held := Hash->New()<String, String>;
+			for(i := 0; i < list->Size(); i += 1;) {
+				name := list->Get(i)->GetString();
+				held->Insert(name, name);
+			};
+			return held;
+		}
+
+		# a member's name with keys masked. The only names masking writes with "[REDACTED#" in them
+		# are its own: "[REDACTED#n]" with n from 2 up, for the n-th of the names that mask alike,
+		# and "[REDACTED#0#" for a name that held "[REDACTED#" itself. So a name is read back in
+		# one way only: "[REDACTED#0#" was "[REDACTED#" in the name, "[REDACTED#n]" is a mark and
+		# says which of the alike names this is, and the rest is as the name had it. Two names that
+		# differ outside a key are so never recorded as one, whatever they spell
+		function : private : MaskedName(name : String) ~ String {
+			return MaskedString(name)->ReplaceAll("[REDACTED#", "[REDACTED#0#");
+		}
+
 		# the name recorded for a member whose masked name another member has taken. The number goes
-		# into each mark, which leaves the name without one: masking only ever writes whole marks, so
-		# no other name, whatever keys it holds, is masked to this one
+		# into each mark, which leaves the name without one. No other name is masked to this one: a
+		# name that spells a numbered mark itself is written with "#0#" in it, see MaskedName
 		function : private : Numbered(masked : String, count : Int) ~ String {
 			if(masked->Has("[REDACTED]")) {
 				return masked->ReplaceAll("[REDACTED]", "[REDACTED#{$count}]");
@@ -7700,7 +7798,14 @@ if(tape->GetMismatch() <> Nil) {
 						out->Append("14");
 					}
 					else {
+						# no number has one, but a program can make a number of any text: the character
+						# is written out in full, so that two such texts still differ
 						out->Append("19");
+						code := c->As(Int)->ToString();
+						for(pad := code->Size(); pad < 7; pad += 1;) {
+							out->Append('0');
+						};
+						out->Append(code);
 					};
 					i += 1;
 				};
@@ -7915,10 +8020,22 @@ if(tape->GetMismatch() <> Nil) {
 
 		# the same, of a value that may hold numbers this tape handed back
 		method : Told(elem : JsonElement) ~ String {
-			return elem = Nil ? Nil : Masked(elem, false, @handed)->ToString();
+			return elem = Nil ? Nil : Scrubbed(Masked(elem, false, @handed)->ToString());
 		}
 
 		# the system prompt and the tools of a request, as one string to compare
+		# masked text, looked through once more for a key that only shows in it as a whole. Every
+		# string, name and number in it is masked already, so a key found now reaches across them,
+		# or is one that spells what masking itself writes: what it takes out could make two
+		# different texts one, so the run is not one to replay
+		function : private : Scrubbed(text : String) ~ String {
+			scrubbed := Redactor->Scrub(text);
+			if(<>scrubbed->Equals(text)) {
+				@gave_up += 1;
+			};
+			return scrubbed;
+		}
+
 		method : Head(conversation : AgentConversation, tools : Vector<AgentTool>) ~ String {
 			head := AgentJs->Object();
 			# left out when unset: a provider is sent an empty system prompt, and no unset one
@@ -7944,7 +8061,7 @@ if(tape->GetMismatch() <> Nil) {
 				};
 			};
 			head->Insert("tools", list);
-			return Redactor->Scrub(Masked(head)->ToString());
+			return Scrubbed(Masked(head)->ToString());
 		}
 
 		# one message of the conversation, as one string to compare
@@ -7990,7 +8107,7 @@ if(tape->GetMismatch() <> Nil) {
 					item->Insert("provider", entry->GetProvider());
 				};
 			};
-			return Redactor->Scrub(Masked(item)->ToString());
+			return Scrubbed(Masked(item)->ToString());
 		}
 
 		# the conversation now, and how many of its messages the last model call already had
@@ -8454,7 +8571,7 @@ if(tape->GetMismatch() <> Nil) {
 			recorded := AgentJs->Text(event, "name");
 			same := recorded = Nil & name = Nil;
 			if(<>same & name <> Nil) {
-				same := AgentJs->Same(recorded, MaskedString(name));
+				same := AgentJs->Same(recorded, MaskedString(Embedded(name, false)));
 			};
 			if(<>same) {
 				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
@@ -8481,7 +8598,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>AgentJs->Same(recorded, status)) {
 				Fail("the call of '{$name}' ends as '{$status}', recorded '{$recorded}'");
 			}
-			else if(<>AgentJs->Same(AgentJs->Text(event, "content"), MaskedString(outcome->GetContent() ?? ""))) {
+			else if(<>AgentJs->Same(AgentJs->Text(event, "content"), MaskedString(Embedded(outcome->GetContent() ?? "", false)))) {
 				Fail("the result of '{$name}' differs from the recording");
 			};
 		}
@@ -8520,12 +8637,12 @@ if(tape->GetMismatch() <> Nil) {
 				if(<>IsIndex(step)) {
 					header := header | IsHeaderName(step);
 				};
-				names->Add(MaskedString(step));
+				names->Add(MaskedName(step));
 			};
 
 			entry := AgentJs->Object();
 			entry->Insert("at", names);
-			entry->Insert("was", MaskedString(Masked(swap->Get("was"), header, @handed)->ToString()));
+			entry->Insert("was", MaskedString(Scrubbed(Masked(swap->Get("was"), header, @handed)->ToString())));
 			return entry;
 		}
 
@@ -8620,7 +8737,7 @@ if(tape->GetMismatch() <> Nil) {
 					Fail("the recording of the run's end is damaged");
 				}
 				else if(event->Has("deep")) {
-					Fail("a text of this run was escaped too many times over to mask, so it can't be replayed");
+					Fail("a text of this run was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
 				}
 				else if(event->Has("elsewhere")) {
 					Fail("a tool or an approver changed the arguments of another call when this run was recorded, so it can't be replayed");

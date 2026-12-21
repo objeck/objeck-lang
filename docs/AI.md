@@ -1489,9 +1489,20 @@ What a tape covers, and what it does not:
   or the model's that is written that way: such a number is recorded with `16` put in (`-0e-1615`), which
   no masked number starts with. The value a replay hands back is known by which object it is, so pass that
   on as it is (into a schema, say) and it compares as the key did; write it out as text and parse it again,
-  and it is a number of your own, which stops the replay with `replay_mismatch`. A registered key that is
-  itself part of such a number (`-0e-0915`) is masked inside it, and a tape that has to hand that number
-  back does not replay.
+  and it is a number of your own, which stops the replay with `replay_mismatch`.
+- Two member names that mask alike are told apart by a number in the mark: the second is recorded as
+  `[REDACTED#2]`, the third as `[REDACTED#3]`, in the order of the names. A name that spells such a mark
+  itself is recorded with `#0#` in it (`[REDACTED#2]` as `[REDACTED#0#2]`, and `[REDACTED#0#2]` as
+  `[REDACTED#0#0#2]`), which no numbered mark has, so it is never taken for one of the alike names. As with
+  a number, an object a replay hands back is known by which object it is, and keeps its recorded names when
+  it is passed on; copy its members into an object of your own and a name like `[REDACTED#2]` is a name you
+  wrote, which stops the replay.
+- So two schemas, or two sets of arguments, are recorded as the same text only when they differ in nothing
+  but a key, or the mask written where the other had a key. Where masking can't keep that promise, the run
+  is recorded but not replayed, and a replay of it stops with `replay_mismatch`: a text escaped too many
+  times over to look through, JSON in a string whose masked form does not line up with how it was spelled,
+  and a registered key that spells what masking itself writes (`#0#2]...`, `-0e-0915`) or that reaches across
+  a name and its value.
 - Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
   inside a tool is replaced by that tool's recorded result.

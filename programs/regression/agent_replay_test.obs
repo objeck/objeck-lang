@@ -764,6 +764,7 @@ class AgentReplayTest {
     TestDamaged();
     TestKeptApart();
     TestNestedAndShared();
+    TestNoTwoAsOne();
     File->Delete(path);
 
     if(@failures > 0) {
@@ -2344,6 +2345,306 @@ class AgentReplayTest {
     replay->GetConversation()->AddToolResult("s", "t", "ok", false);
     replay->SetTape(tape);
     return replay->Run("go")->GetStopReason();
+  }
+
+  # the text a tape records for these arguments
+  function : Told(arguments : String) ~ String {
+    return AgentTape->New()->MaskedArguments(JsonParser->TextToElement(arguments));
+  }
+
+  # one run in which the model asks for a tool with these arguments, recorded and replayed
+  function : Called(arguments : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", arguments));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # what two texts must share to be recorded as one: each key in them stands for the mark
+  function : KeysMarked(text : String) ~ String {
+    return text->ReplaceAll("sk-aaaaaaaaaaaaaaaa", "[REDACTED]")->ReplaceAll("sk-bbbbbbbbbbbbbbbb", "[REDACTED]");
+  }
+
+  # the same for an object, from its names and its values as they are written. Names that mask
+  # alike are told apart by their order alone, so what is left is, for each masked name, the
+  # values under it in the order of the names
+  function : Classed(names : Vector<String>, values : Vector<String>) ~ String {
+    ordered := Map->New()<String, String>;
+    each(i : names) {
+      ordered->Insert(names->Get(i), values->Get(i));
+    };
+    groups := Map->New()<String, String>;
+    keys := ordered->GetKeys()<String>;
+    each(i : keys) {
+      name := KeysMarked(keys->Get(i));
+      value := KeysMarked(ordered->Find(keys->Get(i)));
+      before := groups->Find(name);
+      groups->Remove(name);
+      groups->Insert(name, before = Nil ? value : "{$before}\n\t{$value}");
+    };
+    out := String->New();
+    keys := groups->GetKeys()<String>;
+    each(i : keys) {
+      out->Append(keys->Get(i));
+      out->Append("\n\t");
+      out->Append(groups->Find(keys->Get(i)));
+      out->Append("\n");
+    };
+    return out;
+  }
+
+  function : Swapped(texts : Vector<String>, old : String, with : String) ~ Vector<String> {
+    out := Vector->New()<String>;
+    each(i : texts) {
+      out->AddBack(texts->Get(i)->ReplaceAll(old, with));
+    };
+    return out;
+  }
+
+  # adds an object of these names and values to the pool, unless two names are one or it is there
+  function : Pooled(picked : Vector<String>, given : Vector<String>, texts : Vector<String>, classes : Vector<String>, seen : Map<String, String>) ~ Nil {
+    names := Map->New()<String, String>;
+    text := String->New();
+    text->Append('{');
+    each(i : picked) {
+      if(names->Has(picked->Get(i))) {
+        return;
+      };
+      names->Insert(picked->Get(i), "");
+      if(i > 0) {
+        text->Append(',');
+      };
+      text->Append("\"{$picked->Get(i)}\":{$given->Get(i)}");
+    };
+    text->Append('}');
+    if(<>seen->Has(text)) {
+      seen->Insert(text, text);
+      texts->AddBack(text);
+      classes->AddBack(Classed(picked, given));
+    };
+  }
+
+  function : TestNoTwoAsOne() ~ Nil {
+    "-- no two schemas or arguments are recorded as one"->PrintLine();
+    one := "sk-aaaaaaaaaaaaaaaa";
+    two := "sk-bbbbbbbbbbbbbbbb";
+    Redactor->Add("123456789012");
+
+    # the second of two names that mask alike, and a name that spells what is recorded for it
+    alike := "{\"{$one}\":1,\"{$two}\":2}";
+    spelled := "{\"{$one}\":1,\"[REDACTED#2]\":2}";
+    Check("a name that spells the second alike name's is not that name",
+      Schemed(alike, spelled)->Equals("replay_mismatch") & Schemed(spelled, alike)->Equals("replay_mismatch")
+      & Seeded(alike, spelled)->Equals("replay_mismatch") & Seeded(spelled, alike)->Equals("replay_mismatch")
+      & <>Told(alike)->Equals(Told(spelled)));
+    Check("and each replays as itself", Schemed(spelled, spelled)->Equals("completed") & Seeded(spelled, spelled)->Equals("completed")
+      & Seeded(alike, alike)->Equals("completed"));
+    Check("nor is one that spells the third's, or has the number after the mark",
+      Schemed("{\"{$one}\":1,\"{$two}\":2,\"sk-cccccccccccccccc\":3}", "{\"{$one}\":1,\"{$two}\":2,\"[REDACTED#3]\":3}")->Equals("replay_mismatch")
+      & Schemed(alike, "{\"{$one}\":1,\"[REDACTED]#2\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}#2\":1,\"{$two}#2\":2}", "{\"{$one}#2\":1,\"[REDACTED#2]#2\":2}")->Equals("replay_mismatch")
+      & Schemed(spelled, "{\"{$one}\":1,\"[REDACTED#0#2]\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}\":1,\"[REDACTED#0#2]\":2}", "{\"{$one}\":1,\"[REDACTED#0#0#2]\":2}")->Equals("replay_mismatch"));
+    # the model's arguments come back from the tape with the names recorded for them, and are
+    # compared again as the tape has them
+    Check("arguments with two names that mask alike replay, and with names that spell a numbered one",
+      Called(alike)->Equals("completed") & Called(spelled)->Equals("completed")
+      & Called("{\"a\":{\"{$one}\":[1],\"{$two}\":{\"[REDACTED#2]\":1,\"{$one}\":2,\"{$two}\":3}}}")->Equals("completed"));
+
+    # many objects, of names and values that read as each other's masks. Two are recorded as one
+    # only when they differ in nothing but which key stands where
+    names := Vector->New()<String>;
+    names->AddBack(one);
+    names->AddBack(two);
+    names->AddBack("[REDACTED]");
+    names->AddBack("[REDACTED#2]");
+    names->AddBack("[REDACTED#3]");
+    names->AddBack("[REDACTED#0#2]");
+    names->AddBack("[REDACTED#0#0#2]");
+    names->AddBack("[REDACTED#02]");
+    names->AddBack("[REDACTED]#2");
+    names->AddBack("[REDACTED#2]#2");
+    names->AddBack("[REDACTED#");
+    names->AddBack("[REDACTED#0#");
+    names->AddBack("{$one}#2");
+    names->AddBack("x {$two}");
+    names->AddBack("x [REDACTED]");
+    names->AddBack("x [REDACTED#2]");
+    names->AddBack("{$one} {$two}");
+    names->AddBack("[REDACTED] {$two}");
+    names->AddBack("-0e-15");
+    names->AddBack("a");
+    values := Vector->New()<String>;
+    values->AddBack("1");
+    values->AddBack("2");
+    values->AddBack("true");
+    values->AddBack("null");
+    values->AddBack("\"{$one}\"");
+    values->AddBack("\"{$two}\"");
+    values->AddBack("\"[REDACTED]\"");
+    values->AddBack("\"[REDACTED#2]\"");
+    values->AddBack("\"[REDACTED#0#2]\"");
+    values->AddBack("\"#number [REDACTED]\"");
+    values->AddBack("\"#number {$one}\"");
+    values->AddBack("\"#string [REDACTED]\"");
+    values->AddBack("-0e-15");
+    values->AddBack("-0e-1615");
+    values->AddBack("-0e-161615");
+    values->AddBack("\"-0e-15\"");
+    values->AddBack("[\"{$two}\"]");
+    values->AddBack("[\"[REDACTED]\"]");
+    values->AddBack("[\"[REDACTED#2]\"]");
+    values->AddBack("{\"{$one}\":1}");
+    values->AddBack("{\"[REDACTED]\":1}");
+    values->AddBack("{\"[REDACTED#2]\":1}");
+    values->AddBack("{\"[REDACTED#0#2]\":1}");
+    values->AddBack("\"{\\\"{$one}\\\":1}\"");
+    values->AddBack("\"{\\\"[REDACTED]\\\":1}\"");
+    values->AddBack("\"{\\\"[REDACTED#2]\\\":1}\"");
+
+    texts := Vector->New()<String>;
+    classes := Vector->New()<String>;
+    seen := Map->New()<String, String>;
+    # first every two of the names that are most alike, with the values either way round, and
+    # the two keys with each of them as a third
+    for(i := 0; i < 10; i += 1;) {
+      for(j := i + 1; j < 10; j += 1;) {
+        for(turn := 0; turn < 2; turn += 1;) {
+          picked := Vector->New()<String>;
+          picked->AddBack(names->Get(i));
+          picked->AddBack(names->Get(j));
+          given := Vector->New()<String>;
+          given->AddBack(turn = 0 ? "1" : "2");
+          given->AddBack(turn = 0 ? "2" : "1");
+          Pooled(picked, given, texts, classes, seen);
+        };
+      };
+      if(i > 1) {
+        picked := Vector->New()<String>;
+        picked->AddBack(one);
+        picked->AddBack(two);
+        picked->AddBack(names->Get(i));
+        given := Vector->New()<String>;
+        given->AddBack("1");
+        given->AddBack("2");
+        given->AddBack("3");
+        Pooled(picked, given, texts, classes, seen);
+      };
+    };
+    # then objects made by chance
+    seed := 20261220;
+    while(texts->Size() < 170) {
+      picked := Vector->New()<String>;
+      given := Vector->New()<String>;
+      taken := Map->New()<String, String>;
+      seed := (seed * 1103515245 + 12345) % 2147483648;
+      count := 2 + (seed / 65536) % 3;
+      while(picked->Size() < count) {
+        seed := (seed * 1103515245 + 12345) % 2147483648;
+        name := names->Get((seed / 65536) % names->Size());
+        seed := (seed * 1103515245 + 12345) % 2147483648;
+        value := values->Get((seed / 65536) % values->Size());
+        if(<>taken->Has(name)) {
+          taken->Insert(name, name);
+          picked->AddBack(name);
+          given->AddBack(value);
+        };
+      };
+      Pooled(picked, given, texts, classes, seen);
+      # and the same with one key for the other, and with the mark written where a key was
+      Pooled(Swapped(picked, one, two), Swapped(given, one, two), texts, classes, seen);
+      Pooled(Swapped(picked, two, "[REDACTED]"), Swapped(given, two, "[REDACTED]"), texts, classes, seen);
+    };
+
+    # as arguments, every pair
+    told := Vector->New()<String>;
+    each(i : texts) {
+      told->AddBack(Told(texts->Get(i)));
+    };
+    pairs := 0;
+    alikes := 0;
+    wrong := 0;
+    each(i : texts) {
+      for(j := i + 1; j < texts->Size(); j += 1;) {
+        pairs += 1;
+        same := classes->Get(i)->Equals(classes->Get(j));
+        if(same) {
+          alikes += 1;
+        };
+        if(told->Get(i)->Equals(told->Get(j)) <> same) {
+          wrong += 1;
+          if(wrong < 6) {
+            "    {$texts->Get(i)}\n    {$texts->Get(j)}\n    -> {$told->Get(i)}\n    -> {$told->Get(j)}"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$pairs} pairs of arguments, the only ones recorded alike are the {$alikes} that differ in which key stands where", wrong = 0 & alikes > 0);
+    kept := 0;
+    each(i : texts) {
+      if(told->Get(i)->Has("aaaaaaaa") | told->Get(i)->Has("bbbbbbbb")) {
+        kept += 1;
+      };
+    };
+    Check("and no key is recorded", kept = 0);
+
+    # as schemas, through a recording and a replay: each with the next ones, and each pair that
+    # is recorded alike
+    wrong := 0;
+    pairs := 0;
+    each(i : texts) {
+      for(j := i + 1; j < texts->Size(); j += 1;) {
+        same := classes->Get(i)->Equals(classes->Get(j));
+        if(same | j < i + 4) {
+          pairs += 1;
+          stop := Schemed(texts->Get(i), texts->Get(j));
+          back := Schemed(texts->Get(j), texts->Get(i));
+          want := same ? "completed" : "replay_mismatch";
+          if(<>stop->Equals(want) | <>back->Equals(want)) {
+            wrong += 1;
+            if(wrong < 6) {
+              "    {$texts->Get(i)}\n    {$texts->Get(j)}\n    -> {$stop} {$back}, not {$want}"->PrintLine();
+            };
+          };
+        };
+      };
+    };
+    Check("of {$pairs} pairs of schemas replayed both ways, only those replay", wrong = 0);
+
+    "-- what masking itself writes, and a key that reaches into it"->PrintLine();
+    # a number is any text a program makes one of
+    odd := JsonElement->New(JsonElement->JsonType->OBJECT);
+    odd->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012x"));
+    twin := JsonElement->New(JsonElement->JsonType->OBJECT);
+    twin->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012y"));
+    tape := AgentTape->New();
+    Check("two numbers that are no numbers and hold a key are told apart by the rest",
+      <>tape->MaskedArguments(odd)->Equals(tape->MaskedArguments(twin)) & tape->MaskedArguments(odd)->Find("123456789012") < 0);
+
+    # a key that starts before the value of a header does
+    Redactor->Add(" zq-edge");
+    Check("a header's value is told apart by what a key that reaches into it leaves",
+      <>Told("{\"Authorization\":\"zq-edge-one\"}")->Equals(Told("{\"Authorization\":\"zq-edge-two\"}"))
+      & Told("{\"Authorization\":\"zq-edge-one\"}")->Find("zq-edge") < 0
+      & Schemed("{\"Authorization\":{\"const\":\"zq-edge-one\"}}", "{\"Authorization\":{\"const\":\"zq-edge-two\"}}")->Equals("replay_mismatch")
+      & Schemed("{\"Authorization\":{\"const\":\"zq-edge-one\"}}", "{\"Authorization\":{\"const\":\"zq-edge-one\"}}")->Equals("completed"));
+
+    # a key that spells what masking writes for a name: what it takes out would leave two
+    # names as one, so such a run is not replayed at all
+    Redactor->Add("#0#2]zq-tail");
+    Check("a key that spells masking's own writing leaves the run unreplayed",
+      Schemed("{\"[REDACTED#2]zq-tail\":1}", "{\"[REDACTED#0#2]zq-tail\":1}")->Equals("replay_mismatch")
+      & Schemed("{\"[REDACTED#0#2]zq-tail\":1}", "{\"[REDACTED#2]zq-tail\":1}")->Equals("replay_mismatch")
+      & Schemed("{\"[REDACTED#2]zq-tail\":1}", "{\"[REDACTED#2]zq-tail\":1}")->Equals("replay_mismatch"));
   }
 
   function : TestKeptApart() ~ Nil {
