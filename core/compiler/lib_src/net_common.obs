@@ -678,6 +678,37 @@ bundle Web.HTTP {
 	}
 
 	class WebCommon {
+		# whether the text of a reply to a request that was refused for want of money, or of a quota that does not
+		# come back by waiting: a retry would only be refused again, and spends a request
+		#~
+		@hidden
+		~#
+		function : IsBillingError(text : String) ~ Bool {
+			if(text = Nil) {
+				return false;
+			};
+
+			return text->Find("insufficient_quota") > -1 | text->Find("credit_balance_exhausted") > -1 |
+				text->Find("spend_limit_exceeded") > -1;
+		}
+
+		# whether a reply is a refusal of that kind (see IsBillingError)
+		#~
+		@hidden
+		~#
+		function : IsBillingResponse(response : Response) ~ Bool {
+			if(response = Nil) {
+				return false;
+			};
+
+			content := response->GetContent();
+			if(content = Nil) {
+				return false;
+			};
+
+			return IsBillingError(content->ToString());
+		}
+
 		# text with a secret struck out of it, however JSON's escapes spell it: where undoing
 		# them brings the secret out, what comes back is the text decoded that far, without it
 		#~
@@ -4404,6 +4435,27 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;
+		}
+
+		#~
+		Reads what is left of the body as text, for at most max bytes: for the body of a reply that
+		is not a stream (an error). Call it only for a status other than 200; it stops at the end of
+		the body, at max, or at the first read that fails
+		@param max the most bytes to read
+		@return the text read
+		@hidden
+		~#
+		method : public : ReadErrorBody(max : Int) ~ String {
+			body := ByteBuffer->New();
+			while(body->Size() < max) {
+				value := ReadBodyByte();
+				if(value < 0) {
+					break;
+				};
+				body->Append(value->As(Byte));
+			};
+
+			return body->Size() = 0 ? "" : body->ToByteArray()->ToString();
 		}
 
 		#~

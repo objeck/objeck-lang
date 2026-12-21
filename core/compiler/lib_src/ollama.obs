@@ -2225,6 +2225,12 @@ if(stream <> Nil) {
 				Fail();
 				return;
 			};
+			# a line that says why the reply was done says it is done
+			if(Field->Text(json, "done_reason") <> Nil & <>Field->BoolOf(json, "done")) {
+				EndPoint->SetLastError("the stream gave a reason for being done on a line that is not the last");
+				Fail();
+				return;
+			};
 			if(@chat <> Nil) {
 				if(message_json = Nil & <>Field->BoolOf(json, "done")) {
 					EndPoint->ReportError(json);

@@ -2189,7 +2189,7 @@ class GeminiHttpTest {
 			Data("{'event_type':'interaction.status_update','status':'in_progress'}");
 		events += Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{}}");
 		events += Delta(0, "{'type':'thought_signature','signature':'callsig'}");
-		events += Data("{'event_type':'step.stop'}");
+		events += Data("{'event_type':'step.stop','index':0}");
 		events += Start(2, "{'type':'google_search_call','id':'g1'}");
 		events += Delta(2, "{'type':'arguments_delta','arguments':'{\\'queries\\':[]}'}");
 		events += Start(1, "{'type':'model_output'}");
@@ -2210,7 +2210,9 @@ class GeminiHttpTest {
 			Check("an annotation beside media alone is kept", reply->GetCitations()->Size() = 1);
 		};
 		Check("an incomplete interaction is handed out", Interacted(output, "{'status':'incomplete'}") <> Nil);
-		Check("so is one that gives no status", Interacted(output, "{}") <> Nil);
+		Check("one that gives no status says nothing of how it ended and fails", Interacted(output, "{}") = Nil);
+		Check("so does one with a status nobody defined", Interacted(output, "{'status':'bogus'}") = Nil);
+		Check("and a step.stop that says nothing of where it is", Interacted(output + Data("{'event_type':'step.stop'}"), "{'status':'completed'}") = Nil);
 	}
 
 	function : TestBatch() ~ Nil {

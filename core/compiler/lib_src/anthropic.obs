@@ -1089,6 +1089,13 @@ bundle API.Anthropic {
 			reason := Field->Text(delta, "stop_reason");
 			if(reason <> Nil) {
 				if(reason->Size() > 0) {
+					# a reply stops for one reason: said again it changes nothing, said differently it is two replies'
+					if(@stop_reason <> Nil) {
+						if(<>@stop_reason->Equals(reason)) {
+							Refuse("a stream gave two different stop reasons");
+							return;
+						};
+					};
 					@stop_reason := reason;
 				};
 			};

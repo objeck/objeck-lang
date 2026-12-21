@@ -10604,6 +10604,11 @@ stream->Close();
 					return Nil;
 				};
 				created_json := ReplyCheck->Member(event_json, "interaction", JsonElement->JsonType->OBJECT);
+				if(created_json = Nil) {
+					# the event is of an interaction, and says which
+					Unread();
+					return Nil;
+				};
 				if(created_json <> Nil) {
 					if(<>ReplyCheck->Texts(created_json, ["id"])) {
 						Unread();
@@ -10626,21 +10631,19 @@ stream->Close();
 				};
 			}
 			else if(type->Equals("step.stop")) {
-				# one that says where it is must end a step that is open there
-				if(ReplyCheck->Holds(event_json, "index")) {
-					if(<>HasIndex(event_json)) {
-						return Nil;
-					};
-					stopped := Step(EndPoint->JsonInt(event_json, "index"));
-					if(stopped = Nil) {
-						Unread();
-					}
-					else if(stopped->IsStopped()) {
-						Unread();
-					}
-					else {
-						stopped->Stop();
-					};
+				# it must say where it is, and end a step that is open there
+				if(<>HasIndex(event_json)) {
+					return Nil;
+				};
+				stopped := Step(EndPoint->JsonInt(event_json, "index"));
+				if(stopped = Nil) {
+					Unread();
+				}
+				else if(stopped->IsStopped()) {
+					Unread();
+				}
+				else {
+					stopped->Stop();
 				};
 			}
 			else if(type->Equals("step.start")) {
@@ -10786,18 +10789,23 @@ stream->Close();
 				};
 			};
 
+			# the event says the interaction is complete, and its status says the same, exactly: "completed", or
+			# "requires_action" and "incomplete" for one waiting on its calls or cut short by a limit. Failed,
+			# cancelled, in progress, a word nobody defined, or no status at all, is not that
 			status := EndPoint->JsonString(completed_json, "status");
-			if(status <> Nil) {
-				if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("in_progress")) {
-					@failed := true;
-					message := "The interaction ended with status '{$status}'";
-					if(ReplyCheck->Holds(completed_json, "error")) {
-						error_text := EndPoint->ErrorText(completed_json->Get("error"));
-						message += ": {$error_text}";
-					};
-					EndPoint->SetLastError(EndPoint->StrikeKey(message, @key));
-					return false;
+			if(status = Nil) {
+				Unread();
+				return false;
+			};
+			if(<>(status->Equals("completed") | status->Equals("requires_action") | status->Equals("incomplete"))) {
+				@failed := true;
+				message := "The interaction ended with status '{$status}'";
+				if(ReplyCheck->Holds(completed_json, "error")) {
+					error_text := EndPoint->ErrorText(completed_json->Get("error"));
+					message += ": {$error_text}";
 				};
+				EndPoint->SetLastError(EndPoint->StrikeKey(message, @key));
+				return false;
 			};
 
 			# an error of its own is one, a status of 'completed' notwithstanding

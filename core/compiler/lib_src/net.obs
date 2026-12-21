@@ -1037,7 +1037,7 @@ response->GetStatusCode()->PrintLine();
 
 			if(response <> Nil & @max_retries > 0) {
 				code := response->GetCode();
-				if(code = 429 | code = 503) {
+				if((code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response)) {
 					delay := @retry_delay_ms;
 					for(attempt := 0; attempt < @max_retries; attempt += 1;) {
 						# a retry's wait is cut to the deadline, and none starts past it
@@ -1045,7 +1045,7 @@ response->GetStatusCode()->PrintLine();
 							break;
 						};
 						response := PushPullOperationInner(url, data, content_type, task, 0, false);
-						if(response = Nil | (response->GetCode() <> 429 & response->GetCode() <> 503)) {
+						if(response = Nil | (response->GetCode() <> 429 & response->GetCode() <> 503) | Web.HTTP.WebCommon->IsBillingResponse(response)) {
 							break;
 						};
 						delay *= 2;
@@ -1390,7 +1390,7 @@ if(response <> Nil & response->GetCode() = 200) {
 
 			if(response <> Nil & @max_retries > 0) {
 				code := response->GetCode();
-				if(code = 429 | code = 503) {
+				if((code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response)) {
 					delay := @retry_delay_ms;
 					for(attempt := 0; attempt < @max_retries; attempt += 1;) {
 						# a retry's wait is cut to the deadline, and none starts past it
@@ -1398,7 +1398,7 @@ if(response <> Nil & response->GetCode() = 200) {
 							break;
 						};
 						response := PullOperationInner(url, content_type, task, 0, false);
-						if(response = Nil | (response->GetCode() <> 429 & response->GetCode() <> 503)) {
+						if(response = Nil | (response->GetCode() <> 429 & response->GetCode() <> 503) | Web.HTTP.WebCommon->IsBillingResponse(response)) {
 							break;
 						};
 						delay *= 2;
