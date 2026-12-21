@@ -1695,7 +1695,7 @@
 			}
 		},
 		"API.Google.Gemini.ContentStream": {
-			"description": "A streamed reply. Read it text first, then ask for the whole candidate:\n\nOnly the first candidate (no \"index\", or \"index\" 0) is put together; with GenerationConfig->SetCandidateCount above 1 the others are skipped.\n\nWhen the reply is complete: once the model has given its finish reason, a body that runs to the close is not read any further, as its end cannot show a cut anyway. A chunked body, or one of a declared length, is read on for at most TAIL_BYTES more bytes and TAIL_MS milliseconds: a body that ends within them is checked, so one cut short fails the reply, and a trailing usageMetadata event is kept; a server that keeps the body open longer (keep-alive comments, or silence) ends the read there and the reply counts as complete.",
+			"description": "A streamed reply. Read it text first, then ask for the whole candidate:\n\nOnly the first candidate (no \"index\", or \"index\" 0) is put together; with GenerationConfig->SetCandidateCount above 1 the others are skipped.\n\nWhen the reply is complete: once the model has given its finish reason, a chunked body, or one of a declared length, is read on to its declared end: a body cut short fails the reply, a trailing usageMetadata event is kept, and an error event in what is left fails it. That read may take as long as the HTTPS client's read timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES bytes; a body whose end has not come by then fails the reply. A body that has all its bytes returns at once, whether or not the server keeps the connection open. A body that runs to the close is read on for only a moment (300 ms): its end cannot show a cut, so a server that keeps it open (keep-alive comments, or silence) is let go and the reply counts as complete.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the connection; nothing more is read. A reply whose finish reason has already arrived is complete: it is put together (see GetCandidate) and, in a chat, joins the history. Because the rest of the body is not read, a cut after the finish reason is not seen; read to the end with HasNext() or GetCandidate() to have it checked. Closed before the finish reason, the reply is dropped and the exchange leaves a chat's history, as a failed one does.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
@@ -2286,7 +2286,7 @@
 			}
 		},
 		"API.Google.Gemini.InteractionStream": {
-			"description": "A streamed interaction\n\nWhen the interaction is complete: after the interaction.completed event the rest of a chunked body, or of one of a declared length, is read (and its events skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS milliseconds, so a body cut short within them fails the interaction. A server that keeps the body open longer ends the read there, and a body that runs to the close is not read on at all, as its end cannot show a cut.",
+			"description": "A streamed interaction\n\nWhen the interaction is complete: after the interaction.completed event the rest of a chunked body, or of one of a declared length, is read (and its events skipped) to its declared end, so a body cut short, or one carrying an error event, fails the interaction. That read may take as long as the HTTPS client's read timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES bytes; a body whose end has not come by then fails the interaction. A body that runs to the close is read on only for ContentStream->Tail->TAIL_BYTES bytes and ContentStream->Tail->CLOSE_MS milliseconds (300), as its end cannot show a cut.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the connection early**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
@@ -2950,7 +2950,7 @@
 			}
 		},
 		"API.LlmUtil.JsonStrict": {
-			"description": "A strict JSON checker (RFC 8259). Data.JSON.JsonParser is forgiving: it accepts trailing commas, bare words and missing commas, which is no use for deciding whether a model's reply needed repair. JsonStrict says exactly whether a text is one valid JSON value, and where the first problem is.",
+			"description": "A strict JSON checker (RFC 8259) that says exactly whether a text is one valid JSON value, and where the first problem is. It is the gate for deciding whether a model's reply needed repair: it refuses a raw control character in a string, which Data.JSON.JsonParser->TextToElementLenient (for model-generated text) would read.",
 			"functions": {
 				"Arr": {
 					"descriptions": ["**Reads an array, starting at its opening bracket**\n\n```method : private : Arr(depth:Int) ~ Bool```\n\n\n\ndepth: Int\n\nreturn: Bool"]
@@ -5032,7 +5032,7 @@
 			"description": "The progress of a pull, push or create, read as the server reports it",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the connection; the server may then abandon the operation. After a success event, what is left of the reply is read first, as it may still report an error (a server that keeps the body open is waited for no more than about two seconds).**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the connection; the server may then abandon the operation. After a success event, what is left of the reply is read first, as it may still report an error (a body with a declared end is read to it, for as long as the stream's read timeout allows; a server that keeps a body that runs to the close open is waited for about two seconds).**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"HasNext": {
 					"descriptions": ["**Waits for the next event**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -6600,7 +6600,7 @@
 			"description": "A streamed chat completion. HasNext/Next give the text as it is written; GetCompletion reads to the end and returns the whole completion, tool calls included.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read. Once a finish reason has been read, closing is a cancellation of the rest of the body: what follows the finish reason is then no longer checked, so a body cut short after it is not reported. Read the stream to its end (HasNext() false) to have it checked.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetCompletion": {
 					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\r\nif(completion <> Nil) {\r\ncalls := completion->GetFirstChoice()->GetToolCalls();\r\n};\n```"]
@@ -9608,6 +9608,9 @@
 		"Data.JSON.JsonParser": {
 			"description": "Support for JSON parsing",
 			"functions": {
+				"AllowControlCharacters": {
+					"descriptions": ["**Sets whether a raw control character (U+0000 to U+001F) inside a string is read as the character it is. It is refused by default, as RFC 8259 requires; allow it only for text a language model generated. Call it before Parse().**\n\n```method : public : AllowControlCharacters(allow:Bool) ~ JsonParser```\n\n\n\nallow: Bool\n\nreturn: JsonParser\n\n```\nparser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);\n```"]
+				},
 				"GetError": {
 					"descriptions": ["**Get the current parsing error**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String\n\n```\nparser := Data.JSON.JsonParser->New(\"{bad json}\");\nif(<>parser->Parse()) {\n  parser->GetError()->PrintLine();\n};\n```"]
 				},
@@ -9622,6 +9625,9 @@
 				},
 				"TextToElement": {
 					"descriptions": ["**Parses JSON text**\n\n```function : TextToElement(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElement(\"{\\\"k\\\":\\\"v\\\"}\");\nif(elem <> Nil) {\n  k := elem->Get(\"k\");   # Nil for a missing member\n  if(k <> Nil) {\n    k->GetString()->PrintLine();  # v\n  };\n};\n```"]
+				},
+				"TextToElementLenient": {
+					"descriptions": ["**Parses JSON text the way TextToElement does, except that a raw control character (U+0000 to U+001F, such as a tab or a line break) inside a string is read as the character it is. RFC 8259 forbids it and TextToElement refuses it; this entry point exists for text a language model wrote, such as tool-call arguments and structured output, where a raw newline inside a string is a common slip. Everything else is as strict as TextToElement. Use TextToElement for anything a program or a server wrote.**\n\n```function : TextToElementLenient(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElementLenient(\"{\\\"note\\\":\\\"a\\tb\\\"}\");\n```"]
 				}
 			}
 		},
@@ -9733,7 +9739,7 @@
 			}
 		},
 		"Data.JSON.Stream.StreamParser": {
-			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true. Level 0 is outside the document's object or array, level 1 is inside it. A FileReader or FileReaderWriter gives whole lines. Sockets and pipes return a very long line in pieces and cannot say where a line ends, so from any other stream a line of 2000 characters or more is joined to the next one, and 65536 empty lines in a row end the input. Pass a file as a FileReader, not as an InputStream, to keep its line breaks.",
+			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true. Level 0 is outside the document's object or array, level 1 is inside it. A FileReader or FileReaderWriter gives whole lines, whether it is passed as itself or as an InputStream. Sockets and pipes return a very long line in pieces and cannot say where a line ends, so from any other stream a line of 2000 characters or more is joined to the next one, and 65536 empty lines in a row end the input.",
 			"functions": {
 				"AtLevel": {
 					"descriptions": ["**Checks the current parse level**\n\n```method : public : AtLevel(level:Int) ~ Bool```\n\n\n\nlevel: Int\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  if(parser->AtLevel(1)) { # only process tokens at depth 1\n    parser->GetTypeValue()->PrintLine();\n  };\n};\nstream->Close();\n```"]
@@ -17832,6 +17838,12 @@
 				"NextReal": {
 					"descriptions": ["**The next number, strictly between 0 and 1.**\n\n```method : public : NextReal() ~ Float```\n\n\n\nreturn: Float"]
 				}
+			}
+		},
+		"System.AI.ProbShare": {
+			"description": "",
+			"functions": {
+
 			}
 		},
 		"System.AI.ProbSum": {
@@ -28092,6 +28104,12 @@
 				}
 			}
 		},
+		"Web.HTTP.BodyScan": {
+			"description": "",
+			"functions": {
+
+			}
+		},
 		"Web.HTTP.Cookie": {
 			"description": "HTTP cookie",
 			"functions": {
@@ -28373,7 +28391,7 @@
 					"descriptions": ["**Closes the connection. A body not yet read is dropped.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FinishBody": {
-					"descriptions": ["**Checks the end of the body once the line or object that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds (the read timeout is lowered to that, so close the stream after): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is read on in the same way, though its end cannot show a cut. An error the server sent in what is left, an \"error\" event or a line holding an error object, fails the check too.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks the end of the body once the line or object that completes a reply has been read. A chunked body, or one of a declared length, is read to its declared end and discarded, as SetTail says: for as long as the read timeout allows and for at most Limit->FRAMED_TAIL_BYTES bytes (the read timeout is lowered for it, so close the stream after). A body cut short or malformed, an error the server sent in it (an \"error\" event or a line holding an error object), and a body whose end has not come within those limits are all reported. A body that has all its bytes returns at once, even when the server holds the connection open. A body that runs to the close cannot show a cut: it is read on only briefly (Limit->TAIL_BYTES and Limit->TAIL_MS) for an error the server sent there, and a server that holds it open longer is let go, and the reply counts as whole.\n\nLines that were already read into the stream's buffer and not handed out are judged too, so it makes no difference how many lines the caller read, or whether SetTail was called, before it; lines the caller was handed are the caller's, and are not judged again. The same rules as SSEStream's apply to what follows the reply, and they are a list of what is allowed: blank lines, comments (a line that starts with a colon), the end mark and \"data:\" events whose text is a well-formed JSON object or array that reports no error. Every other line fails the reply, whatever it says: a JSON document outside an event (pretty-printed or not), plain text, an HTML page, an event named for a failure, a line the body ends in the middle of (unless the wait for a body that runs to the close cut it). After Close() only what was read before it can be judged. Asked again, it gives the same answer and the same error.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the exchange failed: no answer, a body cut short, a time limit reached, or a line past its size limit**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -28418,7 +28436,7 @@
 					"descriptions": ["**Sets the longest a read waits for the server to send; it starts again with every byte received. The default is HttpClient->Timeout->DEFAULT_READ_MS, 30 seconds.**\n\n```method : public : SetReadTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
 				},
 				"SetTail": {
-					"descriptions": ["**Bounds what is left of the body, once the reply in it is complete but lines are still being read: ReadLine() ends the body after at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds of reading (the read timeout is lowered to that, so close the stream after), and a server that keeps it open longer is let go, with no error. A body cut short or malformed within the limits is still reported. Time the caller spends between reads is not counted.**\n\n```method : public : SetTail() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Bounds what is left of the body, once the reply in it is complete but lines are still being read.\n\nA chunked body, or one with a Content-Length, has a declared end, so the lines after the reply are read to that end: for as long as the stream's read timeout allows (see SetReadTimeout) and for at most Limit->FRAMED_TAIL_BYTES raw bytes, framing included, which are read and dropped, never kept. A body cut short or malformed, or still unfinished when either limit is reached, is an error (GetError says which). A body with all its bytes ends at once, whether or not the server keeps the connection open.\n\nA body that runs to the connection's close cannot be checked, since its end looks the same cut or whole: ReadLine() ends it after at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds, and a server that keeps it open longer is let go, with no error.\n\nThe read timeout is lowered for the rest of the body, so close the stream after. Time the caller spends between reads is not counted.**\n\n```method : public : SetTail() ~ Nil```\n\n\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -28652,10 +28670,10 @@
 					"descriptions": ["**Closes the underlying connection**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Drain": {
-					"descriptions": ["**Reads and discards the rest of the body, the part after a \"[DONE]\" event included, so that a body cut short is seen (see GetError) and a whole one ends (see IsBodyComplete). An error the server sent in what is left, an \"error\" event or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server keeps the body open.**\n\n```method : public : Drain() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Reads and discards the rest of the body, the part after a \"[DONE]\" event included, so that a body cut short is seen (see GetError) and a whole one ends (see IsBodyComplete). An error the server sent in what is left, an \"error\" event or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server keeps the body open.\n\nWhat is left is checked against a list of what may follow a reply (TailCheck): blank lines, comments, the end mark, and \"data:\" events whose text is a well-formed JSON object or array with no error in it. Anything else fails the stream.**\n\n```method : public : Drain() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FinishBody": {
-					"descriptions": ["**Checks the end of the body once the event that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits already set): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is read on in the same way, for an error the server sent there; its end cannot show a cut.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks the end of the body once the event that completes a reply has been read. A chunked body, or one of a declared length, is read to its declared end and discarded, as SetTail says: for as long as the call's read timeout allows and for at most Limit->FRAMED_TAIL_BYTES bytes. A body cut short or malformed, an error the server sent in it, and a body whose end has not come within those limits are all reported. A body that has all its bytes returns at once, even when the server holds the connection open. A body that runs to the close cannot show a cut: it is read on only briefly (Limit->TAIL_BYTES and Limit->TAIL_MS, or the limits already set) for an error the server sent there, and a server that holds it open longer is let go, and the reply counts as whole.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the stream ended early: a size limit passed, a read that timed out, malformed or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -28667,10 +28685,10 @@
 					"descriptions": ["**Gets the HTTP status code**\n\n```method : public : GetStatusCode() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"HasNext": {
-					"descriptions": ["**Checks if more events are available. An event the stream ended before its blank line is not one, as the SSE specification has it; the \"[DONE]\" event ends the stream.**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks if more events are available. An event the stream ended before its blank line is not one, as the SSE specification has it, unless it reports an error (an \"error\" event, or data that is an error object): then GetError says so, as it does for an error event that has its blank line. The \"[DONE]\" event ends the stream.**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsBodyComplete": {
-					"descriptions": ["**Checks whether the body was read to its end: the last chunk and its trailer, the declared Content-Length, or, for a body that runs to the close, the close. False while it is still open, after an error, and when a SetTail limit ended it first.**\n\n```method : public : IsBodyComplete() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks whether the body was read to its end: the last chunk and its trailer, the declared Content-Length, or, for a body that runs to the close, the close. False while it is still open, after an error, and when a SetTail limit ended a body that runs to the close first.**\n\n```method : public : IsBodyComplete() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsFramed": {
 					"descriptions": ["**Checks whether the headers frame the body, as chunked or with a Content-Length. Only a framed body can show that it was cut short: one that runs to the close ends the same way whole or cut.**\n\n```method : public : IsFramed() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -28685,7 +28703,10 @@
 					"descriptions": ["**Sets the size limits; a stream that passes one ends and reports it, see GetError**\n\n```method : public : SetLimits(max_line:Int, max_event:Int) ~ Nil```\n\n\n\nmax_line: Int\n\nmax_event: Int\n\nreturn: Nil"]
 				},
 				"SetTail": {
-					"descriptions": ["**Bounds the rest of the stream, for a caller that has what it needs (the last event of a reply) and reads on only to see the body end or to pick up a trailing event. From now on at most max_bytes more raw bytes are read, framing included, and for at most about max_ms milliseconds; when either runs out the stream ends with no error, and IsBodyComplete() is false. A cut connection or bad framing met within the limits is still an error. The connection's read timeout is lowered to max_ms, so close the stream afterwards rather than reuse the connection.**\n\n```method : public : SetTail(max_bytes:Int, max_ms:Int) ~ Nil```\n\n\n\nmax_bytes: Int\n\nmax_ms: Int\n\nreturn: Nil"]
+					"descriptions": ["**Bounds the rest of the stream, for a caller that has what it needs (the last event of a reply) and reads on only to see the body end or to pick up a trailing event.\n\nA chunked body, or one with a Content-Length, has a declared end, so it is read to that end whatever the arguments say: for as long as SetTailTimeout allows and for at most Limit->FRAMED_TAIL_BYTES raw bytes, framing included, which are checked and discarded, never stored. A body cut short, malformed, or still unfinished when either limit is reached is an error (GetError says which), and so is an error event in what is read. A framed body that has all its bytes returns at once, whether or not the server keeps the connection open.\n\nA body that runs to the connection's close cannot be checked: its end looks the same cut or whole. It is read on at most max_bytes more raw bytes and about max_ms milliseconds, and when either runs out the stream ends with no error and IsBodyComplete() is false. A cut connection met within the limits is still an error.\n\nThe connection's read timeout is lowered while the rest is read, so close the stream afterwards rather than reuse the connection.**\n\n```method : public : SetTail(max_bytes:Int, max_ms:Int) ~ Nil```\n\n\n\nmax_bytes: Int\n\nmax_ms: Int\n\nreturn: Nil"]
+				},
+				"SetTailTimeout": {
+					"descriptions": ["**Sets how long the rest of a chunked or Content-Length body may take, once the event that completes a reply has been read: the body is read to its declared end, and one whose end has not arrived in that time is an error (see GetError). HttpsClient->StreamPost sets it to the client's read timeout. The default is 300000, five minutes.**\n\n```method : public : SetTailTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -28749,6 +28770,12 @@
 				"WriteSocket": {
 					"descriptions": ["**Writes binary output to the web socket**\n\n```method : public : WriteSocket(data:Byte[], fragment:Bool) ~ Bool```\n\n\n\ndata: Byte[]\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  payload := Byte->New[4];\n  payload[0] := 0xDE; payload[1] := 0xAD; payload[2] := 0xBE; payload[3] := 0xEF;\n  client->WriteSocket(payload);\n  echo := client->ReadSocketBinary();\n  echo->ToHexString()->PrintLine();  # deadbeef\n  client->CloseSocket();\n};\n```", "**Writes text to the web socket**\n\n```method : public : WriteSocket(message:String, fragment:Bool) ~ Bool```\n\n\n\nmessage: String\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  client->WriteSocket(\"ping\");\n  reply := client->ReadSocketText();\n  reply->PrintLine();   # ping\n  client->CloseSocket();\n};\n```"]
 				}
+			}
+		},
+		"Web.HTTP.TailCheck": {
+			"description": "",
+			"functions": {
+
 			}
 		},
 		"Web.HTTP.Url": {
@@ -32653,6 +32680,12 @@
 				"file": "ai.obl"
 			}
 		],
+		"ProbShare": [
+			{
+				"bundle": "System.AI",
+				"file": "ai.obl"
+			}
+		],
 		"ProbSum": [
 			{
 				"bundle": "System.AI",
@@ -34453,6 +34486,12 @@
 				"file": "misc.obl"
 			}
 		],
+		"BodyScan": [
+			{
+				"bundle": "Web.HTTP",
+				"file": "net.obl"
+			}
+		],
 		"Cookie": [
 			{
 				"bundle": "Web.HTTP",
@@ -34526,6 +34565,12 @@
 			}
 		],
 		"SecureWebSocket": [
+			{
+				"bundle": "Web.HTTP",
+				"file": "net.obl"
+			}
+		],
+		"TailCheck": [
 			{
 				"bundle": "Web.HTTP",
 				"file": "net.obl"
@@ -34727,10 +34772,11 @@
 			"bundle": "API.Google.Gemini",
 			"class": "API.Google.Gemini.ContentStream",
 			"kind": "consts",
-			"description": "Limits on what is read after the finish reason, see the class notes",
+			"description": "Limits on what is read after the finish reason of a body that runs to the close: TAIL_BYTES bytes and CLOSE_MS milliseconds (a moment, not the 2 seconds of TAIL_MS that the other AI libraries wait: a caller sits in this wait, and a body that runs to the close cannot show a cut, so a longer one buys nothing). A chunked body or one of a declared length is read to its end, see the class notes",
 			"items": [
 				{ "name": "TAIL_BYTES", "value": "65536", "description": "" },
-				{ "name": "TAIL_MS", "value": "2000", "description": "" }
+				{ "name": "TAIL_MS", "value": "2000", "description": "" },
+				{ "name": "CLOSE_MS", "value": "300", "description": "" }
 			]
 		},
 		"API.Google.Gemini.Model#TaskType": {
@@ -36921,14 +36967,15 @@
 			"bundle": "Web.HTTP",
 			"class": "Web.HTTP.HttpStream",
 			"kind": "consts",
-			"description": "The size limits of a body, in bytes. LINE_BYTES is the longest line ReadLine returns, not counting its line ending; SetLimits changes it. FRAMING_BYTES is the longest chunk-size line, the chunk extension included.",
+			"description": "The size limits of a body, in bytes. LINE_BYTES is the longest line ReadLine returns, not counting its line ending; SetLimits changes it. FRAMING_BYTES is the longest chunk-size line, the chunk extension included.\n\nWhat is read after a reply's end mark (SetTail, FinishBody) depends on the framing. A chunked body, or one with a Content-Length, is read to its declared end and discarded: it may take as long as the stream's read timeout and pass at most FRAMED_TAIL_BYTES, and a body that runs past either is an error. A body that runs to the connection's close cannot show a cut, so it is read on only briefly, for at most TAIL_BYTES and TAIL_MS, and a server that holds it open longer is let go, with no error.",
 			"items": [
 				{ "name": "LINE_BYTES", "value": "16777216", "description": "" },
 				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" },
 				{ "name": "BODY_BYTES", "value": "268435456", "description": "" },
 				{ "name": "TRAILER_LINES", "value": "100", "description": "" },
 				{ "name": "TAIL_BYTES", "value": "65536", "description": "" },
-				{ "name": "TAIL_MS", "value": "2000", "description": "" }
+				{ "name": "TAIL_MS", "value": "2000", "description": "" },
+				{ "name": "FRAMED_TAIL_BYTES", "value": "8388608", "description": "" }
 			]
 		},
 		"Web.HTTP.HttpsClient#Task": {
@@ -36984,14 +37031,15 @@
 			"bundle": "Web.HTTP",
 			"class": "Web.HTTP.SSEStream",
 			"kind": "consts",
-			"description": "The default size limits of a stream, in bytes; SetLimits changes the first two. LINE_BYTES is the longest decoded line, EVENT_BYTES the most one event may gather before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the chunk extension included) and TRAILER_LINES the most trailer lines after the last chunk.",
+			"description": "The default size limits of a stream, in bytes; SetLimits changes the first two. LINE_BYTES is the longest decoded line, EVENT_BYTES the most one event may gather before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the chunk extension included) and TRAILER_LINES the most trailer lines after the last chunk.\n\nWhat is read after a reply's end mark depends on the framing. A chunked body, or one with a Content-Length, is read to its declared end and discarded (never stored): it may take as long as the call's read timeout (SetTailTimeout) and pass at most FRAMED_TAIL_BYTES, and a body that runs past either is an error. A body that runs to the connection's close cannot show a cut, so it is read on only briefly, for at most TAIL_BYTES and TAIL_MS, and a server that holds it open longer is let go, with no error.",
 			"items": [
 				{ "name": "LINE_BYTES", "value": "1048576", "description": "" },
 				{ "name": "EVENT_BYTES", "value": "16777216", "description": "" },
 				{ "name": "FRAMING_BYTES", "value": "4096", "description": "" },
 				{ "name": "TRAILER_LINES", "value": "64", "description": "" },
 				{ "name": "TAIL_BYTES", "value": "65536", "description": "" },
-				{ "name": "TAIL_MS", "value": "2000", "description": "" }
+				{ "name": "TAIL_MS", "value": "2000", "description": "" },
+				{ "name": "FRAMED_TAIL_BYTES", "value": "8388608", "description": "" }
 			]
 		},
 		"Web.HTTP.SecureWebSocket#PingLimits": {
