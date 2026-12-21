@@ -82,6 +82,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **The non-streaming Anthropic call refuses a message under a status that is not a success.** An HTTP 503 whose
   body held a well-formed message was returned as a reply; only an error object is accepted under a failing
   status now, and anything else sets the last error to the status.
+- **Probabilistic programs at the edges of a `Float`.** Two `Poisson` rates one unit apart in their last digit are told
+  apart in an `observe` at any count (the logarithm of the rate is scored as two `Float`s, so a count of 9e18 times it
+  is exact), where both logarithms were the same `Float` and the rates scored alike. `Normal->LogProb` gives the right
+  finite value for a value and mean whose difference is past the largest `Float`, not negative infinity. `StdDev` of
+  results a few of the smallest `Float`s apart is no longer 0, and `Mean` keeps a result near 1e-310 beside results
+  near +-1e300 that cancel. Outcomes whose paths are each less likely than the smallest `Float` now add up through
+  their logarithms in `Probability`, `ProbabilityBetween`, `Outcomes` and `Quantile`, and `Outcomes` puts those that
+  read 0 in order of their logarithms. `ProbOutcome->GetLogProbability()` is new. Results that do not need this are
+  unchanged to the digit, except that a `Poisson` observation's weights, and what is computed from them, can differ
+  in the last two or three digits (they were off by about 1e-15 for a count of 100). Test: `prob_limits_test`.
 
 ### Performance
 
@@ -103,16 +113,14 @@ Each needs unusual input:
 
 ### Known limitations of probabilistic programs
 
-Each is at the edge of what a `Float` holds:
+What no `Float` can hold:
 
-- Two `Poisson` rates that differ only in their last digits, observed with a count near 9×10^18, are not told
-  apart, because their logarithms are the same `Float`.
-- `Normal->LogProb` returns negative infinity for a value and mean whose difference is past the largest
-  `Float` (about 1.8×10^308). `observe` inside a model is not affected.
-- `StdDev` returns 0 when the results differ only by the smallest `Float` values.
-- `Mean` of results near ±10^300 that cancel loses a result near 10^-310 beside them.
-- Outcomes whose paths are each less likely than the smallest `Float` count as 0, even where together they
-  would not.
+- A probability or a variance below the smallest `Float` (5e-324) reads 0. For a result's probability,
+  `ProbOutcome->GetLogProbability()` has its logarithm.
+- `Poisson->LogProb` and `Normal->LogProb` return one `Float`. At a count of 9e18 the spacing of that `Float` (65,536)
+  is wider than what one unit in a rate's last place changes (about 1,500), so only `observe` tells such rates apart.
+  `Normal->LogProb` is negative infinity where the logarithm of the density is itself below -1.8e308.
+- A standard deviation under half the smallest `Float` reads 0.
 
 ### Known limitations of the AI library stream checks
 

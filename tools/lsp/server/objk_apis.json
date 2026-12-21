@@ -17785,6 +17785,9 @@
 		"System.AI.ProbOutcome": {
 			"description": "One distinct result of a model and the probability of it, as listed by Posterior->Outcomes.",
 			"functions": {
+				"GetLogProbability": {
+					"descriptions": ["**The logarithm of the probability, which can be told apart where the probability itself is not: a result that happens by many paths, each less likely than the smallest Float, has a probability that is 0 as a Float or only a few digits of one, and a logarithm that is not.**\n\n```method : public : GetLogProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
 				"GetProbability": {
 					"descriptions": ["****\n\n```method : public : GetProbability() ~ Float```\n\n\n\nreturn: Float"]
 				},

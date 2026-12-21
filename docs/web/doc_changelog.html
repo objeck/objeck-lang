@@ -135,6 +135,7 @@
      <li><strong>VS Code client:</strong> <code>semver</code> updated to 7.8.6 (a denial-of-service fix).</li>
      <li><strong>A chunked file download that ended before its trailer is a cut-off body.</strong> <code>GetToFile</code> and the other chunked file copies now need the CR and LF after each chunk and the blank line that ends the trailer section; a connection that closed after the last chunk, or inside a chunk's ending, reported success with a body that might be short. Both now return <code>Nil</code> and leave no file.</li>
      <li><strong>The non-streaming Anthropic call refuses a message under a status that is not a success.</strong> An HTTP 503 whose body held a well-formed message was returned as a reply; only an error object is accepted under a failing status now, and anything else sets the last error to the status.</li>
+     <li><strong>Probabilistic programs at the edges of a <code>Float</code>.</strong> Two <code>Poisson</code> rates one unit apart in their last digit are told apart in an <code>observe</code> at any count (the logarithm of the rate is scored as two <code>Float</code>s, so a count of 9e18 times it is exact), where both logarithms were the same <code>Float</code> and the rates scored alike. <code>Normal-&gt;LogProb</code> gives the right finite value for a value and mean whose difference is past the largest <code>Float</code>, not negative infinity. <code>StdDev</code> of results a few of the smallest <code>Float</code>s apart is no longer 0, and <code>Mean</code> keeps a result near 1e-310 beside results near +-1e300 that cancel. Outcomes whose paths are each less likely than the smallest <code>Float</code> now add up through their logarithms in <code>Probability</code>, <code>ProbabilityBetween</code>, <code>Outcomes</code> and <code>Quantile</code>, and <code>Outcomes</code> puts those that read 0 in order of their logarithms. <code>ProbOutcome-&gt;GetLogProbability()</code> is new. Results that do not need this are unchanged to the digit, except that a <code>Poisson</code> observation's weights, and what is computed from them, can differ in the last two or three digits (they were off by about 1e-15 for a count of 100). Test: <code>prob_limits_test</code>.</li>
     </ul>
     <h3 id="performance">Performance</h3>
     <ul>
@@ -151,13 +152,11 @@
      <li>A tape edited so that a model reply's tool call is <code>null</code> is not always reported as damaged.</li>
     </ul>
     <h3 id="known-limitations-of-probabilistic-programs">Known limitations of probabilistic programs</h3>
-    <p>Each is at the edge of what a <code>Float</code> holds:</p>
+    <p>What no <code>Float</code> can hold:</p>
     <ul>
-     <li>Two <code>Poisson</code> rates that differ only in their last digits, observed with a count near 9×10^18, are not told apart, because their logarithms are the same <code>Float</code>.</li>
-     <li><code>Normal-&gt;LogProb</code> returns negative infinity for a value and mean whose difference is past the largest <code>Float</code> (about 1.8×10^308). <code>observe</code> inside a model is not affected.</li>
-     <li><code>StdDev</code> returns 0 when the results differ only by the smallest <code>Float</code> values.</li>
-     <li><code>Mean</code> of results near ±10^300 that cancel loses a result near 10^-310 beside them.</li>
-     <li>Outcomes whose paths are each less likely than the smallest <code>Float</code> count as 0, even where together they would not.</li>
+     <li>A probability or a variance below the smallest <code>Float</code> (5e-324) reads 0. For a result's probability, <code>ProbOutcome-&gt;GetLogProbability()</code> has its logarithm.</li>
+     <li><code>Poisson-&gt;LogProb</code> and <code>Normal-&gt;LogProb</code> return one <code>Float</code>. At a count of 9e18 the spacing of that <code>Float</code> (65,536) is wider than what one unit in a rate's last place changes (about 1,500), so only <code>observe</code> tells such rates apart. <code>Normal-&gt;LogProb</code> is negative infinity where the logarithm of the density is itself below -1.8e308.</li>
+     <li>A standard deviation under half the smallest <code>Float</code> reads 0.</li>
     </ul>
     <h3 id="known-limitations-of-the-ai-library-stream-checks">Known limitations of the AI library stream checks</h3>
     <p>The OpenAI, Gemini, Anthropic and Ollama libraries now refuse a reply that contradicts itself, and each case was found by review, not by a provider. What they do not promise:</p>
