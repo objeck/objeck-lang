@@ -14,6 +14,8 @@ body is read from the user's own lines. Each check names what a client would see
  9. a Bool the model samples is shown as true or false, in Variables and in evaluate
 10. the trace the compiler passes to the model's function is not among its locals
 11. evaluate of a comparison of Floats answers true or false
+12. a name of the program that starts like the compiler's old names ('prob__total') is shown in the Locals of a model
+    and of an ordinary method; what the compiler wrote (a '$' inside the name) is not
 """
 
 import json
@@ -56,6 +58,7 @@ OBSERVE_LINE = 13        # `observe heads | (weight > 0.1);`
 RETURN_LINE = 14         # `return heads;`
 BLANK_LINE = 16          # between the model and the class
 INFER_LINE = 20          # `posterior := infer Coin(bias) using enumerate();`
+PRINT_LINE = 23          # `"chance={$chance} total={$prob__total}"->PrintLine();`, after `prob__total := 42;`
 
 if not os.path.exists(PROG):
     print(f"ERROR: {PROG} not found - run run_dap_tests.sh first to build it", file=sys.stderr)
@@ -214,7 +217,12 @@ if st:
     check("the locals are the model's parameter and what its sample and local hold",
           shown.get("p") == "0.25" and shown.get("weight") == "0.5" and "heads" in shown, f"got: {shown}")
     check("the trace the compiler passes to the function is not among the locals",
-          not [name for name in shown if name.startswith("prob__")], f"got: {sorted(shown)}")
+          not [name for name in shown if name.startswith("prob") and name != "prob__total" or "$" in name], f"got: {sorted(shown)}")
+    check("a local of the model named like the compiler's old trace is the program's, and is shown",
+          shown.get("prob__total") == "5", f"got: {sorted(shown)}")
+    check("the locals are exactly the model's own: p, heads, weight, prob__total",
+          sorted(shown) == ["heads", "p", "prob__total", "weight"], f"got: {sorted(shown)}")
+    check("evaluate reads it", s.evaluate("prob__total", top) == "5", f"got: {s.evaluate('prob__total', top)!r}")
     check("a Bool the model samples is true or false, and is a Bool", s.locals_full(top).get("heads", {}).get("type") == "Bool",
           f"got: {s.locals_full(top).get('heads')}")
     check("evaluate of that Bool answers true or false", s.evaluate("heads", top) in ("true", "false"),
@@ -309,6 +317,23 @@ while time.time() < end:
 # any function: once for each run of the model, and in the model's own function
 check("it stops at the entry of the model's function, once for each of the two runs, and nowhere else",
       len(stops) == 2 and all(stop and "Coin->Run" in stop[0] and stop[1] == HEADER_LINE for stop in stops), f"got: {stops}")
+s.close()
+
+# ============================================
+# Test 12: an ordinary method's local named prob__total is in the Locals, beside what the model left out
+# ============================================
+s = Session()
+s.start([PRINT_LINE])
+st = s.wait_event("stopped", timeout=20.0)
+frames = s.frames() if st else []
+shown = s.locals(frames[0]) if frames else {}
+check("it stops in Main on the line after the local", bool(frames) and "Main" in frames[0]["name"] and frames[0]["line"] == PRINT_LINE,
+      f"got: {frames[:1]}")
+check("a local of Main named prob__total is shown, with its value", shown.get("prob__total") == "42", f"got: {sorted(shown)}")
+check("with the others of Main, and nothing the compiler wrote", sorted(shown) == ["args", "bias", "chance", "posterior", "prob__total"],
+      f"got: {sorted(shown)}")
+check("evaluate reads it", frames and s.evaluate("prob__total", frames[0]) == "42",
+      f"got: {s.evaluate('prob__total', frames[0]) if frames else None!r}")
 s.close()
 
 

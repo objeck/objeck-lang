@@ -47,6 +47,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A variable named `prob__...` or `agent__...` is no longer hidden from the debugger and the editor.** The names the compiler writes for a `model` and an `agent` were found by their prefix, so a program's own `prob__total := 42;` vanished from the debugger's Locals and from completion. The compiler's names now have a `$` inside (`prob$trace`, `agent$b`), which the scanner reads only in text the compiler wrote, so no program can write one, and the tools hide on the `$`. A model, an agent's parameters and any local may be called `prob__...` or `agent__...`; the "may not start with" errors are gone. The names are in the debug information of a `-debug` image, so a program built with an earlier compiler shows `prob__trace` in `obd` until it is rebuilt; compiler, `obr` and `obd` have to be the same build, as before.
 - **`HttpClient` and `HttpsClient` read a long response header whole.** A header longer than the socket's line buffer was read as several, and a header line with no colon ended the program. A header line over 1 MiB, or a head that ends before its blank line, is refused.
 - **`String->Delete`** no longer fails on a string that fills its buffer, refuses a negative length, and leaves nothing behind for a later `Insert` to bring back.
 - **A constructor can build its own class through its own overload.** The compiler emitted bytecode the VM refused.

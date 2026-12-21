@@ -3638,7 +3638,14 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         log_result("a model body is offered sample, observe, infer and prompt",
                    {"sample", "observe", "infer", "prompt"} <= words, f"got {sorted(words)}")
         log_result("and its own variables, not the trace the compiler passes",
-                   "probability" in names and not any(n.startswith("prob__") for n in names), f"got {sorted(names)}")
+                   "probability" in names and not any(n.startswith("prob$") or "$" in n for n in names), f"got {sorted(names)}")
+        # a name of the program that starts like the compiler's old names is the program's: offered in a model and in a method
+        words, names = completion("return prob__heads", 8)
+        log_result("a model's parameter and local named prob__... are offered, beside sample and observe",
+                   {"prob__total", "prob__heads"} <= names and {"sample", "observe"} <= words, f"got {sorted(names)}")
+        log_result("and nothing the compiler wrote (no '$' in a name)", not any("$" in n for n in names), f"got {sorted(names)}")
+        words, names = completion("prob__total->PrintLine", 4)
+        log_result("a local of an ordinary function named prob__total is offered", "prob__total" in names, f"got {sorted(names)}")
         words, names = completion("sampled->Probability", 3)
         log_result("an ordinary function is offered infer and prompt, but not sample or observe",
                    {"infer", "prompt"} <= words and not ({"sample", "observe"} & words), f"got {sorted(words)}")

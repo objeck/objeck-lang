@@ -10539,7 +10539,7 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
  * 'agent' is a word only as the first token of a declaration at class level, before a name and '(' or '{'.
  * The declaration becomes the class a person would write, parsed by this same parser as the '@tool' code is:
  *
- *   class Helper { function : Build(script : Vector<AgentReply>) ~ API.Agent.Agent { ... return agent__a; } }
+ *   class Helper { function : Build(script : Vector<AgentReply>) ~ API.Agent.Agent { ... return agent$a; } }
  *
  * The user's own text (the parameter list, each expression) is not copied into that source. The written class
  * has a placeholder name where a piece belongs, and when the parser meets one it reads the piece with a second
@@ -10560,8 +10560,11 @@ namespace {
     int name_splice = -1;       // index of the name declared for the value, placed where the value starts
   };
 
-  // the name a placeholder starts with, followed by the index of its piece
-  const std::wstring AGENT_SPLICE_PREFIX = L"agent__x";
+  // the name a placeholder starts with, followed by the index of its piece. The names the compiler writes (these,
+  // and 'agent$b', 'prob$trace', ...) have a '$' inside, which the scanner reads only in text the compiler wrote
+  // (Scanner's 'compiler_written'), so no name a program declares can be the same, and the debugger and the
+  // editor tools can hide on the '$' without hiding a name that someone wrote
+  const std::wstring AGENT_SPLICE_PREFIX = L"agent$x";
 
   // the budget limits and the AgentBudget method each one sets; 'cost' is a Float, the others an Int
   const wchar_t* const AGENT_LIMITS[][2] = {
@@ -10615,7 +10618,7 @@ bool Parser::IsAgentSpliceName()
     return false;
   }
 
-  // the prefix and then the number of a piece: a user's name may start the same way
+  // the prefix and then the number of a piece (a '$' in a name is the compiler's: no program can write one)
   const std::wstring ident = scanner->GetToken()->GetIdentifier();
   const size_t start = AGENT_SPLICE_PREFIX.size();
   if(ident.size() <= start || ident.size() > start + 6 || ident.compare(0, start, AGENT_SPLICE_PREFIX) != 0) {
@@ -10990,9 +10993,6 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         // 'ref name : Type'
         if(!(parameter == L"ref" && Match(TOKEN_IDENT, SECOND_INDEX))) {
           parameters.push_back(parameter);
-          if(parameter.compare(0, 7, L"agent__") == 0) {
-            fail(GetLineNumber(), GetLinePosition(), L"A parameter of an agent may not start with 'agent__': the names the compiler writes for the agent do");
-          }
           at_start = false;
         }
       }
@@ -11096,7 +11096,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         item.pos = limit_pos;
         item.splice = piece(colon_line, colon_pos + 1, false, L"the limit '" + limit + L"' of the agent '" + name + L"'", shape, shape_name, first_line, first_pos);
         if(item.splice >= 0 && AgentLimitSetter(limit)) {
-          item.name_splice = declared(L"agent__l" + std::to_wstring(items.size()), first_line, first_pos);
+          item.name_splice = declared(L"agent$l" + std::to_wstring(items.size()), first_line, first_pos);
           items.push_back(std::move(item));
         }
         ++limits;
@@ -11159,9 +11159,6 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
           tool_class.line = first_line;
           tool_class.pos = first_pos;
           agent_tool_classes.push_back(std::move(tool_class));
-          if(shape_name.compare(0, 7, L"agent__") == 0) {
-            fail(first_line, first_pos, L"A class named in 'tools' may not start with 'agent__': the names the compiler writes for the agent do");
-          }
         }
         else if(key == L"tools" && shape == SHAPE_FUNCTION) {
           fail(first_line, first_pos, L"A tool of an agent is a class, not one function: name the class and the agent gets each of its '@tool' functions"
@@ -11169,8 +11166,8 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         }
         if(is_list || is_single) {
           if(!item.is_class) {
-            const std::wstring declared_name = key == L"backend" ? L"agent__b" : key == L"instructions" ? L"agent__i" : key == L"trace" ? L"agent__t" :
-              (key == L"tools" ? L"agent__t" : key == L"mcp" ? L"agent__m" : L"agent__n") + std::to_wstring(items.size());
+            const std::wstring declared_name = key == L"backend" ? L"agent$b" : key == L"instructions" ? L"agent$i" : key == L"trace" ? L"agent$t" :
+              (key == L"tools" ? L"agent$t" : key == L"mcp" ? L"agent$m" : L"agent$n") + std::to_wstring(items.size());
             item.name_splice = declared(declared_name, first_line, first_pos);
           }
           items.push_back(std::move(item));
@@ -11226,9 +11223,9 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   code.At(name_line, name_pos);
   code.Add(name + L" { function : Build" +
            (parameters_splice >= 0 ? L" " + AGENT_SPLICE_PREFIX + std::to_wstring(parameters_splice) + L" " : std::wstring(L"()")) +
-           L" ~ API.Agent.Agent { agent__r := API.Agent.ToolRegistry->New();");
+           L" ~ API.Agent.Agent { agent$r := API.Agent.ToolRegistry->New();");
   if(has_budget) {
-    code.Add(L" agent__g := API.Agent.AgentBudget->New();");
+    code.Add(L" agent$g := API.Agent.AgentBudget->New();");
   }
 
   for(size_t i = 0; i < items.size(); ++i) {
@@ -11237,8 +11234,8 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     const std::wstring value = AGENT_SPLICE_PREFIX + std::to_wstring(item.splice);
     if(item.is_class) {
       code.At(item.line, item.pos);
-      code.Add(L"agent__s" + n + L" := API.MCP.McpService->New(\"" + item.class_name + L"\", \"1.0\"); " + value + L"->McpTools(agent__s" + n + L"); agent__c" + n + L" := API.MCP.McpClient->InProcess(agent__s" + n + L"); agent__c" + n +
-               L"->Initialize(" + quoted + L", \"1.0\"); if(API.MCP.McpAgentTools->AddAll(agent__r, agent__c" + n +
+      code.Add(L"agent$s" + n + L" := API.MCP.McpService->New(\"" + item.class_name + L"\", \"1.0\"); " + value + L"->McpTools(agent$s" + n + L"); agent$c" + n + L" := API.MCP.McpClient->InProcess(agent$s" + n + L"); agent$c" + n +
+               L"->Initialize(" + quoted + L", \"1.0\"); if(API.MCP.McpAgentTools->AddAll(agent$r, agent$c" + n +
                L") < 0) { Runtime->Raise(Error->New(\"agent '" + name + L"': the tools of the class '" + item.class_name + L"' could not be listed\")); };");
       continue;
     }
@@ -11246,7 +11243,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     code.At(item.line, item.pos);
     const std::wstring placed = AGENT_SPLICE_PREFIX + std::to_wstring(item.name_splice);
     if(item.is_limit) {
-      code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent__g->" + AgentLimitSetter(item.key) + L"(agent__l" + n + L");");
+      code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent$g->" + AgentLimitSetter(item.key) + L"(agent$l" + n + L");");
     }
     else if(item.key == L"backend") {
       code.Add(placed + L" : API.Agent.ChatBackend := " + value + L";");
@@ -11258,37 +11255,37 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
       code.Add(placed + L" : API.Agent.AgentTraceSink := " + value + L";");
     }
     else if(item.key == L"tools") {
-      code.Add(placed + L" : API.Agent.AgentTool := " + value + L"; if(agent__t" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
-               L"': a tool is Nil\")); }; agent__r->Add(agent__t" + n + L");");
+      code.Add(placed + L" : API.Agent.AgentTool := " + value + L"; if(agent$t" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
+               L"': a tool is Nil\")); }; agent$r->Add(agent$t" + n + L");");
     }
     else if(item.key == L"mcp") {
-      code.Add(placed + L" : API.MCP.McpClient := " + value + L"; if(agent__m" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
-               L"': an 'mcp' server is Nil\")); }; if(API.MCP.McpAgentTools->AddAll(agent__r, agent__m" + n +
+      code.Add(placed + L" : API.MCP.McpClient := " + value + L"; if(agent$m" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
+               L"': an 'mcp' server is Nil\")); }; if(API.MCP.McpAgentTools->AddAll(agent$r, agent$m" + n +
                L") < 0) { Runtime->Raise(Error->New(\"agent '" + name + L"': the tools of an 'mcp' server could not be listed\")); };");
     }
     else {
-      code.Add(placed + L" : String := " + value + L"; agent__r->" + (item.key == L"allow" ? L"Allow" : L"Deny") + L"(agent__n" + n + L");");
+      code.Add(placed + L" : String := " + value + L"; agent$r->" + (item.key == L"allow" ? L"Allow" : L"Deny") + L"(agent$n" + n + L");");
     }
   }
 
   code.At(end_line, end_pos);
-  code.Add(L"agent__a := API.Agent.Agent->New(agent__b, agent__r);");
+  code.Add(L"agent$a := API.Agent.Agent->New(agent$b, agent$r);");
   if(has_instructions) {
-    code.Add(L" agent__a->SetSystem(agent__i);");
+    code.Add(L" agent$a->SetSystem(agent$i);");
   }
   if(has_budget) {
-    code.Add(L" agent__a->SetBudget(agent__g);");
+    code.Add(L" agent$a->SetBudget(agent$g);");
   }
   if(has_trace) {
-    code.Add(L" agent__a->SetTrace(agent__t);");
+    code.Add(L" agent$a->SetTrace(agent$t);");
   }
-  code.Add(L" return agent__a; } }");
+  code.Add(L" return agent$a; } }");
 
   // 'splices' is a local of this function: the parser is not left pointing at it
   ScannerScope class_scanner(scanner);
   StateScope<std::vector<AgentSplice>*> class_splices(agent_splices);
   StateScope<Method*> class_method(current_method);
-  scanner = new Scanner(file_name, alt_syntax, code.text);
+  scanner = new Scanner(file_name, alt_syntax, code.text, true);
   agent_splices = &splices;
   NextToken();
 
@@ -11318,7 +11315,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
  * distribution of what the runs returned. It is written as the class a person would write against System.AI:
  *
  *   class Rain {
- *     function : public : Run(prob__trace : System.AI.ProbTrace, p : Float) ~ Bool { ...the body... }
+ *     function : public : Run(prob$trace : System.AI.ProbTrace, p : Float) ~ Bool { ...the body... }
  *     function : public : Model(p : Float) ~ System.AI.ProbModel { return System.AI.ProbModel->New("Rain", ...); }
  *   }
  *
@@ -11327,15 +11324,15 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
  * and column. In the body, and only there, 'sample' and 'observe' are keywords. Each is given the number of the
  * place it is written (its 'site'), which is how the trace tells one random choice from another:
  *
- *   sample Dist(a)         ->  Dist->New(a)->Draw(prob__trace, site)
- *   observe holds          ->  prob__trace->Condition(holds)
- *   observe v ~ Dist(a)    ->  Dist->New(a)->Observe(prob__trace, site, v)
+ *   sample Dist(a)         ->  Dist->New(a)->Draw(prob$trace, site)
+ *   observe holds          ->  prob$trace->Condition(holds)
+ *   observe v ~ Dist(a)    ->  Dist->New(a)->Observe(prob$trace, site, v)
  *   infer M(a) using f(b)  ->  System.AI.Infer->F(M->Model(a), b)
  ****************************************************************************/
 namespace {
-  const wchar_t* const MODEL_TRACE = L"prob__trace";
+  const wchar_t* const MODEL_TRACE = L"prob$trace";
 
-  // 'Dist->New(args)->Method(prob__trace, site[, value])', the way the expression parser builds a call chain
+  // 'Dist->New(args)->Method(prob$trace, site[, value])', the way the expression parser builds a call chain
   MethodCall* MakeTraceCall(const std::wstring& file_name, const std::wstring& class_name, const std::wstring& dist, ExpressionList* args,
                             const std::wstring& method, Expression* value, int site, int line, int pos, int dist_line, int dist_pos, int end_line, int end_pos)
   {
@@ -11729,12 +11726,6 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   std::vector<AgentSplice> splices;
   std::vector<std::wstring> parameters;
 
-  if(name.compare(0, 6, L"prob__") == 0 || name.compare(0, 7, L"agent__") == 0) {
-    fail(name_line, name_pos, L"A model's name may not start with 'prob__' or 'agent__': the names the compiler writes do");
-    skip_body();
-    return nullptr;
-  }
-
   // the parameter list, kept as written, its names noted for the function that makes the model
   AgentSplice written;
   written.file_name = file_name;
@@ -11775,14 +11766,6 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
       return nullptr;
     }
     written.text = scanner->GetSourceBefore(close_line, close_pos + 1);
-
-    // the code written for the model has names of its own, which a parameter's would hide or be taken for
-    for(size_t i = 0; i < parameters.size(); ++i) {
-      if(parameters[i].compare(0, 6, L"prob__") == 0 || parameters[i].compare(0, 7, L"agent__") == 0) {
-        fail(written.line, written.pos, L"A parameter of a model may not start with 'prob__' or 'agent__': the names the compiler writes do");
-        break;
-      }
-    }
   }
   else {
     // no parameter list was written: the text is no piece of the user's file, and starts at its own first character
@@ -11855,16 +11838,7 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   const int open_pos = GetLinePosition();
   NextToken();
   int braces = 1;
-  bool named = !ok;  // a parameter of such a name has been reported already
   while(!Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
-    // a local of one of these names would take the place of one the compiler writes, the trace above all
-    if(!named && Match(TOKEN_IDENT)) {
-      const std::wstring word = scanner->GetToken()->GetIdentifier();
-      if(word.compare(0, 6, L"prob__") == 0 || word.compare(0, 7, L"agent__") == 0) {
-        fail(GetLineNumber(), GetLinePosition(), L"A name in a model may not start with 'prob__' or 'agent__': the names the compiler writes do");
-        named = true;
-      }
-    }
     if(Match(TOKEN_OPEN_BRACE)) {
       ++braces;
     }
@@ -11905,12 +11879,12 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   code.Add(name + L" { function : public : Run " + AGENT_SPLICE_PREFIX + L"0 ");
   code.At(result_line, result_pos);
   code.Add(L"~ " + result + L" { " + AGENT_SPLICE_PREFIX + L"1 } function : public : Model " + AGENT_SPLICE_PREFIX + L"2 ~ System.AI.ProbModel { return System.AI.ProbModel->New(\"" +
-           name + L"\", \\(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob__t) => { return System.AI.ProbValue->Of(" + name + L"->Run(prob__t" + forwarded + L")); }); } }");
+           name + L"\", \\(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob$t) => { return System.AI.ProbValue->Of(" + name + L"->Run(prob$t" + forwarded + L")); }); } }");
 
   ScannerScope class_scanner(scanner);
   StateScope<std::vector<AgentSplice>*> class_splices(agent_splices);
   StateScope<Method*> class_method(current_method);
-  scanner = new Scanner(file_name, alt_syntax, code.text);
+  scanner = new Scanner(file_name, alt_syntax, code.text, true);
   agent_splices = &splices;
   NextToken();
 

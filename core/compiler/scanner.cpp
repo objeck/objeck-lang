@@ -43,10 +43,11 @@
 /****************************
  * Scanner constructor
  ****************************/
-Scanner::Scanner(std::wstring f, bool a, const std::wstring c)
+Scanner::Scanner(std::wstring f, bool a, const std::wstring c, bool compiler_written)
 {
   // copy file name
   alt_syntax = a;
+  compiler_text = compiler_written;
   cur_char = L'\0';
 
   // create tokens
@@ -1756,7 +1757,7 @@ void Scanner::ParseToken(int index)
 #ifdef _SYSTEM
     while((iswalpha(cur_char) || iswdigit(cur_char) || cur_char == L'_' || cur_char == L'@' || cur_char == L'$') && cur_char != EOB) {
 #else
-    while((iswalpha(cur_char) || iswdigit(cur_char) || cur_char == L'_' || cur_char == L'@') && cur_char != EOB) {
+    while((iswalpha(cur_char) || iswdigit(cur_char) || cur_char == L'_' || cur_char == L'@' || (compiler_text && cur_char == L'$')) && cur_char != EOB) {
 #endif
         NextChar();
       }

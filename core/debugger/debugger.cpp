@@ -3501,7 +3501,9 @@ void Runtime::Debugger::ProcessLocals() {
   for(long i = 0; i < dclr_num; ++i) {
     const std::wstring& full = dclrs[i]->name;
     const std::wstring bare = full.substr(full.find_last_of(L':') + 1);
-    if(bare.empty()) {
+    // a name the compiler wrote ('prob$trace' of a model, 'agent$b', the '#index#' of an expression) is not the
+    // user's variable; no program can spell a '$' inside a name or start one with '#'
+    if(bare.empty() || bare[0] == L'#' || bare.find(L'$', 1) != std::wstring::npos) {
       continue;
     }
     std::wcout << L"  " << C(CLR_BOLD) << bare << C(CLR_RESET) << L" -> ";

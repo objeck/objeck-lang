@@ -506,6 +506,15 @@ static std::wstring PlainTypeName(const std::wstring& name)
   return StartsWith(name, L"System.") ? name.substr(7) : name;
 }
 
+// True for a name the compiler wrote and the user did not: the trace and the lambda parameter of a 'model'
+// ('prob$trace', 'prob$t'), the pieces of an 'agent' ('agent$b', ...), and the hidden locals of an expression
+// ('#index#'). A '$' inside a name and a leading '#' are what no program can spell, so a program's own name
+// (even 'prob__total') is never taken for one. The debugger (IsCompilerName in dap.cpp) holds the same rule.
+static bool IsCompilerName(const std::wstring& name)
+{
+  return (!name.empty() && name[0] == L'#') || name.find(L'$', 1) != std::wstring::npos;
+}
+
 /****************************
  * The variables in scope that a
  * misspelled name could be
@@ -522,7 +531,7 @@ std::wstring ContextAnalyzer::VariableSuggestion(const std::wstring& name)
       const std::wstring& entry_name = entries[i]->GetName();
       if(StartsWith(entry_name, prefix.c_str())) {
         const std::wstring local = entry_name.substr(prefix.size());
-        if(!local.empty() && local[0] != L'#' && local[0] != L'@') {
+        if(!local.empty() && !IsCompilerName(local) && local[0] != L'@') {
           names.push_back(local);
         }
       }
@@ -16215,7 +16224,7 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
   for(size_t i = 0; i < entries.size(); ++i) {
     const std::wstring full_name = entries[i]->GetName();
     const size_t name_pos = full_name.find_last_of(L':');
-    if(full_name.substr(name_pos == std::wstring::npos ? 0 : name_pos + 1) == L"prob__trace") {
+    if(full_name.substr(name_pos == std::wstring::npos ? 0 : name_pos + 1) == L"prob$trace") {
       found_completion.push_back(std::pair<int, std::wstring>(14, L"sample"));
       found_completion.push_back(std::pair<int, std::wstring>(14, L"observe"));
       break;
@@ -16388,7 +16397,7 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
   // the names the compiler writes into a model or an agent are not the user's to offer
   for(size_t i = found_completion.size(); i > 0; --i) {
     const std::wstring& name = found_completion[i - 1].second;
-    if(name.compare(0, 6, L"prob__") == 0 || name.compare(0, 7, L"agent__") == 0) {
+    if(IsCompilerName(name)) {
       found_completion.erase(found_completion.begin() + (i - 1));
     }
   }
@@ -17213,7 +17222,7 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
         found_name = variable->GetName();
         end_pos += (int)found_name.size();
         // the trace of a model is the compiler's, and is written at the 'sample' or 'observe' that passes it on
-        if(found_name.compare(0, 6, L"prob__") == 0) {
+        if(found_name == L"prob$trace") {
           start_pos = end_pos = -1;
         }
       }
@@ -17279,8 +17288,8 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
           }
         }
 
-        // 'observe holds;' is 'prob__trace->Condition(holds)' at the 'observe': no trace and no 'Condition' is written there
-        if(head_call->GetVariableName().compare(0, 6, L"prob__") == 0) {
+        // 'observe holds;' is 'prob$trace->Condition(holds)' at the 'observe': no trace and no 'Condition' is written there
+        if(head_call->GetVariableName() == L"prob$trace") {
           start_pos = end_pos = alt_start_pos = alt_end_pos = -1;
         }
       }

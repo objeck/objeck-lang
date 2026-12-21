@@ -45,10 +45,10 @@ The parser rewrites a model to a class, the way an `agent` declaration is writte
 model Coin(p : Float) ~ Bool { ... }
 
 class Coin {
-  function : public : Run(prob__trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
+  function : public : Run(prob$trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
   function : public : Model(p : Float) ~ System.AI.ProbModel {
-    return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob__t) => {
-      return System.AI.ProbValue->Of(Coin->Run(prob__t, p));
+    return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob$t) => {
+      return System.AI.ProbValue->Of(Coin->Run(prob$t, p));
     });
   }
 }
@@ -56,16 +56,16 @@ class Coin {
 
 | written | becomes |
 |---|---|
-| `sample Dist(args)` | `Dist->New(args)->Draw(prob__trace, site)` |
-| `observe cond;` | `prob__trace->Condition(cond);` |
-| `observe v ~ Dist(args);` | `Dist->New(args)->Observe(prob__trace, site, v);` |
+| `sample Dist(args)` | `Dist->New(args)->Draw(prob$trace, site)` |
+| `observe cond;` | `prob$trace->Condition(cond);` |
+| `observe v ~ Dist(args);` | `Dist->New(args)->Observe(prob$trace, site, v);` |
 | `infer M(args) using importance(n, s)` | `System.AI.Infer->Importance(M->Model(args), n, s)` |
 | `infer M(args) using rejection(n, s)` | `System.AI.Infer->Rejection(M->Model(args), n, s)` |
 | `infer M(args) using enumerate()` | `System.AI.Infer->Enumerate(M->Model(args))` |
 
 - **Sites.** `site` is a number the parser gives each `sample` and `observe` in source order, per model. It labels where a choice came from, and the trace records it with the value. A site in a loop is one site hit many times, and every visit is its own choice, taken in order.
 - **Errors where you wrote them.** The body, the parameter list and the expressions in `sample` and `observe` are read in place, so a type error or a misspelled variable in a model is reported at the line and column of your text, not of the generated class.
-- **Hygiene.** The names the lowering adds start `prob__`, so a model or one of its parameters may not start that way, or with `agent__`.
+- **Hygiene.** The names the lowering adds (`prob$trace`, `prob$t`) have a `$` inside, which no program can write, so a model, its parameters and its locals may be called anything, `prob__total` included.
 
 Because the syntax is a convenience over a library, a model can also be built without it: `ProbModel->New(name, function)` takes a function of a `ProbTrace`. Use that to build a model from data at run time, which a `model` declaration, being fixed text, cannot.
 

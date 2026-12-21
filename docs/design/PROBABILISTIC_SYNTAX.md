@@ -39,10 +39,10 @@ The parser rewrites a model to a class, in the way `agent` declarations are writ
 model Coin(p : Float) ~ Bool { ... }
 
 class Coin {
-  function : public : Run(prob__trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
+  function : public : Run(prob$trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
   function : public : Model(p : Float) ~ System.AI.ProbModel {
-    return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob__t) => {
-      return System.AI.ProbValue->Of(Coin->Run(prob__t, p));
+    return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob$t) => {
+      return System.AI.ProbValue->Of(Coin->Run(prob$t, p));
     });
   }
 }
@@ -50,9 +50,9 @@ class Coin {
 
 | written | becomes |
 |---|---|
-| `sample Dist(args)` | `Dist->New(args)->Draw(prob__trace, site)` |
-| `observe cond;` | `prob__trace->Condition(cond);` |
-| `observe v ~ Dist(args);` | `Dist->New(args)->Observe(prob__trace, site, v);` |
+| `sample Dist(args)` | `Dist->New(args)->Draw(prob$trace, site)` |
+| `observe cond;` | `prob$trace->Condition(cond);` |
+| `observe v ~ Dist(args);` | `Dist->New(args)->Observe(prob$trace, site, v);` |
 | `infer M(args) using importance(n, s)` | `System.AI.Infer->Importance(M->Model(args), n, s)` |
 | `infer M(args) using rejection(n, s)` | `System.AI.Infer->Rejection(M->Model(args), n, s)` |
 | `infer M(args) using enumerate()` | `System.AI.Infer->Enumerate(M->Model(args))` |
@@ -65,8 +65,10 @@ class Coin {
   expressions in `sample` and `observe` are read by a second scanner positioned at the original line and column, so a type error or a
   misspelled variable in a model is reported where the user wrote it (the `agent` mechanism). Diagnostics are de-duplicated, so an
   error in a body that is read twice is reported once.
-* **Hygiene.** The names the lowering adds start `prob__`, and a model or one of its parameters may not start that way
-  or with `agent__`.
+* **Hygiene.** The names the lowering adds (`prob$trace`, `prob$t`) have a `$` inside, which the scanner reads only in the text
+  the compiler writes and no program can spell. A model, its parameters and its locals may therefore be called anything, including
+  `prob__trace` or `prob__total`: none can take the place of one the compiler writes, and the debugger and the editor hide a
+  name for the `$` and never for a prefix someone might have written.
 
 ## Semantics
 
@@ -142,8 +144,8 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 
 * **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, so a
   breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code. The
-  locals the lowering adds (`prob__trace`, `prob__t`) and the compiler's other generated names (`agent__...`, the `#` temporaries)
-  are not listed. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
+  locals the lowering adds (`prob$trace`, `prob$t`) and the compiler's other generated names (`agent$...`, the `#` temporaries)
+  are not listed; a name of the program such as `prob__total` is. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
   records the type of a `Bool` local (`BOOL_PARM_MARK` in `core/shared/sys.h`; without `-debug` the image is unchanged), so the
   compiler, `obr` and `obd` have to be the same build.
 * **Completion.** At the top of a file `model`, `agent`, `class` and the other declarations are offered; in a class body `function`,
