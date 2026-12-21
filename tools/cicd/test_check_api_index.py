@@ -32,6 +32,7 @@ BASE_CLASSES = [
     "API.Onnx.RunResult",
     "System.ML.FoldSplit",
     "Collection.Vector",
+    "System.AI.ProbSum",
     "API.Inference.Client",
     "Data.JSON.JsonElement",
 ]
@@ -160,6 +161,33 @@ try:
 finally:
     shutil.rmtree(root, ignore_errors=True)
 
+# a class that names a library no build produces: the index said ai_search.obl for every System.AI class, and the
+# language server wrote it into the build file it made
+root = tempfile.mkdtemp(prefix="apiindex_unbuilt_")
+try:
+    write_tree(root, index_for(BASE_CLASSES))
+    scripts = os.path.join(root, "core", "compiler")
+    os.makedirs(scripts)
+    names = sorted({entry["file"][:-4] for entries in index_for(BASE_CLASSES)["class-bundle-names"].values() for entry in entries})
+    io.open(os.path.join(scripts, "build_libs.sh"), "w", encoding="utf-8").write(
+        "".join("$OBC -src lib_src/%s.obs -dest ../lib/%s.obl\n" % (n, n) for n in names))
+    code, output = run(root)
+    if code != 0:
+        failures.append("a tree whose libraries are all built was rejected\n%s" % indent(output))
+    else:
+        print("  ok    an index whose libraries are all built is accepted")
+    wrong = index_for(BASE_CLASSES)
+    wrong["class-bundle-names"]["ProbSum"][0]["file"] = "ai_search.obl"
+    shutil.rmtree(os.path.join(root, "tools"))
+    write_tree(root, wrong)
+    code, output = run(root)
+    if code == 0 or "ai_search.obl" not in output or "does not build" not in output:
+        failures.append("an index that names a library no build produces was not rejected (exit %d)\n%s" % (code, indent(output)))
+    else:
+        print("  ok    an index that names a library no build produces is rejected")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+
 one_nameless = index_for(BASE_CLASSES)
 one_nameless["class-bundle-names"]["Vector"][0]["file"] = ""
 case("and so is one with a single class that does not",
@@ -196,7 +224,7 @@ try:
         failures.append("fixture is not exercising the collision: Tensor holds %r"
                         % (both_entries,))
     else:
-        argv = [sys.executable, CHECKER, "--committed", saved, "--packaged", saved,
+        argv = [sys.executable, CHECKER, "--root", root, "--committed", saved, "--packaged", saved,
                 "--regenerated", fresh]
         done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         output = done.stdout.decode("utf-8", "replace")
@@ -274,7 +302,7 @@ try:
     saved = os.path.join(root, "committed.json")
     io.open(saved, "w", encoding="utf-8").write(json.dumps(index_for(BASE_CLASSES), indent=1))
 
-    argv = [sys.executable, CHECKER,
+    argv = [sys.executable, CHECKER, "--root", root,
             "--committed", saved, "--packaged", saved,
             "--regenerated", os.path.join(root, SERVER_REL)]
     done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

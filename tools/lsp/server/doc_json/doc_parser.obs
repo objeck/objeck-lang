@@ -879,7 +879,43 @@ class BundleSnippet from Snippet {
 			result->Set('l', result->Size() - 1);
 		};
 
+		# Several sources are compiled into one library (core/compiler/build_libs.sh): the System.AI classes of
+		# ai_search.obs and ai_prob.obs are in ai.obl, and there is no ai_search.obl. The fix the language server
+		# offers writes this name into a build file, so a name that is no library made a build that could not link.
+		if(result->EndsWith(".obl")) {
+			library := LibOfSource(result->SubString(0, result->Size() - 4));
+			if(<>library->IsEmpty()) {
+				result := library;
+				result += ".obl";
+			};
+		};
+
 		return result;
+	}
+
+	# The library a source (named without its extension) is one of the sources of, when it is not named for it;
+	# empty when the source is the library
+	method : LibOfSource(source : String) ~ String {
+		if(source->StartsWith("ml_timeseries_")) {
+			return "ml_timeseries";
+		};
+		if(source->StartsWith("nlp_topics_")) {
+			return "nlp_topics";
+		};
+		if(source->Equals("ml_core") | source->Equals("ml_sparse") | source->Equals("ml_linear") | source->Equals("ml_tree") |
+				source->Equals("ml_bayes") | source->Equals("ml_neighbors") | source->Equals("ml_cluster") | source->Equals("ml_data") |
+				source->Equals("ml_svm") | source->Equals("ml_outlier") | source->Equals("ml_embed")) {
+			return "ml";
+		};
+		if(source->Equals("ai_search") | source->Equals("ai_game") | source->Equals("ai_optimize") | source->Equals("ai_rl") |
+				source->Equals("ai_prob")) {
+			return "ai";
+		};
+		if(source->Equals("net_common") | source->Equals("net_secure")) {
+			return "net";
+		};
+
+		return "";
 	}
 
 	method : public : IsParsed() ~ Bool {

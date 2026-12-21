@@ -50,7 +50,7 @@
   (lambda (limit)
     (let (found)
       (while (and (not found) (re-search-forward regexp limit t))
-        (when (objeck--in-agent-p (match-beginning 1))
+        (when (save-match-data (objeck--in-agent-p (match-beginning 1)))
           (setq found t)))
       found)))
 
@@ -61,14 +61,23 @@
                 (re-search-forward
                  "{[ \t]*@?[A-Za-z_][A-Za-z0-9_]*[ \t]*\\(?::[ \t]*\\(?:String\\|Int\\|Float\\|Bool\\|Char\\|Byte\\)[ \t]*\\)?}"
                  limit t))
-      (let ((state (syntax-ppss (match-beginning 0))))
+      ;; `syntax-ppss' moves point back to the hole it is asked about, and `looking-back' replaces the match
+      ;; data: left alone, a hole in a string that is not a prompt was found again and again, and
+      ;; Emacs hung on any such string, and a hole that is one was coloured as the word before it.
+      (let* ((beg (match-beginning 0))
+             (end (match-end 0))
+             (hole (match-data))
+             (state (save-excursion (syntax-ppss beg))))
+        (goto-char end)
         (when (and (nth 3 state)
-                   (not (eq (char-before (match-beginning 0)) ?{))
-                   (not (eq (char-after (match-end 0)) ?}))
+                   (not (eq (char-before beg) ?{))
+                   (not (eq (char-after end) ?}))
                    (save-excursion
                      (goto-char (nth 8 state))
                      (and (eq (char-after) ?\")
-                          (looking-back "\\<prompt[ \t]*" (line-beginning-position)))))
+                          (save-match-data
+                            (looking-back "\\<prompt[ \t]*" (line-beginning-position))))))
+          (set-match-data hole)
           (setq found t))))
     found))
 
