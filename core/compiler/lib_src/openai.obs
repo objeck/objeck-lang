@@ -3401,7 +3401,12 @@ if(stream <> Nil) {
 				};
 				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(client->GetResponseHeaders(), token));
 
-				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, Nil);
+				# a refusal for want of a quota is told by its body, which is read for the statuses that are retried
+				refused : String := Nil;
+				if(events <> Nil & (status = 429 | status = 503)) {
+					refused := events->ReadErrorBody(65536);
+				};
+				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, refused);
 				if(delay >= 0) {
 					events->Close();
 					attempt += 1;
@@ -3518,6 +3523,16 @@ if(stream <> Nil) {
 			return member->GetType() = kind;
 		}
 
+		# whether a member an event may leave out, or give as null, is of the kind it has to be when it is there
+		method : private : IsOptional(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			member := event_json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+
+			return member->IsNull() | member->GetType() = kind;
+		}
+
 		method : Apply(event_json : JsonElement) ~ Nil {
 			# which event this is decides what is done with it: a name that is not text is no name
 			if(<>API.OpenAI.Responses.Response->IsKind(event_json, "type", JsonElement->JsonType->STRING)) {
@@ -3545,14 +3560,14 @@ if(stream <> Nil) {
 
 			if(type->Equals("response.output_text.delta")) {
 				# a piece that is lost leaves a reply that reads as whole
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 				@text->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
 			}
 			else if(type->Equals("response.reasoning_summary_text.delta")) {
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
@@ -3562,7 +3577,7 @@ if(stream <> Nil) {
 					type->Equals("response.function_call_arguments.delta") | type->Equals("response.custom_tool_call_input.delta") |
 					type->Equals("response.mcp_call_arguments.delta") | type->Equals("response.code_interpreter_call_code.delta")) {
 				# NextEvent hands these to a caller to join, and a piece that is lost leaves a gap
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING)) {
+				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
@@ -3578,6 +3593,9 @@ if(stream <> Nil) {
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
 				response_json := event_json->Get("response");
 				whole := IsMember(event_json, "response", JsonElement->JsonType->OBJECT);
+				if(whole) {
+					whole := IsOptional(response_json, "id", JsonElement->JsonType->STRING);
+				};
 				if(whole) {
 					@response := Response->New(response_json);
 					# one with no output would read as an empty reply that succeeded
@@ -3635,7 +3653,8 @@ if(stream <> Nil) {
 			else if(type->Equals("response.function_call_arguments.done")) {
 				# the whole of a call's arguments, which are the ones that came in pieces
 				whole_args := API.OpenAI.EndPoint->TextMember(event_json, "arguments");
-				if(<>API.OpenAI.Responses.Response->IsKind(event_json, "arguments", JsonElement->JsonType->STRING) | whole_args = Nil) {
+				if(<>API.OpenAI.Responses.Response->IsKind(event_json, "arguments", JsonElement->JsonType->STRING) | whole_args = Nil |
+						<>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
@@ -3652,31 +3671,51 @@ if(stream <> Nil) {
 				};
 			}
 			else if(type->Equals("response.created") | type->Equals("response.in_progress") | type->Equals("response.queued")) {
-				# the response this stream is of: the end has to be of the same one
+				# the response this stream is of: the end has to be of the same one. An event that says nothing of
+				# it, or says it in a way that is not one, has lost what it carried
+				if(<>IsMember(event_json, "response", JsonElement->JsonType->OBJECT)) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
 				started_json := event_json->Get("response");
-				if(started_json <> Nil) {
-					if(started_json->GetType() = JsonElement->JsonType->OBJECT) {
-						started := API.OpenAI.EndPoint->TextMember(started_json, "id");
-						if(started <> Nil) {
-							if(started->Size() > 0) {
-								if(@response_id <> Nil) {
-									if(<>@response_id->Equals(started)) {
-										Fail("The stream held two responses");
-										return;
-									};
-								};
-								@response_id := started;
+				if(<>IsOptional(started_json, "id", JsonElement->JsonType->STRING) | <>IsRunning(started_json, type)) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
+				started := API.OpenAI.EndPoint->TextMember(started_json, "id");
+				if(started <> Nil) {
+					if(started->Size() > 0) {
+						if(@response_id <> Nil) {
+							if(<>@response_id->Equals(started)) {
+								Fail("The stream held two responses");
+								return;
 							};
 						};
+						@response_id := started;
 					};
 				};
 			}
 			else if(type->Equals("response.output_item.added") | type->Equals("response.output_item.done")) {
-				# a call announced here is the one that has to finish
+				# a call announced here is the one that has to finish: an item that is not there, or is not an
+				# object, may have been one
+				if(<>IsMember(event_json, "item", JsonElement->JsonType->OBJECT)) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
 				item_json := event_json->Get("item");
+				if(<>IsMember(item_json, "type", JsonElement->JsonType->STRING)) {
+					Fail("Unable to parse a stream event");
+					return;
+				};
 				if(item_json <> Nil) {
 					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
 						if("function_call"->Equals(API.OpenAI.EndPoint->TextMember(item_json, "type"))) {
+							# a call that has no ID to be found by, or fields of another kind, was lost
+							if(<>IsMember(item_json, "id", JsonElement->JsonType->STRING) | <>IsOptional(item_json, "name", JsonElement->JsonType->STRING) |
+									<>IsOptional(item_json, "call_id", JsonElement->JsonType->STRING) | <>IsOptional(item_json, "arguments", JsonElement->JsonType->STRING)) {
+								Fail("Unable to parse a stream event");
+								return;
+							};
 							item := API.OpenAI.EndPoint->TextMember(item_json, "id");
 							if(item <> Nil) {
 								name := API.OpenAI.EndPoint->TextMember(item_json, "name");
@@ -3849,18 +3888,51 @@ if(stream <> Nil) {
 			return whole->Equals(@text);
 		}
 
-		# whether the status of a finished response can go with its event: one that says it failed,
-		# was cancelled or is still running cannot, and a status left out says nothing
+		# whether the status of a finished response says what its event does, exactly: "completed" for
+		# response.completed, "incomplete" for response.incomplete. One that is missing, is not text, or is any
+		# other (failed, cancelled, in_progress, queued, a word nobody defined) disagrees, whichever way
 		method : private : AgreesWith(response_json : JsonElement, type : String) ~ Bool {
-			status := API.OpenAI.EndPoint->TextMember(response_json, "status");
+			status := response_json->Get("status");
 			if(status = Nil) {
-				return true;
+				return false;
 			};
-			if(status->Equals("failed") | status->Equals("cancelled") | status->Equals("in_progress") | status->Equals("queued")) {
+			if(status->GetType() <> JsonElement->JsonType->STRING) {
 				return false;
 			};
 
-			return <>(type->Equals("response.incomplete") & status->Equals("completed"));
+			if(type->Equals("response.completed")) {
+				return status->GetString()->Equals("completed");
+			};
+			if(type->Equals("response.incomplete")) {
+				return status->GetString()->Equals("incomplete");
+			};
+
+			return false;
+		}
+
+		# whether a response that an event says is going on says so too: its status is text and is "in_progress",
+		# or "queued" (what a queued background response starts as), or is left out
+		method : private : IsRunning(response_json : JsonElement, type : String) ~ Bool {
+			status := response_json->Get("status");
+			if(status = Nil) {
+				return true;
+			};
+			if(status->IsNull()) {
+				return true;
+			};
+			if(status->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+
+			word := status->GetString();
+			if(type->Equals("response.queued")) {
+				return word->Equals("queued");
+			};
+			if(type->Equals("response.in_progress")) {
+				return word->Equals("in_progress");
+			};
+
+			return word->Equals("in_progress") | word->Equals("queued");
 		}
 
 		method : Fail(message : String) ~ Nil {
@@ -5681,7 +5753,8 @@ if(completion <> Nil) {
 
 			# after the finish reason only a ping, the trailer that carries the usage (TailPolicy), or the finish
 			# said again with nothing in it may follow: a piece of text there would be part of a reply that had ended
-			if(ended & <>IsFinishAgain(chunk_json) & <>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
+			# (an event that was given a name is judged by it, whatever its data looks like: only the policy takes it)
+			if(ended & <>(event->GetEvent()->Equals("message") & IsFinishAgain(chunk_json)) & <>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
 				Fail("The stream held an event after the end of the reply");
 				return false;
 			};
@@ -10171,11 +10244,8 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
-			if(body <> Nil) {
-				if(body->Find("insufficient_quota") > -1 | body->Find("credit_balance_exhausted") > -1 |
-						body->Find("spend_limit_exceeded") > -1) {
-					return -1;
-				};
+			if(Web.HTTP.WebCommon->IsBillingError(body)) {
+				return -1;
 			};
 
 			after := GetRetryAfter();

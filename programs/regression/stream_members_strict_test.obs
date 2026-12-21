@@ -1,0 +1,895 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 400
+#~
+The members of the events a reader recognises, and the status that an event and the response it carries say
+(gate 74). A reader that meets an event it knows with a member missing, or of another kind than it has to be,
+fails the reply: it must never skip the event or the member, since what was skipped may have been a tool call
+or a piece of the text, and the reply would stand.
+
+* the table: for each event a reader recognises and each member it reads, the value in each of the kinds a
+  JSON member can have (missing, null, a number, a string, a boolean, an array, an object) that the member may
+  not have is put in its place in a whole reply, which has to fail; the value it may have has to stand
+* the status: OpenAI Responses finishes with the event "response.completed" or "response.incomplete", whose
+  response says "completed" or "incomplete" exactly, and no other status, or none, goes with either; the
+  events that say a response is going on agree with their status the same way; the Gemini interaction's
+  status, the Anthropic stop reason said twice and the Ollama done_reason on a line that is not done
+* the OpenAI chat stream: an event that is named, whatever its data looks like, is judged by its name after the
+  finish reason, and is let by only as a ping
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Web.HTTP;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+
+# one event that follows the end of a reply, and whether the reply stands with it
+# one member of one event of a reply, and which kinds of value it may hold
+class Member {
+	@provider : Int;
+	@variant : Int;
+	@slot : Int;
+	@event : String;
+	@template : String;
+	@name : String;
+	@valid : String;
+	@allowed : String;
+
+	New(provider : Int, variant : Int, slot : Int, event : String, template : String, name : String, valid : String, allowed : String) {
+		@provider := provider;
+		@variant := variant;
+		@slot := slot;
+		@event := event;
+		@template := template;
+		@name := name;
+		@valid := valid;
+		@allowed := allowed;
+	}
+
+	method : public : GetProvider() ~ Int { return @provider; }
+	method : public : GetVariant() ~ Int { return @variant; }
+	method : public : GetSlot() ~ Int { return @slot; }
+	method : public : GetEvent() ~ String { return @event; }
+	method : public : GetTemplate() ~ String { return @template; }
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetValid() ~ String { return @valid; }
+	method : public : GetAllowed() ~ String { return @allowed; }
+}
+
+class StreamEventsStrictTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# a JSON text written with ' for ", so that it can be read
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Data(json : String) ~ String {
+		return "data: " + Q(json) + "\n\n";
+	}
+
+	function : Event(name : String, json : String) ~ String {
+		return "event: " + name + "\ndata: " + Q(json) + "\n\n";
+	}
+
+	# the reply, framed one of three ways (0 Content-Length, 1 chunked, 2 to the close)
+	function : Frame(framing : Int, type : String, body : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\n";
+		if(framing = 0) {
+			size := body->Size();
+			return "{$head}Content-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+		};
+
+		if(framing = 1) {
+			# the body in two chunks, the cut in the middle of a line
+			cut := body->Size() / 2;
+			first := body->SubString(cut);
+			rest := body->SubString(cut, body->Size() - cut);
+			one := Hex(first->Size());
+			two := Hex(rest->Size());
+			return "{$head}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$one}\r\n{$first}\r\n{$two}\r\n{$rest}\r\n0\r\n\r\n"->ToByteArray();
+		};
+
+		return "{$head}Connection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Hex(n : Int) ~ String {
+		digits := "0123456789abcdef";
+		text := "";
+		if(n = 0) {
+			return "0";
+		};
+		while(n > 0) {
+			text := digits->SubString(n % 16, 1) + text;
+			n /= 16;
+		};
+		return text;
+	}
+
+	function : FramingName(framing : Int) ~ String {
+		if(framing = 0) {
+			return "Content-Length";
+		};
+		if(framing = 1) {
+			return "chunked";
+		};
+		return "to the close";
+	}
+
+	# ----- the readers: true when the reply stood
+
+	function : OpenAiResponses() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+	}
+
+	function : OpenAiChat() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := Data.JSON.JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return false;
+		};
+		while(chat->HasNext()) {
+			chat->Next();
+		};
+		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+	}
+
+	function : Anthropic() ~ Bool {
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetReply() <> Nil;
+	}
+
+	function : GeminiContent() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetCandidate() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : GeminiInteraction() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetInteraction() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Ollama() ~ Bool {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Run(provider : Int) ~ Bool {
+		if(provider = 0) {
+			return OpenAiResponses();
+		};
+		if(provider = 1) {
+			return OpenAiChat();
+		};
+		if(provider = 2) {
+			return Anthropic();
+		};
+		if(provider = 3) {
+			return GeminiContent();
+		};
+		if(provider = 4) {
+			return GeminiInteraction();
+		};
+		return Ollama();
+	}
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI Responses", "OpenAI chat", "Anthropic", "Gemini content", "Gemini interactions", "Ollama"];
+		return names[provider];
+	}
+
+	# ----- whole replies
+
+	function : ResponsesReply() ~ String {
+		return Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}");
+	}
+
+	function : ChatReply(extra : String) ~ String {
+		chunk := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}";
+		last := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}";
+		usage := "{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}";
+		return Data(chunk) + Data(last) + extra + Data(usage) + "data: [DONE]\n\n";
+	}
+
+	function : AnthropicReply() ~ String {
+		return Event("message_start", "{'type':'message_start','message':{'id':'msg_s','model':'m','usage':{'input_tokens':7,'output_tokens':1}}}") +
+			Event("content_block_start", "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}") +
+			Event("content_block_delta", "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}") +
+			Event("content_block_stop", "{'type':'content_block_stop','index':0}") +
+			Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}") +
+			Event("message_stop", "{'type':'message_stop'}");
+	}
+
+	function : GeminiReply() ~ String {
+		return Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}") +
+			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash','responseId':'r1'}");
+	}
+
+	function : InteractionReply() ~ String {
+		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
+			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
+			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
+	}
+
+	function : OllamaReply() ~ String {
+		return Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}\n{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,'done_reason':'stop'}\n");
+	}
+
+
+	function : Mime(provider : Int) ~ String {
+		if(provider = 5) {
+			return "application/x-ndjson";
+		};
+		return "text/event-stream";
+	}
+
+	function : Try(provider : Int, framing : Int, name : String, body : String, want : Bool) ~ Nil {
+		Fixture->Set(Frame(framing, Mime(provider), body));
+		got := Run(provider);
+		@checks += 1;
+		if(got <> want) {
+			who := ProviderName(provider);
+			how := FramingName(framing);
+			said := got ? "stood" : "failed";
+			should := want ? "stand" : "fail";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# ----- the reply of each reader as a list of events, so that one can be put in the place of another
+
+	# variant 1 of the Responses reply has a function call in it, announced and listed at its end
+	function : Base(provider : Int, variant : Int) ~ String[] {
+		if(provider = 0) {
+			call := variant = 1 ? ",{'type':'function_call','id':'fc1','name':'f','call_id':'c','arguments':'{}','status':'completed'}" : "";
+			return [Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}"),
+				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}"),
+				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}"),
+				Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}" + call + "],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}")];
+		};
+		if(provider = 1) {
+			return [Data("{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}"),
+				Data("{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}"),
+				Data("{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}")];
+		};
+		if(provider = 2) {
+			return [Event("message_start", "{'type':'message_start','message':{'id':'msg_s','model':'m','usage':{'input_tokens':7,'output_tokens':1}}}"),
+				Event("content_block_start", "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}"),
+				Event("content_block_delta", "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}"),
+				Event("content_block_stop", "{'type':'content_block_stop','index':0}"),
+				Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}"),
+				Event("message_stop", "{'type':'message_stop'}")];
+		};
+		if(provider = 3) {
+			return [Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}"),
+				Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'v','responseId':'r1'}")];
+		};
+		if(provider = 4) {
+			return [Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}"),
+				Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}"),
+				Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}"),
+				Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}")];
+		};
+		return [Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}\n"),
+			Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,'done_reason':'stop'}\n")];
+	}
+
+	function : Tail(provider : Int) ~ String {
+		return provider = 1 ? "data: [DONE]\n\n" : "";
+	}
+
+	# the event as the reader's stream spells it: named for its type, or with data only, or a line
+	function : Render(provider : Int, event : String, json : String) ~ String {
+		if(provider = 5) {
+			return Q(json) + "\n";
+		};
+		if(event->Size() = 0) {
+			return Data(json);
+		};
+		return Event(event, json);
+	}
+
+	# the reply with the event of a slot replaced (slot 0 and up), or one inserted before an event (100 and up);
+	# a slot of -1 puts nothing in
+	function : Put(provider : Int, variant : Int, slot : Int, event : String, json : String) ~ String {
+		events := Base(provider, variant);
+		text := "";
+		each(i : events) {
+			if(slot = 100 + i) {
+				text += Render(provider, event, json);
+			};
+			if(slot = i) {
+				text += Render(provider, event, json);
+			}
+			else {
+				text += events[i];
+			};
+		};
+		return text + Tail(provider);
+	}
+
+	function : KindValue(kind : Int) ~ String {
+		if(kind = 1) {
+			return "null";
+		};
+		if(kind = 2) {
+			return "7";
+		};
+		if(kind = 3) {
+			return "'x'";
+		};
+		if(kind = 4) {
+			return "true";
+		};
+		if(kind = 5) {
+			return "[]";
+		};
+		return "{}";
+	}
+
+	function : KindName(kind : Int) ~ String {
+		names := ["missing", "null", "a number", "a string", "a boolean", "an array", "an object"];
+		return names[kind];
+	}
+
+	# one row of the table: its valid value stands, and each kind it may not hold fails
+	function : TryMember(member : Member) ~ Nil {
+		provider := member->GetProvider();
+		title := member->GetName();
+		name := title;
+		hash := title->Find('#');
+		if(hash > -1) {
+			name := title->SubString(0, hash);
+		};
+		event := member->GetEvent();
+		template := member->GetTemplate();
+		valid := member->GetValid();
+		slot := member->GetSlot();
+		variant := member->GetVariant();
+		what := event->Size() > 0 ? event : "an event";
+		stands := template->ReplaceAll("%M%", "'{$name}':{$valid},");
+		Try(provider, 0, "{$what}, {$title} as it should be (slot {$slot})", Put(provider, variant, slot, event, stands), true);
+		each(kind : 7) {
+			letter := "mlnsbao"->Get(kind);
+			if(member->GetAllowed()->Find(letter) < 0) {
+				member_text := "";
+				if(kind > 0) {
+					value := KindValue(kind);
+					member_text := "'{$name}':{$value},";
+				};
+				json := template->ReplaceAll("%M%", member_text);
+				how := KindName(kind);
+				Try(provider, 0, "{$what}, {$title} is {$how}", Put(provider, variant, slot, event, json), false);
+			};
+		};
+	}
+
+	function : Add(rows : Vector<Member>, provider : Int, variant : Int, slot : Int, event : String, template : String, name : String, valid : String, allowed : String) ~ Nil {
+		rows->AddBack(Member->New(provider, variant, slot, event, template, name, valid, allowed));
+	}
+
+	function : ResponsesRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		msg := "[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}]";
+		# the pieces of text
+		Add(rows, 0, 0, 1, "response.output_text.delta", "{'type':'response.output_text.delta',%M%'item_id':'msg','output_index':0,'content_index':0}", "delta", "'Hel'", "s");
+		Add(rows, 0, 0, 1, "response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel',%M%'output_index':0,'content_index':0}", "item_id", "'msg'", "mls");
+		kinds := ["reasoning_summary_text", "refusal", "reasoning_text", "custom_tool_call_input", "mcp_call_arguments", "code_interpreter_call_code"];
+		each(i : kinds) {
+			event := "response.{$kinds[i]}.delta";
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'item_id':'i','output_index':0}", "delta", "'x'", "s");
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}','delta':'x',%M%'output_index':0}", "item_id", "'i'", "mls");
+		};
+		# the arguments of a call
+		Add(rows, 0, 1, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta',%M%'item_id':'fc1'}", "delta", "'{}'", "");
+		Add(rows, 0, 1, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta','delta':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		Add(rows, 0, 1, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done',%M%'item_id':'fc1'}", "arguments", "'{}'", "s");
+		Add(rows, 0, 1, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done','arguments':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		# the items of the output
+		each(i : 2) {
+			event := i = 0 ? "response.output_item.added" : "response.output_item.done";
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'output_index':0}", "item", "{'type':'message','id':'m1'}", "");
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}','item':{%M%'id':'m1'}}", "type", "'message'", "s");
+			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call',%M%'name':'f','call_id':'c'}}", "id", "'fc1'", "");
+			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1',%M%'call_id':'c'}}", "name", "'f'", "mls");
+			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f',%M%'status':'completed'}}", "call_id", "'c'", "mls");
+			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f','call_id':'c',%M%'status':'completed'}}", "arguments", "'{}'", "mls");
+		};
+		# the response events
+		Add(rows, 0, 0, 0, "response.created", "{'type':'response.created',%M%'sequence_number':0}", "response", "{'id':'resp_s','object':'response','status':'in_progress','output':[]}", "o");
+		Add(rows, 0, 0, 0, "response.created", "{'type':'response.created','response':{%M%'status':'in_progress','output':[]}}", "id", "'resp_s'", "mls");
+		each(i : 2) {
+			event := i = 0 ? "response.in_progress" : "response.queued";
+			word := i = 0 ? "in_progress" : "queued";
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'sequence_number':1}", "response", "{'id':'resp_s','status':'{$word}'}", "o");
+			Add(rows, 0, 0, 103, event, "{'type':'{$event}','response':{%M%'status':'{$word}'}}", "id", "'resp_s'", "mls");
+		};
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed',%M%'sequence_number':9}", "response",
+			"{'id':'resp_s','object':'response','status':'completed','output':{$msg},'usage':{'total_tokens':3}}", "");
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','status':'completed',%M%'usage':{'total_tokens':3}}}", "output", msg, "");
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{%M%'object':'response','status':'completed','output':{$msg}}}", "id", "'resp_s'", "mls");
+		return rows;
+	}
+
+	function : ChatRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		chunk := "'choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]";
+		Add(rows, 1, 0, 0, "", "{%M%'object':'chat.completion.chunk','created':5,'model':'m',{$chunk}}", "id", "'c'", "mls");
+		Add(rows, 1, 0, 0, "", "{'id':'c',%M%'created':5,'model':'m',{$chunk}}", "object", "'chat.completion.chunk'", "mls");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk',%M%'model':'m',{$chunk}}", "created", "5", "mln");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,%M%{$chunk}}", "model", "'m'", "mls");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m',%M%'system_fingerprint':'f'}", "choices", "[{'index':0,'delta':{'content':'Hi'}}]", "mla");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{%M%'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}", "index", "0", "mln");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,%M%'finish_reason':null}]}", "delta", "{'role':'assistant','content':'Hi'}", "mlo");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{%M%'content':'Hi'},'finish_reason':null}]}", "role", "'assistant'", "mls");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant',%M%'refusal':null},'finish_reason':null}]}", "content", "'Hi'", "mls");
+		Add(rows, 1, 0, 0, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi',%M%'refusal':null},'finish_reason':null}]}", "tool_calls", "[]", "mla");
+		Add(rows, 1, 0, 1, "", "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},%M%'logprobs':null}]}", "finish_reason", "'stop'", "s");
+		Add(rows, 1, 0, 2, "", "{'id':'c','choices':[],%M%'object':'chat.completion.chunk'}", "usage", "{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}", "mlo");
+		return rows;
+	}
+
+	function : AnthropicRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		Add(rows, 2, 0, 0, "message_start", "{'type':'message_start',%M%'foo':1}", "message", "{'id':'msg_s','model':'m','usage':{'input_tokens':7,'output_tokens':1}}", "o");
+		Add(rows, 2, 0, 0, "message_start", "{'type':'message_start','message':{%M%'model':'m','usage':{'input_tokens':7,'output_tokens':1}}}", "id", "'msg_s'", "mls");
+		Add(rows, 2, 0, 0, "message_start", "{'type':'message_start','message':{'id':'msg_s',%M%'usage':{'input_tokens':7,'output_tokens':1}}}", "model", "'m'", "mls");
+		Add(rows, 2, 0, 0, "message_start", "{'type':'message_start','message':{'id':'msg_s','model':'m',%M%'foo':1}}", "usage", "{'input_tokens':7,'output_tokens':1}", "mlo");
+		Add(rows, 2, 0, 1, "content_block_start", "{'type':'content_block_start',%M%'index':0}", "content_block", "{'type':'text','text':''}", "");
+		Add(rows, 2, 0, 1, "content_block_start", "{'type':'content_block_start',%M%'content_block':{'type':'text','text':''}}", "index", "0", "mln");
+		Add(rows, 2, 0, 1, "content_block_start", "{'type':'content_block_start','index':0,'content_block':{%M%'text':''}}", "type#block", "'text'", "");
+		Add(rows, 2, 0, 2, "content_block_delta", "{'type':'content_block_delta',%M%'delta':{'type':'text_delta','text':'Hel'}}", "index", "0", "mln");
+		Add(rows, 2, 0, 2, "content_block_delta", "{'type':'content_block_delta','index':0,%M%'foo':1}", "delta", "{'type':'text_delta','text':'Hel'}", "");
+		# a delta of a kind it does not know (a string it has no name for) is let by, as kinds are added; one with no kind is not
+		Add(rows, 2, 0, 2, "content_block_delta", "{'type':'content_block_delta','index':0,'delta':{%M%'text':'Hel'}}", "type#delta", "'text_delta'", "s");
+		Add(rows, 2, 0, 2, "content_block_delta", "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta',%M%'foo':1}}", "text", "'Hel'", "s");
+		Add(rows, 2, 0, 3, "content_block_stop", "{'type':'content_block_stop',%M%'foo':1}", "index", "0", "mln");
+		Add(rows, 2, 0, 4, "message_delta", "{'type':'message_delta',%M%'usage':{'output_tokens':2}}", "delta", "{'stop_reason':'end_turn'}", "");
+		Add(rows, 2, 0, 4, "message_delta", "{'type':'message_delta','delta':{%M%'stop_sequence':null},'usage':{'output_tokens':2}}", "stop_reason", "'end_turn'", "s");
+		Add(rows, 2, 0, 4, "message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},%M%'foo':1}", "usage", "{'output_tokens':2}", "mlo");
+		Add(rows, 2, 0, 4, "message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{%M%'input_tokens':7}}", "output_tokens", "2", "mln");
+		# the name of the event decides, so a type that is null says what a type left out says; one of another kind does not
+		Add(rows, 2, 0, 2, "content_block_delta", "{%M%'index':0,'delta':{'type':'text_delta','text':'Hel'}}", "type#event", "'content_block_delta'", "ml");
+		return rows;
+	}
+
+	function : GeminiRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		Add(rows, 3, 0, 0, "", "{%M%'foo':1}", "candidates", "[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]", "mla");
+		Add(rows, 3, 0, 0, "", "{'candidates':[{%M%'index':0}]}", "content", "{'role':'model','parts':[{'text':'Hel'}]}", "mlo");
+		Add(rows, 3, 0, 0, "", "{'candidates':[{'content':{'role':'model',%M%'foo':1}}]}", "parts", "[{'text':'Hel'}]", "mla");
+		Add(rows, 3, 0, 0, "", "{'candidates':[{'content':{%M%'parts':[{'text':'Hel'}]}}]}", "role", "'model'", "mls");
+		Add(rows, 3, 0, 0, "", "{'candidates':[{'content':{'role':'model','parts':[{%M%'thought':false}]}}]}", "text", "'Hel'", "mls");
+		Add(rows, 3, 0, 1, "", "{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},%M%'index':0}]}", "finishReason", "'STOP'", "s");
+		Add(rows, 3, 0, 1, "", "{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],%M%'modelVersion':'v'}", "usageMetadata", "{'totalTokenCount':9}", "mlo");
+		Add(rows, 3, 0, 1, "", "{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],%M%'modelVersion':'v'}", "responseId", "'r1'", "mls");
+		Add(rows, 3, 0, 1, "", "{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],%M%'responseId':'r1'}", "modelVersion", "'v'", "mls");
+		return rows;
+	}
+
+	function : InteractionRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		Add(rows, 4, 0, 0, "", "{'event_type':'interaction.created',%M%'foo':1}", "interaction#created", "{'id':'v1_s','status':'in_progress'}", "o");
+		Add(rows, 4, 0, 0, "", "{'event_type':'interaction.created','interaction':{%M%'status':'in_progress'}}", "id", "'v1_s'", "mls");
+		Add(rows, 4, 0, 0, "", "{%M%'interaction':{'id':'v1_s'}}", "event_type", "'interaction.created'", "s");
+		Add(rows, 4, 0, 1, "", "{'event_type':'step.start',%M%'step':{'type':'model_output'}}", "index", "0", "n");
+		Add(rows, 4, 0, 1, "", "{'event_type':'step.start','index':0,%M%'foo':1}", "step", "{'type':'model_output'}", "");
+		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta',%M%'delta':{'type':'text','text':'Hello'}}", "index", "0", "n");
+		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,%M%'foo':1}", "delta", "{'type':'text','text':'Hello'}", "");
+		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,'delta':{%M%'text':'Hello'}}", "type#delta", "'text'", "s");
+		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,'delta':{'type':'text',%M%'foo':1}}", "text", "'Hello'", "s");
+		Add(rows, 4, 0, 103, "", "{'event_type':'step.stop',%M%'foo':1}", "index", "0", "n");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed',%M%'foo':1}", "interaction#completed", "{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}", "");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{%M%'status':'completed'}}", "id", "'v1_s'", "mls");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s',%M%'foo':1}}", "status", "'completed'", "");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "usage", "{'total_tokens':8}", "mlo");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "steps", "[]", "mla");
+		return rows;
+	}
+
+	function : OllamaRows() ~ Vector<Member> {
+		rows := Vector->New()<Member>;
+		Add(rows, 5, 0, 0, "", "{%M%'created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}", "model", "'m'", "mls");
+		Add(rows, 5, 0, 0, "", "{'model':'m',%M%'response':'Hi','done':false}", "created_at", "'2024-01-01T00:00:00Z'", "mls");
+		Add(rows, 5, 0, 0, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z',%M%'done':false}", "response", "'Hi'", "mls");
+		Add(rows, 5, 0, 0, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi',%M%'foo':1}", "done", "false", "mlb");
+		Add(rows, 5, 0, 1, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'',%M%'foo':1}", "done", "true", "b");
+		Add(rows, 5, 0, 1, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,%M%'foo':1}", "done_reason", "'stop'", "mls");
+		Add(rows, 5, 0, 1, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,%M%'foo':1}", "eval_count", "3", "mln");
+		Add(rows, 5, 0, 1, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,%M%'foo':1}", "total_duration", "5", "mln");
+		Add(rows, 5, 0, 1, "", "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,%M%'foo':1}", "thinking", "'hm'", "mls");
+		return rows;
+	}
+
+	function : Rows(provider : Int) ~ Vector<Member> {
+		if(provider = 0) {
+			return ResponsesRows();
+		};
+		if(provider = 1) {
+			return ChatRows();
+		};
+		if(provider = 2) {
+			return AnthropicRows();
+		};
+		if(provider = 3) {
+			return GeminiRows();
+		};
+		if(provider = 4) {
+			return InteractionRows();
+		};
+		return OllamaRows();
+	}
+
+	# ----- the status an event and the response it carries say
+
+	function : StatusText(status : Int) ~ String {
+		words := ["completed", "incomplete", "failed", "cancelled", "in_progress", "queued", "bogus"];
+		if(status < 7) {
+			return "'status':'{$words[status]}',";
+		};
+		if(status = 7) {
+			return "";
+		};
+		if(status = 8) {
+			return "'status':null,";
+		};
+		if(status = 9) {
+			return "'status':7,";
+		};
+		if(status = 10) {
+			return "'status':true,";
+		};
+		if(status = 11) {
+			return "'status':[],";
+		};
+		return "'status':{},";
+	}
+
+	function : StatusName(status : Int) ~ String {
+		names := ["completed", "incomplete", "failed", "cancelled", "in_progress", "queued", "a word nobody defined", "missing", "null", "a number", "a boolean", "an array", "an object"];
+		return names[status];
+	}
+
+	function : Statuses() ~ Nil {
+		msg := "[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}]";
+		# an event that ends the response, with the status each of its words says
+		types := ["completed", "incomplete", "failed"];
+		each(t : types) {
+			each(status : 13) {
+				text := StatusText(status);
+				json := "{'type':'response.{$types[t]}','response':{'id':'resp_s','object':'response',{$text}'output':{$msg},'usage':{'total_tokens':3}}}";
+				ok := (t = 0 & status = 0) | (t = 1 & status = 1);
+				who := types[t];
+				what := StatusName(status);
+				Try(0, 0, "response.{$who} with the status {$what}", Put(0, 0, 3, "response.{$types[t]}", json), ok);
+			};
+		};
+
+		# an event that says the response is going on: its status says so, or is left out
+		going := ["created", "in_progress", "queued"];
+		each(t : going) {
+			each(status : 13) {
+				text := StatusText(status);
+				json := "{'type':'response.{$going[t]}','response':{'id':'resp_s','object':'response',{$text}'output':[]}}";
+				ok := status = 7 | status = 8;
+				if(t = 0) {
+					ok := ok | status = 4 | status = 5;
+				}
+				else if(t = 1) {
+					ok := ok | status = 4;
+				}
+				else {
+					ok := ok | status = 5;
+				};
+				who := going[t];
+				what := StatusName(status);
+				slot := t = 0 ? 0 : 103;
+				Try(0, 0, "response.{$who} with the status {$what}", Put(0, 0, slot, "response.{$going[t]}", json), ok);
+			};
+		};
+
+		# the Gemini interaction says how it ended
+		words := ["completed", "requires_action", "incomplete", "failed", "cancelled", "in_progress", "queued", "bogus"];
+		each(w : words) {
+			json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'{$words[w]}','usage':{'total_tokens':8}}}";
+			ok := w < 3;
+			who := words[w];
+			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 3, "", json), ok);
+		};
+		members := ["", "'status':null,", "'status':7,", "'status':[],", "'status':{},"];
+		names := ["missing", "null", "a number", "an array", "an object"];
+		each(status : members) {
+			member := members[status];
+			json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s',{$member}'usage':{'total_tokens':8}}}";
+			who := names[status];
+			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 3, "", json), false);
+		};
+
+		# the Anthropic stop reason, said again
+		again := Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}");
+		differs := Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'max_tokens'},'usage':{'output_tokens':2}}");
+		events := Base(2, 0);
+		head := events[0] + events[1] + events[2] + events[3];
+		Try(2, 0, "a stop reason said twice the same", head + events[4] + again + events[5], true);
+		Try(2, 0, "a stop reason said twice, differently", head + events[4] + differs + events[5], false);
+		Try(2, 0, "a stop reason said twice, differently, the other way", head + differs + events[4] + events[5], false);
+
+		# the Ollama reason for being done, on a line that is not
+		line := Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false,'done_reason':'stop'}\n");
+		lines := Base(5, 0);
+		Try(5, 0, "a done_reason on a line that is not done", line + lines[1], false);
+		Try(5, 0, "a done_reason on a line with no done", Q("{'model':'m','response':'Hi','done_reason':'stop'}\n") + lines[1], false);
+		Try(5, 0, "a done_reason on the line that is done", lines[0] + lines[1], true);
+	}
+
+	# ----- the chat stream: an event that is named is judged by its name
+
+	function : ChatNamed() ~ Nil {
+		names := ["delta", "content_block_delta", "response.completed", "chat.completion.chunk"];
+		again := "{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}";
+		usage := "{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}";
+		empty := "{'id':'c','choices':[{'index':0,'delta':{}}]}";
+		shapes := [again, usage, empty];
+		shape_names := ["the finish said again", "a usage trailer", "an empty delta"];
+		events := Base(1, 0);
+		each(framing : 3) {
+			each(s : 3) {
+				# unnamed, they are what the reader lets by (the finish said again and the empty delta between the
+				# finish and the end mark; the usage trailer in both places); after the end mark only the usage
+				shape := shape_names[s];
+				Try(1, framing, "{$shape}, unnamed, before the end mark", events[0] + events[1] + Data(shapes[s]) + events[2] + "data: [DONE]\n\n", true);
+				Try(1, framing, "{$shape}, unnamed, after the end mark", events[0] + events[1] + events[2] + "data: [DONE]\n\n" + Data(shapes[s]), s = 1);
+				each(n : names) {
+					named := Event(names[n], shapes[s]);
+					who := names[n];
+					Try(1, framing, "{$shape}, named {$who}, before the end mark", events[0] + events[1] + named + events[2] + "data: [DONE]\n\n", false);
+					Try(1, framing, "{$shape}, named {$who}, after the end mark", events[0] + events[1] + events[2] + "data: [DONE]\n\n" + named, false);
+					Try(1, framing, "{$shape}, named {$who}, between the usage and the end mark", events[0] + events[1] + events[2] + named + "data: [DONE]\n\n", false);
+				};
+				# a ping, named so, with the data of the shape is no ping
+				Try(1, framing, "{$shape}, named ping, before the end mark", events[0] + events[1] + Event("ping", shapes[s]) + events[2] + "data: [DONE]\n\n", false);
+			};
+			Try(1, framing, "a ping, before the end mark", events[0] + events[1] + Event("ping", "{}") + events[2] + "data: [DONE]\n\n", true);
+			Try(1, framing, "a ping, after the end mark", events[0] + events[1] + events[2] + "data: [DONE]\n\n" + Event("ping", "{}"), true);
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "stream-strict-{$Runtime->GetProcessId()}-cert.pem";
+		key := "stream-strict-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		plain_port := @plain_port;
+		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
+
+		# the whole replies stand
+		each(provider : 6) {
+			Try(provider, 0, "the whole reply", Put(provider, 0, -1, "", ""), true);
+		};
+
+		each(provider : 6) {
+			who := ProviderName(provider);
+			"-- {$who}"->PrintLine();
+			rows := Rows(provider);
+			each(r : rows) {
+				TryMember(rows->Get(r));
+			};
+		};
+
+		"-- the status"->PrintLine();
+		Statuses();
+		"-- the chat stream's named events"->PrintLine();
+		ChatNamed();
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} replies were judged the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: stream_members_strict_test ({$@checks} replies)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}
