@@ -11,8 +11,9 @@ its first event, between its events, before the "[DONE]" that ends it (where it 
 at its very end. The body has its exact Content-Length, so the end is known and nothing waits.
 
 After a reply has ended the rule is a list of what may follow, not of what is wrong:
-blank lines, comments, the end mark, and "data:" events whose JSON is well formed and holds no
-error; anything else, in any layout, fails the stream. Before the reply has ended the readers
+blank lines, comments, the end mark, and for a bare SSEStream or HttpStream "data:" events whose JSON is well
+formed and holds no error (a provider's reader takes only the events its own rule lets follow the end: a
+ping, an event with no data); anything else, in any layout, fails the stream. Before the reply has ended the readers
 look for what each says (below). The same bodies are also run, at the end of the reply, with LF,
 CR LF and CR line ends, with and without a line ending on the last line, and with a Content-Length,
 chunked and a body that runs to the close (the layout matrix at the end of Main).
@@ -571,6 +572,12 @@ class AiErrorShapesTest {
 		if(control & (<>shape->HasControl() | (position <> 3 & position <> 1))) {
 			return;
 		};
+		# a control with its bytes taken out is a plain data event, which the provider's readers refuse at the
+		# end of a reply whatever bytes it had (only a ping, a comment or the end mark may follow); the
+		# bare SSEStream and HttpStream are the controls there
+		if(control & position = 3 & reader->GetId() >= 1 & reader->GetId() <= 6) {
+			return;
+		};
 
 		text := shape->GetText();
 		if(control) {
@@ -883,6 +890,14 @@ class AiErrorShapesTest {
 			return false;
 		};
 		if(kind = 1) {
+			# after the end of a reply the provider's readers take only what may follow it (TailPolicy): a
+			# ping, a comment, the end mark, an event with no data. A "data:" event that is well formed and
+			# reports no error but is none of those (a usage object, an object nobody defined) fails the
+			# stream; the bare SSEStream and HttpStream have no policy and let it go
+			if(position = 3 & reader->GetId() >= 1 & reader->GetId() <= 6) {
+				text := shape->GetText();
+				return text->Find("data:") < 0 | text->Find("[DONE]") > -1 | text->Find("\"type\":\"ping\"") > -1;
+			};
 			return true;
 		};
 
