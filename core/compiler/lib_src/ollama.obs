@@ -4186,7 +4186,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			if(@success & @tailed & <>@stream->FinishBody()) {
 				@success := false;
 				whole := EndPoint->Struck(@stream->GetError(), @sent);
-				EndPoint->SetLastError("the stream ended before the operation was complete: {$whole}");
+				EndPoint->SetLastError("the stream ended before it was complete: {$whole}");
 				Shut();
 				return;
 			};

@@ -586,7 +586,8 @@ class HttpStreamChunkedTest {
 		Check("Chunked: no error", @error = Nil);
 		Check("CHUNKED", Lines(cert, "/upper")->Equals(both));
 		Check("identity, Chunked", Lines(cert, "/list")->Equals(both));
-		Check("two Transfer-Encoding lines are one list", Lines(cert, "/twolines")->Equals(both));
+		# a repeated Transfer-Encoding field is refused, whatever its values (identity then chunked included)
+		Check("two Transfer-Encoding lines are refused", Lines(cert, "/twolines")->Equals("send failed") & @error <> Nil & @error->Has("repeated Transfer-Encoding"));
 		Check("Content-Length body", Lines(cert, "/length")->Equals(both));
 		Check("Content-Length body: no error", @error = Nil);
 		# a Transfer-Encoding together with a Content-Length is refused (RFC 9112 section 6.3), not read as either
@@ -849,7 +850,7 @@ class HttpStreamChunkedTest {
 		Check("https chunked: ends at the zero chunk, not at the timeout", @elapsed < 2.0);
 		Check("https chunked: no error", @error = Nil);
 
-		Check("https, two Transfer-Encoding lines", Events("/sse_twolines", cert)->Equals("one|two"));
+		Check("https, two Transfer-Encoding lines are refused", Events("/sse_twolines", cert)->Equals("") & @error <> Nil & @error->Has("repeated Transfer-Encoding"));
 		Check("https two lines: no wait", @elapsed < 2.0);
 
 		Check("https, trailer after the last chunk", Events("/sse_trailer", cert)->Equals("one"));
