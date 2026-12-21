@@ -529,6 +529,52 @@ class SseStreamTest {
 		Check("DONE, then an error event with bare CR line ends: an error", @error <> Nil);
 		AfterDone(done + ": ok\r\r", Nil, Nil);
 		Check("DONE, then a comment with bare CR line ends: complete", @error = Nil & @complete);
+		# a zero byte ends what the VM makes of a line, so what follows it would go unread: the body
+		# is refused, whatever it holds and wherever the zero is (gate 67). The message is the same
+		late := "{\"error\":\"late\"}\n\n";
+		AfterDoneBytes(Joined(done, One(0), late), Nil, Nil);
+		Check("DONE, a NUL, then an error: refused, the NUL named", @error <> Nil & @error->Has("NUL byte") & <>@complete);
+		length := (done->Size() + 1 + late->Size())->ToString();
+		AfterDoneBytes(Joined(done, One(0), late), Nil, length);
+		Check("DONE, a NUL, then an error, a declared length: refused", @error <> Nil & @error->Has("NUL byte") & <>@complete);
+		AfterDoneBytes(Joined(done, One(0), "\n"), Nil, Nil);
+		Check("DONE, then a NUL alone on a line: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + "data: {\"a\":\"x", One(0), "y\"}\n\n"), Nil, Nil);
+		Check("DONE, then a NUL inside a JSON string: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + "data: {}", One(0), ""), Nil, Nil);
+		Check("DONE, then a NUL as the last byte, no line ending: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + ": k", One(0), "k\n\n"), Nil, Nil);
+		Check("DONE, then a NUL in a comment: refused", @error <> Nil & @error->Has("NUL byte"));
+		Read("data: one\n\n" + "data: {\"a\":\"x", false);
+		Check("without a NUL the same body reads", @error = Nil);
+		ReadBytes(Joined("data: one\n\ndata: tw", One(0), "o\n\ndata: three\n\n"), false);
+		Check("a NUL between the events of a stream: refused, the NUL named", @error <> Nil & @error->Has("NUL byte"));
+		ReadBytes(Joined("data: one\n\n", One(0), "data: two\n\n"), false);
+		Check("a NUL at the start of a line, between events: refused", @error <> Nil & @error->Has("NUL byte"));
+		# a chunk of the body that holds only the zero byte
+		chunked := Joined("b\r\ndata: one\n\n\r\n1\r\n", One(0), "\r\n12\r\n" + late + "\r\n0\r\n\r\n");
+		ReadBytes(chunked, true);
+		Check("a NUL in a chunk of its own: refused", @error <> Nil & @error->Has("NUL byte"));
+		# bytes that are not UTF-8 are dropped (Linux, macOS) or replaced (Windows) by the conversion
+		AfterDoneBytes(Joined(done + "data: {\"a\":\"x", One(255), "y\"}\n\n"), Nil, Nil);
+		Check("DONE, then a 0xFF byte inside an event: refused, UTF-8 named", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(192, 128), "k\n\n"), Nil, Nil);
+		Check("DONE, then an overlong zero in a comment: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Three(237, 160, 128), "k\n\n"), Nil, Nil);
+		Check("DONE, then a lone surrogate in a comment: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(226, 130), "k\n\n"), Nil, Nil);
+		Check("DONE, then a sequence cut short, a byte after it: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(226, 130), ""), Nil, Nil);
+		Check("DONE, then a sequence cut short, the last bytes of the body: refused", @error <> Nil & @error->Has("UTF-8"));
+		ReadBytes(Joined("data: one\n\ndata: t", One(255), "\n\n"), false);
+		Check("0xFF inside an event, mid-stream: refused, UTF-8 named", @error <> Nil & @error->Has("UTF-8"));
+		# text that is UTF-8 (two, three and four bytes) is read as before
+		AfterDoneBytes(Joined(done + ": caf", Two(195, 169), " " + "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a two byte character: complete", @error = Nil & @complete);
+		AfterDoneBytes(Joined(done + ": ", Three(226, 130, 172), "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a three byte character: complete", @error = Nil & @complete);
+		AfterDoneBytes(Joined(done + ": ", Three(240, 159, 152), "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a cut four byte character: refused", @error <> Nil);
 		# not well formed JSON
 		AfterDone(done + "{not json}\n", Nil, Nil);
 		Check("DONE, then {not json}: an error", @error <> Nil);
@@ -684,9 +730,47 @@ class SseStreamTest {
 	}
 
 	function : AfterDone(body : String, transfer_encoding : String, content_length : String) ~ String {
+		return AfterDoneBytes(body->ToByteArray(), transfer_encoding, content_length);
+	}
+
+	# head, then the bytes (each 0 to 255), then tail
+	function : Joined(head : String, raw : Int[], tail : String) ~ Byte[] {
+		first := head->ToByteArray();
+		last := tail->ToByteArray();
+		whole := Byte->New[first->Size() + raw->Size() + last->Size()];
+		Runtime->Copy(whole, 0, first, 0, first->Size());
+		each(i : raw) {
+			whole[first->Size() + i] := raw[i]->As(Byte);
+		};
+		Runtime->Copy(whole, first->Size() + raw->Size(), last, 0, last->Size());
+		return whole;
+	}
+
+	function : One(a : Int) ~ Int[] {
+		raw := Int->New[1];
+		raw[0] := a;
+		return raw;
+	}
+
+	function : Two(a : Int, b : Int) ~ Int[] {
+		raw := Int->New[2];
+		raw[0] := a;
+		raw[1] := b;
+		return raw;
+	}
+
+	function : Three(a : Int, b : Int, c : Int) ~ Int[] {
+		raw := Int->New[3];
+		raw[0] := a;
+		raw[1] := b;
+		raw[2] := c;
+		return raw;
+	}
+
+	function : AfterDoneBytes(body : Byte[], transfer_encoding : String, content_length : String) ~ String {
 		path := "sse_stream_test.tmp";
 		writer := FileWriter->New(path);
-		writer->WriteBuffer(body->ToByteArray());
+		writer->WriteBuffer(body);
 		writer->Close();
 
 		reader := FileReader->New(path);

@@ -56,6 +56,40 @@ class Replies {
 		return framed;
 	}
 
+	# a fixture writes bytes no String can hold as private-use characters: U+E000 (EE 80 80) is a zero
+	# byte and U+E001 (EE 80 81) a 0xFF byte, each one byte in what is sent
+	function : RawBytes(bytes : Byte[]) ~ Byte[] {
+		out := Byte->New[bytes->Size()];
+		size := 0;
+		i := 0;
+		while(i < bytes->Size()) {
+			if(i + 2 < bytes->Size() & bytes[i] = 238 & bytes[i + 1] = 128 & (bytes[i + 2] = 128 | bytes[i + 2] = 129)) {
+				out[size] := bytes[i + 2] = 128 ? 0->As(Byte) : 255->As(Byte);
+				size += 1;
+				i += 3;
+			}
+			else {
+				out[size] := bytes[i];
+				size += 1;
+				i += 1;
+			};
+		};
+
+		whole := Byte->New[size];
+		Runtime->Copy(whole, 0, out, 0, size);
+		return whole;
+	}
+
+	function : Pr(which : Int) ~ String {
+		return Uni(57344 + which);
+	}
+
+	function : Uni(code : Int) ~ String {
+		marks := Char->New[1];
+		marks[0] := code->As(Char);
+		return String->New(marks);
+	}
+
 	function : Head(extra : String) ~ String {
 		return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{$extra}\r\n\r\n";
 	}
@@ -300,6 +334,26 @@ class Replies {
 			# a pretty-printed error, a line of it starting with a colon
 			return Head("Content-Length: 39") + "{\"n\":1}\n" + "{\n  \"error\"\n: \"late failure\"\n}\n";
 		}
+		else if(path->Equals("/nul_error")) {
+			# a zero byte, then an error object: the VM's conversion would stop at the zero
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + Pr(0) + "{\"error\":\"late\"}\n\n";
+		}
+		else if(path->Equals("/nul_string")) {
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + "data: {\"a\":\"x" + Pr(0) + "y\"}\n\n";
+		}
+		else if(path->Equals("/nul_last")) {
+			return Head("Content-Length: 9") + "{\"n\":1}\n" + Pr(0);
+		}
+		else if(path->Equals("/nul_first")) {
+			return Head("Content-Length: 9") + "{\"n\"" + ":" + Pr(0) + "1}\n";
+		}
+		else if(path->Equals("/ff_string")) {
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + "data: {\"a\":\"x" + Pr(1) + "y\"}\n\n";
+		}
+		else if(path->Equals("/utf8_comment")) {
+			# a two byte character, in UTF-8: read as it always was (the 2 bytes are written as one char)
+			return Head("Content-Length: 16") + "{\"n\":1}\n" + ": caf" + Uni(233) + "\n";
+		}
 		else if(path->Equals("/not_json")) {
 			return Head("Content-Length: 19") + "{\"n\":1}\n" + "{not json}\n";
 		}
@@ -376,7 +430,7 @@ class Replies {
 			total += read;
 		};
 
-		reply := For(parts[1])->ToByteArray();
+		reply := Replies->RawBytes(For(parts[1])->ToByteArray());
 		output->WriteBuffer(0, reply->Size(), reply);
 
 		# a trailer line that never ends, a byte every 100 ms for up to 6 s, stopping once
@@ -617,6 +671,13 @@ class HttpStreamChunkedTest {
 		Check("a bare CR error event after the line: FinishBody fails", <>Finished(cert, "/cr_error") & @error <> Nil);
 		Check("a bare CR comment after the line: FinishBody passes", Finished(cert, "/cr_comment") & @error = Nil);
 		Check("an error with a colon on a line of its own: FinishBody fails", <>Finished(cert, "/colon_error") & @error <> Nil);
+		# a zero byte, wherever it is, fails the stream: the VM's conversion to text stops at it (gate 67)
+		Check("a NUL, then an error object, after the line: FinishBody fails, the NUL named", <>Finished(cert, "/nul_error") & @error <> Nil & @error->Has("NUL byte") & @truncated);
+		Check("a NUL inside an event after the line: FinishBody fails", <>Finished(cert, "/nul_string") & @error <> Nil & @error->Has("NUL byte"));
+		Check("a NUL as the last byte, no line ending: FinishBody fails", <>Finished(cert, "/nul_last") & @error <> Nil & @error->Has("NUL byte"));
+		Check("a NUL in the first line, which the caller reads: no line, FinishBody fails", <>Finished(cert, "/nul_first") & @error <> Nil & @error->Has("NUL byte"));
+		Check("0xFF inside an event after the line: FinishBody fails, UTF-8 named", <>Finished(cert, "/ff_string") & @error <> Nil & @error->Has("UTF-8"));
+		Check("a character that is UTF-8 in a comment after the line: FinishBody passes", Finished(cert, "/utf8_comment") & @error = Nil);
 		Check("{not json} after the line: FinishBody fails", <>Finished(cert, "/not_json") & @error <> Nil);
 		Check("whole after the line: FinishBody passes", Finished(cert, "/whole_length") & @error = Nil);
 		# a chunked body whose end never comes is not whole: the read timeout (3 s here) is how long

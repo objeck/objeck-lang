@@ -1729,6 +1729,7 @@ stream->Close();
 		@verdict : Bool;
 		@lines : Int;               # lines of the body handed out so far
 		@skip_lf : Bool;            # the last line ended in a CR: an LF that follows it is part of that ending
+		@bad_bytes : Bool;          # a line held a NUL byte or bytes that are not UTF-8, and the body was ended
 		@tail_ms : Int;             # most milliseconds the tail may take
 		@tail_bytes : Int;          # most raw bytes the tail may read
 		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
@@ -1970,6 +1971,23 @@ stream->Close();
 			if(size > 0) {
 				bytes := Byte->New[size];
 				Runtime->Copy(bytes, 0, @pending, @head, size);
+				# the VM's conversion to text stops at the first zero byte and gives up on a sequence that
+				# is not UTF-8 (an empty string on Linux and macOS, a replacement character on Windows),
+				# so what it would drop is found here, in the bytes. A body that holds either is refused
+				high := false;
+				for(i := 0; i < size; i += 1;) {
+					if(bytes[i] = 0) {
+						BadBytes("the stream holds a NUL byte");
+						return Nil;
+					};
+					if(bytes[i]->As(Int) > 127) {
+						high := true;
+					};
+				};
+				if(high & <>WebCommon->IsUtf8(bytes, size)) {
+					BadBytes("the stream holds bytes that are not UTF-8");
+					return Nil;
+				};
 				line := String->New(bytes);
 				# a byte order mark that starts the body is not part of its first line
 				if(@lines = 0 & line->Size() > 0 & line->Get(0)->As(Int) = 65279) {
@@ -2137,6 +2155,9 @@ stream->Close();
 				@error := @error ?? "the body held something other than events after the end of the reply";
 				reported := true;
 			};
+			if(@bad_bytes) {
+				reported := true;
+			};
 			more := true;
 			while(more) {
 				more := Fill();
@@ -2182,6 +2203,7 @@ stream->Close();
 			@checked := false;
 			@lines := 0;
 			@skip_lf := false;
+			@bad_bytes := false;
 			@chunked := false;
 			@chunk_end_pending := false;
 			@done := false;
@@ -2557,6 +2579,18 @@ stream->Close();
 
 		method : LineTooLong() ~ Nil {
 			CutShort("a line of the body is longer than the limit of {$@max_line} bytes");
+		}
+
+		# ends the body because its bytes cannot be read as text; the first reason given is kept,
+		# and it counts against the reply whatever the body's framing
+		method : BadBytes(reason : String) ~ Nil {
+			@error := @error ?? reason;
+			@bad_bytes := true;
+			@truncated := true;
+			@done := true;
+			@head := 0;
+			@tail := 0;
+			@scan := 0;
 		}
 
 		# ends the body at a size limit and drops what was read of it; the first reason
