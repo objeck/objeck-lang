@@ -1297,6 +1297,15 @@ class AgentReplayTest {
     changed->SetTape(tape);
     Check("a change under a masked name is a mismatch", changed->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
+    # the second of two names that mask alike is recorded under a name no other name is masked to
+    alike := "{\"{$one}\":1,\"{$two}\":2}";
+    Check("a name with a key and what looks like the second one's number is not the second one",
+      Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}", alike)->Equals("replay_mismatch")
+      & Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc\":2,\"sk-dddddddddddddddd\":3}")->Equals("replay_mismatch"));
+    Check("and the two names replay, with neither kept", Schemed(alike, alike)->Equals("completed")
+      & Recorded(alike)->Find("aaaaaaaa") < 0 & Recorded(alike)->Find("bbbbbbbb") < 0);
+
     "-- a registered key with a quote in it"->PrintLine();
     secret := "example\"password";
     Redactor->Add(secret);
@@ -2186,6 +2195,106 @@ class AgentReplayTest {
     return replay->Run("go")->GetStopReason();
   }
 
+  # one run whose model asks with these arguments, recorded and replayed: how the replay ends, and
+  # what it has as the argument 'pin'
+  function : Asked(arguments : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", arguments));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    if(tape->ToString()->Find("123456789012") > -1) {
+      return "the key is kept";
+    };
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    pin : JsonElement;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+        pin := asked->Get(0)->GetArguments()->Get("pin");
+      };
+    };
+    if(pin = Nil) {
+      return "{$stop} nothing";
+    };
+    if(pin->GetType() = JsonElement->JsonType->NUMBER) {
+      return "{$stop} number";
+    };
+    text := pin->GetString();
+    return "{$stop} {$text}";
+  }
+
+  # two runs, recorded and replayed: the second is prompted with the first one's answer, and has a
+  # tool whose schema holds an argument the model sent in the first. Both hold a key
+  function : Carried() ~ String {
+    tape := AgentTape->New();
+    stops := "";
+    for(pass := 0; pass < 2; pass += 1;) {
+      script := Vector->New()<AgentReply>;
+      script->AddBack(AgentReply->Ask("c", "t", "{\"pin\":123456789012}"));
+      script->AddBack(AgentReply->Say("the token is sk-abcdefghijklmnopqrst"));
+      script->AddBack(AgentReply->Say("done"));
+      registry := ToolRegistry->New();
+      registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      agent->SetTape(tape);
+      first := agent->Run("go");
+
+      pin := "null";
+      entries := agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        asked := entries->Get(i)->GetToolCalls();
+        if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+          pin := asked->Get(0)->GetArguments()->Get("pin")->ToString();
+        };
+      };
+      registry->Add(AgentTool->New("u", "Another", JsonParser->TextToElement("{\"const\":{$pin}}"), Spelled->New()));
+      answer := first->GetText();
+      second := agent->Run("Check this: {$answer}");
+      if(pass = 0) {
+        if(tape->ToString()->Find("123456789012") > -1 | tape->ToString()->Find("abcdefghijklmnopqrst") > -1) {
+          return "a key is kept";
+        };
+        tape->Rewind();
+      }
+      else {
+        first_stop := first->GetStopReason();
+        second_stop := second->GetStopReason();
+        stops := "{$first_stop} {$second_stop}";
+      };
+    };
+    return stops;
+  }
+
+  # one run after a call the program itself put in the conversation, recorded with one set of
+  # arguments and replayed with another
+  function : Seeded(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", recorded), "scripted");
+    live->GetConversation()->AddToolResult("s", "t", "ok", false);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", replayed), "scripted");
+    replay->GetConversation()->AddToolResult("s", "t", "ok", false);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
   function : TestKeptApart() ~ Nil {
     "-- what two things share, and what reads alike"->PrintLine();
     registry := ToolRegistry->New();
@@ -2243,36 +2352,87 @@ class AgentReplayTest {
     Check("a number that is a key is not the string that marks one",
       Schemed("{\"const\":123456789012}", "{\"const\":\"#number 123456789012\"}")->Equals("replay_mismatch"));
 
-    # a string that reads as a mark and holds a key is marked as a string, whichever mark it reads as
+    # a number that is a key is recorded as a number, so no string reads as it, whatever it says
+    keyed := "{\"const\":123456789012}";
+    reads := "{\"const\":\"#number [REDACTED]\"}";
+    Check("a number that is a key is not a string that reads as its mask",
+      Schemed(keyed, reads)->Equals("replay_mismatch") & Schemed(keyed, "{\"const\":\"[REDACTED]\"}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":\"-0e-15\"}")->Equals("replay_mismatch"));
+    Check("nor the other way around",
+      Schemed(reads, keyed)->Equals("replay_mismatch") & Schemed("{\"const\":\"[REDACTED]\"}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":\"-0e-15\"}", keyed)->Equals("replay_mismatch"));
+    Check("nor the key written as a string", Schemed(keyed, "{\"const\":\"123456789012\"}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":\"123456789012\"}", keyed)->Equals("replay_mismatch"));
+    Check("nor a list or an object that holds one", Schemed(keyed, "{\"const\":[\"#number [REDACTED]\"]}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":{\"#number\":\"[REDACTED]\"}}")->Equals("replay_mismatch"));
     numbered := "{\"const\":\"#number 123456789012\"}";
     stringed := "{\"const\":\"#string #number 123456789012\"}";
-    twice := "{\"const\":\"#string #string #number 123456789012\"}";
-    Check("a string that reads as a number's mark is not the same string marked as a string",
-      Schemed(numbered, stringed)->Equals("replay_mismatch"));
-    Check("nor the other way around", Schemed(stringed, numbered)->Equals("replay_mismatch"));
-    Check("nor marked once more", Schemed(stringed, twice)->Equals("replay_mismatch"));
-    Check("a number that is a key is not a string marked as a string",
-      Schemed("{\"const\":123456789012}", stringed)->Equals("replay_mismatch"));
-    Check("each of them replays as itself", Schemed(numbered, numbered)->Equals("completed")
-      & Schemed(stringed, stringed)->Equals("completed") & Schemed(twice, twice)->Equals("completed"));
-    Check("a string that reads as a mark and holds no key is recorded as it is, and replays",
-      Schemed("{\"const\":\"#string plain\"}", "{\"const\":\"#string plain\"}")->Equals("completed")
-      & Schemed("{\"const\":\"#number 5\"}", "{\"const\":\"#number 5\"}")->Equals("completed")
-      & Schemed("{\"const\":\"#number 5\"}", "{\"const\":\"#string #number 5\"}")->Equals("replay_mismatch"));
+    Check("two strings that hold a key and differ beside it are told apart",
+      Schemed(numbered, stringed)->Equals("replay_mismatch") & Schemed(stringed, numbered)->Equals("replay_mismatch"));
+    Check("a digit beside a key in a number is compared",
+      Schemed("{\"const\":9123456789012}", "{\"const\":8123456789012}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":1234567890129}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":123456789012.5}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":-123456789012}", keyed)->Equals("replay_mismatch"));
+    Check("each of them replays as itself", Schemed(keyed, keyed)->Equals("completed") & Schemed(reads, reads)->Equals("completed")
+      & Schemed(numbered, numbered)->Equals("completed") & Schemed(stringed, stringed)->Equals("completed")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":9123456789012}")->Equals("completed")
+      & Schemed("{\"const\":123456789012.5}", "{\"const\":123456789012.5}")->Equals("completed"));
 
-    # what a recording holds for such a string has not changed, so one made before replays
-    marks := Recorded(numbered);
-    Check("the recording of a marked string holds the mark and no key",
-      marks->Has("#string #number [REDACTED]") & <>marks->Has("#string #string") & marks->Find("123456789012") < 0);
-    Check("and replays from its text", Reread(marks, numbered)->Equals("completed")
-      & Reread(marks, stringed)->Equals("replay_mismatch"));
-    Check("the recording of a string marked twice holds both marks and no key",
-      Recorded(stringed)->Has("#string #string #number [REDACTED]") & Recorded(stringed)->Find("123456789012") < 0);
+    marks := Recorded(keyed);
+    Check("the recording holds a number in the key's place, and no key",
+      marks->Has(":-0e-15}") & <>marks->Has("#number") & marks->Find("123456789012") < 0);
+    Check("and replays from its text", Reread(marks, keyed)->Equals("completed") & Reread(marks, reads)->Equals("replay_mismatch"));
+    Check("the digits beside a key are recorded, and no key",
+      Recorded("{\"const\":9123456789012}")->Has(":-0e-0915}") & Recorded("{\"const\":9123456789012}")->Find("123456789012") < 0);
+
+    # in a call's arguments: what the model asked with, and what the program put in the conversation
+    Check("a number that is a key in a call's arguments comes back as a number", Asked("{\"pin\":123456789012}")->Equals("completed number"));
+    Check("and a string that reads as its mask as that string", Asked("{\"pin\":\"#number [REDACTED]\"}")->Equals("completed #number [REDACTED]"));
+    Check("in arguments the program gave, a number that is a key is not a string that reads as its mask",
+      Seeded("{\"pin\":123456789012}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":123456789012}", "{\"pin\":\"[REDACTED]\"}")->Equals("replay_mismatch"));
+    Check("and each replays as itself", Seeded("{\"pin\":123456789012}", "{\"pin\":123456789012}")->Equals("completed")
+      & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("completed"));
+    # a replay hands the program the mask where the recording handed it the key, so what the
+    # program then builds from it has to compare as it did: a mask reads as the key it stands for
+    Check("a key the model sent, used in the next prompt and in the next schema, replays", Carried()->Equals("completed completed"));
 
     Check("spelling beside a struck value is compared",
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));
     Check("and the same spelling replays",
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345\\u0021\"}")->Equals("completed"));
+
+    # the text of a mark that the prompt itself holds, right beside a struck value
+    head := "{\"Authorization\":\"";
+    Check("spelling is compared after a mark the prompt holds and a struck value",
+      Prompted("{$head}[REDACTED]Bearer abc12345\\u0021\"}", "{$head}[REDACTED]Bearer abc12345!\"}")->Equals("replay_mismatch"));
+    Check("and after a struck value and a mark the prompt holds",
+      Prompted("{$head}Bearer abc12345[REDACTED]\\u0021\"}", "{$head}Bearer abc12345[REDACTED]!\"}")->Equals("replay_mismatch"));
+    Check("and before both",
+      Prompted("{$head}\\u0021[REDACTED]Bearer abc12345\"}", "{$head}![REDACTED]Bearer abc12345\"}")->Equals("replay_mismatch"));
+    Check("and between two marks the prompt holds, beside two struck values",
+      Prompted("{$head}Bearer abc12345[REDACTED]\\u0021[REDACTED]Bearer qrstuvwxyz\"}", "{$head}Bearer abc12345[REDACTED]![REDACTED]Bearer qrstuvwxyz\"}")->Equals("replay_mismatch"));
+    Check("how the prompt spells its own mark is compared",
+      Prompted("{$head}\\u005bREDACTED]Bearer abc12345\"}", "{$head}[REDACTED]Bearer abc12345\"}")->Equals("replay_mismatch")
+      & Prompted("{$head}Bearer abc12345 \\u005bREDACTED]\"}", "{$head}Bearer abc12345 [REDACTED]\"}")->Equals("replay_mismatch"));
+    inner := "{\"payload\":\"{\\\"Authorization\\\":\\\"[REDACTED]Bearer abcdefghijk";
+    Check("and in JSON that a string holds",
+      Prompted("{$inner}\\u0021\\\"}\"}", "{$inner}!\\\"}\"}")->Equals("replay_mismatch")
+      & Prompted("{$inner}\\\\u0021\\\"}\"}", "{$inner}!\\\"}\"}")->Equals("replay_mismatch"));
+    Check("each of them replays as itself",
+      Prompted("{$head}[REDACTED]Bearer abc12345\\u0021\"}", "{$head}[REDACTED]Bearer abc12345\\u0021\"}")->Equals("completed")
+      & Prompted("{$head}Bearer abc12345[REDACTED]\\u0021\"}", "{$head}Bearer abc12345[REDACTED]\\u0021\"}")->Equals("completed")
+      & Prompted("{$head}\\u0021[REDACTED]Bearer abc12345\"}", "{$head}\\u0021[REDACTED]Bearer abc12345\"}")->Equals("completed")
+      & Prompted("{$head}\\u005bREDACTED]Bearer abc12345\"}", "{$head}\\u005bREDACTED]Bearer abc12345\"}")->Equals("completed")
+      & Prompted("{$inner}\\u0021\\\"}\"}", "{$inner}\\u0021\\\"}\"}")->Equals("completed")
+      & Prompted("{$inner}\\\\u0021\\\"}\"}", "{$inner}\\\\u0021\\\"}\"}")->Equals("completed"));
+    beside := AgentTape->New();
+    beside->Keep("header", "{$head}[REDACTED]Bearer abc12345\\u0021\"} {$head}\\u005bREDACTED]Bearer qrstuvwxyz\"} {$inner}\\u0021\\\"}\"}");
+    Check("and none of the struck values is kept",
+      beside->ToString()->Find("abc12345") < 0 & beside->ToString()->Find("qrstuvwxyz") < 0 & beside->ToString()->Find("abcdefghijk") < 0);
   }
 
   function : TestNestedAndShared() ~ Nil {

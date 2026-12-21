@@ -92,14 +92,23 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   read 0 in order of their logarithms. `ProbOutcome->GetLogProbability()` is new. Results that do not need this are
   unchanged to the digit, except that a `Poisson` observation's weights, and what is computed from them, can differ
   in the last two or three digits (they were off by about 1e-15 for a count of 100). Test: `prob_limits_test`.
-- **A replay tells a string that reads as a masking mark from the same string marked as a string.** A recording
-  writes a number that is a key as `#number [REDACTED]`, and a string that begins with `#number ` and holds a
-  key with `#string ` in front. A string that itself began with `#string ` was written as it was, so in a tool's
-  parameter schema, a call's arguments or a reply, `#number <key>` and `#string #number <key>` compared equal
-  and a change from one to the other replayed. A string that begins with either mark and holds a key is now
-  marked. Every other value is recorded as before, so a tape recorded earlier replays; only a run whose own
-  text begins with `#string ` and holds a key is recorded differently, and such a tape made by an earlier
-  build of this version stops with `replay_mismatch`. `agent.obl` is rebuilt. Test: `agent_replay_test`.
+- **A number that is a key is recorded as a number, so no string compares equal to it.** A recording wrote a
+  number that held a key as the string `#number [REDACTED]`, and put `#string ` in front of some strings that
+  read like one. A string that said `#number [REDACTED]` itself therefore compared equal to the number, and a
+  change from one to the other replayed, in a tool's parameter schema or in a call's arguments. The number is
+  now recorded as a number no one writes (`-0e-15`; a digit beside the key is kept in it, as in `-0e-0915` for
+  a 9 in front), strings are recorded with their keys masked and nothing added, and the marks `#number ` and
+  `#string ` are gone. In a replay such an argument comes back as a number. The second of two member names
+  that mask alike is recorded as `[REDACTED#2]` in place of each mask, not with `#2` after the name, which a
+  name with a key and `#2` after it also read as. A tape whose run held a number that is a key, a string with
+  a key that began with `#number `, or two names that mask alike was recorded differently by an earlier build
+  of this version and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt. Test:
+  `agent_replay_test`.
+- **How a prompt spells a character is compared beside a mask the prompt itself holds.** Under a member named
+  for the `Authorization` header, a string that held the text `[REDACTED]` right beside a struck token was
+  written afresh, so `\u0021` and `!` after it compared equal, and so did `\u005bREDACTED]` and `[REDACTED]`.
+  Masking now keeps which characters it took out, and every other character is recorded as it was written.
+  Test: `agent_replay_test`.
 - **A library class that a program reaches only through `TypeOf` or a function value is linked.** The linker
   follows what each library class it keeps names, and followed a new object, a cast and a method call but
   not `x->TypeOf(Class)` or `Class->Function(Int) ~ Int`. A program that used the class nowhere else was
@@ -118,8 +127,6 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 Each needs unusual input:
 
-- Where a prompt holds the text `[REDACTED]` right beside a secret, a change only in how a character is
-  escaped (`\u0021` for `!`) can go unnoticed.
 - An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed
   reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.
 - A tape edited so that a model reply's tool call is `null` is not always reported as damaged.
