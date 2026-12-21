@@ -135,6 +135,21 @@ class Spelled implements AgentToolHandler {
   }
 }
 
+# writes into the arguments of a call of "swap", and then gives the call others
+class Rewrites implements AgentApprover {
+  New() {
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    if(call->GetName()->Equals("swap")) {
+      call->GetArguments()->Insert("note", "seen");
+      call->GetArguments()->Get("list")->Add(JsonElement->New("more"));
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"PST\"}"));
+    };
+    return true;
+  }
+}
+
 class Pins implements AgentToolHandler {
   New() {
   }
@@ -765,6 +780,8 @@ class AgentReplayTest {
     TestKeptApart();
     TestNestedAndShared();
     TestNoTwoAsOne();
+    TestWrittenThenReplaced();
+    TestEveryMember();
     File->Delete(path);
 
     if(@failures > 0) {
@@ -2647,6 +2664,292 @@ class AgentReplayTest {
       & Schemed("{\"[REDACTED#2]zq-tail\":1}", "{\"[REDACTED#2]zq-tail\":1}")->Equals("replay_mismatch"));
   }
 
+  # a tool that needs approval
+  function : Asking(name : String, handler : AgentToolHandler) ~ AgentTool {
+    tool := AgentTool->New(name, "A tool", Schema(), handler);
+    tool->SetDangerous(true);
+    return tool;
+  }
+
+  function : TestWrittenThenReplaced() ~ Nil {
+    "-- arguments an approver wrote into and then replaced"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(Asking("swap", Spelled->New()));
+    stops := String->New();
+    raws := Vector->New()<String>;
+    given := Vector->New()<String>;
+    tape := AgentTape->New();
+    for(pass := 0; pass < 2; pass += 1;) {
+      raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("w", "swap", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+      asked := AgentReply->New("", calls, "tool_use", 1, 1);
+      asked->SetRaw(raw);
+      script := Vector->New()<AgentReply>;
+      script->AddBack(asked);
+      script->AddBack(AgentReply->Say("done"));
+      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      agent->SetApprover(Rewrites->New());
+      seen := Keeps->New();
+      agent->SetObserver(seen);
+      agent->SetTape(tape);
+      stop := agent->Run("go")->GetStopReason();
+      stops->Append("{$stop} ");
+      raws->AddBack(seen->Raw());
+      given->AddBack(seen->Arguments());
+      # what the conversation holds of the reply in the end
+      entries := agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        if(entries->Get(i)->GetRaw() <> Nil) {
+          raws->AddBack(entries->Get(i)->GetRaw()->ToString());
+        };
+      };
+      if(pass = 0) {
+        tape->Rewind();
+      };
+    };
+    Check("the run replays", stops->Equals("completed completed ") & tape->GetMismatch() = Nil);
+    Check("the result's arguments are the same both times", given->Get(1)->Equals(given->Get(0)));
+    Check("the reply's raw JSON holds what was written before, as it did",
+      raws->Size() = 4 & raws->Get(0)->Has("seen") & raws->Get(0)->Has("more") & raws->Get(2)->Equals(raws->Get(0)) & raws->Get(3)->Equals(raws->Get(1)));
+    Check("and the tape says how the first arguments were left", tape->ToString()->Has("\"left\":"));
+  }
+
+  # one program that leaves every kind of event on a tape, with every member a recording writes
+  # for a run that can be replayed: a kept value, a run a scope refused, a run whose reply has raw
+  # JSON and calls whose arguments are written into, swapped, replaced and shared, a run that is
+  # cancelled inside a call, and a run whose model fails. Returns what the runs ended as
+  function : Everything(tape : AgentTape, live : Bool) ~ String {
+    out := String->New();
+    out->Append(tape->Keep("stamp", "7"));
+
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    refused := Agent->New(live ? ScriptedBackend->New(script) : Silent(), ToolRegistry->New());
+    refused->SetTape(tape);
+    stop : String;
+    if(live) {
+      spent := AgentScope->New()->SetMaxSteps(1);
+      unrelated := Vector->New()<AgentReply>;
+      unrelated->AddBack(AgentReply->Say("first"));
+      spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+      stop := spent->RunAgent(refused, "go")->GetStopReason();
+    }
+    else {
+      stop := refused->Run("go")->GetStopReason();
+    };
+    out->Append(" {$stop}");
+
+    registry := ToolRegistry->New();
+    registry->Add(Asking("escaped", Writes->New()));
+    registry->Add(Asking("set", Configures->New("after:{\"z\":1}")));
+    registry->Add(Asking("swap", Spelled->New()));
+    registry->Add(Asking("read", Spelled->New()));
+    raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
+    both := JsonParser->TextToElement("{\"zone\":\"UTC\"}");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("e", "escaped", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+    calls->AddBack(AgentToolCall->New("s", "set", JsonParser->TextToElement("{\"config\":{\"a\":1}}")));
+    calls->AddBack(AgentToolCall->New("w", "swap", JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}")));
+    calls->AddBack(AgentToolCall->New("r", "read", both));
+    calls->AddBack(AgentToolCall->New("t", "read", both));
+    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    asked->SetRaw(raw);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(asked);
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(live ? ScriptedBackend->New(script) : Silent(), registry);
+    agent->SetApprover(Rewrites->New());
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    asks := ToolRegistry->New();
+    asks->Add(Asking("escaped", Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    token := AgentCancel->New();
+    halted := Agent->New(live ? ScriptedBackend->New(script) : Silent(), asks);
+    halted->SetCancel(token);
+    halted->SetApprover(Adds->New(token));
+    halted->SetTape(tape);
+    stop := halted->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    stopping := ToolRegistry->New();
+    inside := AgentCancel->New();
+    stopping->Add(AgentTool->New("stop", "Stops the run", Schema(), Stops->New(inside)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("x", "stop", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    stopped := Agent->New(live ? ScriptedBackend->New(script) : Silent(), stopping);
+    stopped->SetCancel(inside);
+    stopped->SetTape(tape);
+    stop := stopped->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    failing := Agent->New(Silent(), ToolRegistry->New());
+    failing->SetTape(tape);
+    stop := failing->Run("b")->GetStopReason();
+    out->Append(" {$stop}");
+    return out;
+  }
+
+  # the paths of every member and item of a value, itself left out, each with the kind of value there
+  function : Paths(elem : JsonElement, at : String, paths : Vector<String>, kinds : Vector<String>) ~ Nil {
+    if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      names := elem->GetNames();
+      each(i : names) {
+        under := "{$at}/{$names->Get(i)}";
+        paths->AddBack(under);
+        kinds->AddBack(Kind(elem->Get(names->Get(i))));
+        Paths(elem->Get(names->Get(i)), under, paths, kinds);
+      };
+    }
+    else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      for(i := 0; i < elem->Size(); i += 1;) {
+        under := "{$at}/{$i}";
+        paths->AddBack(under);
+        kinds->AddBack(Kind(elem->Get(i)));
+        Paths(elem->Get(i), under, paths, kinds);
+      };
+    };
+  }
+
+  function : Kind(elem : JsonElement) ~ String {
+    if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      return "object";
+    };
+    if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      return "array";
+    };
+    if(elem->GetType() = JsonElement->JsonType->STRING) {
+      return "string";
+    };
+    return elem->GetType() = JsonElement->JsonType->NUMBER ? "number" : "other";
+  }
+
+  # the text of a value with what is at one path written as something else
+  function : Altered(elem : JsonElement, at : String, path : String, with : String, out : String) ~ Nil {
+    if(at->Equals(path)) {
+      out->Append(with);
+    }
+    else if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      out->Append('{');
+      names := elem->GetNames();
+      each(i : names) {
+        if(i > 0) {
+          out->Append(',');
+        };
+        out->Append(JsonElement->New(names->Get(i))->ToString());
+        out->Append(':');
+        Altered(elem->Get(names->Get(i)), "{$at}/{$names->Get(i)}", path, with, out);
+      };
+      out->Append('}');
+    }
+    else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      out->Append('[');
+      for(i := 0; i < elem->Size(); i += 1;) {
+        if(i > 0) {
+          out->Append(',');
+        };
+        Altered(elem->Get(i), "{$at}/{$i}", path, with, out);
+      };
+      out->Append(']');
+    }
+    else {
+      out->Append(elem->ToString());
+    };
+  }
+
+  function : TestEveryMember() ~ Nil {
+    "-- every member of every event of a tape, made null or another kind of value"->PrintLine();
+    tape := AgentTape->New();
+    recorded := Everything(tape, true);
+    tape->Rewind();
+    replayed := Everything(tape, false);
+    Check("the tape replays as recorded ({$recorded})", replayed->Equals(recorded) & tape->GetMismatch() = Nil & tape->IsDone());
+    text := tape->ToString();
+    wanted := ["\"event\":\"value\"", "\"event\":\"refused\"", "\"event\":\"model\"", "\"event\":\"tool\"", "\"event\":\"end\"",
+      "\"failure\":", "\"calls\":", "\"raw\":", "\"raw_node\":", "\"same_as\":", "\"changed\":", "\"swapped\":", "\"replaced\":",
+      "\"left\":", "\"halted\":", "\"halt\":", "\"halt_before\":", "\"why\":", "\"ran\":", "\"head\":", "\"stop\":"];
+    missing := String->New();
+    each(i : wanted) {
+      if(<>text->Has(wanted[i])) {
+        missing->Append(wanted[i]);
+      };
+    };
+    Check("it holds every kind of event and member {$missing}", missing->Size() = 0);
+
+    lines := text->Split("\n");
+    tried := 0;
+    silent := 0;
+    unnamed := 0;
+    for(n := 1; n < lines->Size(); n += 1;) {
+      if(lines[n]->Trim()->Size() > 0) {
+        event := JsonParser->TextToElement(lines[n]);
+        paths := Vector->New()<String>;
+        kinds := Vector->New()<String>;
+        Paths(event, "", paths, kinds);
+        each(p : paths) {
+          kind := kinds->Get(p);
+          # null, and then a value of another kind: text for a number or a flag, a number for
+          # text, a list for an object and an object for a list
+          retyped := "7";
+          if(kind->Equals("number") | kind->Equals("retyped")) {
+            retyped := "\"7\"";
+          }
+          else if(kind->Equals("object")) {
+            retyped := "[]";
+          }
+          else if(kind->Equals("array")) {
+            retyped := "{}";
+          };
+          for(turn := 0; turn < 2; turn += 1;) {
+            line := String->New();
+            put := turn = 0 ? "null" : retyped;
+            Altered(event, "", paths->Get(p), put, line);
+            edited := String->New();
+            each(k : lines) {
+              if(lines[k]->Trim()->Size() > 0) {
+                edited->Append(k = n ? line : lines[k]);
+                edited->Append('\n');
+              };
+            };
+            tried += 1;
+            damaged := AgentTape->Parse(edited);
+            if(damaged = Nil) {
+              silent += 1;
+              "    not read: {$line}"->PrintLine();
+            }
+            else {
+              Everything(damaged, false);
+              why := damaged->GetMismatch();
+              # the last step of the path is the member's name or the item's place
+              steps := paths->Get(p)->Split("/");
+              last := steps[steps->Size() - 1];
+              if(why = Nil) {
+                silent += 1;
+                if(silent < 8) {
+                  "    replays: {$paths->Get(p)} as {$put} in {$lines[n]}"->PrintLine();
+                };
+              }
+              else if(<>why->Has("event {$n} of the recording is damaged") | <>why->Has(last)) {
+                unnamed += 1;
+                if(unnamed < 8) {
+                  "    {$paths->Get(p)} as {$put}: {$why}"->PrintLine();
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+    Check("of {$tried} such edits none replays", tried > 250 & silent = 0);
+    Check("and each is reported as damage to that event, naming the member", unnamed = 0);
+  }
+
   function : TestKeptApart() ~ Nil {
     "-- what two things share, and what reads alike"->PrintLine();
     registry := ToolRegistry->New();
@@ -3048,7 +3351,7 @@ class AgentReplayTest {
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"raw_node\":-1}]}", "a shared part below zero", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"same_as\":0}]}", "a call shared with itself", "damaged");
     Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"raw\":\"{}\",{$shared}\"raw_node\":999999}]}", "a shared part past the raw reply", "damaged");
-    Damaged("{\"event\":5}", "an event of no kind", "a '5' event");
-    Damaged("{}", "an empty event", "the recording has ended");
+    Damaged("{\"event\":5}", "an event of no kind", "event 1 of the recording is damaged: 'event' is not a string");
+    Damaged("{}", "an empty event", "event 1 of the recording is damaged: it has no 'event'");
   }
 }
