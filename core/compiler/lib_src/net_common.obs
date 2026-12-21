@@ -802,6 +802,251 @@ bundle Web.HTTP {
 			return IsErrorValue(data, 0);
 		}
 
+		# Whether the text is one JSON object or array, well formed (RFC 8259: strings with no raw
+		# control character and only valid escapes, numbers, true, false, null), with nothing but
+		# blank space after it. It reads the text once, with a stack of its own and no recursion, so
+		# no depth is too deep for it.
+		#~
+		@hidden
+		~#
+		function : IsWellFormedJson(text : String) ~ Bool {
+			if(text = Nil) {
+				return false;
+			};
+
+			size := text->Size();
+			i := 0;
+			if(size > 0) {
+				if(text->Get(0)->As(Int) = 65279) {
+					i := 1;
+				};
+			};
+
+			# 0 a value, 1 a value or the end of an array, 2 a key or the end of an object, 3 a key,
+			# 4 a colon, 5 after a value, 6 the document is whole
+			state := 0;
+			stack := Byte->New[256];
+			depth := 0;
+			c := ' ';
+			end := 0;
+			while(true) {
+				while(i < size & IsJsonSpace(text->Get(i))) {
+					i += 1;
+				};
+				if(i >= size) {
+					return state = 6;
+				};
+				if(state = 6) {
+					return false;
+				};
+
+				c := text->Get(i);
+				if(state = 0 | state = 1) {
+					if(c = '{' | c = '[') {
+						if(depth = stack->Size()) {
+							larger := Byte->New[depth * 2];
+							Runtime->Copy(larger, 0, stack, 0, depth);
+							stack := larger;
+						};
+						stack[depth] := c = '{' ? 1->As(Byte) : 2->As(Byte);
+						depth += 1;
+						state := c = '{' ? 2 : 1;
+						i += 1;
+					}
+					else if(depth = 0) {
+						return false;
+					}
+					else if(c = ']' & state = 1) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else if(c = '"') {
+						end := EndOfJsonString(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 5;
+					}
+					else {
+						end := EndOfJsonLiteral(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 5;
+					};
+				}
+				else if(state = 2 | state = 3) {
+					if(c = '}' & state = 2) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else if(c = '"') {
+						end := EndOfJsonString(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 4;
+					}
+					else {
+						return false;
+					};
+				}
+				else if(state = 4) {
+					if(c <> ':') {
+						return false;
+					};
+					state := 0;
+					i += 1;
+				}
+				else {
+					if(c = ',') {
+						state := stack[depth - 1] = 1 ? 3 : 0;
+						i += 1;
+					}
+					else if((c = '}' & stack[depth - 1] = 1) | (c = ']' & stack[depth - 1] = 2)) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else {
+						return false;
+					};
+				};
+			};
+
+			return false;
+		}
+
+		function : private : IsJsonSpace(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n';
+		}
+
+		# the index after the string whose opening quote is at 'start', or -1 when it is not a valid one
+		function : private : EndOfJsonString(text : String, start : Int) ~ Int {
+			size := text->Size();
+			i := start + 1;
+			c := ' ';
+			next := ' ';
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					return i + 1;
+				};
+				if(c->As(Int) < 32) {
+					return -1;
+				};
+				if(c = '\\') {
+					if(i + 1 >= size) {
+						return -1;
+					};
+					next := text->Get(i + 1);
+					if(next = '"' | next = '\\' | next = '/' | next = 'b' | next = 'f' | next = 'n' | next = 'r' | next = 't') {
+						i += 2;
+					}
+					else if(next = 'u' & i + 5 < size & IsHexDigit(text->Get(i + 2)) & IsHexDigit(text->Get(i + 3)) & IsHexDigit(text->Get(i + 4)) & IsHexDigit(text->Get(i + 5))) {
+						i += 6;
+					}
+					else {
+						return -1;
+					};
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return -1;
+		}
+
+		function : private : IsHexDigit(c : Char) ~ Bool {
+			return (c >= '0' & c <= '9') | (c >= 'a' & c <= 'f') | (c >= 'A' & c <= 'F');
+		}
+
+		function : private : IsDigit(c : Char) ~ Bool {
+			return c >= '0' & c <= '9';
+		}
+
+		# the index after the number, true, false or null at 'start', or -1 when it is none of them
+		function : private : EndOfJsonLiteral(text : String, start : Int) ~ Int {
+			size := text->Size();
+			i := start;
+			c := text->Get(i);
+			if(c = 't') {
+				return IsWord(text, i, "true");
+			};
+			if(c = 'f') {
+				return IsWord(text, i, "false");
+			};
+			if(c = 'n') {
+				return IsWord(text, i, "null");
+			};
+
+			if(c = '-') {
+				i += 1;
+			};
+			if(i >= size) {
+				return -1;
+			};
+			if(text->Get(i) = '0') {
+				i += 1;
+			}
+			else if(text->Get(i) >= '1' & text->Get(i) <= '9') {
+				while(i < size & IsDigit(text->Get(i))) {
+					i += 1;
+				};
+			}
+			else {
+				return -1;
+			};
+
+			if(i < size) {
+				if(text->Get(i) = '.') {
+					i += 1;
+					if(i >= size | <>IsDigit(text->Get(i))) {
+						return -1;
+					};
+					while(i < size & IsDigit(text->Get(i))) {
+						i += 1;
+					};
+				};
+			};
+			if(i < size) {
+				if(text->Get(i) = 'e' | text->Get(i) = 'E') {
+					i += 1;
+					if(i < size) {
+						if(text->Get(i) = '+' | text->Get(i) = '-') {
+							i += 1;
+						};
+					};
+					if(i >= size | <>IsDigit(text->Get(i))) {
+						return -1;
+					};
+					while(i < size & IsDigit(text->Get(i))) {
+						i += 1;
+					};
+				};
+			};
+
+			return i;
+		}
+
+		function : private : IsWord(text : String, start : Int, word : String) ~ Int {
+			if(start + word->Size() > text->Size()) {
+				return -1;
+			};
+			for(i := 0; i < word->Size(); i += 1;) {
+				if(text->Get(start + i) <> word->Get(i)) {
+					return -1;
+				};
+			};
+			return start + word->Size();
+		}
+
 		# An object, or each object of an array (an array of events), from the first value at or after 'start'.
 		# It does not recurse: a document nested a million arrays deep is one loop, so no depth can
 		# take the process down (the JSON parser refuses what is nested more than 64 deep, and so
@@ -2863,61 +3108,51 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 	#~
 	@hidden
 	~#
-	class BodyScan {
+	class TailCheck {
 		#~
-		The lines of a body that are not part of the events or objects its reader handles (text
-		in a gap between events, what follows the end of the reply), judged for what they say:
+		What a body may hold after a reply has ended, as a list of what is allowed, not of what
+		is wrong: every line is one of these or the body is refused.
 
-		* a JSON document, however it is laid out (one line, or indented over many, with CR LF
-		  or LF, after blank lines, after a byte order mark), is an error when it reports one:
-		  the "error" member, or an event type that names a failure (WebCommon->IsErrorJson).
-		  A document that does not report one is data, and is let go
-		* anything else (plain text, an HTML page from a gateway, a JSON value that is not an
-		  object or an array) is not what an event stream or a stream of JSON lines holds. After
-		  the end of the reply, or at the end of the body, it is reported as unexpected;
-		  between events it is let go, as the SSE specification has it
+		* a blank line, which ends the event gathered so far
+		* a comment, a line that starts with a colon
+		* the end mark, a "data: [DONE]" event
+		* an event: "data:" lines whose text is a JSON object or array that is well formed
+		  and holds no error (WebCommon->IsErrorJson), with "event:", "id" and "retry" lines
+		  of its own, an "event:" name that does not say a failure, and nothing after the
+		  event's own lines but its blank line
 
-		A document is followed by its brackets, so one that is cut short is judged by what
-		arrived of it.
+		Everything else fails the body, whatever it says and however it is laid out: a JSON
+		document outside an event (pretty-printed or not, whether or not it reports an error),
+		plain text, an HTML page, a line of a header, a "data:" event that is not JSON, one with
+		JSON that is not an object or an array, an event named for a failure. A gateway that adds
+		text after the end of a reply fails the reply, and so does a stream that ends in the middle
+		of such a line, since what was cut off is not known to be allowed. Lines end in LF, CR LF
+		or CR (the readers split them). A body that runs to the close may have been cut by the
+		wait for it and not by the server: its last event is then judged only for the error it
+		reports, not for being well formed.
 		~#
-		@text : String;
-		@depth : Int;
-		@in_string : Bool;
-		@escaped : Bool;
-		@active : Bool;
-		@plain : Bool;
+		@name : String;
+		@data : String;
+		@has_data : Bool;
+		@pending : Bool;
 		@found : Bool;
-		@unexpected : Bool;
+		@rejected : Bool;
 		@limit : Int;
-		# the event that Feed is gathering: what the lines of an event stream say before their blank line
-		@ev_name : String;
-		@ev_data : String;
-		@ev_has : Bool;
-		@ev_named : Bool;
 
 		New(limit : Int) {
 			@limit := limit;
-			@text := "";
-			@ev_name := "message";
-			@ev_data := "";
+			@name := "message";
+			@data := "";
 		}
 
-		#~
-		One line of a body that may hold events (lines of "data:", "event:" and so on) as well as
-		JSON lines. The fields of an event are gathered until its blank line, and then judged as
-		an event is: an error when its name says one failed or its data holds one (data over
-		several lines is joined as the SSE specification has it). A comment, an "id" and a "retry"
-		say nothing. Every other line goes to Add. This is what a reader that is not an SSEStream
-		(HttpStream) uses, so that a body is judged the same whichever reads it.
-		~#
-		method : public : Feed(line : String, after_end : Bool) ~ Nil {
-			if(line->IsEmpty()) {
-				if(@ev_has | @ev_named) {
-					Dispatch();
-					@plain := false;
-				}
-				else {
-					Add(line, after_end);
+		method : public : Line(line : String) ~ Nil {
+			if(@found | @rejected) {
+				return;
+			};
+
+			if(IsBlank(line)) {
+				if(@pending) {
+					Dispatch(true);
 				};
 				return;
 			};
@@ -2940,46 +3175,126 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			if(field->Equals("data")) {
-				Interrupt();
-				if(@ev_has) {
-					AddData("\n");
+				if(@has_data) {
+					Gather("\n");
 				};
-				AddData(value);
-				@ev_has := true;
+				Gather(value);
+				@has_data := true;
+				@pending := true;
 			}
 			else if(field->Equals("event")) {
-				Interrupt();
-				@ev_name := value;
-				@ev_named := <>value->Equals("message");
+				@name := value;
+				@pending := true;
 			}
 			else if(field->Equals("id") | field->Equals("retry")) {
-				Interrupt();
+				@pending := true;
 			}
 			else {
-				Add(line, after_end);
+				# not on the list, which is what fails the body; a line that is also an error object
+				# is named so, for the message only
+				@rejected := true;
+				if(Web.HTTP.WebCommon->IsErrorJson(line)) {
+					@found := true;
+				};
 			};
 		}
 
-		method : AddData(text : String) ~ Nil {
-			if(@ev_data->Size() <= @limit) {
-				@ev_data->Append(text);
+		# the body ended: an event whose blank line never came is judged as it stands
+		method : public : Finish(whole : Bool) ~ Nil {
+			if(<>(@found | @rejected) & @pending) {
+				Dispatch(whole);
 			};
 		}
 
-		# the event gathered is judged, and the next one starts afresh
-		method : Dispatch() ~ Nil {
-			failing := Web.HTTP.WebCommon->IsErrorLine("event: {$@ev_name}");
-			if(<>failing & @ev_has) {
-				failing := Web.HTTP.WebCommon->IsErrorJson(@ev_data);
+		# true when an event was one that reports an error
+		method : public : Found() ~ Bool {
+			return @found;
+		}
+
+		# true when something other than what is allowed was there
+		method : public : Rejected() ~ Bool {
+			return @rejected;
+		}
+
+		method : Gather(text : String) ~ Nil {
+			if(@data->Size() <= @limit) {
+				@data->Append(text);
 			};
-			if(failing) {
+		}
+
+		method : Dispatch(strict : Bool) ~ Nil {
+			if(Web.HTTP.WebCommon->IsErrorLine("event: {$@name}")) {
 				@found := true;
+			}
+			else if(@has_data & <>@data->Equals("[DONE]")) {
+				if(Web.HTTP.WebCommon->IsErrorJson(@data)) {
+					@found := true;
+				}
+				else if(strict & (@data->Size() > @limit | <>Web.HTTP.WebCommon->IsWellFormedJson(@data))) {
+					@rejected := true;
+				};
 			};
 
-			@ev_name := "message";
-			@ev_data := "";
-			@ev_has := false;
-			@ev_named := false;
+			@name := "message";
+			@data := "";
+			@has_data := false;
+			@pending := false;
+		}
+
+		function : IsBlank(line : String) ~ Bool {
+			size := line->Size();
+			blank := true;
+			i := 0;
+			while(blank & i < size) {
+				c := line->Get(i);
+				blank := c = ' ' | c = '\t' | c = '\r' | c = '\n' | c->As(Int) = 65279;
+				i += 1;
+			};
+			return blank;
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	class BodyScan {
+		#~
+		The lines of a body that are not part of the events or objects its reader handles (text
+		in a gap between events, what follows the end of the reply), judged for what they say:
+
+		* a JSON document, however it is laid out (one line, or indented over many, with CR LF
+		  or LF, after blank lines, after a byte order mark), is an error when it reports one:
+		  the "error" member, or an event type that names a failure (WebCommon->IsErrorJson).
+		  A document that does not report one is data, and is let go
+		* anything else (plain text, an HTML page from a gateway, a JSON value that is not an
+		  object or an array) is not what an event stream holds. At the end of the body it is
+		  reported as unexpected; between events it is let go, as the SSE specification has it
+
+		This is for the events of a reply that is still going. What follows a reply's end is
+		not judged by what it says but by a list of what it may hold (TailCheck).
+
+		A document is followed by its brackets, so one that is cut short is judged by what
+		arrived of it.
+		~#
+		@text : String;
+		@depth : Int;
+		@in_string : Bool;
+		@escaped : Bool;
+		@active : Bool;
+		@plain : Bool;
+		@found : Bool;
+		@unexpected : Bool;
+		@limit : Int;
+
+		New(limit : Int) {
+			@limit := limit;
+			@text := "";
+		}
+
+		# whether a document laid out over lines is still going: a line then belongs to it, a
+		# line that starts with a colon included
+		method : public : IsActive() ~ Bool {
+			return @active;
 		}
 
 		# one line that is none of the reader's own; after_end is true once the reply has ended.
@@ -3079,10 +3394,6 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : public : Finish(after_end : Bool) ~ Nil {
 			if(@active) {
 				Judge(true);
-			};
-			# an event whose blank line never came is judged too: an error is one however it ends
-			if(@ev_has | @ev_named) {
-				Dispatch();
 			};
 			if(@plain) {
 				@unexpected := true;
@@ -3202,7 +3513,6 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@cut_line : String;         # what the body ended on without a line ending
 		@reported : Bool;           # a drain met an error the server sent
 		@scan : BodyScan;           # the lines that are not fields of an event, judged for what they say
-		@draining : Bool;           # Drain is reading: the reply has ended
 		@lines : Int;               # lines of the body handed out so far
 		@line_buf : Byte[];
 		@one : Byte[];
@@ -3401,22 +3711,37 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		(see IsBodyComplete). An error the server sent in what is left, an "error" event
 		or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server
 		keeps the body open.
+
+		What is left is checked against a list of what may follow a reply (TailCheck): blank
+		lines, comments, the end mark, and "data:" events whose text is a well-formed JSON
+		object or array with no error in it. Anything else fails the stream.
 		~#
 		method : public : Drain() ~ Nil {
-			# read as events, not thrown away: an error the server sent after its end mark must
-			# not go with the rest. An event is one when its name says it failed or its data holds an
-			# error; what is outside the events is judged as ReadEvent says (BodyScan)
-			@draining := true;
-			event := ReadEvent();
-			while(event <> Nil) {
-				named := event->GetEvent();
-				if(Web.HTTP.WebCommon->IsErrorLine("event: {$named}") | Web.HTTP.WebCommon->IsErrorJson(event->GetData())) {
-					@error := @error ?? "the server reported an error after the end of the reply";
-					@reported := true;
-				};
-				event := ReadEvent();
+			# what follows the reply is checked against a list of what it may hold (TailCheck), not
+			# for what is wrong with it, so a layout nobody thought of is refused too
+			tail := Web.HTTP.TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int));
+			line := ReadStreamLine();
+			while(line <> Nil) {
+				tail->Line(line);
+				line := ReadStreamLine();
 			};
-			@draining := false;
+			# the line the body ended in the middle of is one too, unless a wait that was cut off
+			# (a body that runs to the close) may have cut it
+			if(@cut_line <> Nil & <>@tail_cut) {
+				if(@cut_line->Size() > 0) {
+					tail->Line(@cut_line);
+				};
+			};
+			@cut_line := Nil;
+			tail->Finish(<>@tail_cut);
+			if(tail->Found()) {
+				@error := @error ?? "the server reported an error after the end of the reply";
+				@reported := true;
+			}
+			else if(tail->Rejected()) {
+				@error := @error ?? "the body held something other than events after the end of the reply";
+				@reported := true;
+			};
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;
@@ -3559,7 +3884,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 						return SSEEvent->New(event_type, data_buf, id);
 					};
 					# a blank line inside a document laid out over lines is part of it
-					@scan->Add(line, @draining);
+					@scan->Add(line, false);
 					# Nothing gathered: the next event starts afresh
 					event_type := "message";
 					event_size := 0;
@@ -3567,8 +3892,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					continue;
 				};
 
-				# Skip comments
+				# Skip comments, unless a document laid out over lines is still going: a line that starts
+				# with a colon is then part of it
 				if(line->Get(0) = ':') {
+					if(@scan->IsActive()) {
+						@scan->Add(line, false);
+						Told();
+					};
 					line := ReadStreamLine();
 					continue;
 				};
@@ -3610,7 +3940,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				}
 				else {
 					# no field of an event: a line of a document, or text, that the body holds outside its events
-					@scan->Add(line, @draining);
+					@scan->Add(line, false);
 					Told();
 				};
 
@@ -3633,11 +3963,11 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		# what BodyScan found is the stream's error
 		method : Told() ~ Nil {
 			if(@scan->Found()) {
-				@error := @error ?? (@draining ? "the server reported an error after the end of the reply" : "the server reported an error in the body");
+				@error := @error ?? "the server reported an error in the body";
 				@reported := true;
 			};
 			if(@scan->Unexpected()) {
-				@error := @error ?? (@draining ? "the body held content that is not an event after the end of the reply" : "the body ended with content that is not an event");
+				@error := @error ?? "the body ended with content that is not an event";
 				@reported := true;
 			};
 			@scan->Reset();
@@ -3674,11 +4004,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					named := cut->SubString(colon + 1, cut->Size() - colon - 1)->Trim();
 				}
 				else if(<>field->Equals("id") & <>field->Equals("retry")) {
-					# a body that runs to the close can end in the middle of a line only because the wait was
-					# cut off (the connection is still open), so what it held of that line is not judged;
-					# a framed body that stops in a line is cut short, which its framing says
-					if(IsFramed()) {
-						@scan->Add(cut, @draining);
+					# a body that runs to the close can end in the middle of a line because the wait for it
+					# was cut off, and then what it held of that line is not judged
+					if(<>@tail_cut) {
+						@scan->Add(cut, false);
 					};
 				};
 			};
@@ -3693,7 +4022,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				@reported := true;
 			};
 
-			@scan->Finish(@draining);
+			@scan->Finish(false);
 			Told();
 		}
 

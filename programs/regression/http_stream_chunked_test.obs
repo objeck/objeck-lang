@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 #~
 How the stream readers frame a response body: Web.HTTP.HttpStream, and
 HttpsClient->StreamPost (the server-sent-event reader, Web.HTTP.SSEStream) over https,
@@ -287,6 +288,23 @@ class Replies {
 		}
 		else if(path->Equals("/twice")) {
 			return Head("Transfer-Encoding: chunked, chunked") + ndjson;
+		}
+		else if(path->Equals("/cr_error")) {
+			# a whole line, then an error event whose lines end in a bare CR
+			return Head("Content-Length: 31") + "{\"n\":1}\n" + "event: error\rdata: {}\r\r";
+		}
+		else if(path->Equals("/cr_comment")) {
+			return Head("Content-Length: 14") + "{\"n\":1}\n" + ": ok\r\r";
+		}
+		else if(path->Equals("/colon_error")) {
+			# a pretty-printed error, a line of it starting with a colon
+			return Head("Content-Length: 39") + "{\"n\":1}\n" + "{\n  \"error\"\n: \"late failure\"\n}\n";
+		}
+		else if(path->Equals("/not_json")) {
+			return Head("Content-Length: 19") + "{\"n\":1}\n" + "{not json}\n";
+		}
+		else if(path->Equals("/whole_length")) {
+			return Head("Content-Length: 8") + "{\"n\":1}\n";
 		}
 		else if(path->Equals("/length")) {
 			return Head("Content-Length: 16") + "{\"n\":1}\n{\"n\":2}\n";
@@ -596,7 +614,11 @@ class HttpStreamChunkedTest {
 		verdict := Finished(cert, "/done_short", 3000, true);
 		Check("a cut body, FinishBody twice: false both times", <>verdict & <>@again & @error <> Nil & @error->Equals(@first_error));
 		Check("an error after the line, the body running to the close: FinishBody fails", <>Finished(cert, "/done_close_error") & @error <> Nil);
-		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
+		Check("a bare CR error event after the line: FinishBody fails", <>Finished(cert, "/cr_error") & @error <> Nil);
+		Check("a bare CR comment after the line: FinishBody passes", Finished(cert, "/cr_comment") & @error = Nil);
+		Check("an error with a colon on a line of its own: FinishBody fails", <>Finished(cert, "/colon_error") & @error <> Nil);
+		Check("{not json} after the line: FinishBody fails", <>Finished(cert, "/not_json") & @error <> Nil);
+		Check("whole after the line: FinishBody passes", Finished(cert, "/whole_length") & @error = Nil);
 		# a chunked body whose end never comes is not whole: the read timeout (3 s here) is how long
 		# its end is waited for, and then it is an error, not a reply let go
 		Check("quiet after the line: FinishBody fails", <>Finished(cert, "/idle_chunk") & @truncated & @error <> Nil & @error->Has("did not come within"));

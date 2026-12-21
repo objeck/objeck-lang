@@ -1728,6 +1728,7 @@ stream->Close();
 		@checked : Bool;            # FinishBody has run: later calls give the same answer
 		@verdict : Bool;
 		@lines : Int;               # lines of the body handed out so far
+		@skip_lf : Bool;            # the last line ended in a CR: an LF that follows it is part of that ending
 		@tail_ms : Int;             # most milliseconds the tail may take
 		@tail_bytes : Int;          # most raw bytes the tail may read
 		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
@@ -1911,27 +1912,37 @@ stream->Close();
 
 		#~
 		Reads the next line of the body, waiting for it to arrive
-		@return the line decoded from UTF-8, without its line ending; Nil at the end of the body,
+		@return the line decoded from UTF-8, without its line ending (LF, CR LF or CR, as in an event stream); Nil at the end of the body,
 		or when the line is longer than the limit, which GetError tells apart
 		~#
 		method : public : ReadLine() ~ String {
 			found := -1;
 			more := true;
 			while(found < 0 & more) {
+				# the LF that follows the CR ending the last line belongs to that ending
+				if(@skip_lf & @head < @tail) {
+					if(@pending[@head] = 10) {
+						@head += 1;
+						if(@scan < @head) {
+							@scan := @head;
+						};
+					};
+					@skip_lf := false;
+				};
+
 				while(found < 0 & @scan < @tail) {
-					if(@pending[@scan] = 10) {
+					if(@pending[@scan] = 10 | @pending[@scan] = 13) {
 						found := @scan;
 					};
 					@scan += 1;
 				};
 
 				if(found < 0) {
-					# one byte over the limit may be the CR of a CR LF still on its way
-					if(@tail - @head - 1 > @max_line) {
+					if(@tail - @head > @max_line) {
 						LineTooLong();
 						return Nil;
 					};
-					# a line is handed over as soon as its newline arrives, so the body is read a
+					# a line is handed over as soon as its ending arrives, so the body is read a
 					# byte at a time here: a larger read would wait for all of it
 					@by_line := true;
 					more := Fill();
@@ -1950,9 +1961,6 @@ stream->Close();
 			};
 
 			size := end - @head;
-			if(size > 0 & @pending[end - 1] = 13) {
-				size -= 1;
-			};
 			if(size > @max_line) {
 				LineTooLong();
 				return Nil;
@@ -1970,6 +1978,7 @@ stream->Close();
 			};
 			@lines += 1;
 
+			@skip_lf := found > -1 & @pending[found] = 13;
 			@head := end;
 			if(found > -1) {
 				@head += 1;
@@ -2077,11 +2086,14 @@ stream->Close();
 		Lines that were already read into the stream's buffer and not handed out are judged
 		too, so it makes no difference how many lines the caller read, or whether SetTail was
 		called, before it; lines the caller was handed are the caller's, and are not judged
-		again. The same rules as SSEStream's apply to what follows the reply: a JSON document
-		that reports an error is one however it is laid out, an event (one "data:" line or
-		several, "event: error") is judged as an event, a comment, "id" and "retry" say
-		nothing, and text that is no JSON is a failure. After Close() only what was read
-		before it can be judged. Asked again, it gives the same answer and the same error.
+		again. The same rules as SSEStream's apply to what follows the reply, and they are a
+		list of what is allowed: blank lines, comments (a line that starts with a colon), the
+		end mark and "data:" events whose text is a well-formed JSON object or array that
+		reports no error. Every other line fails the reply, whatever it says: a JSON
+		document outside an event (pretty-printed or not), plain text, an HTML page, an event
+		named for a failure, a line the body ends in the middle of (unless the wait for a body
+		that runs to the close cut it). After Close() only what was read before it can be
+		judged. Asked again, it gives the same answer and the same error.
 		@return false when the body was cut short or is malformed, or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
@@ -2103,26 +2115,26 @@ stream->Close();
 			# the read past them
 			SetTail();
 			# read by lines, not thrown away: an error the server sent after the line that
-			# completed the reply must not go with the rest. What the lines say is judged by
-			# BodyScan, as SSEStream does: a JSON document that reports an error, laid out over
-			# one line or many, is an error; so is an event that is one (named for a failure, or
-			# with data that holds an error, over one "data:" line or several); and so is text
-			# that is no JSON at all (an HTML page from a gateway, say), since a body of JSON
-			# lines holds nothing else. A comment, an "id" and a "retry" say nothing
-			judge := Web.HTTP.BodyScan->New(8388608);
+			# completed the reply must not go with the rest. The lines are checked against a list
+			# of what may follow a reply, not for what is wrong with them (TailCheck, as for
+			# SSEStream): blank lines, comments, the end mark and well-formed "data:" events that
+			# report no error. Anything else, a JSON document of any layout, text, an HTML page
+			# from a gateway, fails the reply
+			tail := Web.HTTP.TailCheck->New(HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int));
 			reported := false;
 			line := ReadLine();
 			while(line <> Nil) {
-				judge->Feed(line, true);
+				tail->Line(line);
 				line := ReadLine();
 			};
-			judge->Finish(true);
-			if(judge->Found()) {
+			# an event whose blank line never came is judged as it stands, unless a tail limit cut the body
+			tail->Finish(<>(@tail_cut | @tail_over));
+			if(tail->Found()) {
 				@error := @error ?? "the server reported an error after the end of the reply";
 				reported := true;
-			};
-			if(judge->Unexpected()) {
-				@error := @error ?? "the body held something that is not a JSON line after the end of the reply";
+			}
+			else if(tail->Rejected()) {
+				@error := @error ?? "the body held something other than events after the end of the reply";
 				reported := true;
 			};
 			more := true;
@@ -2169,6 +2181,7 @@ stream->Close();
 			@tail_over := false;
 			@checked := false;
 			@lines := 0;
+			@skip_lf := false;
 			@chunked := false;
 			@chunk_end_pending := false;
 			@done := false;
