@@ -82,6 +82,21 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **The non-streaming Anthropic call refuses a message under a status that is not a success.** An HTTP 503 whose
   body held a well-formed message was returned as a reply; only an error object is accepted under a failing
   status now, and anything else sets the last error to the status.
+- **A replay tells a string that reads as a masking mark from the same string marked as a string.** A recording
+  writes a number that is a key as `#number [REDACTED]`, and a string that begins with `#number ` and holds a
+  key with `#string ` in front. A string that itself began with `#string ` was written as it was, so in a tool's
+  parameter schema, a call's arguments or a reply, `#number <key>` and `#string #number <key>` compared equal
+  and a change from one to the other replayed. A string that begins with either mark and holds a key is now
+  marked. Every other value is recorded as before, so a tape recorded earlier replays; only a run whose own
+  text begins with `#string ` and holds a key is recorded differently, and such a tape made by an earlier
+  build of this version stops with `replay_mismatch`. `agent.obl` is rebuilt. Test: `agent_replay_test`.
+- **A library class that a program reaches only through `TypeOf` or a function value is linked.** The linker
+  follows what each library class it keeps names, and followed a new object, a cast and a method call but
+  not `x->TypeOf(Class)` or `Class->Function(Int) ~ Int`. A program that used the class nowhere else was
+  written with class id -1 for the test, and refused when it loaded (`Invalid bytecode: ... class id out of
+  range`), or with a Nil function value, which ended the program when it was called (`the function variable
+  was never assigned`). Both now link the class. No library changes, and a program that loaded before compiles
+  to the same bytes (the 1,085 regression programs that compile do). Test: `check_lib_typeof.py`.
 
 ### Performance
 
@@ -93,8 +108,6 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 Each needs unusual input:
 
-- In a tool's parameter schema, a string that itself begins with the masking marker `#number ` and holds a
-  secret can compare equal to the same string with `#string ` in front of it, so that change replays.
 - Where a prompt holds the text `[REDACTED]` right beside a secret, a change only in how a character is
   escaped (`\u0021` for `!`) can go unnoticed.
 - An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed

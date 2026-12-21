@@ -2160,6 +2160,32 @@ class AgentReplayTest {
     return replay->Run("go")->GetStopReason();
   }
 
+  # the text of a tape that recorded one run with a tool of this schema
+  function : Recorded(schema : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    return tape->ToString();
+  }
+
+  # a tape read from its text, replayed with a tool of this schema
+  function : Reread(text : String, schema : String) ~ String {
+    tape := AgentTape->Parse(text);
+    if(tape = Nil) {
+      return "unreadable";
+    };
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
   function : TestKeptApart() ~ Nil {
     "-- what two things share, and what reads alike"->PrintLine();
     registry := ToolRegistry->New();
@@ -2216,6 +2242,32 @@ class AgentReplayTest {
     Redactor->Add("123456789012");
     Check("a number that is a key is not the string that marks one",
       Schemed("{\"const\":123456789012}", "{\"const\":\"#number 123456789012\"}")->Equals("replay_mismatch"));
+
+    # a string that reads as a mark and holds a key is marked as a string, whichever mark it reads as
+    numbered := "{\"const\":\"#number 123456789012\"}";
+    stringed := "{\"const\":\"#string #number 123456789012\"}";
+    twice := "{\"const\":\"#string #string #number 123456789012\"}";
+    Check("a string that reads as a number's mark is not the same string marked as a string",
+      Schemed(numbered, stringed)->Equals("replay_mismatch"));
+    Check("nor the other way around", Schemed(stringed, numbered)->Equals("replay_mismatch"));
+    Check("nor marked once more", Schemed(stringed, twice)->Equals("replay_mismatch"));
+    Check("a number that is a key is not a string marked as a string",
+      Schemed("{\"const\":123456789012}", stringed)->Equals("replay_mismatch"));
+    Check("each of them replays as itself", Schemed(numbered, numbered)->Equals("completed")
+      & Schemed(stringed, stringed)->Equals("completed") & Schemed(twice, twice)->Equals("completed"));
+    Check("a string that reads as a mark and holds no key is recorded as it is, and replays",
+      Schemed("{\"const\":\"#string plain\"}", "{\"const\":\"#string plain\"}")->Equals("completed")
+      & Schemed("{\"const\":\"#number 5\"}", "{\"const\":\"#number 5\"}")->Equals("completed")
+      & Schemed("{\"const\":\"#number 5\"}", "{\"const\":\"#string #number 5\"}")->Equals("replay_mismatch"));
+
+    # what a recording holds for such a string has not changed, so one made before replays
+    marks := Recorded(numbered);
+    Check("the recording of a marked string holds the mark and no key",
+      marks->Has("#string #number [REDACTED]") & <>marks->Has("#string #string") & marks->Find("123456789012") < 0);
+    Check("and replays from its text", Reread(marks, numbered)->Equals("completed")
+      & Reread(marks, stringed)->Equals("replay_mismatch"));
+    Check("the recording of a string marked twice holds both marks and no key",
+      Recorded(stringed)->Has("#string #string #number [REDACTED]") & Recorded(stringed)->Find("123456789012") < 0);
 
     Check("spelling beside a struck value is compared",
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));

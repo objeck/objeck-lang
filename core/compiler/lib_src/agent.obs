@@ -7411,9 +7411,12 @@ if(tape->GetMismatch() <> Nil) {
 					return JsonElement->New(Authorized(Embedded(elem->GetString(), true)));
 				};
 				said := MaskedString(Embedded(elem->GetString(), false));
-				# a string that held a key and reads as the mark of a number, below, is marked as a
-				# string. The mark itself holds no key, so masking it again leaves it alone
-				if(elem->GetString()->StartsWith("#number ") & <>said->Equals(elem->GetString())) {
+				# a string that held a key and reads as a mark, of a number (below) or of a string,
+				# is marked as a string: left as it was, "#number <key>" would read as a number that
+				# is a key, and "#string #number <key>" as the mark of the string "#number <key>".
+				# A mark holds no key, so masking it again leaves it alone, as a replay needs
+				text := elem->GetString();
+				if((text->StartsWith("#number ") | text->StartsWith("#string ")) & <>said->Equals(text)) {
 					said := "#string {$said}";
 				};
 				return JsonElement->New(said);

@@ -1481,6 +1481,9 @@ What a tape covers, and what it does not:
 - The check compares the masked text, so two requests that differ only in a key look the same, and so
   does one that writes out the mask itself where the other had the key. A secret you register with
   `Redactor->Add` has to be registered for the replay too.
+- A number that is a key is recorded as the string `#number [REDACTED]`. A string that begins with
+  `#number ` or `#string ` and holds a key is recorded with `#string ` in front, so the key as a number,
+  the same text as a string, and that string with a mark written in front of it each compare as different.
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
   inside a tool is replaced by that tool's recorded result.
 - Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.

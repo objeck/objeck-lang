@@ -214,6 +214,11 @@ void Linker::ResloveExternalClass(LibraryClass* klass)
         // test
       case LIB_NEW_OBJ_INST:
       case LIB_OBJ_INST_CAST:
+      // a class tested with TypeOf, or whose function is taken as a value, is used too:
+      // left out, it has no id (-1), so the test is written with a class id the VM
+      // refuses at load and the function value is written as 0, which reads as Nil
+      case LIB_OBJ_TYPE_OF:
+      case LIB_FUNC_DEF:
       case LIB_MTHD_CALL: {
         LibraryClass* lib_klass = SearchClassLibraries(instr->GetOperand5());
         if(lib_klass) {
