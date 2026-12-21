@@ -11441,8 +11441,8 @@ PARSER_NO_INLINE void Parser::ParseModelBody(StatementList* statements, int dept
     }
   }
 
-  pending_statements = outer_pending;
-  trailing_statements = outer_trailing;
+  pending_statements = std::move(outer_pending);
+  trailing_statements = std::move(outer_trailing);
 }
 
 /****************************
@@ -11861,11 +11861,11 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   }
 
   // the class: the trace-taking function that runs the model once, and the function that makes the model of it
-  splices.push_back(written);                    // the parameters of Run, with the trace in front
-  splices.push_back(body);                       // the statements
   AgentSplice again = written;                   // the parameters of Model, as written
   again.kind = SPLICE_PLAIN;
-  splices.push_back(again);
+  splices.push_back(std::move(written));         // the parameters of Run, with the trace in front
+  splices.push_back(std::move(body));            // the statements
+  splices.push_back(std::move(again));
 
   std::wstring forwarded;
   for(size_t i = 0; i < parameters.size(); ++i) {
