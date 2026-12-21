@@ -102,10 +102,24 @@ rounding leaves off, so one term common to every run, however large, leaves what
 likelihood is above 0 but too small for even its logarithm to be a `Float` weighs nothing; if no run can be weighed
 against it, inference raises a `ProbError` rather than report a posterior.
 
+A `Poisson` observation scores the logarithm of its rate as two `Float`s (about 28 digits), times the count in two halves,
+so two rates one unit apart in their last place stay apart at any count; the logarithm of the factorial is the same for both
+and cancels. Enumeration carries each path's probability as a logarithm, and `Probability`, `ProbabilityBetween`,
+`Outcomes` and `Quantile` add the paths of a result through their logarithms where each is below 1e-290, so outcomes whose
+paths are each less likely than the smallest `Float` still get their share; `ProbOutcome->GetLogProbability` gives it
+as a logarithm, which holds what the `Float` cannot. `Mean` adds results beyond 1e290 apart from the rest, and `StdDev`
+measures distances scaled by 2^600 where every result is below 1e-290, so a result a hundred orders of magnitude from
+the others, or a few of the smallest `Float`s apart, is neither lost nor rounded away. `Normal->LogProb` measures a
+difference past the largest `Float` in quarters.
+
 Precision has limits: parameters and values are 64-bit `Float`s, so a difference lost before a distribution sees it
 (as in `Normal(1.0e10 + 1.0e-10, 1.0)`) is gone; sampling draws have 32 bits, so an outcome rarer than about 1 in
 4,000,000,000 is not drawn by `importance` or `rejection` (`enumerate` follows it); and `Quantile` allows 1e-12 for
-rounding when it compares cumulative probabilities.
+rounding when it compares cumulative probabilities. What a single `Float` cannot hold is answered as nearly as it can: a
+probability below 5e-324, or a variance below it, is 0 (`GetLogProbability` still has the first); `Normal->LogProb` and
+`Poisson->LogProb` return one `Float`, whose spacing at a count of 9e18 (65,536 at -3e20) is wider than what one unit in a
+rate's last place changes (about 1,500), so only `observe` tells such rates apart; and `Normal->LogProb` is negative
+infinity where the density's logarithm is itself below -1.8e308.
 
 ## Diagnostics
 
@@ -131,6 +145,7 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 |---|---|
 | `prob_random_test` | the stream, against an independent port |
 | `prob_numerics_test` | extreme weights and parameters, outcomes that cannot happen, tails, settings by name |
+| `prob_limits_test` | rates one unit apart at counts to 9e18, a difference past the largest `Float`, results the smallest `Float`s apart, a mean that cancels beside a tiny result, paths below the smallest `Float` |
 | `prob_enumerate_test` | exact posteriors, to 1e-9 |
 | `prob_sampling_test` | importance and rejection against exact answers, within tolerances taken from the standard error |
 | `prob_errors_test` | constructor validation, trace misuse |

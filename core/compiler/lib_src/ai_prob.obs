@@ -145,6 +145,79 @@ bundle System.AI {
 				sum->Add(0.0 - @parts[i]);
 			};
 		}
+
+		# the parts the sum is held in, smallest first, which add up to it exactly
+		method : public : GetCount() ~ Int {
+			return @count;
+		}
+
+		method : public : GetPart(index : Int) ~ Float {
+			return @parts[index];
+		}
+	}
+
+	#~
+	@hidden
+	Probabilities that are added up, each given as a number and as a logarithm, so that the share of
+	results whose weights are each too small to be numbers is still found: those are added through
+	their logarithms, the rest as numbers.
+	~#
+	class ProbShare {
+		@plain : Float;
+		@top : Float;     # the largest logarithm among the weights added through logarithms
+		@scaled : Float;  # the sum of those weights, each divided by e to the @top
+
+		New() {
+			@plain := 0.0;
+			@top := Float->NegInf();
+			@scaled := 0.0;
+		}
+
+		# adds a number as it is
+		method : public : AddPlain(weight : Float) ~ Nil {
+			@plain += weight;
+		}
+
+		# a weight below 1e-290 has lost digits as a number, and may have lost all of them
+		method : public : Add(weight : Float, log : Float) ~ Nil {
+			if(weight >= 1.0e-290) {
+				@plain += weight;
+				return;
+			};
+
+			if(log > Float->NegInf()) {
+				if(log > @top) {
+					@scaled := @scaled * Float->Exp(@top - log) + 1.0;
+					@top := log;
+				}
+				else {
+					@scaled += Float->Exp(log - @top);
+				};
+			};
+		}
+
+		# the sum as a number: 0 when it is too small to be one
+		method : public : Total() ~ Float {
+			if(@scaled = 0.0) {
+				return @plain;
+			};
+
+			return @plain + Float->Exp(@top + @scaled->Log());
+		}
+
+		# the logarithm of the sum, which holds what a number cannot; negative infinity for none
+		method : public : GetLog() ~ Float {
+			if(@scaled = 0.0) {
+				return ProbMath->SafeLog(@plain);
+			};
+
+			small := @top + @scaled->Log();
+			if(@plain <= 0.0) {
+				return small;
+			};
+
+			return ProbMath->SafeLog(@plain + Float->Exp(small));
+		}
 	}
 
 	#~
@@ -1213,6 +1286,112 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 			return u->Log() * (x / (u - 1.0));
 		}
 
+		#~
+		The natural logarithm of x, above 0, as two Floats whose sum is it to a relative 1e-28,
+		where one Float holds 16 digits. A count in the quintillions times the logarithm of a rate
+		needs more than 16 of them to tell two rates that differ in their last digit apart.
+		ln x = k ln 2 + 2 atanh(t) for x = 2^k m and t = (m - 1) / (m + 1), and the series of
+		atanh is added in pairs of Floats, whose roundings are all kept (Dekker, Knuth).
+		@return the high part and the low part, the low at most half a unit in the last place of the high
+		~#
+		function : LogParts(x : Float) ~ Float[] {
+			m := x;
+			k := 0;
+			while(m >= 1.4142135623730951) {
+				m *= 0.5;
+				k += 1;
+			};
+			while(m < 0.7071067811865476) {
+				m *= 2.0;
+				k -= 1;
+			};
+
+			# t = (m - 1) / (m + 1) to twice the digits of a Float
+			n := m - 1.0;
+			sh := m + 1.0;
+			v := sh - m;
+			sl := (m - (sh - v)) + (1.0 - v);
+			q := n / sh;
+			c := 134217729.0 * q;
+			q_top := c - (c - q);
+			q_rest := q - q_top;
+			c := 134217729.0 * sh;
+			s_top := c - (c - sh);
+			s_rest := sh - s_top;
+			ph := q * sh;
+			pl := ((q_top * s_top - ph) + q_top * s_rest + q_rest * s_top) + q_rest * s_rest;
+			r := ((n - ph) - pl) - q * sl;
+			q2 := r / sh;
+			th := q + q2;
+			tl := q2 - (th - q);
+
+			# u = t * t
+			c := 134217729.0 * th;
+			t_top := c - (c - th);
+			t_rest := th - t_top;
+			ph := th * th;
+			pl := ((t_top * t_top - ph) + 2.0 * t_top * t_rest) + t_rest * t_rest + 2.0 * th * tl;
+			uh := ph + pl;
+			ul := pl - (uh - ph);
+			c := 134217729.0 * uh;
+			u_top := c - (c - uh);
+			u_rest := uh - u_top;
+
+			# the series 1 + u/3 + u^2/5 + ... by Horner's rule: the far end in Floats, the rest in pairs
+			tail := 0.0;
+			for(j := 20; j > 6; j -= 1;) {
+				tail := tail * uh + 1.0 / (2 * j + 1)->As(Float);
+			};
+			high := [1.0, 0.3333333333333333, 0.2, 0.14285714285714285, 0.1111111111111111, 0.09090909090909091, 0.07692307692307693];
+			low := [0.0, 1.850371707708594e-17, -1.1102230246251566e-17, 7.93016446160826e-18, 6.1679056923619804e-18, -2.523234146875356e-18, -4.270088556250602e-18];
+			ah := tail;
+			al := 0.0;
+			for(j := 6; j >= 0; j -= 1;) {
+				# the pair times u, then plus the coefficient
+				c := 134217729.0 * ah;
+				a_top := c - (c - ah);
+				a_rest := ah - a_top;
+				ph := ah * uh;
+				pl := ((a_top * u_top - ph) + a_top * u_rest + a_rest * u_top) + a_rest * u_rest + (ah * ul + al * uh);
+				bh := ph + pl;
+				bl := pl - (bh - ph);
+				ah := bh + high[j];
+				v := ah - bh;
+				e := ((bh - (ah - v)) + (high[j] - v)) + (bl + low[j]);
+				al := ah;
+				ah := al + e;
+				al := e - (ah - al);
+			};
+
+			# 2 t times the series
+			c := 134217729.0 * ah;
+			a_top := c - (c - ah);
+			a_rest := ah - a_top;
+			c := 134217729.0 * th;
+			t_top := c - (c - th);
+			t_rest := th - t_top;
+			ph := ah * th;
+			pl := ((a_top * t_top - ph) + a_top * t_rest + a_rest * t_top) + a_rest * t_rest + (ah * tl + al * th);
+			mh := 2.0 * (ph + pl);
+			ml := 2.0 * (pl - ((ph + pl) - ph));
+
+			# plus k times the logarithm of 2
+			kf := k->As(Float);
+			c := 134217729.0 * kf;
+			k_top := c - (c - kf);
+			k_rest := kf - k_top;
+			c := 134217729.0 * 0.6931471805599453;
+			l_top := c - (c - 0.6931471805599453);
+			l_rest := 0.6931471805599453 - l_top;
+			kh := kf * 0.6931471805599453;
+			kl := ((k_top * l_top - kh) + k_top * l_rest + k_rest * l_top) + k_rest * l_rest + kf * 2.3190468138462996e-17;
+			sum := kh + mh;
+			v := sum - kh;
+			e := ((kh - (sum - v)) + (mh - v)) + (kl + ml);
+			whole := sum + e;
+			return [whole, e - (whole - sum)];
+		}
+
 		# what Stirling's formula leaves of the logarithm of the gamma function, for x of 10 or more
 		function : private : Stirling(x : Float) ~ Float {
 			y := 1.0 / (x * x);
@@ -1634,12 +1813,17 @@ arrivals := Poisson->New(4.5)->Draw(trace, 0);   # an Int, 0 or more
 			};
 
 			# added apart: taken together, the factorial that two rates share swallows what tells
-			# them apart
+			# them apart. The logarithm of the rate is two Floats, and each is times the count in
+			# two halves, so that two rates one unit apart in their last place, whose logarithms
+			# round to the same Float, still score differently
 			trace->Score(0.0 - @lambda);
-			rate_log := @lambda->Log();
+			rate_log := ProbMath->LogParts(@lambda);
 			low := value % 4294967296;
-			trace->ScoreProduct(rate_log, (value - low)->As(Float));
-			trace->ScoreProduct(rate_log, low->As(Float));
+			high := (value - low)->As(Float);
+			trace->ScoreProduct(rate_log[0], high);
+			trace->ScoreProduct(rate_log[0], low->As(Float));
+			trace->ScoreProduct(rate_log[1], high);
+			trace->ScoreProduct(rate_log[1], low->As(Float));
 			trace->Score(0.0 - ProbMath->LogFactorial(value));
 		}
 
@@ -1814,10 +1998,17 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 
 		#~
 		@param value a value
-		@return the natural logarithm of its density
+		@return the natural logarithm of its density; negative infinity where that is below the smallest Float
 		~#
 		method : public : LogProb(value : Float) ~ Float {
 			z := (value - @mean) / @sd;
+			if(z - z <> 0.0 & value - value = 0.0) {
+				# the difference is past the largest Float and the quotient need not be: measured in
+				# quarters of both. A quotient that is still too large has a square too large to hold, and
+				# the density's logarithm is then below the smallest Float for certain
+				z := ((value * 0.25) - (@mean * 0.25)) / @sd * 4.0;
+			};
+
 			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
 		}
 	}
@@ -2046,7 +2237,7 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 	~#
 	class ProbOutcome {
 		@value : ProbValue;
-		@probability : Float;
+		@share : ProbShare;
 
 		#~
 		Constructor
@@ -2055,7 +2246,8 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		~#
 		New(value : ProbValue, probability : Float) {
 			@value := value;
-			@probability := probability;
+			@share := ProbShare->New();
+			@share->AddPlain(probability);
 		}
 
 		#~
@@ -2069,12 +2261,30 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		@return its probability
 		~#
 		method : public : GetProbability() ~ Float {
-			return @probability;
+			return @share->Total();
+		}
+
+		#~
+		The logarithm of the probability, which can be told apart where the probability itself is
+		not: a result that happens by many paths, each less likely than the smallest Float, has a
+		probability that is 0 as a Float or only a few digits of one, and a logarithm that is not.
+		@return the natural logarithm of its probability; negative infinity for none
+		~#
+		method : public : GetLogProbability() ~ Float {
+			return @share->GetLog();
 		}
 
 		# adds to the probability while the outcomes are being counted
 		method : public : Add(more : Float) ~ Nil {
-			@probability += more;
+			@share->AddPlain(more);
+		}
+
+		#~
+		@hidden
+		~#
+		# adds one path's share, from its weight and the logarithm of it, which keeps what the weight lost
+		method : public : AddPath(weight : Float, log : Float) ~ Nil {
+			@share->Add(weight, log);
 		}
 	}
 
@@ -2223,7 +2433,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		method : Probability(wanted : ProbValue, kind : ProbValue->Kind) ~ Float {
-			total := 0.0;
+			total := ProbShare->New();
 			each(i : @count) {
 				if(@values[i]->GetKind() <> kind) {
 					asked := KindName(kind);
@@ -2232,11 +2442,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 
 				if(@values[i]->Equals(wanted)) {
-					total += @weights[i];
+					total->Add(@weights[i], @logs[i]);
 				};
 			};
 
-			return total;
+			return total->Total();
 		}
 
 		#~
@@ -2247,16 +2457,16 @@ posterior->Outcomes();                         # every distinct result, most pro
 		~#
 		method : public : ProbabilityBetween(low : Float, high : Float) ~ Float {
 			RequireNumeric();
-			total := 0.0;
+			total := ProbShare->New();
 			each(i : @count) {
-				if(@weights[i] > 0.0) {
+				if(Possible(i)) {
 					if(Within(i, low, high)) {
-						total += @weights[i];
+						total->Add(@weights[i], @logs[i]);
 					};
 				};
 			};
 
-			return total;
+			return total->Total();
 		}
 
 		# whether result i lies in the range. An Int past 2 to the 53rd is not rounded to a Float
@@ -2318,16 +2528,26 @@ posterior->Outcomes();                         # every distinct result, most pro
 					};
 				};
 			};
-			size := least->Abs() > most->Abs() ? least->Abs() : most->Abs();
+			# a result beyond 1e290 is summed in a sum of its own, scaled, and the others in another, so
+			# that results near either end of what a Float holds do not swallow a result beside them
+			# that is smaller by hundreds of orders of magnitude
+			rest_size := 0.0;
+			each(i : @count) {
+				if(Possible(i)) {
+					x := @values[i]->ToNumber();
+					if(x - x = 0.0 & x->Abs() <= 1.0e290 & x->Abs() > rest_size) {
+						rest_size := x->Abs();
+					};
+				};
+			};
 			scale := 1.0;
-			if(size > 1.0e290) {
-				scale := Float->Pow(2.0, -64.0);
-			}
-			else if(size < 1.0e-290) {
+			if(rest_size < 1.0e-290) {
 				scale := Float->Pow(2.0, 600.0);
 			};
+			big_scale := Float->Pow(2.0, -64.0);
 
 			sum := ProbSum->New();
+			big := ProbSum->New();
 			unbounded := 0.0;
 			each(i : @count) {
 				# a result that was ruled out may be infinite, and 0 times that is not a number
@@ -2342,6 +2562,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 					}
 					else if(x - x <> 0.0) {
 						unbounded += x;
+					}
+					else if(x->Abs() > 1.0e290) {
+						big->Add(Share(i, x * big_scale));
 					}
 					else {
 						sum->Add(Share(i, x * scale));
@@ -2361,10 +2584,33 @@ posterior->Outcomes();                         # every distinct result, most pro
 			};
 
 			mean := sum->Total() / scale;
+			if(big->GetCount() > 0) {
+				mean := WithBig(sum, scale, big, big_scale);
+			};
 			if(mean < least) {
 				return least;
 			};
 			return mean > most ? most : mean;
+		}
+
+		# the mean when some results are huge: both sums added up as they are, so that what the huge
+		# results leave when they cancel is kept
+		method : private : WithBig(sum : ProbSum, scale : Float, big : ProbSum, big_scale : Float) ~ Float {
+			# near the end of what a Float holds, what the others add is below its last digit
+			top := big->Total();
+			if(top->Abs() > 1.0e288 | sum->GetCount() = 0) {
+				return top / big_scale;
+			};
+
+			whole := ProbSum->New();
+			each(i : sum->GetCount()) {
+				whole->Add(sum->GetPart(i) / scale);
+			};
+			each(i : big->GetCount()) {
+				whole->Add(big->GetPart(i) / big_scale);
+			};
+
+			return whole->Total();
 		}
 
 		# x times the weight of result i, through logarithms when the weight is too small to multiply by
@@ -2377,9 +2623,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 			return x > 0.0 ? term : 0.0 - term;
 		}
 
-		# half of how far result i lies from result 'anchor': halves, so that opposite huge results
-		# do not overflow, and Ints subtracted as Ints, so that neighbours past 2 to the 53rd differ
-		method : private : HalfFrom(i : Int, anchor : Int) ~ Float {
+		# how far result i lies from result 'anchor', times 'factor': halves, so that opposite huge
+		# results do not overflow, or a large power of two where all the results are tiny, so that
+		# the smallest Floats are not rounded away. Ints are subtracted as Ints, so that neighbours
+		# past 2 to the 53rd differ
+		method : private : Distance(i : Int, anchor : Int, factor : Float) ~ Float {
 			x := @values[i];
 			start := @values[anchor];
 			if(x->GetKind() = ProbValue->Kind->INT & start->GetKind() = ProbValue->Kind->INT) {
@@ -2387,11 +2635,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 				b := start->AsInt();
 				# two of one sign cannot overflow when subtracted
 				if((a >= 0 & b >= 0) | (a < 0 & b < 0)) {
-					return (a - b)->As(Float) * 0.5;
+					return (a - b)->As(Float) * factor;
 				};
 			};
 
-			return x->ToNumber() * 0.5 - start->ToNumber() * 0.5;
+			return x->ToNumber() * factor - start->ToNumber() * factor;
 		}
 
 		#~
@@ -2430,11 +2678,29 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return Float->NegInf();
 			};
 
-			# the mean of the halved distances, then each result's distance from that
+			# the distances are halved, or multiplied by 2^600 when every result is smaller than 1e-290,
+			# where a half would round the smallest Floats away
+			top := 0.0;
+			each(i : @count) {
+				if(Possible(i)) {
+					x := @values[i]->ToNumber();
+					if(x - x = 0.0 & x->Abs() > top) {
+						top := x->Abs();
+					};
+				};
+			};
+			factor := 0.5;
+			shift := 2.0->Log();
+			if(top < 1.0e-290) {
+				factor := Float->Pow(2.0, 600.0);
+				shift := 0.0 - factor->Log();
+			};
+
+			# the mean of the scaled distances, then each result's distance from that
 			sum := ProbSum->New();
 			each(i : @count) {
 				if(Possible(i)) {
-					sum->Add(Share(i, HalfFrom(i, anchor)));
+					sum->Add(Share(i, Distance(i, anchor, factor)));
 				};
 			};
 			mean := sum->Total();
@@ -2444,9 +2710,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 			each(i : @count) {
 				terms[i] := Float->NegInf();
 				if(Possible(i)) {
-					d := HalfFrom(i, anchor) - mean;
+					d := Distance(i, anchor, factor) - mean;
 					if(d <> 0.0) {
-						terms[i] := @logs[i] + 2.0 * (d->Abs()->Log() + 2.0->Log());
+						terms[i] := @logs[i] + 2.0 * (d->Abs()->Log() + shift);
 						# a result that is not a number, or infinitely far off, makes the variance so
 						if(terms[i] <> terms[i]) {
 							return terms[i];
@@ -2523,8 +2789,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 			ordered := Vector->New()<ProbOutcome>;
 			each(i : @count) {
-				if(@weights[i] > 0.0) {
-					ordered->AddBack(ProbOutcome->New(@values[i], @weights[i]));
+				if(Possible(i)) {
+					item := ProbOutcome->New(@values[i], 0.0);
+					item->AddPath(@weights[i], @logs[i]);
+					ordered->AddBack(item);
 				};
 			};
 			ordered->Sort(\(a, b) => {
@@ -2543,10 +2811,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 			# which would swallow a tail smaller than itself
 			last := ordered->Size() - 1;
 			if(q <= 0.5) {
-				cumulative := 0.0;
+				cumulative := ProbShare->New();
 				each(i : ordered) {
-					cumulative += ordered->Get(i)->GetProbability();
-					if(cumulative >= q * (1.0 - 1.0e-12)) {
+					cumulative->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetLogProbability());
+					if(cumulative->Total() >= q * (1.0 - 1.0e-12)) {
 						return ordered->Get(i)->GetValue()->ToNumber();
 					};
 				};
@@ -2556,11 +2824,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 			# from the top: the smallest result with no more than 1 - q above it
 			found := ordered->Get(last)->GetValue()->ToNumber();
-			above := 0.0;
+			above := ProbShare->New();
 			limit := (1.0 - q) * (1.0 + 1.0e-12);
 			for(i := last; i > 0; i -= 1;) {
-				above += ordered->Get(i)->GetProbability();
-				if(above > limit) {
+				above->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetLogProbability());
+				if(above->Total() > limit) {
 					return found;
 				};
 				found := ordered->Get(i - 1)->GetValue()->ToNumber();
@@ -2587,7 +2855,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 						found->Insert(key, outcome);
 						order->AddBack(outcome);
 					};
-					outcome->Add(@weights[i]);
+					outcome->AddPath(@weights[i], @logs[i]);
 				};
 			};
 
@@ -2598,6 +2866,15 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 				if(a->GetProbability() < b->GetProbability()) {
 					return 1;
+				};
+				# results too unlikely to be numbers are still told apart by their logarithms
+				if(a->GetProbability() = 0.0) {
+					if(a->GetLogProbability() > b->GetLogProbability()) {
+						return -1;
+					};
+					if(a->GetLogProbability() < b->GetLogProbability()) {
+						return 1;
+					};
 				};
 				return 0;
 			});

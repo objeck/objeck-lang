@@ -2013,7 +2013,8 @@ posterior->Mean();                     # Mean, Variance, StdDev, Min, Max of a B
 posterior->Quantile(0.95);             # the value below which 95% of the probability lies
 posterior->ProbabilityBetween(a, b);
 posterior->Mode();                     # the most probable result
-posterior->Outcomes();                 # every distinct result with its probability, most probable first
+posterior->Outcomes();                 # every distinct result with its probability, most probable first;
+                                       # GetLogProbability() is its logarithm, for a result too unlikely for a Float
 posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed
 posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
 ```
