@@ -253,6 +253,17 @@ bundle API.Anthropic {
 			};
 
 			text := content->ToString();
+			# a status that is not a success has to bring an error object; a message under one
+			# is not a reply to what was asked
+			status := response->GetCode();
+			if(status < 200 | status > 299) {
+				failure := JsonParser->TextToElement(text);
+				if(failure = Nil | failure->GetType() <> JsonElement->JsonType->OBJECT | <>Field->Is(failure, "type", "error")) {
+					SetLastError("HTTP {$status} without an error in its body");
+					return Nil;
+				};
+			};
+
 			# a reply that says why it failed may quote the key; a message is left as it came
 			struck := Struck(text, key);
 			if(<>struck->Equals(text)) {

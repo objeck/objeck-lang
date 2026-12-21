@@ -60,6 +60,12 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a failing status that carries a message instead of an error object
+		if(key->Equals("status-key")) {
+			response->SetCodeContent(503, "{\"id\":\"msg_s\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
 		if(key->Equals("refuse-key")) {
 			response->SetCodeContent(200, "{\"id\":\"msg_x\",\"model\":\"m\",\"content\":[],\"stop_reason\":\"refusal\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}");
 			return false;
@@ -708,6 +714,11 @@ class AnthropicHttpTest {
 		reply := chat->SendReply("do the bad thing", Nil);
 		Check("the refusal is returned", reply <> Nil & Same(reply->GetStopReason(), "refusal"));
 		Check("and neither turn is kept, so the chat is not wedged", chat->GetMessages()->Size() = 0);
+
+		# a message under a failing status is not a reply to what was asked
+		chat := Chat->New("claude-sonnet-5-5", "status-key");
+		reply := chat->SendReply("is this a reply?", Nil);
+		Check("a message under HTTP 503 is not a reply", reply = Nil & chat->GetMessages()->Size() = 0);
 
 		chat := Chat->New("claude-sonnet-5-5", "empty-key");
 		reply := chat->SendReply("say nothing", Nil);

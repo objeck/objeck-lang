@@ -1341,17 +1341,41 @@ bundle Web.HTTP {
 					};
 					total += chunk_size;
 
-					# read CR/LF
-					socket->ReadByte();
-					socket->ReadByte();
+					# the CR and LF that end the chunk; anything else, or nothing, is a body cut short
+					cr := socket->ReadByte()->As(Int);
+					lf := socket->ReadByte()->As(Int);
+					if(cr <> 13 | lf <> 10) {
+						return -1;
+					};
 				}
 				else {
+					# the last chunk is followed by a trailer section that ends at a blank line;
+					# a connection that closes first has not finished the body
+					if(<>EndOfTrailer(socket)) {
+						return -1;
+					};
 					done := true;
 				};
 			}
 			while(<>done);
 
 			return total;
+		}
+
+		# True when the blank line that ends a chunked body's trailer section was read; false
+		# when the stream ended first or the trailer is longer than 100 lines
+		function : private : EndOfTrailer(socket : System.IO.InputStream) ~ Bool {
+			lines := 0;
+			line := socket->ReadLine();
+			while(line <> Nil & lines <= 100) {
+				if(line->Size() = 0 | (line->Size() = 1 & line->Get(0) = '\r')) {
+					return true;
+				};
+				lines += 1;
+				line := socket->ReadLine();
+			};
+
+			return false;
 		}
 
 		# Streams a body that ends when the server closes: the bytes written, or -1
