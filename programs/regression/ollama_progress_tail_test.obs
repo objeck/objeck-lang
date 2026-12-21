@@ -1,0 +1,199 @@
+# EXTRA_LIBS: ollama,net,json,cipher,misc
+# TIMEOUT: 300
+#~
+A pull, push or create that was told "success" and then an error is a failure (gate 71).
+
+The server says {"status":"success"} and then {"error":"verification failed"}, in every order
+and with or without the last line's line break, over a body that ends in each of the ways a
+body ends: at the close, at the declared end of a Content-Length or chunked body (the server
+then holds the connection open), and unframed with the connection held open past the library's
+wait. ProgressStream used to look at the stream's error and never ask for the judgement of what
+the reading left, so an error line the wait cut off, with no line ending, was a success.
+The operation is a success only when the body holds the success and nothing after it.
+~#
+use API.Ollama;
+use Collection;
+use System.IO.Net;
+
+class Fixture {
+	@reply : static : Byte[];
+	@hold : static : Int;
+
+	function : Set(reply : Byte[], hold : Int) ~ Nil {
+		@reply := reply;
+		@hold := hold;
+	}
+
+	function : GetReply() ~ Byte[] { return @reply; }
+	function : GetHold() ~ Int { return @hold; }
+}
+
+class Connection from System.Concurrency.Thread {
+	@client : TCPSocket;
+	@reply : Byte[];
+	@hold : Int;
+
+	New(client : TCPSocket, reply : Byte[], hold : Int) {
+		Parent("connection");
+		@client := client;
+		@reply := reply;
+		@hold := hold;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		length := 0;
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			if(line->ToLower()->StartsWith("content-length:")) {
+				length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+			};
+			line := @client->ReadLine();
+		};
+		if(length > 0) {
+			request := Byte->New[length];
+			read := 0;
+			count := 1;
+			while(read < length & count > 0) {
+				count := @client->ReadBuffer(read, length - read, request);
+				read += count > 0 ? count : 0;
+			};
+		};
+
+		@client->WriteBuffer(0, @reply->Size(), @reply);
+		if(@hold > 0) {
+			System.Concurrency.Thread->Sleep(@hold);
+		};
+		@client->Close();
+	}
+}
+
+class Mock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Connection->New(client, Fixture->GetReply(), Fixture->GetHold())->Execute(Nil);
+		};
+	}
+}
+
+class ProgressTailTest {
+	@checks : static : Int;
+	@failures : static : Int;
+
+	# the reply for one framing of a body: 0 closes at the end, 1 a Content-Length, 2 chunked (both held
+	# open after), 3 no framing and held open
+	function : Reply(framing : Int, body : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n";
+		text := "";
+		if(framing = 1) {
+			size := body->Size();
+			text := "{$head}Content-Length: {$size}\r\n\r\n{$body}";
+		}
+		else if(framing = 2) {
+			size := body->Size();
+			digits := "0123456789abcdef";
+			high := digits->SubString(size / 16, 1);
+			low := digits->SubString(size % 16, 1);
+			text := "{$head}Transfer-Encoding: chunked\r\n\r\n{$high}{$low}\r\n{$body}\r\n0\r\n\r\n";
+		}
+		else {
+			text := "{$head}Connection: close\r\n\r\n{$body}";
+		};
+		return text->ToByteArray();
+	}
+
+	function : FramingName(framing : Int) ~ String {
+		if(framing = 0) { return "closed at the end"; };
+		if(framing = 1) { return "Content-Length, held open"; };
+		if(framing = 2) { return "chunked, held open"; };
+		return "unframed, held open";
+	}
+
+	function : Run(op : Int, name : String) ~ Bool {
+		if(op = 0) {
+			return Model->Pull(name);
+		};
+		if(op = 1) {
+			return Model->Push(name);
+		};
+		return Model->Create(name, ModelSpec->New()->SetFrom("llama3"));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@checks := 0;
+		@failures := 0;
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		Mock->New(server)->Execute(Nil);
+		EndPoint->SetHost("http://127.0.0.1:{$port}");
+		EndPoint->SetRetry(0, 0);
+
+		ok := "{\"status\":\"success\"}";
+		bad := "{\"error\":\"verification failed\"}";
+		bodies := String->New[9];
+		names := String->New[9];
+		wanted := Bool->New[9];
+		bodies[0] := "{$ok}\n{$bad}\n";   names[0] := "success, then an error line";                       wanted[0] := false;
+		bodies[1] := "{$ok}\n{$bad}";     names[1] := "success, then an error with no line ending";        wanted[1] := false;
+		bodies[2] := "{$bad}\n{$ok}\n";   names[2] := "an error, then success";                            wanted[2] := false;
+		bodies[3] := "{$bad}\n";          names[3] := "an error only";                                     wanted[3] := false;
+		bodies[4] := "{$bad}";            names[4] := "an error only, with no line ending";                wanted[4] := false;
+		bodies[5] := "{$ok}\n";           names[5] := "success only";                                      wanted[5] := true;
+		bodies[6] := "{$ok}";             names[6] := "success only, with no line ending";                 wanted[6] := true;
+		bodies[7] := "{$ok}\n\n\n";       names[7] := "success, then blank lines";                         wanted[7] := true;
+		bodies[8] := "{$ok}\nnot json";   names[8] := "success, then text with no line ending";           wanted[8] := false;
+		ops := String->New[3];
+		ops[0] := "pull";
+		ops[1] := "push";
+		ops[2] := "create";
+
+		each(op : 3) {
+			each(framing : 4) {
+				each(b : 9) {
+					# a success with no line ending is never completed on an unframed body held open
+					if(framing = 3 & b = 6) {
+						continue;
+					};
+
+					hold := 0;
+					if(framing > 0) {
+						hold := 4000;
+					};
+					Fixture->Set(Reply(framing, bodies[b]), hold);
+					EndPoint->SetLastError(Nil);
+					took := Run(op, "m-{$op}-{$framing}-{$b}");
+					@checks += 1;
+					error := EndPoint->GetLastError();
+					if(took <> wanted[b] | (<>took & error = Nil)) {
+						verb := ops[op];
+						how := FramingName(framing);
+						said := took ? "succeeded" : "failed";
+						missing := (<>took & error = Nil) ? " with no error set" : "";
+						"  [FAIL] {$verb}, {$how}, {$names[b]}: {$said}{$missing}"->PrintLine();
+						@failures += 1;
+					};
+				};
+			};
+		};
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} operations ended the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ollama_progress_tail_test ({$@checks} operations)"->PrintLine();
+	}
+}

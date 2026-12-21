@@ -1099,6 +1099,15 @@ if(html <> Nil) {
 						}
 						else if(body_kind = 1) {
 							content := WebCommon->ReadChunked(socket);
+							# a body that could not be read whole is no response, whatever status its head had
+							if(content = Nil) {
+								if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
+									socket->Close();
+									return @limits->Failed();
+								};
+								socket->Close();
+								return WebCommon->BodyFailed();
+							};
 						}
 						else {
 							length_header : String := @response_headers->Find("content-length");
@@ -1110,6 +1119,15 @@ if(html <> Nil) {
 									return Nil;
 								};
 								content := WebCommon->ReadLength(length, socket);
+								# a body that could not be read whole is no response, whatever status its head had
+								if(content = Nil) {
+									if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
+										socket->Close();
+										return @limits->Failed();
+									};
+									socket->Close();
+									return WebCommon->BodyFailed();
+								};
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
@@ -1127,6 +1145,10 @@ if(html <> Nil) {
 			};
 
 			if(content = Nil) {
+				if(status_code = 0) {
+					# no status line was read, or it was not one: no reply, and the reason says so
+					return Web.HTTP.Response->New(0, 0, "the reply held no valid HTTP status line");
+				};
 				return Web.HTTP.Response->New(status_code);
 			};
 
@@ -1659,6 +1681,15 @@ if(response <> Nil & response->GetCode() = 200) {
 						}
 						else if(body_kind = 1) {
 							content := WebCommon->ReadChunked(socket);
+							# a body that could not be read whole is no response, whatever status its head had
+							if(content = Nil) {
+								if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
+									socket->Close();
+									return @limits->Failed();
+								};
+								socket->Close();
+								return WebCommon->BodyFailed();
+							};
 						}
 						else {
 							length_header : String := @response_headers->Find("content-length");
@@ -1670,6 +1701,15 @@ if(response <> Nil & response->GetCode() = 200) {
 									return Nil;
 								};
 								content := WebCommon->ReadLength(length, socket);
+								# a body that could not be read whole is no response, whatever status its head had
+								if(content = Nil) {
+									if(@limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
+										socket->Close();
+										return @limits->Failed();
+									};
+									socket->Close();
+									return WebCommon->BodyFailed();
+								};
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
@@ -1692,6 +1732,10 @@ if(response <> Nil & response->GetCode() = 200) {
 			}
 
 			if(content = Nil) {
+				if(status_code = 0) {
+					# no status line was read, or it was not one: no reply, and the reason says so
+					return Web.HTTP.Response->New(0, 0, "the reply held no valid HTTP status line");
+				};
 				return Web.HTTP.Response->New(status_code);
 			};
 

@@ -1935,13 +1935,26 @@ bundle Web.HTTP {
 		# held. The framing and coding fields are lists, so a repeat extends them; a repeated
 		# Content-Length is joined the same way, which BodyLength then refuses, so that two
 		# lengths can never be read as whichever came last. Any other field keeps the last.
+		function : RepeatMark() ~ String {
+			mark := Char->New[1];
+			mark[0] := 1->As(Char);
+			return String->New(mark);
+		}
+
 		function : MergeField(name : String, earlier : String, value : String) ~ String {
 			if(earlier = Nil) {
 				return value;
 			};
 
+			# a repeated Transfer-Encoding field is marked, so that Framing can tell it from one field
+			# that holds a list: any repeat of it is refused, whatever the values (identity included)
+			if(name->Equals("transfer-encoding")) {
+				mark := RepeatMark();
+				return "{$earlier},{$mark}{$value}";
+			};
+
 			# every upload URL a reply names is a grant its reader has to know of
-			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length") |
+			if(name->Equals("content-encoding") | name->Equals("content-length") |
 					name->Equals("x-goog-upload-url")) {
 				return "{$earlier}, {$value}";
 			};
@@ -1968,7 +1981,7 @@ bundle Web.HTTP {
 			};
 
 			if(encoding <> Nil) {
-				if(encoding->Trim()->IsEmpty()) {
+				if(encoding->Trim()->IsEmpty() | encoding->Has(RepeatMark())) {
 					return -1;
 				};
 
@@ -2008,6 +2021,10 @@ bundle Web.HTTP {
 					return "an empty Transfer-Encoding";
 				};
 
+				if(encoding->Has(RepeatMark())) {
+					return "a repeated Transfer-Encoding field";
+				};
+
 				if(TransferCoding(encoding) < 0) {
 					return "unsupported Transfer-Encoding: {$encoding}";
 				};
@@ -2018,6 +2035,13 @@ bundle Web.HTTP {
 			};
 
 			return "invalid Content-Length";
+		}
+
+		# The response of an exchange whose body could not be read whole (a chunked body without its end,
+		# a short or over-long body, a bad chunk size or extension): code 0 and the reason, never the
+		# status of the head, which a 2xx would make look like a success
+		function : BodyFailed() ~ Response {
+			return Response->New(0, 0, "the response body was cut short or malformed");
 		}
 
 		# The status line of a response, read byte by byte so that nothing is lost on the way (the
@@ -2132,41 +2156,31 @@ bundle Web.HTTP {
 		}
 
 		# True when the blank line that ends a chunked body's trailer section was read; false
-		# when the connection ended first (a line is complete only at its LF) or the trailer is
-		# longer than 100 lines
+		# when the connection ended first (a line is complete only at its LF), the trailer is
+		# longer than 100 lines, or one of its lines is not a field or is 65,536 bytes or more.
+		# Every byte of a line is looked at as it is read, none is passed over unjudged.
 		function : private : EndOfTrailer(socket : System.IO.InputStream) ~ Bool {
-			one := Byte->New[1];
 			lines := 0;
-			line := "";
 			while(lines <= 100) {
-				if(socket->ReadBuffer(0, 1, one) <> 1) {
+				line := ReadHeadLine(socket, 65536);
+				if(line = Nil) {
 					return false;
 				};
 
-				value := one[0]->As(Int) and 0xff;
-				if(value = 10) {
-					size := line->Size();
-					if(size > 0 & line->Get(size - 1) = '\r') {
-						line := line->SubString(0, size - 1);
-					};
-					if(line->IsEmpty()) {
-						return true;
-					};
-
-					# a trailer line is a field like any other: one that is not could hide a framing field
-					if(HeaderLineError(line) <> Nil) {
-						return false;
-					};
-					lines += 1;
-					line := "";
-				}
-				else if(line->Size() < 65536) {
-					# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
-					if(value = 0) {
-						value := 1;
-					};
-					line->Append(value->As(Char));
+				if(line->IsEmpty()) {
+					return true;
 				};
+
+				# a line over the cap is refused at the cap (ReadHeadLine stops reading there)
+				if(line->Size() >= 65536) {
+					return false;
+				};
+
+				# a trailer line is a field like any other: one that is not could hide a framing field
+				if(HeaderLineError(line) <> Nil) {
+					return false;
+				};
+				lines += 1;
 			};
 
 			return false;

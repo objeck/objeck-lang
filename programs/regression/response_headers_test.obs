@@ -167,6 +167,9 @@ class ResponseHeadersTest {
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
+	@seen_code : static : Int;      # the status of the Response the last reader got, -1 for none (Nil), -2 for a stream
+	@seen_error : static : String;  # its error message
+	@other_message : static : Bool; # the bytes make a different, valid response (an LF ends a line): no status check
 
 	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
 		dir := "{$cert}.ca";
@@ -289,6 +292,12 @@ class ResponseHeadersTest {
 		v->AddBack(Variant->New("TE identity alone: to the close", ok, "Transfer-Encoding: identity\r\n", None(), "", true));
 		v->AddBack(Variant->New("TE chunked twice, in one field", ok, "Transfer-Encoding: chunked, chunked\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE chunked twice, in two fields", ok, "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE identity twice, in two fields", ok, "Transfer-Encoding: identity\r\nTransfer-Encoding: identity\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE identity, then chunked, in two fields", ok, "Transfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked, then identity, in two fields", ok, "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE empty twice, in two fields", ok, "Transfer-Encoding:\r\nTransfer-Encoding:\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE empty, then chunked, in two fields", ok, "Transfer-Encoding:\r\nTransfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE identity, then an empty one, in two fields", ok, "Transfer-Encoding: identity\r\nTransfer-Encoding:\r\n", None(), "", false));
 		v->AddBack(Variant->New("TE gzip", ok, "Transfer-Encoding: gzip\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE gzip, chunked", ok, "Transfer-Encoding: gzip, chunked\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE chunked, gzip", ok, "Transfer-Encoding: chunked, gzip\r\n", None(), "", false)->Chunked());
@@ -437,11 +446,22 @@ class ResponseHeadersTest {
 			};
 		};
 
+		Seen(response);
 		if(response = Nil | response->GetCode() <> 200) {
 			return false;
 		};
 		content := response->GetContent();
 		return content <> Nil & String->New(content)->Equals(expected);
+	}
+
+	# what the last reader's Response said, for the check that a refused body is no success
+	function : Seen(response : Response) ~ Nil {
+		@seen_code := -1;
+		@seen_error := Nil;
+		if(response <> Nil) {
+			@seen_code := response->GetCode();
+			@seen_error := response->GetError();
+		};
 	}
 
 	function : Download(url : String, tls : Bool, expected : String) ~ Bool {
@@ -456,6 +476,7 @@ class ResponseHeadersTest {
 			client := HttpClient->New();
 			response := client->GetToFile(Url->New(url), path);
 		};
+		Seen(response);
 		took := false;
 		if(response <> Nil & response->GetCode() = 200 & File->Exists(path)) {
 			text := FileReader->ReadFile(path);
@@ -580,8 +601,23 @@ class ResponseHeadersTest {
 
 	function : Try(which : Int, name : String, response : Byte[], want : Bool) ~ Nil {
 		Fixture->Set(response);
+		@seen_code := -2;
+		@seen_error := Nil;
 		took := Read(which);
 		@checks += 1;
+		# a response that was refused is no success whatever its head said: a reader that hands back a
+		# Response gives none with a 2xx status, and one with status 0 says why
+		if(<>want & <>@other_message & @seen_code >= 200 & @seen_code < 300) {
+			who := Reader(which);
+			code := @seen_code;
+			"  [FAIL] {$who}: {$name}: refused, but came back as a response with status {$code}"->PrintLine();
+			@failures += 1;
+		}
+		else if(<>want & @seen_code = 0 & @seen_error = Nil) {
+			who := Reader(which);
+			"  [FAIL] {$who}: {$name}: refused with a status 0 and no error message"->PrintLine();
+			@failures += 1;
+		};
 		if(took <> want) {
 			who := Reader(which);
 			said := "refused";
@@ -677,6 +713,64 @@ class ResponseHeadersTest {
 		whole := Byte->New[bytes->Size()];
 		Runtime->Copy(whole, 0, bytes, 0, bytes->Size());
 		whole[marked] := value->As(Byte);
+		return whole;
+	}
+
+	# a response with a body that is malformed in one of 9 ways, with the status line `status`
+	function : Malformed(status : String, body : String, shape : Int) ~ Byte[] {
+		size := body->Size();
+		digits := "0123456789abcdef";
+		hex := digits->SubString(size / 16, 1) + digits->SubString(size % 16, 1);
+		more := size + 5;
+		hex_more := digits->SubString(more / 16, 1) + digits->SubString(more % 16, 1);
+		chunked := "{$status}\r\nTransfer-Encoding: chunked\r\n\r\n";
+		text := "";
+		if(shape = 0) {
+			text := "{$chunked}{$hex}\r\n{$body}\r\n0\r\n";
+		}
+		else if(shape = 1) {
+			text := "{$chunked}{$hex_more}\r\n{$body}";
+		}
+		else if(shape = 2) {
+			text := "{$chunked}{$hex}\r\n{$body}xx\r\n0\r\n\r\n";
+		}
+		else if(shape = 3) {
+			text := "{$chunked}zz\r\n{$body}\r\n0\r\n\r\n";
+		}
+		else if(shape = 4) {
+			text := "{$chunked}{$hex};a=\r\n{$body}\r\n0\r\n\r\n";
+		}
+		else if(shape = 5) {
+			length := size + 8;
+			text := "{$status}\r\nContent-Length: {$length}\r\n\r\n{$body}";
+		}
+		else if(shape = 6) {
+			text := "{$chunked}{$hex}";
+		}
+		else if(shape = 7) {
+			text := chunked;
+		}
+		else {
+			text := "{$chunked}{$hex}\r\n{$body}\r\n";
+		};
+		return text->ToByteArray();
+	}
+
+	# a chunked response whose one trailer line holds `filler` as its value, with the byte `value` put
+	# at index `at` of it (-1 for none)
+	function : LongTrailer(body : String, filler : Byte[], at : Int, value : Int) ~ Byte[] {
+		size := body->Size();
+		digits := "0123456789abcdef";
+		hex := digits->SubString(size / 16, 1) + digits->SubString(size % 16, 1);
+		head := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{$hex}\r\n{$body}\r\n0\r\nX-T: "->ToByteArray();
+		tail := "\r\n\r\n"->ToByteArray();
+		whole := Byte->New[head->Size() + filler->Size() + tail->Size()];
+		Runtime->Copy(whole, 0, head, 0, head->Size());
+		Runtime->Copy(whole, head->Size(), filler, 0, filler->Size());
+		Runtime->Copy(whole, head->Size() + filler->Size(), tail, 0, tail->Size());
+		if(at >= 0) {
+			whole[head->Size() + at] := value->As(Byte);
+		};
 		return whole;
 	}
 
@@ -831,6 +925,79 @@ class ResponseHeadersTest {
 			};
 		};
 
+		# a body that is malformed or cut short is no success, in every reader that hands back a Response
+		# the status of its head: not a 2xx, and status 0 says why (Try checks both)
+		shapes := String->New[9];
+		shapes[0] := "the blank line after the last chunk is missing";
+		shapes[1] := "a chunk longer than the body that follows";
+		shapes[2] := "bytes between a chunk's data and its end";
+		shapes[3] := "a chunk size that is not hexadecimal";
+		shapes[4] := "a chunk extension with no value";
+		shapes[5] := "a Content-Length longer than the body";
+		shapes[6] := "the connection closed inside the chunk-size line";
+		shapes[7] := "the connection closed right after the head";
+		shapes[8] := "no last chunk";
+		codes := String->New[2];
+		codes[0] := "HTTP/1.1 200 OK";
+		codes[1] := "HTTP/1.1 201 Created";
+		each(which : 9) {
+			each(code : 2) {
+				each(shape : 9) {
+					Try(which, "{$shapes[shape]}, {$codes[code]}", Malformed(codes[code], BodyFor(which), shape), false);
+				};
+			};
+		};
+
+		# a trailer line is judged to its last byte, whatever its length: the clients kept the first 65,536
+		# bytes of one and let the rest pass unlooked at. A byte that is no part of a field (NUL, a bare CR,
+		# DEL) at the start, in the middle, at the 64 KiB boundary or at the end of a line of any length
+		# refuses the response; a line of 128 KiB is refused, valid or not; and one of 4,000 bytes is taken
+		@other_message := false;
+		lengths := Int->New[6];
+		lengths[0] := 4000;
+		lengths[1] := 4097;
+		lengths[2] := 65535;
+		lengths[3] := 65536;
+		lengths[4] := 65537;
+		lengths[5] := 131072;
+		bad_bytes := Int->New[3];
+		bad_bytes[0] := 0;
+		bad_bytes[1] := 13;
+		bad_bytes[2] := 127;
+		each(which : 9) {
+			each(l : 6) {
+				length := lengths[l];
+				filler := Byte->New[length];
+				each(i : length) {
+					filler[i] := 'a'->As(Byte);
+				};
+				body := BodyFor(which);
+				if(length = 4000) {
+					Try(which, "a valid trailer line of {$length} bytes", LongTrailer(body, filler, -1, 0), true);
+				}
+				else if(length = 131072) {
+					Try(which, "a valid trailer line of {$length} bytes", LongTrailer(body, filler, -1, 0), false);
+				};
+
+				positions := Int->New[5];
+				positions[0] := 0;
+				positions[1] := length / 2;
+				positions[2] := 65535;
+				positions[3] := 65536;
+				positions[4] := length - 1;
+				each(q : 5) {
+					at := positions[q];
+					if(at >= length) {
+						continue;
+					};
+					each(b : 3) {
+						value := bad_bytes[b];
+						Try(which, "byte {$value} at {$at} of a trailer line of {$length} bytes", LongTrailer(body, filler, at, value), false);
+					};
+				};
+			};
+		};
+
 		# one byte put into each place of a response, in each reader: a NUL, a CR alone, an LF alone,
 		# DEL, 0x80 and 0xFF. Only the two high bytes in a place that takes any byte of text (the
 		# reason phrase, a field's value, a quoted string, a trailer's value) leave a response that is
@@ -867,6 +1034,8 @@ class ResponseHeadersTest {
 					value := bytes[b];
 					# a place that takes text: 2 the reason, 4 a header's value, 9 inside quotes, 14 a trailer's value
 					text := place = 2 | place = 4 | place = 9 | place = 14;
+					# an LF ends the status line or the header line there: what follows is another response
+					@other_message := value = 10 & (place = 2 | place = 4);
 					Try(which, "{$value} in {$places[place]}", ByteCase(BodyFor(which), place, value), (text & value >= 128) | (value = 10 & (place = 12 | place = 14 | place = 15)));
 				};
 			};

@@ -4179,6 +4179,18 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 
 		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
+			# the success is not the end of the body: what follows it is judged before the operation
+			# counts as done. A last line the reading left unjudged (one a tail limit cut, with no line
+			# ending: `{"error":"..."}` sent last and the connection held open), a body cut short and
+			# an error after the success all fail it, whichever way the reading ended
+			if(@success & @tailed & <>@stream->FinishBody()) {
+				@success := false;
+				whole := EndPoint->Struck(@stream->GetError(), @sent);
+				EndPoint->SetLastError("the stream ended before the operation was complete: {$whole}");
+				Shut();
+				return;
+			};
+
 			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(@success & <>@tailed) {
 				# the success was a create's pull of its base, and the body ended with nothing after it
