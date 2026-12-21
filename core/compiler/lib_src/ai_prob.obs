@@ -1297,7 +1297,7 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 		be a number cannot.
 		@return the logarithm of the sum of the runs' weights
 		~#
-		function : Normalize(priors : Float[], sums : ProbSum[], count : Int, best : Int, weights : Float[], logs : Float[], deep : ProbSum[]) ~ Float {
+		function : Normalize(priors : Float[], sums : ProbSum[], count : Int, best : Int, weights : Float[], logs : Float[], deep : ProbSum[], errors : Float[]) ~ Float {
 			largest := Float->NegInf();
 			each(i : count) {
 				logs[i] := Float->NegInf();
@@ -1329,6 +1329,13 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 				total += weights[i];
 			};
 			each(i : count) {
+				# the rounding each weight carries, relative to it: a few units in the last place of each of
+				# the logarithms it was found from, whose sizes are what the units cost
+				size := logs[i]->Abs() + largest->Abs() + total->Log()->Abs() + priors[i]->Abs();
+				errors[i] := 2.220446049250313e-16 * (8.0 + 4.0 * size);
+				if(errors[i] <> errors[i] | errors[i] > 1.0) {
+					errors[i] := 1.0;
+				};
 				weights[i] := weights[i] / total;
 				logs[i] := logs[i] - largest - total->Log();
 			};
@@ -1672,6 +1679,11 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 				@weights[i] := weights[i] / scale / total;
 				# from the weight as given: one far smaller than the rest has no share to take the logarithm of
 				@log_weights[i] := ProbMath->SafeLog(weights[i]) - (scale->Log() + total->Log());
+				# a weight that is a number: the logarithm of it, which is accurate to the digit where the
+				# difference of three logarithms, each as large as the weights are, is not
+				if(@weights[i] >= 1.0e-290) {
+					@log_weights[i] := @weights[i]->Log();
+				};
 			};
 		}
 
@@ -2453,6 +2465,7 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 	class ProbOutcome {
 		@value : ProbValue;
 		@share : ProbShare;
+		@error : Float;
 
 		#~
 		Constructor
@@ -2463,6 +2476,7 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 			@value := value;
 			@share := ProbShare->New();
 			@share->AddPlain(probability);
+			@error := -1.0;
 		}
 
 		#~
@@ -2512,6 +2526,21 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		#~
 		@hidden
 		~#
+		# how far, relative to the probability, the rounding of finding it may have taken it; -1 for not known
+		method : public : SetRelativeError(error : Float) ~ Nil {
+			@error := error;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetRelativeError() ~ Float {
+			return @error;
+		}
+
+		#~
+		@hidden
+		~#
 		# adds a path whose logarithm is not a Float, by the exact sum it is 2^64 times
 		method : public : AddDeepPath(key : ProbSum) ~ Nil {
 			@share->AddDeep(key);
@@ -2554,6 +2583,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@weights : Float[];
 		@logs : Float[];
 		@deep : ProbSum[];
+		@errors : Float[];
 		@count : Int;
 		@runs : Int;
 		@log_evidence : Float;
@@ -2585,6 +2615,14 @@ posterior->Outcomes();                         # every distinct result, most pro
 		# times, which results with the same Float for a logarithm are put in order by; Nil otherwise
 		method : public : SetDeep(keys : ProbSum[]) ~ Nil {
 			@deep := keys;
+		}
+
+		#~
+		@hidden
+		~#
+		# for each path, how far, relative to its weight, the rounding of finding it may have taken it
+		method : public : SetErrors(errors : Float[]) ~ Nil {
+			@errors := errors;
 		}
 
 		# the exact sum of path i if its logarithm is not a Float or is far below 0, otherwise Nil
@@ -3120,7 +3158,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		#~
-		The value below which a share of the probability lies.
+		The value below which a share of the probability lies, from the exact sum of the probabilities
+		compared with q: a level above a cumulative probability by more than the rounding in the
+		probabilities themselves (a few units in the last place of each, about 5e-15 of the sum) and in the
+		level, which is a Float, gives the next result; one at or below it does not.
 		@param q the share, 0 to 1: 0.5 is the median
 		@return the smallest numeric result whose cumulative probability reaches q
 		~#
@@ -3146,6 +3187,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 					if(DeepKey(i) <> Nil) {
 						item->AddDeepPath(DeepKey(i));
 					};
+					if(@errors <> Nil) {
+						item->SetRelativeError(@errors[i]);
+					};
 					ordered->AddBack(item);
 				};
 			};
@@ -3161,14 +3205,21 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return 0;
 			});
 
-			# the allowance for rounding is a share of the tail being measured, never a fixed amount,
-			# which would swallow a tail smaller than itself
+			# the probabilities are added exactly, and a level counts as reached or passed only by more than
+			# the rounding the probabilities carry: each is the Float nearest a quotient of exponentials
+			# (eight units in its last place and a unit for each unit of its logarithm, which the
+			# logarithm's own rounding costs it), a share of the sum that is added up, never a fixed
+			# amount that could swallow the gap between a level and a cumulative probability
 			last := ordered->Size() - 1;
+			# a level is itself a Float, half a unit in its last place off the quotient it stands for
 			if(q <= 0.5) {
-				cumulative := ProbShare->New();
+				cumulative := ProbSum->New();
+				rounding := q * 1.1102230246251565e-16;
 				each(i : ordered) {
-					cumulative->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetRawLog());
-					if(cumulative->Total() >= q * (1.0 - 1.0e-12)) {
+					weight := ordered->Get(i)->GetProbability();
+					cumulative->Add(weight);
+					rounding += RoundingOf(ordered->Get(i));
+					if(Reaches(cumulative, rounding, q)) {
 						return ordered->Get(i)->GetValue()->ToNumber();
 					};
 				};
@@ -3176,19 +3227,71 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return ordered->Get(last)->GetValue()->ToNumber();
 			};
 
-			# from the top: the smallest result with no more than 1 - q above it
+			# from the top: the smallest result with no more than 1 - q above it. Subtracting a level
+			# from 1 is exact from a half up
 			found := ordered->Get(last)->GetValue()->ToNumber();
-			above := ProbShare->New();
-			limit := (1.0 - q) * (1.0 + 1.0e-12);
+			above := ProbSum->New();
+			rounding := 5.551115123125783e-17;
+			limit := 1.0 - q;
 			for(i := last; i > 0; i -= 1;) {
-				above->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetRawLog());
-				if(above->Total() > limit) {
+				weight := ordered->Get(i)->GetProbability();
+				above->Add(weight);
+				rounding += RoundingOf(ordered->Get(i));
+				if(Passes(above, rounding, limit)) {
 					return found;
 				};
 				found := ordered->Get(i - 1)->GetValue()->ToNumber();
 			};
 
 			return found;
+		}
+
+		# what rounding can have taken from or given to a probability, of the order it did: the posterior
+		# says how much, from the sizes of the logarithms it was found through, or else eight units in the
+		# last place and one for each unit of the probability's logarithm
+		function : private : RoundingOf(item : ProbOutcome) ~ Float {
+			weight := item->GetProbability();
+			if(weight <= 0.0) {
+				return 0.0;
+			};
+
+			error := item->GetRelativeError();
+			if(error < 0.0) {
+				error := 2.220446049250313e-16 * (8.0 + weight->Log()->Abs());
+			};
+
+			return weight * error + 4.9406564584124654e-324;
+		}
+
+		# whether a sum of probabilities, which may be off by 'rounding', reaches the level: the exact
+		# sum is compared, and only when it is within a millionth of the level
+		function : private : Reaches(sum : ProbSum, rounding : Float, level : Float) ~ Bool {
+			total := sum->Total();
+			if(total < level * 0.999999) {
+				return false;
+			};
+			if(total > level * 1.000001) {
+				return true;
+			};
+
+			gap := sum->Difference(ProbSum->New(), 0.0 - level);
+			gap->Add(rounding);
+			return gap->Total() >= 0.0;
+		}
+
+		# whether a sum of probabilities, which may be off by 'rounding', is above the limit
+		function : private : Passes(sum : ProbSum, rounding : Float, limit : Float) ~ Bool {
+			total := sum->Total();
+			if(total < limit * 0.999999) {
+				return false;
+			};
+			if(total > limit * 1.000001) {
+				return true;
+			};
+
+			gap := sum->Difference(ProbSum->New(), 0.0 - limit);
+			gap->Add(0.0 - rounding);
+			return gap->Total() > 0.0;
 		}
 
 		#~
@@ -3362,9 +3465,11 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			weights := Float->New[samples];
 			logs := Float->New[samples];
 			deep := ProbSum->New[samples];
-			total := ProbMath->Normalize(Float->New[samples], sums, samples, best, weights, logs, deep);
+			errors := Float->New[samples];
+			total := ProbMath->Normalize(Float->New[samples], sums, samples, best, weights, logs, deep, errors);
 			posterior := Posterior->New("importance", values, weights, logs, samples, samples, total - samples->As(Float)->Log());
 			posterior->SetDeep(deep);
+			posterior->SetErrors(errors);
 			return posterior;
 		}
 
@@ -3492,9 +3597,11 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			weights := Float->New[count];
 			logs := Float->New[count];
 			deep := ProbSum->New[count];
-			total := ProbMath->Normalize(priors, sums, count, best, weights, logs, deep);
+			errors := Float->New[count];
+			total := ProbMath->Normalize(priors, sums, count, best, weights, logs, deep, errors);
 			posterior := Posterior->New("enumerate", values, weights, logs, count, count, total);
 			posterior->SetDeep(deep);
+			posterior->SetErrors(errors);
 			return posterior;
 		}
 

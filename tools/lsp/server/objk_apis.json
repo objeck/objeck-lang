@@ -17789,7 +17789,7 @@
 					"descriptions": ["**The probability that a numeric result lies in a range.**\n\n```method : public : ProbabilityBetween(low:Float, high:Float) ~ Float```\n\n\n\nlow: Float\n\nhigh: Float\n\nreturn: Float"]
 				},
 				"Quantile": {
-					"descriptions": ["**The value below which a share of the probability lies.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
+					"descriptions": ["**The value below which a share of the probability lies, from the exact sum of the probabilities compared with q: a level above a cumulative probability by more than the rounding in the probabilities themselves (a few units in the last place of each, about 5e-15 of the sum) and in the level, which is a Float, gives the next result; one at or below it does not.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
 				},
 				"Size": {
 					"descriptions": ["****\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]

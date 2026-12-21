@@ -117,6 +117,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Results that do not need this are unchanged to the digit, except that a `Poisson` observation's weights, and what
   is computed from them, can differ in the last two or three digits (they were off by about 1e-15 for a count of
   100). Tests: `prob_limits_test`.
+- `Posterior->Quantile` is exact where the posterior is. It compared a cumulative probability with the level after
+  allowing a relative 1e-12, which is more than the gap between a level and a cumulative probability can be: for a
+  model returning 0 or 1000000, each with probability 0.5, `Quantile(0.5000000000001)` was 0, not 1000000. The
+  probabilities are now added exactly and a level counts as passed by more than the rounding they carry (a few units
+  in the last place of each, about 5e-15 of the sum) and half a unit in the last place of the level, so a level 1e-13
+  above a cumulative probability gives the next result and a level at or below it, or within that rounding above it,
+  does not. A `Categorical` log probability is the logarithm of its normalised weight, which can differ from the old
+  difference of three logarithms in the last digits for weights far from 1. Tests: `prob_quantile_exact_test`.
 - Observations that each weigh a `Float` and together weigh more than one holds no longer put a result above a likelier
   one. A path whose log weight, from the likeliest path's, was below -1.8e308 was given -1e308 as a stand-in, which is
   above -1.445e308: a result weighed by two observations of -1.445e308 each (a `Normal` density 1.7e154 deviations
