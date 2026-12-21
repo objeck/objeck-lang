@@ -1520,16 +1520,21 @@ class GeminiHttpTest {
 		Fails("a head cut off", "Upload start failed", 1);
 		@cut_head := false;
 
-		# a header longer than a socket's line buffer, and a line that is no field: each was read
-		# as headers, and the one without a colon ended the program
+		# a header longer than a socket's line buffer: it was read as headers; a line that is no field
+		# (no colon) ended the program, then was skipped, and now fails the reply (the next check)
 		ResetUpload();
 		pad := String->New();
 		each(i : 3000) {
 			pad->Append("0123456789");
 		};
-		@head := "X-Pad: {$pad}\r\nno colon here\r\n";
+		@head := "X-Pad: {$pad}\r\n";
 		long_file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		Check("an upload reads past a long header", long_file <> Nil);
+		ResetUpload();
+		@head := "X-Pad: {$pad}\r\nno colon here\r\n";
+		no_colon := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("an upload whose reply has a header line with no colon fails", no_colon = Nil);
+		@head := "X-Pad: {$pad}\r\n";
 		Push(200, "{'files':[]}");
 		long_files := FileManager->List("test-key");
 		Check("and so does a request that only reads", long_files <> Nil);

@@ -1,0 +1,514 @@
+# EXTRA_LIBS: net,net_server
+# TIMEOUT: 300
+#~
+A response whose head holds a line that is not a header field is refused, whatever reads it (gate 68).
+A line with no colon, an empty or unusual field name, a folded line, a control character, a status
+line that is not "HTTP/1.x ddd reason" had been skipped, and a skipped line could be the Content-Length
+or Transfer-Encoding of the body, which a reader then took to run to the close: a body cut short
+passed for a whole one. Each variant of the head is served to every reader that takes a response:
+
+ * HttpStream over plain HTTP and over TLS
+ * HttpsClient->StreamPost, the reader behind every streamed LLM reply (TLS)
+ * HttpClient and HttpsClient Get and Post, and HttpClient GetToFile (the whole body at once)
+
+A head that is a valid response is read to its body, and every other is refused before the body is
+read. The trailer lines of a chunked body are fields too, and the same readers refuse a trailer
+line that is not one.
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Web.HTTP;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+# a response head, in the pieces that tell the variants apart
+class Variant {
+	@name : String;
+	@status : String;
+	@head : String;     # the header lines before the raw bytes, each ending in CR LF; %LEN% is the body's length
+	@raw : Int[];
+	@tail : String;     # the header lines after them
+	@ok : Bool;         # a valid response
+	@redirect : Bool;   # a 302 to /ok
+
+	New(name : String, status : String, head : String, raw : Int[], tail : String, ok : Bool) {
+		@name := name;
+		@status := status;
+		@head := head;
+		@raw := raw;
+		@tail := tail;
+		@ok := ok;
+	}
+
+	method : public : Redirect() ~ Variant {
+		@redirect := true;
+		return @self;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetStatus() ~ String { return @status; }
+	method : public : GetHead() ~ String { return @head; }
+	method : public : GetRaw() ~ Int[] { return @raw; }
+	method : public : GetTail() ~ String { return @tail; }
+	method : public : IsOk() ~ Bool { return @ok; }
+	method : public : IsRedirect() ~ Bool { return @redirect; }
+}
+
+class ResponseHeadersTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+	function : Raw(a : Int) ~ Int[] {
+		raw := Int->New[1];
+		raw[0] := a;
+		return raw;
+	}
+
+	function : Raw(a : Int, b : Int) ~ Int[] {
+		raw := Int->New[2];
+		raw[0] := a;
+		raw[1] := b;
+		return raw;
+	}
+
+	function : None() ~ Int[] {
+		return Int->New[0];
+	}
+
+	# the heads: valid ones first, then each way a head can be wrong
+	function : Variants() ~ Vector<Variant> {
+		ok := "HTTP/1.1 200 OK";
+		length := "Content-Length: %LEN%\r\n";
+		v := Vector->New()<Variant>;
+		v->AddBack(Variant->New("a valid head", ok, length, None(), "", true));
+		v->AddBack(Variant->New("HTTP/1.0", "HTTP/1.0 200 OK", length, None(), "", true));
+		v->AddBack(Variant->New("no reason phrase", "HTTP/1.1 200", length, None(), "", true));
+		v->AddBack(Variant->New("a field with an empty value", ok, length + "X-Empty:\r\n", None(), "", true));
+		v->AddBack(Variant->New("a tab in a value", ok, length + "X-A: a\tb\r\n", None(), "", true));
+		v->AddBack(Variant->New("a byte over 127 in a value", ok, length + "X-A: caf", Raw(233), "\r\n", true));
+		v->AddBack(Variant->New("a name made of token characters", ok, length + "X-a_b.c~d!#$%&'*+^`|-: 1\r\n", None(), "", true));
+
+		# the one that was reported: no colon on the line that names the length
+		v->AddBack(Variant->New("a length with no colon", ok, "Content-Length %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a line with no colon before the length", ok, "Bogus\r\n" + length, None(), "", false));
+		v->AddBack(Variant->New("a line with no colon after the length", ok, length + "Bogus\r\n", None(), "", false));
+		v->AddBack(Variant->New("a line with no colon, with spaces", ok, length + "Bogus Value Here\r\n", None(), "", false));
+		v->AddBack(Variant->New("an empty field name", ok, ": value\r\n" + length, None(), "", false));
+		v->AddBack(Variant->New("a space in a name", ok, "Content Length: %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a tab in a name", ok, "Content\tLength: %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a control character in a name", ok, "Cont", Raw(1), "ent-Length: %LEN%\r\n", false));
+		v->AddBack(Variant->New("a NUL in a name", ok, length + "X-A", Raw(0), "B: 1\r\n", false));
+		v->AddBack(Variant->New("a byte over 127 in a name", ok, "Content-L", Raw(195, 164), "nge: %LEN%\r\n", false));
+		v->AddBack(Variant->New("blanks before the colon", ok, "Content-Length : %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a folded line first", ok, " Content-Length: %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a folded line after the length", ok, length + " more\r\n", None(), "", false));
+		v->AddBack(Variant->New("a tab-folded line", ok, length + "X-A: a\r\n\tb\r\n", None(), "", false));
+		v->AddBack(Variant->New("a bare CR in a value", ok, length + "X-A: a", Raw(13), "b\r\n", false));
+		v->AddBack(Variant->New("a NUL in a value", ok, length + "X-A: a", Raw(0), "b\r\n", false));
+		v->AddBack(Variant->New("a control character in a value", ok, length + "X-A: a", Raw(1), "b\r\n", false));
+		v->AddBack(Variant->New("two different lengths", ok, length + "Content-Length: 5\r\n", None(), "", false));
+		v->AddBack(Variant->New("two equal lengths", ok, length + length, None(), "", false));
+		v->AddBack(Variant->New("a length that is no number", ok, "Content-Length: twelve\r\n", None(), "", false));
+
+		# the status line
+		v->AddBack(Variant->New("two spaces before the code", "HTTP/1.1  200 OK", length, None(), "", false));
+		v->AddBack(Variant->New("a code of two digits", "HTTP/1.1 20 OK", length, None(), "", false));
+		v->AddBack(Variant->New("a code of four digits", "HTTP/1.1 2000 OK", length, None(), "", false));
+		v->AddBack(Variant->New("a code that is no number", "HTTP/1.1 abc OK", length, None(), "", false));
+		v->AddBack(Variant->New("a code under 100", "HTTP/1.1 099 OK", length, None(), "", false));
+		v->AddBack(Variant->New("a code over 599", "HTTP/1.1 600 OK", length, None(), "", false));
+		v->AddBack(Variant->New("HTTP/2.0 in the status line", "HTTP/2.0 200 OK", length, None(), "", false));
+		v->AddBack(Variant->New("no space after the code", "HTTP/1.1 200OK", length, None(), "", false));
+		v->AddBack(Variant->New("a control character in the status line", "HTTP/1.1 200 O" + Uni(1) + "K", length, None(), "", false));
+		v->AddBack(Variant->New("the status line alone", "HTTP/1.1", length, None(), "", false));
+
+		# a redirect is not followed on a head that is not valid
+		v->AddBack(Variant->New("a redirect, a line with no colon", "HTTP/1.1 302 Found", "Location: /ok\r\nBogus\r\n" + length, None(), "", false)->Redirect());
+		return v;
+	}
+
+	function : Uni(code : Int) ~ String {
+		marks := Char->New[1];
+		marks[0] := code->As(Char);
+		return String->New(marks);
+	}
+
+	function : Build(variant : Variant, body : Byte[]) ~ Byte[] {
+		size := body->Size()->ToString();
+		status := variant->GetStatus()->ToByteArray();
+		head := variant->GetHead()->ReplaceAll("%LEN%", size)->ToByteArray();
+		raw := variant->GetRaw();
+		tail := variant->GetTail()->ReplaceAll("%LEN%", size)->ToByteArray();
+		crlf := "\r\n"->ToByteArray();
+		whole := Byte->New[status->Size() + 2 + head->Size() + raw->Size() + tail->Size() + 2 + body->Size()];
+		at := 0;
+		Runtime->Copy(whole, at, status, 0, status->Size());
+		at += status->Size();
+		Runtime->Copy(whole, at, crlf, 0, 2);
+		at += 2;
+		Runtime->Copy(whole, at, head, 0, head->Size());
+		at += head->Size();
+		each(i : raw) {
+			whole[at + i] := raw[i]->As(Byte);
+		};
+		at += raw->Size();
+		Runtime->Copy(whole, at, tail, 0, tail->Size());
+		at += tail->Size();
+		Runtime->Copy(whole, at, crlf, 0, 2);
+		at += 2;
+		Runtime->Copy(whole, at, body, 0, body->Size());
+		return whole;
+	}
+
+	# ---- the readers ----
+
+	# HttpStream: the first line, then the rest of the body checked
+	function : ReadLines(url : String, tls : Bool) ~ Bool {
+		stream := HttpStream->New("GET", Url->New(url));
+		if(tls) {
+			stream->SetCertificate(@cert);
+		};
+		stream->SetReadTimeout(5000);
+		if(<>stream->Send(Nil, Nil)) {
+			stream->Close();
+			return false;
+		};
+		line := stream->ReadLine();
+		whole := stream->FinishBody();
+		clean := stream->GetError() = Nil;
+		stream->Close();
+		return line <> Nil & line->Equals("{\"done\":true}") & whole & clean;
+	}
+
+	# SSEStream through HttpsClient: the event, then the rest of the body checked
+	function : ReadEvents(url : String) ~ Bool {
+		client := HttpsClient->New();
+		stream := client->StreamPost(Url->New(url), "{}"->ToByteArray(), "application/json", @cert);
+		if(stream = Nil | stream->GetStatusCode() <> 200) {
+			if(stream <> Nil) {
+				stream->Close();
+			};
+			return false;
+		};
+		got := false;
+		while(stream->HasNext()) {
+			event := stream->Next();
+			if(event <> Nil & event->GetData()->Equals("{\"done\":true}")) {
+				got := true;
+			};
+		};
+		whole := stream->FinishBody();
+		clean := stream->GetError() = Nil;
+		stream->Close();
+		return got & whole & clean;
+	}
+
+	function : Fetch(url : String, tls : Bool, post : Bool, expected : String) ~ Bool {
+		response : Response := Nil;
+		if(tls) {
+			client := HttpsClient->New();
+			if(post) {
+				response := client->Post(Url->New(url), "{}"->ToByteArray(), "application/json", @cert);
+			}
+			else {
+				response := client->Get(Url->New(url), "text/plain", @cert);
+			};
+		}
+		else {
+			client := HttpClient->New();
+			if(post) {
+				response := client->Post(Url->New(url), "{}"->ToByteArray(), "application/json");
+			}
+			else {
+				response := client->Get(Url->New(url));
+			};
+		};
+
+		if(response = Nil | response->GetCode() <> 200) {
+			return false;
+		};
+		content := response->GetContent();
+		return content <> Nil & String->New(content)->Equals(expected);
+	}
+
+	function : Download(url : String, expected : String) ~ Bool {
+		path := "response-headers-{$Runtime->GetProcessId()}.tmp";
+		File->Delete(path);
+		client := HttpClient->New();
+		response := client->GetToFile(Url->New(url), path);
+		took := false;
+		if(response <> Nil & response->GetCode() = 200 & File->Exists(path)) {
+			text := FileReader->ReadFile(path);
+			took := text <> Nil & text->Equals(expected);
+		};
+		File->Delete(path);
+		return took;
+	}
+
+	function : Reader(which : Int) ~ String {
+		if(which = 0) { return "HttpStream, http"; };
+		if(which = 1) { return "HttpStream, https"; };
+		if(which = 2) { return "StreamPost, https"; };
+		if(which = 3) { return "HttpClient Get"; };
+		if(which = 4) { return "HttpsClient Get"; };
+		if(which = 5) { return "HttpClient Post"; };
+		if(which = 6) { return "HttpsClient Post"; };
+		return "HttpClient GetToFile";
+	}
+
+	# the body each reader is served: the lines, the events, or the text itself
+	function : BodyFor(which : Int) ~ String {
+		if(which = 2) {
+			return "data: {\"done\":true}\n\ndata: [DONE]\n\n";
+		};
+		return "{\"done\":true}";
+	}
+
+	function : Read(which : Int) ~ Bool {
+		plain := "http://127.0.0.1:{$@plain_port}/x";
+		tls := "https://localhost:{$@tls_port}/x";
+		if(which = 0) { return ReadLines(plain, false); };
+		if(which = 1) { return ReadLines(tls, true); };
+		if(which = 2) { return ReadEvents(tls); };
+		if(which = 3) { return Fetch(plain, false, false, BodyFor(which)); };
+		if(which = 4) { return Fetch(tls, true, false, BodyFor(which)); };
+		if(which = 5) { return Fetch(plain, false, true, BodyFor(which)); };
+		if(which = 6) { return Fetch(tls, true, true, BodyFor(which)); };
+		return Download(plain, BodyFor(which));
+	}
+
+	function : Try(which : Int, name : String, response : Byte[], want : Bool) ~ Nil {
+		Fixture->Set(response);
+		took := Read(which);
+		@checks += 1;
+		if(took <> want) {
+			who := Reader(which);
+			said := "refused";
+			if(took) {
+				said := "taken";
+			};
+			should := "refused";
+			if(want) {
+				should := "taken";
+			};
+			"  [FAIL] {$who}: {$name}: {$said}, should be {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# a chunked body with a trailer, the trailer lines as given
+	function : Chunked(body : String, trailer : String, nul : Bool) ~ Byte[] {
+		size := body->Size();
+		digits := "0123456789abcdef";
+		high := digits->SubString(size / 16, 1);
+		low := digits->SubString(size % 16, 1);
+		hex := "{$high}{$low}";
+		text := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{$hex}\r\n{$body}\r\n0\r\n{$trailer}\r\n";
+		bytes := text->ToByteArray();
+		if(nul) {
+			# the NUL is written as a control character and set to zero here: a String cannot hold one
+			each(i : bytes) {
+				if(bytes[i] = 1) {
+					bytes[i] := 0;
+				};
+			};
+		};
+		return bytes;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "response-headers-{$Runtime->GetProcessId()}-cert.pem";
+		key := "response-headers-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		variants := Variants();
+		trailers := String->New[7];
+		trailers[0] := "Checksum: abc\r\n";
+		trailers[1] := "Bogus\r\n";
+		trailers[2] := " folded\r\n";
+		trailers[3] := "A B: c\r\n";
+		trailers[4] := ": empty\r\n";
+		trailers[5] := "X-A: a" + Uni(1) + "b\r\n";
+		trailers[6] := "Good: 1\r\nBogus\r\n";
+		names := String->New[7];
+		names[0] := "a trailer field";
+		names[1] := "a trailer line with no colon";
+		names[2] := "a folded trailer line";
+		names[3] := "a space in a trailer name";
+		names[4] := "an empty trailer name";
+		names[5] := "a NUL in a trailer value";
+		names[6] := "a good trailer field, then one with no colon";
+
+		each(which : 8) {
+			who := Reader(which);
+			"-- {$who}"->PrintLine();
+			body := BodyFor(which)->ToByteArray();
+			each(i : variants) {
+				variant := variants->Get(i);
+				# a redirect is read only by the clients that follow one
+				if(variant->IsRedirect() & (which < 3 | which = 5 | which = 6)) {
+					continue;
+				};
+				Try(which, variant->GetName(), Build(variant, body), variant->IsOk());
+			};
+
+			# the trailer of a chunked body is made of fields
+			each(i : 7) {
+				Try(which, names[i], Chunked(BodyFor(which), trailers[i], i = 5), i = 0);
+			};
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} responses were read the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: response_headers_test ({$@checks} responses)"->PrintLine();
+	}
+}

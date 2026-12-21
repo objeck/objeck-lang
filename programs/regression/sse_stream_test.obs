@@ -668,7 +668,8 @@ class SseStreamTest {
 		Check("keep-alive past the time limit, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "pings")->Equals("one"));
 		Check("keep-alive past the time limit, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
 		Check("a tail dripped a byte at a time, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "drip")->Equals("one"));
-		Check("a tail dripped a byte at a time, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+		# what it drips is text that is no event, and all of it was received: judged as if the body had ended there
+		Check("a tail dripped a byte at a time, no length: the text it dripped is refused", @error <> Nil & (@error->Has("other than events") | @error->Has("not an event")) & <>@complete & @elapsed < 1.2);
 
 		# a framed body with all its bytes returns at once, the connection kept open
 		Check("a whole Content-Length body, the connection kept open", Tail("data: one\n\n", Nil, "11", 4096, 400, Nil)->Equals("one"));

@@ -802,6 +802,48 @@ bundle Web.HTTP {
 			return IsErrorValue(data, 0);
 		}
 
+		# How many of the first size bytes are left once a multi-byte sequence that the end of them cut
+		# short is taken off: a lead byte and the continuation bytes that followed it, fewer than it
+		# asks for. Only that tail sequence is taken off, and only when what comes before it is whole;
+		# every other byte is left for IsUtf8 to judge. It is for a body that a wait of ours ended, which
+		# may have ended it in the middle of a character, and for nothing else.
+		#~
+		@hidden
+		~#
+		function : TrimIncompleteUtf8(bytes : Byte[], size : Int) ~ Int {
+			back := 1;
+			while(back <= 3 & back <= size) {
+				value := bytes[size - back]->As(Int);
+				if(value < 0) {
+					value += 256;
+				};
+
+				if(value >= 128 & value <= 191) {
+					# a continuation byte: its lead is further back
+					back += 1;
+				}
+				else {
+					wanted := 0;
+					if(value >= 194 & value <= 223) {
+						wanted := 2;
+					}
+					else if(value >= 224 & value <= 239) {
+						wanted := 3;
+					}
+					else if(value >= 240 & value <= 244) {
+						wanted := 4;
+					};
+
+					if(wanted > back) {
+						return size - back;
+					};
+					return size;
+				};
+			};
+
+			return size;
+		}
+
 		# Whether the first size bytes are UTF-8 as RFC 3629 has it: no overlong form, no surrogate,
 		# nothing past U+10FFFF, no sequence cut short. The VM turns bytes into text with a decoder
 		# that gives up on a bad sequence (leaving an empty string on Linux and macOS, a replacement
@@ -1640,6 +1682,10 @@ bundle Web.HTTP {
 			# one byte over may be the CR of the CR LF that ends the line
 			while(read = 1 & one[0] <> 10 & count <= max) {
 				value := one[0]->As(Int) and 0xff;
+				# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
+				if(value = 0) {
+					value := 1;
+				};
 				line->Append(value->As(Char));
 				count += 1;
 				read := input->ReadBuffer(0, 1, one);
@@ -1657,11 +1703,17 @@ bundle Web.HTTP {
 			return line;
 		}
 
-		# Why a response header line cannot be taken as it is, or Nil when it can. A line
-		# folded onto the one before (obs-fold) and blanks between the field name and its
-		# colon are refused, as RFC 9112 sec. 5.1 and 5.2 allow a client to: either could
-		# hide a framing field such as Content-Length or Transfer-Encoding from one reader
-		# and not from another.
+		# Why a response header line cannot be taken as it is, or Nil when it can (an empty line is
+		# the end of the head, and no field). A field is `name:` and a value, the name a token
+		# (RFC 9110 sec. 5.1: letters, digits and !#$%&'*+-.^_`|~), with nothing before the colon,
+		# nothing before the name, and no control character (a bare CR, a NUL) anywhere in the line.
+		# A line that is none of this is refused, not skipped: a skipped line could be the
+		# Content-Length or Transfer-Encoding the reader then never saw (RFC 9112 sec. 5 lets a
+		# client refuse what it cannot read as a field, and sec. 6.3 asks it not to guess a body's
+		# length), and a body whose length is thought unknown is read to the close, whole or not.
+		# A line folded onto the one before (obs-fold) and blanks between the field name and its
+		# colon are refused too (RFC 9112 sec. 5.1 and 5.2): either could hide a framing field from
+		# one reader and not from another.
 		function : HeaderLineError(line : String) ~ String {
 			if(line = Nil | line->IsEmpty()) {
 				return Nil;
@@ -1673,14 +1725,94 @@ bundle Web.HTTP {
 			};
 
 			colon := line->Find(':');
-			if(colon > 0) {
-				last := line->Get(colon - 1);
-				if(last = ' ' | last = '\t') {
-					return "blanks before a header's colon";
+			if(colon < 0) {
+				return "a header line with no colon";
+			};
+			if(colon = 0) {
+				return "a header line with no field name";
+			};
+
+			last := line->Get(colon - 1);
+			if(last = ' ' | last = '\t') {
+				return "blanks before a header's colon";
+			};
+
+			each(i : colon) {
+				if(<>IsTokenChar(line->Get(i)->As(Int))) {
+					return "a character that is not allowed in a header field name";
+				};
+			};
+
+			size := line->Size();
+			for(i := colon + 1; i < size; i += 1;) {
+				code := line->Get(i)->As(Int);
+				if((code < 32 & code <> 9) | code = 127) {
+					return "a control character in a header line";
 				};
 			};
 
 			return Nil;
+		}
+
+		# whether a character is a token character, RFC 9110 sec. 5.6.2
+		function : IsTokenChar(code : Int) ~ Bool {
+			if(code >= 48 & code <= 57) {
+				return true;
+			};
+			if(code >= 65 & code <= 90) {
+				return true;
+			};
+			if(code >= 97 & code <= 122) {
+				return true;
+			};
+
+			return code = 33 | code = 35 | code = 36 | code = 37 | code = 38 | code = 39 | code = 42 | code = 43 |
+				code = 45 | code = 46 | code = 94 | code = 95 | code = 96 | code = 124 | code = 126;
+		}
+
+		# The status code of a status line, `HTTP/1.0` or `HTTP/1.1`, a space, three digits (a code
+		# from 100 to 599), and then nothing or a space and a reason, which has no control character
+		# in it. 0 for anything else: a reader treats that as no response, as for a dead socket.
+		function : StatusLineCode(line : String) ~ Int {
+			# a reader that took the line's LF off may have left the CR of its CR LF
+			if(line <> Nil & line->Size() > 0) {
+				if(line->Get(line->Size() - 1) = '\r') {
+					line := line->SubString(0, line->Size() - 1);
+				};
+			};
+			if(line = Nil | line->Size() < 12 | <>line->StartsWith("HTTP/1.")) {
+				return 0;
+			};
+
+			minor := line->Get(7);
+			if((minor <> '0' & minor <> '1') | line->Get(8) <> ' ') {
+				return 0;
+			};
+
+			code := 0;
+			for(i := 9; i < 12; i += 1;) {
+				digit := line->Get(i)->As(Int) - '0'->As(Int);
+				if(digit < 0 | digit > 9) {
+					return 0;
+				};
+				code := code * 10 + digit;
+			};
+			if(code < 100 | code > 599) {
+				return 0;
+			};
+
+			size := line->Size();
+			if(size > 12 & line->Get(12) <> ' ') {
+				return 0;
+			};
+			for(i := 12; i < size; i += 1;) {
+				value := line->Get(i)->As(Int);
+				if((value < 32 & value <> 9) | value = 127) {
+					return 0;
+				};
+			};
+
+			return code;
 		}
 
 		# The value a response field holds once it is seen again, `earlier` being what it
@@ -1797,7 +1929,7 @@ bundle Web.HTTP {
 		function : private : EndOfTrailer(socket : System.IO.InputStream) ~ Bool {
 			one := Byte->New[1];
 			lines := 0;
-			size := 0;
+			line := "";
 			while(lines <= 100) {
 				if(socket->ReadBuffer(0, 1, one) <> 1) {
 					return false;
@@ -1805,14 +1937,27 @@ bundle Web.HTTP {
 
 				value := one[0]->As(Int) and 0xff;
 				if(value = 10) {
-					if(size = 0) {
+					size := line->Size();
+					if(size > 0 & line->Get(size - 1) = '\r') {
+						line := line->SubString(0, size - 1);
+					};
+					if(line->IsEmpty()) {
 						return true;
 					};
+
+					# a trailer line is a field like any other: one that is not could hide a framing field
+					if(HeaderLineError(line) <> Nil) {
+						return false;
+					};
 					lines += 1;
-					size := 0;
+					line := "";
 				}
-				else if(value <> 13 | size > 0) {
-					size += 1;
+				else if(line->Size() < 65536) {
+					# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
+					if(value = 0) {
+						value := 1;
+					};
+					line->Append(value->As(Char));
 				};
 			};
 
@@ -1855,7 +2000,8 @@ bundle Web.HTTP {
 				written := CopyChunked(socket, writer);
 			}
 			else if(length_header <> Nil) {
-				length := length_header->Trim()->ToInt();
+				# two lengths, or one that is not a plain number, leave the body's size unknown
+				length := BodyLength(length_header);
 				if(length < 0) {
 					written := -1;
 				}
@@ -3790,15 +3936,16 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				tail->Line(line);
 				line := ReadStreamLine();
 			};
-			# the line the body ended in the middle of is one too, unless a wait that was cut off
-			# (a body that runs to the close) may have cut it
-			if(@cut_line <> Nil & <>@tail_cut) {
+			# the line the body ended in the middle of is one too, and so is what a wait that was cut
+			# off (a body that runs to the close) left unfinished: all of it was received
+			if(@cut_line <> Nil) {
 				if(@cut_line->Size() > 0) {
 					tail->Line(@cut_line);
 				};
 			};
 			@cut_line := Nil;
-			tail->Finish(<>@tail_cut);
+			# what was received is judged whole, as if the body had ended where the wait did
+			tail->Finish(true);
 			if(tail->Found()) {
 				@error := @error ?? "the server reported an error after the end of the reply";
 				@reported := true;
@@ -4069,11 +4216,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					named := cut->SubString(colon + 1, cut->Size() - colon - 1)->Trim();
 				}
 				else if(<>field->Equals("id") & <>field->Equals("retry")) {
-					# a body that runs to the close can end in the middle of a line because the wait for it
-					# was cut off, and then what it held of that line is not judged
-					if(<>@tail_cut) {
-						@scan->Add(cut, false);
-					};
+					@scan->Add(cut, false);
 				};
 			};
 
@@ -4167,14 +4310,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			if(value < 0) {
 				# not a line of an event, but a drain still looks at it for an error. What a wait that
 				# was cut off left of a multi-byte character is not a bad line, only an unfinished one
-				if(high & <>WebCommon->IsUtf8(@line_buf, size)) {
-					if(<>@tail_cut) {
-						FailBytes("the stream holds bytes that are not UTF-8");
+				# Everything received is judged as if the body had ended there. Only a character that our own
+				# wait cut off in the middle, at the very end, is let go, and only that last sequence
+				usable := size;
+				if(high) {
+					if(@tail_cut) {
+						usable := WebCommon->TrimIncompleteUtf8(@line_buf, size);
 					};
-					return Nil;
+					if(<>WebCommon->IsUtf8(@line_buf, usable)) {
+						FailBytes("the stream holds bytes that are not UTF-8");
+						return Nil;
+					};
 				};
-				part := Byte->New[size];
-				Runtime->Copy(part, 0, @line_buf, 0, size);
+				part := Byte->New[usable];
+				Runtime->Copy(part, 0, @line_buf, 0, usable);
 				chars := Byte->ToUnicode(part);
 				if(chars <> Nil) {
 					@cut_line := String->New(chars);
@@ -4360,6 +4509,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					Fail("the chunked trailer has more lines than the limit");
 					return;
 				};
+				# a trailer line is a field like any other: one that is not could hide a framing field
+				refused := WebCommon->HeaderLineError(trailer);
+				if(refused <> Nil) {
+					Fail("malformed trailer: {$refused}");
+					return;
+				};
 				trailer := ReadFramingLine();
 			};
 		}
@@ -4376,6 +4531,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					return Nil;
 				};
 
+				# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
+				if(value = 0) {
+					value := 1;
+				};
 				line->Append(value->As(Char));
 				count += 1;
 				value := ReadRawByte();

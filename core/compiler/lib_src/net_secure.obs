@@ -789,11 +789,7 @@ if(html <> Nil) {
 					socket->Close();
 					return Nil;
 				};
-				if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
-					status_line := status_line->SubString("HTTP/1."->Size() + 2,
-						status_line->Size() - "HTTP/1."->Size() - 2);
-					status_code := WebCommon->ParseStatusCode(status_line);
-				};
+				status_code := WebCommon->StatusLineCode(status_line);
 
 				head_bytes := 0;
 				head_lines := 0;
@@ -1012,11 +1008,7 @@ if(html <> Nil) {
 					socket->WriteBuffer(data);
 
 					status_line := socket->ReadLine();
-					if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
-						status_line := status_line->SubString("HTTP/1."->Size() + 2,
-							status_line->Size() - "HTTP/1."->Size() - 2);
-						status_code := WebCommon->ParseStatusCode(status_line);
-					};
+					status_code := WebCommon->StatusLineCode(status_line);
 
 					# no status line because the server did not send one in time
 					if(status_code = 0 & @limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
@@ -1028,6 +1020,8 @@ if(html <> Nil) {
 					# is not HTTP. A genuine 500 must fall through here so its headers
 					# and body are read like any other response.
 					if(status_code <> 0) {
+						# each response has its own fields: a length or a coding seen twice is one response's
+						@response_headers->Empty();
 						line : String := Nil;
 						do {
 							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
@@ -1036,7 +1030,12 @@ if(html <> Nil) {
 								return Nil;
 							};
 							if(line <> Nil & line->Size() > 0) {
-								# a line with no colon is not a field
+								# a line that is not a field is refused, not skipped: it could be the length
+								# or the coding of the body that follows
+								if(WebCommon->HeaderLineError(line) <> Nil) {
+									socket->Close();
+									return Nil;
+								};
 								index := line->Find(':');
 								if(index > 0) {
 									name := line->SubString(index);
@@ -1047,11 +1046,8 @@ if(html <> Nil) {
 									}
 									else {
 										field := name->ToLower();
-										# every upload URL a reply names is kept, so that each can be masked
-										if(field->Equals("x-goog-upload-url")) {
-											value := WebCommon->MergeField(field, @response_headers->Find(field), value);
-										};
-										@response_headers->Insert(field, value);
+										# the framing and coding fields are lists, and every upload URL a reply names is kept, so that each can be masked
+										@response_headers->Insert(field, WebCommon->MergeField(field, @response_headers->Find(field), value));
 									};
 								};
 							};
@@ -1100,7 +1096,13 @@ if(html <> Nil) {
 						else {
 							length_header : String := @response_headers->Find("content-length");
 							if(length_header <> Nil) {
-								content := WebCommon->ReadLength(length_header->ToInt(), socket);
+								length := WebCommon->BodyLength(length_header);
+								# two lengths, or one that is not a plain number, leave the body's size unknown
+								if(length < 0) {
+									socket->Close();
+									return Nil;
+								};
+								content := WebCommon->ReadLength(length, socket);
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
@@ -1553,11 +1555,7 @@ if(response <> Nil & response->GetCode() = 200) {
 
 					status_line := socket->ReadLine();
 
-					if(status_line <> Nil & status_line->StartsWith("HTTP/1.")) {
-						status_line := status_line->SubString("HTTP/1."->Size() + 2,
-							status_line->Size() - "HTTP/1."->Size() - 2);
-						status_code := WebCommon->ParseStatusCode(status_line);
-					};
+					status_code := WebCommon->StatusLineCode(status_line);
 
 					# no status line because the server did not send one in time
 					if(status_code = 0 & @limits->Timeout(TCPSecureSocket->GetLastError(), false)) {
@@ -1569,6 +1567,8 @@ if(response <> Nil & response->GetCode() = 200) {
 					# is not HTTP. A genuine 500 must fall through here so its headers
 					# and body are read like any other response.
 					if(status_code <> 0) {
+						# each response has its own fields: a length or a coding seen twice is one response's
+						@response_headers->Empty();
 						line : String := Nil;
 						do {
 							line := WebCommon->ReadHeadLine(socket, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
@@ -1577,7 +1577,12 @@ if(response <> Nil & response->GetCode() = 200) {
 								return Nil;
 							};
 							if(line <> Nil & line->Size() > 0) {
-								# a line with no colon is not a field
+								# a line that is not a field is refused, not skipped: it could be the length
+								# or the coding of the body that follows
+								if(WebCommon->HeaderLineError(line) <> Nil) {
+									socket->Close();
+									return Nil;
+								};
 								index := line->Find(':');
 								if(index > 0) {
 									name := line->SubString(index);
@@ -1587,7 +1592,7 @@ if(response <> Nil & response->GetCode() = 200) {
 										@cookies->AddBack(Cookie->New(value));
 									}
 									else {
-										@response_headers->Insert(name->ToLower(), value);
+										@response_headers->Insert(name->ToLower(), WebCommon->MergeField(name->ToLower(), @response_headers->Find(name->ToLower()), value));
 									};
 								};
 							};
@@ -1644,7 +1649,13 @@ if(response <> Nil & response->GetCode() = 200) {
 						else {
 							length_header : String := @response_headers->Find("content-length");
 							if(length_header <> Nil) {
-								content := WebCommon->ReadLength(length_header->ToInt(), socket);
+								length := WebCommon->BodyLength(length_header);
+								# two lengths, or one that is not a plain number, leave the body's size unknown
+								if(length < 0) {
+									socket->Close();
+									return Nil;
+								};
+								content := WebCommon->ReadLength(length, socket);
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
@@ -1868,6 +1879,7 @@ if(client->Connect()) {
 					header_max := 256;
 					header_count := 0;
 					header_end := false;
+					bad_header := false;
 					if(@status_code = 101) {
 						do {
 							line := ReadReplyLine(socket, bare_cr);
@@ -1876,6 +1888,9 @@ if(client->Connect()) {
 							};
 							if(line <> Nil & line->Size() > 0) {
 								header_count += 1;
+								if(WebCommon->HeaderLineError(line) <> Nil) {
+									bad_header := true;
+								};
 								index := line->Find(':');
 								if(index > 0) {
 									name := line->SubString(index)->Trim()->ToLower();
@@ -1901,6 +1916,9 @@ if(client->Connect()) {
 					# GetStatusMessage().
 					if(bare_cr[0]) {
 						@status_msg := "WebSocket handshake refused: a carriage return in the reply is not followed by a line feed";
+					}
+					else if(bad_header) {
+						@status_msg := "WebSocket handshake refused: a header line that is not a field";
 					}
 					else if(@status_code = 101 & header_end = false & header_count < header_max) {
 						@status_msg := "WebSocket handshake refused: the reply ended before the blank line that ends its headers";
