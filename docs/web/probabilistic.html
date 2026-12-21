@@ -124,10 +124,10 @@ observe value <span class="t-op">~</span> Dist(arguments);                     <
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">model</span> <span class="t-cls">Coin</span>(p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> { ... }
 
 <span class="t-kw">class</span> <span class="t-cls">Coin</span> {
-  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Run</span>(prob__trace : <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace, p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> { ... }
+  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Run</span>(prob$trace : <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace, p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> { ... }
   <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Model</span>(p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbModel {
-    <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Coin"</span>, \(<span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace) <span class="t-op">~</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbValue : (prob__t) <span class="t-op">=&gt;</span> {
-      <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbValue</span><span class="t-op">-&gt;</span>Of(<span class="t-cls">Coin</span><span class="t-op">-&gt;</span>Run(prob__t, p));
+    <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Coin"</span>, \(<span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace) <span class="t-op">~</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbValue : (prob$t) <span class="t-op">=&gt;</span> {
+      <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbValue</span><span class="t-op">-&gt;</span>Of(<span class="t-cls">Coin</span><span class="t-op">-&gt;</span>Run(prob$t, p));
     });
   }
 }
@@ -137,9 +137,9 @@ observe value <span class="t-op">~</span> Dist(arguments);                     <
       <tr><th>written</th><th>becomes</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="written"><code>sample Dist(args)</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Draw(prob__trace, site)</code></td></tr>
-      <tr><td data-label="written"><code>observe cond;</code></td><td data-label="becomes"><code>prob__trace-&gt;Condition(cond);</code></td></tr>
-      <tr><td data-label="written"><code>observe v ~ Dist(args);</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Observe(prob__trace, site, v);</code></td></tr>
+      <tr><td data-label="written"><code>sample Dist(args)</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Draw(prob$trace, site)</code></td></tr>
+      <tr><td data-label="written"><code>observe cond;</code></td><td data-label="becomes"><code>prob$trace-&gt;Condition(cond);</code></td></tr>
+      <tr><td data-label="written"><code>observe v ~ Dist(args);</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Observe(prob$trace, site, v);</code></td></tr>
       <tr><td data-label="written"><code>infer M(args) using importance(n, s)</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Importance(M-&gt;Model(args), n, s)</code></td></tr>
       <tr><td data-label="written"><code>infer M(args) using rejection(n, s)</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Rejection(M-&gt;Model(args), n, s)</code></td></tr>
       <tr><td data-label="written"><code>infer M(args) using enumerate()</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Enumerate(M-&gt;Model(args))</code></td></tr>
@@ -148,7 +148,7 @@ observe value <span class="t-op">~</span> Dist(arguments);                     <
     <ul>
      <li><strong>Sites.</strong> <code>site</code> is a number the parser gives each <code>sample</code> and <code>observe</code> in source order, per model. It labels where a choice came from, and the trace records it with the value. A site in a loop is one site hit many times, and every visit is its own choice, taken in order.</li>
      <li><strong>Errors where you wrote them.</strong> The body, the parameter list and the expressions in <code>sample</code> and <code>observe</code> are read in place, so a type error or a misspelled variable in a model is reported at the line and column of your text, not of the generated class.</li>
-     <li><strong>Hygiene.</strong> The names the lowering adds start <code>prob__</code>, so a model or one of its parameters may not start that way, or with <code>agent__</code>.</li>
+     <li><strong>Hygiene.</strong> The names the lowering adds (<code>prob$trace</code>, <code>prob$t</code>) have a <code>$</code> inside, which no program can write, so a model, its parameters and its locals may be called anything, <code>prob__total</code> included.</li>
     </ul>
     <p>Because the syntax is a convenience over a library, a model can also be built without it: <code>ProbModel-&gt;New(name, function)</code> takes a function of a <code>ProbTrace</code>. Use that to build a model from data at run time, which a <code>model</code> declaration, being fixed text, cannot.</p>
     <h2 id="what-observe-means">What <code>observe</code> means</h2>

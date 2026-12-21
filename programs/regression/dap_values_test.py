@@ -204,7 +204,7 @@ if st:
     check("a comparison of negative Ints is signed", [s.evaluate(e, top) for e in ("0 - 1 < 2", "2 > 0 - 1", "0 - 3 < 0 - 1")]
           == ["true", "true", "true"], f"got {[s.evaluate(e, top) for e in ('0 - 1 < 2', '2 > 0 - 1', '0 - 3 < 0 - 1')]}")
 
-    check("no hidden local of the compiler is in the Locals view", not [n for n in local if n.startswith("#") or n.startswith("prob__")],
+    check("no hidden local of the compiler is in the Locals view", not [n for n in local if n.startswith("#") or "$" in n],
           f"got {sorted(local)}")
     check("the user's own locals are all there", {"values", "pos", "done", "count", "big", "flag", "ratio"} <= set(local),
           f"got {sorted(local)}")

@@ -11,8 +11,7 @@ Diagnostics (each source is compiled, as an LF and as a CRLF file; obc must fail
 problem and point at the line and column of the text that is wrong):
   the declaration itself: an unknown setting, a setting twice, no backend, an empty list, a list that ends in a
   comma, a missing ';', a missing ':', a setting that is not a name, a declaration that is not closed; an unknown
-  limit, a limit twice, an empty budget, a budget without braces; a parameter the compiler's own names could
-  clash with; one function given as a tool; a class with no '@tool' function given as a tool.
+  limit, a limit twice, an empty budget, a budget without braces; one function given as a tool; a class with no '@tool' function given as a tool.
   the user's own text, reported where it was written: a backend, instructions, tool, MCP server, tool name,
   limit or trace of the wrong type; a class that does not exist; an undefined name on the second line of a
   value; a parenthesis that is not closed; two values where one is expected; a parameter of an unknown type,
@@ -26,6 +25,8 @@ At run time (the program compiles; it must stop with the message and a non-zero 
   a tool that is Nil, an MCP server that is Nil.
 
 Left alone or supported (each source must compile and, run, print what it should):
+  names that start like the ones the compiler writes ('agent__b', 'agent__x0', 'agent__a'): the parameters of an
+  agent and the locals of the code around it (the compiler's own names have a '$' inside, which no program can write);
   an agent in a named bundle, reached by its full name and through 'use'; an agent on the first line of a file;
   a CRLF file; an agent whose tools class is in another file; an agent that needs no MCP library; 'agent' as the
   name of a class with a function called Build; 'agent' as a variable at the start of a statement, a function, a
@@ -115,8 +116,6 @@ BAD = [
      ["Expected '{' after 'budget'", "budget { steps : 8; tokens : 5000; }"], ": 8;"),
     ("a limit with no ';'", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { steps : 3 }\n}\n",
      ["Expected ';' after the limit 'steps', found '}'"], "}\n}\n"),
-    ("a parameter the compiler's names could clash with", "agent A(agent__b : Vector<AgentReply>) {\n\tbackend : ScriptedBackend->New(agent__b);\n}\n",
-     ["A parameter of an agent may not start with 'agent__'"], "agent__b : Vector"),
     ("one function as a tool", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools->Add;\n}\n",
      ["A tool of an agent is a class, not one function", "'allow' or 'deny'"], "Tools->Add;"),
     ("a class with no '@tool' function as a tool", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, NoTools;\n}\n",
@@ -200,6 +199,14 @@ OK = [
      {"main.obs": "use API.MCP, API.Agent, Collection;\n\nagent Clerk(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools;\n}\n\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n",
       "tools.obs": "use API.MCP;\n\n" + TOOLS},
+     "add=5\ndone\n", LIBS, False),
+    # the names the compiler writes for an agent ('agent$b', 'agent$x0', 'agent$a', ...) cannot be written by a program, so a
+    # program's own 'agent__b', 'agent__x0' and 'agent__a' are ordinary names, in the parameters and the code around the agent
+    ("parameters and locals named like the compiler's own names",
+     {"main.obs": "use API.MCP, API.Agent, Collection;\n\nagent Clerk(agent__b : Vector<AgentReply>, agent__x0 : Int, agent__a : Int) {\n\tbackend : ScriptedBackend->New(agent__b);\n"
+                  "\ttools : Tools;\n\tbudget { steps : agent__x0 + agent__a; }\n}\n\n" + TOOLS + "\n"
+                  "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tagent__r := 3;\n\t\tagent__g := 4;\n"
+                  "\t\tresult := Clerk->Build(script, agent__r, agent__g)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
      "add=5\ndone\n", LIBS, False),
     ("an agent that needs no MCP library",
      {"main.obs": "use API.Agent, Collection;\n\nagent Clerk(script : Vector<AgentReply>) {\n" + OKB + "\ttools : AgentTools->Calculator();\n\tbudget { steps : 2; }\n}\n\n"

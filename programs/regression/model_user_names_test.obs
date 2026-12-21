@@ -1,0 +1,92 @@
+# EXTRA_LIBS: ai
+#~
+A name that starts the way the compiler's own names once did is an ordinary name. The code the compiler writes
+for a 'model' has a trace and a lambda parameter of its own, and those have a '$' inside ('prob$trace',
+'prob$t'), which no program can write: so a program's 'prob__trace', 'prob__t' and 'prob__total' (a parameter,
+a local, a member of a class) never take the place of one, are not taken for one, and the debugger and the
+editor's completion do not hide them (dap_model_test.py and tools/lsp/tests/run_lsp_tests.py check that).
+Here the program checks what it can: a model that uses those names computes the answer worked out by hand.
+~#
+use System.AI;
+
+# P(heads) = prob__t, and 'prob__trace' is a weight the observation is checked against; the observation always
+# holds, so the posterior is the prior
+model Coin(prob__t : Float, prob__trace : Float) ~ Bool {
+	prob__total := 42;
+	prob__heads := sample Bernoulli(prob__t);
+	prob__weight := prob__trace;
+	observe prob__heads | (prob__weight > 0.1);
+	if(prob__total <> 42) {
+		return false;
+	};
+	return prob__heads;
+}
+
+# a local named like the trace, read after a 'sample' and an 'observe' of the same model
+model Twice(prob__a : Float) ~ Int {
+	prob__trace := 0;
+	each(prob__i : 2) {
+		if(sample Bernoulli(prob__a)) {
+			prob__trace += 1;
+		};
+	};
+	observe prob__trace > 0;
+	return prob__trace;
+}
+
+class ModelUserNames {
+	@prob__total : Int;
+	@prob__trace : Float;
+	@fails : static : Int;
+
+	New() {
+		@prob__total := 7;
+		@prob__trace := 0.5;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+		names := ModelUserNames->New();
+		Same(names->Total(), 7, "a member named prob__total");
+		Same(names->Locals(), 42, "a local named prob__total");
+
+		a := infer Coin(0.25, 0.5) using enumerate();
+		Near(a->Probability(true), 0.25, "a model with parameters and locals named prob__...");
+
+		# two flips with a head seen: P(2) = (1/4) / (3/4) = 1/3
+		b := infer Twice(0.5) using enumerate();
+		Near(b->Probability(2), 1.0 / 3.0, "a local named prob__trace in a model that samples and observes");
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: model user names ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	method : Total() ~ Int {
+		return @prob__total;
+	}
+
+	method : Locals() ~ Int {
+		prob__total := 42;
+		prob__trace := prob__total + 1;
+		return prob__trace - 1;
+	}
+
+	function : Near(got : Float, want : Float, what : String) ~ Nil {
+		if(<>((got - want)->Abs() <= 0.000000001)) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Same(got : Int, want : Int, what : String) ~ Nil {
+		if(got <> want) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

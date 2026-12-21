@@ -1272,11 +1272,12 @@ void DapAdapter::HandleScopes(int request_seq, const json& args)
   SendResponse(request_seq, "scopes", body);
 }
 
-// A name the compiler gives what the user did not write: 'prob__trace' and 'prob__t' of a model, 'agent__...' of an
-// agent, and the hidden locals of an expression ('#index#', '#post_update#'), which no program can name.
+// A name the compiler gives what the user did not write: 'prob$trace' and 'prob$t' of a model, 'agent$...' of an
+// agent (a '$' inside a name), and the hidden locals of an expression ('#index#', '#post_update#', a leading '#').
+// No program can spell either, so a name a program declares ('prob__total' too) is never taken for one.
 bool DapAdapter::IsCompilerName(const std::string& name)
 {
-  return name.compare(0, 6, "prob__") == 0 || name.compare(0, 7, "agent__") == 0 || (!name.empty() && name[0] == '#');
+  return (!name.empty() && name[0] == '#') || name.find('$', 1) != std::string::npos;
 }
 
 // Declarations are stored fully qualified ("Class:method:name"); clients want
@@ -1844,7 +1845,7 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
         }
 
         // A name the compiler wrote is not the user's variable: the trace a model's function is given
-        // (prob__trace), the hidden locals of an expression (#index#), and the pieces of an agent. Its slot
+        // (prob$trace), the hidden locals of an expression (#index#), and the pieces of an agent. Its slot
         // is still counted, so the variables after it stay on their own.
         if(IsCompilerName(name)) {
           mem_index++;
