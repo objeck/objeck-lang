@@ -1,0 +1,31 @@
+# Fixture for dap_values_test.py: what the debugger shows of plain values.
+#
+# A Bool is held as an Int, so the debug information has to say that a local, a parameter or a field is one, or
+# the Variables view shows 1 for true. A comparison of Floats has to answer true or false and not read as 0.
+# The line numbers the test uses are named at the top of the test.
+
+class Values {
+  @ready : Bool;
+  @level : Int;
+
+  New() {
+    @ready := true;
+    @level := 3;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Values->New()->Check(true, 2.5);
+  }
+
+  method : Check(flag : Bool, ratio : Float) ~ Nil {
+    values := Int->New[3];
+    pos := 1;
+    values[pos] += 2;
+    done := false;
+    count := 7;
+    big := ratio > 2.0;
+    # BREAKPOINT LINE
+    total := count + values[pos];
+    "{$total} {$big} {$done} {$flag}"->PrintLine();
+  }
+}

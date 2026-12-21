@@ -105,6 +105,11 @@ namespace instructions {
     OBJ_ARY_PARM,
     FUNC_PARM,
   };
+
+  // A program built with debug symbols writes a Bool local, parameter or field as INT_PARM plus this, so a debugger
+  // can show it as true or false and not as 0 or 1. Only the loader and the linker see it: they take it off, and
+  // the type everything else works with is INT_PARM, as it always was.
+  const int BOOL_PARM_MARK = 100;
 }
 
 /**

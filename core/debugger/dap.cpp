@@ -1272,6 +1272,13 @@ void DapAdapter::HandleScopes(int request_seq, const json& args)
   SendResponse(request_seq, "scopes", body);
 }
 
+// A name the compiler gives what the user did not write: 'prob__trace' and 'prob__t' of a model, 'agent__...' of an
+// agent, and the hidden locals of an expression ('#index#', '#post_update#'), which no program can name.
+bool DapAdapter::IsCompilerName(const std::string& name)
+{
+  return name.compare(0, 6, "prob__") == 0 || name.compare(0, 7, "agent__") == 0 || (!name.empty() && name[0] == '#');
+}
+
 // Declarations are stored fully qualified ("Class:method:name"); clients want
 // just the trailing name.
 std::string DapAdapter::ShortDeclarationName(const std::wstring& full_name)
@@ -1405,7 +1412,7 @@ std::string DapAdapter::HexText(size_t value)
 
 std::string DapAdapter::ClientValue(StackDclr& dclr, size_t* mem, int index)
 {
-  if(format_hex && dclr.type == INT_PARM && mem && index >= 0) {
+  if(format_hex && dclr.type == INT_PARM && !dclr.is_bool && mem && index >= 0) {
     return HexText(mem[index]);
   }
 
@@ -1836,10 +1843,21 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
           name = UnicodeToBytes(full_name);
         }
 
+        // A name the compiler wrote is not the user's variable: the trace a model's function is given
+        // (prob__trace), the hidden locals of an expression (#index#), and the pieces of an agent. Its slot
+        // is still counted, so the variables after it stay on their own.
+        if(IsCompilerName(name)) {
+          mem_index++;
+          if(dclr->type == FUNC_PARM) {
+            mem_index++;
+          }
+          continue;
+        }
+
         json var;
         var["name"] = name;
         var["value"] = FormatVariableValue(*dclr, frame, mem_index + offset);
-        if(format_hex && dclr->type == INT_PARM && frame && frame->mem && var["value"].get<std::string>().rfind("<", 0) != 0) {
+        if(format_hex && dclr->type == INT_PARM && !dclr->is_bool && frame && frame->mem && var["value"].get<std::string>().rfind("<", 0) != 0) {
           var["value"] = HexText(frame->mem[mem_index + offset]);
         }
         var["type"] = FormatVariableType(*dclr);
@@ -3201,7 +3219,7 @@ std::string DapAdapter::FormatVariableType(StackDclr& dclr)
     case CHAR_PARM:
       return "Char";
     case INT_PARM:
-      return "Int";
+      return dclr.is_bool ? "Bool" : "Int";
     case FLOAT_PARM:
       return "Float";
     case BYTE_ARY_PARM:

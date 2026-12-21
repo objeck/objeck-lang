@@ -1187,6 +1187,9 @@ struct StackDclr
   std::wstring name;
   ParamType type;
   long id;
+  // a Bool, which is an INT_PARM here: set only from the debug information of a program built with symbols, and
+  // for a debugger to show true or false
+  bool is_bool = false;
 };
 
 /********************************
@@ -1659,6 +1662,7 @@ class StackMethod {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }
@@ -2127,6 +2131,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           context = INST;
           return true;
@@ -2147,6 +2152,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           context = CLS;
           return true;
@@ -2193,6 +2199,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }
@@ -2218,6 +2225,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }

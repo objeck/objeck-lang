@@ -197,6 +197,11 @@ namespace backend {
       return type;
     }
 
+    // takes the instruction off the line it was written for (0 is no line): a debugger does not stop on it
+    void SetLineNumber(long l) {
+      line_num = l;
+    }
+
     frontend::Statement* GetStatement() {
       return statement;
     }
@@ -699,6 +704,18 @@ namespace backend {
     // the encoded return type ("i", "o.System.String", "m.(i,)~i", "n")
     const std::wstring& GetReturnName() {
       return rtrn_name;
+    }
+
+    // Takes every instruction off the lines of the source, for a method the compiler wrote and the user did not
+    // (the glue of a 'model'): the program is then built with no line for a debugger to stop on there. A line
+    // number is a debug-information detail: nothing else reads it.
+    void HideLines() {
+      for(size_t i = 0; i < blocks.size(); ++i) {
+        const std::vector<IntermediateInstruction*> instructions = blocks[i]->GetInstructions();
+        for(size_t j = 0; j < instructions.size(); ++j) {
+          instructions[j]->SetLineNumber(0);
+        }
+      }
     }
 
     std::vector<IntermediateBlock*> GetBlocks() {

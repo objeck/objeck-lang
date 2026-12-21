@@ -740,11 +740,18 @@ namespace backend {
   class IntermediateDeclaration {
     instructions::ParamType type;
     std::wstring name;
+    bool is_bool;
 
   public:
-    IntermediateDeclaration(const std::wstring &n, instructions::ParamType t) {
+    IntermediateDeclaration(const std::wstring &n, instructions::ParamType t, bool b = false) {
       type = t;
       name = n;
+      is_bool = b;
+    }
+
+    // a Bool, which the program holds as an Int; the debug information keeps the difference
+    bool IsBool() {
+      return is_bool;
     }
 
     instructions::ParamType GetType() {
@@ -756,7 +763,7 @@ namespace backend {
     }
 
     IntermediateDeclaration* Copy() {
-      return new IntermediateDeclaration(name, type);
+      return new IntermediateDeclaration(name, type, is_bool);
     }
   };
 
@@ -873,7 +880,7 @@ namespace backend {
       WriteInt((int)declarations.size(), out_stream);
       for(size_t i = 0; i < declarations.size(); ++i) {
         IntermediateDeclaration* entry = declarations[i];
-        WriteInt(entry->GetType(), out_stream);
+        WriteInt(is_debug && entry->IsBool() ? entry->GetType() + instructions::BOOL_PARM_MARK : entry->GetType(), out_stream);
         if(is_debug) {
           WriteString(entry->GetName(), out_stream);
         }

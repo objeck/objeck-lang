@@ -9,6 +9,11 @@ body is read from the user's own lines. Each check names what a client would see
  5. evaluate reads a parameter and a local of the model from the stopped frame
  6. next steps from one line of the body to the next, not into the glue the compiler wrote
  7. a breakpoint on a blank line after the model binds to the next line that has code
+ 8. a breakpoint on the model's header stops at the entry of the model's function, once for each run of the model
+    (it stopped three times, in the code the compiler wrote around the body: once for the model and once per run)
+ 9. a Bool the model samples is shown as true or false, in Variables and in evaluate
+10. the trace the compiler passes to the model's function is not among its locals
+11. evaluate of a comparison of Floats answers true or false
 """
 
 import json
@@ -159,6 +164,15 @@ class Session:
                 return {v["name"]: v["value"] for v in resp.get("body", {}).get("variables", [])} if resp else {}
         return {}
 
+    def locals_full(self, frame):
+        """Each local of the frame as the client was given it: name -> {value, type, ...}."""
+        sc = self.request("scopes", {"frameId": frame["id"]})
+        for scope in sc.get("body", {}).get("scopes", []) if sc else []:
+            if scope["name"] == "Locals":
+                resp = self.request("variables", {"variablesReference": scope["variablesReference"]})
+                return {v["name"]: v for v in resp.get("body", {}).get("variables", [])} if resp else {}
+        return {}
+
     def evaluate(self, expression, frame):
         resp = self.request("evaluate", {"expression": expression, "context": "watch", "frameId": frame["id"]})
         return resp.get("body", {}).get("result") if resp and resp.get("success") else None
@@ -199,6 +213,17 @@ if st:
     shown = s.locals(top)
     check("the locals are the model's parameter and what its sample and local hold",
           shown.get("p") == "0.25" and shown.get("weight") == "0.5" and "heads" in shown, f"got: {shown}")
+    check("the trace the compiler passes to the function is not among the locals",
+          not [name for name in shown if name.startswith("prob__")], f"got: {sorted(shown)}")
+    check("a Bool the model samples is true or false, and is a Bool", s.locals_full(top).get("heads", {}).get("type") == "Bool",
+          f"got: {s.locals_full(top).get('heads')}")
+    check("evaluate of that Bool answers true or false", s.evaluate("heads", top) in ("true", "false"),
+          f"got: {s.evaluate('heads', top)!r}")
+    check("evaluate of a comparison of Floats is true when it is", s.evaluate("p < 0.5", top) == "true",
+          f"got: {s.evaluate('p < 0.5', top)!r}")
+    check("and false when it is not", s.evaluate("p > 0.5", top) == "false", f"got: {s.evaluate('p > 0.5', top)!r}")
+    check("and a comparison of a Float with a local", s.evaluate("weight > p", top) == "true",
+          f"got: {s.evaluate('weight > p', top)!r}")
     values.append(shown.get("heads"))
     check("evaluate reads the model's parameter from the stopped frame", s.evaluate("p", top) == "0.25",
           f"got: {s.evaluate('p', top)}")
@@ -214,7 +239,7 @@ if st:
         frames2 = s.frames()
         again = frames2[0] if frames2 else None
         values.append(s.locals(again).get("heads") if again else None)
-    check("the sample has the other outcome on the second run", values == ["0", "1"], f"got: {values}")
+    check("the sample has the other outcome on the second run", values == ["false", "true"], f"got: {values}")
 
     # no more runs: the program ends, and prints what it found
     s.request("continue", {"threadId": 1})
@@ -262,6 +287,28 @@ st = s.wait_event("stopped", timeout=20.0)
 frames = s.frames() if st else []
 check("and stops in the class that follows, not in the model",
       bool(frames) and "ModelDebug" in frames[0]["name"] and frames[0]["line"] > BLANK_LINE, f"got: {frames[:1]}")
+s.close()
+
+# ============================================
+# Test 8: a breakpoint on the header binds to the body, and stops once for each run of the model
+# ============================================
+s = Session()
+bps = s.start([HEADER_LINE])
+bp = (bps or {}).get("body", {}).get("breakpoints", [{}])[0]
+check("a breakpoint on the header of a model is accepted", bp.get("verified") is True, f"got: {bp}")
+stops = []
+end = time.time() + 30
+while time.time() < end:
+    m = s.wait_for(lambda m: m.get("event") in ("stopped", "terminated"), timeout=10.0)
+    if m is None or m.get("event") == "terminated":
+        break
+    frames = s.frames()
+    stops.append((frames[0]["name"], frames[0]["line"]) if frames else None)
+    s.request("continue", {"threadId": 1})
+# the header is where the function that holds the body starts, so the stop is at its entry, as at the header of
+# any function: once for each run of the model, and in the model's own function
+check("it stops at the entry of the model's function, once for each of the two runs, and nowhere else",
+      len(stops) == 2 and all(stop and "Coin->Run" in stop[0] and stop[1] == HEADER_LINE for stop in stops), f"got: {stops}")
 s.close()
 
 
