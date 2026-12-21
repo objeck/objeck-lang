@@ -5429,6 +5429,7 @@ if(stream <> Nil) {
 		@legacy_call : Bool;
 		@done : Bool;
 		@failed : Bool;
+		@tail_events : System.Utility.TailEvents;
 
 		#~
 		@hidden
@@ -5436,7 +5437,8 @@ if(stream <> Nil) {
 		New(events : SSEStream, token : String) {
 			@events := events;
 			# what may follow the end of the reply: a ping, or the usage trailer of a chat stream (see TailPolicy)
-			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->CHAT));
+			@tail_events := System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->CHAT);
+			@events->SetTailPolicy(@tail_events);
 			@token := token;
 			@text := "";
 			@refusal := "";
@@ -5658,6 +5660,11 @@ if(completion <> Nil) {
 					Fail("The stream held an event that is not a JSON object");
 					return false;
 				};
+				# a named event after the reply's end holds nothing of its name (TailPolicy)
+				if(ended & <>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
+					Fail("The stream held an event after the end of the reply");
+					return false;
+				};
 				return true;
 			};
 
@@ -5710,6 +5717,7 @@ if(completion <> Nil) {
 					@model := chunk_model;
 				};
 			};
+			@tail_events->SetIdentity(@id, @model);
 			if(chunk_json->Has("created")) {
 				@created_at := API.OpenAI.EndPoint->IntMember(chunk_json, "created");
 			};
@@ -5721,6 +5729,7 @@ if(completion <> Nil) {
 			};
 			if(usage_json <> Nil & usage_json->GetType() = JsonElement->JsonType->OBJECT) {
 				@usage_json := usage_json;
+				@tail_events->SetUsage(usage_json->ToString());
 			};
 
 			choices_json := chunk_json->Get("choices");
@@ -5815,12 +5824,20 @@ if(completion <> Nil) {
 					};
 				};
 
+				# a reason said again says what was said, as the reader requires of any chunk after the first
+				# (a content filter may speak late); a chunk with none says nothing and is as quiet; a
+				# reason that is not a text is neither
 				reason_json := choice_json->Get("finish_reason");
-				if(reason_json = Nil) {
-					return false;
-				};
-				if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
-					return false;
+				if(reason_json <> Nil) {
+					if(<>reason_json->IsNull()) {
+						if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
+							return false;
+						};
+						again := reason_json->GetString();
+						if(again->Size() > 0 & <>again->Equals(@finish_reason) & <>again->Equals("content_filter")) {
+							return false;
+						};
+					};
 				};
 			};
 

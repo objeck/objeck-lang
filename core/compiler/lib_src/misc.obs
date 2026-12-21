@@ -2802,21 +2802,108 @@ Spinner->Last();
 		  service_tier and obfuscation, each of the kind it has in a chunk
 		* GEMINI: a ping, or a trailer: `usageMetadata` an object and/or `candidates` that add nothing (another
 		  candidate's, with an index that is not 0, or one with no content, as the finish reason said again),
-		  and no member but responseId, modelVersion and createTime besides, each text
+		  and no member but responseId, modelVersion and createTime besides, each text. A candidate that
+		  says why it stopped says what was said already (SetFinish): a finishReason that is another text, or
+		  not a text (a boolean, a number, null), fails the reply
+		* INTERACTIONS: a ping, or the event "done" that ends the stream
+
+		An event is judged by its name when it holds nothing: with no data only an unnamed event (one that
+		carries just an id or a retry), a ping, or the event the provider ends with (INTERACTIONS: "done");
+		the end mark "[DONE]" only as an unnamed event, or under the name the provider ends with. Any other
+		named event fails the reply, with data or without.
 		~#
 		@mode : Int;
+		@finish : String;
+		@id : String;
+		@model : String;
+		@usage : String;
 
 		enum Mode {
 			PING,
 			CHAT,
-			GEMINI
+			GEMINI,
+			INTERACTIONS
 		}
 
 		New(mode : TailEvents->Mode) {
 			@mode := mode->As(Int);
 		}
 
+		#~
+		The reason the reply gave for ending, which a candidate in what follows may say again and not change
+		@param reason the finish reason
+		~#
+		method : public : SetFinish(reason : String) ~ Nil {
+			@finish := reason;
+		}
+
+		#~
+		The id and the model the reply gave, which a trailer after it may say again and not change (one with
+		another id is a second reply's)
+		@param id the reply's id, or Nil
+		@param model the reply's model, or Nil
+		~#
+		method : public : SetIdentity(id : String, model : String) ~ Nil {
+			@id := id;
+			@model := model;
+		}
+
+		#~
+		The usage the reply gave, as JSON text, which a trailer after it may say again and not change
+		@param usage the reply's usage, or Nil
+		~#
+		method : public : SetUsage(usage : String) ~ Nil {
+			@usage := usage;
+		}
+
+		# whether a trailer's id or model says what the reply said, or one of them was not given
+		method : Same(json : JsonElement, member : String, held : String) ~ Bool {
+			value := json->Get(member);
+			if(value = Nil | held = Nil) {
+				return true;
+			};
+
+			if(value->GetType() <> JsonElement->JsonType->STRING) {
+				return true;
+			};
+
+			if(value->GetString()->Size() = 0 | held->Size() = 0) {
+				return true;
+			};
+
+			return value->GetString()->Equals(held);
+		}
+
+		# whether a trailer's usage is the one the reply gave, or none was given; the first a tail gives is kept
+		method : SameUsage(usage : JsonElement) ~ Bool {
+			written := usage->ToString();
+			if(@usage <> Nil) {
+				return @usage->Equals(written);
+			};
+
+			@usage := written;
+			return true;
+		}
+
 		method : public : Accepts(name : String, data : String) ~ Bool {
+			if(name = Nil | name->Size() = 0) {
+				name := "message";
+			};
+			data := data = Nil ? "" : data->Trim();
+
+			# nothing in the event, or the end mark: only its name says what it is
+			if(data->Size() = 0 | data->Equals("[DONE]")) {
+				if(name->Equals("message")) {
+					return true;
+				};
+
+				if(@mode = 3 & name->Equals("done")) {
+					return true;
+				};
+
+				return data->Size() = 0 & IsPingName(name);
+			};
+
 			json := JsonParser->TextToElement(data);
 			if(json = Nil) {
 				return false;
@@ -2878,7 +2965,7 @@ Spinner->Last();
 			return name->Equals("message") | IsPingName(name);
 		}
 
-		function : IsChatUsage(json : JsonElement) ~ Bool {
+		method : IsChatUsage(json : JsonElement) ~ Bool {
 			choices := json->Get("choices");
 			usage := json->Get("usage");
 			if(choices = Nil | usage = Nil) {
@@ -2890,6 +2977,10 @@ Spinner->Last();
 			};
 
 			if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			if(<>Same(json, "id", @id) | <>Same(json, "model", @model) | <>SameUsage(usage)) {
 				return false;
 			};
 
@@ -2921,7 +3012,7 @@ Spinner->Last();
 
 		# candidates that add nothing to the reply: another candidate's (an index that is not 0, which the reader
 		# does not put together) or one with no content at all (the finish reason said again)
-		function : IsQuiet(candidates : JsonElement) ~ Bool {
+		method : IsQuiet(candidates : JsonElement) ~ Bool {
 			if(candidates->GetType() <> JsonElement->JsonType->ARRAY | candidates->Size() = 0) {
 				return false;
 			};
@@ -2932,19 +3023,39 @@ Spinner->Last();
 					return false;
 				};
 
-				content := candidate->Get("content");
-				if(content <> Nil & <>content->IsNull()) {
-					index := candidate->Get("index");
-					if(index = Nil) {
-						return false;
-					};
-
+				# the first candidate is the one the reply was read from: its index is 0, or it has none
+				first := true;
+				index := candidate->Get("index");
+				if(index <> Nil & <>index->IsNull()) {
 					if(index->GetType() <> JsonElement->JsonType->NUMBER) {
 						return false;
 					};
+					first := index->GetInt() = 0;
+				};
 
-					if(index->GetInt() = 0) {
+				content := candidate->Get("content");
+				if(content <> Nil & <>content->IsNull()) {
+					# a candidate with content is no repeat of anything: only another candidate's
+					if(first | index = Nil) {
 						return false;
+					};
+				};
+
+				# a reason is a text; the first candidate's says again what was said
+				reason := candidate->Get("finishReason");
+				if(reason <> Nil) {
+					if(reason->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+
+					if(first) {
+						if(@finish = Nil) {
+							return false;
+						};
+
+						if(<>@finish->Equals(reason->GetString())) {
+							return false;
+						};
 					};
 				};
 			};
@@ -2952,7 +3063,7 @@ Spinner->Last();
 			return true;
 		}
 
-		function : IsGeminiUsage(json : JsonElement) ~ Bool {
+		method : IsGeminiUsage(json : JsonElement) ~ Bool {
 			usage := json->Get("usageMetadata");
 			candidates := json->Get("candidates");
 			if(usage = Nil & candidates = Nil) {
@@ -2963,6 +3074,14 @@ Spinner->Last();
 				if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
 					return false;
 				};
+
+				if(<>SameUsage(usage)) {
+					return false;
+				};
+			};
+
+			if(<>Same(json, "responseId", @id) | <>Same(json, "modelVersion", @model)) {
+				return false;
 			};
 
 			if(candidates <> Nil) {

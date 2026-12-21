@@ -3681,14 +3681,17 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 	events its own reader would accept at that point, and the few that carry no content: a ping, a
 	keep-alive, a usage trailer. TailCheck asks this for every event that is well formed and reports
 	no error; an event it does not accept (a content delta, a tool-call delta, an output item, an event of
-	a type it does not know, one that has no type) fails the reply, as a malformed one does. Without a
-	policy any well-formed event with no error is let go, as it was before the policies.
+	a type it does not know, one that has no type) fails the reply, as a malformed one does. An event
+	that is named is judged by its name even when it holds nothing (no data, or the end mark): a
+	"content_block_delta" with no data fails the reply as one with data does. Without a policy any
+	well-formed event with no error is let go, as it was before the policies.
 	~#
 	interface TailPolicy {
 		#~
 		Whether an event may follow the end of a reply
 		@param name the event's name, "message" when it has none
-		@param data the event's data, one JSON value that is well formed and holds no error
+		@param data the event's data: one JSON value that is well formed and holds no error, "" when the
+		event has none, or "[DONE]" for the end mark
 		@return true if the reply may be followed by it
 		~#
 		method : virtual : public : Accepts(name : String, data : String) ~ Bool;
@@ -3836,6 +3839,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					if(<>@policy->Accepts(@name, @data)) {
 						@rejected := true;
 					};
+				};
+			}
+			else if(strict & @policy <> Nil) {
+				# an event with no data, or the end mark: what it is named still says what it is, so a
+				# named content or completion event fails the reply with nothing in it, and so does one
+				# that is named and holds the end mark
+				shown := @has_data ? @data : "";
+				if(<>@policy->Accepts(@name, shown)) {
+					@rejected := true;
 				};
 			};
 
@@ -4129,6 +4141,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@tail_spent : Float;        # seconds the tail has taken, read from the clock
 		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
 		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
+		@end_name : String;         # the name the end mark came under
 		@tail_policy : TailPolicy;  # what may follow the end of the reply, Nil for any event that is whole
 		@tail_timeout : Int;        # most milliseconds the rest of a framed body may take
 		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
@@ -4324,18 +4337,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		Whether an event that was read after the one that completed the reply may be there, by the policy
 		(SetTailPolicy). For a reader that goes on reading events after the completing one (an event that
 		says why the model stopped is not always the last): it fails the reply with an event that is not
-		one the policy accepts. An event with no data says nothing, and is let go; so is any when there is
-		no policy
+		one the policy accepts. An event that is named holds nothing of what it names when it has no data,
+		and is judged by its name; one with no name and no data says nothing, and is let go; so is any
+		when there is no policy
 		@param name the event's name
 		@param data the event's data
 		@return true if the reply may be followed by the event
 		~#
 		method : public : AcceptsAfterEnd(name : String, data : String) ~ Bool {
-			if(@tail_policy = Nil | data = Nil) {
-				return true;
-			};
-
-			if(data->Trim()->Size() = 0) {
+			if(@tail_policy = Nil) {
 				return true;
 			};
 
@@ -4343,7 +4353,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				name := "message";
 			};
 
-			return @tail_policy->Accepts(name, data);
+			return @tail_policy->Accepts(name, data = Nil ? "" : data->Trim());
 		}
 
 		#~
@@ -4361,6 +4371,13 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			# what follows the reply is checked against a list of what it may hold (TailCheck), not
 			# for what is wrong with it, so a layout nobody thought of is refused too
 			tail := Web.HTTP.TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int), @tail_policy);
+			# an end mark that was sent under a name is that event, and the policy judges it by its name
+			if(@tail_policy <> Nil & @end_name <> Nil) {
+				if(<>@tail_policy->Accepts(@end_name, "[DONE]")) {
+					@error := @error ?? "the stream held an event after the end of the reply";
+					@reported := true;
+				};
+			};
 			line := ReadStreamLine();
 			while(line <> Nil) {
 				tail->Line(line);
@@ -4480,6 +4497,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 			if(@next_event->IsDone()) {
 				@is_done := true;
+				# the name the end mark came under is judged once the body is read on (Drain)
+				@end_name := @next_event->GetEvent();
 				return false;
 			};
 

@@ -353,7 +353,7 @@ class PostCompletionEventsTest {
 
 	function : GeminiReply() ~ String {
 		return Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}") +
-			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash'}");
+			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash','responseId':'r1'}");
 	}
 
 	function : InteractionReply() ~ String {
@@ -387,6 +387,27 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a delta named for a ping", Event("response.output_text.delta", "{'type':'ping'}"), false));
 	}
 
+	# named events that hold nothing, or hold the end mark: a name that is not a ping's fails the reply whatever
+	# it carries; the end mark with no name passes, and so does a ping with no data. The Gemini interactions
+	# stream ends with "event: done" and the end mark
+	function : Marks(list : Vector<After>, names : String[], ends_with_done : Bool) ~ Nil {
+		each(i : names) {
+			name := names[i];
+			list->AddBack(After->New("a " + name + " event with no data", "event: " + name + "\n\n", false));
+			list->AddBack(After->New("a " + name + " event with empty data", "event: " + name + "\ndata:\n\n", false));
+			list->AddBack(After->New("a " + name + " event with the end mark", "event: " + name + "\ndata: [DONE]\n\n", false));
+			list->AddBack(After->New("a " + name + " event with no data, no blank line", "event: " + name + "\n", false));
+			list->AddBack(After->New("a " + name + " event with the end mark, no blank line", "event: " + name + "\ndata: [DONE]", false));
+		};
+		list->AddBack(After->New("a ping with no data", "event: ping\n\n", true));
+		list->AddBack(After->New("a keepalive with no data", "event: keepalive\n\n", true));
+		list->AddBack(After->New("a ping with the end mark", "event: ping\ndata: [DONE]\n\n", false));
+		list->AddBack(After->New("the end mark", "data: [DONE]\n\n", true));
+		list->AddBack(After->New("an event with only an id", "id: 7\n\n", true));
+		list->AddBack(After->New("a done event with the end mark", "event: done\ndata: [DONE]\n\n", ends_with_done));
+		list->AddBack(After->New("a done event with no data", "event: done\n\n", ends_with_done));
+	}
+
 	function : ResponsesAfter() ~ Vector<After> {
 		list := Vector->New()<After>;
 		Pings(list);
@@ -402,6 +423,7 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a created", Event("response.created", "{'type':'response.created','response':{'id':'resp_t'}}"), false));
 		list->AddBack(After->New("an in_progress", Event("response.in_progress", "{'type':'response.in_progress','response':{'id':'resp_s'}}"), false));
 		list->AddBack(After->New("a delta with no event name", Data("{'type':'response.output_text.delta','delta':'x'}"), false));
+		Marks(list, ["response.output_text.delta", "response.completed", "response.output_item.added"], false);
 		return list;
 	}
 
@@ -416,6 +438,13 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a tool call delta", Data("{'id':'c','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'function':{'arguments':'{}'}}]},'finish_reason':null}]}"), false));
 		list->AddBack(After->New("another finish reason", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':'length'}]}"), false));
 		list->AddBack(After->New("choices with a usage", Data("{'choices':[{'index':0,'delta':{'content':'x'}}],'usage':{'total_tokens':1}}"), false));
+		list->AddBack(After->New("a usage trailer of another id", Data("{'id':'c2','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}"), false));
+		list->AddBack(After->New("a usage trailer of another model", Data("{'id':'c','model':'m2','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}"), false));
+		list->AddBack(After->New("a usage trailer with another usage", Data("{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':99}}"), false));
+		list->AddBack(After->New("a usage trailer with an id that is empty", Data("{'id':'','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}"), true));
+		list->AddBack(After->New("a usage trailer, said twice the same", Data("{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}") + Data("{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}"), true));
+		list->AddBack(After->New("a usage trailer, then another that differs", Data("{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}") + Data("{'id':'c','choices':[],'usage':{'prompt_tokens':5,'completion_tokens':6,'total_tokens':11}}"), false));
+		Marks(list, ["delta", "chat.completion.chunk", "content"], false);
 		return list;
 	}
 
@@ -430,6 +459,7 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a message start", Event("message_start", "{'type':'message_start','message':{'id':'msg_t'}}"), false));
 		list->AddBack(After->New("a second message stop", Event("message_stop", "{'type':'message_stop'}"), false));
 		list->AddBack(After->New("a delta with no event name", Data("{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'x'}}"), false));
+		Marks(list, ["content_block_delta", "message_stop", "message_delta", "content_block_start"], false);
 		return list;
 	}
 
@@ -445,6 +475,29 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("usage that is not an object", Data("{'usageMetadata':5}"), false));
 		list->AddBack(After->New("usage and a member nobody defined", Data("{'usageMetadata':{'totalTokenCount':9},'extra':1}"), false));
 		list->AddBack(After->New("a prompt feedback", Data("{'promptFeedback':{'blockReason':'SAFETY'}}"), false));
+		list->AddBack(After->New("a trailer of another response", Data("{'usageMetadata':{'totalTokenCount':9},'responseId':'r2'}"), false));
+		list->AddBack(After->New("a trailer of another model", Data("{'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-4'}"), false));
+		list->AddBack(After->New("a trailer with another usage", Data("{'usageMetadata':{'totalTokenCount':10}}"), false));
+		list->AddBack(After->New("a trailer with the same usage, response and model", Data("{'usageMetadata':{'totalTokenCount':9},'responseId':'r1','modelVersion':'gemini-3.8-flash'}"), true));
+		# the finish reason of the first candidate said again, or changed, in each of the places an event may be
+		each(place : 2) {
+			where := place = 0 ? "" : "data: [DONE]\n\n";
+			tag := place = 0 ? "" : ", after the end mark";
+			list->AddBack(After->New("the same finish reason" + tag, where + Data("{'candidates':[{'finishReason':'STOP'}]}"), true));
+			list->AddBack(After->New("the same finish reason with an index 0" + tag, where + Data("{'candidates':[{'index':0,'finishReason':'STOP'}]}"), true));
+			list->AddBack(After->New("another finish reason, MAX_TOKENS" + tag, where + Data("{'candidates':[{'finishReason':'MAX_TOKENS'}]}"), false));
+			list->AddBack(After->New("another finish reason with an index 0" + tag, where + Data("{'candidates':[{'index':0,'finishReason':'SAFETY'}]}"), false));
+			list->AddBack(After->New("a finish reason that is a boolean" + tag, where + Data("{'candidates':[{'finishReason':true}]}"), false));
+			list->AddBack(After->New("a finish reason that is null" + tag, where + Data("{'candidates':[{'finishReason':null}]}"), false));
+			list->AddBack(After->New("a finish reason that is a number" + tag, where + Data("{'candidates':[{'finishReason':1}]}"), false));
+			list->AddBack(After->New("a finish reason that is an object" + tag, where + Data("{'candidates':[{'finishReason':{'a':1}}]}"), false));
+			list->AddBack(After->New("a finish reason that is not specified" + tag, where + Data("{'candidates':[{'finishReason':'FINISH_REASON_UNSPECIFIED'}]}"), false));
+			list->AddBack(After->New("another candidate's finish reason" + tag, where + Data("{'candidates':[{'index':1,'finishReason':'MAX_TOKENS'}]}"), true));
+			list->AddBack(After->New("another candidate's finish reason that is a boolean" + tag, where + Data("{'candidates':[{'index':1,'finishReason':false}]}"), false));
+			list->AddBack(After->New("the same finish reason said twice" + tag, where + Data("{'candidates':[{'finishReason':'STOP'}]}") + Data("{'candidates':[{'finishReason':'STOP'}]}"), true));
+			list->AddBack(After->New("the same finish reason, then another" + tag, where + Data("{'candidates':[{'finishReason':'STOP'}]}") + Data("{'candidates':[{'finishReason':'MAX_TOKENS'}]}"), false));
+		};
+		Marks(list, ["content", "interaction.completed", "candidate"], false);
 		return list;
 	}
 
@@ -457,6 +510,7 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a second completed", Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed'}}"), false));
 		list->AddBack(After->New("a created", Data("{'event_type':'interaction.created','interaction':{'id':'v1_t'}}"), false));
 		list->AddBack(After->New("an event with no type", Data("{'index':0}"), false));
+		Marks(list, ["content.delta", "interaction.completed", "step.delta"], true);
 		return list;
 	}
 
@@ -467,6 +521,7 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a data event holding a done object", Data("{'model':'m','response':'','done':true}"), false));
 		list->AddBack(After->New("a bare reply line", Q("{'model':'m','response':'x','done':false}\n"), false));
 		list->AddBack(After->New("a bare empty object line", "{}\n", false));
+		Marks(list, ["response", "chunk", "delta"], false);
 		return list;
 	}
 
@@ -591,6 +646,26 @@ class PostCompletionEventsTest {
 				if(after->GetName()->Find("ends inside") < 0 & (after->GetText()->StartsWith("event: ping") | after->GetText()->StartsWith(":") | after->GetText()->Equals("\n"))) {
 					Try(1, framing, "before the end mark: " + after->GetName(), ChatReply(after->GetText()), after->IsOk());
 				};
+			};
+		};
+
+		# and between the finish reason and the end mark: the finish said again with what it may carry
+		extras := Vector->New()<After>;
+		extras->AddBack(After->New("the finish reason said again", Data("{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}"), true));
+		extras->AddBack(After->New("the finish reason said again with an empty role delta", Data("{'id':'c','choices':[{'index':0,'delta':{'role':'assistant','content':''},'finish_reason':'stop'}]}"), true));
+		extras->AddBack(After->New("a chunk with no finish reason and an empty delta", Data("{'id':'c','choices':[{'index':0,'delta':{}}]}"), true));
+		extras->AddBack(After->New("a chunk with a finish reason that is null and an empty delta", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':null}]}"), true));
+		extras->AddBack(After->New("another finish reason", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':'length'}]}"), false));
+		extras->AddBack(After->New("a finish reason that is a number", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':5}]}"), false));
+		extras->AddBack(After->New("a finish reason that is a boolean", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':true}]}"), false));
+		extras->AddBack(After->New("a content filter that speaks late", Data("{'id':'c','choices':[{'index':0,'delta':{},'finish_reason':'content_filter'}]}"), true));
+		extras->AddBack(After->New("a named event with no data", "event: delta\n\n", false));
+		extras->AddBack(After->New("a named event with the end mark", "event: delta\ndata: [DONE]\n\n", false));
+		extras->AddBack(After->New("a named ping with no data", "event: ping\n\n", true));
+		each(framing : 3) {
+			each(i : extras) {
+				after := extras->Get(i);
+				Try(1, framing, "before the end mark: " + after->GetName(), ChatReply(after->GetText()), after->IsOk());
 			};
 		};
 
