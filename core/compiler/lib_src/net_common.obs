@@ -3201,6 +3201,14 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				};
 
 				if(line->IsEmpty()) {
+					# a plain JSON error in the body, followed by its blank line, was received whole:
+					# it fails the stream, as it does when the body ends before the blank line
+					if(stray) {
+						@error := @error ?? "the server reported an error in the body";
+						@reported := true;
+						stray := false;
+					};
+
 					# Blank line = end of event
 					# an event that was given a name is told even with nothing to say: what it should
 					# have carried is missing, and that is for its reader to judge

@@ -201,6 +201,12 @@ class SseStreamTest {
 		Check("a .failed event name: an error", @error <> Nil);
 		events := Read(ok + late + "\n", false);
 		Check("a plain JSON error line with no blank line: an error", @error <> Nil);
+		events := Read(ok + late + "\n\n", false);
+		Check("a plain JSON error line with its blank line: an error", @error <> Nil);
+		events := Read(ok + late + "\n\ndata: [DONE]\n\n", false);
+		Check("a plain JSON error line, its blank line, then DONE: an error", @error <> Nil);
+		events := Read(ok + "{\"choices\":[]}\n\n", false);
+		Check("a plain JSON line that is no error, with its blank line: no error", @error = Nil);
 
 		# data over several lines, the error object across them
 		events := Read(ok + "data: {\"error\":\ndata: {\"message\":\"x\"}}\n", false);
