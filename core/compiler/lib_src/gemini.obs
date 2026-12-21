@@ -6641,7 +6641,9 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				event := @events->Next();
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
-				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed"))) {
+				# and so is data that says it is one, by what it holds or by the kind it names, in
+				# any of the shapes the shared check knows (an array of events, a "type" that names a failure)
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed") | Web.HTTP.WebCommon->IsErrorJson(event->GetData()))) {
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
 				};
@@ -10433,7 +10435,9 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				event := @events->Next();
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
-				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed"))) {
+				# and so is data that says it is one, by what it holds or by the kind it names, in
+				# any of the shapes the shared check knows (an array of events, a "type" that names a failure)
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed") | Web.HTTP.WebCommon->IsErrorJson(event->GetData()))) {
 					@failed := true;
 					EndPoint->SetLastError("The stream reported an error");
 				};

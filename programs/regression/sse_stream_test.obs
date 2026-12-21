@@ -142,6 +142,13 @@ class SseStreamTest {
 		events := Read("", false);
 		Check("empty body", events->Equals(""));
 
+		# the SSE specification drops a byte order mark that starts the body
+		marks := Char->New[1];
+		marks[0] := 65279->As(Char);
+		bom := String->New(marks);
+		events := Read("{$bom}data: one\n\n", false);
+		Check("a byte order mark starting the body is dropped", events->Equals("one") & @error = Nil);
+
 		events := Read(": keep-alive\n\nevent: note\ndata: a\ndata: b\n\n", false);
 		Check("comment, event name and two data lines", events->Equals("a\nb"));
 
@@ -492,6 +499,21 @@ class SseStreamTest {
 		Check("DONE, then a cut chunked body: an error", @error <> Nil);
 		Check("DONE, then the length: complete", AfterDone("data: one\n\ndata: [DONE]\n\n", Nil, "25")->Equals("one") & @error = Nil & @complete);
 		Check("DONE, then the zero chunk: complete", AfterDone("19\r\ndata: one\n\ndata: [DONE]\n\n\r\n0\r\n\r\n", "chunked", Nil)->Equals("one") & @error = Nil & @complete);
+		# an error laid out over lines after the end mark (gate 63), and what else a body may hold there
+		pretty := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n";
+		done := "data: one\n\ndata: [DONE]\n\n";
+		pretty_size := (done + pretty)->ToByteArray()->Size();
+		Check("DONE, then an indented error: an error", AfterDone(done + pretty, Nil, "{$pretty_size}")->Equals("one") & @error <> Nil & @error->Has("error"));
+		pretty_crlf := pretty->ReplaceAll("\n", "\r\n");
+		crlf_size := (done + pretty_crlf)->ToByteArray()->Size();
+		Check("DONE, then an indented error, CR LF: an error", AfterDone(done + pretty_crlf, Nil, "{$crlf_size}")->Equals("one") & @error <> Nil);
+		html := "<html>\n<body>502 Bad Gateway</body>\n</html>\n";
+		html_size := (done + html)->ToByteArray()->Size();
+		Check("DONE, then an HTML page: an error", AfterDone(done + html, Nil, "{$html_size}")->Equals("one") & @error <> Nil);
+		usage := "{\n  \"usage\": {\n    \"error\": \"nested\"\n  }\n}\n";
+		usage_size := (done + usage)->ToByteArray()->Size();
+		Check("DONE, then an indented document with no error: complete", AfterDone(done + usage, Nil, "{$usage_size}")->Equals("one") & @error = Nil & @complete);
+
 		Check("DONE, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
 
 		# an error the server sends after its end mark is not thrown away with the rest

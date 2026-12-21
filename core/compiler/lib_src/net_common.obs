@@ -799,18 +799,88 @@ bundle Web.HTTP {
 				return false;
 			};
 
+			return IsErrorValue(data, 0);
+		}
+
+		# An object, or each object of an array (an array of events), from the first value at or after 'start'
+		function : IsErrorValue(data : String, start : Int) ~ Bool {
 			size := data->Size();
-			i := 0;
-			while(i < size & IsGap(data, i, '[')) {
+			i := start;
+			while(i < size & IsGap(data, i, ' ')) {
 				i += 1;
 			};
 			if(i >= size) {
 				return false;
 			};
-			if(data->Get(i) <> '{') {
+
+			if(data->Get(i) = '{') {
+				return IsErrorObject(data, i);
+			};
+
+			if(data->Get(i) <> '[') {
 				return false;
 			};
 
+			# the elements, one after another: an object is looked into, anything else is stepped over
+			i += 1;
+			while(i < size) {
+				while(i < size & IsGap(data, i, ',')) {
+					i += 1;
+				};
+				if(i >= size | data->Get(i) = ']') {
+					return false;
+				};
+
+				c := data->Get(i);
+				if(c = '{' | c = '[') {
+					if(IsErrorValue(data, i)) {
+						return true;
+					};
+				};
+				i := EndOfValue(data, i);
+			};
+
+			return false;
+		}
+
+		# the index just after the value that starts at 'start' (the end of the text for one cut short)
+		function : EndOfValue(data : String, start : Int) ~ Int {
+			size := data->Size();
+			depth := 0;
+			i := start;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					i += 1;
+					while(i < size & data->Get(i) <> '"') {
+						i += data->Get(i) = '\\' ? 2 : 1;
+					};
+					if(depth = 0) {
+						return i + 1;
+					};
+				}
+				else if(c = '{' | c = '[') {
+					depth += 1;
+				}
+				else if(c = '}' | c = ']') {
+					depth -= 1;
+					if(depth <= 0) {
+						return i + 1;
+					};
+				}
+				else if(depth = 0 & (c = ',' | IsGap(data, i, ' '))) {
+					return i;
+				};
+				i += 1;
+			};
+
+			return size;
+		}
+
+		# the members of the object that starts at 'start'
+		function : IsErrorObject(data : String, start : Int) ~ Bool {
+			size := data->Size();
+			i := start;
 			depth := 0;
 			name : String := Nil;
 			valued := false;
@@ -948,7 +1018,8 @@ bundle Web.HTTP {
 		# blank space, or the separator given
 		function : private : IsGap(text : String, i : Int, separator : Char) ~ Bool {
 			c := text->Get(i);
-			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = separator;
+			# a byte order mark is blank space here: a body may start with one
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = separator | c->As(Int) = 65279;
 		}
 
 		# text with one level of JSON's escapes undone
@@ -2766,6 +2837,185 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 	}
 
 	#~
+	@hidden
+	~#
+	class BodyScan {
+		#~
+		The lines of a body that are not part of the events or objects its reader handles (text
+		in a gap between events, what follows the end of the reply), judged for what they say:
+
+		* a JSON document, however it is laid out (one line, or indented over many, with CR LF
+		  or LF, after blank lines, after a byte order mark), is an error when it reports one:
+		  the "error" member, or an event type that names a failure (WebCommon->IsErrorJson).
+		  A document that does not report one is data, and is let go
+		* anything else (plain text, an HTML page from a gateway, a JSON value that is not an
+		  object or an array) is not what an event stream or a stream of JSON lines holds. After
+		  the end of the reply, or at the end of the body, it is reported as unexpected;
+		  between events it is let go, as the SSE specification has it
+
+		A document is followed by its brackets, so one that is cut short is judged by what
+		arrived of it.
+		~#
+		@text : String;
+		@depth : Int;
+		@in_string : Bool;
+		@escaped : Bool;
+		@active : Bool;
+		@plain : Bool;
+		@found : Bool;
+		@unexpected : Bool;
+		@limit : Int;
+
+		New(limit : Int) {
+			@limit := limit;
+			@text := "";
+		}
+
+		# one line that is none of the reader's own; after_end is true once the reply has ended
+		method : public : Add(line : String, after_end : Bool) ~ Nil {
+			size := line->Size();
+			first := 0;
+			while(first < size & IsBlank(line->Get(first))) {
+				first += 1;
+			};
+
+			if(first >= size) {
+				if(@active) {
+					Append("\n");
+				};
+				return;
+			};
+
+			if(<>@active) {
+				c := line->Get(first);
+				if(c <> '{' & c <> '[') {
+					# text that is no JSON document
+					@plain := true;
+					if(after_end) {
+						@unexpected := true;
+					};
+					return;
+				};
+				Start();
+			};
+
+			Append(line);
+			Append("\n");
+
+			# the characters of this line, to see where the document ends: brackets inside a string
+			# do not count, and a backslash escapes the next character
+			i := 0;
+			closed := -1;
+			while(i < size & closed < 0) {
+				c := line->Get(i);
+				if(@in_string) {
+					if(@escaped) {
+						@escaped := false;
+					}
+					else if(c = '\\') {
+						@escaped := true;
+					}
+					else if(c = '"') {
+						@in_string := false;
+					};
+				}
+				else if(c = '"') {
+					@in_string := true;
+				}
+				else if(c = '{' | c = '[') {
+					@depth += 1;
+				}
+				else if(c = '}' | c = ']') {
+					@depth -= 1;
+					if(@depth <= 0) {
+						closed := i;
+					};
+				};
+				i += 1;
+			};
+
+			if(closed >= 0) {
+				Judge(false);
+				# a second document on the same line
+				if(closed + 1 < size) {
+					Add(line->SubString(closed + 1, size - closed - 1), after_end);
+				};
+			}
+			else if(@text->Size() > @limit) {
+				# larger than a document is read to: what arrived is all that is judged
+				Judge(false);
+			};
+		}
+
+		# a field of the reader's own ends a document that was still going
+		method : public : Interrupt() ~ Nil {
+			if(@active) {
+				Judge(false);
+			};
+		}
+
+		# the body ends: a document still going is judged by what arrived, and text left over after the last event is reported
+		method : public : Finish(after_end : Bool) ~ Nil {
+			if(@active) {
+				Judge(true);
+			};
+			if(@plain) {
+				@unexpected := true;
+				@plain := false;
+			};
+		}
+
+		# an event was handed out: the text before it was a gap between events
+		method : public : ClearPlain() ~ Nil {
+			@plain := false;
+		}
+
+		method : public : Found() ~ Bool {
+			return @found;
+		}
+
+		method : public : Unexpected() ~ Bool {
+			return @unexpected;
+		}
+
+		method : public : Reset() ~ Nil {
+			@found := false;
+			@unexpected := false;
+		}
+
+		method : Judge(at_end : Bool) ~ Nil {
+			if(Web.HTTP.WebCommon->IsErrorJson(@text)) {
+				@found := true;
+			};
+			# a document the body ends in the middle of, and that has reported no error so far, is let go: it
+			# said nothing, and a body cut short is the framing's to find (Content-Length, the last chunk)
+			@active := false;
+			@text := "";
+			@depth := 0;
+			@in_string := false;
+			@escaped := false;
+		}
+
+		method : Start() ~ Nil {
+			@active := true;
+			@text := "";
+			@depth := 0;
+			@in_string := false;
+			@escaped := false;
+		}
+
+		method : Append(text : String) ~ Nil {
+			if(@text->Size() <= @limit) {
+				@text += text;
+			};
+		}
+
+		function : IsBlank(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c->As(Int) = 65279;
+		}
+	}
+
+	#~
 	Server-Sent Events (SSE) stream reader.
 	Reads events from an HTTP text/event-stream response line by line.
 
@@ -2825,6 +3075,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@line_bytes : Int;          # bytes of the line ReadStreamLine returned last
 		@cut_line : String;         # what the body ended on without a line ending
 		@reported : Bool;           # a drain met an error the server sent
+		@scan : BodyScan;           # the lines that are not fields of an event, judged for what they say
+		@draining : Bool;           # Drain is reading: the reply has ended
+		@lines : Int;               # lines of the body handed out so far
 		@line_buf : Byte[];
 		@one : Byte[];
 		@error : String;
@@ -2903,6 +3156,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_line := 1048576;
 			@max_event := 16777216;
 			@one := Byte->New[1];
+			@scan := BodyScan->New(1048576);
 			@retry := -1;
 			@tail_bytes := -1;
 			@tail_timeout := 300000;
@@ -3023,49 +3277,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		keeps the body open.
 		~#
 		method : public : Drain() ~ Nil {
-			# read by lines, not thrown away: an error the server sent after its end mark must
-			# not go with the rest
-			# an event's data may take several lines, which are one value
-			data := "";
-			parts := 0;
-			reported := false;
-			line := ReadStreamLine();
-			while(line <> Nil) {
-				if(Web.HTTP.WebCommon->IsErrorLine(line)) {
-					reported := true;
+			# read as events, not thrown away: an error the server sent after its end mark must
+			# not go with the rest. An event is one when its name says it failed or its data holds an
+			# error; what is outside the events is judged as ReadEvent says (BodyScan)
+			@draining := true;
+			event := ReadEvent();
+			while(event <> Nil) {
+				named := event->GetEvent();
+				if(Web.HTTP.WebCommon->IsErrorLine("event: {$named}") | Web.HTTP.WebCommon->IsErrorJson(event->GetData())) {
+					@error := @error ?? "the server reported an error after the end of the reply";
+					@reported := true;
 				};
-
-				if(line->IsEmpty()) {
-					if(parts > 1 & Web.HTTP.WebCommon->IsErrorJson(data)) {
-						reported := true;
-					};
-					data := "";
-					parts := 0;
-				}
-				else if(line->StartsWith("data:") & data->Size() <= @max_event) {
-					data += line->SubString(5, line->Size() - 5);
-					data += "\n";
-					parts += 1;
-				};
-				line := ReadStreamLine();
+				event := ReadEvent();
 			};
-			# a last line with no ending
-			if(@cut_line <> Nil) {
-				if(Web.HTTP.WebCommon->IsErrorLine(@cut_line)) {
-					reported := true;
-				};
-				if(@cut_line->StartsWith("data:")) {
-					data += @cut_line->SubString(5, @cut_line->Size() - 5);
-					parts += 1;
-				};
-			};
-			if(parts > 1 & Web.HTTP.WebCommon->IsErrorJson(data)) {
-				reported := true;
-			};
-			if(reported) {
-				@error := @error ?? "the server reported an error after the end of the reply";
-				@reported := true;
-			};
+			@draining := false;
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;
@@ -3189,7 +3414,6 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			id : String;
 			has_data := false;
 			event_size := 0;
-			stray := false;
 
 			# Read lines until we hit a blank line (event boundary)
 			line := ReadStreamLine();
@@ -3201,24 +3425,18 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				};
 
 				if(line->IsEmpty()) {
-					# a plain JSON error in the body, followed by its blank line, was received whole:
-					# it fails the stream, as it does when the body ends before the blank line
-					if(stray) {
-						@error := @error ?? "the server reported an error in the body";
-						@reported := true;
-						stray := false;
-					};
-
 					# Blank line = end of event
 					# an event that was given a name is told even with nothing to say: what it should
 					# have carried is missing, and that is for its reader to judge
 					if(has_data | <>event_type->Equals("message")) {
+						@scan->ClearPlain();
 						return SSEEvent->New(event_type, data_buf, id);
 					};
+					# a blank line inside a document laid out over lines is part of it
+					@scan->Add(line, @draining);
 					# Nothing gathered: the next event starts afresh
 					event_type := "message";
 					event_size := 0;
-					stray := false;
 					line := ReadStreamLine();
 					continue;
 				};
@@ -3231,9 +3449,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 				# Parse field
 				colon := line->Find(':');
+				field := line;
+				value := "";
 				if(colon >= 0) {
 					field := line->SubString(colon);
-					value := "";
 					if(colon + 1 < line->Size()) {
 						value := line->SubString(colon + 1, line->Size() - colon - 1);
 						# SSE spec: strip single leading space after colon
@@ -3241,28 +3460,32 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 							value := value->SubString(1, value->Size() - 1);
 						};
 					};
+				};
 
-					if(field->Equals("data")) {
-						if(has_data) {
-							data_buf += "\n";
-						};
-						data_buf += value;
-						has_data := true;
-					}
-					else if(field->Equals("event")) {
-						event_type := value;
-					}
-					else if(field->Equals("id")) {
-						id := value;
-					}
-					else if(field->Equals("retry")) {
-						SetRetry(value);
-					}
-					else if(<>stray) {
-						# a line that is no field but holds an error object (a server that put plain JSON
-						# in the body): only told if the body ends before the event does
-						stray := Web.HTTP.WebCommon->IsErrorJson(line);
+				if(field->Equals("data")) {
+					InterruptScan();
+					if(has_data) {
+						data_buf += "\n";
 					};
+					data_buf += value;
+					has_data := true;
+				}
+				else if(field->Equals("event")) {
+					InterruptScan();
+					event_type := value;
+				}
+				else if(field->Equals("id")) {
+					InterruptScan();
+					id := value;
+				}
+				else if(field->Equals("retry")) {
+					InterruptScan();
+					SetRetry(value);
+				}
+				else {
+					# no field of an event: a line of a document, or text, that the body holds outside its events
+					@scan->Add(line, @draining);
+					Told();
 				};
 
 				line := ReadStreamLine();
@@ -3271,32 +3494,70 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			# The stream ended: what was gathered never reached its blank line, so it is
 			# not an event, unless it reports an error: a reader that took the end of the
 			# body for the end of the reply would otherwise miss it
-			CheckPending(event_type, data_buf, has_data, stray);
+			CheckPending(event_type, data_buf, has_data);
 			return Nil;
+		}
+
+		# a field of an event ends a document that was still going
+		method : InterruptScan() ~ Nil {
+			@scan->Interrupt();
+			Told();
+		}
+
+		# what BodyScan found is the stream's error
+		method : Told() ~ Nil {
+			if(@scan->Found()) {
+				@error := @error ?? (@draining ? "the server reported an error after the end of the reply" : "the server reported an error in the body");
+				@reported := true;
+			};
+			if(@scan->Unexpected()) {
+				@error := @error ?? (@draining ? "the body held content that is not an event after the end of the reply" : "the body ended with content that is not an event");
+				@reported := true;
+			};
+			@scan->Reset();
 		}
 
 		# An event the body ended in the middle of, with no blank line after it (or a last line
 		# with no line ending), is dropped as the SSE specification has it, except an event that
 		# says it is an error, by its name or by its data: that fails the stream, as the same
-		# event does when its blank line is there. GetError reports it.
-		method : CheckPending(named : String, data : String, has_data : Bool, stray : Bool) ~ Nil {
-			if(@cut_line <> Nil) {
-				if(@cut_line->StartsWith("data:")) {
+		# event does when its blank line is there. GetError reports it. What is outside the
+		# events is judged too, and a document laid out over lines that the body ends in the
+		# middle of by what arrived of it.
+		method : CheckPending(named : String, data : String, has_data : Bool) ~ Nil {
+			if(@cut_line <> Nil & @cut_line->Size() > 0) {
+				cut := @cut_line;
+				@cut_line := Nil;
+				colon := cut->Find(':');
+				field := cut;
+				if(colon >= 0) {
+					field := cut->SubString(colon);
+				};
+
+				if(cut->Get(0) = ':') {
+					# a comment
+					field := ":";
+				}
+				else if(field->Equals("data")) {
 					if(has_data) {
 						data += "\n";
 					};
-					data += @cut_line->SubString(5, @cut_line->Size() - 5);
+					data += cut->SubString(colon + 1, cut->Size() - colon - 1);
 					has_data := true;
 				}
-				else if(@cut_line->StartsWith("event:")) {
-					named := @cut_line->SubString(6, @cut_line->Size() - 6)->Trim();
+				else if(field->Equals("event")) {
+					named := cut->SubString(colon + 1, cut->Size() - colon - 1)->Trim();
+				}
+				else if(<>field->Equals("id") & <>field->Equals("retry")) {
+					# a body that runs to the close can end in the middle of a line only because the wait was
+					# cut off (the connection is still open), so what it held of that line is not judged;
+					# a framed body that stops in a line is cut short, which its framing says
+					if(IsFramed()) {
+						@scan->Add(cut, @draining);
+					};
 				};
 			};
 
-			failing := stray | Web.HTTP.WebCommon->IsErrorLine("event: {$named}");
-			if(<>failing & @cut_line <> Nil) {
-				failing := Web.HTTP.WebCommon->IsErrorJson(@cut_line);
-			};
+			failing := Web.HTTP.WebCommon->IsErrorLine("event: {$named}");
 			if(<>failing & has_data) {
 				failing := Web.HTTP.WebCommon->IsErrorJson(data);
 			};
@@ -3305,6 +3566,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				@error := @error ?? "the server reported an error in an event that the body ended before the end of";
 				@reported := true;
 			};
+
+			@scan->Finish(@draining);
+			Told();
 		}
 
 		# the value of a "retry" field: ASCII digits only, anything else is ignored
@@ -3386,12 +3650,19 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 			@line_bytes := size;
 			if(size = 0) {
+				@lines += 1;
 				return "";
 			};
 
 			line := Byte->New[size];
 			Runtime->Copy(line, 0, @line_buf, 0, size);
-			return String->New(Byte->ToUnicode(line));
+			text := String->New(Byte->ToUnicode(line));
+			# the SSE specification drops a byte order mark that starts the body
+			if(@lines = 0 & text->Size() > 0 & text->Get(0)->As(Int) = 65279) {
+				text := text->SubString(1, text->Size() - 1);
+			};
+			@lines += 1;
+			return text;
 		}
 
 		# one byte of the body, with any chunk framing taken off; -1 at the end, which stays

@@ -861,8 +861,9 @@ bundle API.Anthropic {
 				};
 			};
 
-			# an error is one, whatever the event is called
-			if(failing | (named <> Nil & named->Equals("error")) | Field->Given(json, "error") <> Nil) {
+			# an error is one, whatever the event is called, and so is data the shared check reads as
+			# one (an array of events, a failed "response")
+			if(failing | (named <> Nil & named->Equals("error")) | Field->Given(json, "error") <> Nil | Web.HTTP.WebCommon->IsErrorJson(data)) {
 				StreamError(json);
 				return Nil;
 			};

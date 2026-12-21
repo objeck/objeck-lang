@@ -1,0 +1,600 @@
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,net,net_server,json,cipher,misc
+# TIMEOUT: 600
+#~
+The shapes in which a server's error can arrive in a body that was received whole, run through
+every reader that decides "this body held an error": one list of bodies, each reader in turn.
+
+A reply the reader would accept is built for each reader (the OpenAI chat and Responses
+streams, the Anthropic stream, the Gemini content and Interactions streams, a bare SSEStream,
+the Ollama chat stream, a bare HttpStream of JSON lines), and a shape is put into it before
+its first event, between its events, before the "[DONE]" that ends it (where it has one) and
+at its very end. The body has its exact Content-Length, so the end is known and nothing waits.
+
+What a body may hold, and what is decided (the same list for every reader):
+ * a JSON document that reports an error is an error wherever it is, however it is laid
+   out: on one line or over many, indented by spaces or tabs, with LF or CR LF, after blank
+   lines, after a byte order mark; the "error" member, an event type that names a failure,
+   an "error" or a failed status inside "response" or "interaction", an array of such
+   documents, and a document split over several "data:" lines
+ * an event named "error", with or without data, with or without its blank line
+ * a JSON document that reports no error (usage, an "error":null, a nested "error" key in a
+   tool result) is data and is let go
+ * text that is no JSON document (plain text, an HTML page, a JSON string or number) is not
+   what a stream of events or of JSON lines holds: at the end of the body, or after the end of
+   the reply, it is an error; between events it is let go, as the SSE specification has it
+   (a stream of JSON lines is stricter: there it is an error anywhere)
+~#
+use Data.JSON;
+use Collection, System.IO.Filesystem;
+
+class Shape {
+	@name : String;
+	@text : String;
+	@kind : Int;        # 0 an error, 1 data, 2 text that is no JSON document
+	@sse_only : Bool;   # lines of an event stream: no use in a body of JSON lines
+	@end_only : Bool;   # needs the body to end with it (it has no blank line)
+	@event_level : Bool; # an event: what a bare stream hands to its reader, and does not judge
+
+	New(name : String, text : String, kind : Int) {
+		@name := name;
+		@text := text;
+		@kind := kind;
+	}
+
+	method : public : SseOnly() ~ Shape {
+		@sse_only := true;
+		return @self;
+	}
+
+	method : public : EventLevel() ~ Shape {
+		@event_level := true;
+		@sse_only := true;
+		return @self;
+	}
+
+	method : public : IsEventLevel() ~ Bool { return @event_level; }
+
+	method : public : EndOnly() ~ Shape {
+		@end_only := true;
+		return @self;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetText() ~ String { return @text; }
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : IsSseOnly() ~ Bool { return @sse_only; }
+	method : public : IsEndOnly() ~ Bool { return @end_only; }
+}
+
+class Reader {
+	@name : String;
+	@id : Int;
+	@blocks : Vector<String>;
+	@done : String;        # what ends the body after the reply ("" for none)
+	@lines : Bool;         # a body of JSON lines, not of events
+
+	New(name : String, id : Int, blocks : Vector<String>, done : String, lines : Bool) {
+		@name := name;
+		@id := id;
+		@blocks := blocks;
+		@done := done;
+		@lines := lines;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetId() ~ Int { return @id; }
+	method : public : GetBlocks() ~ Vector<String> { return @blocks; }
+	method : public : GetDone() ~ String { return @done; }
+	method : public : IsLines() ~ Bool { return @lines; }
+}
+
+class Mock from System.Concurrency.Thread {
+	@server : System.IO.Net.TCPSecureSocketServer;
+	@body : static : String;
+	@type : static : String;
+
+	New(server : System.IO.Net.TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	function : Set(type : String, body : String) ~ Nil {
+		@type := type;
+		@body := body;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			bytes := @body->ToByteArray();
+			size := bytes->Size();
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+			client->WriteBuffer(0, size, bytes);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+class AiErrorShapesTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@port : static : Int;
+	@cert : static : String;
+	@failed_by : static : Map<String, IntRef>;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# ---- the shapes ----
+
+	function : Shapes() ~ Vector<Shape> {
+		shapes := Vector->New()<Shape>;
+		late := "{\"error\":{\"message\":\"late failure\"}}";
+		marks := Char->New[1];
+		marks[0] := 65279->As(Char);
+		bom := String->New(marks);
+
+		# errors, as a JSON document laid out in many ways
+		shapes->AddBack(Shape->New("one line", late + "\n", 0));
+		shapes->AddBack(Shape->New("one line and a blank line", late + "\n\n", 0));
+		shapes->AddBack(Shape->New("indented", "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n", 0));
+		shapes->AddBack(Shape->New("indented and a blank line", "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n", 0));
+		shapes->AddBack(Shape->New("indented, CR LF", "{\r\n  \"error\": {\r\n    \"message\": \"late failure\"\r\n  }\r\n}\r\n\r\n", 0));
+		shapes->AddBack(Shape->New("indented with tabs", "{\n\t\"error\": {\n\t\t\"message\": \"late failure\"\n\t}\n}\n", 0));
+		shapes->AddBack(Shape->New("indented after blank lines", "\n\n\n{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n", 0));
+		shapes->AddBack(Shape->New("deeply indented", "        {\n          \"error\": {\n            \"message\": \"late failure\"\n          }\n        }\n", 0));
+		shapes->AddBack(Shape->New("after a byte order mark", bom + "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n", 0));
+		shapes->AddBack(Shape->New("error after other members", "{\n  \"id\": 1,\n  \"note\": \"x\",\n  \"error\": \"late failure\"\n}\n", 0));
+		shapes->AddBack(Shape->New("error text", "{\"error\":\"late failure\"}\n", 0));
+		shapes->AddBack(Shape->New("error number", "{\"error\":500}\n", 0));
+		shapes->AddBack(Shape->New("error true", "{\"error\":true}\n", 0));
+		shapes->AddBack(Shape->New("type error", "{\"type\":\"error\",\"message\":\"late failure\"}\n", 0));
+		shapes->AddBack(Shape->New("indented type error", "{\n  \"type\": \"error\",\n  \"message\": \"late failure\"\n}\n", 0));
+		shapes->AddBack(Shape->New("type response.failed", "{\"type\":\"response.failed\"}\n", 0));
+		shapes->AddBack(Shape->New("event_type error", "{\"event_type\":\"error\"}\n", 0));
+		shapes->AddBack(Shape->New("response error", "{\"response\":{\"id\":\"r\",\"error\":{\"message\":\"late failure\"}}}\n", 0));
+		shapes->AddBack(Shape->New("indented response failed", "{\n  \"response\": {\n    \"id\": \"r\",\n    \"status\": \"failed\"\n  }\n}\n", 0));
+		shapes->AddBack(Shape->New("indented interaction error", "{\n  \"interaction\": {\n    \"error\": {\n      \"message\": \"late failure\"\n    }\n  }\n}\n", 0));
+		shapes->AddBack(Shape->New("array of one error", "[" + late + "]\n", 0));
+		shapes->AddBack(Shape->New("array, the error second", "[{\"a\":1},{\"error\":\"late failure\"}]\n", 0));
+		shapes->AddBack(Shape->New("indented array", "[\n  {\n    \"a\": 1\n  },\n  {\n    \"error\": \"late failure\"\n  }\n]\n", 0));
+		shapes->AddBack(Shape->New("two documents on a line, the error second", "{\"a\":1} " + late + "\n", 0));
+
+		# errors, as events
+		shapes->AddBack(Shape->New("error event", "event: error\ndata: " + late + "\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("error event, no data", "event: error\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("failed event", "event: response.failed\ndata: {}\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("data that is an error", "data: " + late + "\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("data that is a type error", "data: {\"type\":\"error\"}\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("data over several lines", "data: {\ndata:   \"error\": {\ndata:     \"message\": \"late failure\"\ndata:   }\ndata: }\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("data that is an array of events", "data: [{\"a\":1},{\"error\":\"late failure\"}]\n\n", 0)->EventLevel());
+		shapes->AddBack(Shape->New("error event, no blank line", "event: error\ndata: " + late + "\n", 0)->SseOnly()->EndOnly());
+		shapes->AddBack(Shape->New("error data, no line ending", "event: error\ndata: " + late, 0)->SseOnly()->EndOnly());
+		shapes->AddBack(Shape->New("data that is an error, no blank line", "data: " + late + "\n", 0)->SseOnly()->EndOnly());
+		shapes->AddBack(Shape->New("document, no blank line, no line ending", late, 0)->EndOnly());
+		shapes->AddBack(Shape->New("indented document cut off after its error", "{\n  \"error\": {\n    \"message\": \"late failure\"", 0)->EndOnly());
+
+		# data: a document that reports no error is let go
+		shapes->AddBack(Shape->New("usage", "{\"usage\":{\"total_tokens\":3}}\n", 1));
+		shapes->AddBack(Shape->New("indented usage", "{\n  \"usage\": {\n    \"total_tokens\": 3\n  }\n}\n\n", 1));
+		shapes->AddBack(Shape->New("error null", "{\"error\":null}\n", 1));
+		shapes->AddBack(Shape->New("indented error null", "{\n  \"error\": null,\n  \"id\": 2\n}\n", 1));
+		shapes->AddBack(Shape->New("error false", "{\"error\":false}\n", 1));
+		shapes->AddBack(Shape->New("a nested error key", "{\n  \"result\": {\n    \"error\": \"the tool said so\"\n  },\n  \"ok\": true\n}\n", 1));
+		shapes->AddBack(Shape->New("error in a string", "{\"content\":\"the error was fixed\",\"type\":\"tool_result\"}\n", 1));
+		shapes->AddBack(Shape->New("error in a nested array", "{\"items\":[{\"error\":\"x\"}]}\n", 1));
+		shapes->AddBack(Shape->New("array of data", "[1,2,3]\n", 1));
+		shapes->AddBack(Shape->New("array of documents without an error", "[{\"a\":1},{\"b\":{\"error\":2}}]\n", 1));
+		shapes->AddBack(Shape->New("a string with brackets", "{\"note\":\"} { error ]\"}\n", 1));
+		shapes->AddBack(Shape->New("a comment", ": keep-alive\n\n", 1)->SseOnly());
+		shapes->AddBack(Shape->New("retry", "retry: 3000\n\n", 1)->SseOnly());
+		shapes->AddBack(Shape->New("blank lines", "\n\n\n", 1));
+		shapes->AddBack(Shape->New("an id", "id: 7\n\n", 1)->SseOnly());
+		shapes->AddBack(Shape->New("a ping event", "event: ping\n\n", 1)->SseOnly()->EndOnly());
+
+		# text that is no JSON document
+		shapes->AddBack(Shape->New("plain text", "Bad Gateway\n", 2));
+		shapes->AddBack(Shape->New("an HTML page", "<html>\n<body>\n<h1>502 Bad Gateway</h1>\n</body>\n</html>\n", 2));
+		shapes->AddBack(Shape->New("a JSON string", "\"error\"\n", 2));
+		shapes->AddBack(Shape->New("a JSON number", "42\n", 2));
+		shapes->AddBack(Shape->New("null", "null\n", 2));
+		shapes->AddBack(Shape->New("a header-like line", "x-trace: 1\n", 2));
+		shapes->AddBack(Shape->New("plain text, no line ending", "Bad Gateway", 2)->EndOnly());
+
+		return shapes;
+	}
+
+	# ---- the readers' replies ----
+
+	function : Readers() ~ Vector<Reader> {
+		readers := Vector->New()<Reader>;
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("data: one\n\n");
+		blocks->AddBack("data: two\n\n");
+		readers->AddBack(Reader->New("SSEStream", 0, blocks, "data: [DONE]\n\n", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n");
+		blocks->AddBack("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+		readers->AddBack(Reader->New("OpenAI chat", 1, blocks, "data: [DONE]\n\n", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}}\n\n");
+		blocks->AddBack("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\n");
+		blocks->AddBack("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n");
+		readers->AddBack(Reader->New("OpenAI responses", 2, blocks, "", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n");
+		blocks->AddBack("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
+		blocks->AddBack("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n");
+		blocks->AddBack("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n");
+		blocks->AddBack("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n");
+		blocks->AddBack("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+		readers->AddBack(Reader->New("Anthropic", 3, blocks, "", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hel\"}]}}]}\n\n");
+		blocks->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"lo\"}]},\"finishReason\":\"STOP\"}]}\n\n");
+		readers->AddBack(Reader->New("Gemini content", 4, blocks, "data: [DONE]\n\n", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n");
+		blocks->AddBack("data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Hi\"}}\n\n");
+		blocks->AddBack("data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"i2\",\"status\":\"completed\"}}\n\n");
+		readers->AddBack(Reader->New("Gemini interactions", 5, blocks, "event: done\ndata: [DONE]\n\n", false));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n");
+		blocks->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":true}\n");
+		readers->AddBack(Reader->New("Ollama chat", 6, blocks, "", true));
+
+		blocks := Vector->New()<String>;
+		blocks->AddBack("{\"n\":1}\n");
+		blocks->AddBack("{\"n\":2}\n");
+		readers->AddBack(Reader->New("HttpStream", 7, blocks, "", true));
+
+		return readers;
+	}
+
+	# ---- running one body through one reader: true when the reader took the body as a good reply ----
+
+	function : Run(reader : Reader, body : String) ~ Bool {
+		id := reader->GetId();
+		if(id = 0 | id = 1 | id = 2 | id = 3 | id = 4 | id = 5) {
+			Mock->Set("text/event-stream", body);
+		}
+		else {
+			Mock->Set("application/x-ndjson", body);
+		};
+
+		if(id = 0) {
+			return RunSse(body);
+		}
+		else if(id = 1) {
+			return RunOpenAIChat();
+		}
+		else if(id = 2) {
+			return RunResponses();
+		}
+		else if(id = 3) {
+			return RunAnthropic();
+		}
+		else if(id = 4) {
+			return RunGeminiContent();
+		}
+		else if(id = 5) {
+			return RunGeminiInteraction();
+		}
+		else if(id = 6) {
+			return RunOllama();
+		};
+
+		return RunHttpStream();
+	}
+
+	function : RunSse(body : String) ~ Bool {
+		client := Web.HTTP.HttpsClient->New();
+		stream := client->StreamPost(Web.HTTP.Url->New("https://localhost:{$@port}/v1/x"), "{}"->ToByteArray(), "application/json", @cert);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		whole := stream->FinishBody();
+		clean := stream->GetError() = Nil;
+		stream->Close();
+		return whole & clean;
+	}
+
+	function : RunOpenAIChat() ~ Bool {
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return false;
+		};
+		completion := chat->GetCompletion();
+		return completion <> Nil & <>chat->IsFailed();
+	}
+
+	function : RunResponses() ~ Bool {
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+	}
+
+	function : RunAnthropic() ~ Bool {
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		return stream->GetReply() <> Nil;
+	}
+
+	function : RunGeminiContent() ~ Bool {
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$@port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		return stream->GetCandidate() <> Nil;
+	}
+
+	function : RunGeminiInteraction() ~ Bool {
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$@port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		return stream->GetInteraction() <> Nil;
+	}
+
+	function : RunOllama() ~ Bool {
+		API.Ollama.EndPoint->SetHost("https://localhost:{$@port}");
+		API.Ollama.EndPoint->SetCertificate(@cert);
+		chat := API.Ollama.Chat->New("m", false);
+		stream := chat->Stream("hi");
+		if(stream = Nil) {
+			return false;
+		};
+		return stream->GetReply() <> Nil;
+	}
+
+	function : RunHttpStream() ~ Bool {
+		stream := Web.HTTP.HttpStream->New("GET", Web.HTTP.Url->New("https://localhost:{$@port}/x"));
+		stream->SetCertificate(@cert);
+		stream->SetReadTimeout(10000);
+		if(<>stream->Send(Nil, Nil)) {
+			stream->Close();
+			return false;
+		};
+
+		# the reply's own lines are read by the caller; what follows them is judged by FinishBody
+		line := stream->ReadLine();
+		while(line <> Nil & <>line->Has("\"n\":2")) {
+			line := stream->ReadLine();
+		};
+		if(line = Nil) {
+			stream->Close();
+			return false;
+		};
+		whole := stream->FinishBody();
+		clean := stream->GetError() = Nil;
+		stream->Close();
+		return whole & clean;
+	}
+
+	# ---- the bodies ----
+
+	# 0 before the first event, 1 between the events, 2 before what ends the body, 3 at the end
+	function : Body(reader : Reader, shape : Shape, position : Int) ~ String {
+		blocks := reader->GetBlocks();
+		text := shape->GetText();
+		body := "";
+		if(position = 0) {
+			body += text;
+		};
+		each(i : blocks) {
+			body += blocks->Get(i);
+			if(position = 1 & i = 0) {
+				body += text;
+			};
+		};
+		if(position = 2) {
+			body += text;
+		};
+		body += reader->GetDone();
+		if(position = 3) {
+			body += text;
+		};
+
+		return body;
+	}
+
+	# what the reader should do with the shape in that position: true to take it
+	function : Expected(reader : Reader, shape : Shape, position : Int) ~ Bool {
+		kind := shape->GetKind();
+		if(kind = 0) {
+			return false;
+		};
+		if(kind = 1) {
+			return true;
+		};
+
+		# text that is no JSON document: an error at the end, and in a body of JSON lines anywhere;
+		# between the events of a stream it is let go
+		# (the Interactions stream's reply is over at its completed event, before the end mark)
+		if(position = 3 | reader->IsLines() | (position = 2 & reader->GetId() = 5)) {
+			return false;
+		};
+		return true;
+	}
+
+	function : PositionName(position : Int) ~ String {
+		if(position = 0) {
+			return "before the first event";
+		};
+		if(position = 1) {
+			return "between events";
+		};
+		if(position = 2) {
+			return "before the end mark";
+		};
+		return "at the end";
+	}
+
+	# one body through one reader, if the shape belongs in that body and that place
+	function : Try(reader : Reader, shape : Shape, position : Int) ~ Nil {
+		if(shape->IsSseOnly() & reader->IsLines()) {
+			return;
+		};
+		if(shape->IsEndOnly() & position <> 3) {
+			return;
+		};
+		# a bare stream hands its events to a reader, whose business their meaning is; what follows
+		# the end mark it judges itself
+		if(reader->GetId() = 0 & shape->IsEventLevel() & position <> 3) {
+			return;
+		};
+		# lines a caller reads are the caller's: the bare lines stream is judged after its reply
+		if(reader->GetId() = 7 & position <> 3) {
+			return;
+		};
+		if(position = 2 & reader->GetDone()->IsEmpty()) {
+			return;
+		};
+		# the Ollama reader reads every line as one of its own objects
+		if(reader->GetId() = 6 & shape->GetKind() = 1 & position <> 3) {
+			return;
+		};
+
+		body := Body(reader, shape, position);
+		took := Run(reader, body);
+		want := Expected(reader, shape, position);
+		@checks += 1;
+		if(took <> want) {
+			where := PositionName(position);
+			said := "refused";
+			if(took) {
+				said := "taken";
+			};
+			should := "refused";
+			if(want) {
+				should := "taken";
+			};
+			who := reader->GetName();
+			what := shape->GetName();
+			"  [FAIL] {$who}: {$what}, {$where}: {$said}, should be {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@failed_by := Map->New()<String, IntRef>;
+		@cert := "ai-error-shapes-{$Runtime->GetProcessId()}-cert.pem";
+		key := "ai-error-shapes-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		# OpenAI has no certificate pin: its calls skip verification for this self-signed mock
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+
+		server := System.IO.Net.TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>server->Listen()) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		Mock->New(server)->Execute(Nil);
+
+		shapes := Shapes();
+		readers := Readers();
+		positions := 4;
+		each(r : readers) {
+			reader := readers->Get(r);
+			"-- {$reader->GetName()}"->PrintLine();
+			each(s : shapes) {
+				each(position : positions) {
+					Try(reader, shapes->Get(s), position);
+				};
+			};
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} bodies were read the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_error_shapes_test ({$@checks} bodies)"->PrintLine();
+	}
+}

@@ -5660,6 +5660,11 @@ if(completion <> Nil) {
 				Fail(API.OpenAI.EndPoint->ParseErrorMessage(chunk_json));
 				return false;
 			};
+			# data that says it is an error by the kind it names, as the shared check reads it
+			if(Web.HTTP.WebCommon->IsErrorJson(data)) {
+				Fail("The stream reported an error");
+				return false;
+			};
 
 			if(<>Fits(chunk_json, "id", JsonElement->JsonType->STRING) |
 					<>Fits(chunk_json, "model", JsonElement->JsonType->STRING) |

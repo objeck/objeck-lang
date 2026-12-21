@@ -469,6 +469,8 @@ class HttpStreamChunkedTest {
 	@plain_port : static : Int;
 	@error : static : String;
 	@elapsed : static : Float;
+	@again : static : Bool;
+	@first_error : static : String;
 	@truncated : static : Bool;
 
 	function : Main(args : String[]) ~ Nil {
@@ -586,6 +588,13 @@ class HttpStreamChunkedTest {
 		Check("cut after the line: FinishBody fails", <>Finished(cert, "/done_cut") & @truncated & @error <> Nil);
 		Check("short of the length after the line: FinishBody fails", <>Finished(cert, "/done_short") & @truncated & @error <> Nil);
 		Check("an error after the line: FinishBody fails", <>Finished(cert, "/done_error") & @error <> Nil);
+		# asked again, FinishBody gives the same answer and the same error, whole body or not
+		verdict := Finished(cert, "/done_error", 3000, true);
+		Check("an error after the line, FinishBody twice: false both times, one error", <>verdict & <>@again & @error <> Nil & @error->Equals(@first_error));
+		verdict := Finished(cert, "/late_end", 8000, true);
+		Check("a whole body, FinishBody twice: true both times", verdict & @again & @error = Nil);
+		verdict := Finished(cert, "/done_short", 3000, true);
+		Check("a cut body, FinishBody twice: false both times", <>verdict & <>@again & @error <> Nil & @error->Equals(@first_error));
 		Check("an error after the line, the body running to the close: FinishBody fails", <>Finished(cert, "/done_close_error") & @error <> Nil);
 		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
 		# a chunked body whose end never comes is not whole: the read timeout (3 s here) is how long
@@ -661,6 +670,11 @@ class HttpStreamChunkedTest {
 	}
 
 	function : Finished(cert : String, path : String, timeout : Int) ~ Bool {
+		return Finished(cert, path, timeout, false);
+	}
+
+	# with 'twice', FinishBody is asked again: the second answer is in @again, the first error in @first_error
+	function : Finished(cert : String, path : String, timeout : Int, twice : Bool) ~ Bool {
 		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
 		stream->SetCertificate(cert);
 		stream->SetReadTimeout(timeout);
@@ -670,6 +684,10 @@ class HttpStreamChunkedTest {
 			timer := System.Time.Timer->New(true);
 			whole := stream->FinishBody();
 			@elapsed := timer->GetElapsedTime();
+			if(twice) {
+				@first_error := stream->GetError();
+				@again := stream->FinishBody();
+			};
 		};
 		@error := stream->GetError();
 		@truncated := stream->IsTruncated();

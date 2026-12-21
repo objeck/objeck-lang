@@ -1725,6 +1725,9 @@ stream->Close();
 		@tail_cut : Bool;
 		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
 		@tail_over : Bool;          # a strict tail's limit ended the body, and said so in @error
+		@checked : Bool;            # FinishBody has run: later calls give the same answer
+		@verdict : Bool;
+		@lines : Int;               # lines of the body handed out so far
 		@tail_ms : Int;             # most milliseconds the tail may take
 		@tail_bytes : Int;          # most raw bytes the tail may read
 		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
@@ -1960,7 +1963,12 @@ stream->Close();
 				bytes := Byte->New[size];
 				Runtime->Copy(bytes, 0, @pending, @head, size);
 				line := String->New(bytes);
+				# a byte order mark that starts the body is not part of its first line
+				if(@lines = 0 & line->Size() > 0 & line->Get(0)->As(Int) = 65279) {
+					line := line->SubString(1, line->Size() - 1);
+				};
 			};
+			@lines += 1;
 
 			@head := end;
 			if(found > -1) {
@@ -2068,8 +2076,15 @@ stream->Close();
 		@return false when the body was cut short or is malformed, or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
+			# the answer is given once: a second call, after the body is over, says the same
+			if(@checked) {
+				return @verdict;
+			};
+			@checked := true;
+
 			if(@done | @input = Nil) {
-				return <>@truncated;
+				@verdict := <>@truncated;
+				return @verdict;
 			};
 
 			framed := @chunked | @remaining >= 0;
@@ -2081,15 +2096,34 @@ stream->Close();
 			# the read past them
 			SetTail();
 			# read by lines, not thrown away: an error the server sent after the line that
-			# completed the reply must not go with the rest
+			# completed the reply must not go with the rest. What a line says is judged by
+			# BodyScan: a JSON object that reports an error, laid out over one line or many,
+			# is an error, and so is a line that is no JSON at all, an HTML page from a
+			# gateway for one, since a body of JSON lines holds nothing else
+			judge := Web.HTTP.BodyScan->New(1048576);
 			reported := false;
 			line := ReadLine();
 			while(line <> Nil) {
-				if(Web.HTTP.WebCommon->IsErrorLine(line)) {
-					@error := @error ?? "the server reported an error after the end of the reply";
-					reported := true;
+				if(line->StartsWith("event:") | line->StartsWith("data:")) {
+					# a stream of events, not of JSON lines
+					if(Web.HTTP.WebCommon->IsErrorLine(line)) {
+						@error := @error ?? "the server reported an error after the end of the reply";
+						reported := true;
+					};
+				}
+				else if(<>line->StartsWith(":")) {
+					judge->Add(line, true);
 				};
 				line := ReadLine();
+			};
+			judge->Finish(true);
+			if(judge->Found()) {
+				@error := @error ?? "the server reported an error after the end of the reply";
+				reported := true;
+			};
+			if(judge->Unexpected()) {
+				@error := @error ?? "the body held something that is not a JSON line after the end of the reply";
+				reported := true;
 			};
 			more := true;
 			while(more) {
@@ -2105,7 +2139,8 @@ stream->Close();
 				@error := earlier;
 			};
 
-			return <>(@truncated | reported);
+			@verdict := <>(@truncated | reported);
+			return @verdict;
 		}
 
 		#~
@@ -2132,6 +2167,8 @@ stream->Close();
 			@tail_cut := false;
 			@tail_strict := false;
 			@tail_over := false;
+			@checked := false;
+			@lines := 0;
 			@chunked := false;
 			@chunk_end_pending := false;
 			@done := false;
