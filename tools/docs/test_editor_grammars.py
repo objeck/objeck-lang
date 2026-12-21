@@ -9,6 +9,14 @@ expressions are run here as Python regular expressions, which agree with the edi
 Checked: tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json (also the source of the site highlighter's word
 lists) and tools/lsp/clients/sublime/objeck.sublime-syntax; that the copies in docs/syntax are the same files; that
 no plain word list of another editor holds a contextual word; and the Vim and Neovim files, run in vim.
+
+The regular expressions are not the whole of a grammar, so the same sample is also run through the editors' own engines
+where they are installed (each is skipped, and says so, where it is not): the VS Code grammar through vscode-textmate and
+vscode-oniguruma (the packages VS Code itself ships; set TEXTMATE_MODULES to a node_modules directory holding them) and
+both Emacs modes through Emacs's font-lock in batch mode.  The files of the editors that cannot be run here (Kate, jEdit,
+Notepad++, GtkSourceView, BBEdit, Helix, Sublime Text) are checked to be well formed, and the Sublime and TextMate patterns
+are compiled by Oniguruma.  Not run in their editors: Sublime Text, Kate, jEdit, Notepad++, Geany, GtkSourceView, BBEdit,
+GeSHi, Textadept, Lite XL and Neovim's Lua file.
 """
 import io
 import json
@@ -228,6 +236,329 @@ def vim_checks():
                   all(("[model]" not in lines[i] and "[infer]" not in lines[i] and "[prompt]" not in lines[i] and "[agent]" not in lines[i] and "[steps]" not in lines[i]) for i in range(18, 26)))
 
 
+# One sample for the editors that are run: the line numbers below index into it.
+ENGINE_SAMPLE = """class Weather : json { }
+model Rain(p : Float) ~ Bool {
+	rain := sample Bernoulli(p);
+	observe (rain + 1.0) ~ Normal(0.0, 1.0);
+	observe rain;
+	sample := 1;
+	observe := 2;
+	return rain;
+}
+class Main {
+	function : Main(args : String[]) ~ Nil {
+		post := infer Rain(0.2) using enumerate();
+		model := 3;
+		infer->Size();
+		observe->Add(1);
+		answer := prompt "Hi {name} {n : Int}";
+		plain := "Hi {name} {n : Int}";
+		prompt := 1;
+	}
+}
+agent Helper(script : Vector<AgentReply>) {
+	backend : ScriptedBackend->New(script);
+	tools := 3;
+	budget { steps : 8; }
+}
+"""
+PLAIN_NAMES = (5, 6, 12, 13, 14, 17)    # lines where sample, observe, model, infer and prompt are names
+
+
+def find_node():
+    import shutil
+    found = shutil.which("node")
+    if found:
+        return found
+    for candidate in (r"C:\Program Files\nodejs\node.exe", "/usr/local/bin/node", "/opt/homebrew/bin/node"):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def find_textmate_modules():
+    """A node_modules directory holding vscode-textmate and vscode-oniguruma (with its onig.wasm), or None."""
+    candidates = [os.environ.get("TEXTMATE_MODULES", "")]
+    for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")):
+        if base:
+            candidates.append(os.path.join(base, "Programs", "Microsoft VS Code", "resources", "app", "node_modules"))
+            candidates.append(os.path.join(base, "Microsoft VS Code", "resources", "app", "node_modules"))
+    candidates += ["/usr/share/code/resources/app/node_modules", "/opt/visual-studio-code/resources/app/node_modules",
+                   "/Applications/Visual Studio Code.app/Contents/Resources/app/node_modules"]
+    for directory in candidates:
+        if directory and os.path.exists(os.path.join(directory, "vscode-oniguruma", "release", "onig.wasm")) \
+                and os.path.isdir(os.path.join(directory, "vscode-textmate")):
+            return directory
+    return None
+
+
+def textmate_checks():
+    """The VS Code grammar, tokenized by the engine VS Code uses."""
+    import subprocess
+    import tempfile
+    node, modules = find_node(), find_textmate_modules()
+    if not node or not modules:
+        print("  [SKIP] VS Code grammar in vscode-textmate: %s" % ("no node" if not node else "no vscode-textmate and vscode-oniguruma (set TEXTMATE_MODULES)"))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        source = os.path.join(tmp, "sample.obs")
+        with io.open(source, "w", encoding="utf-8", newline="\n") as f:
+            f.write(ENGINE_SAMPLE)
+        for rel in ("tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json", "docs/syntax/vscode/syntaxes/objeck.tmLanguage.json"):
+            label = "%s in vscode-textmate" % rel
+            done = subprocess.run([node, os.path.join(ROOT, "tools", "docs", "textmate_tokens.js"), modules, os.path.join(ROOT, rel), source],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            if done.returncode != 0:
+                check("%s: loads and tokenizes (%s)" % (label, done.stderr.decode("utf-8", "replace").strip().splitlines()[:1]), False)
+                continue
+            lines = json.loads(done.stdout.decode("utf-8"))
+
+            def scope(line, text):
+                """The innermost scope of the first token on the line that is exactly `text` (None: no such token; '': no scope)."""
+                for piece, scopes in lines[line]:
+                    if piece.strip() == text:
+                        return scopes[-1] if scopes else ""
+                return None
+
+            def plain(line, word):
+                """The word is in no token of its own: it is a name, written as one."""
+                return all(not scopes for piece, scopes in lines[line] if re.search(r"\b%s\b" % word, piece))
+
+            check("%s: loads and tokenizes" % label, len(lines) > 20)
+            check("%s: a model declaration is coloured as the class declaration is" % label,
+                  scope(1, "model") is not None and scope(1, "model") == scope(9, "class"))
+            check("%s: and its name as a model" % label, "model" in (scope(1, "Rain") or ""))
+            check("%s: sample and observe are keywords" % label,
+                  all(scope(n, w) == "keyword.control.objeck" for n, w in ((2, "sample"), (3, "observe"), (4, "observe"))))
+            check("%s: infer and using are keywords, and the method after using is a function" % label,
+                  scope(11, "infer") == "keyword.control.objeck" and scope(11, "using") == "keyword.control.objeck"
+                  and scope(11, "enumerate") == "support.function.objeck")
+            check("%s: sample, observe, model, infer and prompt as names are left alone" % label,
+                  all(plain(n, w) for n, w in ((5, "sample"), (6, "observe"), (12, "model"), (13, "infer"), (14, "observe"), (17, "prompt"))))
+            check("%s: a prompt literal and its holes" % label,
+                  scope(15, "prompt") == "keyword.control.prompt.objeck" and scope(15, "name") == "variable.parameter.prompt-hole.objeck"
+                  and scope(15, "n") == "variable.parameter.prompt-hole.objeck")
+            check("%s: a hole in a plain string is just text" % label,
+                  all("prompt-hole" not in "".join(scopes) for piece, scopes in lines[16]))
+            check("%s: an agent declaration and its settings" % label,
+                  "agent" in (scope(20, "Helper") or "") and scope(21, "backend") == "keyword.other.agent-setting.objeck"
+                  and scope(23, "steps") == "variable.parameter.agent-limit.objeck")
+            check("%s: an assigned setting name is left alone" % label, plain(22, "tools"))
+
+
+def find_emacs():
+    import shutil
+    found = shutil.which("emacs")
+    if found:
+        return found
+    import glob
+    for pattern in (r"C:\Program Files\Emacs\*\bin\emacs.exe", "/Applications/Emacs.app/Contents/MacOS/Emacs"):
+        hits = sorted(glob.glob(pattern))
+        if hits:
+            return hits[-1]
+    return None
+
+
+def emacs_checks():
+    """Both Emacs modes, run in Emacs itself (batch font-lock)."""
+    import subprocess
+    import tempfile
+    emacs = find_emacs()
+    if not emacs:
+        print("  [SKIP] Emacs modes: no emacs on PATH")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        source = os.path.join(tmp, "sample.obs")
+        with io.open(source, "w", encoding="utf-8", newline="\n") as f:
+            f.write(ENGINE_SAMPLE)
+        for rel in ("docs/syntax/emacs/objeck-mode.el", "tools/lsp/clients/emacs/objeck-mode.el"):
+            dump = os.path.join(tmp, "dump.txt")
+            if os.path.exists(dump):
+                os.remove(dump)
+            env = dict(os.environ, OBJECK_MODE=os.path.join(ROOT, rel).replace("\\", "/"), SAMPLE=source.replace("\\", "/"),
+                       DUMP=dump.replace("\\", "/"))
+            try:
+                subprocess.run([emacs, "--batch", "-Q", "-l", os.path.join(ROOT, "tools", "docs", "emacs_font_lock_dump.el").replace("\\", "/")],
+                               env=env, timeout=90, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                # a font-lock matcher that never returns hangs the editor, not just the colours
+                check("%s: highlights the sample in Emacs without hanging" % rel, False)
+                continue
+            if not os.path.exists(dump):
+                check("%s: highlights the sample in Emacs" % rel, False)
+                continue
+            with io.open(dump, encoding="utf-8") as f:
+                lines = f.read().split("\n")
+            check("%s: highlights the sample in Emacs without hanging" % rel, len(lines) > 20)
+            check("%s: a model declaration" % rel, "font-lock-keyword-face[model]" in lines[1] and "font-lock-type-face[Rain]" in lines[1])
+            check("%s: sample, observe, infer and using are keywords" % rel,
+                  "font-lock-keyword-face[sample]" in lines[2] and "font-lock-keyword-face[observe]" in lines[3]
+                  and "font-lock-keyword-face[observe]" in lines[4] and "font-lock-keyword-face[infer]" in lines[11]
+                  and "font-lock-keyword-face[using]" in lines[11] and "font-lock-builtin-face[enumerate]" in lines[11])
+            check("%s: sample, observe, model, infer and prompt as names are left alone" % rel,
+                  all(not re.search(r"\[(sample|observe|model|infer|prompt)\]", lines[n]) for n in PLAIN_NAMES))
+            check("%s: a prompt literal's holes are coloured, and the hole and not the word before it" % rel,
+                  "font-lock-keyword-face[prompt]" in lines[15] and "font-lock-variable-name-face[{name}]" in lines[15]
+                  and "font-lock-variable-name-face[{n : Int}]" in lines[15])
+            check("%s: a hole in a plain string is just text (and the string does not hang Emacs)" % rel,
+                  "variable-name-face" not in lines[16] and "font-lock-string-face[\"Hi {name} {n : Int}\"]" in lines[16])
+            check("%s: an agent declaration, its settings and limits" % rel,
+                  "font-lock-keyword-face[agent]" in lines[20] and "font-lock-keyword-face[backend]" in lines[21]
+                  and "font-lock-keyword-face[budget]" in lines[23] and "font-lock-variable-name-face[steps]" in lines[23])
+            check("%s: an assigned setting name is left alone" % rel, "[tools]" not in lines[22])
+
+
+def textmate_patterns(node, out):
+    """Every regular expression of a TextMate grammar, whatever rule holds it."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("match", "begin", "end", "while") and isinstance(value, str):
+                out.append(value)
+            else:
+                textmate_patterns(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            textmate_patterns(value, out)
+    return out
+
+
+def textmate_includes(node, out):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "include" and isinstance(value, str):
+                out.append(value)
+            else:
+                textmate_includes(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            textmate_includes(value, out)
+    return out
+
+
+def onig_rejects(patterns):
+    """The (label, message) of each pattern Oniguruma rejects; None when it cannot be run here."""
+    import subprocess
+    import tempfile
+    node, modules = find_node(), find_textmate_modules()
+    if not node or not modules:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = os.path.join(tmp, "patterns.json")
+        with io.open(listing, "w", encoding="utf-8") as f:
+            json.dump(patterns, f)
+        done = subprocess.run([node, os.path.join(ROOT, "tools", "docs", "onig_compile.js"), modules, listing],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    if done.returncode != 0:
+        return [("onig_compile.js", done.stderr.decode("utf-8", "replace").strip()[:200])]
+    return json.loads(done.stdout.decode("utf-8"))
+
+
+def sublime_structure(label, rel):
+    """The Sublime syntax is YAML, every context it names exists, and every pattern compiles in Oniguruma."""
+    try:
+        import yaml
+    except ImportError:
+        print("  [SKIP] %s: no PyYAML" % label)
+        return
+    with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        text = f.read()
+    syntax = yaml.safe_load(text)
+    contexts = syntax.get("contexts", {})
+    variables = syntax.get("variables", {})
+    check("%s: parses as YAML and has a main context" % label, "main" in contexts)
+    named, patterns = set(), []
+
+    def visit(items, where):
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            for key in ("push", "set", "include"):
+                target = item.get(key)
+                for name in ([target] if isinstance(target, str) else [t for t in target or [] if isinstance(t, str)]):
+                    named.add(name)
+                if isinstance(target, list) and target and all(isinstance(t, dict) for t in target):
+                    visit(target, where)
+            if "match" in item:
+                pattern = str(item["match"])
+                for _ in range(3):
+                    pattern = re.sub(r"\{\{(\w+)\}\}", lambda m: str(variables.get(m.group(1), m.group(0))), pattern)
+                patterns.append(("%s: %s" % (where, item["match"]), pattern))
+
+    for name, rules in contexts.items():
+        visit(rules, name)
+    missing = sorted(n for n in named if n not in contexts and "." not in n)
+    check("%s: every context it pushes, sets or includes exists" % label, not missing)
+    if missing:
+        print("      missing: %s" % missing)
+    rejected = onig_rejects(patterns)
+    if rejected is None:
+        print("  [SKIP] %s: patterns compiled in Oniguruma: no node, or no vscode-oniguruma" % label)
+    else:
+        check("%s: all %d patterns compile in Oniguruma" % (label, len(patterns)), not rejected)
+        for label_, message in rejected[:5]:
+            print("      %s: %s" % (label_, message))
+
+
+def structure_checks():
+    """The files of the editors that cannot be run here are at least well formed: XML, property lists, YAML, TOML,
+    JSON, and the TextMate and Sublime patterns in the engine those editors use."""
+    import xml.etree.ElementTree as ET
+    import plistlib
+    for rel in ("docs/syntax/kate/objeck.xml", "docs/syntax/jedit/objeck.xml", "docs/syntax/notepadxx/objeck.xml", "docs/syntax/objeck.lang",
+                "docs/syntax/sublime/objeck.tmPreferences"):
+        try:
+            ET.parse(os.path.join(ROOT, rel))
+            ok = True
+        except ET.ParseError as error:
+            ok = False
+            print("      %s: %s" % (rel, error))
+        check("%s is well-formed XML" % rel, ok)
+    for rel in ("docs/syntax/objeck.plist", "docs/syntax/sublime/objeck.tmPreferences"):
+        try:
+            with io.open(os.path.join(ROOT, rel), "rb") as f:
+                plistlib.load(f)
+            ok = True
+        except Exception as error:
+            ok = False
+            print("      %s: %s" % (rel, error))
+        check("%s is a property list" % rel, ok)
+    try:
+        import tomllib
+        with io.open(os.path.join(ROOT, "tools/lsp/clients/helix/languages.toml"), "rb") as f:
+            tomllib.load(f)
+        check("tools/lsp/clients/helix/languages.toml is TOML", True)
+    except ImportError:
+        print("  [SKIP] tools/lsp/clients/helix/languages.toml: no tomllib")
+    except Exception as error:
+        check("tools/lsp/clients/helix/languages.toml is TOML (%s)" % error, False)
+    for rel in ("docs/syntax/vscode/language-configuration.json", "docs/syntax/vscode/package.json"):
+        try:
+            with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                # language-configuration.json is JSON with comments, which VS Code reads
+                json.loads(re.sub(r"^\s*//.*$", "", f.read(), flags=re.M))
+            ok = True
+        except ValueError:
+            ok = False
+        check("%s is JSON" % rel, ok)
+
+    with io.open(VSCODE, encoding="utf-8") as f:
+        grammar = json.load(f)
+    repository = grammar["repository"]
+    unresolved = sorted(i for i in textmate_includes(grammar, []) if i.startswith("#") and i[1:] not in repository)
+    check("VS Code grammar: every include names a rule of the repository", not unresolved)
+    patterns = [("VS Code: %s" % p, p) for p in textmate_patterns(grammar, [])]
+    rejected = onig_rejects(patterns)
+    if rejected is None:
+        print("  [SKIP] VS Code grammar: patterns compiled in Oniguruma: no node, or no vscode-oniguruma")
+    else:
+        check("VS Code grammar: all %d patterns compile in Oniguruma" % len(patterns), not rejected)
+        for label_, message in rejected[:5]:
+            print("      %s: %s" % (label_, message))
+    for rel in ("tools/lsp/clients/sublime/objeck.sublime-syntax", "docs/syntax/sublime/objeck.sublime-syntax"):
+        sublime_structure(rel, rel)
+
+
 def main():
     with io.open(VSCODE, encoding="utf-8") as f:
         grammar = json.load(f)
@@ -303,6 +634,9 @@ def main():
     plain_list_checks()
     mirror_checks()
     vim_checks()
+    structure_checks()
+    textmate_checks()
+    emacs_checks()
 
     if failures:
         print("FAIL: %d check(s) failed" % len(failures))
