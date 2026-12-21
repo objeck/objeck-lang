@@ -140,6 +140,18 @@ bundle System.AI {
 			return difference->Total();
 		}
 
+		# this sum less another, plus one more number, as a sum: nothing is rounded
+		method : public : Difference(rhs : ProbSum, extra : Float) ~ ProbSum {
+			difference := ProbSum->New();
+			each(i : @count) {
+				difference->Add(@parts[i]);
+			};
+			rhs->TakeFrom(difference);
+			difference->Add(extra);
+
+			return difference;
+		}
+
 		method : public : TakeFrom(sum : ProbSum) ~ Nil {
 			each(i : @count) {
 				sum->Add(0.0 - @parts[i]);
@@ -166,11 +178,64 @@ bundle System.AI {
 		@plain : Float;
 		@top : Float;     # the largest logarithm among the weights added through logarithms
 		@scaled : Float;  # the sum of those weights, each divided by e to the @top
+		@deep : ProbSum;  # the largest of the paths whose logarithm is not a Float, as the exact sum it is 2^64 times
+		@mass : Float;    # those paths added up, each divided by e to the @deep
 
 		New() {
 			@plain := 0.0;
 			@top := Float->NegInf();
 			@scaled := 0.0;
+			@mass := 0.0;
+		}
+
+		# a path whose logarithm, from the most likely path's, is below what a Float holds: it has no
+		# weight as a number and no logarithm, but it can be put in order with others like it, from
+		# the exact sum its logarithm is 2^64 times
+		method : public : AddDeep(key : ProbSum) ~ Nil {
+			if(@deep = Nil) {
+				@deep := key;
+				@mass := 1.0;
+				return;
+			};
+
+			d := key->Less(@deep) * ProbMath->Scale();
+			if(d > 0.0) {
+				@mass := @mass * Float->Exp(0.0 - d) + 1.0;
+				@deep := key;
+			}
+			else {
+				@mass += Float->Exp(d);
+			};
+		}
+
+		# whether the share is all of paths like that, so that it is not 0 and has no logarithm
+		method : public : IsDeep() ~ Bool {
+			return @deep <> Nil & GetLog() = Float->NegInf();
+		}
+
+		# -1 where this share is more likely than another whose logarithm is not a Float either, 1 where
+		# it is less, by the sign of the difference of the two logarithms, found from the exact sums
+		method : public : CompareDeep(rival : ProbShare) ~ Int {
+			if(@deep = Nil | rival->GetDeep() = Nil) {
+				if(@deep = Nil & rival->GetDeep() = Nil) {
+					return 0;
+				};
+				return @deep = Nil ? 1 : -1;
+			};
+
+			d := @deep->Less(rival->GetDeep()) * ProbMath->Scale() + @mass->Log() - rival->GetMass()->Log();
+			if(d > 0.0) {
+				return -1;
+			};
+			return d < 0.0 ? 1 : 0;
+		}
+
+		method : public : GetDeep() ~ ProbSum {
+			return @deep;
+		}
+
+		method : public : GetMass() ~ Float {
+			return @mass;
 		}
 
 		# adds a number as it is
@@ -1232,18 +1297,28 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 		be a number cannot.
 		@return the logarithm of the sum of the runs' weights
 		~#
-		function : Normalize(priors : Float[], sums : ProbSum[], count : Int, best : Int, weights : Float[], logs : Float[]) ~ Float {
+		function : Normalize(priors : Float[], sums : ProbSum[], count : Int, best : Int, weights : Float[], logs : Float[], deep : ProbSum[]) ~ Float {
 			largest := Float->NegInf();
 			each(i : count) {
 				logs[i] := Float->NegInf();
 				if(sums[i] <> Nil) {
-					logs[i] := sums[i]->Less(sums[best]) * Scale() + priors[i];
-					# too far behind for a Float to say: it weighs nothing, and can still happen
-					if(logs[i] = Float->NegInf()) {
-						logs[i] := -1.0e308;
-					};
-					if(logs[i] > largest) {
-						largest := logs[i];
+					# the distance from the best and the prior, added exactly. Where that is not a Float
+					# the path weighs nothing and has no logarithm, and no number stands in for one: its
+					# sum is kept, which puts it in order with the others like it
+					log := sums[i]->Less(sums[best]) * Scale() + priors[i];
+					if(log = Float->NegInf()) {
+						deep[i] := sums[i]->Difference(sums[best], priors[i] / Scale());
+					}
+					else {
+						logs[i] := log;
+						if(log > largest) {
+							largest := log;
+						};
+						# beyond 2^64 one Float's gaps are wider than the differences between logarithms that
+						# observations make: the exact sum tells results with the same Float apart
+						if(log < -1.0e19) {
+							deep[i] := sums[i]->Difference(sums[best], priors[i] / Scale());
+						};
 					};
 				};
 			};
@@ -1264,11 +1339,15 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 
 		# runs left out because a logarithm overflowed are safely weightless only beside one whose
 		# likelihood is itself within a Float
-		function : CheckComparable(sums : ProbSum[], best : Int, beyond : Bool, method_name : String, model : String) ~ Nil {
+		function : CheckComparable(sums : ProbSum[], count : Int, best : Int, beyond : Bool, method_name : String, model : String) ~ Nil {
 			if(beyond) {
 				far := best < 0;
-				if(<>far) {
-					far := sums[best]->Total() * Scale() = Float->NegInf();
+				# a run left out is weightless beside runs whose likelihoods are Floats, and beside no
+				# others, which may be above it: one run whose likelihood is not decides
+				each(i : count) {
+					if(<>far & sums[i] <> Nil) {
+						far := sums[i]->Total() * Scale() = Float->NegInf();
+					};
 				};
 				if(far) {
 					Runtime->Raise(ProbError->New("Infer->{$method_name}: the observations of '{$model}' are so far from what the model predicts that the logarithms of their likelihoods are past what a Float holds, and its runs cannot be compared"));
@@ -2404,10 +2483,38 @@ Bernoulli->New(bias)->Observe(trace, 1, true);    # a coin that came up heads
 		The logarithm of the probability, which can be told apart where the probability itself is
 		not: a result that happens by many paths, each less likely than the smallest Float, has a
 		probability that is 0 as a Float or only a few digits of one, and a logarithm that is not.
-		@return the natural logarithm of its probability; negative infinity for none
+		@return the natural logarithm of its probability; negative infinity for none. ProbError for a
+		result whose probability is below e to the -1.8e308, of which no Float holds the logarithm
 		~#
 		method : public : GetLogProbability() ~ Float {
+			if(@share->IsDeep()) {
+				Runtime->Raise(ProbError->New("Posterior: the probability of this result is below e to the -1.8e308, so its logarithm is not a Float; its probability is 0"));
+			};
+
 			return @share->GetLog();
+		}
+
+		#~
+		@hidden
+		~#
+		# the logarithm as a Float, negative infinity for a result whose logarithm is not one
+		method : public : GetRawLog() ~ Float {
+			return @share->GetLog();
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetShare() ~ ProbShare {
+			return @share;
+		}
+
+		#~
+		@hidden
+		~#
+		# adds a path whose logarithm is not a Float, by the exact sum it is 2^64 times
+		method : public : AddDeepPath(key : ProbSum) ~ Nil {
+			@share->AddDeep(key);
 		}
 
 		# adds to the probability while the outcomes are being counted
@@ -2446,6 +2553,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@values : ProbValue[];
 		@weights : Float[];
 		@logs : Float[];
+		@deep : ProbSum[];
 		@count : Int;
 		@runs : Int;
 		@log_evidence : Float;
@@ -2468,6 +2576,42 @@ posterior->Outcomes();                         # every distinct result, most pro
 			@count := count;
 			@runs := runs;
 			@log_evidence := log_evidence;
+		}
+
+		#~
+		@hidden
+		~#
+		# for each path whose logarithm is not a Float, or is below -2^64, the exact sum it is 2^64
+		# times, which results with the same Float for a logarithm are put in order by; Nil otherwise
+		method : public : SetDeep(keys : ProbSum[]) ~ Nil {
+			@deep := keys;
+		}
+
+		# the exact sum of path i if its logarithm is not a Float or is far below 0, otherwise Nil
+		method : private : DeepKey(i : Int) ~ ProbSum {
+			if(@deep = Nil) {
+				return Nil;
+			};
+
+			return @deep[i];
+		}
+
+		# adds path i to a share
+		method : private : AddTo(total : ProbShare, i : Int) ~ Nil {
+			total->Add(@weights[i], @logs[i]);
+			key := DeepKey(i);
+			if(key <> Nil) {
+				total->AddDeep(key);
+			};
+		}
+
+		# a share's logarithm; ProbError where it is not a Float
+		method : private : Logged(share : ProbShare) ~ Float {
+			if(share->IsDeep()) {
+				Runtime->Raise(ProbError->New("Posterior: this probability is below e to the -1.8e308, so its logarithm is not a Float; the probability itself is 0"));
+			};
+
+			return share->GetLog();
 		}
 
 		#~
@@ -2496,14 +2640,20 @@ posterior->Outcomes();                         # every distinct result, most pro
 		observed), which enumeration finds exactly and the sampling
 		methods estimate: for rejection the share of runs that were kept, for importance sampling
 		the mean weight.
-		@return the natural logarithm of that probability
+		@return the natural logarithm of that probability; ProbError where it is below -1.8e308
+		(observations that each weigh a Float and together weigh more than one holds), which no
+		Float can say and which is not given as negative infinity, the logarithm of a probability of 0
 		~#
 		method : public : GetLogEvidence() ~ Float {
+			if(@log_evidence = Float->NegInf()) {
+				Runtime->Raise(ProbError->New("Posterior: the probability of the observations is below e to the -1.8e308, so its logarithm is not a Float; GetEvidence is 0"));
+			};
+
 			return @log_evidence;
 		}
 
 		#~
-		@return the probability of the observations; see GetLogEvidence
+		@return the probability of the observations, 0 where it is below the smallest Float; see GetLogEvidence
 		~#
 		method : public : GetEvidence() ~ Float {
 			return Float->Exp(@log_evidence);
@@ -2536,10 +2686,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 		The logarithm of a probability, which holds what a Float cannot: a result whose paths, or whose
 		whole share, are below 5e-324 has a probability that reads 0 and a logarithm that does not.
 		@param value a Bool result
-		@return the natural logarithm of its probability; negative infinity for a result that cannot happen
+		@return the natural logarithm of its probability; negative infinity for a result that cannot
+		happen; ProbError for one whose probability is below e to the -1.8e308, whose logarithm no Float holds
 		~#
 		method : public : LogProbability(value : Bool) ~ Float {
-			return PathShare(ProbValue->Of(value), ProbValue->Kind->BOOL)->GetLog();
+			return Logged(PathShare(ProbValue->Of(value), ProbValue->Kind->BOOL));
 		}
 
 		#~
@@ -2547,7 +2698,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@return the natural logarithm of its probability; see LogProbability(Bool)
 		~#
 		method : public : LogProbability(value : Int) ~ Float {
-			return PathShare(ProbValue->Of(value), ProbValue->Kind->INT)->GetLog();
+			return Logged(PathShare(ProbValue->Of(value), ProbValue->Kind->INT));
 		}
 
 		#~
@@ -2555,7 +2706,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@return the natural logarithm of its probability; see LogProbability(Bool)
 		~#
 		method : public : LogProbability(value : String) ~ Float {
-			return PathShare(ProbValue->Of(value), ProbValue->Kind->STRING)->GetLog();
+			return Logged(PathShare(ProbValue->Of(value), ProbValue->Kind->STRING));
 		}
 
 		#~
@@ -2609,7 +2760,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 
 				if(@values[i]->Equals(wanted)) {
-					total->Add(@weights[i], @logs[i]);
+					AddTo(total, i);
 				};
 			};
 
@@ -2631,10 +2782,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 		Float cannot where that probability is below 5e-324.
 		@param low the lower end, included
 		@param high the upper end, included
-		@return the natural logarithm of the probability; negative infinity for none
+		@return the natural logarithm of the probability; negative infinity for none; ProbError where it is
+		below -1.8e308, which no Float holds
 		~#
 		method : public : LogProbabilityBetween(low : Float, high : Float) ~ Float {
-			return RangeShare(low, high)->GetLog();
+			return Logged(RangeShare(low, high));
 		}
 
 		method : private : RangeShare(low : Float, high : Float) ~ ProbShare {
@@ -2643,7 +2795,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 			each(i : @count) {
 				if(Possible(i)) {
 					if(Within(i, low, high)) {
-						total->Add(@weights[i], @logs[i]);
+						AddTo(total, i);
 					};
 				};
 			};
@@ -2681,7 +2833,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		# whether a result can happen, however small its weight
 		method : private : Possible(i : Int) ~ Bool {
-			return @logs[i] > Float->NegInf();
+			return @logs[i] > Float->NegInf() | DeepKey(i) <> Nil;
 		}
 
 		method : RequireNumeric() ~ Nil {
@@ -2991,6 +3143,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 				if(Possible(i)) {
 					item := ProbOutcome->New(@values[i], 0.0);
 					item->AddPath(@weights[i], @logs[i]);
+					if(DeepKey(i) <> Nil) {
+						item->AddDeepPath(DeepKey(i));
+					};
 					ordered->AddBack(item);
 				};
 			};
@@ -3012,7 +3167,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 			if(q <= 0.5) {
 				cumulative := ProbShare->New();
 				each(i : ordered) {
-					cumulative->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetLogProbability());
+					cumulative->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetRawLog());
 					if(cumulative->Total() >= q * (1.0 - 1.0e-12)) {
 						return ordered->Get(i)->GetValue()->ToNumber();
 					};
@@ -3026,7 +3181,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 			above := ProbShare->New();
 			limit := (1.0 - q) * (1.0 + 1.0e-12);
 			for(i := last; i > 0; i -= 1;) {
-				above->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetLogProbability());
+				above->Add(ordered->Get(i)->GetProbability(), ordered->Get(i)->GetRawLog());
 				if(above->Total() > limit) {
 					return found;
 				};
@@ -3038,7 +3193,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		#~
 		Every distinct result and its probability, the most probable first and, among equally
-		probable results, in the order they were first met. A continuous result is distinct at
+		probable results, in the order they were first met. Results too unlikely to be numbers are
+		ordered by their logarithms, and where those are no Float, or are the same Float below -2^64,
+		by the exact sums they are the logarithms of. A continuous result is distinct at
 		every sample, so for one prefer Mean, Quantile and ProbabilityBetween.
 		@return the outcomes
 		~#
@@ -3055,6 +3212,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 						order->AddBack(outcome);
 					};
 					outcome->AddPath(@weights[i], @logs[i]);
+					if(DeepKey(i) <> Nil) {
+						outcome->AddDeepPath(DeepKey(i));
+					};
 				};
 			};
 
@@ -3068,12 +3228,14 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 				# results too unlikely to be numbers are still told apart by their logarithms
 				if(a->GetProbability() = 0.0) {
-					if(a->GetLogProbability() > b->GetLogProbability()) {
+					if(a->GetRawLog() > b->GetRawLog()) {
 						return -1;
 					};
-					if(a->GetLogProbability() < b->GetLogProbability()) {
+					if(a->GetRawLog() < b->GetRawLog()) {
 						return 1;
 					};
+					# both logarithms are below what a Float holds: by the exact sums they come from
+					return a->GetShare()->CompareDeep(b->GetShare());
 				};
 				return 0;
 			});
@@ -3192,15 +3354,18 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			};
 
 			best := ProbMath->Best(sums, samples);
-			ProbMath->CheckComparable(sums, best, beyond, "Importance", model->GetName());
+			ProbMath->CheckComparable(sums, samples, best, beyond, "Importance", model->GetName());
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Importance: every one of {$samples} runs of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize; check that the observations can happen under the model"));
 			};
 
 			weights := Float->New[samples];
 			logs := Float->New[samples];
-			total := ProbMath->Normalize(Float->New[samples], sums, samples, best, weights, logs);
-			return Posterior->New("importance", values, weights, logs, samples, samples, total - samples->As(Float)->Log());
+			deep := ProbSum->New[samples];
+			total := ProbMath->Normalize(Float->New[samples], sums, samples, best, weights, logs, deep);
+			posterior := Posterior->New("importance", values, weights, logs, samples, samples, total - samples->As(Float)->Log());
+			posterior->SetDeep(deep);
+			return posterior;
 		}
 
 		#~
@@ -3319,15 +3484,18 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			};
 
 			best := ProbMath->Best(sums, count);
-			ProbMath->CheckComparable(sums, best, beyond, "Enumerate", model->GetName());
+			ProbMath->CheckComparable(sums, count, best, beyond, "Enumerate", model->GetName());
 			if(best < 0) {
 				Runtime->Raise(ProbError->New("Infer->Enumerate: every path of '{$model->GetName()}' was ruled out by an observation, so there is nothing to summarize"));
 			};
 
 			weights := Float->New[count];
 			logs := Float->New[count];
-			total := ProbMath->Normalize(priors, sums, count, best, weights, logs);
-			return Posterior->New("enumerate", values, weights, logs, count, count, total);
+			deep := ProbSum->New[count];
+			total := ProbMath->Normalize(priors, sums, count, best, weights, logs, deep);
+			posterior := Posterior->New("enumerate", values, weights, logs, count, count, total);
+			posterior->SetDeep(deep);
+			return posterior;
 		}
 
 		function : Require(model : ProbModel, count : Int) ~ Nil {

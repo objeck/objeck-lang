@@ -2041,9 +2041,11 @@ posterior->ProbabilityBetween(a, b);
 posterior->Mode();                     # the most probable result
 posterior->Outcomes();                 # every distinct result with its probability, most probable first;
                                        # GetLogProbability() is its logarithm, for a result too unlikely for a Float
-posterior->LogProbability(true);       # the same for one result; LogProbabilityBetween(a, b) for a range
+posterior->LogProbability(true);       # the same for one result; LogProbabilityBetween(a, b) for a range;
+                                       # ProbError if it is below -1.8e308, which no Float holds (the probability is 0)
 posterior->LogVariance();              # LogStdDev() too: where the variance is below 5e-324 or past 1.8e308
-posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed
+posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed;
+                                       # GetLogEvidence() is its logarithm, ProbError below -1.8e308
 posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
 ```
 

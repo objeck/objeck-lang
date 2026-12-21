@@ -103,6 +103,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Results that do not need this are unchanged to the digit, except that a `Poisson` observation's weights, and what
   is computed from them, can differ in the last two or three digits (they were off by about 1e-15 for a count of
   100). Tests: `prob_limits_test`.
+- Observations that each weigh a `Float` and together weigh more than one holds no longer put a result above a likelier
+  one. A path whose log weight, from the likeliest path's, was below -1.8e308 was given -1e308 as a stand-in, which is
+  above -1.445e308: a result weighed by two observations of -1.445e308 each (a `Normal` density 1.7e154 deviations
+  out) came before one weighed by one of them, and `LogProbability` of it was a fabricated -1e308. The log weights are
+  carried as exact sums, so `Outcomes()` and `Mode()` follow the exact order, also between results whose logarithms
+  are the same `Float` below -2^64 (the exact sums tell them apart), and a result whose logarithm is below -1.8e308 is
+  still listed, last, with probability 0. Its logarithm is no `Float`, so `LogProbability`, `LogProbabilityBetween`
+  and `ProbOutcome->GetLogProbability()` raise `ProbError` for it rather than return a number that is not its
+  logarithm, as does `GetLogEvidence()` for observations that together weigh below -1.8e308 (`GetEvidence()` is 0).
+  A run left out because one observation's density is below e to the -1.8e308 is now weightless only beside runs whose
+  own log weights are `Float`s: a run whose log weight is not one may be above it, and `infer` raises `ProbError`.
+  No result changes where every log weight is a `Float`; the digits of all existing programs are unchanged. Tests:
+  `prob_log_weights_test` (140 random models of 2 to 5 observations with 2 to 5 results, against mpmath).
 - **A number that is a key is recorded as a number, so no string and no other number compares equal to it.** A
   recording wrote a number that held a key as the string `#number [REDACTED]`, and put `#string ` in front of
   some strings that read like one. A string that said `#number [REDACTED]` itself therefore compared equal to

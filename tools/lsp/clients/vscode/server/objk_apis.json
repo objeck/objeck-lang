@@ -17756,7 +17756,7 @@
 					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], logs:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\nlogs: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
 				},
 				"Outcomes": {
-					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
+					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. Results too unlikely to be numbers are ordered by their logarithms, and where those are no Float, or are the same Float below -2^64, by the exact sums they are the logarithms of. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
 				},
 				"Probability": {
 					"descriptions": ["****\n\n```method : public : Probability(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float", "****\n\n```method : public : Probability(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float", "****\n\n```method : public : Probability(value:String) ~ Float```\n\n\n\nvalue: String\n\nreturn: Float"]
