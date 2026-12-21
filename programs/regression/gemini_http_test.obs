@@ -2681,6 +2681,18 @@ class GeminiHttpTest {
 		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
 		Check("an error after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
 
+		# a failed status sent after the end, with no error member to say why
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'failed'}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("a failed status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'cancelled'}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("a cancelled status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
 	}

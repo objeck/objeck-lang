@@ -4180,7 +4180,12 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
 			reason := EndPoint->Struck(@stream->GetError(), @sent);
-			if(@success & reason <> Nil) {
+			if(@success & <>@tailed) {
+				# the success was a create's pull of its base, and the body ended with nothing after it
+				@success := false;
+				EndPoint->SetLastError("the stream ended before the operation finished");
+			}
+			else if(@success & reason <> Nil) {
 				@success := false;
 				EndPoint->SetLastError("the stream ended before it was complete: {$reason}");
 			}

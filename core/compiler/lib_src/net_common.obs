@@ -835,6 +835,13 @@ bundle Web.HTTP {
 							if(response_name->Equals("error")) {
 								return true;
 							};
+							if(response_name->Equals("status")) {
+								# a reply that says it ended in failure, with no error member to say why
+								status := UndoEscapes(data->SubString(start, i - start));
+								if(status->Equals("failed") | status->Equals("cancelled")) {
+									return true;
+								};
+							};
 							response_name := Nil;
 							response_valued := false;
 						}

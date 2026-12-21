@@ -150,7 +150,7 @@ class Mock {
 			Chunked(output, @script, 4096, true);
 		}
 		else if(path->Equals("/api/create") & text->Find("\"model\":\"pulls-base") > -1) {
-			PullsBase(text->Find("\"model\":\"pulls-base-fails\"") > -1, output);
+			PullsBase(text->Find("\"model\":\"pulls-base-fails\"") > -1, text->Find("\"model\":\"pulls-base-ends\"") > -1, output);
 		}
 		else if(path->Equals("/api/chat")) {
 			Chat(text, streamed, output, auth);
@@ -546,11 +546,18 @@ class Mock {
 
 	# a create whose base the server pulls first: that pull reports its own success, and
 	# the create goes on, here after longer than a finished operation is waited for
-	function : PullsBase(fails : Bool, output : System.IO.OutputStream) ~ Nil {
+	function : PullsBase(fails : Bool, ends : Bool, output : System.IO.OutputStream) ~ Nil {
 		first := ByteBuffer->New();
 		Append(first, Head());
 		Chunk(first, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}\n"->ToByteArray());
 		Write(output, first);
+		if(ends) {
+			# the body ends whole right after the pull, with no create after it
+			last := ByteBuffer->New();
+			Append(last, "0\r\n\r\n");
+			Write(output, last);
+			return;
+		};
 		System.Concurrency.Thread->Sleep(3000);
 		rest := ByteBuffer->New();
 		if(fails) {
@@ -1816,6 +1823,9 @@ class OllamaHttpTest {
 			progress->Close();
 		};
 		Check("a create closed at its base's success has not succeeded", read & <>progress->IsSuccess() & Has(EndPoint->GetLastError(), "before the operation finished"));
+
+		EndPoint->SetLastError(Nil);
+		Check("a create whose body ends after its base's success has not succeeded", <>Model->Create("pulls-base-ends", spec) & Has(EndPoint->GetLastError(), "before the operation finished"));
 	}
 
 	function : TestEchoedKey() ~ Nil {
