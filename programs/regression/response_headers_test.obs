@@ -298,6 +298,28 @@ class ResponseHeadersTest {
 		v->AddBack(Variant->New("TE empty twice, in two fields", ok, "Transfer-Encoding:\r\nTransfer-Encoding:\r\n", None(), "", false));
 		v->AddBack(Variant->New("TE empty, then chunked, in two fields", ok, "Transfer-Encoding:\r\nTransfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE identity, then an empty one, in two fields", ok, "Transfer-Encoding: identity\r\nTransfer-Encoding:\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE chunked;x=y", ok, "Transfer-Encoding: chunked;x=y\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE chunked ; x=y", ok, "Transfer-Encoding: chunked ; x=y\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE chunked;x=\"a;b\"", ok, "Transfer-Encoding: chunked;x=\"a;b\"\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE identity;q=1, chunked", ok, "Transfer-Encoding: identity;q=1, chunked\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE identity;q=1", ok, "Transfer-Encoding: identity;q=1\r\n", None(), "", true));
+		v->AddBack(Variant->New("TE ;", ok, "Transfer-Encoding: ;\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE ,", ok, "Transfer-Encoding: ,\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE ;;", ok, "Transfer-Encoding: ;;\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE , ,", ok, "Transfer-Encoding: , ,\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE chunked,", ok, "Transfer-Encoding: chunked,\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE ,chunked", ok, "Transfer-Encoding: ,chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked;", ok, "Transfer-Encoding: chunked;\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked;x", ok, "Transfer-Encoding: chunked;x\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked;x=", ok, "Transfer-Encoding: chunked;x=\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked;;x=y", ok, "Transfer-Encoding: chunked;;x=y\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE \"chunked\"", ok, "Transfer-Encoding: \"chunked\"\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE ch unked", ok, "Transfer-Encoding: ch unked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked;x=\"a", ok, "Transfer-Encoding: chunked;x=\"a\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE identity;", ok, "Transfer-Encoding: identity;\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE identity,,chunked", ok, "Transfer-Encoding: identity,,chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE with a tab inside a name", ok, "Transfer-Encoding: chun\tked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE with a control character inside a name", ok, "Transfer-Encoding: chunked" + Uni(1) + "x\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE gzip", ok, "Transfer-Encoding: gzip\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE gzip, chunked", ok, "Transfer-Encoding: gzip, chunked\r\n", None(), "", false)->Chunked());
 		v->AddBack(Variant->New("TE chunked, gzip", ok, "Transfer-Encoding: chunked, gzip\r\n", None(), "", false)->Chunked());
@@ -324,6 +346,31 @@ class ResponseHeadersTest {
 		v->AddBack(Variant->New("a hexadecimal Content-Length", ok, "Content-Length: 0x%LEN%\r\n", None(), "", false));
 		v->AddBack(Variant->New("an empty Content-Length", ok, "Content-Length:\r\n", None(), "", false));
 		v->AddBack(Variant->New("a Content-Length with a fraction", ok, "Content-Length: %LEN%.0\r\n", None(), "", false));
+		return v;
+	}
+
+	# interim 1xx responses before the final one (RFC 9110 sec. 15.2): skipped, at most 8, and one with a
+	# length or a coding, a malformed one, or a malformed final response, is refused
+	function : Interims() ~ Vector<Variant> {
+		v := Vector->New()<Variant>;
+		length := "Content-Length: %LEN%\r\n";
+		final := "HTTP/1.1 200 OK";
+		v->AddBack(Variant->New("100 Continue, then 200", "HTTP/1.1 100 Continue\r\n\r\n" + final, length, None(), "", true));
+		v->AddBack(Variant->New("102 Processing, then 200", "HTTP/1.1 102 Processing\r\n\r\n" + final, length, None(), "", true));
+		v->AddBack(Variant->New("103 Early Hints with a Link, then 200", "HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n" + final, length, None(), "", true));
+		v->AddBack(Variant->New("103, then a chunked 200", "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" + final, "Transfer-Encoding: chunked\r\n", None(), "", true)->Chunked());
+		eight := "";
+		each(i : 8) {
+			eight += "HTTP/1.1 102 Processing\r\n\r\n";
+		};
+		v->AddBack(Variant->New("8 interim responses, then 200", eight + final, length, None(), "", true));
+		v->AddBack(Variant->New("9 interim responses, then 200", eight + "HTTP/1.1 102 Processing\r\n\r\n" + final, length, None(), "", false));
+		v->AddBack(Variant->New("100 with a Content-Length of 0", "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n" + final, length, None(), "", false));
+		v->AddBack(Variant->New("103 with a Content-Length of 2", "HTTP/1.1 103 Early Hints\r\nContent-Length: 2\r\n\r\n" + final, length, None(), "", false));
+		v->AddBack(Variant->New("103 with Transfer-Encoding chunked", "HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\n" + final, length, None(), "", false));
+		v->AddBack(Variant->New("103 with a line that is not a field", "HTTP/1.1 103 Early Hints\r\nBogus\r\n\r\n" + final, length, None(), "", false));
+		v->AddBack(Variant->New("103 then a malformed status line", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 20 OK", length, None(), "", false));
+		v->AddBack(Variant->New("103 then a final response with a bad Content-Length", "HTTP/1.1 103 Early Hints\r\n\r\n" + final, "Content-Length: abc\r\n", None(), "", false));
 		return v;
 	}
 
@@ -897,6 +944,12 @@ class ResponseHeadersTest {
 		each(which : 9) {
 			each(i : framings) {
 				variant := framings->Get(i);
+				Try(which, variant->GetName(), Build(variant, BodyFor(which)->ToByteArray()), variant->IsOk());
+			};
+
+			interims := Interims();
+			each(i : interims) {
+				variant := interims->Get(i);
 				Try(which, variant->GetName(), Build(variant, BodyFor(which)->ToByteArray()), variant->IsOk());
 			};
 

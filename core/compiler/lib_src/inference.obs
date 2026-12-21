@@ -46,7 +46,13 @@ bundle API.Inference {
 		@return parsed element, or Nil
 		~#
 		function : ParseResponse(body : String) ~ JsonElement {
-			if(body = Nil | body->IsEmpty()) {
+			if(body = Nil) {
+				# the bytes held a NUL or were not UTF-8 (JsonParser->BytesToText)
+				EndPoint->SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+
+			if(body->IsEmpty()) {
 				EndPoint->SetLastError("empty response from the server");
 				return Nil;
 			};
@@ -285,7 +291,7 @@ bundle API.Inference {
 					return false;
 				};
 
-				root := Wire->ParseResponse(content->ToString());
+				root := Wire->ParseResponse(JsonParser->BytesToText(content));
 				if(root = Nil) {
 					return false;
 				};
@@ -345,7 +351,7 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			root := Wire->ParseResponse(content->ToString());
+			root := Wire->ParseResponse(JsonParser->BytesToText(content));
 			if(root = Nil) {
 				return Nil;
 			};
@@ -636,7 +642,7 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			return Wire->ParseResponse(content->ToString());
+			return Wire->ParseResponse(JsonParser->BytesToText(content));
 		}
 
 		function : ShapeToJson(shape : Int[]) ~ JsonElement {

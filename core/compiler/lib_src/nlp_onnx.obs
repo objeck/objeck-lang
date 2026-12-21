@@ -1828,7 +1828,7 @@ classifier->Close();
 				return Nil;
 			};
 
-			text := System.IO.Filesystem.FileReader->ReadFile(path);
+			text := JsonParser->FileToText(path);
 			if(text = Nil) {
 				@error := "cannot read '{$path}'";
 				return Nil;

@@ -1745,24 +1745,27 @@ bundle Web.HTTP {
 			chunked := false;
 			tokens := value->Split(",");
 			each(i : tokens) {
-				token := tokens[i]->ToLower()->Trim();
-				parameter := token->Find(';');
-				if(parameter > -1) {
-					token := token->SubString(parameter)->Trim();
+				element := tokens[i]->Trim();
+				# RFC 9112 sec. 6.1: transfer-coding = token *( OWS ";" OWS transfer-parameter ). RFC 9110
+				# lets a recipient skip an empty list element, but a framing field it cannot fully read
+				# is not guessed at: an empty element, a name that is no token and a parameter that is not
+				# `name=token` or `name="quoted"` all fail the response
+				name := TransferCodingName(element);
+				if(name = Nil) {
+					return -1;
 				};
 
-				if(<>token->IsEmpty()) {
-					# nothing may follow "chunked", "identity" included
-					if(chunked) {
+				token := name->ToLower();
+				# nothing may follow "chunked"
+				if(chunked) {
+					return -1;
+				};
+
+				if(<>token->Equals("identity")) {
+					if(<>token->Equals("chunked")) {
 						return -1;
 					};
-
-					if(<>token->Equals("identity")) {
-						if(<>token->Equals("chunked")) {
-							return -1;
-						};
-						chunked := true;
-					};
+					chunked := true;
 				};
 			};
 
@@ -1770,6 +1773,87 @@ bundle Web.HTTP {
 				return 1;
 			};
 			return 0;
+		}
+
+		# The coding name of one element of a Transfer-Encoding list when the element is a valid
+		# transfer-coding, Nil when it is not (empty, a name that is no token, a malformed parameter)
+		function : TransferCodingName(element : String) ~ String {
+			end := element->Size();
+			i := 0;
+			while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+				i += 1;
+			};
+			if(i = 0) {
+				return Nil;
+			};
+
+			name := element->SubString(i);
+			while(i < end) {
+				i := SkipBlanks(element, i, end);
+				if(i >= end) {
+					return name;
+				};
+				if(element->Get(i) <> ';') {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i + 1, end);
+				first := i;
+				while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+					i += 1;
+				};
+				if(i = first) {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i, end);
+				if(i >= end | element->Get(i) <> '=') {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i + 1, end);
+				if(i < end & element->Get(i) = '"') {
+					i += 1;
+					closed := false;
+					while(<>closed & i < end) {
+						c := element->Get(i)->As(Int);
+						if(c = 34) {
+							closed := true;
+							i += 1;
+						}
+						else if(c = 92) {
+							if(i + 1 >= end) {
+								return Nil;
+							};
+							next := element->Get(i + 1)->As(Int);
+							if((next < 32 & next <> 9) | next = 127) {
+								return Nil;
+							};
+							i += 2;
+						}
+						else if((c < 32 & c <> 9) | c = 127) {
+							return Nil;
+						}
+						else {
+							i += 1;
+						};
+					};
+					if(<>closed) {
+						return Nil;
+					};
+				}
+				else {
+					value_start := i;
+					while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+						i += 1;
+					};
+					if(i = value_start) {
+						return Nil;
+					};
+				};
+			};
+
+			return name;
 		}
 
 		# Whether a Content-Encoding header leaves the body as sent: absent, empty, or a
@@ -2052,6 +2136,59 @@ bundle Web.HTTP {
 			if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
 				return Nil;
 			};
+			return line;
+		}
+
+		# The status line of the final response, after any interim 1xx responses (100 Continue, 102,
+		# 103 Early Hints) which are read and dropped, as HttpStream does: RFC 9110 sec. 15.2 has a
+		# client wait for the final one. 101 is final (a protocol switch). At most 8 interim responses
+		# are read; an interim response that has a Content-Length or a Transfer-Encoding (it has no
+		# body), a malformed head or a head over the limit is refused. Nil then, as for no status line.
+		function : ReadFinalStatusLine(input : System.IO.InputStream) ~ String {
+			head_max := Web.HTTP.ResponseHead->MAX_BYTES->As(Int);
+			interim := 0;
+			line := ReadStatusLine(input);
+			code := StatusLineCode(line);
+			while(code >= 100 & code < 200 & code <> 101) {
+				interim += 1;
+				if(interim > 8) {
+					return Nil;
+				};
+
+				bytes := 0;
+				lines := 0;
+				field : String := Nil;
+				do {
+					field := ReadHeadLine(input, head_max);
+					if(field = Nil) {
+						return Nil;
+					};
+
+					if(field->Size() > 0) {
+						bytes += field->Size();
+						lines += 1;
+						if(bytes > head_max | lines > Web.HTTP.ResponseHead->MAX_LINES->As(Int)) {
+							return Nil;
+						};
+						if(HeaderLineError(field) <> Nil) {
+							return Nil;
+						};
+
+						colon := field->Find(':');
+						if(colon > 0) {
+							name := field->SubString(colon)->ToLower();
+							if(name->Equals("content-length") | name->Equals("transfer-encoding")) {
+								return Nil;
+							};
+						};
+					};
+				}
+				while(field->Size() > 0);
+
+				line := ReadStatusLine(input);
+				code := StatusLineCode(line);
+			};
+
 			return line;
 		}
 
@@ -3539,6 +3676,25 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 	}
 
 	#~
+	What a provider lets follow the event that completes a reply. A body that goes on after that event
+	(it is read to its declared end, see SSEStream->FinishBody and HttpStream->FinishBody) may hold only
+	events its own reader would accept at that point, and the few that carry no content: a ping, a
+	keep-alive, a usage trailer. TailCheck asks this for every event that is well formed and reports
+	no error; an event it does not accept (a content delta, a tool-call delta, an output item, an event of
+	a type it does not know, one that has no type) fails the reply, as a malformed one does. Without a
+	policy any well-formed event with no error is let go, as it was before the policies.
+	~#
+	interface TailPolicy {
+		#~
+		Whether an event may follow the end of a reply
+		@param name the event's name, "message" when it has none
+		@param data the event's data, one JSON value that is well formed and holds no error
+		@return true if the reply may be followed by it
+		~#
+		method : virtual : public : Accepts(name : String, data : String) ~ Bool;
+	}
+
+	#~
 	@hidden
 	~#
 	class TailCheck {
@@ -3571,11 +3727,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@found : Bool;
 		@rejected : Bool;
 		@limit : Int;
+		@policy : TailPolicy;
 
 		New(limit : Int) {
 			@limit := limit;
 			@name := "message";
 			@data := "";
+		}
+
+		# a tail that is judged by the provider's own rule as well (see TailPolicy)
+		New(limit : Int, policy : TailPolicy) {
+			@limit := limit;
+			@name := "message";
+			@data := "";
+			@policy := policy;
 		}
 
 		method : public : Line(line : String) ~ Nil {
@@ -3665,6 +3830,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				}
 				else if(strict & (@data->Size() > @limit | <>Web.HTTP.WebCommon->IsWellFormedJson(@data))) {
 					@rejected := true;
+				}
+				else if(strict & @policy <> Nil) {
+					# an event that is whole is still not one that may follow the end of this provider's reply
+					if(<>@policy->Accepts(@name, @data)) {
+						@rejected := true;
+					};
 				};
 			};
 
@@ -3958,6 +4129,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@tail_spent : Float;        # seconds the tail has taken, read from the clock
 		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
 		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
+		@tail_policy : TailPolicy;  # what may follow the end of the reply, Nil for any event that is whole
 		@tail_timeout : Int;        # most milliseconds the rest of a framed body may take
 		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
 		@deadline_left : Int;       # milliseconds the call's deadline had left when the stream was made, -1 for none
@@ -4139,6 +4311,42 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		#~
+		Sets what may follow the event that completes a reply: an event in the rest of the body that the
+		policy does not accept fails the stream (GetError says so), as a malformed one does. Without it any
+		event that is well formed and reports no error is let go
+		@param policy the provider's rule, see TailPolicy
+		~#
+		method : public : SetTailPolicy(policy : TailPolicy) ~ Nil {
+			@tail_policy := policy;
+		}
+
+		#~
+		Whether an event that was read after the one that completed the reply may be there, by the policy
+		(SetTailPolicy). For a reader that goes on reading events after the completing one (an event that
+		says why the model stopped is not always the last): it fails the reply with an event that is not
+		one the policy accepts. An event with no data says nothing, and is let go; so is any when there is
+		no policy
+		@param name the event's name
+		@param data the event's data
+		@return true if the reply may be followed by the event
+		~#
+		method : public : AcceptsAfterEnd(name : String, data : String) ~ Bool {
+			if(@tail_policy = Nil | data = Nil) {
+				return true;
+			};
+
+			if(data->Trim()->Size() = 0) {
+				return true;
+			};
+
+			if(name = Nil | name->Size() = 0) {
+				name := "message";
+			};
+
+			return @tail_policy->Accepts(name, data);
+		}
+
+		#~
 		Reads and discards the rest of the body, the part after a "[DONE]" event
 		included, so that a body cut short is seen (see GetError) and a whole one ends
 		(see IsBodyComplete). An error the server sent in what is left, an "error" event
@@ -4152,7 +4360,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : public : Drain() ~ Nil {
 			# what follows the reply is checked against a list of what it may hold (TailCheck), not
 			# for what is wrong with it, so a layout nobody thought of is refused too
-			tail := Web.HTTP.TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int));
+			tail := Web.HTTP.TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int), @tail_policy);
 			line := ReadStreamLine();
 			while(line <> Nil) {
 				tail->Line(line);
@@ -4464,7 +4672,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				# data must be the end mark or a JSON object or array that is well formed (and holds
 				# no error). What the body ended inside of is no more allowed to be anything than
 				# what it ended after
-				judge := TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int));
+				judge := TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int), @tail_policy);
 				if(<>named->Equals("message")) {
 					judge->Line("event: {$named}");
 				};

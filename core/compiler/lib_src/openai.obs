@@ -3352,6 +3352,8 @@ if(stream <> Nil) {
 		~#
 		New(events : SSEStream, token : String) {
 			@events := events;
+			# what may follow the end of the reply: a ping, nothing that carries content (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			@token := token;
 			@text := "";
 			@summary := "";
@@ -5433,6 +5435,8 @@ if(stream <> Nil) {
 		~#
 		New(events : SSEStream, token : String) {
 			@events := events;
+			# what may follow the end of the reply: a ping, or the usage trailer of a chat stream (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->CHAT));
 			@token := token;
 			@text := "";
 			@refusal := "";
@@ -5628,6 +5632,8 @@ if(completion <> Nil) {
 
 			event := @events->Next();
 			data := event->GetData();
+			# an event after the finish reason is judged by what a reply's end allows
+			ended := @finish_reason <> Nil;
 			chunk_json := JsonParser->TextToElement(data);
 			# an event named for an error is one; one with an 'error' member is reported below
 			if(event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed")) {
@@ -5663,6 +5669,13 @@ if(completion <> Nil) {
 			# data that says it is an error by the kind it names, as the shared check reads it
 			if(Web.HTTP.WebCommon->IsErrorJson(data)) {
 				Fail("The stream reported an error");
+				return false;
+			};
+
+			# after the finish reason only a ping, the trailer that carries the usage (TailPolicy), or the finish
+			# said again with nothing in it may follow: a piece of text there would be part of a reply that had ended
+			if(ended & <>IsFinishAgain(chunk_json) & <>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
+				Fail("The stream held an event after the end of the reply");
 				return false;
 			};
 
@@ -5737,6 +5750,78 @@ if(completion <> Nil) {
 			# briefly, so a server that only sends keep-alives after the finish reason is let go
 			if(@finish_reason <> Nil) {
 				@events->SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
+			};
+
+			return true;
+		}
+
+		# a chunk whose choices are all a finish reason with nothing else in them (a delta that is missing or empty)
+		method : IsFinishAgain(chunk_json : JsonElement) ~ Bool {
+			choices_json := chunk_json->Get("choices");
+			if(choices_json = Nil) {
+				return false;
+			};
+
+			if(choices_json->GetType() <> JsonElement->JsonType->ARRAY | choices_json->Size() = 0) {
+				return false;
+			};
+
+			each(i : choices_json) {
+				choice_json := choices_json->Get(i);
+				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				# a delta that says nothing: a role, an empty text, no calls (a gateway sends its usage so)
+				delta_json := choice_json->Get("delta");
+				if(delta_json <> Nil & <>delta_json->IsNull()) {
+					if(delta_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						return false;
+					};
+					names := delta_json->GetNames();
+					if(names <> Nil) {
+						each(n : names) {
+							member := names->Get(n);
+							value_json := delta_json->Get(member);
+							if(member->Equals("role")) {
+								if(value_json->GetType() <> JsonElement->JsonType->STRING) {
+									return false;
+								};
+							}
+							else if(member->Equals("content") | member->Equals("refusal")) {
+								if(<>value_json->IsNull()) {
+									if(value_json->GetType() <> JsonElement->JsonType->STRING) {
+										return false;
+									};
+									if(value_json->GetString()->Size() > 0) {
+										return false;
+									};
+								};
+							}
+							else if(member->Equals("tool_calls")) {
+								if(<>value_json->IsNull()) {
+									if(value_json->GetType() <> JsonElement->JsonType->ARRAY) {
+										return false;
+									};
+									if(value_json->Size() > 0) {
+										return false;
+									};
+								};
+							}
+							else {
+								return false;
+							};
+						};
+					};
+				};
+
+				reason_json := choice_json->Get("finish_reason");
+				if(reason_json = Nil) {
+					return false;
+				};
+				if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
 			};
 
 			return true;
@@ -10307,7 +10392,13 @@ seconds := EndPoint->GetRetryAfter();
 				return "";
 			};
 
-			return content->ToString();
+			# a NUL or a byte sequence that is not UTF-8 would be cut or dropped by the conversion, and what
+			# it dropped could be an error: such a reply is not read, and the text says why (it is no JSON)
+			text := JsonParser->BytesToText(content);
+			if(text = Nil) {
+				return "[the reply holds a NUL byte or bytes that are not UTF-8]";
+			};
+			return text;
 		}
 
 		#~

@@ -835,6 +835,11 @@ if(html <> Nil) {
 						socket->Close();
 						return Nil;
 					};
+					# an interim response has no body, so a field that frames one is not a head this client can read
+					if(@response_headers->Find("content-length") <> Nil | @response_headers->Find("transfer-encoding") <> Nil) {
+						socket->Close();
+						return Nil;
+					};
 					@response_headers->Empty();
 				}
 				else {
@@ -1007,7 +1012,7 @@ if(html <> Nil) {
 					socket->WriteString(oper);
 					socket->WriteBuffer(data);
 
-					status_line := WebCommon->ReadStatusLine(socket);
+					status_line := WebCommon->ReadFinalStatusLine(socket);
 					status_code := WebCommon->StatusLineCode(status_line);
 
 					# no status line because the server did not send one in time
@@ -1582,7 +1587,7 @@ if(response <> Nil & response->GetCode() = 200) {
 
 					socket->WriteString(oper);
 
-					status_line := WebCommon->ReadStatusLine(socket);
+					status_line := WebCommon->ReadFinalStatusLine(socket);
 
 					status_code := WebCommon->StatusLineCode(status_line);
 

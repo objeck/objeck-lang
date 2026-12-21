@@ -6910,7 +6910,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(path = Nil) {
 				return Nil;
 			};
-			return Parse(System.IO.Filesystem.FileReader->ReadFile(path));
+			return Parse(JsonParser->FileToText(path));
 		}
 
 		#~
@@ -9237,7 +9237,10 @@ backend := ScriptedBackend->New(script);
 			text : String;
 			content := response->GetContent();
 			if(content <> Nil) {
-				text := content->ToString();
+				text := JsonParser->BytesToText(content);
+				if(text = Nil) {
+					return AgentOutcome->New(Nil, "the response from {$who} holds a NUL byte or bytes that are not UTF-8");
+				};
 			};
 
 			json : JsonElement;

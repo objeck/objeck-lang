@@ -98,7 +98,7 @@
   "json_rpc": {
    "deps": ["json", "net"],
    "bundles": {
-    "Data.JSON.RPC": ["Client", "Server"]
+    "Data.JSON.RPC": ["Client", "RpcLine", "Server"]
    }
   },
   "json_stream": {
@@ -154,7 +154,7 @@
    "deps": ["gen_collect", "net", "json"],
    "bundles": {
     "System.Time": ["DateUtility"],
-    "System.Utility": ["CodeFormatter", "Parser", "Spinner"]
+    "System.Utility": ["CodeFormatter", "Parser", "Spinner", "TailEvents"]
    }
   },
   "ml": {
@@ -220,7 +220,7 @@
   "net": {
    "deps": ["gen_collect", "cipher"],
    "bundles": {
-    "Web.HTTP": ["BodyScan", "Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "TailCheck", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
+    "Web.HTTP": ["BodyScan", "Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "TailCheck", "TailPolicy", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
    }
   },
   "net_h2": {

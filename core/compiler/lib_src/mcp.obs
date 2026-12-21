@@ -3310,7 +3310,11 @@ bundle API.MCP {
 				return false;
 			};
 
-			body := request->GetContent();
+			# the body as bytes: its text would end at a NUL, so `{}`, a NUL and anything would read as `{}`
+			body : String;
+			if(request->GetContentBytes() <> Nil) {
+				body := JsonParser->BytesToText(request->GetContentBytes());
+			};
 			root : JsonElement;
 			if(body <> Nil) {
 				root := McpMessage->Parse(body);
@@ -3544,7 +3548,11 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			text := String->New(content);
+			text := JsonParser->BytesToText(content);
+			if(text = Nil) {
+				@last_error := "the reply holds a NUL byte or bytes that are not UTF-8";
+				return Nil;
+			};
 			kind := response->GetType();
 			if(kind <> Nil & kind->StartsWith("text/event-stream")) {
 				return FromEvents(text, id);

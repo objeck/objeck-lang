@@ -425,6 +425,7 @@ if(doc <> Nil) {
 
 		@root : JsonElement;
 		@error_msg : String;
+		@bytes_error : String;
 		@depth : Int;
 		@max_depth : Int;
 
@@ -477,12 +478,18 @@ if(doc <> Nil) {
 		}
 
 		#~
-		Constructor
+		Constructor. The bytes must be UTF-8 text with no NUL: the VM turns bytes into text up to the
+		first NUL, so `{}`, a NUL and `x` would be read as `{}`, and a sequence that is not UTF-8 is
+		dropped or replaced. Such an input is not read at all: Parse() fails and GetError() says why.
 		@param stream_in JSON byte stream
 		~#
 		New(stream_in : Byte[]) {
 			if(stream_in = Nil) {
 				@input := Char->New[0];
+			}
+			else if(<>JsonParser->IsValidText(stream_in, stream_in->Size())) {
+				@input := Char->New[0];
+				@bytes_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
 			}
 			else {
 				@input := stream_in->ToString()->Trim()->ToCharArray();
@@ -511,6 +518,124 @@ if(doc <> Nil) {
 		~#
 		function : TextToElement(text : String) ~ JsonElement {
 			parser := JsonParser->New(text);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Whether the first `size` bytes are text a JSON document may be read from: UTF-8 as RFC 3629 has
+		it (no overlong form, no surrogate, nothing past U+10FFFF, no sequence cut short) and no NUL
+		byte. The VM's conversion of bytes to text ends at the first NUL and gives up on a bad
+		sequence (an empty string on Linux and macOS, a replacement character on Windows), so a
+		reply must pass this before it is turned into text: what the conversion dropped could be
+		an error document. Every library that reads a reply as JSON uses this one check.
+		@param bytes the bytes
+		@param size how many of them to check
+		@return true if they hold no NUL and are UTF-8
+		~#
+		function : IsValidText(bytes : Byte[], size : Int) ~ Bool {
+			if(bytes = Nil) {
+				return true;
+			};
+
+			i := 0;
+			while(i < size) {
+				# a Byte is 0 to 255
+				lead := bytes[i]->As(Int);
+				if(lead > 0 & lead < 128) {
+					i += 1;
+				}
+				else if(lead = 0) {
+					return false;
+				}
+				else {
+					count := 0;
+					least := 0;
+					if(lead >= 194 & lead <= 223) {
+						count := 1;
+						least := 128;
+					}
+					else if(lead >= 224 & lead <= 239) {
+						count := 2;
+						least := 2048;
+					}
+					else if(lead >= 240 & lead <= 244) {
+						count := 3;
+						least := 65536;
+					}
+					else {
+						return false;
+					};
+
+					if(i + count >= size) {
+						return false;
+					};
+
+					code := lead - (count = 1 ? 192 : (count = 2 ? 224 : 240));
+					for(n := 1; n <= count; n += 1;) {
+						next := bytes[i + n]->As(Int);
+						if(next < 128 | next > 191) {
+							return false;
+						};
+						code := code * 64 + (next - 128);
+					};
+
+					if(code < least | (code >= 55296 & code <= 57343) | code > 1114111) {
+						return false;
+					};
+					i += count + 1;
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		A reply's bytes as text, after IsValidText: the one place a reply becomes text before it is read as JSON
+		@param bytes the bytes, Nil for none
+		@return the text, an empty string for no bytes, Nil if they hold a NUL byte or are not UTF-8
+		~#
+		function : BytesToText(bytes : Byte[]) ~ String {
+			if(bytes = Nil | bytes->Size() = 0) {
+				return "";
+			};
+
+			if(<>JsonParser->IsValidText(bytes, bytes->Size())) {
+				return Nil;
+			};
+
+			return bytes->ToString();
+		}
+
+		#~
+		A file's text for a JSON reader: its bytes, read whole, after IsValidText (the file reader's own text
+		conversion ends at a NUL)
+		@param path the file
+		@return the text, Nil if the file cannot be read or holds a NUL byte or is not UTF-8
+		~#
+		function : FileToText(path : String) ~ String {
+			if(path = Nil) {
+				return Nil;
+			};
+
+			bytes := System.IO.Filesystem.FileReader->ReadBinaryFile(path);
+			if(bytes = Nil) {
+				return Nil;
+			};
+
+			return JsonParser->BytesToText(bytes);
+		}
+
+		#~
+		Parses JSON bytes the way TextToElement parses text, after IsValidText
+		@param bytes JSON bytes
+		@return root document element, Nil if the bytes hold a NUL byte, are not UTF-8 or are not JSON
+		~#
+		function : BytesToElement(bytes : Byte[]) ~ JsonElement {
+			parser := JsonParser->New(bytes);
 			if(parser->Parse()) {
 				return parser->GetRoot();
 			};
@@ -575,6 +700,11 @@ if(doc <> Nil) {
 		```
 		~#
 		method : public : Parse() ~ Bool {
+			if(@bytes_error <> Nil) {
+				@error_msg := @bytes_error;
+				return false;
+			};
+
 			NextToken();
 			if(@cur_token->GetType() <> Token->Type->OTHER) {
 # "--- Start Parsing --"->PrintLine();

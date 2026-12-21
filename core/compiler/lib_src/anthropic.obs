@@ -252,7 +252,13 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			text := content->ToString();
+			# the bytes are checked before they become text: the VM's conversion ends at a NUL, and `{}`, a NUL
+			# and an error document would read as `{}`
+			text := JsonParser->BytesToText(content);
+			if(text = Nil) {
+				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
 			# a status that is not a success has to bring an error object; a message under one
 			# is not a reply to what was asked
 			status := response->GetCode();
@@ -1349,6 +1355,8 @@ reply := stream->GetReply();
 		~#
 		New(events : SSEStream, chat : Chat, key : String) {
 			@events := events;
+			# what may follow message_stop: a ping, nothing that carries content (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			@chat := chat;
 			@assembler := StreamAssembler->New(key);
 			@finished := false;

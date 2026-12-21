@@ -726,7 +726,7 @@ bundle Web.HTTP.Server {
 		@return true if successful, false otherwise
 		~#
 		method : public : Load() ~ Bool {
-			parser := JsonParser->New(System.IO.Filesystem.FileReader->ReadFile(@filename));
+			parser := JsonParser->New(JsonParser->FileToText(@filename));
 			if(parser->Parse()) {
 				# process network config
 				network_json := parser->GetRoot()->Get("network");
@@ -1508,7 +1508,9 @@ bundle Web.HTTP.Server {
 		}
 
 		#~
-		Gets the request body content
+		Gets the request body content as text. The text ends at a NUL byte and a byte sequence that is not
+		UTF-8 is dropped, so a body that is read as JSON should come from GetContentBytes() through
+		Data.JSON.JsonParser->BytesToText, which refuses both
 		@return request content
 
 		```
@@ -6312,7 +6314,7 @@ each(i : 3) {
 				if(post_response <> Nil) {
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->TextToElement(post_response->GetContent()->ToString());
+						response_json := JsonParser->BytesToElement(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {
@@ -6429,7 +6431,7 @@ each(i : 3) {
 					# post_response->GetContent()->ToString()->PrintLine();
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->TextToElement(post_response->GetContent()->ToString());
+						response_json := JsonParser->BytesToElement(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {

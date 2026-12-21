@@ -9,6 +9,60 @@ JSON-RPC 2.0 client and server. Client sends method calls to a remote endpoint a
 ~#
 bundle Data.JSON.RPC {
 	#~
+	@hidden
+	~#
+	class RpcLine {
+		# One line of a JSON-RPC exchange, read a byte at a time. The socket's own ReadLine() ends the
+		# line at a NUL and drops it, so `{"id":1}`, a NUL and anything after it read as the document
+		# before the NUL: the line is checked as bytes (no NUL, UTF-8) before it becomes text. Nil at
+		# the end of the input, or when the line is not text. The line is as the sender ended it: LF,
+		# or CR LF with the CR taken off.
+		function : Read(socket : TCPSocket) ~ String {
+			line := ByteBuffer->New();
+			one := Byte->New[1];
+			seen := false;
+			done := false;
+			while(<>done) {
+				if(socket->ReadBuffer(0, 1, one) <> 1) {
+					done := true;
+				}
+				else {
+					seen := true;
+					if(one[0] = 10) {
+						done := true;
+					}
+					else {
+						line->Append(one[0]);
+					};
+				};
+			};
+
+			if(<>seen) {
+				return Nil;
+			};
+
+			bytes := line->ToByteArray();
+			size := bytes->Size();
+			if(size > 0 & bytes[size - 1] = 13) {
+				size -= 1;
+			};
+			if(<>JsonParser->IsValidText(bytes, size)) {
+				return Nil;
+			};
+
+			if(size = 0) {
+				return "";
+			};
+			if(size < bytes->Size()) {
+				whole := Byte->New[size];
+				Runtime->Copy(whole, 0, bytes, 0, size);
+				bytes := whole;
+			};
+			return bytes->ToString();
+		}
+	}
+
+	#~
 	JSON RPC server
 	~#
 	class Server {
@@ -100,7 +154,7 @@ bundle Data.JSON.RPC {
 						client := client_funs->GetFirst();
 						funcs := client_funs->GetSecond();
 
-						response_str := client->ReadLine();
+						response_str := RpcLine->Read(client);
 						if(response_str <> Nil) {
 							response_json := JsonParser->TextToElement(response_str);
 							if(response_json <> Nil) {
@@ -238,7 +292,7 @@ bundle Data.JSON.RPC {
 					@id := 1;
 				};
 
-				response_str := socket->ReadLine();
+				response_str := RpcLine->Read(socket);
 				socket->Close();
 
 				if(response_str <> Nil) {

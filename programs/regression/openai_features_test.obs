@@ -1434,7 +1434,13 @@ class OpenAIFeaturesTest {
 		each(i : 6) {
 			stream := ResponseRequest->New("m-s-kept-{$i}", "x")->Stream("test-key");
 			response := stream = Nil ? Nil : stream->GetResponse();
-			Check("a response stream of kind {$i} is read", response <> Nil & Same(response->GetText(), "par"));
+			if(i = 1 | i = 2) {
+				Check("a response stream of kind {$i} is read", response <> Nil & Same(response->GetText(), "par"));
+			}
+			else {
+				# a second event that ends the response is not one that may follow the end of the first
+				Check("a response stream of kind {$i} that ends twice fails", stream <> Nil & response = Nil & stream->IsFailed());
+			};
 		};
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
@@ -1719,7 +1725,9 @@ class OpenAIFeaturesTest {
 		cases := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "badend", "trunc", "text", "whole"];
 		each(i : cases) {
 			kind := cases[i];
-			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("text");
+			# a "plain" or "whole" event is well formed but no event that may follow the end of a reply (a
+			# chunk with empty choices is the usage trailer only when it carries the usage)
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("text") | kind->Equals("plain") | kind->Equals("whole");
 			chat_word := fails ? "no completion" : "a completion";
 			response_word := fails ? "no response" : "a response";
 

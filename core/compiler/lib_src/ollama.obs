@@ -717,13 +717,19 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return Nil;
 			};
 
-			return content->ToString();
+			# the bytes are checked before they become text (a NUL ends it, a bad sequence is dropped)
+			text := JsonParser->BytesToText(content);
+			if(text = Nil) {
+				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+			return text;
 		}
 
 		# the last error for a reply whose status is not a success
 		function : private : Failure(code : Int, content : Byte[]) ~ Nil {
 			if(content <> Nil & content->Size() > 0) {
-				json := JsonParser->TextToElement(content->ToString());
+				json := JsonParser->BytesToElement(content);
 				if(json <> Nil) {
 					if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
 						ReportError(json);
@@ -798,6 +804,8 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return Nil;
 			};
 
+			# after the object that says done, a "data:" event may be a ping and nothing else (see TailPolicy)
+			stream->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			return stream;
 		}
 

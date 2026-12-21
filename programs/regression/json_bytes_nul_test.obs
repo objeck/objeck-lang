@@ -1,0 +1,641 @@
+# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,ollama,anthropic,query,regex,csv,xml,net,net_server,misc,json,cipher
+# TIMEOUT: 240
+#~
+Bytes that are turned into text before they are read as JSON must hold no NUL and be UTF-8 (gate 72).
+The VM's conversion of bytes to text ends at the first NUL, so `{}`, a NUL and `x` was read as `{}` and
+a valid reply followed by a NUL and an error document passed for the valid reply. A sequence that is not
+UTF-8 was dropped or replaced. Now the bytes are checked first, in one place (JsonParser->IsValidText),
+and every reader that takes bytes fails with its usual error:
+
+ * JsonParser->New(Byte[]), BytesToText, BytesToElement, the lenient parser over bytes, FileToText
+ * StreamParser over a file and over a socket (read as bytes, a line at a time)
+ * Data.JSON.RPC.Client over a socket
+ * the replies of Anthropic, Gemini, Ollama and OpenAI (chat, transcription) over HTTP
+ * Query's JSON source over a file
+
+Each layout of bytes (a NUL first, in the middle, last, after a whole document; a byte that is not UTF-8
+first, in a string and last; overlong forms; surrogates; a sequence cut short) is given to every entry
+point, and the valid ones (ASCII, multi-byte UTF-8, DEL) are read by every one of them.
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Data.JSON;
+use Data.JSON.Stream;
+use Web.HTTP;
+use API.Google.Gemini;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+
+# a layout of bytes
+class Layout {
+	@name : String;
+	@bytes : Byte[];
+	@ok : Bool;
+
+	New(name : String, bytes : Byte[], ok : Bool) {
+		@name := name;
+		@bytes := bytes;
+		@ok := ok;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetBytes() ~ Byte[] { return @bytes; }
+	method : public : IsOk() ~ Bool { return @ok; }
+}
+
+# the other end of a socket: it writes the fixture and closes
+class Pump from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("pump");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+# a JSON-RPC server: it reads the request, and answers with the id the request carried
+class RpcPump from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("rpc-pump");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			line := client->ReadLine();
+			id := 1;
+			if(line <> Nil) {
+				request := JsonParser->TextToElement(line);
+				if(request <> Nil & request->Has("id")) {
+					id := request->Get("id")->GetInt();
+				};
+			};
+
+			before := "{\"jsonrpc\":\"2.0\",\"result\":7,\"id\":{$id}}"->ToByteArray();
+			after := Fixture->Get();
+			reply := Byte->New[before->Size() + after->Size()];
+			Runtime->Copy(reply, 0, before, 0, before->Size());
+			Runtime->Copy(reply, before->Size(), after, 0, after->Size());
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class JsonBytesTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@pump_port : static : Int;
+	@rpc_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# bytes from hexadecimal pairs
+	function : Hex(text : String) ~ Byte[] {
+		values := Vector->New()<IntRef>;
+		high := -1;
+		each(i : text) {
+			c := text->Get(i);
+			n := -1;
+			if(c >= '0' & c <= '9') {
+				n := c->As(Int) - '0'->As(Int);
+			}
+			else if(c >= 'a' & c <= 'f') {
+				n := c->As(Int) - 'a'->As(Int) + 10;
+			};
+			if(n >= 0) {
+				if(high < 0) {
+					high := n;
+				}
+				else {
+					values->AddBack(high * 16 + n);
+					high := -1;
+				};
+			};
+		};
+
+		bytes := Byte->New[values->Size()];
+		each(i : values) {
+			bytes[i] := values->Get(i)->Get()->As(Byte);
+		};
+		return bytes;
+	}
+
+	function : Add(list : Vector<Layout>, name : String, hex : String, ok : Bool) ~ Nil {
+		list->AddBack(Layout->New(name, Hex(hex), ok));
+	}
+
+	# every layout; ok ones are text a document may be read from
+	function : Layouts() ~ Vector<Layout> {
+		list := Vector->New()<Layout>;
+		Add(list, "an empty object", "7b 7d", true);
+		Add(list, "multi-byte UTF-8", "7b 22 61 22 3a 22 c3 a9 e2 82 ac f0 9f 98 80 22 7d", true);
+		Add(list, "a DEL in a string", "7b 22 61 22 3a 22 7f 22 7d", true);
+		Add(list, "the edges of each length", "7b 22 61 22 3a 22 c2 80 df bf e0 a0 80 ef bf bf f0 90 80 80 f4 8f bf bf 22 7d", true);
+		Add(list, "an empty object, a NUL, and x", "7b 7d 00 78", false);
+		Add(list, "a document, a NUL, an error document", "7b 22 6f 6b 22 3a 31 7d 00 7b 22 65 72 72 6f 72 22 3a 22 78 22 7d", false);
+		Add(list, "a NUL first", "00 7b 7d", false);
+		Add(list, "a NUL in the middle", "7b 00 7d", false);
+		Add(list, "a NUL in a string", "7b 22 61 22 3a 22 00 22 7d", false);
+		Add(list, "a NUL last", "7b 7d 00", false);
+		Add(list, "a continuation byte first", "80 7b 7d", false);
+		Add(list, "a continuation byte in a string", "7b 22 61 22 3a 22 80 22 7d", false);
+		Add(list, "a continuation byte last", "7b 7d 80", false);
+		Add(list, "a byte that is no lead (ff) in a string", "7b 22 61 22 3a 22 ff 22 7d", false);
+		Add(list, "a byte that is no lead (fe) last", "7b 7d fe", false);
+		Add(list, "an overlong 2-byte form (c0 80)", "7b 22 61 22 3a 22 c0 80 22 7d", false);
+		Add(list, "an overlong 2-byte form (c1 a9)", "7b 22 61 22 3a 22 c1 a9 22 7d", false);
+		Add(list, "an overlong 3-byte form (e0 80 80)", "7b 22 61 22 3a 22 e0 80 80 22 7d", false);
+		Add(list, "an overlong 3-byte form (e0 9f bf)", "7b 22 61 22 3a 22 e0 9f bf 22 7d", false);
+		Add(list, "an overlong 4-byte form (f0 80 80 80)", "7b 22 61 22 3a 22 f0 80 80 80 22 7d", false);
+		Add(list, "an overlong 4-byte form (f0 8f bf bf)", "7b 22 61 22 3a 22 f0 8f bf bf 22 7d", false);
+		Add(list, "a surrogate (ed a0 80)", "7b 22 61 22 3a 22 ed a0 80 22 7d", false);
+		Add(list, "a surrogate (ed bf bf)", "7b 22 61 22 3a 22 ed bf bf 22 7d", false);
+		Add(list, "past U+10FFFF (f4 90 80 80)", "7b 22 61 22 3a 22 f4 90 80 80 22 7d", false);
+		Add(list, "a lead that is too high (f5 80 80 80)", "7b 22 61 22 3a 22 f5 80 80 80 22 7d", false);
+		Add(list, "a 2-byte sequence cut short in a string", "7b 22 61 22 3a 22 c3 22 7d", false);
+		Add(list, "a 2-byte sequence cut short last", "7b 7d c3", false);
+		Add(list, "a 3-byte sequence cut short last", "7b 7d e2 82", false);
+		Add(list, "a 4-byte sequence cut short last", "7b 7d f0 9f 98", false);
+		Add(list, "a lead followed by a plain byte", "7b 22 61 22 3a 22 c3 41 22 7d", false);
+		return list;
+	}
+
+	function : Check(who : String, name : String, took : Bool, want : Bool) ~ Nil {
+		@checks += 1;
+		if(took <> want) {
+			said := took ? "read" : "refused";
+			should := want ? "read" : "refused";
+			"  [FAIL] {$who}: {$name}: {$said}, should be {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# ----- the entry points that take bytes
+
+	function : Parsers(layouts : Vector<Layout>) ~ Nil {
+		"-- JsonParser over bytes"->PrintLine();
+		path := "json-bytes-{$Runtime->GetProcessId()}.json";
+		each(i : layouts) {
+			layout := layouts->Get(i);
+			name := layout->GetName();
+			bytes := layout->GetBytes();
+			ok := layout->IsOk();
+
+			parser := JsonParser->New(bytes);
+			Check("JsonParser->New(Byte[])", name, parser->Parse(), ok);
+			if(<>ok) {
+				Check("JsonParser->New(Byte[]) says why", name, parser->GetError() <> Nil, true);
+			};
+			Check("IsValidText", name, JsonParser->IsValidText(bytes, bytes->Size()), ok);
+			Check("BytesToText", name, JsonParser->BytesToText(bytes) <> Nil, ok);
+			Check("BytesToElement", name, JsonParser->BytesToElement(bytes) <> Nil, ok);
+
+			# a lenient reader takes a raw control character in a string, never a NUL or a shortened input
+			lenient := JsonParser->New(bytes)->AllowControlCharacters(true);
+			Check("the lenient parser over bytes", name, lenient->Parse(), ok);
+
+			writer := FileWriter->New(path);
+			writer->WriteBuffer(bytes);
+			writer->Close();
+			Check("FileToText", name, JsonParser->FileToText(path) <> Nil, ok);
+			File->Delete(path);
+		};
+
+		# the lenient reader still takes a raw tab or line break in a string, and the strict one does not
+		tab := Hex("7b 22 61 22 3a 22 09 0a 22 7d");
+		Check("the lenient parser over bytes", "a raw tab and line break in a string", JsonParser->New(tab)->AllowControlCharacters(true)->Parse(), true);
+		Check("the strict parser over bytes", "a raw tab and line break in a string", JsonParser->New(tab)->Parse(), false);
+	}
+
+	function : Streams(layouts : Vector<Layout>) ~ Nil {
+		"-- StreamParser over a file and over a socket"->PrintLine();
+		path := "json-bytes-stream-{$Runtime->GetProcessId()}.json";
+		each(i : layouts) {
+			layout := layouts->Get(i);
+			name := layout->GetName();
+			ok := layout->IsOk();
+			# the document is one line, and the line ends
+			line := layout->GetBytes();
+			whole := Byte->New[line->Size() + 1];
+			Runtime->Copy(whole, 0, line, 0, line->Size());
+			whole[line->Size()] := 10;
+
+			writer := FileWriter->New(path);
+			writer->WriteBuffer(whole);
+			writer->Close();
+			reader := FileReader->New(path);
+			parser := StreamParser->New(reader);
+			while(parser->Next()) {
+			};
+			Check("StreamParser over a file", name, <>parser->HasError(), ok);
+			reader->Close();
+			File->Delete(path);
+
+			Fixture->Set(whole);
+			socket := TCPSocket->New("127.0.0.1", @pump_port);
+			if(socket->IsOpen()) {
+				parser := StreamParser->New(socket);
+				while(parser->Next()) {
+				};
+				Check("StreamParser over a socket", name, <>parser->HasError(), ok);
+				socket->Close();
+			}
+			else {
+				"  [FAIL] StreamParser over a socket: {$name}: no connection"->PrintLine();
+				@failures += 1;
+			};
+		};
+
+		# a file of many lines: the bad byte on the last one fails the document, the good lines read as before
+		many := "{\"a\":[1,\n2,\n3]}\n"->ToByteArray();
+		Fixture->Set(many);
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(many);
+		writer->Close();
+		reader := FileReader->New(path);
+		parser := StreamParser->New(reader);
+		count := 0;
+		while(parser->Next()) {
+			count += 1;
+		};
+		Check("StreamParser over a file", "a document of three lines", <>parser->HasError() & count > 3, true);
+		reader->Close();
+		File->Delete(path);
+	}
+
+	function : Rpc() ~ Nil {
+		"-- JSON-RPC client"->PrintLine();
+		client := Data.JSON.RPC.Client->New("127.0.0.1", @rpc_port);
+		params := JsonParser->TextToElement("{}");
+		# the reply is a whole document, then what each case adds on the same line
+		hexes := ["", "00 78", "00 7b 22 65 72 72 6f 72 22 3a 31 7d", "00", "80", "ff", "c3", "ed a0 80"];
+		names := ["nothing", "a NUL and x", "a NUL and an error document", "a NUL", "a continuation byte", "a byte that is no lead", "a sequence cut short", "a surrogate"];
+		each(i : hexes) {
+			tail := Join(Hex(hexes[i]), Hex("0a"));
+			Fixture->Set(tail);
+			result := client->Call("m", params);
+			Check("Data.JSON.RPC.Client", "a reply followed by " + names[i], result <> Nil, i = 0);
+		};
+	}
+
+	# ----- the readers of a reply
+
+	function : Reply(body : Byte[], type : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$body->Size()}\r\nConnection: close\r\n\r\n"->ToByteArray();
+		reply := Byte->New[head->Size() + body->Size()];
+		Runtime->Copy(reply, 0, head, 0, head->Size());
+		Runtime->Copy(reply, head->Size(), body, 0, body->Size());
+		return reply;
+	}
+
+	function : Join(first : Byte[], second : Byte[]) ~ Byte[] {
+		joined := Byte->New[first->Size() + second->Size()];
+		Runtime->Copy(joined, 0, first, 0, first->Size());
+		Runtime->Copy(joined, first->Size(), second, 0, second->Size());
+		return joined;
+	}
+
+	# the whole reply, then what is wrong with the bytes of it
+	function : Spoiled(valid : String, error : String, which : Int) ~ Byte[] {
+		whole := valid->ToByteArray();
+		if(which = 0) {
+			return whole;
+		};
+		if(which = 1) {
+			return Join(Join(whole, Hex("00")), error->ToByteArray());
+		};
+		if(which = 2) {
+			return Join(whole, Hex("00"));
+		};
+		if(which = 3) {
+			return Join(Hex("00"), whole);
+		};
+		if(which = 4) {
+			# a byte that is not UTF-8 where a letter was
+			spoiled := valid->ToByteArray();
+			at := valid->Find("hi");
+			spoiled[at + 1] := 128;
+			return spoiled;
+		};
+		if(which = 5) {
+			return Join(whole, Hex("c3"));
+		};
+		# a NUL inside the document, in a string
+		spoiled := valid->ToByteArray();
+		at := valid->Find("hi");
+		spoiled[at + 1] := 0;
+		return spoiled;
+	}
+
+	function : SpoiledName(which : Int) ~ String {
+		names := ["the whole reply", "a reply, a NUL, an error document", "a reply and a NUL", "a NUL and a reply", "a byte that is not UTF-8 in a string",
+			"a sequence cut short last", "a NUL in a string"];
+		return names[which];
+	}
+
+	function : Anthropic(body : Byte[]) ~ Bool {
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		return chat->Send("hello") <> Nil;
+	}
+
+	function : Gemini(body : Byte[]) ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
+		return candidates <> Nil;
+	}
+
+	function : Ollama(body : Byte[]) ~ Bool {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		return API.Ollama.Completion->Generate("m", "hi") <> Nil;
+	}
+
+	function : OpenAiChat(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") <> Nil;
+	}
+
+	function : OpenAiTranscribe(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Audio.Transcription->Transcribe("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", "test-key") <> Nil;
+	}
+
+	function : OpenAiTranscribeJson(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Audio.Transcription->TranscribeJson("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", Nil, Nil, Nil, "test-key") <> Nil;
+	}
+
+	function : Replies() ~ Nil {
+		"-- the replies of the AI libraries"->PrintLine();
+		valid := String->New[6];
+		valid[0] := "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		valid[1] := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		valid[2] := "{\"model\":\"m\",\"created_at\":\"2024-01-01T00:00:00Z\",\"response\":\"hi\",\"done\":true,\"done_reason\":\"stop\"}";
+		valid[3] := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+		valid[4] := "{\"text\":\"hi\"}";
+		valid[5] := "{\"text\":\"hi\",\"languages\":[{\"code\":\"en\"}]}";
+		names := ["Anthropic", "Gemini", "Ollama", "OpenAI chat", "OpenAI Transcribe", "OpenAI TranscribeJson"];
+		error := "{\"error\":{\"message\":\"no\"}}";
+		each(who : 6) {
+			each(which : 7) {
+				body := Spoiled(valid[who], error, which);
+				Fixture->Set(Reply(body, "application/json"));
+				took := false;
+				if(who = 0) {
+					took := Anthropic(body);
+				}
+				else if(who = 1) {
+					took := Gemini(body);
+				}
+				else if(who = 2) {
+					took := Ollama(body);
+				}
+				else if(who = 3) {
+					took := OpenAiChat(body);
+				}
+				else if(who = 4) {
+					took := OpenAiTranscribe(body);
+				}
+				else {
+					took := OpenAiTranscribeJson(body);
+				};
+				Check(names[who], SpoiledName(which), took, which = 0);
+			};
+		};
+	}
+
+	function : Tables() ~ Nil {
+		"-- Query's JSON source"->PrintLine();
+		path := "json-bytes-query-{$Runtime->GetProcessId()}.json";
+		# the bytes of one string value in a table of one row
+		hexes := ["61 62", "c3 a9 e2 82 ac", "7f", "61 00 62", "00", "80", "c0 80", "ed a0 80", "f4 90 80 80", "c3", "f0 9f 98"];
+		names := ["ASCII", "multi-byte UTF-8", "a DEL", "a NUL in the middle", "a NUL alone", "a continuation byte", "an overlong form", "a surrogate", "past U+10FFFF", "a sequence cut short", "a 4-byte sequence cut short"];
+		each(i : hexes) {
+			rows := Join(Join("[{\"a\":\""->ToByteArray(), Hex(hexes[i])), "\"}]"->ToByteArray());
+			writer := FileWriter->New(path);
+			writer->WriteBuffer(rows);
+			writer->Close();
+			table := Query.Structured.JsonSource->New(path, "t")->Read(Nil);
+			Check("Query's JsonSource", names[i], table <> Nil, i < 3);
+			File->Delete(path);
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "json-bytes-{$Runtime->GetProcessId()}-cert.pem";
+		key := "json-bytes-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		pump := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>pump->Listen(8)) {
+			"  [FAIL] the pump never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@pump_port := pump->GetPort();
+		Pump->New(pump)->Execute(Nil);
+
+		rpc := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>rpc->Listen(8)) {
+			"  [FAIL] the RPC server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@rpc_port := rpc->GetPort();
+		RpcPump->New(rpc)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		plain_port := @plain_port;
+		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
+
+		layouts := Layouts();
+		Parsers(layouts);
+		Streams(layouts);
+		Rpc();
+		Tables();
+		Replies();
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} readings were wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: json_bytes_nul_test ({$@checks} readings)"->PrintLine();
+		# the mock threads block in accept; end the process
+		Runtime->Exit(0);
+	}
+}

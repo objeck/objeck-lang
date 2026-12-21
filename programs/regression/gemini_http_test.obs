@@ -1241,7 +1241,8 @@ class GeminiHttpTest {
 		pending := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "trunc"];
 		each(i : pending) {
 			kind := pending[i];
-			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc");
+			# "plain" is an event that is well formed and no event that may follow the end of a reply
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("plain");
 			tail := "data: {'candidates':[]}\n";
 			if(kind->Equals("err")) {
 				tail := late_error + "\n";
@@ -2861,7 +2862,7 @@ class GeminiHttpTest {
 		pending := ["err", "errcut", "plain", "bad", "badcut", "trunc"];
 		each(i : pending) {
 			kind := pending[i];
-			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc");
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("plain");
 			tail := "data: {'event_type':'step.stop','index':9}\n";
 			if(kind->Equals("err")) {
 				tail := late_error + "\n";

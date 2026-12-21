@@ -272,7 +272,7 @@ if(triplet <> Nil) {
 		function : GetNetworkTime() ~ Collection.Tuple.Triplet<IntRef, Date, Date> {
 			response := HttpClient->QuickGet(Url->New("http://worldtimeapi.org/api/ip"));
 			if(response <> Nil & response->GetCode() = 200 & response->GetContent() <> Nil) {
-				response_json := JsonParser->TextToElement(response->GetContent()->ToString());
+				response_json := JsonParser->BytesToElement(response->GetContent());
 				if(response_json <> Nil) {
 					unix_time_json := response_json->Get("unixtime");
 					utc_time_json := response_json->Get("utc_datetime");
@@ -2784,4 +2784,210 @@ Spinner->Last();
 		}
 	}
 	# formatter:end
+
+	#~
+	@hidden
+	~#
+	class TailEvents implements TailPolicy {
+		#~
+		What a provider lets follow the event that completes a reply (Web.HTTP.TailPolicy), as a list of shapes. Every
+		other event, well formed or not, fails the reply: a content delta, a tool-call delta, an output item, a
+		content block, an event of a type nobody defined, one with no type, one whose type is a ping's
+		but which carries more, one named for a ping that carries a type that is not.
+
+		* PING: a ping or keep-alive and nothing else: `{}` under the event name "ping" (or "keepalive"),
+		  or `{"type":"ping"}` (or "keepalive") with no other member, under no name or the same one
+		* CHAT: a ping, or the trailer of a chat stream that asked for its usage: `choices` an empty array and
+		  `usage` an object, with at most the chunk's own id, object, created, model, system_fingerprint,
+		  service_tier and obfuscation, each of the kind it has in a chunk
+		* GEMINI: a ping, or a trailer: `usageMetadata` an object and/or `candidates` that add nothing (another
+		  candidate's, with an index that is not 0, or one with no content, as the finish reason said again),
+		  and no member but responseId, modelVersion and createTime besides, each text
+		~#
+		@mode : Int;
+
+		enum Mode {
+			PING,
+			CHAT,
+			GEMINI
+		}
+
+		New(mode : TailEvents->Mode) {
+			@mode := mode->As(Int);
+		}
+
+		method : public : Accepts(name : String, data : String) ~ Bool {
+			json := JsonParser->TextToElement(data);
+			if(json = Nil) {
+				return false;
+			};
+
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			if(IsPing(name, json)) {
+				return true;
+			};
+
+			if(<>name->Equals("message")) {
+				return false;
+			};
+
+			if(@mode = 1) {
+				return IsChatUsage(json);
+			};
+
+			if(@mode = 2) {
+				return IsGeminiUsage(json);
+			};
+
+			return false;
+		}
+
+		function : IsPingName(name : String) ~ Bool {
+			return name->Equals("ping") | name->Equals("keepalive") | name->Equals("keep-alive") | name->Equals("keep_alive");
+		}
+
+		function : IsPing(name : String, json : JsonElement) ~ Bool {
+			names := json->GetNames();
+			count := names = Nil ? 0 : names->Size();
+			if(count > 1) {
+				return false;
+			};
+
+			if(count = 0) {
+				return IsPingName(name);
+			};
+
+			# "type", or "event_type" as the Gemini interactions name it
+			member := names->Get(0);
+			if(<>member->Equals("type") & <>member->Equals("event_type")) {
+				return false;
+			};
+
+			type := json->Get(member);
+			if(type->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+
+			if(<>IsPingName(type->GetString())) {
+				return false;
+			};
+
+			return name->Equals("message") | IsPingName(name);
+		}
+
+		function : IsChatUsage(json : JsonElement) ~ Bool {
+			choices := json->Get("choices");
+			usage := json->Get("usage");
+			if(choices = Nil | usage = Nil) {
+				return false;
+			};
+
+			if(choices->GetType() <> JsonElement->JsonType->ARRAY | choices->Size() <> 0) {
+				return false;
+			};
+
+			if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			names := json->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				value := json->Get(member);
+				if(member->Equals("choices") | member->Equals("usage")) {
+					continue;
+				}
+				else if(member->Equals("created")) {
+					if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+						return false;
+					};
+				}
+				else if(member->Equals("id") | member->Equals("object") | member->Equals("model") | member->Equals("system_fingerprint") |
+						member->Equals("service_tier") | member->Equals("obfuscation")) {
+					if(value->GetType() <> JsonElement->JsonType->STRING & <>value->IsNull()) {
+						return false;
+					};
+				}
+				else {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# candidates that add nothing to the reply: another candidate's (an index that is not 0, which the reader
+		# does not put together) or one with no content at all (the finish reason said again)
+		function : IsQuiet(candidates : JsonElement) ~ Bool {
+			if(candidates->GetType() <> JsonElement->JsonType->ARRAY | candidates->Size() = 0) {
+				return false;
+			};
+
+			each(i : candidates->Size()) {
+				candidate := candidates->Get(i);
+				if(candidate->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				content := candidate->Get("content");
+				if(content <> Nil & <>content->IsNull()) {
+					index := candidate->Get("index");
+					if(index = Nil) {
+						return false;
+					};
+
+					if(index->GetType() <> JsonElement->JsonType->NUMBER) {
+						return false;
+					};
+
+					if(index->GetInt() = 0) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : IsGeminiUsage(json : JsonElement) ~ Bool {
+			usage := json->Get("usageMetadata");
+			candidates := json->Get("candidates");
+			if(usage = Nil & candidates = Nil) {
+				return false;
+			};
+
+			if(usage <> Nil) {
+				if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+			};
+
+			if(candidates <> Nil) {
+				if(<>IsQuiet(candidates)) {
+					return false;
+				};
+			};
+
+			names := json->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				if(member->Equals("usageMetadata") | member->Equals("candidates")) {
+					continue;
+				}
+				else if(member->Equals("responseId") | member->Equals("modelVersion") | member->Equals("createTime")) {
+					if(json->Get(member)->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				}
+				else {
+					return false;
+				};
+			};
+
+			return true;
+		}
+	}
 }

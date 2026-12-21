@@ -61,7 +61,13 @@ bundle API.Google.Gemini {
 				return "";
 			};
 
-			return content->ToString();
+			# a NUL or a byte sequence that is not UTF-8 would be cut or dropped by the conversion, and what
+			# it dropped could be an error: such a reply is not read, and the text says why (it is no JSON)
+			text := JsonParser->BytesToText(content);
+			if(text = Nil) {
+				return "[the reply holds a NUL byte or bytes that are not UTF-8]";
+			};
+			return text;
 		}
 
 		#~
@@ -6618,6 +6624,8 @@ candidate := stream->GetCandidate();
 		~#
 		New(events : SSEStream, chat : Chat, start : Int) {
 			@events := events;
+			# what may follow the reply: a ping, or a trailer that carries only the usage (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->GEMINI));
 			@chat := chat;
 			@start := start;
 			@raw_parts := Vector->New()<JsonElement>;
@@ -6639,6 +6647,8 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			text : String := Nil;
 			while(<>@reading_done & @events->HasNext()) {
 				event := @events->Next();
+				# an event after the one that said why the model stopped is judged by what a reply's end allows
+				ended := @finish_reason <> Nil;
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
 				# and so is data that says it is one, by what it holds or by the kind it names, in
@@ -6651,6 +6661,12 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				if(<>@failed & ReplyCheck->Lost(event, Nil)) {
 					@failed := true;
 					EndPoint->SetLastError("The stream held an event with no data");
+				};
+				# after the finish reason only a ping or a trailer that carries the usage may follow (TailPolicy):
+				# a piece of text there would be part of a reply that had ended
+				if(ended & <>@failed & <>@events->AcceptsAfterEnd(event->GetEvent(), event->GetData())) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event after the end of the reply");
 				};
 				if(@failed) {
 					break;
@@ -10414,6 +10430,8 @@ reply := stream->GetInteraction();
 		~#
 		New(events : SSEStream) {
 			@events := events;
+			# what may follow the completed interaction: a ping, nothing that carries content (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			@steps := Vector->New()<InteractionStep>;
 		}
 
