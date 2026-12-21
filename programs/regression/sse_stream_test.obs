@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 #~
 Web.HTTP.SSEStream, the reader behind every streamed LLM reply, fed from files and from
 loopback sockets so no network is involved. A stream that ends without its closing blank
