@@ -17780,7 +17780,7 @@
 					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], logs:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\nlogs: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
 				},
 				"Outcomes": {
-					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. Results too unlikely to be numbers are ordered by their logarithms, and where those are no Float, or are the same Float below -2^64, by the exact sums they are the logarithms of. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
+					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. Results too unlikely to be numbers, or only a few of the smallest Floats, which round alike, are ordered by their logarithms, and where those are no Float, or are the same Float below -2^64, by the exact sums they are the logarithms of. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
 				},
 				"Probability": {
 					"descriptions": ["****\n\n```method : public : Probability(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float", "****\n\n```method : public : Probability(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float", "****\n\n```method : public : Probability(value:String) ~ Float```\n\n\n\nvalue: String\n\nreturn: Float"]
@@ -17789,7 +17789,7 @@
 					"descriptions": ["**The probability that a numeric result lies in a range.**\n\n```method : public : ProbabilityBetween(low:Float, high:Float) ~ Float```\n\n\n\nlow: Float\n\nhigh: Float\n\nreturn: Float"]
 				},
 				"Quantile": {
-					"descriptions": ["**The value below which a share of the probability lies, from the exact sum of the probabilities compared with q: a level above a cumulative probability by more than the rounding in the probabilities themselves (a few units in the last place of each, about 5e-15 of the sum) and in the level, which is a Float, gives the next result; one at or below it does not.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
+					"descriptions": ["**The value below which a share of the probability lies, from the exact sum of the probabilities (each times 2^1000, so that paths that are each too small to be a Float still add up) compared with q: a level above a cumulative probability by more than the rounding in the probabilities themselves (a few units in the last place of each, about 5e-15 of the sum) and in the level, which is a Float, gives the next result; one at or below it does not.**\n\n```method : public : Quantile(q:Float) ~ Float```\n\n\n\nq: Float\n\nreturn: Float"]
 				},
 				"Size": {
 					"descriptions": ["****\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]

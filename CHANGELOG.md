@@ -121,6 +121,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Results that do not need this are unchanged to the digit, except that a `Poisson` observation's weights, and what
   is computed from them, can differ in the last two or three digits (they were off by about 1e-15 for a count of
   100). Tests: `prob_limits_test`.
+- `Posterior->Quantile` no longer loses paths that are each too small to be a `Float` and together are not: it converted
+  each path's probability to a `Float` before adding, so a result of four paths of 2e-324 had a `Probability` and a
+  `Quantile` at that probability that skipped it. Probabilities are now added exactly times 2^1000 (a `Float` can
+  hold them there), so `Quantile(Probability(x))` is `x` and the quantile never goes down as the level goes up, also
+  across the two halves of the range. `Mean` adds terms below 1e-290 the same way (it was 0 for a mean of four terms
+  of 2e-324), and `Outcomes` orders results whose probabilities are a few of the smallest `Float`s and round alike by
+  their logarithms. Tests: `prob_rare_paths_test`.
 - `Posterior->Quantile` is exact where the posterior is. It compared a cumulative probability with the level after
   allowing a relative 1e-12, which is more than the gap between a level and a cumulative probability can be: for a
   model returning 0 or 1000000, each with probability 0.5, `Quantile(0.5000000000001)` was 0, not 1000000. The
