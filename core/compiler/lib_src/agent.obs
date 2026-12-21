@@ -7165,6 +7165,15 @@ if(tape->GetMismatch() <> Nil) {
 		# Nothing else of it changes: writing it again from what it parses to would drop a name given
 		# twice, and two texts that differ there would then read as one
 		function : private : Embedded(text : String, under : Bool) ~ String {
+			if(<>(under | text->ToLower()->Has("authorization") | text->Has("\\u"))) {
+				return text;
+			};
+			return Embedded(text, under, Bool->New[text->Size() + 1], Bool->New[1]);
+		}
+
+		# 'struck' is set for each character of the text that is taken out, and 'unknown' when which
+		# ones were could not be told for some string in it
+		function : private : Embedded(text : String, under : Bool, struck : Bool[], unknown : Bool[]) ~ String {
 			# under the header's name already, JSON a string carries is under it too
 			if(<>(under | text->ToLower()->Has("authorization") | text->Has("\\u"))) {
 				return text;
@@ -7210,11 +7219,48 @@ if(tape->GetMismatch() <> Nil) {
 						header := header | under;
 						pending := false;
 						if(value <> Nil) {
-							# the string may carry JSON of its own
-							inner := Embedded(value, header);
-							masked := header ? Authorized(inner) : inner;
+							# the string may carry JSON of its own. Which characters of the value are taken
+							# out, there and then by the header, is kept, so that every other one can be
+							# written as the token spelled it
+							taken := Bool->New[value->Size() + 1];
+							lost := Bool->New[1];
+							inner := Embedded(value, header, taken, lost);
+							masked := inner;
+							if(header) {
+								over := Bool->New[inner->Size() + 1];
+								masked := Authorized(inner, over, lost);
+								if(inner->Equals(value)) {
+									for(k := 0; k < value->Size(); k += 1;) {
+										taken[k] := over[k];
+									};
+								}
+								else if(<>lost[0]) {
+									origin := Aligned(value, taken, inner);
+									if(origin = Nil) {
+										lost[0] := true;
+									}
+									else {
+										for(k := 0; k < inner->Size(); k += 1;) {
+											if(over[k] & origin[k] > -1) {
+												taken[origin[k]] := true;
+											};
+										};
+									};
+								};
+							};
 							if(<>masked->Equals(value)) {
-								token := Respelled(token, value, masked);
+								spelled : String;
+								if(<>lost[0]) {
+									spelled := Kept(token, value, masked, taken, struck, i);
+								};
+								if(spelled = Nil) {
+									lost[0] := true;
+									spelled := Respelled(token, value, masked);
+								};
+								token := spelled;
+							};
+							if(lost[0]) {
+								unknown[0] := true;
 							};
 						};
 					};
@@ -7243,9 +7289,166 @@ if(tape->GetMismatch() <> Nil) {
 			return out;
 		}
 
-		# the quoted token for 'masked', keeping as the old token spelled it every stretch that did
-		# not change, so that two texts which differ there still differ. Masking puts [REDACTED] in
-		# place of what it takes out, so what lies between the marks is what was kept
+		# where in a quoted token each character of its value is written, and after the last one where
+		# the token's closing quote is: an escape is several characters for one. -1 for a character
+		# that has no place of its own, and Nil for a token that does not read as the value
+		function : private : Written(token : String, value : String) ~ Int[] {
+			written := Int->New[value->Size() + 1];
+			each(k : written) {
+				written[k] := -1;
+			};
+			last := token->Size() - 1;
+			decoded := 0;
+			i := 1;
+			while(i < last) {
+				size := 1;
+				if(token->Get(i) = '\\' & i + 1 < last) {
+					size := token->Get(i + 1) = 'u' & i + 5 < last ? 6 : 2;
+				};
+				unit := Literal("\"{$token->SubString(i, size)}\"");
+				# half of a surrogate pair reads only with its other half
+				if((unit = Nil | unit->Size() = 0) & i + size + 6 <= last) {
+					size += 6;
+					unit := Literal("\"{$token->SubString(i, size)}\"");
+				};
+				if(unit = Nil | decoded >= value->Size()) {
+					return Nil;
+				};
+				written[decoded] := i;
+				decoded += unit->Size();
+				i += size;
+			};
+			if(decoded <> value->Size()) {
+				return Nil;
+			};
+			written[decoded] := last;
+			return written;
+		}
+
+		# for each character of a masked value, where in the value it was kept from, or -1 for a
+		# character of a mark. The masked value is the value with each run of taken characters
+		# replaced by one mark or by several; Nil when it is not that
+		function : private : Aligned(value : String, taken : Bool[], masked : String) ~ Int[] {
+			mark := "[REDACTED]";
+			origin := Int->New[masked->Size() + 1];
+			size := value->Size();
+			i := 0;
+			j := 0;
+			while(i < size) {
+				if(<>taken[i]) {
+					if(j >= masked->Size()) {
+						return Nil;
+					};
+					if(masked->Get(j) <> value->Get(i)) {
+						return Nil;
+					};
+					origin[j] := i;
+					i += 1;
+					j += 1;
+				}
+				else {
+					end := i;
+					while(end < size & taken[end]) {
+						end += 1;
+					};
+					# what was kept after the run says where its marks end
+					next := end;
+					while(next < size & <>taken[next]) {
+						next += 1;
+					};
+					kept := value->SubString(end, next - end);
+					after := j;
+					found := false;
+					while(<>found) {
+						if(after + mark->Size() > masked->Size()) {
+							return Nil;
+						};
+						if(masked->Find(after, mark) <> after) {
+							return Nil;
+						};
+						after += mark->Size();
+						if(next = size) {
+							# the last stretch runs to the end
+							found := after + kept->Size() = masked->Size();
+						}
+						else {
+							found := after + kept->Size() <= masked->Size();
+						};
+						if(found & kept->Size() > 0) {
+							found := masked->SubString(after, kept->Size())->Equals(kept);
+						};
+					};
+					for(k := j; k < after; k += 1;) {
+						origin[k] := -1;
+					};
+					j := after;
+					i := end;
+				};
+			};
+			if(j <> masked->Size()) {
+				return Nil;
+			};
+			return origin;
+		}
+
+		# the quoted token for 'masked' where it is known which characters of the value were taken
+		# out: a mark is written as it is, and every other character as the old token spelled it, so
+		# that two texts which differ in how one is written still differ, also beside the text of a
+		# mark that the value itself held. 'struck' is set, from 'base' on, for the characters of the
+		# old token that were taken out. Nil when the token and the masked value do not line up
+		function : private : Kept(token : String, value : String, masked : String, taken : Bool[], struck : Bool[], base : Int) ~ String {
+			written := Written(token, value);
+			if(written = Nil) {
+				return Nil;
+			};
+			origin := Aligned(value, taken, masked);
+			if(origin = Nil) {
+				return Nil;
+			};
+
+			out := String->New();
+			out->Append('"');
+			k := 0;
+			while(k < masked->Size()) {
+				if(origin[k] < 0) {
+					out->Append(masked->Get(k));
+					k += 1;
+				}
+				else {
+					first := origin[k];
+					last := first;
+					while(k < masked->Size() & origin[k] = last) {
+						last += 1;
+						k += 1;
+					};
+					start := written[first];
+					stop := written[last];
+					if(start < 0 | stop < start) {
+						return Nil;
+					};
+					out->Append(token->SubString(start, stop - start));
+				};
+			};
+			out->Append('"');
+
+			for(v := 0; v < value->Size(); v += 1;) {
+				if(taken[v] & written[v] > -1) {
+					stop := v + 1;
+					while(written[stop] < 0) {
+						stop += 1;
+					};
+					for(at := written[v]; at < written[stop]; at += 1;) {
+						struck[base + at] := true;
+					};
+				};
+			};
+			return out;
+		}
+
+		# the quoted token for 'masked' where which characters were taken out is not known: every
+		# stretch between two marks is looked for in the value and written as the old token spelled
+		# it. A mark that the value itself held beside one cannot be told from it, and the token is
+		# then written afresh
 		function : private : Respelled(token : String, value : String, masked : String) ~ String {
 			plain := JsonElement->New(masked)->ToString();
 			mark := "[REDACTED]";
@@ -7289,36 +7492,10 @@ if(tape->GetMismatch() <> Nil) {
 				taken := stop + mark->Size();
 			};
 
-			# where each character of the value is written: an escape is several characters for one
-			written := Int->New[value->Size() + 1];
-			each(k : written) {
-				written[k] := -1;
-			};
-			last := token->Size() - 1;
-			decoded := 0;
-			i := 1;
-			while(i < last) {
-				size := 1;
-				if(token->Get(i) = '\\' & i + 1 < last) {
-					size := token->Get(i + 1) = 'u' & i + 5 < last ? 6 : 2;
-				};
-				unit := Literal("\"{$token->SubString(i, size)}\"");
-				# half of a surrogate pair reads only with its other half
-				if((unit = Nil | unit->Size() = 0) & i + size + 6 <= last) {
-					size += 6;
-					unit := Literal("\"{$token->SubString(i, size)}\"");
-				};
-				if(unit = Nil | decoded >= value->Size()) {
-					return plain;
-				};
-				written[decoded] := i;
-				decoded += unit->Size();
-				i += size;
-			};
-			if(decoded <> value->Size()) {
+			written := Written(token, value);
+			if(written = Nil) {
 				return plain;
 			};
-			written[decoded] := last;
 
 			out := String->New();
 			out->Append('"');
@@ -7355,9 +7532,22 @@ if(tape->GetMismatch() <> Nil) {
 
 		# a member named for the header, masked as the header line would be
 		function : private : Authorized(value : String) ~ String {
-			line := MaskedString("Authorization: {$value}");
+			return Authorized(value, Bool->New[value->Size() + 1], Bool->New[1]);
+		}
+
+		# 'struck' is set for each character of the value that is taken out
+		function : private : Authorized(value : String, struck : Bool[], unknown : Bool[]) ~ String {
+			text := "Authorization: {$value}";
+			taken := Bool->New[text->Size() + 1];
+			line := MaskedString(text, true, taken, unknown);
 			if(line->StartsWith("Authorization: ")) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					struck[i] := taken[i + 15];
+				};
 				return line->SubString(15, line->Size() - 15);
+			};
+			for(i := 0; i < value->Size(); i += 1;) {
+				struck[i] := true;
 			};
 			return "[REDACTED]";
 		}
@@ -7410,27 +7600,63 @@ if(tape->GetMismatch() <> Nil) {
 				if(header) {
 					return JsonElement->New(Authorized(Embedded(elem->GetString(), true)));
 				};
-				said := MaskedString(Embedded(elem->GetString(), false));
-				# a string that held a key and reads as a mark, of a number (below) or of a string,
-				# is marked as a string: left as it was, "#number <key>" would read as a number that
-				# is a key, and "#string #number <key>" as the mark of the string "#number <key>".
-				# A mark holds no key, so masking it again leaves it alone, as a replay needs
-				text := elem->GetString();
-				if((text->StartsWith("#number ") | text->StartsWith("#string ")) & <>said->Equals(text)) {
-					said := "#string {$said}";
-				};
-				return JsonElement->New(said);
+				return JsonElement->New(MaskedString(Embedded(elem->GetString(), false)));
 			};
 			# a key made of digits would be masked in the written text, which would then not read
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
 				written := elem->ToString();
-				if(<>Redactor->Scrub(written)->Equals(written)) {
-					# marked, so that it never compares equal to the same key written as a string
-					masked := Redactor->Scrub(written);
-					return JsonElement->New("#number {$masked}");
+				masked := Redactor->Scrub(written);
+				if(<>masked->Equals(written)) {
+					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(masked));
 				};
 			};
 			return elem;
+		}
+
+		# a number that held a key, as the number that is recorded in its place. It stays a number,
+		# so that it never compares equal to a string, whatever the string says; a string that stood
+		# for it would be the same as that string written out. It is a zero no one writes, "-0e-"
+		# and then two digits for each character of the masked number: 15 for a key, 00 to 09 for a
+		# digit left beside one, 10 to 14 for - + . e E. A whole number that is a key is "-0e-15",
+		# shorter than any key, so masking it again leaves it alone, as a replay needs
+		function : private : MaskedNumber(masked : String) ~ String {
+			out := String->New();
+			out->Append("-0e-");
+			mark := "[REDACTED]";
+			i := 0;
+			while(i < masked->Size()) {
+				c := masked->Get(i);
+				if(c = '[' & masked->Find(i, mark) = i) {
+					out->Append("15");
+					i += mark->Size();
+				}
+				else {
+					if(c >= '0' & c <= '9') {
+						out->Append('0');
+						out->Append(c);
+					}
+					else if(c = '-') {
+						out->Append("10");
+					}
+					else if(c = '+') {
+						out->Append("11");
+					}
+					else if(c = '.') {
+						out->Append("12");
+					}
+					else if(c = 'e') {
+						out->Append("13");
+					}
+					else if(c = 'E') {
+						out->Append("14");
+					}
+					else {
+						out->Append("19");
+					};
+					i += 1;
+				};
+			};
+			return out;
 		}
 
 		# a string with keys masked. A key can be spelled with JSON escapes that the text does not
@@ -7438,8 +7664,20 @@ if(tape->GetMismatch() <> Nil) {
 		# every key found is marked where it was written. Only those characters change: the rest
 		# stays as it was, so two texts that differ outside a key still differ
 		function : MaskedString(text : String) ~ String {
+			return MaskedString(text, false, Nil, Nil);
+		}
+
+		# with 'want', 'struck' is set for each character of the text that is taken out, and
+		# 'unknown' when the text was too deep to say
+		function : private : MaskedString(text : String, want : Bool, struck : Bool[], unknown : Bool[]) ~ String {
 			size := text->Size();
 			if(size = 0 | <>text->Has("\\")) {
+				if(want) {
+					spans := Redactor->Spans(text);
+					for(i := 0; i < size; i += 1;) {
+						struck[i] := spans[i];
+					};
+				};
 				return Redactor->Scrub(text);
 			};
 
@@ -7473,6 +7711,9 @@ if(tape->GetMismatch() <> Nil) {
 					@gave_up += 1;
 					length := text->Size();
 					hash := text->HashID();
+					if(want) {
+						unknown[0] := true;
+					};
 					return "[REDACTED] {$length} {$hash}";
 				};
 				plain := next;
@@ -7491,6 +7732,11 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			if(<>found) {
+				if(want) {
+					for(i := 0; i < size; i += 1;) {
+						struck[i] := marked[i];
+					};
+				};
 				return Redactor->Scrub(text);
 			};
 
@@ -7504,6 +7750,24 @@ if(tape->GetMismatch() <> Nil) {
 					out->Append("[REDACTED]");
 				};
 				inside := marked[i];
+			};
+
+			if(want) {
+				# what the last pass takes out of the text that is left counts too
+				again := Redactor->Spans(out);
+				at := 0;
+				inside := false;
+				for(i := 0; i < size; i += 1;) {
+					struck[i] := marked[i];
+					if(<>marked[i]) {
+						struck[i] := again[at];
+						at += 1;
+					}
+					else if(<>inside) {
+						at += 10;
+					};
+					inside := marked[i];
+				};
 			};
 			return Redactor->Scrub(out);
 		}

@@ -1479,11 +1479,16 @@ What a tape covers, and what it does not:
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
   ends as `replay_mismatch`.
 - The check compares the masked text, so two requests that differ only in a key look the same, and so
-  does one that writes out the mask itself where the other had the key. A secret you register with
+  does one that writes out the mask itself where the other had the key. That second case is how a replay
+  works at all: it hands your program the mask where the recording handed it the key, and what the program
+  builds from it (the next prompt, a schema) has to compare as it did. A secret you register with
   `Redactor->Add` has to be registered for the replay too.
-- A number that is a key is recorded as the string `#number [REDACTED]`. A string that begins with
-  `#number ` or `#string ` and holds a key is recorded with `#string ` in front, so the key as a number,
-  the same text as a string, and that string with a mark written in front of it each compare as different.
+- A number that is a key is recorded as a number, and comes back as one: `-0e-15`, a zero no one writes,
+  with two more digits for each character beside the key (`-0e-0915` for a 9 in front of it). So a number
+  that is a key never compares equal to a string, whatever the string says, and only to the same number
+  with another key in the same place. A registered key that is itself part of such a number (`0e-0915`)
+  would be masked inside it, and that tape does not replay.
+- Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
   inside a tool is replaced by that tool's recorded result.
 - Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
