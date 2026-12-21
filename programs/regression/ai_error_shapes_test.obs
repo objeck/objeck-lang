@@ -43,6 +43,7 @@ class Shape {
 	@core : Bool;        # one of the shapes the layout matrix runs
 	@heavy : Bool;       # megabytes of text: tried on some of the readers only
 	@event_level : Bool; # an event: what a bare stream hands to its reader, and does not judge
+	@no_control : Bool;  # the byte matrix: with its raw bytes taken out the body is refused anyway
 
 	New(name : String, text : String, kind : Int) {
 		@name := name;
@@ -69,6 +70,13 @@ class Shape {
 	}
 
 	method : public : IsCore() ~ Bool { return @core; }
+
+	method : public : NoControl() ~ Shape {
+		@no_control := true;
+		return @self;
+	}
+
+	method : public : HasControl() ~ Bool { return <>@no_control; }
 
 	method : public : Heavy() ~ Shape {
 		@heavy := true;
@@ -123,6 +131,8 @@ class Mock from System.Concurrency.Thread {
 	@body : static : String;
 	@type : static : String;
 	@frame : static : Int;   # 0 Content-Length, 1 chunked, 2 runs to the close
+	@raw : static : Bool;    # the byte matrix: private-use characters in the body stand for bytes (Rawify)
+	@split : static : Int;   # chunked and raw: 0 no chunk boundary near them, 1 chunks end on each, 2 a chunk to each byte of them
 
 	New(server : System.IO.Net.TCPSecureSocketServer) {
 		Parent();
@@ -151,6 +161,127 @@ class Mock from System.Concurrency.Thread {
 		@body := body;
 	}
 
+	function : Raw(raw : Bool, split : Int) ~ Nil {
+		@raw := raw;
+		@split := split;
+	}
+
+	# The byte matrix writes bytes no String can hold as private-use characters, and the mock turns
+	# each into what it stands for: U+E000 a zero byte, U+E001 0xFF, U+E002 C0 80 (an overlong zero),
+	# U+E003 ED A0 80 (a surrogate), U+E004 E2 82 (a sequence cut short), U+E005 F4 90 80 80 (past
+	# U+10FFFF). The places a chunk boundary may go (before and after each, and between its bytes)
+	# are added to cuts.
+	function : Rawify(bytes : Byte[], cuts : Vector<IntRef>, inside : Bool) ~ Byte[] {
+		out := Byte->New[bytes->Size() + bytes->Size() / 3 + 8];
+		size := 0;
+		i := 0;
+		while(i < bytes->Size()) {
+			if(i + 2 < bytes->Size() & bytes[i] = 238 & bytes[i + 1] = 128 & bytes[i + 2] >= 128 & bytes[i + 2] <= 133) {
+				cuts->AddBack(IntRef->New(size));
+				which := bytes[i + 2]->As(Int) - 128;
+				if(which = 0) {
+					out[size] := 0->As(Byte);
+					size += 1;
+				}
+				else if(which = 1) {
+					out[size] := 255->As(Byte);
+					size += 1;
+				}
+				else if(which = 2) {
+					size := Put(out, size, 192, 128, -1, -1, cuts, inside);
+				}
+				else if(which = 3) {
+					size := Put(out, size, 237, 160, 128, -1, cuts, inside);
+				}
+				else if(which = 4) {
+					size := Put(out, size, 226, 130, -1, -1, cuts, inside);
+				}
+				else {
+					size := Put(out, size, 244, 144, 128, 128, cuts, inside);
+				};
+				cuts->AddBack(IntRef->New(size));
+				i += 3;
+			}
+			else {
+				out[size] := bytes[i];
+				size += 1;
+				i += 1;
+			};
+		};
+
+		whole := Byte->New[size];
+		Runtime->Copy(whole, 0, out, 0, size);
+		return whole;
+	}
+
+	function : Put(out : Byte[], size : Int, a : Int, b : Int, c : Int, d : Int, cuts : Vector<IntRef>, inside : Bool) ~ Int {
+		out[size] := a->As(Byte);
+		size += 1;
+		if(inside) {
+			cuts->AddBack(IntRef->New(size));
+		};
+		out[size] := b->As(Byte);
+		size += 1;
+		if(c >= 0) {
+			if(inside) {
+				cuts->AddBack(IntRef->New(size));
+			};
+			out[size] := c->As(Byte);
+			size += 1;
+		};
+		if(d >= 0) {
+			if(inside) {
+				cuts->AddBack(IntRef->New(size));
+			};
+			out[size] := d->As(Byte);
+			size += 1;
+		};
+		return size;
+	}
+
+	# the body as chunks that end at each of the cuts, and a last empty one
+	function : Chunks(bytes : Byte[], cuts : Vector<IntRef>) ~ Byte[] {
+		edges := Vector->New()<IntRef>;
+		edges->AddBack(IntRef->New(0));
+		each(i : cuts) {
+			edges->AddBack(cuts->Get(i));
+		};
+		edges->AddBack(IntRef->New(bytes->Size()));
+
+		pieces := Vector->New()<ByteArrayRef>;
+		previous := 0;
+		each(i : edges) {
+			at := edges->Get(i)->Get();
+			if(at > previous) {
+				piece := Byte->New[at - previous];
+				Runtime->Copy(piece, 0, bytes, previous, at - previous);
+				head := "{$Hex(at - previous)}\r\n"->ToByteArray();
+				framed := Byte->New[head->Size() + piece->Size() + 2];
+				Runtime->Copy(framed, 0, head, 0, head->Size());
+				Runtime->Copy(framed, head->Size(), piece, 0, piece->Size());
+				framed[framed->Size() - 2] := 13->As(Byte);
+				framed[framed->Size() - 1] := 10->As(Byte);
+				pieces->AddBack(ByteArrayRef->New(framed));
+				previous := at;
+			};
+		};
+		last := "0\r\n\r\n"->ToByteArray();
+		pieces->AddBack(ByteArrayRef->New(last));
+
+		total := 0;
+		each(i : pieces) {
+			total += pieces->Get(i)->Get()->Size();
+		};
+		whole := Byte->New[total];
+		offset := 0;
+		each(i : pieces) {
+			piece := pieces->Get(i)->Get();
+			Runtime->Copy(whole, offset, piece, 0, piece->Size());
+			offset += piece->Size();
+		};
+		return whole;
+	}
+
 	method : public : Run(arg : System.Base) ~ Nil {
 		while(true) {
 			client := @server->Accept();
@@ -177,6 +308,10 @@ class Mock from System.Concurrency.Thread {
 			};
 
 			bytes := @body->ToByteArray();
+			cuts := Vector->New()<IntRef>;
+			if(@raw) {
+				bytes := Rawify(bytes, cuts, @split = 2);
+			};
 			size := bytes->Size();
 			# the head and the body go out in one write: two small ones can wait for each other's
 			# acknowledgement (Nagle against delayed ACK), which costs tens of milliseconds a body
@@ -189,6 +324,13 @@ class Mock from System.Concurrency.Thread {
 			}
 			else if(@frame = 2) {
 				head := "HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nConnection: close\r\n\r\n";
+			};
+			if(@frame = 1 & @raw & @split > 0) {
+				# the chunks end at the raw bytes, so a chunk boundary falls next to them or inside
+				head := "HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+				bytes := Chunks(bytes, cuts);
+				size := bytes->Size();
+				tail := "";
 			};
 			head_bytes := head->ToByteArray();
 			tail_bytes := tail->ToByteArray();
@@ -366,6 +508,112 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("1000000 nested arrays on one line", Repeat("[", 1000000) + "0" + Repeat("]", 1000000) + "\n", 6)->EndOnly()->Heavy());
 
 		return shapes;
+	}
+
+	# ---- the byte matrix ----
+
+	# the character that stands for a raw byte in a body (see Mock->Rawify)
+	function : Pr(which : Int) ~ String {
+		marks := Char->New[1];
+		marks[0] := (57344 + which)->As(Char);
+		return String->New(marks);
+	}
+
+	function : StripRaw(text : String) ~ String {
+		out := String->New();
+		each(i : text) {
+			code := text->Get(i)->As(Int);
+			if(code < 57344 | code > 57349) {
+				out->Append(text->Get(i));
+			};
+		};
+		return out;
+	}
+
+	# bodies the VM cannot turn into text whole: a zero byte, which ends the text there (what follows
+	# it is dropped, an error included), and bytes that are not UTF-8, which the conversion drops
+	# (Linux, macOS) or replaces (Windows). Every one of them is refused, wherever it is: before
+	# the reply, between its events, after its end, as the last byte. Each has a control, the same
+	# text with the bytes taken out, which is read as it should be.
+	function : ByteShapes() ~ Vector<Shape> {
+		shapes := Vector->New()<Shape>;
+		nul := Pr(0);
+		ff := Pr(1);
+		late := "{\"error\":\"late\"}";
+		shapes->AddBack(Shape->New("a NUL, then an error document", nul + late + "\n\n", 0)->NoControl()->Core());
+		shapes->AddBack(Shape->New("a NUL, then an error event", nul + "event: error\ndata: {}\n\n", 0)->NoControl());
+		shapes->AddBack(Shape->New("an event, a NUL, an error document on the line", "data: {}" + nul + late + "\n\n", 0)->NoControl()->Core());
+		shapes->AddBack(Shape->New("a NUL alone on a line", nul + "\n", 0));
+		shapes->AddBack(Shape->New("a NUL inside a JSON string", "data: {\"a\":\"x" + nul + "y\"}\n\n", 0)->Core());
+		shapes->AddBack(Shape->New("a NUL inside a JSON key", "data: {\"k" + nul + "k\":1}\n\n", 0));
+		shapes->AddBack(Shape->New("a NUL inside a comment", ": k" + nul + "k\n\n", 0)->Core());
+		shapes->AddBack(Shape->New("a NUL as the last byte", "data: {\"a\":1}\n\n" + nul, 0)->EndOnly()->Core());
+		shapes->AddBack(Shape->New("0xFF inside a JSON string", "data: {\"a\":\"x" + ff + "y\"}\n\n", 0)->Core());
+		shapes->AddBack(Shape->New("an overlong zero (C0 80) in a string", "data: {\"a\":\"x" + Pr(2) + "y\"}\n\n", 0));
+		shapes->AddBack(Shape->New("a surrogate (ED A0 80) in a string", "data: {\"a\":\"x" + Pr(3) + "y\"}\n\n", 0));
+		shapes->AddBack(Shape->New("a sequence cut short in a comment", ": k" + Pr(4) + "k\n\n", 0)->Core());
+		shapes->AddBack(Shape->New("a code point past U+10FFFF in a comment", ": k" + Pr(5) + "k\n\n", 0));
+		shapes->AddBack(Shape->New("0xFF alone on a line", ff + "\n", 0));
+		return shapes;
+	}
+
+	# one body of the byte matrix through one reader; the control has the raw bytes taken out
+	function : ByteTry(reader : Reader, shape : Shape, position : Int, control : Bool) ~ Nil {
+		if(shape->IsEndOnly() & position <> 3) {
+			return;
+		};
+		if((reader->GetId() = 6 | reader->GetId() = 7) & position <> 3) {
+			return;
+		};
+		if(position = 2 & reader->GetDone()->IsEmpty()) {
+			return;
+		};
+		if(control & (<>shape->HasControl() | (position <> 3 & position <> 1))) {
+			return;
+		};
+
+		text := shape->GetText();
+		if(control) {
+			text := StripRaw(text);
+		};
+		body := Reshape(Body(reader, Shape->New(shape->GetName(), text, 0), position));
+		took := Run(reader, body);
+		@checks += 1;
+		if(took <> control) {
+			where := PositionName(position);
+			said := "refused";
+			if(took) {
+				said := "taken";
+			};
+			should := "refused";
+			if(control) {
+				should := "taken";
+			};
+			who := reader->GetName();
+			what := shape->GetName();
+			layout := @layout;
+			kind := "";
+			if(control) {
+				kind := " (control, the bytes taken out)";
+			};
+			"  [FAIL] {$who}: {$what}{$kind}, {$where}{$layout}: {$said}, should be {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : ByteLayoutName(frame : Int, ending : Int, cut : Int, split : Int) ~ String {
+		name := LayoutName(frame, ending, cut);
+		if(split = 1) {
+			return " [bytes, chunks end on them]{$name}";
+		};
+		if(split = 2) {
+			return " [bytes, a chunk to each byte]{$name}";
+		};
+		return " [bytes]{$name}";
+	}
+
+	function : ByteReader(reader : Reader) ~ Bool {
+		return reader->GetId() <> 7 | reader->GetVariant() = 8;
 	}
 
 	function : Repeat(text : String, count : Int) ~ String {
@@ -836,6 +1084,64 @@ class AiErrorShapesTest {
 				};
 			};
 		};
+
+		# the byte matrix: bodies with a NUL or bytes that are not UTF-8 in them, in every place, then the
+		# same bodies with the bytes taken out (which must be read as usual); then the end of the reply
+		# in each framing and line ending, and with chunks that end on the bytes or inside them
+		byte_shapes := ByteShapes();
+		@ending := 0;
+		@unterminated := false;
+		@layout := " [bytes]";
+		Mock->Frame(0);
+		"-- the byte matrix"->PrintLine();
+		each(r : readers) {
+			reader := readers->Get(r);
+			if(<>ByteReader(reader)) {
+				continue;
+			};
+			each(s : byte_shapes) {
+				each(position : 4) {
+					Mock->Raw(true, 0);
+					ByteTry(reader, byte_shapes->Get(s), position, false);
+					Mock->Raw(false, 0);
+					ByteTry(reader, byte_shapes->Get(s), position, true);
+				};
+			};
+		};
+
+		each(frame : 3) {
+			each(ending : 3) {
+				each(cut : 2) {
+					each(split : 3) {
+						# chunk boundaries at the bytes only mean something in a chunked body
+						if(split > 0 & (frame <> 1 | cut = 1 | ending = 1)) {
+							continue;
+						};
+						if(frame = 0 & ending = 0 & cut = 0 & split = 0) {
+							continue;
+						};
+						Mock->Frame(frame);
+						Mock->Raw(true, split);
+						@ending := ending;
+						@unterminated := cut = 1;
+						@layout := ByteLayoutName(frame, ending, cut, split);
+						"-- layout{$@layout}"->PrintLine();
+						each(r : readers) {
+							reader := readers->Get(r);
+							if(<>ByteReader(reader) | (reader->GetId() <> 0 & reader->GetId() <> 6 & reader->GetId() <> 7)) {
+								continue;
+							};
+							each(s : byte_shapes) {
+								if(byte_shapes->Get(s)->IsCore()) {
+									ByteTry(reader, byte_shapes->Get(s), 3, false);
+								};
+							};
+						};
+					};
+				};
+			};
+		};
+		Mock->Raw(false, 0);
 
 		File->Delete(@cert);
 		File->Delete(key);

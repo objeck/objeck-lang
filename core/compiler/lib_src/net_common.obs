@@ -802,6 +802,71 @@ bundle Web.HTTP {
 			return IsErrorValue(data, 0);
 		}
 
+		# Whether the first size bytes are UTF-8 as RFC 3629 has it: no overlong form, no surrogate,
+		# nothing past U+10FFFF, no sequence cut short. The VM turns bytes into text with a decoder
+		# that gives up on a bad sequence (leaving an empty string on Linux and macOS, a replacement
+		# character on Windows), so a line that is not UTF-8 has to be found in its bytes, before it
+		# is turned into text: what the conversion dropped could be an error.
+		#~
+		@hidden
+		~#
+		function : IsUtf8(bytes : Byte[], size : Int) ~ Bool {
+			i := 0;
+			while(i < size) {
+				lead := bytes[i]->As(Int);
+				if(lead < 0) {
+					lead += 256;
+				};
+
+				if(lead < 128) {
+					i += 1;
+				}
+				else {
+					count := 0;
+					least := 0;
+					if(lead >= 194 & lead <= 223) {
+						count := 1;
+						least := 128;
+					}
+					else if(lead >= 224 & lead <= 239) {
+						count := 2;
+						least := 2048;
+					}
+					else if(lead >= 240 & lead <= 244) {
+						count := 3;
+						least := 65536;
+					}
+					else {
+						return false;
+					};
+
+					if(i + count >= size) {
+						return false;
+					};
+
+					code := lead - (count = 1 ? 192 : (count = 2 ? 224 : 240));
+					for(n := 1; n <= count; n += 1;) {
+						next := bytes[i + n]->As(Int);
+						if(next < 0) {
+							next += 256;
+						};
+						if(next < 128 | next > 191) {
+							return false;
+						};
+						code := code * 64 + (next - 128);
+					};
+
+					# overlong, a surrogate, or past the last code point
+					if(code < least | (code >= 55296 & code <= 57343) | code > 1114111) {
+						return false;
+					};
+					i += count + 1;
+				};
+			};
+
+			return true;
+		}
+
 		# Whether the text is one JSON object or array, well formed (RFC 8259: strings with no raw
 		# control character and only valid escapes, numbers, true, false, null), with nothing but
 		# blank space after it. It reads the text once, with a stack of its own and no recursion, so
@@ -4072,10 +4137,21 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			size := 0;
+			high := false;
 			while(value >= 0 & value <> 10 & value <> 13) {
 				if(size >= @max_line) {
 					Fail("an SSE line is longer than the limit of {$@max_line} bytes");
 					return Nil;
+				};
+
+				# the VM's conversion to text stops at the first zero byte, so what follows one would
+				# be dropped unread: a body that holds one is refused, here, on the bytes
+				if(value = 0) {
+					FailBytes("the stream holds a NUL byte");
+					return Nil;
+				};
+				if(value > 127) {
+					high := true;
 				};
 
 				if(size = @line_buf->Size()) {
@@ -4089,7 +4165,14 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			if(value < 0) {
-				# not a line of an event, but a drain still looks at it for an error
+				# not a line of an event, but a drain still looks at it for an error. What a wait that
+				# was cut off left of a multi-byte character is not a bad line, only an unfinished one
+				if(high & <>WebCommon->IsUtf8(@line_buf, size)) {
+					if(<>@tail_cut) {
+						FailBytes("the stream holds bytes that are not UTF-8");
+					};
+					return Nil;
+				};
 				part := Byte->New[size];
 				Runtime->Copy(part, 0, @line_buf, 0, size);
 				chars := Byte->ToUnicode(part);
@@ -4107,6 +4190,11 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			if(size = 0) {
 				@lines += 1;
 				return "";
+			};
+
+			if(high & <>WebCommon->IsUtf8(@line_buf, size)) {
+				FailBytes("the stream holds bytes that are not UTF-8");
+				return Nil;
 			};
 
 			line := Byte->New[size];
@@ -4439,6 +4527,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			return error <> Nil & error->ToLower()->Has("timed out");
+		}
+
+		# ends the body at once because of what its bytes are, which no wait cut off: the reason
+		# is kept whatever the tail's limits did, and it counts against the reply even when the
+		# body has no framing to check
+		method : FailBytes(reason : String) ~ Nil {
+			@error := @error ?? reason;
+			@reported := true;
+			@body_ended := true;
 		}
 
 		# ends the body at once; the first reason given is kept
