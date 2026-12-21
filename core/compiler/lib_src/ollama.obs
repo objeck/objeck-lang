@@ -981,9 +981,9 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		# piece is where the text and calls are: a chat's message, else json itself.
 		# ids gathers the call ids, as a result goes back to one call by its id
 		function : Usable(json : JsonElement, piece : JsonElement, ids : JsonElement) ~ Bool {
-			if(<>Fits(json, "message", JsonElement->JsonType->OBJECT) |
-					<>Fits(json, "response", JsonElement->JsonType->STRING) |
-					<>Flag(json, "done") |
+			if(<>OptionalFits(json, "message", JsonElement->JsonType->OBJECT) |
+					<>OptionalFits(json, "response", JsonElement->JsonType->STRING) |
+					<>OptionalFlag(json, "done") |
 					<>Metadata(json) |
 					<>Logprobs(json, "logprobs")) {
 				return false;
@@ -995,7 +995,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			# a chat's reply is the assistant's: another speaker's words are not one
 			if(piece <> json) {
-				if(<>Fits(piece, "role", JsonElement->JsonType->STRING)) {
+				if(<>OptionalFits(piece, "role", JsonElement->JsonType->STRING)) {
 					return false;
 				};
 				role := Field->Text(piece, "role");
@@ -1004,8 +1004,8 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				};
 			};
 
-			return Fits(piece, "content", JsonElement->JsonType->STRING) &
-				Fits(piece, "thinking", JsonElement->JsonType->STRING) &
+			return OptionalFits(piece, "content", JsonElement->JsonType->STRING) &
+				OptionalFits(piece, "thinking", JsonElement->JsonType->STRING) &
 				Calls(piece, ids) &
 				Images(piece);
 		}
@@ -1014,13 +1014,13 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		function : Event(json : JsonElement) ~ Bool {
 			status := json->Get("status");
 			return status <> Nil & status->GetType() = JsonElement->JsonType->STRING & status->GetString()->Size() > 0 &
-				Fits(json, "digest", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "digest", JsonElement->JsonType->STRING) &
 				Size(json, "total") &
 				Size(json, "completed");
 		}
 
 		# whether a member that may be left out or null is otherwise of its kind
-		function : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+		function : private : OptionalFits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := json->Get(name);
 			if(member = Nil) {
 				return true;
@@ -1028,7 +1028,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			return member->IsNull() | member->GetType() = kind;
 		}
 
-		function : private : Flag(json : JsonElement, name : String) ~ Bool {
+		function : private : OptionalFlag(json : JsonElement, name : String) ~ Bool {
 			member := json->Get(name);
 			if(member = Nil) {
 				return true;
@@ -1046,7 +1046,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		}
 
 		# a whole number, or left out
-		function : private : Whole(json : JsonElement, name : String) ~ Bool {
+		function : private : OptionalWhole(json : JsonElement, name : String) ~ Bool {
 			member := json->Get(name);
 			if(member = Nil) {
 				return true;
@@ -1056,7 +1056,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 		# a count or a position: whole and not negative
 		function : private : Size(json : JsonElement, name : String) ~ Bool {
-			if(<>Whole(json, name)) {
+			if(<>OptionalWhole(json, name)) {
 				return false;
 			};
 			member := json->Get(name);
@@ -1066,24 +1066,24 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		# durations may carry a fraction of a nanosecond, which a gateway that converts
 		# from another unit sends; counts may not
 		function : private : Metadata(json : JsonElement) ~ Bool {
-			return Fits(json, "model", JsonElement->JsonType->STRING) &
-				Fits(json, "created_at", JsonElement->JsonType->STRING) &
-				Fits(json, "done_reason", JsonElement->JsonType->STRING) &
-				Fits(json, "remote_model", JsonElement->JsonType->STRING) &
-				Fits(json, "remote_host", JsonElement->JsonType->STRING) &
-				Fits(json, "total_duration", JsonElement->JsonType->NUMBER) &
-				Fits(json, "load_duration", JsonElement->JsonType->NUMBER) &
-				Fits(json, "prompt_eval_duration", JsonElement->JsonType->NUMBER) &
-				Fits(json, "eval_duration", JsonElement->JsonType->NUMBER) &
-				Whole(json, "prompt_eval_count") &
-				Whole(json, "prompt_eval_cached_count") &
-				Whole(json, "eval_count");
+			return OptionalFits(json, "model", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "created_at", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "done_reason", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "remote_model", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "remote_host", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "total_duration", JsonElement->JsonType->NUMBER) &
+				OptionalFits(json, "load_duration", JsonElement->JsonType->NUMBER) &
+				OptionalFits(json, "prompt_eval_duration", JsonElement->JsonType->NUMBER) &
+				OptionalFits(json, "eval_duration", JsonElement->JsonType->NUMBER) &
+				OptionalWhole(json, "prompt_eval_count") &
+				OptionalWhole(json, "prompt_eval_cached_count") &
+				OptionalWhole(json, "eval_count");
 		}
 
 		# a call a caller can run and answer: a name, arguments by name, and an id, if
 		# there is one, that no other call of the reply has
 		function : private : Calls(piece : JsonElement, ids : JsonElement) ~ Bool {
-			if(<>Fits(piece, "tool_calls", JsonElement->JsonType->ARRAY)) {
+			if(<>OptionalFits(piece, "tool_calls", JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -1104,9 +1104,9 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 					return false;
 				};
 
-				if(<>Fits(function_json, "arguments", JsonElement->JsonType->OBJECT) |
+				if(<>OptionalFits(function_json, "arguments", JsonElement->JsonType->OBJECT) |
 						<>Size(function_json, "index") |
-						<>Fits(call, "id", JsonElement->JsonType->STRING)) {
+						<>OptionalFits(call, "id", JsonElement->JsonType->STRING)) {
 					return false;
 				};
 
@@ -1123,7 +1123,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		}
 
 		function : private : Images(piece : JsonElement) ~ Bool {
-			if(<>Fits(piece, "images", JsonElement->JsonType->ARRAY)) {
+			if(<>OptionalFits(piece, "images", JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -1176,7 +1176,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 		# log probabilities: each entry, and each of its alternatives
 		function : private : Logprobs(json : JsonElement, name : String) ~ Bool {
-			if(<>Fits(json, name, JsonElement->JsonType->ARRAY)) {
+			if(<>OptionalFits(json, name, JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -1190,9 +1190,9 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
 					return false;
 				};
-				if(<>Fits(entry, "token", JsonElement->JsonType->STRING) |
-						<>Fits(entry, "logprob", JsonElement->JsonType->NUMBER) |
-						<>Fits(entry, "bytes", JsonElement->JsonType->ARRAY) |
+				if(<>OptionalFits(entry, "token", JsonElement->JsonType->STRING) |
+						<>OptionalFits(entry, "logprob", JsonElement->JsonType->NUMBER) |
+						<>OptionalFits(entry, "bytes", JsonElement->JsonType->ARRAY) |
 						<>Logprobs(entry, "top_logprobs")) {
 					return false;
 				};

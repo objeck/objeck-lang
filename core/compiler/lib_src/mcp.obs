@@ -3589,8 +3589,14 @@ bundle API.MCP {
 				};
 
 				# a JSON-RPC error body is the reply, whatever the status
-				if(code = 400 & body->Find("\"error\"") > -1) {
-					return response;
+				if(code = 400) {
+					# decided on the document, not on the text of it: JSON may spell "error" with escapes
+					error_json := JsonParser->TextToElement(body);
+					if(error_json <> Nil) {
+						if(error_json->GetType() = JsonElement->JsonType->OBJECT & error_json->Has("error")) {
+							return response;
+						};
+					};
 				};
 
 				@last_error := "HTTP {$code} from {$@url}";

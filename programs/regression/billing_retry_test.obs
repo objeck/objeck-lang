@@ -183,6 +183,64 @@ class BillingRetryTest {
 		return "{\"error\":{\"message\":\"You exceeded your current quota\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}";
 	}
 
+	# the word with its first letter and its underscores written as JSON escapes (insufficient\u005fquota)
+	function : Escape(code : Int) ~ String {
+		hex := "0123456789abcdef";
+		high := hex->Get(code / 16);
+		low := hex->Get(code % 16);
+		return "\\u00{$high}{$low}";
+	}
+
+	function : Spelled(word : String) ~ String {
+		return Escape(word->Get(0)->As(Int)) + word->SubString(1, word->Size() - 1)->ReplaceAll("_", Escape(95));
+	}
+
+	# every character of it as an escape
+	function : AllSpelled(word : String) ~ String {
+		text := "";
+		each(i : word->Size()) {
+			text += Escape(word->Get(i)->As(Int));
+		};
+		return text;
+	}
+
+	# bodies that say the money or the quota is gone, in the forms JSON allows
+	function : BillingForms(word : String) ~ String[] {
+		spelled := Spelled(word);
+		all := AllSpelled(word);
+		upper := word->ToUpper();
+		return ["{\"error\":{\"message\":\"No credit\",\"type\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"No credit\",\"code\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"No credit\",\"status\":\"{$word}\"}}",
+			"{\"type\":\"{$word}\",\"message\":\"No credit\"}",
+			"{\"code\":\"{$word}\"}",
+			"{\"type\":\"error\",\"error\":{\"type\":\"{$word}\",\"message\":\"No credit\"}}",
+			"[{\"error\":{\"code\":\"{$word}\",\"message\":\"No credit\"}}]",
+			"{\"error\":{\"code\":\"{$spelled}\",\"message\":\"Quota exceeded\"}}",
+			"{\"error\":{\"code\":\"{$all}\",\"message\":\"Quota exceeded\"}}",
+			"{\"error\":{\"type\":\"{$upper}\",\"message\":\"Quota exceeded\"}}",
+			"{ \"error\" : { \"message\" : \"x\" , \"code\" : \"{$word}\" } }\n",
+			"{\"\\u0065rror\":{\"c\\u006fde\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"x\",\"details\":[],\"code\":\"{$word}\",\"param\":null}}",
+			"{\"error\":{\"code\":\"{$word}\"},\"code\":\"rate_limit_exceeded\"}",
+			"{\"errors\":[{\"code\":\"{$word}\"}]}",
+			"error: {$word}"];
+	}
+
+	# bodies that only mention a word, or say another, and are retried
+	function : PlainForms() ~ String[] {
+		return ["{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"This is not insufficient_quota\"}}",
+			"{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"credit_balance_exhausted\"}}",
+			"{\"error\":{\"code\":\"rate_limit_exceeded\",\"param\":\"spend_limit_exceeded\"}}",
+			"{\"error\":{\"code\":\"x\",\"message\":\"insufficient\\u005fquota\"}}",
+			"{\"data\":{\"code\":\"insufficient_quota\"},\"error\":{\"code\":\"rate_limit_exceeded\"}}",
+			"{\"error\":{\"code\":\"insufficient_quota_soon\"}}",
+			"{\"error\":{\"code\":\"insufficient\\u005fquotas\"}}",
+			"{\"error\":{\"code\":[\"insufficient_quota\"],\"type\":\"rate_limit_exceeded\"}}",
+			"{\"error\":{\"inner\":{\"code\":\"insufficient_quota\"},\"code\":\"rate_limit_exceeded\"}}",
+			"{\"message\":\"insufficient_quota\",\"code\":\"rate_limit_exceeded\"}"];
+	}
+
 	function : Slow() ~ String {
 		return "{\"error\":{\"message\":\"Slow down\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}}";
 	}
@@ -284,6 +342,35 @@ class BillingRetryTest {
 				Fixture->Reset();
 				Calls(provider);
 				Counted("{$who}: a plain 429", 3);
+			};
+		};
+
+		# the forms a body can say it in: JSON spells a word in many ways, and a reader that looks for the word
+		# in the text of the body is told another story than the one the JSON tells
+		each(provider : 7) {
+			who := ProviderName(provider);
+			"-- {$who}, the forms of the body"->PrintLine();
+			each(w : 3) {
+				word := words[w];
+				forms := BillingForms(word);
+				each(f : forms) {
+					form := forms[f];
+					Fixture->Set(Refusal(429, form));
+					Fixture->Reset();
+					Calls(provider);
+					Counted("{$who}: a 429 that says {$word}, form {$f}: {$form}", 1);
+				};
+			};
+
+			if(provider = 0 | provider = 1 | provider = 5 | provider = 6) {
+				mentions := PlainForms();
+				each(f : mentions) {
+					form := mentions[f];
+					Fixture->Set(Refusal(429, form));
+					Fixture->Reset();
+					Calls(provider);
+					Counted("{$who}: a 429 that is not one for want of money, form {$f}: {$form}", 3);
+				};
 			};
 		};
 

@@ -1023,18 +1023,18 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 
 		# the response's own members
 		function : private : IsWholeHead(response_json : JsonElement) ~ Bool {
-			if(<>(IsKind(response_json, "id", JsonElement->JsonType->STRING) &
-					IsKind(response_json, "object", JsonElement->JsonType->STRING) &
-					IsKind(response_json, "model", JsonElement->JsonType->STRING) &
-					IsKind(response_json, "status", JsonElement->JsonType->STRING) &
-					IsKind(response_json, "previous_response_id", JsonElement->JsonType->STRING) &
-					IsKind(response_json, "created_at", JsonElement->JsonType->NUMBER) &
-					IsKind(response_json, "incomplete_details", JsonElement->JsonType->OBJECT))) {
+			if(<>(IsOptionalKind(response_json, "id", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "object", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "model", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "status", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "previous_response_id", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "created_at", JsonElement->JsonType->NUMBER) &
+					IsOptionalKind(response_json, "incomplete_details", JsonElement->JsonType->OBJECT))) {
 				return false;
 			};
 
 			details_json := response_json->Get("incomplete_details");
-			if(<>IsKind(details_json, "reason", JsonElement->JsonType->STRING)) {
+			if(<>IsOptionalKind(details_json, "reason", JsonElement->JsonType->STRING)) {
 				return false;
 			};
 
@@ -1046,7 +1046,7 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					if(kind <> JsonElement->JsonType->OBJECT & kind <> JsonElement->JsonType->STRING) {
 						return false;
 					};
-					if(<>IsKind(error_json, "message", JsonElement->JsonType->STRING)) {
+					if(<>IsOptionalKind(error_json, "message", JsonElement->JsonType->STRING)) {
 						return false;
 					};
 					# some gateways number their errors
@@ -1063,8 +1063,8 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			conversation_json := response_json->Get("conversation");
 			if(conversation_json <> Nil) {
 				if(conversation_json->GetType() <> JsonElement->JsonType->STRING) {
-					if(<>(IsKind(response_json, "conversation", JsonElement->JsonType->OBJECT) &
-							IsKind(conversation_json, "id", JsonElement->JsonType->STRING))) {
+					if(<>(IsOptionalKind(response_json, "conversation", JsonElement->JsonType->OBJECT) &
+							IsOptionalKind(conversation_json, "id", JsonElement->JsonType->STRING))) {
 						return false;
 					};
 				};
@@ -1084,12 +1084,12 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			};
 			type := TextMember(item, "type");
 
-			if(<>(IsKind(item, "id", JsonElement->JsonType->STRING) &
-					IsKind(item, "status", JsonElement->JsonType->STRING) &
-					IsKind(item, "role", JsonElement->JsonType->STRING) &
-					IsKind(item, "call_id", JsonElement->JsonType->STRING) &
-					IsKind(item, "name", JsonElement->JsonType->STRING) &
-					IsKind(item, "server_label", JsonElement->JsonType->STRING))) {
+			if(<>(IsOptionalKind(item, "id", JsonElement->JsonType->STRING) &
+					IsOptionalKind(item, "status", JsonElement->JsonType->STRING) &
+					IsOptionalKind(item, "role", JsonElement->JsonType->STRING) &
+					IsOptionalKind(item, "call_id", JsonElement->JsonType->STRING) &
+					IsOptionalKind(item, "name", JsonElement->JsonType->STRING) &
+					IsOptionalKind(item, "server_label", JsonElement->JsonType->STRING))) {
 				return false;
 			};
 
@@ -1127,19 +1127,19 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				};
 			}
 			else if(type->Equals("mcp_approval_request")) {
-				if(<>(HasText(item, "id") & HasText(item, "name") & IsKind(item, "arguments", JsonElement->JsonType->STRING))) {
+				if(<>(HasText(item, "id") & HasText(item, "name") & IsOptionalKind(item, "arguments", JsonElement->JsonType->STRING))) {
 					return false;
 				};
 			}
 			else if(type->Equals("mcp_call")) {
-				if(<>IsKind(item, "arguments", JsonElement->JsonType->STRING)) {
+				if(<>IsOptionalKind(item, "arguments", JsonElement->JsonType->STRING)) {
 					return false;
 				};
 			}
 			else if(type->Equals("computer_call")) {
 				# one 'action', or in the newer tool a list of 'actions'
-				if(<>(HasText(item, "call_id") & IsKind(item, "action", JsonElement->JsonType->OBJECT) &
-						IsKind(item, "actions", JsonElement->JsonType->ARRAY))) {
+				if(<>(HasText(item, "call_id") & IsOptionalKind(item, "action", JsonElement->JsonType->OBJECT) &
+						IsOptionalKind(item, "actions", JsonElement->JsonType->ARRAY))) {
 					return false;
 				};
 				if(<>cut & <>HasValue(item, "action") & <>HasValue(item, "actions")) {
@@ -1148,7 +1148,7 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			}
 			else if(type->Equals("shell_call") | type->Equals("local_shell_call") | type->Equals("apply_patch_call")) {
 				member := type->Equals("apply_patch_call") ? "operation" : "action";
-				if(<>(HasText(item, "call_id") & IsKind(item, member, JsonElement->JsonType->OBJECT))) {
+				if(<>(HasText(item, "call_id") & IsOptionalKind(item, member, JsonElement->JsonType->OBJECT))) {
 					return false;
 				};
 				if(<>cut & <>HasValue(item, member)) {
@@ -1187,11 +1187,12 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			return <>member->IsNull();
 		}
 
-		# whether a member that may be left out or null is otherwise of its kind
+		# whether a member that may be left out, or be null, is otherwise of its kind; one that has to be there is
+		# checked with the stream's IsRequiredKind, never with this
 		#~
 		@hidden
 		~#
-		function : IsKind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+		function : IsOptionalKind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			if(json = Nil) {
 				return true;
 			};
@@ -1223,8 +1224,8 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				};
 				type := TextMember(part, "type");
 
-				if(<>(IsKind(part, "text", JsonElement->JsonType->STRING) &
-						IsKind(part, "refusal", JsonElement->JsonType->STRING))) {
+				if(<>(IsOptionalKind(part, "text", JsonElement->JsonType->STRING) &
+						IsOptionalKind(part, "refusal", JsonElement->JsonType->STRING))) {
 					return false;
 				};
 
@@ -1262,15 +1263,15 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					return false;
 				};
 
-				if(<>(IsKind(annotation, "type", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "url", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "title", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "file_id", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "filename", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "container_id", JsonElement->JsonType->STRING) &
-						IsKind(annotation, "start_index", JsonElement->JsonType->NUMBER) &
-						IsKind(annotation, "end_index", JsonElement->JsonType->NUMBER) &
-						IsKind(annotation, "index", JsonElement->JsonType->NUMBER))) {
+				if(<>(IsOptionalKind(annotation, "type", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "url", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "title", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "file_id", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "filename", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "container_id", JsonElement->JsonType->STRING) &
+						IsOptionalKind(annotation, "start_index", JsonElement->JsonType->NUMBER) &
+						IsOptionalKind(annotation, "end_index", JsonElement->JsonType->NUMBER) &
+						IsOptionalKind(annotation, "index", JsonElement->JsonType->NUMBER))) {
 					return false;
 				};
 			};
@@ -2309,20 +2310,20 @@ resp->GetText()->PrintLine();
 
 			counts := ["input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"];
 			each(i : counts) {
-				if(<>API.OpenAI.Responses.Response->IsKind(json, counts[i], JsonElement->JsonType->NUMBER)) {
+				if(<>API.OpenAI.Responses.Response->IsOptionalKind(json, counts[i], JsonElement->JsonType->NUMBER)) {
 					return false;
 				};
 			};
 
 			details := ["input_tokens_details", "output_tokens_details", "prompt_tokens_details", "completion_tokens_details"];
 			each(i : details) {
-				if(<>API.OpenAI.Responses.Response->IsKind(json, details[i], JsonElement->JsonType->OBJECT)) {
+				if(<>API.OpenAI.Responses.Response->IsOptionalKind(json, details[i], JsonElement->JsonType->OBJECT)) {
 					return false;
 				};
 
 				detail_json := json->Get(details[i]);
-				if(<>(API.OpenAI.Responses.Response->IsKind(detail_json, "cached_tokens", JsonElement->JsonType->NUMBER) &
-						API.OpenAI.Responses.Response->IsKind(detail_json, "reasoning_tokens", JsonElement->JsonType->NUMBER))) {
+				if(<>(API.OpenAI.Responses.Response->IsOptionalKind(detail_json, "cached_tokens", JsonElement->JsonType->NUMBER) &
+						API.OpenAI.Responses.Response->IsOptionalKind(detail_json, "reasoning_tokens", JsonElement->JsonType->NUMBER))) {
 					return false;
 				};
 			};
@@ -2451,7 +2452,7 @@ resp->GetText()->PrintLine();
 					role_json := summary_json->Get("type");
 					text_json := summary_json->Get("text");
 					if(role_json <> Nil & text_json <> Nil &
-							API.OpenAI.Responses.Response->IsKind(summary_json, "text", JsonElement->JsonType->STRING)) {
+							API.OpenAI.Responses.Response->IsOptionalKind(summary_json, "text", JsonElement->JsonType->STRING)) {
 						if(text_json->IsNull()) {
 							continue;
 						};
@@ -3342,6 +3343,11 @@ if(stream <> Nil) {
 		@calls : Map<String, String>;
 		@call_names : Map<String, String>;
 		@call_ids : Map<String, String>;
+		# the kind each item was announced as, by its ID; what came in pieces for each (by "family|ID"); the items
+		# that were finished before the response was
+		@item_types : Map<String, String>;
+		@streamed : Map<String, String>;
+		@done_items : Map<String, JsonElement>;
 		@response_id : String;
 		@response : Response;
 		@done : Bool;
@@ -3360,6 +3366,9 @@ if(stream <> Nil) {
 			@calls := Map->New()<String, String>;
 			@call_names := Map->New()<String, String>;
 			@call_ids := Map->New()<String, String>;
+			@item_types := Map->New()<String, String>;
+			@streamed := Map->New()<String, String>;
+			@done_items := Map->New()<String, JsonElement>;
 		}
 
 		#~
@@ -3373,6 +3382,9 @@ if(stream <> Nil) {
 			@calls := Map->New()<String, String>;
 			@call_names := Map->New()<String, String>;
 			@call_ids := Map->New()<String, String>;
+			@item_types := Map->New()<String, String>;
+			@streamed := Map->New()<String, String>;
+			@done_items := Map->New()<String, JsonElement>;
 		}
 
 		#~
@@ -3514,7 +3526,7 @@ if(stream <> Nil) {
 		}
 
 		# whether an event has a member of the kind it has to
-		method : private : IsMember(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+		method : private : IsRequiredKind(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := event_json->Get(name);
 			if(member = Nil) {
 				return false;
@@ -3524,7 +3536,7 @@ if(stream <> Nil) {
 		}
 
 		# whether a member an event may leave out, or give as null, is of the kind it has to be when it is there
-		method : private : IsOptional(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+		method : private : IsOptionalMember(event_json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := event_json->Get(name);
 			if(member = Nil) {
 				return true;
@@ -3535,7 +3547,7 @@ if(stream <> Nil) {
 
 		method : Apply(event_json : JsonElement) ~ Nil {
 			# which event this is decides what is done with it: a name that is not text is no name
-			if(<>API.OpenAI.Responses.Response->IsKind(event_json, "type", JsonElement->JsonType->STRING)) {
+			if(<>API.OpenAI.Responses.Response->IsOptionalKind(event_json, "type", JsonElement->JsonType->STRING)) {
 				Fail("Unable to parse a stream event");
 				return;
 			};
@@ -3554,36 +3566,77 @@ if(stream <> Nil) {
 				};
 			};
 
+			# an event that says nothing of what it is may have been a piece of the reply: it is no event to skip.
+			# One with nothing in it at all (a keep-alive) carried nothing
 			if(type = Nil) {
+				if(event_json->Size() > 0) {
+					Fail("The stream held an event with no type");
+				};
+				return;
+			};
+			if(type->Size() = 0) {
+				Fail("The stream held an event with no type");
 				return;
 			};
 
 			if(type->Equals("response.output_text.delta")) {
 				# a piece that is lost leaves a reply that reads as whole
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
+				if(<>IsRequiredKind(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 				@text->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
+				if(<>Keep("text", API.OpenAI.EndPoint->TextMember(event_json, "item_id"), API.OpenAI.EndPoint->TextMember(event_json, "delta"))) {
+					return;
+				};
 			}
 			else if(type->Equals("response.reasoning_summary_text.delta")) {
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
+				if(<>IsRequiredKind(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 				@summary->Append(API.OpenAI.EndPoint->TextMember(event_json, "delta"));
+				if(<>Keep("summary", API.OpenAI.EndPoint->TextMember(event_json, "item_id"), API.OpenAI.EndPoint->TextMember(event_json, "delta"))) {
+					return;
+				};
 			}
 			else if(type->Equals("response.refusal.delta") | type->Equals("response.reasoning_text.delta") |
 					type->Equals("response.function_call_arguments.delta") | type->Equals("response.custom_tool_call_input.delta") |
 					type->Equals("response.mcp_call_arguments.delta") | type->Equals("response.code_interpreter_call_code.delta")) {
 				# NextEvent hands these to a caller to join, and a piece that is lost leaves a gap
-				if(<>IsMember(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
+				if(<>IsRequiredKind(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 
+				# what each kind of item was given in pieces is kept, to hold the finished item to it
+				family : String := Nil;
+				if(type->Equals("response.refusal.delta")) {
+					family := "refusal";
+				}
+				else if(type->Equals("response.reasoning_text.delta")) {
+					family := "reasoning";
+				}
+				else if(type->Equals("response.custom_tool_call_input.delta")) {
+					family := "input";
+				}
+				else if(type->Equals("response.mcp_call_arguments.delta")) {
+					family := "mcp_arguments";
+				}
+				else if(type->Equals("response.code_interpreter_call_code.delta")) {
+					family := "code";
+				};
+				if(family <> Nil) {
+					if(<>Keep(family, API.OpenAI.EndPoint->TextMember(event_json, "item_id"), API.OpenAI.EndPoint->TextMember(event_json, "delta"))) {
+						return;
+					};
+				};
+
 				# the arguments of a call are kept, to hold the finished call to them
 				if(type->Equals("response.function_call_arguments.delta")) {
+					if(<>Claim(API.OpenAI.EndPoint->TextMember(event_json, "item_id"), "function_call")) {
+						return;
+					};
 					# a piece with no item to belong to is kept too, to be found among the calls
 					item := API.OpenAI.EndPoint->TextMember(event_json, "item_id") ?? "";
 					held := @calls->Find(item) ?? "";
@@ -3592,21 +3645,21 @@ if(stream <> Nil) {
 			}
 			else if(type->Equals("response.completed") | type->Equals("response.incomplete") | type->Equals("response.failed")) {
 				response_json := event_json->Get("response");
-				whole := IsMember(event_json, "response", JsonElement->JsonType->OBJECT);
+				whole := IsRequiredKind(event_json, "response", JsonElement->JsonType->OBJECT);
 				if(whole) {
-					whole := IsOptional(response_json, "id", JsonElement->JsonType->STRING);
+					whole := IsOptionalMember(response_json, "id", JsonElement->JsonType->STRING);
 				};
 				if(whole) {
 					@response := Response->New(response_json);
 					# one with no output would read as an empty reply that succeeded
 					if(<>type->Equals("response.failed")) {
-						whole := IsMember(response_json, "output", JsonElement->JsonType->ARRAY) & API.OpenAI.Responses.Response->IsWholeOutput(response_json);
+						whole := IsRequiredKind(response_json, "output", JsonElement->JsonType->ARRAY) & API.OpenAI.Responses.Response->IsWholeOutput(response_json);
 					};
 				};
 
 				# an error inside an event that says the reply ended well
 				error_json : JsonElement := Nil;
-				if(IsMember(event_json, "response", JsonElement->JsonType->OBJECT)) {
+				if(IsRequiredKind(event_json, "response", JsonElement->JsonType->OBJECT)) {
 					error_json := response_json->Get("error");
 					if(error_json <> Nil) {
 						if(error_json->IsNull()) {
@@ -3637,6 +3690,9 @@ if(stream <> Nil) {
 				else if(<>CallsAgree(response_json, type)) {
 					Fail("The finished response's calls are not the ones that were streamed");
 				}
+				else if(<>ItemsAgree(response_json, type)) {
+					Fail("The finished response's items are not the ones that were streamed");
+				}
 				else if(type->Equals("response.completed") & @text->Size() > 0 & <>SaysWhatWasStreamed()) {
 					# the text read piece by piece is the reply, and the whole must say the same
 					Fail("The finished response did not hold the text that was streamed");
@@ -3653,8 +3709,8 @@ if(stream <> Nil) {
 			else if(type->Equals("response.function_call_arguments.done")) {
 				# the whole of a call's arguments, which are the ones that came in pieces
 				whole_args := API.OpenAI.EndPoint->TextMember(event_json, "arguments");
-				if(<>API.OpenAI.Responses.Response->IsKind(event_json, "arguments", JsonElement->JsonType->STRING) | whole_args = Nil |
-						<>IsOptional(event_json, "item_id", JsonElement->JsonType->STRING)) {
+				if(<>API.OpenAI.Responses.Response->IsOptionalKind(event_json, "arguments", JsonElement->JsonType->STRING) | whole_args = Nil |
+						<>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
@@ -3673,12 +3729,12 @@ if(stream <> Nil) {
 			else if(type->Equals("response.created") | type->Equals("response.in_progress") | type->Equals("response.queued")) {
 				# the response this stream is of: the end has to be of the same one. An event that says nothing of
 				# it, or says it in a way that is not one, has lost what it carried
-				if(<>IsMember(event_json, "response", JsonElement->JsonType->OBJECT)) {
+				if(<>IsRequiredKind(event_json, "response", JsonElement->JsonType->OBJECT)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 				started_json := event_json->Get("response");
-				if(<>IsOptional(started_json, "id", JsonElement->JsonType->STRING) | <>IsRunning(started_json, type)) {
+				if(<>IsOptionalMember(started_json, "id", JsonElement->JsonType->STRING) | <>IsRunning(started_json, type)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
@@ -3698,21 +3754,33 @@ if(stream <> Nil) {
 			else if(type->Equals("response.output_item.added") | type->Equals("response.output_item.done")) {
 				# a call announced here is the one that has to finish: an item that is not there, or is not an
 				# object, may have been one
-				if(<>IsMember(event_json, "item", JsonElement->JsonType->OBJECT)) {
+				if(<>IsRequiredKind(event_json, "item", JsonElement->JsonType->OBJECT)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
 				item_json := event_json->Get("item");
-				if(<>IsMember(item_json, "type", JsonElement->JsonType->STRING)) {
+				if(<>IsRequiredKind(item_json, "type", JsonElement->JsonType->STRING) | <>IsOptionalMember(item_json, "id", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
+				};
+				# whatever kind of item it is, it is the one that has to be in the finished response, as it was here
+				if(<>Claim(API.OpenAI.EndPoint->TextMember(item_json, "id"), API.OpenAI.EndPoint->TextMember(item_json, "type"))) {
+					return;
+				};
+				if(type->Equals("response.output_item.done")) {
+					finished := API.OpenAI.EndPoint->TextMember(item_json, "id");
+					if(finished <> Nil) {
+						if(finished->Size() > 0) {
+							@done_items->Insert(finished, item_json);
+						};
+					};
 				};
 				if(item_json <> Nil) {
 					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
 						if("function_call"->Equals(API.OpenAI.EndPoint->TextMember(item_json, "type"))) {
 							# a call that has no ID to be found by, or fields of another kind, was lost
-							if(<>IsMember(item_json, "id", JsonElement->JsonType->STRING) | <>IsOptional(item_json, "name", JsonElement->JsonType->STRING) |
-									<>IsOptional(item_json, "call_id", JsonElement->JsonType->STRING) | <>IsOptional(item_json, "arguments", JsonElement->JsonType->STRING)) {
+							if(<>IsRequiredKind(item_json, "id", JsonElement->JsonType->STRING) | <>IsOptionalMember(item_json, "name", JsonElement->JsonType->STRING) |
+									<>IsOptionalMember(item_json, "call_id", JsonElement->JsonType->STRING) | <>IsOptionalMember(item_json, "arguments", JsonElement->JsonType->STRING)) {
 								Fail("Unable to parse a stream event");
 								return;
 							};
@@ -3777,6 +3845,268 @@ if(stream <> Nil) {
 			};
 
 			return finished->Equals(@response_id);
+		}
+
+		# the kind of item that each family of pieces belongs to
+		method : private : ItemOf(family : String) ~ String {
+			if(family->Equals("text") | family->Equals("refusal")) {
+				return "message";
+			};
+			if(family->Equals("summary") | family->Equals("reasoning")) {
+				return "reasoning";
+			};
+			if(family->Equals("input")) {
+				return "custom_tool_call";
+			};
+			if(family->Equals("mcp_arguments")) {
+				return "mcp_call";
+			};
+			if(family->Equals("code")) {
+				return "code_interpreter_call";
+			};
+
+			return "function_call";
+		}
+
+		# the families that a kind of item holds
+		method : private : FamiliesOf(type : String) ~ String[] {
+			if(type->Equals("message")) {
+				return ["text", "refusal"];
+			};
+			if(type->Equals("reasoning")) {
+				return ["summary", "reasoning"];
+			};
+			if(type->Equals("custom_tool_call")) {
+				return ["input"];
+			};
+			if(type->Equals("mcp_call")) {
+				return ["mcp_arguments"];
+			};
+			if(type->Equals("code_interpreter_call")) {
+				return ["code"];
+			};
+			if(type->Equals("function_call")) {
+				return ["arguments"];
+			};
+
+			return String->New[0];
+		}
+
+		# an item is of one kind: a second word for it, under the ID it was given, is another item's
+		method : private : Claim(item : String, type : String) ~ Bool {
+			if(item = Nil | type = Nil) {
+				return true;
+			};
+			if(item->Size() = 0) {
+				return true;
+			};
+
+			held := @item_types->Find(item);
+			if(held <> Nil) {
+				if(<>held->Equals(type)) {
+					Fail("An item was announced as two different kinds of item");
+					return false;
+				};
+			}
+			else {
+				@item_types->Insert(item, type);
+			};
+
+			return true;
+		}
+
+		# a piece of an item, kept with the rest of the same family of the same item (an ID that is left out
+		# is the one of the pieces that have none)
+		method : private : Keep(family : String, item : String, piece : String) ~ Bool {
+			if(<>Claim(item, ItemOf(family))) {
+				return false;
+			};
+
+			key := "{$family}|" + (item ?? "");
+			@streamed->Insert(key, (@streamed->Find(key) ?? "") + piece);
+			return true;
+		}
+
+		# the text a finished item holds of a family, or Nil when it holds none: the parts of a kind that are
+		# in a list, or the member that is text
+		method : private : Held(item : JsonElement, family : String) ~ String {
+			if(family->Equals("input")) {
+				return Text(item, "input");
+			};
+			if(family->Equals("code")) {
+				return Text(item, "code");
+			};
+			if(family->Equals("arguments") | family->Equals("mcp_arguments")) {
+				return Text(item, "arguments");
+			};
+			if(family->Equals("text")) {
+				return Parts(item, "content", "output_text", "text");
+			};
+			if(family->Equals("refusal")) {
+				return Parts(item, "content", "refusal", "refusal");
+			};
+			if(family->Equals("summary")) {
+				return Parts(item, "summary", "summary_text", "text");
+			};
+
+			return Parts(item, "content", "reasoning_text", "text");
+		}
+
+		method : private : Text(item : JsonElement, name : String) ~ String {
+			member := item->Get(name);
+			if(member = Nil) {
+				return Nil;
+			};
+			if(member->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+
+			return member->GetString();
+		}
+
+		method : private : Parts(item : JsonElement, list : String, kind : String, name : String) ~ String {
+			parts := item->Get(list);
+			if(parts = Nil) {
+				return Nil;
+			};
+			if(parts->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+
+			joined : String := Nil;
+			each(part in parts) {
+				if(kind->Equals(API.OpenAI.EndPoint->TextMember(part, "type") ?? "")) {
+					piece := Text(part, name);
+					if(piece <> Nil) {
+						joined := (joined ?? "") + piece;
+					};
+				};
+			};
+
+			return joined;
+		}
+
+		# the item of a finished response that has this ID
+		method : private : ItemOfId(outputs : JsonElement, id : String) ~ JsonElement {
+			each(item in outputs) {
+				listed := API.OpenAI.EndPoint->TextMember(item, "id");
+				if(listed <> Nil) {
+					if(listed->Equals(id)) {
+						return item;
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		# whether an item that was finished in the stream is the one the finished response holds: the same
+		# members, where both say them
+		method : private : SameItem(done : JsonElement, held : JsonElement) ~ Bool {
+			members := ["name", "call_id", "server_label"];
+			each(i : members) {
+				left := Text(done, members[i]);
+				right := Text(held, members[i]);
+				if(left <> Nil & right <> Nil) {
+					if(<>left->Equals(right)) {
+						return false;
+					};
+				};
+			};
+
+			families := FamiliesOf(API.OpenAI.EndPoint->TextMember(done, "type") ?? "");
+			each(i : families) {
+				left := Held(done, families[i]);
+				right := Held(held, families[i]);
+				if(left <> Nil & right <> Nil) {
+					if(<>left->Equals(right)) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether the finished response holds every item that was streamed, as the kind it was, and says what came
+		# in pieces for it. An item that is in the finished response and was never streamed is not held to
+		# anything (the response is whole without its events); one that was streamed and is not in it is lost,
+		# when the response says it completed
+		method : private : ItemsAgree(response_json : JsonElement, type : String) ~ Bool {
+			outputs := response_json->Get("output");
+			if(outputs = Nil) {
+				return true;
+			};
+			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+			completed := type->Equals("response.completed");
+
+			ids := @item_types->GetKeys();
+			each(i : ids) {
+				found := ItemOfId(outputs, ids->Get(i));
+				if(found = Nil) {
+					if(completed) {
+						return false;
+					};
+				}
+				else if(<>@item_types->Find(ids->Get(i))->Equals(API.OpenAI.EndPoint->TextMember(found, "type") ?? "")) {
+					return false;
+				};
+			};
+
+			keys := @streamed->GetKeys();
+			each(i : keys) {
+				key := keys->Get(i);
+				bar := key->Find('|');
+				family := key->SubString(0, bar);
+				id := key->SubString(bar + 1, key->Size() - bar - 1);
+				came := @streamed->Find(key);
+				if(came->Size() = 0) {
+					continue;
+				};
+
+				if(id->Size() > 0) {
+					found := ItemOfId(outputs, id);
+					if(found <> Nil) {
+						held := Held(found, family);
+						if(held = Nil) {
+							return false;
+						};
+						if(<>held->Equals(came)) {
+							return false;
+						};
+					};
+				}
+				else {
+					agreed := false;
+					each(item in outputs) {
+						if(ItemOf(family)->Equals(API.OpenAI.EndPoint->TextMember(item, "type") ?? "")) {
+							held := Held(item, family);
+							if(held <> Nil) {
+								if(held->Equals(came)) {
+									agreed := true;
+								};
+							};
+						};
+					};
+					if(<>agreed & completed) {
+						return false;
+					};
+				};
+			};
+
+			dones := @done_items->GetKeys();
+			each(i : dones) {
+				found := ItemOfId(outputs, dones->Get(i));
+				if(found <> Nil) {
+					if(<>SameItem(@done_items->Find(dones->Get(i)), found)) {
+						return false;
+					};
+				};
+			};
+
+			return true;
 		}
 
 		# whether the calls of a finished response are whole, and are the ones whose arguments came
@@ -6064,7 +6394,8 @@ if(completion <> Nil) {
 			return false;
 		}
 
-		# whether a member that may be left out or null is otherwise of its kind; if not, the stream fails
+		# whether a member that may be left out, or be null, is otherwise of its kind; one that has to be there is
+		# checked with the stream's IsRequiredKind, never with this; if not, the stream fails
 		method : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := json->Get(name);
 			if(member = Nil) {
@@ -6885,7 +7216,7 @@ if(reply <> Nil) {
 				piece_id : String := Nil;
 				if(type->Equals("response.output_text.delta") | type->Equals("response.output_audio_transcript.delta") |
 						type->Equals("response.output_audio.delta")) {
-					if(<>API.OpenAI.Responses.Response->IsKind(event_json, "response_id", JsonElement->JsonType->STRING) |
+					if(<>API.OpenAI.Responses.Response->IsOptionalKind(event_json, "response_id", JsonElement->JsonType->STRING) |
 							<>IsText(event_json, "delta")) {
 						API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 						return Nil;
@@ -6895,7 +7226,7 @@ if(reply <> Nil) {
 				else if(type->Equals("response.done")) {
 					ended_json := event_json->Get("response");
 					if(ended_json <> Nil) {
-						if(<>API.OpenAI.Responses.Response->IsKind(ended_json, "id", JsonElement->JsonType->STRING)) {
+						if(<>API.OpenAI.Responses.Response->IsOptionalKind(ended_json, "id", JsonElement->JsonType->STRING)) {
 							API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 							return Nil;
 						};
@@ -7079,7 +7410,7 @@ if(reply <> Nil) {
 				return Nil;
 			};
 
-			if(<>API.OpenAI.Responses.Response->IsKind(event_json, "type", JsonElement->JsonType->STRING)) {
+			if(<>API.OpenAI.Responses.Response->IsOptionalKind(event_json, "type", JsonElement->JsonType->STRING)) {
 				API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 				return Nil;
 			};
@@ -7087,10 +7418,14 @@ if(reply <> Nil) {
 			type := API.OpenAI.EndPoint->TextMember(event_json, "type");
 			failed := false;
 			if(type = Nil) {
-				# a gateway may send its error with no name
+				# a gateway may send its error with no name; any other event with none is not one to skip
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
 					failed := <>error_json->IsNull();
+				};
+				if(<>failed) {
+					API.OpenAI.EndPoint->SetLastError("The stream held an event with no type");
+					return Nil;
 				};
 			}
 			else {
@@ -7239,8 +7574,8 @@ if(session <> Nil) {
 					if(type->Equals("session.started")) {
 						# the session and its ID may be left out, and are otherwise what they say
 						started_json := event_json->Get("session");
-						if(<>API.OpenAI.Responses.Response->IsKind(event_json, "session", JsonElement->JsonType->OBJECT) |
-								<>API.OpenAI.Responses.Response->IsKind(started_json, "id", JsonElement->JsonType->STRING)) {
+						if(<>API.OpenAI.Responses.Response->IsOptionalKind(event_json, "session", JsonElement->JsonType->OBJECT) |
+								<>API.OpenAI.Responses.Response->IsOptionalKind(started_json, "id", JsonElement->JsonType->STRING)) {
 							API.OpenAI.EndPoint->SetLastError("Unable to parse a stream event");
 							session->Close();
 							return Nil;
