@@ -2038,6 +2038,8 @@ posterior->ProbabilityBetween(a, b);
 posterior->Mode();                     # the most probable result
 posterior->Outcomes();                 # every distinct result with its probability, most probable first;
                                        # GetLogProbability() is its logarithm, for a result too unlikely for a Float
+posterior->LogProbability(true);       # the same for one result; LogProbabilityBetween(a, b) for a range
+posterior->LogVariance();              # LogStdDev() too: where the variance is below 5e-324 or past 1.8e308
 posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed
 posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
 ```
@@ -2057,6 +2059,8 @@ posterior->GetEffectiveSampleSize();   # how many independent samples the weight
 | `Normal(mean, sd)` | `sd` above 0; both at most 1e300 in size | `Float` | no |
 | `Exponential(rate)` | from 1e-300 to 1e300 | `Float` | no |
 | `Beta(a, b)` | both from 1e-12 to 1e9 | `Float` | no |
+
+`Poisson->LogProbParts(count)` and `Normal->LogProbParts(value)` return the log probability as two `Float`s, a high part and what it leaves, for the counts and distances at which one `Float` cannot tell two rates or means apart.
 
 Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises `ProbError` naming the class and the value. Any class with `Draw(trace : ProbTrace, site : Int)` is a distribution you can `sample`, and one that also has `Observe(trace, site, value)` can follow `~` in an `observe`: wrap a library distribution, as `Skewed` does in `programs/regression/prob_model_syntax_test.obs`.
 

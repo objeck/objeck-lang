@@ -92,9 +92,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   results a few of the smallest `Float`s apart is no longer 0, and `Mean` keeps a result near 1e-310 beside results
   near +-1e300 that cancel. Outcomes whose paths are each less likely than the smallest `Float` now add up through
   their logarithms in `Probability`, `ProbabilityBetween`, `Outcomes` and `Quantile`, and `Outcomes` puts those that
-  read 0 in order of their logarithms. `ProbOutcome->GetLogProbability()` is new. Results that do not need this are
-  unchanged to the digit, except that a `Poisson` observation's weights, and what is computed from them, can differ
-  in the last two or three digits (they were off by about 1e-15 for a count of 100). Test: `prob_limits_test`.
+  read 0 in order of their logarithms. What one `Float` cannot hold is now also given as a logarithm, which can:
+  `ProbOutcome->GetLogProbability()`, `Posterior->LogProbability(...)` and `LogProbabilityBetween(low, high)` for a
+  probability below 5e-324, and `Posterior->LogVariance()` and `LogStdDev()` for a variance or standard deviation
+  below it (or past 1.8e308); `Variance()` and `StdDev()` still return the nearest `Float`, 0 or infinity at the
+  ends. `Poisson->LogProbParts(count)` and `Normal->LogProbParts(value)` return the log probability as two `Float`s
+  (about 28 digits), where one `Float` has gaps wider than what one unit in the last place of a rate or mean
+  changes: at a count of 9e18 two rates one unit apart differ by 1,462 and a `Float` there has gaps of 65,536.
+  Results that do not need this are unchanged to the digit, except that a `Poisson` observation's weights, and what
+  is computed from them, can differ in the last two or three digits (they were off by about 1e-15 for a count of
+  100). Tests: `prob_limits_test`.
 - **A number that is a key is recorded as a number, so no string and no other number compares equal to it.** A
   recording wrote a number that held a key as the string `#number [REDACTED]`, and put `#string ` in front of
   some strings that read like one. A string that said `#number [REDACTED]` itself therefore compared equal to
@@ -160,14 +167,10 @@ Each needs unusual input:
 
 ### Known limitations of probabilistic programs
 
-What no `Float` can hold:
-
-- A probability or a variance below the smallest `Float` (5e-324) reads 0. For a result's probability,
-  `ProbOutcome->GetLogProbability()` has its logarithm.
-- `Poisson->LogProb` and `Normal->LogProb` return one `Float`. At a count of 9e18 the spacing of that `Float` (65,536)
-  is wider than what one unit in a rate's last place changes (about 1,500), so only `observe` tells such rates apart.
-  `Normal->LogProb` is negative infinity where the logarithm of the density is itself below -1.8e308.
-- A standard deviation under half the smallest `Float` reads 0.
+- The logarithm of a `Normal` density below -1.8e308 (a value more than 1.3e154 deviations out) has an exponent past
+  that of any `Float`, so `LogProb` and both parts of `LogProbParts` give negative infinity. In a model, an
+  `observe` of such a value is not silent: a run whose likelihood cannot be compared with another's raises a
+  `ProbError`.
 
 ### Known limitations of the AI library stream checks
 

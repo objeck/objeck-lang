@@ -17679,6 +17679,9 @@
 				"LogProb": {
 					"descriptions": ["****\n\n```method : public : LogProb(value:Float) ~ Float```\n\n\n\nvalue: Float\n\nreturn: Float"]
 				},
+				"LogProbParts": {
+					"descriptions": ["**The same logarithm as two Floats, whose sum is it to a relative 1e-28. Where the logarithm is large (a value many deviations out) one Float has gaps wider than what one unit in the last place of the mean changes, and the pair does not. The logarithm of the density of a value so far out that it is below -1.8e308 is beyond the exponent of any Float, high or low part, and is given as negative infinity and 0.**\n\n```method : public : LogProbParts(value:Float) ~ Float[]```\n\n\n\nvalue: Float\n\nreturn: Float[]"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(mean:Float, sd:Float)```\n\n\n\nmean: Float\n\nsd: Float"]
 				},
@@ -17695,6 +17698,9 @@
 				},
 				"LogProb": {
 					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
+				},
+				"LogProbParts": {
+					"descriptions": ["**The same logarithm as two Floats, whose sum is it to a relative 1e-27: for a count in the quintillions one Float has gaps of tens of thousands, wider than what one unit in the last place of the rate changes, and the pair does not. The rate's part of it is exact to that degree; the logarithm of the count's factorial is a Float, the same for every rate, so what two rates' pairs differ by is the difference of their likelihoods.**\n\n```method : public : LogProbParts(value:Int) ~ Float[]```\n\n\n\nvalue: Int\n\nreturn: Float[]"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(lambda:Float)```\n\n\n\nlambda: Float"]
@@ -17721,6 +17727,18 @@
 				},
 				"GetRuns": {
 					"descriptions": ["****\n\n```method : public : GetRuns() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"LogProbability": {
+					"descriptions": ["**The logarithm of a probability, which holds what a Float cannot: a result whose paths, or whose whole share, are below 5e-324 has a probability that reads 0 and a logarithm that does not.**\n\n```method : public : LogProbability(value:Bool) ~ Float```\n\n\n\nvalue: Bool\n\nreturn: Float", "****\n\n```method : public : LogProbability(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float", "****\n\n```method : public : LogProbability(value:String) ~ Float```\n\n\n\nvalue: String\n\nreturn: Float"]
+				},
+				"LogProbabilityBetween": {
+					"descriptions": ["**The logarithm of the probability that a numeric result lies in a range, which holds what a Float cannot where that probability is below 5e-324.**\n\n```method : public : LogProbabilityBetween(low:Float, high:Float) ~ Float```\n\n\n\nlow: Float\n\nhigh: Float\n\nreturn: Float"]
+				},
+				"LogStdDev": {
+					"descriptions": ["****\n\n```method : public : LogStdDev() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"LogVariance": {
+					"descriptions": ["**The logarithm of the variance, which holds what a Float cannot: results a few of the smallest Floats apart have a variance of 1e-647.**\n\n```method : public : LogVariance() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"Max": {
 					"descriptions": ["****\n\n```method : public : Max() ~ Float```\n\n\n\nreturn: Float"]

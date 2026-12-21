@@ -1616,6 +1616,8 @@ posterior-&gt;ProbabilityBetween(a, b);
 posterior-&gt;Mode();                     # the most probable result
 posterior-&gt;Outcomes();                 # every distinct result with its probability, most probable first;
                                        # GetLogProbability() is its logarithm, for a result too unlikely for a Float
+posterior-&gt;LogProbability(true);       # the same for one result; LogProbabilityBetween(a, b) for a range
+posterior-&gt;LogVariance();              # LogStdDev() too: where the variance is below 5e-324 or past 1.8e308
 posterior-&gt;GetEvidence();              # the probability (for continuous values, the density) of what was observed
 posterior-&gt;GetEffectiveSampleSize();   # how many independent samples the weights are worth</pre>
     <p><code>GetEffectiveSampleSize</code> is how to tell an importance estimate is poor: far below <code>Size()</code> means the observations were unlikely under the model, and few runs carry the answer. Raise the number of runs, or reorder the model so the observed value is chosen first. A call can follow <code>infer</code> directly: <code>infer Rain(0.2) using enumerate()-&gt;Probability(true)</code>.</p>
@@ -1636,6 +1638,7 @@ posterior-&gt;GetEffectiveSampleSize();   # how many independent samples the wei
       <tr><td data-label="class"><code>Beta(a, b)</code></td><td data-label="arguments">both from 1e-12 to 1e9</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
      </tbody>
     </table>
+    <p><code>Poisson-&gt;LogProbParts(count)</code> and <code>Normal-&gt;LogProbParts(value)</code> return the log probability as two <code>Float</code>s, a high part and what it leaves, for the counts and distances at which one <code>Float</code> cannot tell two rates or means apart.</p>
     <p>Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises <code>ProbError</code> naming the class and the value. Any class with <code>Draw(trace : ProbTrace, site : Int)</code> is a distribution you can <code>sample</code>, and one that also has <code>Observe(trace, site, value)</code> can follow <code>~</code> in an <code>observe</code>: wrap a library distribution, as <code>Skewed</code> does in <code>programs/regression/prob_model_syntax_test.obs</code>.</p>
     <h3 id="what-the-compiler-tells-you">What the compiler tells you</h3>
     <table class="ref-table">

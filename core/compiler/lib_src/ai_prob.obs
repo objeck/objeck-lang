@@ -1392,6 +1392,52 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 			return [whole, e - (whole - sum)];
 		}
 
+		# a times b as a high and a low part, exactly (Dekker); neither may be so large that the product overflows
+		function : ProductParts(a : Float, b : Float) ~ Float[] {
+			high := a * b;
+			c := 134217729.0 * a;
+			a_top := c - (c - a);
+			a_rest := a - a_top;
+			c := 134217729.0 * b;
+			b_top := c - (c - b);
+			b_rest := b - b_top;
+			return [high, ((a_top * b_top - high) + a_top * b_rest + a_rest * b_top) + a_rest * b_rest];
+		}
+
+		# a pair of Floats divided by a Float, to a relative 1e-31
+		function : QuotientParts(high : Float, low : Float, b : Float) ~ Float[] {
+			q := high / b;
+			p := ProductParts(q, b);
+			q2 := (((high - p[0]) - p[1]) + low) / b;
+			whole := q + q2;
+			return [whole, q2 - (whole - q)];
+		}
+
+		# a pair of Floats times itself, to a relative 1e-31
+		function : SquareParts(high : Float, low : Float) ~ Float[] {
+			p := ProductParts(high, high);
+			rest := p[1] + 2.0 * high * low;
+			whole := p[0] + rest;
+			return [whole, rest - (whole - p[0])];
+		}
+
+		#~
+		A sum held as parts, exactly, as two Floats: the sum rounded to a Float, and what that left off.
+		~#
+		function : Parts(sum : ProbSum) ~ Float[] {
+			high := sum->Total();
+			if(high - high <> 0.0) {
+				return [high, 0.0];
+			};
+
+			rest := ProbSum->New();
+			each(i : sum->GetCount()) {
+				rest->Add(sum->GetPart(i));
+			};
+			rest->Add(0.0 - high);
+			return [high, rest->Total()];
+		}
+
 		# what Stirling's formula leaves of the logarithm of the gamma function, for x of 10 or more
 		function : private : Stirling(x : Float) ~ Float {
 			y := 1.0 / (x * x);
@@ -1838,6 +1884,33 @@ arrivals := Poisson->New(4.5)->Draw(trace, 0);   # an Int, 0 or more
 
 			return -1.0 * @lambda + value->As(Float) * @lambda->Log() - ProbMath->LogFactorial(value);
 		}
+
+		#~
+		The same logarithm as two Floats, whose sum is it to a relative 1e-27: for a count in the
+		quintillions one Float has gaps of tens of thousands, wider than what one unit in the last
+		place of the rate changes, and the pair does not. The rate's part of it is exact to that
+		degree; the logarithm of the count's factorial is a Float, the same for every rate, so what
+		two rates' pairs differ by is the difference of their likelihoods.
+		@param value a count
+		@return the high part and the low part; negative infinity and 0 below a count of 0
+		~#
+		method : public : LogProbParts(value : Int) ~ Float[] {
+			if(value < 0) {
+				return [Float->NegInf(), 0.0];
+			};
+
+			sum := ProbSum->New();
+			sum->Add(0.0 - @lambda);
+			rate_log := ProbMath->LogParts(@lambda);
+			low := value % 4294967296;
+			high := (value - low)->As(Float);
+			sum->AddProduct(rate_log[0], high);
+			sum->AddProduct(rate_log[0], low->As(Float));
+			sum->AddProduct(rate_log[1], high);
+			sum->AddProduct(rate_log[1], low->As(Float));
+			sum->Add(0.0 - ProbMath->LogFactorial(value));
+			return ProbMath->Parts(sum);
+		}
 	}
 
 	#~
@@ -2010,6 +2083,49 @@ Normal->New(height, 2.0)->Observe(trace, 1, 175.0);   # a measurement of 175 wit
 			};
 
 			return -0.5 * z * z - @sd->Log() - 0.5 * (2.0 * Float->Pi())->Log();
+		}
+
+		#~
+		The same logarithm as two Floats, whose sum is it to a relative 1e-28. Where the logarithm is
+		large (a value many deviations out) one Float has gaps wider than what one unit in the last
+		place of the mean changes, and the pair does not. The logarithm of the density of a value so
+		far out that it is below -1.8e308 is beyond the exponent of any Float, high or low part, and
+		is given as negative infinity and 0.
+		@param value a value
+		@return the high part and the low part
+		~#
+		method : public : LogProbParts(value : Float) ~ Float[] {
+			if(value - value <> 0.0) {
+				return [LogProb(value), 0.0];
+			};
+
+			# the difference past the largest Float is measured in quarters, as Observe does
+			quarter := value->Abs() > 1.0e300;
+			x := quarter ? value * 0.25 : value;
+			m := quarter ? @mean * 0.25 : @mean;
+			d := x - m;
+			v := d - x;
+			d_low := (x - (d - v)) + ((0.0 - m) - v);
+
+			# half the distance in deviations, w = z / 2, so that z squared / 2 is 2 w^2
+			q := ProbMath->QuotientParts(d, d_low, @sd);
+			factor := quarter ? 2.0 : 0.5;
+			wh := q[0] * factor;
+			wl := q[1] * factor;
+			if(wh->Abs() > 9.4e153 | wh - wh <> 0.0) {
+				return [Float->NegInf(), 0.0];
+			};
+
+			square := ProbMath->SquareParts(wh, wl);
+			sd_log := ProbMath->LogParts(@sd);
+			sum := ProbSum->New();
+			sum->Add(-2.0 * square[0]);
+			sum->Add(-2.0 * square[1]);
+			sum->Add(0.0 - sd_log[0]);
+			sum->Add(0.0 - sd_log[1]);
+			sum->Add(-0.9189385332046728);
+			sum->Add(3.8782941580672414e-17);
+			return ProbMath->Parts(sum);
 		}
 	}
 
@@ -2390,10 +2506,36 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		#~
 		@param value a Bool result
-		@return its probability
+		@return its probability; 0 where it is below the smallest Float, which LogProbability still holds
 		~#
 		method : public : Probability(value : Bool) ~ Float {
 			return Probability(ProbValue->Of(value), ProbValue->Kind->BOOL);
+		}
+
+		#~
+		The logarithm of a probability, which holds what a Float cannot: a result whose paths, or whose
+		whole share, are below 5e-324 has a probability that reads 0 and a logarithm that does not.
+		@param value a Bool result
+		@return the natural logarithm of its probability; negative infinity for a result that cannot happen
+		~#
+		method : public : LogProbability(value : Bool) ~ Float {
+			return PathShare(ProbValue->Of(value), ProbValue->Kind->BOOL)->GetLog();
+		}
+
+		#~
+		@param value an Int result
+		@return the natural logarithm of its probability; see LogProbability(Bool)
+		~#
+		method : public : LogProbability(value : Int) ~ Float {
+			return PathShare(ProbValue->Of(value), ProbValue->Kind->INT)->GetLog();
+		}
+
+		#~
+		@param value a String result
+		@return the natural logarithm of its probability; see LogProbability(Bool)
+		~#
+		method : public : LogProbability(value : String) ~ Float {
+			return PathShare(ProbValue->Of(value), ProbValue->Kind->STRING)->GetLog();
 		}
 
 		#~
@@ -2433,6 +2575,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		method : Probability(wanted : ProbValue, kind : ProbValue->Kind) ~ Float {
+			return PathShare(wanted, kind)->Total();
+		}
+
+		# the paths whose result is the one asked for, added up
+		method : PathShare(wanted : ProbValue, kind : ProbValue->Kind) ~ ProbShare {
 			total := ProbShare->New();
 			each(i : @count) {
 				if(@values[i]->GetKind() <> kind) {
@@ -2446,7 +2593,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 			};
 
-			return total->Total();
+			return total;
 		}
 
 		#~
@@ -2456,6 +2603,21 @@ posterior->Outcomes();                         # every distinct result, most pro
 		@return the probability
 		~#
 		method : public : ProbabilityBetween(low : Float, high : Float) ~ Float {
+			return RangeShare(low, high)->Total();
+		}
+
+		#~
+		The logarithm of the probability that a numeric result lies in a range, which holds what a
+		Float cannot where that probability is below 5e-324.
+		@param low the lower end, included
+		@param high the upper end, included
+		@return the natural logarithm of the probability; negative infinity for none
+		~#
+		method : public : LogProbabilityBetween(low : Float, high : Float) ~ Float {
+			return RangeShare(low, high)->GetLog();
+		}
+
+		method : private : RangeShare(low : Float, high : Float) ~ ProbShare {
 			RequireNumeric();
 			total := ProbShare->New();
 			each(i : @count) {
@@ -2466,7 +2628,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 			};
 
-			return total->Total();
+			return total;
 		}
 
 		# whether result i lies in the range. An Int past 2 to the 53rd is not rounded to a Float
@@ -2643,24 +2805,41 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		#~
-		@return the variance of a numeric result
+		@return the variance of a numeric result, as near as a Float holds it: 0 below 2.5e-324 and
+		infinity above 1.8e308, which LogVariance still tells apart
 		~#
 		method : public : Variance() ~ Float {
-			RequireNumeric();
 			return Float->Exp(LogVariance());
 		}
 
 		#~
-		@return the standard deviation of a numeric result
+		@return the standard deviation of a numeric result, as near as a Float holds it: 0 only where
+		it is below 2.5e-324 (half the smallest Float), which LogStdDev still tells apart
 		~#
 		method : public : StdDev() ~ Float {
-			RequireNumeric();
 			# from the logarithm: a variance too large or too small to hold has a root that is neither
-			return Float->Exp(0.5 * LogVariance());
+			return Float->Exp(LogStdDev());
+		}
+
+		#~
+		The logarithm of the variance, which holds what a Float cannot: results a few of the
+		smallest Floats apart have a variance of 1e-647.
+		@return the natural logarithm of the variance of a numeric result; negative infinity when every result is the same
+		~#
+		method : public : LogVariance() ~ Float {
+			RequireNumeric();
+			return VarianceLog();
+		}
+
+		#~
+		@return the natural logarithm of the standard deviation of a numeric result; negative infinity when every result is the same
+		~#
+		method : public : LogStdDev() ~ Float {
+			return 0.5 * LogVariance();
 		}
 
 		# the logarithm of the variance, added up as logarithms; negative infinity when there is none
-		method : private : LogVariance() ~ Float {
+		method : private : VarianceLog() ~ Float {
 			# measured from the most probable result: from a rare one far away, what the common ones
 			# round off would outweigh their spread
 			anchor := -1;

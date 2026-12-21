@@ -107,19 +107,23 @@ so two rates one unit apart in their last place stay apart at any count; the log
 and cancels. Enumeration carries each path's probability as a logarithm, and `Probability`, `ProbabilityBetween`,
 `Outcomes` and `Quantile` add the paths of a result through their logarithms where each is below 1e-290, so outcomes whose
 paths are each less likely than the smallest `Float` still get their share; `ProbOutcome->GetLogProbability` gives it
-as a logarithm, which holds what the `Float` cannot. `Mean` adds results beyond 1e290 apart from the rest, and `StdDev`
+as a logarithm, which holds what the `Float` cannot, as do `Posterior->LogProbability` and `LogProbabilityBetween`. `Mean` adds results beyond 1e290 apart from the rest, and `StdDev`
 measures distances scaled by 2^600 where every result is below 1e-290, so a result a hundred orders of magnitude from
-the others, or a few of the smallest `Float`s apart, is neither lost nor rounded away. `Normal->LogProb` measures a
-difference past the largest `Float` in quarters.
+the others, or a few of the smallest `Float`s apart, is neither lost nor rounded away; `Posterior->LogVariance` and
+`LogStdDev` give a variance or deviation far outside what a `Float` holds. `Normal->LogProb` measures a
+difference past the largest `Float` in quarters. `Poisson->LogProbParts` and `Normal->LogProbParts` return the log
+probability as two `Float`s, a high part and what it leaves, where one `Float` has gaps wider than what one unit in the
+last place of a rate or mean changes (at a count of 9e18, 65,536 against 1,462); for `Poisson` the logarithm of the count's
+factorial is a `Float`, the same for every rate, so the difference of two rates' pairs is exact.
 
 Precision has limits: parameters and values are 64-bit `Float`s, so a difference lost before a distribution sees it
 (as in `Normal(1.0e10 + 1.0e-10, 1.0)`) is gone; sampling draws have 32 bits, so an outcome rarer than about 1 in
 4,000,000,000 is not drawn by `importance` or `rejection` (`enumerate` follows it); and `Quantile` allows 1e-12 for
-rounding when it compares cumulative probabilities. What a single `Float` cannot hold is answered as nearly as it can: a
-probability below 5e-324, or a variance below it, is 0 (`GetLogProbability` still has the first); `Normal->LogProb` and
-`Poisson->LogProb` return one `Float`, whose spacing at a count of 9e18 (65,536 at -3e20) is wider than what one unit in a
-rate's last place changes (about 1,500), so only `observe` tells such rates apart; and `Normal->LogProb` is negative
-infinity where the density's logarithm is itself below -1.8e308.
+rounding when it compares cumulative probabilities. A `Float` result is the nearest `Float`: a probability or variance
+below 5e-324 reads 0, as any underflow does, and the logarithm accessors above are how to read it. The one logarithm no
+accessor holds is a `Normal` density's below -1.8e308, whose exponent is past that of both parts of a pair; `LogProb`
+and `LogProbParts` give negative infinity, and an `observe` of it that cannot be compared with another run raises
+a `ProbError`.
 
 ## Diagnostics
 
