@@ -4,9 +4,6 @@
 		"API.Agent.Agent": {
 			"description": "The loop. Run sends the prompt, runs the tool calls the model asks for and sends the results back, until the model answers without a tool call, the step limit is reached or the backend fails. The conversation is kept, so Run can be called again to carry on; Reset starts over.\n\nEvery call goes through the same gates, in order: the tool must exist (unknown otherwise), the registry's allow and deny lists must permit it (denied), the arguments must satisfy the tool's schema (invalid), a dangerous tool, a tool whose destructive hint is true, any tool when SetApproveAll is on, and any tool not known to be read-only when SetApproveUnlessReadOnly is on, must be approved (refused), and the handler runs with its errors caught (error) and its time measured (timeout). Whatever goes wrong becomes an error result the model can read and the loop carries on.",
 			"functions": {
-				"ArgumentText": {
-					"descriptions": ["**Gets the arguments of a call as text**\n\n```method : private : ArgumentText(call:AgentToolCall) ~ String```\n\n\n\ncall: AgentToolCall\n\nreturn: String"]
-				},
 				"AvailableNames": {
 					"descriptions": ["**Lists the tools the model may use, for the message about an unknown tool**\n\n```method : private : AvailableNames() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -1331,6 +1328,9 @@
 				},
 				"IsFailed": {
 					"descriptions": ["**Check for an error event**\n\n```method : public : IsFailed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Strike": {
+					"descriptions": ["**Text with the key the request sent struck from it, for what the server or the reader reports**\n\n```method : public : Strike(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
 				}
 			}
 		},
@@ -4615,7 +4615,7 @@
 					"descriptions": ["**Sets the Ollama server host URL (e.g. \"http://myserver:11434\" or \"https://ollama.com\")**\n\n```function : SetHost(host:String) ~ Nil```\n\n\n\nhost: String\n\nreturn: Nil"]
 				},
 				"SetLastError": {
-					"descriptions": ["**Records the message of the last failed request. The text of an error is often the server's own, and a gateway may echo the credential it rejected: any API key a request carried is replaced by [redacted] before the message is kept.**\n\n```function : SetLastError(last_error:String) ~ Nil```\n\n\n\nlast_error: String\n\nreturn: Nil"]
+					"descriptions": ["**Records the message of the last failed request. The text of an error is often the server's own, and a gateway may echo the credential it rejected: the key in use, from SetApiKey or OLLAMA_API_KEY, is replaced by [redacted] before the message is kept. What comes back from a request has that request's own key struck as it arrives.**\n\n```function : SetLastError(last_error:String) ~ Nil```\n\n\n\nlast_error: String\n\nreturn: Nil"]
 				},
 				"SetRetry": {
 					"descriptions": ["**Sets the retries of a request that is not streamed and is answered with HTTP 429 or 503. By default the HTTP client retries three times, after 1, 2 and 4 seconds.**\n\n```function : SetRetry(max_retries:Int, delay_ms:Int) ~ Nil```\n\n\n\nmax_retries: Int\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter\n```"]
@@ -5032,7 +5032,7 @@
 			"description": "The progress of a pull, push or create, read as the server reports it",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the connection; the server may then abandon the operation**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the connection; the server may then abandon the operation. After a success event, what is left of the reply is read first, as it may still report an error (a server that keeps the body open is waited for no more than about two seconds).**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"HasNext": {
 					"descriptions": ["**Waits for the next event**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -7118,6 +7118,9 @@
 				},
 				"HasNext": {
 					"descriptions": ["**Reads on until there is text to return**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsDone": {
+					"descriptions": ["**Whether the stream has ended, whole or failed**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsFailed": {
 					"descriptions": ["**Checks whether the stream ended on an error**\n\n```method : public : IsFailed() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -17606,7 +17609,7 @@
 			}
 		},
 		"System.AI.Infer": {
-			"description": "Inference: running a model to find the distribution of its result given what it observed.\n\nThree methods, which differ in what they can answer and what they cost:\n\n* Importance runs the model a fixed number of times, weighting each run by the likelihood of its observations. It answers any model, discrete or continuous, with any kind of observation. How good the answer is depends on how well the observations fit what the model would have produced unaided; Posterior->GetEffectiveSampleSize says.\n* Rejection runs the model until a fixed number of runs satisfy every observed condition. Its answers are exact samples of the posterior and need no weights, but it can only use conditions ('observe holds;'), and it is slow when the conditions are rarely true.\n* Enumerate follows every combination of choices, exactly. It needs every distribution to have finitely many outcomes, and the number of runs is their product.\n\nEvery method that samples is seeded: the same model, count and seed give the same posterior, on every platform.\n\nThe syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives a nearby number):",
+			"description": "Inference: running a model to find the distribution of its result given what it observed.\n\nThree methods, which differ in what they can answer and what they cost:\n\n* Importance runs the model a fixed number of times, weighting each run by the likelihood of its observations. It answers any model, discrete or continuous, with any kind of observation. How good the answer is depends on how well the observations fit what the model would have produced unaided; Posterior->GetEffectiveSampleSize says.\n* Rejection runs the model until a fixed number of runs satisfy every observed condition. Its answers are exact samples of the posterior and need no weights, but it can only use conditions ('observe holds;'), and it is slow when the conditions are rarely true.\n* Enumerate follows every combination of choices, exactly. It needs every distribution to have finitely many outcomes, and the number of runs is their product.\n\nEvery method that samples is seeded: the same model, count and seed give the same random stream on every platform, and so the same posterior to the last digits, which the platform's own logarithm and exponential decide.\n\nThe syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives a nearby number):",
 			"functions": {
 				"Enumerate": {
 					"descriptions": ["**Exact inference by enumeration, with at most one million runs.**\n\n```function : Enumerate(model:ProbModel) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nreturn: Posterior", "**Exact inference by enumeration: the model is run once for every combination of its choices, each weighted by the probability of the choices and of the observations.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nreturn: Posterior"]
@@ -17711,7 +17714,7 @@
 					"descriptions": ["****\n\n```method : public : GetEvidence() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"GetLogEvidence": {
-					"descriptions": ["**The probability of the observations, which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept, for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
+					"descriptions": ["**The probability of the observations (a density, which may pass 1, when continuous values are observed), which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept, for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"GetMethod": {
 					"descriptions": ["****\n\n```method : public : GetMethod() ~ String```\n\n\n\nreturn: String"]
@@ -17732,7 +17735,7 @@
 					"descriptions": ["****\n\n```method : public : Mode() ~ ProbValue```\n\n\n\nreturn: ProbValue"]
 				},
 				"New": {
-					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
+					"descriptions": ["**Constructor, used by Infer**\n\n```New(how:String, values:ProbValue[], weights:Float[], logs:Float[], count:Int, runs:Int, log_evidence:Float)```\n\n\n\nhow: String\n\nvalues: ProbValue[]\n\nweights: Float[]\n\nlogs: Float[]\n\ncount: Int\n\nruns: Int\n\nlog_evidence: Float"]
 				},
 				"Outcomes": {
 					"descriptions": ["**Every distinct result and its probability, the most probable first and, among equally probable results, in the order they were first met. A continuous result is distinct at every sample, so for one prefer Mean, Quantile and ProbabilityBetween.**\n\n```method : public : Outcomes() ~ Vector&lt;ProbOutcome&gt;```\n\n\n\nreturn: Vector&lt;ProbOutcome&gt;"]
@@ -17813,11 +17816,20 @@
 				}
 			}
 		},
+		"System.AI.ProbSum": {
+			"description": "",
+			"functions": {
+
+			}
+		},
 		"System.AI.ProbTrace": {
 			"description": "One run of a model: the source of its randomness, the record of every random draw it made, and the weight its observations gave it.\n\nA model does not make a ProbTrace; Infer does, one per run, and hands it to the model. The distribution classes are what call it. A program that writes its own distribution calls Unit for continuous randomness and Choose for a choice among a few outcomes.\n\nA draw is identified by its site, a number that names the place in the model's source that made it (the syntax numbers the sites of a model in the order they are written) and by its occurrence, how many times that site has drawn so far in this run: the third trip round a loop is occurrence 2 of the loop body's site. The record keeps both, and the value drawn, so a run can be inspected and, later, replayed.",
 			"functions": {
 				"Choose": {
 					"descriptions": ["**A choice among outcomes 0 to n - 1 with the given weights, which need not add up to 1. While enumerating, every outcome with a weight above zero is followed in turn.**\n\n```method : public : Choose(site:Int, weights:Float[]) ~ Int```\n\n\n\nsite: Int\n\nweights: Float[]\n\nreturn: Int"]
+				},
+				"ChooseLog": {
+					"descriptions": ["**A choice among outcomes whose probabilities are known as logarithms too, so that one too small to hold as a number is still followed while enumerating.**\n\n```method : public : ChooseLog(site:Int, log_probabilities:Float[], probabilities:Float[]) ~ Int```\n\n\n\nsite: Int\n\nlog_probabilities: Float[]\n\nprobabilities: Float[]\n\nreturn: Int"]
 				},
 				"ChooseUniform": {
 					"descriptions": ["**A choice among n equally likely outcomes, 0 to n - 1.**\n\n```method : public : ChooseUniform(site:Int, n:Int) ~ Int```\n\n\n\nsite: Int\n\nn: Int\n\nreturn: Int"]
@@ -28343,7 +28355,7 @@
 					"descriptions": ["**Closes the connection. A body not yet read is dropped.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FinishBody": {
-					"descriptions": ["**Checks the end of the body once the line or object that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds (the read timeout is lowered to that, so close the stream after): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is not read on, as its end cannot show a cut.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks the end of the body once the line or object that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, for at most Limit->TAIL_BYTES more bytes and about Limit->TAIL_MS milliseconds (the read timeout is lowered to that, so close the stream after): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is read on in the same way, though its end cannot show a cut. An error the server sent in what is left, an \"error\" event or a line holding an error object, fails the check too.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the exchange failed: no answer, a body cut short, a time limit reached, or a line past its size limit**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -28622,10 +28634,10 @@
 					"descriptions": ["**Closes the underlying connection**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Drain": {
-					"descriptions": ["**Reads and discards the rest of the body, the part after a \"[DONE]\" event included, so that a body cut short is seen (see GetError) and a whole one ends (see IsBodyComplete). Without SetTail first this waits for as long as the server keeps the body open.**\n\n```method : public : Drain() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Reads and discards the rest of the body, the part after a \"[DONE]\" event included, so that a body cut short is seen (see GetError) and a whole one ends (see IsBodyComplete). An error the server sent in what is left, an \"error\" event or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server keeps the body open.**\n\n```method : public : Drain() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FinishBody": {
-					"descriptions": ["**Checks the end of the body once the event that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits already set): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is not read on, as its end cannot show a cut.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks the end of the body once the event that completes a reply has been read. A chunked body, or one of a declared length, is read to its end and discarded, bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits already set): a body cut short or malformed within them is reported; a server that keeps the body open longer is let go, and the reply counts as whole. A body that runs to the close is read on in the same way, for an error the server sent there; its end cannot show a cut.**\n\n```method : public : FinishBody() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the stream ended early: a size limit passed, a read that timed out, malformed or cut-off framing, a body shorter than its Content-Length, or an encoding that cannot be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -30976,7 +30988,7 @@
 			},
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			},
 			{
 				"bundle": "Web.HTTP.Server",
@@ -32464,217 +32476,223 @@
 		"AStar": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Bernoulli": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Beta": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Binomial": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"BreadthFirst": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Categorical": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"DepthFirst": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Dijkstra": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"EnergyFunction": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Environment": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Exponential": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"FitnessFunction": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"GameState": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"GeneticAlgorithm": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Graph": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"HillClimbing": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Infer": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"MarkovDecisionProcess": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Minimax": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"MonteCarloTreeSearch": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Normal": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Poisson": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Posterior": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"ProbError": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"ProbModel": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"ProbOutcome": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"ProbRandom": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
+			}
+		],
+		"ProbSum": [
+			{
+				"bundle": "System.AI",
+				"file": "ai.obl"
 			}
 		],
 		"ProbTrace": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"ProbValue": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"QLearning": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Sarsa": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"SearchResult": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"SimulatedAnnealing": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"StepResult": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"Uniform": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"UniformInt": [
 			{
 				"bundle": "System.AI",
-				"file": "ai_search.obl"
+				"file": "ai.obl"
 			}
 		],
 		"HubClient": [
@@ -33034,403 +33052,403 @@
 		"AdaBoost": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"AucMetric": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"AutoencoderDetector": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"AveragePrecisionMetric": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"BayesEntry": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"BayesGroup": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"BoolMatrixRef": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ConfusionMatrix": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"CrossValidation": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DBSCAN": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DbscanDetector": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DecisionTree": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DecisionTreeClassifier": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DenseKernels": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"DenseNetwork": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ElasticNet": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"EllipticEnvelope": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"EmbeddingClassifier": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"FeatureScaler": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"FloatMatrixRef": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"FoldSplit": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"GaussianMixture": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"GaussianNaiveBayes": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"GradientBoostedClassifier": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"GradientBoostedTrees": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"GroupRecall": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"IsolationForest": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KDTree": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KMeans": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KMeansGroup": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KMeansGrouping": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KNearestNeighbors": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KNeighbor": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"KernelSVM": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LassoRegression": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LinearRegression": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LinearResult": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LinearSolver": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LocalOutlierFactor": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"LogisticRegression": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"Matrix2D": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"MatrixReader": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"Metrics": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"NaiveBayes": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"NeuralNetwork": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"OneClassSVM": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"OneClassSvmDetector": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"OutlierDetector": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"PCA": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"Perceptron": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"Random": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RandomForest": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RandomForestClassifier": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RecallAtFprMetric": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RegressionTree": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RegressionTreeNode": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"RidgeRegression": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"SVM": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ScoreMetric": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ScoreModel": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"SensitivitySweep": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"SparseMatrix": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"SweepResult": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"TableEncoder": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ThresholdResult": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"TreeNode": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"ZScoreDetector": [
 			{
 				"bundle": "System.ML",
-				"file": "ml_core.obl"
+				"file": "ml.obl"
 			}
 		],
 		"BoostModel": [
@@ -34072,67 +34090,67 @@
 		"BsonReader": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"FilterReport": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"Lda": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TokenDictionary": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicCorpus": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicMath": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicMetrics": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicPlots": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicStopwords": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicTerms": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"TopicTokenizer": [
 			{
 				"bundle": "System.NLP.Topics",
-				"file": "nlp_topics_text.obl"
+				"file": "nlp_topics.obl"
 			}
 		],
 		"Artist": [
@@ -34420,103 +34438,103 @@
 		"Cookie": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"Downloader": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"HeaderCheck": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"Http2Client": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"Http3Client": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"HttpClient": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"HttpStream": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"HttpsClient": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"KeyGuard": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"RequestLimits": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"SSEEvent": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"SSEStream": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"SecureWebSocket": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"Url": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"WebDownloader": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"WebSocket": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"WebSocketHandshake": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net_common.obl"
+				"file": "net.obl"
 			}
 		],
 		"HttpRequestHandler": [

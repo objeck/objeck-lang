@@ -3643,6 +3643,42 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         log_result("an ordinary function is offered infer and prompt, but not sample or observe",
                    {"infer", "prompt"} <= words and not ({"sample", "observe"} & words), f"got {sorted(words)}")
         log_result("and its variables", "sampled" in names, f"got {sorted(names)}")
+
+        # the words that begin a declaration, offered where one begins -- while the word is being typed,
+        # which is a syntax error, so the text decides and not the analyzer
+        def words_at(doc_text, line, character):
+            doc_uri = path_to_uri(os.path.join(PROB_DIR, "model_words.obs"))
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": doc_uri, "languageId": "objeck", "version": 1, "text": doc_text}})
+            items = completion_items(c.request("textDocument/completion", {
+                "textDocument": {"uri": doc_uri}, "position": {"line": line, "character": character}}, timeout=30))
+            c.notify("textDocument/didClose", {"textDocument": {"uri": doc_uri}})
+            return {i["label"] for i in items if i.get("kind") == 14}
+
+        body = "class Holder {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\t\"{\"->PrintLine();\n\t}\n}\n"
+        top = words_at("use System.AI;\n\nmo\n\n" + body, 2, 2)
+        log_result("the top of a file is offered model, for the word being typed", top == {"model"}, f"got {sorted(top)}")
+        top = words_at("use System.AI;\n\n" + body + "\n", 1, 0)
+        log_result("a blank line there is offered the declarations, model and agent among them",
+                   {"model", "agent", "class", "record", "use"} <= top, f"got {sorted(top)}")
+        inside = words_at("class Holder {\n\t# a { in a comment\n\t@s : String;\n\tfu\n\n" + body[body.index("\tfunction"):], 3, 3)
+        log_result("a class body is offered function, and not model", inside == {"function"}, f"got {sorted(inside)}")
+        inside = words_at("class Holder {\n\t\n" + body[body.index("\tfunction"):], 1, 1)
+        log_result("a blank line in a class body is offered its declarations",
+                   {"function", "method", "New"} <= inside and "model" not in inside and "class" not in inside, f"got {sorted(inside)}")
+        statement = words_at("class Holder {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tmo\n\t}\n}\n", 2, 4)
+        log_result("a method body is offered none of them", not statement, f"got {sorted(statement)}")
+        model_body = words_at("model Coin ~ Bool {\n\tmo\n\treturn true;\n}\n", 1, 3)
+        log_result("and neither is a model body", not model_body, f"got {sorted(model_body)}")
+
+        # the API index knows the classes of the syntax: ProbSum is hidden from the reference, but a
+        # signature names it, so hover and completion have to
+        with open(apis_json, encoding="utf-8") as fh:
+            index = json.load(fh)
+        log_result("the API index has System.AI.ProbSum", "System.AI.ProbSum" in index.get("class-details", {}))
+        log_result("and names ai.obl as its library, which is a library that is built",
+                   index.get("class-bundle-names", {}).get("ProbSum") == [{"bundle": "System.AI", "file": "ai.obl"}],
+                   f"got {index.get('class-bundle-names', {}).get('ProbSum')}")
     finally:
         c.close()
 
@@ -3676,6 +3712,26 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
             "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
         again = apply_edits(tidy, edits) if edits else tidy
         log_result("and the result is what formatting leaves alone", again.rstrip("\n") == tidy.rstrip("\n"), f"got {again!r}")
+
+        # an observe reads as a statement, which a parenthesized value after it spaced like a call does not:
+        # the space the author wrote after the word stays (the parser takes both spellings the same way)
+        messy2 = ("model Gauge(x : Float) ~ Float {\nobserve (x+1.0)~Normal(0.0,1.0);\nobserve(x+2.0)~Normal(0.0,1.0);\n"
+                  "observe   (x*2.0)  ~  Normal(0.0,1.0);\nobserve x~Normal(0.0,1.0);\nreturn x;\n}\n")
+        tidy2 = ("model Gauge(x : Float) ~ Float {\n\tobserve (x + 1.0) ~ Normal(0.0, 1.0);\n\tobserve(x + 2.0) ~ Normal(0.0, 1.0);\n"
+                 "\tobserve (x * 2.0) ~ Normal(0.0, 1.0);\n\tobserve x ~ Normal(0.0, 1.0);\n\treturn x;\n}\n")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 3},
+                                            "contentChanges": [{"text": messy2}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        formatted2 = apply_edits(messy2, edits) if edits else None
+        log_result("formatting keeps 'observe (value) ~' a statement, and 'observe(value)' as written",
+                   formatted2 is not None and formatted2.rstrip("\n") == tidy2.rstrip("\n"), f"got {formatted2!r}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 4},
+                                            "contentChanges": [{"text": tidy2}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        again2 = apply_edits(tidy2, edits) if edits else tidy2
+        log_result("and that is left alone", again2.rstrip("\n") == tidy2.rstrip("\n"), f"got {again2!r}")
     finally:
         c.close()
 

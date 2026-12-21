@@ -3053,10 +3053,171 @@ bundle LSP {
 					return MergeEnumCompletion(enum_completion, completion);
 				};
 
+				# The words that begin a declaration, where one begins: 'model' and 'class' at the top of
+				# the file, 'function' and 'method' in a class. They come from the text, not the analyzer:
+				# the word being typed is a syntax error, so there is no program to ask.
+				words := DeclarationWords(index);
+				if(words <> Nil) {
+					return MergeDeclarationWords(words, completion);
+				};
+
 				return completion;
 			};
 
 			return Nil;
+		}
+
+		#
+		# The words that begin a declaration at the cursor, as keyword items (kind 14), or Nil when a
+		# declaration does not begin there. The cursor is on a line with nothing before the word being
+		# typed (a blank line, or a word that has begun), and the braces before it say where: none open is
+		# the top of the file; the innermost brace a class, interface or record is the body of one. A
+		# model's or a method's braces hold statements, whose words the analyzer offers.
+		#
+		method : DeclarationWords(index : Int) ~ JsonElement {
+			if(@text = Nil | index < 0 | index > @text->Size()) {
+				return Nil;
+			};
+
+			prefix_start := index;
+			while(prefix_start > 0 & IsIdentifierChar(@text->Get(prefix_start - 1))) {
+				prefix_start -= 1;
+			};
+
+			# nothing but blanks between the start of the line and the word
+			before := prefix_start;
+			while(before > 0 & (@text->Get(before - 1) = ' ' | @text->Get(before - 1) = '\t')) {
+				before -= 1;
+			};
+			if(before > 0 & @text->Get(before - 1) <> '\n') {
+				return Nil;
+			};
+
+			# the keyword that began each block still open at the cursor, outermost first
+			blocks := Vector->New()<String>;
+			statement_start := 0;
+			i := 0;
+			while(i < prefix_start) {
+				c := @text->Get(i);
+				if(c = '"' | c = '\'') {
+					# a string or a character: to its closing quote, a backslash skips one
+					quote := c;
+					i += 1;
+					while(i < prefix_start & @text->Get(i) <> quote & @text->Get(i) <> '\n') {
+						if(@text->Get(i) = '\\') {
+							i += 1;
+						};
+						i += 1;
+					};
+				}
+				else if(c = '#') {
+					if(i + 1 < prefix_start & @text->Get(i + 1) = '~') {
+						# a comment block runs to '~#'
+						i += 2;
+						while(i + 1 < prefix_start & <>(@text->Get(i) = '~' & @text->Get(i + 1) = '#')) {
+							i += 1;
+						};
+						i += 1;
+					}
+					else {
+						while(i < prefix_start & @text->Get(i) <> '\n') {
+							i += 1;
+						};
+					};
+				}
+				else if(c = '{') {
+					blocks->AddBack(FirstWord(statement_start, i));
+					statement_start := i + 1;
+				}
+				else if(c = '}') {
+					if(blocks->Size() > 0) {
+						blocks->RemoveBack();
+					};
+					statement_start := i + 1;
+				}
+				else if(c = ';') {
+					statement_start := i + 1;
+				};
+
+				i += 1;
+			};
+
+			kind : String;
+			if(blocks->Size() = 0) {
+				kind := "use bundle class interface record enum consts alias model agent";
+			}
+			else if(blocks->Size() = 1 & (blocks->Get(0)->Equals("class") | blocks->Get(0)->Equals("interface") |
+					blocks->Get(0)->Equals("record"))) {
+				kind := "function method New enum consts";
+			}
+			else {
+				return Nil;
+			};
+
+			prefix := @text->SubString(prefix_start, index - prefix_start);
+			words := JsonElement->New(JsonElement->JsonType->ARRAY);
+			names := kind->Split(' ');
+			each(j : names) {
+				word := names[j];
+				if(word->StartsWith(prefix)) {
+					item := JsonElement->New(JsonElement->JsonType->OBJECT);
+					item->Insert("label", word);
+					item->Insert("kind", 14);
+					item->Insert("detail", "keyword");
+					words->Add(item);
+				};
+			};
+
+			return words;
+		}
+
+		# the first word of the text from 'start' up to 'end', skipping blanks and the line comments before it
+		method : FirstWord(start : Int, end : Int) ~ String {
+			i := start;
+			while(i < end) {
+				c := @text->Get(i);
+				if(c = '#') {
+					while(i < end & @text->Get(i) <> '\n') {
+						i += 1;
+					};
+				}
+				else if(IsIdentifierChar(c)) {
+					word_end := i;
+					while(word_end < end & IsIdentifierChar(@text->Get(word_end))) {
+						word_end += 1;
+					};
+					return @text->SubString(i, word_end - i);
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return "";
+		}
+
+		#
+		# The declaration words, then the analyzer's items that are not one of them.
+		#
+		function : MergeDeclarationWords(words : JsonElement, others : JsonElement) ~ JsonElement {
+			if(others = Nil | others->GetType() <> JsonElement->JsonType->ARRAY) {
+				return words;
+			};
+
+			labels := Set->New()<String>;
+			each(i : words) {
+				labels->Insert(words->Get(i)->Get("label")->GetString());
+			};
+
+			each(item in others) {
+				label_json := item->Get("label");
+				if(label_json <> Nil & <>labels->Has(label_json->GetString())) {
+					labels->Insert(label_json->GetString());
+					words->Add(item);
+				};
+			};
+
+			return words;
 		}
 
 		#

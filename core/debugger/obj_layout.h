@@ -401,6 +401,10 @@ namespace Runtime {
         return std::string(1, (char)(wchar_t)value);
 
       case INT_PARM: {
+        // a Bool, when the program was built with debug symbols and so can say it is one
+        if(dclr.is_bool) {
+          return value ? "true" : "false";
+        }
         std::ostringstream oss;
         oss << (long)value;
         return oss.str();

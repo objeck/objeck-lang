@@ -1821,126 +1821,54 @@ void Runtime::Debugger::EvaluateCalculation(CalculatedExpression* expression) {
     }
   }
 
+  // 'and', 'or' and the comparisons answer true or false, and that is an Int whatever was compared. They wrote
+  // the answer to the float slot when an operand was a Float, where the Int that print, a condition and an
+  // evaluate read was 0: 'x > 1.0' was false at every value of x.
   switch(expression->GetExpressionType()) {
   case AND_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() && right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() && right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() && right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() && right->GetIntValue());
-    }
-    break;
-
   case OR_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() || right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() || right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() || right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() || right->GetIntValue());
-    }
-    break;
-
   case EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() == right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() == right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() == right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() == right->GetIntValue());
-    }
-    break;
-
   case NEQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() != right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() != right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() != right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() != right->GetIntValue());
-    }
-    break;
-
   case LES_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() < right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() < right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() < right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() < right->GetIntValue());
-    }
-    break;
-
   case GTR_EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() >= right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() >= right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() >= right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() >= right->GetIntValue());
-    }
-    break;
-
   case LES_EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() <= right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() <= right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() <= right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() <= right->GetIntValue());
-    }
-    break;
+  case GTR_EXPR: {
+    const bool as_float = left->GetFloatEval() || right->GetFloatEval();
+    const double left_float = left->GetFloatEval() ? left->GetFloatValue() : (double)(INT64_VALUE)left->GetIntValue();
+    const double right_float = right->GetFloatEval() ? right->GetFloatValue() : (double)(INT64_VALUE)right->GetIntValue();
+    const INT64_VALUE left_int = (INT64_VALUE)left->GetIntValue();
+    const INT64_VALUE right_int = (INT64_VALUE)right->GetIntValue();
 
-  case GTR_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() > right->GetFloatValue());
+    bool answer = false;
+    switch(expression->GetExpressionType()) {
+    case AND_EXPR:
+      answer = as_float ? (left_float != 0.0 && right_float != 0.0) : (left_int != 0 && right_int != 0);
+      break;
+    case OR_EXPR:
+      answer = as_float ? (left_float != 0.0 || right_float != 0.0) : (left_int != 0 || right_int != 0);
+      break;
+    case EQL_EXPR:
+      answer = as_float ? left_float == right_float : left_int == right_int;
+      break;
+    case NEQL_EXPR:
+      answer = as_float ? left_float != right_float : left_int != right_int;
+      break;
+    case LES_EXPR:
+      answer = as_float ? left_float < right_float : left_int < right_int;
+      break;
+    case GTR_EQL_EXPR:
+      answer = as_float ? left_float >= right_float : left_int >= right_int;
+      break;
+    case LES_EQL_EXPR:
+      answer = as_float ? left_float <= right_float : left_int <= right_int;
+      break;
+    default:
+      answer = as_float ? left_float > right_float : left_int > right_int;
+      break;
     }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() > right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() > right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() > right->GetIntValue());
-    }
+    expression->SetIntValue(answer ? 1 : 0);
     break;
+  }
 
   case ADD_EXPR:
     if(left->GetFloatEval() && right->GetFloatEval()) {
@@ -4783,6 +4711,9 @@ std::wstring Runtime::Debugger::EvaluateForDap(const std::wstring& expr_str)
           return wss.str();
         }
         case INT_PARM: {
+          if(dclr.is_bool) {
+            return expression->GetIntValue() ? L"true" : L"false";
+          }
           std::wstringstream wss;
           wss << (INT64_VALUE)expression->GetIntValue();
           return wss.str();

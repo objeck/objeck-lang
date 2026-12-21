@@ -586,6 +586,12 @@ StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
       // set type: the collector walks frames and objects by these, so an
       // unknown one is refused (verification)
       int type = static_cast<int>(ReadInt());
+      // a Bool of a program built with debug symbols is an Int that says so (BOOL_PARM_MARK)
+      bool is_bool = false;
+      if(is_debug && type == INT_PARM + BOOL_PARM_MARK) {
+        type = INT_PARM;
+        is_bool = true;
+      }
       if(type < CHAR_PARM || type > FUNC_PARM) {
         error << L">>> Invalid bytecode: unknown declaration type " << type << L" <<<" << std::endl;
         LoadFailed();
@@ -598,6 +604,7 @@ StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
       dclrs[j] = new StackDclr;
       dclrs[j]->name = name;
       dclrs[j]->type = (ParamType)type;
+      dclrs[j]->is_bool = is_bool;
     }
   }
   catch(...) {

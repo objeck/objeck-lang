@@ -237,6 +237,7 @@ namespace Runtime {
     StackFrame* GetFrameByIndex(int frame_index);
 
     // Variable formatting helpers
+    static bool IsCompilerName(const std::string& name);
     std::string FormatVariableType(StackDclr& dclr);
     // a variable's value as the client asked for it: FormatVariableValue, with Int slots in hex when format_hex
     std::string ClientValue(StackDclr& dclr, size_t* mem, int index);

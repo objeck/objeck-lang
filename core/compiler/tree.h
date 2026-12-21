@@ -3026,6 +3026,7 @@ namespace frontend {
     bool is_public;
     bool is_record;
     bool is_readonly_record;
+    bool is_model = false;
     bool is_json = false;                       // 'class Name : json': the compiler writes JsonSchema, JsonFill and FromJson
     std::vector<std::wstring> json_optional;    // the fields 'json(a, b)' marks optional
     MethodCall* anonymous_call;
@@ -3258,6 +3259,16 @@ namespace frontend {
 
     bool IsJson() {
       return is_json;
+    }
+
+    // the class a 'model' is written out as: its one function that holds the user's lines is Run, and the
+    // rest is glue the compiler wrote
+    void SetModel(bool m) {
+      is_model = m;
+    }
+
+    bool IsModel() {
+      return is_model;
     }
 
     const std::vector<std::wstring>& GetJsonOptional() {

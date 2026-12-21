@@ -11926,6 +11926,7 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
   // and a position inside the written body was in neither. They end where the user's model does. A function ends
   // on the line after its closing brace, as one that was written does (see ParsedProgram::FindMethodOrClass).
   if(klass) {
+    klass->SetModel(true);
     klass->SetEndLineNumber(close_line);
     klass->SetEndLinePosition(close_pos);
     const std::vector<Method*> methods = klass->GetMethods();

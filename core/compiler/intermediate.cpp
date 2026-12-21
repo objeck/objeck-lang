@@ -956,6 +956,13 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 
   ClassifyAndOrTemp();
 
+  // A model is written out as a class, and only its Run holds the user's lines. Run's caller, the function that
+  // makes the model, and the lambda in it are glue that was laid on the line of the model's header: a breakpoint on
+  // that line stopped in each of them, once for the model and once for each run of it.
+  if(current_class && current_class->IsModel() && method->GetName() != current_class->GetName() + L":Run") {
+    imm_method->HideLines();
+  }
+
   current_method = nullptr;
   current_table = nullptr;
 
@@ -1204,7 +1211,7 @@ void IntermediateEmitter::EmitLambda(Lambda* lambda)
 #ifdef _DEBUG
         GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
 #endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
+        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM, true));
       }
       closure_space++;
       break;
@@ -8292,7 +8299,7 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
 #ifdef _DEBUG
             GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
 #endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
+            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM, true));
           }
           entry->SetId(index++);
           var_space++;
