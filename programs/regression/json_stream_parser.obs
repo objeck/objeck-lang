@@ -450,6 +450,33 @@ class JsonStreamParserTest {
 		};
 		FileTokens(blanks + "42", "n:42@0", false, "70,000 blank lines before a document");
 		FileTokens("42" + blanks + "43", "n:42@0", true, "a second document after 70,000 blank lines");
+
+		# the same files, the reader declared as the generic InputStream: a file is still a file
+		GenericTokens(long + "\n34]", Nil, true, "as an InputStream: a number across a line of 2000 characters");
+		GenericTokens(text + "\nz\"]", Nil, true, "as an InputStream: a line break inside a long string");
+		GenericTokens(blanks + "42", "n:42@0", false, "as an InputStream: 70,000 blank lines before a document");
+		GenericTokens("42" + blanks + "43", "n:42@0", true, "as an InputStream: a second document after 70,000 blank lines");
+	}
+
+	# the file read through the parser's InputStream constructor
+	function : GenericTokens(text : String, want : String, error : Bool, name : String) ~ Nil {
+		suffix := Int->Random(1000000000);
+		path := "json_stream_parser_{$suffix}.tmp";
+
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+
+		file := FileReader->New(path);
+		ready := file->IsOpen() & File->Size(path) > 0;
+		reader : InputStream := file;
+		parser := StreamParser->New(reader);
+		got := Tokens(parser);
+		file->Close();
+		File->Delete(path);
+
+		ok := ready & parser->HasError() = error & (want = Nil | got->StartsWith(want));
+		Check(ok, "{$name} [error {$parser->HasError()}]");
 	}
 
 	function : FileRefused(text : String, name : String) ~ Nil {

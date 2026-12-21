@@ -1236,6 +1236,38 @@ class GeminiHttpTest {
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		Check("DONE then the end of the body: a candidate", stream <> Nil & stream->GetCandidate() <> Nil);
 
+		"-- an event the body ends in the middle of, after the finish reason"->PrintLine();
+		late_error := "event: error\ndata: {'error':{'message':'late failure'}}";
+		pending := ["err", "errcut", "errend", "plain", "ping"];
+		each(i : pending) {
+			kind := pending[i];
+			fails := kind->StartsWith("err");
+			tail := "data: {'candidates':[]}\n";
+			if(kind->Equals("err")) {
+				tail := late_error + "\n";
+			}
+			else if(kind->Equals("errcut")) {
+				tail := late_error;
+			}
+			else if(kind->Equals("errend")) {
+				tail := late_error + "\n\n";
+			}
+			else if(kind->Equals("ping")) {
+				tail := "event: ping\ndata: {}\n";
+			};
+			Reset();
+			PushEvents(events + tail);
+			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			candidate := stream = Nil ? Nil : stream->GetCandidate();
+			if(fails) {
+				Check("finish reason, then {$kind}: no candidate", stream <> Nil & candidate = Nil);
+				Check("finish reason, then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
+			}
+			else {
+				Check("finish reason, then {$kind}: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+			};
+		};
+
 		"-- a body kept open after the finish reason"->PrintLine();
 		# a body declared longer than it is, the connection then held quiet for 3 s and closed: the
 		# body's end is waited for, however long that is within the read timeout, and it never comes
@@ -2804,6 +2836,46 @@ class GeminiHttpTest {
 			Check("arguments with a raw line break and tab: the call", calls->Size() = 1);
 			if(calls->Size() = 1) {
 				Same("arguments with a raw line break and tab: the text is kept", Value(calls->Get(0)->GetArgs(), "city"), "Ca" + "\n" + "iro" + "\t" + "!");
+			};
+		};
+
+		"-- a streamed interaction whose body ends in the middle of an event"->PrintLine();
+		started := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
+		started += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		whole := started + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
+		late_error := "event: error\ndata: {'event_type':'error','error':{'message':'late failure'}}";
+		pending := ["err", "errcut", "plain"];
+		each(i : pending) {
+			kind := pending[i];
+			fails := kind->StartsWith("err");
+			tail := "data: {'event_type':'step.stop','index':9}\n";
+			if(kind->Equals("err")) {
+				tail := late_error + "\n";
+			}
+			else if(kind->Equals("errcut")) {
+				tail := late_error;
+			};
+
+			# after interaction.completed
+			Reset();
+			PushEvents(whole + tail);
+			stream := Interaction->Stream(request, "test-key");
+			reply := stream = Nil ? Nil : stream->GetInteraction();
+			if(fails) {
+				Check("completed, then {$kind}: none", stream <> Nil & reply = Nil);
+			}
+			else {
+				Check("completed, then {$kind}: an interaction", reply <> Nil);
+			};
+
+			# before it: the interaction was not completed, and the reason is the error
+			Reset();
+			PushEvents(started + tail);
+			stream := Interaction->Stream(request, "test-key");
+			reply := stream = Nil ? Nil : stream->GetInteraction();
+			Check("no completed event, then {$kind}: none", stream <> Nil & reply = Nil);
+			if(fails) {
+				Has("no completed event, then {$kind}: the error is the reason", EndPoint->GetLastError(), "reported an error");
 			};
 		};
 

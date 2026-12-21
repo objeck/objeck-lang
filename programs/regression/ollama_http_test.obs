@@ -430,6 +430,20 @@ class Mock {
 			# no length and no chunks, with an error after the line that ends the reply
 			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":true}\n{\"error\":\"late\"}\n");
 		}
+		else if(text->Find("\"model\":\"done-then-lasterr\"") > -1 | text->Find("\"model\":\"done-then-lastok\"") > -1) {
+			# the done line, then a last line the body ends in the middle of: no line ending, in a
+			# chunked body that is whole otherwise. An error object there fails the reply; one that
+			# is not an error does not
+			last := "{\"error\":\"late\"}";
+			if(text->Find("lastok") > -1) {
+				last := "{\"note\":\"fine\"}";
+			};
+			reply := ByteBuffer->New();
+			Append(reply, Head());
+			Chunk(reply, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":true}\n{$last}"->ToByteArray());
+			Append(reply, "0\r\n\r\n");
+			Write(output, reply);
+		}
 		else if(text->Find("\"model\":\"done-cut\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
 		}
@@ -1244,6 +1258,11 @@ class OllamaHttpTest {
 		# (over https too: these need the close to arrive within the tail limit)
 		# the line that ends the reply arrives whole, and the body is cut after it
 		StreamFails("done-then-cut", "ended before the reply was done: the connection ended");
+		StreamFails("done-then-lasterr", "error after the end of the reply");
+		chat := Chat->New("done-then-lastok", false);
+		stream := chat->Stream("hi");
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a last line that is no error, with no line ending: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
 		StreamFails("done-then-short", "ended before the reply was done: the connection ended");
 		EndPoint->SetLastError(Nil);
 		Check("a pull cut after its success line", <>Model->Pull("success-then-cut"));

@@ -3142,7 +3142,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		#~
 		Checks if more events are available. An event the stream ended before its blank
-		line is not one, as the SSE specification has it; the "[DONE]" event ends the stream.
+		line is not one, as the SSE specification has it, unless it reports an error (an
+		"error" event, or data that is an error object): then GetError says so, as it does for
+		an error event that has its blank line. The "[DONE]" event ends the stream.
 		@return true if another event can be read
 		~#
 		method : public : HasNext() ~ Bool {
@@ -3187,6 +3189,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			id : String;
 			has_data := false;
 			event_size := 0;
+			stray := false;
 
 			# Read lines until we hit a blank line (event boundary)
 			line := ReadStreamLine();
@@ -3207,6 +3210,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					# Nothing gathered: the next event starts afresh
 					event_type := "message";
 					event_size := 0;
+					stray := false;
 					line := ReadStreamLine();
 					continue;
 				};
@@ -3245,6 +3249,11 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					}
 					else if(field->Equals("retry")) {
 						SetRetry(value);
+					}
+					else if(<>stray) {
+						# a line that is no field but holds an error object (a server that put plain JSON
+						# in the body): only told if the body ends before the event does
+						stray := Web.HTTP.WebCommon->IsErrorJson(line);
 					};
 				};
 
@@ -3252,8 +3261,42 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			# The stream ended: what was gathered never reached its blank line, so it is
-			# not an event
+			# not an event, unless it reports an error: a reader that took the end of the
+			# body for the end of the reply would otherwise miss it
+			CheckPending(event_type, data_buf, has_data, stray);
 			return Nil;
+		}
+
+		# An event the body ended in the middle of, with no blank line after it (or a last line
+		# with no line ending), is dropped as the SSE specification has it, except an event that
+		# says it is an error, by its name or by its data: that fails the stream, as the same
+		# event does when its blank line is there. GetError reports it.
+		method : CheckPending(named : String, data : String, has_data : Bool, stray : Bool) ~ Nil {
+			if(@cut_line <> Nil) {
+				if(@cut_line->StartsWith("data:")) {
+					if(has_data) {
+						data += "\n";
+					};
+					data += @cut_line->SubString(5, @cut_line->Size() - 5);
+					has_data := true;
+				}
+				else if(@cut_line->StartsWith("event:")) {
+					named := @cut_line->SubString(6, @cut_line->Size() - 6)->Trim();
+				};
+			};
+
+			failing := stray | Web.HTTP.WebCommon->IsErrorLine("event: {$named}");
+			if(<>failing & @cut_line <> Nil) {
+				failing := Web.HTTP.WebCommon->IsErrorJson(@cut_line);
+			};
+			if(<>failing & has_data) {
+				failing := Web.HTTP.WebCommon->IsErrorJson(data);
+			};
+
+			if(failing) {
+				@error := @error ?? "the server reported an error in an event that the body ended before the end of";
+				@reported := true;
+			};
 		}
 
 		# the value of a "retry" field: ASCII digits only, anything else is ignored

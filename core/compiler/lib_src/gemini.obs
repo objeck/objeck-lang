@@ -6566,12 +6566,16 @@ candidate := stream->GetCandidate();
 	~#
 	class ContentStream {
 		#~
-		Limits on what is read after the finish reason of a body that runs to the close;
-		a chunked body or one of a declared length is read to its end, see the class notes
+		Limits on what is read after the finish reason of a body that runs to the close:
+		TAIL_BYTES bytes and CLOSE_MS milliseconds (a moment, not the 2 seconds of
+		TAIL_MS that the other AI libraries wait: a caller sits in this wait, and a body
+		that runs to the close cannot show a cut, so a longer one buys nothing). A chunked
+		body or one of a declared length is read to its end, see the class notes
 		~#
 		consts Tail {
 			TAIL_BYTES := 65536,
-			TAIL_MS := 2000
+			TAIL_MS := 2000,
+			CLOSE_MS := 300
 		}
 
 		@key : String;
@@ -6656,7 +6660,7 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 					@in_tail := true;
 					# a body that runs to the close is read on only briefly, for what was sent with
 					# the finish reason: its end shows no cut, and a server may hold it open
-					tail_ms := @events->IsFramed() ? ContentStream->Tail->TAIL_MS->As(Int) : 300;
+					tail_ms := @events->IsFramed() ? ContentStream->Tail->TAIL_MS->As(Int) : ContentStream->Tail->CLOSE_MS->As(Int);
 					@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), tail_ms);
 				};
 
@@ -10373,7 +10377,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 	timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES
 	bytes; a body whose end has not come by then fails the interaction. A body that
 	runs to the close is read on only for ContentStream->Tail->TAIL_BYTES bytes and
-	TAIL_MS milliseconds, as its end cannot show a cut.
+	ContentStream->Tail->CLOSE_MS milliseconds (300), as its end cannot show a cut.
 
 ```
 stream := Interaction->Stream(request, key);
@@ -10811,7 +10815,7 @@ stream->Close();
 			# the completed event is not the end of a framed body: read the rest, to its
 			# declared end, to see that it ends whole
 			if(read_rest & <>@failed & @completed <> Nil) {
-				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
+				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->CLOSE_MS->As(Int));
 				@events->FinishBody();
 			};
 			@events->Close();

@@ -1577,7 +1577,33 @@ class OpenAIFeaturesTest {
 		if(body->Find("m-c-done-") > -1) {
 			return ChatStreamReply();
 		};
+		# a finish reason, then an event the body ends in the middle of (no blank line after it),
+		# or a whole one: -err and -errcut (the last line with no line ending) are errors, -errend
+		# is an error with its blank line, -plain and -ping are not errors
+		if(body->Find("m-c-pend-") > -1) {
+			return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n" + PendingTail(body);
+		};
+		if(body->Find("m-r-pend-") > -1) {
+			return StreamReply() + PendingTail(body);
+		};
 		return Nil;
+	}
+
+	function : PendingTail(body : String) ~ String {
+		late := "{\"error\":{\"message\":\"late failure\"}}";
+		if(body->Find("-errcut") > -1) {
+			return "event: error\ndata: {$late}";
+		};
+		if(body->Find("-errend") > -1) {
+			return "event: error\ndata: {$late}\n\n";
+		};
+		if(body->Find("-err") > -1) {
+			return "event: error\ndata: {$late}\n";
+		};
+		if(body->Find("-plain") > -1) {
+			return "data: {\"choices\":[]}\n";
+		};
+		return "event: ping\ndata: {}\n";
 	}
 
 	# a body cut, or kept open, after the event that completes the reply
@@ -1662,6 +1688,34 @@ class OpenAIFeaturesTest {
 		completion := chat = Nil ? Nil : chat->GetCompletion();
 		Check("a finish reason, then only keep-alives: a completion", completion <> Nil);
 		Check("a finish reason, then only keep-alives: let go", timer->GetElapsedTime() < 5.0);
+	}
+
+	# an event the body ends in the middle of: an error one fails the reply, as it does with its
+	# blank line; one that is not an error is dropped
+	function : TestPendingEvent() ~ Nil {
+		"-- an event the body ends in the middle of --"->PrintLine();
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		cases := ["err", "errcut", "errend", "plain", "ping"];
+		each(i : cases) {
+			kind := cases[i];
+			fails := kind->StartsWith("err");
+			chat_word := fails ? "no completion" : "a completion";
+			response_word := fails ? "no response" : "a response";
+
+			EndPoint->SetLastError(Nil);
+			chat := Completion->StreamWithTools("m-c-pend-{$kind}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			completion := chat = Nil ? Nil : chat->GetCompletion();
+			Check("chat, finish reason then {$kind}: {$chat_word}", chat <> Nil & (fails ? completion = Nil & chat->IsFailed() : completion <> Nil));
+			if(fails) {
+				Check("chat, finish reason then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
+			};
+
+			EndPoint->SetLastError(Nil);
+			stream := ResponseRequest->New("m-r-pend-{$kind}", "x")->Stream("test-key");
+			response := stream = Nil ? Nil : stream->GetResponse();
+			Check("responses, completed then {$kind}: {$response_word}", stream <> Nil & (fails ? response = Nil : response <> Nil));
+		};
 	}
 
 	function : TestChatCutOff() ~ Nil {
@@ -2038,6 +2092,7 @@ class OpenAIFeaturesTest {
 		TestStored();
 		TestChat();
 		TestChatCutOff();
+		TestPendingEvent();
 		TestCutAfterCompletion();
 		TestMedia();
 		TestStoresAndModels();

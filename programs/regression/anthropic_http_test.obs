@@ -343,7 +343,26 @@ class RawStreamMock from System.Concurrency.Thread {
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 			after := "";
-			if(@mode->Equals("late-ping")) {
+			err_event := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}";
+			if(@mode->StartsWith("pend-")) {
+				# an event the body ends in the middle of, framed with its exact length
+				if(@mode->Equals("pend-nostop-err")) {
+					events := events->SubString(0, events->Find("event: message_stop"));
+					after := err_event + "\n";
+				}
+				else if(@mode->Equals("pend-err")) {
+					after := err_event + "\n";
+				}
+				else if(@mode->Equals("pend-errcut")) {
+					after := err_event;
+				}
+				else {
+					after := "event: ping\ndata: {\"type\":\"ping\"}\n";
+				};
+				events += after;
+				after := "";
+			}
+			else if(@mode->Equals("late-ping")) {
 				after := ": keep-alive\n\n";
 			}
 			else if(@mode->Equals("late-error")) {
@@ -661,6 +680,34 @@ class AnthropicHttpTest {
 		err := EndPoint->GetLastError();
 		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
 		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+
+		# an event the body ends in the middle of after message_stop: an error one fails the reply
+		modes := ["pend-err", "pend-errcut", "pend-plain"];
+		each(i : modes) {
+			mode := modes[i];
+			RawStreamMock->SetMode(mode);
+			chat := Chat->New("claude-sonnet-5-5", "test-key");
+			EndPoint->SetLastError(Nil);
+			stream := chat->Stream("hello", Nil);
+			reply := stream = Nil ? Nil : stream->GetReply();
+			if(mode->Equals("pend-plain")) {
+				Check("message_stop, then an unterminated ping: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+			}
+			else {
+				Check("message_stop, then {$mode}: no reply", stream <> Nil & reply = Nil);
+				Check("message_stop, then {$mode}: an error is set", EndPoint->GetLastError() <> Nil);
+			};
+		};
+
+		# the body ends in the middle of an error event with no message_stop before it: the reason is the error
+		RawStreamMock->SetMode("pend-nostop-err");
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		err := EndPoint->GetLastError();
+		Check("an unterminated error event, no message_stop: no reply", stream <> Nil & reply = Nil);
+		Check("an unterminated error event, no message_stop: the reason says an error was reported", err <> Nil & err->Find("reported an error") > -1);
 
 		# every byte there, the connection kept open: the framed end is known, so no waiting
 		RawStreamMock->SetMode("whole-open");
