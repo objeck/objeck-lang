@@ -1073,11 +1073,16 @@ bundle Web.HTTP {
 						total_read += read;
 					};
 
-					# read CR/LF
-					socket->ReadByte();
-					socket->ReadByte();
+					# the CR and LF that end the chunk, and after the last chunk the blank line that
+					# ends the trailer section: a body cut short is no reply
+					if(<>ChunkEnd(socket)) {
+						return Nil;
+					};
 				}
 				else {
+					if(<>EndOfTrailer(socket)) {
+						return Nil;
+					};
 					done := true;
 				};
 			}
@@ -1342,9 +1347,7 @@ bundle Web.HTTP {
 					total += chunk_size;
 
 					# the CR and LF that end the chunk; anything else, or nothing, is a body cut short
-					cr := socket->ReadByte()->As(Int);
-					lf := socket->ReadByte()->As(Int);
-					if(cr <> 13 | lf <> 10) {
+					if(<>ChunkEnd(socket)) {
 						return -1;
 					};
 				}
@@ -1362,17 +1365,43 @@ bundle Web.HTTP {
 			return total;
 		}
 
+		# True when the CR and LF that end a chunk's data were read; false for anything else or
+		# when the connection ended first
+		function : private : ChunkEnd(socket : System.IO.InputStream) ~ Bool {
+			one := Byte->New[1];
+			if(socket->ReadBuffer(0, 1, one) <> 1 | one[0]->As(Int) <> 13) {
+				return false;
+			};
+			if(socket->ReadBuffer(0, 1, one) <> 1 | one[0]->As(Int) <> 10) {
+				return false;
+			};
+
+			return true;
+		}
+
 		# True when the blank line that ends a chunked body's trailer section was read; false
-		# when the stream ended first or the trailer is longer than 100 lines
+		# when the connection ended first (a line is complete only at its LF) or the trailer is
+		# longer than 100 lines
 		function : private : EndOfTrailer(socket : System.IO.InputStream) ~ Bool {
+			one := Byte->New[1];
 			lines := 0;
-			line := socket->ReadLine();
-			while(line <> Nil & lines <= 100) {
-				if(line->Size() = 0 | (line->Size() = 1 & line->Get(0) = '\r')) {
-					return true;
+			size := 0;
+			while(lines <= 100) {
+				if(socket->ReadBuffer(0, 1, one) <> 1) {
+					return false;
 				};
-				lines += 1;
-				line := socket->ReadLine();
+
+				value := one[0]->As(Int) and 0xff;
+				if(value = 10) {
+					if(size = 0) {
+						return true;
+					};
+					lines += 1;
+					size := 0;
+				}
+				else if(value <> 13 | size > 0) {
+					size += 1;
+				};
 			};
 
 			return false;
