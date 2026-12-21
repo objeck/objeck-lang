@@ -543,9 +543,9 @@ class ScriptedServer {
 			else if(path->Equals("/case")) {
 				client->WriteString("HTTP/1.1 101 Web Socket Protocol Handshake\r\nX-Extra: 1\r\nUPGRADE: WebSocket\r\nconnection: keep-alive, UPGRADE\r\nsEc-wEbSoCkEt-aCcEpT:    {$accept}   \r\nServer: scripted\r\n\r\n");
 			}
-			# the same with lines that are not header fields among them: they are skipped. (A
-			# filtering proxy on the loopback path answers 502 for this reply itself, which
-			# is why the case is kept apart: see Accepted.)
+			# the same with lines that are not header fields among them: the handshake is refused,
+			# as any response head with such a line is. (A filtering proxy on the loopback path
+			# answers 502 for this reply itself, which is why the case is kept apart.)
 			else if(path->Equals("/junk-lines")) {
 				client->WriteString("HTTP/1.1 101 Switching Protocols\r\nno colon on this line\r\nUpgrade: websocket\r\n: no name\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
 			}
@@ -1622,8 +1622,8 @@ class WebSocketHandshakeTest {
 
 		Accepted("/good");
 		Accepted("/case");
-		Accepted("/junk-lines");
 		Accepted("/protocol-ok");
+		Refused("/junk-lines", "a header line that is not a field");
 
 		Refused("/wrong-accept", "Sec-WebSocket-Accept does not match");
 		Refused("/flipped-accept", "Sec-WebSocket-Accept does not match");

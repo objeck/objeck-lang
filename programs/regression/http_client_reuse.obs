@@ -95,7 +95,7 @@ class AnswerMode {
 	function : SayClose() ~ Int { return 3; }      # Connection: close, then close
 	function : NoField() ~ Int { return 4; }       # no Connection field, keep serving
 	function : Http10() ~ Int { return 5; }        # an HTTP/1.0 answer, keep serving
-	function : LongHead() ~ Int { return 6; }      # a long header and a line with no colon
+	function : LongHead() ~ Int { return 6; }      # a long header
 	function : EndlessHead() ~ Int { return 7; }   # one header line of more than 1 MiB
 	function : CutHead() ~ Int { return 8; }       # a head that stops before its blank line
 }
@@ -169,7 +169,7 @@ class ServedConnection from Thread {
 				}
 				else if(mode = AnswerMode->LongHead()) {
 					pad := Padding(3000);
-					@client->WriteString("HTTP/1.1 200 OK\r\nX-Pad: {$pad}\r\nno colon here\r\nX-After: yes\r\nContent-Length: 2\r\n\r\nok");
+					@client->WriteString("HTTP/1.1 200 OK\r\nX-Pad: {$pad}\r\nX-After: yes\r\nContent-Length: 2\r\n\r\nok");
 				}
 				else if(mode = AnswerMode->EndlessHead()) {
 					pad := Padding(110000);
@@ -347,7 +347,7 @@ class HttpClientReuse {
 		Check("  on a new connection ({$(seen->GetConnections() - connections)})", seen->GetConnections() - connections = 1);
 
 		# a long header is one header: a socket's line buffer cut it in pieces, and the piece with no
-		# colon ended the program
+		# colon ended the program (a head with a line that is no field is refused: response_headers_test)
 		seen->SetMode(AnswerMode->LongHead());
 		client := HttpClient->New();
 		LongHeaders("a GET", client, client->Get(Url->New(url)));
