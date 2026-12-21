@@ -279,7 +279,8 @@ class SseStreamTest {
 		Check("zero chunk inside a line, connection open",
 			FromOpen("9\r\ndata: one\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals(""));
 		Check("zero chunk inside a line: no wait", @elapsed < 1.0);
-		Check("zero chunk inside a line: no error", @error = Nil);
+		# what the body ended inside of is judged as what follows a reply's end is: "one" is no JSON
+		Check("zero chunk inside a line: judged, and refused", @error <> Nil & @error->Has("not well formed"));
 
 		Check("event then zero chunk, connection open",
 			FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
@@ -546,7 +547,9 @@ class SseStreamTest {
 		AfterDoneBytes(Joined(done + ": k", One(0), "k\n\n"), Nil, Nil);
 		Check("DONE, then a NUL in a comment: refused", @error <> Nil & @error->Has("NUL byte"));
 		Read("data: one\n\n" + "data: {\"a\":\"x", false);
-		Check("without a NUL the same body reads", @error = Nil);
+		Check("without a NUL the same body: the JSON it ended in is cut, and refused", @error <> Nil & @error->Has("not well formed"));
+		Read("data: one\n\n" + "data: {\"a\":\"xy\"}", false);
+		Check("without a NUL, and with whole JSON at its end, the same body reads", @error = Nil);
 		ReadBytes(Joined("data: one\n\ndata: tw", One(0), "o\n\ndata: three\n\n"), false);
 		Check("a NUL between the events of a stream: refused, the NUL named", @error <> Nil & @error->Has("NUL byte"));
 		ReadBytes(Joined("data: one\n\n", One(0), "data: two\n\n"), false);

@@ -1,0 +1,279 @@
+# EXTRA_LIBS: net
+# TIMEOUT: 300
+#~
+An event that a body ends inside of, with no blank line after it, is judged as what follows the end of
+a reply is (gate 69). It is not delivered, as the SSE specification has it, but it must be the end mark
+or an event of JSON, an object or an array that is well formed and holds no error, with only the
+framing lines an event may have. Anything else (JSON that is cut short or is not JSON, a number or a
+string, an event named for a failure, an error object, text) fails the stream, whether the body ended
+inside the event because of its Content-Length, its last chunk or the close of the connection, and
+whether the end mark came before it or not.
+
+The pending events go through SSEStream (on a socket with nothing but the body) and HttpStream (a
+response, one JSON object a line), each with the three ways a body ends:
+ * close: no length, the server closes the connection after it
+ * length: a Content-Length, the connection held open
+ * chunked: a last chunk, the connection held open
+and for SSEStream with the end mark (data: [DONE]) before the pending event or without it.
+~#
+use Collection;
+use System.IO.Net;
+use Web.HTTP;
+
+class Peer from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+	@body : static : Byte[];
+	@close : static : Bool;
+	@raw : static : Bool;
+	@held : static : Vector<TCPSocket>;
+
+	New(server : TCPSocketServer) {
+		Parent("pending-peer");
+		@server := server;
+		@held := Vector->New()<TCPSocket>;
+	}
+
+	function : Set(body : Byte[], close : Bool, raw : Bool) ~ Nil {
+		@body := body;
+		@close := close;
+		@raw := raw;
+	}
+
+	function : Release() ~ Nil {
+		each(i : @held) {
+			@held->Get(i)->Close();
+		};
+		@held->Empty();
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			if(<>@raw) {
+				line := client->ReadLine();
+				while(line <> Nil & line->Size() > 0) {
+					line := client->ReadLine();
+				};
+			};
+
+			client->WriteBuffer(0, @body->Size(), @body);
+			if(@close) {
+				client->CloseGracefully();
+			}
+			else {
+				@held->AddBack(client);
+			};
+		};
+	}
+}
+
+class Pending {
+	@name : String;
+	@text : String;
+	@good : Bool;
+
+	New(name : String, text : String, good : Bool) {
+		@name := name;
+		@text := text;
+		@good := good;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetText() ~ String { return @text; }
+	method : public : IsGood() ~ Bool { return @good; }
+}
+
+class StreamPendingEventTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@port : static : Int;
+	@error : static : String;
+
+	function : Pendings() ~ Vector<Pending> {
+		v := Vector->New()<Pending>;
+		v->AddBack(Pending->New("data that is not JSON, then a line end", "data: {not json}\n", false));
+		v->AddBack(Pending->New("data that is not JSON, no line end", "data: {not json}", false));
+		v->AddBack(Pending->New("JSON cut short, then a line end", "data: {\"a\":\n", false));
+		v->AddBack(Pending->New("JSON cut short, no line end", "data: {\"a\":", false));
+		v->AddBack(Pending->New("data that is a number", "data: 5\n", false));
+		v->AddBack(Pending->New("data that is a string", "data: \"x\"", false));
+		v->AddBack(Pending->New("an event named error, no data", "event: error\n", false));
+		v->AddBack(Pending->New("an event named error, with data", "event: error\ndata: {\"a\":1}", false));
+		v->AddBack(Pending->New("data that is an error object", "data: {\"error\":\"x\"}\n", false));
+		v->AddBack(Pending->New("two data lines, the second cut", "data: {\"a\":\ndata: 1", false));
+		v->AddBack(Pending->New("text", "Bad Gateway", false));
+		v->AddBack(Pending->New("data that is an object, a line end", "data: {\"a\":1}\n", true));
+		v->AddBack(Pending->New("data that is an object, no line end", "data: {\"a\":1}", true));
+		v->AddBack(Pending->New("data that is an array", "data: [1,2]", true));
+		v->AddBack(Pending->New("a ping with an object", "event: ping\ndata: {}\n", true));
+		v->AddBack(Pending->New("the end mark, no line end", "data: [DONE]", true));
+		v->AddBack(Pending->New("a comment", ": keep\n", true));
+		v->AddBack(Pending->New("an id", "id: 7\n", true));
+		v->AddBack(Pending->New("a retry", "retry: 5\n", true));
+		v->AddBack(Pending->New("data in two lines that make an object", "data: {\"a\":\ndata: 1}", true));
+		return v;
+	}
+
+	function : Cat(first : String, second : String) ~ Byte[] {
+		a := first->ToByteArray();
+		b := second->ToByteArray();
+		whole := Byte->New[a->Size() + b->Size()];
+		Runtime->Copy(whole, 0, a, 0, a->Size());
+		Runtime->Copy(whole, a->Size(), b, 0, b->Size());
+		return whole;
+	}
+
+	function : Hex(size : Int) ~ String {
+		digits := "0123456789abcdef";
+		a := digits->SubString((size / 4096) % 16, 1);
+		b := digits->SubString((size / 256) % 16, 1);
+		c := digits->SubString((size / 16) % 16, 1);
+		d := digits->SubString(size % 16, 1);
+		return "{$a}{$b}{$c}{$d}";
+	}
+
+	function : EndName(ends : Int) ~ String {
+		if(ends = 0) {
+			return "the body closes";
+		};
+		if(ends = 1) {
+			return "a Content-Length";
+		};
+		return "a last chunk";
+	}
+
+	# the body, framed: as it is (the end is the close), or chunked in one chunk and a last chunk
+	function : Chunked(text : String) ~ String {
+		size := text->ToByteArray()->Size();
+		return "{$Hex(size)}\r\n{$text}\r\n0\r\n\r\n";
+	}
+
+	function : RunSse(text : String, ends : Int) ~ Bool {
+		body := text;
+		length : String := Nil;
+		coding : String := Nil;
+		if(ends = 1) {
+			length := text->ToByteArray()->Size()->ToString();
+		}
+		else if(ends = 2) {
+			body := Chunked(text);
+			coding := "chunked";
+		};
+
+		Peer->Set(body->ToByteArray(), ends = 0, true);
+		client := TCPSocket->New("127.0.0.1", @port);
+		client->SetRecvTimeout(5000);
+		stream := SSEStream->New(client, client, 200, coding, length, Nil);
+		stream->SetTailTimeout(5000);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		whole := stream->FinishBody();
+		@error := stream->GetError();
+		client->Close();
+		return whole & @error = Nil;
+	}
+
+	function : RunLines(text : String, ends : Int) ~ Bool {
+		body := "";
+		head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
+		if(ends = 1) {
+			size := text->ToByteArray()->Size();
+			head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n";
+			body := text;
+		}
+		else if(ends = 2) {
+			head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+			body := Chunked(text);
+		}
+		else {
+			body := text;
+		};
+
+		Peer->Set(Cat(head, body), ends = 0, false);
+		stream := HttpStream->New("GET", Url->New("http://127.0.0.1:{$@port}/x"));
+		stream->SetReadTimeout(5000);
+		if(<>stream->Send(Nil, Nil)) {
+			stream->Close();
+			return false;
+		};
+		stream->ReadLine();
+		stream->ReadLine();
+		whole := stream->FinishBody();
+		@error := stream->GetError();
+		stream->Close();
+		return whole & @error = Nil;
+	}
+
+	function : Try(sse : Bool, pending : Pending, ends : Int, done : Bool) ~ Nil {
+		took := false;
+		who := "HttpStream";
+		where := "";
+		if(sse) {
+			who := "SSEStream";
+			text := "data: {\"id\":\"c\"}\n\ndata: {\"finish\":\"stop\"}\n\n";
+			where := ", with no end mark";
+			if(done) {
+				text += "data: [DONE]\n\n";
+				where := ", after the end mark";
+			};
+			text += pending->GetText();
+			took := RunSse(text, ends);
+		}
+		else {
+			took := RunLines("{\"n\":1}\n{\"done\":true}\n" + pending->GetText(), ends);
+		};
+		Peer->Release();
+
+		@checks += 1;
+		if(took <> pending->IsGood()) {
+			name := pending->GetName();
+			how := EndName(ends);
+			said := took ? "taken" : "refused";
+			should := pending->IsGood() ? "taken" : "refused";
+			why := @error ?? "no error";
+			"  [FAIL] {$who}, {$name}{$where}, {$how}: {$said}, should be {$should} ({$why})"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		Peer->New(server)->Execute(Nil);
+
+		pendings := Pendings();
+		"-- SSEStream"->PrintLine();
+		each(p : pendings) {
+			each(ends : 3) {
+				each(done : 2) {
+					Try(true, pendings->Get(p), ends, done = 1);
+				};
+			};
+		};
+
+		"-- HttpStream"->PrintLine();
+		each(p : pendings) {
+			each(ends : 3) {
+				Try(false, pendings->Get(p), ends, false);
+			};
+		};
+
+		server->Close();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} bodies were read the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: stream_pending_event_test ({$@checks} bodies)"->PrintLine();
+	}
+}

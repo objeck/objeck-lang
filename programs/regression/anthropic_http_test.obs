@@ -356,6 +356,15 @@ class RawStreamMock from System.Concurrency.Thread {
 				else if(@mode->Equals("pend-errcut")) {
 					after := err_event;
 				}
+				else if(@mode->Equals("pend-bad")) {
+					after := "event: ping\ndata: {not json}\n";
+				}
+				else if(@mode->Equals("pend-badcut")) {
+					after := "event: ping\ndata: {not json}";
+				}
+				else if(@mode->Equals("pend-trunc")) {
+					after := "event: ping\ndata: {\"type\":\n";
+				}
 				else {
 					after := "event: ping\ndata: {\"type\":\"ping\"}\n";
 				};
@@ -682,7 +691,7 @@ class AnthropicHttpTest {
 		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
 
 		# an event the body ends in the middle of after message_stop: an error one fails the reply
-		modes := ["pend-err", "pend-errcut", "pend-plain"];
+		modes := ["pend-err", "pend-errcut", "pend-plain", "pend-bad", "pend-badcut", "pend-trunc"];
 		each(i : modes) {
 			mode := modes[i];
 			RawStreamMock->SetMode(mode);

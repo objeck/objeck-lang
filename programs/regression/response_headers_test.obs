@@ -251,6 +251,13 @@ class ResponseHeadersTest {
 		return v;
 	}
 
+	function : Ext(exts : String[], oks : Bool[], names : String[], at : Int, ext : String, ok : Bool, name : String) ~ Int {
+		exts[at] := ext;
+		oks[at] := ok;
+		names[at] := name;
+		return at + 1;
+	}
+
 	function : Uni(code : Int) ~ String {
 		marks := Char->New[1];
 		marks[0] := code->As(Char);
@@ -440,6 +447,23 @@ class ResponseHeadersTest {
 		return bytes;
 	}
 
+	# a chunked body whose first and last chunk-size lines carry the given extensions; a marker byte of 1
+	# stands for a control character and one of 2 for a NUL (a String cannot hold one)
+	function : ChunkedExt(body : String, first : String, last : String) ~ Byte[] {
+		size := body->Size();
+		digits := "0123456789abcdef";
+		high := digits->SubString(size / 16, 1);
+		low := digits->SubString(size % 16, 1);
+		text := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{$high}{$low}{$first}\r\n{$body}\r\n0{$last}\r\n\r\n";
+		bytes := text->ToByteArray();
+		each(i : bytes) {
+			if(bytes[i] = 2) {
+				bytes[i] := 0;
+			};
+		};
+		return bytes;
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@checks := 0;
@@ -500,6 +524,60 @@ class ResponseHeadersTest {
 			# the trailer of a chunked body is made of fields
 			each(i : 7) {
 				Try(which, names[i], Chunked(BodyFor(which), trailers[i], i = 5), i = 0);
+			};
+		};
+
+		# the extensions on a chunk-size line (RFC 9112 sec. 7.1.1)
+		exts := String->New[32];
+		oks := Bool->New[32];
+		enames := String->New[32];
+		n := 0;
+		n := Ext(exts, oks, enames, n, "", true, "no extension");
+		n := Ext(exts, oks, enames, n, ";a", true, "a name");
+		n := Ext(exts, oks, enames, n, ";a=b", true, "a name and a token");
+		n := Ext(exts, oks, enames, n, ";a=b;c=d", true, "two extensions");
+		n := Ext(exts, oks, enames, n, ";a;b", true, "two names");
+		n := Ext(exts, oks, enames, n, ";a=\"b c\"", true, "a quoted string with a space");
+		n := Ext(exts, oks, enames, n, ";a=\"q\\\"x\"", true, "a quoted pair");
+		n := Ext(exts, oks, enames, n, ";a=\"\"", true, "an empty quoted string");
+		n := Ext(exts, oks, enames, n, " ; a = b", true, "blanks around ; and =");
+		n := Ext(exts, oks, enames, n, ";a=\"" + Uni(233) + "\"", true, "a byte over 127 in a quoted string");
+		n := Ext(exts, oks, enames, n, ";", false, "a ; and no name");
+		n := Ext(exts, oks, enames, n, ";=b", false, "a value and no name");
+		n := Ext(exts, oks, enames, n, ";a=", false, "a = and no value");
+		n := Ext(exts, oks, enames, n, ";a b", false, "a blank inside a name");
+		n := Ext(exts, oks, enames, n, ";a=b c", false, "a blank after a token value");
+		n := Ext(exts, oks, enames, n, ";a=\"open", false, "a quoted string never closed");
+		n := Ext(exts, oks, enames, n, ";a=\"x\"y", false, "text after a quoted string");
+		n := Ext(exts, oks, enames, n, ";a=" + Uni(1), false, "a control character in a value");
+		n := Ext(exts, oks, enames, n, ";a=" + Uni(2), false, "a NUL in a value");
+		n := Ext(exts, oks, enames, n, ";" + Uni(2), false, "a NUL as a name");
+		n := Ext(exts, oks, enames, n, ";a" + Uni(1) + "=b", false, "a control character in a name");
+		n := Ext(exts, oks, enames, n, ";a=\"" + Uni(1) + "\"", false, "a control character in a quoted string");
+		n := Ext(exts, oks, enames, n, ";a=\"" + Uni(2) + "\"", false, "a NUL in a quoted string");
+		n := Ext(exts, oks, enames, n, ";a=b" + Uni(127), false, "a DEL in a value");
+		n := Ext(exts, oks, enames, n, ";;", false, "two ;");
+		n := Ext(exts, oks, enames, n, "; ;a", false, "a ; with a blank for a name");
+		n := Ext(exts, oks, enames, n, ";a=" + Uni(233), false, "a byte over 127 in a token value");
+		n := Ext(exts, oks, enames, n, ";" + Uni(233), false, "a byte over 127 in a name");
+		n := Ext(exts, oks, enames, n, "x", false, "text that is no extension");
+
+		each(which : 8) {
+			who := Reader(which);
+			each(i : n) {
+				each(place : 2) {
+					first := "";
+					last := "";
+					where := "the first chunk";
+					if(place = 0) {
+						first := exts[i];
+					}
+					else {
+						last := exts[i];
+						where := "the last chunk";
+					};
+					Try(which, "{$enames[i]}, on {$where}", ChunkedExt(BodyFor(which), first, last), oks[i]);
+				};
 			};
 		};
 

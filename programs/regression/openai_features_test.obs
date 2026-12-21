@@ -1603,6 +1603,26 @@ class OpenAIFeaturesTest {
 		if(body->Find("-plain") > -1) {
 			return "data: {\"choices\":[]}\n";
 		};
+		# an event the body ends inside of is judged as the end of a reply is: not JSON, JSON cut
+		# short, and text are refused, as they are with their blank line
+		if(body->Find("-badcut") > -1) {
+			return "data: {not json}";
+		};
+		if(body->Find("-badend") > -1) {
+			return "data: {not json}\n\n";
+		};
+		if(body->Find("-bad") > -1) {
+			return "data: {not json}\n";
+		};
+		if(body->Find("-trunc") > -1) {
+			return "data: {\"choices\":[{\"delta\":\n";
+		};
+		if(body->Find("-text") > -1) {
+			return "Bad Gateway\n";
+		};
+		if(body->Find("-whole") > -1) {
+			return "data: {\"choices\":[]}";
+		};
 		return "event: ping\ndata: {}\n";
 	}
 
@@ -1696,10 +1716,10 @@ class OpenAIFeaturesTest {
 		"-- an event the body ends in the middle of --"->PrintLine();
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
-		cases := ["err", "errcut", "errend", "plain", "ping"];
+		cases := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "badend", "trunc", "text", "whole"];
 		each(i : cases) {
 			kind := cases[i];
-			fails := kind->StartsWith("err");
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("text");
 			chat_word := fails ? "no completion" : "a completion";
 			response_word := fails ? "no response" : "a response";
 

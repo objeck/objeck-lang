@@ -1238,10 +1238,10 @@ class GeminiHttpTest {
 
 		"-- an event the body ends in the middle of, after the finish reason"->PrintLine();
 		late_error := "event: error\ndata: {'error':{'message':'late failure'}}";
-		pending := ["err", "errcut", "errend", "plain", "ping"];
+		pending := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "trunc"];
 		each(i : pending) {
 			kind := pending[i];
-			fails := kind->StartsWith("err");
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc");
 			tail := "data: {'candidates':[]}\n";
 			if(kind->Equals("err")) {
 				tail := late_error + "\n";
@@ -1254,6 +1254,15 @@ class GeminiHttpTest {
 			}
 			else if(kind->Equals("ping")) {
 				tail := "event: ping\ndata: {}\n";
+			}
+			else if(kind->Equals("bad")) {
+				tail := "data: {not json}\n";
+			}
+			else if(kind->Equals("badcut")) {
+				tail := "data: {not json}";
+			}
+			else if(kind->Equals("trunc")) {
+				tail := "data: {'candidates':\n";
 			};
 			Reset();
 			PushEvents(events + tail);
@@ -2849,16 +2858,25 @@ class GeminiHttpTest {
 		started += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
 		whole := started + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
 		late_error := "event: error\ndata: {'event_type':'error','error':{'message':'late failure'}}";
-		pending := ["err", "errcut", "plain"];
+		pending := ["err", "errcut", "plain", "bad", "badcut", "trunc"];
 		each(i : pending) {
 			kind := pending[i];
-			fails := kind->StartsWith("err");
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc");
 			tail := "data: {'event_type':'step.stop','index':9}\n";
 			if(kind->Equals("err")) {
 				tail := late_error + "\n";
 			}
 			else if(kind->Equals("errcut")) {
 				tail := late_error;
+			}
+			else if(kind->Equals("bad")) {
+				tail := "data: {not json}\n";
+			}
+			else if(kind->Equals("badcut")) {
+				tail := "data: {not json}";
+			}
+			else if(kind->Equals("trunc")) {
+				tail := "data: {'event_type':\n";
 			};
 
 			# after interaction.completed
@@ -2879,7 +2897,7 @@ class GeminiHttpTest {
 			stream := Interaction->Stream(request, "test-key");
 			reply := stream = Nil ? Nil : stream->GetInteraction();
 			Check("no completed event, then {$kind}: none", stream <> Nil & reply = Nil);
-			if(fails) {
+			if(fails & kind->StartsWith("err")) {
 				Has("no completed event, then {$kind}: the error is the reason", EndPoint->GetLastError(), "reported an error");
 			};
 		};

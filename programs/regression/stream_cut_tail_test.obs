@@ -91,6 +91,7 @@ class Shape {
 	@tail : String;
 	@good : Bool;       # a control: made whole, it is read as usual
 	@lenient : Bool;    # a sequence cut short at the very end, which a wait of ours may have cut
+	@always : Bool;     # tried by HttpStream when the wait expires too, which costs two seconds
 
 	New(name : String, head : String, raw : Int[], tail : String, good : Bool) {
 		@name := name;
@@ -105,6 +106,12 @@ class Shape {
 		return @self;
 	}
 
+	method : public : Always() ~ Shape {
+		@always := true;
+		return @self;
+	}
+
+	method : public : IsAlways() ~ Bool { return @always; }
 	method : public : GetName() ~ String { return @name; }
 	method : public : GetHead() ~ String { return @head; }
 	method : public : GetRaw() ~ Int[] { return @raw; }
@@ -171,6 +178,18 @@ class StreamCutTailTest {
 		shapes->AddBack(Shape->New("an error document", "{\"error\":\"late\"}", None(), "", false));
 		shapes->AddBack(Shape->New("an error event's data", "data: {\"error\":\"late\"}", None(), "", false));
 		shapes->AddBack(Shape->New("text", "Bad Gateway", None(), "", false));
+		# a tail that is the start of a sequence no continuation can make valid is a bad byte, not
+		# a cut character (gate 69); a tail that still could be valid is a cut one
+		shapes->AddBack(Shape->New("ED A0, the start of a surrogate", "data: {\"a\":1}", Bytes(237, 160), "", false)->Always());
+		shapes->AddBack(Shape->New("E0 80, the start of an overlong form", "data: {\"a\":1}", Bytes(224, 128), "", false));
+		shapes->AddBack(Shape->New("F4 90, the start of a code point past U+10FFFF", "data: {\"a\":1}", Bytes(244, 144), "", false));
+		shapes->AddBack(Shape->New("F0 8F, the start of an overlong form", "data: {\"a\":1}", Bytes(240, 143), "", false));
+		shapes->AddBack(Shape->New("C0 alone", "data: {\"a\":1}", Bytes(192), "", false));
+		shapes->AddBack(Shape->New("F5 alone", "data: {\"a\":1}", Bytes(245), "", false));
+		shapes->AddBack(Shape->New("E0 A0, a cut character", "data: {\"a\":1}", Bytes(224, 160), "", false)->Lenient()->Always());
+		shapes->AddBack(Shape->New("ED 9F, a cut character", "data: {\"a\":1}", Bytes(237, 159), "", false)->Lenient());
+		shapes->AddBack(Shape->New("F4 8F, a cut character", "data: {\"a\":1}", Bytes(244, 143), "", false)->Lenient());
+		shapes->AddBack(Shape->New("E2 alone, a cut character", "data: {\"a\":1}", Bytes(226), "", false)->Lenient());
 		shapes->AddBack(Shape->New("a comment (control)", ": ok", None(), "", true));
 		shapes->AddBack(Shape->New("an event of JSON (control)", "data: {\"a\":1}", None(), "", true));
 		shapes->AddBack(Shape->New("a character of two bytes (control)", ": caf", Bytes(195, 169), "", true));
@@ -336,7 +355,7 @@ class StreamCutTailTest {
 		each(s : shapes) {
 			each(mode : 3) {
 				each(more : 2) {
-					if(mode = 0 & (s % 3 <> 0 & <>shapes->Get(s)->IsGood())) {
+					if(mode = 0 & (s % 3 <> 0 & <>shapes->Get(s)->IsGood() & <>shapes->Get(s)->IsAlways())) {
 						continue;
 					};
 					Try(false, shapes->Get(s), more = 1, mode);

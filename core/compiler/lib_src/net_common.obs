@@ -803,45 +803,84 @@ bundle Web.HTTP {
 		}
 
 		# How many of the first size bytes are left once a multi-byte sequence that the end of them cut
-		# short is taken off: a lead byte and the continuation bytes that followed it, fewer than it
-		# asks for. Only that tail sequence is taken off, and only when what comes before it is whole;
-		# every other byte is left for IsUtf8 to judge. It is for a body that a wait of ours ended, which
-		# may have ended it in the middle of a character, and for nothing else.
+		# short is taken off. What is taken off is a trailing sequence that is a PREFIX of a valid
+		# UTF-8 sequence (RFC 3629): a lead byte and the continuation bytes after it, fewer than the
+		# lead asks for, where every byte received so far is still one that a valid sequence could
+		# have there. So a lead of C2..DF, E0..EF or F0..F4 is a prefix alone; after E0 the next byte
+		# must be A0..BF (80..9F after ED, 90..BF after F0, 80..8F after F4, 80..BF after any other
+		# lead), and each byte after that 80..BF. A byte that no valid sequence has there (C0, C1,
+		# F5..FF, an ED A0 that would be a surrogate, an E0 80 that would be overlong) is not a
+		# cut character but a bad one, and stays for IsUtf8 to refuse. It is for a body that a wait
+		# of ours ended, which may have ended it in the middle of a character, and for nothing else.
 		#~
 		@hidden
 		~#
 		function : TrimIncompleteUtf8(bytes : Byte[], size : Int) ~ Int {
-			back := 1;
-			while(back <= 3 & back <= size) {
-				value := bytes[size - back]->As(Int);
-				if(value < 0) {
-					value += 256;
+			lead := size - 1;
+			while(lead >= 0 & lead >= size - 3 & IsContinuation(bytes[lead]->As(Int))) {
+				lead -= 1;
+			};
+
+			if(lead < 0) {
+				return size;
+			};
+
+			value := bytes[lead]->As(Int);
+			if(value < 0) {
+				value += 256;
+			};
+
+			wanted := 0;
+			if(value >= 194 & value <= 223) {
+				wanted := 2;
+			}
+			else if(value >= 224 & value <= 239) {
+				wanted := 3;
+			}
+			else if(value >= 240 & value <= 244) {
+				wanted := 4;
+			};
+
+			have := size - lead;
+			if(wanted = 0 | have >= wanted) {
+				return size;
+			};
+
+			# the byte after the lead has a narrower range for four of the leads
+			if(have >= 2) {
+				second := bytes[lead + 1]->As(Int);
+				if(second < 0) {
+					second += 256;
 				};
 
-				if(value >= 128 & value <= 191) {
-					# a continuation byte: its lead is further back
-					back += 1;
+				low := 128;
+				high := 191;
+				if(value = 224) {
+					low := 160;
 				}
-				else {
-					wanted := 0;
-					if(value >= 194 & value <= 223) {
-						wanted := 2;
-					}
-					else if(value >= 224 & value <= 239) {
-						wanted := 3;
-					}
-					else if(value >= 240 & value <= 244) {
-						wanted := 4;
-					};
+				else if(value = 237) {
+					high := 159;
+				}
+				else if(value = 240) {
+					low := 144;
+				}
+				else if(value = 244) {
+					high := 143;
+				};
 
-					if(wanted > back) {
-						return size - back;
-					};
+				if(second < low | second > high) {
 					return size;
 				};
 			};
 
-			return size;
+			return lead;
+		}
+
+		function : IsContinuation(value : Int) ~ Bool {
+			if(value < 0) {
+				value += 256;
+			};
+			return value >= 128 & value <= 191;
 		}
 
 		# Whether the first size bytes are UTF-8 as RFC 3629 has it: no overlong form, no surrogate,
@@ -1604,11 +1643,95 @@ bundle Web.HTTP {
 				i += 1;
 			};
 
-			if(i < end & line->Get(i) <> ';') {
-				return -1;
+			if(i < end) {
+				if(line->Get(i) <> ';' | <>ChunkExtensionsValid(line, i, end)) {
+					return -1;
+				};
 			};
 
 			return size;
+		}
+
+		# The chunk extensions of a chunk-size line (RFC 9112 sec. 7.1.1), from the first ";" up to
+		# `end`: any number of `;` name [`=` value], with optional blanks (spaces and tabs) around
+		# the `;` and the `=`, a name that is a token, and a value that is a token or a quoted string
+		# (`"` and then any text without a control character, with `\` quoting the next, and `"`). A
+		# control character (a NUL arrives as one) or any other shape is no extension, and the line is
+		# refused, as it could be what makes a reader and a server disagree where the chunk ends.
+		function : ChunkExtensionsValid(line : String, start : Int, end : Int) ~ Bool {
+			i := start;
+			while(i < end) {
+				i := SkipBlanks(line, i, end);
+				if(i >= end) {
+					return true;
+				};
+				if(line->Get(i) <> ';') {
+					return false;
+				};
+				i := SkipBlanks(line, i + 1, end);
+
+				first := i;
+				while(i < end & IsTokenChar(line->Get(i)->As(Int))) {
+					i += 1;
+				};
+				if(i = first) {
+					return false;
+				};
+
+				i := SkipBlanks(line, i, end);
+				if(i < end & line->Get(i) = '=') {
+					i := SkipBlanks(line, i + 1, end);
+					if(i < end & line->Get(i) = '"') {
+						i += 1;
+						closed := false;
+						while(<>closed & i < end) {
+							c := line->Get(i)->As(Int);
+							if(c = 34) {
+								closed := true;
+								i += 1;
+							}
+							else if(c = 92) {
+								# a quoted pair: the next character is taken as it is, if it is not a control
+								if(i + 1 >= end) {
+									return false;
+								};
+								next := line->Get(i + 1)->As(Int);
+								if((next < 32 & next <> 9) | next = 127) {
+									return false;
+								};
+								i += 2;
+							}
+							else if((c < 32 & c <> 9) | c = 127) {
+								return false;
+							}
+							else {
+								i += 1;
+							};
+						};
+						if(<>closed) {
+							return false;
+						};
+					}
+					else {
+						value_start := i;
+						while(i < end & IsTokenChar(line->Get(i)->As(Int))) {
+							i += 1;
+						};
+						if(i = value_start) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : SkipBlanks(line : String, i : Int, end : Int) ~ Int {
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+			return i;
 		}
 
 		# How a Transfer-Encoding header frames a response body (RFC 9112 sec. 6.1): a
@@ -4030,9 +4153,11 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		#~
 		Checks if more events are available. An event the stream ended before its blank
-		line is not one, as the SSE specification has it, unless it reports an error (an
-		"error" event, or data that is an error object): then GetError says so, as it does for
-		an error event that has its blank line. The "[DONE]" event ends the stream.
+		line is not one, as the SSE specification has it, and is not handed out; but it is
+		judged as an event after the end of a reply is: it fails the stream (GetError says
+		so) when it reports an error (an "error" event, or data that is an error object) or
+		when its data is neither "[DONE]" nor a well-formed JSON object or array. The "[DONE]"
+		event ends the stream.
 		@return true if another event can be read
 		~#
 		method : public : HasNext() ~ Bool {
@@ -4186,9 +4311,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		# An event the body ended in the middle of, with no blank line after it (or a last line
-		# with no line ending), is dropped as the SSE specification has it, except an event that
-		# says it is an error, by its name or by its data: that fails the stream, as the same
-		# event does when its blank line is there. GetError reports it. What is outside the
+		# with no line ending), is not delivered as the SSE specification has it, but it is judged:
+		# an event that says it is an error, by its name or by its data, fails the stream, as the
+		# same event does when its blank line is there, and so does one whose data is not the end
+		# mark or a well-formed JSON object or array (what TailCheck allows after a reply's end). GetError reports it. What is outside the
 		# events is judged too, and a document laid out over lines that the body ends in the
 		# middle of by what arrived of it.
 		method : CheckPending(named : String, data : String, has_data : Bool) ~ Nil {
@@ -4209,7 +4335,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					if(has_data) {
 						data += "\n";
 					};
-					data += cut->SubString(colon + 1, cut->Size() - colon - 1);
+					piece := cut->SubString(colon + 1, cut->Size() - colon - 1);
+					# SSE spec: strip single leading space after colon
+					if(piece->Size() > 0 & piece->Get(0) = ' ') {
+						piece := piece->SubString(1, piece->Size() - 1);
+					};
+					data += piece;
 					has_data := true;
 				}
 				else if(field->Equals("event")) {
@@ -4228,6 +4359,28 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			if(failing) {
 				@error := @error ?? "the server reported an error in an event that the body ended before the end of";
 				@reported := true;
+			}
+			else if(has_data | <>named->Equals("message")) {
+				# the event is dropped, but it is judged as an event after the end of a reply is: its
+				# data must be the end mark or a JSON object or array that is well formed (and holds
+				# no error). What the body ended inside of is no more allowed to be anything than
+				# what it ended after
+				judge := TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int));
+				if(<>named->Equals("message")) {
+					judge->Line("event: {$named}");
+				};
+				if(has_data) {
+					judge->Line("data: {$data}");
+				};
+				judge->Finish(true);
+				if(judge->Found()) {
+					@error := @error ?? "the server reported an error in an event that the body ended before the end of";
+					@reported := true;
+				}
+				else if(judge->Rejected()) {
+					@error := @error ?? "the body ended inside an event that is not well formed";
+					@reported := true;
+				};
 			};
 
 			@scan->Finish(false);
@@ -4452,51 +4605,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		# a ";" and the chunk extension. -1 when the line is anything else or the size would
 		# not fit.
 		method : ParseChunkSize(line : String) ~ Int {
-			size := 0;
-			digits := 0;
-			i := 0;
-			scanning := true;
-			while(scanning & i < line->Size()) {
-				c := line->Get(i);
-				digit := -1;
-				if(c >= '0' & c <= '9') {
-					digit := c->As(Int) - '0'->As(Int);
-				}
-				else if(c >= 'a' & c <= 'f') {
-					digit := c->As(Int) - 'a'->As(Int) + 10;
-				}
-				else if(c >= 'A' & c <= 'F') {
-					digit := c->As(Int) - 'A'->As(Int) + 10;
-				};
-
-				if(digit < 0) {
-					scanning := false;
-				}
-				else {
-					# the largest Int is 9223372036854775807: one more digit on a size past
-					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
-					if(size > 576460752303423487) {
-						return -1;
-					};
-					size := size * 16 + digit;
-					digits += 1;
-					i += 1;
-				};
-			};
-
-			if(digits = 0) {
-				return -1;
-			};
-
-			while(i < line->Size() & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
-				i += 1;
-			};
-
-			if(i < line->Size() & line->Get(i) <> ';') {
-				return -1;
-			};
-
-			return size;
+			return Web.HTTP.WebCommon->ChunkSize(line);
 		}
 
 		# the lines after the last chunk, up to the blank line that ends the body
