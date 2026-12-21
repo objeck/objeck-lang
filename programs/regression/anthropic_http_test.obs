@@ -222,6 +222,20 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a streamed tool call whose arguments hold a raw line break inside a string, which a model
+		# sometimes writes: the argument text is the model's, so it is read, not refused
+		if(key->Equals("tool-newline") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_n\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_n\",\"name\":\"note\",\"input\":{}}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"text\\\": \\\"line one\\n\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"line two\\t(tabbed)\\\"}\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
 		if(body->Find("\"tool_choice\"") > -1 & body->Find("\"thinking\"") > -1) {
 			response->SetCodeContent(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"thinking may not be enabled when tool_choice forces tool use\"}}");
 			return false;
@@ -274,19 +288,25 @@ class AnthropicMock from HttpsRequestHandler {
 	}
 }
 
-# A raw TLS server for a streamed reply the framework cannot send: one whose body is
-# declared 100 bytes longer than what is written, then closed (@open false) or kept open.
+# A raw TLS server for a streamed reply the framework cannot send. The events it writes are
+# a whole message; what follows them, and how the body is framed, is its mode:
+#   "short-closed"  declared 100 bytes longer than what is written, closed after half a second
+#   "short-late"    the same, closed after 2.6 seconds, later than the old two second bound
+#   "whole-open"    the exact Content-Length, the connection kept open
+#   "late-ping"     the exact Content-Length, a keep-alive comment 2.6 seconds after the events
+#   "late-error"    the exact Content-Length, an error event 2.6 seconds after the events
+#   "close-open"    no length and no chunking, so the body runs to the close, kept open
 class RawStreamMock from System.Concurrency.Thread {
 	@server : System.IO.Net.TCPSecureSocketServer;
-	@open : static : Bool;
+	@mode : static : String;
 
 	New(server : System.IO.Net.TCPSecureSocketServer) {
 		Parent();
 		@server := server;
 	}
 
-	function : SetOpen(open : Bool) ~ Nil {
-		@open := open;
+	function : SetMode(mode : String) ~ Nil {
+		@mode := mode;
 	}
 
 	method : public : Run(arg : System.Base) ~ Nil {
@@ -321,16 +341,44 @@ class RawStreamMock from System.Concurrency.Thread {
 			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
 			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-			declared := events->ToByteArray()->Size() + 100;
-			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$events}");
-			client->Flush();
-			if(@open) {
-				kept->AddBack(client);
+
+			after := "";
+			if(@mode->Equals("late-ping")) {
+				after := ": keep-alive\n\n";
+			}
+			else if(@mode->Equals("late-error")) {
+				after := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+			};
+			declared := events->ToByteArray()->Size() + after->ToByteArray()->Size();
+			if(@mode->StartsWith("short")) {
+				declared += 100;
+			};
+
+			if(@mode->Equals("close-open")) {
+				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{$events}");
 			}
 			else {
+				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$events}");
+			};
+			client->Flush();
+
+			if(@mode->Equals("short-closed")) {
 				# time for the reply to arrive before the cut
 				System.Concurrency.Thread->Sleep(500);
 				client->Close();
+			}
+			else if(@mode->Equals("short-late")) {
+				System.Concurrency.Thread->Sleep(2600);
+				client->Close();
+			}
+			else if(@mode->Equals("late-ping") | @mode->Equals("late-error")) {
+				System.Concurrency.Thread->Sleep(2600);
+				client->WriteString(after);
+				client->Flush();
+				kept->AddBack(client);
+			}
+			else {
+				kept->AddBack(client);
 			};
 		};
 	}
@@ -469,6 +517,7 @@ class AnthropicHttpTest {
 		TestError();
 		TestTools();
 		TestJson();
+		TestLenientToolInput();
 		TestStream();
 		TestStreamError();
 		TestStreamShapes();
@@ -539,6 +588,30 @@ class AnthropicHttpTest {
 		Check("history: user, assistant (tool_use), user (tool_result), assistant", chat->GetMessages()->Size() = 4);
 	}
 
+	# the arguments of a tool call are model text: a raw line break or tab inside one of their
+	# strings is read, where a document from a server would be refused
+	function : TestLenientToolInput() ~ Nil {
+		"-- a streamed tool call with a raw newline inside its arguments"->PrintLine();
+		tools := Vector->New()<Tool>;
+		tools->AddBack(Tool->New("note", "Takes a note", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}")));
+		chat := Chat->New("claude-sonnet-5-5", "tool-newline");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("take a note", tools);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("the reply arrives", reply <> Nil & reply->HasToolUses());
+		if(reply <> Nil & reply->HasToolUses()) {
+			text := reply->GetToolUses()->Get(0)->GetArgument("text");
+			Check("the line break and the tab are in the argument", Same(text, "line one\nline two\t(tabbed)"));
+		}
+		else {
+			err := EndPoint->GetLastError();
+			"    error: {$err}"->PrintLine();
+		};
+	}
+
 	function : TestJson() ~ Nil {
 		"-- structured output through a forced tool"->PrintLine();
 		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"temp\":{\"type\":\"integer\"}},\"required\":[\"city\",\"temp\"]}");
@@ -553,9 +626,11 @@ class AnthropicHttpTest {
 		Check("a one-shot question leaves the history alone", chat->GetMessages()->Size() = 0);
 	}
 
-	# a body cut short of its Content-Length after message_stop, or kept open after it
+	# message_stop is not the end of the body: a framed body is read to its declared end, however
+	# late that comes (up to the client's read timeout), so a cut or an error that arrives after
+	# two seconds is seen too; a body that runs to the close cannot be checked and is let go
 	function : TestCutAfterStop(cert : String, key : String) ~ Nil {
-		"-- a stream cut after message_stop"->PrintLine();
+		"-- the end of the body after message_stop"->PrintLine();
 		raw := System.IO.Net.TCPSecureSocketServer->New(cert, key, "", 0);
 		if(<>raw->Listen()) {
 			Check("the raw server listens", false);
@@ -565,7 +640,7 @@ class AnthropicHttpTest {
 		port := raw->GetPort();
 		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
-		RawStreamMock->SetOpen(false);
+		RawStreamMock->SetMode("short-closed");
 		chat := Chat->New("claude-sonnet-5-5", "test-key");
 		EndPoint->SetLastError(Nil);
 		stream := chat->Stream("hello", Nil);
@@ -575,13 +650,59 @@ class AnthropicHttpTest {
 		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
 		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
 
-		RawStreamMock->SetOpen(true);
+		# the connection is cut after 2.6 s, later than the two seconds this was once held to
+		RawStreamMock->SetMode("short-late");
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("message_stop, then cut after 2.6 s: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		err := EndPoint->GetLastError();
+		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
+		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+
+		# every byte there, the connection kept open: the framed end is known, so no waiting
+		RawStreamMock->SetMode("whole-open");
 		chat := Chat->New("claude-sonnet-5-5", "test-key");
 		stream := chat->Stream("hello", Nil);
 		timer := System.Time.Timer->New(true);
 		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("message_stop, then kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
-		Check("message_stop, then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("a whole body, kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		Check("a whole body, kept open: returned at once", timer->GetElapsedTime() < 2.0);
+		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+
+		# a keep-alive comment 2.6 s after message_stop completes the length: slow but whole
+		RawStreamMock->SetMode("late-ping");
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a slow tail that ends whole: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		Check("a slow tail that ends whole: waited for", timer->GetElapsedTime() > 2.0);
+		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+
+		# an error event 2.6 s after message_stop, inside the length
+		RawStreamMock->SetMode("late-error");
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hello", Nil);
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("an error event 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		err := EndPoint->GetLastError();
+		Check("an error event 2.6 s late: reported", err <> Nil & err->Find("error after the end of the reply") > -1);
+		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+
+		# no length and no chunking: the body runs to the close, its end shows nothing, a server
+		# that holds it open is let go and the reply stands
+		RawStreamMock->SetMode("close-open");
+		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a body that runs to the close, kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		Check("a body that runs to the close, kept open: let go", timer->GetElapsedTime() < 6.0);
 		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
 
 		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");

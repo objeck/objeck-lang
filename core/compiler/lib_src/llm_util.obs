@@ -2705,7 +2705,7 @@ each(i : errors) { errors->Get(i)->ToString()->PrintLine(); };   # /id: expected
 	}
 
 	#~
-	A strict JSON checker (RFC 8259). Data.JSON.JsonParser is forgiving: it accepts trailing commas, bare words and missing commas, which is no use for deciding whether a model's reply needed repair. JsonStrict says exactly whether a text is one valid JSON value, and where the first problem is.
+	A strict JSON checker (RFC 8259) that says exactly whether a text is one valid JSON value, and where the first problem is. It is the gate for deciding whether a model's reply needed repair: it refuses a raw control character in a string, which Data.JSON.JsonParser->TextToElementLenient (for model-generated text) would read.
 	~#
 	class JsonStrict {
 		@chars : Char[];

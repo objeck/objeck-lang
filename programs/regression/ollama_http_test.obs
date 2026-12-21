@@ -239,8 +239,9 @@ class Mock {
 			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"status\":\"success\"}\n");
 			@linger_ms := 6000;
 		}
-		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-pings\"") > -1) {
-			# the success line, then blank lines and no last chunk for 6 s
+		else if(path->Equals("/api/pull") & (text->Find("\"model\":\"success-then-pings\"") > -1 | text->Find("\"model\":\"success-then-pings-end\"") > -1)) {
+			# the success line, then blank lines for 6 s, and then the connection closes with no last
+			# chunk ("success-then-pings") or the last chunk comes ("success-then-pings-end")
 			reply := ByteBuffer->New();
 			Append(reply, Head());
 			Chunk(reply, "{\"status\":\"success\"}\n"->ToByteArray());
@@ -250,6 +251,9 @@ class Mock {
 				ping := ByteBuffer->New();
 				Chunk(ping, "\n"->ToByteArray());
 				Write(output, ping);
+			};
+			if(text->Find("pings-end") > -1) {
+				Put(output, "0\r\n\r\n");
 			};
 		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
@@ -395,9 +399,27 @@ class Mock {
 			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$body}");
 		}
 		else if(text->Find("\"model\":\"done-then-open\"") > -1) {
-			# the done line whole, then the connection stays open, quiet, for 6 s with no last chunk
+			# the done line whole and the last chunk with it, then the connection stays open, quiet, for 6 s:
+			# the body's end is known, so nothing is waited for
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			Put(output, "0\r\n\r\n");
 			@linger_ms := 6000;
+		}
+		else if(text->Find("\"model\":\"done-then-late\"") > -1 | text->Find("\"model\":\"done-then-lateerr\"") > -1 | text->Find("\"model\":\"done-then-slowcut\"") > -1) {
+			# the done line whole, then 2.6 s of silence, later than the two seconds this was once held
+			# to, and then the last chunk, or an error line and the last chunk, or the close
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			System.Concurrency.Thread->Sleep(2600);
+			if(text->Find("done-then-late\"") > -1) {
+				Put(output, "0\r\n\r\n");
+			}
+			else if(text->Find("done-then-lateerr") > -1) {
+				late := ByteBuffer->New();
+				Chunk(late, "{\"error\":\"late\"}\n"->ToByteArray());
+				Append(late, "0\r\n\r\n");
+				Write(output, late);
+			};
+			@linger_ms := 500;
 		}
 		else if(text->Find("\"model\":\"done-then-quiet\"") > -1) {
 			# the same, with no length or chunks: the body runs to the close
@@ -1258,8 +1280,8 @@ class OllamaHttpTest {
 	# connection at a time, so nothing comes after it
 	function : TestOpenAfterDone() ~ Nil {
 		"-- a stream kept open after its done line"->PrintLine();
-		# the body kept open after the done line: let go, and the reply kept (over https,
-		# as for long-line)
+		# the body whole after the done line (its last chunk sent), the connection kept open: the end
+		# is known, so the reply comes at once, kept (over https, as for long-line)
 		EndPoint->SetHost(Secure());
 		EndPoint->SetCertificate(@cert);
 		chat := Chat->New("done-then-open", false);
@@ -1267,8 +1289,40 @@ class OllamaHttpTest {
 		timer := System.Time.Timer->New(true);
 		reply := stream = Nil ? Nil : stream->GetReply();
 		Check("open after the done line: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
-		Check("open after the done line: let go", timer->GetElapsedTime() < 5.0);
+		Check("open after the done line: not waited for", timer->GetElapsedTime() < 3.0);
 		Check("open after the done line: the exchange is kept", chat->GetMessages()->Size() = 2);
+		System.Concurrency.Thread->Sleep(5500);
+
+		# the last chunk comes 2.6 s after the done line: waited for, and the reply kept
+		chat := Chat->New("done-then-late", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("the last chunk 2.6 s late: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
+		Check("the last chunk 2.6 s late: waited for", timer->GetElapsedTime() > 2.0);
+		Check("the last chunk 2.6 s late: the exchange is kept", chat->GetMessages()->Size() = 2);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# an error line 2.6 s after the done line is seen
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("done-then-lateerr", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("an error line 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		Check("an error line 2.6 s late: reported", Has(EndPoint->GetLastError(), "error after the end of the reply"));
+		Check("an error line 2.6 s late: the exchange is not kept", chat->GetMessages()->Size() = 0);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# the connection closes 2.6 s after the done line with no last chunk: the cut is seen
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("done-then-slowcut", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a cut 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		Check("a cut 2.6 s late: reported", Has(EndPoint->GetLastError(), "ended before the reply was done: the connection ended"));
+		System.Concurrency.Thread->Sleep(1000);
 
 		# a caller that is slow between events still sees an error that follows success
 		progress := Model->PullStream("success-then-error");
@@ -1296,10 +1350,17 @@ class OllamaHttpTest {
 		System.Concurrency.Thread->Sleep(5000);
 
 		timer := System.Time.Timer->New(true);
+		pulled := Model->Pull("success-then-pings-end");
+		Check("a pull that reports success, then blank lines and the last chunk: success", pulled);
+		Check("a pull that reports success, then blank lines and the last chunk: waited for it", timer->GetElapsedTime() > 5.0);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# blank lines, then the connection closes with no last chunk: not complete
+		EndPoint->SetLastError(Nil);
 		pulled := Model->Pull("success-then-pings");
-		Check("a pull that reports success, then only blank lines: success", pulled);
-		Check("a pull that reports success, then only blank lines: let go", timer->GetElapsedTime() < 5.0);
-		System.Concurrency.Thread->Sleep(5000);
+		Check("a pull that reports success, then blank lines and a cut: no success", <>pulled);
+		Check("a pull that reports success, then blank lines and a cut: says so", Has(EndPoint->GetLastError(), "ended before it was complete"));
+		System.Concurrency.Thread->Sleep(1000);
 
 		EndPoint->SetLastError(Nil);
 		failing := Chat->New("done-then-error", false);

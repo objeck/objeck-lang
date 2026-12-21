@@ -1257,7 +1257,9 @@ bundle API.Anthropic {
 				block := @start;
 				input : JsonElement;
 				if(@json->Size() > 0) {
-					input := JsonParser->TextToElement(@json);
+					# the pieces of text the model wrote, where a raw line break in a string is a
+					# known slip, so the one place this library reads raw control characters
+					input := JsonParser->TextToElementLenient(@json);
 					if(input = Nil) {
 						EndPoint->SetLastError("a tool's input was cut off or is not JSON (was max_tokens reached?)");
 						@failed := true;

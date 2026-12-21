@@ -6545,13 +6545,16 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 	Only the first candidate (no "index", or "index" 0) is put together; with
 	GenerationConfig->SetCandidateCount above 1 the others are skipped.
 
-	When the reply is complete: once the model has given its finish reason, a body
-	that runs to the close is not read any further, as its end cannot show a cut
-	anyway. A chunked body, or one of a declared length, is read on for at most
-	TAIL_BYTES more bytes and TAIL_MS milliseconds: a body that ends within them is
-	checked, so one cut short fails the reply, and a trailing usageMetadata event is
-	kept; a server that keeps the body open longer (keep-alive comments, or silence)
-	ends the read there and the reply counts as complete.
+	When the reply is complete: once the model has given its finish reason, a chunked
+	body, or one of a declared length, is read on to its declared end: a body cut
+	short fails the reply, a trailing usageMetadata event is kept, and an error event
+	in what is left fails it. That read may take as long as the HTTPS client's read
+	timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES
+	bytes; a body whose end has not come by then fails the reply. A body that has all
+	its bytes returns at once, whether or not the server keeps the connection open. A
+	body that runs to the close is read on for only a moment (300 ms): its end cannot
+	show a cut, so a server that keeps it open (keep-alive comments, or silence) is let
+	go and the reply counts as complete.
 
 ```
 stream := Model->StreamContent(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());
@@ -6563,7 +6566,8 @@ candidate := stream->GetCandidate();
 	~#
 	class ContentStream {
 		#~
-		Limits on what is read after the finish reason, see the class notes
+		Limits on what is read after the finish reason of a body that runs to the close;
+		a chunked body or one of a declared length is read to its end, see the class notes
 		~#
 		consts Tail {
 			TAIL_BYTES := 65536,
@@ -6646,8 +6650,8 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 					break;
 				};
 
-				# the finish reason does not end a framed body: reading on to its end shows
-				# a cut one and keeps a trailing event, within the tail limits
+				# the finish reason does not end a framed body: reading on to its declared end
+				# shows a cut one and keeps a trailing event
 				if(@finish_reason <> Nil & <>@in_tail) {
 					@in_tail := true;
 					# a body that runs to the close is read on only briefly, for what was sent with
@@ -7060,7 +7064,7 @@ stream->Close();
 			@finished := true;
 
 			# a "[DONE]" event ends the events, not the body: read what is left of a framed
-			# one, within the tail limits, to see that it ends whole
+			# one, to its declared end, to see that it ends whole
 			if(read_rest & <>@failed & @in_tail) {
 				@events->FinishBody();
 			};
@@ -10217,7 +10221,9 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				return true;
 			};
 
-			arguments_json := JsonParser->TextToElement(@arguments);
+			# model-generated text: a raw control character in a string is read, as the reply's
+			# framing stays strict
+			arguments_json := JsonParser->TextToElementLenient(@arguments);
 			return arguments_json <> Nil & arguments_json->GetType() = JsonElement->JsonType->OBJECT;
 		}
 
@@ -10295,7 +10301,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 				arguments_json : JsonElement := Nil;
 				if(<>@arguments->IsEmpty()) {
-					arguments_json := JsonParser->TextToElement(@arguments);
+					arguments_json := JsonParser->TextToElementLenient(@arguments);
 				};
 				if(arguments_json = Nil) {
 					arguments_json := @start->Get("arguments");
@@ -10325,7 +10331,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 					step_json->Insert(member, @start->Get(member));
 				};
 				if(<>@arguments->IsEmpty()) {
-					step_json->Insert("arguments", JsonParser->TextToElement(@arguments));
+					step_json->Insert("arguments", JsonParser->TextToElementLenient(@arguments));
 				};
 				AddSent(step_json);
 			};
@@ -10362,10 +10368,12 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 	When the interaction is complete: after the interaction.completed event the rest
 	of a chunked body, or of one of a declared length, is read (and its events
-	skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS
-	milliseconds, so a body cut short within them fails the interaction. A server
-	that keeps the body open longer ends the read there, and a body that runs to
-	the close is not read on at all, as its end cannot show a cut.
+	skipped) to its declared end, so a body cut short, or one carrying an error event,
+	fails the interaction. That read may take as long as the HTTPS client's read
+	timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES
+	bytes; a body whose end has not come by then fails the interaction. A body that
+	runs to the close is read on only for ContentStream->Tail->TAIL_BYTES bytes and
+	TAIL_MS milliseconds, as its end cannot show a cut.
 
 ```
 stream := Interaction->Stream(request, key);
@@ -10800,8 +10808,8 @@ stream->Close();
 			};
 			@finished := true;
 
-			# the completed event is not the end of a framed body: read the rest, within the
-			# tail limits, to see that it ends whole
+			# the completed event is not the end of a framed body: read the rest, to its
+			# declared end, to see that it ends whole
 			if(read_rest & <>@failed & @completed <> Nil) {
 				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
 				@events->FinishBody();

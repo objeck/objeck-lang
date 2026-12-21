@@ -17,20 +17,68 @@ finished stream.
 ~#
 use Web.HTTP, System.IO.Filesystem, System.IO.Net;
 
-# sends the rest of a body after a pause
+# sends the rest of a body after a pause (300 ms unless told), and closes the connection after it when asked
 class DelayedSend from System.Concurrency.Thread {
 	@peer : TCPSocket;
 	@rest : String;
+	@delay : Int;
+	@close : Bool;
 
 	New(peer : TCPSocket, rest : String) {
 		Parent("sse-delayed-send");
 		@peer := peer;
 		@rest := rest;
+		@delay := 300;
+	}
+
+	New(peer : TCPSocket, rest : String, delay : Int, close : Bool) {
+		Parent("sse-delayed-send");
+		@peer := peer;
+		@rest := rest;
+		@delay := delay;
+		@close := close;
 	}
 
 	method : public : Run(param : System.Base) ~ Nil {
-		System.Concurrency.Thread->Sleep(300);
-		@peer->WriteString(@rest);
+		System.Concurrency.Thread->Sleep(@delay);
+		if(<>@rest->IsEmpty()) {
+			@peer->WriteString(@rest);
+		};
+		if(@close) {
+			@peer->CloseGracefully();
+		};
+	}
+}
+
+# sends `megabytes` MiB of SSE comment lines as fast as the reader takes them
+class Flood from System.Concurrency.Thread {
+	@peer : TCPSocket;
+	@megabytes : Int;
+
+	New(peer : TCPSocket, megabytes : Int) {
+		Parent("sse-flood");
+		@peer := peer;
+		@megabytes := megabytes;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		line := ": ";
+		each(i : 61) {
+			line->Append('x');
+		};
+		line->Append('\n');
+		# 64 lines of 64 bytes: a block of 4 KiB
+		block := "";
+		each(i : 64) {
+			block->Append(line);
+		};
+		bytes := block->ToByteArray();
+		blocks := @megabytes * 256;
+		each(i : blocks) {
+			if(@peer->WriteBuffer(bytes) <= 0) {
+				return;
+			};
+		};
 	}
 }
 
@@ -393,26 +441,63 @@ class SseStreamTest {
 		Check("and one escaped twice", Web.HTTP.WebCommon->StrikeSpelled("at %256Bey123", "key123")->Equals("at [redacted]"));
 		Check("text with a percent sign is kept", Web.HTTP.WebCommon->StrikeSpelled("50% of 100%", "key123")->Equals("50% of 100%"));
 
-		# the tail: a body kept open is let go when a limit runs out, with no error
+		# A body with a declared end is read to it, within the tail timeout (the call's read
+		# timeout): a server that keeps it open without ending it is an error, not a reply
+		# let go. 400 ms stands in for the timeout here.
 		Check("quiet chunked tail", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
-		Check("quiet chunked tail: no error", @error = Nil & <>@complete);
-		Check("quiet chunked tail: let go in time", @elapsed < 2.0);
+		Check("quiet chunked tail: an error, not complete", @error <> Nil & @error->Has("did not come within") & <>@complete);
+		Check("quiet chunked tail: ended at the timeout", @elapsed > 0.3 & @elapsed < 2.0);
 		Check("quiet tail short of the length", Tail("data: one\n\n", Nil, "500", 4096, 400, Nil)->Equals("one"));
-		Check("quiet tail short of the length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("quiet tail short of the length: an error, not complete", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 2.0);
 
-		# keep-alive comments that never end: the byte limit, then the time limit
+		# keep-alive comments that never end ride on the same timeout, byte for byte
 		pings := "";
 		each(i : 200) {
 			pings->Append(": ping\n\n");
 		};
-		Check("keep-alive past the byte limit", Tail("data: one\n\n{$pings}", Nil, "100000", 100, 5000, Nil)->Equals("one"));
-		Check("keep-alive past the byte limit: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
-		Check("keep-alive past the time limit", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
-		Check("keep-alive past the time limit: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
+		Check("keep-alive on a framed body", Tail("data: one\n\n{$pings}", Nil, "100000", 100, 400, Nil)->Equals("one"));
+		Check("keep-alive on a framed body: the arguments do not cut it", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 2.0);
+		Check("keep-alive that goes on", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
+		Check("keep-alive that goes on: an error at the timeout", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 3.0);
 
-		# a byte every 100 ms: each read is bounded, not only each event
-		Check("a tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
-		Check("a tail dripped a byte at a time: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+		# a byte every 100 ms: each read is bounded, and so is the whole
+		Check("a framed tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
+		Check("a framed tail dripped a byte at a time: an error at the timeout", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 1.5);
+
+		# a body that runs to the close cannot show a cut: it is read on briefly, then let go with no error
+		Check("quiet tail, no length", Tail("data: one\n\n", Nil, Nil, 4096, 400, Nil)->Equals("one"));
+		Check("quiet tail, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("keep-alive past the byte limit, no length", Tail("data: one\n\n{$pings}", Nil, Nil, 100, 5000, Nil)->Equals("one"));
+		Check("keep-alive past the byte limit, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("keep-alive past the time limit, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "pings")->Equals("one"));
+		Check("keep-alive past the time limit, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
+		Check("a tail dripped a byte at a time, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "drip")->Equals("one"));
+		Check("a tail dripped a byte at a time, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+
+		# a framed body with all its bytes returns at once, the connection kept open
+		Check("a whole Content-Length body, the connection kept open", Tail("data: one\n\n", Nil, "11", 4096, 400, Nil)->Equals("one"));
+		Check("a whole Content-Length body: complete, at once", @error = Nil & @complete & @elapsed < 0.3);
+		Check("a whole chunked body, the connection kept open", Tail("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
+		Check("a whole chunked body: complete, at once", @error = Nil & @complete & @elapsed < 0.3);
+
+		# the end comes late, after more than the two seconds this was once held to
+		Check("a slow tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 6000, "0\r\n\r\n", 2600)->Equals("one"));
+		Check("a slow tail that ends whole: complete", @error = Nil & @complete & @elapsed > 2.0);
+		late := "data: {\"error\":\"late\"}\n\n";
+		size := Hex(late->ToByteArray()->Size());
+		chunk := "{$size}\r\n{$late}\r\n0\r\n\r\n";
+		Check("an error event that comes late: FinishBody fails", <>LateError("b\r\ndata: one\n\n\r\n", chunk, 2600));
+		Check("an error event that comes late: seen after FinishBody", @error <> Nil & @error->Has("error after the end") & <>@complete & @elapsed > 2.0);
+		Check("a calm event that comes late", LateError("b\r\ndata: one\n\n\r\n", "c\r\ndata: calm\n\n\r\n0\r\n\r\n", 2600) & @error = Nil & @complete);
+		Check("a tail cut short of the length, late", Tail("data: one\n\n", Nil, "500", 4096, 6000, "", 2600, true)->Equals("one"));
+		Check("a tail cut short of the length, late: an error", @error <> Nil & @error->Has("Content-Length") & <>@complete & @elapsed > 2.0);
+		Check("a tail cut inside a chunk, late", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 6000, "40\r\ndata: tw", 2600, true)->Equals("one"));
+		Check("a tail cut inside a chunk, late: an error", @error <> Nil & <>@complete & @elapsed > 2.0);
+
+		# a body that goes on past the byte budget is an error that says so; the tail is checked and
+		# dropped as it comes, not kept
+		Check("a tail past the byte budget", Tail("data: one\n\n", Nil, "999999999", 4096, 60000, "flood", 0, false, 60000)->Equals("one"));
+				Check("a tail past the byte budget: an error", @error <> Nil & @error->Has("bytes after the end of the reply") & <>@complete);
 
 		# within the limits the end is still checked
 		Check("tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 3000, "0\r\n\r\n")->Equals("one"));
@@ -493,6 +578,21 @@ class SseStreamTest {
 	# socket kept open with a read timeout of 10 s, so only the tail can end the read in
 	# time. `rest` is sent after a pause; "pings" sends keep-alive comments for 4 s.
 	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, 300, false);
+	}
+
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, delay, false);
+	}
+
+	# As Tail, `rest` going out after `delay` ms (then the connection closed, if `close`). The
+	# tail timeout of a framed body is max_ms; "flood" sends a megabyte of comments beyond the
+	# byte budget and the tail timeout is `timeout` ms.
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int, close : Bool) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, delay, close, max_ms);
+	}
+
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int, close : Bool, timeout : Int) ~ String {
 		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(1)) {
 			return "no listener";
@@ -503,17 +603,25 @@ class SseStreamTest {
 		peer->WriteString(body);
 
 		pinger : Pinger := Nil;
+		flood : Flood := Nil;
+		sender : DelayedSend := Nil;
 		if(rest <> Nil) {
 			if(rest->Equals("pings") | rest->Equals("drip")) {
 				pinger := Pinger->New(peer, rest->Equals("drip"));
 				pinger->Execute(Nil);
 			}
+			else if(rest->Equals("flood")) {
+				flood := Flood->New(peer, 10);
+				flood->Execute(Nil);
+			}
 			else {
-				DelayedSend->New(peer, rest)->Execute(Nil);
+				sender := DelayedSend->New(peer, rest, delay, close);
+				sender->Execute(Nil);
 			};
 		};
 
 		stream := SSEStream->New(client, client, 200, transfer_encoding, content_length, Nil);
+		stream->SetTailTimeout(timeout);
 		timer := System.Time.Timer->New(true);
 		events := "";
 		if(stream->HasNext()) {
@@ -528,14 +636,53 @@ class SseStreamTest {
 		@error := stream->GetError();
 		@complete := stream->IsBodyComplete();
 
+		client->Close();
 		if(pinger <> Nil) {
 			pinger->Join();
 		};
-		client->Close();
+		if(flood <> Nil) {
+			flood->Join();
+		};
+		if(sender <> Nil) {
+			sender->Join();
+		};
 		peer->Close();
 		server->Close();
 
 		return events;
+	}
+
+	# FinishBody after the first event, over a socket whose server sends `rest` after `delay` ms;
+	# true when the whole body was read and no error came. The answer is in @error and @elapsed.
+	function : LateError(body : String, rest : String, delay : Int) ~ Bool {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			return false;
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		client->SetRecvTimeout(10000);
+		peer->WriteString(body);
+		sender := DelayedSend->New(peer, rest, delay, false);
+		sender->Execute(Nil);
+
+		stream := SSEStream->New(client, client, 200, "chunked", Nil, Nil);
+		stream->SetTailTimeout(6000);
+		timer := System.Time.Timer->New(true);
+		if(stream->HasNext()) {
+			stream->Next();
+		};
+		whole := stream->FinishBody();
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+		@complete := stream->IsBodyComplete();
+
+		client->Close();
+		sender->Join();
+		peer->Close();
+		server->Close();
+
+		return whole;
 	}
 
 	# the reconnection time a body leaves behind

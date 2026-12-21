@@ -852,10 +852,14 @@ if(html <> Nil) {
 			# Return stream; caller reads events and closes when done. It reads the body
 			# as the headers frame it (chunked, a declared length, or to the close) and
 			# refuses a content or transfer coding it cannot decode.
-			return SSEStream->New(socket, socket, status_code,
+			stream := SSEStream->New(socket, socket, status_code,
 				@response_headers->Find("transfer-encoding"),
 				@response_headers->Find("content-length"),
 				@response_headers->Find("content-encoding"));
+			# the rest of a framed body, after the event that ends a reply, may take as long as a read may
+			stream->SetTailTimeout(@limits->GetReadTimeout());
+			stream->SetCallDeadline(@limits->Remaining());
+			return stream;
 		}
 
 		method : BuildRedirectUrl(address : String, port : Int, scheme : String, location : String) ~ String {

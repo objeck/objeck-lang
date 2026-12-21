@@ -2782,6 +2782,14 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the
 		chunk extension included) and TRAILER_LINES the most trailer lines after the last
 		chunk.
+
+		What is read after a reply's end mark depends on the framing. A chunked body, or one
+		with a Content-Length, is read to its declared end and discarded (never stored): it
+		may take as long as the call's read timeout (SetTailTimeout) and pass at most
+		FRAMED_TAIL_BYTES, and a body that runs past either is an error. A body that runs to
+		the connection's close cannot show a cut, so it is read on only briefly, for at most
+		TAIL_BYTES and TAIL_MS, and a server that holds it open longer is let go, with no
+		error.
 		~#
 		consts Limit {
 			LINE_BYTES := 1048576,
@@ -2789,7 +2797,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			FRAMING_BYTES := 4096,
 			TRAILER_LINES := 64,
 			TAIL_BYTES := 65536,
-			TAIL_MS := 2000
+			TAIL_MS := 2000,
+			FRAMED_TAIL_BYTES := 8388608
 		}
 
 		@socket : System.IO.InputStream;
@@ -2819,6 +2828,14 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@tail_clock : System.Time.Timer;
 		@tail_spent : Float;        # seconds the tail has taken, read from the clock
 		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
+		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
+		@tail_timeout : Int;        # most milliseconds the rest of a framed body may take
+		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
+		@deadline_left : Int;       # milliseconds the call's deadline had left when the stream was made, -1 for none
+		@born : System.Time.Timer;
+		@block : Byte[];            # body bytes read ahead in a framed tail, and the part of it not yet handed out
+		@block_pos : Int;
+		@block_len : Int;
 
 		#~
 		@hidden
@@ -2881,6 +2898,27 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@one := Byte->New[1];
 			@retry := -1;
 			@tail_bytes := -1;
+			@tail_timeout := 300000;
+			@deadline_left := -1;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetCallDeadline(left_ms : Int) ~ Nil {
+			@deadline_left := left_ms;
+			@born := System.Time.Timer->New(true);
+		}
+
+		#~
+		Sets how long the rest of a chunked or Content-Length body may take, once the event
+		that completes a reply has been read: the body is read to its declared end, and one
+		whose end has not arrived in that time is an error (see GetError). HttpsClient->StreamPost
+		sets it to the client's read timeout. The default is 300000, five minutes.
+		@param ms milliseconds, 1 or more
+		~#
+		method : public : SetTailTimeout(ms : Int) ~ Nil {
+			@tail_timeout := ms < 1 ? 1 : ms;
 		}
 
 		#~
@@ -2896,7 +2934,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Checks whether the body was read to its end: the last chunk and its trailer, the
 		declared Content-Length, or, for a body that runs to the close, the close. False
-		while it is still open, after an error, and when a SetTail limit ended it first.
+		while it is still open, after an error, and when a SetTail limit ended a body that
+		runs to the close first.
 		@return true when the whole body has been read
 		~#
 		method : public : IsBodyComplete() ~ Bool {
@@ -2906,30 +2945,66 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Bounds the rest of the stream, for a caller that has what it needs (the last
 		event of a reply) and reads on only to see the body end or to pick up a trailing
-		event. From now on at most max_bytes more raw bytes are read, framing included,
-		and for at most about max_ms milliseconds; when either runs out the stream ends
-		with no error, and IsBodyComplete() is false. A cut connection or bad framing met
-		within the limits is still an error. The connection's read timeout is lowered to
-		max_ms, so close the stream afterwards rather than reuse the connection.
-		@param max_bytes most raw bytes still to read, 0 or more
-		@param max_ms most milliseconds still to read for, 1 or more
+		event.
+
+		A chunked body, or one with a Content-Length, has a declared end, so it is read to
+		that end whatever the arguments say: for as long as SetTailTimeout allows and for at
+		most Limit->FRAMED_TAIL_BYTES raw bytes, framing included, which are checked and
+		discarded, never stored. A body cut short, malformed, or still unfinished when
+		either limit is reached is an error (GetError says which), and so is an error event
+		in what is read. A framed body that has all its bytes returns at once, whether or not
+		the server keeps the connection open.
+
+		A body that runs to the connection's close cannot be checked: its end looks the same
+		cut or whole. It is read on at most max_bytes more raw bytes and about max_ms
+		milliseconds, and when either runs out the stream ends with no error and
+		IsBodyComplete() is false. A cut connection met within the limits is still an error.
+
+		The connection's read timeout is lowered while the rest is read, so close the stream
+		afterwards rather than reuse the connection.
+		@param max_bytes most raw bytes still to read of a body that runs to the close, 0 or more
+		@param max_ms most milliseconds still to read for of a body that runs to the close, 1 or more
 		~#
 		method : public : SetTail(max_bytes : Int, max_ms : Int) ~ Nil {
 			if(@tail_bytes >= 0) {
 				return;
 			};
 
-			@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
-			@tail_ms := max_ms < 1 ? 1 : max_ms;
+			if(IsFramed()) {
+				# the rest of a framed body takes as long as a read may, or what is left of the
+				# call's deadline if that is less. The socket holds the read to it, bytes arriving
+				# or not, so the time needs no watching byte by byte and the body is read in blocks
+				@tail_strict := true;
+				@tail_bytes := SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int);
+				@tail_ms := @tail_timeout;
+				if(@deadline_left >= 0) {
+					left := @deadline_left - (@born->GetElapsedTime() * 1000.0)->As(Int);
+					left := left < 1 ? 1 : left;
+					if(left < @tail_ms) {
+						@tail_ms := left;
+					};
+				};
+			}
+			else {
+				@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
+				@tail_ms := max_ms < 1 ? 1 : max_ms;
+			};
 			@tail_read := 0;
 			@tail_spent := 0.0;
 			@tail_clock := System.Time.Timer->New(true);
+			@tail_applied := @tail_ms;
 
 			if(@socket->TypeOf(TCPSecureSocket)) {
 				@socket->As(TCPSecureSocket)->SetRecvTimeout(@tail_ms);
+				if(@tail_strict) {
+					@socket->As(TCPSecureSocket)->SetDeadline(@tail_ms);
+				};
 			}
 			else if(@socket->TypeOf(TCPSocket)) {
 				@socket->As(TCPSocket)->SetRecvTimeout(@tail_ms);
+				if(@tail_strict) {
+					@socket->As(TCPSocket)->SetDeadline(@tail_ms);
+				};
 			};
 		}
 
@@ -2991,12 +3066,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		#~
 		Checks the end of the body once the event that completes a reply has been read.
-		A chunked body, or one of a declared length, is read to its end and discarded,
-		bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits
-		already set): a body cut short or malformed within them is reported; a server
-		that keeps the body open longer is let go, and the reply counts as whole. A body
-		that runs to the close is read on in the same way, for an error the server sent
-		there; its end cannot show a cut.
+		A chunked body, or one of a declared length, is read to its declared end and
+		discarded, as SetTail says: for as long as the call's read timeout allows and
+		for at most Limit->FRAMED_TAIL_BYTES bytes. A body cut short or malformed, an
+		error the server sent in it, and a body whose end has not come within those limits
+		are all reported. A body that has all its bytes returns at once, even when the
+		server holds the connection open. A body that runs to the close cannot show a cut:
+		it is read on only briefly (Limit->TAIL_BYTES and Limit->TAIL_MS, or the limits
+		already set) for an error the server sent there, and a server that holds it open
+		longer is let go, and the reply counts as whole.
 		@return false when the body was cut short, is malformed or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
@@ -3271,7 +3349,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					return -1;
 				};
 
-				value := ReadRawByte();
+				value := ReadDataByte(@content_length >= 0 ? @content_length - @body_read : 0);
 				if(value < 0) {
 					if(@content_length >= 0) {
 						Fail("the stream ended before the declared Content-Length");
@@ -3292,7 +3370,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				};
 			};
 
-			value := ReadRawByte();
+			value := ReadDataByte(@chunk_left);
 			if(value < 0) {
 				Fail("the stream ended inside a chunk");
 				return -1;
@@ -3443,18 +3521,70 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return line;
 		}
 
-		method : ReadRawByte() ~ Int {
-			if(@tail_bytes >= 0 & <>TailLeft()) {
-				CutTail();
+		# A byte of the body proper, `left` of them still unread in the chunk or the declared
+		# length (0 when that is not known). Outside a framed tail it is one byte per socket
+		# read. In one the body is only being checked, and what is left of the chunk or length
+		# is known exactly, so a read of that many bytes (up to a block) cannot run past the end
+		# of the framing, and a tail of megabytes is not read a byte at a time.
+		method : ReadDataByte(left : Int) ~ Int {
+			if(@block_pos < @block_len) {
+				value := @block[@block_pos]->As(Int) and 0xff;
+				@block_pos += 1;
+				return value;
+			};
+
+			if(<>@tail_strict | left < 2) {
+				return ReadRawByte();
+			};
+
+			if(@tail_read >= @tail_bytes) {
+				CutTail(true);
 				return -1;
+			};
+
+			if(@block = Nil) {
+				@block := Byte->New[4096];
+			};
+			want := left < @block->Size() ? left : @block->Size();
+			if(want > @tail_bytes - @tail_read) {
+				want := @tail_bytes - @tail_read;
+			};
+
+			read := @socket->ReadBuffer(0, want, @block);
+			if(read <= 0) {
+				# a quiet server is the tail running out; anything else is a connection that ended
+				if(TimedOut()) {
+					CutTail(false);
+				};
+				return -1;
+			};
+
+			@tail_read += read;
+			@block_len := read;
+			@block_pos := 1;
+			return @block[0]->As(Int) and 0xff;
+		}
+
+		method : ReadRawByte() ~ Int {
+			if(@tail_bytes >= 0) {
+				if(@tail_read >= @tail_bytes) {
+					CutTail(true);
+					return -1;
+				};
+				# a framed tail's time is held by the socket's deadline
+				if(<>@tail_strict & <>TailLeft()) {
+					CutTail(false);
+					return -1;
+				};
 			};
 
 			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
 				# a body that runs to the close would otherwise end here as if it were whole
 				if(TimedOut()) {
-					# in the tail a quiet server is the limit running out, not a failure
+					# in the tail a quiet server is the limit running out: no failure for a
+					# body that runs to the close, whose end cannot be seen
 					if(@tail_bytes >= 0) {
-						CutTail();
+						CutTail(false);
 						return -1;
 					};
 					Fail("the stream timed out waiting for the server");
@@ -3469,12 +3599,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return @one[0]->As(Int) and 0xff;
 		}
 
-		# whether the SetTail limits let one more byte be read
+		# whether the SetTail time limit lets one more byte be read
 		method : TailLeft() ~ Bool {
-			if(@tail_read >= @tail_bytes) {
-				return false;
-			};
-
 			@tail_spent += @tail_clock->GetElapsedTime();
 			@tail_clock->Start();
 			left := @tail_ms - (@tail_spent * 1000.0)->As(Int);
@@ -3483,19 +3609,38 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			# the next read waits no longer than the time that is left, so a server that
-			# sends a byte now and then cannot stretch one read past the limit
-			if(@socket->TypeOf(TCPSecureSocket)) {
-				@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
-			}
-			else if(@socket->TypeOf(TCPSocket)) {
-				@socket->As(TCPSocket)->SetRecvTimeout(left);
+			# sends a byte now and then cannot stretch one read past the limit. The socket is
+			# told only when that is more than 50 ms short of what it has: a tail
+			# of megabytes reads a byte at a time
+			if(@tail_applied - left > 50) {
+				@tail_applied := left;
+				if(@socket->TypeOf(TCPSecureSocket)) {
+					@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
+				}
+				else if(@socket->TypeOf(TCPSocket)) {
+					@socket->As(TCPSocket)->SetRecvTimeout(left);
+				};
 			};
 			return true;
 		}
 
-		# a tail limit ends the body; what the cut leaves unfinished is not an error
-		method : CutTail() ~ Nil {
-			@tail_cut := true;
+		# A tail limit ends the body. What it leaves unfinished is no error for a body that
+		# runs to the close, whose end cannot be seen anyway; for a framed body, whose end is
+		# declared, it is: the end never came.
+		method : CutTail(bytes : Bool) ~ Nil {
+			if(@tail_strict) {
+				if(@error = Nil) {
+					if(bytes) {
+						@error := "the body was still going {$@tail_bytes} bytes after the end of the reply, more than is read to check it";
+					}
+					else {
+						@error := "the end of the body did not come within {$@tail_ms} ms after the end of the reply";
+					};
+				};
+			}
+			else {
+				@tail_cut := true;
+			};
 			@body_ended := true;
 		}
 

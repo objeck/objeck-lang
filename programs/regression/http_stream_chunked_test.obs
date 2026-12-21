@@ -201,6 +201,18 @@ class Replies {
 		else if(path->Equals("/done_error")) {
 			return Head("Content-Length: 25") + first + "{\"error\":\"late\"}\n";
 		}
+		else if(path->Equals("/late_end") | path->Equals("/late_error")) {
+			# a whole line, then the rest of the body 2.5 s later (see Serve)
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/late_short")) {
+			# short of its length, and the connection closes 2.5 s later (see Serve)
+			return Head("Content-Length: 50") + first;
+		}
+		else if(path->Equals("/late_length")) {
+			# the length is met only when the rest comes, 2.5 s later (see Serve)
+			return Head("Content-Length: 25") + first;
+		}
 		else if(path->Equals("/long_header")) {
 			# the first header line fills a socket ReadLine()'s buffer exactly
 			pad := Pad(8191 - "X-Pad: "->Size());
@@ -225,6 +237,10 @@ class Replies {
 		}
 		else if(path->Equals("/idle_chunk")) {
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/close_quiet")) {
+			# no length and no chunking, the connection kept open and quiet: the body runs to a close that does not come
+			return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{$first}";
 		}
 		else if(path->Equals("/done_close_error")) {
 			return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{$first}{\"error\":\"late\"}\n";
@@ -361,6 +377,25 @@ class Replies {
 			};
 		};
 
+		# the end of a body, 2.5 s after its first line: whole, with an error in it, or the close
+		if(parts[1]->Equals("/late_end") | parts[1]->Equals("/late_error") | parts[1]->Equals("/late_short") | parts[1]->Equals("/late_length")) {
+			System.Concurrency.Thread->Sleep(2500);
+			rest := "";
+			if(parts[1]->Equals("/late_end")) {
+				rest := "0\r\n\r\n";
+			}
+			else if(parts[1]->Equals("/late_error")) {
+				rest := "11\r\n{\"error\":\"late\"}\n\r\n0\r\n\r\n";
+			}
+			else if(parts[1]->Equals("/late_length")) {
+				rest := "{\"error\":\"late\"}\n";
+			};
+			bytes := rest->ToByteArray();
+			if(bytes->Size() > 0) {
+				output->WriteBuffer(0, bytes->Size(), bytes);
+			};
+		};
+
 		# the rest of a body after a pause of 2.5 s
 		if(parts[1]->Equals("/pause_length") | parts[1]->Equals("/pause_chunked") | parts[1]->Equals("/pause_end")) {
 			System.Concurrency.Thread->Sleep(2500);
@@ -378,7 +413,7 @@ class Replies {
 		# the one body that ends at the close
 		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")
 				| parts[1]->Equals("/head_cut") | parts[1]->Equals("/long_header_events")
-				| parts[1]->Equals("/short_status") | parts[1]->Equals("/done_close_error")) {
+				| parts[1]->Equals("/short_status") | parts[1]->Equals("/done_close_error") | parts[1]->Equals("/late_short")) {
 			return;
 		};
 
@@ -553,11 +588,26 @@ class HttpStreamChunkedTest {
 		Check("an error after the line: FinishBody fails", <>Finished(cert, "/done_error") & @error <> Nil);
 		Check("an error after the line, the body running to the close: FinishBody fails", <>Finished(cert, "/done_close_error") & @error <> Nil);
 		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
-		Check("quiet after the line: FinishBody lets go", Finished(cert, "/idle_chunk") & @error = Nil & <>@truncated);
-		Check("quiet after the line: not waited out", @elapsed < 2.9);
-		# a server that drips a byte at a time inside the trailer cannot hold FinishBody
-		Check("a trailer dripped a byte at a time: FinishBody lets go", Finished(cert, "/drip") & @error = Nil & <>@truncated);
-		Check("a trailer dripped a byte at a time: within the limit", @elapsed < 3.0);
+		# a chunked body whose end never comes is not whole: the read timeout (3 s here) is how long
+		# its end is waited for, and then it is an error, not a reply let go
+		Check("quiet after the line: FinishBody fails", <>Finished(cert, "/idle_chunk") & @truncated & @error <> Nil & @error->Has("did not come within"));
+		Check("quiet after the line: waited for the timeout", @elapsed > 2.5 & @elapsed < 5.0);
+		# and a server that drips a byte at a time inside the trailer cannot hold FinishBody past it
+		Check("a trailer dripped a byte at a time: FinishBody fails", <>Finished(cert, "/drip") & @truncated & @error <> Nil & @error->Has("did not come within"));
+		Check("a trailer dripped a byte at a time: within the timeout", @elapsed < 5.0);
+
+		# a body that runs to the close cannot be checked: it is read on for about two seconds and let go, as before
+		Check("quiet after the line, no length: FinishBody lets go", Finished(cert, "/close_quiet", 8000) & @error = Nil & <>@truncated);
+		Check("quiet after the line, no length: not waited out", @elapsed > 1.5 & @elapsed < 4.0);
+
+		# the end comes 2.5 s late, later than the two seconds this was once held to
+		Check("the last chunk 2.5 s late: FinishBody passes", Finished(cert, "/late_end", 8000) & @error = Nil & <>@truncated);
+		Check("the last chunk 2.5 s late: waited for", @elapsed > 2.0);
+		Check("an error line 2.5 s late: FinishBody fails", <>Finished(cert, "/late_error", 8000) & @error <> Nil & @error->Has("error after the end"));
+		Check("an error line 2.5 s late: seen", @elapsed > 2.0);
+		Check("the rest of a Content-Length body 2.5 s late, an error in it: FinishBody fails", <>Finished(cert, "/late_length", 8000) & @error <> Nil & @error->Has("error after the end"));
+		Check("short of the length, the close 2.5 s late: FinishBody fails", <>Finished(cert, "/late_short", 8000) & @truncated & @error <> Nil);
+		Check("short of the length, the close 2.5 s late: seen", @elapsed > 2.0);
 
 		# a chunk size too large for an Int, and leading zeros that are not
 		Check("a chunk size that would wrap to 0", Lines(cert, "/size_wrap")->Equals("") & @truncated & @error <> Nil);
@@ -607,9 +657,13 @@ class HttpStreamChunkedTest {
 
 	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took
 	function : Finished(cert : String, path : String) ~ Bool {
+		return Finished(cert, path, 3000);
+	}
+
+	function : Finished(cert : String, path : String, timeout : Int) ~ Bool {
 		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
 		stream->SetCertificate(cert);
-		stream->SetReadTimeout(3000);
+		stream->SetReadTimeout(timeout);
 		whole := false;
 		if(stream->Send(Nil, Nil)) {
 			stream->ReadLine();

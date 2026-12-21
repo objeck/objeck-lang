@@ -428,6 +428,9 @@ if(doc <> Nil) {
 		@depth : Int;
 		@max_depth : Int;
 
+		# true for model-generated text, where a raw control character in a string is read
+		@allow_control : Bool;
+
 		#~
 		Constructor
 		@param stream_in JSON string to process
@@ -513,6 +516,46 @@ if(doc <> Nil) {
 			};
 
 			return Nil;
+		}
+
+		#~
+		Parses JSON text the way TextToElement does, except that a raw control character
+		(U+0000 to U+001F, such as a tab or a line break) inside a string is read as the
+		character it is. RFC 8259 forbids it and TextToElement refuses it; this entry point
+		exists for text a language model wrote, such as tool-call arguments and structured
+		output, where a raw newline inside a string is a common slip. Everything else is as
+		strict as TextToElement. Use TextToElement for anything a program or a server wrote.
+		@param text JSON text a model generated
+		@return root document element, Nil if the text is not JSON
+
+		```
+		elem := Data.JSON.JsonParser->TextToElementLenient("{\"note\":\"a\tb\"}");
+		```
+		~#
+		function : TextToElementLenient(text : String) ~ JsonElement {
+			parser := JsonParser->New(text);
+			parser->AllowControlCharacters(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Sets whether a raw control character (U+0000 to U+001F) inside a string is read as
+		the character it is. It is refused by default, as RFC 8259 requires; allow it only
+		for text a language model generated. Call it before Parse().
+		@param allow true to accept raw control characters inside strings
+		@return this parser
+
+		```
+		parser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);
+		```
+		~#
+		method : public : AllowControlCharacters(allow : Bool) ~ JsonParser {
+			@allow_control := allow;
+			return @self;
 		}
 
 		#~
@@ -854,6 +897,10 @@ if(doc <> Nil) {
 											error := DecodeEscape(decoded);
 											offset := @input_index;
 										}
+										else if(c < ' ' & <>@allow_control) {
+											# RFC 8259 section 7: U+0000 to U+001F must be escaped in a string
+											error := ControlError(c->As(Int), @input_index);
+										}
 										else {
 											# update
 											@input_index += 1;
@@ -1074,6 +1121,13 @@ if(doc <> Nil) {
 				@cur_token := @tokens[@token_read_pos++];
 			};
 	 	}
+
+		# the error for a raw control character at 'offset' in a string
+		method : ControlError(code : Int, offset : Int) ~ String {
+			escape := String->New();
+			JsonElement->AppendHexEscape(code, escape);
+			return "*** Raw control character in a string at offset {$offset}; write it as the escape {$escape} ***";
+		}
 
 		#
 		# Decodes the escape at @input_index (a backslash) into 'buffer' and moves
