@@ -503,13 +503,38 @@ class SseStreamTest {
 		pretty := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n";
 		done := "data: one\n\ndata: [DONE]\n\n";
 		pretty_size := (done + pretty)->ToByteArray()->Size();
-		Check("DONE, then an indented error: an error", AfterDone(done + pretty, Nil, "{$pretty_size}")->Equals("one") & @error <> Nil & @error->Has("error"));
+		Check("DONE, then an indented error: an error", AfterDone(done + pretty, Nil, "{$pretty_size}")->Equals("one") & @error <> Nil);
 		pretty_crlf := pretty->ReplaceAll("\n", "\r\n");
 		crlf_size := (done + pretty_crlf)->ToByteArray()->Size();
 		Check("DONE, then an indented error, CR LF: an error", AfterDone(done + pretty_crlf, Nil, "{$crlf_size}")->Equals("one") & @error <> Nil);
 		html := "<html>\n<body>502 Bad Gateway</body>\n</html>\n";
 		html_size := (done + html)->ToByteArray()->Size();
 		Check("DONE, then an HTML page: an error", AfterDone(done + html, Nil, "{$html_size}")->Equals("one") & @error <> Nil);
+		# what only a list of what is allowed catches (gate 65). A line that starts with a colon is a comment
+		# only outside a document: in a pretty-printed error it belongs to it
+		colon := "{\n  \"error\"\n: \"late failure\"\n}\n";
+		AfterDone(done + colon, Nil, Nil);
+		Check("DONE, then an error with a colon on a line of its own: an error", @error <> Nil);
+		Read("data: one\n\n" + colon + "\ndata: two\n\n", false);
+		Check("between events, an error with a colon on a line of its own: an error", @error <> Nil);
+		# a body that runs to the close, its last line with no line ending
+		AfterDone(done + "{\"error\":\"late failure\"}", Nil, Nil);
+		Check("DONE, then an error with no line ending, the body running to the close: an error", @error <> Nil);
+		AfterDone(done + "Bad Gateway", Nil, Nil);
+		Check("DONE, then text with no line ending, the body running to the close: an error", @error <> Nil);
+		AfterDone(done + ": keep-alive", Nil, Nil);
+		Check("DONE, then a comment with no line ending, the body running to the close: complete", @error = Nil & @complete);
+		# bare CR line ends
+		AfterDone(done + "event: error\rdata: {}\r\r", Nil, Nil);
+		Check("DONE, then an error event with bare CR line ends: an error", @error <> Nil);
+		AfterDone(done + ": ok\r\r", Nil, Nil);
+		Check("DONE, then a comment with bare CR line ends: complete", @error = Nil & @complete);
+		# not well formed JSON
+		AfterDone(done + "{not json}\n", Nil, Nil);
+		Check("DONE, then {not json}: an error", @error <> Nil);
+		AfterDone(done + "data: {not json}\n\n", Nil, Nil);
+		Check("DONE, then an event of {not json}: an error", @error <> Nil);
+
 		# a document nested a million deep is judged by what it says: no recursion, so no depth ends the process
 		layers := String->New();
 		each(i : 1000000) {
@@ -523,9 +548,11 @@ class SseStreamTest {
 		Check("a million nested arrays with an error in the middle: an error", Web.HTTP.WebCommon->IsErrorJson("{$layers}{\"error\":\"x\"}{$closing}"));
 		usage := "{\n  \"usage\": {\n    \"error\": \"nested\"\n  }\n}\n";
 		usage_size := (done + usage)->ToByteArray()->Size();
-		Check("DONE, then an indented document with no error: complete", AfterDone(done + usage, Nil, "{$usage_size}")->Equals("one") & @error = Nil & @complete);
+		# only what is on the list may follow the reply: a document outside an event is not, whether or not it reports an error
+		Check("DONE, then an indented document with no error: refused", AfterDone(done + usage, Nil, "{$usage_size}")->Equals("one") & @error <> Nil);
 
-		Check("DONE, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
+		Check("DONE, then an event with no JSON, then the close: refused", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("DONE, then a JSON event, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: {\"a\":1}\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
 
 		# an error the server sends after its end mark is not thrown away with the rest
 		after := ["event: error\ndata: {}\n\n", "data: {\"error\":{\"message\":\"late\"}}\n\n",
@@ -539,13 +566,20 @@ class SseStreamTest {
 			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
 			Check("an error after DONE is seen: {$i}", @error <> Nil);
 		};
-		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", "{\n", "data: two\n\n",
+		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", ": comment\n\n", "data: [DONE]\n\n",
 			"data: {\"error\" : false}\n\n", "data: {\"usage\":{\"error\":1}}\n\n",
 			"data: {\"note\":\"\\\"error\\\": {}\",\"type\":\"ping\"}\n\n", "data: {\"delta\":{\"type\":\"error\"}}\n\n"];
 		each(i : calm) {
 			trailing := calm[i];
 			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
-			Check("what is not an error after DONE is let be: {$i}", @error = Nil);
+			Check("what is on the list after DONE is let be: {$i}", @error = Nil);
+		};
+		# and what is not on it fails, though none of it is an error
+		refused := ["{\n", "data: two\n\n", "x-trace: 1\n", "Bad Gateway\n", "{not json}\n", "data: {not json}\n\n", "data: 42\n\n", "data: \"text\"\n\n", "data: {\"a\":1,}\n\n", "{\"a\":1}\n"];
+		each(i : refused) {
+			trailing := refused[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("what is not on the list after DONE fails: {$i}", @error <> Nil);
 		};
 
 		# FinishBody reads on in a body that runs to the close too
@@ -604,9 +638,9 @@ class SseStreamTest {
 		chunk := "{$size}\r\n{$late}\r\n0\r\n\r\n";
 		Check("an error event that comes late: FinishBody fails", <>LateError("b\r\ndata: one\n\n\r\n", chunk, 2600));
 		Check("an error event that comes late: seen after FinishBody", @error <> Nil & @error->Has("error after the end") & <>@complete & @elapsed > 2.0);
-		Check("a calm event that comes late", LateError("b\r\ndata: one\n\n\r\n", "c\r\ndata: calm\n\n\r\n0\r\n\r\n", 2600) & @error = Nil & @complete);
 		Check("a tail cut short of the length, late", Tail("data: one\n\n", Nil, "500", 4096, 6000, "", 2600, true)->Equals("one"));
 		Check("a tail cut short of the length, late: an error", @error <> Nil & @error->Has("Content-Length") & <>@complete & @elapsed > 2.0);
+		Check("a calm event that comes late", LateError("b\r\ndata: one\n\n\r\n", "f\r\ndata: {\"a\":1}\n\n\r\n0\r\n\r\n", 2600) & @error = Nil & @complete);
 		Check("a tail cut inside a chunk, late", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 6000, "40\r\ndata: tw", 2600, true)->Equals("one"));
 		Check("a tail cut inside a chunk, late: an error", @error <> Nil & <>@complete & @elapsed > 2.0);
 

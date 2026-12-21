@@ -152,7 +152,7 @@ class StreamCallOrderTest {
 		if(bad) {
 			tail := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n";
 		};
-		Mock->Set("text/event-stream", "data: one\n\ndata: two\n\ndata: [DONE]\n\n{$tail}");
+		Mock->Set("text/event-stream", "data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: [DONE]\n\n{$tail}");
 
 		client := Web.HTTP.HttpsClient->New();
 		stream := client->StreamPost(Web.HTTP.Url->New("https://localhost:{$@port}/v1/x"), "{}"->ToByteArray(), "application/json", @cert);
@@ -260,6 +260,7 @@ class StreamCallOrderTest {
 		first_verdict := false;
 		first_error : String;
 		judged := false;
+		seen := 0;
 		each(i : order->Size()) {
 			call := order->Get(i);
 			if(call = 'L') {
@@ -278,7 +279,8 @@ class StreamCallOrderTest {
 					first_finish := false;
 					first_verdict := verdict;
 					first_error := error;
-					judged := <>closed & <>took_rest & handed <= 2;
+					judged := <>closed & <>took_rest;
+					seen := handed;
 				}
 				else {
 					same_error := (error = Nil & first_error = Nil) | (error <> Nil & first_error <> Nil & error->Equals(first_error));
@@ -304,15 +306,22 @@ class StreamCallOrderTest {
 		error := stream->GetError();
 		stream->Close();
 
-		# what FinishBody judges is what the caller was not handed: the error is in the third
-		# line on, so it is found when no more than the reply's two lines were read, and the
-		# rest of the body was not taken by the caller or lost to Close
+		# what FinishBody judges is what the caller was not handed, against the list of what may
+		# follow a reply (TailCheck): the reply's own two lines are not on it, so a call made before
+		# they were read fails, and so does any of the error document's lines (it is nine lines);
+		# a tail that is a comment is fine. Not so when the caller took the rest of the body or
+		# closed the stream first
 		if(<>first_finish & judged) {
 			if(bad) {
 				Check("lines {$order}: an error after the reply is reported", <>first_verdict & first_error <> Nil);
 			}
+			else if(seen >= 2) {
+				# (a body that runs to the close, read to its end by the caller, leaves the TLS close notice
+				# in GetError: how that ends a body is not what is tried here)
+				Check("lines {$order}: a whole body is whole", first_verdict & (first_error = Nil | Mock->GetFrame() = 2));
+			}
 			else {
-				Check("lines {$order}: a whole body is whole", first_verdict & first_error = Nil);
+				Check("lines {$order}: the reply's own lines are not allowed after it", <>first_verdict & first_error <> Nil);
 			};
 		};
 	}
