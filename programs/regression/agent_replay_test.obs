@@ -135,6 +135,16 @@ class Spelled implements AgentToolHandler {
   }
 }
 
+class Pins implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012"));
+    return "ok";
+  }
+}
+
 class Stamper implements AgentTraceSink {
   @tape : AgentTape;
   @stamp : String;
@@ -2232,9 +2242,41 @@ class AgentReplayTest {
     return "{$stop} {$text}";
   }
 
+  # one run whose tool writes a number that is a key into its arguments, recorded and replayed
+  function : Pinned() ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Pins->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", "{\"zone\":\"UTC\"}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    if(tape->ToString()->Find("123456789012") > -1) {
+      return "the key is kept";
+    };
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    kind := "nothing";
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+        pin := asked->Get(0)->GetArguments()->Get("pin");
+        if(pin <> Nil) {
+          kind := pin->GetType() = JsonElement->JsonType->NUMBER ? "number" : "other";
+        };
+      };
+    };
+    return "{$stop} {$kind}";
+  }
+
   # two runs, recorded and replayed: the second is prompted with the first one's answer, and has a
   # tool whose schema holds an argument the model sent in the first. Both hold a key
-  function : Carried() ~ String {
+  function : Carried(written : Bool) ~ String {
     tape := AgentTape->New();
     stops := "";
     for(pass := 0; pass < 2; pass += 1;) {
@@ -2248,15 +2290,24 @@ class AgentReplayTest {
       agent->SetTape(tape);
       first := agent->Run("go");
 
-      pin := "null";
+      pin : JsonElement;
       entries := agent->GetConversation()->GetEntries();
       each(i : entries) {
         asked := entries->Get(i)->GetToolCalls();
         if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
-          pin := asked->Get(0)->GetArguments()->Get("pin")->ToString();
+          pin := asked->Get(0)->GetArguments()->Get("pin");
         };
       };
-      registry->Add(AgentTool->New("u", "Another", JsonParser->TextToElement("{\"const\":{$pin}}"), Spelled->New()));
+      if(pin = Nil) {
+        return "no argument";
+      };
+      # the value itself, or a number of the program's own that is written the same
+      if(written) {
+        pin := JsonParser->TextToElement(pin->ToString());
+      };
+      schema := JsonElement->New(JsonElement->JsonType->OBJECT);
+      schema->Insert("const", pin);
+      registry->Add(AgentTool->New("u", "Another", schema, Spelled->New()));
       answer := first->GetText();
       second := agent->Run("Check this: {$answer}");
       if(pass = 0) {
@@ -2398,7 +2449,30 @@ class AgentReplayTest {
       & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("completed"));
     # a replay hands the program the mask where the recording handed it the key, so what the
     # program then builds from it has to compare as it did: a mask reads as the key it stands for
-    Check("a key the model sent, used in the next prompt and in the next schema, replays", Carried()->Equals("completed completed"));
+    Check("a key the model sent, used in the next prompt and in the next schema, replays", Carried(false)->Equals("completed completed"));
+    Check("a number written out like the one a replay handed back is the program's own, and not the key",
+      Carried(true)->Equals("completed replay_mismatch"));
+
+    # a number the program or the model writes as a masked number is written, and is not one
+    zero := "{\"const\":-0e-15}";
+    Check("a number that is a key is not a number written as its mask",
+      Schemed(keyed, zero)->Equals("replay_mismatch") & Schemed(zero, keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":-0e-0915}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":[1,{\"a\":123456789012}]}", "{\"const\":[1,{\"a\":-0e-15}]}")->Equals("replay_mismatch"));
+    Check("nor is one written as what such a number is recorded as",
+      Schemed(keyed, "{\"const\":-0e-1615}")->Equals("replay_mismatch") & Schemed(zero, "{\"const\":-0e-1615}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":-0e-1615}", "{\"const\":-0e-161615}")->Equals("replay_mismatch"));
+    Check("nor a zero written another way", Schemed(keyed, "{\"const\":0}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":-0}")->Equals("replay_mismatch") & Schemed(keyed, "{\"const\":-0E-15}")->Equals("replay_mismatch")
+      & Schemed(zero, "{\"const\":-0}")->Equals("replay_mismatch"));
+    Check("each of them replays as itself", Schemed(zero, zero)->Equals("completed")
+      & Schemed("{\"const\":-0e-1615}", "{\"const\":-0e-1615}")->Equals("completed") & Schemed("{\"const\":-0e-0915}", "{\"const\":-0e-0915}")->Equals("completed"));
+    Check("in arguments the program gave too", Seeded("{\"pin\":123456789012}", "{\"pin\":-0e-15}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":-0e-15}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":-0e-15}", "{\"pin\":-0e-15}")->Equals("completed"));
+    Check("a number the model wrote that way replays, and a key a tool wrote into its arguments",
+      Asked("{\"pin\":-0e-15}")->Equals("completed number") & Asked("{\"pin\":[-0e-15,123456789012]}")->StartsWith("completed")
+      & Pinned()->Equals("completed number"));
 
     Check("spelling beside a struck value is compared",
       Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));

@@ -5288,7 +5288,7 @@ result->GetText()->PrintLine();
 
 			# into the object the call already holds, as a tool writes into it, so that code still
 			# holding it sees the change. One that was swapped for another is swapped here too
-			wanted := JsonParser->TextToElement(changed);
+			wanted := @tape->Restored(changed);
 			if(<>event->Has("replaced") & call->GetArguments() <> Nil & wanted <> Nil) {
 				if(CanMerge(call->GetArguments(), wanted)) {
 					Merge(call->GetArguments(), wanted, "", SwappedPaths(event));
@@ -5422,7 +5422,7 @@ result->GetText()->PrintLine();
 						path->Append(':');
 						path->Append(name);
 					};
-					was := JsonParser->TextToElement(swapped->Get(i)->Get("was")->GetString());
+					was := @tape->Restored(swapped->Get(i)->Get("was")->GetString());
 					if(was <> Nil) {
 						paths->Insert(path, was);
 					};
@@ -5593,7 +5593,7 @@ result->GetText()->PrintLine();
 			parsed : JsonElement;
 			raw := AgentJs->Text(event, "raw");
 			if(raw <> Nil) {
-				parsed := JsonParser->TextToElement(raw);
+				parsed := @tape->Restored(raw);
 			};
 			nodes := Vector->New()<JsonElement>;
 			AgentTape->Nodes(parsed, nodes);
@@ -5608,7 +5608,7 @@ result->GetText()->PrintLine();
 					arguments : JsonElement := Nil;
 					text := AgentJs->Text(one, "arguments");
 					if(text <> Nil) {
-						arguments := JsonParser->TextToElement(text);
+						arguments := @tape->Restored(text);
 					};
 					node := AgentJs->Child(one, "raw_node");
 					if(node <> Nil & arguments <> Nil) {
@@ -6859,11 +6859,13 @@ if(tape->GetMismatch() <> Nil) {
 		@held : Bool;
 		@asked : Int;
 		@owner : Int;
+		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
 
 		#~
 		Constructor: an empty tape, which records
 		~#
 		New() {
+			@handed := Vector->New()<JsonElement>;
 			@events := Vector->New()<String>;
 			@seen := Vector->New()<String>;
 			@owner := Thread->GetCurrentId();
@@ -7554,11 +7556,12 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		function : Masked(elem : JsonElement) ~ JsonElement {
-			return Masked(elem, false);
+			return Masked(elem, false, Nil);
 		}
 
 		# 'header' says the value sits under a member named for the Authorization header
-		function : private : Masked(elem : JsonElement, header : Bool) ~ JsonElement {
+		# and 'handed' holds the numbers a replay handed back, which are left as they are
+		function : private : Masked(elem : JsonElement, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
 			if(elem = Nil) {
 				return Nil;
 			};
@@ -7584,7 +7587,7 @@ if(tape->GetMismatch() <> Nil) {
 						numbered->Remove(masked);
 						numbered->Insert(masked, IntRef->New(count + 1));
 					};
-					copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name)));
+					copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
 				};
 				return copy;
 			};
@@ -7592,7 +7595,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(AgentJs->IsArray(elem)) {
 				copy := AgentJs->Array();
 				for(i := 0; i < elem->Size(); i += 1;) {
-					copy->Add(Masked(elem->Get(i), header));
+					copy->Add(Masked(elem->Get(i), header, handed));
 				};
 				return copy;
 			};
@@ -7609,6 +7612,41 @@ if(tape->GetMismatch() <> Nil) {
 				masked := Redactor->Scrub(written);
 				if(<>masked->Equals(written)) {
 					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(masked));
+				};
+				# a number that is written as a masked one is, and holds no key: one of the program's
+				# own, or one the model sent. It is recorded with 16 put in, which no masked number
+				# starts with, so that it compares equal to none. The very number a replay handed
+				# back is the recorded one, and stays
+				if(written->StartsWith("-0e-")) {
+					if(handed <> Nil) {
+						each(i : handed) {
+							if(handed->Get(i) = elem) {
+								return elem;
+							};
+						};
+					};
+					rest := written->SubString(4, written->Size() - 4);
+					return JsonElement->New(JsonElement->JsonType->NUMBER, "-0e-16{$rest}");
+				};
+			};
+			return elem;
+		}
+
+		#~
+		@hidden
+		~#
+		# a value read from the tape, to hand to the program. Its numbers that read as masked ones
+		# are remembered, so that masking them again leaves them as they were recorded
+		method : public : Restored(text : String) ~ JsonElement {
+			elem := JsonParser->TextToElement(text);
+			nodes := Vector->New()<JsonElement>;
+			Nodes(elem, nodes);
+			each(i : nodes) {
+				node := nodes->Get(i);
+				if(node->GetType() = JsonElement->JsonType->NUMBER) {
+					if(node->ToString()->StartsWith("-0e-")) {
+						@handed->AddBack(node);
+					};
 				};
 			};
 			return elem;
@@ -7875,6 +7913,11 @@ if(tape->GetMismatch() <> Nil) {
 			return elem = Nil ? Nil : Masked(elem)->ToString();
 		}
 
+		# the same, of a value that may hold numbers this tape handed back
+		method : Told(elem : JsonElement) ~ String {
+			return elem = Nil ? Nil : Masked(elem, false, @handed)->ToString();
+		}
+
 		# the system prompt and the tools of a request, as one string to compare
 		method : Head(conversation : AgentConversation, tools : Vector<AgentTool>) ~ String {
 			head := AgentJs->Object();
@@ -7895,7 +7938,7 @@ if(tape->GetMismatch() <> Nil) {
 						item->Insert("description", description);
 					};
 					if(tool->GetSchema() <> Nil) {
-						item->Insert("schema", MaskedText(tool->GetSchema()));
+						item->Insert("schema", Told(tool->GetSchema()));
 					};
 					list->Add(item);
 				};
@@ -7923,7 +7966,7 @@ if(tape->GetMismatch() <> Nil) {
 						one->Insert("name", call->GetName());
 					};
 					if(call->GetArguments() <> Nil) {
-						one->Insert("arguments", MaskedText(call->GetArguments()));
+						one->Insert("arguments", Told(call->GetArguments()));
 					};
 					list->Add(one);
 				};
@@ -7941,7 +7984,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 			# the provider's own form of a reply is sent back to it, so it is part of the request
 			if(entry->GetRaw() <> Nil) {
-				item->Insert("raw", MaskedText(entry->GetRaw()));
+				item->Insert("raw", Told(entry->GetRaw()));
 				# whose form it is decides whether it is sent
 				if(entry->GetProvider() <> Nil) {
 					item->Insert("provider", entry->GetProvider());
@@ -8023,7 +8066,7 @@ if(tape->GetMismatch() <> Nil) {
 							one->Insert("name", call->GetName());
 						};
 						if(call->GetArguments() <> Nil) {
-							one->Insert("arguments", MaskedText(call->GetArguments()));
+							one->Insert("arguments", Told(call->GetArguments()));
 							# Gemini and Anthropic hand out a piece of the raw reply as the arguments
 							node := NodeIndex(reply->GetRaw(), call->GetArguments());
 							if(node > -1) {
@@ -8046,7 +8089,7 @@ if(tape->GetMismatch() <> Nil) {
 				event->Insert("input_tokens", reply->GetInputTokens());
 				event->Insert("output_tokens", reply->GetOutputTokens());
 				if(reply->GetRaw() <> Nil) {
-					event->Insert("raw", MaskedText(reply->GetRaw()));
+					event->Insert("raw", Told(reply->GetRaw()));
 				};
 			}
 			else {
@@ -8482,7 +8525,7 @@ if(tape->GetMismatch() <> Nil) {
 
 			entry := AgentJs->Object();
 			entry->Insert("at", names);
-			entry->Insert("was", MaskedString(Masked(swap->Get("was"), header)->ToString()));
+			entry->Insert("was", MaskedString(Masked(swap->Get("was"), header, @handed)->ToString()));
 			return entry;
 		}
 
@@ -8490,7 +8533,7 @@ if(tape->GetMismatch() <> Nil) {
 			if(arguments = Nil) {
 				return "";
 			};
-			return MaskedString(MaskedText(arguments) ?? "null");
+			return MaskedString(Told(arguments) ?? "null");
 		}
 
 		# how often a text was too deeply escaped to mask
