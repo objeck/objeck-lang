@@ -28125,7 +28125,15 @@
 		"System.Utility.TailEvents": {
 			"description": "",
 			"functions": {
-
+				"SetFinish": {
+					"descriptions": ["**The reason the reply gave for ending, which a candidate in what follows may say again and not change**\n\n```method : public : SetFinish(reason:String) ~ Nil```\n\n\n\nreason: String\n\nreturn: Nil"]
+				},
+				"SetIdentity": {
+					"descriptions": ["**The id and the model the reply gave, which a trailer after it may say again and not change (one with another id is a second reply's)**\n\n```method : public : SetIdentity(id:String, model:String) ~ Nil```\n\n\n\nid: String\n\nmodel: String\n\nreturn: Nil"]
+				},
+				"SetUsage": {
+					"descriptions": ["**The usage the reply gave, as JSON text, which a trailer after it may say again and not change**\n\n```method : public : SetUsage(usage:String) ~ Nil```\n\n\n\nusage: String\n\nreturn: Nil"]
+				}
 			}
 		},
 		"Web.HTTP.BodyScan": {
@@ -28694,7 +28702,7 @@
 			"description": "Server-Sent Events (SSE) stream reader. Reads events from an HTTP text/event-stream response line by line.",
 			"functions": {
 				"AcceptsAfterEnd": {
-					"descriptions": ["**Whether an event that was read after the one that completed the reply may be there, by the policy (SetTailPolicy). For a reader that goes on reading events after the completing one (an event that says why the model stopped is not always the last): it fails the reply with an event that is not one the policy accepts. An event with no data says nothing, and is let go; so is any when there is no policy**\n\n```method : public : AcceptsAfterEnd(name:String, data:String) ~ Bool```\n\n\n\nname: String\n\ndata: String\n\nreturn: Bool"]
+					"descriptions": ["**Whether an event that was read after the one that completed the reply may be there, by the policy (SetTailPolicy). For a reader that goes on reading events after the completing one (an event that says why the model stopped is not always the last): it fails the reply with an event that is not one the policy accepts. An event that is named holds nothing of what it names when it has no data, and is judged by its name; one with no name and no data says nothing, and is let go; so is any when there is no policy**\n\n```method : public : AcceptsAfterEnd(name:String, data:String) ~ Bool```\n\n\n\nname: String\n\ndata: String\n\nreturn: Bool"]
 				},
 				"Close": {
 					"descriptions": ["**Closes the underlying connection**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -28812,7 +28820,7 @@
 			}
 		},
 		"Web.HTTP.TailPolicy": {
-			"description": "What a provider lets follow the event that completes a reply. A body that goes on after that event (it is read to its declared end, see SSEStream->FinishBody and HttpStream->FinishBody) may hold only events its own reader would accept at that point, and the few that carry no content: a ping, a keep-alive, a usage trailer. TailCheck asks this for every event that is well formed and reports no error; an event it does not accept (a content delta, a tool-call delta, an output item, an event of a type it does not know, one that has no type) fails the reply, as a malformed one does. Without a policy any well-formed event with no error is let go, as it was before the policies.",
+			"description": "What a provider lets follow the event that completes a reply. A body that goes on after that event (it is read to its declared end, see SSEStream->FinishBody and HttpStream->FinishBody) may hold only events its own reader would accept at that point, and the few that carry no content: a ping, a keep-alive, a usage trailer. TailCheck asks this for every event that is well formed and reports no error; an event it does not accept (a content delta, a tool-call delta, an output item, an event of a type it does not know, one that has no type) fails the reply, as a malformed one does. An event that is named is judged by its name even when it holds nothing (no data, or the end mark): a \"content_block_delta\" with no data fails the reply as one with data does. Without a policy any well-formed event with no error is let go, as it was before the policies.",
 			"functions": {
 				"Accepts": {
 					"descriptions": ["**Whether an event may follow the end of a reply**\n\n```method : public : virutal : Accepts(name:String, data:String) ~ Bool```\n\n\n\nname: String\n\ndata: String\n\nreturn: Bool"]

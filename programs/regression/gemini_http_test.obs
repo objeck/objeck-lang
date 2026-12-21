@@ -168,7 +168,7 @@ class GeminiHttpTest {
 		@bodies->AddBack(body);
 		@upload_headers->AddBack(headers);
 
-		if(path->Equals("/upload/v1beta/files") | path->Equals("/upload/private-grant-abcdef99") | path->Equals("/upload/q8Z7a2B")) {
+		if(path->StartsWith("/upload/")) {
 			ServeUpload(client, verb, query, key, headers, body, buffer);
 			return;
 		};
@@ -633,6 +633,7 @@ class GeminiHttpTest {
 		TestFiles();
 		TestUploadRefusals();
 		TestUploadEchoes();
+		TestShortGrants();
 		TestBatch();
 		TestFileSearch();
 		TestWebhooks();
@@ -1788,6 +1789,111 @@ class GeminiHttpTest {
 		if(<>ok) {
 			error := error ?? "<Nil>";
 			"         got '{$error}'"->PrintLine();
+		};
+	}
+
+	# the display name of an accepted upload, as the reply gave it
+	function : ShortName(url : String, said : String, key : String) ~ String {
+		ResetUpload();
+		@upload_url := url;
+		@stored := J("{'file':{'name':'files/f1','displayName':'" + said + "'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		return file = Nil ? Nil : file->GetDisplayName();
+	}
+
+	# the error of an upload that was refused: the start (403), the finalize (400), or a finalize that
+	# answers with an error of its own
+	function : ShortError(url : String, said : String, how : Int, key : String) ~ String {
+		ResetUpload();
+		@upload_url := url;
+		if(how = 0) {
+			@start_code := 403;
+			@say := said;
+			# a refused start may name the upload URL it would have given
+			@grant := url;
+		}
+		else if(how = 1) {
+			@finalize_code := 400;
+			@say := said;
+		}
+		else {
+			@stored := J("{'error':{'message':'" + said + "'}}");
+		};
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		if(file <> Nil) {
+			return Nil;
+		};
+		return EndPoint->GetLastError();
+	}
+
+	# a grant of one, two or three characters is no key: StrikeCredential leaves a value under four alone.
+	# It may stand in the upload URL's path, in its query, or in both, and it is struck from what the server
+	# says back wherever it stands as a word
+	function : TestShortGrants() ~ Nil {
+		"-- short grants in the path, the query and both"->PrintLine();
+		key := "scoped-key-123";
+		each(len : 3) {
+			size := len + 1;
+			pg := "k9j"->SubString(len + 1);
+			qg := "q7z"->SubString(len + 1);
+			each(place : 3) {
+				path := place = 1 ? "/upload/v1beta/files" : "/upload/{$pg}";
+				extra := place = 0 ? "" : "&token={$qg}";
+				secrets := Vector->New()<String>;
+				if(place <> 1) {
+					secrets->AddBack(pg);
+				};
+				if(place <> 0) {
+					secrets->AddBack(qg);
+				};
+				url := "https://localhost:{$@port}{$path}?upload_id=session-1{$extra}&upload_protocol=resumable";
+				where := ["the path", "the query", "the path and the query"][place];
+				words := "";
+				each(i : secrets) {
+					words += " " + secrets->Get(i) + " ";
+				};
+
+				# the display name of an accepted reply: the grants in a sentence, and each alone
+				shown := ShortName(url, "session" + words + "accepted", key);
+				ok := shown <> Nil & shown->Has("[redacted]");
+				each(i : secrets) {
+					if(ok) {
+						ok := shown->Find(secrets->Get(i)) < 0;
+					};
+				};
+				Check("{$size} characters in {$where}: in a display name", ok);
+				if(<>ok) {
+					shown := shown ?? "<Nil>";
+					"         got '{$shown}'"->PrintLine();
+				};
+
+				each(i : secrets) {
+					alone := secrets->Get(i);
+					shown := ShortName(url, alone, key);
+					Check("{$size} characters in {$where}: a display name that is the grant alone", shown <> Nil & shown->Find(alone) < 0 & shown->Has("[redacted]"));
+				};
+
+				# the words of a refused start, of a refused finalize, and of an error the finalize answered with
+				each(how : 3) {
+					error := ShortError(url, "Invalid grant" + words + "for the upload", how, key);
+					ok := error <> Nil & error->Has("[redacted]");
+					each(i : secrets) {
+						if(ok) {
+							ok := error->Find(secrets->Get(i)) < 0;
+						};
+					};
+					Check("{$size} characters in {$where}: in a refusal ({$how})", ok);
+					if(<>ok) {
+						error := error ?? "<Nil>";
+						"         got '{$error}'"->PrintLine();
+					};
+				};
+
+				# words that only hold a grant are kept
+				kept := "aa" + secrets->Get(0) + " " + secrets->Get(0) + "bb x" + secrets->Get(0) + "9";
+				shown := ShortName(url, kept, key);
+				Check("{$size} characters in {$where}: words that hold it are kept", shown <> Nil & shown->Equals(kept));
+			};
 		};
 	}
 

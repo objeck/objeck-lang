@@ -810,9 +810,10 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 		}
 
-		# true when text is nothing but a three character value of the address's query
+		# true when text is nothing but a short (one to three characters) value of the address's query
+		# or piece of its path
 		function : private : IsShortGrant(text : String, upload_url : Url) ~ Bool {
-			if(text->Size() <> 3) {
+			if(text->Size() < 1 | text->Size() > 3) {
 				return false;
 			};
 
@@ -1104,7 +1105,8 @@ EndPoint->SetCertificate("gateway.pem");
 			return StrikeCredential(text, key);
 		}
 
-		# a three character query value, struck from an error where it stands as a word of its own
+		# a short (one to three characters) query value or path piece, struck from an error where it stands
+		# as a word of its own
 		function : private : StrikeShortGrants(text : String, upload_url : Url) ~ String {
 			grants := ShortGrants(upload_url);
 			each(grant in grants) {
@@ -1114,37 +1116,47 @@ EndPoint->SetCertificate("gateway.pem");
 			return text;
 		}
 
-		# the three character query values of an address, as written and with their percent
-		# escapes undone
+		# the one to three character values of an address's query and pieces of its path, as written and
+		# with their percent escapes undone. Under four characters a value is too short for StrikeCredential
+		# to strike from among other words, so each is struck as a word of its own
 		function : private : ShortGrants(upload_url : Url) ~ Vector<String> {
 			grants := Vector->New()<String>;
 			query := upload_url->GetQuery();
-			if(query = Nil) {
-				return grants;
+			if(query <> Nil) {
+				parts := query->Split("&");
+				each(part in parts) {
+					AddShortGrants(grants, Value(part));
+				};
 			};
 
-			parts := query->Split("&");
-			each(part in parts) {
-				value := Value(part);
-				for(depth := 0; depth < 8 & value <> Nil; depth += 1;) {
-					if(value->Size() = 3 & <>IsProtocolWord(value)) {
-						grants->AddBack(value);
-					};
-
-					plain : String := Nil;
-					if(value->Find('%') > -1) {
-						decoded := Web.HTTP.Url->DecodePath(value);
-						if(decoded <> Nil) {
-							if(decoded->Size() < value->Size()) {
-								plain := decoded;
-							};
-						};
-					};
-					value := plain;
+			path := upload_url->GetPath();
+			if(path <> Nil) {
+				segments := path->Split("/");
+				each(segment in segments) {
+					AddShortGrants(grants, segment);
 				};
 			};
 
 			return grants;
+		}
+
+		function : private : AddShortGrants(grants : Vector<String>, value : String) ~ Nil {
+			for(depth := 0; depth < 8 & value <> Nil; depth += 1;) {
+				if(value->Size() >= 1 & value->Size() <= 3 & <>IsProtocolWord(value)) {
+					grants->AddBack(value);
+				};
+
+				plain : String := Nil;
+				if(value->Find('%') > -1) {
+					decoded := Web.HTTP.Url->DecodePath(value);
+					if(decoded <> Nil) {
+						if(decoded->Size() < value->Size()) {
+							plain := decoded;
+						};
+					};
+				};
+				value := plain;
+			};
 		}
 
 		function : private : StrikeWord(text : String, word : String) ~ String {
@@ -6593,6 +6605,7 @@ candidate := stream->GetCandidate();
 		@failed : Bool;
 		@settled : Bool;
 		@in_tail : Bool;      # the finish reason has arrived and the read is bounded
+		@tail_events : System.Utility.TailEvents; # what may follow the reply, told the finish reason
 		@reading_done : Bool; # nothing more is read; the reply is put together next
 		@raw_parts : Vector<JsonElement>;
 		@said : String;    # the end of the text so far, see EndPoint->PieceTail
@@ -6625,10 +6638,19 @@ candidate := stream->GetCandidate();
 		New(events : SSEStream, chat : Chat, start : Int) {
 			@events := events;
 			# what may follow the reply: a ping, or a trailer that carries only the usage (see TailPolicy)
-			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->GEMINI));
+			@tail_events := System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->GEMINI);
+			@events->SetTailPolicy(@tail_events);
 			@chat := chat;
 			@start := start;
 			@raw_parts := Vector->New()<JsonElement>;
+		}
+
+		# tells what may follow the reply what the reply has said so far: its id, its model, its usage
+		method : TellTail() ~ Nil {
+			@tail_events->SetIdentity(@response_id, @model_version);
+			if(@usage_json <> Nil) {
+				@tail_events->SetUsage(@usage_json->ToString());
+			};
 		}
 
 		#~
@@ -6649,6 +6671,8 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				event := @events->Next();
 				# an event after the one that said why the model stopped is judged by what a reply's end allows
 				ended := @finish_reason <> Nil;
+				# what the trailer is judged against is what the reply said before it
+				TellTail();
 				text := Apply(event->GetData());
 				# an event named for an error is one, whatever its data says
 				# and so is data that says it is one, by what it holds or by the kind it names, in
@@ -6658,7 +6682,8 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 					EndPoint->SetLastError("The stream reported an error");
 				};
 				# one that was given a name has to carry what that name promises
-				if(<>@failed & ReplyCheck->Lost(event, Nil)) {
+				# (after the reply's end a name is judged by the policy, below: a ping with no data may be there)
+				if(<>@failed & <>ended & ReplyCheck->Lost(event, Nil)) {
 					@failed := true;
 					EndPoint->SetLastError("The stream held an event with no data");
 				};
@@ -6671,6 +6696,7 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 				if(@failed) {
 					break;
 				};
+				TellTail();
 
 				# the finish reason does not end a framed body: reading on to its declared end
 				# shows a cut one and keeps a trailing event
@@ -7022,6 +7048,8 @@ stream->Close();
 						};
 					};
 					@finish_reason := finish_reason;
+					# a candidate in what follows may say this again, and not another
+					@tail_events->SetFinish(finish_reason);
 				};
 			};
 
@@ -10431,7 +10459,7 @@ reply := stream->GetInteraction();
 		New(events : SSEStream) {
 			@events := events;
 			# what may follow the completed interaction: a ping, nothing that carries content (see TailPolicy)
-			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->INTERACTIONS));
 			@steps := Vector->New()<InteractionStep>;
 		}
 
