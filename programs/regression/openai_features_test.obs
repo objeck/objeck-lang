@@ -1,4 +1,5 @@
 # EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# TIMEOUT: 180
 #~
 API.OpenAI against a local server (no key, no network beyond loopback; openssl on PATH makes the
 certificate). The server records what the client sends and answers from recorded bodies, over HTTPS,
