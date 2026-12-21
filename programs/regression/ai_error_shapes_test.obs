@@ -33,6 +33,7 @@ class Shape {
 	@kind : Int;        # 0 an error, 1 data, 2 text that is no JSON document
 	@sse_only : Bool;   # lines of an event stream: no use in a body of JSON lines
 	@end_only : Bool;   # needs the body to end with it (it has no blank line)
+	@heavy : Bool;       # megabytes of text: tried on some of the readers only
 	@event_level : Bool; # an event: what a bare stream hands to its reader, and does not judge
 
 	New(name : String, text : String, kind : Int) {
@@ -54,6 +55,13 @@ class Shape {
 
 	method : public : IsEventLevel() ~ Bool { return @event_level; }
 
+	method : public : Heavy() ~ Shape {
+		@heavy := true;
+		return @self;
+	}
+
+	method : public : IsHeavy() ~ Bool { return @heavy; }
+
 	method : public : EndOnly() ~ Shape {
 		@end_only := true;
 		return @self;
@@ -72,6 +80,7 @@ class Reader {
 	@blocks : Vector<String>;
 	@done : String;        # what ends the body after the reply ("" for none)
 	@lines : Bool;         # a body of JSON lines, not of events
+	@variant : Int;        # for the bare lines stream: how many lines are read, and when SetTail is called
 
 	New(name : String, id : Int, blocks : Vector<String>, done : String, lines : Bool) {
 		@name := name;
@@ -81,6 +90,12 @@ class Reader {
 		@lines := lines;
 	}
 
+	method : public : SetVariant(variant : Int) ~ Reader {
+		@variant := variant;
+		return @self;
+	}
+
+	method : public : GetVariant() ~ Int { return @variant; }
 	method : public : GetName() ~ String { return @name; }
 	method : public : GetId() ~ Int { return @id; }
 	method : public : GetBlocks() ~ Vector<String> { return @blocks; }
@@ -250,7 +265,31 @@ class AiErrorShapesTest {
 		shapes->AddBack(Shape->New("a header-like line", "x-trace: 1\n", 2));
 		shapes->AddBack(Shape->New("plain text, no line ending", "Bad Gateway", 2)->EndOnly());
 
+		# documents nested far past anything a parser takes (the JSON parser stops at 64): they are
+		# judged by what they say, with no recursion, so no depth can end the process
+		deep := 40000;
+		late_error := "{\"error\":\"late failure\"}";
+		shapes->AddBack(Shape->New("40000 nested arrays", Repeat("[", deep) + "0" + Repeat("]", deep) + "\n", 1)->EndOnly());
+		shapes->AddBack(Shape->New("40000 nested objects", Repeat("{\"a\":", deep) + "0" + Repeat("}", deep) + "\n", 1)->EndOnly());
+		shapes->AddBack(Shape->New("40000 nested arrays, cut off", Repeat("[", deep) + "0", 1)->EndOnly());
+		shapes->AddBack(Shape->New("40000 nested arrays, the error innermost", Repeat("[", deep) + late_error + Repeat("]", deep) + "\n", 0)->EndOnly());
+		shapes->AddBack(Shape->New("40000 nested arrays in data", "data: " + Repeat("[", deep) + "0" + Repeat("]", deep) + "\n\n", 1)->SseOnly()->EndOnly());
+		shapes->AddBack(Shape->New("40000 nested arrays in data, the error innermost", "data: " + Repeat("[", deep) + late_error + Repeat("]", deep) + "\n\n", 0)->SseOnly()->EndOnly());
+		shapes->AddBack(Shape->New("1000000 nested arrays, one to a line", Repeat("[\n", 1000000) + "0\n" + Repeat("]\n", 1000000), 1)->EndOnly()->Heavy());
+		shapes->AddBack(Shape->New("1000000 nested arrays, the error innermost", Repeat("[\n", 1000000) + late_error + "\n" + Repeat("]\n", 1000000), 0)->EndOnly()->Heavy());
+		shapes->AddBack(Shape->New("400000 nested arrays on one line", Repeat("[", 400000) + "0" + Repeat("]", 400000) + "\n", 1)->EndOnly());
+		# a line over a reader's limit is a failure of its own: 1 MiB for events, 16 MiB for JSON lines
+		shapes->AddBack(Shape->New("1000000 nested arrays on one line", Repeat("[", 1000000) + "0" + Repeat("]", 1000000) + "\n", 4)->EndOnly()->Heavy());
+
 		return shapes;
+	}
+
+	function : Repeat(text : String, count : Int) ~ String {
+		out := String->New();
+		each(i : count) {
+			out->Append(text);
+		};
+		return out;
 	}
 
 	# ---- the readers' replies ----
@@ -299,10 +338,24 @@ class AiErrorShapesTest {
 		blocks->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":true}\n");
 		readers->AddBack(Reader->New("Ollama chat", 6, blocks, "", true));
 
-		blocks := Vector->New()<String>;
-		blocks->AddBack("{\"n\":1}\n");
-		blocks->AddBack("{\"n\":2}\n");
-		readers->AddBack(Reader->New("HttpStream", 7, blocks, "", true));
+		# the bare lines stream: 0, 1 or 2 of the reply's lines read before FinishBody, and SetTail
+		# called never, after those reads, or after the first of them (as a caller that has seen the
+		# reply complete does)
+		each(v : 9) {
+			blocks := Vector->New()<String>;
+			blocks->AddBack("{\"n\":1}\n");
+			blocks->AddBack("{\"n\":2}\n");
+			count := v / 3;
+			mode := v % 3;
+			when := "never";
+			if(mode = 1) {
+				when := "after the reads";
+			}
+			else if(mode = 2) {
+				when := "after the first read";
+			};
+			readers->AddBack(Reader->New("HttpStream, {$count} lines read, SetTail {$when}", 7, blocks, "", true)->SetVariant(v));
+		};
 
 		return readers;
 	}
@@ -340,7 +393,7 @@ class AiErrorShapesTest {
 			return RunOllama();
 		};
 
-		return RunHttpStream();
+		return RunHttpStream(reader->GetVariant());
 	}
 
 	function : RunSse(body : String) ~ Bool {
@@ -423,7 +476,7 @@ class AiErrorShapesTest {
 		return stream->GetReply() <> Nil;
 	}
 
-	function : RunHttpStream() ~ Bool {
+	function : RunHttpStream(variant : Int) ~ Bool {
 		stream := Web.HTTP.HttpStream->New("GET", Web.HTTP.Url->New("https://localhost:{$@port}/x"));
 		stream->SetCertificate(@cert);
 		stream->SetReadTimeout(10000);
@@ -432,15 +485,27 @@ class AiErrorShapesTest {
 			return false;
 		};
 
-		# the reply's own lines are read by the caller; what follows them is judged by FinishBody
-		line := stream->ReadLine();
-		while(line <> Nil & <>line->Has("\"n\":2")) {
-			line := stream->ReadLine();
+		count := variant / 3;
+		mode := variant % 3;
+		if(mode = 1 & count = 0) {
+			stream->SetTail();
 		};
-		if(line = Nil) {
-			stream->Close();
-			return false;
+		each(i : count) {
+			if(stream->ReadLine() = Nil) {
+				stream->Close();
+				return false;
+			};
+			if(mode = 1 & i = count - 1) {
+				stream->SetTail();
+			}
+			else if(mode = 2 & i = 0) {
+				stream->SetTail();
+			};
 		};
+		if(mode = 2 & count = 0) {
+			stream->SetTail();
+		};
+
 		whole := stream->FinishBody();
 		clean := stream->GetError() = Nil;
 		stream->Close();
@@ -480,6 +545,9 @@ class AiErrorShapesTest {
 		if(kind = 0) {
 			return false;
 		};
+		if(kind = 4) {
+			return reader->IsLines();
+		};
 		if(kind = 1) {
 			return true;
 		};
@@ -508,9 +576,6 @@ class AiErrorShapesTest {
 
 	# one body through one reader, if the shape belongs in that body and that place
 	function : Try(reader : Reader, shape : Shape, position : Int) ~ Nil {
-		if(shape->IsSseOnly() & reader->IsLines()) {
-			return;
-		};
 		if(shape->IsEndOnly() & position <> 3) {
 			return;
 		};
@@ -524,6 +589,11 @@ class AiErrorShapesTest {
 			return;
 		};
 		if(position = 2 & reader->GetDone()->IsEmpty()) {
+			return;
+		};
+		# a few readers stand for all in what takes megabytes: the event stream, the lines of Ollama,
+		# and the bare lines stream with no tail call and with one after the reads
+		if(shape->IsHeavy() & <>(reader->GetId() = 0 | reader->GetId() = 6 | (reader->GetId() = 7 & (reader->GetVariant() = 0 | reader->GetVariant() = 7)))) {
 			return;
 		};
 		# the Ollama reader reads every line as one of its own objects

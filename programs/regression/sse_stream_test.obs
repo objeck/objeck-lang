@@ -510,6 +510,17 @@ class SseStreamTest {
 		html := "<html>\n<body>502 Bad Gateway</body>\n</html>\n";
 		html_size := (done + html)->ToByteArray()->Size();
 		Check("DONE, then an HTML page: an error", AfterDone(done + html, Nil, "{$html_size}")->Equals("one") & @error <> Nil);
+		# a document nested a million deep is judged by what it says: no recursion, so no depth ends the process
+		layers := String->New();
+		each(i : 1000000) {
+			layers->Append('[');
+		};
+		closing := String->New();
+		each(i : 1000000) {
+			closing->Append(']');
+		};
+		Check("a million nested arrays with nothing in them: no error", <>Web.HTTP.WebCommon->IsErrorJson("{$layers}0{$closing}"));
+		Check("a million nested arrays with an error in the middle: an error", Web.HTTP.WebCommon->IsErrorJson("{$layers}{\"error\":\"x\"}{$closing}"));
 		usage := "{\n  \"usage\": {\n    \"error\": \"nested\"\n  }\n}\n";
 		usage_size := (done + usage)->ToByteArray()->Size();
 		Check("DONE, then an indented document with no error: complete", AfterDone(done + usage, Nil, "{$usage_size}")->Equals("one") & @error = Nil & @complete);

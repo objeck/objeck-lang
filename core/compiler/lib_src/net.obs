@@ -2073,6 +2073,15 @@ stream->Close();
 		show a cut: it is read on only briefly (Limit->TAIL_BYTES and Limit->TAIL_MS) for an
 		error the server sent there, and a server that holds it open longer is let go, and the
 		reply counts as whole.
+
+		Lines that were already read into the stream's buffer and not handed out are judged
+		too, so it makes no difference how many lines the caller read, or whether SetTail was
+		called, before it; lines the caller was handed are the caller's, and are not judged
+		again. The same rules as SSEStream's apply to what follows the reply: a JSON document
+		that reports an error is one however it is laid out, an event (one "data:" line or
+		several, "event: error") is judged as an event, a comment, "id" and "retry" say
+		nothing, and text that is no JSON is a failure. After Close() only what was read
+		before it can be judged. Asked again, it gives the same answer and the same error.
 		@return false when the body was cut short or is malformed, or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
@@ -2082,11 +2091,9 @@ stream->Close();
 			};
 			@checked := true;
 
-			if(@done | @input = Nil) {
-				@verdict := <>@truncated;
-				return @verdict;
-			};
-
+			# a body that is over (all of it was read, or the stream is closed) may still hold lines
+			# that were buffered and not handed out: they are judged like the rest, so a reply
+			# is not whole because the reads that took it also took what followed
 			framed := @chunked | @remaining >= 0;
 			cut := @truncated;
 			earlier := @error;
@@ -2096,24 +2103,17 @@ stream->Close();
 			# the read past them
 			SetTail();
 			# read by lines, not thrown away: an error the server sent after the line that
-			# completed the reply must not go with the rest. What a line says is judged by
-			# BodyScan: a JSON object that reports an error, laid out over one line or many,
-			# is an error, and so is a line that is no JSON at all, an HTML page from a
-			# gateway for one, since a body of JSON lines holds nothing else
-			judge := Web.HTTP.BodyScan->New(1048576);
+			# completed the reply must not go with the rest. What the lines say is judged by
+			# BodyScan, as SSEStream does: a JSON document that reports an error, laid out over
+			# one line or many, is an error; so is an event that is one (named for a failure, or
+			# with data that holds an error, over one "data:" line or several); and so is text
+			# that is no JSON at all (an HTML page from a gateway, say), since a body of JSON
+			# lines holds nothing else. A comment, an "id" and a "retry" say nothing
+			judge := Web.HTTP.BodyScan->New(8388608);
 			reported := false;
 			line := ReadLine();
 			while(line <> Nil) {
-				if(line->StartsWith("event:") | line->StartsWith("data:")) {
-					# a stream of events, not of JSON lines
-					if(Web.HTTP.WebCommon->IsErrorLine(line)) {
-						@error := @error ?? "the server reported an error after the end of the reply";
-						reported := true;
-					};
-				}
-				else if(<>line->StartsWith(":")) {
-					judge->Add(line, true);
-				};
+				judge->Feed(line, true);
 				line := ReadLine();
 			};
 			judge->Finish(true);

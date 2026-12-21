@@ -802,7 +802,10 @@ bundle Web.HTTP {
 			return IsErrorValue(data, 0);
 		}
 
-		# An object, or each object of an array (an array of events), from the first value at or after 'start'
+		# An object, or each object of an array (an array of events), from the first value at or after 'start'.
+		# It does not recurse: a document nested a million arrays deep is one loop, so no depth can
+		# take the process down (the JSON parser refuses what is nested more than 64 deep, and so
+		# fails an event that is; here a document is judged by what it says, wherever it stands).
 		function : IsErrorValue(data : String, start : Int) ~ Bool {
 			size := data->Size();
 			i := start;
@@ -821,26 +824,47 @@ bundle Web.HTTP {
 				return false;
 			};
 
-			# the elements, one after another: an object is looked into, anything else is stepped over
-			i += 1;
+			# the elements of the array and of any array inside it: an object is looked into, a
+			# string is stepped over (brackets in it do not count), anything else is passed
+			depth := 0;
 			while(i < size) {
-				while(i < size & IsGap(data, i, ',')) {
-					i += 1;
-				};
-				if(i >= size | data->Get(i) = ']') {
-					return false;
-				};
-
 				c := data->Get(i);
-				if(c = '{' | c = '[') {
-					if(IsErrorValue(data, i)) {
+				if(c = '"') {
+					i := EndOfString(data, i);
+				}
+				else if(c = '{') {
+					if(IsErrorObject(data, i)) {
 						return true;
 					};
+					i := EndOfValue(data, i);
+				}
+				else if(c = '[') {
+					depth += 1;
+					i += 1;
+				}
+				else if(c = ']') {
+					depth -= 1;
+					if(depth <= 0) {
+						return false;
+					};
+					i += 1;
+				}
+				else {
+					i += 1;
 				};
-				i := EndOfValue(data, i);
 			};
 
 			return false;
+		}
+
+		# the index just after the string whose opening quote is at 'start'
+		function : EndOfString(data : String, start : Int) ~ Int {
+			size := data->Size();
+			i := start + 1;
+			while(i < size & data->Get(i) <> '"') {
+				i += data->Get(i) = '\\' ? 2 : 1;
+			};
+			return i + 1;
 		}
 
 		# the index just after the value that starts at 'start' (the end of the text for one cut short)
@@ -2865,48 +2889,156 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@found : Bool;
 		@unexpected : Bool;
 		@limit : Int;
+		# the event that Feed is gathering: what the lines of an event stream say before their blank line
+		@ev_name : String;
+		@ev_data : String;
+		@ev_has : Bool;
+		@ev_named : Bool;
 
 		New(limit : Int) {
 			@limit := limit;
 			@text := "";
+			@ev_name := "message";
+			@ev_data := "";
 		}
 
-		# one line that is none of the reader's own; after_end is true once the reply has ended
-		method : public : Add(line : String, after_end : Bool) ~ Nil {
-			size := line->Size();
-			first := 0;
-			while(first < size & IsBlank(line->Get(first))) {
-				first += 1;
-			};
-
-			if(first >= size) {
-				if(@active) {
-					Append("\n");
+		#~
+		One line of a body that may hold events (lines of "data:", "event:" and so on) as well as
+		JSON lines. The fields of an event are gathered until its blank line, and then judged as
+		an event is: an error when its name says one failed or its data holds one (data over
+		several lines is joined as the SSE specification has it). A comment, an "id" and a "retry"
+		say nothing. Every other line goes to Add. This is what a reader that is not an SSEStream
+		(HttpStream) uses, so that a body is judged the same whichever reads it.
+		~#
+		method : public : Feed(line : String, after_end : Bool) ~ Nil {
+			if(line->IsEmpty()) {
+				if(@ev_has | @ev_named) {
+					Dispatch();
+					@plain := false;
+				}
+				else {
+					Add(line, after_end);
 				};
 				return;
 			};
 
-			if(<>@active) {
-				c := line->Get(first);
-				if(c <> '{' & c <> '[') {
-					# text that is no JSON document
-					@plain := true;
-					if(after_end) {
-						@unexpected := true;
+			if(line->Get(0) = ':') {
+				return;
+			};
+
+			colon := line->Find(':');
+			field := line;
+			value := "";
+			if(colon >= 0) {
+				field := line->SubString(colon);
+				if(colon + 1 < line->Size()) {
+					value := line->SubString(colon + 1, line->Size() - colon - 1);
+					if(value->Size() > 0 & value->Get(0) = ' ') {
+						value := value->SubString(1, value->Size() - 1);
+					};
+				};
+			};
+
+			if(field->Equals("data")) {
+				Interrupt();
+				if(@ev_has) {
+					AddData("\n");
+				};
+				AddData(value);
+				@ev_has := true;
+			}
+			else if(field->Equals("event")) {
+				Interrupt();
+				@ev_name := value;
+				@ev_named := <>value->Equals("message");
+			}
+			else if(field->Equals("id") | field->Equals("retry")) {
+				Interrupt();
+			}
+			else {
+				Add(line, after_end);
+			};
+		}
+
+		method : AddData(text : String) ~ Nil {
+			if(@ev_data->Size() <= @limit) {
+				@ev_data->Append(text);
+			};
+		}
+
+		# the event gathered is judged, and the next one starts afresh
+		method : Dispatch() ~ Nil {
+			failing := Web.HTTP.WebCommon->IsErrorLine("event: {$@ev_name}");
+			if(<>failing & @ev_has) {
+				failing := Web.HTTP.WebCommon->IsErrorJson(@ev_data);
+			};
+			if(failing) {
+				@found := true;
+			};
+
+			@ev_name := "message";
+			@ev_data := "";
+			@ev_has := false;
+			@ev_named := false;
+		}
+
+		# one line that is none of the reader's own; after_end is true once the reply has ended.
+		# Nothing here recurses and nothing is kept past the limit, however many documents a line
+		# holds or however deep they are nested: the line is walked once, by position
+		method : public : Add(line : String, after_end : Bool) ~ Nil {
+			size := line->Size();
+			pos := 0;
+			while(pos < size) {
+				first := SkipBlank(line, pos);
+				if(first >= size) {
+					if(@active) {
+						Append("\n");
 					};
 					return;
 				};
-				Start();
+
+				if(<>@active) {
+					if(line->Get(first) <> '{' & line->Get(first) <> '[') {
+						# text that is no JSON document
+						@plain := true;
+						if(after_end) {
+							@unexpected := true;
+						};
+						return;
+					};
+					Start();
+					pos := first;
+				};
+
+				# where this document ends on the line, if it does: brackets inside a string do not
+				# count, and a backslash escapes the next character
+				closed := Walk(line, pos);
+				if(closed >= 0) {
+					Append(line->SubString(pos, closed + 1 - pos));
+					Judge(false);
+					pos := closed + 1;
+				}
+				else {
+					Append(line->SubString(pos, size - pos));
+					Append("\n");
+					pos := size;
+				};
 			};
+		}
 
-			Append(line);
-			Append("\n");
+		method : SkipBlank(line : String, pos : Int) ~ Int {
+			i := pos;
+			while(i < line->Size() & IsBlank(line->Get(i))) {
+				i += 1;
+			};
+			return i;
+		}
 
-			# the characters of this line, to see where the document ends: brackets inside a string
-			# do not count, and a backslash escapes the next character
-			i := 0;
-			closed := -1;
-			while(i < size & closed < 0) {
+		# the index of the bracket that closes the document, or -1; the state carries over to the next line
+		method : Walk(line : String, pos : Int) ~ Int {
+			size := line->Size();
+			i := pos;
+			while(i < size) {
 				c := line->Get(i);
 				if(@in_string) {
 					if(@escaped) {
@@ -2928,23 +3060,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				else if(c = '}' | c = ']') {
 					@depth -= 1;
 					if(@depth <= 0) {
-						closed := i;
+						return i;
 					};
 				};
 				i += 1;
 			};
-
-			if(closed >= 0) {
-				Judge(false);
-				# a second document on the same line
-				if(closed + 1 < size) {
-					Add(line->SubString(closed + 1, size - closed - 1), after_end);
-				};
-			}
-			else if(@text->Size() > @limit) {
-				# larger than a document is read to: what arrived is all that is judged
-				Judge(false);
-			};
+			return -1;
 		}
 
 		# a field of the reader's own ends a document that was still going
@@ -2958,6 +3079,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		method : public : Finish(after_end : Bool) ~ Nil {
 			if(@active) {
 				Judge(true);
+			};
+			# an event whose blank line never came is judged too: an error is one however it ends
+			if(@ev_has | @ev_named) {
+				Dispatch();
 			};
 			if(@plain) {
 				@unexpected := true;
@@ -3005,8 +3130,9 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		}
 
 		method : Append(text : String) ~ Nil {
+			# past the limit nothing more is kept, though the document is still followed to its end
 			if(@text->Size() <= @limit) {
-				@text += text;
+				@text->Append(text);
 			};
 		}
 
@@ -3156,7 +3282,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_line := 1048576;
 			@max_event := 16777216;
 			@one := Byte->New[1];
-			@scan := BodyScan->New(1048576);
+			@scan := BodyScan->New(8388608);
 			@retry := -1;
 			@tail_bytes := -1;
 			@tail_timeout := 300000;
