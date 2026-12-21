@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 #~
 How the stream readers frame a response body: Web.HTTP.HttpStream, and
 HttpsClient->StreamPost (the server-sent-event reader, Web.HTTP.SSEStream) over https,
