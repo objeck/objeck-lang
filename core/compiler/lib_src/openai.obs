@@ -5719,8 +5719,9 @@ if(completion <> Nil) {
 				};
 			};
 
-			# the usage and [DONE] may still be on their way; a server that only sends
-			# keep-alives after the finish reason is not waited for
+			# the usage and [DONE] may still be on their way. A body with a declared end is read
+			# to it, within the client's read timeout; one that runs to the close is read on only
+			# briefly, so a server that only sends keep-alives after the finish reason is let go
 			if(@finish_reason <> Nil) {
 				@events->SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
 			};

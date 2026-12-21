@@ -64,6 +64,10 @@ class GeminiHttpTest {
 	@linger_ms : static : Int;
 	@pinging : static : Bool;
 	@no_length : static : Bool;
+	# text the next reply sends late: @tail_text goes out @tail_after_ms after the rest, and its
+	# length is part of the Content-Length declared
+	@tail_text : static : String;
+	@tail_after_ms : static : Int;
 
 	# what to answer, first in first out
 	@codes : static : Vector<IntRef>;
@@ -182,7 +186,12 @@ class GeminiHttpTest {
 		content := reply->ToByteArray();
 		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
 		size := content->Size();
-		declared := size + GeminiHttpTest->TakeWithheld();
+		tail_text := @tail_text;
+		tail_after := @tail_after_ms;
+		@tail_text := Nil;
+		@tail_after_ms := 0;
+		tail_bytes := tail_text <> Nil ? tail_text->ToByteArray() : Nil;
+		declared := size + GeminiHttpTest->TakeWithheld() + (tail_bytes <> Nil ? tail_bytes->Size() : 0);
 		if(@no_length) {
 			@no_length := false;
 		}
@@ -193,6 +202,12 @@ class GeminiHttpTest {
 		client->WriteString(status);
 		client->WriteBuffer(0, size, content);
 		client->Flush();
+
+		if(tail_bytes <> Nil) {
+			System.Concurrency.Thread->Sleep(tail_after);
+			client->WriteBuffer(0, tail_bytes->Size(), tail_bytes);
+			client->Flush();
+		};
 
 		linger := @linger_ms;
 		pinging := @pinging;
@@ -422,6 +437,13 @@ class GeminiHttpTest {
 		};
 		@linger_ms := linger_ms;
 		@pinging := pinging;
+	}
+
+	# events whose body is declared to include `tail`, which is sent `after_ms` after the rest
+	function : PushLateTail(events : String, tail : String, after_ms : Int) ~ Nil {
+		PushEvents(events);
+		@tail_text := J(tail);
+		@tail_after_ms := after_ms;
 	}
 
 	function : PushEvents(events : String) ~ Nil {
@@ -1215,23 +1237,44 @@ class GeminiHttpTest {
 		Check("DONE then the end of the body: a candidate", stream <> Nil & stream->GetCandidate() <> Nil);
 
 		"-- a body kept open after the finish reason"->PrintLine();
+		# a body declared longer than it is, the connection then held quiet for 3 s and closed: the
+		# body's end is waited for, however long that is within the read timeout, and it never comes
 		Reset();
-		PushOpenEvents(events, 100, 5000, false);
+		PushOpenEvents(events, 100, 3000, false);
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		timer := System.Time.Timer->New(true);
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		elapsed := timer->GetElapsedTime();
-		Check("quiet after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		Check("quiet after the finish reason: not waited out", elapsed < 4.0);
+		Check("quiet after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
+		Has("quiet after the finish reason, short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		Check("quiet after the finish reason, short of the length: the cut was waited for", elapsed > 2.5);
 
 		Reset();
-		PushOpenEvents(events, 100000, 5000, true);
+		PushOpenEvents(events, 100000, 3000, true);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("keep-alive after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
+
+		# the rest of a framed body, an error event in it, 2.6 s after the finish reason: seen
+		Reset();
+		PushLateTail(events, Data("{'error':{'message':'overloaded'}}"), 2600);
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		timer := System.Time.Timer->New(true);
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		elapsed := timer->GetElapsedTime();
-		Check("keep-alive after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		Check("keep-alive after the finish reason: not waited out", elapsed < 4.0);
+		Check("an error event 2.6 s after the finish reason: no candidate", stream <> Nil & candidate = Nil);
+		Has("an error event 2.6 s after the finish reason: says so", EndPoint->GetLastError(), "overloaded");
+		Check("an error event 2.6 s after the finish reason: waited for", elapsed > 2.0);
+
+		# the same, a harmless comment: a slow but whole tail is a candidate
+		Reset();
+		PushLateTail(events, ": still here\n\n", 2600);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		timer := System.Time.Timer->New(true);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		elapsed := timer->GetElapsedTime();
+		Check("a slow, whole tail: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("a slow, whole tail: waited for", elapsed > 2.0);
 
 		# a body that runs to the close is not read past the finish reason
 		Reset();
@@ -1242,6 +1285,7 @@ class GeminiHttpTest {
 		elapsed := timer->GetElapsedTime();
 		Check("no length, open after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
 		Check("no length, open after the finish reason: no wait", elapsed < 1.5);
+		System.Concurrency.Thread->Sleep(4000);
 
 		Reset();
 		PushOpenEvents(events, -1, 0, false);
@@ -2733,6 +2777,24 @@ class GeminiHttpTest {
 		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
 		Has("and why", EndPoint->GetLastError(), "longer than the limit");
 
+		"-- a function call whose arguments the model wrote with a raw line break"->PrintLine();
+		raw := Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s9','name':'get_weather','arguments':{}}}");
+		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'Ca\\n'}}");
+		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'iro\\t!\\'}'}}");
+		raw += Data("{'event_type':'interaction.completed','interaction':{'id':'i9','status':'requires_action'}}");
+		Reset();
+		PushEvents(raw);
+		stream := Interaction->Stream(request, "test-key");
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("arguments with a raw line break and tab: an interaction", reply <> Nil);
+		if(reply <> Nil) {
+			calls := reply->GetFunctionCalls();
+			Check("arguments with a raw line break and tab: the call", calls->Size() = 1);
+			if(calls->Size() = 1) {
+				Same("arguments with a raw line break and tab: the text is kept", Value(calls->Get(0)->GetArgs(), "city"), "Ca" + "\n" + "iro" + "\t" + "!");
+			};
+		};
+
 		"-- a streamed interaction whose body is cut after it completes"->PrintLine();
 		done := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
 		done += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
@@ -2753,13 +2815,30 @@ class GeminiHttpTest {
 		stream := Interaction->Stream(request, "test-key");
 		Check("completed, DONE, whole: an interaction", stream <> Nil & stream->GetInteraction() <> Nil);
 
+		# short of the length, then quiet for 3 s: the cut is waited for, and no interaction
 		Reset();
-		PushOpenEvents(done, 100, 5000, false);
+		PushOpenEvents(done, 100, 3000, false);
 		stream := Interaction->Stream(request, "test-key");
 		timer := System.Time.Timer->New(true);
 		reply := stream = Nil ? Nil : stream->GetInteraction();
 		elapsed := timer->GetElapsedTime();
-		Check("quiet after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
-		Check("quiet after completing: not waited out", elapsed < 4.0);
+		Check("quiet after completing, short of the length: none", stream <> Nil & reply = Nil);
+		Check("quiet after completing, short of the length: the cut was waited for", elapsed > 2.5);
+
+		# an error event 2.6 s after completing: seen
+		Reset();
+		PushLateTail(done, Data("{'event_type':'error','error':{'message':'late failure'}}"), 2600);
+		stream := Interaction->Stream(request, "test-key");
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("an error event 2.6 s after completing: none", stream <> Nil & reply = Nil);
+		Has("an error event 2.6 s after completing: says so", EndPoint->GetLastError(), "error after the end");
+
+		# a slow but whole tail: an interaction
+		Reset();
+		PushLateTail(done, "event: done\ndata: [DONE]\n\n", 2600);
+		stream := Interaction->Stream(request, "test-key");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("a slow, whole tail after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
 	}
 }

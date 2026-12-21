@@ -385,6 +385,11 @@ stream->Close();
 					NextChar();
 					ReadEscape(buffer);
 				}
+				else if(@cur_char < ' ') {
+					# RFC 8259 section 7: U+0000 to U+001F must be escaped in a string
+					escape := ControlEscape(@cur_char->As(Int));
+					SetError("raw control character in a string, write it as the escape {$escape}");
+				}
 				else {
 					buffer->Append(@cur_char);
 					NextChar();
@@ -396,13 +401,25 @@ stream->Close();
 			};
 
 			if(@eof | @cur_char <> '"') {
-				SetError("unterminated string");
+				SetError(@eof ? "unterminated string" : "unterminated string (a raw line break is not allowed in a string, write it as the escape \\n)");
 				return false;
 			};
 			NextChar();
 			@value := buffer;
 
 			return true;
+		}
+
+		# the backslash-u escape of a control character
+		function : ControlEscape(code : Int) ~ String {
+			digits := "0123456789abcdef";
+			escape := String->New();
+			escape->Append('\\');
+			escape->Append('u');
+			escape->Append("00");
+			escape->Append(digits->Get(code / 16));
+			escape->Append(digits->Get(code % 16));
+			return escape;
 		}
 
 		# Collects any run of digits, '-', '+', '.', 'e' and 'E', and checks it

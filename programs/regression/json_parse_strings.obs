@@ -82,7 +82,8 @@ class JsonParseStrings {
     Reads("\"ends with an escape\\n\"", "ends with an escape\n");
     Reads("\"\\nstarts with one\"", "\nstarts with one");
     Reads("\"raw caf\u00e9 \u4e16\u754c\"", "raw caf\u00e9 \u4e16\u754c");
-    Reads("\"raw\ttab\"", "raw\ttab");
+    # a raw control character in a string is refused (RFC 8259 section 7); json_control_chars covers it
+    Check("a raw tab is refused", JsonParser->TextToElement("\"raw\ttab\"") = Nil);
     Reads("\"\"", "");
   }
 
@@ -137,12 +138,14 @@ class JsonParseStrings {
     given->Delete(1, 1);
     Check("a change to the input is not seen", parser->Parse() & parser->GetRoot()->ToString()->Equals("[123]"));
 
-    # a zero in a string is a character of it
+    # a zero written as the escape \u0000 is a character of the string; a raw one is refused
+    zero := String->New("[\"a\\u0000b\"]");
+    root := JsonParser->TextToElement(zero);
+    Check("an escaped zero inside a string is kept", root <> Nil & root->Get(0)->GetValue()->Size() = 3);
     zero := String->New("[\"a");
     zero->Append('\0');
     zero->Append("b\"]");
-    root := JsonParser->TextToElement(zero);
-    Check("a zero inside a string is kept", root <> Nil & root->Get(0)->GetValue()->Size() = 3);
+    Check("a raw zero inside a string is refused", JsonParser->TextToElement(zero) = Nil);
     Check("the error names the word and offset", Why("  [tru]  ")->Equals("*** Unexpected bare word 'tru' at offset 1 ***"));
 
     # String->Trim leaves U+0085 where it is, so it is not space to the parser

@@ -173,8 +173,29 @@ class MockServer from System.Concurrency.Thread {
 		# closed), or kept open ("-open")
 		crafted := OpenAIFeaturesTest->Crafted(body);
 		if(crafted <> Nil) {
-			declared := crafted->ToByteArray()->Size() + 100;
+			# "-open": the body whole, the connection then kept open (its end is known: no wait).
+			# "-late-ok", "-late-err": the body is declared to include a tail, sent 2.6 s late, a
+			# keep-alive comment or an error event. "-late-cut": short of its length, the connection
+			# closing 2.6 s late. "-short": short of its length, closed at once.
+			tail := "";
+			if(body->Find("-late-ok") > -1) {
+				tail := ": still here\n\n";
+			}
+			else if(body->Find("-late-err") > -1) {
+				tail := "data: {\"error\":{\"message\":\"late failure\"}}\n\n";
+			};
+			declared := crafted->ToByteArray()->Size() + tail->ToByteArray()->Size();
+			if(body->Find("-short") > -1 | body->Find("-late-cut") > -1) {
+				declared += 100;
+			};
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$crafted}");
+			if(body->Find("-late-") > -1) {
+				System.Concurrency.Thread->Sleep(2600);
+				if(tail->Size() > 0) {
+					client->WriteString(tail);
+				};
+				return true;
+			};
 			return body->Find("-open") < 0;
 		};
 		if(headers->Find("sec-websocket-key") <> Nil) {
@@ -1567,7 +1588,29 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		response := stream = Nil ? Nil : stream->GetResponse();
 		Check("response.completed, then kept open: a response", response <> Nil);
-		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 2.0);
+
+		# the end of a framed body comes 2.6 s after response.completed: waited for, and an error
+		# event or a cut in it is seen
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-ok", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, a whole tail 2.6 s late: a response", response <> Nil & timer->GetElapsedTime() > 2.0);
+
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-err", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, an error event 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, an error event 2.6 s late: says so", Has(EndPoint->GetLastError(), "error after the end"));
+
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-cut", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, a cut 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
@@ -1581,7 +1624,24 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		completion := chat = Nil ? Nil : chat->GetCompletion();
 		Check("[DONE], then kept open: a completion", completion <> Nil);
-		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 2.0);
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-ok", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		timer := System.Time.Timer->New(true);
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], a whole tail 2.6 s late: a completion", completion <> Nil & timer->GetElapsedTime() > 2.0);
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-err", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], an error event 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-cut", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], a cut 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
+		Check("[DONE], a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
 
 		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		text := chat <> Nil & chat->HasNext() ? chat->Next() : Nil;

@@ -6774,7 +6774,8 @@ result->GetText()->PrintLine();
 				return Object();
 			};
 
-			json := JsonParser->TextToElement(text);
+			# the text a model wrote: a raw control character in a string is read
+			json := JsonParser->TextToElementLenient(text);
 			if(IsObject(json)) {
 				return json;
 			};

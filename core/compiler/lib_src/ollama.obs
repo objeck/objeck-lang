@@ -4105,9 +4105,10 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			@success := status->Equals("success");
-			# the operation is over: a server that keeps the body open is not waited for, and
-			# what it sends within the tail limits can still report an error. The success
-			# that ends a create's pull of its base is not the end: the create follows
+			# the operation is over: a body with a declared end is read to it, so a cut or an
+			# error after the success is seen, and one that runs to the close is waited for
+			# only briefly. The success that ends a create's pull of its base is not the end:
+			# the create follows
 			if(@success) {
 				if(@pulling) {
 					@pulling := false;
@@ -4144,7 +4145,8 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		#~
 		Closes the connection; the server may then abandon the operation. After a success
 		event, what is left of the reply is read first, as it may still report an error
-		(a server that keeps the body open is waited for no more than about two seconds).
+		(a body with a declared end is read to it, for as long as the stream's read timeout allows;
+		a server that keeps a body that runs to the close open is waited for about two seconds).
 		~#
 		method : public : Close() ~ Nil {
 			if(<>@finished & @success) {
