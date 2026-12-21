@@ -1344,6 +1344,18 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_lib_spawn.py "$BIN"
 
+    # The linker keeps the library classes a program uses, and did not count a class a
+    # library names only in 'x->TypeOf(Class)' or as the owner of a function value: the
+    # program was refused at load (class id out of range) or held a Nil function.
+    - name: a library class reached only through TypeOf or a function value (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_typeof.py "$BIN"
+
     # `Vector[]<T>` as a parameter built fine inside a library and resolved for
     # callers inside it, but a program that linked the library was told the method
     # did not exist: the signature came back out of the .obl with its array
