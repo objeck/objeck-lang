@@ -109,6 +109,26 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   with `#number `, or two names that mask alike was recorded differently by an earlier build of this version
   and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt. Test:
   `agent_replay_test`.
+- **No two tool schemas or sets of arguments are recorded as one, unless they differ only in a key.** The
+  second of two member names that mask alike is recorded as `[REDACTED#2]`, and a member whose name was that
+  text already was recorded the same way, so a schema changed from `{"sk-a...":1,"sk-b...":2}` to
+  `{"sk-a...":1,"[REDACTED#2]":2}` replayed. Every place where masking writes something of its own was gone
+  through, and each now reads back in one way only. A name that holds `[REDACTED#` is recorded with `#0#`
+  after it (`[REDACTED#0#2]`), which no numbered mark has; an object a replay hands back keeps its recorded
+  names by which object it is, as a masked number does, so arguments with two alike names still replay. Under
+  a member named for the `Authorization` header, a value that a registered key reached into from the header's
+  name was recorded as `[REDACTED]` whatever came after the key; what comes after is now kept. A number built
+  from text that is no number, with a key in it, keeps each other character (they were all recorded as `19`).
+  Three cases that can't be kept apart leave the run recorded but not replayed, as a text escaped too deeply
+  already did: JSON in a string whose masked form does not line up with its spelling (it was written afresh,
+  which lost how it was spelled), a registered key that spells what masking writes or reaches across a name
+  and its value, and a new member whose name is already one of a handed-back object's recorded names. What
+  still compares equal is what a replay needs to: a key and another key, and a key and the mask `[REDACTED]`
+  written out, since a replay hands the program the mask where the recording handed it the key. A tape with
+  a member name that holds `[REDACTED#` in the program's own text was recorded differently by an earlier
+  build of this version and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt.
+  Test: `agent_replay_test` (14,535 pairs of objects built from names and values that read as each other's
+  masks, and 553 of them replayed both ways as schemas).
 - **How a prompt spells a character is compared beside a mask the prompt itself holds.** Under a member named
   for the `Authorization` header, a string that held the text `[REDACTED]` right beside a struck token was
   written afresh, so `\u0021` and `!` after it compared equal, and so did `\u005bREDACTED]` and `[REDACTED]`.
