@@ -1486,8 +1486,8 @@ What a tape covers, and what it does not:
 - A number that is a key is recorded as a number, and comes back as one: `-0e-15`, a zero no one writes,
   with two more digits for each character beside the key (`-0e-0915` for a 9 in front of it). So a number
   that is a key never compares equal to a string, whatever the string says, and only to the same number
-  with another key in the same place. A registered key that is itself part of such a number (`0e-0915`)
-  would be masked inside it, and that tape does not replay.
+  with another key in the same place. A registered key that is itself part of such a number (`-0e-0915`)
+  is masked inside it, and a tape that has to hand that number back does not replay.
 - Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
   inside a tool is replaced by that tool's recorded result.
