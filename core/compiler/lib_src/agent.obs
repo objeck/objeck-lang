@@ -5223,7 +5223,7 @@ result->GetText()->PrintLine();
 							Swaps(original, "", Vector->New()<String>, held, swapped);
 						};
 					};
-					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original, swapped);
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original, swapped, original);
 				}
 				else if(recorded <> Nil) {
 					@tape->CheckOutcome(recorded, outcome);
@@ -5281,6 +5281,24 @@ result->GetText()->PrintLine();
 
 		# gives a replayed call what the tool or its approver made of its arguments
 		method : private : Restore(call : AgentToolCall, event : JsonElement) ~ Nil {
+			# the arguments were written into and then replaced: the first object, which the raw
+			# reply may hold, is written into as it was, before the call is given the other
+			left := AgentJs->Text(event, "left");
+			if(left <> Nil & call->GetArguments() <> Nil) {
+				stood := @tape->Restored(left);
+				done := false;
+				if(stood <> Nil) {
+					if(CanMerge(call->GetArguments(), stood)) {
+						Merge(call->GetArguments(), stood, "", Hash->New()<String, JsonElement>);
+						done := true;
+					};
+				};
+				if(<>done) {
+					name := call->GetName();
+					@tape->Fail("the arguments of '{$name}' were written into and then replaced when this run was recorded, and a member was taken out of them or an item of a list changed, which a replay can't do to the reply's own JSON, so the run can't be replayed");
+				};
+			};
+
 			changed := AgentJs->Text(event, "changed");
 			if(changed = Nil) {
 				return;
@@ -7131,6 +7149,16 @@ if(tape->GetMismatch() <> Nil) {
 				return Nil;
 			};
 
+			# an event that was edited is said to be, before anything is read from it
+			if(@next < @events->Size()) {
+				flaw := Flaw(JsonParser->TextToElement(@events->Get(@next)));
+				if(flaw <> Nil) {
+					number := @next + 1;
+					Fail("{$doing} where event {$number} of the recording is damaged: {$flaw}");
+					return Nil;
+				};
+			};
+
 			found := PeekKind();
 			if(found = Nil) {
 				Fail("{$doing} where the recording has ended");
@@ -7145,6 +7173,156 @@ if(tape->GetMismatch() <> Nil) {
 			event := JsonParser->TextToElement(@events->Get(@next));
 			@next += 1;
 			return event;
+		}
+
+		# what is wrong with an event of a recording, or Nil. The recorder writes no null anywhere,
+		# and each member it writes is of one kind, so an event that has a null, or a member of
+		# another kind, was edited. Members the recorder does not write are left alone
+		function : private : Flaw(event : JsonElement) ~ String {
+			if(<>AgentJs->IsObject(event)) {
+				return "it is not an object";
+			};
+			empty := NullAt(event, "");
+			if(empty <> Nil) {
+				return "'{$empty}' is null";
+			};
+			if(<>IsString(event->Get("event"))) {
+				return event->Has("event") ? "'event' is not a string" : "it has no 'event'";
+			};
+
+			kind := event->Get("event")->GetString();
+			if(kind->Equals("model")) {
+				wrong := Wrong(event, "", ["head=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
+					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				added := event->Get("added");
+				if(added <> Nil) {
+					for(i := 0; i < added->Size(); i += 1;) {
+						if(<>IsString(added->Get(i))) {
+							return "'added[{$i}]' is not a string";
+						};
+					};
+				};
+				calls := event->Get("calls");
+				if(calls <> Nil) {
+					for(i := 0; i < calls->Size(); i += 1;) {
+						if(<>AgentJs->IsObject(calls->Get(i))) {
+							return "'calls[{$i}]' is not an object";
+						};
+						wrong := Wrong(calls->Get(i), "calls[{$i}].", ["id=s", "name=s", "arguments=j", "raw_node=n", "same_as=n"]);
+						if(wrong <> Nil) {
+							return wrong;
+						};
+					};
+				};
+			}
+			else if(kind->Equals("tool")) {
+				wrong := Wrong(event, "", ["name=s", "arguments=s", "changed=s", "left=j", "swapped=a", "content=s", "status=s",
+					"millis=n", "ran=t", "halted=t", "replaced=t", "halt_before=s", "halt=s", "why=s"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				swapped := event->Get("swapped");
+				if(swapped <> Nil) {
+					for(i := 0; i < swapped->Size(); i += 1;) {
+						if(<>AgentJs->IsObject(swapped->Get(i))) {
+							return "'swapped[{$i}]' is not an object";
+						};
+						wrong := Wrong(swapped->Get(i), "swapped[{$i}].", ["at=a", "was=j"]);
+						if(wrong <> Nil) {
+							return wrong;
+						};
+						steps := swapped->Get(i)->Get("at");
+						if(steps <> Nil) {
+							for(j := 0; j < steps->Size(); j += 1;) {
+								if(<>IsString(steps->Get(j))) {
+									return "'swapped[{$i}].at[{$j}]' is not a string";
+								};
+							};
+						};
+					};
+				};
+			}
+			else if(kind->Equals("value")) {
+				return Wrong(event, "", ["name=s", "value=s", "deep=t"]);
+			}
+			else if(kind->Equals("end")) {
+				return Wrong(event, "", ["stop=s", "why=s", "model_calls=n", "tool_calls=n", "edited=t", "deep=t", "elsewhere=t"]);
+			}
+			else if(kind->Equals("refused")) {
+				return Wrong(event, "", ["stop=s"]);
+			};
+			return Nil;
+		}
+
+		# the first of these members that is there and is not of its kind: s for a string, n for a
+		# whole number, t for true, a for an array, j for a string that holds JSON
+		function : private : Wrong(json : JsonElement, at : String, members : String[]) ~ String {
+			each(i : members) {
+				member := members[i];
+				name := member->SubString(0, member->Size() - 2);
+				kind := member->Get(member->Size() - 1);
+				elem := json->Get(name);
+				if(elem <> Nil) {
+					what := "a string";
+					fits := IsString(elem);
+					if(kind = 'n') {
+						what := "a whole number";
+						fits := IsWhole(elem);
+					}
+					else if(kind = 't') {
+						what := "true";
+						fits := elem->GetType() = JsonElement->JsonType->TRUE;
+					}
+					else if(kind = 'a') {
+						what := "a list";
+						fits := AgentJs->IsArray(elem);
+					}
+					else if(kind = 'j') {
+						what := "a string that holds JSON";
+						fits := IsJson(elem);
+					};
+					if(<>fits) {
+						return "'{$at}{$name}' is not {$what}";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# where in a value the first null is, or Nil for none
+		function : private : NullAt(elem : JsonElement, at : String) ~ String {
+			if(AgentJs->IsObject(elem)) {
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					under := at->Size() = 0 ? name : "{$at}.{$name}";
+					child := elem->Get(name);
+					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
+						return under;
+					};
+					found := NullAt(child, under);
+					if(found <> Nil) {
+						return found;
+					};
+				};
+			}
+			else if(AgentJs->IsArray(elem)) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					under := "{$at}[{$i}]";
+					child := elem->Get(i);
+					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
+						return under;
+					};
+					found := NullAt(child, under);
+					if(found <> Nil) {
+						return found;
+					};
+				};
+			};
+			return Nil;
 		}
 
 		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
@@ -8489,7 +8667,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool, swapped : JsonElement) ~ Nil {
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool, swapped : JsonElement, first : JsonElement) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -8529,6 +8707,14 @@ if(tape->GetMismatch() <> Nil) {
 			};
 			if(replaced) {
 				event->Insert("replaced", true);
+				# the object the call had first may be part of the reply's raw JSON, and whoever
+				# gave the call another may have written into it before: how it was left
+				if(first <> Nil) {
+					stood := MaskedArguments(first);
+					if(<>stood->Equals(asked)) {
+						event->Insert("left", stood);
+					};
+				};
 			};
 			if(before <> Nil) {
 				event->Insert("halt_before", before);
@@ -8561,6 +8747,7 @@ if(tape->GetMismatch() <> Nil) {
 			if((named <> Nil & <>IsString(named)) | <>IsString(AgentJs->Child(event, "arguments")) |
 					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
 					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
+					(event->Has("left") & (<>IsJson(event->Get("left")) | <>event->Has("replaced"))) |
 					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
 					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") | <>IsFlag(event, "replaced") |
 					<>IsStatus(AgentJs->Text(event, "status"))) {

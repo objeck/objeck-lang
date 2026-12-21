@@ -111,6 +111,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   with `#number `, or two names that mask alike was recorded differently by an earlier build of this version
   and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt. Test:
   `agent_replay_test`.
+- **Arguments an approver or a tool wrote into and then replaced replay with the reply's raw JSON as it was.** The
+  first arguments object can be part of the reply's raw JSON (Gemini and Anthropic hand out a piece of it). A
+  replay gave the call the new arguments but left the first object as the model sent it, so the raw JSON read
+  differently and the replay stopped with `replay_mismatch`. The tape now also
+  records how the first object was left (a `left` member of the tool event, written only in this case) and a
+  replay writes that into it before giving the call the other. Test: `agent_replay_test`.
+- **An edited tape is reported as damaged, with the event and the member.** The recorder writes no `null`, and
+  each member it writes is of one kind. An event with a `null` anywhere (a model reply's tool call, a call's
+  id, name or arguments, an item of a list), or with a member of another kind, was reported under whatever
+  the replay tripped over first: "the recording has ended", "a '7' event", a prompt that differs. Every event
+  is now checked as it is read, and the replay stops with, for example, `event 3 of the recording is damaged:
+  'calls[1]' is null` or `'calls[0].id' is not a string`. Test: `agent_replay_test` (each member and list item
+  of each kind of event, 170 places, made `null` and made another kind of value).
 - **No two tool schemas or sets of arguments are recorded as one, unless they differ only in a key.** The
   second of two member names that mask alike is recorded as `[REDACTED#2]`, and a member whose name was that
   text already was recorded the same way, so a schema changed from `{"sk-a...":1,"sk-b...":2}` to
@@ -149,14 +162,6 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.
 - **`JsonParser` no longer makes an extra, trimmed copy of a document that needs none.**
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the `int:string:format` property set to `dec` or `oct`, a `\u` escape had been written with those digits, and is now always hex.
-
-### Known limitations of record and replay
-
-Each needs unusual input:
-
-- An approver that writes into a call's arguments object and then replaces the arguments leaves the replayed
-  reply's raw JSON with the values from before the write. The tool's recorded arguments are unaffected.
-- A tape edited so that a model reply's tool call is `null` is not always reported as damaged.
 
 ### Known limitations of probabilistic programs
 
