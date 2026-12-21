@@ -579,6 +579,13 @@ class AiErrorShapesTest {
 			return;
 		};
 
+		# the readers that read an event by its type (the OpenAI Responses, the Anthropic and the Gemini
+		# Interactions streams) take no event that has members and no type between events, as it may have held a
+		# piece of the reply: with the bytes taken out these shapes are such events, and are refused there too
+		if(control & position = 1 & (reader->GetId() = 2 | reader->GetId() = 3 | reader->GetId() = 5)) {
+			return;
+		};
+
 		text := shape->GetText();
 		if(control) {
 			text := StripRaw(text);

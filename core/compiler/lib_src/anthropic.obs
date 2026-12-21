@@ -347,7 +347,7 @@ bundle API.Anthropic {
 		}
 
 		# true when the named child is left out, null, or of this kind
-		function : Allows(json : JsonElement, name : String, type : JsonElement->JsonType) ~ Bool {
+		function : AllowsOptional(json : JsonElement, name : String, type : JsonElement->JsonType) ~ Bool {
 			elem := Given(json, name);
 			return elem = Nil | elem->GetType() = type;
 		}
@@ -369,7 +369,7 @@ bundle API.Anthropic {
 			names := ["id", "model", "type", "role"];
 			each(i : names) {
 				name := names[i];
-				if(<>Allows(message, name, JsonElement->JsonType->STRING)) {
+				if(<>AllowsOptional(message, name, JsonElement->JsonType->STRING)) {
 					return "a reply's {$name} is not text";
 				};
 			};
@@ -388,21 +388,21 @@ bundle API.Anthropic {
 		}
 
 		function : StopFault(json : JsonElement) ~ String {
-			if(<>Allows(json, "stop_reason", JsonElement->JsonType->STRING)) {
+			if(<>AllowsOptional(json, "stop_reason", JsonElement->JsonType->STRING)) {
 				return "a reply's stop reason is not text";
 			};
-			if(<>Allows(json, "stop_sequence", JsonElement->JsonType->STRING)) {
+			if(<>AllowsOptional(json, "stop_sequence", JsonElement->JsonType->STRING)) {
 				return "a reply's stop sequence is not text";
 			};
 			return Nil;
 		}
 
 		function : UsageFault(json : JsonElement) ~ String {
-			if(<>Allows(json, "usage", JsonElement->JsonType->OBJECT)) {
+			if(<>AllowsOptional(json, "usage", JsonElement->JsonType->OBJECT)) {
 				return "a reply's usage is not an object";
 			};
 			usage := Given(json, "usage");
-			if(<>(Allows(usage, "input_tokens", JsonElement->JsonType->NUMBER) & Allows(usage, "output_tokens", JsonElement->JsonType->NUMBER))) {
+			if(<>(AllowsOptional(usage, "input_tokens", JsonElement->JsonType->NUMBER) & AllowsOptional(usage, "output_tokens", JsonElement->JsonType->NUMBER))) {
 				return "a reply's token count is not a number";
 			};
 			return Nil;
@@ -423,12 +423,12 @@ bundle API.Anthropic {
 
 			kind := Text(block, "type");
 			if(kind->Equals("text")) {
-				if(<>Allows(block, "text", JsonElement->JsonType->STRING)) {
+				if(<>AllowsOptional(block, "text", JsonElement->JsonType->STRING)) {
 					return "a text block's text is not text";
 				};
 			}
 			else if(kind->Equals("thinking")) {
-				if(<>(Allows(block, "thinking", JsonElement->JsonType->STRING) & Allows(block, "signature", JsonElement->JsonType->STRING))) {
+				if(<>(AllowsOptional(block, "thinking", JsonElement->JsonType->STRING) & AllowsOptional(block, "signature", JsonElement->JsonType->STRING))) {
 					return "a thinking block's thinking or signature is not text";
 				};
 			}
@@ -442,7 +442,7 @@ bundle API.Anthropic {
 				if(<>(IsWord(block, "id") & IsWord(block, "name"))) {
 					return "a tool call came without its id or name";
 				};
-				if(<>Allows(block, "input", JsonElement->JsonType->OBJECT)) {
+				if(<>AllowsOptional(block, "input", JsonElement->JsonType->OBJECT)) {
 					return "a tool's input is not an object";
 				};
 			}
@@ -875,9 +875,13 @@ bundle API.Anthropic {
 			};
 
 			if(<>IsRead(event)) {
-				# pings and kinds of event added later are let by
+				# pings and kinds of event added later are let by, named; one with no name is read by its type, and
+				# one that has no type is not one to skip, since it may be a piece of the message
 				if(named <> Nil & IsRead(named)) {
 					Refuse("a stream event's name and type disagree");
+				}
+				else if(named = Nil & json->GetType() = JsonElement->JsonType->OBJECT & json->Size() > 0 & (event->Size() = 0 | event->Equals("message"))) {
+					Refuse("a stream event has no type");
 				};
 				return Nil;
 			};
@@ -886,7 +890,12 @@ bundle API.Anthropic {
 				Refuse("a stream event is not an object");
 				return Nil;
 			};
-			if(typed <> Nil & (named = Nil | <>event->Equals(named))) {
+			# the type is there, and is the name: neither says it alone
+			if(typed = Nil) {
+				Refuse("a stream event has no type");
+				return Nil;
+			};
+			if(named = Nil | <>event->Equals(named)) {
 				Refuse("a stream event's name and type disagree");
 				return Nil;
 			};
@@ -1073,7 +1082,7 @@ bundle API.Anthropic {
 
 		# a message_delta: why the model stopped, and the tokens it used
 		method : private : EndContent(json : JsonElement) ~ Nil {
-			if(<>Field->Allows(json, "delta", JsonElement->JsonType->OBJECT)) {
+			if(<>Field->AllowsOptional(json, "delta", JsonElement->JsonType->OBJECT)) {
 				Refuse("a stream's message_delta held no object");
 				return;
 			};

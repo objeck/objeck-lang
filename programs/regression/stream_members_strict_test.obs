@@ -414,11 +414,18 @@ class StreamEventsStrictTest {
 	# variant 1 of the Responses reply has a function call in it, announced and listed at its end
 	function : Base(provider : Int, variant : Int) ~ String[] {
 		if(provider = 0) {
-			call := variant = 1 ? ",{'type':'function_call','id':'fc1','name':'f','call_id':'c','arguments':'{}','status':'completed'}" : "";
+			call := variant >= 1 ? ",{'type':'function_call','id':'fc1','name':'f','call_id':'c','arguments':'{}','status':'completed'}" : "";
+			if(variant = 2) {
+				call += ",{'type':'reasoning','id':'rs1','summary':[{'type':'summary_text','text':'x'}],'content':[{'type':'reasoning_text','text':'x'}]}";
+				call += ",{'type':'custom_tool_call','id':'ct1','call_id':'cc','name':'n','input':'x'}";
+				call += ",{'type':'mcp_call','id':'mc1','name':'t','server_label':'s','arguments':'x'}";
+				call += ",{'type':'code_interpreter_call','id':'ci1','code':'x','status':'completed'}";
+			};
+			refusal := variant = 2 ? ",{'type':'refusal','refusal':'x'}" : "";
 			return [Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}"),
 				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}"),
 				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}"),
-				Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}" + call + "],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}")];
+				Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}" + refusal + "]}" + call + "],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}")];
 		};
 		if(provider = 1) {
 			return [Data("{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}"),
@@ -545,42 +552,44 @@ class StreamEventsStrictTest {
 		rows := Vector->New()<Member>;
 		msg := "[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}]";
 		# the pieces of text
-		Add(rows, 0, 0, 1, "response.output_text.delta", "{'type':'response.output_text.delta',%M%'item_id':'msg','output_index':0,'content_index':0}", "delta", "'Hel'", "s");
-		Add(rows, 0, 0, 1, "response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel',%M%'output_index':0,'content_index':0}", "item_id", "'msg'", "mls");
+		Add(rows, 0, 2, 1, "response.output_text.delta", "{'type':'response.output_text.delta',%M%'item_id':'msg','output_index':0,'content_index':0}", "delta", "'Hel'", "s");
+		Add(rows, 0, 2, 1, "response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel',%M%'output_index':0,'content_index':0}", "item_id", "'msg'", "mls");
 		kinds := ["reasoning_summary_text", "refusal", "reasoning_text", "custom_tool_call_input", "mcp_call_arguments", "code_interpreter_call_code"];
+		items := ["rs1", "msg", "rs1", "ct1", "mc1", "ci1"];
 		each(i : kinds) {
 			event := "response.{$kinds[i]}.delta";
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'item_id':'i','output_index':0}", "delta", "'x'", "s");
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}','delta':'x',%M%'output_index':0}", "item_id", "'i'", "mls");
+			item := items[i];
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'item_id':'{$item}','output_index':0}", "delta", "'x'", "s");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','delta':'x',%M%'output_index':0}", "item_id", "'{$item}'", "mls");
 		};
 		# the arguments of a call
-		Add(rows, 0, 1, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta',%M%'item_id':'fc1'}", "delta", "'{}'", "");
-		Add(rows, 0, 1, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta','delta':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
-		Add(rows, 0, 1, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done',%M%'item_id':'fc1'}", "arguments", "'{}'", "s");
-		Add(rows, 0, 1, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done','arguments':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta',%M%'item_id':'fc1'}", "delta", "'{}'", "");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta','delta':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done',%M%'item_id':'fc1'}", "arguments", "'{}'", "s");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done','arguments':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
 		# the items of the output
 		each(i : 2) {
 			event := i = 0 ? "response.output_item.added" : "response.output_item.done";
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'output_index':0}", "item", "{'type':'message','id':'m1'}", "");
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}','item':{%M%'id':'m1'}}", "type", "'message'", "s");
-			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call',%M%'name':'f','call_id':'c'}}", "id", "'fc1'", "");
-			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1',%M%'call_id':'c'}}", "name", "'f'", "mls");
-			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f',%M%'status':'completed'}}", "call_id", "'c'", "mls");
-			Add(rows, 0, 1, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f','call_id':'c',%M%'status':'completed'}}", "arguments", "'{}'", "mls");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'output_index':0}", "item", "{'type':'message','id':'msg'}", "");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{%M%'id':'msg'}}", "type", "'message'", "s");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call',%M%'name':'f','call_id':'c'}}", "id", "'fc1'", "");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1',%M%'call_id':'c'}}", "name", "'f'", "mls");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f',%M%'status':'completed'}}", "call_id", "'c'", "mls");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f','call_id':'c',%M%'status':'completed'}}", "arguments", "'{}'", "mls");
 		};
 		# the response events
-		Add(rows, 0, 0, 0, "response.created", "{'type':'response.created',%M%'sequence_number':0}", "response", "{'id':'resp_s','object':'response','status':'in_progress','output':[]}", "o");
-		Add(rows, 0, 0, 0, "response.created", "{'type':'response.created','response':{%M%'status':'in_progress','output':[]}}", "id", "'resp_s'", "mls");
+		Add(rows, 0, 2, 0, "response.created", "{'type':'response.created',%M%'sequence_number':0}", "response", "{'id':'resp_s','object':'response','status':'in_progress','output':[]}", "o");
+		Add(rows, 0, 2, 0, "response.created", "{'type':'response.created','response':{%M%'status':'in_progress','output':[]}}", "id", "'resp_s'", "mls");
 		each(i : 2) {
 			event := i = 0 ? "response.in_progress" : "response.queued";
 			word := i = 0 ? "in_progress" : "queued";
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}',%M%'sequence_number':1}", "response", "{'id':'resp_s','status':'{$word}'}", "o");
-			Add(rows, 0, 0, 103, event, "{'type':'{$event}','response':{%M%'status':'{$word}'}}", "id", "'resp_s'", "mls");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'sequence_number':1}", "response", "{'id':'resp_s','status':'{$word}'}", "o");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','response':{%M%'status':'{$word}'}}", "id", "'resp_s'", "mls");
 		};
-		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed',%M%'sequence_number':9}", "response",
+		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed',%M%'sequence_number':9}", "response",
 			"{'id':'resp_s','object':'response','status':'completed','output':{$msg},'usage':{'total_tokens':3}}", "");
-		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','status':'completed',%M%'usage':{'total_tokens':3}}}", "output", msg, "");
-		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{%M%'object':'response','status':'completed','output':{$msg}}}", "id", "'resp_s'", "mls");
+		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','status':'completed',%M%'usage':{'total_tokens':3}}}", "output", msg, "");
+		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed','response':{%M%'object':'response','status':'completed','output':{$msg}}}", "id", "'resp_s'", "mls");
 		return rows;
 	}
 
@@ -656,7 +665,7 @@ class StreamEventsStrictTest {
 		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{%M%'status':'completed'}}", "id", "'v1_s'", "mls");
 		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s',%M%'foo':1}}", "status", "'completed'", "");
 		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "usage", "{'total_tokens':8}", "mlo");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "steps", "[]", "mla");
+		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "steps", "[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]", "mla");
 		return rows;
 	}
 
@@ -778,6 +787,20 @@ class StreamEventsStrictTest {
 			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 3, "", json), false);
 		};
 
+		# the steps an interaction lists when it completes, beside the ones that streamed
+		listed := ["", "'steps':[],", "'steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}],",
+			"'steps':[{'type':'model_output','content':[{'type':'text','text':'Bye'}]}],",
+			"'steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'}]},{'type':'function_call','id':'s9','name':'f','arguments':{}}],",
+			"'steps':[{'type':'function_call','id':'s9','name':'f','arguments':{}}],"];
+		list_names := ["no list", "an empty list", "the same step", "a step with other text", "the step and another", "another step"];
+		list_wants := [true, false, true, false, false, false];
+		each(l : listed) {
+			list_member := listed[l];
+			list_json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s',{$list_member}'status':'completed','usage':{'total_tokens':8}}}";
+			list_who := list_names[l];
+			Try(4, 0, "interaction.completed with {$list_who} beside a step that streamed", Put(4, 0, 3, "", list_json), list_wants[l]);
+		};
+
 		# the Anthropic stop reason, said again
 		again := Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}");
 		differs := Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'max_tokens'},'usage':{'output_tokens':2}}");
@@ -793,6 +816,211 @@ class StreamEventsStrictTest {
 		Try(5, 0, "a done_reason on a line that is not done", line + lines[1], false);
 		Try(5, 0, "a done_reason on a line with no done", Q("{'model':'m','response':'Hi','done_reason':'stop'}\n") + lines[1], false);
 		Try(5, 0, "a done_reason on the line that is done", lines[0] + lines[1], true);
+	}
+
+	# ----- every kind of item that is streamed, against the finished response
+
+	# the finished item of a kind, with the text that came in pieces for it (or, for a kind that has none, as it was)
+	function : FinalItem(kind : String, id : String, content : String) ~ String {
+		if(kind->Equals("function_call")) {
+			return "{'type':'function_call','id':'{$id}','call_id':'c','name':'f','arguments':'{$content}'}";
+		};
+		if(kind->Equals("custom_tool_call")) {
+			return "{'type':'custom_tool_call','id':'{$id}','call_id':'cc','name':'n','input':'{$content}'}";
+		};
+		if(kind->Equals("mcp_call")) {
+			return "{'type':'mcp_call','id':'{$id}','name':'t','server_label':'s','arguments':'{$content}'}";
+		};
+		if(kind->Equals("code_interpreter_call")) {
+			return "{'type':'code_interpreter_call','id':'{$id}','code':'{$content}','status':'completed'}";
+		};
+		if(kind->Equals("reasoning_summary")) {
+			return "{'type':'reasoning','id':'{$id}','summary':[{'type':'summary_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("reasoning_text")) {
+			return "{'type':'reasoning','id':'{$id}','content':[{'type':'reasoning_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("message_text")) {
+			return "{'type':'message','id':'{$id}','role':'assistant','content':[{'type':'output_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("message_refusal")) {
+			return "{'type':'message','id':'{$id}','role':'assistant','content':[{'type':'refusal','refusal':'{$content}'}]}";
+		};
+		if(kind->Equals("mcp_list_tools")) {
+			return "{'type':'mcp_list_tools','id':'{$id}','server_label':'s','tools':[]}";
+		};
+		if(kind->Equals("web_search_call")) {
+			return "{'type':'web_search_call','id':'{$id}','status':'completed'}";
+		};
+		if(kind->Equals("file_search_call")) {
+			return "{'type':'file_search_call','id':'{$id}','status':'completed'}";
+		};
+		if(kind->Equals("computer_call")) {
+			return "{'type':'computer_call','id':'{$id}','call_id':'cc','action':{'type':'screenshot'},'status':'completed'}";
+		};
+		return "{'type':'image_generation_call','id':'{$id}','status':'completed','result':'abc'}";
+	}
+
+	# the event of a kind that brings its text in pieces, or "" for a kind that has none
+	function : PieceEvent(kind : String) ~ String {
+		if(kind->Equals("function_call")) {
+			return "response.function_call_arguments.delta";
+		};
+		if(kind->Equals("custom_tool_call")) {
+			return "response.custom_tool_call_input.delta";
+		};
+		if(kind->Equals("mcp_call")) {
+			return "response.mcp_call_arguments.delta";
+		};
+		if(kind->Equals("code_interpreter_call")) {
+			return "response.code_interpreter_call_code.delta";
+		};
+		if(kind->Equals("reasoning_summary")) {
+			return "response.reasoning_summary_text.delta";
+		};
+		if(kind->Equals("reasoning_text")) {
+			return "response.reasoning_text.delta";
+		};
+		if(kind->Equals("message_text")) {
+			return "response.output_text.delta";
+		};
+		if(kind->Equals("message_refusal")) {
+			return "response.refusal.delta";
+		};
+		return "";
+	}
+
+	function : TypeOfKind(kind : String) ~ String {
+		if(kind->StartsWith("reasoning")) {
+			return "reasoning";
+		};
+		if(kind->StartsWith("message")) {
+			return "message";
+		};
+		return kind;
+	}
+
+	# a reply made of the events given and a finished response of the items given
+	function : Items(events : String, finals : String) ~ String {
+		start := Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}");
+		end := Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{$finals}],'usage':{'total_tokens':3}}}");
+		return start + events + end;
+	}
+
+	function : AddedEvent(kind : String, id : String) ~ String {
+		type := TypeOfKind(kind);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	function : DoneEvent(kind : String, id : String, content : String) ~ String {
+		item := FinalItem(kind, id, content);
+		return Event("response.output_item.done", "{'type':'response.output_item.done','output_index':0,'item':{$item}}");
+	}
+
+	function : PieceOf(kind : String, id : String, content : String) ~ String {
+		type := PieceEvent(kind);
+		return Event(type, "{'type':'{$type}','item_id':'{$id}','output_index':0,'delta':'{$content}'}");
+	}
+
+	function : ItemKinds() ~ Nil {
+		kinds := ["function_call", "custom_tool_call", "mcp_call", "code_interpreter_call", "reasoning_summary", "reasoning_text", "message_text", "message_refusal",
+			"mcp_list_tools", "web_search_call", "file_search_call", "computer_call", "image_generation_call"];
+		each(k : kinds) {
+			kind := kinds[k];
+			alt := kinds[(k + 1) % kinds->Size()];
+			if(TypeOfKind(alt)->Equals(TypeOfKind(kind))) {
+				alt := kinds[(k + 2) % kinds->Size()];
+			};
+			# the content is JSON text where the kind has arguments, since the finished call has to hold an object
+			content := kind->Equals("function_call") ? "{}" : "x";
+			differs := kind->Equals("function_call") ? "{ }" : "y";
+			pieces := PieceEvent(kind)->Size() > 0;
+			id := "it1";
+			added := AddedEvent(kind, id);
+			done := DoneEvent(kind, id, content);
+			piece := pieces ? PieceOf(kind, id, content) : "";
+			who := kind;
+
+			each(framing : 3) {
+				# the whole of it, in each of the ways an item is streamed
+				Try(0, framing, "{$who}: announced, in pieces, finished, and in the response", Items(added + piece + done, FinalItem(kind, id, content)), true);
+				Try(0, framing, "{$who}: announced and finished, and in the response", Items(added + done, FinalItem(kind, id, content)), true);
+				Try(0, framing, "{$who}: announced, and in the response", Items(added, FinalItem(kind, id, content)), true);
+				Try(0, framing, "{$who}: in the response, and never streamed", Items("", FinalItem(kind, id, content)), true);
+				# a kind of item that streamed and is not in the response is lost
+				Try(0, framing, "{$who}: announced, and not in the response", Items(added, ""), false);
+				Try(0, framing, "{$who}: announced and finished, and not in the response", Items(added + done, ""), false);
+				Try(0, framing, "{$who}: announced and finished, and another one in the response", Items(added + done, FinalItem(kind, "it2", content)), false);
+				# one that is the response's under the same ID as another kind of item is not it
+				Try(0, framing, "{$who}: announced, and another kind in the response", Items(added, FinalItem(alt, id, content)), false);
+				Try(0, framing, "{$who}: announced and finished, and another kind in the response", Items(added + done, FinalItem(alt, id, content)), false);
+				# announced twice as two kinds
+				Try(0, framing, "{$who}: announced as another kind afterwards", Items(added + AddedEvent(alt, id), FinalItem(kind, id, content)), false);
+				if(pieces) {
+					Try(0, framing, "{$who}: in pieces only, and in the response", Items(piece, FinalItem(kind, id, content)), true);
+					Try(0, framing, "{$who}: in pieces only, and not in the response", Items(piece, ""), false);
+					Try(0, framing, "{$who}: in pieces only, and another kind in the response", Items(piece, FinalItem(alt, id, content)), false);
+					Try(0, framing, "{$who}: in pieces, and the response says other text", Items(added + piece + done, FinalItem(kind, id, differs)), false);
+					Try(0, framing, "{$who}: in pieces, and the response says none", Items(piece, FinalItem("web_search_call", id, content)), false);
+					Try(0, framing, "{$who}: in pieces, finished with other text, and the response says the pieces", Items(added + piece + DoneEvent(kind, id, differs), FinalItem(kind, id, content)), false);
+					Try(0, framing, "{$who}: in pieces, finished as the response says, and the pieces were other", Items(added + PieceOf(kind, id, differs) + done, FinalItem(kind, id, content)), false);
+				};
+			};
+		};
+
+		# the kinds of item that are announced by name or call ID, finished as another call than was announced
+		each(framing : 3) {
+			added := Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'n'}}");
+			again := Event("response.output_item.done", "{'type':'response.output_item.done','output_index':0,'item':{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'n','input':'x'}}");
+			Try(0, framing, "a custom tool call finished with its name", Items(added + again, FinalItem("custom_tool_call", "it1", "x")), true);
+			Try(0, framing, "a custom tool call finished under another name", Items(added + again, "{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'other','input':'x'}"), false);
+			Try(0, framing, "a custom tool call finished under another call ID", Items(added + again, "{'type':'custom_tool_call','id':'it1','call_id':'other','name':'n','input':'x'}"), false);
+			Try(0, framing, "pieces of a custom tool call with no item to belong to, which the response holds", Items(Event("response.custom_tool_call_input.delta", "{'type':'response.custom_tool_call_input.delta','delta':'x'}"), FinalItem("custom_tool_call", "it1", "x")), true);
+			Try(0, framing, "pieces of a custom tool call with no item to belong to, which no item holds", Items(Event("response.custom_tool_call_input.delta", "{'type':'response.custom_tool_call_input.delta','delta':'some input'}"), FinalItem("custom_tool_call", "it1", "x")), false);
+			Try(0, framing, "pieces of a custom tool call, and a response with no output", Items(Event("response.custom_tool_call_input.delta", "{'type':'response.custom_tool_call_input.delta','item_id':'ct1','delta':'some input'}"), ""), false);
+		};
+	}
+
+	# ----- an event that has no type is no event
+
+	function : Typeless() ~ Nil {
+		lost := "{'delta':'lost'}";
+		nulled := "{'type':null,'delta':'lost'}";
+		numbered := "{'type':7,'delta':'lost'}";
+		empty := "{'type':'','delta':'lost'}";
+		events := Base(0, 0);
+		each(framing : 3) {
+			Try(0, framing, "an event with no type before the end", events[0] + events[1] + Data(lost) + events[2] + events[3], false);
+			Try(0, framing, "an event with a null type before the end", events[0] + events[1] + Data(nulled) + events[2] + events[3], false);
+			Try(0, framing, "an event with a type that is a number before the end", events[0] + events[1] + Data(numbered) + events[2] + events[3], false);
+			Try(0, framing, "an event with an empty type before the end", events[0] + events[1] + Data(empty) + events[2] + events[3], false);
+			Try(0, framing, "an event with nothing in it (a keep-alive)", events[0] + events[1] + Data("{}") + events[2] + events[3], true);
+			Try(0, framing, "a named event with no type", events[0] + events[1] + Event("response.output_text.delta", lost) + events[2] + events[3], false);
+			Try(0, framing, "a named event whose type is another", events[0] + events[1] + Event("response.output_text.delta", "{'type':'response.refusal.delta','delta':'x'}") + events[2] + events[3], false);
+			Try(0, framing, "an event of a kind added later", events[0] + events[1] + Data("{'type':'response.something_new','delta':'x'}") + events[2] + events[3], true);
+		};
+
+		# Anthropic: an event with no name is read by its type, and one with none is not one to skip
+		a := Base(2, 0);
+		each(framing : 3) {
+			Try(2, framing, "an unnamed event with no type", a[0] + a[1] + Data("{'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
+			Try(2, framing, "an unnamed event with a null type", a[0] + a[1] + Data("{'type':null,'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
+			Try(2, framing, "an unnamed event with a type of a number", a[0] + a[1] + Data("{'type':7}") + a[2] + a[3] + a[4] + a[5], false);
+			Try(2, framing, "an unnamed event with nothing in it", a[0] + a[1] + Data("{}") + a[2] + a[3] + a[4] + a[5], true);
+			Try(2, framing, "an unnamed ping", a[0] + a[1] + Data("{'type':'ping'}") + a[2] + a[3] + a[4] + a[5], true);
+			Try(2, framing, "a named ping with no type", a[0] + a[1] + Event("ping", "{}") + a[2] + a[3] + a[4] + a[5], true);
+			Try(2, framing, "a delta whose data has no type", a[0] + a[1] + Event("content_block_delta", "{'index':0,'delta':{'type':'text_delta','text':'x'}}") + a[2] + a[3] + a[4] + a[5], false);
+			Try(2, framing, "a delta whose data has a null type", a[0] + a[1] + Event("content_block_delta", "{'type':null,'index':0,'delta':{'type':'text_delta','text':'x'}}") + a[2] + a[3] + a[4] + a[5], false);
+		};
+
+		# Gemini interactions: the kind of an event is its event_type
+		g := Base(4, 0);
+		each(framing : 3) {
+			Try(4, framing, "an interaction event with no event_type", g[0] + g[1] + Data("{'delta':{'type':'text','text':'lost'}}") + g[2] + g[3], false);
+			Try(4, framing, "an interaction event with a null event_type", g[0] + g[1] + Data("{'event_type':null,'index':0}") + g[2] + g[3], false);
+			Try(4, framing, "an interaction event with nothing in it (a keep-alive)", g[0] + g[1] + Data("{}") + g[2] + g[3], true);
+			Try(4, framing, "an interaction event of a kind added later", g[0] + g[1] + Data("{'event_type':'interaction.something_new','foo':1}") + g[2] + g[3], true);
+		};
 	}
 
 	# ----- the chat stream: an event that is named is judged by its name
@@ -882,6 +1110,10 @@ class StreamEventsStrictTest {
 		Statuses();
 		"-- the chat stream's named events"->PrintLine();
 		ChatNamed();
+		"-- the items of a response"->PrintLine();
+		ItemKinds();
+		"-- events with no type"->PrintLine();
+		Typeless();
 
 		File->Delete(@cert);
 		File->Delete(key);

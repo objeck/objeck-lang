@@ -6062,14 +6062,14 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 			type := step_json->Get("type")->GetString();
 			if(type->Equals("function_call")) {
-				return Holds(step_json, "arguments") & Kind(step_json, "arguments", JsonElement->JsonType->OBJECT);
+				return Holds(step_json, "arguments") & OptionalKind(step_json, "arguments", JsonElement->JsonType->OBJECT);
 			};
 
 			return true;
 		}
 
-		# the member is of the kind
-		function : Kind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+		# the member may be left out or be null, and is otherwise of the kind (one that has to be there is Holds or Named)
+		function : OptionalKind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
 			member := json->Get(name);
 			if(member = Nil) {
 				return true;
@@ -6078,9 +6078,9 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return member->IsNull() | member->GetType() = kind;
 		}
 
-		function : Texts(json : JsonElement, names : String[]) ~ Bool {
+		function : OptionalTexts(json : JsonElement, names : String[]) ~ Bool {
 			each(i : names) {
-				if(<>Kind(json, names[i], JsonElement->JsonType->STRING)) {
+				if(<>OptionalKind(json, names[i], JsonElement->JsonType->STRING)) {
 					return false;
 				};
 			};
@@ -6126,7 +6126,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# an array whose elements are all objects
 		function : Objects(json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(json, name, JsonElement->JsonType->ARRAY)) {
+			if(<>OptionalKind(json, name, JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -6189,7 +6189,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# token counts, of a generateContent reply or of an interaction
 		function : Usage(json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6202,7 +6202,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 					"toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount", "total_input_tokens",
 					"total_cached_tokens", "total_output_tokens", "total_tool_use_tokens", "total_thought_tokens",
 					"total_tokens"]) &
-				Texts(usage_json, ["serviceTier"]);
+				OptionalTexts(usage_json, ["serviceTier"]);
 		}
 
 		# citation sources, or the annotations of an interaction's text
@@ -6216,7 +6216,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				for(i := 0; i < citations_json->Size(); i += 1;) {
 					citation_json := citations_json->Get(i);
 					if(<>Counts(citation_json, ["startIndex", "endIndex", "start_index", "end_index"]) |
-							<>Texts(citation_json, ["uri", "url", "title", "license"])) {
+							<>OptionalTexts(citation_json, ["uri", "url", "title", "license"])) {
 						return false;
 					};
 				};
@@ -6227,9 +6227,9 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# the fields of a streamed candidate beside its content
 		function : Details(candidate_json : JsonElement) ~ Bool {
-			if(<>Texts(candidate_json, ["finishReason", "finishMessage"]) |
-					<>Kind(candidate_json, "citationMetadata", JsonElement->JsonType->OBJECT) |
-					<>Kind(candidate_json, "logprobsResult", JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalTexts(candidate_json, ["finishReason", "finishMessage"]) |
+					<>OptionalKind(candidate_json, "citationMetadata", JsonElement->JsonType->OBJECT) |
+					<>OptionalKind(candidate_json, "logprobsResult", JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6252,7 +6252,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			ratings_json := Member(candidate_json, "safetyRatings", JsonElement->JsonType->ARRAY);
 			if(ratings_json <> Nil) {
 				for(i := 0; i < ratings_json->Size(); i += 1;) {
-					if(<>Texts(ratings_json->Get(i), ["category", "probability"])) {
+					if(<>OptionalTexts(ratings_json->Get(i), ["category", "probability"])) {
 						return false;
 					};
 				};
@@ -6262,7 +6262,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		}
 
 		function : private : Grounding(candidate_json : JsonElement) ~ Bool {
-			if(<>Kind(candidate_json, "groundingMetadata", JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(candidate_json, "groundingMetadata", JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6272,8 +6272,8 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			};
 
 			if(<>Objects(grounding_json, "groundingChunks") | <>Objects(grounding_json, "groundingSupports") |
-					<>Kind(grounding_json, "webSearchQueries", JsonElement->JsonType->ARRAY) |
-					<>Kind(grounding_json, "searchEntryPoint", JsonElement->JsonType->OBJECT)) {
+					<>OptionalKind(grounding_json, "webSearchQueries", JsonElement->JsonType->ARRAY) |
+					<>OptionalKind(grounding_json, "searchEntryPoint", JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6308,7 +6308,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 			entry_json := Member(grounding_json, "searchEntryPoint", JsonElement->JsonType->OBJECT);
 			if(entry_json <> Nil) {
-				return Texts(entry_json, ["renderedContent"]);
+				return OptionalTexts(entry_json, ["renderedContent"]);
 			};
 
 			return true;
@@ -6316,23 +6316,23 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# one kind of source of a grounding chunk
 		function : private : Source(chunk_json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(chunk_json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(chunk_json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
 			source_json := Member(chunk_json, name, JsonElement->JsonType->OBJECT);
-			return source_json = Nil ? true : Texts(source_json, ["uri", "sourceUri", "title", "text"]);
+			return source_json = Nil ? true : OptionalTexts(source_json, ["uri", "sourceUri", "title", "text"]);
 		}
 
 		function : private : Support(support_json : JsonElement) ~ Bool {
-			if(<>Kind(support_json, "segment", JsonElement->JsonType->OBJECT) |
-					<>Kind(support_json, "groundingChunkIndices", JsonElement->JsonType->ARRAY)) {
+			if(<>OptionalKind(support_json, "segment", JsonElement->JsonType->OBJECT) |
+					<>OptionalKind(support_json, "groundingChunkIndices", JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
 			segment_json := Member(support_json, "segment", JsonElement->JsonType->OBJECT);
 			if(segment_json <> Nil) {
-				if(<>Counts(segment_json, ["startIndex", "endIndex"]) | <>Texts(segment_json, ["text"])) {
+				if(<>Counts(segment_json, ["startIndex", "endIndex"]) | <>OptionalTexts(segment_json, ["text"])) {
 					return false;
 				};
 			};
@@ -6350,7 +6350,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		}
 
 		function : private : UrlContext(candidate_json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(candidate_json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(candidate_json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6370,7 +6370,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			urls_json := Member(context_json, name, JsonElement->JsonType->ARRAY);
 			if(urls_json <> Nil) {
 				for(i := 0; i < urls_json->Size(); i += 1;) {
-					if(<>Texts(urls_json->Get(i), ["retrievedUrl", "retrieved_url", "urlRetrievalStatus",
+					if(<>OptionalTexts(urls_json->Get(i), ["retrievedUrl", "retrieved_url", "urlRetrievalStatus",
 							"url_retrieval_status"])) {
 						return false;
 					};
@@ -6390,7 +6390,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				};
 			};
 
-			if(<>Texts(part_json, ["thoughtSignature", "thought_signature"])) {
+			if(<>OptionalTexts(part_json, ["thoughtSignature", "thought_signature"])) {
 				return false;
 			};
 
@@ -6419,16 +6419,16 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		}
 
 		function : private : Media(part_json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(part_json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
 			media_json := Member(part_json, name, JsonElement->JsonType->OBJECT);
-			return media_json = Nil ? true : Texts(media_json, ["mimeType", "mime_type", "data"]);
+			return media_json = Nil ? true : OptionalTexts(media_json, ["mimeType", "mime_type", "data"]);
 		}
 
 		function : private : File(part_json : JsonElement, name : String) ~ Bool {
-			if(<>Kind(part_json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6437,18 +6437,18 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return true;
 			};
 
-			return Texts(file_json, ["mimeType", "mime_type", "fileUri", "file_uri"]) &
+			return OptionalTexts(file_json, ["mimeType", "mime_type", "fileUri", "file_uri"]) &
 				(Named(file_json, "fileUri") | Named(file_json, "file_uri"));
 		}
 
 		# the name and the arguments of a call are checked by ContentStream
 		function : private : Call(part_json : JsonElement) ~ Bool {
 			call_json := Member(part_json, "functionCall", JsonElement->JsonType->OBJECT);
-			return call_json = Nil ? true : Texts(call_json, ["id"]);
+			return call_json = Nil ? true : OptionalTexts(call_json, ["id"]);
 		}
 
 		function : private : Response(part_json : JsonElement) ~ Bool {
-			if(<>Kind(part_json, "functionResponse", JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(part_json, "functionResponse", JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6457,13 +6457,13 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return true;
 			};
 
-			return Named(response_json, "name") & Texts(response_json, ["id"]) &
-				Kind(response_json, "response", JsonElement->JsonType->OBJECT) & Objects(response_json, "parts");
+			return Named(response_json, "name") & OptionalTexts(response_json, ["id"]) &
+				OptionalKind(response_json, "response", JsonElement->JsonType->OBJECT) & Objects(response_json, "parts");
 		}
 
 		# code, or what came of running it: 'needed' is what it is nothing without
 		function : private : Code(part_json : JsonElement, name : String, needed : String) ~ Bool {
-			if(<>Kind(part_json, name, JsonElement->JsonType->OBJECT)) {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
 				return false;
 			};
 
@@ -6472,13 +6472,13 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return true;
 			};
 
-			return Texts(code_json, ["code", "language", "id", "outcome", "output"]) &
+			return OptionalTexts(code_json, ["code", "language", "id", "outcome", "output"]) &
 				Holds(code_json, needed);
 		}
 
 		# the content of a model_output step, or the summary of a thought
 		function : Items(step_json : JsonElement, name : String) ~ Bool {
-			if(<>Objects(step_json, name) | <>Kind(step_json, name, JsonElement->JsonType->ARRAY)) {
+			if(<>Objects(step_json, name) | <>OptionalKind(step_json, name, JsonElement->JsonType->ARRAY)) {
 				return false;
 			};
 
@@ -6486,7 +6486,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			if(items_json <> Nil) {
 				for(i := 0; i < items_json->Size(); i += 1;) {
 					item_json := items_json->Get(i);
-					if(<>Texts(item_json, ["type", "text"]) | <>Citations(item_json, "annotations") |
+					if(<>OptionalTexts(item_json, ["type", "text"]) | <>Citations(item_json, "annotations") |
 							(<>Holds(item_json, "type") & <>Holds(item_json, "text"))) {
 						return false;
 					};
@@ -6499,7 +6499,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		# whether media, in an interaction's content, says where its bytes are: a piece of a
 		# stream may hold none of them yet
 		function : HasMedia(media_json : JsonElement) ~ Bool {
-			return Texts(media_json, ["data", "uri", "mime_type"]) &
+			return OptionalTexts(media_json, ["data", "uri", "mime_type"]) &
 				(Holds(media_json, "data") | Holds(media_json, "uri"));
 		}
 
@@ -6534,7 +6534,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# what a step of an interaction must hold, streamed or listed when it completes
 		function : Step(step_json : JsonElement) ~ Bool {
-			if(<>Named(step_json, "type") | <>Texts(step_json, ["signature"])) {
+			if(<>Named(step_json, "type") | <>OptionalTexts(step_json, ["signature"])) {
 				return false;
 			};
 
@@ -6542,7 +6542,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			if(type->Equals("function_call")) {
 				# the id answers the call, the name runs it, and arguments are an object
 				return Named(step_json, "name") & Named(step_json, "id") &
-					Kind(step_json, "arguments", JsonElement->JsonType->OBJECT);
+					OptionalKind(step_json, "arguments", JsonElement->JsonType->OBJECT);
 			};
 
 			if(type->Equals("model_output")) {
@@ -6789,7 +6789,7 @@ stream->Close();
 			};
 
 			if(<>ReplyCheck->Usage(chunk_json, "usageMetadata") |
-					<>ReplyCheck->Texts(chunk_json, ["responseId", "modelVersion"])) {
+					<>ReplyCheck->OptionalTexts(chunk_json, ["responseId", "modelVersion"])) {
 				Unread();
 				return Nil;
 			};
@@ -9794,7 +9794,7 @@ reply := stream->GetInteraction();
 		# a step that cannot be used is an error, not a step the caller trips over
 		function : Usable(response_json : JsonElement) ~ Bool {
 			# steps of another kind are not steps left out
-			if(<>ReplyCheck->Kind(response_json, "steps", JsonElement->JsonType->ARRAY)) {
+			if(<>ReplyCheck->OptionalKind(response_json, "steps", JsonElement->JsonType->ARRAY)) {
 				SetLastError("The interaction's steps are not a list");
 				return false;
 			};
@@ -10175,7 +10175,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				if(content->GetType() <> JsonElement->JsonType->OBJECT) {
 					return false;
 				};
-				if(<>ReplyCheck->Texts(content, ["type", "text"])) {
+				if(<>ReplyCheck->OptionalTexts(content, ["type", "text"])) {
 					return false;
 				};
 				kind := EndPoint->JsonString(content, "type");
@@ -10573,14 +10573,16 @@ stream->Close();
 			event_json := EndPoint->Clean(event_json, @key);
 
 			# an event of an unknown kind is skipped, but one with no kind must carry nothing
-			if(<>ReplyCheck->Texts(event_json, ["event_type"])) {
+			if(<>ReplyCheck->OptionalTexts(event_json, ["event_type"])) {
 				Unread();
 				return Nil;
 			};
 			type := EndPoint->JsonString(event_json, "event_type");
+			# an event that does not say what it is may have been a step, a piece of one or the interaction: it is no
+			# event to skip (an event of a kind added later says its kind)
 			if(type = Nil) {
-				if(ReplyCheck->Holds(event_json, "error") | ReplyCheck->Holds(event_json, "delta") |
-						ReplyCheck->Holds(event_json, "step") | ReplyCheck->Holds(event_json, "interaction")) {
+				# one with nothing in it at all (a keep-alive) carried nothing
+				if(event_json->Size() > 0) {
 					Unread();
 				};
 				return Nil;
@@ -10599,7 +10601,7 @@ stream->Close();
 			};
 
 			if(type->Equals("interaction.created")) {
-				if(<>ReplyCheck->Kind(event_json, "interaction", JsonElement->JsonType->OBJECT)) {
+				if(<>ReplyCheck->OptionalKind(event_json, "interaction", JsonElement->JsonType->OBJECT)) {
 					Unread();
 					return Nil;
 				};
@@ -10610,7 +10612,7 @@ stream->Close();
 					return Nil;
 				};
 				if(created_json <> Nil) {
-					if(<>ReplyCheck->Texts(created_json, ["id"])) {
+					if(<>ReplyCheck->OptionalTexts(created_json, ["id"])) {
 						Unread();
 						return Nil;
 					};
@@ -10773,9 +10775,9 @@ stream->Close();
 		# whether the resource of an interaction.completed event can be handed out. An
 		# interaction waiting on its calls, or cut short by a limit, has completed
 		method : private : IsCompleted(completed_json : JsonElement) ~ Bool {
-			if(<>ReplyCheck->Texts(completed_json, ["id", "model", "agent", "status"]) |
+			if(<>ReplyCheck->OptionalTexts(completed_json, ["id", "model", "agent", "status"]) |
 					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps") |
-					<>ReplyCheck->Kind(completed_json, "steps", JsonElement->JsonType->ARRAY) |
+					<>ReplyCheck->OptionalKind(completed_json, "steps", JsonElement->JsonType->ARRAY) |
 					ReplyCheck->SharesCallId(EndPoint->JsonArray(completed_json, "steps"))) {
 				Unread();
 				return false;
@@ -10820,9 +10822,9 @@ stream->Close();
 			};
 
 			# steps listed beside streamed ones are the same steps: a call that only the list holds
-			# would be lost
+			# would be lost, and a list that is empty beside steps that streamed says there were none
 			listed_json := EndPoint->JsonArray(completed_json, "steps");
-			if(listed_json <> Nil & <>@steps->IsEmpty() & listed_json->Size() > 0) {
+			if(listed_json <> Nil & <>@steps->IsEmpty()) {
 				agrees := listed_json->Size() = @steps->Size();
 				# the listed steps are held to what a step is, as when nothing streamed
 				for(i := 0; agrees & i < listed_json->Size(); i += 1;) {
