@@ -1545,7 +1545,7 @@ bundle Web.HTTP {
 
 			done := false;
 			do {
-				chunk_size := ChunkSize(socket->ReadLine());
+				chunk_size := ChunkSize(ChunkLine(socket));
 				if(chunk_size < 0) {
 					return Nil;
 				};
@@ -1594,10 +1594,8 @@ bundle Web.HTTP {
 				return -1;
 			};
 
+			# the readers take the CR of the line break off; one left is a bare CR, which is refused
 			end := line->Size();
-			if(end > 0 & line->Get(end - 1) = '\r') {
-				end -= 1;
-			};
 
 			i := 0;
 			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
@@ -1897,12 +1895,7 @@ bundle Web.HTTP {
 		# from 100 to 599), and then nothing or a space and a reason, which has no control character
 		# in it. 0 for anything else: a reader treats that as no response, as for a dead socket.
 		function : StatusLineCode(line : String) ~ Int {
-			# a reader that took the line's LF off may have left the CR of its CR LF
-			if(line <> Nil & line->Size() > 0) {
-				if(line->Get(line->Size() - 1) = '\r') {
-					line := line->SubString(0, line->Size() - 1);
-				};
-			};
+			# the readers take the CR of the line break off; one left is a bare CR, which is refused
 			if(line = Nil | line->Size() < 12 | <>line->StartsWith("HTTP/1.")) {
 				return 0;
 			};
@@ -1956,6 +1949,98 @@ bundle Web.HTTP {
 			return value;
 		}
 
+		# How a response's body is framed, ONE decision for every reader of a response (HttpStream,
+		# StreamPost's SSEStream, HttpClient and HttpsClient, GetToFile): RFC 9112 sec. 6.
+		#  0  no body: the request was a HEAD, or the status is 1xx, 204 or 304, whatever the headers say
+		#  1  chunked
+		#  2  a Content-Length: size[0] is the byte count
+		#  3  no framing: the body runs to the close
+		# -1  the headers do not frame it: a Transfer-Encoding that is empty, unknown, repeated or has
+		#     "chunked" anywhere but last, a Content-Length that is repeated, a list, signed, empty, too
+		#     long or not a number, or a Transfer-Encoding together with a Content-Length (sec. 6.3:
+		#     such a response is an error, the pair is what request smuggling is made of). The
+		#     reader fails the response; it never falls through to another framing.
+		# A Transfer-Encoding of "identity" alone is no coding (the next rule decides). `encoding` and
+		# `length` are the field values with a repeated field joined by a comma (MergeField), or Nil.
+		function : Framing(verb : String, status : Int, encoding : String, length : String, size : Int[]) ~ Int {
+			if((verb <> Nil & verb->Equals("HEAD")) | status < 200 | status = 204 | status = 304) {
+				return 0;
+			};
+
+			if(encoding <> Nil) {
+				if(encoding->Trim()->IsEmpty()) {
+					return -1;
+				};
+
+				coding := TransferCoding(encoding);
+				if(coding < 0) {
+					return -1;
+				};
+
+				if(length <> Nil) {
+					return -1;
+				};
+
+				if(coding = 1) {
+					return 1;
+				};
+			};
+
+			if(length <> Nil) {
+				count := BodyLength(length);
+				if(count < 0) {
+					return -1;
+				};
+
+				if(size <> Nil & size->Size() > 0) {
+					size[0] := count;
+				};
+				return 2;
+			};
+
+			return 3;
+		}
+
+		# Why Framing refused the headers, for the error a reader reports
+		function : FramingError(encoding : String, length : String) ~ String {
+			if(encoding <> Nil) {
+				if(encoding->Trim()->IsEmpty()) {
+					return "an empty Transfer-Encoding";
+				};
+
+				if(TransferCoding(encoding) < 0) {
+					return "unsupported Transfer-Encoding: {$encoding}";
+				};
+
+				if(length <> Nil) {
+					return "both Transfer-Encoding and Content-Length";
+				};
+			};
+
+			return "invalid Content-Length";
+		}
+
+		# The status line of a response, read byte by byte so that nothing is lost on the way (the
+		# socket's own ReadLine() ends a line at a NUL and drops it): Nil when there is none or
+		# it is longer than the head may be
+		function : ReadStatusLine(input : System.IO.InputStream) ~ String {
+			line := ReadHeadLine(input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+			if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+				return Nil;
+			};
+			return line;
+		}
+
+		# The chunk-size line of a chunked body, byte by byte for the same reason: a NUL stays in it
+		# as a control character, which ChunkSize refuses. Nil when there is none or it is over 8 KB
+		function : ChunkLine(input : System.IO.InputStream) ~ String {
+			line := ReadHeadLine(input, 8192);
+			if(line <> Nil & line->Size() > 8192) {
+				return Nil;
+			};
+			return line;
+		}
+
 		# A Content-Length header as a byte count: -1 when there is none, -2 when it is
 		# not a plain number of at most 15 digits
 		function : BodyLength(value : String) ~ Int {
@@ -2002,7 +2087,7 @@ bundle Web.HTTP {
 			total := 0;
 			done := false;
 			do {
-				chunk_size := ChunkSize(socket->ReadLine());
+				chunk_size := ChunkSize(ChunkLine(socket));
 				if(chunk_size < 0) {
 					return -1;
 				};
@@ -2110,6 +2195,13 @@ bundle Web.HTTP {
 		# download never leaves a truncated file under the real name. The bytes
 		# written, or -1 (and no file) on failure.
 		function : SaveBody(socket : System.IO.InputStream, encoding : String, length_header : String, path : String) ~ Int {
+			# the framing is decided as for every reader, before anything is written
+			size := Int->New[1];
+			kind := Framing("GET", 200, encoding, length_header, size);
+			if(kind < 0) {
+				return -1;
+			};
+
 			part := "{$path}.part";
 			System.IO.Filesystem.File->Delete(part);
 
@@ -2119,18 +2211,11 @@ bundle Web.HTTP {
 			};
 
 			written : Int;
-			if(WebCommon->TransferCoding(encoding) = 1) {
+			if(kind = 1) {
 				written := CopyChunked(socket, writer);
 			}
-			else if(length_header <> Nil) {
-				# two lengths, or one that is not a plain number, leave the body's size unknown
-				length := BodyLength(length_header);
-				if(length < 0) {
-					written := -1;
-				}
-				else {
-					written := CopyLength(length, socket, writer);
-				};
+			else if(kind = 2) {
+				written := CopyLength(size[0], socket, writer);
 			}
 			else {
 				written := CopyUntilClose(socket, writer);
@@ -3894,25 +3979,25 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@param content_encoding value of the Content-Encoding header, or Nil
 		~#
 		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, transfer_encoding : String, content_length : String, content_encoding : String) {
-			coding := WebCommon->TransferCoding(transfer_encoding);
-			Setup(socket, closeable, status_code, coding = 1, -1);
+			# the framing is decided as for every reader of a response: no body for a 1xx, 204 or 304
+			size := Int->New[1];
+			kind := WebCommon->Framing("POST", status_code, transfer_encoding, content_length, size);
+			Setup(socket, closeable, status_code, kind = 1, -1);
+			if(kind = 0) {
+				@is_done := true;
+				@body_ended := true;
+			};
 
 			if(<>WebCommon->IsIdentityEncoding(content_encoding)) {
 				shown := Shown(content_encoding);
 				Fail("unsupported Content-Encoding: {$shown} (the stream is read as plain text)");
 			}
-			else if(coding < 0) {
-				shown := Shown(transfer_encoding);
-				Fail("unsupported Transfer-Encoding: {$shown}");
+			else if(kind < 0) {
+				reason := WebCommon->FramingError(transfer_encoding, content_length);
+				Fail(reason);
 			}
-			else if(coding = 0) {
-				length := WebCommon->BodyLength(content_length);
-				if(length = -2) {
-					Fail("invalid Content-Length");
-				}
-				else {
-					@content_length := length;
-				};
+			else if(kind = 2) {
+				@content_length := size[0];
 			};
 		}
 

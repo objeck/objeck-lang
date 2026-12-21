@@ -2907,19 +2907,26 @@ bundle Web.HTTP.Server {
 		# Reads one line, ended by LF with an optional CR before it, a byte at a time so
 		# that the clock is looked at between bytes. The deadline is clock[0]: zero until
 		# the request's first byte arrives, then the tick it must be finished by. Nil
-		# when the stream ends, a read times out, a NUL arrives or the deadline passes;
-		# a line past MaxLine() comes back cut at MaxLine() + 1 for the caller to refuse.
+		# when the stream ends, a read times out or the deadline passes; a NUL is kept as
+		# U+0001, a control character like any other, so that the line is refused (400) and not
+		# cut short at it; a line past MaxLine() comes back cut at MaxLine() + 1 for the caller to refuse.
 		# Room is left for the CR and LF of a line of exactly MaxLine() characters, so
 		# that one is read whole and a longer one is cut before its end is reached.
 		function : ReadLine(socket : System.IO.InputStream, clock : Int[]) ~ String {
 			line := Byte->New[MaxLine() + 3];
+			one := Byte->New[1];
 			size := 0;
 			done := false;
 			while(<>done) {
-				value := socket->ReadByte();
+				# ReadBuffer, not ReadByte: ReadByte answers zero for the end of the stream and for a NUL
+				if(socket->ReadBuffer(0, 1, one) <> 1) {
+					return Nil;
+				};
+				value := one[0];
 				n : Int := value;
 				if(n = 0) {
-					return Nil;
+					value := 1->As(Byte);
+					n := 1;
 				};
 
 				if(clock[0] = 0) {
@@ -3113,6 +3120,13 @@ bundle Web.HTTP.Server {
 			};
 			if(request_path->IsEmpty()) {
 				return ParsedRequest->New("400 Bad Request");
+			};
+			# a control character in the request line (a NUL arrives as U+0001) is no request
+			each(i : request) {
+				n : Int := request->Get(i);
+				if(n < 32 | n = 127) {
+					return ParsedRequest->New("400 Bad Request");
+				};
 			};
 
 			if(<>IsSupportedVersion(request_version)) {

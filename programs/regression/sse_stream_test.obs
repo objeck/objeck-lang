@@ -424,8 +424,8 @@ class SseStreamTest {
 		# no length: read to the close
 		Check("no length, to the close", FromClosed("data: one\n\ndata: two\n\n", Nil, Nil, Nil)->Equals("one|two") & @error = Nil);
 
-		# chunked wins over a Content-Length
-		Check("chunked beats Content-Length", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", "3", Nil, 0)->Equals("one"));
+		# a Transfer-Encoding together with a Content-Length is refused (RFC 9112 section 6.3)
+		Check("chunked with a Content-Length is refused", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", "3", Nil, 0)->Equals("") & @error <> Nil & @error->Has("both Transfer-Encoding and Content-Length"));
 	}
 
 	function : Codings() ~ Nil {

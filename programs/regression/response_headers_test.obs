@@ -123,6 +123,8 @@ class Variant {
 	@tail : String;     # the header lines after them
 	@ok : Bool;         # a valid response
 	@redirect : Bool;   # a 302 to /ok
+	@chunked : Bool;    # the body is sent as one chunk and the last chunk
+	@code : Int;        # a status that has no body: the exchange is taken when the code is read and the body empty
 
 	New(name : String, status : String, head : String, raw : Int[], tail : String, ok : Bool) {
 		@name := name;
@@ -138,6 +140,18 @@ class Variant {
 		return @self;
 	}
 
+	method : public : Chunked() ~ Variant {
+		@chunked := true;
+		return @self;
+	}
+
+	method : public : NoBody(code : Int) ~ Variant {
+		@code := code;
+		return @self;
+	}
+
+	method : public : IsChunked() ~ Bool { return @chunked; }
+	method : public : GetCode() ~ Int { return @code; }
 	method : public : GetName() ~ String { return @name; }
 	method : public : GetStatus() ~ String { return @status; }
 	method : public : GetHead() ~ String { return @head; }
@@ -182,6 +196,15 @@ class ResponseHeadersTest {
 		Directory->Delete(dir);
 		return made;
 	}
+	# a body as one chunk and the last chunk
+	function : ChunkedBody(text : String) ~ Byte[] {
+		size := text->Size();
+		digits := "0123456789abcdef";
+		high := digits->SubString(size / 16, 1);
+		low := digits->SubString(size % 16, 1);
+		return "{$high}{$low}\r\n{$text}\r\n0\r\n\r\n"->ToByteArray();
+	}
+
 	function : Raw(a : Int) ~ Int[] {
 		raw := Int->New[1];
 		raw[0] := a;
@@ -251,6 +274,61 @@ class ResponseHeadersTest {
 		return v;
 	}
 
+	# the headers that frame a body, and what each reader makes of them (RFC 9112 sec. 6)
+	function : Framings() ~ Vector<Variant> {
+		ok := "HTTP/1.1 200 OK";
+		length := "Content-Length: %LEN%\r\n";
+		v := Vector->New()<Variant>;
+		# Transfer-Encoding
+		v->AddBack(Variant->New("no Transfer-Encoding, a Content-Length", ok, length, None(), "", true));
+		v->AddBack(Variant->New("neither a Transfer-Encoding nor a Content-Length: to the close", ok, "", None(), "", true));
+		v->AddBack(Variant->New("TE chunked", ok, "Transfer-Encoding: chunked\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE Chunked, in capitals", ok, "TRANSFER-ENCODING: CHUNKED\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE chunked with a parameter", ok, "Transfer-Encoding: chunked;a=b\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE identity, chunked", ok, "Transfer-Encoding: identity, chunked\r\n", None(), "", true)->Chunked());
+		v->AddBack(Variant->New("TE identity alone: to the close", ok, "Transfer-Encoding: identity\r\n", None(), "", true));
+		v->AddBack(Variant->New("TE chunked twice, in one field", ok, "Transfer-Encoding: chunked, chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked twice, in two fields", ok, "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE gzip", ok, "Transfer-Encoding: gzip\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE gzip, chunked", ok, "Transfer-Encoding: gzip, chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked, gzip", ok, "Transfer-Encoding: chunked, gzip\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked, identity", ok, "Transfer-Encoding: chunked, identity\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE unknown", ok, "Transfer-Encoding: frobnicate\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE empty", ok, "Transfer-Encoding:\r\n", None(), "", false));
+		v->AddBack(Variant->New("TE blanks only", ok, "Transfer-Encoding:   \r\n", None(), "", false));
+		# both
+		v->AddBack(Variant->New("TE chunked and a Content-Length", ok, "Transfer-Encoding: chunked\r\n" + length, None(), "", false)->Chunked());
+		v->AddBack(Variant->New("a Content-Length and TE chunked", ok, length + "Transfer-Encoding: chunked\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE chunked twice and a Content-Length of 2", ok, "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n", None(), "", false)->Chunked());
+		v->AddBack(Variant->New("TE identity and a Content-Length", ok, "Transfer-Encoding: identity\r\n" + length, None(), "", false));
+		v->AddBack(Variant->New("TE gzip and a Content-Length", ok, "Transfer-Encoding: gzip\r\n" + length, None(), "", false));
+		# Content-Length
+		v->AddBack(Variant->New("a Content-Length with blanks round it", ok, "Content-Length:   %LEN%  \r\n", None(), "", true));
+		v->AddBack(Variant->New("a Content-Length with leading zeros", ok, "Content-Length: 000%LEN%\r\n", None(), "", true));
+		v->AddBack(Variant->New("a Content-Length twice, the same", ok, length + length, None(), "", false));
+		v->AddBack(Variant->New("a Content-Length twice, different", ok, length + "Content-Length: 3\r\n", None(), "", false));
+		v->AddBack(Variant->New("a Content-Length that is a list", ok, "Content-Length: %LEN%, %LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a negative Content-Length", ok, "Content-Length: -%LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a signed Content-Length", ok, "Content-Length: +%LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("a Content-Length too long to count", ok, "Content-Length: 99999999999999999999\r\n", None(), "", false));
+		v->AddBack(Variant->New("a Content-Length of letters", ok, "Content-Length: abc\r\n", None(), "", false));
+		v->AddBack(Variant->New("a hexadecimal Content-Length", ok, "Content-Length: 0x%LEN%\r\n", None(), "", false));
+		v->AddBack(Variant->New("an empty Content-Length", ok, "Content-Length:\r\n", None(), "", false));
+		v->AddBack(Variant->New("a Content-Length with a fraction", ok, "Content-Length: %LEN%.0\r\n", None(), "", false));
+		return v;
+	}
+
+	# statuses that have no body, whatever the headers say (RFC 9110 sec. 6.4.1, RFC 9112 sec. 6.3)
+	function : NoBodies() ~ Vector<Variant> {
+		v := Vector->New()<Variant>;
+		both := "Transfer-Encoding: chunked\r\nContent-Length: 2\r\n";
+		v->AddBack(Variant->New("204 with TE and a Content-Length", "HTTP/1.1 204 No Content", both, None(), "", true)->NoBody(204));
+		v->AddBack(Variant->New("304 with TE and a Content-Length", "HTTP/1.1 304 Not Modified", both, None(), "", true)->NoBody(304));
+		v->AddBack(Variant->New("204 with a Content-Length of letters", "HTTP/1.1 204 No Content", "Content-Length: abc\r\n", None(), "", true)->NoBody(204));
+		v->AddBack(Variant->New("304 with nothing", "HTTP/1.1 304 Not Modified", "", None(), "", true)->NoBody(304));
+		return v;
+	}
+
 	function : Ext(exts : String[], oks : Bool[], names : String[], at : Int, ext : String, ok : Bool, name : String) ~ Int {
 		exts[at] := ext;
 		oks[at] := ok;
@@ -264,8 +342,12 @@ class ResponseHeadersTest {
 		return String->New(marks);
 	}
 
-	function : Build(variant : Variant, body : Byte[]) ~ Byte[] {
-		size := body->Size()->ToString();
+	function : Build(variant : Variant, plain : Byte[]) ~ Byte[] {
+		size := plain->Size()->ToString();
+		body := plain;
+		if(variant->IsChunked()) {
+			body := ChunkedBody(String->New(plain));
+		};
 		status := variant->GetStatus()->ToByteArray();
 		head := variant->GetHead()->ReplaceAll("%LEN%", size)->ToByteArray();
 		raw := variant->GetRaw();
@@ -362,11 +444,18 @@ class ResponseHeadersTest {
 		return content <> Nil & String->New(content)->Equals(expected);
 	}
 
-	function : Download(url : String, expected : String) ~ Bool {
+	function : Download(url : String, tls : Bool, expected : String) ~ Bool {
 		path := "response-headers-{$Runtime->GetProcessId()}.tmp";
 		File->Delete(path);
-		client := HttpClient->New();
-		response := client->GetToFile(Url->New(url), path);
+		response : Response := Nil;
+		if(tls) {
+			client := HttpsClient->New();
+			response := client->GetToFile(Url->New(url), path, @cert);
+		}
+		else {
+			client := HttpClient->New();
+			response := client->GetToFile(Url->New(url), path);
+		};
 		took := false;
 		if(response <> Nil & response->GetCode() = 200 & File->Exists(path)) {
 			text := FileReader->ReadFile(path);
@@ -374,6 +463,85 @@ class ResponseHeadersTest {
 		};
 		File->Delete(path);
 		return took;
+	}
+
+	# a reply that has no body: taken when the code arrives and nothing more
+	function : ReadNoBody(which : Int, code : Int) ~ Bool {
+		plain := "http://127.0.0.1:{$@plain_port}/x";
+		tls := "https://localhost:{$@tls_port}/x";
+		if(which < 3) {
+			if(which = 2) {
+				client := HttpsClient->New();
+				stream := client->StreamPost(Url->New(tls), "{}"->ToByteArray(), "application/json", @cert);
+				if(stream = Nil) {
+					return false;
+				};
+				got := stream->GetStatusCode() = code & <>stream->HasNext();
+				stream->Close();
+				return got;
+			};
+
+			stream := HttpStream->New("GET", Url->New(which = 0 ? plain : tls));
+			if(which = 1) {
+				stream->SetCertificate(@cert);
+			};
+			stream->SetReadTimeout(5000);
+			if(<>stream->Send(Nil, Nil)) {
+				stream->Close();
+				return false;
+			};
+			got := stream->GetStatusCode() = code & stream->ReadLine() = Nil & stream->FinishBody() & stream->GetError() = Nil;
+			stream->Close();
+			return got;
+		};
+
+		response : Response := Nil;
+		if(which = 3 | which = 5) {
+			client := HttpClient->New();
+			response := which = 3 ? client->Get(Url->New(plain)) : client->Post(Url->New(plain), "{}"->ToByteArray(), "application/json");
+		}
+		else if(which = 4 | which = 6) {
+			client := HttpsClient->New();
+			response := which = 4 ? client->Get(Url->New(tls), "text/plain", @cert) : client->Post(Url->New(tls), "{}"->ToByteArray(), "application/json", @cert);
+		}
+		else {
+			path := "response-headers-{$Runtime->GetProcessId()}.tmp";
+			if(which = 7) {
+				client := HttpClient->New();
+				response := client->GetToFile(Url->New(plain), path);
+			}
+			else {
+				client := HttpsClient->New();
+				response := client->GetToFile(Url->New(tls), path, @cert);
+			};
+			File->Delete(path);
+		};
+
+		if(response = Nil | response->GetCode() <> code) {
+			return false;
+		};
+		content := response->GetContent();
+		return content = Nil | content->Size() = 0;
+	}
+
+	# a HEAD reply: the body its headers describe is not there to read
+	function : ReadHead(tls : Bool) ~ Bool {
+		url := "http://127.0.0.1:{$@plain_port}/x";
+		if(tls) {
+			url := "https://localhost:{$@tls_port}/x";
+		};
+		stream := HttpStream->New("HEAD", Url->New(url));
+		if(tls) {
+			stream->SetCertificate(@cert);
+		};
+		stream->SetReadTimeout(5000);
+		if(<>stream->Send(Nil, Nil)) {
+			stream->Close();
+			return false;
+		};
+		got := stream->GetStatusCode() = 200 & stream->ReadLine() = Nil & stream->FinishBody() & stream->GetError() = Nil;
+		stream->Close();
+		return got;
 	}
 
 	function : Reader(which : Int) ~ String {
@@ -384,7 +552,8 @@ class ResponseHeadersTest {
 		if(which = 4) { return "HttpsClient Get"; };
 		if(which = 5) { return "HttpClient Post"; };
 		if(which = 6) { return "HttpsClient Post"; };
-		return "HttpClient GetToFile";
+		if(which = 7) { return "HttpClient GetToFile"; };
+		return "HttpsClient GetToFile";
 	}
 
 	# the body each reader is served: the lines, the events, or the text itself
@@ -405,7 +574,8 @@ class ResponseHeadersTest {
 		if(which = 4) { return Fetch(tls, true, false, BodyFor(which)); };
 		if(which = 5) { return Fetch(plain, false, true, BodyFor(which)); };
 		if(which = 6) { return Fetch(tls, true, true, BodyFor(which)); };
-		return Download(plain, BodyFor(which));
+		if(which = 7) { return Download(plain, false, BodyFor(which)); };
+		return Download(tls, true, BodyFor(which));
 	}
 
 	function : Try(which : Int, name : String, response : Byte[], want : Bool) ~ Nil {
@@ -464,6 +634,52 @@ class ResponseHeadersTest {
 		return bytes;
 	}
 
+	# a chunked response with one byte put at place `at` (0 to 15, see Main), as bytes. The place is
+	# marked in the text by U+0003 and the marker is replaced by the byte, which may be a NUL
+	function : ByteCase(body : String, at : Int, value : Int) ~ Byte[] {
+		size := body->Size();
+		digits := "0123456789abcdef";
+		high := digits->SubString(size / 16, 1);
+		low := digits->SubString(size % 16, 1);
+		m := Uni(3);
+		pieces := String->New[16];
+		pieces[0] := "HTTP/1.1";
+		pieces[1] := " 200";
+		pieces[2] := " OK";
+		pieces[3] := "\r\nX-Hdr";
+		pieces[4] := ": v";
+		pieces[5] := "\r\nTransfer-Encoding: chunked";
+		pieces[6] := "\r\n\r\n{$high}{$low}";
+		pieces[7] := ";a";
+		pieces[8] := "=b";
+		pieces[9] := ";q=\"x";
+		pieces[10] := "\"\r\n{$body}";
+		pieces[11] := "\r\n0";
+		pieces[12] := ";a=b";
+		pieces[13] := "\r\nT-Tr";
+		pieces[14] := ": t";
+		pieces[15] := "\r\n";
+		text := "";
+		each(i : 16) {
+			text->Append(pieces[i]);
+			if(i = at) {
+				text->Append(m);
+			};
+		};
+		text->Append("\r\n");
+		bytes := text->ToByteArray();
+		marked := 0;
+		each(i : bytes) {
+			if(bytes[i] = 3) {
+				marked := i;
+			};
+		};
+		whole := Byte->New[bytes->Size()];
+		Runtime->Copy(whole, 0, bytes, 0, bytes->Size());
+		whole[marked] := value->As(Byte);
+		return whole;
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@checks := 0;
@@ -508,7 +724,7 @@ class ResponseHeadersTest {
 		names[5] := "a NUL in a trailer value";
 		names[6] := "a good trailer field, then one with no colon";
 
-		each(which : 8) {
+		each(which : 9) {
 			who := Reader(which);
 			"-- {$who}"->PrintLine();
 			body := BodyFor(which)->ToByteArray();
@@ -562,7 +778,7 @@ class ResponseHeadersTest {
 		n := Ext(exts, oks, enames, n, ";" + Uni(233), false, "a byte over 127 in a name");
 		n := Ext(exts, oks, enames, n, "x", false, "text that is no extension");
 
-		each(which : 8) {
+		each(which : 9) {
 			who := Reader(which);
 			each(i : n) {
 				each(place : 2) {
@@ -577,6 +793,81 @@ class ResponseHeadersTest {
 						where := "the last chunk";
 					};
 					Try(which, "{$enames[i]}, on {$where}", ChunkedExt(BodyFor(which), first, last), oks[i]);
+				};
+			};
+		};
+
+		# the headers that frame the body, and a status that has none
+		framings := Framings();
+		nobodies := NoBodies();
+		each(which : 9) {
+			each(i : framings) {
+				variant := framings->Get(i);
+				Try(which, variant->GetName(), Build(variant, BodyFor(which)->ToByteArray()), variant->IsOk());
+			};
+
+			each(i : nobodies) {
+				variant := nobodies->Get(i);
+				Fixture->Set(Build(variant, BodyFor(which)->ToByteArray()));
+				took := ReadNoBody(which, variant->GetCode());
+				@checks += 1;
+				if(<>took) {
+					who := Reader(which);
+					name := variant->GetName();
+					"  [FAIL] {$who}: {$name}: refused, should be taken as a reply with no body"->PrintLine();
+					@failures += 1;
+				};
+			};
+		};
+
+		# a HEAD reply has no body, whatever its headers say
+		each(tls : 2) {
+			Fixture->Set("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}"->ToByteArray());
+			@checks += 1;
+			if(<>ReadHead(tls = 1)) {
+				who := tls = 1 ? "HttpStream, https" : "HttpStream, http";
+				"  [FAIL] {$who}: a HEAD reply with TE and a Content-Length: refused, should be taken as a reply with no body"->PrintLine();
+				@failures += 1;
+			};
+		};
+
+		# one byte put into each place of a response, in each reader: a NUL, a CR alone, an LF alone,
+		# DEL, 0x80 and 0xFF. Only the two high bytes in a place that takes any byte of text (the
+		# reason phrase, a field's value, a quoted string, a trailer's value) leave a response that is
+		# whole, and an LF that is taken for the end of a line (RFC 9112 sec. 2.2) where that line is
+		# the last chunk's, the trailer's last field or the blank one: the message ends there, and what
+		# follows it is not read
+		bytes := Int->New[6];
+		bytes[0] := 0;
+		bytes[1] := 13;
+		bytes[2] := 10;
+		bytes[3] := 127;
+		bytes[4] := 128;
+		bytes[5] := 255;
+		places := String->New[16];
+		places[0] := "the status line, after the version";
+		places[1] := "the status line, after the code";
+		places[2] := "the status line, after the reason";
+		places[3] := "a header's name";
+		places[4] := "a header's value";
+		places[5] := "the Transfer-Encoding value";
+		places[6] := "the first chunk-size digits";
+		places[7] := "a chunk extension's name";
+		places[8] := "a chunk extension's token value";
+		places[9] := "a chunk extension's quoted value";
+		places[10] := "the first chunk's data";
+		places[11] := "the last chunk-size digit";
+		places[12] := "the last chunk's extension";
+		places[13] := "a trailer's name";
+		places[14] := "a trailer's value";
+		places[15] := "the blank line after the trailer";
+		each(which : 9) {
+			each(place : 16) {
+				each(b : 6) {
+					value := bytes[b];
+					# a place that takes text: 2 the reason, 4 a header's value, 9 inside quotes, 14 a trailer's value
+					text := place = 2 | place = 4 | place = 9 | place = 14;
+					Try(which, "{$value} in {$places[place]}", ByteCase(BodyFor(which), place, value), (text & value >= 128) | (value = 10 & (place = 12 | place = 14 | place = 15)));
 				};
 			};
 		};

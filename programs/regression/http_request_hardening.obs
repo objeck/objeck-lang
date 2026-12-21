@@ -61,12 +61,27 @@ class HttpRequestHardeningTest {
 	# Sends the request on its own connection and returns the status line and, when
 	# the response has one, the body.
 	function : Send(request : String) ~ String {
+		return SendBytes(request->ToByteArray());
+	}
+
+	# the request with each U+0001 in it sent as a NUL, which a String cannot hold
+	function : SendNul(request : String) ~ String {
+		bytes := request->ToByteArray();
+		each(i : bytes) {
+			if(bytes[i] = 1) {
+				bytes[i] := 0;
+			};
+		};
+		return SendBytes(bytes);
+	}
+
+	function : SendBytes(request : Byte[]) ~ String {
 		socket := TCPSocket->New("127.0.0.1", @port);
 		if(socket->IsOpen() = false) {
 			return "no connection";
 		};
 		socket->SetRecvTimeout(5000);
-		socket->WriteString(request);
+		socket->WriteBuffer(0, request->Size(), request);
 
 		status := socket->ReadLine();
 		if(status = Nil | status->Size() = 0) {
@@ -105,6 +120,12 @@ class HttpRequestHardeningTest {
 		if(actual->StartsWith(wanted) = false) {
 			Fail("{$context}: got '{$actual}', expected it to start '{$wanted}'");
 		};
+	}
+
+	function : Uni(code : Int) ~ String {
+		marks := Char->New[1];
+		marks[0] := code->As(Char);
+		return String->New(marks);
 	}
 
 	function : Repeat(text : String, count : Int) ~ String {
@@ -195,6 +216,16 @@ class HttpRequestHardeningTest {
 		# request line
 		Expect(Send("GET /x HTTP/9.9\r\nHost: localhost\r\nConnection: close\r\n\r\n"), "HTTP/1.1 505", "an unsupported version");
 		Expect(Get("/{$too_long}", ""), "HTTP/1.1 414", "a request line over the limit");
+
+		# a NUL byte is a control character wherever it falls: the line is refused (400), not cut at it
+		nul := Uni(1);
+		Expect(SendNul("GET /x{$nul} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), bad, "a NUL at the end of the request target");
+		Expect(SendNul("GE{$nul}T /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), bad, "a NUL in the method");
+		Expect(SendNul("GET /x HTTP/1.1{$nul}\r\nHost: localhost\r\nConnection: close\r\n\r\n"), bad, "a NUL after the version");
+		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost{$nul}\r\nConnection: close\r\n\r\n"), bad, "a NUL in a header value");
+		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nX-A{$nul}B: v\r\nConnection: close\r\n\r\n"), bad, "a NUL in a header name");
+		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close{$nul}\r\n\r\n"), bad, "a NUL ending a header line");
+		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{$nul}\r\n"), bad, "a NUL on the line that would end the headers");
 
 		# the server is still serving after all of that
 		Expect(Get("/after", ""), "{$ok}/after", "a request after the refusals");

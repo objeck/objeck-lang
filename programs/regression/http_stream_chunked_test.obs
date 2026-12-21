@@ -589,7 +589,8 @@ class HttpStreamChunkedTest {
 		Check("two Transfer-Encoding lines are one list", Lines(cert, "/twolines")->Equals(both));
 		Check("Content-Length body", Lines(cert, "/length")->Equals(both));
 		Check("Content-Length body: no error", @error = Nil);
-		Check("chunked beats Content-Length", Lines(cert, "/both")->Equals(both));
+		# a Transfer-Encoding together with a Content-Length is refused (RFC 9112 section 6.3), not read as either
+		Check("chunked with a Content-Length is refused", Lines(cert, "/both")->Equals("send failed") & @error <> Nil & @error->Has("both Transfer-Encoding and Content-Length"));
 
 		# a coding that cannot be undone is refused, not read as text
 		Check("gzip, chunked", Lines(cert, "/gzip_chunked")->Equals("send failed") & @error <> Nil & @error->Has("Transfer-Encoding"));

@@ -1007,7 +1007,7 @@ if(html <> Nil) {
 					socket->WriteString(oper);
 					socket->WriteBuffer(data);
 
-					status_line := socket->ReadLine();
+					status_line := WebCommon->ReadStatusLine(socket);
 					status_code := WebCommon->StatusLineCode(status_line);
 
 					# no status line because the server did not send one in time
@@ -1083,20 +1083,27 @@ if(html <> Nil) {
 						};
 
 						encoding : String := @response_headers->Find("transfer-encoding");
+						# the framing is decided once, as for every reader of a response: headers that do not frame the body fail it
+						body_size : Int[] := Int->New[1];
+						body_kind := WebCommon->Framing(Nil, status_code, encoding, @response_headers->Find("content-length"), body_size);
+						if(body_kind < 0) {
+							socket->Close();
+							return Nil;
+						};
 						# A 1xx, 204 or 304 response never has a body, whatever its headers say
 						# (RFC 9110 sec. 6.4.1, RFC 9112 sec. 6.3). Reading on would fall into
 						# ReadUntilClose, which waits for a server that keeps the connection
 						# despite this request's Connection: close.
-						if(status_code < 200 | status_code = 204 | status_code = 304) {
+						if(body_kind = 0) {
 							content := Nil;
 						}
-						else if(WebCommon->TransferCoding(encoding) = 1) {
+						else if(body_kind = 1) {
 							content := WebCommon->ReadChunked(socket);
 						}
 						else {
 							length_header : String := @response_headers->Find("content-length");
-							if(length_header <> Nil) {
-								length := WebCommon->BodyLength(length_header);
+							if(body_kind = 2) {
+								length := body_size[0];
 								# two lengths, or one that is not a plain number, leave the body's size unknown
 								if(length < 0) {
 									socket->Close();
@@ -1553,7 +1560,7 @@ if(response <> Nil & response->GetCode() = 200) {
 
 					socket->WriteString(oper);
 
-					status_line := socket->ReadLine();
+					status_line := WebCommon->ReadStatusLine(socket);
 
 					status_code := WebCommon->StatusLineCode(status_line);
 
@@ -1623,11 +1630,18 @@ if(response <> Nil & response->GetCode() = 200) {
 						};
 
 						encoding : String := @response_headers->Find("transfer-encoding");
+						# the framing is decided once, as for every reader of a response: headers that do not frame the body fail it
+						body_size : Int[] := Int->New[1];
+						body_kind := WebCommon->Framing(Nil, status_code, encoding, @response_headers->Find("content-length"), body_size);
+						if(body_kind < 0) {
+							socket->Close();
+							return Nil;
+						};
 						# A 1xx, 204 or 304 response never has a body, whatever its headers say
 						# (RFC 9110 sec. 6.4.1, RFC 9112 sec. 6.3). Reading on would fall into
 						# ReadUntilClose, which waits for a server that keeps the connection
 						# despite this request's Connection: close.
-						if(status_code < 200 | status_code = 204 | status_code = 304) {
+						if(body_kind = 0) {
 							content := Nil;
 						}
 						# GetToFile: a successful body goes to the file, not into memory
@@ -1643,13 +1657,13 @@ if(response <> Nil & response->GetCode() = 200) {
 								return Nil;
 							};
 						}
-						else if(WebCommon->TransferCoding(encoding) = 1) {
+						else if(body_kind = 1) {
 							content := WebCommon->ReadChunked(socket);
 						}
 						else {
 							length_header : String := @response_headers->Find("content-length");
-							if(length_header <> Nil) {
-								length := WebCommon->BodyLength(length_header);
+							if(body_kind = 2) {
+								length := body_size[0];
 								# two lengths, or one that is not a plain number, leave the body's size unknown
 								if(length < 0) {
 									socket->Close();
