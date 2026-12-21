@@ -1424,7 +1424,11 @@ Spinner->Last();
 						}
 
 						label System.Utility.Token->Type->OPREN {
-							if(<>@stmt_space) {
+							# 'observe (x + 1.0) ~ Normal(...)' of a model is a statement, and a call is written
+							# against its '(' : a space the author put after 'observe' stays, so it reads as one
+							is_observe := @prev_token->GetType() = System.Utility.Token->Type->IDENT & @prev_token->GetValue()->Equals("observe") &
+								@token->GetStart() > @prev_token->GetEnd();
+							if(<>@stmt_space & <>is_observe) {
 								select(@prev_token->GetType()) {
 									label System.Utility.Token->Type->IDENT
 									label System.Utility.Token->Type->IF_ID
