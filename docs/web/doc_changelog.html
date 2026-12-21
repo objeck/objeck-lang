@@ -133,6 +133,8 @@
      <li><strong>The SDL framework example's <code>config.json</code></strong> parses again: it had missing and trailing commas that the old parser accepted.</li>
      <li><strong>Release signing</strong> can resume a failed publish, and a failed upload now exits with an error.</li>
      <li><strong>VS Code client:</strong> <code>semver</code> updated to 7.8.6 (a denial-of-service fix).</li>
+     <li><strong>A chunked file download that ended before its trailer is a cut-off body.</strong> <code>GetToFile</code> and the other chunked file copies now need the CR and LF after each chunk and the blank line that ends the trailer section; a connection that closed after the last chunk, or inside a chunk's ending, reported success with a body that might be short. Both now return <code>Nil</code> and leave no file.</li>
+     <li><strong>The non-streaming Anthropic call refuses a message under a status that is not a success.</strong> An HTTP 503 whose body held a well-formed message was returned as a reply; only an error object is accepted under a failing status now, and anything else sets the last error to the status.</li>
     </ul>
     <h3 id="performance">Performance</h3>
     <ul>
@@ -156,6 +158,13 @@
      <li><code>StdDev</code> returns 0 when the results differ only by the smallest <code>Float</code> values.</li>
      <li><code>Mean</code> of results near ±10^300 that cancel loses a result near 10^-310 beside them.</li>
      <li>Outcomes whose paths are each less likely than the smallest <code>Float</code> count as 0, even where together they would not.</li>
+    </ul>
+    <h3 id="known-limitations-of-the-ai-library-stream-checks">Known limitations of the AI library stream checks</h3>
+    <p>The OpenAI, Gemini, Anthropic and Ollama libraries now refuse a reply that contradicts itself, and each case was found by review, not by a provider. What they do not promise:</p>
+    <ul>
+     <li>A reply that contradicts itself in a way no check names can still be accepted. The checks cover the cases that a faulty gateway or proxy could produce between a stream's events and its final reply (identities, tool calls and their arguments, text, media, errors after the end); they are not a proof that every such reply is refused.</li>
+     <li>What is read after a reply's end mark is bounded to 2 seconds and 64 KiB. An error or a cut-off body that arrives later than that is not seen.</li>
+     <li>The JSON readers accept a raw control character, such as a tab, inside a quoted string, as they did before.</li>
     </ul>
     <h2 id="v2026120---2026-12-06">[v2026.12.0] - 2026-12-06</h2>
     <h3 id="added-1">Added</h3>

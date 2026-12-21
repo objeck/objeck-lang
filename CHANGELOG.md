@@ -75,6 +75,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **The SDL framework example's `config.json`** parses again: it had missing and trailing commas that the old parser accepted.
 - **Release signing** can resume a failed publish, and a failed upload now exits with an error.
 - **VS Code client:** `semver` updated to 7.8.6 (a denial-of-service fix).
+- **A chunked file download that ended before its trailer is a cut-off body.** `GetToFile` and the other chunked
+  file copies now need the CR and LF after each chunk and the blank line that ends the trailer section; a
+  connection that closed after the last chunk, or inside a chunk's ending, reported success with a body that
+  might be short. Both now return `Nil` and leave no file.
+- **The non-streaming Anthropic call refuses a message under a status that is not a success.** An HTTP 503 whose
+  body held a well-formed message was returned as a reply; only an error object is accepted under a failing
+  status now, and anything else sets the last error to the status.
 
 ### Performance
 
@@ -106,6 +113,18 @@ Each is at the edge of what a `Float` holds:
 - `Mean` of results near ±10^300 that cancel loses a result near 10^-310 beside them.
 - Outcomes whose paths are each less likely than the smallest `Float` count as 0, even where together they
   would not.
+
+### Known limitations of the AI library stream checks
+
+The OpenAI, Gemini, Anthropic and Ollama libraries now refuse a reply that contradicts itself, and each case was
+found by review, not by a provider. What they do not promise:
+
+- A reply that contradicts itself in a way no check names can still be accepted. The checks cover the cases that
+  a faulty gateway or proxy could produce between a stream's events and its final reply (identities, tool calls
+  and their arguments, text, media, errors after the end); they are not a proof that every such reply is refused.
+- What is read after a reply's end mark is bounded to 2 seconds and 64 KiB. An error or a cut-off body that
+  arrives later than that is not seen.
+- The JSON readers accept a raw control character, such as a tab, inside a quoted string, as they did before.
 
 ## [v2026.12.0] - 2026-12-06
 
