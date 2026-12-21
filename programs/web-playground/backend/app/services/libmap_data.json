@@ -220,7 +220,7 @@
   "net": {
    "deps": ["gen_collect", "cipher"],
    "bundles": {
-    "Web.HTTP": ["BodyScan", "Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
+    "Web.HTTP": ["BodyScan", "Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "TailCheck", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
    }
   },
   "net_h2": {
