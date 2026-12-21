@@ -803,6 +803,10 @@ class OpenAIFeaturesTest {
 		else if(index = 16) {
 			chunks := ["{'created':'now','choices':[{'index':0,'delta':{'content':'A'}}]}", stop];
 		}
+		else if(index = 23) {
+			# a call split across two completions
+			chunks := ["{'id':'A','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'c1','function':{'name':'pay','arguments':'{\\'amount\\':'}}]}}]}", "{'id':'B','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'function':{'arguments':'100}'}}]},'finish_reason':'tool_calls'}]}"];
+		}
 		else {
 			# the older call, with a finish reason that does not say so
 			chunks := ["%{'function_call':{'name':'f','arguments':'{}'}}}]}", stop];
@@ -1413,7 +1417,7 @@ class OpenAIFeaturesTest {
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
-		each(i : 23) {
+		each(i : 24) {
 			EndPoint->SetLastError(Nil);
 			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
 			Check("a chat stream with fault {$i} has no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed() &
