@@ -115,6 +115,19 @@ error in a body is reported once. They are: a model with no result type, a resul
 `observe` of a literal, `infer` with no `using`, an unknown method, a wrong number of settings for `importance` or `enumerate`, and an error inside the body.
 After a malformed header the parser skips the body, so one mistake gives one message and not a cascade.
 
+## In the editor and the debugger
+
+* **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, so a
+  breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code. The
+  locals the lowering adds (`prob__trace`, `prob__t`) and the compiler's other generated names (`agent__...`, the `#` temporaries)
+  are not listed. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
+  records the type of a `Bool` local (`BOOL_PARM_MARK` in `core/shared/sys.h`; without `-debug` the image is unchanged), so the
+  compiler, `obr` and `obd` have to be the same build.
+* **Completion.** At the top of a file `model`, `agent`, `class` and the other declarations are offered; in a class body `function`,
+  `method` and `New`. The words come from the text, since the word being typed is not yet a program.
+* **Formatter.** `observe (x + 1.0) ~ Normal(0.0, 1.0);` keeps the space after `observe`, which the parser does not need but a
+  reader does: `observe(x + 1.0)` reads as a call. A model is the only place `observe` is a word, so the formatter reads the space as written.
+
 ## Non-goals, and what would come next
 
 * **No MCMC or variational inference.** Importance and rejection are weak when the observation is unlikely under the prior; the effective
