@@ -687,6 +687,20 @@ namespace Runtime {
       compile_success = false;
     }
 
+    // The next 'count' operands as a math call takes them, in a register or in the frame.
+    // The compiler hands it nothing else; a changed image's literal was read as an offset
+    // from the frame. Such a method is left to the interpreter.
+    bool HasMathOperands(size_t count) {
+      for(size_t i = 0; i < count; ++i) {
+        const RegType type = i < working_stack.size() ? working_stack[i]->GetType() : IMM_INT;
+        if(type != REG_FLOAT && type != MEM_FLOAT && type != MEM_INT) {
+          CompileFailed(L"a math operation on an operand of an unexpected kind");
+          return false;
+        }
+      }
+      return true;
+    }
+
     // the reason a method past MAX_CODE_WORDS is not compiled
     std::wstring CodeTooLargeReason() const {
       return L"more than " + std::to_wstring(MAX_CODE_WORDS) + L" words of machine code (" +

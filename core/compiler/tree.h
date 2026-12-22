@@ -1051,7 +1051,6 @@ namespace frontend {
     std::wstring char_string;
     std::vector<CharacterStringSegment*> segments;
     SymbolEntry* concat;
-    SymbolEntry* nil_temp;
     int nil_string_id;
     bool is_lit;
     // where the first character of the text is in the source (Token::SetTextStart); the
@@ -1066,7 +1065,6 @@ namespace frontend {
       text_pos = line_pos;
       is_processed = false;
       concat = nullptr;
-      nil_temp = nullptr;
       nil_string_id = -1;
       is_lit = l;
     }
@@ -1134,15 +1132,11 @@ namespace frontend {
       return concat;
     }
 
-    // An interpolated object that is Nil reads as "Nil": the emitter keeps the value in this
-    // temporary to test it, and appends the literal with this id instead.
-    void SetNilCheck(SymbolEntry* t, int id) {
-      nil_temp = t;
+    // An interpolated object that is Nil reads as "Nil": the emitter keeps the value in a
+    // temporary to test it, and appends the literal with this id instead (-1 where nothing
+    // interpolated can be Nil).
+    void SetNilCheck(int id) {
       nil_string_id = id;
-    }
-
-    SymbolEntry* GetNilTemp() {
-      return nil_temp;
     }
 
     int GetNilStringId() {
@@ -2726,7 +2720,6 @@ namespace frontend {
     std::vector<Assignment*> forwarded_defaults;
     SymbolTable* symbol_table;
     Class* klass;
-    SymbolEntry* interp_temp;
     // its own type parameters' names, 'Max<T : Compare>' (#1242); the parser
     // erases each to its bound, and a name of one is not a class
     std::set<std::wstring> generic_names;
@@ -2764,7 +2757,6 @@ namespace frontend {
       has_and_or = false;
       is_mcp_entry = false;
       original = nullptr;
-      interp_temp = nullptr;
     }
 
     Method(const std::wstring& f, const int l, const int p, const int ml, const int mp, const std::wstring& n) : ParseNode(f, l, p) {
@@ -2785,7 +2777,6 @@ namespace frontend {
       has_and_or = false;
       is_mcp_entry = false;
       original = nullptr;
-      interp_temp = nullptr;
     }
 
     ~Method() {
@@ -2811,16 +2802,6 @@ namespace frontend {
     }
 
   public:
-    // the one temporary the method's interpolations use to test an object for Nil: each
-    // holds it only between storing a value and loading it back
-    SymbolEntry* GetInterpTemp() {
-      return interp_temp;
-    }
-
-    void SetInterpTemp(SymbolEntry* t) {
-      interp_temp = t;
-    }
-
     void SetId();
 
     int GetId() {

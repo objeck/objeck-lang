@@ -1769,8 +1769,10 @@ void StackInterpreter::AsyncMthdCall([[maybe_unused]] size_t* &op_stack, size_t*
   // no Run(Base) anywhere up the hierarchy: the walk used to step off the root
   // and dereference nullptr. System.Concurrency.Thread declares Run(Base)
   // (lang.obs), so the walk stops there for any Thread subclass; only an
-  // instance outside that hierarchy -- a corrupt .obe -- gets here.
-  if(!called) {
+  // instance outside that hierarchy -- a corrupt .obe -- gets here. So does a walk
+  // that ends at that declaration, which has no body: running it read past its
+  // (empty) instructions.
+  if(!called || called->GetInstructionCount() < 1 || called->GetParamCount() != 1 || called->GetReturn() != NIL_TYPE) {
     const std::wstring message = L"Invalid thread class: no Run method in '" +
       MemoryManager::GetClass(instance)->GetName() + L"'";
     if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, message)) {

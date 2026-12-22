@@ -4891,7 +4891,7 @@ bundle System {
 		@param arg argument
 		@return applied result
 		~#
-		function : Apply(arg : X) ~ R {
+		method : public : Apply(arg : X) ~ R {
 			return @func(arg);
 		}
 	}

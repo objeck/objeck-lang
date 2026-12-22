@@ -39,7 +39,7 @@ def offsets(image):
     name_at = obe_image.method_name_at(method[1])
     r = obe_image.Reader(image, name_at)
     r.string()
-    r.string()
+    obe_image.read_return(r)
     r.int()
     r.int()
     obe_image.read_dclrs(r, False)

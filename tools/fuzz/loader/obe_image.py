@@ -134,11 +134,43 @@ def read_header(r):
     return r.pos
 
 
+# Declaration types (ParamType, core/shared/sys.h) that say which class or function
+# type they are of, since MAGIC_NUM_EXE 0xffc1: a class id for the first two, a
+# string for the third
+OBJ_PARM, OBJ_ARY_PARM, FUNC_PARM = -1493, -1492, -1491
+# ... and what stands in place of a class id (DCLR_CLASS_*)
+CLASS_UNSAID, CLASS_ABSENT, CLASS_ENUM = -1, -2, -3
+
+
+class Dclr:
+    """One declaration: its type, where the record starts and ends, and where its
+    class id or function type is (None when it has none)."""
+    def __init__(self, r, debug):
+        self.at = r.pos
+        self.type = r.int()
+        self.name = r.string() if debug else ""
+        self.of_at = r.pos if self.type in (OBJ_PARM, OBJ_ARY_PARM, FUNC_PARM) else None
+        self.of = None
+        if self.type == FUNC_PARM:
+            self.of = r.string()
+        elif self.of_at is not None:
+            self.of = r.int()
+        self.end = r.pos
+
+
 def read_dclrs(r, debug):
-    for _ in range(r.int()):
-        r.int()
-        if debug:
-            r.string()
+    return [Dclr(r, debug) for _ in range(r.int())]
+
+
+def read_return(r):
+    """A method's return type, and the class id or function type of it (None)."""
+    name = r.string()
+    of_at, of = r.pos, None
+    if name[:1] == "o":
+        of = r.int()
+    elif name[:1] == "m":
+        of = r.string()
+    return name, of_at, of
 
 
 def read_statements(r, debug):
@@ -161,7 +193,7 @@ def method_code(data, start, debug=False):
     r.int()  # id
     skip_method_flags(r)
     r.string()  # name
-    r.string()  # return
+    read_return(r)
     r.int()  # params
     r.int()  # memory size
     dclrs_at = r.pos
@@ -194,7 +226,7 @@ def read_method(r, debug):
     r.int()  # id
     skip_method_flags(r)
     name = r.string()
-    r.string()  # return
+    read_return(r)
     r.int()  # params
     r.int()  # memory size
     read_dclrs(r, debug)

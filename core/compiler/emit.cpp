@@ -218,6 +218,10 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
   }
 
   // program classes
+  ClassIds class_ids;
+  for(size_t i = 0; i < classes.size(); ++i) {
+    class_ids.Add(classes[i]->GetName(), classes[i]->GetId());
+  }
   WriteInt((int)classes.size(), out_stream);
   for(size_t i = 0; i < classes.size(); ++i) {
     if(classes[i]->IsLibrary()) {
@@ -226,7 +230,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
     else {
       num_src_classes++;
     }
-    classes[i]->Write(emit_lib, out_stream);
+    classes[i]->Write(emit_lib, emit_lib ? nullptr : &class_ids, out_stream);
   }
 
   if(!mute) {
@@ -245,7 +249,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
 /****************************
  * Class class
  ****************************/
-void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
+void IntermediateClass::Write(bool emit_lib, const ClassIds* class_ids, OutputStream& out_stream) {
   // write id and name
   WriteInt(id, out_stream);
   WriteString(name, out_stream);
@@ -285,8 +289,8 @@ void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
   WriteInt(inst_space, out_stream);
 
   // write class and instance declarations
-  cls_entries->Write(is_debug, out_stream);
-  inst_entries->Write(is_debug, out_stream);
+  cls_entries->Write(is_debug, class_ids, out_stream);
+  inst_entries->Write(is_debug, class_ids, out_stream);
 
   // write closure declarations
   // closure_entries is keyed by an IntermediateDeclarations* (heap pointer), so
@@ -313,20 +317,20 @@ void IntermediateClass::Write(bool emit_lib, OutputStream& out_stream) {
     else {
       WriteInt(id.second, out_stream);
     }
-    closure_dclrs->Write(is_debug, out_stream);
+    closure_dclrs->Write(is_debug, class_ids, out_stream);
   }
 
   // write methods
   WriteInt((int)methods.size(), out_stream);
   for(size_t i = 0; i < methods.size(); ++i) {
-    methods[i]->Write(emit_lib, is_debug, out_stream);
+    methods[i]->Write(emit_lib, is_debug, class_ids, out_stream);
   }
 }
 
 /****************************
  * Method class
  **************************/
-void IntermediateMethod::Write(bool emit_lib, bool is_debug, OutputStream& out_stream) {
+void IntermediateMethod::Write(bool emit_lib, bool is_debug, const ClassIds* class_ids, OutputStream& out_stream) {
   // write attributes
   WriteInt(id, out_stream);
 
@@ -352,11 +356,22 @@ void IntermediateMethod::Write(bool emit_lib, bool is_debug, OutputStream& out_s
 
   WriteString(name, out_stream);
   WriteString(rtrn_name, out_stream);
+  // which class it returns an object of, or which function type a function value: as
+  // beside a declaration, since the return's own spelling ('o.T') does not tell a type
+  // parameter or an enum from a class
+  if(!rtrn_name.empty() && (rtrn_name[0] == L'o' || rtrn_name[0] == L'm')) {
+    if(!class_ids || rtrn_name[0] == L'm') {
+      WriteString(rtrn_type_name, out_stream);
+    }
+    else {
+      WriteInt(rtrn_type_name == RETURNS_ENUM ? DCLR_CLASS_ENUM : class_ids->IdOf(rtrn_type_name), out_stream);
+    }
+  }
 
   // write local space size
   WriteInt(params, out_stream);
   WriteInt(space, out_stream);
-  entries->Write(is_debug, out_stream);
+  entries->Write(is_debug, class_ids, out_stream);
 
   // a library's parameter names, and which take a default value, so a caller
   // can name the arguments (#1244)

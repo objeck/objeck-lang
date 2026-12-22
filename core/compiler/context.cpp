@@ -4425,18 +4425,7 @@ void ContextAnalyzer::AnalyzeCharacterString(CharacterString* char_str, const in
         char_str_index++;
       }
 
-      // One temporary per method: an interpolation holds it only between storing a value and
-      // loading it back, and a nested one finishes inside the outer value's expression, so
-      // they never overlap. One per interpolation ran a long method out of local space.
-      SymbolEntry* nil_entry = current_method->GetInterpTemp();
-      if(!nil_entry) {
-        Type* nil_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.Base");
-        const std::wstring nil_name = current_method->GetName() + L":#_var_interp_#";
-        nil_entry = TreeFactory::Instance()->MakeSymbolEntry(nil_name, nil_type, false, true);
-        current_table->AddEntry(nil_entry, true);
-        current_method->SetInterpTemp(nil_entry);
-      }
-      char_str->SetNilCheck(nil_entry, nil_id);
+      char_str->SetNilCheck(nil_id);
     }
   }
 
@@ -8907,6 +8896,16 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
     return;
   }
 
+  // ... so its Size() is an Int[]'s, and the numbers are not handed over as a Base[]
+  const std::wstring object_array = L"o.System.Base";
+  if(klass->GetName() == BASE_ARRAY_CLASS_ID && !enum_array_receiver.empty() && encoding.compare(0, object_array.size(), object_array) == 0) {
+    LibraryClass* int_klass = SearchLibraryClasses(INT_CLASS_ID, program->GetLibUses(current_class->GetFileName()));
+    if(int_klass) {
+      klass = int_klass;
+      encoding = L"i" + encoding.substr(object_array.size());
+    }
+  }
+
   ExpressionList* call_params = method_call->GetCallingParameters();
 
   // lambda inferred type
@@ -9362,6 +9361,13 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
   }
   // reset calling parameters
   method_call->SetCallingParameters(boxed_resolved_params);
+
+  // '@func(x)' in a function, which has no instance to load '@func' from: its frame's
+  // instance word is its caller's, and was read as an object of this class
+  if(entry && InvalidStatic(entry) && !capture_lambda) {
+    ProcessError(static_cast<Expression*>(method_call), L"Cannot reference an instance variable from this context");
+    return;
+  }
 
   // set entry reference and return type
   method_call->SetFunctionalCall(entry);

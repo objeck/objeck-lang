@@ -1189,6 +1189,11 @@ struct StackDclr
   // a Bool, which is an INT_PARM here: set only from the debug information of a program built with symbols, and
   // for a debugger to show true or false
   bool is_bool = false;
+  // for an object and an object array the class of the object, or of the elements: an id, or DCLR_CLASS_UNSAID or
+  // DCLR_CLASS_ABSENT. What the verifier holds the code to (ref_map.h); nothing reads it once a program runs.
+  long cls = instructions::DCLR_CLASS_UNSAID;
+  // for a function value its type, "m.(o.System.String,i,)~o.?"; empty when the program does not say
+  std::wstring func_type;
 };
 
 /********************************
@@ -1561,6 +1566,9 @@ class StackMethod {
   std::atomic<int> jit_state;
   MemoryType rtrn_type;
   std::wstring rtrn_name;
+  // the class or the function type of what is returned, as a declaration's (StackDclr)
+  long rtrn_cls = instructions::DCLR_CLASS_UNSAID;
+  std::wstring rtrn_func_type;
   StackDclr** dclrs;
   long num_dclrs;
   StackClass* cls;
@@ -1749,6 +1757,19 @@ class StackMethod {
 
   // the encoded return type ("o.System.String", "i*", "n"), for reflection's
   // Method->GetReturn(); rtrn_type keeps only its memory type (#1175)
+  void SetReturnClass(long c, const std::wstring& f) {
+    rtrn_cls = c;
+    rtrn_func_type = f;
+  }
+
+  long GetReturnClass() const {
+    return rtrn_cls;
+  }
+
+  const std::wstring& GetReturnFunctionType() const {
+    return rtrn_func_type;
+  }
+
   void SetReturnName(const std::wstring& n) {
     rtrn_name = n;
   }

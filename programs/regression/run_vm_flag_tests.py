@@ -3637,7 +3637,7 @@ def verifier_cases(image):
     reader.int()
     obe_image.skip_method_flags(reader)
     reader.string()
-    reader.string()
+    obe_image.read_return(reader)
     # The operand stack (Loader::Verify walks every method with the reference-map builder).
     # Each is a one-operand change found by the loader fuzzer, made on the first place the
     # control program offers it.
@@ -3654,7 +3654,7 @@ def verifier_cases(image):
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return n if n >= 1 and n == r.int() else 0
 
     store_at = next(code[leading_stores(m, code) - 1][1] for m, (_, code) in codes if leading_stores(m, code))
@@ -3740,6 +3740,23 @@ def check_loader_rejects_malformed(obc, obr, env, bin_dir):
                   f"rc={rc} err={text[-300:]!r}")
 
 
+def with_instructions(image, code, at, added):
+    """The image with instructions put before the one at 'at' of the method whose code is
+    'code' (obe_image.method_code): (name, operand integers) each. What jumps past them does."""
+    import struct
+    import obe_image
+    jumps = {obe_image.OP["JMP"], obe_image.OP["TRY_START"]}
+    out = bytearray(image)
+    for which, _, operands in code:
+        target = struct.unpack_from("<i", image, operands)[0] if which in jumps else 0
+        if target > at:
+            struct.pack_into("<i", out, operands, target + len(added))
+    struct.pack_into("<I", out, code[0][1] - 4, len(code) + len(added))
+    raw = b"".join(bytes([obe_image.OP[name]]) + (struct.pack("<q", *ints) if name == "LOAD_INT_LIT" else struct.pack(f"<{len(ints)}i", *ints))
+                   for name, *ints in added)
+    return bytes(out[:code[at][1]] + raw + out[code[at][1]:])
+
+
 def changed_program_cases(image):
     """(about, message, image) for section 34: the control program with one thing changed.
     Instructions are found by what they are, in the control's own methods."""
@@ -3771,7 +3788,7 @@ def changed_program_cases(image):
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return start, r.pos, r.pos + 4
 
     def operand(at, n=0):
@@ -3797,6 +3814,49 @@ def changed_program_cases(image):
         return all(want is None or operand(code[k][2], n) == want for n, want in enumerate(operands))
 
     cases = []
+
+    # --- the start method, which no call holds to its declarations ---
+    c, start = record("LoaderVerifyControl:Main")
+    args = obe_image.read_dclrs(obe_image.Reader(image, obe_image.method_code(image, start, c["debug"])[0]), c["debug"])[0]
+    cases.append(("a start method that takes a Char[]", "the start method does not take a String[]",
+                  image[:args.at] + struct.pack("<i", -1496) + image[args.end:]))
+    cases.append(("a start method that takes another class's array", "the start method does not take a String[]",
+                  put(args.of_at, "<i", class_ids["Shape"])))
+
+    # --- the regions of a 'try': the interpreter keeps the handlers beside the call stack ---
+    code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
+    leaves = len(code) - 1
+    if not is_op(code, leaves, "RTRN"):
+        raise RuntimeError("Guarded does not end with its return")
+    again = ("TRY_START", *struct.unpack_from("<2i", image, code[k][2]))
+    cases.append(("a return inside a try region", "a return inside a try region",
+                  with_instructions(image, code, leaves - 1, [again])))
+    cases.append(("the end of a try region that is not open", "the end of a try region that is not open",
+                  with_instructions(image, code, leaves, [("TRY_END",)])))
+    cases.append(("a try region opened twice and closed once", "control flow joins inside different try regions",
+                  with_instructions(image, code, k, [(again[0], again[1] + 1, again[2])])))
+    pushed = with_instructions(image, code, k, [("LOAD_INT_LIT", 7)])
+    _, pushed_classes, _ = obe_image.parse(pushed)
+    at, debug = [(m[1], c["debug"]) for c in pushed_classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Guarded")][0]
+    cases.append(("a try region that takes what was on the stack", "a try region that takes what was on the stack before it",
+                  with_instructions(pushed, obe_image.method_code(pushed, at, debug)[1], k + 2, [("POP_INT",)])))
+
+    # --- a method without a body, a word of the frame that is no variable's ---
+    code = code_of("Tally:Bump")
+    count_at = code[0][1] - 4
+    count = struct.unpack_from("<I", image, count_at)[0]
+    # (the records of the instructions follow one another, and the next record them)
+    last_op, _, last_at = code[-1]
+    end = last_at + (8 if last_op in (op["LOAD_INT_LIT"], op["LOAD_FLOAT_LIT"]) else 4 * obe_image.OPERAND_INTS.get(last_op, 0))
+    if count == len(code):
+        cases.append(("a call to a method without a body", "a call to a method that has no body",
+                      image[:count_at] + struct.pack("<I", 0) + image[end:]))
+    code, k = find("Tally:Bump", lambda c, k: is_op(c, k, "LOAD_INT_VAR", None, locl))
+    cases.append(("a load of a word the method does not declare", "a word of the frame the method does not declare",
+                  put(code[k][2], "<i", 12)))
+    code, k = find("Tally:Bump", lambda c, k: is_op(c, k, "STOR_INT_VAR", None, locl))
+    cases.append(("a store to a word the method does not declare", "a word of the frame the method does not declare",
+                  put(code[k][2], "<i", 12)))
 
     # --- what a value is made as, against what it is used as ---
     code, k = find("LoaderVerifyControl:Mean", lambda c, k: is_op(c, k, "ADD_INT") and is_op(c, k + 1, "I2F"))
@@ -3844,8 +3904,8 @@ def changed_program_cases(image):
     code, k = find("Shape:GetId", lambda c, k: is_op(c, k, "LOAD_INST_MEM"))
     cases.append(("a pop of a word nobody pushed", "the operand stack runs out", put(code[k][1], "<B", op["POP_INT"])))
     code, k = find("Square:New", lambda c, k: is_op(c, k, "POP_INT"))
-    cases.append(("a method that returns with a word too many", "a return with 2 words on the operand stack where the method returns 1",
-                  put(code[k][1], "<B", op["TRY_END"])))
+    cases.append(("a method that returns with a word too many", "words on the operand stack where the method returns 1",
+                  put(code[k][1], "<B", op["LOAD_INST_MEM"])))
 
     # --- literals copied from the constant tables ---
     k = next(k for k in range(len(main)) if is_op(main, k, "TRAP_RTRN") and literal(main[k - 1][2]) == literal_ids["int"])
@@ -3910,12 +3970,13 @@ def changed_program_cases(image):
                   put(code[k][2], "<q", literal(three))))
     # AddBoth's captures are an Int and a String: the collector marks the second as an object
     klass = next(c for c in classes if c["name"] == "LoaderVerifyControl")
-    both = struct.pack("<iii", 2, -1499, -1493)
+    string_dclr = struct.pack("<ii", -1493, class_ids["System.String"])
+    both = struct.pack("<ii", 2, -1499) + string_dclr
     at = image.index(both, klass["start"], klass["methods_at"]) + 4
-    for name, first, second in (("a number", -1493, -1493), ("an object captured as an array", -1499, -1497)):
-        cases.append((f"{name} given for a captured reference" if first == -1493 else name,
-                      "a captured variable given another kind of value than the lambda declares",
-                      put(at + 4, "<i", second, put(at, "<i", first))))
+    for name, captured in (("a number given for a captured reference", string_dclr + string_dclr),
+                           ("an object captured as an array", struct.pack("<ii", -1499, -1497))):
+        cases.append((name, "a captured variable given another kind of value than the lambda declares",
+                      image[:at] + captured + image[at + 12:]))
 
     # a lambda in place of another with as many parameters and results, of other kinds
     code, k = find("LoaderVerifyControl:Length", function_literal)
@@ -3979,12 +4040,79 @@ def changed_program_cases(image):
                       put(at, "<i", larger)))
 
     # Shape's @id, @name, @scale and @values: the constructor stores its Int in the first
-    fields = struct.pack("<5i", 4, -1499, -1493, -1498, -1495)
+    fields = struct.pack("<6i", 4, -1499, -1493, class_ids["System.String"], -1498, -1495)
     at = image.index(fields, shape["start"], shape["methods_at"]) + 4
     cases.append(("an Int stored in a field declared an object", "a field given another kind of value than the class declares",
-                  put(at, "<i", -1493)))
+                  image[:at] + struct.pack("<ii", -1493, -1) + image[at + 4:]))
     cases.append(("an Int[] field declared an object array", "a field given another kind of value than the class declares",
-                  put(at, "<i", -1492)))
+                  image[:at] + struct.pack("<ii", -1492, -1) + image[at + 4:]))
+
+    # --- the class beside a declaration: Ledger's Shape and Tally, which no name tells apart ---
+    def dclr_of(name, which):
+        """Where the class id of a method's declaration 'which' is."""
+        c, start = record(name)
+        r = obe_image.Reader(image, obe_image.method_code(image, start, c["debug"])[0])
+        return obe_image.read_dclrs(r, c["debug"])[which].of_at
+
+    shape_id, tally_id = class_ids["Shape"], class_ids["Tally"]
+    for about, name, context, message in (
+            ("a field of an unrelated class used as a receiver", "Ledger:Fields", inst, "a method called on an object of another class"),
+            ("a parameter of an unrelated class used as a receiver", "Ledger:Parameters", locl, "a method called on an object of another class"),
+            ("an object stored to an array of an unrelated class", "Ledger:Elements", locl, "an object stored to an array of another class")):
+        code = code_of(name)
+        loads = [k for k in range(len(code)) if is_op(code, k, "LOAD_INT_VAR", None, context)]
+        slots = {n: operand(code[k][2]) for k in loads for n in ("Shape:Fill", "Tally:Bump")
+                 if is_op(code, k + 1, "MTHD_CALL", class_ids[n.split(":")[0]])}
+        if name == "Ledger:Elements":
+            # the stored value's load: 'shape' is the parameter before 'tally'
+            slots["Shape:Fill"] = slots["Tally:Bump"] - 1
+        k = next(k for k in loads if operand(code[k][2]) == slots["Shape:Fill"])
+        cases.append((about, message, put(code[k][2], "<i", slots["Tally:Bump"])))
+        if name == "Ledger:Elements":
+            # the first word of the frame after what is declared (each of one word here)
+            c, start = record(name)
+            count = struct.unpack_from("<i", image, obe_image.method_code(image, start, c["debug"])[0])[0]
+            cases.append(("a word of the frame no declaration covers kept as an object", "a word of the frame the method does not declare", put(code[k][2], "<i", count)))
+
+    ledger = next(c for c in classes if c["name"] == "Ledger")
+    later = next(m[1] for m in ledger["methods"] if "#{" in m[0] and
+                 any(is_op(obe_image.method_code(image, m[1], False)[1], k, "MTHD_CALL", tally_id)
+                     for k in range(len(obe_image.method_code(image, m[1], False)[1]))))
+    code = obe_image.method_code(image, later, False)[1]
+    k = next(k for k in range(len(code)) if is_op(code, k, "LOAD_INT_VAR", None, inst))
+    cases.append(("a captured object of an unrelated class used as a receiver", "a method called on an object of another class",
+                  put(code[k][2], "<i", 1 - operand(code[k][2]))))
+    cases.append(("a variable past the end of a lambda's captures", "a captured variable beyond the lambda's closure",
+                  put(code[k][2], "<i", 2)))
+    code, k = find("Ledger:GetTally", lambda c, k: is_op(c, k, "LOAD_INT_VAR", None, inst))
+    cases.append(("an object returned where the method declares an unrelated class", "a value returned of another type than the method declares",
+                  put(code[k][2], "<i", 0)))
+    code, k = find("Ledger:New", function_literal)
+    cases.append(("a function value stored to a field of another function type",
+                  "a function value stored to a variable of another function type", put(code[k][2], "<q", of_string)))
+    # Shape:New keeps its String parameter in @name, the second field; @id, the first, is an Int
+    code, k = find("Shape:New", lambda c, k: is_op(c, k, "STOR_INT_VAR", None, inst) and operand(c[k][2]) == 1)
+    cases.append(("an object stored to an Int field", "a value stored to a variable declared of another type",
+                  put(code[k][2], "<i", 0)))
+    fields = struct.pack("<5i", 3, -1493, shape_id, -1493, tally_id)
+    at = image.index(fields, ledger["start"], ledger["methods_at"])
+    cases.append(("a field declared of an unrelated class", "a value stored to a variable declared of another type",
+                  put(at + 16, "<i", shape_id)))
+    for value in (len(classes), -3, 0x7fffffff):
+        cases.append((f"a field declared of class {value}", "a declaration of an unknown class", put(at + 16, "<i", value)))
+    cases.append(("a parameter declared of a class its method's name does not say", "a method declared with other classes than its name says",
+                  put(dclr_of("LoaderVerifyControl:Pair", 0), "<i", class_ids["System.IntRef"])))
+    cases.append(("an override that takes an unrelated class", "takes or returns another type than the method it overrides",
+                  put(dclr_of("Square:Meet", 0), "<i", tally_id)))
+    square = next(c for c in classes if c["name"] == "Square")
+    cases.append(("a class renamed", "is named for another class", put(image.index(b"Square", square["start"]), "<B", ord("s"))))
+    inherited = struct.pack("<6i", 5, -1499, -1493, class_ids["System.String"], -1498, -1495)
+    at = image.index(inherited, square["start"], square["methods_at"]) + 20
+    cases.append(("a class whose variables do not begin with its parent's", "do not begin with those of its parent 'Shape'",
+                  put(at, "<i", -1498)))
+    code, k = find("LoaderVerifyControl:Low", lambda c, k: is_op(c, k, "LOAD_BYTE_ARY_ELM"))
+    cases.append(("a Byte[] read as an Int[]", "an array used as one of another kind",
+                  put(code[k][1], "<B", op["LOAD_INT_ARY_ELM"])))
 
     # --- the header ---
     cases.append(("a String class id that names another class", "the String class id does not name System.String",
@@ -4059,6 +4187,8 @@ def check_loader_depth_limit(obc, obr, env, bin_dir):
 def check_loader_refuses_changed(obc, obr, env, bin_dir):
     # ---- 34. the loader refuses a program changed after it was compiled, in every JIT mode ----
     import struct
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import obe_image
     src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "loader_verify_control.obs")
     expected = b"loaded 36 4.000000 3.000000 2.000000 20.000000"
     modes = (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"]))
@@ -4105,6 +4235,34 @@ def check_loader_refuses_changed(obc, obr, env, bin_dir):
                     check(f"the loader refuses {about} (-opt {opt}, {label})",
                           loader_refused(rc, text, message) and expected not in out, f"rc={rc} err={text[-300:]!r}")
 
+            # Safe, and nothing the compiler writes: a math call on a literal. Compiled code
+            # read the literal's address as an offset from its frame.
+            _, classes, _ = obe_image.parse(image)
+            c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Mean")][0]
+            code = obe_image.method_code(image, start, c["debug"])[1]
+            div = [at for which, at, _ in code if which == obe_image.OP["DIV_FLOAT"]]
+            check(f"the control divides by a literal (-opt {opt})", len(div) == 1, repr(div))
+            for name in ("POW_FLOAT", "ATAN2_FLOAT", "MOD_FLOAT") if len(div) == 1 else ():
+                path = os.path.join(scratch, "math.obe")
+                with open(path, "wb") as f:
+                    f.write(obe_file_of(image[:div[0]] + bytes([obe_image.OP[name]]) + image[div[0] + 1:]))
+                said = [run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60) for _, flags in modes]
+                check(f"{name} on a literal is the same in every JIT mode (-opt {opt})",
+                      all(rc == 0 for rc, _, _ in said) and len({out for _, out, _ in said}) == 1 and said[0][1].strip(),
+                      repr([(rc, out[-60:]) for rc, out, _ in said]))
+
+            # Safe too: code that nothing reaches takes from an empty stack. Compiled code
+            # was made of it all the same, from a value that was not there.
+            c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Low")][0]
+            code = obe_image.method_code(image, start, c["debug"])[1]
+            path = os.path.join(scratch, "unreached.obe")
+            with open(path, "wb") as f:
+                f.write(obe_file_of(with_instructions(image, code, len(code) - 1, [("RTRN",), ("STOR_INT_VAR", 0, -3498), ("ADD_INT",)])))
+            for label, flags in modes:
+                rc, out, err = run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60)
+                check(f"code that nothing reaches does not matter (-opt {opt}, {label})", rc == 0 and expected in out,
+                      f"rc={rc} out={out[-200:]!r} err={err[-300:]!r}")
+
             # A virtual call whose override is gone: the walk up the receiver's classes
             # ends at the declaration, which has no body to run. Renaming Square's Area
             # (one letter of its record's name) leaves Shape's declaration the only match.
@@ -4124,6 +4282,32 @@ def check_loader_refuses_changed(obc, obr, env, bin_dir):
                       rc == 1 and "Invalid virtual call" in text and "has no body" in text and expected not in out,
                       f"rc={rc} err={text[-300:]!r}")
 
+
+        # A thread whose Run is gone: the walk ends at Thread's declaration of it, which
+        # has no body. The VM started the thread in it and read past its instructions.
+        src = os.path.join(scratch, "thread_run.obs")
+        with open(src, "w") as f:
+            f.write("use System.Concurrency;\nclass Worker from Thread {\n  New() { Parent(); }\n"
+                    "  method : public : Run(param : System.Base) ~ Nil { \"ran\"->PrintLine(); }\n}\n"
+                    "class ThreadRun { function : Main(args : String[]) ~ Nil {\n"
+                    "  worker := Worker->New(); worker->Execute(Nil); worker->Join(); } }\n")
+        dest = os.path.join(scratch, "thread_run.obe")
+        rc, out, err = run([obc, "-src", src, "-dest", dest], env=env, cwd=bin_dir)
+        check("thread_run compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc == 0:
+            image = obe_image_of(dest)
+            name = b"Worker:Run:"
+            check("thread_run has one Worker:Run record", image.count(name) == 1, str(image.count(name)))
+            for about, case, message in (("as compiled", image, None),
+                                         ("with its Run renamed", image.replace(name, b"Worker:Ruz:"), "no Run method")):
+                with open(dest, "wb") as f:
+                    f.write(obe_file_of(case))
+                for label, flags in modes:
+                    rc, out, err = run([obr] + flags + [dest], env=env, cwd=bin_dir, timeout=60)
+                    text = err.decode(errors="replace")
+                    check(f"a thread {about} {'runs' if message is None else 'stops with a message, not a crash'} ({label})",
+                          (rc == 0 and b"ran" in out) if message is None else (rc == 1 and message in text and b"ran" not in out),
+                          f"rc={rc} out={out[-100:]!r} err={text[-300:]!r}")
 
         # Clearing a Nil array: a runtime error with the usual message, where the four
         # ZERO_*_ARY handlers (and the JIT's callback) read the array's length unchecked.

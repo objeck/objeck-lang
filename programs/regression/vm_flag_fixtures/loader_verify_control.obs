@@ -10,7 +10,8 @@ Float arithmetic, array elements and sizes, literal arrays and strings,
 function values (one that captures, two of different types) and a call through
 one, a Byte[], two parameters of unrelated library classes, and a method that
 calls another method of its class on itself beside an unrelated class with a
-method of the same shape. Keep a construct when editing: the
+method of the same shape, and a class whose variables, parameters, captures and
+array are of two unrelated classes of the program. Keep a construct when editing: the
 test fails with "the control program has no such instruction" if one goes.
 ~#
 
@@ -30,6 +31,9 @@ class Shape {
 	}
 
 	method : virtual : public : Area() ~ Float;
+
+	# nothing reads 'peer', so only the declaration it overrides says what it is
+	method : virtual : public : Meet(peer : Shape) ~ Int;
 
 	method : public : GetId() ~ Int {
 		return @id;
@@ -88,6 +92,53 @@ class Square from Shape {
 	method : public : Area() ~ Float {
 		return @side * @side;
 	}
+
+	method : public : Meet(peer : Shape) ~ Int {
+		return 0;
+	}
+}
+
+# Declarations of the program's own classes, which no name spells apart from a
+# generic's parameter: only the class beside each declaration says that a Shape is
+# not a Tally. Each method offers one place to take the one for the other.
+class Ledger {
+	@shape : Shape;
+	@tally : Tally;
+	@step : (Int) ~ Int;
+
+	New(shape : Shape, tally : Tally) {
+		@shape := shape;
+		@tally := tally;
+		@step := \(Int) ~ Int : (a) => a + 1;
+	}
+
+	method : GetTally() ~ Tally {
+		return @tally;
+	}
+
+	method : Fields() ~ Int {
+		return @shape->Fill(1) + @tally->Bump(0);
+	}
+
+	method : Parameters(shape : Shape, tally : Tally) ~ Int {
+		return shape->Fill(1) + tally->Bump(0);
+	}
+
+	method : Elements(shape : Shape, tally : Tally) ~ Int {
+		shapes := Shape->New[1];
+		shapes[0] := shape;
+		return shapes[0]->Fill(1) + tally->Bump(0);
+	}
+
+	method : Later(shape : Shape, tally : Tally) ~ () ~ Int {
+		return \() ~ Int : () => shape->Fill(1) + tally->Bump(0);
+	}
+
+	# 0: each Fill(1) is 4, each Bump(0) is 0, and one more Shape has been counted
+	method : public : Check() ~ Int {
+		later := Later(@shape, GetTally());
+		return Fields() + Parameters(@shape, @tally) + Elements(@shape, @tally) + later() + @step(0) + @shape->Meet(@shape) - 18;
+	}
 }
 
 class LoaderVerifyControl {
@@ -144,6 +195,18 @@ class LoaderVerifyControl {
 		return value / 2.0;
 	}
 
+	# (0 for any number of 8 or less)
+	function : Guarded(v : Int) ~ Int {
+		got := 0;
+		try {
+			got := v / 9;
+		}
+		on(e : System.DivideByZeroError) {
+			got := 1;
+		};
+		return got;
+	}
+
 	function : Mean(a : Int, b : Int) ~ Float {
 		return (a + b)->As(Float) / 2.0;
 	}
@@ -162,7 +225,7 @@ class LoaderVerifyControl {
 		join := Join();
 		bytes := Byte->New[2];
 		# every term is 0 (Fill(1) leaves 4 in the last element)
-		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8;
+		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8 + Ledger->New(Square->New(1, 1.0), Tally->New())->Check() + Guarded(8);
 		# 10 + 7 + 7 + 5 + 1 + 6 = 36
 		total := Sum(ints) + Twice(add, 1) + square->GetId() + square->Fill(2) + Shape->Count() + square->GetName()->Size() + extra;
 		# 4.0, 3.0, 2.0 and 20.0

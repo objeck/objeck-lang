@@ -585,6 +585,19 @@ void Loader::LoadClasses()
   loaded.hierarchy = nullptr;
 }
 
+// The class beside a declaration, or beside what a method returns: the id of one of
+// the program's, or one of the DCLR_CLASS_* values from 'lowest' up
+long Loader::ReadDeclaredClass(const int lowest)
+{
+  const int id = static_cast<int>(ReadInt());
+  if(id < lowest || id >= (int)class_spaces.size()) {
+    error << L">>> Invalid bytecode: a declaration of an unknown class, " << id << L" <<<" << std::endl;
+    LoadFailed();
+  }
+
+  return id;
+}
+
 StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
 {
   StackDclr** dclrs = new StackDclr * [num_dclrs]();
@@ -609,6 +622,12 @@ StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
         name = ReadString();
       }
       dclrs[j] = new StackDclr;
+      if(type == FUNC_PARM) {
+        dclrs[j]->func_type = ReadString();
+      }
+      else if(type == OBJ_PARM || type == OBJ_ARY_PARM) {
+        dclrs[j]->cls = ReadDeclaredClass(DCLR_CLASS_ABSENT);
+      }
       dclrs[j]->name = name;
       dclrs[j]->type = (ParamType)type;
       dclrs[j]->is_bool = is_bool;
@@ -878,6 +897,14 @@ void Loader::LoadMethods(StackClass* cls, bool is_debug)
       const std::wstring name = ReadString();
       // return
       const std::wstring rtrn_name = ReadString();
+      long rtrn_cls = DCLR_CLASS_UNSAID;
+      std::wstring rtrn_func_type;
+      if(!rtrn_name.empty() && rtrn_name[0] == L'm') {
+        rtrn_func_type = ReadString();
+      }
+      else if(!rtrn_name.empty() && rtrn_name[0] == L'o') {
+        rtrn_cls = ReadDeclaredClass(DCLR_CLASS_ENUM);
+      }
       // params
       const int params = static_cast<int>(ReadInt());
       // The compiler's entry is the one shape the initialization code can call: a
@@ -989,6 +1016,7 @@ void Loader::LoadMethods(StackClass* cls, bool is_debug)
       // stored before its statements load, so a failure there frees it too
       methods[id] = mthd;
       mthd->SetReturnName(rtrn_name);
+      mthd->SetReturnClass(rtrn_cls, rtrn_func_type);
       mthd->SetEntryKind(is_function, is_mcp_entry);
       // load statements
 #ifdef _DEBUG
@@ -1884,7 +1912,7 @@ void Loader::Verify()
   // the entry point, and String's constructor, which the initialization code
   // calls (method 2) once per program argument
   StackClass* start_cls = program->GetClass(start_class_id);
-  if(!start_cls || !start_cls->GetMethod(start_method_id)) {
+  if(!start_cls || !start_cls->GetMethod(start_method_id) || start_cls->GetMethod(start_method_id)->GetInstructionCount() < 1) {
     VerifyFailed(nullptr, nullptr, -1, L"the start method does not exist");
   }
   // the initialization code passes it the argument array and nothing else
@@ -1901,6 +1929,12 @@ void Loader::Verify()
   // (found by the mutation campaign: one byte of the header changed).
   if(!string_cls || string_cls->GetName() != L"System.String") {
     VerifyFailed(nullptr, nullptr, -1, L"the String class id does not name System.String");
+  }
+  // (nothing in the program calls it, so no call holds the parameter to its declaration)
+  StackMethod* start_mthd = start_cls->GetMethod(start_method_id);
+  if(start_mthd->GetNumberDeclarations() < 1 || start_mthd->GetDeclarations()[0]->type != OBJ_ARY_PARM ||
+     start_mthd->GetDeclarations()[0]->cls != string_cls->GetId()) {
+    VerifyFailed(nullptr, start_mthd, -1, L"the start method does not take a String[]");
   }
 
   // The operand stack, per method. Every instruction above checked its own operands;
@@ -1960,6 +1994,13 @@ void Loader::Verify()
         }
         depth_out << '\n';
       }
+    }
+  }
+
+  for(long i = 0; i < num_classes; ++i) {
+    std::wstring why;
+    if(RefMap::VerifyClass(classes[i], &context, why)) {
+      VerifyFailed(classes[i], nullptr, -1, why.c_str());
     }
   }
 
