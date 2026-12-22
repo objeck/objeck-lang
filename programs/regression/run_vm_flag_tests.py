@@ -3798,6 +3798,23 @@ def changed_program_cases(image):
 
     cases = []
 
+    # --- a method without a body, a word of the frame that is no variable's ---
+    code = code_of("Tally:Bump")
+    count_at = code[0][1] - 4
+    count = struct.unpack_from("<I", image, count_at)[0]
+    # (the records of the instructions follow one another, and the next record them)
+    last_op, _, last_at = code[-1]
+    end = last_at + (8 if last_op in (op["LOAD_INT_LIT"], op["LOAD_FLOAT_LIT"]) else 4 * obe_image.OPERAND_INTS.get(last_op, 0))
+    if count == len(code):
+        cases.append(("a call to a method without a body", "a call to a method that has no body",
+                      image[:count_at] + struct.pack("<I", 0) + image[end:]))
+    code, k = find("Tally:Bump", lambda c, k: is_op(c, k, "LOAD_INT_VAR", None, locl))
+    cases.append(("a load of a word the method does not declare", "a word of the frame the method does not declare",
+                  put(code[k][2], "<i", 12)))
+    code, k = find("Tally:Bump", lambda c, k: is_op(c, k, "STOR_INT_VAR", None, locl))
+    cases.append(("a store to a word the method does not declare", "a word of the frame the method does not declare",
+                  put(code[k][2], "<i", 12)))
+
     # --- what a value is made as, against what it is used as ---
     code, k = find("LoaderVerifyControl:Mean", lambda c, k: is_op(c, k, "ADD_INT") and is_op(c, k + 1, "I2F"))
     cases.append(("a sum read through as an array", "a number used as a reference",
@@ -4012,7 +4029,7 @@ def changed_program_cases(image):
             # the first word of the frame after what is declared (each of one word here)
             c, start = record(name)
             count = struct.unpack_from("<i", image, obe_image.method_code(image, start, c["debug"])[0])[0]
-            cases.append(("a word of the frame no declaration covers kept as an object", message, put(code[k][2], "<i", count)))
+            cases.append(("a word of the frame no declaration covers kept as an object", "a word of the frame the method does not declare", put(code[k][2], "<i", count)))
 
     ledger = next(c for c in classes if c["name"] == "Ledger")
     later = next(m[1] for m in ledger["methods"] if "#{" in m[0] and
@@ -4127,6 +4144,8 @@ def check_loader_depth_limit(obc, obr, env, bin_dir):
 def check_loader_refuses_changed(obc, obr, env, bin_dir):
     # ---- 34. the loader refuses a program changed after it was compiled, in every JIT mode ----
     import struct
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import obe_image
     src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "loader_verify_control.obs")
     expected = b"loaded 36 4.000000 3.000000 2.000000 20.000000"
     modes = (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"]))
@@ -4172,6 +4191,22 @@ def check_loader_refuses_changed(obc, obr, env, bin_dir):
                     text = err.decode(errors="replace")
                     check(f"the loader refuses {about} (-opt {opt}, {label})",
                           loader_refused(rc, text, message) and expected not in out, f"rc={rc} err={text[-300:]!r}")
+
+            # Safe, and nothing the compiler writes: a math call on a literal. Compiled code
+            # read the literal's address as an offset from its frame.
+            _, classes, _ = obe_image.parse(image)
+            c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Mean")][0]
+            code = obe_image.method_code(image, start, c["debug"])[1]
+            div = [at for which, at, _ in code if which == obe_image.OP["DIV_FLOAT"]]
+            check(f"the control divides by a literal (-opt {opt})", len(div) == 1, repr(div))
+            for name in ("POW_FLOAT", "ATAN2_FLOAT", "MOD_FLOAT") if len(div) == 1 else ():
+                path = os.path.join(scratch, "math.obe")
+                with open(path, "wb") as f:
+                    f.write(obe_file_of(image[:div[0]] + bytes([obe_image.OP[name]]) + image[div[0] + 1:]))
+                said = [run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60) for _, flags in modes]
+                check(f"{name} on a literal is the same in every JIT mode (-opt {opt})",
+                      all(rc == 0 for rc, _, _ in said) and len({out for _, out, _ in said}) == 1 and said[0][1].strip(),
+                      repr([(rc, out[-60:]) for rc, out, _ in said]))
 
             # A virtual call whose override is gone: the walk up the receiver's classes
             # ends at the declaration, which has no body to run. Renaming Square's Area

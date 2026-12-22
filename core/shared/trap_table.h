@@ -33,6 +33,7 @@
 //            S  the method's instance (LOAD_INST_MEM)
 //            i  the next Int or object parameter (LOAD_INT_VAR n, LOCL; n counts i and f from 0)
 //            f  the next Float parameter (LOAD_FLOAT_VAR n, LOCL)
+//            0  a word the handler takes and does not read, where the method has no parameter for it
 //          The instruction's operand is the number of words plus one for the id.
 //          Leave it "" for CUSTOM and NONE.
 //
@@ -143,7 +144,7 @@ OBJK_TRAP(FILE_CAN_READ_ONLY, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_CAN_READ_WRITE, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_SIZE, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_FULL_PATH, PARSED, TRAP, "i")
-OBJK_TRAP(FILE_TEMP_NAME, PARSED, TRAP, "i")
+OBJK_TRAP(FILE_TEMP_NAME, PARSED, TRAP, "0")
 OBJK_TRAP(FILE_REWIND, PARSED, TRAP, "S")
 OBJK_TRAP(FILE_SEEK, PARSED, TRAP, "Si")
 OBJK_TRAP(FILE_EOF, PARSED, TRAP, "S")
@@ -207,7 +208,7 @@ OBJK_TRAP(SOCK_TCP_SET_RCVBUF, PARSED, TRAP, "Si")
 OBJK_TRAP(SOCK_TCP_SET_SNDBUF, PARSED, TRAP, "Si")
 // UDP socket i/o
 OBJK_TRAP(SOCK_UDP_CREATE, PARSED, TRAP, "Sii")
-OBJK_TRAP(SOCK_UDP_BIND, PARSED, TRAP, "Si")
+OBJK_TRAP(SOCK_UDP_BIND, PARSED, TRAP, "S0")
 OBJK_TRAP(SOCK_UDP_CLOSE, PARSED, TRAP, "S")
 OBJK_TRAP(SOCK_UDP_IN_BYTE, PARSED, TRAP, "S")
 OBJK_TRAP(SOCK_UDP_IN_BYTE_ARY, PARSED, TRAP, "Siii")

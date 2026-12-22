@@ -5999,6 +5999,9 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 
 void JitArm64::ProcessFloatOperation(StackInstr* instruction)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6166,6 +6169,9 @@ void JitArm64::ProcessFloatOperation(StackInstr* instruction)
 
 void JitArm64::ProcessFloatRound(StackInstr* instruction, const wchar_t mode)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6206,6 +6212,9 @@ void JitArm64::ProcessFloatRound(StackInstr* instruction, const wchar_t mode)
 
 void JitArm64::ProcessFloatSquareRoot(StackInstr* instruction)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6236,6 +6245,9 @@ void JitArm64::ProcessFloatSquareRoot(StackInstr* instruction)
 
 void JitArm64::ProcessFloatOperation2(StackInstr* instruction)
 {
+  if(!HasMathOperands(2)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 

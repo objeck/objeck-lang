@@ -1912,7 +1912,7 @@ void Loader::Verify()
   // the entry point, and String's constructor, which the initialization code
   // calls (method 2) once per program argument
   StackClass* start_cls = program->GetClass(start_class_id);
-  if(!start_cls || !start_cls->GetMethod(start_method_id)) {
+  if(!start_cls || !start_cls->GetMethod(start_method_id) || start_cls->GetMethod(start_method_id)->GetInstructionCount() < 1) {
     VerifyFailed(nullptr, nullptr, -1, L"the start method does not exist");
   }
   // the initialization code passes it the argument array and nothing else

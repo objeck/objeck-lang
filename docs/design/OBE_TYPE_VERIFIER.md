@@ -34,7 +34,7 @@ an object must be of the class or below it, an array of the same kind (Byte, Cha
 Float, word) or of objects of the class, a function value of a type whose
 parameters and return fit, and a reference is not kept as a number. A variable read
 or written through a reference is one its class declares, of the kind the
-instruction takes. A word of the frame that nothing declares is a number.
+instruction takes. A word of the frame that nothing declares is not read or written.
 
 The declarations are held to each other too: a method's to the classes its name
 spells, an override's to what it overrides, and a class's variables begin with its

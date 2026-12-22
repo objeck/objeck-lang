@@ -2721,6 +2721,10 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
           imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, local_id++, LOCL));
           break;
 
+        case '0':
+          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, 0));
+          break;
+
         default:
           throw CompilerFatal(statement->GetFileName() + L':' + ToString(statement->GetLineNumber()) +
                               L": internal error: bad word in the trap table's shape for system directive " +

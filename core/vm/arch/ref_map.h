@@ -1786,6 +1786,11 @@
 
       bool LocalType(long ip, long id, SlotType& out) {
         if(id < 0 || id >= (long)locals.size()) {
+          // no declaration covers the word: the collector does not see what it holds,
+          // and compiled code has no place for it
+          if(verify && context) {
+            return Fail(ip, L"a word of the frame the method does not declare", true);
+          }
           if(verify && id >= 0) {
             out = { RK_UNKNOWN, RK_UNKNOWN };
             return true;
@@ -1973,6 +1978,10 @@
       // LOAD_FUNC_VAR and STOR_FUNC_VAR take two words of the frame: those of a local
       // declared a function value, where the method declares the slot at all
       bool FunctionLocal(long ip, long id) {
+        SlotType declared;
+        if(verify && context && (!LocalType(ip, id, declared) || !LocalType(ip, id + 1, declared))) {
+          return false;
+        }
         if(verify && id >= 0 && id < (long)locals.size() && !AndOrLocal(id) && locals[id].part != 1) {
           return Fail(ip, L"a function value read from or stored to a local that is not one", true);
         }
@@ -1984,6 +1993,10 @@
       // Float local is read and written as a Float. An Int local may hold one: the
       // temporary of an inlined 'a ? b : c' over Floats is declared Int.
       bool FloatLocal(long ip, long id, bool as_float) {
+        SlotType declared;
+        if(verify && context && !LocalType(ip, id, declared)) {
+          return false;
+        }
         if(!verify || id < 0 || id >= (long)locals.size() || AndOrLocal(id)) {
           return true;
         }
@@ -2199,12 +2212,6 @@
                 Claim(value, ParamSlotClass(op1));
               }
             }
-            // A word of the frame no declaration covers is not a root: the collector
-            // never marks or moves what it holds, so it is not read through
-            if(op1 >= (long)locals.size()) {
-              facts[value].made = F_INT;
-              types[value].kind = DK_NUMBER;
-            }
           }
           stack.push_back(value);
         }
@@ -2232,11 +2239,6 @@
             local_stores.push_back({ op1, v, ip });
             if(op1 >= 0 && op1 < (long)local_types.size()) {
               UseType(v, local_types[op1], ip, L"a value stored to a local declared of another type");
-            }
-            else if(op1 >= (long)locals.size()) {
-              DeclaredType number;
-              number.kind = DK_NUMBER;
-              UseType(v, number, ip, L"a reference stored to a word of the frame that is not declared");
             }
             const long declared = (CLASS_RULES && !param_slot_class.empty()) ? ParamSlotClass(op1) : -1;
             if(declared >= 0) {
@@ -2498,6 +2500,10 @@
         StackMethod* callee = cls ? cls->GetMethod(op2) : nullptr;
         if(!callee) {
           return Fail(ip, L"a call to an unknown method");
+        }
+        // (one that is virtual is looked up when it is called: ResolveVirtualTarget)
+        if(verify && !callee->IsVirtual() && callee->GetInstructionCount() < 1) {
+          return Fail(ip, L"a call to a method that has no body", true);
         }
         // the receiver on top, then the arguments, the last one nearest it
         int receiver_value;

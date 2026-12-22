@@ -4005,6 +4005,9 @@ void JitAmd64::ProcessFloatCalculation(StackInstr* instruction) {
 }
 
 void JitAmd64::ProcessFloatOperation(StackInstr* instruction) {
+  if(!HasMathOperands(instruction->GetType() == ATAN2_FLOAT || instruction->GetType() == MOD_FLOAT || instruction->GetType() == POW_FLOAT ? 2 : 1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -4125,6 +4128,9 @@ void JitAmd64::ProcessFloatOperation(StackInstr* instruction) {
 }
 
 void JitAmd64::ProcessFloatSquareRoot([[maybe_unused]] StackInstr* instruction) {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -4145,6 +4151,9 @@ void JitAmd64::ProcessFloatSquareRoot([[maybe_unused]] StackInstr* instruction) 
 }
 
 void JitAmd64::ProcessFloatRound([[maybe_unused]] StackInstr* instruction, wchar_t mode) {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
