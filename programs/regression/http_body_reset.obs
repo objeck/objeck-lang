@@ -5,14 +5,38 @@ An HTTP body with neither a length nor chunks ends when the server closes the co
 fails, when the connection is reset, was taken for that close, so part of a body came back as a
 whole one with status 200. It is a failed response now, in memory, in a file and in a stream.
 
-The server resets by closing with bytes of the request unread. A system may drop what it had received when the
-reset comes, the head of the response too: that is a failed response as well, so the test holds either way.
+A socket whose reads are scripted gives the two ends exactly. On Windows a real server resets as well, by
+closing with bytes of the request unread; elsewhere Close() ends the sending first, so that the client is
+told of a close and not of a reset. The client may lose what it had received when the reset comes, the head of
+the response too: that is a failed response as well, so the test holds either way.
 ~#
 
 use System.IO.Net;
 use System.IO.Filesystem;
 use System.Concurrency;
 use Web.HTTP;
+
+# seven bytes, and then the end given: 0 for a peer that closed, -1 for a read that failed
+class ScriptedSocket from TCPSocket {
+	@given : Bool;
+	@end : Int;
+
+	New(end : Int) {
+		# port 1 answers nothing: only the scripted bytes are read
+		Parent("127.0.0.1", 1, 1);
+		@end := end;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(@given) {
+			return @end;
+		};
+		@given := true;
+		text := "[1,2,3]"->ToByteArray();
+		Runtime->Copy(buffer, offset, text, 0, text->Size());
+		return text->Size();
+	}
+}
 
 class BodyServer from Thread {
 	@server : TCPSocketServer;
@@ -74,12 +98,15 @@ class HttpBodyReset {
 	}
 
 	function : Main(args : String[]) ~ Nil {
+		Scripted();
 		InMemory(false);
-		InMemory(true);
 		InFile(false);
-		InFile(true);
 		InStream(false);
-		InStream(true);
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			InMemory(true);
+			InFile(true);
+			InStream(true);
+		};
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} of {$@checks} HTTP body reset checks failed"->PrintLine();
@@ -87,6 +114,26 @@ class HttpBodyReset {
 		};
 		"PASS: HTTP body reset ({$@checks} checks)"->PrintLine();
 		Runtime->Exit(0);
+	}
+
+	function : Scripted() ~ Nil {
+		body := WebCommon->ReadUntilClose(ScriptedSocket->New(0));
+		Check(body <> Nil, "a close ends the body");
+		if(body <> Nil) {
+			Check(body->Size() = 7, "with all of it");
+		};
+		Check(WebCommon->ReadUntilClose(ScriptedSocket->New(-1)) = Nil, "a read that failed does not");
+
+		path := "http_body_scripted_{$Runtime->GetProcessId()}.tmp";
+		ends := [0, -1];
+		wants := [7, -1];
+		each(i : ends) {
+			writer := FileWriter->New(path);
+			wrote := WebCommon->CopyUntilClose(ScriptedSocket->New(ends[i]), writer);
+			writer->Close();
+			Check(wrote = wants[i], "to a file: a read that ends with {$ends[i]} gives {$wrote}");
+		};
+		File->Delete(path);
 	}
 
 	function : Start(reset : Bool) ~ Url {
