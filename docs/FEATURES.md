@@ -439,6 +439,12 @@ Test: `nil_guard`, `nil_guard_element`, `bad_nil_guard_*`.
 `value->TypeOf(Type)` is false when the value is `Nil` (Nil is of no type), and
 `Nil->As(Type)` is `Nil`.
 
+`TypeOf` yields a `Bool`, and calls can follow it: `value->TypeOf(Type)->ToString()`
+is `"true"` or `"false"`. It asks about an object; on a number or an enum value it is
+a compile error. A cast or a check in parentheses means what it means without them,
+and is held to the same rules: `(text->As(Float))->ToString()` is refused as
+`text->As(Float)` is.
+
 `?->` calls a method only when the receiver is non-`Nil`, yielding `Nil` instead
 of faulting. `??` supplies a value when the left side is `Nil`.
 
@@ -481,6 +487,9 @@ default replaces only a failure: `size` above is `-1` when `maybe` is `Nil` and
 `0` when it is `""`, and `p?->Ratio() ?? -1.0` is `0.0` when `Ratio()` returns
 `0.0`. For a guarded object, `??` takes the default when the chain failed or
 yielded `Nil`.
+
+The receiver of `?->` is something that can be `Nil`. An enum or a `consts` value is
+a number, so `tone?->ToString()` is a compile error; write `tone->ToString()`.
 
 Both build on the `Try()`/`Otherwise()` intrinsics, so `a?->b()` is exactly
 `a->Try()->b()` and `a ?? b` is `a->Otherwise(b)`. One consequence worth
@@ -927,6 +936,19 @@ the `FuncRef`, `Func2Ref`, `Func3Ref` or `Func4Ref` the long form would have bui
 the compiled program is byte-for-byte the same.
 
 ```ruby
+
+A function value is called, assigned, passed and returned. No operator takes one: `f = g`
+and `f + g` are compile errors, and so are a function value as a condition and on either side
+of `??` (it is never `Nil`). It can be stored where its type fits: the number of parameters is
+the same, a primitive, an enum or an array is the same type (nothing is converted on the
+way, so `() ~ Int` is no `() ~ Float`), and for objects a function may return a subclass of
+what is wanted or take a parent class of it.
+
+What a call of one returns is used as any other result: `f()[1]`, `f()->As(Kid)->Play()`,
+`f() ?? "none"`. A call written on a receiver, `x->f(3)`, is always a method of `x`; it never
+means a variable `f`.
+Test: `function_result_test`, `value_conversion_test`, `bad_function_types`, `bad_function_value_operators`, `bad_function_variable_as_method`.
+
 # before
 registry->Add(AgentTool->New("get_weather", "Get the weather", schema,
   Func2Ref->New(AgentTour->Weather(JsonElement) ~ String)<JsonElement, String>));

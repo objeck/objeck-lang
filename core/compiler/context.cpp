@@ -3723,6 +3723,13 @@ void ContextAnalyzer::AnalyzeExpression(Expression* expression, const int depth)
     StringConcat* str_concat = AnalyzeStringConcat(expression, depth + 1);
     if(str_concat) {
       expression->SetPreviousExpression(str_concat);
+      // a cast or a 'TypeOf(..)' written on the '+' is of the String it makes; both were lost with the '+'
+      if(expression->GetCastType()) {
+        str_concat->SetCastType(expression->GetCastType(), false);
+      }
+      if(expression->GetTypeOf()) {
+        str_concat->SetTypeOf(expression->GetTypeOf());
+      }
       // `("a" + b)->ToUpper()`: the chain hangs off the '+' node, which never gets
       // a type of its own -- the concatenation is a separate node that callers
       // substitute for it. Resolve the chain against that node, a String, and
@@ -3734,6 +3741,12 @@ void ContextAnalyzer::AnalyzeExpression(Expression* expression, const int depth)
         expression->ClearMethodCall();
         AnalyzeExpressionMethodCall(str_concat, depth + 1);
       }
+      AnalyzeCast(str_concat, depth + 1);
+      // the '+' has the type of the concatenation, for a use of it that does not take that node: a branch of a
+      // '?:' or an element of an array (EmitExpression emits the concatenation for it)
+      expression->SetEvalType(EffectiveStackType(str_concat), false);
+      --expression_depth;
+      return;
     }
     else {
       switch(expression->GetExpressionType()) {
@@ -3903,6 +3916,13 @@ void ContextAnalyzer::AnalyzeTryIntrinsic(MethodCall* method_call, Expression* e
     return;
   }
 
+  // an enum value is a number: it is never Nil, and an item with the value 0 was taken for Nil
+  if(HasProgramOrLibraryEnum(recv_type->GetName()) && (recv_type->GetDimension() == 0 || IsScalar(expression, false))) {
+    ProcessError(static_cast<Expression*>(method_call), L"'Try()' can only be called on object types: '" + FormatTypeString(recv_type->GetName()) +
+                 L"' is an enum, whose values are never Nil\n\tCall the method with '->' in place of '?->'");
+    return;
+  }
+
   // Try() must be followed by a method call in the chain
   MethodCall* next_call = method_call->GetMethodCall();
   if(!next_call) {
@@ -3918,6 +3938,17 @@ void ContextAnalyzer::AnalyzeTryIntrinsic(MethodCall* method_call, Expression* e
   // look at method_call->GetMethodCall() (Size(), etc.) and resolve it using
   // method_call's eval type (the receiver's class, not Base)
   AnalyzeExpressionMethodCall(static_cast<Expression*>(method_call), depth + 1);
+
+  // the chain's value or Nil waits in one word, and a function value is two
+  MethodCall* last_call = next_call;
+  while(last_call->GetMethodCall()) {
+    last_call = last_call->GetMethodCall();
+  }
+  Type* last_type = last_call->IsOtherwiseIntrinsic() ? nullptr : last_call->GetEvalType();
+  if(last_type && last_type->GetType() == FUNC_TYPE && last_type->GetDimension() == 0) {
+    ProcessError(static_cast<Expression*>(last_call), L"A '?->' or 'Try()' chain cannot end in a function value, which is never Nil: '" + last_call->GetMethodName() +
+                 L"(..)' returns a function\n\tTest the receiver with 'if(value <> Nil)' and call it with '->'");
+  }
 }
 
 /****************************
@@ -3950,7 +3981,15 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
   Type* default_type = GetExpressionType(default_expr, depth + 1);
 
   if(recv_type && default_type) {
-    if(recv_type->GetType() == CLASS_TYPE && default_type->GetType() == CLASS_TYPE) {
+    // a function value is two words and is never Nil
+    if(recv_type->GetType() == FUNC_TYPE || default_type->GetType() == FUNC_TYPE) {
+      ProcessError(static_cast<Expression*>(method_call), L"'?\?' and 'Otherwise()' do not take a function value, which is never Nil");
+    }
+    // an array beside one value
+    else if(recv_type->GetType() != NIL_TYPE && default_type->GetType() != NIL_TYPE && (recv_type->GetDimension() > 0) != IsWholeArray(default_expr)) {
+      ProcessError(static_cast<Expression*>(method_call), L"'Otherwise()' type mismatch between receiver and default: one is an array");
+    }
+    else if(recv_type->GetType() == CLASS_TYPE && default_type->GetType() == CLASS_TYPE) {
       AnalyzeClassCast(recv_type, default_expr, depth + 1);
     }
     else if(recv_type->GetType() == NIL_TYPE) {
@@ -3972,6 +4011,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     else {
       method_call->SetEvalType(recv_type, false);
     }
+    CheckConversion(method_call);
     current_method->SetAndOr(true);
 
     // resolve any chain after Otherwise()
@@ -3996,6 +4036,11 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
 
   // check expressions
   AnalyzeExpression(conditional->GetCondExpression(), depth + 1);
+  // the condition is one word on the integer stack
+  Type* cond_type = GetExpressionType(conditional->GetCondExpression(), depth + 1);
+  if(cond_type && IsScalar(conditional->GetCondExpression()) && (cond_type->GetType() == FLOAT_TYPE || cond_type->GetType() == FUNC_TYPE)) {
+    ProcessError(conditional->GetCondExpression(), L"Expected Bool expression");
+  }
   Expression* if_conditional = conditional->GetExpression();
   AnalyzeExpression(if_conditional, depth + 1);
   Expression* else_conditional = conditional->GetElseExpression();
@@ -4033,6 +4078,10 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     }
     else if(if_type->GetType() == CLASS_TYPE && else_type->GetType() == CLASS_TYPE) {
       AnalyzeClassCast(if_type, else_conditional, depth + 1);
+    }
+    // two functions: what the calls through the value pass and take
+    else if(if_type->GetType() == FUNC_TYPE && else_type->GetType() == FUNC_TYPE && !FunctionTypesFit(if_type, else_type)) {
+      ProcessError(conditional, L"'?' invalid type mismatch: " + DescribeFunctionType(if_type) + L" and " + DescribeFunctionType(else_type));
     }
     // Nil is a value of every class and of every array. It was accepted beside
     // an object or an array of objects only: 't ? ints : Nil' with an Int[]
@@ -4186,7 +4235,9 @@ void ContextAnalyzer::AnalyzeSequence(SequenceExpression* sequence, const int de
   Expression* value = sequence->GetValue();
   AnalyzeExpression(value, depth + 1);
   if(value->GetEvalType()) {
-    sequence->SetEvalType(value->GetEvalType(), false);
+    // what the value leaves on the stack, after its cast and the calls on it: '(n->As(Float))->As(Int)' is
+    // a cast of a Float
+    sequence->SetEvalType(EffectiveStackType(value), IsScalar(value) && !IsWholeArray(value));
   }
 }
 
@@ -4655,6 +4706,7 @@ void ContextAnalyzer::AnalyzeDynamicArray(StaticArray* array, const int depth)
     Type* element = TypeFactory::Instance()->MakeType(array_type);
     element->SetDimension(0);
     array->SetEvalType(element, false);
+    array->SetElementType(TypeFactory::Instance()->MakeType(element));
   }
   else {
     array->SetEvalType(array_type, false);
@@ -4720,6 +4772,7 @@ void ContextAnalyzer::AnalyzeStaticArray(StaticArray* array, const int depth)
 
     left_type = TypeFactory::Instance()->MakeType(left_type);
     left_type->SetDimension(0);
+    array->SetElementType(TypeFactory::Instance()->MakeType(left_type));
   }
   array->SetEvalType(left_type, false);
 
@@ -4944,6 +4997,12 @@ void ContextAnalyzer::AnalyzeVariable(Variable* variable, SymbolEntry* entry, co
       // capturing a variable in a closure is a use of it; mark the enclosing
       // entry loaded so it isn't reported as unreferenced (see CheckUnreferencedVariables)
       capture_entry->WasLoaded();
+      // the cast of a captured variable is checked as any other's is, above
+      Type* cast_type = variable->GetEvalType() ? nullptr : variable->GetCastType();
+      Type* capture_type = capture_entry->GetType();
+      if(cast_type && cast_type->GetType() == CLASS_TYPE && capture_type && capture_type->GetType() == CLASS_TYPE && !HasProgramOrLibraryEnum(capture_type->GetName())) {
+        AnalyzeClassCast(cast_type, capture_type, variable, false, depth + 1);
+      }
       // a captured 'ref' parameter (#1243): the closure holds the cell, the name is its element
       if(capture_entry->IsReference() && !variable->GetIndices()) {
         ExpressionList* zero = TreeFactory::Instance()->MakeExpressionList();
@@ -4977,7 +5036,6 @@ void ContextAnalyzer::AnalyzeVariable(Variable* variable, SymbolEntry* entry, co
       // type, and the emitter dereferenced it (obc crashed with 0xC0000005).
       ExpressionList* indices = variable->GetIndices();
       if(indices) {
-        Type* capture_type = capture_entry->GetType();
         if(capture_type && capture_type->GetDimension() == (int)indices->GetExpressions().size()) {
           AnalyzeIndices(indices, depth + 1);
         }
@@ -5186,7 +5244,8 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
     // check 'TypeOf(..)
     //
     else if(method_call->GetTypeOf()) {
-      if(method_call->GetTypeOf()->GetType() != CLASS_TYPE || (method_call->GetEvalType() && method_call->GetEvalType()->GetType() != CLASS_TYPE)) {
+      // (the call has a Bool already when it is analyzed again, in 'a := v->TypeOf(C)->ToString()->Size() + 1')
+      if(method_call->GetTypeOf()->GetType() != CLASS_TYPE) {
         ProcessError(static_cast<Expression*>(method_call), L"Invalid 'TypeOf' check, only complex classes are supported");
       }
 
@@ -5357,7 +5416,13 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
       ProcessError(static_cast<Expression*>(method_call), L"Cannot reference an instance variable from this context");
     }
     else if(method_call->GetVariable()) {
-      AnalyzeVariable(method_call->GetVariable(), depth + 1);
+      Variable* receiver = method_call->GetVariable();
+      AnalyzeVariable(receiver, depth + 1);
+      // '(v->As(T))->M()' and the statement 'v->As(T)->M();': the receiver's cast has to be one that can be
+      // made, as in 'x := v->As(T)->M()'. It was taken as given, and the value was read as what it is not.
+      if(receiver->GetCastType() && receiver->GetEvalType() && !receiver->GetMethodCall()) {
+        AnalyzeCast(receiver, depth + 1);
+      }
     }
     else if(capture_lambda && !method_call->HasNoVariableReceiver()) {
       std::wstring full_class_name = GetProgramOrLibraryClassName(variable_name);
@@ -5768,8 +5833,14 @@ static bool IsReceiverCast(Expression* expression)
     return false;
   }
 
-  // the parser copies the variable's Type, so a class cast is the same class name
-  return cast_type->GetType() != CLASS_TYPE || var_cast_type->GetName() == cast_type->GetName();
+  // the parser copies the variable's Type, so a class cast is the same class name; the analysis of the
+  // variable's own cast gives that one its bundle, 'TCPSocket' and 'System.IO.Net.TCPSocket'
+  if(cast_type->GetType() != CLASS_TYPE || var_cast_type->GetName() == cast_type->GetName()) {
+    return true;
+  }
+  const std::wstring full_name = L'.' + var_cast_type->GetName();
+  const std::wstring written_name = L'.' + cast_type->GetName();
+  return full_name.size() > written_name.size() && full_name.compare(full_name.size() - written_name.size(), written_name.size(), written_name) == 0;
 }
 
 /****************************
@@ -5787,8 +5858,9 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, std::w
     // it are resolved here. An Otherwise() written on a variable carries one
     // too, but `(x ?? y)->As(T)->M()` is not that form: its cast is of the
     // value '??' yields, and M() is looked up in T like any call after a cast.
-    if(expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetVariable() &&
-       !static_cast<MethodCall*>(expression)->IsOtherwiseIntrinsic()) {
+    // Nor is a call on a variable whose own result is cast, '(v->Count()->As(Float))->ToString()': in a
+    // lambda every call on a captured variable carries it, and ToString() was looked up in what Count() returns.
+    if(IsReceiverCast(expression) && !static_cast<MethodCall*>(expression)->IsOtherwiseIntrinsic()) {
       while(expression->GetMethodCall()) {
         AnalyzeExpressionMethodCall(expression->GetMethodCall(), 0);
         expression = expression->GetMethodCall();
@@ -5807,6 +5879,10 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, std::w
     }
   }
   // process non-cast
+  // the answer of 'p->Me()->TypeOf(C)'
+  else if(expression->GetTypeOf()) {
+    return AnalyzeExpressionMethodCall(TypeFactory::Instance()->MakeType(BOOLEAN_TYPE), 0, encoding, klass, lib_klass, is_enum_call);
+  }
   else {
     type = expression->GetEvalType();
   }
@@ -5881,6 +5957,7 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Type* type, const int dimensio
 
   case CLASS_TYPE: {
     if(dimension > 0 && type->GetDimension() > 0) {
+      enum_array_receiver = HasProgramOrLibraryEnum(type->GetName()) ? type->GetName() : L"";
       klass = program->GetClass(BASE_ARRAY_CLASS_ID);
       lib_klass = SearchLibraryClasses(BASE_ARRAY_CLASS_ID, program->GetLibUses(current_class->GetFileName()));
       encoding = L"o.System.Base";
@@ -5911,7 +5988,9 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Type* type, const int dimensio
     encoding += L'*';
   }
 
-  if(type->GetType() != CLASS_TYPE) {
+  // (an array of objects too: 'line->Split(",")->ToString()' found no function of $BaseArray without it, and
+  // bound Base's instance ToString() to the array)
+  if(type->GetType() != CLASS_TYPE || dimension > 0) {
     encoding += L",";
   }
 
@@ -5959,7 +6038,10 @@ void ContextAnalyzer::AnalyzeNewArrayCall(MethodCall* method_call, const int dep
       Expression* expression = expressions[i];
       AnalyzeExpression(expression, depth + 1);
       Type* type = GetExpressionType(expression, depth + 1);
-      if(type) {
+      if(type && IsWholeArray(expression)) {
+        ProcessError(expression, L"An array is not a size: expected a Byte, Char, Int or Enum value\n\tTo copy an array, put it in a variable and give that variable alone");
+      }
+      else if(type) {
         switch(type->GetType()) {
         case BYTE_TYPE:
         case CHAR_TYPE:
@@ -6163,6 +6245,30 @@ void ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, const 
       if(method_call->GetTypeOf()) {
         AnalyzeCast(method_call, depth + 1);
       }
+      else {
+        CheckConversion(method_call);
+      }
+
+      // A class cast of a link that has a call after it: 'a->Me()->Me()->As(C)->M()' ran M() on
+      // whatever Me() returned, and crashed where the object's class has no such method.
+      Type* link_cast = method_call->GetCastType();
+      Type* link_type = method_call->GetEvalType();
+      MethodCall* chain = method_call->GetMethodCall();
+      if(chain && link_cast && link_cast->GetType() == CLASS_TYPE && link_cast->GetDimension() == 0 &&
+         link_type && link_type->GetType() == CLASS_TYPE && IsScalar(method_call, false) &&
+         (SearchProgramClasses(link_type->GetName()) ||
+          SearchLibraryClasses(link_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
+        ResolveClassEnumType(link_cast);
+        // Of this link alone, as in AnalyzeCast. A cast no object can satisfy is refused here; one that
+        // some objects can is not checked at run time, as the libraries' own chains of this kind are not.
+        Class* to_class = method_call->GetToClass();
+        LibraryClass* to_lib_class = method_call->GetToLibraryClass();
+        method_call->ClearMethodCall();
+        AnalyzeClassCast(link_cast, link_type, method_call, false, depth + 1);
+        method_call->SetToClass(to_class);
+        method_call->SetToLibraryClass(to_lib_class);
+        method_call->SetMethodCall(chain);
+      }
 
       // check for rouge return
       --nested_call_depth;
@@ -6361,6 +6467,7 @@ LibraryClass* ContextAnalyzer::AnalyzeLibraryMethodCall(MethodCall* method_call,
       (!method_call->GetVariable() ||
        !method_call->GetVariable()->GetIndices())) {
 
+      enum_array_receiver = HasProgramOrLibraryEnum(entry->GetType()->GetName()) ? entry->GetType()->GetName() : L"";
       klass = SearchLibraryClasses(BASE_ARRAY_CLASS_ID, program->GetLibUses(current_class->GetFileName()));
       encoding = L"o.System.Base";
       for(int i = 0; i < entry->GetType()->GetDimension(); ++i) {
@@ -8668,6 +8775,13 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
   GetLogger() << L"Checking library encoded name: |" << klass->GetName() << L':' << method_call->GetMethodName() << L"|" << std::endl;
 #endif
 
+  // an array of an enum holds numbers, and the functions of an array of objects read its elements as objects
+  if(klass->GetName() == BASE_ARRAY_CLASS_ID && !enum_array_receiver.empty() && method_call->GetMethodName() != L"Size") {
+    ProcessError(static_cast<Expression*>(method_call), L"'" + method_call->GetMethodName() + L"(..)' cannot be called on an array of the enum '" +
+                 FormatTypeString(enum_array_receiver) + L"', only 'Size()' can\n\tCall it on the elements, or keep the values in an Int[]");
+    return;
+  }
+
   ExpressionList* call_params = method_call->GetCallingParameters();
 
   // lambda inferred type
@@ -9099,10 +9213,13 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
 
   // set entry reference and return type
   method_call->SetFunctionalCall(entry);
-  method_call->SetEvalType(type->GetFunctionReturn(), true);
+  // (with its dimension: a call on the array 'f : () ~ Int[]' returns was made on its address as an Int)
+  method_call->SetEvalType(type->GetFunctionReturn(), false);
   if(method_call->GetMethodCall()) {
     method_call->GetMethodCall()->SetEvalType(type->GetFunctionReturn(), false);
   }
+  // 'f()[1]'
+  AnalyzeCallIndices(method_call, depth);
 
   // next call
   AnalyzeExpressionMethodCall(method_call, depth + 1);
@@ -9172,7 +9289,8 @@ void ContextAnalyzer::AnalyzeVariableFunctionCall(MethodCall* method_call, const
 {
   // dynamic function call that is not bound to a class/function until runtime
   // (a class by its place in the syntax has no such function: a variable with the function's name is not it)
-  const bool class_receiver = method_call->IsClassReceiver();
+  // (nor is it meant by a call on something: 'x->f(3)' calls a method of 'x', and ran the variable 'f' with 'x' ignored)
+  const bool class_receiver = method_call->IsClassReceiver() || !method_call->IsUnqualified();
   SymbolEntry* entry = class_receiver ? nullptr : GetEntry(method_call->GetMethodName());
 
   // a function or FuncRef variable captured from the enclosing scope of a
@@ -9287,12 +9405,12 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
 
     // check return type
     Type* rtrn_type = method_call->GetFunctionalReturn();
-    if(rtrn_type->GetType() != method->GetReturn()->GetType()) {
+    if(rtrn_type->GetType() != method->GetReturn()->GetType() || rtrn_type->GetDimension() != method->GetReturn()->GetDimension()) {
       ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
     }
     else if(rtrn_type->GetType() == CLASS_TYPE) {
       if(ResolveClassEnumType(rtrn_type)) {
-        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName();
+        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + std::wstring(rtrn_type->GetDimension(), L'*');
         if(rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
@@ -9348,12 +9466,12 @@ void ContextAnalyzer::AnalyzeFunctionReference(LibraryClass* klass, MethodCall* 
 
     // check return type
     Type* rtrn_type = method_call->GetFunctionalReturn();
-    if(rtrn_type->GetType() != method->GetReturn()->GetType()) {
+    if(rtrn_type->GetType() != method->GetReturn()->GetType() || rtrn_type->GetDimension() != method->GetReturn()->GetDimension()) {
       ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
     }
     else if(rtrn_type->GetType() == CLASS_TYPE) {
       if(ResolveClassEnumType(rtrn_type)) {
-        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName();
+        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + std::wstring(rtrn_type->GetDimension(), L'*');
         if(rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
@@ -9398,11 +9516,158 @@ void ContextAnalyzer::CheckTypeOfVariable(Variable* variable, Expression* expres
 }
 
 /****************************
+ * The type of an expression's own
+ * value, before its cast and without
+ * the calls after it. A subscript
+ * leaves an element, whose type still
+ * has the array's dimension: 'is_array'
+ * says whether the value is an array.
+ ****************************/
+Type* ContextAnalyzer::OwnValueType(Expression* expression, bool &is_array)
+{
+  Type* type = expression->GetEvalType();
+  is_array = type && type->GetDimension() > 0;
+
+  switch(expression->GetExpressionType()) {
+  case VAR_EXPR: {
+    Variable* variable = static_cast<Variable*>(expression);
+    if(!variable->IsRowValue() && variable->GetChainedTypes().empty() && variable->GetEntry() && variable->GetEntry()->GetType()) {
+      type = variable->GetEntry()->GetType();
+      is_array = type->GetDimension() > 0 && !variable->GetIndices();
+    }
+    else if(!variable->IsRowValue()) {
+      is_array = false;
+    }
+  }
+    break;
+
+  case METHOD_CALL_EXPR: {
+    MethodCall* call = static_cast<MethodCall*>(expression);
+    if(!call->IsFunctionDefinition() && call->GetCallType() == METHOD_CALL) {
+      if(call->GetMethod()) {
+        type = call->GetMethod()->GetReturn();
+      }
+      else if(call->GetLibraryMethod()) {
+        type = call->GetLibraryMethod()->GetReturn();
+      }
+      else if(call->IsFunctionalCall() && call->GetFunctionalEntry() && call->GetFunctionalEntry()->GetType()->GetFunctionReturn()) {
+        type = call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
+      }
+      is_array = type && type->GetDimension() > 0 && !call->GetCallIndices();
+    }
+  }
+    break;
+
+  case STAT_ARY_EXPR:
+    if(static_cast<StaticArray*>(expression)->GetIndices()) {
+      is_array = false;
+    }
+    break;
+
+  default:
+    break;
+  }
+
+  return type;
+}
+
+/****************************
+ * A cast or a 'TypeOf(..)' that no
+ * value of the expression's type can
+ * have. The check is of the value
+ * itself, so it is the same for a
+ * variable, a call, a link of a chain
+ * and a calculation; it was made for
+ * some of them, and the others read a
+ * number as a reference.
+ ****************************/
+void ContextAnalyzer::CheckConversion(Expression* expression)
+{
+  Type* cast_type = expression->GetCastType();
+  if((!cast_type && !expression->GetTypeOf()) || IsReceiverCast(expression) || !expression->TakeConversionCheck()) {
+    return;
+  }
+
+  // the node of 'v->TypeOf(C)->M()' is checked where it is resolved (AnalyzeEnumCall)
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !cast_type &&
+     static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL && static_cast<MethodCall*>(expression)->GetVariable()) {
+    return;
+  }
+
+  bool is_array = false;
+  Type* type = OwnValueType(expression, is_array);
+  if(!type || type->GetType() == VAR_TYPE || type->GetType() == ALIAS_TYPE || expression->GetExpressionType() == NIL_LIT_EXPR) {
+    return;
+  }
+  const bool is_enum = type->GetType() == CLASS_TYPE && !is_array && HasProgramOrLibraryEnum(type->GetName());
+
+  if(!cast_type) {
+    if(!is_array && (type->GetType() != CLASS_TYPE || is_enum) && expression->GetExpressionType() != VAR_EXPR) {
+      Type* value_type = TypeFactory::Instance()->MakeType(type);
+      value_type->SetDimension(0);
+      ProcessError(expression, L"Invalid 'TypeOf' check, only complex classes are supported: the value is " + DescribeType(value_type));
+    }
+    return;
+  }
+
+  // a class cast of a literal, a '+', a '?:' or a parenthesised value: against its own class, as for a
+  // variable. It was compared with itself, so any class was accepted
+  if(cast_type->GetType() == CLASS_TYPE && cast_type->GetDimension() == 0 && type->GetType() == CLASS_TYPE && !is_array && !is_enum &&
+     (expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR ||
+      expression->GetExpressionType() == COND_EXPR || expression->GetExpressionType() == STMT_SEQ_EXPR ||
+      expression->GetExpressionType() == STAT_ARY_EXPR)) {
+    AnalyzeClassCast(cast_type, type, expression, false, 0);
+    return;
+  }
+
+  // an array is cast to an array of the same kind of elements: numbers of one size, or objects
+  if(is_array && cast_type->GetDimension() > 0) {
+    const bool is_enum_elem = type->GetType() == CLASS_TYPE && HasProgramOrLibraryEnum(type->GetName());
+    const bool is_enum_cast = cast_type->GetType() == CLASS_TYPE && HasProgramOrLibraryEnum(cast_type->GetName());
+    if(type->GetType() != cast_type->GetType() || is_enum_elem != is_enum_cast) {
+      ProcessError(expression, L"Invalid array cast");
+      return;
+    }
+  }
+
+  // a Bool is no Float, and a number no Bool; the last link of a chain and '(a ?? b)' were not checked
+  // (a call's Bool as an Int, a->Equals(b)->As(Int), is 0 or 1)
+  const bool is_bool = !is_array && type->GetType() == BOOLEAN_TYPE;
+  const bool is_bool_cast = cast_type->GetType() == BOOLEAN_TYPE && cast_type->GetDimension() == 0;
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !is_array && is_bool != is_bool_cast &&
+     (is_bool_cast || cast_type->GetType() == FLOAT_TYPE || cast_type->GetType() == CLASS_TYPE) && type->GetType() != NIL_TYPE &&
+     type->GetType() != FUNC_TYPE && cast_type->GetDimension() == 0) {
+    Type* value_type = TypeFactory::Instance()->MakeType(type);
+    value_type->SetDimension(0);
+    ProcessError(expression, L"Invalid cast with classes: " + std::wstring(is_bool_cast ? L"System." : L"") + DescribeType(cast_type) +
+                 L" and " + std::wstring(is_bool ? L"System." : L"") + DescribeType(value_type));
+    return;
+  }
+
+  // a variable's dimension is checked with its cast
+  if(type->GetType() != NIL_TYPE && expression->GetExpressionType() != VAR_EXPR && (cast_type->GetDimension() > 0) != is_array) {
+    ProcessError(expression, L"Dimension size mismatch");
+  }
+  else if(is_enum && cast_type->GetType() == CLASS_TYPE && !HasProgramOrLibraryEnum(cast_type->GetName())) {
+    ProcessError(expression, L"Invalid cast between class or enum: '" + FormatTypeString(cast_type->GetName()) + L"' and '" + FormatTypeString(type->GetName()) + L"'");
+  }
+  else if(!is_array && type->GetType() == FLOAT_TYPE && cast_type->GetType() == CLASS_TYPE && HasProgramOrLibraryEnum(cast_type->GetName())) {
+    ProcessError(expression, L"Invalid cast with classes: " + FormatTypeString(cast_type->GetName()) + L" and System.Float");
+  }
+}
+
+/****************************
  * Analyzes a cast
  ****************************/
 void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
 {
   ResolveSiteScope site_scope(resolve_site, expression);
+  const size_t errors_before = diagnostics.ErrorCount();
+  CheckConversion(expression);
+  if(expression->GetCastType() && diagnostics.ErrorCount() > errors_before) {
+    return;
+  }
+
   // type cast
   if(expression->GetCastType()) {
     // the receiver's cast, already checked on the variable
@@ -9441,10 +9706,20 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     MethodCall* chain = expression->GetMethodCall();
     if(chain && cast_type->GetType() == CLASS_TYPE) {
       expression->ClearMethodCall();
-      if(root_type && root_type->GetType() == CLASS_TYPE && cast_type->GetDimension() == root_type->GetDimension() &&
+      // (an element, 'names[0]->As(C)->M()', is one object, though its type has the array's dimension)
+      if(root_type && root_type->GetType() == CLASS_TYPE &&
+         (cast_type->GetDimension() == root_type->GetDimension() || (cast_type->GetDimension() == 0 && IsScalar(expression))) &&
          (SearchProgramClasses(root_type->GetName()) ||
           SearchLibraryClasses(root_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
+        const bool is_element = cast_type->GetDimension() != root_type->GetDimension();
+        Class* to_class = expression->GetToClass();
+        LibraryClass* to_lib_class = expression->GetToLibraryClass();
         AnalyzeClassCast(cast_type, root_type, expression, false, depth + 1);
+        // refused if no object can satisfy it, and not checked at run time (see AnalyzeExpressionMethodCall)
+        if(is_element) {
+          expression->SetToClass(to_class);
+          expression->SetToLibraryClass(to_lib_class);
+        }
       }
       else {
         AnalyzeRightCast(cast_type, root_type, expression, IsScalar(expression), depth + 1);
@@ -10718,6 +10993,91 @@ void ContextAnalyzer::AnalyzeAssignment(Assignment* assignment, StatementType ty
   }
 }
 
+/****************************
+ * 'x += y' is 'x := x + y', and
+ * takes the types the operator
+ * takes: two numbers (an enum's
+ * value and what an IntRef or
+ * the like holds are numbers),
+ * or, for '+=', a String and a
+ * value that has a text. On any
+ * other two it was made of the
+ * words that hold them, and
+ * 't += t' with an object 't'
+ * compiled.
+ ****************************/
+bool ContextAnalyzer::CheckOperationAssignment(Assignment* assignment, Expression* expression, StatementType type, const int depth)
+{
+  Variable* variable = assignment->GetVariable();
+  Type* left = variable->GetEvalType();
+  Type* right = GetExpressionType(expression, depth + 1);
+  if(!left || !right || left->GetType() == VAR_TYPE || right->GetType() == VAR_TYPE || left->GetType() == ALIAS_TYPE || right->GetType() == ALIAS_TYPE) {
+    return true;
+  }
+
+  std::wstring op;
+  switch(type) {
+  case ADD_ASSIGN_STMT:
+    op = L"+=";
+    break;
+
+  case SUB_ASSIGN_STMT:
+    op = L"-=";
+    break;
+
+  case MUL_ASSIGN_STMT:
+    op = L"*=";
+    break;
+
+  case DIV_ASSIGN_STMT:
+    op = L"/=";
+    break;
+
+  default:
+    return true;
+  }
+
+  bool valid = false;
+  if(IsWholeArray(variable) || IsWholeArray(expression)) {
+    ProcessError(assignment, L"Invalid array operation '" + op + L"'");
+    return false;
+  }
+  else if(left->GetType() == CLASS_TYPE && (left->GetName() == L"System.String" || left->GetName() == L"String")) {
+    // the other classes and operators are refused below, with the types
+    valid = right->GetType() != NIL_TYPE && right->GetType() != FUNC_TYPE;
+  }
+  else {
+    // what the value of a type is as a number: 0 none, 1 a whole number, 2 a Float
+    auto number_kind = [this](Type* operand) {
+      EntryType held = operand->GetType();
+      if(held == CLASS_TYPE) {
+        if(HasProgramOrLibraryEnum(operand->GetName())) {
+          return 1;
+        }
+        if(!HolderPrimitive(operand, held)) {
+          return 0;
+        }
+      }
+      return held == FLOAT_TYPE ? 2 : (held == BYTE_TYPE || held == CHAR_TYPE || held == INT_TYPE ? 1 : 0);
+    };
+    const int left_kind = number_kind(left);
+    const int right_kind = number_kind(right);
+    // an enum's value is an Int, and a Float is not one
+    const bool is_enum = left->GetType() == CLASS_TYPE && HasProgramOrLibraryEnum(left->GetName());
+    valid = left_kind && right_kind && !(is_enum && right_kind == 2);
+  }
+
+  if(!valid) {
+    Type* left_value = TypeFactory::Instance()->MakeType(left);
+    left_value->SetDimension(0);
+    Type* right_value = TypeFactory::Instance()->MakeType(right);
+    right_value->SetDimension(0);
+    ProcessError(assignment, L"Invalid operation '" + op + L"' between types: " + DescribeType(left_value) + L" and " + DescribeType(right_value));
+  }
+
+  return valid;
+}
+
 void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementType type, const int depth)
 {
 #ifdef _DEBUG
@@ -10941,6 +11301,11 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
       }
     }
 
+    if(type != ASSIGN_STMT && !CheckOperationAssignment(assignment, expression, type, depth)) {
+      in_assignment = false;
+      return;
+    }
+
     Type* left_type = variable->GetEvalType();
     bool check_right_cast = true;
     if(left_type && left_type->GetType() == CLASS_TYPE) {
@@ -11161,18 +11526,19 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
     // An operand that is a concatenation with a call chain, `("a" + t)->Size() * 2`:
     // the chain was resolved on the concatenation node, so that node is the operand
     // (as for a return value, an assignment and a call argument).
-    if(left->GetPreviousExpression() && left->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR &&
-       left->GetPreviousExpression()->GetMethodCall()) {
+    // One without a chain is too: 'name = (a + b)' has no other node with a type,
+    // and obc crashed on it.
+    if(left->GetPreviousExpression() && left->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
       left = left->GetPreviousExpression();
       expression->SetLeft(left);
     }
-    if(right->GetPreviousExpression() && right->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR &&
-       right->GetPreviousExpression()->GetMethodCall()) {
+    if(right->GetPreviousExpression() && right->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
       right = right->GetPreviousExpression();
       expression->SetRight(right);
     }
 
     // check operations
+    const size_t errors_before = diagnostics.ErrorCount();
     AnalyzeCalculationCast(expression, depth);
 
     // a holder variable that was unboxed is now the call that reads its value
@@ -11330,6 +11696,19 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
     default:
       break;
     }
+
+    // An operation that was given no type is of types no operator is defined for, such as 'name - Nil'.
+    // Nothing said so, and the emitter read the missing type.
+    if(!expression->GetEvalType() && diagnostics.ErrorCount() == errors_before &&
+       expression->GetExpressionType() != AND_EXPR && expression->GetExpressionType() != OR_EXPR) {
+      Type* left_type = GetExpressionType(left, depth + 1);
+      Type* right_type = GetExpressionType(right, depth + 1);
+      // an operand of no type had its own error
+      if((left_type && right_type) || !diagnostics.ErrorCount()) {
+        ProcessError(expression, L"Invalid operation '" + ExpressionTypeToOperator(expression->GetExpressionType()) + L"' between types: " +
+                     (left_type ? DescribeType(left_type) : L"Var") + L" and " + (right_type ? DescribeType(right_type) : L"Var"));
+      }
+    }
   }
 }
 
@@ -11368,8 +11747,13 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
   const std::wstring op = ExpressionTypeToOperator(expression->GetExpressionType());
 
   if(!IsScalar(left_expr) || !IsScalar(right_expr)) {
+    // arrays are compared, by reference; no other operator takes one
+    if(expression->GetExpressionType() != EQL_EXPR && expression->GetExpressionType() != NEQL_EXPR &&
+       expression->GetExpressionType() != AND_EXPR && expression->GetExpressionType() != OR_EXPR) {
+      ProcessError(left_expr, L"Invalid array operation '" + op + L"'");
+    }
     // check for valid equal and not-equal checks, consider Nil and array based equal and not-equal checks
-    if(!(right->GetType() == NIL_TYPE && (expression->GetExpressionType() == EQL_EXPR || expression->GetExpressionType() == NEQL_EXPR)) && left->GetDimension() != right->GetDimension()) {
+    else if(!(right->GetType() == NIL_TYPE && (expression->GetExpressionType() == EQL_EXPR || expression->GetExpressionType() == NEQL_EXPR)) && left->GetDimension() != right->GetDimension()) {
       ProcessError(left_expr, L"Invalid array operation '" + op + L"'");
     }
   }
@@ -11855,6 +12239,10 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
           ProcessError(expression, L"Invalid operation '" + op + L"' between functions: " +
                        FormatTypeString(left->GetName()) + L" and " +
                        FormatTypeString(right->GetName()));
+        }
+        // a function value is two words, and no operator takes it
+        else {
+          ProcessError(expression, L"Invalid operation '" + op + L"' between functions: a function value can be called, assigned, passed and returned, but no operator takes one");
         }
       }
                       break;
@@ -12414,14 +12802,14 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         }
         break;
 
-      case FLOAT_TYPE:
-        if(!HasProgramOrLibraryEnum(left->GetName())) {
-          Expression* boxed_expression = BoxExpression(left, expression, depth);
-          if(boxed_expression) {
-            return boxed_expression;
-          }
-          ProcessError(expression, L"Invalid cast with classes: " + FormatTypeString(left->GetName()) + L" and System.Float");
+      case FLOAT_TYPE: {
+        // nor is a Float an enum's value, which is an Int: it was stored as it was, unconverted
+        Expression* boxed_expression = HasProgramOrLibraryEnum(left->GetName()) ? nullptr : BoxExpression(left, expression, depth);
+        if(boxed_expression) {
+          return boxed_expression;
         }
+        ProcessError(expression, L"Invalid cast with classes: " + FormatTypeString(left->GetName()) + L" and System.Float");
+      }
         break;
 
       case CLASS_TYPE:
@@ -12509,6 +12897,11 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
 
         if(right->GetName().size() == 0) {
           right->SetName(L"m." + EncodeFunctionType(right->GetFunctionParameters(), right->GetFunctionReturn()));
+        }
+
+        // a call through the variable passes and takes what the variable's type says
+        if(!FunctionTypesFit(left, right)) {
+          ProcessError(expression, L"Invalid function type: expected " + DescribeFunctionType(left) + L", found " + DescribeFunctionType(right));
         }
       }
         break;
@@ -13724,7 +14117,7 @@ bool ContextAnalyzer::IsWholeArray(Expression* expression)
     return !IsScalar(expression, false);
 
   case STAT_ARY_EXPR:
-    return true;
+    return !static_cast<StaticArray*>(expression)->GetIndices();
 
   case COND_EXPR: {
     // AnalyzeConditional gives the conditional the dimension of the value its
@@ -14172,8 +14565,9 @@ Type* ContextAnalyzer::GetExpressionType(Expression* expression, int depth)
   Type* type = nullptr;
 
   MethodCall* mthd_call = expression->GetMethodCall();
+  // ('v->TypeOf(C)->ToString()' is typed by the end of its chain, as any other)
   if(expression->GetExpressionType() == METHOD_CALL_EXPR &&
-     static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL) {
+     static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL && !(mthd_call && expression->GetTypeOf())) {
     // favor casts
     if(expression->GetCastType()) {
       type = expression->GetCastType();
@@ -14829,7 +15223,7 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
     // a parenthesised '+' with its own call chain or cast, `("<" + t)->Size() + 1`,
     // is ONE operand; flattening through it dropped the chain
     while(calc_left_expr && calc_left_expr->GetExpressionType() == ADD_EXPR &&
-          !calc_left_expr->GetMethodCall() && !calc_left_expr->GetCastType()) {
+          !calc_left_expr->GetMethodCall() && !calc_left_expr->GetCastType() && !calc_left_expr->GetTypeOf()) {
       concat_exprs.push_front(static_cast<CalculatedExpression*>(calc_left_expr)->GetRight());
       calc_left_expr = static_cast<CalculatedExpression*>(calc_left_expr)->GetLeft();
     }
@@ -14840,14 +15234,15 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
       // `("<" + t)->ToUpper()->Size() + 1`: the left operand is a concatenation
       // whose chain ends in an Int, so this '+' is arithmetic, not a concatenation
       Expression* left_concat = calc_left_expr->GetPreviousExpression();
-      if(left_concat && left_concat->GetExpressionType() == STR_CONCAT_EXPR && left_concat->GetMethodCall()) {
+      if(left_concat && left_concat->GetExpressionType() == STR_CONCAT_EXPR) {
         calc_left_type = EffectiveStackType(left_concat);
         calc_left_expr = left_concat;
       }
       else {
         calc_left_type = GetExpressionType(calc_left_expr, depth + 1);
       }
-      if(calc_left_type && calc_left_type->GetName() == L"System.String") {
+      // (a String[] is not a String: 'names + 1' is refused with the other operations on arrays)
+      if(calc_left_type && calc_left_type->GetName() == L"System.String" && !IsWholeArray(calc_left_expr)) {
         concat_exprs.push_front(calc_left_expr);
 
         std::unordered_map<Expression*, Method*> methods_to_string;
@@ -14862,9 +15257,9 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
           // and printed AAB (#752). The right operands are visited once, here.
           if(concat_expr != calc_left_expr) {
             AnalyzeExpression(concat_expr, depth + 1);
-            // a parenthesised concatenation with its own chain is one operand
+            // a parenthesised concatenation is one operand, with its own chain or, 'a + (b + c)', without
             Expression* inner_concat = concat_expr->GetPreviousExpression();
-            if(inner_concat && inner_concat->GetExpressionType() == STR_CONCAT_EXPR && inner_concat->GetMethodCall()) {
+            if(inner_concat && inner_concat->GetExpressionType() == STR_CONCAT_EXPR) {
               concat_expr = inner_concat;
               *iter = concat_expr;
             }
@@ -14874,10 +15269,16 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
           // is a String though its head is an Int (see EffectiveStackType)
           Type* concat_type = EffectiveStackType(concat_expr);
           if(concat_type) {
-            if(concat_type->GetType() == CLASS_TYPE && concat_type->GetName() != L"System.String" && concat_type->GetName() != L"String") {
+            if(IsWholeArray(concat_expr)) {
+              ProcessError(concat_expr, L"An array cannot be joined to a String with '+'\n\tUse 'ToString()' for its text");
+            }
+            else if(concat_type->GetType() == NIL_TYPE) {
+              ProcessError(concat_expr, L"Invalid operation '+' between types: System.String and Nil");
+            }
+            else if(concat_type->GetType() == CLASS_TYPE && concat_type->GetName() != L"System.String" && concat_type->GetName() != L"String") {
               const std::wstring cls_name = concat_type->GetName();
               // enum and consts values are Int: no ToString, appended as the integer
-              if(concat_type->GetDimension() < 1 && HasProgramOrLibraryEnum(cls_name)) {
+              if(HasProgramOrLibraryEnum(cls_name)) {
                 continue;
               }
               Method* method = nullptr;
@@ -14919,6 +15320,8 @@ StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int d
         SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(scope_name, type, false, true);
         current_table->AddEntry(entry, true);
         str_concat->SetConcat(entry);
+        // an error about it was reported at line -1
+        str_concat->SetPlace(expression);
 
         return str_concat;
       }
@@ -15080,9 +15483,26 @@ void ContextAnalyzer::AnalyzeCharacterStringExpression(const std::wstring& expr_
     }
   }
 
+  // so is one of a call's result, '{$o->Items()[1]}'
+  if(eval_type->GetDimension() > 0) {
+    Expression* last = expr;
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    if(last->GetExpressionType() == METHOD_CALL_EXPR && !IsWholeArray(last)) {
+      eval_type = TypeFactory::Instance()->MakeType(eval_type);
+      eval_type->SetDimension(0);
+    }
+  }
+
   // Check for array type (not allowed)
   if(eval_type->GetDimension() > 0) {
     ProcessError(char_str, at, L"Invalid expression type or dimension size: '" + shown + L"'");
+    return;
+  }
+
+  if(eval_type->GetType() == FUNC_TYPE) {
+    ProcessError(char_str, at, L"A function value has no text: '" + shown + L"'");
     return;
   }
 
@@ -15452,6 +15872,91 @@ void ContextAnalyzer::AnalyzeVariableFunctionParameters(Type* func_type, ParseNo
       ProcessError(node, L"Undefined class or enum: '" + rtrn_type->GetName() + L"'");
     }
   }
+}
+
+/****************************
+ * Whether a value of the type 'from'
+ * can be used as one of the type 'to',
+ * for a function's parameter or return:
+ * nothing is converted on the way, so
+ * an Int is no Float and an object has
+ * to be of the class or derive from it
+ ****************************/
+bool ContextAnalyzer::FunctionPartFits(Type* to, Type* from)
+{
+  if(!to || !from || to->GetType() == VAR_TYPE || from->GetType() == VAR_TYPE || to->GetType() == ALIAS_TYPE || from->GetType() == ALIAS_TYPE) {
+    return true;
+  }
+
+  if(to->GetType() != from->GetType() || to->GetDimension() != from->GetDimension()) {
+    return false;
+  }
+
+  if(to->GetType() == FUNC_TYPE) {
+    return FunctionTypesFit(to, from);
+  }
+
+  if(to->GetType() != CLASS_TYPE) {
+    return true;
+  }
+
+  // copies: a name is resolved in place
+  to = TypeFactory::Instance()->MakeType(to);
+  from = TypeFactory::Instance()->MakeType(from);
+  if(!ResolveClassEnumType(to) || !ResolveClassEnumType(from) || to->GetName() == from->GetName()) {
+    return true;
+  }
+
+  Class* to_klass = nullptr; LibraryClass* to_lib_klass = nullptr;
+  Class* from_klass = nullptr; LibraryClass* from_lib_klass = nullptr;
+  if(!GetProgramOrLibraryClass(to->GetName(), to_klass, to_lib_klass) || !GetProgramOrLibraryClass(from->GetName(), from_klass, from_lib_klass)) {
+    // an enum and something else
+    return false;
+  }
+
+  // a class's type parameter stands for any class
+  if((to_klass && to_klass->IsGeneric()) || (from_klass && from_klass->IsGeneric())) {
+    return true;
+  }
+
+  return ValidDownCast(to->GetName(), from_klass, from_lib_klass);
+}
+
+bool ContextAnalyzer::FunctionTypesFit(Type* to, Type* from)
+{
+  if(!to->GetFunctionReturn() || !from->GetFunctionReturn()) {
+    return true;
+  }
+
+  const std::vector<Type*> to_params = to->GetFunctionParameters();
+  const std::vector<Type*> from_params = from->GetFunctionParameters();
+  if(to_params.size() != from_params.size()) {
+    return false;
+  }
+
+  for(size_t i = 0; i < to_params.size(); ++i) {
+    // the caller passes what 'to' takes
+    if(!FunctionPartFits(from_params[i], to_params[i])) {
+      return false;
+    }
+  }
+
+  return FunctionPartFits(to->GetFunctionReturn(), from->GetFunctionReturn());
+}
+
+std::wstring ContextAnalyzer::DescribeFunctionType(Type* type)
+{
+  if(!type || type->GetType() != FUNC_TYPE) {
+    return DescribeType(type);
+  }
+
+  std::wstring text = L"(";
+  const std::vector<Type*> params = type->GetFunctionParameters();
+  for(size_t i = 0; i < params.size(); ++i) {
+    text += (i ? L", " : L"") + DescribeFunctionType(params[i]);
+  }
+
+  return text + L") ~ " + DescribeFunctionType(type->GetFunctionReturn());
 }
 
 void ContextAnalyzer::AddMethodParameter(MethodCall* method_call, SymbolEntry* entry, int depth)

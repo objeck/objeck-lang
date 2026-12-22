@@ -582,7 +582,9 @@ class Parser {
                                       ScannerTokenType close = TOKEN_CLOSED_PAREN, bool allow_named = false);
   ExpressionList* ParseCallArguments(int& end_pos, int depth, const std::wstring &method_name);
   ExpressionList* ParseIndices(int depth);
-  void ParseCastTypeOf(Expression* expression, int depth);
+  Expression* ParseCastTypeOf(Expression* expression, int depth);
+  Expression* TypeOfReceiver(Expression* expression);
+  Expression* ParenthesisedValue(Expression* expression);
   Type* ParseType(int depth);
   Expression* ParseExpression(int depth);
   Expression* ParseLogic(int depth);

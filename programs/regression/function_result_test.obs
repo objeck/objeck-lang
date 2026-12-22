@@ -1,0 +1,124 @@
+#~
+The result of a function value: its subscript, its cast, its class check and the default after
+it were left out, and an array it returned was taken for one number, its address.
+~#
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	@failed : static : Int;
+
+	function : Check(what : String, is : String, wanted : String) ~ Nil {
+		if(is <> Nil & is->Equals(wanted)) {
+			return;
+		};
+		@failed += 1;
+		"FAIL {$what}: got '{$is}', wanted '{$wanted}'"->PrintLine();
+	}
+
+	function : Pair() ~ String[] {
+		return ["p", "q"];
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		ints := [7, 8];
+		tone := Tone->HIGH;
+		kid : Thing := Kid->New();
+
+		one := \() ~ Int : () => 4;
+		zero := \() ~ Int : () => 0;
+		real := \() ~ Float : () => 2.5;
+		word := \() ~ String : () => "w";
+		none := \() ~ String : () => Nil;
+		item := \() ~ Tone : () => tone;
+		made := \() ~ Thing : () => kid;
+		many := \() ~ Int[] : () => ints;
+		same := \(Int[]) ~ Int[] : (q) => q;
+		words := \() ~ String[] : () => ["a", "b"];
+		pair := Test->Pair() ~ String[];
+		nested := \() ~ (Int) ~ Int : () => \(Int) ~ Int : (q) => q + 1;
+		wider : () ~ Thing := \() ~ Kid : () => Kid->New();
+
+		Test->Check("default not taken", (one() ?? 3)->ToString(), "4");
+		Test->Check("default of text not taken", word() ?? "none", "w");
+		Test->Check("default of text", none() ?? "none", "none");
+		Test->Check("default of a Float", (real() ?? 1.5)->As(Int)->ToString(), "2");
+		Test->Check("guarded", word()?->ToUpper() ?? "none", "W");
+		Test->Check("guarded Nil", none()?->ToUpper() ?? "none", "none");
+		Test->Check("Float of an Int", one()->As(Float)->ToString(), "4.000000");
+		Test->Check("Int of a Float", real()->As(Int)->ToString(), "2");
+		Test->Check("Float of an enum", item()->As(Float)->ToString(), "6.000000");
+		Test->Check("Int of an enum", item()->As(Int)->ToString(), "6");
+		Test->Check("class check", made()->TypeOf(Kid)->ToString(), "true");
+		Test->Check("class check in parentheses", (made()->TypeOf(Kid))->ToString(), "true");
+		Test->Check("cast", made()->As(Kid)->Only(), "only");
+		Test->Check("size", many()->Size()->ToString(), "2");
+		Test->Check("text", many()->ToString(), "[7,8]");
+		Test->Check("element", many()[1]->ToString(), "8");
+		Test->Check("element as a Float", many()[1]->As(Float)->ToString(), "8.000000");
+		Test->Check("element, added", (many()[0] + 1)->ToString(), "8");
+		Test->Check("element, joined", "x" + many()[1], "x8");
+		Test->Check("element, in text", "x{$many()[1]}", "x8");
+		Test->Check("element, with an argument", same(ints)[0]->ToString(), "7");
+		Test->Check("element of text", words()[1]->ToUpper(), "B");
+		Test->Check("text of texts", words()->ToString(), "[a,b]");
+		Test->Check("named function", pair()[1], "q");
+		Test->Check("size of a named function's", pair()->Size()->ToString(), "2");
+		Test->Check("function of a function", nested()(3)->ToString(), "4");
+		Test->Check("a subclass's function", wider()->Kind(), "thing");
+
+		if(@failed = 0) {
+			"function results: ok"->PrintLine();
+		}
+		else {
+			"function results: {$@failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

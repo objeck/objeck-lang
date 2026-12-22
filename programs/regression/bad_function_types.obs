@@ -1,0 +1,89 @@
+#~
+A function value is called with what the variable's type says: nothing is converted on the way.
+An Int function stored as a Float one gave code the VM refused, and one of a class printed an address.
+~#
+# EXPECT_COMPILE_ERROR: Invalid function type: expected (Int) ~ Int, found (Int) ~ Float
+# EXPECT_ERROR_COUNT: 8
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		add := \(Int) ~ Float : (q) => 2.5;
+		add := \(Float) ~ Int : (q) => 1;
+		add := \() ~ Int : () => 1;
+		add := \(Int) ~ String : (q) => "a";
+		r4 : () ~ Kid := \() ~ Thing : () => thing;
+		r4()->Only()->PrintLine();
+		r5 : () ~ Int[] := \() ~ Int : () => 1;
+		r5()->Size()->PrintLine();
+		r6 := true ? add : \(Int) ~ Float : (q) => 2.5;
+		r6(1)->PrintLine();
+
+		inside := \() ~ Nil : () => {
+			more := \(Int) ~ Float : (q) => 2.5;
+			return;
+		};
+		inside();
+	}
+}

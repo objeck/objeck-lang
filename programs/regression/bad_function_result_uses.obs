@@ -1,0 +1,83 @@
+#~
+What a function value returns is held to the rules of any other result.
+~#
+# EXPECT_COMPILE_ERROR: Invalid array operation '+'
+# EXPECT_ERROR_COUNT: 5
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		wide := \() ~ Int[] : () => ints;
+		r0 := wide() + 1;
+		r0->PrintLine();
+		r1 : Int := wide();
+		r1->PrintLine();
+		r2 := thing->Me()->Me()->As(String)->ToUpper();
+		r2->PrintLine();
+		r3 := add(1)->TypeOf(String);
+		r3->PrintLine();
+		r4 := thing->Me()->Num()->As(Bool);
+		r4->PrintLine();
+	}
+}

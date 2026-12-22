@@ -1,0 +1,221 @@
+#~
+What is done with a value before a call on it: a check of its class, a cast, a conversion to
+text, an index. Each case runs in a method and in a lambda that captures the variables; the
+two were compiled by different routes and did not agree.
+~#
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	@failed : static : Int;
+
+	function : Check(what : String, is : String, wanted : String) ~ Nil {
+		if(is <> Nil & is->Equals(wanted)) {
+			return;
+		};
+		@failed += 1;
+		"FAIL {$what}: got '{$is}', wanted '{$wanted}'"->PrintLine();
+	}
+
+	function : Code(c : Char) ~ String {
+		return c->As(Int)->ToString();
+	}
+
+	function : Pair() ~ String[] {
+		return ["p", "q"];
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		thing := Thing->New();
+		kid : Thing := Kid->New();
+		none : Thing := Nil;
+		yes := true;
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+
+		Test->Check("method: TypeOf, chained", name->TypeOf(String)->ToString(), "true");
+		Test->Check("method: TypeOf, chained twice", name->TypeOf(String)->ToString()->ToUpper(), "TRUE");
+		Test->Check("method: TypeOf of no such class", name->TypeOf(IntRef)->ToString(), "false");
+		Test->Check("method: TypeOf in parentheses", (name->TypeOf(String))->ToString(), "true");
+		Test->Check("method: TypeOf of an element", names[0]->TypeOf(String)->ToString(), "true");
+		Test->Check("method: TypeOf of a result", thing->Me()->TypeOf(Thing)->ToString(), "true");
+		Test->Check("method: TypeOf of Nil", none->TypeOf(Thing)->ToString(), "false");
+		Test->Check("method: TypeOf of a subclass", kid->TypeOf(Kid)->ToString(), "true");
+		Test->Check("method: TypeOf of a condition", (yes ? thing : none)->TypeOf(Thing)->ToString(), "true");
+		Test->Check("method: TypeOf of a sum", (name + "z")->TypeOf(String)->ToString(), "true");
+		Test->Check("method: TypeOf of an array result", thing->Ints()->TypeOf(String)->ToString(), "false");
+		Test->Check("method: TypeOf, joined", "<" + name->TypeOf(String)->ToString() + ">", "<true>");
+		Test->Check("method: TypeOf, counted", (name->TypeOf(String)->ToString()->Size() + 1)->ToString(), "5");
+		Test->Check("method: cast to a subclass", (kid->As(Kid))->Only(), "only");
+		Test->Check("method: cast of a condition", (yes ? kid : none)->As(Kid)->Only(), "only");
+		Test->Check("method: cast of an Int", (number->As(Float))->As(Int)->ToString(), "7");
+		Test->Check("method: cast to an enum", number->As(Tone)->ToString(), "7");
+		Test->Check("method: cast to an enum, in parentheses", (number->As(Tone))->ToString(), "7");
+		Test->Check("method: cast of an enum", (tone->As(Int))->ToString(), "6");
+		Test->Check("method: cast of a sum", (name + "z")->As(String)->ToUpper(), "SZ");
+		Test->Check("method: result cast, in parentheses", (name->Size()->As(Float))->As(Int)->ToString(), "1");
+		Test->Check("method: sum of sums", "q" + (name + "z"), "qsz");
+		Test->Check("method: sums in sums", ("a" + (name + 1)) + ("b" + (name + (number + 1))), "as1bs8");
+		Test->Check("method: compared with a sum", (name = (name + "z"))->ToString(), "false");
+		Test->Check("method: sum in a condition", yes ? (name + "1") : (name + "2"), "s1");
+		Test->Check("method: array of sums", ["x" + name, "y" + name][1], "ys");
+		Test->Check("method: text of an array result", Test->Pair()->ToString(), "[p,q]");
+		Test->Check("method: text of a guarded array", names?->ToString() ?? "none", "[a,b]");
+		Test->Check("method: text of a guarded result", Test->Pair()?->ToString() ?? "none", "[p,q]");
+		Test->Check("method: guarded call", thing?->Kind() ?? "none", "thing");
+		Test->Check("method: guarded Nil", none?->Kind() ?? "none", "none");
+		Test->Check("method: guarded chain through an enum", thing?->Item()->ToString() ?? "none", "6");
+		Test->Check("method: function variable", add(3)->ToString(), "4");
+		Test->Check("method: an enum as a Float", (thing->Item()->As(Float))->As(Int)->ToString(), "6");
+		Test->Check("method: an enum added to a Float", (2.0 + thing->Item())->As(Int)->ToString(), "8");
+		Test->Check("method: an enum of a condition as a Float", ((yes ? tone : tone)->As(Float))->As(Int)->ToString(), "6");
+		Test->Check("method: a cast enum as a Float", ((number->As(Tone))->As(Float))->As(Int)->ToString(), "7");
+		Test->Check("method: an element of a literal as a Float", [number, 2][0]->As(Float)->ToString(), "7.000000");
+		Test->Check("method: an element of a literal as an Int", [2.0, 3.0][1]->As(Int)->ToString(), "3");
+		Test->Check("method: an element of a literal, its class", [name, "x"][0]->TypeOf(String)->ToString(), "true");
+		Test->Check("method: an element of a literal, joined", "x" + [number, 2][0], "x7");
+		Test->Check("method: an element of a result, as a Char", Test->Code(thing->Ints()[0]->As(Char)), "7");
+		Test->Check("method: an element of a result, in text", "x{$thing->Ints()[1]}", "x8");
+		Test->Check("method: an element of an enum array, joined", "x" + tones[1], "x6");
+		Test->Check("method: the class of a link", thing->Me()->Me()->TypeOf(Thing)->ToString(), "true");
+		Test->Check("method: size of an enum array", tones->Size()->ToString(), "2");
+		tones[1] := Tone->LOW;
+		tones[1] += 1;
+		Test->Check("method: element of an enum array", tones[1]->As(Int)->ToString(), "6");
+		count := 1;
+		count += [7, 8][1];
+		Test->Check("method: an element of a literal, added", count->ToString(), "9");
+		total := "";
+		each(c := names[1]) {
+			total += c;
+		};
+		each(c := kid->Kind()) {
+			total += c;
+		};
+		Test->Check("method: each over an element", total, "bthing");
+		
+		inside := \() ~ Nil : () => {
+			Test->Check("lambda: TypeOf, chained", name->TypeOf(String)->ToString(), "true");
+			Test->Check("lambda: TypeOf, chained twice", name->TypeOf(String)->ToString()->ToUpper(), "TRUE");
+			Test->Check("lambda: TypeOf of no such class", name->TypeOf(IntRef)->ToString(), "false");
+			Test->Check("lambda: TypeOf in parentheses", (name->TypeOf(String))->ToString(), "true");
+			Test->Check("lambda: TypeOf of an element", names[0]->TypeOf(String)->ToString(), "true");
+			Test->Check("lambda: TypeOf of a result", thing->Me()->TypeOf(Thing)->ToString(), "true");
+			Test->Check("lambda: TypeOf of Nil", none->TypeOf(Thing)->ToString(), "false");
+			Test->Check("lambda: TypeOf of a subclass", kid->TypeOf(Kid)->ToString(), "true");
+			Test->Check("lambda: TypeOf of a condition", (yes ? thing : none)->TypeOf(Thing)->ToString(), "true");
+			Test->Check("lambda: TypeOf of a sum", (name + "z")->TypeOf(String)->ToString(), "true");
+			Test->Check("lambda: TypeOf of an array result", thing->Ints()->TypeOf(String)->ToString(), "false");
+			Test->Check("lambda: TypeOf, joined", "<" + name->TypeOf(String)->ToString() + ">", "<true>");
+			Test->Check("lambda: TypeOf, counted", (name->TypeOf(String)->ToString()->Size() + 1)->ToString(), "5");
+			Test->Check("lambda: cast to a subclass", (kid->As(Kid))->Only(), "only");
+			Test->Check("lambda: cast of a condition", (yes ? kid : none)->As(Kid)->Only(), "only");
+			Test->Check("lambda: cast of an Int", (number->As(Float))->As(Int)->ToString(), "7");
+			Test->Check("lambda: cast to an enum", number->As(Tone)->ToString(), "7");
+			Test->Check("lambda: cast to an enum, in parentheses", (number->As(Tone))->ToString(), "7");
+			Test->Check("lambda: cast of an enum", (tone->As(Int))->ToString(), "6");
+			Test->Check("lambda: cast of a sum", (name + "z")->As(String)->ToUpper(), "SZ");
+			Test->Check("lambda: result cast, in parentheses", (name->Size()->As(Float))->As(Int)->ToString(), "1");
+			Test->Check("lambda: sum of sums", "q" + (name + "z"), "qsz");
+			Test->Check("lambda: sums in sums", ("a" + (name + 1)) + ("b" + (name + (number + 1))), "as1bs8");
+			Test->Check("lambda: compared with a sum", (name = (name + "z"))->ToString(), "false");
+			Test->Check("lambda: sum in a condition", yes ? (name + "1") : (name + "2"), "s1");
+			Test->Check("lambda: array of sums", ["x" + name, "y" + name][1], "ys");
+			Test->Check("lambda: text of an array result", Test->Pair()->ToString(), "[p,q]");
+			Test->Check("lambda: text of a guarded array", names?->ToString() ?? "none", "[a,b]");
+			Test->Check("lambda: text of a guarded result", Test->Pair()?->ToString() ?? "none", "[p,q]");
+			Test->Check("lambda: guarded call", thing?->Kind() ?? "none", "thing");
+			Test->Check("lambda: guarded Nil", none?->Kind() ?? "none", "none");
+			Test->Check("lambda: guarded chain through an enum", thing?->Item()->ToString() ?? "none", "6");
+			Test->Check("lambda: function variable", add(3)->ToString(), "4");
+			Test->Check("lambda: an enum as a Float", (thing->Item()->As(Float))->As(Int)->ToString(), "6");
+			Test->Check("lambda: an enum added to a Float", (2.0 + thing->Item())->As(Int)->ToString(), "8");
+			Test->Check("lambda: an enum of a condition as a Float", ((yes ? tone : tone)->As(Float))->As(Int)->ToString(), "6");
+			Test->Check("lambda: a cast enum as a Float", ((number->As(Tone))->As(Float))->As(Int)->ToString(), "7");
+			Test->Check("lambda: an element of a literal as a Float", [number, 2][0]->As(Float)->ToString(), "7.000000");
+			Test->Check("lambda: an element of a literal as an Int", [2.0, 3.0][1]->As(Int)->ToString(), "3");
+			Test->Check("lambda: an element of a literal, its class", [name, "x"][0]->TypeOf(String)->ToString(), "true");
+			Test->Check("lambda: an element of a literal, joined", "x" + [number, 2][0], "x7");
+			Test->Check("lambda: an element of a result, as a Char", Test->Code(thing->Ints()[0]->As(Char)), "7");
+			Test->Check("lambda: an element of a result, in text", "x{$thing->Ints()[1]}", "x8");
+			Test->Check("lambda: an element of an enum array, joined", "x" + tones[1], "x6");
+			Test->Check("lambda: the class of a link", thing->Me()->Me()->TypeOf(Thing)->ToString(), "true");
+			Test->Check("lambda: size of an enum array", tones->Size()->ToString(), "2");
+			tones[1] := Tone->LOW;
+			tones[1] += 1;
+			Test->Check("lambda: element of an enum array", tones[1]->As(Int)->ToString(), "6");
+			count := 1;
+			count += [7, 8][1];
+			Test->Check("lambda: an element of a literal, added", count->ToString(), "9");
+			total := "";
+			each(c := names[1]) {
+				total += c;
+			};
+			each(c := kid->Kind()) {
+				total += c;
+			};
+			Test->Check("lambda: each over an element", total, "bthing");
+			return;
+		};
+		inside();
+
+		if(@failed = 0) {
+			"value conversions: ok"->PrintLine();
+		}
+		else {
+			"value conversions: {$@failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

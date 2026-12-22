@@ -142,6 +142,13 @@ namespace frontend {
     void SetLinePosition(int p) {
       line_pos = p;
     }
+
+    // for a node made in place of another
+    void SetPlace(ParseNode* node) {
+      file_name = node->file_name;
+      line_num = node->line_num;
+      line_pos = node->line_pos;
+    }
   };
 
   /****************************

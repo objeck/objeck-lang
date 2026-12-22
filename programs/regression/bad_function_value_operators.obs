@@ -1,0 +1,91 @@
+#~
+A function value can be called, assigned, passed and returned; no operator takes one. '=' and
+the others compiled to code the VM refused.
+~#
+# EXPECT_COMPILE_ERROR: Invalid operation '=' between functions
+# EXPECT_ERROR_COUNT: 7
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		r0 := add = more;
+		r0->PrintLine();
+		r1 := add <> more;
+		r1->PrintLine();
+		r2 := add < more;
+		r2->PrintLine();
+		r3 := add + more;
+		r3->PrintLine();
+		if(thing->Fn() = add) { name->PrintLine(); };
+
+		inside := \() ~ Nil : () => {
+			q0 := add = more;
+			q0->PrintLine();
+			q1 := add and more;
+			q1->PrintLine();
+			return;
+		};
+		inside();
+	}
+}
