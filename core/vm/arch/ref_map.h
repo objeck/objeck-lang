@@ -1104,7 +1104,8 @@
       }
 
       void UseType(int v, const DeclaredType& want, long ip, const wchar_t* what) {
-        if(verify && (want.kind == DK_OBJECT || want.kind == DK_OBJECTS || want.kind == DK_NUMBERS || want.kind == DK_FUNCTION)) {
+        if(verify && (want.kind == DK_OBJECT || want.kind == DK_OBJECTS || want.kind == DK_NUMBERS || want.kind == DK_FUNCTION ||
+                      want.kind == DK_NUMBER)) {
           type_uses.push_back({ v, want, ip, what });
         }
       }
@@ -2202,6 +2203,7 @@
             // never marks or moves what it holds, so it is not read through
             if(op1 >= (long)locals.size()) {
               facts[value].made = F_INT;
+              types[value].kind = DK_NUMBER;
             }
           }
           stack.push_back(value);
@@ -2230,6 +2232,11 @@
             local_stores.push_back({ op1, v, ip });
             if(op1 >= 0 && op1 < (long)local_types.size()) {
               UseType(v, local_types[op1], ip, L"a value stored to a local declared of another type");
+            }
+            else if(op1 >= (long)locals.size()) {
+              DeclaredType number;
+              number.kind = DK_NUMBER;
+              UseType(v, number, ip, L"a reference stored to a word of the frame that is not declared");
             }
             const long declared = (CLASS_RULES && !param_slot_class.empty()) ? ParamSlotClass(op1) : -1;
             if(declared >= 0) {
@@ -3676,6 +3683,15 @@
         }
         return have.kind == DK_FUNCTION ? (have.func && want.func ? FitsWord(*have.func, *want.func) : UNPROVEN) : REFUSED;
 
+      case DK_NUMBER:
+        // a reference kept as a number is an address the program can print, and one the
+        // collector does not see
+        if(have.kind == DK_NUMBER || (have.kind == DK_OBJECT &&
+           (have.cls == instructions::DCLR_CLASS_ENUM || have.cls == instructions::DCLR_CLASS_ABSENT))) {
+          return FITS;
+        }
+        return unsaid ? UNPROVEN : REFUSED;
+
       default:
         return FITS;
       }
@@ -4310,6 +4326,7 @@
         locals.push_back({ RK_UNKNOWN, RK_UNKNOWN });
         local_is_andor.push_back(true);
         local_types.push_back(DeclaredType());
+        local_types.back().kind = DK_NUMBER;
       }
       for(long i = 0; i < num_dclrs; ++i) {
         if(dclrs[i]->type == FUNC_PARM) {
@@ -4319,6 +4336,7 @@
           local_is_andor.push_back(false);
           local_types.push_back(TypeOf(dclrs[i]));
           local_types.push_back(DeclaredType());
+          local_types.back().kind = DK_CLOSURE;
         }
         else {
           locals.push_back(DclrType(dclrs[i]->type));

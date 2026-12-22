@@ -4008,6 +4008,11 @@ def changed_program_cases(image):
             slots["Shape:Fill"] = slots["Tally:Bump"] - 1
         k = next(k for k in loads if operand(code[k][2]) == slots["Shape:Fill"])
         cases.append((about, message, put(code[k][2], "<i", slots["Tally:Bump"])))
+        if name == "Ledger:Elements":
+            # the first word of the frame after what is declared (each of one word here)
+            c, start = record(name)
+            count = struct.unpack_from("<i", image, obe_image.method_code(image, start, c["debug"])[0])[0]
+            cases.append(("a word of the frame no declaration covers kept as an object", message, put(code[k][2], "<i", count)))
 
     ledger = next(c for c in classes if c["name"] == "Ledger")
     later = next(m[1] for m in ledger["methods"] if "#{" in m[0] and
@@ -4025,6 +4030,10 @@ def changed_program_cases(image):
     code, k = find("Ledger:New", function_literal)
     cases.append(("a function value stored to a field of another function type",
                   "a function value stored to a variable of another function type", put(code[k][2], "<q", of_string)))
+    # Shape:New keeps its String parameter in @name, the second field; @id, the first, is an Int
+    code, k = find("Shape:New", lambda c, k: is_op(c, k, "STOR_INT_VAR", None, inst) and operand(c[k][2]) == 1)
+    cases.append(("an object stored to an Int field", "a value stored to a variable declared of another type",
+                  put(code[k][2], "<i", 0)))
     fields = struct.pack("<5i", 3, -1493, shape_id, -1493, tally_id)
     at = image.index(fields, ledger["start"], ledger["methods_at"])
     cases.append(("a field declared of an unrelated class", "a value stored to a variable declared of another type",
