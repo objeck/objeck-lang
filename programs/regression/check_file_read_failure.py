@@ -189,7 +189,7 @@ class FileReadPart {
       reader->Seek(start);
     };
     some := false;
-    if(mode->Equals("utf8")) {
+    if(mode->Equals("bytes")) {
       buffer := Byte->New[4096];
       got := reader->ReadBuffer(0, 4096, buffer);
       while(got > 0) {
