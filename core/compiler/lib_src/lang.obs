@@ -9811,7 +9811,7 @@ bundle System.IO {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of byte read
+		@return number of values read, fewer than asked only at the end; 0 at the end of the input, -1 when the read failed
 		~#
 		function : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
 			STD_IN_BYTE_ARY_LEN;
@@ -9822,7 +9822,7 @@ bundle System.IO {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of byte read
+		@return number of values read, fewer than asked only at the end; 0 at the end of the input, -1 when the read failed
 		~#
 		function : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
 			STD_IN_CHAR_ARY_LEN;
@@ -10320,7 +10320,7 @@ bundle System.IO {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of characters stored; 0 when the other end has closed, -1 when the read failed or the pipe is not open
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
 			PIPE_IN_CHAR_ARY;

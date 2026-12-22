@@ -5,9 +5,13 @@
 # On Windows both came back as 0, so a read that failed passed for the end of the data and a
 # reader took what it had for the whole of it. POSIX and the TCP sockets told them apart.
 #
+# A read into a Char[] made the same of a failure on every system: it returned 0 where a TCP
+# socket's returned -1.
+#
 # The end and a pipe that is not open are tested everywhere. A read the system refuses is
 # tested on Windows, where opening the empty name opens the named pipe file system itself: it
-# opens, it is not a pipe, and every read from it is an error.
+# opens, it is not a pipe, and every read from it is an error. On Linux a pipe is a UNIX socket:
+# one whose peer closed with bytes left unread answers the next read with a reset, once.
 ~#
 
 use System.Concurrency, System.IO, Data.JSON.Stream;
@@ -40,8 +44,11 @@ class PipeReadFailure {
 		if(Runtime->GetPlatform()->Has("Windows")) {
 			TestFailure();
 		}
+		else if(Runtime->GetPlatform()->Has("Linux")) {
+			TestReset();
+		}
 		else {
-			"not tested on this system: a read that the system refuses (Windows only)"->PrintLine();
+			"not tested on this system: a read that the system refuses (Windows and Linux only)"->PrintLine();
 		};
 
 		if(@fails > 0) {
@@ -86,6 +93,7 @@ class PipeReadFailure {
 
 	function : TestEnd() ~ Nil {
 		buffer := Byte->New[8];
+		chars := Char->New[8];
 
 		# whichever end closes, the other reads what was sent and then 0, each time it asks
 		for(side := 0; side < 2; side += 1;) {
@@ -100,9 +108,13 @@ class PipeReadFailure {
 			Check("end {$side}: 0 after them, got {$read}", read = 0);
 			read := reader->ReadBuffer(0, 8, buffer);
 			Check("end {$side}: 0 again, got {$read}", read = 0);
+			read := reader->ReadBuffer(0, 8, chars);
+			Check("end {$side}: 0 characters at the end, got {$read}", read = 0);
 			reader->Close();
 			read := reader->ReadBuffer(0, 8, buffer);
 			Check("end {$side}: -1 once closed here, got {$read}", read = -1);
+			read := reader->ReadBuffer(0, 8, chars);
+			Check("end {$side}: -1 characters once closed here, got {$read}", read = -1);
 		};
 	}
 
@@ -115,6 +127,21 @@ class PipeReadFailure {
 		while(parser->Next()) {};
 		Check("a document and then the end is read whole", <>parser->HasError());
 		ends[0]->Close();
+	}
+
+	function : TestReset() ~ Nil {
+		bytes := Byte->New[8];
+		chars := Char->New[8];
+		for(kind := 0; kind < 2; kind += 1;) {
+			ends := Connect();
+			ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
+			ends[1]->Close();
+			read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			Check("kind {$kind}: a reset is -1, got {$read}", read = -1);
+			read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			Check("kind {$kind}: then the end, got {$read}", read = 0);
+			ends[0]->Close();
+		};
 	}
 
 	function : TestFailure() ~ Nil {
@@ -131,6 +158,11 @@ class PipeReadFailure {
 		read := refused->ReadBuffer(2, 1, buffer);
 		Check("a refused read of one byte is -1, got {$read}", read = -1);
 		Check("a refused read leaves the buffer as it was", buffer[0] = 42);
+
+		chars := Char->New[8];
+		chars[0] := 'z';
+		read := refused->ReadBuffer(0, 8, chars);
+		Check("a refused read of characters is -1, got {$read}", read = -1);
 
 		parser := StreamParser->New(refused);
 		while(parser->Next()) {};

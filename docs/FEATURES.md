@@ -1344,7 +1344,7 @@ end has arrived: after a bare carriage return it does not wait to see whether a 
 follows, and a line feed that arrives later is dropped by the next read, so the pair is one
 line end however its two bytes are delivered.
 
-**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
+**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out, and a blocked `Pipe` read only when the other end closes. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
 
 ### Named Pipes
 ```ruby
@@ -1361,8 +1361,8 @@ lines were written one at a time or several in one write. On Windows a write wit
 end in it is also a line by itself, as in the example above; on Linux and macOS the same
 bytes are returned when a line end follows or the writer closes.
 
-`ReadBuffer` into a `Byte[]` returns 0 when the other end has closed, and -1 when the read failed
-or the pipe is not open.
+`ReadBuffer` returns 0 when the other end has closed, and -1 when the read failed or the pipe is
+not open. `Console->ReadBuffer` does the same for standard input.
 
 ### Threading with Mutexes
 ```ruby

@@ -1,0 +1,149 @@
+#~
+# Close() of a pipe ends a read that another thread is blocked in (Windows)
+#
+# The end that Pipe->New(.., OPEN) gives was a synchronous handle. Windows does one operation at a
+# time on such a handle, and Close() is one: it waited for the read, and the read for the peer, so
+# the closing thread hung. For the same reason a write waited for a read on another thread. The
+# end that CREATE gives never did either.
+#
+# On Linux and macOS a pipe is a UNIX socket, and closing it does not end a read already waiting:
+# there the peer's Close() does, and only that and the write are tested.
+~#
+
+use System.Concurrency, System.IO;
+
+class PipeOwner from Thread {
+	@name : String;
+	@pipe : Pipe;
+
+	New(name : String) {
+		Parent("pipe-owner");
+		@name := name;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		# waits for the client to open the pipe
+		@pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+	}
+
+	method : public : GetPipe() ~ Pipe {
+		return @pipe;
+	}
+}
+
+# reads until there is nothing more, one way of the three
+class PipeReader from Thread {
+	@pipe : Pipe;
+	@kind : Int;
+
+	New(pipe : Pipe, kind : Int) {
+		Parent("pipe-reader");
+		@pipe := pipe;
+		@kind := kind;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		bytes := Byte->New[8];
+		chars := Char->New[8];
+		if(@kind = 0) {
+			while(@pipe->ReadBuffer(0, 8, bytes) > 0) {};
+		}
+		else if(@kind = 1) {
+			while(@pipe->ReadBuffer(0, 8, chars) > 0) {};
+		}
+		else {
+			@pipe->ReadLine();
+		};
+	}
+}
+
+# a hang would be the whole suite's time limit: end it here, with a word on what hung
+class Watchdog from Thread {
+	New() {
+		Parent("watchdog");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		Thread->Sleep(15000);
+		PipeCloseBlockedRead->GiveUp();
+	}
+}
+
+class PipeCloseBlockedRead {
+	@at : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		Watchdog->New()->Execute(Nil);
+		windows := Runtime->GetPlatform()->Has("Windows");
+
+		for(side := 0; side < 2; side += 1;) {
+			name := side = 0 ? "CREATE" : "OPEN";
+			for(kind := 0; kind < 3; kind += 1;) {
+				ends := Connect();
+				here := ends[side];
+				there := ends[1 - side];
+				reader := PipeReader->New(here, kind);
+				reader->Execute(Nil);
+				Thread->Sleep(200);
+
+				# the read in progress holds up no write of the same end
+				@at := "a write on the {$name} end beside read {$kind}";
+				here->WriteBuffer(0, 2, "ok"->ToByteArray());
+				got := Byte->New[2];
+				if(there->ReadBuffer(0, 2, got) <> 2) {
+					Fail("nothing arrived");
+				};
+
+				if(windows) {
+					@at := "Close() of the {$name} end under read {$kind}";
+					here->Close();
+					reader->Join();
+					there->Close();
+				}
+				else {
+					@at := "the peer's Close() under read {$kind} of the {$name} end";
+					there->Close();
+					reader->Join();
+					here->Close();
+				};
+			};
+		};
+
+		if(<>windows) {
+			"not tested on this system: Close() under a read of the same end (Windows only)"->PrintLine();
+		};
+		"PASS: a blocked pipe read ends when its pipe is closed"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : GiveUp() ~ Nil {
+		Fail("it did not return");
+	}
+
+	function : Fail(why : String) ~ Nil {
+		"FAIL: {$@at}: {$why}"->PrintLine();
+		Runtime->Exit(1);
+	}
+
+	# the two ends of a new pipe: the owner's, then the client's
+	function : Connect() ~ Pipe[] {
+		@at := "connecting";
+		name := "objeck-pipe-close-{$Int->Random(100000, 999999)}";
+		owner := PipeOwner->New(name);
+		owner->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		owner->Join();
+
+		ends := Pipe->New[2];
+		ends[0] := owner->GetPipe();
+		ends[1] := client;
+		return ends;
+	}
+}

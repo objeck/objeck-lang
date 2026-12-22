@@ -1199,6 +1199,39 @@ run_test "model_names" '
     expect eof
 ' "heads -> |prob__total -> |Unknown token: '\$'|set: value=9(0x9)|print: type=Int/Byte/Bool, value=9(0x9)|!trace -> |!type=System.AI.ProbTrace" "$MODEL_BIN"
 
+# Test 48: an escape takes the digits the compiler gives it: four after \u, two after \x, up to three octal.
+# expect's braces keep the backslashes; the last command proves the prompt survived the errors.
+run_test "escape_digits" '
+    expect ">"
+    send "b debugger_eval_test.obs:56\r"
+    expect ">"
+    send "r\r"
+    expect "break:"
+    expect ">"
+    send {p text = "w\u0069dget"}
+    send "\r"
+    expect ">"
+    send {p "c\x4142"}
+    send "\r"
+    expect ">"
+    send {p "d\1012"}
+    send "\r"
+    expect ">"
+    send {p "\u69"}
+    send "\r"
+    expect ">"
+    send {p '"'"'\x5a'"'"'}
+    send "\r"
+    expect ">"
+    send {p '"'"'\u5a'"'"' = five}
+    send "\r"
+    expect ">"
+    send "p five\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "type=Bool, value=true|value=\"cA42\"|value=\"dA2\"|Invalid escape sequence in a string|type=Char, value=Z|Expected expression|value=5(0x5)" "$EVAL_BIN"
+
 echo ""
 echo "========================================"
 echo "  Results: $PASS_COUNT passed, $FAIL_COUNT failed"

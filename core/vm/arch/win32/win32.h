@@ -325,8 +325,8 @@ class Pipe {
   // synchronous pipe a reader parked in ReadFile held every WriteFile until the
   // peer sent something -- a language server reading on one thread could not
   // answer on another. Callers still see a blocking call. An OVERLAPPED
-  // structure is also valid on a synchronous handle (a pipe from Open), where
-  // the call simply completes before returning.
+  // structure is also valid on a synchronous handle, where the call simply
+  // completes before returning.
   static BOOL Transfer(HANDLE pipe, bool is_read, void* buffer, DWORD num, DWORD& done) {
     done = 0;
 
@@ -421,7 +421,9 @@ public:
         0,
         nullptr,
         OPEN_EXISTING,
-        0,
+        // as in Create: on a synchronous handle Close() waited for a read blocked on another
+        // thread, and so did a write
+        FILE_FLAG_OVERLAPPED,
         nullptr);
 
       if(pipe != INVALID_HANDLE_VALUE) {

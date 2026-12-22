@@ -624,6 +624,19 @@ Run-DebuggerTest "model_names" @(
     'p prob$'
 ) @("heads -> ", "prob__total -> ", "Unknown token: '`$'", "set: value=9(0x9)", "print: type=Int/Byte/Bool, value=9(0x9)", "!trace -> ", "!type=System.AI.ProbTrace") $ModelBin
 
+# Test 48: an escape takes the digits the compiler gives it: four after \u, two after \x, up to three octal.
+Run-DebuggerTest "escape_digits" @(
+    'b debugger_eval_test.obs:56',
+    'r',
+    'p text = "w\u0069dget"',
+    'p "c\x4142"',
+    'p "d\1012"',
+    'p "\u69"',
+    "p '\x5a'",
+    "p '\u5a' = five",
+    'p five'
+) @("type=Bool, value=true", 'value="cA42"', 'value="dA2"', "Invalid escape sequence in a string", "type=Char, value=Z", "Expected expression", "value=5(0x5)") $EvalBin
+
 Write-Host ""
 Write-Host "========================================"
 Write-Host "  Results: $PassCount passed, $FailCount failed"

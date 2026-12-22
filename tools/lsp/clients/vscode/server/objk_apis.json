@@ -4033,7 +4033,7 @@
 					"descriptions": ["**Serves the streamable HTTP transport on the loopback address and blocks until WebServer->Stop(). POST carries one JSON-RPC message and is answered with application/json, or 202 when it needs no answer; GET answers 405 (the server starts no stream of its own); DELETE ends a session. Only one HTTP server runs in a process**\n\n```method : public : ServeHttp(port:Int) ~ Nil```\n\n\n\nport: Int\n\nreturn: Nil", "**Serves the streamable HTTP transport on an address; see ServeHttp(port)**\n\n```method : public : ServeHttp(address:String, port:Int) ~ Nil```\n\n\n\naddress: String\n\nport: Int\n\nreturn: Nil"]
 				},
 				"ServeStdio": {
-					"descriptions": ["**Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends. Nothing else may be written to standard output; log with ErrorLine, which goes to standard error**\n\n```method : public : ServeStdio() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends or cannot be read, which is said on standard error (McpStdio->HasFailed() is then true). Nothing else may be written to standard output; log with ErrorLine, which goes to standard error**\n\n```method : public : ServeStdio() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"SetInstructions": {
 					"descriptions": ["**Sets the instructions the client may show the model**\n\n```method : public : SetInstructions(instructions:String) ~ Nil```\n\n\n\ninstructions: String\n\nreturn: Nil"]
@@ -4068,6 +4068,9 @@
 			"functions": {
 				"GetLimit": {
 					"descriptions": ["**Gets the longest message ReadMessage returns whole**\n\n```function : GetLimit() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"HasFailed": {
+					"descriptions": ["**Tells whether ReadMessage returned Nil because standard input could not be read, not because it ended**\n\n```function : HasFailed() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"ReadMessage": {
 					"descriptions": ["**Reads the next message from standard input, skipping blank lines**\n\n```function : ReadMessage() ~ String```\n\n\n\nreturn: String"]

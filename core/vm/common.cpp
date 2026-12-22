@@ -4601,14 +4601,17 @@ bool TrapProcessor::StdInByteAryLen(StackProgram* program, size_t* inst, size_t*
     char* temp = new char[num > 0 ? num : 1];
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    const size_t read = fread(temp, num, 1, stdin);
+    // the bytes read, as every read returns: this asked fread for one item of 'num' bytes, so a whole
+    // read was 1, and bytes that came before the end were dropped and passed for the end
+    const size_t read = fread(temp, 1, num, stdin);
+    const bool failed = !read && ferror(stdin);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
     if(read) {
-      memcpy((char*)(array + 3) + offset, temp, num);
+      memcpy((char*)(array + 3) + offset, temp, read);
     }
     delete[] temp;
-    PushInt(read, op_stack, stack_pos);
+    PushInt(failed ? -1 : read, op_stack, stack_pos);
   }
   else {
     PushInt(-1, op_stack, stack_pos);
@@ -4657,6 +4660,7 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
         wide_in = DecodeCharRead(byte_buffer, read, (size_t)num);
       }
     }
+    const bool failed = !read && ferror(stdin);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
     if(read) {
@@ -4665,7 +4669,8 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
       PushInt(in.size(), op_stack, stack_pos);
     }
     else {
-      PushInt(-1, op_stack, stack_pos);
+      // 0 is the end of the input, as in the Byte[] read; both were -1
+      PushInt(failed ? -1 : 0, op_stack, stack_pos);
     }
     // clean up
     delete[] byte_buffer;
@@ -11578,13 +11583,15 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
     std::wstring in;
     size_t read;
     bool only_mark;
+    bool failed;
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
     do {
       read = Pipe::ReadByteArray(byte_buffer, 0, num, pipe);
-      // a failed POSIX recv() comes back as (size_t)-1, which indexed far past
-      // the buffer here; read nothing instead
-      if(read > (size_t)num) {
+      // a failed read comes back as (size_t)-1, which indexed far past the
+      // buffer here; read nothing instead, and return -1 below
+      failed = read > (size_t)num;
+      if(failed) {
         read = 0;
       }
       // never stop inside a character (see ReadUtf8Tail); a failed read is no more bytes
@@ -11609,8 +11616,9 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
     delete[] byte_buffer;
     byte_buffer = nullptr;
 
-    // the characters stored, as every Char[] read returns (this returned the bytes read)
-    PushInt(in.size(), op_stack, stack_pos);
+    // the characters stored, as every Char[] read returns (this returned the bytes read); -1 for a
+    // read that failed, as the Byte[] read and the sockets return (0 is the end)
+    PushInt(failed ? -1 : in.size(), op_stack, stack_pos);
   }
   else {
     PushInt(-1, op_stack, stack_pos);

@@ -38,6 +38,16 @@
 #include <cstdint>
 #include "../shared/sys.h"
 
+// The character of a \u or \x escape: false unless 'digits' is exactly 'width' hex digits
+inline bool HexValue(const std::wstring &digits, size_t width, wchar_t &value) {
+  if(digits.size() != width || digits.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+    return false;
+  }
+
+  value = (wchar_t)std::wcstol(digits.c_str(), nullptr, 16);
+  return true;
+}
+
 // comment
 #define COMMENT '#'
 #define EXTENDED_COMMENT '~'
@@ -347,10 +357,15 @@ class Scanner {
     // copy std::wstring
     const int length = end_pos - start_pos;
     std::wstring ident(buffer, start_pos, length);
-    // set token
-    wchar_t* end;
-    tokens[index]->SetType(TOKEN_CHAR_LIT);
-    tokens[index]->SetCharLit((wchar_t)wcstol(ident.c_str(), &end, 16));
+    // exactly four digits after \u and two after \x, as in the compiler
+    wchar_t value;
+    if(HexValue(ident, buffer[start_pos - 1] == L'u' ? 4 : 2, value)) {
+      tokens[index]->SetType(TOKEN_CHAR_LIT);
+      tokens[index]->SetCharLit(value);
+    }
+    else {
+      tokens[index]->SetType(TOKEN_UNKNOWN);
+    }
   }
 
   // reads a line as input

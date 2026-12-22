@@ -397,6 +397,7 @@ bundle API.MCP {
 		@mode : static : Int;
 		@queue : static : Int[];
 		@queued : static : Int;
+		@failed : static : Bool;
 
 		#~
 		Sets the longest message ReadMessage returns whole, in characters. Call it before the first read
@@ -420,8 +421,16 @@ bundle API.MCP {
 		}
 
 		#~
+		Tells whether ReadMessage returned Nil because standard input could not be read, not because it ended
+		@return true after a failed read
+		~#
+		function : HasFailed() ~ Bool {
+			return @failed;
+		}
+
+		#~
 		Reads the next message from standard input, skipping blank lines
-		@return the line without its line ending, or Nil at the end of input
+		@return the line without its line ending, or Nil at the end of input. Nil too when a read fails (HasFailed() is then true): what came of the line before it is dropped
 		~#
 		function : ReadMessage() ~ String {
 			while(true) {
@@ -438,7 +447,7 @@ bundle API.MCP {
 			return Nil;
 		}
 
-		# the next byte, -1 at the end of input; bytes pushed back by the mode check come first
+		# the next byte, -1 at the end of input or once a read has failed (@failed); bytes pushed back by the mode check come first
 		function : private : NextByte() ~ Int {
 			if(@queued > 0) {
 				value := @queue[0];
@@ -447,8 +456,14 @@ bundle API.MCP {
 				return value;
 			};
 
+			if(@failed) {
+				return -1;
+			};
+
 			chunk := Byte->New[1];
-			if(System.IO.Console->ReadBuffer(0, 1, chunk) <= 0) {
+			read := System.IO.Console->ReadBuffer(0, 1, chunk);
+			if(read <= 0) {
+				@failed := read < 0;
 				return -1;
 			};
 			return chunk[0]->As(Int);
@@ -498,8 +513,9 @@ bundle API.MCP {
 			while(true) {
 				value := NextByte();
 				if(value < 0) {
-					# the end of input: a last line with no line ending is still a message
-					if(length = 0 & <>too_long) {
+					# the end of input: a last line with no line ending is still a message, but not
+					# one that a failed read cut
+					if(@failed | (length = 0 & <>too_long)) {
 						return Nil;
 					};
 					break;
@@ -556,7 +572,7 @@ bundle API.MCP {
 			while(true) {
 				low := NextByte();
 				if(low < 0) {
-					if(<>seen) {
+					if(@failed | <>seen) {
 						return Nil;
 					};
 					break;
@@ -565,6 +581,9 @@ bundle API.MCP {
 
 				high := NextByte();
 				if(high < 0) {
+					if(@failed) {
+						return Nil;
+					};
 					# the input ended inside a character: the line is not what was sent
 					broken := true;
 					break;
@@ -2123,7 +2142,7 @@ bundle API.MCP {
 		}
 
 		#~
-		Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends. Nothing else may be written to standard output; log with ErrorLine, which goes to standard error
+		Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends or cannot be read, which is said on standard error (McpStdio->HasFailed() is then true). Nothing else may be written to standard output; log with ErrorLine, which goes to standard error
 		~#
 		method : public : ServeStdio() ~ Nil {
 			sink := McpStdoutSink->New();
@@ -2131,6 +2150,9 @@ bundle API.MCP {
 			while(true) {
 				line := McpStdio->ReadMessage();
 				if(line = Nil) {
+					if(McpStdio->HasFailed()) {
+						"mcp: standard input could not be read, the server is ending"->ErrorLine();
+					};
 					break;
 				};
 

@@ -1412,6 +1412,15 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_console_read_offset.py "$BIN"
 
+    - name: Console ReadBuffer tells a failed read from the end (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_console_read_failure.py "$BIN"
+
     # Console->WriteBuffer of a Byte[] wrote from the start of the array and ignored
     # the offset (found by the Char[] / Byte[] length audit). The runner cannot
     # capture a test's own standard output, so this reads it.

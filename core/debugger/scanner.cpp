@@ -337,7 +337,7 @@ void Scanner::ParseToken(int index)
     if(cur_char == L'\\') {
       NextChar();
       // read unicode std::wstring
-      if(cur_char == L'u') {
+      if(cur_char == L'u' || cur_char == L'x' || cur_char == L'X') {
         NextChar();
         start_pos = buffer_pos - 1;
         while(isdigit(cur_char) || (cur_char >= L'a' && cur_char <= L'f') ||
@@ -382,6 +382,47 @@ void Scanner::ParseToken(int index)
           case L'0':
             tokens[index]->SetType(TOKEN_CHAR_LIT);
             tokens[index]->SetCharLit('\0');
+            NextChar();
+            NextChar();
+            return;
+          case L'b':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\b');
+            NextChar();
+            NextChar();
+            return;
+          case L'a':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\a');
+            NextChar();
+            NextChar();
+            return;
+          case L'e':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(0x1b);
+            NextChar();
+            NextChar();
+            return;
+          case L'f':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\f');
+            NextChar();
+            NextChar();
+            return;
+          case L'v':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\v');
+            NextChar();
+            NextChar();
+            return;
+          case L'\'':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\'');
+            NextChar();
+            NextChar();
+            return;
+          default:
+            tokens[index]->SetType(TOKEN_UNKNOWN);
             NextChar();
             NextChar();
             return;

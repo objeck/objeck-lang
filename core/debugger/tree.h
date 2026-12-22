@@ -32,6 +32,7 @@
 #pragma once
 
 #include "../vm/common.h"
+#include "scanner.h"
 
 #ifdef _WIN32
 #undef HELP_COMMAND
@@ -535,8 +536,60 @@ namespace frontend {
     }
 
   public:
+    // The text of a string in an expression, with the escapes the compiler has: \u takes exactly four hex
+    // digits, \x two and an octal escape up to three. False when an escape is not one of them.
+    // (The constructor reads file and method names too, where a backslash can be a Windows path's.)
+    static bool Decode(const std::wstring &orig, std::wstring &text) {
+      text.clear();
+      for(size_t i = 0; i < orig.size(); ++i) {
+        if(orig[i] != L'\\') {
+          text += orig[i];
+          continue;
+        }
+
+        const wchar_t c = ++i < orig.size() ? orig[i] : L'\0';
+        const size_t width = c == L'u' ? 4 : c == L'x' || c == L'X' ? 2 : 0;
+        if(width) {
+          wchar_t value;
+          if(!HexValue(orig.substr(i + 1, width), width, value)) {
+            return false;
+          }
+          text += value;
+          i += width;
+        }
+        else if(c >= L'0' && c <= L'7' && i < orig.size()) {
+          int value = 0;
+          const size_t end = std::min(orig.size(), i + 3);
+          for(; i < end && orig[i] >= L'0' && orig[i] <= L'7'; ++i) {
+            value = value * 8 + (orig[i] - L'0');
+          }
+          --i;
+          text += (wchar_t)value;
+        }
+        else {
+          switch(c) {
+          case L'"': case L'\\': case L'$': text += c; break;
+          case L'n': text += L'\n'; break;
+          case L'r': text += L'\r'; break;
+          case L't': text += L'\t'; break;
+          case L'b': text += L'\b'; break;
+          case L'a': text += L'\a'; break;
+          case L'e': text += (wchar_t)0x1b; break;
+          case L'f': text += L'\f'; break;
+          default: return false;
+          }
+        }
+      }
+
+      return true;
+    }
+
     ExpressionType GetExpressionType() {
       return CHAR_STR_EXPR;
+    }
+
+    void SetString(const std::wstring &text) {
+      char_string = text;
     }
 
     void SetId(int i) {

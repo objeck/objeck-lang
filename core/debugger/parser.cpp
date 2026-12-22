@@ -1074,7 +1074,13 @@ Expression* Parser::ParseSimpleExpression(int depth)
       case TOKEN_CHAR_STRING_LIT:
       {
         const std::wstring &ident = scanner->GetToken()->GetIdentifier();
-        expression = TreeFactory::Instance()->MakeCharacterString(ident);
+        std::wstring text;
+        if(!CharacterString::Decode(ident, text)) {
+          ProcessError(L"Invalid escape sequence in a string");
+        }
+        CharacterString* char_string = TreeFactory::Instance()->MakeCharacterString(ident);
+        char_string->SetString(text);
+        expression = char_string;
         NextToken();
       }
       break;
