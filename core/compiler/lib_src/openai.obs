@@ -8142,7 +8142,7 @@ bundle API.OpenAI.Tuning {
 #~
 OpenAI API client: models, embeddings, moderation, decisions, images, files, vector stores, batches, realtime and
 live voice. Chat completions are in API.OpenAI.Chat, the Responses and Conversations APIs in
-API.OpenAI.Responses. The key is passed to each call; EndPoint->GetApiKey reads it from 'openai_api_key.dat'.
+API.OpenAI.Responses. The key is passed to each call; EndPoint->GetApiKey reads it from SetApiKey, the OPENAI_API_KEY environment variable or 'openai_api_key.dat', in that order.
 Compile with -lib openai,json,net,net_server,cipher,misc.
 ~#
 bundle API.OpenAI {
@@ -11403,13 +11403,56 @@ if(response = Nil) {
 		@max_retries : static : Int;
 		@has_max_retries : static : Bool;
 		@max_retry_delay : static : Int;
+		@debug : static : Bool;
+		@debug_capture : static : Bool;
+		@debug_text : static : String;
 
 		#~
-		Whether requests and responses are logged to the console. This base implementation is always off.
-		@return false
+		Whether requests and responses are logged to the console: off until SetDebug(true). What is logged is
+		struck first: the key the request went out with (spelled any way a JSON string spells it), the user,
+		password and the secret parameters of an address (see Web.HTTP.WebCommon->MaskedUrl), so a reply
+		that quotes the credential back does not print it. The Authorization header is not logged.
+		@return true when requests and responses are logged
 		~#
 		function : IsDebug() ~ Bool {
-			return false;
+			return @debug;
+		}
+
+		#~
+		Keeps what the log would print, in DebugText, in place of printing it (a test reads it)
+		@param capture true to keep the lines
+		@hidden
+		~#
+		function : CaptureDebug(capture : Bool) ~ Nil {
+			@debug_capture := capture;
+			@debug_text := "";
+		}
+
+		#~
+		The lines the log kept since CaptureDebug(true)
+		@return the lines, one to a line
+		@hidden
+		~#
+		function : DebugText() ~ String {
+			return @debug_text;
+		}
+
+		# one line of the log
+		function : private : DebugLine(text : String) ~ Nil {
+			if(@debug_capture) {
+				@debug_text := @debug_text + text + "\n";
+			}
+			else {
+				text->PrintLine();
+			};
+		}
+
+		#~
+		Turns the log of requests and responses on or off (see IsDebug)
+		@param debug true to log them to the console
+		~#
+		function : SetDebug(debug : Bool) ~ Nil {
+			@debug := debug;
 		}
 
 		#~
@@ -11581,7 +11624,7 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
-			return Without(text, @api_key);
+			return Web.HTTP.WebCommon->MaskedUrls(Without(text, @api_key), @api_key);
 		}
 
 		# 'text' without the key a request went out with: a server may quote it back
@@ -11604,7 +11647,7 @@ seconds := EndPoint->GetRetryAfter();
 			if(key->Size() < 4) {
 				return text;
 			};
-			return Web.HTTP.WebCommon->StrikeSpelled(text, key);
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
 
 		#~
@@ -11696,9 +11739,10 @@ seconds := EndPoint->GetRetryAfter();
 			delay := 0;
 
 			if(IsDebug()) {
-				"--- {$verb} {$path} ---"->PrintLine();
+				shown_path := Web.HTTP.WebCommon->MaskedUrl(path, token);
+				DebugLine("--- {$verb} {$shown_path} ---");
 				if(data <> Nil) {
-					data->ToString()->PrintLine();
+					DebugLine(Struck(Web.HTTP.WebCommon->MaskedUrls(data->ToString(), token), token));
 				};
 			};
 
@@ -11735,7 +11779,7 @@ seconds := EndPoint->GetRetryAfter();
 
 			response := StruckReply(response, path, token);
 			if(IsDebug()) {
-				ResponseText(response)->PrintLine();
+				DebugLine(Struck(Web.HTTP.WebCommon->MaskedUrls(ResponseText(response), token), token));
 			};
 
 			return response;
@@ -12136,8 +12180,10 @@ seconds := EndPoint->GetRetryAfter();
 		}
 
 		#~
-		Reads API from 'api_key.dat'
-		@return API key
+		Gets the API key: the one set with SetApiKey, else the OPENAI_API_KEY environment variable (a blank one is
+		ignored), else the first line of openai_api_key.dat in the working directory: the order the Anthropic and
+		agent libraries use.
+		@return API key, or Nil
 		~#
 		function : GetApiKey() ~ String {
 			key := LookUpKey();
@@ -12158,19 +12204,30 @@ seconds := EndPoint->GetRetryAfter();
 
 		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
 		function : private : LookUpKey() ~ String {
-			if(@api_key = Nil) {
-				filename := "openai_api_key.dat";
-				token := System.IO.Filesystem.FileReader->ReadFile(filename);
-				if(token = Nil) {
-					dir_str := System.IO.Filesystem.Directory->GetWorking();
-					dir_str += System.IO.Filesystem.Directory->GetSlash();
-					dir_str += filename;
+			if(@api_key <> Nil) {
+				return @api_key;
+			};
 
-					">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..)"->ErrorLine();
-				}
-				else {
-					@api_key := token->Trim();
+			value := System.Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
 				};
+			};
+
+			filename := "openai_api_key.dat";
+			token := System.IO.Filesystem.FileReader->ReadFile(filename);
+			if(token = Nil) {
+				dir_str := System.IO.Filesystem.Directory->GetWorking();
+				dir_str += System.IO.Filesystem.Directory->GetSlash();
+				dir_str += filename;
+
+				">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..) or setting OPENAI_API_KEY"->ErrorLine();
+			}
+			else {
+				@api_key := token->Trim();
 			};
 
 			return @api_key;

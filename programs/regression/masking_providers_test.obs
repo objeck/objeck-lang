@@ -1,0 +1,125 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,mcp,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+What the AI libraries and the MCP client keep, print or return of a failure holds neither the key that was in use
+nor the secret parts of an address (gate 77), in each of the OpenAI, Anthropic, Gemini and Ollama libraries and the
+MCP client:
+
+* a message that names an address (a gateway, a proxy, an MCP endpoint) has the user and password before the host
+  struck, and the value of each parameter of its query or fragment whose name says it holds a secret (key,
+  api_key, token, access_token, auth, signature, secret, password, x-goog-api-key and the like)
+* a JSON document that quotes the key in a string with other quotes in it, the key spelled with an escape, is a
+  JSON document still once the key is struck, the other values are the same, and the key is not in it
+* the MCP HTTP transport names its endpoint in an error without a key in the query and without a user or password
+~#
+use Data.JSON;
+use Collection;
+
+class MaskingProvidersTest {
+	@fails : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$name}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		OpenAi();
+		Anthropic();
+		Gemini();
+		Ollama();
+		Mcp();
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: masking_providers_test"->PrintLine();
+	}
+
+	function : Message() ~ String {
+		return "could not reach https://user:pw5@h.example:8443/v1/m?api_key=abc123&q=1&x-goog-api-key=g00gle#access_token=t0k3n and went on";
+	}
+
+	function : Masked(name : String, err : String) ~ Nil {
+		Check("{$name}: an error is kept", err <> Nil);
+		if(err <> Nil) {
+			Check("{$name}: no password ({$err})", err->Find("pw5") < 0);
+			Check("{$name}: no key parameter ({$err})", err->Find("abc123") < 0 & err->Find("g00gle") < 0 & err->Find("t0k3n") < 0);
+			Check("{$name}: the rest of the address is as it was ({$err})", err->Has("https://[redacted]@h.example:8443/v1/m?api_key=[redacted]&q=1&x-goog-api-key=[redacted]#access_token=[redacted] and went on"));
+		};
+	}
+
+	# a document that quotes the key, with quotes of its own: still a document, and the same but for the key
+	function : Document(key : String) ~ String {
+		return "{\"error\":{\"message\":\"He said \\\"no\\\". " + key->SubString(3) + "\\u0064" + key->SubString(4, key->Size() - 4) + "\",\"code\":\"x\"},\"n\":[1,2.50,true,null],\"t\":\"tab\\there\"}";
+	}
+
+	function : Read(name : String, struck : String, key : String) ~ Nil {
+		json := struck <> Nil ? JsonParser->TextToElement(struck) : Nil;
+		Check("{$name}: a document still ({$struck})", json <> Nil);
+		if(json <> Nil) {
+			Check("{$name}: the key is gone", struck->Find(key) < 0 & struck->Find("abc\\u0064") < 0);
+			message := json->Get("error")->Get("message")->GetString();
+			Check("{$name}: the message ({$message})", message->Equals("He said \"no\". [redacted]"));
+			Check("{$name}: the rest of it", json->Get("n")->Size() = 4 & json->Get("n")->Get(1)->ToString()->Equals("2.50") & json->Get("t")->GetString()->Equals("tab\there") & json->Get("error")->Get("code")->GetString()->Equals("x"));
+		};
+	}
+
+	function : OpenAi() ~ Nil {
+		"-- OpenAI"->PrintLine();
+		key := "abcdefghijkl";
+		API.OpenAI.EndPoint->SetApiKey(key);
+		API.OpenAI.EndPoint->SetLastError(Message());
+		Masked("OpenAI", API.OpenAI.EndPoint->GetLastError());
+		Read("OpenAI", API.OpenAI.EndPoint->Struck(Document(key), key), key);
+		API.OpenAI.EndPoint->SetLastError(Document(key));
+		err := API.OpenAI.EndPoint->GetLastError();
+		Check("OpenAI: an error that is a document quoting the key", err <> Nil & err->Find(key) < 0);
+	}
+
+	function : Anthropic() ~ Nil {
+		"-- Anthropic"->PrintLine();
+		key := "abcdefghijkl";
+		API.Anthropic.EndPoint->SetApiKey(key);
+		API.Anthropic.EndPoint->SetLastError(Message());
+		Masked("Anthropic", API.Anthropic.EndPoint->GetLastError());
+		Read("Anthropic", API.Anthropic.EndPoint->Struck(Document(key), key), key);
+	}
+
+	function : Gemini() ~ Nil {
+		"-- Gemini"->PrintLine();
+		key := "abcdefghijkl";
+		API.Google.Gemini.EndPoint->SetApiKey(key);
+		API.Google.Gemini.EndPoint->SetLastError(Message());
+		Masked("Gemini", API.Google.Gemini.EndPoint->GetLastError());
+		Read("Gemini", API.Google.Gemini.EndPoint->StrikeKey(Document(key), key), key);
+	}
+
+	function : Ollama() ~ Nil {
+		"-- Ollama"->PrintLine();
+		key := "abcdefghijkl";
+		API.Ollama.EndPoint->SetApiKey(key);
+		API.Ollama.EndPoint->SetLastError(Message());
+		Masked("Ollama", API.Ollama.EndPoint->GetLastError());
+		Read("Ollama", API.Ollama.EndPoint->Struck(Document(key), "Bearer " + key), key);
+		# a reply that is the error object of a refusal
+		struck := API.Ollama.EndPoint->StruckReply(Document(key), "Bearer " + key);
+		Read("Ollama reply", struck, key);
+	}
+
+	function : Mcp() ~ Nil {
+		"-- MCP"->PrintLine();
+		transport := API.MCP.McpHttpTransport->New("http://user:pw5@127.0.0.1:1/mcp?token=abc123&q=1");
+		reply := transport->Request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "1");
+		err := transport->GetError();
+		Check("MCP: no reply", reply = Nil);
+		Check("MCP: an error is kept", err <> Nil);
+		if(err <> Nil) {
+			Check("MCP: no password or token ({$err})", err->Find("pw5") < 0 & err->Find("abc123") < 0);
+			Check("MCP: the endpoint is named ({$err})", err->Has("http://[redacted]@127.0.0.1:1/mcp?token=[redacted]&q=1"));
+		};
+	}
+}

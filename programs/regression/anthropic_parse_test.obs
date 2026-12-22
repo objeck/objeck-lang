@@ -32,6 +32,7 @@ class AnthropicParseTest {
     TestText();
     TestToolUse();
     TestThinking();
+    TestThinkingForms();
     TestErrors();
     TestRequest();
     TestToolResults();
@@ -92,6 +93,78 @@ class AnthropicParseTest {
     Check("a missing argument is Nil", call->GetArgument("nope") = Nil);
     Check("stop reason is tool_use", Same(reply->GetStopReason(), "tool_use"));
     Check("the text beside the call is kept", Same(reply->GetText(), "Checking."));
+  }
+
+  # the form of thinking a request sends (gate 77): the current models refuse "enabled", and take "adaptive" and an effort
+  function : Request(model : String, setup : Int) ~ JsonElement {
+    chat := Chat->New(model, "k");
+    chat->SetMaxTokens(4000)->SetTemperature(0.5);
+    if(setup = 1) {
+      chat->SetThinking(2000);
+    }
+    else if(setup = 2) {
+      chat->SetAdaptiveThinking();
+    }
+    else if(setup = 3) {
+      chat->SetBudgetThinking(2000);
+    }
+    else if(setup = 4) {
+      chat->SetThinking(2000)->SetEffort("high")->SetThinkingDisplay("omitted");
+    }
+    else if(setup = 5) {
+      chat->SetEffort("max");
+    }
+    else if(setup = 6) {
+      chat->SetThinking(2000)->SetThinking(0);
+    }
+    else if(setup = 7) {
+      chat->SetThinking(2000)->SetEffort("low")->SetEffort(Nil);
+    };
+    chat->AddMessage("user", "hi");
+    return chat->BuildRequest(Nil, false);
+  }
+
+  function : TestThinkingForms() ~ Nil {
+    "-- the form of thinking and effort"->PrintLine();
+    # the models that refuse the budget form get the adaptive one from SetThinking
+    current := ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5-2", "claude-new-model-9"];
+    each(i : current) {
+      model := current[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends adaptive", thinking <> Nil & thinking->Get("type")->GetString()->Equals("adaptive") & <>thinking->Has("budget_tokens"));
+      Check("{$model}: and no sampling", <>json->Has("temperature"));
+      Check("{$model}: and no effort unless it is set", <>json->Has("output_config"));
+    };
+    # the ones that take a budget keep it
+    older := ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5", "claude-3-7-sonnet-20250219", "claude-mythos-preview"];
+    each(i : older) {
+      model := older[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends the budget", thinking <> Nil & thinking->Get("type")->GetString()->Equals("enabled") & thinking->Get("budget_tokens")->GetInt() = 2000);
+      Check("{$model}: it takes the budget form", Chat->TakesThinkingBudget(model));
+    };
+    Check("a current model does not take it", <>Chat->TakesThinkingBudget("claude-sonnet-5-5") & <>Chat->TakesThinkingBudget("claude-opus-4-8") & <>Chat->TakesThinkingBudget(Nil));
+
+    # the form chosen by hand
+    json := Request("claude-opus-4-6", 2);
+    Check("adaptive on a model that takes a budget", json->Get("thinking")->Get("type")->GetString()->Equals("adaptive") & <>json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 3);
+    Check("a budget on a model that refuses it, on request", json->Get("thinking")->Get("type")->GetString()->Equals("enabled") & json->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
+
+    # effort and display
+    json := Request("claude-sonnet-5-5", 4);
+    Check("effort goes in output_config", json->Get("output_config")->Get("effort")->GetString()->Equals("high"));
+    Check("display goes in thinking", json->Get("thinking")->Get("display")->GetString()->Equals("omitted") & json->Get("thinking")->Get("type")->GetString()->Equals("adaptive"));
+    json := Request("claude-sonnet-5-5", 5);
+    Check("effort without thinking", json->Get("output_config")->Get("effort")->GetString()->Equals("max") & <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 6);
+    Check("thinking turned off again", <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 7);
+    Check("effort taken out again", <>json->Has("output_config") & json->Has("thinking"));
+    json := Request("claude-sonnet-5-5", 0);
+    Check("none of it by default", <>json->Has("thinking") & <>json->Has("output_config"));
   }
 
   function : TestThinking() ~ Nil {
@@ -675,7 +748,7 @@ class AnthropicParseTest {
 
   function : TestThinkingRequest() ~ Nil {
     "-- extended thinking in the request"->PrintLine();
-    chat := Chat->New("m", "k");
+    chat := Chat->New("claude-opus-4-6", "k");
     chat->SetMaxTokens(3000)->SetTemperature(0.5)->SetThinking(2000);
     chat->AddMessage("user", "hi");
     request := chat->BuildRequest(Nil, false);

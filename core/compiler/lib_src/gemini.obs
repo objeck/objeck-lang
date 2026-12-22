@@ -187,7 +187,8 @@ EndPoint->SetCertificate("gateway.pem");
 				# a grant the reply renamed goes before the words are stored or printed
 				error_message := StrikeRenamed(error_message, key, renamed);
 				SetLastError(error_message);
-				">>> Error: {$error_message} <<<"->ErrorLine();
+				shown := GetLastError();
+				">>> Error: {$shown} <<<"->ErrorLine();
 				return Nil;
 			};
 
@@ -1356,7 +1357,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : Replaced(text : String, secret : String) ~ String {
-			return Web.HTTP.WebCommon->StrikeSpelled(text, secret);
+			return Web.HTTP.WebCommon->StrikeJson(text, secret);
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the
@@ -1695,8 +1696,9 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		#~
-		Gets the key set with SetApiKey, or else reads it from 'gemini_api_key.dat'
-		in the working directory
+		Gets the API key: the one set with SetApiKey, else the GOOGLE_API_KEY environment variable, else
+		GEMINI_API_KEY (a blank one is ignored), else the first line of gemini_api_key.dat in the working
+		directory: the order the Anthropic and agent libraries use
 		@return API key, or Nil
 		~#
 		function : GetApiKey() ~ String {
@@ -1718,26 +1720,46 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
 		function : private : LookUpKey() ~ String {
-			if(@api_key = Nil) {
-				filename := "gemini_api_key.dat";
-				token := System.IO.Filesystem.FileReader->ReadFile(filename);
-				if(token = Nil) {
-					dir_str := System.IO.Filesystem.Directory->GetWorking();
-					dir_str += System.IO.Filesystem.Directory->GetSlash();
-					dir_str += filename;
+			if(@api_key <> Nil) {
+				return @api_key;
+			};
 
-					">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..)"->ErrorLine();
-				}
-				else {
-					@api_key := token->Trim();
+			value := System.Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
 				};
+			};
+
+			value := System.Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
+				};
+			};
+
+			filename := "gemini_api_key.dat";
+			token := System.IO.Filesystem.FileReader->ReadFile(filename);
+			if(token = Nil) {
+				dir_str := System.IO.Filesystem.Directory->GetWorking();
+				dir_str += System.IO.Filesystem.Directory->GetSlash();
+				dir_str += filename;
+
+				">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..) or setting GOOGLE_API_KEY or GEMINI_API_KEY"->ErrorLine();
+			}
+			else {
+				@api_key := token->Trim();
 			};
 
 			return @api_key;
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := Redact(last_message, @api_key, Nil);
+			@last_message := Web.HTTP.WebCommon->MaskedUrls(Redact(last_message, @api_key, Nil), @api_key);
 		}
 
 		#~

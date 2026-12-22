@@ -1896,7 +1896,7 @@ bundle API.MCP {
 				};
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				"MCP call failed: {$failure}"->ErrorLine();
 			};
 			@service->Release(@scope, @root->Get("id"), @slot);
@@ -2458,7 +2458,7 @@ bundle API.MCP {
 				};
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				if(has_id) {
 					reply := McpMessage->Error(id, McpProtocol->InternalError(), "Internal error: {$failure}");
 				};
@@ -2765,7 +2765,7 @@ bundle API.MCP {
 				result := fn(call);
 			}
 			on(e : Error) {
-				reason := e->GetMessage();
+				reason := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				result := McpToolResult->Error("Tool {$name} failed: {$reason}");
 			};
 
@@ -2834,7 +2834,7 @@ bundle API.MCP {
 					contents := resource->Read(uri);
 				}
 				on(e : Error) {
-					failure := e->GetMessage();
+					failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				};
 			};
 
@@ -2900,7 +2900,7 @@ bundle API.MCP {
 				result := fn(McpCall->New(name, arguments, id, Nil, Nil));
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 			};
 
 			if(failure <> Nil) {
@@ -3576,8 +3576,10 @@ bundle API.MCP {
 		~#
 		method : Post(message : String) ~ Web.HTTP.Response {
 			response := @client->Post(Web.HTTP.Url->New(@url), message->ToByteArray(), "application/json");
+			# an address is named in an error without what it holds that is secret: a key in its query, a user and password
+			shown := Web.HTTP.WebCommon->MaskedUrl(@url, Nil);
 			if(response = Nil) {
-				@last_error := "no response from {$@url}";
+				@last_error := "no response from {$shown}";
 				return Nil;
 			};
 
@@ -3599,7 +3601,7 @@ bundle API.MCP {
 					};
 				};
 
-				@last_error := "HTTP {$code} from {$@url}";
+				@last_error := "HTTP {$code} from {$shown}";
 				return Nil;
 			};
 			return response;
@@ -3754,16 +3756,18 @@ bundle API.MCP {
 			writer->Close();
 
 			output := System.Runtime->CommandOutput("{$@command} < \"{$path}\"");
+			# a command line may hold an address with a key in it
+			shown := Web.HTTP.WebCommon->MaskedUrls(@command, Nil);
 			System.IO.Filesystem.File->Delete(path);
 
 			if(output = Nil) {
-				@last_error := "could not run: {$@command}";
+				@last_error := "could not run: {$shown}";
 				return Nil;
 			};
 
 			lines := output->GetOutput();
 			if(lines = Nil) {
-				@last_error := "no output from: {$@command}";
+				@last_error := "no output from: {$shown}";
 				return Nil;
 			};
 
@@ -3777,7 +3781,7 @@ bundle API.MCP {
 				};
 			};
 
-			@last_error := "no reply to request {$id} from: {$@command}";
+			@last_error := "no reply to request {$id} from: {$shown}";
 			return Nil;
 		}
 

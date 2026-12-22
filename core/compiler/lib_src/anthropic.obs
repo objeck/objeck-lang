@@ -28,7 +28,7 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			return Without(text, @api_key);
+			return Web.HTTP.WebCommon->MaskedUrls(Without(text, @api_key), @api_key);
 		}
 
 		# 'text' without the key a request went out with: a server may quote it back
@@ -51,7 +51,7 @@ bundle API.Anthropic {
 			if(key->Size() < 4) {
 				return text;
 			};
-			return Web.HTTP.WebCommon->StrikeSpelled(text, key);
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
 
 		#~
@@ -1639,6 +1639,9 @@ chat->Send("And at sunset?")->PrintLine();
 		@top_k : Int;
 		@has_top_k : Bool;
 		@thinking_budget : Int;
+		@thinking_mode : Int;
+		@thinking_display : String;
+		@effort : String;
 		@stream_added : Bool;
 		@messages : Vector<JsonElement>;
 		@last_reply : Reply;
@@ -1657,6 +1660,7 @@ chat->Send("And at sunset?")->PrintLine();
 			@has_top_p := false;
 			@has_top_k := false;
 			@thinking_budget := 0;
+			@thinking_mode := 0;
 			@stream_added := false;
 			@messages := Vector->New()<JsonElement>;
 		}
@@ -1717,15 +1721,103 @@ chat->Send("And at sunset?")->PrintLine();
 		}
 
 		#~
-		Turns extended thinking on. The API needs a budget of at least 1024 tokens and a max_tokens above it,
-		so call SetMaxTokens too. While it is on, the temperature, top_p and top_k are not sent (the API rejects both together),
-		and SendJson leaves thinking off for its one request because a forced tool is rejected with it.
+		Turns thinking on, in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse
+		the budget form, "thinking":{"type":"enabled"} (HTTP 400), and think adaptively: for those, this sends
+		"thinking":{"type":"adaptive"} and the budget is not sent (the model decides how much to think; steer it with
+		SetEffort). A model that takes a budget (Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview, and the
+		earlier Claude 3.7 and 4 models, see TakesThinkingBudget) gets the budget form, which needs at least 1024
+		tokens and a max_tokens above it, so call SetMaxTokens too. A model this library does not know gets the
+		adaptive form. SetAdaptiveThinking and SetBudgetThinking choose the form yourself. While thinking is on,
+		the temperature, top_p and top_k are not sent (the API rejects them together), and SendJson leaves
+		thinking off for its one request because a forced tool is rejected with it.
 		@param budget_tokens tokens the model may think with, 0 to turn thinking off
 		@return self for chaining
 		~#
 		method : public : SetThinking(budget_tokens : Int) ~ Chat {
 			@thinking_budget := budget_tokens;
+			if(budget_tokens <= 0) {
+				@thinking_mode := 0;
+			}
+			else if(TakesThinkingBudget(@model)) {
+				@thinking_mode := 1;
+			}
+			else {
+				@thinking_mode := 2;
+			};
 			return @self;
+		}
+
+		#~
+		Turns adaptive thinking on whatever the model: "thinking":{"type":"adaptive"}. Claude decides whether and
+		how much to think; SetEffort says how hard. Older models (Opus 4.5, Haiku 4.5) refuse it. Streaming, the
+		blocks of a reply and GetThinking are the same as with a budget; a model that omits its thinking text by
+		default (see SetThinkingDisplay) sends thinking blocks with only their signature.
+		@return self for chaining
+		~#
+		method : public : SetAdaptiveThinking() ~ Chat {
+			@thinking_mode := 2;
+			@thinking_budget := 0;
+			return @self;
+		}
+
+		#~
+		Turns thinking on with a budget whatever the model: "thinking":{"type":"enabled","budget_tokens":n}. Only
+		the older models take it (see TakesThinkingBudget); the current ones answer HTTP 400.
+		@param budget_tokens tokens the model may think with, at least 1024 and below max_tokens; 0 turns thinking off
+		@return self for chaining
+		~#
+		method : public : SetBudgetThinking(budget_tokens : Int) ~ Chat {
+			@thinking_budget := budget_tokens;
+			@thinking_mode := budget_tokens > 0 ? 1 : 0;
+			return @self;
+		}
+
+		#~
+		Sets how much effort the model puts into the whole reply (thinking, tool calls and text): "output_config":{"effort":...}.
+		The levels are "low", "medium", "high", "xhigh" and "max" (which a model takes is the API's to say); it is
+		sent with or without thinking. Nil or empty takes it back out.
+		@param effort the level
+		@return self for chaining
+		~#
+		method : public : SetEffort(effort : String) ~ Chat {
+			@effort := effort <> Nil & effort->Size() > 0 ? effort : Nil;
+			return @self;
+		}
+
+		#~
+		Sets which text a thinking block holds: "summarized", "omitted" (no text, only the signature, so the answer
+		starts sooner) and the like; sent with thinking, as "thinking":{"display":...}. Nil or empty leaves it to the model.
+		@param display the value
+		@return self for chaining
+		~#
+		method : public : SetThinkingDisplay(display : String) ~ Chat {
+			@thinking_display := display <> Nil & display->Size() > 0 ? display : Nil;
+			return @self;
+		}
+
+		#~
+		Whether a model takes thinking with a token budget ("enabled"): the earlier families, which are Claude 3.7,
+		Sonnet 4 and 4.5 and 4.6, Opus 4, 4.1, 4.5 and 4.6, Haiku 4.5 and Mythos Preview. Any other model, the current
+		ones among them, takes the adaptive form only.
+		@param model model id
+		@return true when the budget form is the one to send
+		~#
+		function : TakesThinkingBudget(model : String) ~ Bool {
+			if(model = Nil) {
+				return false;
+			};
+
+			prefixes := ["claude-3-7", "claude-sonnet-4-0", "claude-sonnet-4-2025", "claude-sonnet-4-5", "claude-sonnet-4-6",
+				"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025", "claude-opus-4-5", "claude-opus-4-6",
+				"claude-haiku-4-5", "claude-mythos-preview"];
+			lower := model->ToLower();
+			each(i : prefixes) {
+				if(lower->StartsWith(prefixes[i])) {
+					return true;
+				};
+			};
+
+			return false;
 		}
 
 		#~
@@ -1829,20 +1921,33 @@ chat->Send("And at sunset?")->PrintLine();
 			if(@system <> Nil) {
 				request->Insert("system", @system);
 			};
-			if(@has_temperature & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_temperature & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("temperature", @temperature);
 			};
-			if(@has_top_p & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_top_p & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("top_p", @top_p);
 			};
-			if(@has_top_k & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_top_k & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("top_k", @top_k);
 			};
-			if(@thinking_budget > 0 & tool_choice = Nil) {
+			if(@thinking_mode > 0 & tool_choice = Nil) {
 				thinking := JsonElement->New(JsonElement->JsonType->OBJECT);
-				thinking->Insert("type", "enabled");
-				thinking->Insert("budget_tokens", @thinking_budget);
+				if(@thinking_mode = 1) {
+					thinking->Insert("type", "enabled");
+					thinking->Insert("budget_tokens", @thinking_budget);
+				}
+				else {
+					thinking->Insert("type", "adaptive");
+				};
+				if(@thinking_display <> Nil) {
+					thinking->Insert("display", @thinking_display);
+				};
 				request->Insert("thinking", thinking);
+			};
+			if(@effort <> Nil) {
+				output_config := JsonElement->New(JsonElement->JsonType->OBJECT);
+				output_config->Insert("effort", @effort);
+				request->Insert("output_config", output_config);
 			};
 			if(stream) {
 				request->Insert("stream", true);

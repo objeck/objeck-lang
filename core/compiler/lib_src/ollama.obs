@@ -52,7 +52,7 @@ if(reply = Nil) {
 				return Nil;
 			};
 
-			return Without(Without(text, @api_key), GetApiKey());
+			return Web.HTTP.WebCommon->MaskedUrls(Without(Without(text, @api_key), GetApiKey()), @api_key);
 		}
 
 		# a message about a request, without the key that request carried. Each request strikes
@@ -180,7 +180,7 @@ if(reply = Nil) {
 		}
 
 		function : private : Without(text : String, key : String) ~ String {
-			return Web.HTTP.WebCommon->StrikeSpelled(text, key);
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
 
 		# The key to strike from the text of a successful reply, or Nil. A short key is a
