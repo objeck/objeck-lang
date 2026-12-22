@@ -19,7 +19,7 @@ class Test {
 	}
 
 	method : Foo(a : Int) ~ Int {
-		elem : JsonElement;
+		elem : Data.JSON.JsonElement;
 	
 		
 		return 14 + @abc->GetValue(12) * 7;

@@ -228,7 +228,9 @@ compiler does in valid programs (the design page says what).
   bounds-checked while it is read.
 
 So the rule at the top of this page still stands: a crafted `.obe` can still
-corrupt memory through the stack or through a trap's arguments.
+corrupt memory, through a trap's arguments or through a field of an object whose
+class the file does not record (measured in
+[design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 3).
 
 ---
 
@@ -268,9 +270,8 @@ process as hostile and contain it from outside.
 - **Declared classes**, completing the verifier: the static class of each object
   local, field, capture and array element, and the type of each function-typed
   one, written by the compiler and read by the loader. It is a format change, and
-  three things the compiler does today have to change with it (a cast it checks
-  and does not write, an enum declared as an object, a temporary declared as
-  another type than it holds); the design is
+  two things the compiler does today have to change with it (an enum declared as
+  an object, a temporary declared as another type than it holds); the design is
   [design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md). With it, "a crafted
   `.obe` is native code" becomes "a crafted `.obe` is refused".
 - **Deny flags** on `obr`, for capabilities a program should not have even when

@@ -251,7 +251,7 @@ class CancellableBackend implements ChatBackend {
 	}
 }
 
-class AgentWorker from Thread {
+class FaultWorker from Thread {
 	@id : Int;
 	@runs : Int;
 	@seed : Int;
@@ -435,10 +435,10 @@ class FaultAgents {
 		};
 
 		board := Board->New(agents);
-		workers := Vector->New()<AgentWorker>;
+		workers := Vector->New()<FaultWorker>;
 		overall := System.Time.Timer->New(true);
 		for(a := 0; a < agents; a += 1;) {
-			w := AgentWorker->New(a, runs, seed, fault, rate, backend_url, limit, board, outdir);
+			w := FaultWorker->New(a, runs, seed, fault, rate, backend_url, limit, board, outdir);
 			workers->AddBack(w);
 			w->Execute(Nil);
 		};

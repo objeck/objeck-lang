@@ -4,7 +4,16 @@ program per library with the tree's own toolchain, then load each image with
 OBJECK_VERIFY_ONLY=1. Nothing compiled here is run.
 
 usage: obe_corpus_gate.py <tree> <deploy dir> <out dir> [jobs]
-           [--expected-refusals FILE] [--exclusions FILE] [--ledger FILE]
+           [--expected-refusals FILE] [--exclusions FILE] [--programs FILE] [--ledger FILE]
+           [--inject-refusal] [--list-programs]
+
+A program of several files is compiled as that program. The tree says which files those are: an
+'obc -src a.obs,b.obs' command in a build script (.sh, .cmd) or in a source's header, or the "files" of
+a build.json. Each such program is compiled with its own files and -lib list and accounted for like a
+single source; its files are not also compiled alone. The few programs whose command is not written
+down that way (a runner builds it, or the folder is a parameter) are in obe_corpus_programs.json.
+A command that names a file that is not there makes no program: its other files are then compiled
+alone, and the run fails on them.
 
 Nothing is allowed to go unaccounted. Every (source, configuration) pair is attempted, and ends as
 exactly one of
@@ -16,11 +25,17 @@ exactly one of
   excluded          named in obe_corpus_exclusions.json with a reason; not attempted
 
 and every library's whole-library program likewise (loaded for each -opt level, or excluded by
-name). The run FAILS on: a loader refusal of anything the compiler wrote, a pair that is none of the
+name). The run FAILS on: a loader refusal of anything the compiler wrote, an expected-refusals entry that no
+pair needed (it would hide the next failure of that source), a pair that is none of the
 three (a compile that failed unannounced, a timeout, a missing image), a .obe left in the output
 directory that this run did not write (the directory is deleted first, and only if it carries this
 gate's marker or is empty), an image that was not loaded, and a library with no classes linked.
 It prints attempted and completed counts and writes the whole ledger to <out>/ledger.json.
+
+A gate that cannot fail proves nothing. Before the corpus is loaded, one image with a changed byte in
+its header goes through the same load step, and the run stops with status 2 unless the loader refuses
+it. --inject-refusal goes further: it puts such an image among the corpus's own, and the run must end
+with 'verdict: FAIL' and status 1.
 
 It is also the measure that obc and obr count the operand stack alike. obc reports an
 expression whose method needs more operand stack than the loader allows
@@ -33,10 +48,12 @@ could not count.
 import argparse
 import collections
 import fnmatch
+import glob
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
@@ -45,6 +62,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REFUSALS = os.path.join(HERE, "obe_corpus_expected_refusals.json")
 DEFAULT_EXCLUSIONS = os.path.join(HERE, "obe_corpus_exclusions.json")
+DEFAULT_PROGRAMS = os.path.join(HERE, "obe_corpus_programs.json")
 MARKER = ".obe_corpus_gate"
 OPTS = ("s3", "s0", "s1", "s2")
 
@@ -72,6 +90,10 @@ def load_entries(path, kind):
     for i, e in enumerate(data["entries"]):
         if not e.get("reason"):
             raise SystemExit("%s: entry %d has no reason" % (path, i))
+        if kind == "programs":
+            if not (e.get("with") and e.get("from")):
+                raise SystemExit("%s: entry %d needs 'with' and 'from'" % (path, i))
+            continue
         if not (e.get("source") or e.get("library")):
             raise SystemExit("%s: entry %d names no source or library" % (path, i))
         if kind == "expected refusals" and not e.get("refusal"):
@@ -103,6 +125,88 @@ def expected_refusal(refusals, rel, tag, cls):
                 and (cls == e["refusal"] or fnmatch.fnmatchcase(cls, e["refusal"])):
             return e
     return None
+
+
+COMMAND = re.compile(r"""(?:obc(?:\.exe)?|\$OBC|\$\{OBC\}|%OBC%)["']?\s+-src\s+(\S+)([^\n]*)""")
+
+
+def commands_in(text, script):
+    """(sources, libraries) of each 'obc -src' command in a build script or a source's comment. In a
+    script the variables assigned above the command are put in."""
+    found, variables = [], {}
+
+    def put_in(line):
+        for _ in range(4):
+            new = re.sub(r"\$\{(\w+)\}|\$(\w+)|%(\w+)%",
+                         lambda m: variables.get(m.group(1) or m.group(2) or m.group(3), m.group(0)), line)
+            if new == line:
+                break
+            line = new
+        return line
+
+    for line in text.splitlines():
+        if script:
+            if re.match(r"\s*(#|rem\b|::)", line, re.I):
+                continue
+            m = re.match(r"""\s*(?:set\s+)?"?(\w+)=(.*?)"?\s*$""", line, re.I)
+            if m:
+                variables[m.group(1)] = put_in(m.group(2).strip("\"'"))
+                continue
+        m = COMMAND.search(line)
+        if not m or re.search(r"-tar\s+lib\b", m.group(2)):
+            continue
+        sources = put_in(m.group(1)).replace('"', "").replace("'", "").replace("\\", "/")
+        libs = re.search(r"-lib\s+(\S+)", m.group(2))
+        found.append((sources.split(","), put_in(libs.group(1)).strip("\"'") if libs else ""))
+    return found
+
+
+def programs_of(tree, table):
+    """The programs of several files the tree builds: [{name, sources, libs, from}], sources relative to
+    the tree and each program once, however many commands write it down."""
+    programs, seen = [], set()
+
+    def add(where, folder, sources, libs):
+        paths = [os.path.normpath(os.path.join(folder, f)) for f in sources]
+        if len(paths) < 2 or not all(f.endswith(".obs") and os.path.isfile(os.path.join(tree, f)) for f in paths):
+            return
+        paths = [f.replace(os.sep, "/") for f in paths]
+        libs = ",".join(name[:-4] if name.endswith(".obl") else name for name in libs.split(",") if name)
+        key = (frozenset(paths), frozenset(libs.split(",")))
+        if key not in seen:
+            seen.add(key)
+            programs.append({"name": "%s (%d files, %s)" % (paths[0], len(paths), where), "sources": paths,
+                             "libs": libs, "from": where})
+
+    for sub in ("programs", "tools"):
+        for root, dirs, files in os.walk(os.path.join(tree, sub)):
+            dirs.sort()
+            folder = os.path.relpath(root, tree)
+            for f in sorted(files):
+                script = f.endswith((".sh", ".cmd"))
+                if not (script or f.endswith(".obs") or f == "build.json"):
+                    continue
+                where = os.path.join(folder, f).replace(os.sep, "/")
+                with open(os.path.join(root, f), encoding="utf-8", errors="replace") as h:
+                    text = h.read()
+                if f == "build.json":
+                    build = json.loads(text)
+                    if isinstance(build, dict):
+                        add(where, folder, build.get("files", []), ",".join(build.get("libs", [])))
+                elif "-src" in text:
+                    for sources, libs in commands_in(text, script):
+                        add(where, folder, sources, libs)
+
+    for e in table:
+        mains = sorted(glob.glob(os.path.join(tree, e["each"]))) if e.get("each") else [None]
+        lists = [([os.path.relpath(m, tree)] if m else []) + e["with"] for m in mains]
+        before = len(programs)
+        for sources in lists:
+            add(e["from"], "", sources, e.get("libs", ""))
+        if len(programs) - before != len(lists):
+            raise SystemExit("the programs table: the entry from %s names a file that is not there, or a program "
+                             "the tree already writes down" % e["from"])
+    return programs
 
 
 def fresh_out_dir(path, protected):
@@ -168,7 +272,12 @@ def main():
     ap.add_argument("jobs", nargs="?", type=int, default=8)
     ap.add_argument("--expected-refusals", default=DEFAULT_REFUSALS)
     ap.add_argument("--exclusions", default=DEFAULT_EXCLUSIONS)
+    ap.add_argument("--programs", default=DEFAULT_PROGRAMS)
+    ap.add_argument("--inject-refusal", action="store_true",
+                    help="self-test: put one changed image among the corpus's; the run must end with FAIL")
+    ap.add_argument("--list-programs", action="store_true", help="print the programs of several files and stop")
     ap.add_argument("--ledger", default=None, help="where to write the ledger (default <out>/ledger.json)")
+    ap.add_argument("--changed-control", default="", help=argparse.SUPPRESS)
     ap.add_argument("--sources", default=None,
                     help="limit to sources whose tree-relative path matches this glob (a trial run; the full "
                          "gate is run without it)")
@@ -176,6 +285,12 @@ def main():
     tree, deploy, out, jobs = args.tree, args.deploy, os.path.abspath(args.out), args.jobs
     refusals = load_entries(args.expected_refusals, "expected refusals")
     exclusions = load_entries(args.exclusions, "exclusions")
+    programs = programs_of(tree, load_entries(args.programs, "programs"))
+    if args.list_programs:
+        for p in programs:
+            print("%s\n    -src %s\n    -lib %s" % (p["name"], ",".join(p["sources"]), p["libs"] or "(none)"))
+        print("%d programs, %d files" % (len(programs), len({f for p in programs for f in p["sources"]})))
+        return 0
 
     exe = ".exe" if os.name == "nt" else ""
     obc = os.path.join(deploy, "bin", "obc" + exe)
@@ -205,6 +320,25 @@ def main():
     if b"ran" not in p.stdout:
         print("control failed: the program does not run without OBJECK_VERIFY_ONLY")
         return 2
+    # ---- the negative control: a refusal must be seen, or 'refused 0' would say nothing ----
+    changed = os.path.join(out, "refused.obe")
+    with open(ctl, "rb") as f:
+        packed = f.read()
+    try:
+        image = bytearray(zlib.decompress(packed[4:]))
+        image[8:12] = struct.pack("<i", struct.unpack_from("<i", image, 8)[0] + 1)  # the String class's id
+        packed = packed[:4] + zlib.compress(bytes(image))
+    except zlib.error:
+        packed = args.changed_control.encode()  # (the unit tests' compiler writes text)
+    with open(changed, "wb") as f:
+        f.write(packed)
+    p = subprocess.run([obr, changed], capture_output=True, env=verify_env, timeout=60, stdin=subprocess.DEVNULL)
+    if p.returncode == 0 or b"Invalid bytecode" not in p.stdout + p.stderr:
+        print("negative control failed: the loader accepts a changed image: rc=%d out=%r err=%r" %
+              (p.returncode, p.stdout[:100], p.stderr[:200]))
+        return 2
+    if not args.inject_refusal:
+        os.remove(changed)
     os.remove(ctl)  # the control is not part of the corpus: only the images this gate accounts for stay
 
     # ---- every program in the tree ----
@@ -216,9 +350,36 @@ def main():
     rel_of = {s: os.path.relpath(s, tree).replace(os.sep, "/") for s in srcs}
     if args.sources:
         srcs = [s for s in srcs if fnmatch.fnmatchcase(rel_of[s], args.sources)]
-    if not srcs:
+        programs = [p for p in programs if any(fnmatch.fnmatchcase(f, args.sources) for f in p["sources"])]
+    in_program = {f for p in programs for f in p["sources"]}
+    n_files = len(srcs)
+    srcs = [s for s in srcs if rel_of[s] not in in_program]
+    if not n_files:
         print("no .obs sources under %s/{programs,tools,docs}: nothing to gate" % tree)
         return 2
+
+    def compile_program(item):
+        idx, program, tag, flags = item
+        row = {"kind": "program", "source": program["name"], "files": program["sources"], "tag": tag}
+        dest = os.path.join(out, "img", "p%04d__%s.obe" % (idx, tag))
+        command = [obc, "-src", ",".join(program["sources"])] + (["-lib", program["libs"]] if program["libs"] else [])
+        try:
+            p = subprocess.run(command + flags + ["-dest", dest], capture_output=True, cwd=tree, timeout=300,
+                               env=obc_env(env, dest))
+        except subprocess.TimeoutExpired:
+            row.update(outcome="unaccounted", detail="the compiler timed out (300 s)")
+            return row
+        if p.returncode == 0 and os.path.exists(dest):
+            row.update(outcome="compiled", image=os.path.relpath(dest, out).replace(os.sep, "/"))
+            return row
+        if os.path.exists(dest + ".cdepth"):
+            os.remove(dest + ".cdepth")
+        # a program its own build command does not build is a defect: no list excuses it
+        text = (p.stdout + p.stderr).decode("utf-8", "replace")
+        errors = [line for line in text.splitlines() if ".obs:(" in line and "Warning:" not in line]
+        row.update(outcome="unaccounted", refusal=refusal_class("\n".join(errors) or text),
+                   detail="the program does not compile: %s" % (errors or text.strip().splitlines() or ["(no output)"])[0])
+        return row
 
     def compile_pair(item):
         idx, src, tag, flags = item
@@ -257,23 +418,35 @@ def main():
         if os.path.exists(dest + ".cdepth"):
             os.remove(dest + ".cdepth")  # no image: nothing to hold its depths against
         cls = refusal_class(last)
+        row["error"] = next((re.sub(r"^.*?\.obs:", "", x.strip()) for x in last.splitlines() if x.strip()), "")[:200]
         e = expected_refusal(refusals, rel, tag, cls)
         if e:
+            used_refusals.add(id(e))
             row.update(outcome="expected refusal", refusal=cls, reason=e["reason"])
         else:
             row.update(outcome="unaccounted", refusal=cls,
                        detail="the compiler refused it and no expected-refusals entry lists this source with this refusal class")
         return row
 
+    used_refusals = set()
     work = []
     for idx, src in enumerate(srcs):
         for tag, flags in variants_of(rel_of[src]):
             work.append((idx, src, tag, flags))
+    program_work = []
+    for idx, program in enumerate(programs):
+        for tag, flags in variants_of(program["name"]):
+            program_work.append((idx, program, tag, flags))
     with ThreadPoolExecutor(jobs) as ex:
-        ledger = list(ex.map(compile_pair, work))
-    n_src_pairs = len(work)
-    print("sources %d, (source, configuration) pairs %d, images %d" %
-          (len(srcs), n_src_pairs, sum(1 for r in ledger if r["outcome"] == "compiled")))
+        ledger = list(ex.map(compile_pair, work)) + list(ex.map(compile_program, program_work))
+    n_src_pairs = len(work) + len(program_work)
+    print("sources %d: %d compiled alone, %d as the files of %d programs; (source or program, configuration) "
+          "pairs %d, images %d" % (n_files, len(srcs), n_files - len(srcs), len(programs), n_src_pairs,
+                                   sum(1 for r in ledger if r["outcome"] == "compiled")))
+    if args.inject_refusal:
+        shutil.move(changed, os.path.join(out, "img", "injected.obe"))
+        ledger.append({"kind": "source", "source": "(injected)", "tag": "", "outcome": "compiled", "image": "img/injected.obe"})
+        n_src_pairs += 1
 
     # ---- one program per library that names every documented class ----
     with open(os.path.join(tree, "tools", "lsp", "server", "objk_apis.json"), encoding="utf-8") as f:
@@ -441,14 +614,18 @@ def main():
                                                        count["expected refusal"], count["excluded"], len(unaccounted)))
     for cls, n in collections.Counter(r["refusal"] for r in rows if r["outcome"] == "expected refusal").most_common(10):
         print("  expected refusal %5d  %s" % (n, cls))
-    for r in unaccounted[:20]:
+    for r in unaccounted[:40]:
         print("  UNACCOUNTED %s %s [%s]: %s" % (r.get("source") or r.get("library"), r.get("tag", ""), r["outcome"],
                                                 r.get("detail", "")[:200]))
+    # (a trial run over some of the sources says nothing about the entries of the others)
+    unused = [] if args.sources else [e for e in refusals if id(e) not in used_refusals]
+    for e in unused[:20]:
+        print("  UNUSED expected-refusals entry, remove it: %s (%s)" % (e["source"], e["refusal"]))
     if stale:
         print("  STALE images in the output directory that this run did not write: %s" % ", ".join(stale[:5]))
     if missing:
         print("  MISSING images this run recorded and that are not on disk: %s" % ", ".join(missing[:5]))
-    failed = bool(unaccounted or stale or missing or refused or depth_differ or not depth_images
+    failed = bool(unaccounted or unused or stale or missing or refused or depth_differ or not depth_images
                   or (documented > 0 and linked == 0))
     print("verdict: %s" % ("FAIL" if failed else "PASS"))
     return 1 if failed else 0
