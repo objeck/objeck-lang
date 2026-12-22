@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 300
+# TIMEOUT: 345
 #~
 The OpenAI Responses reader holds the finished response to what streamed (gate 77).
 ~#

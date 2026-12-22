@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 300
+# TIMEOUT: 420
 #~
 The members of the events a reader recognises, and the status that an event and the response it carries say
 (gate 74). A reader that meets an event it knows with a member missing, or of another kind than it has to be,

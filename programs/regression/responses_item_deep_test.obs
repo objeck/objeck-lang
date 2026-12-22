@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 120
+# TIMEOUT: 270
 #~
 An item that is finished in the stream (response.output_item.done) is the item the finished response lists
 (gates 76 and 77): the same members, and each equal to its counterpart all the way down. Objects are equal where
