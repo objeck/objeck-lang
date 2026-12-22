@@ -672,6 +672,15 @@ class ReaderConservationTest {
 		if(reply->GetUsageJson() <> Nil) {
 			text += Sec("usage", reply->GetUsageJson()->ToString());
 		};
+		if(reply->GetContainer() <> Nil) {
+			text += Sec("container", reply->GetContainer()->ToString());
+		};
+		if(reply->GetStopDetails() <> Nil) {
+			text += Sec("stop_details", reply->GetStopDetails()->ToString());
+		};
+		if(reply->GetDiagnostics() <> Nil) {
+			text += Sec("diagnostics", reply->GetDiagnostics()->ToString());
+		};
 
 		return text;
 	}
@@ -745,6 +754,14 @@ class ReaderConservationTest {
 			};
 		};
 		text += Sec("logprobs", odds);
+		context := "";
+		ids := reply->GetContext();
+		if(ids <> Nil) {
+			each(i : ids) {
+				context += "{$ids[i]},";
+			};
+		};
+		text += Sec("context", context);
 		images := "";
 		for(i := 0; i < reply->GetImages()->Size(); i += 1;) {
 			images += "|" + reply->GetImages()->Get(i);
@@ -907,12 +924,14 @@ class ReaderConservationTest {
 				".text|json", ".logprobs|json", ".arguments|json", ".refusal|json", ".input|json", ".code|json", ".transcript|json", ".sequence_number|json", ".obfuscation|json", ".name|json", ".call_id|json"];
 		}
 		else if(provider = 1) {
-			rows := [".id|id", ".model|model", ".created|created", ".usage|usage", ".service_tier|tier", ".system_fingerprint|fingerprint", ".choices[].logprobs|logprobs", ".choices[].finish_reason|finish", ".choices[].delta|message", ".choices[].index|message", ".object|id"];
+			rows := [".id|id", ".model|model", ".created|created", ".usage|usage", ".service_tier|tier", ".system_fingerprint|fingerprint", ".choices[].logprobs|logprobs", ".choices[].finish_reason|finish", ".choices[].delta|message", ".choices[].message|message", ".choices[].index|message", ".object|id"];
 		}
 		else if(provider = 2) {
 			rows := [".message.usage.input_tokens|input", ".message.usage.cache_creation_input_tokens|cache_creation", ".message.usage.cache_read_input_tokens|cache_read", ".message.usage.output_tokens|output",
 				".message.usage|usage", ".message.id|id", ".message.model|model", ".message.stop_reason|stop_reason", ".message.stop_sequence|stop_sequence", ".message|content",
 				".usage.input_tokens|input", ".usage.cache_creation_input_tokens|cache_creation", ".usage.cache_read_input_tokens|cache_read", ".usage.output_tokens|output", ".usage|usage",
+				".message.container|container", ".delta.container|container", ".container|container", ".message.stop_details|stop_details", ".delta.stop_details|stop_details", ".stop_details|stop_details",
+				".message.diagnostics|diagnostics", ".diagnostics|diagnostics",
 				".delta.stop_reason|stop_reason", ".delta.stop_sequence|stop_sequence", ".delta.text|text", ".delta.thinking|thinking", ".delta|content",
 				".content_block.text|text", ".content_block.thinking|thinking", ".content_block|content", ".content[].thinking|thinking", ".content[].text|text", ".content[]|content",
 				".id|id", ".model|model", ".stop_reason|stop_reason", ".stop_sequence|stop_sequence", ".role|content", ".index|content", ".type|content"];
@@ -927,7 +946,7 @@ class ReaderConservationTest {
 			rows := [".interaction.usage.total_input_tokens|usage", ".interaction.usage.total_output_tokens|usage", ".interaction.usage.total_tokens|usage", ".interaction.usage.total_thought_tokens|usage", ".interaction|json", ".step|json", ".delta|json"];
 		}
 		else if(provider = 5) {
-			rows := [".response|text", ".thinking|thinking", ".model|model", ".done_reason|done_reason", ".created_at|created", ".total_duration|total", ".load_duration|load", ".prompt_eval_count|prompt",
+			rows := [".response|text", ".context|context", ".thinking|thinking", ".model|model", ".done_reason|done_reason", ".created_at|created", ".total_duration|total", ".load_duration|load", ".prompt_eval_count|prompt",
 				".prompt_eval_cached_count|cached", ".prompt_eval_duration|prompt_time", ".eval_count|eval", ".eval_duration|eval_time", ".tool_calls|tools", ".images|images", ".logprobs|logprobs", ".remote_model|remote_model", ".remote_host|remote_host"];
 		}
 		else {
@@ -990,12 +1009,9 @@ class ReaderConservationTest {
 		};
 		if(provider = 4) {
 			if(last->Equals("event_type")) { return "the kind of an event is its framing"; };
-			if(last->Equals("index")) { return "the place of a step, which the step list fixes"; };
+			if(last->Equals("index")) { return "the place of a step: the steps are returned in the order of their indices, and the indices must be 0 up with none missing (gate 80, 3)"; };
 			if(last->Equals("type")) { return "the kind of a step or a piece is its framing; the step keeps its own"; };
 			if(last->Equals("status") & value->Equals("in_progress")) { return "the status of an interaction that is still going; the end's status is kept"; };
-		};
-		if(provider = 5) {
-			if(path->StartsWith(".context")) { return "the encoded conversation that the generate endpoint hands back to continue it: deprecated by Ollama for the chat endpoint, large, and the reply has no getter for it"; };
 		};
 		if(provider >= 5) {
 			if(last->Equals("created_at") & event < count - 1) { return "each line is stamped with its own time: the last line's is the reply's"; };
@@ -1394,8 +1410,10 @@ class ReaderConservationTest {
 		Fails("1. a suffix that is not a date is another model", 0, Evs(made + "\n" + suffixed));
 		before := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','previous_response_id':'resp_prev_t9','status':'completed','output':[" + message + "]}}";
 		Fails("2. a previous response that the end says another way fails", 0, Evs(made + "\n" + before));
-		count := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','status':'completed','output':[" + message + "],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':8}}}";
-		Fails("2. a usage that the end says another way fails", 0, Evs(made + "\n" + count));
+		count := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','status':'completed','output':[" + message + "],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':6}}}";
+		Fails("2. a usage whose counts the end says smaller fails", 0, Evs(made + "\n" + count));
+		more := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','status':'completed','output':[" + message + "],'usage':{'input_tokens':3,'output_tokens':9,'total_tokens':12}}}";
+		Shows("2. and one whose counts are more is the end's", 0, Evs(made + "\n" + more), "total_tokens:12");
 		held := "{'type':'response.in_progress','response':{'id':'resp_c71','object':'response','created_at':1700042,'status':'in_progress','output':[]}}";
 		Fails("1. two announcements that disagree fail", 0, Evs(made + "\n" + held + "\n" + bare));
 
@@ -1504,7 +1522,8 @@ class ReaderConservationTest {
 		moved := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','finishMessage':'second'}]}";
 		Fails("8. a finish message that the second chunk says another way", 3, Evs(one + "\n" + moved));
 		average := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','avgLogprobs':-0.7}]}";
-		Fails("8. a mean that the second chunk says another way", 3, Evs(one + "\n" + average));
+		# a mean of the log probabilities is a running one: the last chunk's stands
+		Shows("8. a mean that the second chunk says another way is the later mean", 3, Evs(one + "\n" + average), "-0.7");
 		fewer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','tokenCount':2}]}";
 		Fails("8. a count of the candidate that goes down", 3, Evs(one + "\n" + fewer));
 		strange := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','safetyRatings':[{'category':'HARM_CATEGORY_t1','probability':'UNKNOWN_WORD'}]}]}";
@@ -1608,9 +1627,381 @@ class ReaderConservationTest {
 		Check("14. and its error says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("twice") > -1);
 	}
 
+	# ----- gate 80: the counterexamples of the review, one by one
+
+	# a reply that is whole, in a JSON body
+	function : JsonFrame(body : String) ~ Byte[] {
+		size := body->Size();
+		return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : GeminiChunk(text : String, finish : String, extra : String) ~ String {
+		last := finish->IsEmpty() ? "" : ",'finishReason':'{$finish}'";
+		return "{'candidates':[{'content':{'role':'model','parts':[{'text':'{$text}'}]},'index':0{$last}{$extra}}]}";
+	}
+
+	function : GeminiUsage(text : String, finish : String, usage : String) ~ String {
+		last := finish->IsEmpty() ? "" : ",'finishReason':'{$finish}'";
+		return "{'candidates':[{'content':{'role':'model','parts':[{'text':'{$text}'}]},'index':0{$last}}],'usageMetadata':{$usage}}";
+	}
+
+	function : TestGemini80() ~ Nil {
+		"-- Gemini content: usage by modality, counts as text, grounding, every candidate, a closed stream"->PrintLine();
+		text_first := GeminiUsage("A", "", "{'promptTokenCount':12,'promptTokensDetails':[{'modality':'TEXT','tokenCount':8}]}");
+		image_next := GeminiUsage("B", "STOP", "{'promptTokenCount':12,'promptTokensDetails':[{'modality':'IMAGE','tokenCount':4}]}");
+		Shows("1. a modality a later chunk adds is added, and the TEXT count stays", 3, Evs(text_first + "\n" + image_next), "modality:TEXT,tokenCount:8");
+		Shows("1. and the IMAGE one is there", 3, Evs(text_first + "\n" + image_next), "modality:IMAGE,tokenCount:4");
+		fewer := GeminiUsage("B", "STOP", "{'promptTokenCount':12,'promptTokensDetails':[{'modality':'TEXT','tokenCount':7}]}");
+		Fails("1. the count of one modality that goes down", 3, Evs(text_first + "\n" + fewer));
+		same := GeminiUsage("B", "STOP", "{'promptTokenCount':12,'promptTokensDetails':[{'modality':'TEXT','tokenCount':8}]}");
+		Shows("1. and one that stays the same is the same", 3, Evs(text_first + "\n" + same), "tokenCount:8");
+		more := GeminiUsage("B", "STOP", "{'promptTokenCount':12,'promptTokensDetails':[{'modality':'TEXT','tokenCount':9}]}");
+		Shows("1. and one that grows is the larger", 3, Evs(text_first + "\n" + more), "tokenCount:9");
+
+		digits_first := GeminiUsage("A", "", "{'totalTokenCount':'10'}");
+		Fails("1. a count written as text that goes down", 3, Evs(digits_first + "\n" + GeminiUsage("B", "STOP", "{'totalTokenCount':'9'}")));
+		Shows("1. one that stays", 3, Evs(digits_first + "\n" + GeminiUsage("B", "STOP", "{'totalTokenCount':'10'}")), "totalTokenCount:10");
+		Shows("1. one that grows", 3, Evs(digits_first + "\n" + GeminiUsage("B", "STOP", "{'totalTokenCount':'11'}")), "totalTokenCount:11");
+		Fails("1. text that goes down to a number", 3, Evs(digits_first + "\n" + GeminiUsage("B", "STOP", "{'totalTokenCount':9}")));
+		Shows("6. a count at the largest 64-bit integer", 3, Evs(GeminiUsage("A", "STOP", "{'totalTokenCount':'9223372036854775807'}")), "9223372036854775807");
+		Fails("6. a count one above it", 3, Evs(GeminiUsage("A", "STOP", "{'totalTokenCount':'9223372036854775808'}")));
+		Fails("6. a count that is a number above it", 3, Evs(GeminiUsage("A", "STOP", "{'totalTokenCount':9223372036854775808}")));
+		Fails("5. a count that is true", 3, Evs(GeminiUsage("A", "STOP", "{'totalTokenCount':true}")));
+		Fails("5. and one that is false in a modality", 3, Evs(GeminiUsage("A", "STOP", "{'promptTokensDetails':[{'modality':'TEXT','tokenCount':false}]}")));
+		Shows("1. a count that stays equal is read as the last one (the wire does this)", 3,
+			Evs(GeminiUsage("A", "", "{'candidatesTokenCount':170}") + "\n" + GeminiUsage("B", "STOP", "{'candidatesTokenCount':170}")), "candidatesTokenCount:170");
+
+		# the sources of a grounding come once, and the indices of a support count them
+		source_one := ",'groundingMetadata':{'groundingChunks':[{'web':{'uri':'https://s1.example/','title':'one'}}],'groundingSupports':[{'segment':{'text':'A'},'groundingChunkIndices':[0]}]}";
+		source_two := ",'groundingMetadata':{'groundingChunks':[{'web':{'uri':'https://s2.example/','title':'two'}}],'groundingSupports':[{'segment':{'text':'B'},'groundingChunkIndices':[1]}]}";
+		grounded := Evs(GeminiChunk("A", "", source_one) + "\n" + GeminiChunk("B", "STOP", source_two));
+		Shows("7. the sources of two chunks follow each other", 3, grounded, "https://s1.example/");
+		Shows("7. the second", 3, grounded, "https://s2.example/");
+		Shows("7. and the support of the second names the second", 3, grounded, "groundingChunkIndices:[1]");
+		source_same := ",'groundingMetadata':{'groundingChunks':[{'web':{'uri':'https://s1.example/','title':'one'}}],'groundingSupports':[{'segment':{'text':'B'},'groundingChunkIndices':[1]}]}";
+		Shows("7. a source that is the same as the first is still a source of its own (the index is its place)", 3,
+			Evs(GeminiChunk("A", "", source_one) + "\n" + GeminiChunk("B", "STOP", source_same)), "groundingChunkIndices:[1]");
+		source_far := ",'groundingMetadata':{'groundingChunks':[{'web':{'uri':'https://s2.example/','title':'two'}}],'groundingSupports':[{'segment':{'text':'B'},'groundingChunkIndices':[2]}]}";
+		Fails("7. a support that names a source nobody gave", 3, Evs(GeminiChunk("A", "", source_one) + "\n" + GeminiChunk("B", "STOP", source_far)));
+		Fails("7. alone", 3, Evs(GeminiChunk("A", "STOP", ",'groundingMetadata':{'groundingChunks':[],'groundingSupports':[{'groundingChunkIndices':[0]}]}")));
+		Shows("7. one chunk with its sources and supports stands", 3, Evs(GeminiChunk("A", "STOP", source_one)), "https://s1.example/");
+
+		# a candidate that is not the first is held to the shape of one
+		seconds := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'finishReason':'STOP'},{'index':1,'content':{'parts':'x'}}]}";
+		Fails("every candidate. a second candidate whose parts are not a list", 3, Evs(seconds));
+		secondary := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'finishReason':'STOP'},{'index':1,'finishReason':7}]}";
+		Fails("every candidate. one whose finish reason is a number", 3, Evs(secondary));
+		fine := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'finishReason':'STOP'},{'index':1,'content':{'parts':[{'text':'other'}]},'finishReason':'STOP'}]}";
+		Shows("every candidate. one that is made as a candidate is", 3, Evs(fine), "A");
+
+		# the real wire: an empty text part and a signature, a part that is only text ''
+		wire_last := "{'candidates':[{'content':{'role':'model','parts':[{'text':'','thoughtSignature':'sig'}]},'finishReason':'STOP','index':0}],'usageMetadata':{'promptTokenCount':12,'candidatesTokenCount':4,'totalTokenCount':16,'promptTokensDetails':[{'modality':'TEXT','tokenCount':12}]}}";
+		Shows("an empty text part with a signature is read", 3, Evs(GeminiUsage("A", "", "{'promptTokenCount':12,'candidatesTokenCount':2,'totalTokenCount':14,'promptTokensDetails':[{'modality':'TEXT','tokenCount':12}]}") + "\n" + wire_last), "sig");
+
+		# closing a stream after the finish reason is not reading it to its end
+		later := "{'error':{'message':'late_t80'}}";
+		Fails("12. read to its end, an error after the finish reason fails the reply", 3, Evs(GeminiChunk("A", "STOP", "") + "\n" + later));
+		closed := ClosedGemini(Evs(GeminiChunk("A", "STOP", "") + "\n" + later));
+		Check("12. closed after the finish reason it gives the reply it read", closed <> Nil);
+		if(closed <> Nil) {
+			Check("12. and says it was not read to its end", <>closed->IsComplete());
+		};
+		whole := Dump(3, Body(3, Evs(GeminiChunk("A", "STOP", ""))));
+		Check("12. a stream that was read to its end is complete", whole <> Nil);
+		read := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
+		Check("12. and says so", read <> Nil);
+		if(read <> Nil) {
+			Check("12. its candidate is complete", read->IsComplete());
+		};
+	}
+
+	function : ClosedGemini(events : Vector<String>) ~ API.Google.Gemini.Candidate {
+		Fixture->Set(Frame(3, Body(3, events)));
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return Nil;
+		};
+		if(<>stream->HasNext()) {
+			return Nil;
+		};
+		stream->Close();
+
+		return stream->GetCandidate();
+	}
+
+	function : ReadGemini(events : Vector<String>) ~ API.Google.Gemini.Candidate {
+		Fixture->Set(Frame(3, Body(3, events)));
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return Nil;
+		};
+
+		return stream->GetCandidate();
+	}
+
+	function : TestInteractions80() ~ Nil {
+		"-- Gemini interactions: the usage it was created with, the order of the steps"->PrintLine();
+		created := "{'event_type':'interaction.created','interaction':{'id':'v1_c99','status':'in_progress','usage':{'total_input_tokens':17}}}";
+		step := "{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'Hi'}]}}";
+		stop := "{'event_type':'step.stop','index':0}";
+		bare := "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'completed'}}";
+		Shows("2. the usage the interaction was created with is the usage when the end has none", 4, Evs(created + "\n" + step + "\n" + stop + "\n" + bare), "total_input_tokens:17");
+		smaller := "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'completed','usage':{'total_input_tokens':12}}}";
+		Fails("2. a count that the end says smaller", 4, Evs(created + "\n" + step + "\n" + stop + "\n" + smaller));
+		larger := "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'completed','usage':{'total_input_tokens':20,'total_tokens':25}}}";
+		Shows("2. and one that the end says larger is the end's", 4, Evs(created + "\n" + step + "\n" + stop + "\n" + larger), "total_input_tokens:20");
+		Shows("2. with the counts only the end gave", 4, Evs(created + "\n" + step + "\n" + stop + "\n" + larger), "total_tokens:25");
+		wrong := "{'event_type':'interaction.created','interaction':{'id':'v1_c99','status':'in_progress','usage':{'total_input_tokens':'x'}}}";
+		Fails("2. a usage at the start that holds a count that is not one", 4, Evs(wrong + "\n" + step + "\n" + stop + "\n" + bare));
+
+		# steps are the steps in the order of their indices
+		late := "{'event_type':'step.start','index':1,'step':{'type':'model_output','content':[{'type':'text','text':'B'}]}}";
+		late_stop := "{'event_type':'step.stop','index':1}";
+		first := "{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'A'}]}}";
+		got := Stands("8. a step 1 that came before step 0", 4, Evs("{'event_type':'interaction.created','interaction':{'id':'v1_c99'}}" + "\n" + late + "\n" + late_stop + "\n" + first + "\n" + stop + "\n" + bare));
+		if(got <> Nil) {
+			json := Squash(Section(got, "json"));
+			Check("8. is returned as step 0 and then step 1", json->Find("text:A") > -1 & json->Find("text:A") < json->Find("text:B"));
+		};
+		third := "{'event_type':'step.start','index':2,'step':{'type':'model_output','content':[{'type':'text','text':'C'}]}}";
+		third_stop := "{'event_type':'step.stop','index':2}";
+		Fails("8. steps 0 and 2 with no step 1", 4, Evs(created + "\n" + first + "\n" + stop + "\n" + third + "\n" + third_stop + "\n" + bare));
+		Fails("8. a step 1 with no step 0", 4, Evs(created + "\n" + late + "\n" + late_stop + "\n" + bare));
+	}
+
+	function : TestResponses80() ~ Nil {
+		"-- Responses: the output it was announced with, provisional members, the service tier"->PrintLine();
+		item := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'first','annotations':[]}]}";
+		nameless := "{'type':'message','role':'assistant','content':[{'type':'output_text','text':'first','annotations':[]}]}";
+		announced := "{'type':'response.in_progress','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[" + item + "]}}";
+		Fails("3. an output announced and an end with none", 0, Evs(RespCreated() + "\n" + announced + "\n" + RespEnd("[]")));
+		Shows("3. an end that lists it holds it", 0, Evs(RespCreated() + "\n" + announced + "\n" + RespEnd("[" + item + "]")), "first");
+		unnamed := "{'type':'response.in_progress','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[" + nameless + "]}}";
+		Fails("3. an item with no id announced, and an end with none", 0, Evs(RespCreated() + "\n" + unnamed + "\n" + RespEnd("[]")));
+		Shows("3. and an end that lists an item", 0, Evs(RespCreated() + "\n" + unnamed + "\n" + RespEnd("[" + nameless + "]")), "first");
+		Fails("3. an end that lists another item than the announced one", 0, Evs(RespCreated() + "\n" + announced + "\n" + RespEnd("[" + item->ReplaceAll("msg_t1", "msg_t2") + "]")));
+
+		message := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'A','annotations':[]}]}";
+		with_tier := "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','service_tier':'auto','status':'in_progress','output':[]}}";
+		ended := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','service_tier':'default','status':'completed','output':[" + message + "]}}";
+		Shows("10. a tier that was asked for and the one that answered are two texts", 0, Evs(with_tier + "\n" + ended), "service_tier:default");
+		numbered := ended->ReplaceAll("'service_tier':'default'", "'service_tier':17");
+		Fails("10. a tier that the end gives as a number", 0, Evs(with_tier + "\n" + numbered));
+		Fails("10. and a number where the tier was a text", 0, Evs(with_tier->ReplaceAll("'service_tier':'auto'", "'service_tier':17") + "\n" + ended));
+		Check("10. a whole response with a tier that is a number is refused", API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','status':'completed','service_tier':17,'output':[]}")) = Nil);
+		Check("10. and with one that is text", API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','status':'completed','service_tier':'default','output':[]}")) <> Nil);
+
+		# what the announcement leaves empty the end fills; what both say they say alike
+		made := "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','metadata':{},'instructions':null,'tools':[],'usage':null,'status':'in_progress','output':[]}}";
+		done := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','metadata':{'k':'v_t80'},'instructions':'be brief_t80','tools':[{'type':'web_search'}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7},'status':'completed','output':[" + message + "]}}";
+		got := Stands("provisional. members announced empty and filled at the end", 0, Evs(made + "\n" + done));
+		if(got <> Nil) {
+			Check("provisional. reach the result", Contains(got, "v_t80") & Contains(got, "be brief_t80") & Contains(got, "web_search") & Contains(got, "total_tokens:7"));
+		};
+		# the tool usage runs up while the response works (a recorded web search: num_requests 0 at the start, 1 at the end)
+		tools_start := "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','tool_usage':{'web_search':{'num_requests':0}},'status':'in_progress','output':[]}}";
+		tools_end := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','tool_usage':{'web_search':{'num_requests':1}},'status':'completed','output':[" + message + "]}}";
+		Shows("tool usage. a count that runs up between the start and the end is the end's", 0, Evs(tools_start + "\n" + tools_end), "num_requests:1");
+		tools_back := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','tool_usage':{'web_search':{'num_requests':0}},'status':'completed','output':[" + message + "]}}";
+		Fails("tool usage. and one that goes down fails", 0, Evs(tools_start->ReplaceAll("num_requests':0", "num_requests':1") + "\n" + tools_back));
+		kept := "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','metadata':{'k':'a_t80'},'status':'in_progress','output':[]}}";
+		Fails("provisional. a member that both say, and say differently", 0, Evs(kept + "\n" + done));
+		carried := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[" + message + "]}}";
+		Shows("provisional. what the end leaves out is carried to it", 0, Evs(kept + "\n" + carried), "a_t80");
+	}
+
+	function : TestChat80() ~ Nil {
+		"-- Chat: the tier and the fingerprint across chunks, a stream that was closed"->PrintLine();
+		first := "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','service_tier':'auto','system_fingerprint':'','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}";
+		last := "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','service_tier':'default','system_fingerprint':'fp_t80','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}";
+		got := Stands("tier. a tier that changes from the one asked for to the one that answered, a fingerprint that is empty and then given", 1, Evs(first + "\n" + last));
+		if(got <> Nil) {
+			Check("tier. the later ones are the reply's", Holds(got, "tier", "default") & Holds(got, "fingerprint", "fp_t80"));
+		};
+		changed_context := last->ReplaceAll("fp_t80", "fp_t81");
+		Fails("tier. a fingerprint that is given and then another", 1, Evs(first->ReplaceAll("'system_fingerprint':''", "'system_fingerprint':'fp_t80'") + "\n" + changed_context));
+		Fails("tier. a tier that is a number", 1, Evs(first + "\n" + last->ReplaceAll("'service_tier':'default'", "'service_tier':17")));
+
+		# closed after the finish reason, the reply is not one that was read to its end
+		stop := "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':'stop'}]}";
+		later := "{'error':{'message':'late_t80'}}";
+		Fails("12. read to its end, an error after the finish reason fails the reply", 1, Evs(stop + "\n" + later));
+		closed := ClosedChat(Evs(stop + "\n" + later));
+		Check("12. closed after the finish reason it gives the reply it read", closed <> Nil);
+		if(closed <> Nil) {
+			Check("12. and says it was not read to its end", <>closed->IsComplete());
+		};
+		usage := "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':3,'completion_tokens':4,'total_tokens':7}}";
+		whole := ReadChat(Evs(stop + "\n" + usage));
+		if(whole <> Nil) {
+			Check("12. the completion of a stream read to its end is complete", whole->IsComplete());
+		};
+		Check("12. and a stream was read to its end", whole <> Nil);
+	}
+
+	function : ClosedChat(events : Vector<String>) ~ API.OpenAI.Chat.Completion {
+		Fixture->Set(Frame(1, Body(1, events)));
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return Nil;
+		};
+		if(<>chat->HasNext()) {
+			return Nil;
+		};
+		chat->Close();
+
+		return chat->GetCompletion();
+	}
+
+	function : ReadChat(events : Vector<String>) ~ API.OpenAI.Chat.Completion {
+		Fixture->Set(Frame(1, Body(1, events)));
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return Nil;
+		};
+		while(chat->HasNext()) {
+			chat->Next();
+		};
+
+		return chat->GetCompletion();
+	}
+
+	function : TestAnthropic80() ~ Nil {
+		"-- Anthropic: counts that are not numbers, an empty role, the container and the stop"->PrintLine();
+		text := "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}";
+		piece := "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hi'}}";
+		stopped := "{'type':'content_block_stop','index':0}";
+		final := "{'type':'message_stop'}";
+		ok := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5167}}";
+		boolean := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':8,'cache_creation_input_tokens':true,'output_tokens':4}}}";
+		Fails("5. a count that is true", 2, Evs(boolean + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + ok + "\n" + final));
+		null_count := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':8,'cache_creation_input_tokens':null,'output_tokens':4}}}";
+		Shows("5. and one that is null says nothing", 2, Evs(null_count + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + ok + "\n" + final), "Hi");
+		Check("5. a whole reply with a count that is true is refused", API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2,'cache_read_input_tokens':true}}")) = Nil);
+		Check("5. and with a count that is an object", API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':{'a':1},'output_tokens':2}}")) = Nil);
+
+		empty_role := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','role':'','usage':{'input_tokens':8,'output_tokens':4}}}";
+		Shows("role. an empty role is accepted, as the other readers accept one", 2, Evs(empty_role + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + ok + "\n" + final), "Hi");
+		Check("role. in a whole reply too", API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) <> Nil);
+		Check("role. and a role that is another speaker is refused", API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'user','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
+
+		# the real wire: the container and the stop details are null, and the end repeats the counts of the start
+		real_start := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','type':'message','role':'assistant','content':[],'container':null,'stop_reason':null,'stop_sequence':null,'stop_details':null,'usage':{'input_tokens':16,'cache_creation_input_tokens':0,'cache_read_input_tokens':0,'cache_creation':{'ephemeral_5m_input_tokens':0,'ephemeral_1h_input_tokens':0},'output_tokens':4,'service_tier':'standard','inference_geo':'global','speed':'standard'},'diagnostics':null}}";
+		real_end := "{'type':'message_delta','delta':{'stop_reason':'end_turn','stop_sequence':null,'stop_details':null,'container':null},'usage':{'input_tokens':16,'cache_creation_input_tokens':0,'cache_read_input_tokens':0,'output_tokens':100,'output_tokens_details':{'thinking_tokens':0}}}";
+		got := Stands("the wire. a start and an end as the API sends them", 2, Evs(real_start + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + real_end + "\n" + final));
+		if(got <> Nil) {
+			Check("the wire. the members only the start had survive, and the end's count is the reply's", Contains(got, "service_tier:standard") & Contains(got, "inference_geo:global") & Contains(got, "ephemeral_1h_input_tokens:0") & Contains(got, "output_tokens:100") & Contains(got, "thinking_tokens:0"));
+		};
+
+		held := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','container':{'id':'cont_t80','expires_at':'2030-01-01T00:00:00Z'},'stop_details':{'type':'refusal'},'diagnostics':{'k':'v_t80'},'usage':{'input_tokens':8,'output_tokens':4}}}";
+		got := Stands("container. a container, stop details and diagnostics that the start names", 2, Evs(held + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + ok + "\n" + final));
+		if(got <> Nil) {
+			Check("container. reach the getters", Holds(got, "container", "cont_t80") & Holds(got, "stop_details", "refusal") & Holds(got, "diagnostics", "v_t80"));
+		};
+		named := "{'type':'message_delta','delta':{'stop_reason':'end_turn','container':{'id':'cont_t81'}},'usage':{'output_tokens':5167}}";
+		Fails("container. a container that the end says another way", 2, Evs(held + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + named + "\n" + final));
+		only_end := "{'type':'message_delta','delta':{'stop_reason':'end_turn','container':{'id':'cont_t81'}},'usage':{'output_tokens':5167}}";
+		Shows("container. one that only the end names", 2, Evs(real_start + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + only_end + "\n" + final), "cont_t81");
+		parsed := API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','container':{'id':'cont_w1'},'stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"));
+		Check("container. a whole reply's container is read", parsed <> Nil & (parsed->GetContainerId() ?? "")->Equals("cont_w1"));
+		Check("container. one that is not an object is refused", API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','container':7,'stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
+	}
+
+	function : TestOllama80() ~ Nil {
+		"-- Ollama: the context, durations that are measurements"->PrintLine();
+		first := "{'model':'mdl-c102','response':'Hi','done':false}";
+		last := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','context':[101,102,103],'eval_count':5}";
+		Shows("11. the context of the last line is the reply's", 5, Evs(first + "\n" + last), "101,102,103,");
+		early := "{'model':'mdl-c102','response':'Hi','done':false,'context':[101,102,103]}";
+		Shows("11. and one that an earlier line gave", 5, Evs(early + "\n" + "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop'}"), "101,102,103,");
+		again := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','context':[101,102,103]}";
+		Shows("11. one said again is the same", 5, Evs(early + "\n" + again), "101,102,103,");
+		changed_context := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','context':[101,102,104]}";
+		Fails("11. one said again that differs", 5, Evs(early + "\n" + changed_context));
+		Fails("11. a context that holds a number that is not whole", 5, Evs(first + "\n" + last->ReplaceAll("[101,102,103]", "[101,1.5]")));
+		Fails("11. one that holds text", 5, Evs(first + "\n" + last->ReplaceAll("[101,102,103]", "['a']")));
+		Fails("11. one that holds a negative number", 5, Evs(first + "\n" + last->ReplaceAll("[101,102,103]", "[-1]")));
+		told := ParsedDump(5, "{'model':'mdl-w1','response':'Answer_w2','done':true,'done_reason':'stop','context':[7,8,9]}");
+		Check("11. a whole reply's context is read", told <> Nil & Holds(told, "context", "7,8,9,"));
+		Check("11. one that is not a list is refused", ParsedDump(5, "{'model':'mdl-w1','response':'Answer_w2','done':true,'done_reason':'stop','context':'abc'}") = Nil);
+		Check("11. and one that holds a number that is not whole", ParsedDump(5, "{'model':'mdl-w1','response':'Answer_w2','done':true,'done_reason':'stop','context':[1.5]}") = Nil);
+
+		timed := "{'model':'mdl-c102','response':'Hi','done':false,'total_duration':900,'eval_duration':500,'prompt_eval_count':4243}";
+		ending := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','total_duration':700,'eval_duration':300,'prompt_eval_count':4243}";
+		got := Stands("durations. a duration that a later line gives as a smaller number", 5, Evs(timed + "\n" + ending));
+		if(got <> Nil) {
+			Check("durations. is the last one the reply has", Holds(got, "total", "700") & Holds(got, "eval_time", "300"));
+		};
+		fewer := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4000}";
+		Fails("durations. a count that goes down still fails", 5, Evs(timed + "\n" + fewer));
+	}
+
+	# a reply that is held whole is held to what a streamed one is
+	function : TestWhole80() ~ Nil {
+		"-- Whole replies: the checks of a streamed one"->PrintLine();
+		ok := "{'id':'c1','object':'chat.completion','created':1700043,'model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'OK'},'finish_reason':'stop'}],'usage':{'prompt_tokens':3,'completion_tokens':2}}";
+		Check("4. a whole completion stands", API.OpenAI.Chat.Completion->ParseCompletion(Q(ok)) <> Nil);
+		bad := ["'prompt_tokens':3.5", "'prompt_tokens':'3'", "'prompt_tokens':true", "'prompt_tokens':-1", "'total_tokens':1e30", "'prompt_tokens_details':{'cached_tokens':1.5}", "'completion_tokens_details':7"];
+		each(b : bad) {
+			member := bad[b];
+			wrong : String := ok->ReplaceAll("'prompt_tokens':3", member);
+			if(<>wrong->Equals(ok)) {
+				Check("4. ParseCompletion: a usage with {$member}", API.OpenAI.Chat.Completion->ParseCompletion(Q(wrong)) = Nil);
+			}
+			else {
+				wrong := ok->ReplaceAll("'usage':{", "'usage':{{$member},");
+				Check("4. ParseCompletion: a usage with {$member}", API.OpenAI.Chat.Completion->ParseCompletion(Q(wrong)) = Nil);
+			};
+		};
+		Fixture->Set(JsonFrame(Q(ok->ReplaceAll("'prompt_tokens':3", "'prompt_tokens':3.5"))));
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		Check("4. Complete: the same usage over the wire", API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") = Nil);
+		Check("4. and it says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("whole") > -1);
+		Fixture->Set(JsonFrame(Q(ok)));
+		Check("4. Complete: a whole reply over the wire", API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") <> Nil);
+
+		variants := [ok->ReplaceAll("'role':'assistant'", "'role':'user'"), ok->ReplaceAll("'content':'OK'", "'content':['OK']"), ok->ReplaceAll("'created':1700043", "'created':1.5"),
+			ok->ReplaceAll("'id':'c1'", "'id':7"), ok->ReplaceAll("'object':'chat.completion'", "'object':'chat.completion','service_tier':17"),
+			ok->ReplaceAll("'finish_reason':'stop'}", "'finish_reason':'stop'},{'index':0,'message':{'role':'assistant','content':'Two'},'finish_reason':'stop'}"),
+			ok->ReplaceAll("'finish_reason':'stop'", "'finish_reason':'stop','logprobs':{'content':7}"),
+			ok->ReplaceAll("'content':'OK'", "'content':'OK','tool_calls':[{'id':'t1','type':'function','function':{'arguments':'{}'}}]"),
+			ok->ReplaceAll("'content':'OK'", "'content':'OK','tool_calls':[{'id':'t1','type':'function','function':{'name':'f','arguments':'[1]'}}]")];
+		each(v : variants) {
+			Check("4. ParseCompletion: a reply that is not whole: {$variants[v]}", API.OpenAI.Chat.Completion->ParseCompletion(Q(variants[v])) = Nil);
+		};
+
+		# Gemini
+		gemini_ok := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'finishReason':'STOP'}],'usageMetadata':{'promptTokenCount':3,'totalTokenCount':4}}";
+		Check("4. a whole Gemini reply stands", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_ok)))->Size() = 1);
+		gemini_bad := [gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':'9223372036854775808'"), gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':true"),
+			gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':3.5"),
+			gemini_ok->ReplaceAll("'finishReason':'STOP'}", "'finishReason':'STOP'},{'index':0,'content':{'parts':[{'text':'B'}]}}"),
+			gemini_ok->ReplaceAll("'finishReason':'STOP'}", "'finishReason':'STOP','groundingMetadata':{'groundingChunks':[],'groundingSupports':[{'groundingChunkIndices':[0]}]}}"),
+			gemini_ok->ReplaceAll("'finishReason':'STOP'}", "'finishReason':'STOP'},{'index':1,'content':{'parts':'x'}}"),
+			gemini_ok->ReplaceAll("'candidates':", "'responseId':7,'candidates':")];
+		each(g : gemini_bad) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("4. ParseResponse: a Gemini reply that is not whole: {$gemini_bad[g]}", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_bad[g])))->Size() = 0);
+		};
+		Check("4. a Gemini string count within the range", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':'9223372036854775807'"))))->Size() = 1);
+	}
+
 	# ----- the parsers of whole replies, held to the same rule
 
 	function : WholeReply(provider : Int) ~ String {
+		if(provider = 1) {
+			return "{'id':'chatcmpl-w1','object':'chat.completion','created':1700043,'model':'mdl-w2','service_tier':'tier_w3','system_fingerprint':'fp_w4','choices':[{'index':0,'message':{'role':'assistant','content':'Answer_w5','refusal':null,'tool_calls':[{'id':'call_w6','type':'function','function':{'name':'fn_w7','arguments':'{\\'a\\':7919}'}}]},'finish_reason':'tool_calls','logprobs':{'content':[{'token':'tok_w8','logprob':-0.5,'bytes':[65],'top_logprobs':[]}],'refusal':null}}],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410,'prompt_tokens_details':{'cached_tokens':71},'completion_tokens_details':{'reasoning_tokens':73}}}";
+		};
 		if(provider = 2) {
 			return "{'id':'msg_w1','type':'message','role':'assistant','model':'mdl-w2','stop_reason':'stop_sequence','stop_sequence':'seq_w3','content':[{'type':'thinking','thinking':'Hmm_w4','signature':'sig_w5'},{'type':'text','text':'Answer_w6','citations':[{'type':'char_location','cited_text':'quote_w7','document_index':0,'start_char_index':1,'end_char_index':4}]},{'type':'tool_use','id':'toolu_w8','name':'fn_w9','input':{'k':7919}}],'usage':{'input_tokens':4243,'cache_creation_input_tokens':71,'cache_read_input_tokens':73,'output_tokens':5167}}";
 		};
@@ -1625,6 +2016,14 @@ class ReaderConservationTest {
 
 	function : ParsedDump(provider : Int, json : String) ~ String {
 		text := Q(json);
+		if(provider = 1) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			completion := API.OpenAI.Chat.Completion->ParseCompletion(text);
+			if(completion = Nil) {
+				return Nil;
+			};
+			return OpenAiText(completion);
+		};
 		if(provider = 2) {
 			API.Anthropic.EndPoint->SetLastError(Nil);
 			reply := API.Anthropic.Reply->Parse(text);
@@ -1756,11 +2155,21 @@ class ReaderConservationTest {
 			TestOllama79();
 			TestDuplicates79();
 		};
+		if(only->IsEmpty() | only->Equals("gate80")) {
+			TestGemini80();
+			TestInteractions80();
+			TestResponses80();
+			TestChat80();
+			TestAnthropic80();
+			TestOllama80();
+			TestWhole80();
+		};
 		if(only->IsEmpty() | only->Equals("whole")) {
 			Whole(2);
 			Whole(3);
 			Whole(5);
 			Whole(6);
+			Whole(1);
 		};
 		if(only->Equals("fuzzone")) {
 			which := Runtime->GetEnvironmentVariable("READER_CONSERVATION_FUZZ")->ToInt();

@@ -3271,7 +3271,33 @@ Spinner->Last();
 				return -1;
 			};
 
-			key := NumberKey(number->GetString());
+			return WholeKey(number->GetString());
+		}
+
+		#~
+		The value of a count that a provider writes as a string of digits (a 64-bit count, as protobuf JSON writes it),
+		held to the same range as a number: from 0 up to the largest 64-bit integer
+		@param text the digits
+		@return the value, or -1 when the text is not digits only, or is larger than the largest 64-bit integer
+		~#
+		function : WholeText(text : String) ~ Int {
+			if(text = Nil) {
+				return -1;
+			};
+			if(text->Size() = 0) {
+				return -1;
+			};
+			each(i : text->Size()) {
+				if(<>IsDigit(text->Get(i))) {
+					return -1;
+				};
+			};
+
+			return WholeKey(text);
+		}
+
+		function : WholeKey(written : String) ~ Int {
+			key := NumberKey(written);
 			if(key->StartsWith("-") | key->StartsWith("?")) {
 				return -1;
 			};
@@ -3568,6 +3594,13 @@ Spinner->Last();
 			};
 
 			type := json->GetType();
+			if(type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE) {
+				# a count is a number: true is not a 1 and false is not a 0
+				if(IsCountName(name)) {
+					return path;
+				};
+				return Nil;
+			};
 			if(type = JsonElement->JsonType->NUMBER) {
 				# a number that is not named for a count (a price, a ratio) is not held to be one
 				if(IsCountName(name) & JsonSame->WholeNumber(json) < 0) {
@@ -3581,14 +3614,9 @@ Spinner->Last();
 					if(<>digits) {
 						return path;
 					};
-					text := json->GetString();
-					if(text->Size() = 0) {
+					# digits only, and within the range of a 64-bit count
+					if(JsonSame->WholeText(json->GetString()) < 0) {
 						return path;
-					};
-					each(i : text->Size()) {
-						if(text->Get(i) < '0' | text->Get(i) > '9') {
-							return path;
-						};
 					};
 				};
 				return Nil;
@@ -3720,11 +3748,22 @@ Spinner->Last();
 				return merged;
 			};
 
-			if(grows & held->GetType() = JsonElement->JsonType->NUMBER & added->GetType() = JsonElement->JsonType->NUMBER) {
-				was := JsonSame->WholeNumber(held);
-				now := JsonSame->WholeNumber(added);
+			if(grows) {
+				# a count is a number, or a string of digits where the provider writes a 64-bit count as one: the same
+				# way of reading each, so "10" then "9" goes down as 10 then 9 does
+				was := Counted(held);
+				now := Counted(added);
 				if(was >= 0 & now >= 0) {
 					return now >= was ? added : Nil;
+				};
+			};
+
+			# a list of entries that each name what they count (a modality) joins entry by entry: an entry that is said again is
+			# joined with its earlier saying and one that is new is added, so what a later chunk says of another modality
+			# does not take the place of the earlier one's
+			if(held->GetType() = JsonElement->JsonType->ARRAY & added->GetType() = JsonElement->JsonType->ARRAY) {
+				if(IsKeyed(held) & IsKeyed(added)) {
+					return JoinKeyed(held, added, grows);
 				};
 			};
 
@@ -3733,6 +3772,77 @@ Spinner->Last();
 			};
 
 			return Nil;
+		}
+
+		# the value of a count, a number or a string of digits, or -1 where the element is neither (or is out of range)
+		function : Counted(value : JsonElement) ~ Int {
+			if(value->GetType() = JsonElement->JsonType->NUMBER) {
+				return JsonSame->WholeNumber(value);
+			};
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				return JsonSame->WholeText(value->GetString());
+			};
+
+			return -1;
+		}
+
+		# whether every element of a list is an object that says what it counts, by a text member "modality"
+		function : IsKeyed(list : JsonElement) ~ Bool {
+			if(list->Size() = 0) {
+				return false;
+			};
+			each(i : list->Size()) {
+				entry := list->Get(i);
+				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				key := entry->Get("modality");
+				if(key = Nil) {
+					return false;
+				};
+				if(key->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# the entries of two keyed lists as one, in the order each was first said, or Nil where an entry contradicts its
+		# earlier saying
+		function : JoinKeyed(held : JsonElement, added : JsonElement, grows : Bool) ~ JsonElement {
+			entries := Vector->New()<JsonElement>;
+			each(i : held->Size()) {
+				entries->AddBack(held->Get(i));
+			};
+
+			each(i : added->Size()) {
+				entry := added->Get(i);
+				found := -1;
+				each(j : entries->Size()) {
+					if(entries->Get(j)->Get("modality")->GetString()->Equals(entry->Get("modality")->GetString())) {
+						found := j;
+					};
+				};
+
+				if(found < 0) {
+					entries->AddBack(entry);
+				}
+				else {
+					joined := Join(entries->Get(found), entry, grows);
+					if(joined = Nil) {
+						return Nil;
+					};
+					entries->Set(joined, found);
+				};
+			};
+
+			merged := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(i : entries->Size()) {
+				merged->Add(entries->Get(i));
+			};
+
+			return merged;
 		}
 	}
 

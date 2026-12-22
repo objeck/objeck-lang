@@ -373,11 +373,19 @@ bundle API.Anthropic {
 					return "a reply's {$name} is not text";
 				};
 			};
+			if(<>AllowsOptional(message, "container", JsonElement->JsonType->OBJECT)) {
+				return "a reply's container is not an object";
+			};
 			if(Given(message, "type") <> Nil & <>Is(message, "type", "message")) {
 				return "a reply is not a message";
 			};
-			if(Given(message, "role") <> Nil & <>Is(message, "role", "assistant")) {
-				return "a reply is not from the assistant";
+			# a role that is empty says nothing (a gateway may leave it so, as OpenAI's chat completions and Ollama may); one
+			# that says something is the assistant's
+			spoken := Text(message, "role");
+			if(spoken <> Nil) {
+				if(spoken->Size() > 0 & <>spoken->Equals("assistant")) {
+					return "a reply is not from the assistant";
+				};
 			};
 
 			fault := StopFault(message);
@@ -609,6 +617,9 @@ bundle API.Anthropic {
 		@cache_creation : Int;
 		@cache_read : Int;
 		@usage_json : JsonElement;
+		@container_json : JsonElement;
+		@stop_details : JsonElement;
+		@diagnostics : JsonElement;
 
 		#~
 		Parses a response body without a server, for tests and for replaying recorded responses
@@ -686,6 +697,10 @@ bundle API.Anthropic {
 				};
 			};
 
+			@container_json := Field->Given(json, "container");
+			@stop_details := Field->Given(json, "stop_details");
+			@diagnostics := Field->Given(json, "diagnostics");
+
 			usage := json->Get("usage");
 			@input_tokens := Field->IntOf(usage, "input_tokens");
 			@output_tokens := Field->IntOf(usage, "output_tokens");
@@ -705,6 +720,39 @@ bundle API.Anthropic {
 		~#
 		method : public : GetUsageJson() ~ JsonElement {
 			return @usage_json;
+		}
+
+		#~
+		Get the container the reply ran its code in, as the API gave it (its "id" and when it "expires_at"), which a later request
+		names to carry the work on in the same container
+		@return the container object, or Nil when the reply gave none
+		~#
+		method : public : GetContainer() ~ JsonElement {
+			return @container_json;
+		}
+
+		#~
+		Get the details of why the model stopped, as the API gave them (a stop that has more to say than its reason)
+		@return the details, or Nil when the reply gave none
+		~#
+		method : public : GetStopDetails() ~ JsonElement {
+			return @stop_details;
+		}
+
+		#~
+		Get the diagnostics the API attached to the reply, as it gave them
+		@return the diagnostics, or Nil when the reply gave none
+		~#
+		method : public : GetDiagnostics() ~ JsonElement {
+			return @diagnostics;
+		}
+
+		#~
+		Get the id of the container the reply ran its code in
+		@return the id, or Nil when the reply gave none
+		~#
+		method : public : GetContainerId() ~ String {
+			return Field->Text(@container_json, "id");
 		}
 
 		#~
@@ -827,6 +875,9 @@ bundle API.Anthropic {
 		@cache_creation : Int;
 		@cache_read : Int;
 		@usage_json : JsonElement;   # every member of the usage so far, the counts as the latest event said them
+		@container_json : JsonElement;   # the container the reply ran its code in, which the start or the end of the message names
+		@stop_details : JsonElement;     # why the model stopped, beyond its reason, which the start or the end of the message may say
+		@diagnostics : JsonElement;
 		@blocks : Vector<JsonElement>;
 		@kind : String;
 		@block_index : Int;  # of the open block, or -1 where the server numbers none
@@ -1146,6 +1197,9 @@ bundle API.Anthropic {
 					@usage_json := usage;
 				};
 			};
+			if(<>Keep(message)) {
+				return;
+			};
 			if(Field->Given(usage, "input_tokens") <> Nil) {
 				@input_tokens := Field->IntOf(usage, "input_tokens");
 			};
@@ -1318,6 +1372,9 @@ bundle API.Anthropic {
 					@stop_reason := reason;
 				};
 			};
+			if(<>Keep(delta)) {
+				return;
+			};
 			# the sequence that stopped the reply is part of how it ended: said again it changes nothing
 			sequence := Field->Text(delta, "stop_sequence");
 			if(sequence <> Nil) {
@@ -1383,6 +1440,47 @@ bundle API.Anthropic {
 					@usage_json := joined;
 				};
 			};
+		}
+
+		# the container that the start or the end of the message names: an object, the same where said again, and not
+		# lost. False (with the stream refused) where it is not an object or says another
+		method : private : Keep(where : JsonElement) ~ Bool {
+			named := Field->Given(where, "container");
+			if(named <> Nil) {
+				if(named->GetType() <> JsonElement->JsonType->OBJECT) {
+					Refuse("a stream's container is not an object");
+					return false;
+				};
+
+				joined := System.Utility.JsonUnion->Join(@container_json, named, false);
+				if(joined = Nil) {
+					Refuse("a stream named two different containers");
+					return false;
+				};
+				@container_json := joined;
+			};
+
+			# what is said of the stop beyond its reason, and the diagnostics: null where the API has nothing to say, and said
+			# again the same
+			why := Field->Given(where, "stop_details");
+			if(why <> Nil) {
+				joined := System.Utility.JsonUnion->Join(@stop_details, why, false);
+				if(joined = Nil) {
+					Refuse("a stream gave two different details of its stop");
+					return false;
+				};
+				@stop_details := joined;
+			};
+			found := Field->Given(where, "diagnostics");
+			if(found <> Nil) {
+				joined := System.Utility.JsonUnion->Join(@diagnostics, found, false);
+				if(joined = Nil) {
+					Refuse("a stream gave two different diagnostics");
+					return false;
+				};
+				@diagnostics := joined;
+			};
+			return true;
 		}
 
 		method : private : EndMessage() ~ Nil {
@@ -1632,6 +1730,15 @@ bundle API.Anthropic {
 			usage->Insert("cache_creation_input_tokens", @cache_creation);
 			usage->Insert("cache_read_input_tokens", @cache_read);
 			message->Insert("usage", usage);
+			if(@container_json <> Nil) {
+				message->Insert("container", @container_json);
+			};
+			if(@stop_details <> Nil) {
+				message->Insert("stop_details", @stop_details);
+			};
+			if(@diagnostics <> Nil) {
+				message->Insert("diagnostics", @diagnostics);
+			};
 			if(@stop_sequence <> Nil) {
 				message->Insert("stop_sequence", @stop_sequence);
 			};

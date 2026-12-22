@@ -1028,6 +1028,7 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					IsOptionalKind(response_json, "model", JsonElement->JsonType->STRING) &
 					IsOptionalKind(response_json, "status", JsonElement->JsonType->STRING) &
 					IsOptionalKind(response_json, "previous_response_id", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "service_tier", JsonElement->JsonType->STRING) &
 					IsOptionalKind(response_json, "created_at", JsonElement->JsonType->NUMBER) &
 					IsOptionalKind(response_json, "incomplete_details", JsonElement->JsonType->OBJECT))) {
 				return false;
@@ -3373,6 +3374,7 @@ if(stream <> Nil) {
 		@positions : Map<String, String>;
 		@response_id : String;
 		@began : JsonElement;               # the model and the creation time the response began with, which its end carries on
+		@began_output : Int;                # how many items of output the response was announced with: the end holds at least as many
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -4196,6 +4198,35 @@ if(stream <> Nil) {
 					Fail("The stream held two responses");
 					return;
 				};
+				# the items of output it was announced with are items of the response: each that has an id is one that is
+				# streamed (the end holds it), and the end holds at least as many as were announced
+				announced_output := started_json->Get("output");
+				if(announced_output <> Nil) {
+					if(announced_output->GetType() = JsonElement->JsonType->ARRAY) {
+						each(ao : announced_output->Size()) {
+							announced_item := announced_output->Get(ao);
+							if(announced_item->GetType() <> JsonElement->JsonType->OBJECT) {
+								Fail("Unable to parse a stream event");
+								return;
+							};
+							announced_id := API.OpenAI.EndPoint->TextMember(announced_item, "id");
+							announced_type := API.OpenAI.EndPoint->TextMember(announced_item, "type");
+							if(announced_id <> Nil & announced_type <> Nil) {
+								if(announced_id->Size() > 0) {
+									if(<>Claim(announced_id, announced_type)) {
+										return;
+									};
+									if(@announced->Find(announced_id) = Nil) {
+										@announced->Insert(announced_id, announced_item);
+									};
+								};
+							};
+						};
+						if(announced_output->Size() > @began_output) {
+							@began_output := announced_output->Size();
+						};
+					};
+				};
 				started := API.OpenAI.EndPoint->TextMember(started_json, "id");
 				if(started <> Nil) {
 					if(started->Size() > 0) {
@@ -4351,21 +4382,103 @@ if(stream <> Nil) {
 			return true;
 		}
 
-		# whether a member said at the start of a response and said again is one value: the same, or for a model the alias and
-		# its dated version, or for the service tier the one that was asked for and the one that answered
-		function : private : IsSameMember(name : String, first_json : JsonElement, then_json : JsonElement) ~ Bool {
+		# what a member said at the start of a response and said again make together, or Nil where they contradict. What is said
+		# at the start is provisional where it says nothing yet (null, an empty text, list or object: an object is made of its
+		# members, each held to this): the end may fill it, and a later saying of nothing leaves what was said. What both
+		# say is one value: the same, or for a model the alias and its dated version, or for the service tier one text and
+		# another text (the tier that was asked for and the one that answered; a value that is not text is no tier), or
+		# for the usage and the tool usage (counts that run up while the response works: `web_search.num_requests` was 0 at the start and 1 at the end) the counts of the end (the same or more)
+		function : private : Provisional(name : String, first_json : JsonElement, then_json : JsonElement) ~ JsonElement {
+			if(name->Equals("usage") | name->Equals("tool_usage")) {
+				return System.Utility.JsonUnion->Join(first_json, then_json, true);
+			};
 			if(name->Equals("service_tier")) {
-				return true;
+				if(IsNothing(first_json)) {
+					return then_json;
+				};
+				if(IsNothing(then_json)) {
+					return first_json;
+				};
+				if(first_json->GetType() = JsonElement->JsonType->STRING & then_json->GetType() = JsonElement->JsonType->STRING) {
+					return then_json;
+				};
+
+				return Nil;
 			};
 			if(name->Equals("model")) {
 				if(first_json->GetType() = JsonElement->JsonType->STRING & then_json->GetType() = JsonElement->JsonType->STRING) {
 					left := first_json->GetString();
 					right := then_json->GetString();
-					return left->Equals(right) | IsDated(left, right) | IsDated(right, left);
+					if(left->Equals(right) | IsDated(left, right) | IsDated(right, left)) {
+						return then_json;
+					};
+					return Nil;
 				};
 			};
 
-			return System.Utility.JsonSame->Equal(first_json, then_json);
+			return Settle(first_json, then_json);
+		}
+
+		# whether a value says nothing yet: null, an empty text, an empty list, an object with nothing in it
+		function : private : IsNothing(value_json : JsonElement) ~ Bool {
+			if(value_json = Nil) {
+				return true;
+			};
+			if(value_json->IsNull()) {
+				return true;
+			};
+			if(value_json->GetType() = JsonElement->JsonType->STRING) {
+				return value_json->GetString()->Size() = 0;
+			};
+			if(value_json->GetType() = JsonElement->JsonType->ARRAY) {
+				return value_json->Size() = 0;
+			};
+			if(value_json->GetType() = JsonElement->JsonType->OBJECT) {
+				return value_json->GetNames()->Size() = 0;
+			};
+
+			return false;
+		}
+
+		# two sayings of a value that is not told apart by its name: where one says nothing, the other; two objects member by
+		# member; anything else the same, or Nil
+		function : private : Settle(first_json : JsonElement, then_json : JsonElement) ~ JsonElement {
+			if(IsNothing(first_json)) {
+				return then_json;
+			};
+			if(IsNothing(then_json)) {
+				return first_json;
+			};
+
+			if(first_json->GetType() = JsonElement->JsonType->OBJECT & then_json->GetType() = JsonElement->JsonType->OBJECT) {
+				merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := first_json->GetNames();
+				each(i : names) {
+					merged->Insert(names->Get(i), first_json->Get(names->Get(i)));
+				};
+				names := then_json->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					if(merged->Has(name)) {
+						settled := Settle(merged->Get(name), then_json->Get(name));
+						if(settled = Nil) {
+							return Nil;
+						};
+						merged->Insert(name, settled);
+					}
+					else {
+						merged->Insert(name, then_json->Get(name));
+					};
+				};
+
+				return merged;
+			};
+
+			if(System.Utility.JsonSame->Equal(first_json, then_json)) {
+				return then_json;
+			};
+
+			return Nil;
 		}
 
 		# keeps what an event says the response is at its start. False when it contradicts what an earlier one said
@@ -4380,18 +4493,21 @@ if(stream <> Nil) {
 
 				held_json := @began->Get(name);
 				if(held_json <> Nil) {
-					if(<>IsSameMember(name, held_json, value_json)) {
+					settled := Provisional(name, held_json, value_json);
+					if(settled = Nil) {
 						return false;
 					};
-				};
-				# of a model and its alias the dated one is kept; of the service tier, the later
-				longer := true;
-				if(held_json <> Nil & name->Equals("model")) {
-					if(held_json->GetType() = JsonElement->JsonType->STRING & value_json->GetType() = JsonElement->JsonType->STRING) {
-						longer := value_json->GetString()->Size() > held_json->GetString()->Size();
+					# of a model and its alias the dated one is kept; of the service tier, the later
+					if(name->Equals("model")) {
+						if(held_json->GetType() = JsonElement->JsonType->STRING & value_json->GetType() = JsonElement->JsonType->STRING) {
+							if(value_json->GetString()->Size() <= held_json->GetString()->Size()) {
+								settled := held_json;
+							};
+						};
 					};
-				};
-				if(longer) {
+					@began->Insert(name, settled);
+				}
+				else {
 					@began->Insert(name, value_json);
 				};
 			};
@@ -4417,8 +4533,12 @@ if(stream <> Nil) {
 				else if(ended_json->IsNull()) {
 					response_json->Insert(name, first_json);
 				}
-				else if(<>IsSameMember(name, first_json, ended_json)) {
-					return name;
+				else {
+					settled := Provisional(name, first_json, ended_json);
+					if(settled = Nil) {
+						return name;
+					};
+					response_json->Insert(name, settled);
 				};
 			};
 
@@ -5024,6 +5144,10 @@ if(stream <> Nil) {
 			};
 			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
 				return true;
+			};
+			# the items the response was announced with are in it, in whatever state they ended (a response that failed holds what it holds)
+			if(<>type->Equals("response.failed") & outputs->Size() < @began_output) {
+				return false;
 			};
 			ids := @item_types->GetKeys();
 			each(i : ids) {
@@ -5775,6 +5899,7 @@ bundle API.OpenAI.Chat {
 		@system_fingerprint : String;
 		@choices : Vector<API.OpenAI.Chat.Choice>;
 		@usage : API.OpenAI.Responses.TokenUsage;
+		@cancelled : Bool;
 
 		#~
 		Constructor; reads a chat completion result: id, object, created, model and choices
@@ -5817,7 +5942,150 @@ bundle API.OpenAI.Chat {
 				return Nil;
 			};
 
+			# the checks a streamed reply gets, and the ones ReadCompletion makes, are made of a body held in the hand too
+			fault := BodyFault(body_json);
+			if(fault = Nil) {
+				choices_json := body_json->Get("choices");
+				if(choices_json <> Nil) {
+					if(choices_json->GetType() = JsonElement->JsonType->ARRAY) {
+						fault := CallsFault(choices_json);
+					};
+				};
+			};
+			if(fault <> Nil) {
+				SetLastError(fault);
+				return Nil;
+			};
+
 			return Completion->New(body_json);
+		}
+
+		#~
+		Whether the reply was read to its end. A completion from a body is. One from a stream that was closed after the
+		finish reason, before the rest of the body was read, is not: what came after the finish reason (the usage, an error
+		the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says
+		so
+		@return true when the reply was read and checked to its end, false for one that a Close() ended
+		~#
+		method : public : IsComplete() ~ Bool {
+			return <>@cancelled;
+		}
+
+		#~
+		Marks the completion as one that was not read to its end (see IsComplete)
+		@hidden
+		~#
+		method : public : Cancel() ~ Nil {
+			@cancelled := true;
+		}
+
+		#~
+		What a chat completion is made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape): the
+		completion, a choice, its message and the audio of a message. A completion or any part of it that has a member of
+		another kind fails the reply. The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : WholeTable() ~ String[] {
+			return ["completion|id?:s,object?:s,created?:n,model?:s,choices?:a,usage?:o,system_fingerprint?:s,service_tier?:s",
+				"choice|index?:n,message?:o,finish_reason?:s,logprobs?:o",
+				"message|role?:s,content?:s,refusal?:s,tool_calls?:a,function_call?:o,audio?:o,annotations?:a",
+				"audio|id?:s,data?:s,transcript?:s,expires_at?:n"];
+		}
+
+		# whether a part that may be left out or null has the members its row gives
+		function : private : IsPart(json : JsonElement, rows : String[], kind : String) ~ Bool {
+			if(json = Nil) {
+				return true;
+			};
+			if(json->IsNull()) {
+				return true;
+			};
+
+			return System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(rows, kind));
+		}
+
+		# why a whole chat completion cannot be read as it is, or Nil: every member of the kind it must be, the counts of its
+		# usage whole numbers, its time a whole number, each choice one entry for its index, the role of a message the
+		# assistant's (or none), and the tool calls (CallsFault) that can be run and answered
+		function : private : BodyFault(body_json : JsonElement) ~ String {
+			if(body_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "the reply is not a completion";
+			};
+
+			rows := Completion->WholeTable();
+			if(<>System.Utility.RowShape->Fits(body_json, System.Utility.RowShape->Members(rows, "completion"))) {
+				return "the reply lacks a member, or has one that is not of its kind";
+			};
+			created_json := body_json->Get("created");
+			if(created_json <> Nil) {
+				if(<>created_json->IsNull()) {
+					if(System.Utility.JsonSame->WholeNumber(created_json) < 0) {
+						return "the reply's 'created' is not a whole number";
+					};
+				};
+			};
+			if(<>API.OpenAI.Responses.TokenUsage->IsWhole(body_json->Get("usage"))) {
+				return "the reply's 'usage' holds a count that is not a whole number";
+			};
+
+			choices_json := body_json->Get("choices");
+			if(choices_json = Nil) {
+				return Nil;
+			};
+			if(choices_json->IsNull()) {
+				return Nil;
+			};
+			seen := "|";
+			each(i : choices_json->Size()) {
+				choice_json := choices_json->Get(i);
+				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return "the reply held a choice that is not an object";
+				};
+				if(<>System.Utility.RowShape->Fits(choice_json, System.Utility.RowShape->Members(rows, "choice"))) {
+					return "the reply held a choice that has a member that is not of its kind";
+				};
+				own := 0;
+				if(choice_json->Has("index")) {
+					if(<>choice_json->Get("index")->IsNull()) {
+						own := System.Utility.JsonSame->WholeNumber(choice_json->Get("index"));
+						if(own < 0) {
+							return "the reply held a choice whose index is not a whole number";
+						};
+					};
+				};
+				if(seen->Find("|{$own}|") > -1) {
+					return "the reply held two choices with one index";
+				};
+				seen += "{$own}|";
+
+				logprobs_json := choice_json->Get("logprobs");
+				if(logprobs_json <> Nil) {
+					if(<>logprobs_json->IsNull()) {
+						if(<>System.Utility.RowShape->Fits(logprobs_json, System.Utility.RowShape->Members(API.OpenAI.Chat.ChatStream->ChunkTable(), "logprobs"))) {
+							return "the reply held log probabilities that are not of their kind";
+						};
+					};
+				};
+
+				message_json := choice_json->Get("message");
+				if(message_json <> Nil) {
+					if(<>message_json->IsNull()) {
+						if(<>System.Utility.RowShape->Fits(message_json, System.Utility.RowShape->Members(rows, "message")) |
+								<>IsPart(message_json->Get("audio"), rows, "audio")) {
+							return "the reply held a message that has a member that is not of its kind";
+						};
+						role := TextMember(message_json, "role");
+						if(role <> Nil) {
+							if(role->Size() > 0 & <>role->Equals("assistant")) {
+								return "the reply's message is not from the assistant";
+							};
+						};
+					};
+				};
+			};
+
+			return Nil;
 		}
 
 		#~
@@ -6239,8 +6507,9 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 				return Nil;
 			};
 
+			fault := BodyFault(body_json);
 			# a call that cannot be run and answered is an error, not one left out
-			fault := CallsFault(choices_json);
+			fault := fault ?? CallsFault(choices_json);
 			if(fault <> Nil) {
 				SetLastError(fault);
 				return Nil;
@@ -7063,6 +7332,7 @@ if(stream <> Nil) {
 			return true;
 		}
 
+		@cancelled : Bool;
 		@audio_id : String;
 		@audio_data : String;
 		@audio_transcript : String;
@@ -7271,7 +7541,12 @@ if(completion <> Nil) {
 				completion_json->Insert("usage", @usage_json);
 			};
 
-			return Completion->New(completion_json);
+			completion := Completion->New(completion_json);
+			if(@cancelled) {
+				completion->Cancel();
+			};
+
+			return completion;
 		}
 
 		#~
@@ -7286,8 +7561,10 @@ if(completion <> Nil) {
 		Closes the stream early. Without a finish reason the reply is not whole: IsFailed()
 		is true and GetCompletion() returns Nil, while the getters keep what was read. Once a
 		finish reason has been read, closing is a cancellation of the rest of the body: what
-		follows the finish reason is then no longer checked, so a body cut short after it is
-		not reported. Read the stream to its end (HasNext() false) to have it checked.
+		follows the finish reason (the usage, an error event, a cut body) is then not read and
+		not checked. The completion that GetCompletion() returns says so: its IsComplete() is
+		false, and it is never presented as a reply that was checked to its end. Read the
+		stream to its end (HasNext() false) to have it checked.
 		~#
 		method : public : Close() ~ Nil {
 			if(<>@done & @finish_reason = Nil) {
@@ -7297,6 +7574,9 @@ if(completion <> Nil) {
 				Fail(CallFault());
 			}
 			else {
+				if(<>@done) {
+					@cancelled := true;
+				};
 				Finish();
 			};
 		}
@@ -7426,25 +7706,29 @@ if(completion <> Nil) {
 				};
 			};
 			@tail_events->SetIdentity(@id, @model);
-			# the tier and the backend's fingerprint are the completion's, and one: a chunk that gives another is of another completion
+			# the tier that was asked for and the one that answered are two texts of one completion (the later stands, as the
+			# response's end does), and the backend's fingerprint is one: a chunk that gives an empty one says nothing yet, and
+			# one that gives another is of another completion
 			if(<>Fits(chunk_json, "service_tier", JsonElement->JsonType->STRING) | <>Fits(chunk_json, "system_fingerprint", JsonElement->JsonType->STRING)) {
 				return false;
 			};
 			chunk_tier := API.OpenAI.EndPoint->TextMember(chunk_json, "service_tier");
 			if(chunk_tier <> Nil) {
-				if(@service_tier <> Nil & <>@service_tier->Equals(chunk_tier)) {
-					Fail("The stream held chunks of two service tiers");
-					return false;
+				if(chunk_tier->Size() > 0) {
+					@service_tier := chunk_tier;
 				};
-				@service_tier := chunk_tier;
 			};
 			chunk_print := API.OpenAI.EndPoint->TextMember(chunk_json, "system_fingerprint");
 			if(chunk_print <> Nil) {
-				if(@fingerprint <> Nil & <>@fingerprint->Equals(chunk_print)) {
-					Fail("The stream held chunks of two system fingerprints");
-					return false;
+				if(chunk_print->Size() > 0) {
+					if(@fingerprint <> Nil) {
+						if(@fingerprint->Size() > 0 & <>@fingerprint->Equals(chunk_print)) {
+							Fail("The stream held chunks of two system fingerprints");
+							return false;
+						};
+					};
+					@fingerprint := chunk_print;
 				};
-				@fingerprint := chunk_print;
 			};
 			if(chunk_json->Has("created") & chunk_json->Get("created")->GetType() = JsonElement->JsonType->NUMBER) {
 				# a time is a count of seconds: 3.5 is no time to be cut to 3

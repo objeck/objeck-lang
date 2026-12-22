@@ -1396,8 +1396,17 @@
 				"GetCacheReadTokens": {
 					"descriptions": ["**Get the input tokens read from the prompt cache**\n\n```method : public : GetCacheReadTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"GetContainer": {
+					"descriptions": ["**Get the container the reply ran its code in, as the API gave it (its \"id\" and when it \"expires_at\"), which a later request names to carry the work on in the same container**\n\n```method : public : GetContainer() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetContainerId": {
+					"descriptions": ["**Get the id of the container the reply ran its code in**\n\n```method : public : GetContainerId() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetContent": {
 					"descriptions": ["**Get the content blocks as the API returned them**\n\n```method : public : GetContent() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetDiagnostics": {
+					"descriptions": ["**Get the diagnostics the API attached to the reply, as it gave them**\n\n```method : public : GetDiagnostics() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetId": {
 					"descriptions": ["**Get the message id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
@@ -1410,6 +1419,9 @@
 				},
 				"GetOutputTokens": {
 					"descriptions": ["**Get the tokens the reply used**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetStopDetails": {
+					"descriptions": ["**Get the details of why the model stopped, as the API gave them (a stop that has more to say than its reason)**\n\n```method : public : GetStopDetails() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetStopReason": {
 					"descriptions": ["**Get why the model stopped: end_turn, max_tokens, stop_sequence, tool_use or refusal**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
@@ -1654,6 +1666,9 @@
 				"GetUsage": {
 					"descriptions": ["**Gets the token counts of the response this candidate came in**\n\n```method : public : GetUsage() ~ UsageMetadata```\n\n\n\nreturn: UsageMetadata\n\n```\ncandidate->GetUsage()->GetTotalTokens()->PrintLine();\n```"]
 				},
+				"IsComplete": {
+					"descriptions": ["**Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"ToString": {
 					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
@@ -1847,7 +1862,7 @@
 			"description": "A streamed reply. Read it text first, then ask for the whole candidate:\n\nOnly the first candidate (no \"index\", or \"index\" 0) is put together; with GenerationConfig->SetCandidateCount above 1 the others are skipped.\n\nWhen the reply is complete: once the model has given its finish reason, a chunked body, or one of a declared length, is read on to its declared end: a body cut short fails the reply, a trailing usageMetadata event is kept, and an error event in what is left fails it. That read may take as long as the HTTPS client's read timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES bytes; a body whose end has not come by then fails the reply. A body that has all its bytes returns at once, whether or not the server keeps the connection open. A body that runs to the close is read on for only a moment (300 ms): its end cannot show a cut, so a server that keeps it open (keep-alive comments, or silence) is let go and the reply counts as complete.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the connection; nothing more is read. A reply whose finish reason has already arrived is complete: it is put together (see GetCandidate) and, in a chat, joins the history. Because the rest of the body is not read, a cut after the finish reason is not seen; read to the end with HasNext() or GetCandidate() to have it checked. Closed before the finish reason, the reply is dropped and the exchange leaves a chat's history, as a failed one does.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
+					"descriptions": ["**Closes the connection; nothing more is read. A reply whose finish reason has already arrived is put together (see GetCandidate) and, in a chat, joins the history, but it is not presented as one that was read to its end: its IsComplete() is false, because what comes after the finish reason (a usage, an error the server reports there, a cut body) is not read. Read to the end with HasNext() or GetCandidate() to have it checked. Closed before the finish reason, the reply is dropped and the exchange leaves a chat's history, as a failed one does.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
 				},
 				"GetCandidate": {
 					"descriptions": ["**Reads any remaining events and returns the whole reply; in a chat the exchange has then joined the history**\n\n```method : public : GetCandidate() ~ Candidate```\n\n\n\nreturn: Candidate\n\n```\ncandidate := stream->GetCandidate();\n```"]
@@ -3811,7 +3826,7 @@
 					"descriptions": ["**Ends the session with a DELETE when the server gave one, and forgets it**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FromEvents": {
-					"descriptions": ["**Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined, and an event ends at a blank line**\n\n```method : private : FromEvents(text:String, id:String) ~ String```\n\n\n\ntext: String\n\nid: String\n\nreturn: String"]
+					"descriptions": ["**Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so**\n\n```method : public : FromEvents(text:String, id:String) ~ String```\n\n\n\ntext: String\n\nid: String\n\nreturn: String"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the last call failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -5260,6 +5275,9 @@
 		"API.Ollama.Reply": {
 			"description": "A complete reply from /api/generate or /api/chat: the text, any thinking and tool calls, and the timing and token counts. Durations are in nanoseconds.",
 			"functions": {
+				"GetContext": {
+					"descriptions": ["**Get the context of a /api/generate reply: the token ids of the conversation so far, which a later request may send back (as the \"context\" of /api/generate, which Ollama has deprecated in favour of chat) to carry the conversation on. A streamed reply has the context its last line gave**\n\n```method : public : GetContext() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
 				"GetCreatedAt": {
 					"descriptions": ["**Get when the reply was made, as the server's timestamp text**\n\n```method : public : GetCreatedAt() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -6815,7 +6833,7 @@
 			"description": "A streamed chat completion. HasNext/Next give the text as it is written; GetCompletion reads to the end and returns the whole completion, tool calls included.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read. Once a finish reason has been read, closing is a cancellation of the rest of the body: what follows the finish reason is then no longer checked, so a body cut short after it is not reported. Read the stream to its end (HasNext() false) to have it checked.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read. Once a finish reason has been read, closing is a cancellation of the rest of the body: what follows the finish reason (the usage, an error event, a cut body) is then not read and not checked. The completion that GetCompletion() returns says so: its IsComplete() is false, and it is never presented as a reply that was checked to its end. Read the stream to its end (HasNext() false) to have it checked.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetCompletion": {
 					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\nif(completion <> Nil) {\ncalls := completion->GetFirstChoice()->GetToolCalls();\n};\n```"]
@@ -6919,6 +6937,9 @@
 				},
 				"GetUsage": {
 					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ API.OpenAI.Responses.TokenUsage```\n\n\n\nreturn: API.OpenAI.Responses.TokenUsage\n\n```\nusage := result->GetUsage();\nif(usage <> Nil) { usage->ToString()->PrintLine(); };\n```"]
+				},
+				"IsComplete": {
+					"descriptions": ["**Whether the reply was read to its end. A completion from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (the usage, an error the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; reads a chat completion result: id, object, created, model and choices**\n\n```New(chat_json:JsonElement)```\n\n\n\nchat_json: JsonElement"]
@@ -37397,7 +37418,7 @@
 		"Append": ["API.Agent.AgentTape"],
 		"Beyond": ["System.AI.ProbTrace"],
 		"BlockTable": ["API.Anthropic.StreamAssembler"],
-		"Cancel": ["API.MCP.McpCall"],
+		"Cancel": ["API.Google.Gemini.Candidate", "API.MCP.McpCall", "API.OpenAI.Chat.Completion"],
 		"CaptureDebug": ["API.OpenAI.EndPoint"],
 		"CheckOutcome": ["API.Agent.AgentTape"],
 		"ChooseTable": ["System.AI.ProbTrace"],
@@ -37558,6 +37579,7 @@
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],
 		"UsesSessions": ["API.MCP.McpService"],
+		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],
 		"WorkerChild": ["API.Agent.AgentScope"]
 	}

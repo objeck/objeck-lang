@@ -1,0 +1,71 @@
+# EXTRA_LIBS: mcp,net,net_server,cipher,misc
+#~
+The reply of an MCP server over the streamable HTTP transport, read from an event stream (a text/event-stream body):
+the data lines of one event are one document laid out over lines (the SSE specification joins them with a line feed, it
+does not run them together), an event for another request is skipped, a notification is not the reply, and a server
+that answers one request twice must say the same both times.
+~#
+use API.MCP, Data.JSON;
+
+class McpSseReplyTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Reply(text : String, id : String) ~ String {
+		transport := McpHttpTransport->New("http://127.0.0.1:1/mcp");
+		return transport->FromEvents(text->ReplaceAll("'", "\""), id);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		# one event whose data is laid out over lines is one document, with a line feed between its lines
+		laid := Reply("data: {'jsonrpc':'2.0','id':1,\ndata: 'result':{'value':1}}\n\n", "1");
+		Check("data lines joined with a line feed are one document", laid <> Nil);
+		if(laid <> Nil) {
+			Check("and the reply holds what they say", laid->Find("\"value\":1") > -1);
+		};
+
+		# lines that are cut in the middle of a token would be a document that is not one when joined as the specification joins them
+		cut := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1\ndata: 2}}\n\n", "1");
+		Check("a number cut over two data lines is not the number 12 (a line feed is not nothing)", cut = Nil);
+
+		# an event for another request is skipped, and a notification is not the reply
+		mixed := Reply("data: {'jsonrpc':'2.0','method':'notifications/progress','params':{'progressToken':1,'progress':1}}\n\ndata: {'jsonrpc':'2.0','id':2,'result':{'value':2}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\n", "1");
+		Check("a notification and a reply for another request are passed over", mixed <> Nil);
+		if(mixed <> Nil) {
+			Check("and the reply is the one for the request", mixed->Find("\"value\":1") > -1);
+		};
+		request := Reply("data: {'jsonrpc':'2.0','id':1,'method':'sampling/createMessage','params':{}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\n", "1");
+		Check("a request of the server's that carries the same id is not the reply", request <> Nil & request->Find("\"value\":1") > -1);
+
+		# two replies to one request
+		twice := McpHttpTransport->New("http://127.0.0.1:1/mcp");
+		differ := twice->FromEvents("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":1}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":2}}\n\n", "1");
+		Check("two replies to one request that differ are no reply", differ = Nil);
+		Check("and the error says so", (twice->GetError() ?? "")->Find("twice") > -1);
+		same := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\n", "1");
+		Check("two replies that say the same are one", same <> Nil);
+		spaced := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\ndata: {'jsonrpc':'2.0', 'id':1, 'result':{'value':1.0}}\n\n", "1");
+		Check("and so are two that write it another way", spaced <> Nil);
+		none := Reply("data: {'jsonrpc':'2.0','id':2,'result':{'value':2}}\n\n", "1");
+		Check("a stream with no reply for the request has none", none = Nil);
+		last := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}", "1");
+		Check("an event the stream ends in the middle of is still read", last <> Nil);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: mcp_sse_reply_test ({$@checks} checks)"->PrintLine();
+	}
+}

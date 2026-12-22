@@ -1592,10 +1592,10 @@ EndPoint->SetCertificate("gateway.pem");
 				return 0;
 			};
 
-			# 64-bit counts arrive as JSON strings
+			# 64-bit counts arrive as JSON strings, which the checks hold to the range of a 64-bit count
 			if(value->GetType() = JsonElement->JsonType->STRING) {
-				text := value->GetString();
-				return text->ToInt();
+				count := System.Utility.JsonSame->WholeText(value->GetString());
+				return count < 0 ? 0 : count;
 			};
 
 			return value->GetInt();
@@ -2369,6 +2369,12 @@ while(stream <> Nil & stream->HasNext()) {
 				};
 
 				return candidates;
+			};
+
+			fault := ReplyCheck->WholeResponse(response_json);
+			if(fault <> Nil) {
+				SetLastError(fault);
+				return Vector->New()<Candidate>;
 			};
 
 			# a part with a member spelled two ways, with two values, would lose one of them
@@ -5561,6 +5567,7 @@ support->GetChunkIndices()->Size()->PrintLine();
 		@logprobs_json : JsonElement;
 		@json : JsonElement;
 		@create_time : String;
+		@cancelled : Bool;
 
 		New(role : String, finish_reason : String, parts : Vector<Part>, safety_ratings : Vector<Collection.Tuple.Pair<String,String>>) {
 			Parent(parts, role);
@@ -5884,6 +5891,24 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		~#
 		method : public : GetJson() ~ JsonElement {
 			return @json;
+		}
+
+		#~
+		Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish
+		reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server
+		reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so
+		@return true when the reply was read and checked to its end, false for one that a Close() ended
+		~#
+		method : public : IsComplete() ~ Bool {
+			return <>@cancelled;
+		}
+
+		#~
+		Marks the candidate as one that was not read to its end (see IsComplete)
+		@hidden
+		~#
+		method : public : Cancel() ~ Nil {
+			@cancelled := true;
 		}
 
 		#~
@@ -6232,7 +6257,8 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				member := json->Get(names[i]);
 				if(member <> Nil) {
 					if(member->GetType() = JsonElement->JsonType->STRING) {
-						if(<>IsDigits(member->GetString())) {
+						# digits, within the range of a 64-bit count (the getters read an Int)
+						if(System.Utility.JsonSame->WholeText(member->GetString()) < 0) {
 							return false;
 						};
 					}
@@ -6245,22 +6271,6 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 							return false;
 						};
 					};
-				};
-			};
-
-			return true;
-		}
-
-		function : private : IsDigits(text : String) ~ Bool {
-			size := text->Size();
-			if(size = 0) {
-				return false;
-			};
-
-			for(i := 0; i < size; i += 1;) {
-				c := text->Get(i);
-				if(c < '0' | c > '9') {
-					return false;
 				};
 			};
 
@@ -6305,6 +6315,148 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			};
 
 			return true;
+		}
+
+		# whether a candidate is made as a candidate is (the ones a reply does not put together are held to it too): its members, its
+		# content and each part of it, and the details a candidate gives
+		function : Candidate(candidate_json : JsonElement) ~ Bool {
+			if(<>System.Utility.RowShape->Fits(candidate_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "candidate"))) {
+				return false;
+			};
+			if(<>ReplyCheck->Details(candidate_json)) {
+				return false;
+			};
+
+			content_json := candidate_json->Get("content");
+			if(content_json = Nil) {
+				return true;
+			};
+			if(content_json->IsNull()) {
+				return true;
+			};
+			if(content_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			if(<>System.Utility.RowShape->Fits(content_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "content"))) {
+				return false;
+			};
+
+			parts_json := content_json->Get("parts");
+			if(parts_json = Nil) {
+				return true;
+			};
+			if(parts_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			each(i : parts_json->Size()) {
+				part_json := parts_json->Get(i);
+				if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>ReplyCheck->Part(part_json)) {
+					return false;
+				};
+				text_json := part_json->Get("text");
+				if(text_json <> Nil) {
+					if(<>text_json->IsNull() & text_json->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether each support of the grounding names sources that the reply has (an index below the number of sources)
+		function : Grounded(grounding_json : JsonElement) ~ Bool {
+			if(grounding_json = Nil) {
+				return true;
+			};
+			supports_json := grounding_json->Get("groundingSupports");
+			if(supports_json = Nil) {
+				return true;
+			};
+			if(supports_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+
+			sources := 0;
+			sources_json := grounding_json->Get("groundingChunks");
+			if(sources_json <> Nil) {
+				if(sources_json->GetType() = JsonElement->JsonType->ARRAY) {
+					sources := sources_json->Size();
+				};
+			};
+
+			each(i : supports_json->Size()) {
+				support_json := supports_json->Get(i);
+				if(support_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					continue;
+				};
+				indices_json := support_json->Get("groundingChunkIndices");
+				if(indices_json = Nil) {
+					continue;
+				};
+				if(indices_json->GetType() <> JsonElement->JsonType->ARRAY) {
+					continue;
+				};
+				each(j : indices_json->Size()) {
+					if(System.Utility.JsonSame->WholeNumber(indices_json->Get(j)) < 0 | System.Utility.JsonSame->WholeNumber(indices_json->Get(j)) >= sources) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# why a whole generateContent response cannot be read as it is, or Nil: the counts of its usage whole numbers, its
+		# identifiers text, each candidate made as one is (see Candidate) with one candidate to an index, and the sources
+		# that the supports of its grounding name there. A prompt that was blocked has no candidates, and is the reply
+		function : WholeResponse(response_json : JsonElement) ~ String {
+			if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "the response is not an object";
+			};
+			if(<>Usage(response_json, "usageMetadata") | <>OptionalTexts(response_json, ["responseId", "modelVersion", "createTime"]) |
+					<>OptionalKind(response_json, "candidates", JsonElement->JsonType->ARRAY)) {
+				return "the response holds a member that is not of its kind, or a count that is not a whole number";
+			};
+
+			candidates_json := Member(response_json, "candidates", JsonElement->JsonType->ARRAY);
+			if(candidates_json = Nil) {
+				return Nil;
+			};
+
+			seen := "|";
+			each(i : candidates_json->Size()) {
+				candidate_json := candidates_json->Get(i);
+				if(candidate_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return "the response holds a candidate that is not an object";
+				};
+				own := 0;
+				index_json := candidate_json->Get("index");
+				if(index_json <> Nil) {
+					if(<>index_json->IsNull()) {
+						if(<>IsIndex(index_json)) {
+							return "the response holds a candidate whose index is not a whole number";
+						};
+						own := System.Utility.JsonSame->WholeNumber(index_json);
+					};
+				};
+				if(seen->Find("|{$own}|") > -1) {
+					return "the response holds two candidates with one index";
+				};
+				seen += "{$own}|";
+
+				if(<>Candidate(candidate_json)) {
+					return "the response holds a candidate that has a member that is not of its kind";
+				};
+				if(<>Grounded(candidate_json->Get("groundingMetadata"))) {
+					return "the response grounds text on a source it does not give";
+				};
+			};
+
+			return Nil;
 		}
 
 		# the fields of a streamed candidate beside its content
@@ -6773,6 +6925,7 @@ candidate := stream->GetCandidate();
 		@model_version : String;
 		@create_time : String;
 		@candidate : Candidate;
+		@cancelled : Bool;
 
 		# the key of the request this stream answers, struck from an error part way through
 		#~
@@ -6898,11 +7051,13 @@ candidate := stream->GetCandidate();
 
 		#~
 		Closes the connection; nothing more is read. A reply whose finish reason has
-		already arrived is complete: it is put together (see GetCandidate) and, in a
-		chat, joins the history. Because the rest of the body is not read, a cut after
-		the finish reason is not seen; read to the end with HasNext() or GetCandidate()
-		to have it checked. Closed before the finish reason, the reply is dropped and
-		the exchange leaves a chat's history, as a failed one does.
+		already arrived is put together (see GetCandidate) and, in a chat, joins the
+		history, but it is not presented as one that was read to its end: its
+		IsComplete() is false, because what comes after the finish reason (a usage, an
+		error the server reports there, a cut body) is not read. Read to the end with
+		HasNext() or GetCandidate() to have it checked. Closed before the finish reason,
+		the reply is dropped and the exchange leaves a chat's history, as a failed one
+		does.
 
 ```
 stream->Close();
@@ -6912,6 +7067,9 @@ stream->Close();
 			if(<>@finished) {
 				if(@finish_reason = Nil) {
 					@failed := true;
+				}
+				else {
+					@cancelled := true;
 				};
 				Finish(false);
 			};
@@ -6953,7 +7111,9 @@ stream->Close();
 			if(usage_json <> Nil) {
 				if(<>usage_json->IsNull()) {
 					# the counts are cumulative: a later one says the same or more, and one that is not said keeps the earlier
-					merged := Counted(@usage_json, usage_json);
+					# (a list of counts by modality joins entry by entry, so a modality a later chunk adds is added to the earlier
+					# ones and does not take their place; a count written as a string goes up as a number does)
+					merged := System.Utility.JsonUnion->Join(@usage_json, usage_json, true);
 					if(merged = Nil) {
 						Unread();
 						return Nil;
@@ -7047,6 +7207,11 @@ stream->Close();
 						return Nil;
 					};
 					candidate_json := candidates_json->Get(i);
+				}
+				else if(<>Aside(candidates_json->Get(i))) {
+					# a candidate that is not put together is held to the shape of one that is
+					Unread();
+					return Nil;
 				};
 			};
 
@@ -7456,7 +7621,7 @@ stream->Close();
 
 			member := Given(candidate_json, "groundingMetadata");
 			if(member <> Nil) {
-				@grounding_json := Combine(@grounding_json, member, true);
+				@grounding_json := Ground(@grounding_json, member);
 				if(@grounding_json = Nil) {
 					Unread();
 					return false;
@@ -7482,14 +7647,13 @@ stream->Close();
 				};
 			};
 
-			# the mean of the log probabilities of the whole candidate: a chunk that says it again says the same
+			# the mean of the log probabilities of the candidate so far: a running mean changes from chunk to chunk, so the
+			# last one stands, and it is the one the candidate ends with
 			member := Given(candidate_json, "avgLogprobs");
 			if(member <> Nil) {
-				if(@mean_json <> Nil) {
-					if(<>System.Utility.JsonSame->Equal(@mean_json, member)) {
-						Unread();
-						return false;
-					};
+				if(member->GetType() <> JsonElement->JsonType->NUMBER) {
+					Unread();
+					return false;
 				};
 				@mean_json := member;
 			};
@@ -7505,6 +7669,61 @@ stream->Close();
 			};
 
 			return true;
+		}
+
+		method : private : Aside(candidate_json : JsonElement) ~ Bool {
+			return ReplyCheck->Candidate(candidate_json);
+		}
+
+		# the grounding of a chunk with the grounding of the chunks before. The sources (groundingChunks) of a streamed reply
+		# are sent only once, in the chunk that has them, and the indices of the supports (groundingChunkIndices) count
+		# across all the chunks (as the API reference says), so the sources follow each other as they came, none left out
+		# (two that are the same still have an index each), and a support is kept as it was said: its indices are those of
+		# the list that results
+		method : private : Ground(held : JsonElement, added : JsonElement) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(held->GetType() <> JsonElement->JsonType->OBJECT | added->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Combine(held, added, true);
+			};
+
+			merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := held->GetNames();
+			each(i : names) {
+				merged->Insert(names->Get(i), held->Get(names->Get(i)));
+			};
+			names := added->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(merged->Has(name)) {
+					if(name->Equals("groundingChunks")) {
+						if(held->Get(name)->GetType() <> JsonElement->JsonType->ARRAY | added->Get(name)->GetType() <> JsonElement->JsonType->ARRAY) {
+							return Nil;
+						};
+						sources := JsonElement->New(JsonElement->JsonType->ARRAY);
+						each(j : held->Get(name)->Size()) {
+							sources->Add(held->Get(name)->Get(j));
+						};
+						each(j : added->Get(name)->Size()) {
+							sources->Add(added->Get(name)->Get(j));
+						};
+						merged->Insert(name, sources);
+						continue;
+					};
+
+					combined := Combine(merged->Get(name), added->Get(name), true);
+					if(combined = Nil) {
+						return Nil;
+					};
+					merged->Insert(name, combined);
+				}
+				else {
+					merged->Insert(name, added->Get(name));
+				};
+			};
+
+			return merged;
 		}
 
 		# what a chunk's metadata adds to what the chunks before gave, or Nil where they contradict. Lists follow each
@@ -7571,41 +7790,6 @@ stream->Close();
 			return Nil;
 		}
 
-		# the usage a chunk gives with what the chunks before gave: each count is the same or more (they are cumulative),
-		# one that is not given keeps its earlier value, and Nil where a count went down
-		method : private : Counted(held : JsonElement, added : JsonElement) ~ JsonElement {
-			if(held = Nil) {
-				return added;
-			};
-
-			merged := JsonElement->New(JsonElement->JsonType->OBJECT);
-			names := held->GetNames();
-			each(i : names) {
-				merged->Insert(names->Get(i), held->Get(names->Get(i)));
-			};
-			names := added->GetNames();
-			each(i : names) {
-				name := names->Get(i);
-				value := added->Get(name);
-				if(value->IsNull()) {
-					continue;
-				};
-				if(merged->Has(name)) {
-					earlier := merged->Get(name);
-					if(earlier->GetType() = JsonElement->JsonType->NUMBER & value->GetType() = JsonElement->JsonType->NUMBER) {
-						now_count := System.Utility.JsonSame->WholeNumber(value);
-						was_count := System.Utility.JsonSame->WholeNumber(earlier);
-						if(now_count < was_count) {
-							return Nil;
-						};
-					};
-				};
-				merged->Insert(name, value);
-			};
-
-			return merged;
-		}
-
 		# a member that is there and is not null
 		method : private : Given(json : JsonElement, name : String) ~ JsonElement {
 			member := json->Get(name);
@@ -7644,6 +7828,12 @@ stream->Close();
 					message += ": " + EndPoint->StrikeKey(reason, @key);
 				};
 				EndPoint->SetLastError(message);
+			};
+
+			# a support that names a source the reply does not have would point at the wrong one, or at none
+			if(<>@failed & <>ReplyCheck->Grounded(@grounding_json)) {
+				@failed := true;
+				EndPoint->SetLastError("The reply grounded text on a source it did not give");
 			};
 
 			if(@failed) {
@@ -7704,6 +7894,9 @@ stream->Close();
 			};
 
 			@candidate := Candidate->FromJson(candidate_json, response_json);
+			if(@cancelled & @candidate <> Nil) {
+				@candidate->Cancel();
+			};
 			Merge(@candidate->GetParts());
 
 			if(@raw_parts->IsEmpty()) {
@@ -11037,6 +11230,7 @@ reply := stream->GetInteraction();
 		@interaction : Interaction;
 		@id : String;      # of the interaction, when it was announced
 		@began_json : JsonElement;   # the other members it was announced with (its model, say), which its end carries on
+		@began_usage : JsonElement;  # the usage it was announced with, which what the end says joins (the counts only go up)
 
 		# the key of the request this stream answers, struck from an error part way through
 		#~
@@ -11233,6 +11427,21 @@ stream->Close();
 					if(@began_json = Nil) {
 						@began_json := EndPoint->NewObject();
 					};
+					# the counts it was announced with are the reply's too: kept, and joined with what the end says
+					if(<>ReplyCheck->Usage(created_json, "usage")) {
+						Unread();
+						return Nil;
+					};
+					announced_usage := created_json->Get("usage");
+					if(announced_usage <> Nil) {
+						if(<>announced_usage->IsNull()) {
+							@began_usage := System.Utility.JsonUnion->Join(@began_usage, announced_usage, true);
+							if(@began_usage = Nil) {
+								Unread();
+								return Nil;
+							};
+						};
+					};
 					announced_names := created_json->GetNames();
 					each(a : announced_names) {
 						announced_name := announced_names->Get(a);
@@ -11276,8 +11485,23 @@ stream->Close();
 				if(<>IsStart(event_json, start_json)) {
 					return Nil;
 				};
-				began := InteractionStep->New(EndPoint->JsonInt(event_json, "index"), start_json);
-				@steps->AddBack(began);
+				step_at := EndPoint->JsonInt(event_json, "index");
+				began := InteractionStep->New(step_at, start_json);
+				# the steps are kept in the order of their indices, which is the order of the interaction, whatever order
+				# they began in
+				placed := Vector->New()<InteractionStep>;
+				inserted := false;
+				each(earlier in @steps) {
+					if(<>inserted & earlier->GetIndex() > step_at) {
+						placed->AddBack(began);
+						inserted := true;
+					};
+					placed->AddBack(earlier);
+				};
+				if(<>inserted) {
+					placed->AddBack(began);
+				};
+				@steps := placed;
 				# the text a step begins with is read before the pieces that follow it
 				opening := began->InitialText();
 				if(opening <> Nil) {
@@ -11536,6 +11760,15 @@ stream->Close();
 				return;
 			};
 
+			# the steps streamed are the steps 0 up with none left out: a gap in the indices is a step that did not arrive
+			each(i : @steps) {
+				if(@steps->Get(i)->GetIndex() <> i) {
+					@failed := true;
+					EndPoint->SetLastError("The stream's steps are not numbered from 0 with none missing");
+					return;
+				};
+			};
+
 			steps_json := EndPoint->NewArray();
 			each(step in @steps) {
 				if(<>step->IsWhole()) {
@@ -11566,6 +11799,26 @@ stream->Close();
 				};
 			};
 			interaction_json->Insert("steps", steps_json);
+			# the usage it was announced with and the usage its end gives are one usage: the counts of the end are the same or
+			# more, and a count the end does not give is the one it was announced with
+			if(@began_usage <> Nil) {
+				ended_usage := interaction_json->Get("usage");
+				if(ended_usage = Nil) {
+					interaction_json->Insert("usage", @began_usage);
+				}
+				else if(ended_usage->IsNull()) {
+					interaction_json->Insert("usage", @began_usage);
+				}
+				else {
+					joined_usage := System.Utility.JsonUnion->Join(@began_usage, ended_usage, true);
+					if(joined_usage = Nil) {
+						@failed := true;
+						EndPoint->SetLastError("The completed interaction's usage says less than the usage it was created with");
+						return;
+					};
+					interaction_json->Insert("usage", joined_usage);
+				};
+			};
 			# the interaction that was announced is the one that completed, whether or not its end says which
 			if(@id <> Nil) {
 				if(@id->Size() > 0) {

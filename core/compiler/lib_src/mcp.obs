@@ -3637,15 +3637,17 @@ bundle API.MCP {
 		}
 
 		#~
-		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined, and an event ends at a blank line
+		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so
 		@param text the stream
 		@param id the request id, as JSON text
-		@return that event's JSON text, Nil when no event answers the request
+		@return that event's JSON text, Nil when no event answers the request or two events answer it differently (see GetError)
 		~#
 		# the data of the event that carries the reply to the request
-		method : FromEvents(text : String, id : String) ~ String {
+		method : public : FromEvents(text : String, id : String) ~ String {
 			lines := text->ReplaceAll("\r", "");
 			data := "";
+			has_data := false;
+			replies := Vector->New()<JsonElement>;
 			start := 0;
 			while(start <= lines->Size()) {
 				end := lines->Find(start, '\n');
@@ -3661,24 +3663,52 @@ bundle API.MCP {
 					if(value->StartsWith(" ")) {
 						value := McpMessage->Tail(value, 1);
 					};
-					data += value;
-				}
-				else if(line->IsEmpty() & data->Size() > 0) {
-					json := System.Utility.StrictJson->Parse(data);
-					data := "";
-					if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
-						return json->ToString();
+					# the lines of one event's data are joined by a line feed: they are one document laid out over lines
+					if(has_data) {
+						data += "\n";
 					};
+					data += value;
+					has_data := true;
+				}
+				else if(line->IsEmpty() & has_data) {
+					Answer(data, id, replies);
+					data := "";
+					has_data := false;
 				};
 			};
 
-			if(data->Size() > 0) {
-				json := System.Utility.StrictJson->Parse(data);
-				if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
-					return json->ToString();
+			if(has_data) {
+				Answer(data, id, replies);
+			};
+
+			if(replies->IsEmpty()) {
+				return Nil;
+			};
+			each(i : replies) {
+				if(<>System.Utility.JsonSame->Identical(replies->Get(0), replies->Get(i))) {
+					@last_error := "the server answered request {$id} twice, and the two replies differ";
+					return Nil;
 				};
 			};
-			return Nil;
+
+			return replies->Get(0)->ToString();
+		}
+
+		# keeps the message of an event when it is the reply to the request: it has the id, and is not a request of the server's
+		method : Answer(data : String, id : String, replies : Vector<JsonElement>) ~ Nil {
+			json := System.Utility.StrictJson->Parse(data);
+			if(json = Nil) {
+				return;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return;
+			};
+			if(json->Has("method") | <>json->Has("id")) {
+				return;
+			};
+			if(json->Get("id")->ToString()->Equals(id)) {
+				replies->AddBack(json);
+			};
 		}
 
 		#~

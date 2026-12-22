@@ -957,7 +957,8 @@ class GeminiHttpTest {
 		Reset();
 		Push(200, "{'candidates':[{'content':{'parts':'x'},'safetyRatings':7,'groundingMetadata':{'groundingChunks':[{}],'groundingSupports':[{}]},'citationMetadata':[]}, {'content':{'parts':[{'functionCall':{}},{'inlineData':{}},{'fileData':{}},7]}}, 'x']}");
 		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
-		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 3);
+		# a reply with members of the wrong kind is refused (as a streamed one is), and does not crash
+		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 0 & EndPoint->GetLastError() <> Nil);
 
 		Reset();
 		Push(200, "{'unexpected':true}");
@@ -2108,7 +2109,7 @@ class GeminiHttpTest {
 		Check("what a provider sends is read", candidate <> Nil);
 
 		# whole numbers, as they are written: 7.0, 7e0 and a count larger than a Float holds exactly
-		numbers := ["'candidates':[{'index':0.0}]", "'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[0,1.0,2e0,9007199254740993]}]}}]",
+		numbers := ["'candidates':[{'index':0.0}]", "'candidates':[{'groundingMetadata':{'groundingChunks':[{},{},{}],'groundingSupports':[{'groundingChunkIndices':[0,1.0,2e0]}]}}]",
 			"'usageMetadata':{'promptTokenCount':7.0}", "'usageMetadata':{'totalTokenCount':9007199254740993}"];
 		each(i : numbers) {
 			chunk := numbers[i];
@@ -2844,7 +2845,7 @@ class GeminiHttpTest {
 
 		# media that disagrees with what streamed, and steps of the wrong kind
 		image := "{'type':'image','mime_type':'image/png','data':'aGk='}";
-		shown := Start(1, "{'type':'model_output'}") + Delta(1, image);
+		shown := Start(0, "{'type':'model_output'}") + Delta(0, image);
 		Check("a completed interaction whose image is another", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'Ynll'}]}]}") = Nil);
 		Check("and whose image is the same", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") <> Nil);
 		Check("a completed interaction whose steps are an object", Interacted(text, "{'id':'i1','status':'completed','steps':{}}") = Nil);

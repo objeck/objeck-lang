@@ -1077,7 +1077,29 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				OptionalFits(json, "eval_duration", JsonElement->JsonType->NUMBER) &
 				Size(json, "prompt_eval_count") &
 				Size(json, "prompt_eval_cached_count") &
-				Size(json, "eval_count");
+				Size(json, "eval_count") &
+				Tokens(json, "context");
+		}
+
+		# a list of token ids (the context of a generate reply), each a whole number from 0 up, or left out
+		function : private : Tokens(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull()) {
+				return true;
+			};
+			if(member->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			each(i : member->Size()) {
+				if(System.Utility.JsonSame->WholeNumber(member->Get(i)) < 0) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		# a call a caller can run and answer: a name, arguments by name, and an id, if
@@ -1804,6 +1826,7 @@ if(reply <> Nil) {
 		@prompt_eval_duration : Int;
 		@eval_count : Int;
 		@eval_duration : Int;
+		@context : Int[];
 
 		#~
 		Constructor; reads a /api/chat or /api/generate response: model, done flag and reason, durations and counts, the role, text, thinking, tool calls and log probabilities. The text is empty rather than Nil when absent.
@@ -1823,6 +1846,13 @@ if(reply <> Nil) {
 			@prompt_eval_duration := Field->IntOf(json, "prompt_eval_duration");
 			@eval_count := Field->IntOf(json, "eval_count");
 			@eval_duration := Field->IntOf(json, "eval_duration");
+			context_json := Field->Array(json, "context");
+			if(context_json <> Nil) {
+				@context := Int->New[context_json->Size()];
+				each(i : context_json) {
+					@context[i] := context_json->Get(i)->GetInt();
+				};
+			};
 			@tool_calls := Vector->New()<ToolCall>;
 			@images := Vector->New()<String>;
 
@@ -1924,6 +1954,16 @@ if(reply <> Nil) {
 		~#
 		method : public : GetThinking() ~ String {
 			return @thinking;
+		}
+
+		#~
+		Get the context of a /api/generate reply: the token ids of the conversation so far, which a later request may
+		send back (as the "context" of /api/generate, which Ollama has deprecated in favour of chat) to carry the
+		conversation on. A streamed reply has the context its last line gave
+		@return the token ids, or Nil when the reply carried none (a chat reply carries none)
+		~#
+		method : public : GetContext() ~ Int[] {
+			return @context;
 		}
 
 		#~
@@ -2332,6 +2372,19 @@ if(stream <> Nil) {
 			};
 			Remember(json, "remote_model");
 			Remember(json, "remote_host");
+			# the context that a line gives is the reply's: given again it is the same, and given differently it is two replies'
+			context_json := Field->Array(json, "context");
+			if(context_json <> Nil) {
+				held_context := @metadata->Get("context");
+				if(held_context <> Nil) {
+					if(<>System.Utility.JsonSame->Equal(held_context, context_json)) {
+						EndPoint->SetLastError("the stream gave two different values for 'context'");
+						Fail();
+						return;
+					};
+				};
+				@metadata->Insert("context", context_json);
+			};
 			if(@failed) {
 				return;
 			};
@@ -2340,8 +2393,13 @@ if(stream <> Nil) {
 			each(i : counted) {
 				if(json->Has(counted[i])) {
 					held_count := @metadata->Get(counted[i]);
-					if(held_count <> Nil & <>json->Get(counted[i])->IsNull()) {
-						# the counts and the durations are the totals so far: a line may say the same or more, never less
+					if(held_count <> Nil & <>json->Get(counted[i])->IsNull() & counted[i]->EndsWith("_duration")) {
+						# a duration is a measurement that a line may give of its own piece, or of the whole so far: it is not known
+						# to be a total, so the last one stands and is the one the reply has
+						@metadata->Insert(counted[i], json->Get(counted[i]));
+					}
+					else if(held_count <> Nil & <>json->Get(counted[i])->IsNull()) {
+						# the counts are the totals so far: a line may say the same or more, never less
 						joined := System.Utility.JsonUnion->Join(held_count, json->Get(counted[i]), true);
 						if(joined = Nil) {
 							EndPoint->SetLastError("the stream gave a count of '{$counted[i]}' that went down, or another value for it");
