@@ -2017,6 +2017,16 @@ jobs:
       - name: JIT opt-outs are directives with a stated reason
         run: python3 tools/cicd/check_jit_optouts.py
 
+      # A tape is written to a file only its owner can open, and that protection is
+      # read back from the open file. Save then opened the NAME again to write, and
+      # whoever can write the directory could have put another file or a link there
+      # in between (2026-12-22). The race cannot be staged in a test, so the source
+      # is read: Save makes its file with File->WritePrivate and opens nothing by name.
+      - name: A tape is saved through the file that was checked, not by its name
+        run: |
+          python3 tools/cicd/check_tape_save_handle.py --test
+          python3 tools/cicd/check_tape_save_handle.py
+
       # An intrinsic is declared once, in the trap table (core/shared/trap_table.h:
       # the enum, scanner, parser, code generator and loader range are generated from
       # it) and handled once, in the VM's ProcessTrap, and nothing connected the two:

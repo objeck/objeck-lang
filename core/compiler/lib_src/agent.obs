@@ -7625,32 +7625,24 @@ if(tape->GetMismatch() <> Nil) {
 			text := ToString();
 			bytes := text->ToByteArray();
 			# a file of its own beside the one named, made so that no one else can open it and
-			# never through a link
+			# never through a link. What is left to someone who can write the directory: the
+			# name of the finished file can be swapped before the move, and then it is their
+			# file that takes the place of the one named. That costs the tape, not its secrecy:
+			# the text is only ever in the file made here, and whoever can do that can replace
+			# the file named at any time anyway.
 			temp : String;
 			id := Runtime->GetProcessId();
 			for(i := 0; temp = Nil & i < 16; i += 1;) {
 				spin := (Float->Random() * 1000000000.0)->As(Int);
 				name := "{$path}.{$id}.{$spin}.tmp";
-				if(File->CreatePrivate(name)) {
+				# made, checked and written through one open file: the name is never opened a
+				# second time to write, so the text can't go to whatever another user put there
+				if(File->WritePrivate(name, bytes)) {
 					temp := name;
 				};
 			};
 			if(temp = Nil) {
-				@save_error := "a file that only its owner can read can't be made beside the one named: the directory can't be written, or its file system keeps no permissions or access lists";
-				return false;
-			};
-
-			written := false;
-			writer := FileWriter->New(temp);
-			if(writer->IsOpen()) {
-				count := writer->WriteBuffer(bytes);
-				flushed := writer->Flush();
-				closed := writer->CloseChecked();
-				written := count = bytes->Size() & flushed & closed & File->Size(temp) = bytes->Size();
-			};
-			if(<>written) {
-				File->Delete(temp);
-				@save_error := "the tape could not be written in full";
+				@save_error := "a file that only its owner can read can't be written beside the one named: the directory can't be written, its file system keeps no permissions or access lists, or the tape could not be written in full";
 				return false;
 			};
 			# again, now that the text is safe: nothing is moved onto a link made meanwhile

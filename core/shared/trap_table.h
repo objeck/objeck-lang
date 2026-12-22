@@ -432,6 +432,11 @@ OBJK_TRAP(FILE_CREATE_PRIVATE, PARSED, RTRN, "i")
 // standard input has met, 0 for none; and forgets it when the parameter is true
 // emits: function : InputError(clear : Bool) ~ Int
 OBJK_TRAP(STD_IN_ERROR, PARSED, RTRN, "i")
+// File->WritePrivate(name, data): CreatePrivate and the bytes, written through the
+// handle that was created and checked and never by opening the name again; all
+// of the bytes are on the disk, or there is no file
+// emits: function : WritePrivate(n : String, data : Byte[]) ~ Bool
+OBJK_TRAP(FILE_WRITE_PRIVATE, PARSED, RTRN, "ii")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP
