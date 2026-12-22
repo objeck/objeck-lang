@@ -3898,11 +3898,17 @@
 				"GetRequired": {
 					"descriptions": ["**Gets the names of the required arguments**\n\n```method : public : GetRequired() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
 				},
+				"GetTitle": {
+					"descriptions": ["**Gets the title**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, handler:Func2Ref&lt;McpCall,McpPromptResult&gt;)```\n\n\n\nname: String\n\ndescription: String\n\nhandler: Func2Ref&lt;McpCall,McpPromptResult&gt;", "**Constructor**\n\n```New(service:McpService, root:JsonElement, sink:McpSink, scope:String, slot:McpCall)```\n\n\n\nservice: McpService\n\nroot: JsonElement\n\nsink: McpSink\n\nscope: String\n\nslot: McpCall", "**Constructor**\n\n```New(service:McpService)```\n\n\n\nservice: McpService"]
 				},
 				"Run": {
 					"descriptions": ["**Handles the message and sends the reply through the sink when there is one. A failure is written to standard error. The service is told the job is done in either case**\n\n```method : public : Run() ~ Nil```\n\n\n\nreturn: Nil", "**Runs the McpJob passed as the argument**\n\n```method : public : Run(arg:System.Base) ~ Nil```\n\n\n\narg: System.Base\n\nreturn: Nil"]
+				},
+				"SetTitle": {
+					"descriptions": ["**Sets the title, the name for a person to read**\n\n```method : public : SetTitle(title:String) ~ Nil```\n\n\n\ntitle: String\n\nreturn: Nil"]
 				},
 				"ToJson": {
 					"descriptions": ["**Converts to a prompts/list entry**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
@@ -4006,6 +4012,12 @@
 				"GetName": {
 					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetSize": {
+					"descriptions": ["**Gets the size in bytes of what the resource holds, as the server said it**\n\n```method : public : GetSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTitle": {
+					"descriptions": ["**Gets the title**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetUri": {
 					"descriptions": ["**Gets the URI or URI template**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -4020,6 +4032,12 @@
 				},
 				"Read": {
 					"descriptions": ["**Reads the resource**\n\n```method : public : Read(uri:String) ~ McpContents```\n\n\n\nuri: String\n\nreturn: McpContents"]
+				},
+				"SetSize": {
+					"descriptions": ["**Sets the size in bytes of what the resource holds**\n\n```method : public : SetSize(size:Int) ~ Nil```\n\n\n\nsize: Int\n\nreturn: Nil"]
+				},
+				"SetTitle": {
+					"descriptions": ["**Sets the title, the name for a person to read**\n\n```method : public : SetTitle(title:String) ~ Nil```\n\n\n\ntitle: String\n\nreturn: Nil"]
 				},
 				"ToJson": {
 					"descriptions": ["**Converts to a resources/list or resources/templates/list entry**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
@@ -5048,7 +5066,7 @@
 					"descriptions": ["**Get the model's named thinking levels, for Options->SetThink(String)**\n\n```method : public : GetThinkingLevels() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;\n\n```\ninfo := Model->Show(\"gpt-oss\")->GetInfo();\neach(level in info->GetThinkingLevels()) {\n  level->PrintLine();\n};\n```"]
 				},
 				"GetThinkingValues": {
-					"descriptions": ["**Get every setting 'think' accepts for this model: \"true\" and \"false\", and the names of its levels**\n\n```method : public : GetThinkingValues() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+					"descriptions": ["**Get every setting 'think' accepts for this model: \"true\" and \"false\", and the names of its levels. A model that thinks or does not (qwen3) sends flags, as {\"values\":[false,true],\"default\":true}: its settings are \"false\" and \"true\" and it has no levels; a model with levels (gpt-oss) sends flags and names, as {\"values\":[false,\"low\",\"medium\",\"high\"],\"default\":\"medium\"}**\n\n```method : public : GetThinkingValues() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
 				},
 				"GetVoices": {
 					"descriptions": ["**Get the voices of a speech model**\n\n```method : public : GetVoices() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
