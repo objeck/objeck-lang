@@ -296,6 +296,23 @@ left unaccounted, prints attempted and completed counts and writes `<out>/ledger
 a loader refusal and when no library class linked whole (an API index that names no library file
 leaves that half with nothing to load).
 
+A program of several files (the games, the language server, `llm_eval`) is compiled as that program, with
+the files and the `-lib` list of its own build command, and not file by file. The gate reads the commands
+from the tree: `obc -src a.obs,b.obs` in a `.sh`, a `.cmd` or a source's header, and `build.json`.
+`--list-programs` prints them. Programs whose command is not written down that way are in
+`adhoc/obe_corpus_programs.json`. A program that does not compile fails the run; no list excuses it.
+The expected-refusals list is only for sources that cannot be compiled at all, and an entry that no
+source needed fails the run too, so a source that is repaired is held to loading from then on.
+
+The gate shows on every run that it can fail: an image with one changed byte goes through the same load
+step first, and the run stops (exit 2) if the loader takes it. `--inject-refusal` puts such an image
+among the corpus's own; that run must end with `verdict: FAIL` and exit 1.
+
+It takes about 5 minutes on 32 CPUs, so it is not one of the static checks of `tools/cicd/local_ci.py`
+(which runs the gate's unit tests, `test_obe_gates.py`). Run it for a change to the compiler, the loader
+or the verifier, and before a release: `tools/cicd/local_linux.sh <ref> --corpus` does it on the tree it
+has just built.
+
 The same run holds the two counts of the operand stack equal. `obc` reports an
 expression whose method needs more operand stack than the loader allows
 (`core/compiler/stack_depth.h`), from its own count of the words; a count that ran

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# local_linux.sh [REF] [--jit1] [--flags] [--skip-regression] [--skip-libs] [--strict-libs]
+# local_linux.sh [REF] [--jit1] [--flags] [--skip-regression] [--skip-libs] [--strict-libs] [--corpus]
 #
 # Builds and tests the COMMITTED tree (REF, default HEAD) the way ci-build.yml's
 # linux-x64 leg does, in a clean copy, so a break shows up before the push rather
@@ -25,6 +25,9 @@
 #     tree's run_regression.sh supports REGRESSION_SHARD; with --jit1 again with
 #     OBJECK_JIT_THRESHOLD=1
 #   * with --flags, run_vm_flag_tests.py
+#   * with --corpus, tools/fuzz/adhoc/obe_corpus_gate.py: every program in the tree is compiled at every
+#     optimization level and must load (about 5 minutes on 32 CPUs). For a change to the compiler, the
+#     loader or its verifier, and before a release
 #
 # Uncommitted changes are NOT tested: commit first (a throwaway commit is fine).
 # The work tree is kept under $OBJECK_CI_WORK (default ~/objeck-ci/<sha>) so a failure
@@ -36,6 +39,7 @@ set -uo pipefail
 REF=HEAD
 JIT1=0
 FLAGS=0
+CORPUS=0
 REGRESSION=1
 LIBS=1
 LIBS_STRICT=0
@@ -43,6 +47,7 @@ for arg in "$@"; do
   case "$arg" in
     --jit1)            JIT1=1 ;;
     --flags)           FLAGS=1 ;;
+    --corpus)          CORPUS=1 ;;
     --skip-regression) REGRESSION=0 ;;
     --skip-libs)       LIBS=0 ;;
     --strict-libs)     LIBS_STRICT=1 ;;
@@ -222,6 +227,21 @@ if [ "$FLAGS" -eq 1 ]; then
     bad "run_vm_flag_tests.py exited $flags_rc: $work/flags.log"
   fi
   grep -q '^Traceback' "$work/flags.log" && bad "run_vm_flag_tests.py raised: $work/flags.log"
+fi
+
+if [ "$CORPUS" -eq 1 ]; then
+  step "every program in the tree compiles and loads (obe_corpus_gate.py)"
+  start=$(date +%s)
+  python3 "$work/tools/fuzz/adhoc/obe_corpus_gate.py" "$work" "$work/core/release/deploy" "$work/corpus" "$JOBS" > "$work/corpus.log" 2>&1
+  corpus_rc=$?
+  grep '^images loaded\|^pairs attempted\|^verdict' "$work/corpus.log" | sed 's/^/   /'
+  if [ "$corpus_rc" -ne 0 ]; then
+    grep 'UNACCOUNTED \|UNUSED \|REFUSED\|DEPTH DIFFERS' "$work/corpus.log" | head -10
+    tail -3 "$work/corpus.log"
+    bad "obe_corpus_gate.py exited $corpus_rc: $work/corpus.log"
+  fi
+  rm -rf "$work/corpus/img" "$work/corpus/cover"   # the images: a few GB
+  echo "   $(( $(date +%s) - start )) s"
 fi
 
 echo

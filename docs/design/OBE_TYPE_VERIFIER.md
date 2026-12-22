@@ -130,7 +130,8 @@ so it belongs with a version bump, and three compiler changes come first,
 because a checker that refuses what the compiler writes refuses valid
 programs:
 
-1. **Write every cast.** `OBJ_INST_CAST` wherever `As(T)` narrows, including
+1. **Write every cast** (done in v2026.12.1: every class cast is checked when it
+   runs). `OBJ_INST_CAST` wherever `As(T)` narrows, including
    mid-chain. Then a static class is an upper bound the program cannot leave
    without a run-time check, "is an instance of" replaces "is related to", and
    a field index can be held to the static class itself. It costs one check per
@@ -220,6 +221,28 @@ whose class the image does not record: a capture (the captured variable's class
 is not in the closure's declarations), and an object of a class of no bundle,
 whose name a signature spells as it spells a generic's parameter. Both wait for
 the declared classes of section 1.
+
+What that is worth to someone who writes such a file was measured on the 20
+changed programs of one campaign of 20,000 (`--focus closures --seed 3`), each
+run on the release VM, on a VM built with AddressSanitizer at `-O3`, and on one
+that compares every field access with the object's own size:
+
+| programs | effect |
+|---|---|
+| 15 | one 8-byte read up to 24 bytes past the end of a captured object; the program goes on with a wrong number, once a heap address |
+| 1 | one 8-byte write past the end of a captured object, onto the next object's header; the program goes on |
+| 2 | a number used as an object or an array and written through: the VM crashes, at an address the file can choose |
+| 1 | a number used as an array and read through: the VM crashes |
+| 1 | a number declared an object array in a closure: the collector follows it and the VM crashes |
+
+So the accepted files are not only wrong programs: a file made on purpose can
+read and write memory of its choice. That is what the rule at the top of
+SECURITY_MODEL.md says of every `.obe`. `obc` writes no such file.
+
+Declared classes would add an id to each object and object-array declaration.
+Measured by adding one to 347 compiled programs, a compressed `.obe` grows by
+about 3% (4.3% at most); a `.obl`, which names classes by text until it is
+linked, by 4% to 9%.
 
 **What is still open.** A function value loaded from a field, a capture or an
 array element has no type in an image, so a call through it is unchecked, and

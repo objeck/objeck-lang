@@ -1426,7 +1426,11 @@ line end however its two bytes are delivered.
 - an empty line is an empty argument;
 - every other byte is part of the argument: spaces and quotes, a CR that no LF follows (also at
   the end of the file), and 0x1A, which is not an end of file on Windows either;
-- the text is UTF-8, and a file that holds a NUL byte is refused.
+- the text is UTF-8, on every system. A file that is not is refused, with `Unable to read the argument
+  file: invalid UTF-8 at byte N` (counted from 1) and exit code 1: this covers overlong forms, encoded
+  surrogates, code points above U+10FFFF and a character cut short. So a file saved as UTF-16 is refused;
+- a UTF-8 byte order mark at the start of the file is not part of the first argument;
+- a file that holds a NUL byte is refused.
 
 A file that is not there is not an error: the program gets the text `@arguments.txt`. One that is
 there and cannot be read, or only in part, is.

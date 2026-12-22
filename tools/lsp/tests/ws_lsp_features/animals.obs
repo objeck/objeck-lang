@@ -30,7 +30,7 @@ class Animal {
 	Test: inlay hints — parameters "name" and "legs" should appear
 	at call sites like Animal->New("Dog", 4).
 	~#
-	method : public : native : ToString() ~ String;
+	method : public : native : ToString() ~ String { return @name; }
 }
 
 class Dog from Animal implements Speaker {

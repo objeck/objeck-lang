@@ -154,7 +154,7 @@
      <li><strong>The dimensions of an array in compiled code.</strong> The interpreter checks that an array indexed with several indices has that many dimensions; the compiled array access does not, and an <code>Int[]</code> can be returned where a <code>String[,]</code> is spelled (Int and object arrays are one kind to the verifier).</li>
      <li><strong>The bundled-executable path</strong> (<code>buffer_end = nullptr</code>) is verified but not bounds-checked while it is read.</li>
     </ul>
-    <p>So the rule at the top of this page still stands: a crafted <code>.obe</code> can still corrupt memory through the stack or through a trap's arguments.</p>
+    <p>So the rule at the top of this page still stands: a crafted <code>.obe</code> can still corrupt memory, through a trap's arguments or through a field of an object whose class the file does not record (measured in <a href="https://github.com/objeck/objeck-lang/blob/master/docs/design/OBE_TYPE_VERIFIER.md" target="_blank" rel="noopener">design/OBE_TYPE_VERIFIER.md</a>, section 3).</p>
     <hr class="section-end">
     <h2 id="the-playground">The playground</h2>
     <p><a href="https://playground.objeck.org">playground.objeck.org</a> runs untrusted programs. It does not rely on the VM for isolation. Its backend (<code>programs/web-playground/backend</code>) compiles the visitor's <em>source</em> with <code>obc</code> -- it never accepts an <code>.obe</code> -- and then runs it in a Docker container (<code>app/services/sandbox.py:206-236</code>):</p>
@@ -171,7 +171,7 @@
     <hr class="section-end">
     <h2 id="planned">Planned</h2>
     <ul>
-     <li><strong>Declared classes</strong>, completing the verifier: the static class of each object local, field, capture and array element, and the type of each function-typed one, written by the compiler and read by the loader. It is a format change, and three things the compiler does today have to change with it (a cast it checks and does not write, an enum declared as an object, a temporary declared as another type than it holds); the design is <a href="https://github.com/objeck/objeck-lang/blob/master/docs/design/OBE_TYPE_VERIFIER.md" target="_blank" rel="noopener">design/OBE_TYPE_VERIFIER.md</a>. With it, "a crafted <code>.obe</code> is native code" becomes "a crafted <code>.obe</code> is refused".</li>
+     <li><strong>Declared classes</strong>, completing the verifier: the static class of each object local, field, capture and array element, and the type of each function-typed one, written by the compiler and read by the loader. It is a format change, and two things the compiler does today have to change with it (an enum declared as an object, a temporary declared as another type than it holds); the design is <a href="https://github.com/objeck/objeck-lang/blob/master/docs/design/OBE_TYPE_VERIFIER.md" target="_blank" rel="noopener">design/OBE_TYPE_VERIFIER.md</a>. With it, "a crafted <code>.obe</code> is native code" becomes "a crafted <code>.obe</code> is refused".</li>
      <li><strong>Deny flags</strong> on <code>obr</code>, for capabilities a program should not have even when it asks: native libraries (<code>DllProxy</code>), running commands, the file system, the network. Each would make the matching traps fail as a runtime error. Together with a complete verifier, they would let <code>obr</code> itself enforce what the playground currently enforces only with a container and a source scan.</li>
     </ul>
     <p>Until both exist, the rule at the top of this page stands.</p>
