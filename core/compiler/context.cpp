@@ -273,6 +273,18 @@ void ContextAnalyzer::ProcessFatalError(ParseNode* node, const std::wstring& msg
 }
 
 /****************************
+ * Before a pass goes a level down: the
+ * tree is refused, not followed, when it is
+ * deeper than the stack (see StackIsLow)
+ ****************************/
+void ContextAnalyzer::CheckStack(ParseNode* node)
+{
+  if(StackIsLow()) {
+    ProcessFatalError(node, STACK_IS_LOW_MESSAGE);
+  }
+}
+
+/****************************
  * Emits an error
  ****************************/
 void ContextAnalyzer::ProcessError(const std::wstring& fn, int ln, int lp, const std::wstring& msg)
@@ -3569,6 +3581,7 @@ void ContextAnalyzer::AnalyzeStatement(Statement* statement, const int depth)
 {
   ResolveSiteScope site_scope(resolve_site, statement);
   if(statement) {
+    CheckStack(statement);
    switch(statement->GetStatementType()) {
     case EMPTY_STMT:
     case SYSTEM_STMT:
@@ -3709,6 +3722,7 @@ void ContextAnalyzer::AnalyzeExpression(Expression* expression, const int depth)
 {
   ResolveSiteScope site_scope(resolve_site, expression);
   if(expression) {
+    CheckStack(expression);
     // Already lowered to a concatenation that carries the call chain: a second
     // visit (AnalyzeStringConcat probes an operand before AnalyzeCalculation
     // visits it again) would build a fresh concatenation WITHOUT the chain,
@@ -6049,7 +6063,6 @@ void ContextAnalyzer::AnalyzeNewArrayCall(MethodCall* method_call, const int dep
     // validate array parameters
     for(size_t i = 0; i < expressions.size(); ++i) {
       Expression* expression = expressions[i];
-      AnalyzeExpression(expression, depth + 1);
       Type* type = GetExpressionType(expression, depth + 1);
       if(type && IsWholeArray(expression)) {
         ProcessError(expression, L"An array is not a size: expected a Byte, Char, Int or Enum value\n\tTo copy an array, put it in a variable and give that variable alone");
@@ -6160,6 +6173,113 @@ void ContextAnalyzer::AnalyzeParentCall(MethodCall* method_call, const int depth
 void ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, const int depth)
 {
   MethodCall* method_call = expression->GetMethodCall();
+  if(!method_call) {
+    return;
+  }
+
+  // The call that takes a chain as its argument, and the operator, assignment or test that reads its
+  // type, come here for each link that has been analyzed before. Analyzing a link analyzes its arguments,
+  // so 'a->B()->C(a->B()->C(..))' cost a multiple of the level inside it at every level: a builder's
+  // calls nested six deep did not finish.
+  if(IsLinkSettled(expression, method_call)) {
+    // a 'Get()' put after the link to read a holder's value
+    if(settled_links[method_call].next != method_call->GetMethodCall()) {
+      settled_links[method_call].next = method_call->GetMethodCall();
+      ++nested_call_depth;
+      AnalyzeExpressionMethodCall(static_cast<Expression*>(method_call), depth + 1);
+      --nested_call_depth;
+    }
+    RogueReturn(method_call);
+    return;
+  }
+
+  CheckStack(static_cast<Expression*>(method_call));
+  AnalyzeChainLink(expression, method_call, depth);
+  if(method_call->GetCallType() != ENUM_CALL) {
+    SettleLink(expression, method_call);
+  }
+}
+
+/****************************
+ * What a type is, for IsLinkSettled: a Type
+ * is changed in place when its name is resolved
+ ****************************/
+static void AppendTypeKey(Type* type, std::wstring& key)
+{
+  if(!type) {
+    key += L'-';
+    return;
+  }
+
+  key += std::to_wstring((int)type->GetType()) + L':' + std::to_wstring(type->GetDimension()) + L':' + type->GetName() + L':' + type->GetMethodGeneric() + L':' + type->GetClassGeneric();
+  for(Type* generic : type->GetGenerics()) {
+    key += L'<';
+    AppendTypeKey(generic, key);
+  }
+  if(type->GetType() == FUNC_TYPE) {
+    for(Type* parameter : type->GetFunctionParameters()) {
+      key += L'(';
+      AppendTypeKey(parameter, key);
+    }
+    key += L')';
+    AppendTypeKey(type->GetFunctionReturn(), key);
+  }
+}
+
+/****************************
+ * What the analysis of a link of a call
+ * chain starts from and what it leaves: if
+ * none of it has changed, another analysis
+ * would find what the last one did.
+ ****************************/
+PARSER_NO_INLINE std::wstring ContextAnalyzer::LinkKey(Expression* expression, MethodCall* method_call)
+{
+  std::wstring key;
+  AppendTypeKey(expression->GetEvalType(), key);
+  key += L'|';
+  AppendTypeKey(expression->GetCastType(), key);
+  key += L'|';
+  AppendTypeKey(expression->GetTypeOf(), key);
+  key += L'|';
+  AppendTypeKey(method_call->GetEvalType(), key);
+  key += L'|';
+  AppendTypeKey(method_call->GetCastType(), key);
+  key += L'|';
+  AppendTypeKey(method_call->GetTypeOf(), key);
+
+  return key;
+}
+
+PARSER_NO_INLINE bool ContextAnalyzer::IsLinkSettled(Expression* expression, MethodCall* method_call)
+{
+  std::unordered_map<MethodCall*, SettledLink>::iterator found = settled_links.find(method_call);
+  if(found == settled_links.end()) {
+    return false;
+  }
+
+  const SettledLink& link = found->second;
+  ExpressionList* arguments = method_call->GetCallingParameters();
+  return link.receiver == expression && link.method == current_method && link.lambda == capture_lambda &&
+    (arguments ? link.arguments == arguments->GetExpressions() : link.arguments.empty()) && link.key == LinkKey(expression, method_call);
+}
+
+PARSER_NO_INLINE void ContextAnalyzer::SettleLink(Expression* expression, MethodCall* method_call)
+{
+  SettledLink& link = settled_links[method_call];
+  link.receiver = expression;
+  link.next = method_call->GetMethodCall();
+  link.method = current_method;
+  link.lambda = capture_lambda;
+  link.arguments = method_call->GetCallingParameters() ? method_call->GetCallingParameters()->GetExpressions() : std::vector<Expression*>();
+  link.key = LinkKey(expression, method_call);
+}
+
+/****************************
+ * Analyzes a link of a call chain,
+ * and the links after it
+ ****************************/
+void ContextAnalyzer::AnalyzeChainLink(Expression* expression, MethodCall* method_call, const int depth)
+{
   if(method_call) {
     if(method_call->GetCallType() == ENUM_CALL) {
       if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
@@ -9131,6 +9251,12 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
   Type* type = entry->GetType();
   AnalyzeVariableFunctionParameters(type, static_cast<Expression*>(method_call));
 
+  // The arguments of a call by name were analyzed when it was looked for in the classes. Those of
+  // 'F(a)(b)' were not. (Analyzed a second time below, they made 'f(f(f(..)))' twice the work at each level.)
+  if(method_call->IsCurriedCall()) {
+    AnalyzeExpressions(method_call->GetCallingParameters(), depth + 1);
+  }
+
   // get calling and function parameters
   const std::vector<Type*> func_params = type->GetFunctionParameters();
   std::vector<Expression*> calling_params = method_call->GetCallingParameters()->GetExpressions();
@@ -9189,7 +9315,12 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
     param_words += (func_params[i]->GetType() == FUNC_TYPE && func_params[i]->GetDimension() == 0) ? 2 : 1;
   }
   type->SetFunctionParameterCount(param_words);
-  AnalyzeExpressions(boxed_resolved_params, depth + 1);
+  // a lambda is inferred from the parameter it is passed to
+  for(Expression* parameter : boxed_resolved_params->GetExpressions()) {
+    if(parameter->GetExpressionType() == LAMBDA_EXPR) {
+      AnalyzeExpression(parameter, depth + 1);
+    }
+  }
 
   // check parameters against the dynamic definition. An exact encoding is a
   // match; otherwise each argument is matched by the rules a named call uses,
@@ -9211,6 +9342,22 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
   if(!params_match) {
     ProcessError(static_cast<Expression*>(method_call), L"Undefined function/method call: '" + call_name +
                  L"(..)'\n\tEnsure calling parameters are properly casted\n\tConsider first class and static use function calls");
+  }
+  else {
+    // a number is converted to the parameter's type, as in a call by name: a Float passed for an Int
+    // reached the function as its bits
+    const std::vector<Expression*> passed_params = boxed_resolved_params->GetExpressions();
+    for(size_t i = 0; i < passed_params.size() && i < func_params.size(); ++i) {
+      Expression* last = passed_params[i];
+      while(last->GetMethodCall()) {
+        last = last->GetMethodCall();
+      }
+      Type* passed = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
+      if(passed && func_params[i]->GetDimension() == 0 && IsScalar(last) &&
+         (passed->GetType() == FLOAT_TYPE) != (func_params[i]->GetType() == FLOAT_TYPE)) {
+        AnalyzeRightCast(func_params[i], last->GetEvalType(), last, true, depth + 1);
+      }
+    }
   }
   // reset calling parameters
   method_call->SetCallingParameters(boxed_resolved_params);
@@ -11522,7 +11669,16 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
     // length: twenty terms compiled in three seconds, twenty-four in over a
     // minute, and a thirty-term sum never finished (nine gigabytes and
     // counting).
-    AnalyzeExpression(left, depth + 1);
+    //
+    // The first operand of a run of '+' was analyzed to learn that the run is no concatenation (see
+    // AnalyzeStringConcat). Analyzed again here, it made 'a + b - c + d ...' take time that doubled at
+    // every '+' after a '-': sixty terms did not finish.
+    if(probed_operand == left) {
+      probed_operand = nullptr;
+    }
+    else {
+      AnalyzeExpression(left, depth + 1);
+    }
     AnalyzeExpression(right, depth + 1);
 
     AnalyzeCalculationOperands(expression, depth);
@@ -13210,6 +13366,13 @@ Expression* ContextAnalyzer::UnboxingExpression(Type* to_type, Expression* from_
     return nullptr;
   }
 
+  // The calls after a holder have read its value: 'F(IntRef->New(-5)->Get()->Abs())'. They were taken
+  // for a holder still to be read and replaced by one 'Get()', so F was given -5; and the argument was
+  // analyzed again at each level of 'IntRef->New(IntRef->New(..)->Get())'.
+  if(from_expr->GetMethodCall()) {
+    return nullptr;
+  }
+
   Type* from_type = GetExpressionType(from_expr, depth);
   if(!from_type) {
     return nullptr;
@@ -13279,6 +13442,8 @@ Expression* ContextAnalyzer::BoxExpression(Type* to_type, Expression* from_expr,
       box_expressions->AddExpression(from_expr);
       MethodCall* box_method_call = TreeFactory::Instance()->MakeMethodCall(from_expr->GetFileName(), from_expr->GetLineNumber(), from_expr->GetLinePosition(),
                                                                             -1, -1, NEW_INST_CALL, to_type->GetName(), box_expressions);
+      // the value has been analyzed, or it would have no type
+      params_analyzed = box_method_call;
       AnalyzeMethodCall(box_method_call, depth);
       return box_method_call;
     }
@@ -15255,122 +15420,176 @@ Enum* ContextAnalyzer::GetExpressionEnum(Type* type, Expression* expression, int
   return type_enum;
 }
 
+/****************************
+ * The '+' at the left of a '+', or
+ * nullptr. A parenthesised '+' with its
+ * own call chain or cast, as in
+ * `("<" + t)->Size() + 1`, is ONE
+ * operand; flattening through it
+ * dropped the chain.
+ ****************************/
+static CalculatedExpression* LeftAddition(Expression* expression)
+{
+  Expression* left = static_cast<CalculatedExpression*>(expression)->GetLeft();
+  if(left && left->GetExpressionType() == ADD_EXPR && !left->GetMethodCall() && !left->GetCastType() && !left->GetTypeOf()) {
+    return static_cast<CalculatedExpression*>(left);
+  }
+
+  return nullptr;
+}
+
+/****************************
+ * The concatenation that a run of '+'
+ * is, or nullptr for an addition. Its
+ * first operand tells, and is analyzed
+ * for it: once, so an addition leaves it
+ * in 'probed_operand' for AnalyzeCalculation,
+ * and the '+' at its left, which is no
+ * concatenation either, in 'plain_addition'.
+ ****************************/
 StringConcat* ContextAnalyzer::AnalyzeStringConcat(Expression* expression, int depth) {
-  if(expression->GetExpressionType() == ADD_EXPR) {
-    std::list<Expression*> concat_exprs;
+  if(expression->GetExpressionType() != ADD_EXPR) {
+    return nullptr;
+  }
 
-    concat_exprs.push_front(static_cast<CalculatedExpression*>(expression)->GetRight());
-    Expression* calc_left_expr = static_cast<CalculatedExpression*>(expression)->GetLeft();
+  if(plain_addition == expression) {
+    Expression* addition = LeftAddition(expression);
+    plain_addition = addition != probed_operand ? addition : nullptr;
+    return nullptr;
+  }
 
-    // a parenthesised '+' with its own call chain or cast, `("<" + t)->Size() + 1`,
-    // is ONE operand; flattening through it dropped the chain
-    while(calc_left_expr && calc_left_expr->GetExpressionType() == ADD_EXPR &&
-          !calc_left_expr->GetMethodCall() && !calc_left_expr->GetCastType() && !calc_left_expr->GetTypeOf()) {
-      concat_exprs.push_front(static_cast<CalculatedExpression*>(calc_left_expr)->GetRight());
-      calc_left_expr = static_cast<CalculatedExpression*>(calc_left_expr)->GetLeft();
+  // (found before the first operand is analyzed: a concatenation there gives up its calls)
+  Expression* left_addition = LeftAddition(expression);
+  Expression* first = expression;
+  while(Expression* addition = LeftAddition(first)) {
+    first = addition;
+  }
+  first = static_cast<CalculatedExpression*>(first)->GetLeft();
+  if(!first) {
+    return nullptr;
+  }
+  AnalyzeExpression(first, depth + 1);
+
+  StringConcat* str_concat = MakeStringConcat(expression, first, depth);
+  if(!str_concat) {
+    probed_operand = first;
+    plain_addition = left_addition;
+  }
+
+  return str_concat;
+}
+
+/****************************
+ * The concatenation of the operands of a
+ * run of '+' whose first operand, which
+ * has been analyzed, is a String. Not part
+ * of AnalyzeStringConcat, which is on the
+ * stack for every level of an expression
+ * (see AnalyzeCalculationOperands).
+ ****************************/
+PARSER_NO_INLINE StringConcat* ContextAnalyzer::MakeStringConcat(Expression* expression, Expression* first, int depth) {
+  Expression* calc_left_expr = first;
+  Type* calc_left_type = nullptr;
+  // `("<" + t)->ToUpper()->Size() + 1`: the left operand is a concatenation
+  // whose chain ends in an Int, so this '+' is arithmetic, not a concatenation
+  Expression* left_concat = calc_left_expr->GetPreviousExpression();
+  if(left_concat && left_concat->GetExpressionType() == STR_CONCAT_EXPR) {
+    calc_left_type = EffectiveStackType(left_concat);
+    calc_left_expr = left_concat;
+  }
+  else {
+    calc_left_type = GetExpressionType(calc_left_expr, depth + 1);
+  }
+  // (a String[] is not a String: 'names + 1' is refused with the other operations on arrays)
+  if(!calc_left_type || calc_left_type->GetName() != L"System.String" || IsWholeArray(calc_left_expr)) {
+    return nullptr;
+  }
+
+  std::list<Expression*> concat_exprs;
+  for(Expression* addition = expression; addition != first; addition = static_cast<CalculatedExpression*>(addition)->GetLeft()) {
+    concat_exprs.push_front(static_cast<CalculatedExpression*>(addition)->GetRight());
+  }
+  concat_exprs.push_front(calc_left_expr);
+
+  std::unordered_map<Expression*, Method*> methods_to_string;
+  std::unordered_map<Expression*, LibraryMethod*> lib_methods_to_string;
+
+  for(std::list<Expression*>::iterator iter = concat_exprs.begin(); iter != concat_exprs.end(); ++iter) {
+    Expression* concat_expr = *iter;
+    // The leftmost operand was analyzed above, to learn whether this '+'
+    // is a concatenation at all. Analyzing it again is not free: analysis
+    // has side effects, and AnalyzeCharacterString appends interpolated
+    // segments on every visit, so "{$a}" + b emitted the {$a} append twice
+    // and printed AAB (#752). The right operands are visited once, here.
+    if(concat_expr != calc_left_expr) {
+      AnalyzeExpression(concat_expr, depth + 1);
+      // a parenthesised concatenation is one operand, with its own chain or, 'a + (b + c)', without
+      Expression* inner_concat = concat_expr->GetPreviousExpression();
+      if(inner_concat && inner_concat->GetExpressionType() == STR_CONCAT_EXPR) {
+        concat_expr = inner_concat;
+        *iter = concat_expr;
+      }
     }
 
-    if(calc_left_expr) {
-      AnalyzeExpression(calc_left_expr, depth + 1);
-      Type* calc_left_type = nullptr;
-      // `("<" + t)->ToUpper()->Size() + 1`: the left operand is a concatenation
-      // whose chain ends in an Int, so this '+' is arithmetic, not a concatenation
-      Expression* left_concat = calc_left_expr->GetPreviousExpression();
-      if(left_concat && left_concat->GetExpressionType() == STR_CONCAT_EXPR) {
-        calc_left_type = EffectiveStackType(left_concat);
-        calc_left_expr = left_concat;
+    // what the operand pushes, i.e. the END of a call chain: `x->Abs()->ToString()`
+    // is a String though its head is an Int (see EffectiveStackType)
+    Type* concat_type = EffectiveStackType(concat_expr);
+    if(concat_type) {
+      if(IsWholeArray(concat_expr)) {
+        ProcessError(concat_expr, L"An array cannot be joined to a String with '+'\n\tUse 'ToString()' for its text");
       }
-      else {
-        calc_left_type = GetExpressionType(calc_left_expr, depth + 1);
+      else if(concat_type->GetType() == NIL_TYPE) {
+        ProcessError(concat_expr, L"Invalid operation '+' between types: System.String and Nil");
       }
-      // (a String[] is not a String: 'names + 1' is refused with the other operations on arrays)
-      if(calc_left_type && calc_left_type->GetName() == L"System.String" && !IsWholeArray(calc_left_expr)) {
-        concat_exprs.push_front(calc_left_expr);
-
-        std::unordered_map<Expression*, Method*> methods_to_string;
-        std::unordered_map<Expression*, LibraryMethod*> lib_methods_to_string;
-
-        for(std::list<Expression*>::iterator iter = concat_exprs.begin(); iter != concat_exprs.end(); ++iter) {
-          Expression* concat_expr = *iter;
-          // The leftmost operand was analyzed above, to learn whether this '+'
-          // is a concatenation at all. Analyzing it again is not free: analysis
-          // has side effects, and AnalyzeCharacterString appends interpolated
-          // segments on every visit, so "{$a}" + b emitted the {$a} append twice
-          // and printed AAB (#752). The right operands are visited once, here.
-          if(concat_expr != calc_left_expr) {
-            AnalyzeExpression(concat_expr, depth + 1);
-            // a parenthesised concatenation is one operand, with its own chain or, 'a + (b + c)', without
-            Expression* inner_concat = concat_expr->GetPreviousExpression();
-            if(inner_concat && inner_concat->GetExpressionType() == STR_CONCAT_EXPR) {
-              concat_expr = inner_concat;
-              *iter = concat_expr;
-            }
-          }
-
-          // what the operand pushes, i.e. the END of a call chain: `x->Abs()->ToString()`
-          // is a String though its head is an Int (see EffectiveStackType)
-          Type* concat_type = EffectiveStackType(concat_expr);
-          if(concat_type) {
-            if(IsWholeArray(concat_expr)) {
-              ProcessError(concat_expr, L"An array cannot be joined to a String with '+'\n\tUse 'ToString()' for its text");
-            }
-            else if(concat_type->GetType() == NIL_TYPE) {
-              ProcessError(concat_expr, L"Invalid operation '+' between types: System.String and Nil");
-            }
-            else if(concat_type->GetType() == CLASS_TYPE && concat_type->GetName() != L"System.String" && concat_type->GetName() != L"String") {
-              const std::wstring cls_name = concat_type->GetName();
-              // enum and consts values are Int: no ToString, appended as the integer
-              if(HasProgramOrLibraryEnum(cls_name)) {
-                continue;
-              }
-              Method* method = nullptr;
-              LibraryMethod* lib_method = nullptr;
-              if(!ResolveConcatToString(cls_name, method, lib_method)) {
-                ProcessError(concat_expr, L"Class/enum variable does not have a 'ToString' method");
-              }
-              else if(method) {
-                methods_to_string[concat_expr] = method;
-              }
-              else if(lib_method) {
-                lib_methods_to_string[concat_expr] = lib_method;
-              }
-              else {
-                ProcessError(concat_expr, L"Class/enum variable does not have a public 'ToString' method");
-              }
-            }
-            else if(concat_type->GetType() == FUNC_TYPE) {
-              ProcessError(concat_expr, L"Invalid function variable type");
-            }
-          }
+      else if(concat_type->GetType() == CLASS_TYPE && concat_type->GetName() != L"System.String" && concat_type->GetName() != L"String") {
+        const std::wstring cls_name = concat_type->GetName();
+        // enum and consts values are Int: no ToString, appended as the integer
+        if(HasProgramOrLibraryEnum(cls_name)) {
+          continue;
         }
-
-        // create temporary variable for concat of strings and variables
-        StringConcat* str_concat = TreeFactory::Instance()->MakeStringConcat(concat_exprs, methods_to_string, lib_methods_to_string);
-        Type * type = TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.String");
-        // Each concatenation needs its OWN accumulator. EmitStringConcat lowers a
-        // concatenation to "allocate a System.String, store it in this slot, then
-        // for each part evaluate the part, load the slot and Append". A single slot
-        // per method was therefore wrong the moment concatenations could nest: an
-        // inner one (a call argument that is itself a concatenation, say) allocates
-        // its own String, overwrites the slot the outer one is still accumulating
-        // into, and the outer then appends into the inner's object. That silently
-        // duplicated values and could drop an operand outright -- issue #746's
-        // sibling, #750. Probe for an unused name so every node gets a fresh slot.
-        const std::wstring scope_prefix = current_method->GetName() + L":#_add_concat_#";
-        const std::wstring scope_name = scope_prefix + std::to_wstring(FirstFreeHiddenIndex(current_table, scope_prefix));
-
-        SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(scope_name, type, false, true);
-        current_table->AddEntry(entry, true);
-        str_concat->SetConcat(entry);
-        // an error about it was reported at line -1
-        str_concat->SetPlace(expression);
-
-        return str_concat;
+        Method* method = nullptr;
+        LibraryMethod* lib_method = nullptr;
+        if(!ResolveConcatToString(cls_name, method, lib_method)) {
+          ProcessError(concat_expr, L"Class/enum variable does not have a 'ToString' method");
+        }
+        else if(method) {
+          methods_to_string[concat_expr] = method;
+        }
+        else if(lib_method) {
+          lib_methods_to_string[concat_expr] = lib_method;
+        }
+        else {
+          ProcessError(concat_expr, L"Class/enum variable does not have a public 'ToString' method");
+        }
+      }
+      else if(concat_type->GetType() == FUNC_TYPE) {
+        ProcessError(concat_expr, L"Invalid function variable type");
       }
     }
   }
 
-  return nullptr;
+  // create temporary variable for concat of strings and variables
+  StringConcat* str_concat = TreeFactory::Instance()->MakeStringConcat(concat_exprs, methods_to_string, lib_methods_to_string);
+  Type * type = TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.String");
+  // Each concatenation needs its OWN accumulator. EmitStringConcat lowers a
+  // concatenation to "allocate a System.String, store it in this slot, then
+  // for each part evaluate the part, load the slot and Append". A single slot
+  // per method was therefore wrong the moment concatenations could nest: an
+  // inner one (a call argument that is itself a concatenation, say) allocates
+  // its own String, overwrites the slot the outer one is still accumulating
+  // into, and the outer then appends into the inner's object. That silently
+  // duplicated values and could drop an operand outright -- issue #746's
+  // sibling, #750. Probe for an unused name so every node gets a fresh slot.
+  const std::wstring scope_prefix = current_method->GetName() + L":#_add_concat_#";
+  const std::wstring scope_name = scope_prefix + std::to_wstring(FirstFreeHiddenIndex(current_table, scope_prefix));
+
+  SymbolEntry* entry = TreeFactory::Instance()->MakeSymbolEntry(scope_name, type, false, true);
+  current_table->AddEntry(entry, true);
+  str_concat->SetConcat(entry);
+  // an error about it was reported at line -1
+  str_concat->SetPlace(expression);
+
+  return str_concat;
 }
 
 void ContextAnalyzer::AnalyzeCharacterStringVariable(SymbolEntry* entry, CharacterString* char_str, const InterpolationPlace& at, [[maybe_unused]] int depth)

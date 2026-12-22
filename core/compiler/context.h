@@ -450,6 +450,19 @@ std::vector<std::wstring> alt_error_method_names;
   // is passed to, so those are analyzed again).
   MethodCall* params_analyzed = nullptr;
   bool TakeParamsAnalyzed(MethodCall* method_call);
+  // what the look at a run of '+' has found, for the analysis of the addition: see AnalyzeStringConcat
+  Expression* probed_operand = nullptr;
+  Expression* plain_addition = nullptr;
+  // the links of call chains that have been analyzed: see AnalyzeExpressionMethodCall
+  struct SettledLink {
+    Expression* receiver = nullptr;
+    MethodCall* next = nullptr;
+    Method* method = nullptr;
+    Lambda* lambda = nullptr;
+    std::vector<Expression*> arguments;
+    std::wstring key;
+  };
+  std::unordered_map<MethodCall*, SettledLink> settled_links;
   Class* diag_class = nullptr;
   LibraryClass* diag_lib_class = nullptr;
   // the next call analyzed is the same call, tried on a parent of its class: keep the receiver
@@ -592,6 +605,7 @@ std::vector<std::wstring> alt_error_method_names;
 
   // checks for sting concatenation
   StringConcat* AnalyzeStringConcat(Expression* expression, int depth);
+  StringConcat* MakeStringConcat(Expression* expression, Expression* first, int depth);
 
   // validate variable cast
   void AnalyzeVariableCast(Type* to_type, Expression* expression);
@@ -780,6 +794,7 @@ std::vector<std::wstring> alt_error_method_names;
   void ProcessError(ParseNode* n, const std::wstring& msg);
   // records the error, then throws CompilerFatal with the same located text
   [[noreturn]] void ProcessFatalError(ParseNode* n, const std::wstring& msg);
+  void CheckStack(ParseNode* node);
   void ProcessWarning(ParseNode* n, const std::wstring& msg);
   void ProcessErrorAlternativeMethods(std::wstring &message);
   bool ReportJsonLiteralValue(MethodCall* method_call);
@@ -910,6 +925,10 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeDeclaration(Declaration * declaration, Class * klass, const int depth);
   // checks for method calls, which includes new array and object allocation
   void AnalyzeExpressionMethodCall(Expression* expression, const int depth);
+  void AnalyzeChainLink(Expression* expression, MethodCall* method_call, const int depth);
+  std::wstring LinkKey(Expression* expression, MethodCall* method_call);
+  bool IsLinkSettled(Expression* expression, MethodCall* method_call);
+  void SettleLink(Expression* expression, MethodCall* method_call);
   bool AnalyzeExpressionMethodCall(SymbolEntry* entry, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass);
   bool AnalyzeExpressionMethodCall(Expression* expression, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
   bool AnalyzeExpressionMethodCall(Type* type, const int dimension, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
