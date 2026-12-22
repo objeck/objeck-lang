@@ -1,0 +1,132 @@
+# EXTRA_LIBS: ai,agent,net,cipher,misc
+#~
+'model', 'sample', 'observe', 'infer', 'using', 'agent' and the settings of an agent are words only where the syntax
+puts them. Everywhere else, also in the file and the function that use the syntax, they are ordinary names: of a
+variable, a parameter, a field, a method, a function, a loop, a lambda's parameter and in a string interpolation.
+~#
+use System.AI, API.Agent, Collection;
+
+model Coin(infer : Float, model : Bool, agent : Int, prior : Int, importance : Int) ~ Bool {
+	enumerate := infer;
+	rain := sample Bernoulli(enumerate);
+	observe rain | model;
+	budget := agent + prior + importance;
+	return rain & budget > 0;
+}
+
+agent Helper(sample : String, observe : Int, infer : Vector<AgentReply>, model : String, agent : Int, backend : Int, steps : Int) {
+	backend : ScriptedBackend->New(infer);
+	instructions : "{$sample} {$observe} {$model} {$agent} {$backend}";
+	budget { steps : steps + observe; }
+}
+
+class Words {
+	@sample : Int;
+	@observe : Int;
+	@infer : Int;
+	@model : Int;
+	@agent : Int;
+
+	New(sample : Int, observe : Int, infer : Int, model : Int, agent : Int) {
+		@sample := sample;
+		@observe := observe;
+		@infer := infer;
+		@model := model;
+		@agent := agent;
+	}
+
+	method : public : sample() ~ Int { return @sample; }
+	method : public : observe() ~ Int { return @observe; }
+	method : public : infer() ~ Int { return @infer; }
+	method : public : model() ~ Int { return @model; }
+	method : public : agent() ~ Int { return @agent; }
+	function : public : infer(sample : Int) ~ Int { return sample + 1; }
+
+	method : public : Sum() ~ Int {
+		return sample() + observe() + infer() + model() + agent();
+	}
+}
+
+class ModelWordsAsNamesTest {
+	function : sample(observe : Int) ~ Int {
+		return observe * 2;
+	}
+
+	function : observe(sample : Int) ~ Int {
+		return sample * 3;
+	}
+
+	function : infer(infer : Int) ~ Int {
+		return infer * 5;
+	}
+
+	function : model(model : Int, agent : Int) ~ Int {
+		return model * 7 + agent;
+	}
+
+	function : agent(agent : Int) ~ Int {
+		return agent * 11;
+	}
+
+	function : Check(what : String, held : Bool) ~ Int {
+		if(held) {
+			return 0;
+		};
+		"FAIL: {$what}"->PrintLine();
+		return 1;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		fails := 0;
+
+		sample := 1;
+		observe := sample + 1;
+		infer : Int := observe + 1;
+		model := infer + 1;
+		agent := model + 1;
+		fails += Check("variables", sample + observe + infer + model + agent = 15);
+		fails += Check("interpolation", "{$sample}{$observe}{$infer}{$model}{$agent}"->Equals("12345"));
+
+		sample += 1;
+		observe -= 1;
+		infer *= 2;
+		fails += Check("assignments", sample = 2 & observe = 1 & infer = 6);
+
+		fails += Check("functions", sample(1) + observe(1) + infer(1) + model(1, 0) + agent(1) = 28);
+		fails += Check("a function of the variable", infer(infer) = 30);
+		fails += Check("methods", Words->New(1, 2, 3, 4, 5)->Sum() = 15 & Words->infer(1) = 2);
+
+		total := 0;
+		each(sample : 3) {
+			total += sample;
+		};
+		each(observe := [10, 20]) {
+			total += observe;
+		};
+		doubled := \(Int, Int) ~ Int : (sample, infer) => sample * infer;
+		fails += Check("loops and a lambda", total = 33 & doubled(3, 4) = 12);
+
+		using := 3;
+		enumerate := 4;
+		importance := 5;
+		fails += Check("the words after 'infer'", using + enumerate + importance = 12);
+
+		p := infer Coin(0.25, false, 1, 2, 3) using enumerate();
+		fails += Check("the model", p->GetEvidence() = 0.25 & p->Probability(true) = 1.0);
+
+		budget := 1;
+		tools := 2;
+		instructions := 3;
+		backend := budget + tools + instructions;
+		replies := Vector->New()<AgentReply>;
+		replies->AddBack(AgentReply->Say("fine"));
+		fails += Check("the agent", Helper->Build("a", 1, replies, "b", 2, backend, 3)->Run("x")->GetText()->Equals("fine"));
+
+		if(fails = 0) {
+			"model words as names: ok"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

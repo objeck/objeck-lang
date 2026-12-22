@@ -1,0 +1,16 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: 'observe' is reserved inside a model
+# EXPECT_ERROR_COUNT: 1
+#~
+A model's parameter called 'observe', not the first.
+~#
+use System.AI;
+
+model Rain(p : Float, observe : Bool) ~ Bool {
+	return sample Bernoulli(p);
+}
+
+class BadModelReserved {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

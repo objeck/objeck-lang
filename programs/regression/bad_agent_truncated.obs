@@ -1,0 +1,9 @@
+# EXTRA_LIBS: ai,agent,net,cipher,misc
+# EXPECT_COMPILE_ERROR: The agent 'Helper' is not closed
+#~
+The file ends in the middle of a setting of an agent.
+~#
+use API.Agent, System.AI;
+
+agent Helper {
+	backend : infer Coin() using enumerate(1, 2) ??

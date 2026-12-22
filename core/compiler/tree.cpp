@@ -822,6 +822,7 @@ Variable* Variable::Copy() {
   v->concrete_types = concrete_types;
   v->is_alt = is_alt;
   v->is_special = is_special;
+  v->is_compiler_written = is_compiler_written;
 
   return v;
 }

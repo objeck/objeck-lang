@@ -1,0 +1,117 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (14,57): 'using enumerate' takes no settings or the most runs allowed
+#~
+An 'infer' that did not parse, in every place an expression goes. Each is reported and the rest of the file is
+read: what comes after the 'infer' ('??' first of all) used what was not there, and ended the compiler.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+}
+
+class BadModelMalformedInfer {
+	function : A() ~ Posterior { return infer Coin() using enumerate(1, 2) ?? Nil; }
+	function : B() ~ Nil { p := infer Coin() using enumerate(1, 2) ?? Nil; }
+	function : C() ~ Nil { p := infer Coin() using enumerate(1, 2) ?? return; }
+	function : D() ~ Nil { p := infer Coin() using enumerate(1, 2)->Mean(); }
+	function : E() ~ Nil { p := infer Coin() using enumerate(1, 2)?->Mean() ?? 1.0; }
+	function : F() ~ Nil { p := infer Coin() using enumerate(1, 2)[0]; }
+	function : G() ~ Nil { p := infer Coin() using enumerate(1, 2)(1); }
+	function : H() ~ Nil { p := infer Coin() using enumerate(1, 2).Mean; }
+	function : I() ~ Nil { p := infer Coin() using enumerate(1, 2) + 1 * infer Coin() using enumerate(1, 2) - infer Coin() using enumerate(1, 2); }
+	function : J() ~ Nil { p := infer Coin() using enumerate(1, 2) = Nil | infer Coin() using enumerate(1, 2) <> Nil & infer Coin() using enumerate(1, 2) > 2; }
+	function : K() ~ Nil { p := infer Coin() using enumerate(1, 2) ? infer Coin() using enumerate(1, 2) : infer Coin() using enumerate(1, 2); }
+	function : L() ~ Nil { p := 1 >>> infer Coin() using enumerate(1, 2); q := infer Coin() using enumerate(1, 2) >>> 2; r := infer Coin() using enumerate(1, 2) << 1 and infer Coin() using enumerate(1, 2); }
+	function : M() ~ Nil { p := -(infer Coin() using enumerate(1, 2)); q := not infer Coin() using enumerate(1, 2); r := <>infer Coin() using enumerate(1, 2); }
+	function : N() ~ Nil { p := (infer Coin() using enumerate(1, 2))->Mean(); q := ((infer Coin() using enumerate(1, 2)) ?? Nil)->As(Posterior); }
+	function : O() ~ Nil { p := [infer Coin() using enumerate(1, 2), infer Coin() using enumerate(1, 2)][0]; q := Vector->New(infer Coin() using enumerate(1, 2)); }
+	function : P() ~ Nil { Q(infer Coin() using enumerate(1, 2), infer Coin() using enumerate(1, 2) ?? Nil); R->S(p : infer Coin() using enumerate(1, 2)); }
+	function : Q() ~ Nil { infer Coin() using enumerate(1, 2); infer Coin() using enumerate(1, 2) ?? Nil; infer Coin() using enumerate(1, 2)->Mode()->PrintLine(); }
+	function : R() ~ Nil { f := \() ~ Posterior : () => infer Coin() using enumerate(1, 2) ?? Nil; g := \() ~ Nil : () => { p := infer Coin() using enumerate(1, 2) ?? Nil; return; }; }
+	function : S() ~ Nil { if(infer Coin() using enumerate(1, 2) ?? true) { infer Coin() using enumerate(1, 2); } else if(infer Coin() using enumerate(1, 2)) { }; while(infer Coin() using enumerate(1, 2)) { }; do { infer Coin() using enumerate(1, 2); } while(infer Coin() using enumerate(1, 2)); }
+	function : T() ~ Nil { each(i := infer Coin() using enumerate(1, 2)) { }; reverse(i := infer Coin() using enumerate(1, 2)) { }; reverse(i : infer Coin() using enumerate(1, 2)) { }; for(i := infer Coin() using enumerate(1, 2); infer Coin() using enumerate(1, 2); i += infer Coin() using enumerate(1, 2);) { }; }
+	function : U() ~ Nil { p += infer Coin() using enumerate(1, 2) ?? 1; p := q := infer Coin() using enumerate(1, 2) ?? r; infer Coin() using enumerate(1, 2) := 3; x[infer Coin() using enumerate(1, 2)] := infer Coin() using enumerate(1, 2); }
+	function : V() ~ Nil { select(infer Coin() using enumerate(1, 2)) { label infer Coin() using enumerate(1, 2): { } }; m := match infer Coin() using enumerate(1, 2) { infer Coin() using enumerate(1, 2) => infer Coin() using enumerate(1, 2), other => infer Coin() using enumerate(1, 2) }; }
+	function : W() ~ Nil { try { infer Coin() using enumerate(1, 2); } on(e : Error) { p := infer Coin() using enumerate(1, 2); }; using(w := infer Coin() using enumerate(1, 2)) { }; critical(infer Coin() using enumerate(1, 2)) { }; assert infer Coin() using enumerate(1, 2) : infer Coin() using enumerate(1, 2); }
+	function : X() ~ Nil { "{$infer Coin() using enumerate(1, 2)}"->PrintLine(); j := json{"a": infer Coin() using enumerate(1, 2)}; h := {"a": infer Coin() using enumerate(1, 2) ?? 1}; t := infer Coin() using enumerate(1, 2)->TypeOf(Posterior); }
+	function : Y(p : Int := infer Coin() using enumerate(1, 2)) ~ Nil { if(infer Coin() using enumerate(1, 2) is Posterior q) { }; return infer Coin() using enumerate(1, 2); }
+
+	function : A2() ~ Posterior { return infer Coin() using ?? Nil; }
+	function : B2() ~ Nil { p := infer Coin() using ?? Nil; }
+	function : C2() ~ Nil { p := infer Coin() using ?? return; }
+	function : D2() ~ Nil { p := infer Coin() using->Mean(); }
+	function : E2() ~ Nil { p := infer Coin() using?->Mean() ?? 1.0; }
+	function : F2() ~ Nil { p := infer Coin() using[0]; }
+	function : G2() ~ Nil { p := infer Coin() using(1); }
+	function : H2() ~ Nil { p := infer Coin() using.Mean; }
+	function : I2() ~ Nil { p := infer Coin() using + 1 * infer Coin() using - infer Coin() using; }
+	function : J2() ~ Nil { p := infer Coin() using = Nil | infer Coin() using <> Nil & infer Coin() using > 2; }
+	function : K2() ~ Nil { p := infer Coin() using ? infer Coin() using : infer Coin() using; }
+	function : L2() ~ Nil { p := 1 >>> infer Coin() using; q := infer Coin() using >>> 2; r := infer Coin() using << 1 and infer Coin() using; }
+	function : M2() ~ Nil { p := -(infer Coin() using); q := not infer Coin() using; r := <>infer Coin() using; }
+	function : N2() ~ Nil { p := (infer Coin() using)->Mean(); q := ((infer Coin() using) ?? Nil)->As(Posterior); }
+	function : O2() ~ Nil { p := [infer Coin() using, infer Coin() using][0]; q := Vector->New(infer Coin() using); }
+	function : P2() ~ Nil { Q(infer Coin() using, infer Coin() using ?? Nil); R->S(p : infer Coin() using); }
+	function : Q2() ~ Nil { infer Coin() using; infer Coin() using ?? Nil; infer Coin() using->Mode()->PrintLine(); }
+	function : R2() ~ Nil { f := \() ~ Posterior : () => infer Coin() using ?? Nil; g := \() ~ Nil : () => { p := infer Coin() using ?? Nil; return; }; }
+	function : S2() ~ Nil { if(infer Coin() using ?? true) { infer Coin() using; } else if(infer Coin() using) { }; while(infer Coin() using) { }; do { infer Coin() using; } while(infer Coin() using); }
+	function : T2() ~ Nil { each(i := infer Coin() using) { }; reverse(i := infer Coin() using) { }; reverse(i : infer Coin() using) { }; for(i := infer Coin() using; infer Coin() using; i += infer Coin() using;) { }; }
+	function : U2() ~ Nil { p += infer Coin() using ?? 1; p := q := infer Coin() using ?? r; infer Coin() using := 3; x[infer Coin() using] := infer Coin() using; }
+	function : V2() ~ Nil { select(infer Coin() using) { label infer Coin() using: { } }; m := match infer Coin() using { infer Coin() using => infer Coin() using, other => infer Coin() using }; }
+	function : W2() ~ Nil { try { infer Coin() using; } on(e : Error) { p := infer Coin() using; }; using(w := infer Coin() using) { }; critical(infer Coin() using) { }; assert infer Coin() using : infer Coin() using; }
+	function : X2() ~ Nil { "{$infer Coin() using}"->PrintLine(); j := json{"a": infer Coin() using}; h := {"a": infer Coin() using ?? 1}; t := infer Coin() using->TypeOf(Posterior); }
+	function : Y2(p : Int := infer Coin() using) ~ Nil { if(infer Coin() using is Posterior q) { }; return infer Coin() using; }
+
+	function : A3() ~ Posterior { return infer Coin ?? Nil; }
+	function : B3() ~ Nil { p := infer Coin ?? Nil; }
+	function : C3() ~ Nil { p := infer Coin ?? return; }
+	function : D3() ~ Nil { p := infer Coin->Mean(); }
+	function : E3() ~ Nil { p := infer Coin?->Mean() ?? 1.0; }
+	function : F3() ~ Nil { p := infer Coin[0]; }
+	function : G3() ~ Nil { p := infer Coin(1); }
+	function : H3() ~ Nil { p := infer Coin.Mean; }
+	function : I3() ~ Nil { p := infer Coin + 1 * infer Coin - infer Coin; }
+	function : J3() ~ Nil { p := infer Coin = Nil | infer Coin <> Nil & infer Coin > 2; }
+	function : K3() ~ Nil { p := infer Coin ? infer Coin : infer Coin; }
+	function : L3() ~ Nil { p := 1 >>> infer Coin; q := infer Coin >>> 2; r := infer Coin << 1 and infer Coin; }
+	function : M3() ~ Nil { p := -(infer Coin); q := not infer Coin; r := <>infer Coin; }
+	function : N3() ~ Nil { p := (infer Coin)->Mean(); q := ((infer Coin) ?? Nil)->As(Posterior); }
+	function : O3() ~ Nil { p := [infer Coin, infer Coin][0]; q := Vector->New(infer Coin); }
+	function : P3() ~ Nil { Q(infer Coin, infer Coin ?? Nil); R->S(p : infer Coin); }
+	function : Q3() ~ Nil { infer Coin; infer Coin ?? Nil; infer Coin->Mode()->PrintLine(); }
+	function : R3() ~ Nil { f := \() ~ Posterior : () => infer Coin ?? Nil; g := \() ~ Nil : () => { p := infer Coin ?? Nil; return; }; }
+	function : S3() ~ Nil { if(infer Coin ?? true) { infer Coin; } else if(infer Coin) { }; while(infer Coin) { }; do { infer Coin; } while(infer Coin); }
+	function : T3() ~ Nil { each(i := infer Coin) { }; reverse(i := infer Coin) { }; reverse(i : infer Coin) { }; for(i := infer Coin; infer Coin; i += infer Coin;) { }; }
+	function : U3() ~ Nil { p += infer Coin ?? 1; p := q := infer Coin ?? r; infer Coin := 3; x[infer Coin] := infer Coin; }
+	function : V3() ~ Nil { select(infer Coin) { label infer Coin: { } }; m := match infer Coin { infer Coin => infer Coin, other => infer Coin }; }
+	function : W3() ~ Nil { try { infer Coin; } on(e : Error) { p := infer Coin; }; using(w := infer Coin) { }; critical(infer Coin) { }; assert infer Coin : infer Coin; }
+	function : X3() ~ Nil { "{$infer Coin}"->PrintLine(); j := json{"a": infer Coin}; h := {"a": infer Coin ?? 1}; t := infer Coin->TypeOf(Posterior); }
+	function : Y3(p : Int := infer Coin) ~ Nil { if(infer Coin is Posterior q) { }; return infer Coin; }
+
+	function : A4() ~ Posterior { return infer Coin() using magic(1) ?? Nil; }
+	function : B4() ~ Nil { p := infer Coin() using magic(1) ?? Nil; }
+	function : C4() ~ Nil { p := infer Coin() using magic(1) ?? return; }
+	function : D4() ~ Nil { p := infer Coin() using magic(1)->Mean(); }
+	function : E4() ~ Nil { p := infer Coin() using magic(1)?->Mean() ?? 1.0; }
+	function : F4() ~ Nil { p := infer Coin() using magic(1)[0]; }
+	function : G4() ~ Nil { p := infer Coin() using magic(1)(1); }
+	function : H4() ~ Nil { p := infer Coin() using magic(1).Mean; }
+	function : I4() ~ Nil { p := infer Coin() using magic(1) + 1 * infer Coin() using magic(1) - infer Coin() using magic(1); }
+	function : J4() ~ Nil { p := infer Coin() using magic(1) = Nil | infer Coin() using magic(1) <> Nil & infer Coin() using magic(1) > 2; }
+	function : K4() ~ Nil { p := infer Coin() using magic(1) ? infer Coin() using magic(1) : infer Coin() using magic(1); }
+	function : L4() ~ Nil { p := 1 >>> infer Coin() using magic(1); q := infer Coin() using magic(1) >>> 2; r := infer Coin() using magic(1) << 1 and infer Coin() using magic(1); }
+	function : M4() ~ Nil { p := -(infer Coin() using magic(1)); q := not infer Coin() using magic(1); r := <>infer Coin() using magic(1); }
+	function : N4() ~ Nil { p := (infer Coin() using magic(1))->Mean(); q := ((infer Coin() using magic(1)) ?? Nil)->As(Posterior); }
+	function : O4() ~ Nil { p := [infer Coin() using magic(1), infer Coin() using magic(1)][0]; q := Vector->New(infer Coin() using magic(1)); }
+	function : P4() ~ Nil { Q(infer Coin() using magic(1), infer Coin() using magic(1) ?? Nil); R->S(p : infer Coin() using magic(1)); }
+	function : Q4() ~ Nil { infer Coin() using magic(1); infer Coin() using magic(1) ?? Nil; infer Coin() using magic(1)->Mode()->PrintLine(); }
+	function : R4() ~ Nil { f := \() ~ Posterior : () => infer Coin() using magic(1) ?? Nil; g := \() ~ Nil : () => { p := infer Coin() using magic(1) ?? Nil; return; }; }
+	function : S4() ~ Nil { if(infer Coin() using magic(1) ?? true) { infer Coin() using magic(1); } else if(infer Coin() using magic(1)) { }; while(infer Coin() using magic(1)) { }; do { infer Coin() using magic(1); } while(infer Coin() using magic(1)); }
+	function : T4() ~ Nil { each(i := infer Coin() using magic(1)) { }; reverse(i := infer Coin() using magic(1)) { }; reverse(i : infer Coin() using magic(1)) { }; for(i := infer Coin() using magic(1); infer Coin() using magic(1); i += infer Coin() using magic(1);) { }; }
+	function : U4() ~ Nil { p += infer Coin() using magic(1) ?? 1; p := q := infer Coin() using magic(1) ?? r; infer Coin() using magic(1) := 3; x[infer Coin() using magic(1)] := infer Coin() using magic(1); }
+	function : V4() ~ Nil { select(infer Coin() using magic(1)) { label infer Coin() using magic(1): { } }; m := match infer Coin() using magic(1) { infer Coin() using magic(1) => infer Coin() using magic(1), other => infer Coin() using magic(1) }; }
+	function : W4() ~ Nil { try { infer Coin() using magic(1); } on(e : Error) { p := infer Coin() using magic(1); }; using(w := infer Coin() using magic(1)) { }; critical(infer Coin() using magic(1)) { }; assert infer Coin() using magic(1) : infer Coin() using magic(1); }
+	function : X4() ~ Nil { "{$infer Coin() using magic(1)}"->PrintLine(); j := json{"a": infer Coin() using magic(1)}; h := {"a": infer Coin() using magic(1) ?? 1}; t := infer Coin() using magic(1)->TypeOf(Posterior); }
+	function : Y4(p : Int := infer Coin() using magic(1)) ~ Nil { if(infer Coin() using magic(1) is Posterior q) { }; return infer Coin() using magic(1); }
+}

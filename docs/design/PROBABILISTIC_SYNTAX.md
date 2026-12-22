@@ -28,6 +28,12 @@ infer Name(arguments) using method(settings)             # an expression, anywhe
   only before an identifier, `sample` and `observe` only inside a model body. Everywhere else all four are ordinary names, so no
   existing program changes meaning. A program that uses none of the syntax compiles to the same `.obe` as before; this was checked
   by compiling all 1,329 sources in `programs/regression` with the old and the new compiler.
+* **`sample` and `observe` are reserved inside a model.** There they begin a draw and an observation, so nothing in a model can be
+  called either: a parameter, a local, the variable of a loop, a lambda's parameter, or the name in an `on`, a `using` or an `is`. Each
+  is a compile error at the name (`'sample' is reserved inside a model ...`). A parameter called `sample` was accepted before, and
+  could then not be read. `infer`, `model`, `using` and the names of the methods are reserved nowhere, also in a model: `infer` is
+  the expression only when a name follows it. Nor are the words of an `agent`. Outside a model all of them are ordinary names
+  (`model_words_as_names_test`).
 * `observe (x + 1.0) ~ Normal(m, s);` is read as a value, not as the start of a function type (`(Int) ~ Int`), by looking past the
   matching parenthesis for the `~`.
 
@@ -42,7 +48,7 @@ class Coin {
   function : public : Run(prob$trace : System.AI.ProbTrace, p : Float) ~ Bool { ... }
   function : public : Model(p : Float) ~ System.AI.ProbModel {
     return System.AI.ProbModel->New("Coin", \(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob$t) => {
-      return System.AI.ProbValue->Of(Coin->Run(prob$t, p));
+      return System.AI.ProbValue->Of(Coin->Run(prob$t, p));   # Shop.Coin->Run in a bundle Shop
     });
   }
 }
@@ -66,9 +72,15 @@ class Coin {
   misspelled variable in a model is reported where the user wrote it (the `agent` mechanism). Diagnostics are de-duplicated, so an
   error in a body that is read twice is reported once.
 * **Hygiene.** The names the lowering adds (`prob$trace`, `prob$t`) have a `$` inside, which the scanner reads only in the text
-  the compiler writes and no program can spell. A model, its parameters and its locals may therefore be called anything, including
+  the compiler writes and no program can spell, in a string interpolation either (`"{$prob$trace}"` is an undefined variable).
+  A model, its parameters and its locals may therefore be called anything but `sample` and `observe`, including
   `prob__trace` or `prob__total`: none can take the place of one the compiler writes, and the debugger and the editor hide a
   name for the `$` and never for a prefix someone might have written.
+* **A class is a class.** In `infer M(...)` and `sample Dist(...)`, `M` and `Dist` are classes by their place in the syntax, and so is
+  every class name the lowering writes (`System.AI.Infer`, `System.AI.ProbModel`, `System.AI.ProbValue`, and the model's own, with its bundle, before
+  `->Run`). The parser marks each such call (`MethodCall::SetClassReceiver`) and the analyzer then never looks for a variable, so a
+  variable, parameter, field, method or lambda parameter called `M` changes nothing. The names an `agent` and a `prompt`
+  literal write are marked the same way. (`M->Run(...)` written by hand is an ordinary call, where a variable `M` comes first.)
 
 ## Semantics
 
@@ -159,12 +171,15 @@ sampled.)
 Each message is pinned by a `bad_model_*` test with its line and column and `# EXPECT_ERROR_COUNT: 1`, except one that checks an
 error in a body is reported once. They are: a model with no result type, a result type that is not Bool, Int, Float or String
 (a name, and a name followed by `[`), an unclosed body, `sample` or `observe` outside a model, `sample` with no distribution,
-`observe` of a literal, `infer` with no `using`, an unknown method, a wrong number of settings for `importance` or `enumerate`, and an error inside the body.
+`observe` of a literal, `infer` with no `using`, an unknown method, a wrong number of settings for `importance` or `enumerate`, an error inside the body, and a
+parameter or variable called `sample` or `observe`. A malformed `infer`, `sample` or `observe` is reported in every place an expression goes
+(before `??`, `->`, `[`, an operator, in a lambda, at the end of the file), and never ends the compiler.
 After a malformed header the parser skips the body, so one mistake gives one message and not a cascade.
 
 ## In the editor and the debugger
 
-* **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, so a
+* **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, but a
+  lambda the user wrote in a model keeps its lines, and a breakpoint in it stops, as anywhere else. So a
   breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code. The
   locals the lowering adds (`prob$trace`, `prob$t`) and the compiler's other generated names (`agent$...`, the `#` temporaries)
   are not listed; a name of the program such as `prob__total` is. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
@@ -202,7 +217,10 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 | `prob_errors_test` | constructor validation, trace misuse |
 | `prob_model_syntax_test` | every construct, parenthesized observed values, user distributions, loops, early `return` |
 | `prob_model_bundle_test` | models inside a `bundle` and next to other classes |
-| `bad_model_*` (25) | the diagnostics above |
+| `bad_model_*` (39) | the diagnostics above |
+| `model_shadowed_names_test`, `model_shadowed_classes_test` | `infer` and `sample` beside variables, parameters, fields, methods and classes of the same names |
+| `model_words_as_names_test` | the words of `model`, `infer` and `agent` as ordinary names |
+| `dap_model_test.py` | breakpoints, steps and locals in a model and in a lambda in it |
 | `test_editor_grammars.py` | the VS Code and Sublime grammars highlight the four words |
 
 Example: `programs/deploy/probabilistic_53.obs`.
