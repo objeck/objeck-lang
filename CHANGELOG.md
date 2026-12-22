@@ -17,6 +17,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **The AI libraries check what a server sends, and fail instead of guessing.** A reply, streamed or whole, is now an error when a field has the wrong JSON type, a tool call lacks its id, name or object of arguments (an empty `arguments` string is one lacking it; a reply cut at its limit keeps what arrived), a stream is out of order, reports an error (an event named `error`, or one with an `error` member) or carries one after its end, or a status says the reply is not complete. A missing or `null` optional field is still accepted. A compatible server or gateway that was loose about these now gets an error.
 - **`TCPSecureSocket->SetVerifyPeer(true)` answers for the process, not the connection.** It returns false only in insecure test mode (`OBJECK_TLS_INSECURE_SKIP_VERIFY`), and true for a socket that failed to open, which used to return false. Use `IsOpen()` to tell whether a connection was made.
 - **Compiler:** `Parent(...)` inside a `function` is now a compile error. Before, the program compiled and was refused when it loaded.
+- **Every class cast is checked when it runs.** In `t->Me()->Me()->As(Kid)->Only()` the cast was not checked, and `Only()` ran on an object that is no `Kid`: it read a field the object does not have, or ended the program. The same held for a cast of an array element (`items[0]->As(Kid)->Only()`), of an element of a call's result, of the value of a `??`, and at the end of a chain that is an argument, and for an unwritten conversion of a `??`, of a function value's result and of a `?:` value to an interface (which failed later, as "Invalid virtual call"). Each now does what a cast of a variable does: an object of another class raises a `CastError`, "Invalid object cast: 'Thing' to 'Kid'", at the cast, and `Nil` stays `Nil`. A program that relied on the unchecked cast stops there; `try` and `?->` recover it. A check costs a few nanoseconds.
 - **Compiler: more mistakes are compile errors.** Each of these compiled before, and then printed an address, was refused when it loaded, or crashed:
   - an operator on function values (`f = f`, `f <> g`, `f < g`, `f + g`, `f += g`), a function value as a condition, with `??`, or at the end of a `?->` chain;
   - a function value stored in a variable of another function type, `f : () ~ Int := \() ~ Float : () => 2.5`: the parameters and the return are not converted, so they must be the same, or for classes fit (a function that returns a subclass, or takes a parent class, is accepted). The two sides of a `?:` are held to it too;
@@ -380,6 +381,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.
 - **`JsonParser` no longer makes an extra, trimmed copy of a document that needs none.**
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the `int:string:format` property set to `dec` or `oct`, a `\u` escape had been written with those digits, and is now always hex.
+
+### Known limitations of the compiler
+
+- `??` on a plain `Int`, `Float`, `Bool` or enum value, with no `?->` before it, takes the default when the value is 0 or false.
+- A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.
+- The condition of a `?:` may be an `Int` or an object as well as a `Bool`.
+- `each(Name : 2)` is refused when `Name` is a class. The other loops take the name.
+- These are refused, some with a message that does not say why: `?->` on an array of numbers, `Tone->LOW->ToString()`, two casts in a row without parentheses (`v->As(A)->As(B)`), `t->Fn()(4)->As(Float)`, `each(k : call())`, and `vector?->Get(0)->M()`, a call after a guarded one that returns a generic type.
 
 ### Known limitations of probabilistic programs
 

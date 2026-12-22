@@ -3952,6 +3952,29 @@ void ContextAnalyzer::AnalyzeTryIntrinsic(MethodCall* method_call, Expression* e
 }
 
 /****************************
+ * A class cast of a link of a chain: 'a->Me()->Me()->As(C)->M()', '(a ?? b)->As(C)->M()',
+ * 'Take(a->Me()->Me()->As(C))'. M() ran on whatever the link returned, and
+ * crashed where the object's class has no such method. The cast is of this link
+ * alone, as in AnalyzeCast: refused here if no object can satisfy it, and
+ * otherwise checked at run time, before the value is used.
+ ****************************/
+void ContextAnalyzer::AnalyzeLinkCast(MethodCall* method_call, const int depth)
+{
+  Type* link_cast = method_call->GetCastType();
+  Type* link_type = method_call->GetEvalType();
+  MethodCall* chain = method_call->GetMethodCall();
+  if(link_cast && link_cast->GetType() == CLASS_TYPE && link_cast->GetDimension() == 0 &&
+     link_type && link_type->GetType() == CLASS_TYPE && IsScalar(method_call, false) &&
+     (SearchProgramClasses(link_type->GetName()) ||
+      SearchLibraryClasses(link_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
+    ResolveClassEnumType(link_cast);
+    method_call->ClearMethodCall();
+    AnalyzeClassCast(link_cast, link_type, method_call, false, depth + 1);
+    method_call->SetMethodCall(chain);
+  }
+}
+
+/****************************
  * Analyzes an 'Otherwise()'
  * intrinsic method call
  ****************************/
@@ -4012,6 +4035,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       method_call->SetEvalType(recv_type, false);
     }
     CheckConversion(method_call);
+    AnalyzeLinkCast(method_call, depth + 1);
     current_method->SetAndOr(true);
 
     // resolve any chain after Otherwise()
@@ -6249,26 +6273,7 @@ void ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, const 
         CheckConversion(method_call);
       }
 
-      // A class cast of a link that has a call after it: 'a->Me()->Me()->As(C)->M()' ran M() on
-      // whatever Me() returned, and crashed where the object's class has no such method.
-      Type* link_cast = method_call->GetCastType();
-      Type* link_type = method_call->GetEvalType();
-      MethodCall* chain = method_call->GetMethodCall();
-      if(chain && link_cast && link_cast->GetType() == CLASS_TYPE && link_cast->GetDimension() == 0 &&
-         link_type && link_type->GetType() == CLASS_TYPE && IsScalar(method_call, false) &&
-         (SearchProgramClasses(link_type->GetName()) ||
-          SearchLibraryClasses(link_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
-        ResolveClassEnumType(link_cast);
-        // Of this link alone, as in AnalyzeCast. A cast no object can satisfy is refused here; one that
-        // some objects can is not checked at run time, as the libraries' own chains of this kind are not.
-        Class* to_class = method_call->GetToClass();
-        LibraryClass* to_lib_class = method_call->GetToLibraryClass();
-        method_call->ClearMethodCall();
-        AnalyzeClassCast(link_cast, link_type, method_call, false, depth + 1);
-        method_call->SetToClass(to_class);
-        method_call->SetToLibraryClass(to_lib_class);
-        method_call->SetMethodCall(chain);
-      }
+      AnalyzeLinkCast(method_call, depth + 1);
 
       // check for rouge return
       --nested_call_depth;
@@ -9711,15 +9716,7 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
          (cast_type->GetDimension() == root_type->GetDimension() || (cast_type->GetDimension() == 0 && IsScalar(expression))) &&
          (SearchProgramClasses(root_type->GetName()) ||
           SearchLibraryClasses(root_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
-        const bool is_element = cast_type->GetDimension() != root_type->GetDimension();
-        Class* to_class = expression->GetToClass();
-        LibraryClass* to_lib_class = expression->GetToLibraryClass();
         AnalyzeClassCast(cast_type, root_type, expression, false, depth + 1);
-        // refused if no object can satisfy it, and not checked at run time (see AnalyzeExpressionMethodCall)
-        if(is_element) {
-          expression->SetToClass(to_class);
-          expression->SetToLibraryClass(to_lib_class);
-        }
       }
       else {
         AnalyzeRightCast(cast_type, root_type, expression, IsScalar(expression), depth + 1);
@@ -13338,6 +13335,19 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Expression* expression, const
   }
 
   Type* right = GetExpressionType(expression, depth + 1);
+
+  // A value that has the type already needs no check: 'value : H := f(item)' in a class of <H : Compare>
+  // is a conversion of an H to an H, one for each element of a Map() or a Reduce().
+  Expression* last = expression;
+  while(last->GetMethodCall()) {
+    last = last->GetMethodCall();
+  }
+  MethodCall* last_call = last->GetExpressionType() == METHOD_CALL_EXPR ? static_cast<MethodCall*>(last) : nullptr;
+  const bool has_type = left && right && !last->GetCastType() && left->GetType() == CLASS_TYPE && right->GetType() == CLASS_TYPE &&
+    left->GetName() == right->GetName() &&
+    (last->GetExpressionType() == COND_EXPR || last->GetExpressionType() == STAT_ARY_EXPR ||
+     (last_call && (last_call->IsFunctionalCall() || last_call->IsOtherwiseIntrinsic())));
+  last->SetToOwnType(has_type);
   AnalyzeClassCast(left, right, expression, false, depth);
 }
 
@@ -14079,6 +14089,9 @@ bool ContextAnalyzer::IsScalar(Expression* expression, bool check_last /*= true*
       // 'GetItems()[0]' subscripts the call's result, so the expression is
       // scalar exactly when the call carries indices.
       indices = static_cast<MethodCall*>(expression)->GetCallIndices();
+    }
+    else if(expression->GetExpressionType() == STAT_ARY_EXPR) {
+      indices = static_cast<StaticArray*>(expression)->GetIndices();
     }
     else {
       return false;

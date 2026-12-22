@@ -445,6 +445,18 @@ a compile error. A cast or a check in parentheses means what it means without th
 and is held to the same rules: `(text->As(Float))->ToString()` is refused as
 `text->As(Float)` is.
 
+A class cast that no object can satisfy is a compile error. Any other is checked when
+it runs, wherever it stands: on a variable, in the middle of a chain, on an element, on
+what a function value returns, on the value of a `?:` or a `??`. An object of another
+class raises a `CastError` ("Invalid object cast: 'Thing' to 'Kid'") at the cast, before
+the next call; `Nil` passes, and stays `Nil`:
+```ruby
+order->GetItem()->GetOwner()->As(Player)->Score()   # raises unless the owner is a Player or Nil
+```
+A conversion that is not written, `player : Player := order->GetOwner()`, is checked the
+same way. `try` and `?->` recover from the error like any other.
+Test: `chain_cast_checked_test`, `chain_cast_uncaught`, `cast_in_parentheses_checked`.
+
 `?->` calls a method only when the receiver is non-`Nil`, yielding `Nil` instead
 of faulting. `??` supplies a value when the left side is `Nil`.
 

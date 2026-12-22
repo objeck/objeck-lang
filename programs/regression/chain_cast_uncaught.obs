@@ -1,0 +1,35 @@
+# EXPECT_RUNTIME_ERROR
+#~
+A cast in the middle of a chain that fails ends the program at the cast, "Invalid object cast: 'Thing' to
+'Kid'". Only() ran on the Thing and read a field the object does not have.
+~#
+class Thing {
+	New() {}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+}
+
+class Kid from Thing {
+	@age : Int;
+
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "kid";
+	}
+}
+
+class Test {
+	function : Main(args : String[]) ~ Nil {
+		kid : Thing := Kid->New();
+		kid->Me()->Me()->As(Kid)->Only()->PrintLine();
+
+		thing := Thing->New();
+		thing->Me()->Me()->As(Kid)->Only()->PrintLine();
+		"not reached"->PrintLine();
+	}
+}
