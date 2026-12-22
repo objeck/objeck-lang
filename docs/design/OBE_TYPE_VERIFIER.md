@@ -38,6 +38,10 @@ parameters and return fit, and a reference is not kept as a number. A variable r
 or written through a reference is one its class declares, of the kind the
 instruction takes. A word of the frame that nothing declares is not read or written.
 
+**A `try` region** is opened and closed in pairs on every path: a method that returned
+inside one left a handler naming a frame that was gone. Its code takes nothing that was
+on the stack before it, because its handler resumes with what was there.
+
 The declarations are held to each other too: a method's to the classes its name
 spells, an override's to what it overrides, and a class's variables begin with its
 parent's.
@@ -97,7 +101,7 @@ libraries at `-opt s3` (0.14%; 2,443, or 0.7%, before the arguments were recorde
 - a value declared an interface or `System.Base` and used as a class below it, and the
   error a handler is given;
 - a value of a type parameter used as its bound (`K : Compare`): the image does not say
-  the bound;
+  the bound (a *variable* of such a value is refused: the compiler casts first);
 - a row of a jagged array, which is held as an Int;
 - an argument recorded as `?`.
 
