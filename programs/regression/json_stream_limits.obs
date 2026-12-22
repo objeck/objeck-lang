@@ -51,32 +51,39 @@ class DeepSource implements System.IO.InputStream {
 	}
 }
 
-# writes what it is given and closes; or, with nothing to write, writes on for ever with no line break
+# a socket that hands out the bytes given and ends as a peer that closed
+class ByteSource from TCPSocket {
+	@bytes : Byte[];
+	@at : Int;
+
+	New(bytes : Byte[]) {
+		# port 1 answers nothing: only the bytes given are read
+		Parent("127.0.0.1", 1, 1);
+		@bytes := bytes;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(@at < @bytes->Size() & num > 0) {
+			buffer[offset] := @bytes[@at];
+			@at += 1;
+			return 1;
+		};
+		return 0;
+	}
+}
+
+# writes on for ever with no line break
 class Peer from System.Concurrency.Thread {
 	@server : TCPSocketServer;
-	@bytes : Byte[];
 
-	New(server : TCPSocketServer, bytes : Byte[]) {
+	New(server : TCPSocketServer) {
 		Parent("peer");
 		@server := server;
-		@bytes := bytes;
 	}
 
 	method : public : Run(param : System.Base) ~ Nil {
 		client := @server->Accept();
 		if(client = Nil) {
-			return;
-		};
-
-		if(@bytes <> Nil) {
-			client->WriteBuffer(0, @bytes->Size(), @bytes);
-			last := @bytes[@bytes->Size() - 1];
-			if(last = 10) {
-				# the reader has its line and closes first: it needs no close from here
-				client->SetRecvTimeout(3000);
-				client->ReadBuffer(0, 1, Byte->New[1]);
-			};
-			client->CloseGracefully();
 			return;
 		};
 
@@ -134,15 +141,20 @@ class JsonStreamLimits {
 	}
 
 	function : Socket(bytes : Byte[], limit : Int, want : Bool, name : String) ~ Nil {
+		Reads(StreamParser->New(ByteSource->New(bytes))->SetMaxLineSize(limit), want, name);
+	}
+
+	# over a real connection
+	function : Endless(limit : Int, name : String) ~ Nil {
 		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(2)) {
 			"FAIL: the peer cannot listen"->PrintLine();
 			Runtime->Exit(1);
 		};
-		peer := Peer->New(server, bytes);
+		peer := Peer->New(server);
 		peer->Execute(Nil);
 		socket := TCPSocket->New("127.0.0.1", server->GetPort());
-		Reads(StreamParser->New(socket)->SetMaxLineSize(limit), want, name);
+		Reads(StreamParser->New(socket)->SetMaxLineSize(limit), false, name);
 		socket->Close();
 		peer->Join();
 		server->Close();
@@ -188,7 +200,7 @@ class JsonStreamLimits {
 		# a limit that is none is ignored
 		Reads(StreamParser->New(LineSource->New([Line(limit)]))->SetMaxLineSize(0)->SetMaxLineSize(-1), true, "a limit of 0 or less is ignored");
 
-		Socket(Nil, 65536, false, "a peer that never ends its line");
+		Endless(65536, "a peer that never ends its line");
 
 		# the levels are kept too, so they end somewhere
 		source := DeepSource->New();
