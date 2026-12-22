@@ -1195,6 +1195,15 @@
 				"SendReply": {
 					"descriptions": ["**Sends a message and returns the full reply, including tool calls. When the reply has tool uses, run them, add each result with AddToolResult and call SendReply(Nil, tools) again.**\n\n```method : public : SendReply(message:String, tools:Vector&lt;Tool&gt;) ~ Reply```\n\n\n\nmessage: String\n\ntools: Vector&lt;Tool&gt;\n\nreturn: Reply\n\n```\ntools := Vector->New()<Tool>;\ntools->AddBack(Tool->New(\"get_weather\", \"Get the weather for a city\", JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"city\\\"]}\")));\n\nchat := Chat->New(\"claude-sonnet-5-5\", Nil);\nreply := chat->SendReply(\"What is the weather in Paris?\", tools);\nwhile(reply <> Nil & reply->HasToolUses()) {\n  uses := reply->GetToolUses();\n  each(i : uses) {\n    call := uses->Get(i);\n    city := call->GetArgument(\"city\");\n    chat->AddToolResult(call->GetId(), \"18C and sunny in {$city}\");\n  };\n  reply := chat->SendReply(Nil, tools);\n};\nreply->GetText()->PrintLine();\n```"]
 				},
+				"SetAdaptiveThinking": {
+					"descriptions": ["**Turns adaptive thinking on whatever the model: \"thinking\":{\"type\":\"adaptive\"}. Claude decides whether and how much to think; SetEffort says how hard. Older models (Opus 4.5, Haiku 4.5) refuse it. Streaming, the blocks of a reply and GetThinking are the same as with a budget; a model that omits its thinking text by default (see SetThinkingDisplay) sends thinking blocks with only their signature.**\n\n```method : public : SetAdaptiveThinking() ~ Chat```\n\n\n\nreturn: Chat"]
+				},
+				"SetBudgetThinking": {
+					"descriptions": ["**Turns thinking on with a budget whatever the model: \"thinking\":{\"type\":\"enabled\",\"budget_tokens\":n}. Only the older models take it (see TakesThinkingBudget); the current ones answer HTTP 400.**\n\n```method : public : SetBudgetThinking(budget_tokens:Int) ~ Chat```\n\n\n\nbudget_tokens: Int\n\nreturn: Chat"]
+				},
+				"SetEffort": {
+					"descriptions": ["**Sets how much effort the model puts into the whole reply (thinking, tool calls and text): \"output_config\":{\"effort\":...}. The levels are \"low\", \"medium\", \"high\", \"xhigh\" and \"max\" (which a model takes is the API's to say); it is sent with or without thinking. Nil or empty takes it back out.**\n\n```method : public : SetEffort(effort:String) ~ Chat```\n\n\n\neffort: String\n\nreturn: Chat"]
+				},
 				"SetMaxTokens": {
 					"descriptions": ["**Sets the most tokens a reply may use (default 4096)**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ Chat```\n\n\n\nmax_tokens: Int\n\nreturn: Chat"]
 				},
@@ -1205,7 +1214,10 @@
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ Chat```\n\n\n\ntemperature: Float\n\nreturn: Chat"]
 				},
 				"SetThinking": {
-					"descriptions": ["**Turns extended thinking on. The API needs a budget of at least 1024 tokens and a max_tokens above it, so call SetMaxTokens too. While it is on, the temperature, top_p and top_k are not sent (the API rejects both together), and SendJson leaves thinking off for its one request because a forced tool is rejected with it.**\n\n```method : public : SetThinking(budget_tokens:Int) ~ Chat```\n\n\n\nbudget_tokens: Int\n\nreturn: Chat"]
+					"descriptions": ["**Turns thinking on, in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse the budget form, \"thinking\":{\"type\":\"enabled\"} (HTTP 400), and think adaptively: for those, this sends \"thinking\":{\"type\":\"adaptive\"} and the budget is not sent (the model decides how much to think; steer it with SetEffort). A model that takes a budget (Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview, and the earlier Claude 3.7 and 4 models, see TakesThinkingBudget) gets the budget form, which needs at least 1024 tokens and a max_tokens above it, so call SetMaxTokens too. A model this library does not know gets the adaptive form. SetAdaptiveThinking and SetBudgetThinking choose the form yourself. While thinking is on, the temperature, top_p and top_k are not sent (the API rejects them together), and SendJson leaves thinking off for its one request because a forced tool is rejected with it.**\n\n```method : public : SetThinking(budget_tokens:Int) ~ Chat```\n\n\n\nbudget_tokens: Int\n\nreturn: Chat"]
+				},
+				"SetThinkingDisplay": {
+					"descriptions": ["**Sets which text a thinking block holds: \"summarized\", \"omitted\" (no text, only the signature, so the answer starts sooner) and the like; sent with thinking, as \"thinking\":{\"display\":...}. Nil or empty leaves it to the model.**\n\n```method : public : SetThinkingDisplay(display:String) ~ Chat```\n\n\n\ndisplay: String\n\nreturn: Chat"]
 				},
 				"SetTopK": {
 					"descriptions": ["**Sets top-k sampling: only the k most likely tokens are considered. Unset by default.**\n\n```method : public : SetTopK(top_k:Int) ~ Chat```\n\n\n\ntop_k: Int\n\nreturn: Chat"]
@@ -1215,6 +1227,9 @@
 				},
 				"Stream": {
 					"descriptions": ["**Sends a message and streams the reply as it is generated**\n\n```method : public : Stream(message:String, tools:Vector&lt;Tool&gt;) ~ ReplyStream```\n\n\n\nmessage: String\n\ntools: Vector&lt;Tool&gt;\n\nreturn: ReplyStream"]
+				},
+				"TakesThinkingBudget": {
+					"descriptions": ["**Whether a model takes thinking with a token budget (\"enabled\"): the earlier families, which are Claude 3.7, Sonnet 4 and 4.5 and 4.6, Opus 4, 4.1, 4.5 and 4.6, Haiku 4.5 and Mythos Preview. Any other model, the current ones among them, takes the adaptive form only.**\n\n```function : TakesThinkingBudget(model:String) ~ Bool```\n\n\n\nmodel: String\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -1726,7 +1741,7 @@
 			"description": "Gemini endpoint: the API key, the base URL, errors and the HTTPS exchange every class of this bundle uses. The key is sent in the x-goog-api-key header. The API rejects unrestricted standard keys; use an auth key or a restricted one.",
 			"functions": {
 				"GetApiKey": {
-					"descriptions": ["**Gets the key set with SetApiKey, or else reads it from 'gemini_api_key.dat' in the working directory**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the API key: the one set with SetApiKey, else the GOOGLE_API_KEY environment variable, else GEMINI_API_KEY (a blank one is ignored), else the first line of gemini_api_key.dat in the working directory: the order the Anthropic and agent libraries use**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetBaseUrl": {
 					"descriptions": ["**Gets the API base URL**\n\n```function : GetBaseUrl() ~ String```\n\n\n\nreturn: String"]
@@ -6032,7 +6047,7 @@
 					"descriptions": ["**Reads a number member of a JSON object**\n\n```function : FloatMember(json:JsonElement, name:String) ~ Float```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Float"]
 				},
 				"GetApiKey": {
-					"descriptions": ["**Reads API from 'api_key.dat'**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the API key: the one set with SetApiKey, else the OPENAI_API_KEY environment variable (a blank one is ignored), else the first line of openai_api_key.dat in the working directory: the order the Anthropic and agent libraries use.**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetBaseUrl": {
 					"descriptions": ["**Get the base URL**\n\n```function : GetBaseUrl() ~ String```\n\n\n\nreturn: String"]
@@ -6041,7 +6056,7 @@
 					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLastErrorCode": {
-					"descriptions": ["**Gets the 'error.code' of the last failed request, such as 'rate_limit_exceeded'**\n\n```function : GetLastErrorCode() ~ String```\n\n\n\nreturn: String\n\n```\ncode := EndPoint->GetLastErrorCode();\r\nif(code <> Nil) { code->PrintLine(); };\n```"]
+					"descriptions": ["**Gets the 'error.code' of the last failed request, such as 'rate_limit_exceeded'**\n\n```function : GetLastErrorCode() ~ String```\n\n\n\nreturn: String\n\n```\ncode := EndPoint->GetLastErrorCode();\nif(code <> Nil) { code->PrintLine(); };\n```"]
 				},
 				"GetLastStatusCode": {
 					"descriptions": ["**Gets the HTTP status of the last reply**\n\n```function : GetLastStatusCode() ~ Int```\n\n\n\nreturn: Int\n\n```\nEndPoint->GetLastStatusCode()->PrintLine();\n```"]
@@ -6071,7 +6086,7 @@
 					"descriptions": ["**Reads a number member of a JSON object as an integer**\n\n```function : IntMember(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
 				},
 				"IsDebug": {
-					"descriptions": ["**Whether requests and responses are logged to the console. This base implementation is always off.**\n\n```function : IsDebug() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Whether requests and responses are logged to the console: off until SetDebug(true). What is logged is struck first: the key the request went out with (spelled any way a JSON string spells it), the user, password and the secret parameters of an address (see Web.HTTP.WebCommon->MaskedUrl), so a reply that quotes the credential back does not print it. The Authorization header is not logged.**\n\n```function : IsDebug() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"KeyRefusal": {
 					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
@@ -6099,6 +6114,9 @@
 				},
 				"SetBaseUrl": {
 					"descriptions": ["**Set the base URL (default https://api.openai.com/v1), for a gateway, a proxy or a test server. The WebSocket classes use the same value with 'https' replaced by 'wss'.**\n\n```function : SetBaseUrl(base_url:String) ~ Nil```\n\n\n\nbase_url: String\n\nreturn: Nil"]
+				},
+				"SetDebug": {
+					"descriptions": ["**Turns the log of requests and responses on or off (see IsDebug)**\n\n```function : SetDebug(debug:Bool) ~ Nil```\n\n\n\ndebug: Bool\n\nreturn: Nil"]
 				},
 				"SetLastError": {
 					"descriptions": ["**Records the message of the last failed request**\n\n```function : SetLastError(last_message:String) ~ Nil```\n\n\n\nlast_message: String\n\nreturn: Nil"]
@@ -6194,10 +6212,10 @@
 					"descriptions": ["**Creates an image given a prompt**\n\n```function : Create(prompt:String, token:String) ~ API.OpenAI.Image```\n\n\n\nprompt: String\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Creates an image given a prompt**\n\n```function : Create(prompt:String, model:String, size:Image-&gt;Size, token:String) ~ API.OpenAI.Image```\n\n\n\nprompt: String\n\nmodel: String\n\nsize: Image-&gt;Size\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Creates an image given a prompt**\n\n```function : Create(prompt:String, model:String, n:Int, quality:String, response_format:String, size:Image-&gt;Size, style:String, user:String, token:String) ~ API.OpenAI.Image```\n\n\n\nprompt: String\n\nmodel: String\n\nn: Int\n\nquality: String\n\nresponse_format: String\n\nsize: Image-&gt;Size\n\nstyle: String\n\nuser: String\n\ntoken: String\n\nreturn: API.OpenAI.Image"]
 				},
 				"Edit": {
-					"descriptions": ["**Creates an edited or extended image given an original image and a prompt**\n\n```function : Edit(image_name:String, image_content:Byte[], prompt:String, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_name: String\n\nimage_content: Byte[]\n\nprompt: String\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Creates an edited or extended image given an original image and a prompt**\n\n```function : Edit(image_name:String, image_content:Byte[], prompt:String, mask_name:String, mask_content:Byte[], model:String, n:Int, size:Image-&gt;Size, response_format:String, user:String, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_name: String\n\nimage_content: Byte[]\n\nprompt: String\n\nmask_name: String\n\nmask_content: Byte[]\n\nmodel: String\n\nn: Int\n\nsize: Image-&gt;Size\n\nresponse_format: String\n\nuser: String\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Edits or combines up to 16 images**\n\n```function : Edit(image_names:Vector&lt;String&gt;, images:Vector&lt;ByteArrayRef&gt;, prompt:String, mask_content:Byte[], options:ImageOptions, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_names: Vector&lt;String&gt;\n\nimages: Vector&lt;ByteArrayRef&gt;\n\nprompt: String\n\nmask_content: Byte[]\n\noptions: ImageOptions\n\ntoken: String\n\nreturn: API.OpenAI.Image\n\n```\nnames := Vector->New()<String>;\r\nnames->AddBack(\"cat.png\");\r\nnames->AddBack(\"hat.png\");\r\nimages := Vector->New()<ByteArrayRef>;\r\nimages->AddBack(ByteArrayRef->New(cat));\r\nimages->AddBack(ByteArrayRef->New(hat));\r\nresult := Image->Edit(names, images, \"Put the hat on the cat\", Nil, Nil, token);\n```"]
+					"descriptions": ["**Creates an edited or extended image given an original image and a prompt**\n\n```function : Edit(image_name:String, image_content:Byte[], prompt:String, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_name: String\n\nimage_content: Byte[]\n\nprompt: String\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Creates an edited or extended image given an original image and a prompt**\n\n```function : Edit(image_name:String, image_content:Byte[], prompt:String, mask_name:String, mask_content:Byte[], model:String, n:Int, size:Image-&gt;Size, response_format:String, user:String, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_name: String\n\nimage_content: Byte[]\n\nprompt: String\n\nmask_name: String\n\nmask_content: Byte[]\n\nmodel: String\n\nn: Int\n\nsize: Image-&gt;Size\n\nresponse_format: String\n\nuser: String\n\ntoken: String\n\nreturn: API.OpenAI.Image", "**Edits or combines up to 16 images**\n\n```function : Edit(image_names:Vector&lt;String&gt;, images:Vector&lt;ByteArrayRef&gt;, prompt:String, mask_content:Byte[], options:ImageOptions, token:String) ~ API.OpenAI.Image```\n\n\n\nimage_names: Vector&lt;String&gt;\n\nimages: Vector&lt;ByteArrayRef&gt;\n\nprompt: String\n\nmask_content: Byte[]\n\noptions: ImageOptions\n\ntoken: String\n\nreturn: API.OpenAI.Image\n\n```\nnames := Vector->New()<String>;\nnames->AddBack(\"cat.png\");\nnames->AddBack(\"hat.png\");\nimages := Vector->New()<ByteArrayRef>;\nimages->AddBack(ByteArrayRef->New(cat));\nimages->AddBack(ByteArrayRef->New(hat));\nresult := Image->Edit(names, images, \"Put the hat on the cat\", Nil, Nil, token);\n```"]
 				},
 				"Generate": {
-					"descriptions": ["**Creates images with the given options**\n\n```function : Generate(prompt:String, options:ImageOptions, token:String) ~ API.OpenAI.Image```\n\n\n\nprompt: String\n\noptions: ImageOptions\n\ntoken: String\n\nreturn: API.OpenAI.Image\n\n```\nimage := Image->Generate(\"A red bicycle\", ImageOptions->New()->SetCount(2), token);\r\npng := Cipher.Decrypt->Base64(image->GetBase64Images()[0]);\n```"]
+					"descriptions": ["**Creates images with the given options**\n\n```function : Generate(prompt:String, options:ImageOptions, token:String) ~ API.OpenAI.Image```\n\n\n\nprompt: String\n\noptions: ImageOptions\n\ntoken: String\n\nreturn: API.OpenAI.Image\n\n```\nimage := Image->Generate(\"A red bicycle\", ImageOptions->New()->SetCount(2), token);\npng := Cipher.Decrypt->Base64(image->GetBase64Images()[0]);\n```"]
 				},
 				"GetBase64Images": {
 					"descriptions": ["**Get the generated images as Base64 strings**\n\n```method : public : GetBase64Images() ~ String[]```\n\n\n\nreturn: String[]"]
@@ -6299,7 +6317,7 @@
 					"descriptions": ["**Waits for the next server event**\n\n```method : public : ReadEvent() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"Send": {
-					"descriptions": ["**Sends any client event**\n\n```method : public : Send(event_json:JsonElement) ~ Bool```\n\n\n\nevent_json: JsonElement\n\nreturn: Bool\n\n```\nevent := Data.JSON.JsonElement->New(Data.JSON.JsonElement->JsonType->OBJECT);\r\nevent->Insert(\"type\", \"session.input_audio.mute\");\r\nsession->Send(event);\n```"]
+					"descriptions": ["**Sends any client event**\n\n```method : public : Send(event_json:JsonElement) ~ Bool```\n\n\n\nevent_json: JsonElement\n\nreturn: Bool\n\n```\nevent := Data.JSON.JsonElement->New(Data.JSON.JsonElement->JsonType->OBJECT);\nevent->Insert(\"type\", \"session.input_audio.mute\");\nsession->Send(event);\n```"]
 				},
 				"SendAudio": {
 					"descriptions": ["**Sends a piece of microphone audio**\n\n```method : public : SendAudio(audio:Byte[]) ~ Bool```\n\n\n\naudio: Byte[]\n\nreturn: Bool"]
@@ -6520,7 +6538,7 @@
 					"descriptions": ["**Constructor; reads a vector store object: id, object, name, creation and last active times, usage in bytes and status**\n\n```New(response_json:JsonElement)```\n\n\n\nresponse_json: JsonElement"]
 				},
 				"Search": {
-					"descriptions": ["**Searches a store**\n\n```function : Search(id:String, query:String, max_num_results:Int, token:String) ~ Vector&lt;VectorSearchResult&gt;```\n\n\n\nid: String\n\nquery: String\n\nmax_num_results: Int\n\ntoken: String\n\nreturn: Vector&lt;VectorSearchResult&gt;\n\n```\nresults := VectorStore->Search(store->GetId(), \"return policy\", 5, token);\r\neach(result in results) {\r\n  result->GetText()->PrintLine();\r\n};\n```", "**Searches a store with a request of your own, for 'filters', 'ranking_options' or 'rewrite_query'**\n\n```function : Search(id:String, request_json:JsonElement, token:String) ~ Vector&lt;VectorSearchResult&gt;```\n\n\n\nid: String\n\nrequest_json: JsonElement\n\ntoken: String\n\nreturn: Vector&lt;VectorSearchResult&gt;"]
+					"descriptions": ["**Searches a store**\n\n```function : Search(id:String, query:String, max_num_results:Int, token:String) ~ Vector&lt;VectorSearchResult&gt;```\n\n\n\nid: String\n\nquery: String\n\nmax_num_results: Int\n\ntoken: String\n\nreturn: Vector&lt;VectorSearchResult&gt;\n\n```\nresults := VectorStore->Search(store->GetId(), \"return policy\", 5, token);\neach(result in results) {\n  result->GetText()->PrintLine();\n};\n```", "**Searches a store with a request of your own, for 'filters', 'ranking_options' or 'rewrite_query'**\n\n```function : Search(id:String, request_json:JsonElement, token:String) ~ Vector&lt;VectorSearchResult&gt;```\n\n\n\nid: String\n\nrequest_json: JsonElement\n\ntoken: String\n\nreturn: Vector&lt;VectorSearchResult&gt;"]
 				},
 				"SetExpiry": {
 					"descriptions": ["**Sets a store to expire after a time without use**\n\n```function : SetExpiry(id:String, days:Int, token:String) ~ VectorStore```\n\n\n\nid: String\n\ndays: Int\n\ntoken: String\n\nreturn: VectorStore\n\n```\nVectorStore->SetExpiry(store->GetId(), 7, token);\n```"]
@@ -6586,10 +6604,10 @@
 			"description": "Speech to text. 'whisper-1', 'gpt-4o-transcribe' and 'gpt-4o-mini-transcribe' shut down on 2027-02-26; use Models->GPT_TRANSCRIBE().",
 			"functions": {
 				"Transcribe": {
-					"descriptions": ["**Transcribes audio in its own language**\n\n```function : Transcribe(name:String, content:Byte[], model:String, token:String) ~ String```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\ntoken: String\n\nreturn: String\n\n```\naudio := System.IO.Filesystem.FileReader->ReadBinaryFile(\"meeting.wav\");\r\ntext := Transcription->Transcribe(\"meeting.wav\", audio, API.OpenAI.Models->GPT_TRANSCRIBE(), token);\n```"]
+					"descriptions": ["**Transcribes audio in its own language**\n\n```function : Transcribe(name:String, content:Byte[], model:String, token:String) ~ String```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\ntoken: String\n\nreturn: String\n\n```\naudio := System.IO.Filesystem.FileReader->ReadBinaryFile(\"meeting.wav\");\ntext := Transcription->Transcribe(\"meeting.wav\", audio, API.OpenAI.Models->GPT_TRANSCRIBE(), token);\n```"]
 				},
 				"TranscribeJson": {
-					"descriptions": ["**Transcribes audio, with context for the model. 'keywords' and 'languages' are read by 'gpt-transcribe' only.**\n\n```function : TranscribeJson(name:String, content:Byte[], model:String, prompt:String, keywords:Vector&lt;String&gt;, languages:Vector&lt;String&gt;, token:String) ~ JsonElement```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nprompt: String\n\nkeywords: Vector&lt;String&gt;\n\nlanguages: Vector&lt;String&gt;\n\ntoken: String\n\nreturn: JsonElement\n\n```\nkeywords := Vector->New()<String>;\r\nkeywords->AddBack(\"Objeck\");\r\nlanguages := Vector->New()<String>;\r\nlanguages->AddBack(\"en\");\r\nlanguages->AddBack(\"fr\");\r\nreply := Transcription->TranscribeJson(\"meeting.wav\", audio, \"gpt-transcribe\", \"A support call\", keywords, languages, token);\r\nif(reply <> Nil) { reply->Get(\"text\")->GetString()->PrintLine(); };\n```"]
+					"descriptions": ["**Transcribes audio, with context for the model. 'keywords' and 'languages' are read by 'gpt-transcribe' only.**\n\n```function : TranscribeJson(name:String, content:Byte[], model:String, prompt:String, keywords:Vector&lt;String&gt;, languages:Vector&lt;String&gt;, token:String) ~ JsonElement```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nprompt: String\n\nkeywords: Vector&lt;String&gt;\n\nlanguages: Vector&lt;String&gt;\n\ntoken: String\n\nreturn: JsonElement\n\n```\nkeywords := Vector->New()<String>;\nkeywords->AddBack(\"Objeck\");\nlanguages := Vector->New()<String>;\nlanguages->AddBack(\"en\");\nlanguages->AddBack(\"fr\");\nreply := Transcription->TranscribeJson(\"meeting.wav\", audio, \"gpt-transcribe\", \"A support call\", keywords, languages, token);\nif(reply <> Nil) { reply->Get(\"text\")->GetString()->PrintLine(); };\n```"]
 				},
 				"Translate": {
 					"descriptions": ["**Transcribes audio in its own language.**\n\n```function : Translate(name:String, content:Byte[], model:String, token:String) ~ String```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\ntoken: String\n\nreturn: String", "**Transcribes audio in its own language. Despite its name this posts to /audio/transcriptions, as it always has; Transcribe is the same call with a clearer name.**\n\n```function : Translate(name:String, content:Byte[], model:String, prompt:String, response_format:String, temperature:Float, token:String) ~ String```\n\n\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nprompt: String\n\nresponse_format: String\n\ntemperature: Float\n\ntoken: String\n\nreturn: String"]
@@ -6603,7 +6621,7 @@
 					"descriptions": ["**Closes the stream early. Without a finish reason the reply is not whole: IsFailed() is true and GetCompletion() returns Nil, while the getters keep what was read. Once a finish reason has been read, closing is a cancellation of the rest of the body: what follows the finish reason is then no longer checked, so a body cut short after it is not reported. Read the stream to its end (HasNext() false) to have it checked.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetCompletion": {
-					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\r\nif(completion <> Nil) {\r\ncalls := completion->GetFirstChoice()->GetToolCalls();\r\n};\n```"]
+					"descriptions": ["**Reads any remaining chunks and returns the whole completion, with its tool calls**\n\n```method : public : GetCompletion() ~ Completion```\n\n\n\nreturn: Completion\n\n```\ncompletion := stream->GetCompletion();\nif(completion <> Nil) {\ncalls := completion->GetFirstChoice()->GetToolCalls();\n};\n```"]
 				},
 				"GetFinishReason": {
 					"descriptions": ["**Gets why the model stopped, such as 'stop', 'length', 'tool_calls' or 'content_filter'**\n\n```method : public : GetFinishReason() ~ String```\n\n\n\nreturn: String"]
@@ -6667,22 +6685,22 @@
 					"descriptions": ["**Builds the JSON body POSTed to the chat completions endpoint for a tool-calling turn. The messages are raw message objects, so an assistant message with 'tool_calls' (Choice->GetMessageJson) and a tool result (ToolResultMessage) go back exactly as received. Public so the request can be checked offline.**\n\n```function : BuildToolRequest(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int) ~ JsonElement```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreturn: JsonElement", "**BuildToolRequest with a reasoning effort**\n\n```function : BuildToolRequest(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort) ~ JsonElement```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\nreturn: JsonElement"]
 				},
 				"Complete": {
-					"descriptions": ["**Model response for the given query**\n\n```function : Complete(model:String, message:Pair&lt;String,String&gt;, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\ntoken: String\n\nreturn: Completion\n\n```\ntoken := \"sk-...\";\r\nmsg := Pair->New(\"user\", \"What is the speed of light?\")<String, String>;\r\nresult := Completion->Complete(\"gpt-6-luna\", msg, token);\r\nchoice := result->GetFirstChoice();\r\nchoice->GetMessage()->GetSecond()->PrintLine();\n```", "**Model response for the given query**\n\n```function : Complete(model:String, message:Pair&lt;String,String&gt;, max_tokens:Int, temperature:Float, top_p:Float, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\ntoken: String\n\nreturn: Completion", "**Model response for the given query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Completion", "**Model response for the given query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\ntoken: String\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, max_tokens:Int, temperature:Float, top_p:Float, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\ntoken: String\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion", "**Model response for the given images and query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion"]
+					"descriptions": ["**Model response for the given query**\n\n```function : Complete(model:String, message:Pair&lt;String,String&gt;, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\ntoken: String\n\nreturn: Completion\n\n```\ntoken := \"sk-...\";\nmsg := Pair->New(\"user\", \"What is the speed of light?\")<String, String>;\nresult := Completion->Complete(\"gpt-6-luna\", msg, token);\nchoice := result->GetFirstChoice();\nchoice->GetMessage()->GetSecond()->PrintLine();\n```", "**Model response for the given query**\n\n```function : Complete(model:String, message:Pair&lt;String,String&gt;, max_tokens:Int, temperature:Float, top_p:Float, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\ntoken: String\n\nreturn: Completion", "**Model response for the given query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Completion", "**Model response for the given query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\ntoken: String\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, max_tokens:Int, temperature:Float, top_p:Float, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\ntoken: String\n\nreturn: Completion", "**Model response for the given image and query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion", "**Model response for the given images and query**\n\n```function : Complete(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion"]
 				},
 				"CompleteImages": {
 					"descriptions": ["**The image implementation behind the Complete overloads that take images. It has its own name because a call written as Complete(model, <images>, ...) resolves to the text implementation, whose signature is the same once Pair's type arguments are set aside.**\n\n```function : CompleteImages(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion"]
 				},
 				"CompleteWithTools": {
-					"descriptions": ["**Model response for a conversation with tools. If the first choice has tool calls (Choice->GetToolCalls), run them, append Choice->GetMessageJson() and one ToolResultMessage per call to the messages, and call again. Like Complete, it prints the request and the response when IsDebug() is on. It sends only the Authorization header.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\ntoken: String\n\nreturn: Completion", "**CompleteWithTools with a reasoning effort. Chat completions do not take function tools for GPT-6 Astra or GPT-6.1 Sol: use ResponseRequest with those.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: Completion\n\n```\nresult := Completion->CompleteWithTools(\"gpt-6-luna\", messages, tools, -1,\r\n  API.OpenAI.Responses.ReasoningEffort->LOW, token);\n```"]
+					"descriptions": ["**Model response for a conversation with tools. If the first choice has tool calls (Choice->GetToolCalls), run them, append Choice->GetMessageJson() and one ToolResultMessage per call to the messages, and call again. Like Complete, it prints the request and the response when IsDebug() is on. It sends only the Authorization header.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\ntoken: String\n\nreturn: Completion", "**CompleteWithTools with a reasoning effort. Chat completions do not take function tools for GPT-6 Astra or GPT-6.1 Sol: use ResponseRequest with those.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: Completion\n\n```\nresult := Completion->CompleteWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->LOW, token);\n```"]
 				},
 				"GetChoices": {
-					"descriptions": ["**List of chat completion choices**\n\n```method : public : GetChoices() ~ Vector&lt;API.OpenAI.Chat.Choice&gt;```\n\n\n\nreturn: Vector&lt;API.OpenAI.Chat.Choice&gt;\n\n```\nchoices := result->GetChoices();\r\neach(choice in choices) {\r\n  choice->GetMessage()->GetSecond()->PrintLine();\r\n};\n```"]
+					"descriptions": ["**List of chat completion choices**\n\n```method : public : GetChoices() ~ Vector&lt;API.OpenAI.Chat.Choice&gt;```\n\n\n\nreturn: Vector&lt;API.OpenAI.Chat.Choice&gt;\n\n```\nchoices := result->GetChoices();\neach(choice in choices) {\n  choice->GetMessage()->GetSecond()->PrintLine();\n};\n```"]
 				},
 				"GetCreatedAt": {
 					"descriptions": ["**Unix timestamp (in seconds) of when the object instance was created**\n\n```method : public : GetCreatedAt() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetFirstChoice": {
-					"descriptions": ["**List of chat completion choices**\n\n```method : public : GetFirstChoice() ~ API.OpenAI.Chat.Choice```\n\n\n\nreturn: API.OpenAI.Chat.Choice\n\n```\nchoice := result->GetFirstChoice();\r\nrole := choice->GetMessage()->GetFirst();\r\ntext := choice->GetMessage()->GetSecond();\r\n\"{$role}: {$text}\"->PrintLine();\n```"]
+					"descriptions": ["**List of chat completion choices**\n\n```method : public : GetFirstChoice() ~ API.OpenAI.Chat.Choice```\n\n\n\nreturn: API.OpenAI.Chat.Choice\n\n```\nchoice := result->GetFirstChoice();\nrole := choice->GetMessage()->GetFirst();\ntext := choice->GetMessage()->GetSecond();\n\"{$role}: {$text}\"->PrintLine();\n```"]
 				},
 				"GetId": {
 					"descriptions": ["**Get object instance API ID**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
@@ -6694,7 +6712,7 @@
 					"descriptions": ["**Get the object type**\n\n```method : public : GetObject() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetUsage": {
-					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ API.OpenAI.Responses.TokenUsage```\n\n\n\nreturn: API.OpenAI.Responses.TokenUsage\n\n```\nusage := result->GetUsage();\r\nif(usage <> Nil) { usage->ToString()->PrintLine(); };\n```"]
+					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ API.OpenAI.Responses.TokenUsage```\n\n\n\nreturn: API.OpenAI.Responses.TokenUsage\n\n```\nusage := result->GetUsage();\nif(usage <> Nil) { usage->ToString()->PrintLine(); };\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; reads a chat completion result: id, object, created, model and choices**\n\n```New(chat_json:JsonElement)```\n\n\n\nchat_json: JsonElement"]
@@ -6706,10 +6724,10 @@
 					"descriptions": ["**Sets the chat completions output cap ('max_completion_tokens'); a negative value omits it.**\n\n```function : SetMaxCompletionTokens() ~ Nil```\n\n\n\nrequest_json: JsonElement\n\nmax_tokens: Int\n\nreturn: Nil"]
 				},
 				"Stream": {
-					"descriptions": ["**Streams a chat completion**\n\n```function : Stream(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: ChatStream\n\n```\nstream := Completion->Stream(\"gpt-6-luna\", messages, token);\r\nwhile(stream <> Nil & stream->HasNext()) {\r\nstream->Next()->Print();\r\n};\n```"]
+					"descriptions": ["**Streams a chat completion**\n\n```function : Stream(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: ChatStream\n\n```\nstream := Completion->Stream(\"gpt-6-luna\", messages, token);\nwhile(stream <> Nil & stream->HasNext()) {\nstream->Next()->Print();\n};\n```"]
 				},
 				"StreamWithTools": {
-					"descriptions": ["**Streams a chat completion with tools**\n\n```function : StreamWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: ChatStream\n\n```\nstream := Completion->StreamWithTools(\"gpt-6-luna\", messages, tools, -1,\r\n  API.OpenAI.Responses.ReasoningEffort->NA, token);\r\ncalls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();\n```"]
+					"descriptions": ["**Streams a chat completion with tools**\n\n```function : StreamWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: ChatStream\n\n```\nstream := Completion->StreamWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->NA, token);\ncalls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();\n```"]
 				},
 				"ToString": {
 					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
@@ -6921,7 +6939,7 @@
 					"descriptions": ["**Gets the error message of a failed response**\n\n```method : public : GetErrorMessage() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetFunctionCalls": {
-					"descriptions": ["**Gets the functions the model asked to have called. Answer each with ResponseRequest->AddFunctionOutput(call->GetCallId(), result).**\n\n```method : public : GetFunctionCalls() ~ Vector&lt;Output&gt;```\n\n\n\nreturn: Vector&lt;Output&gt;\n\n```\ncalls := response->GetFunctionCalls();\r\neach(call in calls) {\r\narguments := call->GetArgumentsJson();\r\n};\n```"]
+					"descriptions": ["**Gets the functions the model asked to have called. Answer each with ResponseRequest->AddFunctionOutput(call->GetCallId(), result).**\n\n```method : public : GetFunctionCalls() ~ Vector&lt;Output&gt;```\n\n\n\nreturn: Vector&lt;Output&gt;\n\n```\ncalls := response->GetFunctionCalls();\neach(call in calls) {\narguments := call->GetArgumentsJson();\n};\n```"]
 				},
 				"GetId": {
 					"descriptions": ["**Get object instance API ID**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
@@ -6960,7 +6978,7 @@
 					"descriptions": ["**Gets the status: 'completed', 'incomplete', 'failed', 'cancelled', 'queued' or 'in_progress'**\n\n```method : public : GetStatus() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetText": {
-					"descriptions": ["**Get response text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\ntoken := \"sk-...\";\r\nmsg := Pair->New(\"user\", \"Describe the water cycle.\")<String, String>;\r\nresp := Response->Respond(\"gpt-6-luna\", msg, token);\r\nresp->GetText()->PrintLine();\n```"]
+					"descriptions": ["**Get response text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\ntoken := \"sk-...\";\nmsg := Pair->New(\"user\", \"Describe the water cycle.\")<String, String>;\nresp := Response->Respond(\"gpt-6-luna\", msg, token);\nresp->GetText()->PrintLine();\n```"]
 				},
 				"GetUsage": {
 					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ TokenUsage```\n\n\n\nreturn: TokenUsage"]
@@ -6978,7 +6996,7 @@
 					"descriptions": ["**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, reasoning_effort:ReasoningEffort, verbosity:Verbosity, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, schema:ParameterType, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nschema: ParameterType\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, schema:ParameterType, reasoning_effort:ReasoningEffort, verbosity:Verbosity, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nschema: ParameterType\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, message:Pair&lt;String,String&gt;, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, schema:ParameterType, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,String&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\nschema: ParameterType\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Response", "**Model response for the given query**\n\n```function : Respond(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, message:API.OpenAI.FileQuery, schema:ParameterType, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: API.OpenAI.FileQuery\n\nschema: ParameterType\n\ntoken: String\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, message:API.OpenAI.FileQuery, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: API.OpenAI.FileQuery\n\ntoken: String\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, message:API.OpenAI.FileQuery, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, schema:ParameterType, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: API.OpenAI.FileQuery\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\nschema: ParameterType\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, message:API.OpenAI.FileQuery, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: API.OpenAI.FileQuery\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, messages:Vector&lt;FileQuery&gt;, schema:ParameterType, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;FileQuery&gt;\n\nschema: ParameterType\n\ntoken: String\n\nreturn: Response", "**Model response for the given file and query**\n\n```function : Respond(model:String, messages:Vector&lt;FileQuery&gt;, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, schema:ParameterType, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;FileQuery&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\nschema: ParameterType\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, schema:ParameterType, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\nschema: ParameterType\n\ntoken: String\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, schema:ParameterType, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\nschema: ParameterType\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, message:Pair&lt;String,API.OpenAI.ImageQuery&gt;, max_tokens:Int, temperature:Float, top_p:Float, reasoning_effort:ReasoningEffort, verbosity:Verbosity, tools:Vector&lt;Tool&gt;, token:String) ~ Response```\n\n\n\nmodel: String\n\nmessage: Pair&lt;String,API.OpenAI.ImageQuery&gt;\n\nmax_tokens: Int\n\ntemperature: Float\n\ntop_p: Float\n\nreasoning_effort: ReasoningEffort\n\nverbosity: Verbosity\n\ntools: Vector&lt;Tool&gt;\n\ntoken: String\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Response", "**Model response for the given image and query**\n\n```function : Respond(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Response```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Response"]
 				},
 				"Retrieve": {
-					"descriptions": ["**Gets a stored or background response. A response that failed is returned, with its status and error.**\n\n```function : Retrieve(id:String, token:String) ~ Response```\n\n\n\nid: String\n\ntoken: String\n\nreturn: Response\n\n```\nresponse := Response->Retrieve(\"resp_123\", token);\r\nif(response <> Nil) { response->GetStatus()->PrintLine(); };\n```"]
+					"descriptions": ["**Gets a stored or background response. A response that failed is returned, with its status and error.**\n\n```function : Retrieve(id:String, token:String) ~ Response```\n\n\n\nid: String\n\ntoken: String\n\nreturn: Response\n\n```\nresponse := Response->Retrieve(\"resp_123\", token);\nif(response <> Nil) { response->GetStatus()->PrintLine(); };\n```"]
 				},
 				"SetMaxOutputTokens": {
 					"descriptions": ["**Sets the Responses API output cap ('max_output_tokens'); a negative value omits it.**\n\n```function : SetMaxOutputTokens() ~ Nil```\n\n\n\nrequest_json: JsonElement\n\nmax_tokens: Int\n\nreturn: Nil"]
@@ -6990,7 +7008,7 @@
 					"descriptions": ["**The wire name of a verbosity**\n\n```function : VerbosityName(verbosity:Verbosity) ~ String```\n\n\n\nverbosity: Verbosity\n\nreturn: String"]
 				},
 				"Wait": {
-					"descriptions": ["**Polls a background response until it is no longer 'queued' or 'in_progress'**\n\n```function : Wait(id:String, interval_ms:Int, timeout_ms:Int, token:String) ~ Response```\n\n\n\nid: String\n\ninterval_ms: Int\n\ntimeout_ms: Int\n\ntoken: String\n\nreturn: Response\n\n```\nrequest := ResponseRequest->New(\"gpt-6.2-sol\", \"Write a long report\")->SetBackground(true);\r\nqueued := request->Send(token);\r\ndone := Response->Wait(queued->GetId(), 2000, 600000, token);\n```"]
+					"descriptions": ["**Polls a background response until it is no longer 'queued' or 'in_progress'**\n\n```function : Wait(id:String, interval_ms:Int, timeout_ms:Int, token:String) ~ Response```\n\n\n\nid: String\n\ninterval_ms: Int\n\ntimeout_ms: Int\n\ntoken: String\n\nreturn: Response\n\n```\nrequest := ResponseRequest->New(\"gpt-6.2-sol\", \"Write a long report\")->SetBackground(true);\nqueued := request->Send(token);\ndone := Response->Wait(queued->GetId(), 2000, 600000, token);\n```"]
 				}
 			}
 		},
@@ -7094,7 +7112,7 @@
 					"descriptions": ["**Sets how long the answer is**\n\n```method : public : SetVerbosity(verbosity:Verbosity) ~ ResponseRequest```\n\n\n\nverbosity: Verbosity\n\nreturn: ResponseRequest"]
 				},
 				"Stream": {
-					"descriptions": ["**Sends the request and streams the reply**\n\n```method : public : Stream(token:String) ~ ResponseStream```\n\n\n\ntoken: String\n\nreturn: ResponseStream\n\n```\nstream := ResponseRequest->New(\"gpt-6-luna\", \"Tell me a story\")->Stream(token);\r\nif(stream <> Nil) {\r\nwhile(stream->HasNext()) {\r\nstream->Next()->Print();\r\n};\r\nusage := stream->GetResponse()->GetUsage();\r\n};\n```"]
+					"descriptions": ["**Sends the request and streams the reply**\n\n```method : public : Stream(token:String) ~ ResponseStream```\n\n\n\ntoken: String\n\nreturn: ResponseStream\n\n```\nstream := ResponseRequest->New(\"gpt-6-luna\", \"Tell me a story\")->Stream(token);\nif(stream <> Nil) {\nwhile(stream->HasNext()) {\nstream->Next()->Print();\n};\nusage := stream->GetResponse()->GetUsage();\n};\n```"]
 				},
 				"ToJson": {
 					"descriptions": ["**Builds the request body**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
@@ -7183,7 +7201,7 @@
 					"descriptions": ["**Makes a custom tool, whose input is free text rather than JSON**\n\n```function : Custom(name:String, description:String) ~ Tool```\n\n\n\nname: String\n\ndescription: String\n\nreturn: Tool\n\n```\nsql := Tool->Custom(\"run_sql\", \"Runs a SQL query\")->SetGrammar(\"regex\", \"SELECT .*\");\n```"]
 				},
 				"FromSchema": {
-					"descriptions": ["**Makes a function tool whose parameters are a JSON Schema, such as an MCP server's input schema**\n\n```function : FromSchema(name:String, description:String, schema:JsonElement) ~ Tool```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nreturn: Tool\n\n```\nschema := Data.JSON.JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}}}\");\r\ntool := Tool->FromSchema(\"get_weather\", \"Get the weather\", schema);\n```"]
+					"descriptions": ["**Makes a function tool whose parameters are a JSON Schema, such as an MCP server's input schema**\n\n```function : FromSchema(name:String, description:String, schema:JsonElement) ~ Tool```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nreturn: Tool\n\n```\nschema := Data.JSON.JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}}}\");\ntool := Tool->FromSchema(\"get_weather\", \"Get the weather\", schema);\n```"]
 				},
 				"GetDescription": {
 					"descriptions": ["**Get the function description of a function tool**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
@@ -7213,7 +7231,7 @@
 					"descriptions": ["**Sets the only domains web search may use (up to 100, without 'https://')**\n\n```method : public : SetAllowedDomains(domains:Vector&lt;String&gt;) ~ Tool```\n\n\n\ndomains: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nsearch->SetAllowedDomains(domains);\n```"]
 				},
 				"SetAllowedTools": {
-					"descriptions": ["**Narrows the MCP server tools the model may call**\n\n```method : public : SetAllowedTools(allowed_tools:Vector&lt;String&gt;) ~ Tool```\n\n\n\nallowed_tools: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nnames := Vector->New()<String>;\r\nnames->AddBack(\"search_docs\");\r\nmcp->SetAllowedTools(names);\n```"]
+					"descriptions": ["**Narrows the MCP server tools the model may call**\n\n```method : public : SetAllowedTools(allowed_tools:Vector&lt;String&gt;) ~ Tool```\n\n\n\nallowed_tools: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nnames := Vector->New()<String>;\nnames->AddBack(\"search_docs\");\nmcp->SetAllowedTools(names);\n```"]
 				},
 				"SetAuthorization": {
 					"descriptions": ["**Sets the OAuth access token sent to an MCP server. It is not stored, so send it with every request.**\n\n```method : public : SetAuthorization(access_token:String) ~ Tool```\n\n\n\naccess_token: String\n\nreturn: Tool\n\n```\nmcp->SetAuthorization(access_token);\n```"]
@@ -7228,7 +7246,7 @@
 					"descriptions": ["**Sets where a shell tool's commands run**\n\n```method : public : SetEnvironment(environment:String) ~ Tool```\n\n\n\nenvironment: String\n\nreturn: Tool\n\n```\nshell := Tool->New(\"shell\")->SetEnvironment(\"local\");\n```"]
 				},
 				"SetFileIds": {
-					"descriptions": ["**Makes uploaded files available to an automatically made code interpreter container**\n\n```method : public : SetFileIds(file_ids:Vector&lt;String&gt;) ~ Tool```\n\n\n\nfile_ids: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nids := Vector->New()<String>;\r\nids->AddBack(\"file-123\");\r\npython->SetFileIds(ids);\n```"]
+					"descriptions": ["**Makes uploaded files available to an automatically made code interpreter container**\n\n```method : public : SetFileIds(file_ids:Vector&lt;String&gt;) ~ Tool```\n\n\n\nfile_ids: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nids := Vector->New()<String>;\nids->AddBack(\"file-123\");\npython->SetFileIds(ids);\n```"]
 				},
 				"SetGrammar": {
 					"descriptions": ["**Constrains the input of a custom tool with a grammar**\n\n```method : public : SetGrammar(syntax:String, definition:String) ~ Tool```\n\n\n\nsyntax: String\n\ndefinition: String\n\nreturn: Tool\n\n```\ntool->SetGrammar(\"lark\", \"start: WORD\");\n```"]
@@ -7240,7 +7258,7 @@
 					"descriptions": ["**Sets the memory of an automatically made code interpreter container**\n\n```method : public : SetMemoryLimit(memory_limit:String) ~ Tool```\n\n\n\nmemory_limit: String\n\nreturn: Tool\n\n```\npython := Tool->New(\"code_interpreter\")->SetMemoryLimit(\"4g\");\n```"]
 				},
 				"SetNeverRequireApproval": {
-					"descriptions": ["**Requires approval for every MCP tool except the ones named**\n\n```method : public : SetNeverRequireApproval(tool_names:Vector&lt;String&gt;) ~ Tool```\n\n\n\ntool_names: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nsafe := Vector->New()<String>;\r\nsafe->AddBack(\"read_docs\");\r\nmcp->SetNeverRequireApproval(safe);\n```"]
+					"descriptions": ["**Requires approval for every MCP tool except the ones named**\n\n```method : public : SetNeverRequireApproval(tool_names:Vector&lt;String&gt;) ~ Tool```\n\n\n\ntool_names: Vector&lt;String&gt;\n\nreturn: Tool\n\n```\nsafe := Vector->New()<String>;\nsafe->AddBack(\"read_docs\");\nmcp->SetNeverRequireApproval(safe);\n```"]
 				},
 				"SetOption": {
 					"descriptions": ["**Sets any other member of the tool object, for options this class has no method for**\n\n```method : public : SetOption(name:String, value:JsonElement) ~ Tool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: Tool\n\n```\nsearch->SetOption(\"external_web_access\", Data.JSON.JsonElement->New(Data.JSON.JsonElement->JsonType->FALSE));\n```"]
@@ -28142,6 +28160,38 @@
 				}
 			}
 		},
+		"System.Utility.JsonSame": {
+			"description": "Whether two JSON values are the same, and what a JSON number is worth, for the readers that hold what a provider streamed to what it finished with. Objects are the same when they have the same members, in any order, where a member that is null, or a list with nothing in it, is a member that is not there (Identical holds to every member); arrays when their elements are, in order; text exactly, code unit by code unit; true, false and null by kind; and a number by its exact decimal value, read from the digits it was written with and never through a Float, so that 1, 1.0 and 1e0 are the same value, as are 0, -0 and 0e5, and 9007199254740992 and 9007199254740993 are not, nor 1.0000000000000001 and 1.0, nor 1e400 and 1e401.",
+			"functions": {
+				"Contains": {
+					"descriptions": ["**Whether everything a stream said of a value is in the value it ended with: the same kind, and for an object each member that is not null is there with the same value (the end may have members that no event gave), for an array the same number of elements each of which is, and for a number, text or boolean the same value**\n\n```function : Contains(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
+				},
+				"Equal": {
+					"descriptions": ["**Whether two values are the same (see the class)**\n\n```function : Equal(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
+				},
+				"Identical": {
+					"descriptions": ["**Whether two values are the same all the way down with nothing left out: as Equal, but a member that is null is a member, and is not the same as one that is not there. For the arguments of a tool call, where a tool may take a null to mean something an absent argument does not**\n\n```function : Identical(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
+				},
+				"IsAbsent": {
+					"descriptions": ["**Whether a value is missing or null (a member that says nothing)**\n\n```function : IsAbsent(value:JsonElement) ~ Bool```\n\n\n\nvalue: JsonElement\n\nreturn: Bool"]
+				},
+				"IsInteger": {
+					"descriptions": ["**Whether a number is a whole number, however it is written (7, 7.0, 7e0, -7 and 1e30 are, 7.5 and 1e-1 are not)**\n\n```function : IsInteger(number:JsonElement) ~ Bool```\n\n\n\nnumber: JsonElement\n\nreturn: Bool"]
+				},
+				"IsPrefix": {
+					"descriptions": ["**Whether the elements of an array of what a stream said are the first elements of an array the end lists, each the same as the one it was (the end may list more)**\n\n```function : IsPrefix(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
+				},
+				"NumberKey": {
+					"descriptions": ["**The exact value of a number written in JSON, as text that is the same for every way of writing the same value: the sign, the significant digits (no zero before the first or after the last) and the power of ten, \"-125e-2\" for -1.25, \"1e1\" for 10, \"1\" for 1.0, and \"0\" for every zero. Text that is not a JSON number is its own key, with a '?' before it.**\n\n```function : NumberKey(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
+				"SameNumber": {
+					"descriptions": ["**Whether two numbers, as they were written, are worth the same**\n\n```function : SameNumber(left:String, right:String) ~ Bool```\n\n\n\nleft: String\n\nright: String\n\nreturn: Bool"]
+				},
+				"WholeNumber": {
+					"descriptions": ["**The value of a number that is a whole number from 0 up that fits an Int, as a JSON element says it in its digits (7, 7.0, 7e0 and 0.7e1 are 7; 7.5, -1, 1e30 and a number of another kind are not whole numbers)**\n\n```function : WholeNumber(number:JsonElement) ~ Int```\n\n\n\nnumber: JsonElement\n\nreturn: Int"]
+				}
+			}
+		},
 		"System.Utility.Parser": {
 			"description": "Utilities for parsing",
 			"functions": {
@@ -34601,6 +34651,12 @@
 			}
 		],
 		"CodeFormatter": [
+			{
+				"bundle": "System.Utility",
+				"file": "misc.obl"
+			}
+		],
+		"JsonSame": [
 			{
 				"bundle": "System.Utility",
 				"file": "misc.obl"

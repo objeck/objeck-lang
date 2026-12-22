@@ -187,7 +187,8 @@ EndPoint->SetCertificate("gateway.pem");
 				# a grant the reply renamed goes before the words are stored or printed
 				error_message := StrikeRenamed(error_message, key, renamed);
 				SetLastError(error_message);
-				">>> Error: {$error_message} <<<"->ErrorLine();
+				shown := GetLastError();
+				">>> Error: {$shown} <<<"->ErrorLine();
 				return Nil;
 			};
 
@@ -1356,7 +1357,7 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		function : private : Replaced(text : String, secret : String) ~ String {
-			return Web.HTTP.WebCommon->StrikeSpelled(text, secret);
+			return Web.HTTP.WebCommon->StrikeJson(text, secret);
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the
@@ -1695,8 +1696,9 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		#~
-		Gets the key set with SetApiKey, or else reads it from 'gemini_api_key.dat'
-		in the working directory
+		Gets the API key: the one set with SetApiKey, else the GOOGLE_API_KEY environment variable, else
+		GEMINI_API_KEY (a blank one is ignored), else the first line of gemini_api_key.dat in the working
+		directory: the order the Anthropic and agent libraries use
 		@return API key, or Nil
 		~#
 		function : GetApiKey() ~ String {
@@ -1718,26 +1720,46 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
 		function : private : LookUpKey() ~ String {
-			if(@api_key = Nil) {
-				filename := "gemini_api_key.dat";
-				token := System.IO.Filesystem.FileReader->ReadFile(filename);
-				if(token = Nil) {
-					dir_str := System.IO.Filesystem.Directory->GetWorking();
-					dir_str += System.IO.Filesystem.Directory->GetSlash();
-					dir_str += filename;
+			if(@api_key <> Nil) {
+				return @api_key;
+			};
 
-					">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..)"->ErrorLine();
-				}
-				else {
-					@api_key := token->Trim();
+			value := System.Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
 				};
+			};
+
+			value := System.Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
+				};
+			};
+
+			filename := "gemini_api_key.dat";
+			token := System.IO.Filesystem.FileReader->ReadFile(filename);
+			if(token = Nil) {
+				dir_str := System.IO.Filesystem.Directory->GetWorking();
+				dir_str += System.IO.Filesystem.Directory->GetSlash();
+				dir_str += filename;
+
+				">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..) or setting GOOGLE_API_KEY or GEMINI_API_KEY"->ErrorLine();
+			}
+			else {
+				@api_key := token->Trim();
 			};
 
 			return @api_key;
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := Redact(last_message, @api_key, Nil);
+			@last_message := Web.HTTP.WebCommon->MaskedUrls(Redact(last_message, @api_key, Nil), @api_key);
 		}
 
 		#~
@@ -5894,57 +5916,17 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return <>kind->Equals(named);
 		}
 
-		# whether a streamed step and the one the completed interaction lists for it are the same
-		# step: a call with one id, name and arguments, an output with one text
+		# whether a streamed step and the one the completed interaction lists for it are the same step: everything the
+		# listing says of it, however deep, is what streamed, a number by its exact value, and runs of text the same
+		# text wherever the pieces were cut. A member that the listing leaves out is not held against it (the interaction
+		# is made of the steps that streamed): this is the one thing the listing may differ in
 		function : SameStep(streamed : JsonElement, listed : JsonElement) ~ Bool {
 			type := EndPoint->JsonString(streamed, "type");
 			if(type = Nil) {
 				return true;
 			};
 
-			if(type->Equals("function_call")) {
-				for(i := 0; i < 2; i += 1;) {
-					name := i = 0 ? "id" : "name";
-					said := EndPoint->JsonString(listed, name);
-					if(said <> Nil) {
-						held := EndPoint->JsonString(streamed, name);
-						if(held = Nil) {
-							return false;
-						};
-						if(<>held->Equals(said)) {
-							return false;
-						};
-					};
-				};
-
-				listed_args := listed->Get("arguments");
-				if(listed_args <> Nil) {
-					if(<>listed_args->IsNull()) {
-						return SameJson(streamed->Get("arguments"), listed_args);
-					};
-				};
-				return true;
-			};
-
-			if(type->Equals("model_output")) {
-				items_json := EndPoint->JsonArray(listed, "content");
-				if(items_json = Nil) {
-					return true;
-				};
-				if(items_json->Size() = 0) {
-					return true;
-				};
-				if(<>TextOf(streamed)->Equals(TextOf(listed))) {
-					return false;
-				};
-				# and media is as much of the reply as text is, and says the same
-				if(MediaIn(streamed) <> MediaIn(listed)) {
-					return false;
-				};
-				return SameMedia(streamed, listed);
-			};
-
-			return true;
+			return System.Utility.JsonSame->Contains(Merged(listed), Merged(streamed));
 		}
 
 		# whether the media of two steps, one by one, say the same of what they are
@@ -6013,45 +5995,87 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return text;
 		}
 
-		# whether two values are the same JSON, whatever order an object's members come in
+		# whether two values are the same JSON: members in any order, a number by its exact value (see JsonSame)
 		function : SameJson(one : JsonElement, second : JsonElement) ~ Bool {
-			if(one = Nil | second = Nil) {
-				return one = Nil & second = Nil;
+			return System.Utility.JsonSame->Equal(one, second);
+		}
+
+		# the step with each run of text in its content and its summary one item, as a step put together from pieces
+		# has it: the pieces of text and the boundaries between them are the same text
+		function : Merged(step_json : JsonElement) ~ JsonElement {
+			if(step_json = Nil) {
+				return Nil;
 			};
-			if(one->GetType() <> second->GetType()) {
-				return false;
+			if(step_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return step_json;
 			};
 
-			if(one->GetType() = JsonElement->JsonType->OBJECT) {
-				ones := 0;
-				seconds := 0;
-				names := one->GetNames();
-				each(name in names) {
-					ones += 1;
-					if(<>SameJson(one->Get(name), second->Get(name))) {
-						return false;
+			copy_json := EndPoint->NewObject();
+			names := step_json->GetNames();
+			each(name in names) {
+				member := step_json->Get(name);
+				if((name->Equals("content") | name->Equals("summary")) & member <> Nil) {
+					if(member->GetType() = JsonElement->JsonType->ARRAY) {
+						copy_json->Insert(name, Runs(member));
+						continue;
 					};
 				};
-				names := second->GetNames();
-				each(name in names) {
-					seconds += 1;
-				};
-				return ones = seconds;
+				copy_json->Insert(name, member);
 			};
 
-			if(one->GetType() = JsonElement->JsonType->ARRAY) {
-				if(one->Size() <> second->Size()) {
-					return false;
+			return copy_json;
+		}
+
+		function : Runs(items_json : JsonElement) ~ JsonElement {
+			runs_json := EndPoint->NewArray();
+			last_json : JsonElement := Nil;
+			for(i := 0; i < items_json->Size(); i += 1;) {
+				item_json := items_json->Get(i);
+				plain := false;
+				if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
+					plain := "text"->Equals(EndPoint->JsonString(item_json, "type") ?? "text") & EndPoint->JsonString(item_json, "text") <> Nil;
 				};
-				for(i := 0; i < one->Size(); i += 1;) {
-					if(<>SameJson(one->Get(i), second->Get(i))) {
-						return false;
+				if(plain & last_json <> Nil) {
+					joined := EndPoint->JsonString(last_json, "text") + EndPoint->JsonString(item_json, "text");
+					last_json->Insert("text", JsonElement->New(joined));
+					given := EndPoint->JsonArray(item_json, "annotations");
+					if(given <> Nil) {
+						held := EndPoint->JsonArray(last_json, "annotations");
+						if(held = Nil) {
+							held := EndPoint->NewArray();
+							last_json->Insert("annotations", held);
+						};
+						for(j := 0; j < given->Size(); j += 1;) {
+							held->Add(given->Get(j));
+						};
 					};
+				}
+				else if(plain) {
+					# a copy, so that the runs do not change what was listed
+					last_json := EndPoint->NewObject();
+					names := item_json->GetNames();
+					each(name in names) {
+						member := item_json->Get(name);
+						if(name->Equals("annotations") & member <> Nil) {
+							if(member->GetType() = JsonElement->JsonType->ARRAY) {
+								copy_json := EndPoint->NewArray();
+								for(j := 0; j < member->Size(); j += 1;) {
+									copy_json->Add(member->Get(j));
+								};
+								member := copy_json;
+							};
+						};
+						last_json->Insert(name, member);
+					};
+					runs_json->Add(last_json);
+				}
+				else {
+					last_json := Nil;
+					runs_json->Add(item_json);
 				};
-				return true;
 			};
 
-			return one->ToString()->Equals(second->ToString());
+			return runs_json;
 		}
 
 		# what a step listed whole holds: as a streamed one must, and a call has its arguments
@@ -6148,8 +6172,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return false;
 			};
 
-			number := value->GetFloat();
-			return number >= 0.0 & number = number->Floor();
+			return System.Utility.JsonSame->WholeNumber(value) >= 0;
 		}
 
 		# counts are numbers, or strings of digits, as 64-bit ones are written
@@ -6164,6 +6187,12 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 					}
 					else if(<>member->IsNull() & member->GetType() <> JsonElement->JsonType->NUMBER) {
 						return false;
+					}
+					else if(member->GetType() = JsonElement->JsonType->NUMBER) {
+						# a count is a whole number, read from its digits
+						if(System.Utility.JsonSame->WholeNumber(member) < 0) {
+							return false;
+						};
 					};
 				};
 			};
@@ -6903,7 +6932,7 @@ stream->Close();
 							Unread();
 							return Nil;
 						};
-						first := index_json->GetInt() = 0;
+						first := System.Utility.JsonSame->WholeNumber(index_json) = 0;
 					};
 				};
 

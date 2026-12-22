@@ -836,6 +836,390 @@ bundle Web.HTTP {
 			return IsBillingError(content->ToString());
 		}
 
+		# text with a secret struck out of it, as StrikeSpelled does, but a JSON document stays one: the secret is
+		# looked for in each string of it (a name or a value) after the string's escapes are undone, and only a string
+		# that holds it is written again, so the rest of the document is exactly as it was and reads back as the same
+		# values. A stream's line, "data: {...}", is a document after its prefix, and each line of a text that is
+		# lines is read so. Anything that is not JSON is struck as StrikeSpelled strikes it.
+		#~
+		@hidden
+		~#
+		function : StrikeJson(text : String, secret : String) ~ String {
+			if(text = Nil | secret = Nil | secret->Size() = 0) {
+				return text;
+			};
+			if(text->Find(secret) < 0 & text->Find('\\') < 0 & text->Find('%') < 0) {
+				return text;
+			};
+
+			if(IsWellFormedJson(text)) {
+				return StrikeDocument(text, secret);
+			};
+			if(text->Find('\n') < 0) {
+				return StrikeLine(text, secret);
+			};
+
+			out := String->New();
+			size := text->Size();
+			begin := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | text->Get(i) = '\n') {
+					out->Append(StrikeLine(text->SubString(begin, i - begin), secret));
+					if(i < size) {
+						out->Append('\n');
+					};
+					begin := i + 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# one line: a document, or a document after "data:", or text
+		function : private : StrikeLine(line : String, secret : String) ~ String {
+			size := line->Size();
+			at := 0;
+			while(at < size & (line->Get(at) = ' ' | line->Get(at) = '\t')) {
+				at += 1;
+			};
+			if(at < size) {
+				rest := line->SubString(at, size - at);
+				if(rest->StartsWith("data:")) {
+					at += 5;
+					while(at < size & line->Get(at) = ' ') {
+						at += 1;
+					};
+					body := line->SubString(at, size - at);
+					if(IsWellFormedJson(body)) {
+						return line->SubString(0, at) + StrikeDocument(body, secret);
+					};
+					return line->SubString(0, at) + StrikeSpelled(body, secret);
+				};
+			};
+			if(IsWellFormedJson(line)) {
+				return StrikeDocument(line, secret);
+			};
+
+			return StrikeSpelled(line, secret);
+		}
+
+		# a well formed document with the secret out of each of its strings, and out of a number or a word that holds it
+		function : private : StrikeDocument(text : String, secret : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					end := EndOfJsonString(text, i);
+					if(end <= i) {
+						end := i + 1;
+					};
+					out->Append(StrikeToken(text->SubString(i, end - i), secret));
+					i := end;
+				}
+				else if(c = '-' | IsDigit(c) | c = 't' | c = 'f' | c = 'n') {
+					end := EndOfJsonLiteral(text, i);
+					if(end <= i) {
+						end := i + 1;
+					};
+					literal := text->SubString(i, end - i);
+					if(literal->Find(secret) > -1) {
+						out->Append("\"[redacted]\"");
+					}
+					else {
+						out->Append(literal);
+					};
+					i := end;
+				}
+				else {
+					out->Append(c);
+					i += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# a string of a document, with its quotes: itself, or where it holds the secret, what is left of its value
+		function : private : StrikeToken(token : String, secret : String) ~ String {
+			raw := token->SubString(1, token->Size() - 2);
+			if(raw->Find(secret) < 0 & raw->Find('\\') < 0 & raw->Find('%') < 0) {
+				return token;
+			};
+
+			value := DecodedString(raw);
+			struck := StrikeSpelled(value, secret);
+			if(struck->Equals(value)) {
+				return token;
+			};
+
+			return "\"" + EncodedString(struck) + "\"";
+		}
+
+		# the value of what is between the quotes of a JSON string
+		function : private : DecodedString(raw : String) ~ String {
+			out := String->New();
+			size := raw->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := raw->Get(i);
+				if(c <> '\\' | i + 1 >= size) {
+					out->Append(c);
+				}
+				else {
+					next := raw->Get(i + 1);
+					if(next = 'n') {
+						out->Append('\n');
+					}
+					else if(next = 'r') {
+						out->Append('\r');
+					}
+					else if(next = 't') {
+						out->Append('\t');
+					}
+					else if(next = 'b') {
+						out->Append(8->As(Char));
+					}
+					else if(next = 'f') {
+						out->Append(12->As(Char));
+					}
+					else if(next = 'u' & i + 5 < size) {
+						code := HexCode(raw, i + 2);
+						if(code < 0) {
+							out->Append(c);
+							i -= 1;
+						}
+						else {
+							out->Append(code->As(Char));
+							i += 4;
+						};
+					}
+					else {
+						out->Append(next);
+					};
+					i += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# text as what goes between the quotes of a JSON string
+		function : private : EncodedString(text : String) ~ String {
+			out := String->New();
+			digits := "0123456789abcdef";
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				code := c->As(Int);
+				if(c = '"') {
+					out->Append("\\\"");
+				}
+				else if(c = '\\') {
+					out->Append("\\\\");
+				}
+				else if(c = '\n') {
+					out->Append("\\n");
+				}
+				else if(c = '\r') {
+					out->Append("\\r");
+				}
+				else if(c = '\t') {
+					out->Append("\\t");
+				}
+				else if(code < 32) {
+					out->Append("\\u00");
+					out->Append(digits->Get(code / 16));
+					out->Append(digits->Get(code % 16));
+				}
+				else {
+					out->Append(c);
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# whether a name of a parameter of an address, or of a form, is one that holds a secret
+		function : private : IsSecretName(name : String) ~ Bool {
+			lower := name->ToLower();
+			if(lower->Equals("sig") | lower->Equals("code") | lower->Equals("pwd")) {
+				return true;
+			};
+
+			return lower->Find("key") > -1 | lower->Find("token") > -1 | lower->Find("secret") > -1 | lower->Find("passw") > -1 |
+				lower->Find("signature") > -1 | lower->Find("credential") > -1 | lower->Find("auth") > -1;
+		}
+
+		# 'name=value&name=value' with the value of each parameter that holds a secret struck out
+		function : private : MaskedParameters(parameters : String) ~ String {
+			out := String->New();
+			size := parameters->Size();
+			begin := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | parameters->Get(i) = '&' | parameters->Get(i) = ';') {
+					piece := parameters->SubString(begin, i - begin);
+					equals := piece->Find('=');
+					if(equals > -1) {
+						name := piece->SubString(equals);
+						decoded := Web.HTTP.Url->Decode(name);
+						if(decoded = Nil) {
+							decoded := name;
+						};
+						if(IsSecretName(decoded)) {
+							out->Append(name);
+							out->Append("=[redacted]");
+						}
+						else {
+							out->Append(piece);
+						};
+					}
+					else {
+						out->Append(piece);
+					};
+					if(i < size) {
+						out->Append(parameters->Get(i));
+					};
+					begin := i + 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# an address with what it holds that is secret struck out: the user and password before the host, the value of each
+		# parameter of its query or of its fragment whose name says it holds one (key, api_key, apikey, token,
+		# access_token, auth, signature, sig, secret, password, x-goog-api-key, or a name with key, token, secret,
+		# passw, signature, credential or auth in it), and a secret that is registered. The rest, the scheme, the host, the
+		# path and the other parameters, is as it was
+		#~
+		@hidden
+		~#
+		function : MaskedUrl(address : String, secret : String) ~ String {
+			if(address = Nil) {
+				return Nil;
+			};
+
+			size := address->Size();
+			scheme := address->Find("://");
+			start := 0;
+			authority_end := 0;
+			if(scheme > -1) {
+				start := scheme + 3;
+				authority_end := start;
+				while(authority_end < size & address->Get(authority_end) <> '/' & address->Get(authority_end) <> '?' & address->Get(authority_end) <> '#') {
+					authority_end += 1;
+				};
+			};
+
+			out := String->New();
+			out->Append(address->SubString(0, start));
+			at := -1;
+			for(i := start; i < authority_end; i += 1;) {
+				if(address->Get(i) = '@') {
+					at := i;
+				};
+			};
+			if(at > -1) {
+				out->Append("[redacted]");
+				out->Append(address->SubString(at, authority_end - at));
+			}
+			else {
+				out->Append(address->SubString(start, authority_end - start));
+			};
+
+			query := authority_end;
+			while(query < size & address->Get(query) <> '?' & address->Get(query) <> '#') {
+				query += 1;
+			};
+			out->Append(address->SubString(authority_end, query - authority_end));
+
+			fragment := query;
+			if(query < size & address->Get(query) = '?') {
+				fragment := query + 1;
+				while(fragment < size & address->Get(fragment) <> '#') {
+					fragment += 1;
+				};
+				out->Append('?');
+				out->Append(MaskedParameters(address->SubString(query + 1, fragment - query - 1)));
+			};
+			if(fragment < size) {
+				held := address->SubString(fragment + 1, size - fragment - 1);
+				out->Append('#');
+				if(held->Find('=') > -1) {
+					out->Append(MaskedParameters(held));
+				}
+				else {
+					out->Append(held);
+				};
+			};
+
+			result := out->ToString();
+			if(secret <> Nil & secret->Size() > 3) {
+				result := StrikeSpelled(result, secret);
+			};
+
+			return result;
+		}
+
+		# a text with each address in it struck as MaskedUrl strikes one; an address ends at a blank, a quote or a bracket
+		#~
+		@hidden
+		~#
+		function : MaskedUrls(text : String, secret : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+			if(text->Find("://") < 0) {
+				return text;
+			};
+
+			out := String->New();
+			rest := text;
+			more := true;
+			while(more) {
+				at := rest->Find("://");
+				if(at < 0) {
+					more := false;
+				}
+				else {
+					size := rest->Size();
+					# the scheme is before it, and the address after
+					begin := at;
+					while(begin > 0 & IsSchemeChar(rest->Get(begin - 1))) {
+						begin -= 1;
+					};
+					to := at + 3;
+					while(to < size & <>IsUrlEnd(rest->Get(to))) {
+						to += 1;
+					};
+					kept := to;
+					while(kept > at + 3 & IsUrlTail(rest->Get(kept - 1))) {
+						kept -= 1;
+					};
+					out->Append(rest->SubString(0, begin));
+					out->Append(MaskedUrl(rest->SubString(begin, kept - begin), secret));
+					out->Append(rest->SubString(kept, to - kept));
+					rest := rest->SubString(to, size - to);
+				};
+			};
+			out->Append(rest);
+
+			return out->ToString();
+		}
+
+		function : private : IsSchemeChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '+' | c = '-' | c = '.';
+		}
+
+		function : private : IsUrlEnd(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '"' | c = '\'' | c = '<' | c = '>' | c = '\\' | c = '`';
+		}
+
+		function : private : IsUrlTail(c : Char) ~ Bool {
+			return c = '.' | c = ',' | c = ';' | c = ':' | c = ')' | c = ']' | c = '}' | c = '!';
+		}
+
 		# text with a secret struck out of it, however JSON's escapes spell it: where undoing
 		# them brings the secret out, what comes back is the text decoded that far, without it
 		#~
@@ -3328,7 +3712,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					"name='{$name}'"->PrintLine();
 				}
 				else {
-					"name='{$name}', value='{$value}'"->PrintLine();
+					# the value of a cookie is a credential as often as not: its debug line never shows it
+					"name='{$name}', value='[redacted]'"->PrintLine();
 				};
 			};
 		}

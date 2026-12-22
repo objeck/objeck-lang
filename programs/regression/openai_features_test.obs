@@ -450,7 +450,11 @@ class OpenAIFeaturesTest {
 			"{\"tool_calls\":[{\"function\":{\"name\":\"refund\",\"arguments\":\"\"}}]}",
 			"{},\"finish_reason\":false",
 			"{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}}]}",
-			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}"];
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}",
+			"{\"tool_calls\":[{\"index\":0.5,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1e30,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":-1,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":18446744073709551616,\"function\":{\"arguments\":\"\"}}]}"];
 		delta := deltas[index];
 		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
 		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";
@@ -924,6 +928,20 @@ class OpenAIFeaturesTest {
 			return MockReply->New(400, "{\"error\":{\"message\":\"Only one of conversation and previous_response_id may be used\",\"code\":\"invalid_request\"}}");
 		};
 
+		# a gateway that sends the key back in a JSON reply that has other quotes in it (gate 77): the key is
+		# spelled with an escape in a value, plain in a list and as a name
+		if(body->Find("echo-quoted") > -1) {
+			auth := request->GetHeader("authorization");
+			key := auth->SubString(7, auth->Size() - 7);
+			spelled := key->SubString(3) + "\\u0064" + key->SubString(4, key->Size() - 4);
+			status := body->Find("echo-quoted-refused") > -1 ? 403 : 200;
+			echoed := "{\"text\":\"He said \\\"hello\\\". {$spelled}\",\"list\":[\"{$key}\",{\"{$key}\":1}],\"url\":\"https://h.example/i?key={$key}&q=1\"}";
+			if(status = 403) {
+				echoed := "{\"error\":{\"message\":\"bad \\\"key\\\" {$spelled} at https://h.example/i?api_key={$key}&q=1\",\"code\":\"{$spelled}\"}}";
+			};
+			return MockReply->New(status, echoed);
+		};
+
 		if(path->Equals("/v1/responses")) {
 			if(body->Find("m-code-key") > -1) {
 				return MockReply->New(400, "{\"error\":{\"message\":\"Invalid request\",\"code\":\"sk-code-5Rt8w1\"}}");
@@ -1036,7 +1054,7 @@ class OpenAIFeaturesTest {
 				};
 				if(body->Find("m-c-shape-") > -1) {
 					at := body->Find("m-c-shape-") + 10;
-					return MockReply->New(200, "text/event-stream", ChatShapeReply(body->SubString(at, 1)->ToInt()));
+					return MockReply->New(200, "text/event-stream", ChatShapeReply(Numbered(body, "m-c-shape-")));
 				};
 				if(body->Find("m-c-audio-") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatAudioReply(body->Find("m-c-audio-late") > -1));
@@ -1813,11 +1831,57 @@ class OpenAIFeaturesTest {
 		code := EndPoint->GetLastErrorCode();
 		Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-code-5Rt8w1") < 0);
 
+		# a reply that is JSON stays JSON when it quotes the key, however it spells it (gate 77)
+		audio_bytes := "pcm"->ToByteArray();
+		eq_key := "abcdefghijkl";
+		eq_reply := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		Check("a transcript that quotes the key is still a reply", eq_reply <> Nil);
+		if(eq_reply <> Nil) {
+			Check("and its text", Same(At(eq_reply, "text"), "He said \"hello\". [redacted]"));
+			Check("and a list in it", Same(At(eq_reply, "list/0"), "[redacted]"));
+			Check("and the address in it has no key parameter", At(eq_reply, "url") <> Nil & At(eq_reply, "url")->Find(eq_key) < 0);
+			Check("and the name that was the key", eq_reply->Get("list")->Get(1)->Get("[redacted]") <> Nil);
+		};
+		EndPoint->SetLastError(Nil);
+		eq_refused := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted-refused", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		eq_error := EndPoint->GetLastError();
+		Check("a refusal that quotes the key says so without it", eq_refused = Nil & eq_error <> Nil & eq_error->Find(eq_key) < 0 & eq_error->Has("[redacted]"));
+		Check("and keeps the address without its key parameter", eq_error <> Nil & eq_error->Has("api_key=[redacted]"));
+		Check("and the code of it", EndPoint->GetLastErrorCode() = Nil | Has(EndPoint->GetLastErrorCode(), "[redacted]"));
+
+		# with the log on, nothing it prints holds the key, in a body or in an address
+		EndPoint->SetDebug(true);
+		EndPoint->CaptureDebug(true);
+		Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		eq_log := EndPoint->DebugText();
+		EndPoint->CaptureDebug(false);
+		EndPoint->SetDebug(false);
+		Check("the log has the request", eq_log <> Nil & eq_log->Has("--- POST /audio/transcriptions"));
+		EndPoint->SetDebug(true);
+		EndPoint->CaptureDebug(true);
+		EndPoint->SetLastError(Nil);
+		ResponseRequest->New("m-echo-quoted", "x")->Send(eq_key);
+		eq_log3 := EndPoint->DebugText();
+		EndPoint->CaptureDebug(false);
+		EndPoint->SetDebug(false);
+		Check("the log of a reply that worked has it, and not the key", eq_log3 <> Nil & eq_log3->Has("He said") & eq_log3->Find(eq_key) < 0 & eq_log3->Find("abc\\u0064") < 0 & eq_log3->Has("key=[redacted]"));
+		Check("the log has the reply", eq_log <> Nil & eq_log->Has("He said"));
+		Check("the log has no key", eq_log <> Nil & eq_log->Find(eq_key) < 0 & eq_log->Find("abc\\u0064") < 0 & eq_log->Has("key=[redacted]"));
+
 
 		each(i : 9) {
 			EndPoint->SetLastError(Nil);
 			shaped := Completion->StreamWithTools("m-c-shape-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
 			Check("a chat piece of the wrong kind fails the stream: {$i}",
+				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+		};
+
+		# a position that is not a whole number, or does not fit one
+		each(i : 4) {
+			EndPoint->SetLastError(Nil);
+			at := 15 + i;
+			shaped := Completion->StreamWithTools("m-c-shape-{$at}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat tool call at a position that is not a whole number fails the stream: {$i}",
 				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
 		};
 
