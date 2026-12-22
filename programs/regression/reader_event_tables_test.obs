@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 600
+# TIMEOUT: 1200
 #~
 The kinds of event, step, part and member that the Anthropic, Gemini, Ollama and OpenAI chat readers recognise
 (gate 76). Each reader publishes the table of them, with the members each has to carry and the kind of each

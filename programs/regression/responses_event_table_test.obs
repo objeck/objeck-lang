@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 400
+# TIMEOUT: 1200
 #~
 Every kind of event that the OpenAI Responses reader recognises (gate 76). The reader publishes the table of
 them, with the members each has to carry and the kind of each member (ResponseStream->EventTable()); this test

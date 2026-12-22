@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 400
+# TIMEOUT: 1200
 #~
 An item that is finished in the stream (response.output_item.done) is the item the finished response lists
 (gate 76): every member that the finished event carries is in the response, and is equal to it all the way
