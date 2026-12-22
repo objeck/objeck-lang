@@ -4045,6 +4045,7 @@ def changed_program_cases(image):
     cases.append(("an override that takes an unrelated class", "takes or returns another type than the method it overrides",
                   put(dclr_of("Square:Meet", 0), "<i", tally_id)))
     square = next(c for c in classes if c["name"] == "Square")
+    cases.append(("a class renamed", "is named for another class", put(image.index(b"Square", square["start"]), "<B", ord("s"))))
     inherited = struct.pack("<6i", 5, -1499, -1493, class_ids["System.String"], -1498, -1495)
     at = image.index(inherited, square["start"], square["methods_at"]) + 20
     cases.append(("a class whose variables do not begin with its parent's", "do not begin with those of its parent 'Shape'",
@@ -4191,6 +4192,32 @@ def check_loader_refuses_changed(obc, obr, env, bin_dir):
                       rc == 1 and "Invalid virtual call" in text and "has no body" in text and expected not in out,
                       f"rc={rc} err={text[-300:]!r}")
 
+
+        # A thread whose Run is gone: the walk ends at Thread's declaration of it, which
+        # has no body. The VM started the thread in it and read past its instructions.
+        src = os.path.join(scratch, "thread_run.obs")
+        with open(src, "w") as f:
+            f.write("use System.Concurrency;\nclass Worker from Thread {\n  New() { Parent(); }\n"
+                    "  method : public : Run(param : System.Base) ~ Nil { \"ran\"->PrintLine(); }\n}\n"
+                    "class ThreadRun { function : Main(args : String[]) ~ Nil {\n"
+                    "  worker := Worker->New(); worker->Execute(Nil); worker->Join(); } }\n")
+        dest = os.path.join(scratch, "thread_run.obe")
+        rc, out, err = run([obc, "-src", src, "-dest", dest], env=env, cwd=bin_dir)
+        check("thread_run compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc == 0:
+            image = obe_image_of(dest)
+            name = b"Worker:Run:"
+            check("thread_run has one Worker:Run record", image.count(name) == 1, str(image.count(name)))
+            for about, case, message in (("as compiled", image, None),
+                                         ("with its Run renamed", image.replace(name, b"Worker:Ruz:"), "no Run method")):
+                with open(dest, "wb") as f:
+                    f.write(obe_file_of(case))
+                for label, flags in modes:
+                    rc, out, err = run([obr] + flags + [dest], env=env, cwd=bin_dir, timeout=60)
+                    text = err.decode(errors="replace")
+                    check(f"a thread {about} {'runs' if message is None else 'stops with a message, not a crash'} ({label})",
+                          (rc == 0 and b"ran" in out) if message is None else (rc == 1 and message in text and b"ran" not in out),
+                          f"rc={rc} out={out[-100:]!r} err={text[-300:]!r}")
 
         # Clearing a Nil array: a runtime error with the usual message, where the four
         # ZERO_*_ARY handlers (and the JIT's callback) read the array's length unchecked.

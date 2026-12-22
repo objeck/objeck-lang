@@ -58,6 +58,14 @@ through one. None is in a program with no collections: the six CLBG programs
 execute no such instruction, and a benchmark that does nothing but use
 String-keyed maps executes 7% of them.
 
+A second thing is not a matter of classes at all. `Thread`, `File`, `ThreadMutex` and
+their like keep a native handle in an `Int` variable. The compiler lets only the
+class's own methods name it; a changed program can store any number there, an Int in
+an Int, and the VM uses it as the handle. The campaign of 2026-12-22 (20,000 changes,
+`--focus closures --seed 3`) has one such crash, a constructor's Int stored to
+`Thread`'s `@id`. A rule for it would be about who may store to those variables, and
+has to allow for the inliner, which puts one class's code in another's methods.
+
 So a changed program can still use a generic's result as another class, and read
 or write past the end of an object with it. Two ways to close it, neither made:
 

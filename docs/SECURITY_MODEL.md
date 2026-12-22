@@ -206,6 +206,10 @@ compiler does in valid programs (the design page says what).
   a loader rule. The four traps no library method holds as written
   (`FILE_TEMP_NAME`'s unused word, `SOCK_UDP_BIND`, and the two `*_SRV_CERT`
   traps nothing calls) are typed by count only.
+- **A native handle in an `Int` variable.** `Thread` keeps its thread's handle, `File`
+  its file's and `ThreadMutex` its lock's address in an `Int` of their own. The
+  compiler lets no other class write them; a changed program can store any number
+  there, which every rule about types allows, and the VM then uses it.
 - **Values nothing types.** A variable read through a generic's result, and an
   untyped trap's result, may be read through unchecked.
 - **Instructions no path reaches.** The verifier walks the paths of a method;

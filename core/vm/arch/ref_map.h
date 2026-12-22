@@ -3786,6 +3786,16 @@
     // above it resolves to (StackInterpreter::ResolveVirtualTarget) takes what that is
     // given and returns what its caller was told.
     inline bool Builder::CheckClassDeclarations(StackClass* cls, std::wstring& why) {
+      // a virtual call and a thread's start look a method up by its class's name
+      const std::wstring& cls_name = cls->GetName();
+      for(long i = 0; i < cls->GetMethodCount(); ++i) {
+        const std::wstring& name = cls->GetMethods()[i]->GetName();
+        if(name.size() <= cls_name.size() || name[cls_name.size()] != L':' || name.compare(0, cls_name.size(), cls_name)) {
+          why = L"its method '" + name + L"' is named for another class";
+          return false;
+        }
+      }
+
       StackClass* parent = cls->GetParent();
       if(parent) {
         StackDclr** own = cls->GetInstanceDeclarations();
