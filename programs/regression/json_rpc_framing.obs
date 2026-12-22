@@ -14,6 +14,7 @@ library had before are used, so the test also runs on the previous one.
 ~#
 
 use System.IO.Net;
+use System.IO.Filesystem;
 use System.Concurrency;
 use Collection;
 use Data.JSON;
@@ -32,8 +33,7 @@ class ServerThread from Thread {
 	}
 }
 
-# reads one request, writes 'text' as it is, and then: 0 waits for the client to close, 1 closes,
-# 2 closes with bytes of the request unread, which resets the connection
+# reads one request, writes 'text' as it is, and then: 0 waits for the client to close, 1 closes
 class ReplyPeer from Thread {
 	@server : TCPSocketServer;
 	@text : String;
@@ -61,21 +61,90 @@ class ReplyPeer from Thread {
 		};
 		one := Byte->New[1];
 		read := client->ReadBuffer(0, 1, one);
-		if(@then <> 2) {
-			while(read = 1 & one[0] <> 10) {
-				read := client->ReadBuffer(0, 1, one);
-			};
+		while(read = 1 & one[0] <> 10) {
+			read := client->ReadBuffer(0, 1, one);
 		};
 		client->WriteBuffer(@text->ToByteArray());
 		if(@then = 0) {
 			client->SetRecvTimeout(60000);
 			client->ReadBuffer(0, 1, one);
-		}
-		else if(@then = 2) {
-			# let the reply arrive first
-			Thread->Sleep(300);
 		};
 		client->Close();
+	}
+}
+
+# this program run again as the server: it answers one connection and ends with bytes of the request
+# unread and the socket open, which resets the connection. Close() does not: it ends the sending first, on
+# Windows as elsewhere, so the client reads an orderly end.
+class ResetPeer from Thread {
+	@kind : String;
+	@port_file : String;
+	@status : Int;
+
+	# "half" a reply or a "whole" one, neither with a line ending
+	New(kind : String) {
+		Parent("reset");
+		@kind := kind;
+		@port_file := "json_rpc_framing_{$Runtime->GetProcessId()}.port";
+		@status := -1;
+	}
+
+	# starts the server; its port, or 0 if it did not start
+	method : public : Start() ~ Int {
+		File->Delete(@port_file);
+		Execute(Nil);
+
+		port := 0;
+		waited := 0;
+		while(port = 0 & @status < 0 & waited < 30000) {
+			if(File->Exists(@port_file)) {
+				port := FileReader->ReadFile(@port_file)->Trim()->ToInt();
+			}
+			else {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+		};
+		File->Delete(@port_file);
+		return port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "json_rpc_framing.obe";
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		command := "\"{$vm}\" \"{$obe}\" {$@kind} {$@port_file}";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		@status := Runtime->Command(command);
+	}
+
+	# the server's side, in the process that was started
+	function : Serve(reply : String, port_file : String) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			Runtime->Exit(1);
+		};
+		# the file is there with the port in it, or not at all
+		FileWriter->WriteFile("{$port_file}.new", "{$server->GetPort()}");
+		File->Rename("{$port_file}.new", port_file);
+
+		client := server->Accept();
+		if(client = Nil) {
+			Runtime->Exit(1);
+		};
+		client->ReadBuffer(0, 1, Byte->New[1]);
+		client->WriteBuffer(reply->ToByteArray());
+		# so that the client most often has the reply and waits for the rest; the reset may also take
+		# what it had not read. Either way there is a failure to report, so the test does not need this.
+		Thread->Sleep(300);
+		Runtime->Exit(0);
 	}
 }
 
@@ -166,6 +235,13 @@ class JsonRpcFraming {
 	}
 
 	function : Main(args : String[]) ~ Nil {
+		half := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":";
+		reply := "{$half}42}";
+		if(args->Size() = 2) {
+			ResetPeer->Serve(args[0]->Equals("half") ? half : reply, args[1]);
+			return;
+		};
+
 		@ran := Hash->New()<String, IntRef>;
 		@guard := ThreadMutex->New("ran");
 		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
@@ -181,8 +257,6 @@ class JsonRpcFraming {
 
 		# the silent ones first, so that their 30 seconds pass beside the rest
 		silent := Open(port, Request("silent")->ToByteArray());
-		half := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":";
-		reply := "{$half}42}";
 		quiet_peer := ReplyPeer->New(reply, 0);
 		quiet_peer->Execute(Nil);
 		quiet := Caller->New(quiet_peer->Port());
@@ -231,11 +305,16 @@ class JsonRpcFraming {
 		call := Ask("", 1);
 		code := call->GetCode();
 		Check(<>call->HasResult() & code = -32000, "a close and no reply, code {$code}");
-		# elsewhere Close() ends the sending first, so that the client is told of a close and not of a reset
-		if(Runtime->GetPlatform()->Has("Windows")) {
-			call := Ask(reply, 2);
+		# elsewhere than at a close the text is not to be believed, however complete it is
+		kinds := ["half", "whole"];
+		each(i : kinds) {
+			port := ResetPeer->New(kinds[i])->Start();
+			Check(port <> 0, "the server that resets has started");
+			call := Caller->New(port);
+			call->Execute(Nil);
+			call->Join();
 			code := call->GetCode();
-			Check(<>call->HasResult() & code = -32000, "a reply with no line ending and a reset, code {$code}");
+			Check(<>call->HasResult() & code = -32000, "a {$kinds[i]} reply with no line ending and a reset, code {$code}");
 		};
 
 		"-- peers that fall silent --"->PrintLine();
