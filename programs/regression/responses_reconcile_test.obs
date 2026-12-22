@@ -1119,12 +1119,17 @@ class StreamEventsStrictTest {
 			};
 			return taken;
 		};
-		if(type->Equals("response.output_item.done") & taken & path->Equals("/kitem/kid")) {
-			return <>kind->Equals("function_call");
+		# an item finished with no id cannot be held to the finished response, and the id it is finished under is what says which item it is
+		if(type->Equals("response.output_item.done") & path->Equals("/kitem/kid")) {
+			return false;
 		};
 		if(type->Equals("response.content_part.added") | type->Equals("response.reasoning_summary_part.added")) {
 			if(path->Equals("/kpart")) {
 				return op = 3 | op = 4;
+			};
+			# the text a part is announced with is text that was received: it is read as the piece it is, and the end must say it
+			if(path->Equals("/kpart/ktext") | path->Equals("/kpart/krefusal")) {
+				return taken;
 			};
 			return path->StartsWith("/kpart/k") & <>path->Equals("/kpart/ktype");
 		};

@@ -3409,6 +3409,7 @@ Spinner->Last();
 		@id : String;
 		@model : String;
 		@usage : String;
+		@sealed : Bool;
 
 		enum Mode {
 			PING,
@@ -3466,15 +3467,30 @@ Spinner->Last();
 			return value->GetString()->Equals(held);
 		}
 
-		# whether a trailer's usage is the one the reply gave, or none was given; the first a tail gives is kept
+		#~
+		Tells the policy the reply has been read to its end mark: what is read from here on is checked and thrown
+		away, not put into the reply. A usage in it that the reply does not already hold is refused, so it is not
+		lost without a word (one the reader still reads, before the end mark, is the reply's own)
+		~#
+		method : public : Seal() ~ Nil {
+			@sealed := true;
+		}
+
+		# whether a trailer's usage may follow. Before the end mark the reader reads it and holds it, so the first
+		# one is let by; after it, only one that says again what the reply holds is, so a usage that cannot reach the
+		# reply is refused and not dropped (a count spelled 1 or 1.0 is the same count). One that differs from what
+		# the reply holds is never let by: it would be two replies
 		method : SameUsage(usage : JsonElement) ~ Bool {
-			written := usage->ToString();
-			if(@usage <> Nil) {
-				return @usage->Equals(written);
+			if(@usage = Nil) {
+				return <>@sealed;
 			};
 
-			@usage := written;
-			return true;
+			given := JsonParser->TextToElement(@usage);
+			if(given = Nil) {
+				return false;
+			};
+
+			return System.Utility.JsonSame->Equal(given, usage);
 		}
 
 		method : public : Accepts(name : String, data : String) ~ Bool {

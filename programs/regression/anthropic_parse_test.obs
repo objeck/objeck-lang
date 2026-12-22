@@ -546,13 +546,17 @@ class AnthropicParseTest {
     Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":[]}]}", "not an object", "a call whose input is a list");
     Unparsed("{\"content\":[{\"type\":\"redacted_thinking\"}]}", "without its data", "redacted thinking without data");
 
-    reply := Reply->Parse("{\"id\":null,\"model\":null,\"type\":null,\"role\":null,\"stop_reason\":null,\"stop_sequence\":null,\"usage\":null,\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":null}]}");
+    reply := Reply->Parse("{\"id\":null,\"model\":null,\"type\":null,\"role\":null,\"stop_reason\":null,\"stop_sequence\":null,\"usage\":null,\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}]}");
     whole := false;
     if(reply <> Nil & reply->HasToolUses()) {
       input := reply->GetToolUses()->Get(0)->GetInput();
       whole := input <> Nil & input->GetType() = JsonElement->JsonType->OBJECT;
     };
-    Check("accepted: null fields, and a null input reads as an empty object", whole);
+    Check("accepted: null fields, and an empty input is an empty object", whole);
+    # a call with no input is not a call with an empty one: the input it had may have been lost
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a call with no input");
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":null}]}", "without its input", "a call whose input is null");
+    Unparsed("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a server call with no input");
   }
 
   function : TestStreamMissingPiece() ~ Nil {
@@ -776,7 +780,7 @@ class AnthropicParseTest {
     chat->AddMessage("user", "q");
     empty := StreamAssembler->New();
     Feed(empty, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"b\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(empty, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":0}}", Nil, "an empty turn");
+    Feed(empty, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", Nil, "an empty turn");
     Feed(empty, "message_stop", "{\"type\":\"message_stop\"}", Nil, "stop");
     reply := chat->FinishStream(empty);
     Check("an empty reply is returned", reply <> Nil);

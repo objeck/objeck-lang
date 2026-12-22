@@ -1355,6 +1355,12 @@
 		"API.Anthropic.Reply": {
 			"description": "A model reply: its text, tool calls, thinking, stop reason and token counts",
 			"functions": {
+				"GetCacheCreationTokens": {
+					"descriptions": ["**Get the input tokens written to the prompt cache**\n\n```method : public : GetCacheCreationTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetCacheReadTokens": {
+					"descriptions": ["**Get the input tokens read from the prompt cache**\n\n```method : public : GetCacheReadTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetContent": {
 					"descriptions": ["**Get the content blocks as the API returned them**\n\n```method : public : GetContent() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
@@ -1372,6 +1378,9 @@
 				},
 				"GetStopReason": {
 					"descriptions": ["**Get why the model stopped: end_turn, max_tokens, stop_sequence, tool_use or refusal**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetStopSequence": {
+					"descriptions": ["**Get the stop sequence that ended the reply, when the stop reason is stop_sequence**\n\n```method : public : GetStopSequence() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetText": {
 					"descriptions": ["**Get the reply text, every text block joined**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]

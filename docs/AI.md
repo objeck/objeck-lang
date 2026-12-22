@@ -12,6 +12,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
   - [Embeddings](#embeddings)
   - [Moderation](#moderation)
   - [Batch Processing](#batch-processing)
+- [Streamed replies: what reaches the result](#streamed-replies-what-reaches-the-result)
 - [Anthropic (Claude)](#anthropic-claude)
   - [Chat and system prompts](#chat-and-system-prompts)
   - [Tool use](#tool-use)
@@ -412,6 +413,32 @@ each(j in jobs) {
 ```
 
 ---
+
+## Streamed replies: what reaches the result
+
+Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
+
+What the rule means in practice:
+
+- A value said twice (an id, a model, a creation time, a stop reason, a usage, a citation) must say the same both times. A value that is announced at the start of a response or an interaction and left out of its end is kept: the end carries the announced id, model and creation time. A contradiction fails the stream.
+- Counts are cumulative where the provider makes them so (Anthropic `usage`, Gemini `usageMetadata`, Ollama counts on any line): a later count is the same or larger, a count that is not repeated keeps its earlier value, and a count that goes down fails.
+- Gemini `citationMetadata`, `groundingMetadata` and `urlContextMetadata` that arrive in several chunks are put together (a source that is said again counts once); `logprobsResult` follows chunk by chunk.
+- A member that a provider spells two ways (`thoughtSignature` and `thought_signature`, `inlineData` and `inline_data`, `fileData` and `file_data`, `functionCall` and `function_call`, and so on) fails the reply where the two spellings hold different values.
+- An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy `function_call` beside `tool_calls`, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both `response` and `message` (Ollama) each fail the reply.
+- A usage that follows the end mark: the readers read a usage that comes before `[DONE]`. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.
+
+What a reader may leave out of its result is only this, and each row says why (the framing of an event is not data; it is checked, and the datum it carries is kept). It is the table that `reader_conservation_test` holds each reader to:
+
+| Reader | Left out of the result | Why |
+|--------|------------------------|-----|
+| Responses | `type` of an event or an item; `item_id`, `output_index`, `content_index`, `summary_index` of a piece; `object`; the `in_progress` status | framing and routing: a piece is checked against the items the end lists, and the end's own kind, status and places are the ones kept |
+| OpenAI chat | `object`; `index`, `role` and `type` of a choice, a call or a delta | framing: the completion fixes the places of its choice and calls |
+| Anthropic | `type` of an event, block or piece; `index` of a block; `role` of a whole message; the `output_tokens` that `message_start` gives | framing; the role is checked to be the assistant's; the count of the end is cumulative and supersedes the start's |
+| Gemini content | `role` and `index` of a candidate | the speaker and the number of the candidate whose content is put together |
+| Gemini interactions | `event_type`, `type` and `index`; the `in_progress` status | framing: the step list fixes the places and kinds, and the end's status is the one kept |
+| Ollama generate and chat | `role` of a message | the speaker of the message |
+
+Booleans and nulls (for example `done`) are protocol state that the strict member tables check; they carry no data of their own.
 
 ## Anthropic (Claude)
 

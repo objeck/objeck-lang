@@ -676,6 +676,7 @@ class AiErrorShapesTest {
 		blocks := Vector->New()<String>;
 		blocks->AddBack("data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n");
 		blocks->AddBack("data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Hi\"}}\n\n");
+		blocks->AddBack("data: {\"event_type\":\"step.stop\",\"index\":0}\n\n");
 		blocks->AddBack("data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"i2\",\"status\":\"completed\"}}\n\n");
 		readers->AddBack(Reader->New("Gemini interactions", 5, blocks, "event: done\ndata: [DONE]\n\n", false));
 
