@@ -2097,7 +2097,6 @@ Lambda* Parser::ParseLambda(int depth, Type* block_type) {
   const std::wstring lambda_name = L"#{L" + ToString(current_class->NextLambda()) + L"}#";
   const std::wstring method_name = current_class->GetName() + L':' + lambda_name;
   Method* method = TreeFactory::Instance()->MakeMethod(file_name, line_num, line_pos, -1, -1, method_name);
-  method->SetCompilerWritten(scanner->IsCompilerText());
 
   // declarations
   Method* outter_method = current_method;
@@ -12042,9 +12041,10 @@ Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
     klass->SetModel(true);
     klass->SetEndLineNumber(close_line);
     klass->SetEndLinePosition(close_pos);
+    const std::wstring run_name = klass->GetName() + L":Run";   // the class's name in full: with its bundle
     const std::vector<Method*> methods = klass->GetMethods();
     for(size_t i = 0; i < methods.size(); ++i) {
-      if(methods[i]->GetName() == name + L":Run") {
+      if(methods[i]->GetName() == run_name) {
         methods[i]->SetEndLineNumber(close_line + 1);
         methods[i]->SetEndLinePosition(close_pos + 1);
       }

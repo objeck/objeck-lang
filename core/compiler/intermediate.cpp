@@ -956,11 +956,10 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 
   ClassifyAndOrTemp();
 
-  // A model is written out as a class, and only its Run and the lambdas in the user's text hold the user's lines.
-  // Run's caller, the function that makes the model, and the lambda in it are glue that was laid on the line of the
-  // model's header: a breakpoint on that line stopped in each of them, once for the model and once for each run of it.
-  if(current_class && current_class->IsModel() && method->GetName() != current_class->GetName() + L":Run" &&
-     (!method->IsLambda() || method->IsCompilerWritten())) {
+  // A model is written out as a class, and only its Run holds the user's lines. Run's caller, the function that
+  // makes the model, and the lambda in it are glue that was laid on the line of the model's header: a breakpoint on
+  // that line stopped in each of them, once for the model and once for each run of it.
+  if(current_class && current_class->IsModel() && method->GetName() != current_class->GetName() + L":Run") {
     imm_method->HideLines();
   }
 

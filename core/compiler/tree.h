@@ -2658,7 +2658,6 @@ namespace frontend {
     MethodType method_type;
     bool is_lambda;
     bool is_spawn_body;
-    bool is_compiler_written = false;
     bool is_static;
     bool is_native;
     bool has_and_or;
@@ -2789,15 +2788,6 @@ namespace frontend {
     }
 
     // the block of a 'spawn': a lambda that runs as a thread and returns nothing
-    // a lambda in the text the compiler writes for a 'model', and not one the user wrote in its body
-    bool IsCompilerWritten() const {
-      return is_compiler_written;
-    }
-
-    void SetCompilerWritten(bool w) {
-      is_compiler_written = w;
-    }
-
     bool IsSpawnBody() {
       return is_spawn_body;
     }

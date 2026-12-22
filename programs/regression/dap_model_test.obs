@@ -21,23 +21,5 @@ class ModelDebug {
 		chance := posterior->Probability(true);
 		prob__total := 42;
 		"chance={$chance} total={$prob__total}"->PrintLine();
-		"twice={$ModelDebug->Twice(4)}"->PrintLine();
-		(infer Doubled(3) using enumerate())->Mean()->PrintLine();
 	}
-
-	function : Twice(n : Int) ~ Int {
-		twice := \(Int) ~ Int : (x) => {
-			y := x * 2;
-			return y;
-		};
-		return twice(n);
-	}
-}
-
-model Doubled(n : Int) ~ Int {
-	twice := \(Int) ~ Int : (x) => {
-		y := x * 2;
-		return y;
-	};
-	return twice(n);
 }

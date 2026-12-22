@@ -178,8 +178,7 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 
 ## In the editor and the debugger
 
-* **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, but a
-  lambda the user wrote in a model keeps its lines, and a breakpoint in it stops, as anywhere else. So a
+* **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, so a
   breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code. The
   locals the lowering adds (`prob$trace`, `prob$t`) and the compiler's other generated names (`agent$...`, the `#` temporaries)
   are not listed; a name of the program such as `prob__total` is. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
@@ -220,7 +219,6 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 | `bad_model_*` (39) | the diagnostics above |
 | `model_shadowed_names_test`, `model_shadowed_classes_test` | `infer` and `sample` beside variables, parameters, fields, methods and classes of the same names |
 | `model_words_as_names_test` | the words of `model`, `infer` and `agent` as ordinary names |
-| `dap_model_test.py` | breakpoints, steps and locals in a model and in a lambda in it |
 | `test_editor_grammars.py` | the VS Code and Sublime grammars highlight the four words |
 
 Example: `programs/deploy/probabilistic_53.obs`.
