@@ -141,6 +141,20 @@ namespace {
 }
 
 /********************************
+ * Readies the lock of the thread registry,
+ * once per process: the debugger starts the VM
+ * for each run, and asks for the threads to be
+ * halted before the first one has begun
+ ********************************/
+void StackInterpreter::InitializeThreadsLock()
+{
+#ifdef _WIN32
+  static std::once_flag once;
+  std::call_once(once, []() { InitializeCriticalSection(&intpr_threads_cs); });
+#endif
+}
+
+/********************************
  * VM initialization
  ********************************/
 void StackInterpreter::Initialize(StackProgram* p, size_t m)
@@ -154,9 +168,7 @@ void StackInterpreter::Initialize(StackProgram* p, size_t m)
   // obd, obi or an embedding program. See IPSocket::Startup.
   IPSocket::Startup();
 
-#ifdef _WIN32
-  InitializeCriticalSection(&intpr_threads_cs);
-#endif
+  InitializeThreadsLock();
 
 #ifndef _NO_JIT
 #if defined(_M_ARM64)

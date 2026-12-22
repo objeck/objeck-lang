@@ -378,6 +378,7 @@ namespace Runtime {
 
     // pretty prints a method
     std::wstring PrintMethod(StackMethod* method);
+    static std::wstring ShownMethodName(const std::wstring& long_name);
 
     // checks to see if a file exists
     bool FileExists(const std::wstring &file_name, bool is_exe = false);

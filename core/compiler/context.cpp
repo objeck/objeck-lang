@@ -16177,6 +16177,25 @@ Method* MethodCallSelector::GetSelection()
 // START: diagnostics operations
 //
 #ifdef _DIAG_LIB
+// The symbol tables a method is in: those of the bundle its class was declared in. 'symbol_table' is where the
+// analysis last was, which is the last bundle of the program (or where it stopped), so in a program of more than
+// one bundle -- the unnamed one included -- what was asked about a method of any other found nothing.
+SymbolTableManager* ContextAnalyzer::MethodTables(Method* method)
+{
+  Class* klass = method->GetClass();
+  if(klass) {
+    const std::vector<ParsedBundle*> bundles = program->GetBundles();
+    for(size_t i = 0; i < bundles.size(); ++i) {
+      const std::vector<Class*> classes = bundles[i]->GetClasses();
+      if(std::find(classes.begin(), classes.end(), klass) != classes.end()) {
+        return bundles[i]->GetSymbolTableManager();
+      }
+    }
+  }
+
+  return symbol_table;
+}
+
 bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str,
                                     const int line_num, const int line_pos, std::vector<std::pair<int, std::wstring> >& found_completion)
 {
@@ -16224,7 +16243,8 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
   Class* context_klass = method->GetClass();
   SymbolTable* sym_tbl = method->GetSymbolTable();
   if(!sym_tbl) {
-    sym_tbl = symbol_table ? symbol_table->GetSymbolTable(method->GetParsedName()) : nullptr;
+    SymbolTableManager* tables = MethodTables(method);
+    sym_tbl = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
   }
   if(!sym_tbl) {
     return false;
@@ -16319,8 +16339,9 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
 
     // local variables
     SymbolTable* sym_tbl_local = method->GetSymbolTable();
-    if(!sym_tbl_local && symbol_table) {
-      sym_tbl_local = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_tbl_local) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_tbl_local = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     std::vector<SymbolEntry*> entries = sym_tbl_local ? sym_tbl_local->GetEntries() : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < entries.size(); ++i) {
@@ -16599,8 +16620,9 @@ bool ContextAnalyzer::GetSignature(Method* method, const std::wstring var_str, c
   else if(method && context_klass) {
     // local variables
     SymbolTable* sym_tbl_local = method->GetSymbolTable();
-    if(!sym_tbl_local && symbol_table) {
-      sym_tbl_local = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_tbl_local) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_tbl_local = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     std::vector<SymbolEntry*> entries = sym_tbl_local ? sym_tbl_local->GetEntries() : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < entries.size(); ++i) {
@@ -16776,8 +16798,9 @@ bool ContextAnalyzer::GetDefinition(Method* &method, const int line_num, const i
     // analyzer's SymbolTableManager, then fall back to the expression's entry
     SymbolEntry* found_entry = nullptr;
     SymbolTable* sym_table = method->GetSymbolTable();
-    if(!sym_table && symbol_table) {
-      sym_table = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_table) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     if(sym_table) {
       const std::wstring entry_name = method->GetName() + L':' + found_name;
@@ -16881,8 +16904,9 @@ bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int lin
       }
 
       SymbolTable* mthd_table = method->GetSymbolTable();
-      if(!mthd_table && symbol_table) {
-        mthd_table = symbol_table->GetSymbolTable(method->GetParsedName());
+      if(!mthd_table) {
+        SymbolTableManager* tables = MethodTables(method);
+        mthd_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
       }
       if(mthd_table) {
         const std::wstring method_entry_name = method->GetName() + L':' + found_name;
@@ -16937,14 +16961,15 @@ bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int lin
     return false;
   };
 
-  std::vector<SymbolEntry*> local_entries = symbol_table->GetEntries(method->GetParsedName());
+  SymbolTableManager* tables = MethodTables(method);
+  std::vector<SymbolEntry*> local_entries = tables ? tables->GetEntries(method->GetParsedName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < local_entries.size(); ++i) {
     if(match_entry_decl(local_entries[i])) {
       return true;
     }
   }
   if(method->GetClass()) {
-    std::vector<SymbolEntry*> class_entries = symbol_table->GetEntries(method->GetClass()->GetName());
+    std::vector<SymbolEntry*> class_entries = tables ? tables->GetEntries(method->GetClass()->GetName()) : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < class_entries.size(); ++i) {
       if(match_entry_decl(class_entries[i])) {
         return true;
@@ -17002,8 +17027,9 @@ bool ContextAnalyzer::GetDeclaration(Method* method, const int line_num, const i
       }
       else {
         SymbolTable* mthd_table = method->GetSymbolTable();
-        if(!mthd_table && symbol_table) {
-          mthd_table = symbol_table->GetSymbolTable(method->GetParsedName());
+        if(!mthd_table) {
+          SymbolTableManager* tables = MethodTables(method);
+          mthd_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
         }
         const std::wstring method_entry_name = method->GetName() + L':' + found_name;
         found_entry = mthd_table ? mthd_table->GetEntry(method_entry_name) : nullptr;
@@ -17187,7 +17213,8 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
 
   // local entries — add variable references (not declarations, to avoid
   // temporary Variable allocations that accumulate across requests)
-  std::vector<SymbolEntry*> local_entries = symbol_table->GetEntries(method->GetParsedName());
+  SymbolTableManager* tables = MethodTables(method);
+  std::vector<SymbolEntry*> local_entries = tables ? tables->GetEntries(method->GetParsedName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < local_entries.size(); ++i) {
     SymbolEntry* local_entry = local_entries[i];
 
@@ -17199,7 +17226,7 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
   }
 
   // instance and class entries
-  std::vector<SymbolEntry*> class_entries = symbol_table->GetEntries(method->GetClass()->GetName());
+  std::vector<SymbolEntry*> class_entries = tables ? tables->GetEntries(method->GetClass()->GetName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < class_entries.size(); ++i) {
     SymbolEntry* class_entry = class_entries[i];
 

@@ -961,7 +961,7 @@ void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFram
         else {
           // CLI mode: interactive prompt
           // prompt for input
-          const std::wstring& long_name = cur_frame->method->GetName();
+          const std::wstring long_name = ShownMethodName(cur_frame->method->GetName());
           const size_t end_index = long_name.find_last_of(':');
           const std::wstring& cls_mthd_name = long_name.substr(0, end_index);
 
@@ -2479,15 +2479,21 @@ void Runtime::Debugger::EvaluateArrayReference(Reference* reference, int index) 
   }
 }
 
-std::wstring Runtime::Debugger::PrintMethod(StackMethod* method)
+std::wstring Runtime::Debugger::ShownMethodName(const std::wstring& long_name)
 {
-  std::wstring name = method->GetName();
+  std::wstring name = long_name;
   // The function of a lambda is the user's code under a name of the compiler's ('#{L0}#'): say what it is
   const size_t lambda = name.find(L"#{L");
   const size_t lambda_end = lambda == std::wstring::npos ? lambda : name.find(L"}#", lambda);
   if(lambda_end != std::wstring::npos) {
     name = name.substr(0, lambda) + L"{lambda " + name.substr(lambda + 3, lambda_end - lambda - 3) + L"}" + name.substr(lambda_end + 2);
   }
+  return name;
+}
+
+std::wstring Runtime::Debugger::PrintMethod(StackMethod* method)
+{
+  std::wstring name = ShownMethodName(method->GetName());
   // A model's function takes the trace of its run first, a parameter the compiler added: the user's are shown
   StackDclr** dclrs = method->GetDeclarations();
   if(dclrs && method->GetNumberDeclarations() > 0 && dclrs[0] && IsCompilerName(dclrs[0]->name)) {
@@ -2730,6 +2736,8 @@ void Runtime::Debugger::SetExitHook(DapAdapter* adapter)
 
 void Runtime::Debugger::RequestHaltAll()
 {
+  // a session can end before its program has run
+  Runtime::StackInterpreter::InitializeThreadsLock();
   Runtime::StackInterpreter::HaltAllExcept(nullptr);
 }
 
@@ -4394,7 +4402,7 @@ void Runtime::Debugger::ProcessInfo(Info* info) {
       std::wcout << L"  program executable: file='" << program_file_param << L"'" << std::endl;
 
       // parse method and class names
-      const std::wstring &long_name = cur_frame->method->GetName();
+      const std::wstring long_name = ShownMethodName(cur_frame->method->GetName());
       size_t end_index = long_name.find_last_of(':');
       const std::wstring &cls_mthd_name = long_name.substr(0, end_index);
 

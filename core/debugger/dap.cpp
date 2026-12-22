@@ -2417,9 +2417,9 @@ void DapAdapter::HandleDisassemble(int request_seq, const json& args)
 {
   // Each instruction is one address unit, so a byte offset and an instruction
   // offset move by the same amount.
-  const int64_t far = (int64_t)1 << 32;
+  const int64_t limit = (int64_t)1 << 32;
   const std::string reference = StringArg(args, "memoryReference");
-  const int64_t offset = Int64Arg(args, "offset", 0, -far, far) + Int64Arg(args, "instructionOffset", 0, -far, far);
+  const int64_t offset = Int64Arg(args, "offset", 0, -limit, limit) + Int64Arg(args, "instructionOffset", 0, -limit, limit);
   const int64_t count = Int64Arg(args, "instructionCount", 0, INT64_MIN, INT64_MAX);
   const bool with_symbols = BoolArg(args, "resolveSymbols", true);
 

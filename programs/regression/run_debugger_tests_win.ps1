@@ -4,6 +4,7 @@ param(
     [string]$CollBin,
     [string]$EvalBin,
     [string]$ThreadBin,
+    [string]$ModelBin,
     [string]$SrcDir,
     [string]$ResultsDir
 )
@@ -72,7 +73,15 @@ function Run-DebuggerTest {
     $allPass = $true
     $combined = $output + $errOutput
     foreach ($pattern in $ExpectedPatterns) {
-        if (-not $combined.Contains($pattern)) {
+        # '!text' must not be in the output
+        if ($pattern.StartsWith("!")) {
+            if ($combined.Contains($pattern.Substring(1))) {
+                $allPass = $false
+                Write-Host ""
+                Write-Host "  Unexpected output: '$($pattern.Substring(1))'"
+            }
+        }
+        elseif (-not $combined.Contains($pattern)) {
             $allPass = $false
             Write-Host ""
             Write-Host "  Missing expected output: '$pattern'"
@@ -545,6 +554,75 @@ Run-DebuggerTest "threads_lists_workers" @(
     "threads",
     "c"
 ) @("thread #1: ThreadDebugTest->Main", "Worker->Run", "(stopped here)") $ThreadBin
+
+# ---------------------------------------------------------------------------
+# Models. The compiler writes a class, a lambda and names with a '$' for each:
+# none of it is a place to stop, a frame or a name of the program's.
+# A pattern that starts with '!' must not appear.
+# ---------------------------------------------------------------------------
+
+# Test 42: step in from an 'infer' walks the model's own lines, and never line 0.
+Run-DebuggerTest "model_step_in" @(
+    'b debugger_model_test.obs:27',
+    'r',
+    's',
+    's',
+    's',
+    's',
+    's',
+    's',
+    's',
+    's',
+    's',
+    's'
+) @("break: file='debugger_model_test.obs:27', method='ModelSteps->Main(..)'", "break: file='debugger_model_test.obs:9', method='Coin->Run(..)'", "break: file='debugger_model_test.obs:10', method='Coin->Run(..)'", "break: file='debugger_model_test.obs:11', method='Coin->Run(..)'", "break: file='debugger_model_test.obs:12', method='Coin->Run(..)'", "break: file='debugger_model_test.obs:28', method='ModelSteps->Main(..)'", "!debugger_model_test.obs:0", "!#{L") $ModelBin
+
+# Test 43: step over an 'infer' stays in the caller.
+Run-DebuggerTest "model_step_over" @(
+    'b debugger_model_test.obs:27',
+    'r',
+    'n',
+    'n'
+) @("break: file='debugger_model_test.obs:28', method='ModelSteps->Main(..)'", "break: file='debugger_model_test.obs:29', method='ModelSteps->Main(..)'", "!Coin->Run", "!debugger_model_test.obs:0") $ModelBin
+
+# Test 44: step out of a model's body comes back to the caller of the 'infer'.
+Run-DebuggerTest "model_step_out" @(
+    'b debugger_model_test.obs:10',
+    'r',
+    'd debugger_model_test.obs:10',
+    'j'
+) @("break: file='debugger_model_test.obs:10', method='Coin->Run(..)'", "break: file='debugger_model_test.obs:27', method='ModelSteps->Main(..)'", "!debugger_model_test.obs:0") $ModelBin
+
+# Test 45: a breakpoint in a lambda the user wrote in a model stops there, and stepping walks its lines and out of it.
+Run-DebuggerTest "model_lambda" @(
+    'b debugger_model_test.obs:18',
+    'r',
+    'p x',
+    'n',
+    'p y',
+    'j'
+) @("break: file='debugger_model_test.obs:18', method='Bend->{lambda 0}(..)'", "value=4(0x4)", "break: file='debugger_model_test.obs:19', method='Bend->{lambda 0}(..)'", "value=7(0x7)", "break: file='debugger_model_test.obs:21', method='Bend->Run(..)'", "!#{L", "!debugger_model_test.obs:0") $ModelBin
+
+# Test 46: the stack leaves out what the compiler wrote, and a frame with no source has no file.
+Run-DebuggerTest "model_stack" @(
+    'b debugger_model_test.obs:18',
+    'r',
+    'stack',
+    'frame 7'
+) @("method='Bend->{lambda 0}(a:Int)', file=debugger_model_test.obs:18", "method='Bend->Run(a:Int)', file=debugger_model_test.obs:21", "System.AI.ProbModel->Run", "method='ModelSteps->Main(a:System.String[])', file=debugger_model_test.obs:29", "no such frame", "!#{L", "!debugger_model_test.obs:0", "!file=:-1") $ModelBin
+
+# Test 47: the names the compiler wrote are not listed, printed, set or watched; the program's own are.
+Run-DebuggerTest "model_names" @(
+    'b debugger_model_test.obs:12',
+    'r',
+    'locals',
+    'p prob$trace',
+    'set prob$trace = 1',
+    'watch prob$trace',
+    'set prob__total = 9',
+    'p prob__total',
+    'p prob$'
+) @("heads -> ", "prob__total -> ", "Unknown token: '`$'", "set: value=9(0x9)", "print: type=Int/Byte/Bool, value=9(0x9)", "!trace -> ", "!type=System.AI.ProbTrace") $ModelBin
 
 Write-Host ""
 Write-Host "========================================"

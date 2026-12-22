@@ -733,10 +733,8 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
  * Run are glue laid on the line of the
  * header, where a breakpoint stopped in each
  * of them. A lambda in the user's own body is
- * the user's, and keeps its lines. The two
- * are told apart by the glue lambda's
- * parameter, 'prob$t': no program can spell a
- * '$' inside a name.
+ * the user's, and keeps its lines: the parser
+ * says which text a lambda was read from.
  ****************************/
 bool IntermediateEmitter::IsModelGlue(Method* method)
 {
@@ -747,14 +745,7 @@ bool IntermediateEmitter::IsModelGlue(Method* method)
     return method->GetName() != current_class->GetName() + L":Run";
   }
 
-  const std::vector<Declaration*> declarations = method->GetDeclarations()->GetDeclarations();
-  for(size_t i = 0; i < declarations.size(); ++i) {
-    const std::wstring name = declarations[i]->GetEntry()->GetName();
-    if(name.find(L'$', name.find_last_of(L':') + 2) != std::wstring::npos) {
-      return true;
-    }
-  }
-  return false;
+  return method->IsCompilerWritten();
 }
 
 /****************************

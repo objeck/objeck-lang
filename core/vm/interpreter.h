@@ -909,6 +909,9 @@ namespace Runtime {
     // initialize the runtime system
     static void Initialize(StackProgram* p, size_t m);
 
+    // ready the lock HaltAllExcept and its like take; a second call does nothing
+    static void InitializeThreadsLock();
+
 #ifdef _WIN32
     inline static void SetBinaryStdio(bool i) {
       is_stdio_binary = i;

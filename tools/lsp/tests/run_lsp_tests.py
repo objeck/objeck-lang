@@ -3502,6 +3502,85 @@ PROB_DIR = os.path.join(TESTS_DIR, "ws_prob")
 PROB_BUNDLE_DIR = os.path.join(TESTS_DIR, "ws_prob_bundle")
 
 
+MIXED_BUNDLE = """use Collection;
+
+bundle Shapes {
+	class Square {
+		@side : Int;
+
+		New(side : Int) {
+			@side := side;
+		}
+
+		method : public : Area() ~ Int {
+			total := @side * @side;
+			sizes := Vector->New()<IntRef>;
+			return total + sizes->Size();
+		}
+	}
+}
+"""
+
+MIXED_PLAIN = """class Helper {
+	function : Twice(n : Int) ~ Int {
+		twice := n * 2;
+		return twice;
+	}
+}
+
+class Plain {
+	function : Main(args : String[]) ~ Nil {
+		value := Helper->Twice(21);
+		value->PrintLine();
+		Shapes.Square->New(3)->Area()->PrintLine();
+	}
+}
+"""
+
+
+def check_mixed_bundles(obr, server_obe, apis_json, bin_dir):
+    """A program of a file with a bundle and one without, or with another: every question about a method was asked
+    of the symbols of the last bundle only, so one of the two files had no hover, highlight, references or rename."""
+    second = MIXED_BUNDLE.replace("Shapes", "Forms").replace("Square", "Block")
+    for title, files in (("a bundle, then a file without one", (("a.obs", MIXED_BUNDLE), ("b.obs", MIXED_PLAIN))),
+                         ("a file without a bundle, then one with", (("b.obs", MIXED_PLAIN), ("a.obs", MIXED_BUNDLE))),
+                         ("two bundles", (("a.obs", MIXED_BUNDLE), ("c.obs", second), ("b.obs", MIXED_PLAIN)))):
+        work = tempfile.mkdtemp(prefix="objk-lsp-mixed-")
+        for name, text in files:
+            with open(os.path.join(work, name), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        with open(os.path.join(work, "build.json"), "w", encoding="utf-8") as fh:
+            json.dump({"files": [name for name, _ in files], "libs": ["gen_collect.obl"], "flags": ""}, fh)
+        folder = path_to_uri(work)
+        c = LspClient(obr, server_obe, apis_json, bin_dir)
+        try:
+            c.request("initialize", {"processId": os.getpid(), "rootUri": folder, "capabilities": {},
+                                     "workspaceFolders": [{"uri": folder, "name": "mixed"}]}, timeout=90)
+            c.notify("initialized", {})
+            for name, text in files:
+                uri = path_to_uri(os.path.join(work, name))
+                c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+                diags = c.diagnostics_for(uri, timeout=90)
+                log_result(f"{title}: {name} has no diagnostics", diags == [], f"{[d.get('message') for d in diags or []]}")
+                # (the text the place is found by, the variable there, how often it is written)
+                for needle, word, count in ((("return twice", "twice", 2), ("value->Print", "value", 2)) if name == "b.obs" else (("return total", "total", 2),)):
+                    at = position_in(text, uri, needle, 1, needle.index(word) + 1)
+                    hover = result_of(c.request("textDocument/hover", at, timeout=30)) or {}
+                    log_result(f"{title}: hover answers for {word} in {name}", "Int" in (markup_value(hover.get("contents")) or ""), f"got {hover}")
+                    lights = result_of(c.request("textDocument/documentHighlight", at, timeout=30)) or []
+                    log_result(f"{title}: highlight finds {word}", len(lights) == count, f"got {len(lights)}")
+                    refs = result_of(c.request("textDocument/references", {**at, "context": {"includeDeclaration": True}}, timeout=30)) or []
+                    log_result(f"{title}: references finds {word}", len(refs) == count, f"got {len(refs)}")
+                    where = result_of(c.request("textDocument/declaration", at, timeout=30))
+                    log_result(f"{title}: its declaration is found", bool(where), f"got {where}")
+                    edits = result_of(c.request("textDocument/rename", {**at, "newName": "renamed"}, timeout=30)) or {}
+                    changed = sum(len(e) for e in (edits.get("changes") or {}).values()) + sum(len(d.get("edits", [])) for d in edits.get("documentChanges") or [])
+                    log_result(f"{title}: rename changes {word}", changed == count, f"got {changed}")
+        finally:
+            c.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def check_probabilistic(obr, server_obe, apis_json, bin_dir):
     """The probabilistic syntax: model, sample, observe and infer (2026.12.1).
 
@@ -3764,6 +3843,8 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         log_result("and highlight finds each use of its variable", len(lights) == 3, f"got {[h['range']['start'] for h in lights]}")
     finally:
         c.close()
+
+    check_mixed_bundles(obr, server_obe, apis_json, bin_dir)
 
     # formatting writes the syntax as it is written everywhere else
     messy = ("use System.AI;\n\nmodel   Coin( p : Float )~Bool{\nloaded:=sample Bernoulli( p );\n"
