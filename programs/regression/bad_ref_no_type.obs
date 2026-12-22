@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: (8,23): Expected type
+#~
+A 'ref' parameter whose type did not parse: the check of what 'ref' may be read the type that was not there, and the
+compiler ended.
+~#
+class BadRefNoType {
+	# the type is missing
+	function : F(ref x : , y : Int) ~ Nil {
+	}
+
+	function : Main(args : String[]) ~ Nil {
+	}
+}

@@ -4781,7 +4781,7 @@ DeclarationList* Parser::ParseDecelerationList(int depth)
     NextToken();
 
     Declaration* declaration = ParseDeclaration(ident_context, false, depth + 1);
-    if(is_reference && declaration && declaration->GetEntry()) {
+    if(is_reference && declaration && declaration->GetEntry() && declaration->GetEntry()->GetType()) {
       Type* type = declaration->GetEntry()->GetType();
       if(type->GetDimension() > 0 || type->GetType() == FUNC_TYPE) {
         ProcessError(L"A 'ref' parameter takes a single value, not an array or a function");
