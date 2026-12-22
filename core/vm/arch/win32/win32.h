@@ -1751,6 +1751,29 @@ class IPDtlsSocket {
  ****************************/
 class System {
  public:
+   // The lines of a command's output, without their line ends; false when a read failed
+   static bool ReadOutputLines(FILE* file, std::vector<std::string>& output) {
+     std::string line;
+     bool in_line = false;
+     int c;
+     while((c = fgetc(file)) != EOF) {
+       in_line = c != '\n';
+       if(in_line) {
+         line.push_back((char)c);
+         continue;
+       }
+       if(!line.empty() && line.back() == '\r') {
+         line.pop_back();
+       }
+       output.push_back(line);
+       line.clear();
+     }
+     if(in_line) {
+       output.push_back(line);
+     }
+     return !ferror(file);
+   }
+
    static std::vector<std::string> CommandOutput(const char* c, int &status) {
      std::vector<std::string> output;
 
@@ -1774,18 +1797,22 @@ class System {
        str_cmd += L"\" 2>&1\"";
        status = _wsystem(str_cmd.c_str());
 
-       // read file output
-       std::ifstream file_out{std::filesystem::path(tmp_file_name)};
-       if(file_out.is_open()) {
-         std::string line_out;
-         while(getline(file_out, line_out)) {
-           output.push_back(line_out);
-         }
-         file_out.close();
-
-         // delete file
-         _wremove(tmp_file_name.c_str());
+       // read file output; as bytes, for in text mode a 0x1A in it was the end
+       // of it. Output that cannot be read is not a command that said nothing
+       FILE* file_out = File::FileOpen(tmp_file_name.c_str(), "rb");
+       if(!file_out || !ReadOutputLines(file_out, output)) {
+         status = status ? status : -1;
        }
+       if(file_out) {
+         fclose(file_out);
+       }
+
+       // delete file
+       _wremove(tmp_file_name.c_str());
+     }
+     else {
+       // the command did not run
+       status = -1;
      }
 
      return output;

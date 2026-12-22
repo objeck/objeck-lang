@@ -11400,7 +11400,7 @@ bundle System.IO.Filesystem {
 
 		#~
 		Reads a byte
-		@return byte read
+		@return byte read; 0 also at the end of the file (see IsEoF) and when the read failed (see IsOK)
 		```
 		reader := System.IO.FileReader->New("data.bin");
 		b := reader->ReadByte();
@@ -11417,7 +11417,8 @@ bundle System.IO.Filesystem {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of values read, 0 at the end of the file, -1 when the read failed (see GetLastError),
+		the file is not open or the range is not in the buffer
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
 			FILE_IN_CHAR_ARY;
@@ -11428,7 +11429,8 @@ bundle System.IO.Filesystem {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of values read, 0 at the end of the file, -1 when the read failed (see GetLastError),
+		the file is not open or the range is not in the buffer
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
 			FILE_IN_BYTE_ARY;
@@ -11436,7 +11438,8 @@ bundle System.IO.Filesystem {
 
 		#~
 		Reads a string until a newline or character return is detected
-		@return character string
+		@return character string; Nil at the end of the file and when the read failed, also part way
+		through a line (IsOK is then false)
 		```
 		reader := System.IO.FileReader->New("log.txt");
 		line := reader->ReadLine();
@@ -11473,7 +11476,7 @@ bundle System.IO.Filesystem {
 		#~
 		Reads a file's contents into a string
 		@param name filename
-		@return character string, Nil if file is not found
+		@return character string, Nil if the file is not found or could not be read whole
 		```
 		content := System.IO.FileReader->ReadFile("readme.txt");
 		if(content <> Nil) {
@@ -11498,7 +11501,12 @@ bundle System.IO.Filesystem {
 				input := FileReader->New(name);
 				if(input->IsOpen()) {
 					input->ReadBuffer(0, len, buffer);
+					# part of a file is not the file
+					read_all := input->IsOK();
 					input->Close();
+					if(<>read_all) {
+						return Nil;
+					};
 
 					return String->New(buffer);
 				};
@@ -11510,7 +11518,7 @@ bundle System.IO.Filesystem {
 		#~
 		Reads a file's contents into byte array
 		@param name filename
-		@return byte array, Nil if file is not found
+		@return byte array, Nil if the file is not found or could not be read whole
 		~#
 		function : ReadBinaryFile(name : String) ~ Byte[] {
 			# a missing file's size is -1, and Byte->New[-1] ended the program
@@ -11522,8 +11530,20 @@ bundle System.IO.Filesystem {
 			buffer := Byte->New[len];
 			input := FileReader->New(name);
 			if(input->IsOpen()) {
-				input->ReadBuffer(0, len, buffer);
+				read := input->ReadBuffer(0, len, buffer);
+				# part of a file is not the file
+				read_all := input->IsOK();
 				input->Close();
+				if(<>read_all) {
+					return Nil;
+				};
+
+				if(read >= 0 & read < len) {
+					# the file got shorter since its size was taken: no zeros in place of what is gone
+					kept := Byte->New[read];
+					Runtime->Copy(kept, 0, buffer, 0, read);
+					return kept;
+				};
 
 				return buffer;
 			};
@@ -11738,7 +11758,7 @@ bundle System.IO.Filesystem {
 
 		#~
 		Reads a byte
-		@return byte read
+		@return byte read; 0 also at the end of the file (see IsEoF) and when the read failed (see IsOK)
 		~#
 		method : public : ReadByte() ~ Byte {
 			FILE_IN_BYTE;
@@ -11749,7 +11769,8 @@ bundle System.IO.Filesystem {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of values read, 0 at the end of the file, -1 when the read failed (see GetLastError),
+		the file is not open or the range is not in the buffer
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
 			FILE_IN_CHAR_ARY;
@@ -11760,7 +11781,8 @@ bundle System.IO.Filesystem {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of values read, 0 at the end of the file, -1 when the read failed (see GetLastError),
+		the file is not open or the range is not in the buffer
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
 			FILE_IN_BYTE_ARY;
@@ -11768,7 +11790,8 @@ bundle System.IO.Filesystem {
 
 		#~
 		Reads a string until a newline or character return is detected
-		@return character string
+		@return character string; Nil at the end of the file and when the read failed, also part way
+		through a line (IsOK is then false)
 		~#
 		method : public : ReadLine() ~ System.String {
 			if(IsEoF()) {
@@ -11796,7 +11819,7 @@ bundle System.IO.Filesystem {
 		#~
 		Reads a file's contents into a string
 		@param name filename
-		@return character string, Nil if file is not found
+		@return character string, Nil if the file is not found or could not be read whole
 		~#
 		function : ReadFile(name : String) ~ String {
 			# Nil only for a missing file: an empty one was Nil too, so the two
@@ -11815,7 +11838,12 @@ bundle System.IO.Filesystem {
 				input := FileReader->New(name);
 				if(input->IsOpen()) {
 					input->ReadBuffer(0, len, buffer);
+					# part of a file is not the file
+					read_all := input->IsOK();
 					input->Close();
+					if(<>read_all) {
+						return Nil;
+					};
 
 					return String->New(buffer);
 				};
@@ -11827,7 +11855,7 @@ bundle System.IO.Filesystem {
 		#~
 		Reads a file's contents into byte array
 		@param name filename
-		@return byte array, Nil if file is not found
+		@return byte array, Nil if the file is not found or could not be read whole
 		~#
 		function : ReadBinaryFile(name : String) ~ Byte[] {
 			# a missing file's size is -1, and Byte->New[-1] ended the program
@@ -11839,8 +11867,20 @@ bundle System.IO.Filesystem {
 			buffer := Byte->New[len];
 			input := FileReader->New(name);
 			if(input->IsOpen()) {
-				input->ReadBuffer(0, len, buffer);
+				read := input->ReadBuffer(0, len, buffer);
+				# part of a file is not the file
+				read_all := input->IsOK();
 				input->Close();
+				if(<>read_all) {
+					return Nil;
+				};
+
+				if(read >= 0 & read < len) {
+					# the file got shorter since its size was taken: no zeros in place of what is gone
+					kept := Byte->New[read];
+					Runtime->Copy(kept, 0, buffer, 0, read);
+					return kept;
+				};
 
 				return buffer;
 			};

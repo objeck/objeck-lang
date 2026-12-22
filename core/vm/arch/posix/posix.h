@@ -1990,11 +1990,19 @@ class System {
          while(getline(file_out, line_out)) {
            output.push_back(line_out);
          }
-         file_out.close();
-
-         // delete file
-         remove(tmp_file_name.c_str());
        }
+       // output that cannot be read is not a command that said nothing
+       if(!file_out.is_open() || file_out.bad()) {
+         status = status ? status : -1;
+       }
+       file_out.close();
+
+       // delete file
+       remove(tmp_file_name.c_str());
+     }
+     else {
+       // the command did not run
+       status = -1;
      }
 
      return output;

@@ -328,6 +328,10 @@ class Foo {
 		line := "";
 		while(<>reader->IsEoF()) {
 			read := reader->ReadBuffer(0, buffer_size, buffer);
+			if(read < 0) {
+				"--- unable to read the file ---"->ErrorLine();
+				Runtime->Exit(1);
+			};
 			for(i := 0; i < read; i += 1;) {
 				if(buffer[i] = '\n') {
 					inputs->AddBack(line);

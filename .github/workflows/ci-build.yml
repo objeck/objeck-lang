@@ -1421,6 +1421,17 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_console_read_failure.py "$BIN"
 
+    # A read of a file that failed was 0, the end of the file: ReadFile gave zeros for
+    # the rest. Needs another process, to lock a region or to close a terminal.
+    - name: A file read that fails part way is not the end of the file
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_file_read_failure.py "$BIN"
+
     # Console->WriteBuffer of a Byte[] wrote from the start of the array and ignored
     # the offset (found by the Char[] / Byte[] length audit). The runner cannot
     # capture a test's own standard output, so this reads it.

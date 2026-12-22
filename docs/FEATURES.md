@@ -1362,7 +1362,9 @@ end in it is also a line by itself, as in the example above; on Linux and macOS 
 bytes are returned when a line end follows or the writer closes.
 
 `ReadBuffer` returns 0 when the other end has closed, and -1 when the read failed or the pipe is
-not open. `Console->ReadBuffer` does the same for standard input.
+not open. `Console->ReadBuffer` does the same for standard input, and a file's `ReadBuffer` for a file.
+A file also keeps the error of a failed read: `IsOK()` is false and `GetLastError()` has its number, which
+is how to tell why `ReadLine` returned `Nil`.
 
 ### Threading with Mutexes
 ```ruby
