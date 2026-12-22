@@ -3363,6 +3363,7 @@ if(stream <> Nil) {
 		# the position in the response's output that each item was streamed at, by ID
 		@positions : Map<String, String>;
 		@response_id : String;
+		@began : JsonElement;               # the model and the creation time the response began with, which its end carries on
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -3884,6 +3885,27 @@ if(stream <> Nil) {
 				if(whole) {
 					whole := IsOptionalMember(response_json, "id", JsonElement->JsonType->STRING);
 				};
+				if(whole & @began <> Nil) {
+					carried_names := ["model", "created_at"];
+					each(z : carried_names) {
+						first_json := @began->Get(carried_names[z]);
+						ended_json := response_json->Get(carried_names[z]);
+						if(first_json <> Nil) {
+							if(ended_json = Nil | ended_json->IsNull()) {
+								response_json->Insert(carried_names[z], first_json);
+							};
+						};
+					};
+				};
+				if(whole & @response_id <> Nil) {
+					# the finished response is the one that was announced, and carries its ID to the caller
+					given := API.OpenAI.EndPoint->TextMember(response_json, "id");
+					if(given = Nil | given->Size() = 0) {
+						if(@response_id->Size() > 0) {
+							response_json->Insert("id", @response_id);
+						};
+					};
+				};
 				if(whole) {
 					@response := Response->New(response_json);
 					# one with no output would read as an empty reply that succeeded
@@ -3973,6 +3995,29 @@ if(stream <> Nil) {
 				if(<>Opened(type->Equals("response.content_part.added"), "content", item, slot)) {
 					return;
 				};
+				# text that a part comes announced with is text that was received: it is read as the piece it is
+				if(type->Equals("response.content_part.added")) {
+					initial : String := Nil;
+					family : String := Nil;
+					if(kind->Equals("output_text")) {
+						initial := API.OpenAI.EndPoint->TextMember(part_json, "text");
+						family := "text";
+					}
+					else if(kind->Equals("refusal")) {
+						initial := API.OpenAI.EndPoint->TextMember(part_json, "refusal");
+						family := "refusal";
+					};
+					if(initial <> Nil) {
+						if(initial->Size() > 0) {
+							if(family->Equals("text")) {
+								@text->Append(initial);
+							};
+							if(<>Keep(family, item, slot, initial)) {
+								return;
+							};
+						};
+					};
+				};
 				if(type->Equals("response.content_part.done")) {
 					member : String := Nil;
 					family : String := Nil;
@@ -4015,6 +4060,17 @@ if(stream <> Nil) {
 				};
 				if(<>Opened(type->Equals("response.reasoning_summary_part.added"), "summary", item, slot)) {
 					return;
+				};
+				if(type->Equals("response.reasoning_summary_part.added") & kind->Equals("summary_text")) {
+					initial := API.OpenAI.EndPoint->TextMember(part_json, "text");
+					if(initial <> Nil) {
+						if(initial->Size() > 0) {
+							@summary->Append(initial);
+							if(<>Keep("summary", item, slot, initial)) {
+								return;
+							};
+						};
+					};
 				};
 				if(type->Equals("response.reasoning_summary_part.done")) {
 					if(kind->Equals("summary_text")) {
@@ -4121,6 +4177,21 @@ if(stream <> Nil) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
+				# what else the response began with is the end's too: the model and the time it was made
+				if(@began = Nil) {
+					@began := JsonElement->New(JsonElement->JsonType->OBJECT);
+				};
+				announce_names := ["model", "created_at"];
+				each(a : announce_names) {
+					began_json := started_json->Get(announce_names[a]);
+					if(began_json <> Nil) {
+						if(<>began_json->IsNull()) {
+							# the last snapshot of a response that is still going is the one kept: the end's own value
+							# supersedes it (a model asked for by an alias is named by its dated version at the end)
+							@began->Insert(announce_names[a], began_json);
+						};
+					};
+				};
 				started := API.OpenAI.EndPoint->TextMember(started_json, "id");
 				if(started <> Nil) {
 					if(started->Size() > 0) {
@@ -4170,11 +4241,24 @@ if(stream <> Nil) {
 				};
 				if(type->Equals("response.output_item.done")) {
 					finished := API.OpenAI.EndPoint->TextMember(item_json, "id");
-					if(finished <> Nil) {
-						if(finished->Size() > 0) {
-							@done_items->Insert(finished, item_json);
+					# an item with no ID cannot be held to the finished response, so a whole one could vanish from it
+					if(finished = Nil) {
+						Fail("An item was finished with no id");
+						return;
+					};
+					if(finished->Size() = 0) {
+						Fail("An item was finished with no id");
+						return;
+					};
+					# the same item finished twice is one item; two that differ are not
+					twice := @done_items->Find(finished);
+					if(twice <> Nil) {
+						if(<>SameItem(twice, item_json)) {
+							Fail("An item was finished twice, as two different items");
+							return;
 						};
 					};
+					@done_items->Insert(finished, item_json);
 				};
 				if(item_json <> Nil) {
 					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
@@ -6855,6 +6939,7 @@ if(stream <> Nil) {
 		@call_arguments : Vector<String>;
 		# the older function_call was streamed
 		@legacy_call : Bool;
+		@has_created : Bool;
 		@done : Bool;
 		@failed : Bool;
 		@tail_events : System.Utility.TailEvents;
@@ -7050,6 +7135,8 @@ if(completion <> Nil) {
 				# a connection that failed leaves the reply unfinished, finish reason or not
 				# "[DONE]" ends the events, not the body: a cut after it leaves it unfinished
 				if(@finish_reason <> Nil & @events->GetError() = Nil) {
+					# what follows the end mark is checked, not read: a usage there that the reply does not hold is refused
+					@tail_events->Seal();
 					@events->FinishBody();
 				};
 				reason := @events->GetError();
@@ -7154,11 +7241,22 @@ if(completion <> Nil) {
 				}
 				else if(@model->Size() = 0) {
 					@model := chunk_model;
+				}
+				else if(chunk_model->Size() > 0 & <>chunk_model->Equals(@model)) {
+					# a chunk of another model is of another completion, and what it said would be lost
+					Fail("The stream held chunks of two models");
+					return false;
 				};
 			};
 			@tail_events->SetIdentity(@id, @model);
-			if(chunk_json->Has("created")) {
-				@created_at := API.OpenAI.EndPoint->IntMember(chunk_json, "created");
+			if(chunk_json->Has("created") & chunk_json->Get("created")->GetType() = JsonElement->JsonType->NUMBER) {
+				chunk_created := API.OpenAI.EndPoint->IntMember(chunk_json, "created");
+				if(@has_created & chunk_created <> @created_at) {
+					Fail("The stream held chunks made at two times");
+					return false;
+				};
+				@created_at := chunk_created;
+				@has_created := true;
 			};
 
 			if(<>IsRow(chunk_json, "chunk")) {
@@ -7180,9 +7278,19 @@ if(completion <> Nil) {
 				return false;
 			};
 			if(choices_json <> Nil & choices_json->GetType() = JsonElement->JsonType->ARRAY) {
+				seen_choices := "|";
 				each(choice_json in choices_json) {
 					if(<>IsObjectPiece(choice_json)) {
 						return false;
+					};
+					# two entries for one choice are two readings of it, and would be put together as one
+					if(choice_json->GetType() = JsonElement->JsonType->OBJECT) {
+						own := choice_json->Has("index") ? System.Utility.JsonSame->WholeNumber(choice_json->Get("index"))->ToString() : "0";
+						if(seen_choices->Find("|{$own}|") > -1) {
+							Fail("The stream held two entries for one choice");
+							return false;
+						};
+						seen_choices += "{$own}|";
 					};
 					if(<>IsRow(choice_json, "choice") | <>IsLogprobs(choice_json->Get("logprobs"))) {
 						return false;
@@ -7499,11 +7607,13 @@ if(completion <> Nil) {
 				cut := @finish_reason->Equals("length") | @finish_reason->Equals("content_filter");
 			};
 
+			# a legacy call is one the reader does not read: beside a call that it does, it would be lost
+			if(@legacy_call) {
+				return "The stream held a legacy 'function_call', which is not read";
+			};
+
 			# the caller is told to run calls, and there are none to run
 			if(@call_ids->Size() = 0) {
-				if(@legacy_call) {
-					return "The stream held a legacy 'function_call', which is not read";
-				};
 				if(@finish_reason <> Nil) {
 					if(@finish_reason->Equals("tool_calls") | @finish_reason->Equals("function_call")) {
 						return "The stream finished for tool calls and held none";

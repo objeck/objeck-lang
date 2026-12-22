@@ -610,6 +610,9 @@ bundle API.Anthropic {
 		@content : JsonElement;
 		@input_tokens : Int;
 		@output_tokens : Int;
+		@stop_sequence : String;
+		@cache_creation : Int;
+		@cache_read : Int;
 
 		#~
 		Parses a response body without a server, for tests and for replaying recorded responses
@@ -638,6 +641,15 @@ bundle API.Anthropic {
 			index := 0;
 			while(fault = Nil & index < content->Size()) {
 				fault := Field->BlockFault(content->Get(index));
+				# a call with no input is not a call with an empty one: the input it was given may have been lost
+				if(fault = Nil) {
+					called := Field->Text(content->Get(index), "type");
+					if(called <> Nil) {
+						if((called->Equals("tool_use") | called->Equals("server_tool_use") | called->Equals("mcp_tool_use")) & Field->Given(content->Get(index), "input") = Nil) {
+							fault := "a tool call came without its input";
+						};
+					};
+				};
 				index += 1;
 			};
 			if(fault <> Nil) {
@@ -651,6 +663,7 @@ bundle API.Anthropic {
 			@id := Field->Text(json, "id");
 			@model := Field->Text(json, "model");
 			@stop_reason := Field->Text(json, "stop_reason");
+			@stop_sequence := Field->Text(json, "stop_sequence");
 			@content := content;
 			@tool_uses := Vector->New()<ToolUse>;
 			@text := "";
@@ -680,6 +693,8 @@ bundle API.Anthropic {
 			usage := json->Get("usage");
 			@input_tokens := Field->IntOf(usage, "input_tokens");
 			@output_tokens := Field->IntOf(usage, "output_tokens");
+			@cache_creation := Field->IntOf(usage, "cache_creation_input_tokens");
+			@cache_read := Field->IntOf(usage, "cache_read_input_tokens");
 		}
 
 		#~
@@ -761,6 +776,30 @@ bundle API.Anthropic {
 		method : public : GetOutputTokens() ~ Int {
 			return @output_tokens;
 		}
+
+		#~
+		Get the stop sequence that ended the reply, when the stop reason is stop_sequence
+		@return the sequence, or Nil
+		~#
+		method : public : GetStopSequence() ~ String {
+			return @stop_sequence;
+		}
+
+		#~
+		Get the input tokens written to the prompt cache
+		@return cache creation tokens, 0 when none were given
+		~#
+		method : public : GetCacheCreationTokens() ~ Int {
+			return @cache_creation;
+		}
+
+		#~
+		Get the input tokens read from the prompt cache
+		@return cache read tokens, 0 when none were given
+		~#
+		method : public : GetCacheReadTokens() ~ Int {
+			return @cache_read;
+		}
 	}
 
 	#~
@@ -772,8 +811,11 @@ bundle API.Anthropic {
 		@id : String;
 		@model : String;
 		@stop_reason : String;
+		@stop_sequence : String;
 		@input_tokens : Int;
 		@output_tokens : Int;
+		@cache_creation : Int;
+		@cache_read : Int;
 		@blocks : Vector<JsonElement>;
 		@kind : String;
 		@block_index : Int;  # of the open block, or -1 where the server numbers none
@@ -1078,6 +1120,15 @@ bundle API.Anthropic {
 			if(Field->Given(usage, "input_tokens") <> Nil) {
 				@input_tokens := Field->IntOf(usage, "input_tokens");
 			};
+			if(Field->Given(usage, "output_tokens") <> Nil) {
+				@output_tokens := Field->IntOf(usage, "output_tokens");
+			};
+			if(Field->Given(usage, "cache_creation_input_tokens") <> Nil) {
+				@cache_creation := Field->IntOf(usage, "cache_creation_input_tokens");
+			};
+			if(Field->Given(usage, "cache_read_input_tokens") <> Nil) {
+				@cache_read := Field->IntOf(usage, "cache_read_input_tokens");
+			};
 		}
 
 		method : private : StartBlock(json : JsonElement) ~ String {
@@ -1238,14 +1289,44 @@ bundle API.Anthropic {
 					@stop_reason := reason;
 				};
 			};
+			# the sequence that stopped the reply is part of how it ended: said again it changes nothing
+			sequence := Field->Text(delta, "stop_sequence");
+			if(sequence <> Nil) {
+				if(@stop_sequence <> Nil) {
+					if(<>@stop_sequence->Equals(sequence)) {
+						Refuse("a stream gave two different stop sequences");
+						return;
+					};
+				};
+				@stop_sequence := sequence;
+			};
 			# a later one without a count leaves the last one standing
 			usage := Field->Given(json, "usage");
+			# the counts of the cache are cumulative as the others are
+			if(Field->Given(usage, "cache_creation_input_tokens") <> Nil) {
+				written := Field->IntOf(usage, "cache_creation_input_tokens");
+				if(written < @cache_creation) {
+					Refuse("a stream's cache creation count went down");
+					return;
+				};
+				@cache_creation := written;
+			};
+			if(Field->Given(usage, "cache_read_input_tokens") <> Nil) {
+				reads := Field->IntOf(usage, "cache_read_input_tokens");
+				if(reads < @cache_read) {
+					Refuse("a stream's cache read count went down");
+					return;
+				};
+				@cache_read := reads;
+			};
 			# cumulative: server tools raise the input count after the start
 			if(Field->Given(usage, "input_tokens") <> Nil) {
 				processed := Field->IntOf(usage, "input_tokens");
-				if(processed > @input_tokens) {
-					@input_tokens := processed;
+				if(processed < @input_tokens) {
+					Refuse("a stream's input token count went down");
+					return;
 				};
+				@input_tokens := processed;
 			};
 			if(Field->Given(usage, "output_tokens") <> Nil) {
 				# the count is of the whole message so far, so a smaller one is not of the same message
@@ -1407,7 +1488,8 @@ bundle API.Anthropic {
 			block->Insert("type", @kind);
 			if(@kind->Equals("text")) {
 				# the API rejects an empty text block on replay, so a block that got no text is dropped
-				if(@text->IsEmpty()) {
+				# unless it carries citations: those are the reply's, and would be lost with it
+				if(@text->IsEmpty() & @citations->Size() = 0) {
 					@kind := Nil;
 					return;
 				};
@@ -1443,7 +1525,12 @@ bundle API.Anthropic {
 				else {
 					# the input may come whole with the block's start
 					input := Field->Given(block, "input");
-					input := input ?? JsonElement->New(JsonElement->JsonType->OBJECT);
+					if(input = Nil) {
+						EndPoint->SetLastError("a tool call ended without its input");
+						@failed := true;
+						@kind := Nil;
+						return;
+					};
 				};
 				if(input->GetType() <> JsonElement->JsonType->OBJECT) {
 					EndPoint->SetLastError("a tool's input is not an object");
@@ -1490,7 +1577,12 @@ bundle API.Anthropic {
 			usage := JsonElement->New(JsonElement->JsonType->OBJECT);
 			usage->Insert("input_tokens", @input_tokens);
 			usage->Insert("output_tokens", @output_tokens);
+			usage->Insert("cache_creation_input_tokens", @cache_creation);
+			usage->Insert("cache_read_input_tokens", @cache_read);
 			message->Insert("usage", usage);
+			if(@stop_sequence <> Nil) {
+				message->Insert("stop_sequence", @stop_sequence);
+			};
 			message->Insert("content", JsonElement->New(@blocks));
 			return Reply->FromJson(message);
 		}

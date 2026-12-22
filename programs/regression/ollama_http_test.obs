@@ -1774,7 +1774,7 @@ class OllamaHttpTest {
 
 		reply := StreamedGenerate(["{\"response\":\"Hel\",\"done\":false}",
 			"{\"response\":\"lo\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}"]);
-		Check("a message on a generate line does not take the text's place", reply <> Nil & Same(reply->GetText(), "Hello"));
+		Check("a message on a generate line is refused: one of the two would be dropped", reply = Nil);
 		reply := Reply->Parse("{\"response\":\"hi\",\"message\":null,\"done\":true}");
 		Check("nor does a null one", reply <> Nil & Same(reply->GetText(), "hi"));
 	}

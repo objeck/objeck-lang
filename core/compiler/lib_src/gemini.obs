@@ -2371,6 +2371,25 @@ while(stream <> Nil & stream->HasNext()) {
 				return candidates;
 			};
 
+			# a part with a member spelled two ways, with two values, would lose one of them
+			each(candidate_json in candidates_json) {
+				parts_json : JsonElement := Nil;
+				content_json := candidate_json->Get("content");
+				if(content_json <> Nil) {
+					parts_json := JsonArray(content_json, "parts");
+				};
+				if(parts_json <> Nil) {
+					each(i : parts_json->Size()) {
+						if(parts_json->Get(i)->GetType() = JsonElement->JsonType->OBJECT) {
+							if(<>ReplyCheck->Aliases(parts_json->Get(i))) {
+								SetLastError("a part of the reply spells one member two ways, with two values");
+								return Vector->New()<Candidate>;
+							};
+						};
+					};
+				};
+			};
+
 			each(candidate_json in candidates_json) {
 				candidates->AddBack(Candidate->FromJson(candidate_json, response_json));
 			};
@@ -6409,6 +6428,22 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return true;
 		}
 
+		# whether a part that has a member spelled two ways (camelCase and snake_case) says the same by both: only one is read,
+		# so two that differ would lose one
+		function : Aliases(part_json : JsonElement) ~ Bool {
+			aliases := ["thoughtSignature", "thought_signature", "inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code",
+				"codeExecutionResult", "code_execution_result", "functionCall", "function_call", "functionResponse", "function_response"];
+			for(i := 0; i < aliases->Size(); i += 2) {
+				if(Holds(part_json, aliases[i]) & Holds(part_json, aliases[i + 1])) {
+					if(<>System.Utility.JsonSame->Equal(part_json->Get(aliases[i]), part_json->Get(aliases[i + 1]))) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
 		# a part of a streamed candidate: one payload, each of its fields of its kind
 		function : Part(part_json : JsonElement) ~ Bool {
 			# the part, and the payload it holds, have the members the table gives
@@ -6435,6 +6470,10 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			};
 
 			if(<>OptionalTexts(part_json, ["thoughtSignature", "thought_signature"])) {
+				return false;
+			};
+
+			if(<>Aliases(part_json)) {
 				return false;
 			};
 
@@ -6876,7 +6915,13 @@ stream->Close();
 			usage_json := chunk_json->Get("usageMetadata");
 			if(usage_json <> Nil) {
 				if(<>usage_json->IsNull()) {
-					@usage_json := usage_json;
+					# the counts are cumulative: a later one says the same or more, and one that is not said keeps the earlier
+					merged := Counted(@usage_json, usage_json);
+					if(merged = Nil) {
+						Unread();
+						return Nil;
+					};
+					@usage_json := merged;
 				};
 			};
 
@@ -6897,7 +6942,16 @@ stream->Close();
 
 			model_version := EndPoint->JsonString(chunk_json, "modelVersion");
 			if(model_version <> Nil) {
-				@model_version := model_version;
+				# a chunk of another model's is of another reply, and what it said would be lost
+				if(@model_version <> Nil & model_version->Size() > 0 & @model_version->Size() > 0) {
+					if(<>@model_version->Equals(model_version)) {
+						Unread();
+						return Nil;
+					};
+				};
+				if(model_version->Size() > 0) {
+					@model_version := model_version;
+				};
 			};
 
 			# a piece of another kind would be dropped from a reply that then reads as whole
@@ -7152,22 +7206,42 @@ stream->Close();
 				@safety_json := member;
 			};
 
+			# what each chunk says of the sources of its text adds to what the chunks before said: the union, in order
 			member := Given(candidate_json, "citationMetadata");
 			if(member <> Nil) {
-				@citation_json := member;
+				@citation_json := Combine(@citation_json, member, true);
+				if(@citation_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
 			member := Given(candidate_json, "groundingMetadata");
 			if(member <> Nil) {
-				@grounding_json := member;
+				@grounding_json := Combine(@grounding_json, member, true);
+				if(@grounding_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
 			member := Given(candidate_json, "urlContextMetadata");
+			spelled := Given(candidate_json, "url_context_metadata");
+			if(member <> Nil & spelled <> Nil) {
+				if(<>System.Utility.JsonSame->Equal(member, spelled)) {
+					Unread();
+					return false;
+				};
+			};
 			if(member = Nil) {
-				member := Given(candidate_json, "url_context_metadata");
+				member := spelled;
 			};
 			if(member <> Nil) {
-				@url_json := member;
+				@url_json := Combine(@url_json, member, true);
+				if(@url_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
 			member := Given(candidate_json, "avgLogprobs");
@@ -7175,12 +7249,116 @@ stream->Close();
 				@mean_json := member;
 			};
 
+			# the log probabilities of the tokens of each chunk follow those of the chunks before
 			member := Given(candidate_json, "logprobsResult");
 			if(member <> Nil) {
-				@odds_json := member;
+				@odds_json := Combine(@odds_json, member, false);
+				if(@odds_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
 			return true;
+		}
+
+		# what a chunk's metadata adds to what the chunks before gave, or Nil where they contradict. Lists follow each
+		# other (with a member that is already there left out, where 'dedupe'), objects are combined member by member, and
+		# a value that is said again says the same
+		method : private : Combine(held : JsonElement, added : JsonElement, dedupe : Bool) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(added = Nil) {
+				return held;
+			};
+
+			if(held->GetType() = JsonElement->JsonType->ARRAY & added->GetType() = JsonElement->JsonType->ARRAY) {
+				merged := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < held->Size(); i += 1;) {
+					merged->Add(held->Get(i));
+				};
+				for(i := 0; i < added->Size(); i += 1;) {
+					present := false;
+					if(dedupe) {
+						for(j := 0; j < held->Size(); j += 1;) {
+							if(System.Utility.JsonSame->Equal(held->Get(j), added->Get(i))) {
+								present := true;
+							};
+						};
+					};
+					if(<>present) {
+						merged->Add(added->Get(i));
+					};
+				};
+
+				return merged;
+			};
+
+			if(held->GetType() = JsonElement->JsonType->OBJECT & added->GetType() = JsonElement->JsonType->OBJECT) {
+				merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := held->GetNames();
+				each(i : names) {
+					merged->Insert(names->Get(i), held->Get(names->Get(i)));
+				};
+				names := added->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					if(merged->Has(name)) {
+						combined := Combine(merged->Get(name), added->Get(name), dedupe);
+						if(combined = Nil) {
+							return Nil;
+						};
+						merged->Insert(name, combined);
+					}
+					else {
+						merged->Insert(name, added->Get(name));
+					};
+				};
+
+				return merged;
+			};
+
+			if(System.Utility.JsonSame->Equal(held, added)) {
+				return held;
+			};
+
+			return Nil;
+		}
+
+		# the usage a chunk gives with what the chunks before gave: each count is the same or more (they are cumulative),
+		# one that is not given keeps its earlier value, and Nil where a count went down
+		method : private : Counted(held : JsonElement, added : JsonElement) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+
+			merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := held->GetNames();
+			each(i : names) {
+				merged->Insert(names->Get(i), held->Get(names->Get(i)));
+			};
+			names := added->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				value := added->Get(name);
+				if(value->IsNull()) {
+					continue;
+				};
+				if(merged->Has(name)) {
+					earlier := merged->Get(name);
+					if(earlier->GetType() = JsonElement->JsonType->NUMBER & value->GetType() = JsonElement->JsonType->NUMBER) {
+						now_count := System.Utility.JsonSame->WholeNumber(value);
+						was_count := System.Utility.JsonSame->WholeNumber(earlier);
+						if(now_count < was_count) {
+							return Nil;
+						};
+					};
+				};
+				merged->Insert(name, value);
+			};
+
+			return merged;
 		}
 
 		# a member that is there and is not null
@@ -7205,6 +7383,8 @@ stream->Close();
 			# a "[DONE]" event ends the events, not the body: read what is left of a framed
 			# one, to its declared end, to see that it ends whole
 			if(read_rest & <>@failed & @in_tail) {
+				# what follows is checked, not read: a usage in it that the reply does not hold is refused
+				@tail_events->Seal();
 				@events->FinishBody();
 			};
 			@events->Close();
@@ -10195,7 +10375,22 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				return type->Equals("thought");
 			};
 			if(kind->Equals("arguments_delta")) {
-				return <>type->Equals("model_output") & <>type->Equals("thought");
+				if(type->Equals("model_output") | type->Equals("thought")) {
+					return false;
+				};
+				# arguments that came whole with the start are not replaced by pieces that follow
+				if(@arguments->IsEmpty()) {
+					started_json := @start->Get("arguments");
+					if(started_json <> Nil) {
+						if(started_json->GetType() = JsonElement->JsonType->OBJECT & started_json->Size() > 0) {
+							return false;
+						};
+						if(started_json->GetType() = JsonElement->JsonType->ARRAY) {
+							return false;
+						};
+					};
+				};
+				return true;
 			};
 			# media is part of an output or a summary, and a call has neither
 			if(ReplyCheck->IsMediaKind(kind)) {
@@ -10230,6 +10425,31 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 		method : public : GetIndex() ~ Int {
 			return @index;
+		}
+
+		# the text a step began with, or Nil: the part of the reply that arrives with the start
+		method : public : InitialText() ~ String {
+			type := EndPoint->JsonString(@start, "type");
+			if(type = Nil) {
+				return Nil;
+			};
+			if(<>type->Equals("model_output")) {
+				return Nil;
+			};
+
+			items_json := EndPoint->JsonArray(@start, "content");
+			if(items_json = Nil) {
+				return Nil;
+			};
+			said := "";
+			for(i := 0; i < items_json->Size(); i += 1;) {
+				piece := EndPoint->JsonString(items_json->Get(i), "text");
+				if(piece <> Nil) {
+					said->Append(piece);
+				};
+			};
+
+			return said->IsEmpty() ? Nil : said;
 		}
 
 		# returns the output text a delta adds, or Nil
@@ -10784,7 +11004,23 @@ stream->Close();
 				if(<>IsStart(event_json, start_json)) {
 					return Nil;
 				};
-				@steps->AddBack(InteractionStep->New(EndPoint->JsonInt(event_json, "index"), start_json));
+				began := InteractionStep->New(EndPoint->JsonInt(event_json, "index"), start_json);
+				@steps->AddBack(began);
+				# the text a step begins with is read before the pieces that follow it
+				opening := began->InitialText();
+				if(opening <> Nil) {
+					told : String := opening;
+					if(@said <> Nil) {
+						told := @said + opening;
+					};
+					if(EndPoint->Spells(told, @key)) {
+						@failed := true;
+						EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+						return Nil;
+					};
+					@said := EndPoint->PieceTail(told, @key);
+					return opening;
+				};
 			}
 			else if(type->Equals("step.delta")) {
 				if(<>HasIndex(event_json)) {
@@ -11029,6 +11265,12 @@ stream->Close();
 					EndPoint->SetLastError("The stream ended with a function call's arguments incomplete");
 					return;
 				};
+				# a step that was started and never stopped may have lost its end
+				if(<>step->IsStopped()) {
+					@failed := true;
+					EndPoint->SetLastError("The stream completed with a step that was never stopped");
+					return;
+				};
 				steps_json->Add(step->ToJson());
 			};
 
@@ -11046,6 +11288,15 @@ stream->Close();
 				};
 			};
 			interaction_json->Insert("steps", steps_json);
+			# the interaction that was announced is the one that completed, whether or not its end says which
+			if(@id <> Nil) {
+				if(@id->Size() > 0) {
+					named := EndPoint->JsonString(interaction_json, "id");
+					if(named = Nil | named->Size() = 0) {
+						interaction_json->Insert("id", @id);
+					};
+				};
+			};
 			# again, over the whole: a function call's arguments and a thought come in pieces
 			interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
 			# the text and the thoughts are read joined across the steps, where halves of the key meet

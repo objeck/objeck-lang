@@ -393,6 +393,7 @@ class StreamEventsStrictTest {
 		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
 			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
 			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'step.stop','index':0}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
 	}
 
@@ -836,7 +837,7 @@ class StreamEventsStrictTest {
 			"{'type':'tool_search_tool_result','tool_use_id':'t1','content':{'type':'tool_search_tool_search_result','tool_references':[]}}",
 			"{'type':'mcp_tool_result','tool_use_id':'t1','content':'x'}", "{'type':'container_upload','file_id':'f'}"];
 		each(i : blocks) {
-			Add(rows, 2, "anthropic.block", blocks[i], "content_block_start", Am(), closing, "{'type':'content_block_start','index':0,'content_block':%O%}", samples[i], true);
+			Add(rows, 2, "anthropic.block", blocks[i], "content_block_start", Am(), closing, "{'type':'content_block_start','index':0,'content_block':%O%}", samples[i], true)->Needs(i >= 3 & i <= 5 ? "input" : "");
 		};
 
 		# a delta needs the kind of block that it belongs to open

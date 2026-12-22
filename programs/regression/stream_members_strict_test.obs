@@ -381,6 +381,7 @@ class StreamEventsStrictTest {
 		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
 			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
 			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'step.stop','index':0}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
 	}
 
@@ -480,6 +481,7 @@ class StreamEventsStrictTest {
 			return [Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}"),
 				Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}"),
 				Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}"),
+				Data("{'event_type':'step.stop','index':0}"),
 				Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}")];
 		};
 		return [Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}\n"),
@@ -696,12 +698,12 @@ class StreamEventsStrictTest {
 		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,%M%'foo':1}", "delta", "{'type':'text','text':'Hello'}", "");
 		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,'delta':{%M%'text':'Hello'}}", "type#delta", "'text'", "s");
 		Add(rows, 4, 0, 2, "", "{'event_type':'step.delta','index':0,'delta':{'type':'text',%M%'foo':1}}", "text", "'Hello'", "s");
-		Add(rows, 4, 0, 103, "", "{'event_type':'step.stop',%M%'foo':1}", "index", "0", "n");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed',%M%'foo':1}", "interaction#completed", "{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}", "");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{%M%'status':'completed'}}", "id", "'v1_s'", "mls");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s',%M%'foo':1}}", "status", "'completed'", "");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "usage", "{'total_tokens':8}", "mlo");
-		Add(rows, 4, 0, 3, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "steps", "[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]", "mla");
+		Add(rows, 4, 0, 3, "", "{'event_type':'step.stop',%M%'foo':1}", "index", "0", "n");
+		Add(rows, 4, 0, 4, "", "{'event_type':'interaction.completed',%M%'foo':1}", "interaction#completed", "{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}", "");
+		Add(rows, 4, 0, 4, "", "{'event_type':'interaction.completed','interaction':{%M%'status':'completed'}}", "id", "'v1_s'", "mls");
+		Add(rows, 4, 0, 4, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s',%M%'foo':1}}", "status", "'completed'", "");
+		Add(rows, 4, 0, 4, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "usage", "{'total_tokens':8}", "mlo");
+		Add(rows, 4, 0, 4, "", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed',%M%'foo':1}}", "steps", "[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]", "mla");
 		return rows;
 	}
 
@@ -812,7 +814,7 @@ class StreamEventsStrictTest {
 			json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'{$words[w]}','usage':{'total_tokens':8}}}";
 			ok := w < 3;
 			who := words[w];
-			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 3, "", json), ok);
+			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 4, "", json), ok);
 		};
 		members := ["", "'status':null,", "'status':7,", "'status':[],", "'status':{},"];
 		names := ["missing", "null", "a number", "an array", "an object"];
@@ -820,7 +822,7 @@ class StreamEventsStrictTest {
 			member := members[status];
 			json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s',{$member}'usage':{'total_tokens':8}}}";
 			who := names[status];
-			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 3, "", json), false);
+			Try(4, 0, "interaction.completed with the status {$who}", Put(4, 0, 4, "", json), false);
 		};
 
 		# the steps an interaction lists when it completes, beside the ones that streamed
@@ -834,7 +836,7 @@ class StreamEventsStrictTest {
 			list_member := listed[l];
 			list_json := "{'event_type':'interaction.completed','interaction':{'id':'v1_s',{$list_member}'status':'completed','usage':{'total_tokens':8}}}";
 			list_who := list_names[l];
-			Try(4, 0, "interaction.completed with {$list_who} beside a step that streamed", Put(4, 0, 3, "", list_json), list_wants[l]);
+			Try(4, 0, "interaction.completed with {$list_who} beside a step that streamed", Put(4, 0, 4, "", list_json), list_wants[l]);
 		};
 
 		# the Anthropic stop reason, said again
@@ -1070,10 +1072,10 @@ class StreamEventsStrictTest {
 		g := Base(4, 0);
 		each(round : Rounds()) {
 			framing := Rotate(round);
-			Try(4, framing, "an interaction event with no event_type", g[0] + g[1] + Data("{'delta':{'type':'text','text':'lost'}}") + g[2] + g[3], false);
-			Try(4, framing, "an interaction event with a null event_type", g[0] + g[1] + Data("{'event_type':null,'index':0}") + g[2] + g[3], false);
-			Try(4, framing, "an interaction event with nothing in it (a keep-alive)", g[0] + g[1] + Data("{}") + g[2] + g[3], true);
-			Try(4, framing, "an interaction event of a kind added later", g[0] + g[1] + Data("{'event_type':'interaction.something_new','foo':1}") + g[2] + g[3], true);
+			Try(4, framing, "an interaction event with no event_type", g[0] + g[1] + Data("{'delta':{'type':'text','text':'lost'}}") + g[2] + g[3] + g[4], false);
+			Try(4, framing, "an interaction event with a null event_type", g[0] + g[1] + Data("{'event_type':null,'index':0}") + g[2] + g[3] + g[4], false);
+			Try(4, framing, "an interaction event with nothing in it (a keep-alive)", g[0] + g[1] + Data("{}") + g[2] + g[3] + g[4], true);
+			Try(4, framing, "an interaction event of a kind added later", g[0] + g[1] + Data("{'event_type':'interaction.something_new','foo':1}") + g[2] + g[3] + g[4], true);
 		};
 	}
 

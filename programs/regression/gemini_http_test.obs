@@ -1390,6 +1390,7 @@ class GeminiHttpTest {
 		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lo'}}");
 		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text_annotation_delta','annotations':[{'type':'url_citation','url':'https://example.com/a'}]}}");
 		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'image','mime_type':'image/png','data':'aGk='}}");
+		events += Data("{'event_type':'step.stop','index':0}");
 		events += Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
 		PushEvents(events);
 		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?");
@@ -2122,10 +2123,31 @@ class GeminiHttpTest {
 		Check("a candidate stopped by a filter has no content", Reply(Data("{'candidates':[{'finishReason':'SAFETY'}]}")) <> Nil);
 	}
 
+	# the step.stop events for every step these events started and did not stop: an interaction that
+	# completes with a step still open may have lost its end, so a stream that is whole stops its steps
+	function : Stopped(events : String) ~ String {
+		stops := "";
+		at := events->Find("'step.start','index':");
+		while(at > -1) {
+			from_at := at + 21;
+			digits := "";
+			while(from_at < events->Size() & events->Get(from_at) >= '0' & events->Get(from_at) <= '9') {
+				digits->Append(events->Get(from_at));
+				from_at += 1;
+			};
+			if(digits->Size() > 0 & events->Find("'step.stop','index':{$digits}}") < 0) {
+				stops += Data("{'event_type':'step.stop','index':{$digits}}");
+			};
+			at := events->Find(from_at, "'step.start','index':");
+		};
+
+		return stops;
+	}
+
 	# a streamed interaction made of these events and a completed one with 'completed'
 	function : Interacted(events : String, completed : String) ~ Interaction {
 		Reset();
-		PushEvents(events + Data("{'event_type':'interaction.completed','interaction':" + completed + "}"));
+		PushEvents(events + Stopped(events) + Data("{'event_type':'interaction.completed','interaction':" + completed + "}"));
 		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
 		stream := Interaction->Stream(request, "test-key");
 		return stream = Nil ? Nil : stream->GetInteraction();
@@ -2565,7 +2587,7 @@ class GeminiHttpTest {
 		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
 
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'123456\\'}'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'123456\\'}'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action'}}"));
 		stream := Interaction->Stream(request, secret);
 		reply := stream <> Nil ? stream->GetInteraction() : Nil;
 		calls := reply <> Nil ? reply->GetFunctionCalls() : Nil;
@@ -2573,7 +2595,7 @@ class GeminiHttpTest {
 		Same("arguments that add up to the key are masked", city, "[redacted]");
 
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'it is test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'123456'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'it is test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'123456'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 		stream := Interaction->Stream(request, secret);
 		pieces := "";
 		while(stream <> Nil & stream->HasNext()) {
@@ -2646,7 +2668,7 @@ class GeminiHttpTest {
 
 		# an interaction's thoughts are read joined across its steps
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':1}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 		stream := Interaction->Stream(request, secret);
 		while(stream <> Nil & stream->HasNext()) {
 			stream->Next();
@@ -2891,6 +2913,8 @@ class GeminiHttpTest {
 		events += Data("{'event_type':'step.start','index':2,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}");
 		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}");
 		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'\\'Cairo\\'}'}}");
+		events += Data("{'event_type':'step.stop','index':1}");
+		events += Data("{'event_type':'step.stop','index':2}");
 		events += Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'requires_action','usage':{'total_tokens':8}}}");
 		events += "event: done\ndata: [DONE]\n\n";
 
@@ -2933,13 +2957,13 @@ class GeminiHttpTest {
 		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
 
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s2','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'requires_action'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s2','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'requires_action'}}"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("half of a call's arguments gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and says so", EndPoint->GetLastError(), "arguments incomplete");
 
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("an event that is not JSON gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
@@ -2974,6 +2998,7 @@ class GeminiHttpTest {
 		raw := Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s9','name':'get_weather','arguments':{}}}");
 		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'Ca\\n'}}");
 		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'iro\\t!\\'}'}}");
+		raw += Data("{'event_type':'step.stop','index':0}");
 		raw += Data("{'event_type':'interaction.completed','interaction':{'id':'i9','status':'requires_action'}}");
 		Reset();
 		PushEvents(raw);
@@ -2991,6 +3016,7 @@ class GeminiHttpTest {
 		"-- a streamed interaction whose body ends in the middle of an event"->PrintLine();
 		started := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
 		started += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		started += Data("{'event_type':'step.stop','index':0}");
 		whole := started + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
 		late_error := "event: error\ndata: {'event_type':'error','error':{'message':'late failure'}}";
 		pending := ["err", "errcut", "plain", "bad", "badcut", "trunc"];
@@ -3040,6 +3066,7 @@ class GeminiHttpTest {
 		"-- a streamed interaction whose body is cut after it completes"->PrintLine();
 		done := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
 		done += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		done += Data("{'event_type':'step.stop','index':0}");
 		done += Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
 		Reset();
 		PushCutEvents(done);
