@@ -7603,7 +7603,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was, and removes the file it began; if that file can't be removed either, GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway
+		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was, and removes the file it began, and only that file; if it can't be removed, or it can't be told that it was, GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway
 		@param path the file, replaced when it exists
 		@return true when it was written; GetSaveError() says why not
 		~#
@@ -7636,17 +7636,17 @@ if(tape->GetMismatch() <> Nil) {
 			for(i := 0; temp = Nil & left->Size() = 0 & i < 16; i += 1;) {
 				spin := (Float->Random() * 1000000000.0)->As(Int);
 				name := "{$path}.{$id}.{$spin}.tmp";
-				# a name nothing has yet, so that a file found under it after a failure is the
-				# one this save began
-				if(<>File->Exists(name) & <>SymbolicLink->Exists(name)) {
-					# made, checked and written through one open file: the name is never opened a
-					# second time to write, so the text can't go to whatever another user put there
-					if(File->WritePrivate(name, bytes)) {
-						temp := name;
-					}
-					else {
-						left := Unmade(name);
-					};
+				# made, checked and written through one open file: the name is never opened a
+				# second time to write, so the text can't go to whatever another user put there.
+				# A name that is taken is refused there, and the next one is tried. Nothing is
+				# deleted here after a failure: the call itself removes the file it made and no
+				# other, and a file found under the name afterwards may be someone else's.
+				status := File->WritePrivateStatus(name, bytes);
+				if(status = 1) {
+					temp := name;
+				}
+				else if(status < 0) {
+					left := "; the unfinished file '{$name}' could not be removed, or it can't be told that it was, and it may still be there";
 				};
 			};
 			if(temp = Nil) {
@@ -7667,16 +7667,15 @@ if(tape->GetMismatch() <> Nil) {
 			return true;
 		}
 
-		# removes what a save that failed began, and says so when it can't: a file that the
-		# file system won't delete stays where it is, and the one who saved is told its name
+		# removes the file a save wrote and could not move into place: a name this save made
+		# with WritePrivate, and no other. Only a delete that says it worked counts as one;
+		# that the name can't be found afterwards proves nothing, since a directory that
+		# can't be read looks the same.
 		method : Unmade(name : String) ~ String {
-			if(File->Exists(name)) {
-				File->Delete(name);
+			if(File->Delete(name)) {
+				return "";
 			};
-			if(File->Exists(name)) {
-				return "; the unfinished file '{$name}' could not be removed and is still there";
-			};
-			return "";
+			return "; the finished file '{$name}' could not be removed, or it can't be told that it was, and it may still be there";
 		}
 
 		#~
