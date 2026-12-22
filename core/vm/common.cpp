@@ -14927,8 +14927,10 @@ static bool PrivateFileIsProtected(HANDLE handle)
       ACE_HEADER* header = nullptr;
       // an allow entry and no other kind (the SID of an object or callback entry sits
       // elsewhere), of this file's own, with the whole mask and nothing odd in it
+      // no flag at all: not inherited, and none of the inheritance or audit bits either,
+      // as in the descriptor that was asked for
       if(!GetAce(dacl, i, (LPVOID*)&header) || header->AceType != ACCESS_ALLOWED_ACE_TYPE ||
-         (header->AceFlags & INHERITED_ACE) || ((ACCESS_ALLOWED_ACE*)header)->Mask != FILE_ALL_ACCESS) {
+         header->AceFlags != 0 || ((ACCESS_ALLOWED_ACE*)header)->Mask != FILE_ALL_ACCESS) {
         only_those = false;
         break;
       }
@@ -14952,12 +14954,18 @@ static bool PrivateFileIsProtected(HANDLE handle)
 
 // takes a file this process made away again through its handle, and closes the handle: the
 // name is not looked up a second time. The handle needs DELETE.
-static void DiscardPrivateFile(HANDLE handle)
+// When that is refused the file is asked for once more by its name, after the close; one
+// that still can't be removed stays, and the caller, told only that there is no finished
+// file, can find it under the name it gave.
+static void DiscardPrivateFile(HANDLE handle, const wchar_t* name)
 {
   FILE_DISPOSITION_INFO gone;
   gone.DeleteFile = TRUE;
-  SetFileInformationByHandle(handle, FileDispositionInfo, &gone, sizeof(gone));
+  const BOOL is_marked = SetFileInformationByHandle(handle, FileDispositionInfo, &gone, sizeof(gone));
   CloseHandle(handle);
+  if(!is_marked) {
+    DeleteFileW(name);
+  }
 }
 
 // makes the file and reads its protection back: the open handle of a new, empty, protected
@@ -14983,7 +14991,7 @@ static HANDLE CreatePrivateFile(const wchar_t* name)
   // the file is this call's own (CREATE_NEW) and still empty: one that is not protected as
   // asked is taken away again
   if(handle != INVALID_HANDLE_VALUE && !PrivateFileIsProtected(handle)) {
-    DiscardPrivateFile(handle);
+    DiscardPrivateFile(handle, name);
     return INVALID_HANDLE_VALUE;
   }
 
@@ -14997,15 +15005,16 @@ static bool PrivateFileHasNoOtherAccess([[maybe_unused]] int fd)
 #if defined(__APPLE__)
   // macOS: an extended list is checked apart from the mode, and a new file takes the
   // inheritable entries of its directory. No list (ENOENT), or a file system with none, is
-  // what is wanted; a list with any entry is not.
+  // what is wanted. A list that is there is refused without being read: acl_get_entry
+  // answers -1 both for "no more entries" and for an error, so an empty list can't be told
+  // from one that could not be walked, and a file made a moment ago has no list at all
+  // unless its directory gave it one.
   acl_t list = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
   if(!list) {
     return errno == ENOENT || errno == ENOTSUP || errno == EOPNOTSUPP;
   }
-  acl_entry_t entry;
-  const bool is_empty = acl_get_entry(list, ACL_FIRST_ENTRY, &entry) != 0;
   acl_free(list);
-  return is_empty;
+  return false;
 #elif defined(__linux__)
   // Linux: a POSIX list is stored as a 4-byte header and 8-byte entries (tag, permissions,
   // id), little-endian. No list is what is wanted. One that names more than the three base
@@ -15125,7 +15134,7 @@ bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[m
     PushInt(1, op_stack, stack_pos);
   }
   else {
-    DiscardPrivateFile(handle);
+    DiscardPrivateFile(handle, (const wchar_t*)(name + 3));
     PushInt(0, op_stack, stack_pos);
   }
 #else
