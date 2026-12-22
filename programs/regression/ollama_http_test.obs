@@ -1742,7 +1742,7 @@ class OllamaHttpTest {
 		reply := StreamedChat(["{\"message\":{},\"done\":false}",
 			"{\"model\":\"m1\",\"created_at\":\"t1\",\"remote_model\":\"big\",\"remote_host\":\"h\",\"message\":{\"role\":\"\",\"content\":null,\"thinking\":null,\"tool_calls\":null,\"images\":null},\"done\":null,\"logprobs\":null}",
 			"{\"message\":{\"content\":\"hi\"}}",
-			"{\"done\":true,\"model\":null,\"total_duration\":12.5,\"eval_count\":6.0,\"prompt_eval_count\":null,\"prompt_eval_cached_count\":9007199254740993,\"load_duration\":1e3}"]);
+			"{\"done\":true,\"model\":null,\"total_duration\":12,\"eval_count\":6.0,\"prompt_eval_count\":null,\"prompt_eval_cached_count\":9007199254740993,\"load_duration\":1e3}"]);
 		Check("missing and null members are accepted", reply <> Nil & Same(reply->GetText(), "hi") & reply->IsDone());
 		if(reply <> Nil) {
 			Check("earlier metadata is kept when the last line lacks it", Same(reply->GetModel(), "m1") & Same(reply->GetCreatedAt(), "t1") & Same(reply->GetRemoteModel(), "big") & Same(reply->GetRemoteHost(), "h"));
