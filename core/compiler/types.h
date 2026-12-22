@@ -96,6 +96,14 @@ class CompilerFatal : public std::runtime_error {
   }
 };
 
+// The compiler's passes recurse over the parse tree, so an expression as deep as the stack ends the
+// process. True when this thread has less stack left than a pass needs to finish what it is at; the
+// pass then reports the nesting as an error. The parser's own limits (Parser::STACK_BUDGET,
+// MAX_CHAIN_OPERATORS) come first, and are chosen for an 8 MB stack: this holds for any other.
+bool StackIsLow();
+// what is said then, by every pass
+extern const wchar_t* const STACK_IS_LOW_MESSAGE;
+
 // A function value packs the callee as FUNC_VALUE_TAG | class id << 16 | method id; the VM
 // reads each id back as an unsigned 16-bit field. Ids are plain ints in the compiler, and
 // the old int16_t casts sign-extended any id >= 32768 into the class and tag bits.
