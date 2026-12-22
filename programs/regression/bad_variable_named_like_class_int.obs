@@ -1,0 +1,20 @@
+# EXPECT_COMPILE_ERROR: 'Named' is the variable (Int) here, not the class 'Named'
+# EXPECT_ERROR_COUNT: 1
+#~
+Before '->' a name is a variable first, so a function of the class cannot be called where an Int has the class's name.
+The call was compiled as the class's, with the Int left on the stack under it.
+~#
+class Named {
+  New() { }
+  function : public : Stat() ~ String { return "static"; }
+}
+
+class Test {
+  function : Use(Named : Int) ~ Nil {
+    Named->Stat()->PrintLine();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Use(4);
+  }
+}

@@ -375,6 +375,43 @@ n->PrintLine();              # 3
 the nearest. To hide an outer name, declare the inner one with its type. Declaring a
 name twice in one block is the error `Variable already defined in this scope`. Tests:
 `block_local_shadowing`, `bad_local_redeclared_in_block`, `bad_local_redeclares_parameter`.
+
+### A variable with the name of a class
+
+A parameter, a local or a loop variable may have the name of a class or an enum. Each place a name can
+stand has one meaning:
+
+| Written | `Name` is |
+|---|---|
+| `Name->Method(..)` | the variable, if one is in scope, whatever its type; otherwise the class |
+| `Name->New(..)`, `Name->New[n]` | the class |
+| `Name->ITEM` (no parentheses: an enum item or a constant) | the enum or the class |
+| `Name->F` or `Name->F(Int) ~ Int`, a function reference | the class |
+| `Name` as a type: a declaration, `->As(Name)`, `->TypeOf(Name)`, `is Name` | the class or enum |
+| `Bundle.Name->...` | the class: a variable has no bundle |
+| `Method(..)`, with nothing before it, inside `Name` | no name at all: a call in the current class |
+
+The first row is the same in a lambda (a captured variable or a field), in `"{$Name->Method()}"`, for a
+`ref` parameter and along a chain. If the variable's type has no such method, that is a compile error, and it
+says that the name is the variable; the class is not tried:
+```ruby
+class Named {
+  New() { }
+  function : public : Stat() ~ String { return "static"; }
+}
+
+function : Use(Named : Int) ~ Nil {
+  Named->ToString()->PrintLine();   # the Int's
+  Named->New();                     # a new object of the class
+  Named->Stat();                    # error: 'Named' is the variable (Int) here, not the class 'Named'
+}
+```
+`New(..)` on a variable whose name is not a class is an error too: an object is made from a class. Such a
+variable can be used only before `->`. Read or assigned by itself, or before `->As(..)` and `->TypeOf(..)`, it is
+the error `Variable 'Named' already used to define a class`; only `"{$Named}"` and a lambda that captured it
+read the variable's value. Tests: `variable_named_like_class_test`, `bad_variable_named_like_class_int`,
+`bad_variable_named_like_class_string`, `bad_variable_named_like_class_lambda`, `bad_new_on_variable`.
+
 ### Nil-guard and bail
 
 `x := E ?? return V;` (also `?? break;` and `?? continue;`) leaves when `E` is `Nil`, and

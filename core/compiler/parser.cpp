@@ -6176,6 +6176,7 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
     method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, -1, -1,
                                                           GetLineNumber(), end_pos, klass_name, ident, exprs);
+    method_call->SetUnqualified();
     // in 'observe f(x) ~ Normal(...)' it names a distribution, as for a call on a name above
     if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
                                (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {

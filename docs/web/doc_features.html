@@ -280,6 +280,35 @@ n : <span class="t-type">Int</span> <span class="t-op">:=</span> <span class="t-
 n<span class="t-op">-&gt;</span>PrintLine();              <span class="t-com"># 3</span>
 </code></pre>
     <p><code>x := value</code> declares <code>x</code> only when no enclosing block has one; otherwise it assigns to the nearest. To hide an outer name, declare the inner one with its type. Declaring a name twice in one block is the error <code>Variable already defined in this scope</code>. Tests: <code>block_local_shadowing</code>, <code>bad_local_redeclared_in_block</code>, <code>bad_local_redeclares_parameter</code>.</p>
+    <h3 id="a-variable-with-the-name-of-a-class">A variable with the name of a class</h3>
+    <p>A parameter, a local or a loop variable may have the name of a class or an enum. Each place a name can stand has one meaning:</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Written</th><th><code>Name</code> is</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Written"><code>Name-&gt;Method(..)</code></td><td data-label="Name is">the variable, if one is in scope, whatever its type; otherwise the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;New(..)</code>, <code>Name-&gt;New[n]</code></td><td data-label="Name is">the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;ITEM</code> (no parentheses: an enum item or a constant)</td><td data-label="Name is">the enum or the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;F</code> or <code>Name-&gt;F(Int) ~ Int</code>, a function reference</td><td data-label="Name is">the class</td></tr>
+      <tr><td data-label="Written"><code>Name</code> as a type: a declaration, <code>-&gt;As(Name)</code>, <code>-&gt;TypeOf(Name)</code>, <code>is Name</code></td><td data-label="Name is">the class or enum</td></tr>
+      <tr><td data-label="Written"><code>Bundle.Name-&gt;...</code></td><td data-label="Name is">the class: a variable has no bundle</td></tr>
+      <tr><td data-label="Written"><code>Method(..)</code>, with nothing before it, inside <code>Name</code></td><td data-label="Name is">no name at all: a call in the current class</td></tr>
+     </tbody>
+    </table>
+    <p>The first row is the same in a lambda (a captured variable or a field), in <code>"{$Name-&gt;Method()}"</code>, for a <code>ref</code> parameter and along a chain. If the variable's type has no such method, that is a compile error, and it says that the name is the variable; the class is not tried:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">class</span> <span class="t-cls">Named</span> {
+  <span class="t-kw">New</span>() { }
+  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Stat</span>() <span class="t-op">~</span> <span class="t-type">String</span> { <span class="t-kw">return</span> <span class="t-str">"static"</span>; }
+}
+
+<span class="t-kw">function</span> : <span class="t-fn">Use</span>(Named : <span class="t-type">Int</span>) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># the Int's</span>
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();                     <span class="t-com"># a new object of the class</span>
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span>Stat();                    <span class="t-com"># error: 'Named' is the variable (Int) here, not the class 'Named'</span>
+}
+</code></pre>
+    <p><code>New(..)</code> on a variable whose name is not a class is an error too: an object is made from a class. Such a variable can be used only before <code>-&gt;</code>. Read or assigned by itself, or before <code>-&gt;As(..)</code> and <code>-&gt;TypeOf(..)</code>, it is the error <code>Variable 'Named' already used to define a class</code>; only <code>"{$Named}"</code> and a lambda that captured it read the variable's value. Tests: <code>variable_named_like_class_test</code>, <code>bad_variable_named_like_class_int</code>, <code>bad_variable_named_like_class_string</code>, <code>bad_variable_named_like_class_lambda</code>, <code>bad_new_on_variable</code>.</p>
     <h3 id="nil-guard-and-bail">Nil-guard and bail</h3>
     <p><code>x := E ?? return V;</code> (also <code>?? break;</code> and <code>?? continue;</code>) leaves when <code>E</code> is <code>Nil</code>, and otherwise binds <code>x</code> to the value. The block form <code>x := E ?? { ...; return V };</code>, and <code>x ?? { ...; return };</code> for a variable you already have, run a block that must end in <code>return</code>, <code>break</code>, <code>continue</code> or <code>Runtime-&gt;Exit(..)</code> (a block that can fall through would leave <code>x</code> Nil, so it is an error). It is only a spelling of <code>x := E;</code> followed by <code>if(x = Nil) { ... }</code>; the value form <code>a ?? b</code> is unchanged. The guard belongs to an assignment or declaration statement, not to an argument. The target may be an array element, <code>cells[i] := E ?? return;</code>: the guard tests that element, and <code>E</code> and <code>i</code> are evaluated once.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># before</span>

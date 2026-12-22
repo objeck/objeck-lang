@@ -528,6 +528,9 @@ std::vector<std::wstring> alt_error_method_names;
 
   // returns a symbol table entry by name for a given method
   SymbolEntry* GetEntry(MethodCall* method_call, const std::wstring &variable_name, int depth);
+  // what a failed call says when its receiver is a variable that has the name of a class
+  std::wstring NameClashDetail(MethodCall* method_call);
+  void CheckTypeOfVariable(Variable* variable, Expression* expression);
 
   // returns a type expression
   Type* GetExpressionType(Expression* expression, int depth);
