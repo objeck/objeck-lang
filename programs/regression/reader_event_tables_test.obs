@@ -906,6 +906,8 @@ class StreamEventsStrictTest {
 		Add(rows, 4, "gemini.interaction", "event:step.stop", "", Cat(started, hello), Ik(), "%O%", "{'event_type':'step.stop','index':0}", true);
 		Add(rows, 4, "gemini.interaction", "event:interaction.completed", "", Cat(Cat(started, hello), Ie()), "", "%O%", "{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}", true);
 		Add(rows, 4, "gemini.interaction", "event:error", "", Ic(), "", "%O%", "{'event_type':'error','error':{'message':'boom'}}", false);
+		# a status told on its own (the interaction's id is the one of this stream; the statuses of one under way stand, the others are told apart in reader_conservation_test)
+		Add(rows, 4, "gemini.interaction", "event:interaction.status_update", "", Ic(), Cat(Is(output), closing), "%O%", "{'event_type':'interaction.status_update','interaction_id':'v1_s','status':'in_progress'}", true);
 
 		steps := ["function_call", "model_output", "thought"];
 		samples := ["{'type':'function_call','id':'c1','name':'f','arguments':{},'signature':'s'}", "{'type':'model_output','content':[{'type':'text','text':'Hi'}],'signature':'s'}", "{'type':'thought','summary':[],'signature':'s'}"];

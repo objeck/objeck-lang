@@ -255,7 +255,7 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : ResourceTable() ~ String[] {
-			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s",
+			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s,supportedGenerationMethods?:a,temperature?:n,maxTemperature?:n,topP?:n,topK?:c,thinking?:b,state?:s,embeddingModel?:s,activeDocumentsCount?:d,pendingDocumentsCount?:d,failedDocumentsCount?:d,source?:s,customMetadata?:a,promptTokensDetails?:a,cacheTokensDetails?:a",
 				"values|values:a"];
 		}
 
@@ -270,6 +270,11 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 			if(<>ReplyCheck->Usage(response_json, "usageMetadata") | <>ReplyCheck->Usage(response_json, "usage")) {
 				return "the reply's usage holds a count that is not a whole number";
+			};
+
+			# a list of names that a getter reads is a list of text
+			if(<>IsTexts(response_json, "supportedGenerationMethods")) {
+				return "the reply's 'supportedGenerationMethods' holds a value that is not text";
 			};
 
 			lists := ["models", "files", "cachedContents", "operations", "batches", "fileSearchStores", "documents", "corpora", "webhooks", "interactions", "tunedModels", "embeddings"];
@@ -288,6 +293,13 @@ EndPoint->SetCertificate("gateway.pem");
 						if(member <> Nil) {
 							return "entry {$j} of the reply's '{$lists[i]}' has no '{$member}' or has one that is not of its kind";
 						};
+						# an entry of a listing is a resource, and names itself (a webhook or an interaction by its id)
+						if(<>(HasName(entry_json) | HasId(entry_json)) & <>lists[i]->Equals("embeddings")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has no name";
+						};
+						if(<>IsTexts(entry_json, "supportedGenerationMethods")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'supportedGenerationMethods' with a value that is not text";
+						};
 						if(<>ReplyCheck->Usage(entry_json, "usageMetadata")) {
 							return "entry {$j} of the reply's '{$lists[i]}' has a 'usageMetadata' with a count that is not a whole number";
 						};
@@ -296,6 +308,46 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			return Nil;
+		}
+
+		# whether a reply names the resource it is (a model, a file or a cached content with no name is none of them)
+		function : HasName(json : JsonElement) ~ Bool {
+			if(json = Nil) {
+				return false;
+			};
+			name_json := json->Get("name");
+			if(name_json = Nil) {
+				return false;
+			};
+
+			return name_json->GetType() = JsonElement->JsonType->STRING & name_json->GetString()->Size() > 0;
+		}
+
+		function : private : HasId(json : JsonElement) ~ Bool {
+			id_json := json->Get("id");
+			if(id_json = Nil) {
+				return false;
+			};
+
+			return id_json->GetType() = JsonElement->JsonType->STRING & id_json->GetString()->Size() > 0;
+		}
+
+		# whether a member that may be left out holds nothing but text
+		function : private : IsTexts(json : JsonElement, name : String) ~ Bool {
+			list_json := json->Get(name);
+			if(list_json = Nil) {
+				return true;
+			};
+			if(list_json->IsNull()) {
+				return true;
+			};
+			each(i : list_json->Size()) {
+				if(list_json->Get(i)->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		# a reply's text is read joined across its parts and steps, where two halves of a key meet:
@@ -1649,6 +1701,10 @@ EndPoint->SetCertificate("gateway.pem");
 			if(value = Nil) {
 				return 0;
 			};
+			# a member that is null is a member that is not there
+			if(value->IsNull()) {
+				return 0;
+			};
 
 			# 64-bit counts arrive as JSON strings, which the checks hold to the range of a 64-bit count
 			if(value->GetType() = JsonElement->JsonType->STRING) {
@@ -2057,19 +2113,19 @@ each(candidate in candidates) {
 			# the key is "temperature"; "@temperature" never matched, so the
 			# model's own default was ignored
 			temperature_json := model_json->Get("temperature");
-			if(temperature_json <> Nil) {
+			if(temperature_json <> Nil & <>temperature_json->IsNull()) {
 				@temperature := temperature_json->GetFloat();
 			};
 
 			max_temperature_json := model_json->Get("maxTemperature");
-			if(max_temperature_json <> Nil) {
+			if(max_temperature_json <> Nil & <>max_temperature_json->IsNull()) {
 				@max_temperature := max_temperature_json->GetFloat();
 			};
 
 			@top_k := JsonInt(model_json, "topK");
 
 			top_p_json := model_json->Get("topP");
-			if(top_p_json <> Nil) {
+			if(top_p_json <> Nil & <>top_p_json->IsNull()) {
 				@top_p := top_p_json->GetFloat();
 			};
 
@@ -2112,6 +2168,10 @@ each(candidate in candidates) {
 		function : ParseModel(body : String) ~ Model {
 			model_json := ParseBody(body);
 			if(model_json = Nil) {
+				return Nil;
+			};
+			if(<>HasName(model_json)) {
+				SetLastError("Unexpected response: the reply names no model");
 				return Nil;
 			};
 
@@ -2866,19 +2926,20 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 		function : private : BatchEmbeddingsFromJson(response_json : JsonElement) ~ Vector<EmbeddingValues> {
 			results := Vector->New()<EmbeddingValues>;
 			embeddings_json := JsonArray(response_json, "embeddings");
-			if(embeddings_json <> Nil) {
-				values : Float[] := Nil;
-				each(embedding_json in embeddings_json) {
-					values := ValuesFromJson(embedding_json->Get("values"));
-					if(values = Nil) {
-						if(embedding_json->Get("values") <> Nil) {
-							SetLastError("Unexpected response: an embedding whose values are not a list of numbers");
-							return Nil;
-						};
-					};
-					values := values ?? Float->New[0];
-					results->AddBack(EmbeddingValues->New(values));
+			if(embeddings_json = Nil) {
+				SetLastError("Response holds no embeddings");
+				return Nil;
+			};
+
+			values : Float[] := Nil;
+			each(embedding_json in embeddings_json) {
+				# an embedding with no list of numbers is no embedding: an empty one would be read as one
+				values := ValuesFromJson(embedding_json->Get("values"));
+				if(values = Nil) {
+					SetLastError("Unexpected response: an embedding whose values are not a list of numbers");
+					return Nil;
 				};
+				results->AddBack(EmbeddingValues->New(values));
 			};
 
 			return results;
@@ -2900,7 +2961,7 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 
 		function : private : TokenCountFromJson(response_json : JsonElement) ~ Int {
 			total_json := response_json->Get("totalTokens");
-			if(total_json = Nil) {
+			if(total_json = Nil | total_json->IsNull()) {
 				SetLastError("Response holds no token count");
 				return -1;
 			};
@@ -6416,6 +6477,10 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			if(parts_json = Nil) {
 				return true;
 			};
+			# a null is no parts, as it is for every member that may be left out
+			if(parts_json->IsNull()) {
+				return true;
+			};
 			if(parts_json->GetType() <> JsonElement->JsonType->ARRAY) {
 				return false;
 			};
@@ -8438,7 +8503,10 @@ content->AddPart(file->ToPart());
 			if(response_json <> Nil) {
 				file_json := response_json->Get("file");
 				if(file_json <> Nil) {
+					if(HasName(file_json)) {
 					return GeminiFile->New(file_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 				};
 				SetLastError("Response holds no file");
 			};
@@ -8504,7 +8572,10 @@ content->AddPart(file->ToPart());
 			name := ResourceName("files", file_name);
 			response_json := GetJson("/v1beta/{$name}", key);
 			if(response_json <> Nil) {
-				return GeminiFile->New(response_json);
+				if(HasName(response_json)) {
+					return GeminiFile->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -8682,7 +8753,10 @@ item := CachedContent->Create(request, 3600, "manual", key);
 
 			response_json := PostJson("/v1beta/cachedContents", body_json, key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -8726,7 +8800,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			name := ResourceName("cachedContents", cache_name);
 			response_json := PatchJson("/v1beta/{$name}", body_json, key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -8781,6 +8858,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			if(response_json = Nil) {
 				return Nil;
 			};
+			if(<>HasName(response_json)) {
+				SetLastError("Unexpected response: the reply names no cached content");
+				return Nil;
+			};
 
 			return CachedContentItem->New(response_json);
 		}
@@ -8804,7 +8885,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			name := ResourceName("cachedContents", cache_name);
 			response_json := GetJson("/v1beta/{$name}", key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -11304,7 +11388,7 @@ reply := stream->GetInteraction();
 		~#
 		function : EventTable() ~ String[] {
 			return ["event:interaction.created|interaction:o",
-				"event:interaction.status_update|interaction_id?:s,status?:s",
+				"event:interaction.status_update|interaction_id?:s,status:s",
 				"event:interaction.completed|interaction:o",
 				"event:step.start|index:n,step:o",
 				"event:step.delta|index:n,delta:o",
@@ -11334,6 +11418,7 @@ reply := stream->GetInteraction();
 		@interaction : Interaction;
 		@id : String;      # of the interaction, when it was announced
 		@began_json : JsonElement;   # the other members it was announced with (its model, say), which its end carries on
+		@told : String;  # the status an event of its own gave the interaction when it was a final one, which the end must say too
 		@began_usage : JsonElement;  # the usage it was announced with, which what the end says joins (the counts only go up)
 
 		# the key of the request this stream answers, struck from an error part way through
@@ -11573,6 +11658,29 @@ stream->Close();
 						return Nil;
 					};
 				};
+				# in_progress and requires_action are the statuses of an interaction under way; completed and incomplete are
+				# ones it may end with (the end must say the same); any other (failed, cancelled, a word nobody defined) is a
+				# failure that the stream must not outlive
+				told := EndPoint->JsonString(event_json, "status");
+				if(told <> Nil) {
+					if(told->Equals("completed") | told->Equals("incomplete")) {
+						if(@told <> Nil & <>@told->Equals(told)) {
+							Unread();
+							return Nil;
+						};
+						@told := told;
+					}
+					else if(<>(told->Equals("in_progress") | told->Equals("requires_action"))) {
+						@failed := true;
+						EndPoint->SetLastError(EndPoint->StrikeKey("The interaction was reported as '{$told}'", @key));
+						return Nil;
+					}
+					else if(@told <> Nil) {
+						# it was said to be over, and is said to be under way again
+						Unread();
+						return Nil;
+					};
+				};
 			}
 			else if(type->Equals("step.stop")) {
 				# it must say where it is, and end a step that is open there
@@ -11777,6 +11885,12 @@ stream->Close();
 			if(status = Nil) {
 				Unread();
 				return false;
+			};
+			if(@told <> Nil) {
+				if(<>@told->Equals(status)) {
+					Unread();
+					return false;
+				};
 			};
 			if(<>(status->Equals("completed") | status->Equals("requires_action") | status->Equals("incomplete"))) {
 				@failed := true;

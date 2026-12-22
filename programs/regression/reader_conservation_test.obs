@@ -1181,6 +1181,27 @@ class ReaderConservationTest {
 				@failures += 1;
 			};
 			@checks += 1;
+
+			# a leaf of another kind: the stream fails, or the result is as it was (never the leaf read as something else)
+			others := Wrongs(leaf);
+			# the script of every member of the published schema has members the readers do not read piece by piece (the details of a
+			# server tool's result, the modality of a count); the kinds of its members are held by the whole-reply check
+			if((wide & (Runtime->GetEnvironmentVariable("READER_WIDE_KINDS") ?? "")->IsEmpty()) | path->Find(".input.") > -1 | path->Find(".args.") > -1 | path->Find(".arguments.") > -1 | path->Find(".parameters.") > -1) {
+				others->Empty();
+			};
+			each(w : others) {
+				written := Rewrite(parsed, "", 2, path, others->Get(w), false);
+				mutated := Vector->New()<String>;
+				each(m : events) {
+					mutated->AddBack(m = event ? written->ReplaceAll("\"", "'") : events->Get(m));
+				};
+				got := Dump(provider, Body(provider, mutated));
+				@checks += 1;
+				if(got <> Nil & <>got->Equals(base)) {
+					"  [FAIL] {$who}: event {$event}, {$path}: replaced by {$others->Get(w)} and the stream stood with a different result"->PrintLine();
+					@failures += 1;
+				};
+			};
 		};
 
 		# every event said twice
@@ -1381,6 +1402,65 @@ class ReaderConservationTest {
 
 		bare := "{'event_type':'interaction.completed','interaction':{'status':'completed'}}";
 		Shows("16. the id the interaction began with reaches the end", 4, Evs(created + "\n" + opening + "\n" + stop + "\n" + bare), "v1_c99");
+
+		# the status an interaction tells on its own: the ones of a run that is under way stand, and any other is a failure
+		completed := "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'completed'}}";
+		Stands("19. an in_progress status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Stands("19. a requires_action status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'requires_action'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Stands("19. a status that names no interaction", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a failed status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'failed'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a cancelled status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'cancelled'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a status nobody defined", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'exploded'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a status of another interaction", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_other','status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a status that is not text", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':7}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. an interaction id that is not text", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':7,'status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a status with no status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Stands("19. a completed status the end says again", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'completed'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a completed status the end contradicts", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'incomplete'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a completed status that is followed by one under way", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'completed'}" + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+	}
+
+	# gate 81: what an item announced, the order of the events and the times of a response
+	function : TestGate81() ~ Nil {
+		"-- gate 81: announced items, event order, times"->PrintLine();
+		added := "{'type':'response.output_item.added','output_index':0,'item':";
+		done := "{'type':'response.output_item.done','output_index':0,'item':";
+		call := "{'type':'function_call','id':'fc_g1','call_id':'call_g1','name':'fn_g1','arguments':'{}','status':'completed'}";
+		announced := "{'type':'function_call','id':'fc_g1','call_id':'call_g1','name':'fn_g1','arguments':'','status':'in_progress'}";
+		Stands("81.1 an item announced empty and ended whole", 0, Evs(RespCreated() + "\n" + added + announced + "}" + "\n" + done + call + "}" + "\n" + RespEnd("[" + call + "]")));
+		named := "{'type':'function_call','id':'fc_g1','call_id':'call_g1','name':'fn_g1','arguments':'{\\'a\\':1}','status':'in_progress'}";
+		rival := "{'type':'function_call','id':'fc_g1','call_id':'call_g1','name':'fn_g1','arguments':'{\\'a\\':2}','status':'completed'}";
+		Fails("81.1 an item announced with arguments and ended with rival ones", 0, Evs(RespCreated() + "\n" + added + named + "}" + "\n" + done + rival + "}" + "\n" + RespEnd("[" + rival + "]")));
+		renamed := "{'type':'function_call','id':'fc_g1','call_id':'call_g1','name':'fn_other','arguments':'{}','status':'completed'}";
+		Fails("81.1 an item announced with a name and ended with another", 0, Evs(RespCreated() + "\n" + added + announced->ReplaceAll("'name':'fn_g1'", "'name':'fn_g1'") + "}" + "\n" + done + renamed + "}" + "\n" + RespEnd("[" + renamed + "]")));
+		message_added := "{'type':'message','id':'msg_g2','role':'assistant','status':'in_progress','content':[{'type':'output_text','text':'Hello','annotations':[]}]}";
+		message_done := "{'type':'message','id':'msg_g2','role':'assistant','status':'completed','content':[{'type':'output_text','text':'Goodbye','annotations':[]}]}";
+		Fails("81.1 a message announced with a text and ended with another", 0, Evs(RespCreated() + "\n" + added + message_added + "}" + "\n" + done + message_done + "}" + "\n" + RespEnd("[" + message_done + "]")));
+		incomplete := "{'type':'message','id':'msg_g2','role':'assistant','status':'incomplete','content':[{'type':'output_text','text':'Hello','annotations':[]}]}";
+		moving := "{'type':'message','id':'msg_g2','role':'assistant','status':'in_progress','content':[]}";
+		Stands("81.1 an item announced under way that ends incomplete", 0, Evs(RespCreated() + "\n" + added + moving + "}" + "\n" + done + incomplete + "}" + "\n" + "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[" + incomplete + "],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}"));
+
+		# the times and limits of a response are whole numbers
+		end := RespEnd("[]");
+		Stands("81.10 a response with whole times", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','completed_at':1700050")));
+		Fails("81.10 a created_at with a fraction", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'created_at':1700041", "'created_at':1700041.5")));
+		Fails("81.10 a completed_at with a fraction", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','completed_at':1700050.5")));
+		Fails("81.10 a negative completed_at", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','completed_at':-1")));
+		Fails("81.10 a max_output_tokens with a fraction", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','max_output_tokens':300.5")));
+		whole := API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','object':'response','created_at':3.5,'status':'completed','output':[]}"));
+		Check("81.10 a whole reply with a created_at of 3.5 is refused", whole = Nil);
+		whole := API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','object':'response','created_at':3,'completed_at':4.5,'status':'completed','output':[]}"));
+		Check("81.10 and one with a completed_at of 4.5", whole = Nil);
+
+		# the events of a Responses stream come in order: a number that does not go up is a stream that was shuffled
+		first := "{'type':'response.created','sequence_number':0,'response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}";
+		last := "{'type':'response.completed','sequence_number':1,'response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}";
+		Stands("81.s events numbered in order", 0, Evs(first + "\n" + last));
+		Fails("81.s events numbered out of order", 0, Evs(last + "\n" + first));
+		Fails("81.s two events with one number", 0, Evs(first + "\n" + last->ReplaceAll("'sequence_number':1", "'sequence_number':0")));
+		Fails("81.s a number that has a fraction", 0, Evs(first->ReplaceAll("'sequence_number':0", "'sequence_number':0.5") + "\n" + last));
+		Fails("81.s a number that is text", 0, Evs(first->ReplaceAll("'sequence_number':0", "'sequence_number':'0'") + "\n" + last));
+		Stands("81.s a gap in the numbers is not a fault", 0, Evs(first + "\n" + last->ReplaceAll("'sequence_number':1", "'sequence_number':5")));
 	}
 
 	function : TestOllama() ~ Nil {
@@ -1516,7 +1596,9 @@ class ReaderConservationTest {
 
 		ok := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5167}}";
 		members := ["'cache_creation_input_tokens':1.5", "'cache_creation_input_tokens':'7'", "'cache_read_input_tokens':-1", "'cache_read_input_tokens':'7'", "'input_tokens':4.5",
-			"'cache_creation':{'ephemeral_5m_input_tokens':1.5}", "'server_tool_use':{'web_search_requests':'2'}"];
+			"'cache_creation':{'ephemeral_5m_input_tokens':1.5}", "'server_tool_use':{'web_search_requests':'2'}",
+			"'cache_read_input_tokens':{}", "'cache_read_input_tokens':[]", "'cache_read_input_tokens':true", "'input_tokens_details':{'cached_tokens':{}}", "'output_tokens_details':{'thinking_tokens':true}",
+			"'server_tool_use':{'web_search_requests':{}}", "'cache_creation':{'ephemeral_1h_input_tokens':[]}", "'service_tier':7"];
 		each(m : members) {
 			member := members[m];
 			counted := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':4243,'output_tokens':11,{$member}}}}";
@@ -1535,6 +1617,18 @@ class ReaderConservationTest {
 		Check("12. a whole reply with a count that is not whole is refused", whole = Nil);
 		whole := API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2,'cache_read_input_tokens':'7'}}"));
 		Check("12. nor one with a count written as text", whole = Nil);
+		bodies := ["'cache_read_input_tokens':{}", "'cache_read_input_tokens':[]", "'cache_read_input_tokens':true", "'cache_creation':{'ephemeral_5m_input_tokens':{}}", "'server_tool_use':{'web_search_requests':true}",
+			"'output_tokens_details':{'x':{}}", "'service_tier':7"];
+		each(b : bodies) {
+			whole := API.Anthropic.Reply->Parse(Q("{'id':'msg_w1','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2,{$bodies[b]}}}"));
+			Check("12. a whole reply with {$bodies[b]} in its usage is refused", whole = Nil);
+		};
+		# the end of a stream says its counts in its own usage
+		for_end := ["'cache_read_input_tokens':{}", "'server_tool_use':{'web_search_requests':{}}"];
+		each(e : for_end) {
+			late := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5167,{$for_end[e]}}}";
+			Fails("12. an end with {$for_end[e]}", 2, Evs(start + "\n" + text + "\n" + piece + "\n" + stopped + "\n" + late + "\n" + final));
+		};
 	}
 
 	function : TestGemini79() ~ Nil {
@@ -2106,6 +2200,33 @@ class ReaderConservationTest {
 		return OllamaText(told);
 	}
 
+	# the values of another kind that a leaf is tried with
+	function : Wrongs(leaf : Leaf) ~ Vector<String> {
+		others := Vector->New()<String>;
+		value := leaf->GetValue();
+		if(leaf->IsText()) {
+			others->AddBack("7");
+			others->AddBack("true");
+		}
+		else if(value->Equals("true") | value->Equals("false")) {
+			others->AddBack("\"x\"");
+			others->AddBack("1");
+		}
+		else {
+			others->AddBack("\"x\"");
+			others->AddBack("true");
+			whole := value->Find('.') < 0 & value->Find('e') < 0 & value->Find('E') < 0;
+			if(whole) {
+				others->AddBack("{$value}.5");
+				others->AddBack("-1");
+			};
+		};
+		others->AddBack("{}");
+		others->AddBack("[]");
+
+		return others;
+	}
+
 	function : Whole(provider : Int) ~ Nil {
 		who := ProviderName(provider) + " (whole reply)";
 		"-- {$who}"->PrintLine();
@@ -2158,6 +2279,40 @@ class ReaderConservationTest {
 				@failures += 1;
 			};
 			@checks += 1;
+			removed := got;
+
+			# a leaf of another kind (a number where text is, text where a number is, a fraction or a negative where a count is, a
+			# list or an object where a leaf is) must fail the reply, or leave the result as it was: never be read as something else
+			others := Wrongs(leaf);
+			# what a caller put into a call (the arguments of a tool) is the caller's, of any kind
+			if(path->Find(".input.") > -1 | path->Find(".args.") > -1 | path->Find(".arguments.") > -1) {
+				others->Empty();
+			};
+			each(w : others) {
+				written := Rewrite(parsed, "", 2, path, others->Get(w), false);
+				got := ParsedDump(provider, written->ReplaceAll("\"", "'"));
+				@checks += 1;
+				if(got = Nil) {
+					continue;
+				};
+				if(got->Equals(base)) {
+					continue;
+				};
+				# a null where a member may be left out is the member left out
+				if(others->Get(w)->Equals("null") & removed <> Nil & got->Equals(removed) & <>path->EndsWith("]")) {
+					continue;
+				};
+				at := 0;
+				while(at < base->Size() & at < got->Size() & base->Get(at) = got->Get(at)) {
+					at += 1;
+				};
+				from_at := at > 40 ? at - 40 : 0;
+				was := base->SubString(from_at, base->Size() - from_at > 90 ? 90 : base->Size() - from_at);
+				now := got->SubString(from_at, got->Size() - from_at > 90 ? 90 : got->Size() - from_at);
+				removal := removed = Nil ? "refused" : "read";
+				"  [FAIL] {$who}: {$path}: replaced by {$others->Get(w)} and the reply stood with a different result (taken out: {$removal}) was [{$was}] now [{$now}]"->PrintLine();
+				@failures += 1;
+			};
 		};
 		"   {$kept} leaves held to the result"->PrintLine();
 	}
@@ -2314,6 +2469,7 @@ class ReaderConservationTest {
 		if(only->IsEmpty() | only->Equals("anthropic")) { TestAnthropic(); };
 		if(only->IsEmpty() | only->Equals("gemini")) { TestGemini(); };
 		if(only->IsEmpty() | only->Equals("interactions")) { TestInteractions(); };
+		if(only->IsEmpty() | only->Equals("gate81")) { TestGate81(); };
 		if(only->IsEmpty() | only->Equals("ollama")) { TestOllama(); };
 		if(only->IsEmpty() | only->Equals("gate79")) {
 			TestResponses79();

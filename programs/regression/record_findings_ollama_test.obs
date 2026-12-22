@@ -1,0 +1,61 @@
+# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+#~
+Records of the Ollama endpoints other than a chat or a reply, one case for each thing that the reviews of gate 81 found
+that a reader had read as something it was not (the structural check is record_oracle_*_test): a record that says
+it is another kind than the endpoint's, a count that is not a count, a list of text with an entry that is not text,
+an entry that names nothing, an error that is read as an answer.
+~#
+use Collection;
+use Data.JSON;
+use API.Ollama;
+
+class RecordFindingsOllamaTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Ollama();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: record_findings_ollama_test ({$@checks} checks)"->PrintLine();
+	}
+
+	function : Ollama() ~ Nil {
+		details := "{'format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8B','quantization_level':'Q4_0'}";
+		entry := "{'name':'llama3:8b','model':'llama3:8b','modified_at':'2026-01-01T00:00:00Z','size':100,'digest':'abc','details':" + details + "}";
+		Check("a model list stands", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry + "]}"))->Size() = 1);
+		Check("an entry that names no model fails the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry->ReplaceAll("'name':'llama3:8b','model':'llama3:8b',", "") + "]}")) = Nil);
+		Check("a second entry that names no model fails it too", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry + ",{'size':1}]}")) = Nil);
+		Check("an error of text fails the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry + "],'error':'boom'}")) = Nil);
+		Check("an error of an object fails the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry + "],'error':{'message':'boom'}}")) = Nil);
+		Check("an error fails a version reply", API.Ollama.Model->ParseVersionResponse(Q("{'version':'0.6.4','error':'boom'}")) = Nil);
+		Check("an error fails an embeddings reply", API.Ollama.Model->ParseEmbedResponse(Q("{'embeddings':[[0.5]],'error':'boom'}")) = Nil);
+		Check("an error fails a generate reply", API.Ollama.Completion->ParseGenerateResponse(Q("{'response':'hi','done':true,'error':'boom'}")) = Nil);
+		Check("families with an object fail the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry->ReplaceAll("['llama','clip']", "['llama',{}]") + "]}")) = Nil);
+		Check("families with a number fail the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry->ReplaceAll("['llama','clip']", "['llama',7]") + "]}")) = Nil);
+		Check("families that are text fail the listing", API.Ollama.Model->ParseModelList(Q("{'models':[" + entry->ReplaceAll("['llama','clip']", "'llama'") + "]}")) = Nil);
+		show := "{'modelfile':'FROM x','capabilities':['completion'],'details':" + details + ",'model_info':{'a':1}}";
+		Check("a show reply stands", API.Ollama.Model->ParseShowResponse(Q(show)) <> Nil);
+		Check("a show reply with an object among its families fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("['llama','clip']", "['llama',{}]"))) = Nil);
+		Check("a show reply with a number among its capabilities fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("['completion']", "['completion',7]"))) = Nil);
+		Check("a show reply whose model_info is a list fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("{'a':1}", "[1]"))) = Nil);
+		Check("a show reply whose details are text fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll(details, "'x'"))) = Nil);
+		Check("a show reply with a licenses list holding a number fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("'model_info'", "'licenses':['MIT',3],'model_info'"))) = Nil);
+		Check("a show reply with a template that is a number fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("'model_info'", "'template':3,'model_info'"))) = Nil);
+		Check("a show reply with a modified_at that is a number fails", API.Ollama.Model->ParseShowResponse(Q(show->ReplaceAll("'model_info'", "'modified_at':3,'model_info'"))) = Nil);
+	}
+}

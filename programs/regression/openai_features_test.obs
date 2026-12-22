@@ -1038,6 +1038,9 @@ class OpenAIFeaturesTest {
 			if(path->EndsWith("/items")) {
 				return MockReply->New(200, ItemsReply());
 			};
+			if(verb->Equals("DELETE") & path->Find("/items/") < 0) {
+				return MockReply->New(200, "{\"id\":\"conv_1\",\"object\":\"conversation.deleted\",\"deleted\":true}");
+			};
 			return MockReply->New(200, ConversationReply());
 		};
 

@@ -251,9 +251,104 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 					SetLastError("Unexpected response: the reply's '{$member}' is of the wrong kind");
 					return Nil;
 				};
+				member := NestedFault(json);
+				if(member <> Nil) {
+					SetLastError("Unexpected response: the reply's '{$member}' is of the wrong kind");
+					return Nil;
+				};
+
+				# a reply that carries an error is an error, whatever else it holds
+				error_json := json->Get("error");
+				if(error_json <> Nil) {
+					if(<>error_json->IsNull()) {
+						ReportError(json);
+						return Nil;
+					};
+				};
 			};
 
 			return json;
+		}
+
+		# the member of a reply that is not what the getters read it as, or Nil: the lists of text a getter reads (a value that
+		# is not text is not skipped), and the members of the objects inside it (details, thinking, and the entries of a listing)
+		function : private : NestedFault(json : JsonElement) ~ String {
+			names := ["capabilities", "voices", "licenses"];
+			each(i : names) {
+				if(<>AllTexts(json, names[i])) {
+					return names[i];
+				};
+			};
+			member := DetailsFault(json->Get("details"));
+			if(member <> Nil) {
+				return "details." + member;
+			};
+			thinking_json := json->Get("thinking");
+			if(thinking_json <> Nil) {
+				if(thinking_json->GetType() = JsonElement->JsonType->OBJECT) {
+					if(System.Utility.RowShape->Misfit(thinking_json, "default?:s,values?:a,levels?:a") <> Nil) {
+						return "thinking";
+					};
+				};
+			};
+			models_json := json->Get("models");
+			if(models_json <> Nil) {
+				if(models_json->GetType() = JsonElement->JsonType->ARRAY) {
+					each(i : models_json->Size()) {
+						entry_json := models_json->Get(i);
+						if(entry_json->GetType() = JsonElement->JsonType->OBJECT) {
+							if(<>AllTexts(entry_json, "capabilities")) {
+								return "models[{$i}].capabilities";
+							};
+							member := DetailsFault(entry_json->Get("details"));
+							if(member <> Nil) {
+								return "models[{$i}].details." + member;
+							};
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		function : private : DetailsFault(details_json : JsonElement) ~ String {
+			if(details_json = Nil) {
+				return Nil;
+			};
+			if(details_json->IsNull()) {
+				return Nil;
+			};
+			if(details_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "(not an object)";
+			};
+			member := System.Utility.RowShape->Misfit(details_json, "parent_model?:s,format?:s,family?:s,parameter_size?:s,quantization_level?:s,families?:a");
+			if(member <> Nil) {
+				return member;
+			};
+			if(<>AllTexts(details_json, "families")) {
+				return "families";
+			};
+
+			return Nil;
+		}
+
+		# whether a member that may be left out holds nothing but text (the readers skip an entry of another kind)
+		function : private : AllTexts(json : JsonElement, name : String) ~ Bool {
+			list_json := json->Get(name);
+			if(list_json = Nil) {
+				return true;
+			};
+			if(list_json->IsNull() | list_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+			each(i : list_json->Size()) {
+				if(list_json->Get(i)->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -263,7 +358,7 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		@hidden
 		~#
 		function : ReplyTable() ~ String[] {
-			return ["reply|error?:so,model?:s,created_at?:s,done?:b,done_reason?:s,response?:s,message?:os,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,status?:s,digest?:s,total?:c,completed?:c,version?:s,models?:a,embeddings?:a,embedding?:a,modelfile?:s,parameters?:s,template?:s,system?:s,license?:s,details?:o,model_info?:o,capabilities?:a,modified_at?:s,context?:a",
+			return ["reply|error?:so,model?:s,created_at?:s,done?:b,done_reason?:s,response?:s,message?:os,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,status?:s,digest?:s,total?:c,completed?:c,version?:s,models?:a,embeddings?:a,embedding?:a,modelfile?:s,parameters?:s,template?:s,system?:s,license?:s,details?:o,model_info?:o,capabilities?:a,modified_at?:s,context?:a,renderer?:s,parser?:s,template_source?:s,requires?:s,voices?:a,licenses?:a",
 				"model|name?:s,model?:s,modified_at?:s,size?:c,digest?:s,details?:o,expires_at?:s,size_vram?:c,context_length?:c,remote_model?:s,remote_host?:s"];
 		}
 
@@ -1085,6 +1180,19 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			return member = Nil | member->IsNull() | System.Utility.JsonSame->WholeNumber(member) >= 0;
 		}
 
+		# a duration is a number of nanoseconds from 0 up (a fraction is let by: see below), null or left out
+		function : private : Duration(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull()) {
+				return true;
+			};
+
+			return member->GetType() = JsonElement->JsonType->NUMBER & member->GetFloat() >= 0.0;
+		}
+
 		# durations may carry a fraction of a nanosecond, which a gateway that converts
 		# from another unit sends; counts may not
 		function : private : Metadata(json : JsonElement) ~ Bool {
@@ -1093,10 +1201,10 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				OptionalFits(json, "done_reason", JsonElement->JsonType->STRING) &
 				OptionalFits(json, "remote_model", JsonElement->JsonType->STRING) &
 				OptionalFits(json, "remote_host", JsonElement->JsonType->STRING) &
-				OptionalFits(json, "total_duration", JsonElement->JsonType->NUMBER) &
-				OptionalFits(json, "load_duration", JsonElement->JsonType->NUMBER) &
-				OptionalFits(json, "prompt_eval_duration", JsonElement->JsonType->NUMBER) &
-				OptionalFits(json, "eval_duration", JsonElement->JsonType->NUMBER) &
+				Duration(json, "total_duration") &
+				Duration(json, "load_duration") &
+				Duration(json, "prompt_eval_duration") &
+				Duration(json, "eval_duration") &
 				Size(json, "prompt_eval_count") &
 				Size(json, "prompt_eval_cached_count") &
 				Size(json, "eval_count") &
@@ -4661,12 +4769,15 @@ if(models <> Nil) {
 					SetLastError("Unexpected response: entry {$i} of the models has no '{$entry}' or has one that is not of its kind");
 					return Nil;
 				};
+				# a listing row names its model: one that does not is no entry, and the listing is not whole without it
+				entry_json := models_json->Get(i);
+				if(Field->Text(entry_json, "name") = Nil & Field->Text(entry_json, "model") = Nil) {
+					SetLastError("Unexpected response: entry {$i} of the models names no model");
+					return Nil;
+				};
 			};
 			each(model_json in models_json) {
-				# a listing row names its model; an object with neither field is not a model entry
-				if(model_json->GetType() = JsonElement->JsonType->OBJECT & (model_json->Has("name") | model_json->Has("model"))) {
-					models->AddBack(Model->New(model_json, false));
-				};
+				models->AddBack(Model->New(model_json, false));
 			};
 
 			return models;

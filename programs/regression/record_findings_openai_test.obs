@@ -1,0 +1,69 @@
+# EXTRA_LIBS: openai,net,net_server,json,cipher,misc
+#~
+Records of the OpenAI endpoints other than a chat or a reply, one case for each thing that the reviews of gate 81 found
+that a reader had read as something it was not (the structural check is record_oracle_*_test): a record that says
+it is another kind than the endpoint's, a count that is not a count, a list of text with an entry that is not text,
+an entry that names nothing, an error that is read as an answer.
+~#
+use Collection;
+use Data.JSON;
+use API.OpenAI;
+
+class RecordFindingsOpenAITest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		OpenAi();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: record_findings_openai_test ({$@checks} checks)"->PrintLine();
+	}
+
+	function : OpenAi() ~ Nil {
+		file := "{'id':'f1','object':'file','bytes':120,'created_at':1700000000,'filename':'a.txt','purpose':'batch'}";
+		Check("a file list stands", API.OpenAI.File->ParseFileList(Q("{'object':'list','data':[" + file + "]}"), "t")->Size() = 1);
+		Check("a file list whose entry says it is a model is refused", API.OpenAI.File->ParseFileList(Q("{'object':'list','data':[" + file->ReplaceAll("'object':'file'", "'object':'model'") + "]}"), "t") = Nil);
+		Check("a file list whose entry says nothing of its kind is refused", API.OpenAI.File->ParseFileList(Q("{'object':'list','data':[" + file->ReplaceAll("'object':'file',", "") + "]}"), "t") = Nil);
+		Check("a file list that says it is a file is refused", API.OpenAI.File->ParseFileList(Q("{'object':'file','data':[" + file + "]}"), "t") = Nil);
+		Check("a file list with no data is refused", API.OpenAI.File->ParseFileList(Q("{'object':'list'}"), "t") = Nil);
+		Check("a file whose bytes are true is refused", API.OpenAI.File->ParseFileList(Q("{'object':'list','data':[" + file->ReplaceAll("'bytes':120", "'bytes':true") + "]}"), "t") = Nil);
+		Check("a file whose bytes are 1.5 is refused", API.OpenAI.File->ParseFileList(Q("{'object':'list','data':[" + file->ReplaceAll("'bytes':120", "'bytes':1.5") + "]}"), "t") = Nil);
+		Check("a single file stands", API.OpenAI.File->ParseFile(Q(file), "t") <> Nil);
+		Check("a single file that says it is a list is refused", API.OpenAI.File->ParseFile(Q(file->ReplaceAll("'object':'file'", "'object':'list'")), "t") = Nil);
+
+		model := "{'id':'m1','object':'model','created':1700000000,'owned_by':'x'}";
+		Check("a model list stands", API.OpenAI.Models->ParseList(Q("{'object':'list','data':[" + model + "]}"))->Size() = 1);
+		Check("a model list whose entry says it is a file is refused", API.OpenAI.Models->ParseList(Q("{'object':'list','data':[" + model->ReplaceAll("'object':'model'", "'object':'file'") + "]}")) = Nil);
+
+		batch := "{'id':'b1','object':'batch','endpoint':'/v1/responses','status':'completed','input_file_id':'f1','output_file_id':'f2','created_at':1700000000,'request_counts':{'total':3,'completed':3,'failed':0}}";
+		Check("a batch stands", API.OpenAI.Batch->ParseBatchJob(Q(batch)) <> Nil);
+		Check("a batch that says it is a file is refused", API.OpenAI.Batch->ParseBatchJob(Q(batch->ReplaceAll("'object':'batch'", "'object':'file'"))) = Nil);
+		Check("a batch whose total is 3.5 is refused", API.OpenAI.Batch->ParseBatchJob(Q(batch->ReplaceAll("'total':3", "'total':3.5"))) = Nil);
+		Check("a batch whose endpoint is a number is refused", API.OpenAI.Batch->ParseBatchJob(Q(batch->ReplaceAll("'/v1/responses'", "7"))) = Nil);
+		Check("a batch list that holds a file is refused", API.OpenAI.Batch->ParseBatchList(Q("{'object':'list','data':[" + file + "]}")) = Nil);
+		Check("a batch list stands", API.OpenAI.Batch->ParseBatchList(Q("{'object':'list','data':[" + batch + "]}"))->Size() = 1);
+
+		search := "{'object':'vector_store.search_results.page','search_query':['q'],'data':[{'file_id':'f1','filename':'a','score':0.5,'attributes':{'k':'v'},'content':[{'type':'text','text':'t'}]}],'has_more':false,'next_page':null}";
+		Check("a search page stands", API.OpenAI.VectorStore->ParseSearch(Q(search))->Size() = 1);
+		Check("a search match whose text is a number is refused", API.OpenAI.VectorStore->ParseSearch(Q(search->ReplaceAll("'text':'t'", "'text':7"))) = Nil);
+		moderation := "{'id':'m','model':'omni','results':[{'flagged':true,'categories':{'hate':true},'category_scores':{'hate':0.9}}]}";
+		Check("a moderation stands", API.OpenAI.Moderation->ParseModeration(Q(moderation), "omni") <> Nil);
+		Check("a moderation whose category is not a Boolean is refused", API.OpenAI.Moderation->ParseModeration(Q(moderation->ReplaceAll("'hate':true", "'hate':'yes'")), "omni") = Nil);
+		Check("a moderation whose score is not a number is refused", API.OpenAI.Moderation->ParseModeration(Q(moderation->ReplaceAll("'hate':0.9", "'hate':'high'")), "omni") = Nil);
+	}
+}

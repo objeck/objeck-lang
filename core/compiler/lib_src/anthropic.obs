@@ -409,16 +409,38 @@ bundle API.Anthropic {
 			if(<>AllowsOptional(json, "usage", JsonElement->JsonType->OBJECT)) {
 				return "a reply's usage is not an object";
 			};
-			usage := Given(json, "usage");
-			if(<>(AllowsOptional(usage, "input_tokens", JsonElement->JsonType->NUMBER) & AllowsOptional(usage, "output_tokens", JsonElement->JsonType->NUMBER))) {
-				return "a reply's token count is not a number";
+			return CountFault(Given(json, "usage"));
+		}
+
+		# why the counts of a usage are not counts, or Nil. Each count a getter reads (the input, output, cache creation and
+		# cache read counts) is a whole number from 0 up, and so is every count of the breakdowns that hold nothing but counts
+		# (cache_creation, server_tool_use, output_tokens_details, input_tokens_details): {} and "7" in the place of one
+		# are not counts, and nothing is made of them (a count that was read as 0 would be a count that was never given)
+		function : CountFault(usage : JsonElement) ~ String {
+			if(usage = Nil) {
+				return Nil;
 			};
-			# a count is a whole number, read from its digits: 5.5, "7", -1 and 1e30 are not counts that can be kept, in
-			# any member of the usage (the cache counts, the server tools, the breakdowns)
-			if(usage <> Nil) {
-				if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
-					return "a reply's token count is not a whole number";
+			if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "a reply's usage is not an object";
+			};
+			if(System.Utility.RowShape->Misfit(usage, "input_tokens?:c,output_tokens?:c,cache_creation_input_tokens?:c,cache_read_input_tokens?:c,cache_creation?:o,server_tool_use?:o,output_tokens_details?:o,input_tokens_details?:o,service_tier?:s,inference_geo?:s,speed?:s") <> Nil) {
+				return "a reply's token count is not a whole number";
+			};
+			breakdowns := ["cache_creation", "server_tool_use", "output_tokens_details", "input_tokens_details"];
+			each(b : breakdowns) {
+				inner := Given(usage, breakdowns[b]);
+				if(inner <> Nil) {
+					names := inner->GetNames();
+					each(n : names) {
+						if(System.Utility.RowShape->Misfit(inner, names->Get(n) + ":c") <> Nil) {
+							return "a reply's token count is not a whole number";
+						};
+					};
 				};
+			};
+			# any other number of the usage is a whole number too
+			if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
+				return "a reply's token count is not a whole number";
 			};
 			return Nil;
 		}
@@ -481,8 +503,48 @@ bundle API.Anthropic {
 					return "a {$kind} block lacks a member, or has one that is not of its kind";
 				};
 			};
+			if(kind->Equals("text")) {
+				cited := Given(block, "citations");
+				if(cited <> Nil) {
+					each(i : cited->Size()) {
+						if(CitationFault(cited->Get(i)) <> Nil) {
+							return "a citation of a text block is not of its kind";
+						};
+					};
+				};
+			};
 
 			return Nil;
+		}
+
+		#~
+		Whether a citation is made of what its kind is made of: the text it quotes and its titles are text, the places it names (a document, a character, a page, a block, a search result) are whole numbers from 0 up. A citation of a kind that is not known is let by
+		@param citation the citation
+		@return the member that is not of its kind, or Nil
+		@hidden
+		~#
+		function : CitationFault(citation : JsonElement) ~ String {
+			if(citation = Nil) {
+				return "citation";
+			};
+			if(citation->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "citation";
+			};
+			kind := Text(citation, "type");
+			rows := ["char_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_char_index?:c,end_char_index?:c",
+				"page_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_page_number?:c,end_page_number?:c",
+				"content_block_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_block_index?:c,end_block_index?:c",
+				"web_search_result_location|url?:s,title?:s,encrypted_index?:s,cited_text?:s",
+				"search_result_location|source?:s,title?:s,cited_text?:s,search_result_index?:c,start_block_index?:c,end_block_index?:c"];
+			if(kind = Nil) {
+				return Nil;
+			};
+			spec := System.Utility.RowShape->Members(rows, kind);
+			if(spec = Nil) {
+				return Nil;
+			};
+
+			return System.Utility.RowShape->Misfit(citation, spec);
 		}
 	}
 
@@ -1320,6 +1382,10 @@ bundle API.Anthropic {
 				@json += Field->Text(delta, "partial_json");
 			}
 			else if(kind->Equals("citations_delta")) {
+				if(Field->CitationFault(delta->Get("citation")) <> Nil) {
+					Refuse("a stream event holds a citation that is not of its kind");
+					return Nil;
+				};
 				@citations->AddBack(delta->Get("citation"));
 			}
 			else if(kind->Equals("signature_delta")) {
@@ -1389,7 +1455,7 @@ bundle API.Anthropic {
 			# a later one without a count leaves the last one standing
 			usage := Field->Given(json, "usage");
 			if(usage <> Nil) {
-				if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
+				if(Field->CountFault(usage) <> Nil) {
 					Refuse("a stream's usage holds a count that is not a whole number");
 					return;
 				};

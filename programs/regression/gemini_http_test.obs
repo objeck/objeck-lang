@@ -1914,7 +1914,7 @@ class GeminiHttpTest {
 		Loses("a grant in upload_protocol's place", "&upload_protocol=secretgrant7", "secretgrant7", key, "secretgrant7");
 		Loses("a session this code was never told", "", "https://gateway.example/resume?upload_id=NewGrant999", key, "NewGrant999");
 
-		file := Stored("&token=123456789", "{'displayName':'d','sizeBytes':123456789}", key);
+		file := Stored("&token=123456789", "{'name':'files/f1','displayName':'d','sizeBytes':123456789}", key);
 		Check("a grant of digits that comes back as a number", file <> Nil & file->GetSizeBytes() <> Nil &
 			file->GetSizeBytes()->Find("123456789") < 0);
 

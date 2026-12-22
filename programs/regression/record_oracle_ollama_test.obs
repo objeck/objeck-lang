@@ -1,0 +1,642 @@
+# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+A getter-differential oracle over every Ollama parser of a record that is not a chat or a Responses reply (those are in reader_conservation_test, leaf by leaf).
+For each parser there is one reply that is whole, read, and every getter of what it gave (and of every record in it) is written down: the
+fingerprint. Then, for every node of the reply (each member, each entry of a list, and the object and list nodes), a copy is made that differs
+in that one place: the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a
+fraction, a negative number or one beyond 64 bits, digits written as text, the member said twice, an unknown member added, and, for the
+members the record cannot be without, the member left out. The parser must refuse the copy, or give a result with the SAME fingerprint
+(the change was in a member nobody reads). Anything else is a silent change: a result in which a 3.5 became 3, a {} became 0, a list became
+empty or an entry was skipped. A null stands for the member left out. Members that a getter hands back as they came (raw JSON) are not entered.
+~#
+use Collection;
+use Data.JSON;
+use API.Ollama;
+class Node {
+	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
+	@whole : Bool;
+	@path : String;
+	@name : String;
+	@in_object : Bool;
+	@in_array : Bool;
+	@text : String;
+
+	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String) {
+		@kind := kind;
+		@whole := whole;
+		@path := path;
+		@name := name;
+		@in_object := in_object;
+		@in_array := in_array;
+		@text := text;
+	}
+
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : IsWhole() ~ Bool { return @whole; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetName() ~ String { return @name; }
+	method : public : InObject() ~ Bool { return @in_object; }
+	method : public : InArray() ~ Bool { return @in_array; }
+	method : public : GetText() ~ String { return @text; }
+}
+
+class Sample {
+	@name : String;
+	@kind : Int;
+	@json : String;
+	@required : String;
+	@raw : String;
+
+	New(name : String, kind : Int, json : String, required : String, raw : String) {
+		@name := name;
+		@kind := kind;
+		@json := json;
+		@required := required;
+		@raw := raw;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : GetJson() ~ String { return @json; }
+	method : public : GetRequired() ~ String { return @required; }
+	method : public : GetRaw() ~ String { return @raw; }
+}
+
+class Oracle {
+	@checks : static : Int;
+	@failures : static : Int;
+	@shown : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# ---- fingerprints: what every getter of a result says
+	function : Fp(b : String, why : String, value : String) ~ Nil {
+		b->Append(why);
+		b->Append('=');
+		b->Append(value = Nil ? "<nil>" : value);
+		b->Append('\n');
+	}
+
+	function : Js(element : JsonElement) ~ String {
+		if(element = Nil) {
+			return Nil;
+		};
+
+		if(element->IsNull()) {
+			return Nil;
+		};
+
+		return element->ToString();
+	}
+
+	function : Strs(values : Vector<String>) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values->Get(i) = Nil ? "<nil>" : values->Get(i));
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	function : Strs2(values : String[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values[i] = Nil ? "<nil>" : values[i]);
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	function : Flts(values : Float[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values[i]->ToString());
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	# ---- the tree of a sample, in the order Emit writes it
+	function : Collect(element : JsonElement, path : String, name : String, in_object : Bool, in_array : Bool, nodes : Vector<Node>) ~ Nil {
+		type := element->GetType();
+		kind := 3;
+		whole := false;
+		text := element->ToString();
+		if(type = JsonElement->JsonType->STRING) {
+			kind := 0;
+		}
+		else if(type = JsonElement->JsonType->NUMBER) {
+			kind := 1;
+			whole := text->Find('.') < 0 & text->Find('e') < 0 & text->Find('E') < 0;
+		}
+		else if(type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE) {
+			kind := 2;
+		}
+		else if(type = JsonElement->JsonType->OBJECT) {
+			kind := 4;
+		}
+		else if(type = JsonElement->JsonType->ARRAY) {
+			kind := 5;
+		};
+		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text));
+
+		if(kind = 4) {
+			names := element->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				Collect(element->Get(member), "{$path}.{$member}", member, true, false, nodes);
+			};
+		}
+		else if(kind = 5) {
+			each(i : element->Size()) {
+				Collect(element->Get(i), "{$path}[{$i}]", "", false, true, nodes);
+			};
+		};
+	}
+
+	# the document again, with the node 'target' changed: mode 1 replaces it with the text 'repl', 2 takes it out of
+	# its object or list, 3 says it twice, 4 adds a member nobody knows to an object; mode 0 changes nothing
+	function : Emit(element : JsonElement, counter : Int[], target : Int, mode : Int, repl : String) ~ String {
+		idx := counter[0];
+		counter[0] := idx + 1;
+		if(idx = target & mode = 1) {
+			return repl;
+		};
+
+		type := element->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			out := String->New();
+			out->Append('{');
+			first := true;
+			names := element->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				child := counter[0];
+				value := Emit(element->Get(name), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				member := JsonElement->New(name)->ToString() + ":" + value;
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(member);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(member);
+				};
+			};
+			if(idx = target & mode = 4) {
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append("\"zz_unknown\":1");
+			};
+			out->Append('}');
+
+			return out;
+		};
+
+		if(type = JsonElement->JsonType->ARRAY) {
+			out := String->New();
+			out->Append('[');
+			first := true;
+			each(i : element->Size()) {
+				child := counter[0];
+				value := Emit(element->Get(i), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(value);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(value);
+				};
+			};
+			out->Append(']');
+
+			return out;
+		};
+
+		return element->ToString();
+	}
+
+	function : IsDigits(quoted : String) ~ Bool {
+		if(quoted->Size() < 3) {
+			return false;
+		};
+		for(i := 1; i < quoted->Size() - 1; i += 1;) {
+			c := quoted->Get(i);
+			if(c < '0' | c > '9') {
+				return false;
+			};
+		};
+
+		return true;
+	}
+
+	# the texts that a node may be replaced with: each is of a kind other than the node's, or is a fraction, a negative or a
+	# huge number where a whole one was, or says the same thing in the wrong form (digits as text)
+	function : Alternatives(node : Node) ~ Vector<String> {
+		alts := Vector->New()<String>;
+		kind := node->GetKind();
+		if(kind = 0) {
+			# digits as text are the same value as the number of those digits
+			alts->AddBack(IsDigits(node->GetText()) ? node->GetText()->SubString(1, node->GetText()->Size() - 2) : "7");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			alts->AddBack("[" + node->GetText() + "]");
+		}
+		else if(kind = 1) {
+			alts->AddBack("\"" + node->GetText() + "\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			if(node->IsWhole()) {
+				alts->AddBack(node->GetText() + ".5");
+				alts->AddBack("-1");
+				alts->AddBack("1e30");
+			};
+		}
+		else if(kind = 2) {
+			alts->AddBack(node->GetText()->Equals("true") ? "\"true\"" : "\"false\"");
+			alts->AddBack("1");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+		}
+		else if(kind = 4) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("[]");
+		}
+		else if(kind = 5) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+		};
+
+		return alts;
+	}
+
+	# whether a node is inside a member that a getter hands back as it came (its members are not the library's to check)
+	function : IsRaw(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith("=")) {
+				continue;
+			};
+			if(path->StartsWith(places[i] + ".") | path->StartsWith(places[i] + "[")) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : IsRawNode(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(path->Equals(places[i]) | ("=" + path)->Equals(places[i])) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : Diff(was : String, now : String) ~ String {
+		a := was->Split("\n");
+		b := now->Split("\n");
+		each(i : a) {
+			if(i >= b->Size()) {
+				return "{$a[i]} -> (gone)";
+			};
+			if(<>a[i]->Equals(b[i])) {
+				return "{$a[i]} -> {$b[i]}";
+			};
+		};
+
+		return "(longer)";
+	}
+
+	function : Try(s : Sample, root : JsonElement, node : Node, target : Int, mode : Int, repl : String, why : String, base : String) ~ Nil {
+		# a record that hands a part of itself on as it came (a getter of raw JSON) shows a null as the null it was
+		if(mode = 1 & repl->Equals("null") & s->GetRaw()->Find("~null") > -1) {
+			return;
+		};
+		counter := Int->New[1];
+		text := Emit(root, counter, target, mode, repl);
+		got := Parse(s->GetKind(), text);
+		@checks += 1;
+		if(got = Nil) {
+			return;
+		};
+		if(got->Equals(base)) {
+			return;
+		};
+		# a null where a member may be left out is the member left out
+		if(mode = 1 & repl->Equals("null") & node->InObject()) {
+			removed := Parse(s->GetKind(), Emit(root, Int->New[1], target, 2, ""));
+			if(removed <> Nil) {
+				if(removed->Equals(got)) {
+					return;
+				};
+			};
+		};
+
+		@failures += 1;
+		@shown += 1;
+		if(@shown <= 12) {
+			"  [FAIL] {$s->GetName()}: {$node->GetPath()}: {$why}: read, and the result changed: {$Diff(base, got)}"->PrintLine();
+		};
+	}
+
+	function : Run(s : Sample) ~ Nil {
+		@shown := 0;
+		before := @failures;
+		root := JsonParser->TextToElement(Q(s->GetJson()));
+		if(root = Nil) {
+			Check("{$s->GetName()}: the sample is JSON", false);
+			return;
+		};
+		base := Parse(s->GetKind(), Emit(root, Int->New[1], -1, 0, ""));
+		Check("{$s->GetName()}: the sample is read", base <> Nil);
+		if(base = Nil) {
+			return;
+		};
+
+		nodes := Vector->New()<Node>;
+		Collect(root, "", "", false, false, nodes);
+		required := "," + s->GetRequired() + ",";
+		each(n : nodes) {
+			node := nodes->Get(n);
+			if(IsRaw(node->GetPath(), s->GetRaw())) {
+				continue;
+			};
+			if(node->GetKind() = 4 & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+				Try(s, root, node, n, 4, "", "an unknown member added", base);
+			};
+			# the record says what kind it is, and a record of another kind is not this one
+			if(node->GetKind() = 0 & node->GetName()->Equals("object") & node->InObject()) {
+				other_kind := Parse(s->GetKind(), Emit(root, Int->New[1], n, 1, "\"zz_kind\""));
+				Check("{$s->GetName()}: {$node->GetPath()}: a record of another kind is refused", other_kind = Nil);
+			};
+			if(node->InObject()) {
+				Try(s, root, node, n, 3, "", "the member said twice", base);
+				if(required->Find("," + node->GetName() + ",") > -1) {
+					text := Emit(root, Int->New[1], n, 2, "");
+					got := Parse(s->GetKind(), text);
+					@checks += 1;
+					if(got <> Nil) {
+						@failures += 1;
+						@shown += 1;
+						if(@shown <= 12) {
+							"  [FAIL] {$s->GetName()}: {$node->GetPath()}: a member the record cannot be without was left out, and it was read"->PrintLine();
+						};
+					};
+				};
+			};
+			alts := Alternatives(node);
+			each(a : alts) {
+				Try(s, root, node, n, 1, alts->Get(a), "replaced by {$alts->Get(a)}", base);
+			};
+		};
+		count := @failures - before;
+		if(count > 12) {
+			"  ... {$count} in all for {$s->GetName()}"->PrintLine();
+		};
+	}
+	function : FpReply(b : String, p : String, o : API.Ollama.Reply) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetThinking", o->GetThinking());
+		Fp(b, p + ".GetRole", o->GetRole());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		Fp(b, p + ".GetImages", Strs(o->GetImages()));
+		Fp(b, p + ".IsDone", o->IsDone()->ToString());
+		Fp(b, p + ".GetDoneReason", o->GetDoneReason());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt());
+		Fp(b, p + ".GetRemoteModel", o->GetRemoteModel());
+		Fp(b, p + ".GetRemoteHost", o->GetRemoteHost());
+		Fp(b, p + ".GetTotalDuration", o->GetTotalDuration()->ToString());
+		Fp(b, p + ".GetLoadDuration", o->GetLoadDuration()->ToString());
+		Fp(b, p + ".GetPromptEvalCount", o->GetPromptEvalCount()->ToString());
+		Fp(b, p + ".GetPromptEvalCachedCount", o->GetPromptEvalCachedCount()->ToString());
+		Fp(b, p + ".GetPromptEvalDuration", o->GetPromptEvalDuration()->ToString());
+		Fp(b, p + ".GetEvalCount", o->GetEvalCount()->ToString());
+		Fp(b, p + ".GetEvalDuration", o->GetEvalDuration()->ToString());
+		Fp(b, p + ".GetTokensPerSecond", o->GetTokensPerSecond()->ToString());
+	}
+
+	function : FpPulled(b : String, p : String, o : API.Ollama.ModelPulled) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetExpiresAt", o->GetExpiresAt());
+		Fp(b, p + ".GetSize", o->GetSize()->ToString());
+		if(o->GetModifiedTime() <> Nil) { Fp(b, p + ".GetModifiedTime", o->GetModifiedTime()->ToString()); };
+		Fp(b, p + ".GetSizeVram", o->GetSizeVram()->ToString());
+		Fp(b, p + ".GetContextLength", o->GetContextLength()->ToString());
+		Fp(b, p + ".GetRemoteModel", o->GetRemoteModel());
+		Fp(b, p + ".GetRemoteHost", o->GetRemoteHost());
+		Fp(b, p + ".GetDigest", o->GetDigest());
+		Fp(b, p + ".GetCapabilities", Strs(o->GetCapabilities()));
+	}
+
+	function : FpInfo(b : String, p : String, o : API.Ollama.ModelInfo) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetModelFile", o->GetModelFile());
+		Fp(b, p + ".GetParameters", o->GetParameters());
+		Fp(b, p + ".GetTemplate", o->GetTemplate());
+		Fp(b, p + ".GetLicense", o->GetLicense());
+		Fp(b, p + ".GetLicenses", Strs(o->GetLicenses()));
+		Fp(b, p + ".GetSystem", o->GetSystem());
+		Fp(b, p + ".GetRenderer", o->GetRenderer());
+		Fp(b, p + ".GetParser", o->GetParser());
+		Fp(b, p + ".GetTemplateSource", o->GetTemplateSource());
+		Fp(b, p + ".GetModifiedAt", o->GetModifiedAt());
+		Fp(b, p + ".GetRequires", o->GetRequires());
+		Fp(b, p + ".GetVoices", Strs(o->GetVoices()));
+		Fp(b, p + ".GetCapabilities", Strs(o->GetCapabilities()));
+		Fp(b, p + ".GetThinkingValues", Strs(o->GetThinkingValues()));
+		Fp(b, p + ".GetThinkingLevels", Strs(o->GetThinkingLevels()));
+		Fp(b, p + ".GetDefaultThinking", o->GetDefaultThinking());
+		Fp(b, p + ".SupportsThinking", o->SupportsThinking()->ToString());
+		Fp(b, p + ".GetModelInfo", Js(o->GetModelInfo()));
+	}
+
+	function : FpDetails(b : String, p : String, o : API.Ollama.ModelDetails) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetParentModel", o->GetParentModel());
+		Fp(b, p + ".GetFormat", o->GetFormat());
+		Fp(b, p + ".GetFamily", o->GetFamily());
+		Fp(b, p + ".GetFamilies", Strs(o->GetFamilies()));
+		Fp(b, p + ".GetParameterSize", o->GetParameterSize());
+		Fp(b, p + ".GetQuantizationLevel", o->GetQuantizationLevel());
+	}
+
+	function : FpProgress(b : String, p : String, o : API.Ollama.Progress) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetStatus", o->GetStatus());
+		Fp(b, p + ".GetDigest", o->GetDigest());
+		Fp(b, p + ".GetTotal", o->GetTotal()->ToString());
+		Fp(b, p + ".GetCompleted", o->GetCompleted()->ToString());
+		Fp(b, p + ".GetPercent", o->GetPercent()->ToString());
+	}
+
+
+	function : FpModelOf(b : String, p : String, o : API.Ollama.Model) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		FpInfo(b, p + ".info", o->GetInfo());
+		FpPulled(b, p + ".pulled", o->GetPulled());
+		FpDetails(b, p + ".details", o->GetDetails());
+	}
+
+	function : Parse(kind : Int, text : String) ~ String {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		b := String->New();
+		if(kind = 0) {
+			list0 := API.Ollama.Model->ParseModelList(text);
+			if(list0 = Nil) { return Nil; };
+			each(i : list0) { FpModelOf(b, "[{$i}]", list0->Get(i)); };
+		}
+		else if(kind = 1) {
+			one1 := API.Ollama.Model->ParseShowResponse(text);
+			if(one1 = Nil) { return Nil; };
+			FpModelOf(b, "show", one1);
+		}
+		else if(kind = 2) {
+			version := API.Ollama.Model->ParseVersionResponse(text);
+			if(version = Nil) { return Nil; };
+			Fp(b, "version", version);
+		}
+		else if(kind = 3) {
+			ok := API.Ollama.Model->ParseStatusResponse(text);
+			if(<>ok) { return Nil; };
+			Fp(b, "status", "success");
+		}
+		else if(kind = 4) {
+			rows := API.Ollama.Model->ParseEmbedResponse(text);
+			if(rows = Nil) { return Nil; };
+			dims := rows->Size();
+			Fp(b, "rows", dims[0]->ToString());
+			Fp(b, "columns", dims[1]->ToString());
+			for(r := 0; r < dims[0]; r += 1;) {
+				line := "";
+				for(c := 0; c < dims[1]; c += 1;) {
+					line += rows[r, c]->ToString() + ",";
+				};
+				Fp(b, "row{$r}", line);
+			};
+		}
+		else if(kind = 5) {
+			one5 := API.Ollama.Reply->Parse(text);
+			if(one5 = Nil) { return Nil; };
+			FpReply(b, "reply", one5);
+		}
+		else if(kind = 6) {
+			text_out := API.Ollama.Completion->ParseGenerateResponse(text);
+			if(text_out = Nil) { return Nil; };
+			Fp(b, "text", text_out);
+		};
+
+		return b;
+	}
+
+	function : Samples() ~ Vector<Sample> {
+		list := Vector->New()<Sample>;
+		list->AddBack(Sample->New("Ollama tags", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','modified_at':'2026-01-01T00:00:00Z','size':4661224676,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'}}]}", "models", ".models[0].details"));
+		list->AddBack(Sample->New("Ollama ps", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','size':5137025024,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'expires_at':'2026-01-01T00:05:00Z','size_vram':5137025024,'context_length':4096}]}", "models", ""));
+		list->AddBack(Sample->New("Ollama show", 1, "{'modelfile':'FROM x','parameters':'stop a','template':'{{ .Prompt }}','system':'s','license':'MIT','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'model_info':{'general.architecture':'llama','general.parameter_count':8030261248},'capabilities':['completion','tools'],'modified_at':'2026-01-01T00:00:00Z','renderer':'r','parser':'p','requires':'0.6.4'}", "", ".model_info"));
+		list->AddBack(Sample->New("Ollama version", 2, "{'version':'0.6.4'}", "version", ""));
+		list->AddBack(Sample->New("Ollama pull status", 3, "{'status':'success'}", "status", ""));
+		list->AddBack(Sample->New("Ollama embed", 4, "{'model':'e','embeddings':[[0.1,0.2],[0.3,0.4]],'total_duration':10,'load_duration':1,'prompt_eval_count':3}", "embeddings", ""));
+		list->AddBack(Sample->New("Ollama chat reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','message':{'role':'assistant','content':'hi','thinking':'t'},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama generate reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama generate text", 6, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		return list;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@checks := 0;
+		@failures := 0;
+		only := Runtime->GetEnvironmentVariable("ORACLE_ONLY") ?? "";
+		samples := Samples();
+		each(i : samples) {
+			if(only->IsEmpty() | samples->Get(i)->GetName()->Find(only) > -1) {
+				Run(samples->Get(i));
+			};
+		};
+		if(@failures = 0) {
+			"PASS: RecordOracleOllama ({$@checks} checks)"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

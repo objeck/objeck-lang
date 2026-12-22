@@ -3637,14 +3637,15 @@ bundle API.MCP {
 		}
 
 		#~
-		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so
+		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so. Lines end at a line feed, a carriage return or both (as the SSE specification has it). The id is compared as a JSON value (1 is 1.0, and "1" is not 1), and an event that answers the request but cannot be read (a member twice, or not JSON at all where the id can still be told) is a failed call, never a skipped event
 		@param text the stream
 		@param id the request id, as JSON text
 		@return that event's JSON text, Nil when no event answers the request or two events answer it differently (see GetError)
 		~#
 		# the data of the event that carries the reply to the request
 		method : public : FromEvents(text : String, id : String) ~ String {
-			lines := text->ReplaceAll("\r", "");
+			lines := text->ReplaceAll("\r\n", "\n")->ReplaceAll("\r", "\n");
+			wanted := System.Utility.StrictJson->Parse(id);
 			data := "";
 			has_data := false;
 			replies := Vector->New()<JsonElement>;
@@ -3671,14 +3672,18 @@ bundle API.MCP {
 					has_data := true;
 				}
 				else if(line->IsEmpty() & has_data) {
-					Answer(data, id, replies);
+					if(<>Answer(data, id, wanted, replies)) {
+						return Nil;
+					};
 					data := "";
 					has_data := false;
 				};
 			};
 
 			if(has_data) {
-				Answer(data, id, replies);
+				if(<>Answer(data, id, wanted, replies)) {
+					return Nil;
+				};
 			};
 
 			if(replies->IsEmpty()) {
@@ -3695,20 +3700,40 @@ bundle API.MCP {
 		}
 
 		# keeps the message of an event when it is the reply to the request: it has the id, and is not a request of the server's
-		method : Answer(data : String, id : String, replies : Vector<JsonElement>) ~ Nil {
+		method : Answer(data : String, id : String, wanted : JsonElement, replies : Vector<JsonElement>) ~ Bool {
 			json := System.Utility.StrictJson->Parse(data);
 			if(json = Nil) {
-				return;
+				# not a document that can be kept: when it is addressed to this request, the call is not whole without it
+				loose := JsonParser->TextToElement(data);
+				if(loose <> Nil & wanted <> Nil) {
+					if(loose->GetType() = JsonElement->JsonType->OBJECT) {
+						if(<>loose->Has("method") & loose->Has("id")) {
+							if(System.Utility.JsonSame->Equal(loose->Get("id"), wanted)) {
+								@last_error := "an event that answers request {$id} cannot be read (" + (System.Utility.StrictJson->Repeated(data) ?? "it is not valid JSON") + ")";
+								return false;
+							};
+						};
+					};
+				};
+
+				return true;
 			};
 			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
-				return;
+				return true;
 			};
 			if(json->Has("method") | <>json->Has("id")) {
-				return;
+				return true;
 			};
-			if(json->Get("id")->ToString()->Equals(id)) {
+			if(wanted <> Nil) {
+				if(System.Utility.JsonSame->Equal(json->Get("id"), wanted)) {
+					replies->AddBack(json);
+				};
+			}
+			else if(json->Get("id")->ToString()->Equals(id)) {
 				replies->AddBack(json);
 			};
+
+			return true;
 		}
 
 		#~
@@ -4248,6 +4273,14 @@ bundle API.MCP {
 			if(<>Whole(result, "promptresult")) {
 				return Nil;
 			};
+			messages := result->Get("messages");
+			each(i : messages->Size()) {
+				one := messages->Get(i);
+				if(System.Utility.RowShape->Misfit(one, System.Utility.RowShape->Members(ShapeTable(), "promptmessage")) <> Nil | System.Utility.RowShape->Misfit(one->Get("content"), System.Utility.RowShape->Members(ShapeTable(), "content")) <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "message {$i} of the reply's 'messages' has no 'role' or 'content' of its kind");
+					return Nil;
+				};
+			};
 			return McpPromptResult->FromJson(result);
 		}
 
@@ -4272,7 +4305,32 @@ bundle API.MCP {
 				"prompt|name:s,title?:s,description?:s,arguments?:a,_meta?:o",
 				"content|type:s,text?:s,data?:s,mimeType?:s,uri?:s,name?:s,title?:s,description?:s,resource?:o,annotations?:o,_meta?:o",
 				"toolresult|content?:a,structuredContent?:o,isError?:b,_meta?:o",
-				"promptresult|messages:a,description?:s,_meta?:o"];
+				"promptresult|messages:a,description?:s,_meta?:o",
+				"toolhints|title?:s,readOnlyHint?:b,destructiveHint?:b,idempotentHint?:b,openWorldHint?:b",
+				"promptargument|name:s,title?:s,description?:s,required?:b",
+				"promptmessage|role:s,content:o"];
+		}
+
+		# the members of an entry that are read deeper than the entry's own members (the hints of a tool, the arguments of a prompt); the name of the one that is not of its kind, or Nil
+		method : Deeper(entry : JsonElement, kind : String) ~ String {
+			if(kind->Equals("tool")) {
+				notes := entry->Get("annotations");
+				if(notes <> Nil & <>notes->IsNull() & System.Utility.RowShape->Misfit(notes, System.Utility.RowShape->Members(ShapeTable(), "toolhints")) <> Nil) {
+					return "annotations";
+				};
+			}
+			else if(kind->Equals("prompt")) {
+				args := entry->Get("arguments");
+				if(args <> Nil & <>args->IsNull()) {
+					each(i : args->Size()) {
+						if(System.Utility.RowShape->Misfit(args->Get(i), System.Utility.RowShape->Members(ShapeTable(), "promptargument")) <> Nil) {
+							return "arguments";
+						};
+					};
+				};
+			};
+
+			return Nil;
 		}
 
 		# whether a result is of its kind; if not the call fails and says which member
@@ -4302,6 +4360,11 @@ bundle API.MCP {
 				member := System.Utility.RowShape->Misfit(list->Get(i), System.Utility.RowShape->Members(ShapeTable(), kind));
 				if(member <> Nil) {
 					Fail(McpProtocol->InvalidRequest(), "entry {$i} of the reply's '{$name}' has no '{$member}' or has one that is not of its kind");
+					return false;
+				};
+				member := Deeper(list->Get(i), kind);
+				if(member <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "entry {$i} of the reply's '{$name}' has a '{$member}' that is not of its kind");
 					return false;
 				};
 			};
@@ -4372,6 +4435,11 @@ bundle API.MCP {
 			result := reply->Get("result");
 			if(result = Nil) {
 				Fail(McpProtocol->InvalidRequest(), "the reply to {$rpc} has no result");
+				return Nil;
+			};
+			# every result of the protocol is an object: a listing that is a number is not an empty listing
+			if(result->GetType() <> JsonElement->JsonType->OBJECT) {
+				Fail(McpProtocol->InvalidRequest(), "the result of the reply to {$rpc} is not an object");
 				return Nil;
 			};
 			return result;

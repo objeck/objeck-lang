@@ -84,7 +84,7 @@ if(reply <> Nil) { reply->Get("text")->GetString()->PrintLine(); };
 		~#
 		function : TranscribeJson(name : String, content : Byte[], model : String, prompt : String, keywords : Vector<String>,
 				languages : Vector<String>, token : String) ~ JsonElement {
-			return ReadJson(Send(name, content, model, prompt, keywords, languages, Nil, -1.0, token));
+			return ReadKind(Send(name, content, model, prompt, keywords, languages, Nil, -1.0, token), "transcription");
 		}
 
 		function : private : Send(name : String, content : Byte[], model : String, prompt : String, keywords : Vector<String>,
@@ -137,7 +137,7 @@ if(reply <> Nil) { reply->Get("text")->GetString()->PrintLine(); };
 				return ResponseText(response);
 			};
 
-			reply_json := ReadJson(response);
+			reply_json := ReadKind(response, "transcription");
 			if(reply_json = Nil) {
 				return Nil;
 			};
@@ -1029,9 +1029,44 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 					IsOptionalKind(response_json, "status", JsonElement->JsonType->STRING) &
 					IsOptionalKind(response_json, "previous_response_id", JsonElement->JsonType->STRING) &
 					IsOptionalKind(response_json, "service_tier", JsonElement->JsonType->STRING) &
-					IsOptionalKind(response_json, "created_at", JsonElement->JsonType->NUMBER) &
+					IsOptionalKind(response_json, "user", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "truncation", JsonElement->JsonType->STRING) &
+					IsOptionalKind(response_json, "temperature", JsonElement->JsonType->NUMBER) &
+					IsOptionalKind(response_json, "top_p", JsonElement->JsonType->NUMBER) &
+					IsOptionalKind(response_json, "reasoning", JsonElement->JsonType->OBJECT) &
 					IsOptionalKind(response_json, "incomplete_details", JsonElement->JsonType->OBJECT))) {
 				return false;
+			};
+			# the instructions are text, or the items they are made of; the choice of a tool is a word or an object
+			instructions_json := response_json->Get("instructions");
+			if(instructions_json <> Nil & <>instructions_json->IsNull()) {
+				if(instructions_json->GetType() <> JsonElement->JsonType->STRING & instructions_json->GetType() <> JsonElement->JsonType->ARRAY) {
+					return false;
+				};
+			};
+			choice_json := response_json->Get("tool_choice");
+			if(choice_json <> Nil & <>choice_json->IsNull()) {
+				if(choice_json->GetType() <> JsonElement->JsonType->STRING & choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+			};
+			reasoning_json := response_json->Get("reasoning");
+			if(reasoning_json <> Nil & <>reasoning_json->IsNull()) {
+				if(<>(IsOptionalKind(reasoning_json, "effort", JsonElement->JsonType->STRING) & IsOptionalKind(reasoning_json, "summary", JsonElement->JsonType->STRING))) {
+					return false;
+				};
+			};
+			# a time is a whole number of seconds (3.5 would be read as 3), and a limit of tokens a whole number
+			whole := ["created_at", "completed_at", "max_output_tokens", "max_tool_calls"];
+			each(w : whole) {
+				time_json := response_json->Get(whole[w]);
+				if(time_json <> Nil) {
+					if(<>time_json->IsNull()) {
+						if(System.Utility.JsonSame->WholeNumber(time_json) < 0) {
+							return false;
+						};
+					};
+				};
 			};
 
 			details_json := response_json->Get("incomplete_details");
@@ -1274,6 +1309,16 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 						IsOptionalKind(annotation, "end_index", JsonElement->JsonType->NUMBER) &
 						IsOptionalKind(annotation, "index", JsonElement->JsonType->NUMBER))) {
 					return false;
+				};
+				# a position in the text is a whole number from 0 up
+				positions := ["start_index", "end_index", "index"];
+				each(p : positions) {
+					at_json := annotation->Get(positions[p]);
+					if(at_json <> Nil) {
+						if(System.Utility.JsonSame->WholeNumber(at_json) < 0) {
+							return false;
+						};
+					};
 				};
 			};
 
@@ -2329,10 +2374,34 @@ resp->GetText()->PrintLine();
 						API.OpenAI.Responses.Response->IsOptionalKind(detail_json, "reasoning_tokens", JsonElement->JsonType->NUMBER))) {
 					return false;
 				};
+				# every member of a details object is a count (audio, image, text, prediction tokens), whole and from 0 up
+				if(detail_json <> Nil & <>detail_json->IsNull()) {
+					if(<>IsCountTree(detail_json)) {
+						return false;
+					};
+				};
 			};
 
 			# a count is a whole number: 3.5 would be read as 3, and "7" or -1 as nothing at all
 			return System.Utility.JsonUnion->Fault(json, false) = Nil;
+		}
+
+		# an object of counts, and objects of counts (the details of a usage: cache_write_tokens_details holds the counts of its times)
+		function : private : IsCountTree(json : JsonElement) ~ Bool {
+			names := json->GetNames();
+			each(i : names) {
+				member := json->Get(names->Get(i));
+				if(member->GetType() = JsonElement->JsonType->OBJECT) {
+					if(<>IsCountTree(member)) {
+						return false;
+					};
+				}
+				else if(System.Utility.JsonSame->WholeNumber(member) < 0) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~ @return input (prompt) tokens ~#
@@ -3375,6 +3444,8 @@ if(stream <> Nil) {
 		@response_id : String;
 		@began : JsonElement;               # the model and the creation time the response began with, which its end carries on
 		@began_output : Int;                # how many items of output the response was announced with: the end holds at least as many
+		@sequence : Int;                    # the number of the last event that had one, and whether one had
+		@has_sequence : Bool;
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
@@ -3813,6 +3884,26 @@ if(stream <> Nil) {
 			if(type->Size() = 0) {
 				Fail("The stream held an event with no type");
 				return;
+			};
+
+			# the events of a stream are numbered, each higher than the one before (the API numbers them 0, 1, 2, ... with no gap
+			# in every stream recorded, but only the order is held to here): one that goes back, or says it twice, is a stream
+			# that was replayed or mixed with another
+			number_json := event_json->Get("sequence_number");
+			if(number_json <> Nil) {
+				if(<>number_json->IsNull()) {
+					at := System.Utility.JsonSame->WholeNumber(number_json);
+					if(at < 0) {
+						Fail("Unable to parse a stream event");
+						return;
+					};
+					if(@has_sequence & at <= @sequence) {
+						Fail("The stream's events are out of order");
+						return;
+					};
+					@sequence := at;
+					@has_sequence := true;
+				};
 			};
 
 			# a kind in the table carries what its row says, or it is not skipped (a kind that is not in it, and has
@@ -4839,21 +4930,89 @@ if(stream <> Nil) {
 			return true;
 		}
 
-		# whether an item is the one that was announced: the members that say which item it is, as many of them as the
-		# announcement had, are the same. The rest of an announced item is a snapshot taken before the item had its
-		# status, its arguments, its text or its content, and is not held to the end (see IdentityMembers)
+		# whether an item is the one that was announced: what the announcement SAID of it is what it is. A member the
+		# announcement left empty (no text yet, no content yet, an empty list) may be filled; one it gave is the end's too,
+		# the same (a text, an argument, a name, an id, a part of the content, down to every member of a part), except a
+		# status that was still on its way (see IsMovingStatus), which may have arrived
 		method : private : IsAnnounced(announced : JsonElement, item : JsonElement) ~ Bool {
-			names := IdentityMembers();
-			each(i : names) {
-				held := announced->Get(names[i]);
-				if(<>System.Utility.JsonSame->IsAbsent(held)) {
-					if(<>System.Utility.JsonSame->Equal(held, item->Get(names[i]))) {
+			return Keeps(announced, item, "");
+		}
+
+		# a status that says the item is not finished yet: the end's is the one that is kept
+		function : private : IsMovingStatus(status : String) ~ Bool {
+			return status->Equals("in_progress") | status->Equals("searching") | status->Equals("generating") |
+				status->Equals("interpreting") | status->Equals("calling") | status->Equals("queued");
+		}
+
+		# whether the end still says what was announced of a thing: Nil, "", [] and {} were no saying
+		method : private : Keeps(held : JsonElement, now : JsonElement, name : String) ~ Bool {
+			if(System.Utility.JsonSame->IsAbsent(held)) {
+				return true;
+			};
+
+			# a reasoning item's sealed text is sealed again when the item ends (the announced one and the ended one differ in the real recordings)
+			if(name->Equals("encrypted_content")) {
+				return true;
+			};
+
+			held_type := held->GetType();
+			if(held_type = JsonElement->JsonType->STRING) {
+				if(held->GetString()->Size() = 0) {
+					return true;
+				};
+				if(name->Equals("status") & IsMovingStatus(held->GetString())) {
+					if(now = Nil) {
 						return false;
 					};
+					if(now->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+					ended := now->GetString();
+					return IsMovingStatus(ended) | ended->Equals("completed") | ended->Equals("incomplete") | ended->Equals("failed") | ended->Equals("cancelled");
+				};
+			}
+			else if(held_type = JsonElement->JsonType->OBJECT) {
+				if(held->Size() = 0) {
+					return true;
+				};
+			}
+			else if(held_type = JsonElement->JsonType->ARRAY) {
+				if(held->Size() = 0) {
+					return true;
 				};
 			};
 
-			return true;
+			if(now = Nil) {
+				return false;
+			};
+			if(now->GetType() <> held_type) {
+				return false;
+			};
+
+			if(held_type = JsonElement->JsonType->OBJECT) {
+				names := held->GetNames();
+				each(i : names) {
+					if(<>Keeps(held->Get(names->Get(i)), now->Get(names->Get(i)), names->Get(i))) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+			if(held_type = JsonElement->JsonType->ARRAY) {
+				if(now->Size() < held->Size()) {
+					return false;
+				};
+				each(i : held->Size()) {
+					if(<>Keeps(held->Get(i), now->Get(i), "")) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			return System.Utility.JsonSame->Equal(held, now);
 		}
 
 		# the members that say which item an item is. Hidden: the table the stream checks are made from
@@ -5826,7 +5985,7 @@ Conversations->Delete(conversation->GetId(), token);
 		@return true if successful
 		~#
 		function : Delete(id : String, token : String) ~ Bool {
-			return ReadJson(Transmit("DELETE", "/conversations/{$id}", Nil, "application/json", token, Nil)) <> Nil;
+			return ReadKind(Transmit("DELETE", "/conversations/{$id}", Nil, "application/json", token, Nil), "deleted") <> Nil;
 		}
 
 		#~
@@ -5839,7 +5998,7 @@ Conversations->Delete(conversation->GetId(), token);
 		function : AddItems(id : String, items : Vector<JsonElement>, token : String) ~ JsonElement {
 			request_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			request_json->Insert("items", ItemArray(items));
-			return ReadJson(Transmit("POST", "/conversations/{$id}/items", request_json->ToString()->ToByteArray(), "application/json", token, Nil));
+			return ReadKind(Transmit("POST", "/conversations/{$id}/items", request_json->ToString()->ToByteArray(), "application/json", token, Nil), "list:-");
 		}
 
 		#~
@@ -5850,7 +6009,7 @@ Conversations->Delete(conversation->GetId(), token);
 		@return the list as JSON ('data', 'has_more', 'last_id'), or Nil on an error
 		~#
 		function : ListItems(id : String, limit : Int, token : String) ~ JsonElement {
-			return ReadJson(Transmit("GET", "/conversations/{$id}/items?order=asc&limit={$limit}", Nil, "application/json", token, Nil));
+			return ReadKind(Transmit("GET", "/conversations/{$id}/items?order=asc&limit={$limit}", Nil, "application/json", token, Nil), "list:-");
 		}
 
 		#~
@@ -5861,7 +6020,7 @@ Conversations->Delete(conversation->GetId(), token);
 		@return true if successful
 		~#
 		function : DeleteItem(id : String, item_id : String, token : String) ~ Bool {
-			return ReadJson(Transmit("DELETE", "/conversations/{$id}/items/{$item_id}", Nil, "application/json", token, Nil)) <> Nil;
+			return ReadKind(Transmit("DELETE", "/conversations/{$id}/items/{$item_id}", Nil, "application/json", token, Nil), "conversation") <> Nil;
 		}
 
 		function : private : ItemArray(items : Vector<JsonElement>) ~ JsonElement {
@@ -5873,7 +6032,22 @@ Conversations->Delete(conversation->GetId(), token);
 		}
 
 		function : private : Read(response : Web.HTTP.Response) ~ ConversationInfo {
-			reply_json := ReadJson(response);
+			reply_json := ReadKind(response, "conversation");
+			if(reply_json = Nil) {
+				return Nil;
+			};
+
+			return ConversationInfo->New(reply_json);
+		}
+
+		#~
+		Reads the body of a conversation reply
+		@param body response body
+		@return conversation, or Nil when the body is not a conversation (see GetLastError)
+		@hidden
+		~#
+		function : ParseConversation(body : String) ~ ConversationInfo {
+			reply_json := ParseKind(body, "conversation");
 			if(reply_json = Nil) {
 				return Nil;
 			};
@@ -5994,6 +6168,59 @@ bundle API.OpenAI.Chat {
 		}
 
 		# whether a part that may be left out or null has the members its row gives
+		# the entries of the log probabilities of a choice: each has a token, a log probability, the bytes of the token (each a byte) and its alternatives
+		function : private : AreWholeLogprobs(logprobs_json : JsonElement) ~ Bool {
+			names := ["content", "refusal"];
+			each(n : names) {
+				entries := logprobs_json->Get(names[n]);
+				if(entries <> Nil & <>entries->IsNull()) {
+					each(i : entries->Size()) {
+						if(<>IsLogprobEntry(entries->Get(i), 1)) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		Whether an entry of the log probabilities has what one has: a token, a log probability, bytes that are bytes and alternatives of the same kind
+		@param entry the entry
+		@param depth 1 for an entry of a choice (its alternatives are read too), 0 for an alternative
+		@return true if it is whole
+		@hidden
+		~#
+		function : IsLogprobEntry(entry : JsonElement, depth : Int) ~ Bool {
+			rows := API.OpenAI.Chat.ChatStream->ChunkTable();
+			if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			if(<>System.Utility.RowShape->Fits(entry, System.Utility.RowShape->Members(rows, "logprob"))) {
+				return false;
+			};
+			bytes_json := entry->Get("bytes");
+			if(bytes_json <> Nil & <>bytes_json->IsNull()) {
+				each(b : bytes_json->Size()) {
+					value := System.Utility.JsonSame->WholeNumber(bytes_json->Get(b));
+					if(value < 0 | value > 255) {
+						return false;
+					};
+				};
+			};
+			alternatives := entry->Get("top_logprobs");
+			if(depth > 0 & alternatives <> Nil & <>alternatives->IsNull()) {
+				each(a : alternatives->Size()) {
+					if(<>IsLogprobEntry(alternatives->Get(a), 0)) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
 		function : private : IsPart(json : JsonElement, rows : String[], kind : String) ~ Bool {
 			if(json = Nil) {
 				return true;
@@ -6062,7 +6289,7 @@ bundle API.OpenAI.Chat {
 				logprobs_json := choice_json->Get("logprobs");
 				if(logprobs_json <> Nil) {
 					if(<>logprobs_json->IsNull()) {
-						if(<>System.Utility.RowShape->Fits(logprobs_json, System.Utility.RowShape->Members(API.OpenAI.Chat.ChatStream->ChunkTable(), "logprobs"))) {
+						if(<>System.Utility.RowShape->Fits(logprobs_json, System.Utility.RowShape->Members(API.OpenAI.Chat.ChatStream->ChunkTable(), "logprobs")) | <>AreWholeLogprobs(logprobs_json)) {
 							return "the reply held log probabilities that are not of their kind";
 						};
 					};
@@ -7310,6 +7537,10 @@ if(stream <> Nil) {
 							if(<>IsRow(entry, "logprob")) {
 								return false;
 							};
+							if(<>API.OpenAI.Chat.Completion->IsLogprobEntry(entry, 0)) {
+								Fail("The stream held a log probability that is not of its kind");
+								return false;
+							};
 							alternatives := entry->Get("top_logprobs");
 							if(alternatives <> Nil) {
 								if(alternatives->GetType() = JsonElement->JsonType->ARRAY) {
@@ -8510,7 +8741,17 @@ bundle API.OpenAI.Tuning {
 				path += "?limit={$limit}";
 			};
 
-			root_json := ReadJson(Transmit("GET", path, Nil, "application/json", token, Nil));
+			return ParseJobs(ResponseTextOf(Transmit("GET", path, Nil, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of a listing of tuning jobs
+		@param body response body
+		@return the jobs, or Nil when the body is not a listing of tuning jobs (see GetLastError)
+		@hidden
+		~#
+		function : ParseJobs(body : String) ~ Vector<API.OpenAI.Tuning.Tuner> {
+			root_json := ParseKind(body, "list:fine_tuning.job");
 			if(root_json = Nil) {
 				return Nil;
 			};
@@ -8549,7 +8790,17 @@ bundle API.OpenAI.Tuning {
 				path += "?limit={$limit}";
 			};
 
-			root_json := ReadJson(Transmit("GET", path, Nil, "application/json", token, Nil));
+			return ParseEvents(ResponseTextOf(Transmit("GET", path, Nil, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of a listing of tuning events
+		@param body response body
+		@return the events, or Nil when the body is not a listing of them (see GetLastError)
+		@hidden
+		~#
+		function : ParseEvents(body : String) ~ Vector<API.OpenAI.Tuning.Job> {
+			root_json := ParseKind(body, "list:fine_tuning.job.event");
 			if(root_json = Nil) {
 				return Nil;
 			};
@@ -8588,7 +8839,17 @@ bundle API.OpenAI.Tuning {
 				path += "?limit={$limit}";
 			};
 
-			root_json := ReadJson(Transmit("GET", path, Nil, "application/json", token, Nil));
+			return ParseCheckpoints(ResponseTextOf(Transmit("GET", path, Nil, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of a listing of tuning checkpoints
+		@param body response body
+		@return the checkpoints, or Nil when the body is not a listing of them (see GetLastError)
+		@hidden
+		~#
+		function : ParseCheckpoints(body : String) ~ Vector<API.OpenAI.Tuning.Checkpoint> {
+			root_json := ParseKind(body, "list:fine_tuning.job.checkpoint");
 			if(root_json = Nil) {
 				return Nil;
 			};
@@ -8633,9 +8894,28 @@ bundle API.OpenAI.Tuning {
 				return Nil;
 			};
 
-			job_json := System.Utility.StrictJson->Parse(ResponseText(response));
+			return ParseJob(ResponseText(response));
+		}
+
+		#~
+		Reads the body of a tuning job
+		@param body response body
+		@return the job, or Nil when the body is not a tuning job (see GetLastError)
+		@hidden
+		~#
+		function : ParseJob(body : String) ~ API.OpenAI.Tuning.Tuner {
+			if(body = Nil) {
+				return Nil;
+			};
+			# a job that failed says why in its own 'error' member: it is a job, not the error of the call
+			job_json := System.Utility.StrictJson->Parse(body);
 			if(job_json = Nil | job_json->GetType() <> JsonElement->JsonType->OBJECT | <>job_json->Has("id")) {
-				ParseBody(ResponseText(response));
+				ParseBody(body);
+				return Nil;
+			};
+			fault := RecordFault(job_json, "the reply", 0, "fine_tuning.job");
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
 				return Nil;
 			};
 
@@ -9828,14 +10108,8 @@ image := Image->Generate("A lighthouse at dusk", options, token);
 		@return image result, or Nil on an error body (see GetLastError)
 		~#
 		function : ParseImage(body : String) ~ API.OpenAI.Image {
-			body_json := ParseBody(body);
+			body_json := ParseKind(body, "images");
 			if(body_json = Nil) {
-				return Nil;
-			};
-
-			fault := RecordFault(body_json, "the images reply", 0, "images");
-			if(fault <> Nil) {
-				SetLastError("Unexpected response: " + fault);
 				return Nil;
 			};
 
@@ -10130,12 +10404,14 @@ result := Image->Edit(names, images, "Put the hat on the cat", Nil, Nil, token);
 		}
 
 		function : private : ReadImage(response : Web.HTTP.Response) ~ API.OpenAI.Image {
-			image_json := ReadJson(response);
-			if(image_json = Nil) {
+			if(NoReply(response)) {
+				return Nil;
+			};
+			if(HttpFailed(response)) {
 				return Nil;
 			};
 
-			return API.OpenAI.Image->New(image_json);
+			return ParseImage(ResponseText(response));
 		}
 	}
 
@@ -10288,12 +10564,7 @@ VectorStoreFile->Create(file, store, 1200, 200, attributes, token);
 			data := query_json->ToString()->ToByteArray();
 
 			store_id := store->GetId();
-			response_json := ReadJson(Transmit("POST", "/vector_stores/{$store_id}/files", data, "application/json", token, "assistants=v2"));
-			if(response_json = Nil) {
-				return Nil;
-			};
-
-			return API.OpenAI.VectorStoreFile->New(response_json, store);
+			return ParseStoreFile(ResponseTextOf(Transmit("POST", "/vector_stores/{$store_id}/files", data, "application/json", token, "assistants=v2")), store);
 		}
 
 		#~
@@ -10304,7 +10575,18 @@ VectorStoreFile->Create(file, store, 1200, 200, attributes, token);
 		~#
 		function : ListStoreFiles(store : VectorStore, token : String) ~ Vector<VectorStoreFile> {
 			store_id := store->GetId();
-			response_json := ReadJson(Transmit("GET", "/vector_stores/{$store_id}/files", Nil, "application/json", token, "assistants=v2"));
+			return ParseStoreFileList(ResponseTextOf(Transmit("GET", "/vector_stores/{$store_id}/files", Nil, "application/json", token, "assistants=v2")), store);
+		}
+
+		#~
+		Reads the body of a listing of the files of a vector store
+		@param body response body
+		@param store vector store
+		@return the files, or Nil when the body is not such a listing (see GetLastError)
+		@hidden
+		~#
+		function : ParseStoreFileList(body : String, store : VectorStore) ~ Vector<VectorStoreFile> {
+			response_json := ParseKind(body, "list:vector_store.file");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -10329,7 +10611,18 @@ VectorStoreFile->Create(file, store, 1200, 200, attributes, token);
 		~#
 		function : Load(store_file_id : String, store : VectorStore, token : String) ~ VectorStoreFile {
 			store_id := store->GetId();
-			response_json := ReadJson(Transmit("GET", "/vector_stores/{$store_id}/files/{$store_file_id}", Nil, "application/json", token, "assistants=v2"));
+			return ParseStoreFile(ResponseTextOf(Transmit("GET", "/vector_stores/{$store_id}/files/{$store_file_id}", Nil, "application/json", token, "assistants=v2")), store);
+		}
+
+		#~
+		Reads the body of a file of a vector store
+		@param body response body
+		@param store vector store
+		@return the file, or Nil when the body is not one (see GetLastError)
+		@hidden
+		~#
+		function : ParseStoreFile(body : String, store : VectorStore) ~ VectorStoreFile {
+			response_json := ParseKind(body, "vector_store.file");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -10346,7 +10639,7 @@ VectorStoreFile->Create(file, store, 1200, 200, attributes, token);
 		~#
 		function : Delete(store_file_id : String, store : VectorStore, token : String) ~ Bool {
 			store_id := store->GetId();
-			file_json := ReadJson(Transmit("DELETE", "/vector_stores/{$store_id}/files/{$store_file_id}", Nil, "application/json", token, "assistants=v2"));
+			file_json := ReadKind(Transmit("DELETE", "/vector_stores/{$store_id}/files/{$store_file_id}", Nil, "application/json", token, "assistants=v2"), "deleted");
 			deleted := TextMember(file_json, "deleted");
 
 			return deleted <> Nil & deleted->Equals("true");
@@ -10705,14 +10998,18 @@ each(result in results) {
 		~#
 		function : Search(id : String, request_json : JsonElement, token : String) ~ Vector<VectorSearchResult> {
 			data := request_json->ToString()->ToByteArray();
-			response_json := ReadJson(Transmit("POST", "/vector_stores/{$id}/search", data, "application/json", token, "assistants=v2"));
-			if(response_json = Nil) {
-				return Nil;
-			};
+			return ParseSearch(ResponseTextOf(Transmit("POST", "/vector_stores/{$id}/search", data, "application/json", token, "assistants=v2")));
+		}
 
-			fault := RecordFault(response_json, "the search reply", 0, "vector_store.search_results.page");
-			if(fault <> Nil) {
-				SetLastError("Unexpected response: " + fault);
+		#~
+		Reads the body of a vector store search
+		@param body response body
+		@return the matches, or Nil when the body is not a page of search results (see GetLastError)
+		@hidden
+		~#
+		function : ParseSearch(body : String) ~ Vector<VectorSearchResult> {
+			response_json := ParseKind(body, "vector_store.search_results.page");
+			if(response_json = Nil) {
 				return Nil;
 			};
 
@@ -10743,7 +11040,18 @@ each(result in results) {
 		@return list of vector stores
 		~#
 		function : ListStores(non_empties : Bool, token : String) ~ Vector<VectorStore> {
-			response_json := ReadJson(Transmit("GET", "/vector_stores", Nil, "application/json", token, "assistants=v2"));
+			return ParseStoreList(ResponseTextOf(Transmit("GET", "/vector_stores", Nil, "application/json", token, "assistants=v2")), non_empties);
+		}
+
+		#~
+		Reads the body of a listing of vector stores
+		@param body response body
+		@param non_empties true to list every store, false to leave out those that hold no data
+		@return the stores, or Nil when the body is not a listing of them (see GetLastError)
+		@hidden
+		~#
+		function : ParseStoreList(body : String, non_empties : Bool) ~ Vector<VectorStore> {
+			response_json := ParseKind(body, "list:vector_store");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -10769,7 +11077,7 @@ each(result in results) {
 		@return true if successful, false otherwise
 		~#
 		function : Delete(id : String, token : String) ~ Bool {
-			file_json := ReadJson(Transmit("DELETE", "/vector_stores/{$id}", Nil, "application/json", token, "assistants=v2"));
+			file_json := ReadKind(Transmit("DELETE", "/vector_stores/{$id}", Nil, "application/json", token, "assistants=v2"), "deleted");
 			deleted := TextMember(file_json, "deleted");
 
 			return deleted <> Nil & deleted->Equals("true");
@@ -10807,7 +11115,17 @@ each(result in results) {
 		}
 
 		function : private : ReadStore(response : Web.HTTP.Response) ~ API.OpenAI.VectorStore {
-			response_json := ReadJson(response);
+			return ParseStore(ResponseTextOf(response));
+		}
+
+		#~
+		Reads the body of a vector store
+		@param body response body
+		@return the store, or Nil when the body is not one (see GetLastError)
+		@hidden
+		~#
+		function : ParseStore(body : String) ~ API.OpenAI.VectorStore {
+			response_json := ParseKind(body, "vector_store");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -10965,7 +11283,18 @@ else {
 		@return file reference
 		~#
 		function : Load(id : String, token : String) ~ API.OpenAI.File {
-			file_json := ReadJson(Transmit("GET", "/files/{$id}", Nil, "application/json", token, Nil));
+			return ParseFile(ResponseTextOf(Transmit("GET", "/files/{$id}", Nil, "application/json", token, Nil)), token);
+		}
+
+		#~
+		Reads the body of a file record
+		@param body response body
+		@param token API token
+		@return the file, or Nil when the body is not one (see GetLastError)
+		@hidden
+		~#
+		function : ParseFile(body : String, token : String) ~ API.OpenAI.File {
+			file_json := ParseKind(body, "file");
 			if(file_json = Nil) {
 				return Nil;
 			};
@@ -10980,7 +11309,7 @@ else {
 		@return true if successful, false otherwise
 		~#
 		function : Delete(id : String, token : String) ~ Bool {
-			file_json := ReadJson(Transmit("DELETE", "/files/{$id}", Nil, "application/json", token, Nil));
+			file_json := ReadKind(Transmit("DELETE", "/files/{$id}", Nil, "application/json", token, Nil), "deleted");
 			deleted := TextMember(file_json, "deleted");
 
 			return deleted <> Nil & deleted->Equals("true");
@@ -11069,7 +11398,7 @@ else {
 		@return files, or Nil on an error body (see GetLastError)
 		~#
 		function : ParseFileList(body : String, token : String) ~ Vector<API.OpenAI.File> {
-			root_json := ParseBody(body);
+			root_json := ParseKind(body, "list:file");
 			if(root_json = Nil) {
 				return Nil;
 			};
@@ -11270,7 +11599,17 @@ each(model in models) {
 		@return models, or Nil on an error (see EndPoint->GetLastError)
 		~#
 		function : List(token : String) ~ Vector<ModelCard> {
-			reply_json := API.OpenAI.EndPoint->ReadJson(API.OpenAI.EndPoint->Transmit("GET", "/models", Nil, "application/json", token, Nil));
+			return ParseList(API.OpenAI.EndPoint->ResponseTextOf(API.OpenAI.EndPoint->Transmit("GET", "/models", Nil, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of the list of models
+		@param body response body
+		@return models, or Nil when the body is not a list of models (see EndPoint->GetLastError)
+		@hidden
+		~#
+		function : ParseList(body : String) ~ Vector<ModelCard> {
+			reply_json := API.OpenAI.EndPoint->ParseKind(body, "list:model");
 			if(reply_json = Nil) {
 				return Nil;
 			};
@@ -11297,7 +11636,17 @@ model := Models->Load(Models->GPT_6_LUNA(), token);
 ```
 		~#
 		function : Load(id : String, token : String) ~ ModelCard {
-			reply_json := API.OpenAI.EndPoint->ReadJson(API.OpenAI.EndPoint->Transmit("GET", "/models/{$id}", Nil, "application/json", token, Nil));
+			return ParseModel(API.OpenAI.EndPoint->ResponseTextOf(API.OpenAI.EndPoint->Transmit("GET", "/models/{$id}", Nil, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of one model
+		@param body response body
+		@return the model, or Nil when the body is not a model (see EndPoint->GetLastError)
+		@hidden
+		~#
+		function : ParseModel(body : String) ~ ModelCard {
+			reply_json := API.OpenAI.EndPoint->ParseKind(body, "model");
 			if(reply_json = Nil) {
 				return Nil;
 			};
@@ -11474,22 +11823,22 @@ request->AddScore("urgency", "How urgent is it?", labels, descriptions);
 		~#
 		method : public : Send(token : String) ~ Vector<DecisionOutcome> {
 			data := ToJson()->ToString()->ToByteArray();
-			reply_json := ReadJson(Transmit("POST", "/decisions", data, "application/json", token, Nil));
+			return ParseDecisions(ResponseTextOf(Transmit("POST", "/decisions", data, "application/json", token, Nil)));
+		}
+
+		#~
+		Reads the body of a decisions reply
+		@param body response body
+		@return the outcomes, or Nil when the body is not a decisions reply (see GetLastError)
+		@hidden
+		~#
+		function : ParseDecisions(body : String) ~ Vector<DecisionOutcome> {
+			reply_json := ParseKind(body, "decisions");
 			if(reply_json = Nil) {
 				return Nil;
 			};
 
 			answers_json := reply_json->Get("answers");
-			if(answers_json = Nil | answers_json->GetType() <> JsonElement->JsonType->ARRAY) {
-				SetLastError("Unexpected response: no 'answers' array");
-				return Nil;
-			};
-			fault := RecordFault(reply_json, "the decisions reply", 0, "decisions");
-			if(fault <> Nil) {
-				SetLastError("Unexpected response: " + fault);
-				return Nil;
-			};
-
 			answers := Vector->New()<DecisionOutcome>;
 			each(answer_json in answers_json) {
 				answers->AddBack(DecisionOutcome->New(answer_json));
@@ -11651,7 +12000,7 @@ embedding := Embedding->Create("Hello world", Models->TEXT_EMBEDDING_3_SMALL(), 
 		@return float array of embedding values, or Nil on an error body (see EndPoint->GetLastError)
 		~#
 		function : ParseEmbedding(body : String) ~ Float[] {
-			response_json := EndPoint->ParseBody(body);
+			response_json := EndPoint->ParseKind(body, "list:embedding");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -11827,24 +12176,10 @@ if(result->IsFlagged()) {
 		@return moderation result, or Nil on an error body (see GetLastError)
 		~#
 		function : ParseModeration(body : String, model : String) ~ ModerationResult {
-			response_json := ParseBody(body);
+			response_json := ParseKind(body, "moderation");
 			if(response_json <> Nil) {
-				fault := RecordFault(response_json, "the moderation reply", 0, "moderation");
-				if(fault <> Nil) {
-					SetLastError("Unexpected response: " + fault);
-					return Nil;
-				};
-
-				id := "";
-				id_json := response_json->Get("id");
-				if(id_json <> Nil) {
-					id := id_json->GetString();
-				};
-				resp_model := model;
-				model_json := response_json->Get("model");
-				if(model_json <> Nil) {
-					resp_model := model_json->GetString();
-				};
+				id := TextMember(response_json, "id") ?? "";
+				resp_model := TextMember(response_json, "model") ?? model;
 				results_json := response_json->Get("results");
 				if(results_json <> Nil & results_json->GetType() = JsonElement->JsonType->ARRAY) {
 					if(results_json->Size() > 0) {
@@ -11880,30 +12215,20 @@ if(result->IsFlagged()) {
 		@param job_json batch JSON object
 		~#
 		New(job_json : JsonElement) {
-			id_json := job_json->Get("id");
-			if(id_json <> Nil) { @id := id_json->GetString(); };
-			status_json := job_json->Get("status");
-			if(status_json <> Nil) { @status := status_json->GetString(); };
-			ep_json := job_json->Get("endpoint");
-			if(ep_json <> Nil) { @endpoint := ep_json->GetString(); };
-			in_json := job_json->Get("input_file_id");
-			if(in_json <> Nil) { @input_file_id := in_json->GetString(); };
-			out_json := job_json->Get("output_file_id");
-			if(out_json <> Nil) { @output_file_id := out_json->GetString(); };
-			err_json := job_json->Get("error_file_id");
-			if(err_json <> Nil) { @error_file_id := err_json->GetString(); };
-			created_json := job_json->Get("created_at");
-			if(created_json <> Nil) { @created_at := created_json->GetInt(); };
-			done_json := job_json->Get("completed_at");
-			if(done_json <> Nil) { @completed_at := done_json->GetInt(); };
+			# a member that is null is a member that is not there (the kinds are held by RecordFault before this is read)
+			@id := API.OpenAI.EndPoint->TextMember(job_json, "id");
+			@status := API.OpenAI.EndPoint->TextMember(job_json, "status");
+			@endpoint := API.OpenAI.EndPoint->TextMember(job_json, "endpoint");
+			@input_file_id := API.OpenAI.EndPoint->TextMember(job_json, "input_file_id");
+			@output_file_id := API.OpenAI.EndPoint->TextMember(job_json, "output_file_id");
+			@error_file_id := API.OpenAI.EndPoint->TextMember(job_json, "error_file_id");
+			@created_at := API.OpenAI.EndPoint->IntMember(job_json, "created_at");
+			@completed_at := API.OpenAI.EndPoint->IntMember(job_json, "completed_at");
 			counts_json := job_json->Get("request_counts");
 			if(counts_json <> Nil) {
-				total_json := counts_json->Get("total");
-				if(total_json <> Nil) { @total := total_json->GetInt(); };
-				comp_json := counts_json->Get("completed");
-				if(comp_json <> Nil) { @completed := comp_json->GetInt(); };
-				fail_json := counts_json->Get("failed");
-				if(fail_json <> Nil) { @failed := fail_json->GetInt(); };
+				@total := API.OpenAI.EndPoint->IntMember(counts_json, "total");
+				@completed := API.OpenAI.EndPoint->IntMember(counts_json, "completed");
+				@failed := API.OpenAI.EndPoint->IntMember(counts_json, "failed");
 			};
 		}
 
@@ -12055,7 +12380,7 @@ job = Batch->Get(job->GetId(), token);
 		@return batch job, Nil on an error body (see GetLastError)
 		~#
 		function : ParseBatchJob(body : String) ~ BatchJob {
-			response_json := ParseBody(body);
+			response_json := ParseKind(body, "batch");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -12069,7 +12394,7 @@ job = Batch->Get(job->GetId(), token);
 		@return list of batch jobs, Nil on an error body (see GetLastError)
 		~#
 		function : ParseBatchList(body : String) ~ Vector<BatchJob> {
-			response_json := ParseBody(body);
+			response_json := ParseKind(body, "list:batch");
 			if(response_json = Nil) {
 				return Nil;
 			};
@@ -12712,8 +13037,29 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
-			# a record of the account endpoints (a file, a model, a batch, a vector store, a listing of them) is held to its kind
-			fault := RecordFault(body_json, "the reply", 0, Nil);
+			return body_json;
+		}
+
+		#~
+		Reads the body of a record of the account endpoints: as ParseBody, and held to the kind of record the CALLER expects
+		(a record's own 'object' is checked against it, never believed): see RecordFault
+		@param body response body
+		@param expected the kind of record ("file"), of a listing and its entries ("list:file"), see RecordTable
+		@return JSON object, or Nil on failure (see GetLastError)
+		@hidden
+		~#
+		function : ParseKind(body : String, expected : String) ~ JsonElement {
+			# no body at all is a call that failed, and said why (see ResponseTextOf)
+			if(body = Nil) {
+				return Nil;
+			};
+
+			body_json := ParseBody(body);
+			if(body_json = Nil) {
+				return Nil;
+			};
+
+			fault := RecordFault(body_json, "the reply", 0, expected);
 			if(fault <> Nil) {
 				SetLastError("Unexpected response: " + fault);
 				return Nil;
@@ -12723,13 +13069,52 @@ seconds := EndPoint->GetRetryAfter();
 		}
 
 		#~
+		The text of a reply for ParseKind: Nil when there was no answer or the status was outside 2xx (the last error says which)
+		@param response HTTP response, or Nil
+		@return the body text, or Nil
+		@hidden
+		~#
+		function : ResponseTextOf(response : Web.HTTP.Response) ~ String {
+			if(NoReply(response)) {
+				return Nil;
+			};
+
+			if(HttpFailed(response)) {
+				return Nil;
+			};
+
+			return ResponseText(response);
+		}
+
+		#~
+		Reads the JSON object of a reply as ReadJson does, held to the kind of record the caller expects (see ParseKind)
+		@param response HTTP response, or Nil
+		@param expected the kind of record the call is for
+		@return JSON object, or Nil on failure (see GetLastError)
+		@hidden
+		~#
+		function : ReadKind(response : Web.HTTP.Response, expected : String) ~ JsonElement {
+			if(NoReply(response)) {
+				return Nil;
+			};
+
+			if(HttpFailed(response)) {
+				return Nil;
+			};
+
+			return ParseKind(ResponseText(response), expected);
+		}
+
+		#~
 		What the records of the account endpoints are made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape)
 		keyed by the 'object' the record carries: a count is a whole number from 0 up (c), an id and a name are text. The tests go through this table
 		@return the rows
 		@hidden
 		~#
 		function : RecordTable() ~ String[] {
-			return ["list|object:s,data?:a,has_more?:b,first_id?:s,last_id?:s",
+			return ["list|object:s,data:a,has_more?:b,first_id?:s,last_id?:s",
+				"deleted|id?:s,object?:s,deleted:b",
+				"transcription|text?:s,language?:s,duration?:n,usage?:o,segments?:a,words?:a,logprobs?:a",
 				"file|id:s,object:s,bytes?:c,created_at?:c,expires_at?:c,filename?:s,purpose?:s,status?:s",
 				"model|id:s,object:s,created?:c,owned_by?:s,shutdown_date?:s",
 				"batch|id:s,object:s,endpoint?:s,status?:s,model?:s,input_file_id?:s,output_file_id?:s,error_file_id?:s,created_at?:c,in_progress_at?:c,expires_at?:c,finalizing_at?:c,completed_at?:c,failed_at?:c,expired_at?:c,cancelling_at?:c,cancelled_at?:c,request_counts?:o,usage?:o,errors?:o,metadata?:o",
@@ -12742,14 +13127,50 @@ seconds := EndPoint->GetRetryAfter();
 				"fine_tuning.job.checkpoint|id:s,object:s,created_at?:c,fine_tuned_model_checkpoint?:s,step_number?:c,fine_tuning_job_id?:s,metrics?:o",
 				"fine_tuning.job.event|id:s,object:s,created_at?:c,level?:s,message?:s,type?:s,data?:o",
 				"embedding|object:s,index?:c,embedding?:as",
-				"vector_store.search_results.page|object:s,data?:a,has_more?:b",
+				"vector_store.search_results.page|object:s,data:a,has_more?:b,search_query?:as,next_page?:s",
 				"vector_store.search_result|file_id?:s,filename?:s,score?:n,attributes?:o,content?:a",
-				"images|created?:c,data?:a,usage?:o",
+				"images|created?:c,data:a,usage?:o,background?:s,output_format?:s,quality?:s,size?:s",
 				"image|url?:s,b64_json?:s,revised_prompt?:s",
-				"moderation|id?:s,model?:s,results?:a",
+				"moderation|id?:s,model?:s,results:a",
 				"moderation.result|flagged:b,categories?:o,category_scores?:o,category_applied_input_types?:o",
 				"decisions|answers:a",
 				"decision|type:s,name?:s,probability?:n,choice?:s,score?:n,confidence?:n"];
+		}
+
+		# the member of a record, deeper than its own members, that a getter reads as a kind it may not be: the text of a
+		# match of a search, the Boolean of a category and the number of its score
+		function : private : InnerFault(kind : String, record_json : JsonElement) ~ String {
+			if(kind->Equals("vector_store.search_result")) {
+				content_json := record_json->Get("content");
+				if(content_json <> Nil & <>content_json->IsNull()) {
+					each(i : content_json->Size()) {
+						if(System.Utility.RowShape->Misfit(content_json->Get(i), "type?:s,text?:s") <> Nil) {
+							return "content[{$i}]";
+						};
+					};
+				};
+			}
+			else if(kind->Equals("moderation.result")) {
+				categories := ["categories", "category_scores"];
+				each(c : categories) {
+					inner_json := record_json->Get(categories[c]);
+					if(inner_json <> Nil & <>inner_json->IsNull()) {
+						# the names hold a slash ("hate/threatening"), which a row of members would read as a choice
+						names := inner_json->GetNames();
+						each(n : names) {
+							value_type := inner_json->Get(names->Get(n))->GetType();
+							if(c = 0 & value_type <> JsonElement->JsonType->TRUE & value_type <> JsonElement->JsonType->FALSE) {
+								return categories[c];
+							};
+							if(c = 1 & value_type <> JsonElement->JsonType->NUMBER) {
+								return categories[c];
+							};
+						};
+					};
+				};
+			};
+
+			return Nil;
 		}
 
 		# the member that holds the entries of a kind of record, and the kind each entry is ("data|" for entries that carry their own 'object')
@@ -12773,40 +13194,51 @@ seconds := EndPoint->GetRetryAfter();
 			return Nil;
 		}
 
-		# why a record is not one of its kind, or Nil: a member that has the wrong JSON kind, a count that is not whole, a
-		# 'usage' with one, and for a listing each of its entries; a record of a kind the table has no row for is let by
-		function : RecordFault(record_json : JsonElement, where : String, depth : Int, forced : String) ~ String {
+		# why a record is not the kind the CALLER expects, or Nil: the record's own 'object' must say that kind (it is never
+		# believed: a model in a file listing is no file), a member that has the wrong JSON kind, a count that is not whole, a
+		# 'usage' with one, and for a listing each of its entries ("list:file" expects files; "list:-" leaves its entries unread).
+		# A kind the table has no row for, or a Nil one, is let by
+		function : RecordFault(record_json : JsonElement, where : String, depth : Int, expected : String) ~ String {
 			if(record_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				return "{$where} is not an object";
-			};
-			if(depth > 1) {
-				return Nil;
-			};
-
-			kind_json := record_json->Get("object");
-			if(kind_json <> Nil) {
-				if(<>kind_json->IsNull()) {
-					if(kind_json->GetType() <> JsonElement->JsonType->STRING) {
-						return "{$where} has an 'object' that is not text";
-					};
-				};
 			};
 			if(<>API.OpenAI.Responses.TokenUsage->IsWhole(record_json->Get("usage"))) {
 				return "{$where} has a 'usage' with a count that is not a whole number";
 			};
-			if(forced = Nil & (kind_json = Nil | kind_json->IsNull())) {
+			if(expected = Nil | depth > 1) {
 				return Nil;
 			};
 
-			kind := forced ?? kind_json->GetString();
+			kind := expected;
+			entry_kind : String := Nil;
+			colon := expected->Find(':');
+			if(colon > -1) {
+				kind := expected->SubString(0, colon);
+				entry_kind := expected->SubString(colon + 1, expected->Size() - colon - 1);
+			};
 			rows := RecordTable();
 			members := System.Utility.RowShape->Members(rows, kind);
 			if(members = Nil) {
 				return Nil;
 			};
+
+			# what the record says it is must be what the call asked for
+			if(<>kind->Equals("deleted") & (members->StartsWith("object:s") | members->Find(",object:s") > -1)) {
+				object_json := record_json->Get("object");
+				if(object_json = Nil | object_json->GetType() <> JsonElement->JsonType->STRING) {
+					return "{$where} is not a '{$kind}': it has no 'object' that is text";
+				};
+				if(<>object_json->GetString()->Equals(kind)) {
+					return "{$where} is not a '{$kind}': its 'object' says it is something else";
+				};
+			};
 			member := System.Utility.RowShape->Misfit(record_json, members);
 			if(member <> Nil) {
 				return "{$where}, a '{$kind}', has no '{$member}' or has one that is not of its kind";
+			};
+			member := InnerFault(kind, record_json);
+			if(member <> Nil) {
+				return "{$where}, a '{$kind}', has a '{$member}' that is not of its kind";
 			};
 
 			nested : String := Nil;
@@ -12830,13 +13262,16 @@ seconds := EndPoint->GetRetryAfter();
 			if(entries <> Nil) {
 				bar := entries->Find('|');
 				data_json := record_json->Get(entries->SubString(0, bar));
-				entry_kind : String := Nil;
+				inner_kind : String := Nil;
 				if(bar < entries->Size() - 1) {
-					entry_kind := entries->SubString(bar + 1, entries->Size() - bar - 1);
+					inner_kind := entries->SubString(bar + 1, entries->Size() - bar - 1);
+				}
+				else if(entry_kind <> Nil & <>entry_kind->Equals("-")) {
+					inner_kind := entry_kind;
 				};
-				if(data_json <> Nil & <>data_json->IsNull()) {
+				if(data_json <> Nil & <>data_json->IsNull() & inner_kind <> Nil) {
 					each(i : data_json->Size()) {
-						fault := RecordFault(data_json->Get(i), "entry {$i} of the reply", depth + 1, entry_kind);
+						fault := RecordFault(data_json->Get(i), "entry {$i} of the reply", depth + 1, inner_kind);
 						if(fault <> Nil) {
 							return fault;
 						};

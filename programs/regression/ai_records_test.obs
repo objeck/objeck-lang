@@ -110,7 +110,7 @@ class AiRecordsTest {
 		Check("a batch list with a count that is true is refused", API.OpenAI.Batch->ParseBatchList(listing->ReplaceAll("'total':3"->ReplaceAll("'", "\""), "\"total\":true")) = Nil);
 
 		store := Q("{'object':'list','data':[{'id':'vs_1','object':'vector_store','name':'n','status':'completed','created_at':1700000000,'usage_bytes':1024,'file_counts':{'in_progress':0,'completed':1,'failed':0,'cancelled':0,'total':1}}]}");
-		Check("a vector store listing that is whole is read", API.OpenAI.EndPoint->ParseBody(store) <> Nil);
+		Check("a vector store listing that is whole is read", API.OpenAI.VectorStore->ParseStoreList(store, true) <> Nil);
 		changes := ["'usage_bytes':1024=>'usage_bytes':true", "'completed':1=>'completed':1.5", "'total':1=>'total':-1", "'failed':0=>'failed':'0'", "'name':'n'=>'name':7",
 			"'status':'completed'=>'status':true", "'created_at':1700000000=>'created_at':'x'", "'file_counts':{=>'file_counts':{'extra':1,", "'id':'vs_1'=>'id':7"];
 		variants := Variants(Q(store), ChangesOf(changes));
@@ -118,17 +118,17 @@ class AiRecordsTest {
 			API.OpenAI.EndPoint->SetLastError(Nil);
 			# the fifth of these only adds a member, and is read
 			expected_nil := <>changes[i]->StartsWith("'file_counts':{=>");
-			Check("OpenAI vector store: {$changes[i]}", (API.OpenAI.EndPoint->ParseBody(variants->Get(i)) = Nil) = expected_nil);
+			Check("OpenAI vector store: {$changes[i]}", (API.OpenAI.VectorStore->ParseStoreList(variants->Get(i), true) = Nil) = expected_nil);
 		};
 
 		models := Q("{'object':'list','data':[{'id':'gpt-x','object':'model','created':1700000000,'owned_by':'openai'}]}");
-		Check("a model list that is whole is read", API.OpenAI.EndPoint->ParseBody(models) <> Nil);
+		Check("a model list that is whole is read", API.OpenAI.Models->ParseList(models) <> Nil);
 		changes := ["'created':1700000000=>'created':'x'", "'created':1700000000=>'created':-5", "'id':'gpt-x'=>'id':7", "'owned_by':'openai'=>'owned_by':7", "'data':[{=>'data':['x',{", "'object':'list'=>'object':7",
 			"'created':1700000000=>'created':1700000000,'created':1"];
 		variants := Variants(Q(models), ChangesOf(changes));
 		each(i : variants) {
 			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI model list: {$changes[i]}", API.OpenAI.EndPoint->ParseBody(variants->Get(i)) = Nil);
+			Check("OpenAI model list: {$changes[i]}", API.OpenAI.Models->ParseList(variants->Get(i)) = Nil);
 		};
 
 		image := Q("{'created':1700000000,'data':[{'b64_json':'AAAA','revised_prompt':'p'}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7}}");

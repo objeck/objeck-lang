@@ -494,7 +494,7 @@ class OpenAIParseTest {
     Check("an error body sets the last error", HasError("Incorrect API key provided"));
     EndPoint->SetLastError(Nil);
     Check("a body without data yields Nil", Embedding->ParseEmbedding("{\"object\":\"list\"}") = Nil);
-    Check("a body without data sets the last error", HasError("no embedding"));
+    Check("a body without data sets the last error", HasError("data"));
   }
 
   function : TestImages() ~ Nil {
@@ -540,7 +540,7 @@ class OpenAIParseTest {
     Check("an error body yields Nil", API.OpenAI.File->ParseFileList(ErrorBody(), "sk-test") = Nil);
     Check("an error body sets the last error", HasError("Incorrect API key provided"));
     files := API.OpenAI.File->ParseFileList("{\"object\":\"list\"}", "sk-test");
-    Check("a listing without data is empty", files <> Nil & files->Size() = 0);
+    Check("a listing without data is refused, not read as an empty one", files = Nil & HasError("data"));
   }
 
   function : TestModeration() ~ Nil {

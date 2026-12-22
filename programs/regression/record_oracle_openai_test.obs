@@ -1,0 +1,781 @@
+# EXTRA_LIBS: openai,net,net_server,json,cipher,misc
+# TIMEOUT: 600
+#~
+A getter-differential oracle over every OpenAI parser of a record that is not a chat or a Responses reply (those are in record_oracle_whole_test).
+For each parser there is one reply that is whole, read, and every getter of what it gave (and of every record in it) is written down: the
+fingerprint. Then, for every node of the reply (each member, each entry of a list, and the object and list nodes), a copy is made that differs
+in that one place: the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a
+fraction, a negative number or one beyond 64 bits, digits written as text, the member said twice, an unknown member added, and, for the
+members the record cannot be without, the member left out. The parser must refuse the copy, or give a result with the SAME fingerprint
+(the change was in a member nobody reads). Anything else is a silent change: a result in which a 3.5 became 3, a {} became 0, a list became
+empty or an entry was skipped. A null stands for the member left out. Members that a getter hands back as they came (raw JSON) are not entered.
+~#
+use Collection;
+use Data.JSON;
+use API.OpenAI;
+class Node {
+	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
+	@whole : Bool;
+	@path : String;
+	@name : String;
+	@in_object : Bool;
+	@in_array : Bool;
+	@text : String;
+
+	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String) {
+		@kind := kind;
+		@whole := whole;
+		@path := path;
+		@name := name;
+		@in_object := in_object;
+		@in_array := in_array;
+		@text := text;
+	}
+
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : IsWhole() ~ Bool { return @whole; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetName() ~ String { return @name; }
+	method : public : InObject() ~ Bool { return @in_object; }
+	method : public : InArray() ~ Bool { return @in_array; }
+	method : public : GetText() ~ String { return @text; }
+}
+
+class Sample {
+	@name : String;
+	@kind : Int;
+	@json : String;
+	@required : String;
+	@raw : String;
+
+	New(name : String, kind : Int, json : String, required : String, raw : String) {
+		@name := name;
+		@kind := kind;
+		@json := json;
+		@required := required;
+		@raw := raw;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : GetJson() ~ String { return @json; }
+	method : public : GetRequired() ~ String { return @required; }
+	method : public : GetRaw() ~ String { return @raw; }
+}
+
+class Oracle {
+	@checks : static : Int;
+	@failures : static : Int;
+	@shown : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# ---- fingerprints: what every getter of a result says
+	function : Fp(b : String, why : String, value : String) ~ Nil {
+		b->Append(why);
+		b->Append('=');
+		b->Append(value = Nil ? "<nil>" : value);
+		b->Append('\n');
+	}
+
+	function : Js(element : JsonElement) ~ String {
+		if(element = Nil) {
+			return Nil;
+		};
+
+		if(element->IsNull()) {
+			return Nil;
+		};
+
+		return element->ToString();
+	}
+
+	function : Strs(values : Vector<String>) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values->Get(i) = Nil ? "<nil>" : values->Get(i));
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	function : Strs2(values : String[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values[i] = Nil ? "<nil>" : values[i]);
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	function : Flts(values : Float[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append('[');
+			text->Append(values[i]->ToString());
+			text->Append(']');
+		};
+
+		return "{$values->Size()}:{$text}";
+	}
+
+	# ---- the tree of a sample, in the order Emit writes it
+	function : Collect(element : JsonElement, path : String, name : String, in_object : Bool, in_array : Bool, nodes : Vector<Node>) ~ Nil {
+		type := element->GetType();
+		kind := 3;
+		whole := false;
+		text := element->ToString();
+		if(type = JsonElement->JsonType->STRING) {
+			kind := 0;
+		}
+		else if(type = JsonElement->JsonType->NUMBER) {
+			kind := 1;
+			whole := text->Find('.') < 0 & text->Find('e') < 0 & text->Find('E') < 0;
+		}
+		else if(type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE) {
+			kind := 2;
+		}
+		else if(type = JsonElement->JsonType->OBJECT) {
+			kind := 4;
+		}
+		else if(type = JsonElement->JsonType->ARRAY) {
+			kind := 5;
+		};
+		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text));
+
+		if(kind = 4) {
+			names := element->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				Collect(element->Get(member), "{$path}.{$member}", member, true, false, nodes);
+			};
+		}
+		else if(kind = 5) {
+			each(i : element->Size()) {
+				Collect(element->Get(i), "{$path}[{$i}]", "", false, true, nodes);
+			};
+		};
+	}
+
+	# the document again, with the node 'target' changed: mode 1 replaces it with the text 'repl', 2 takes it out of
+	# its object or list, 3 says it twice, 4 adds a member nobody knows to an object; mode 0 changes nothing
+	function : Emit(element : JsonElement, counter : Int[], target : Int, mode : Int, repl : String) ~ String {
+		idx := counter[0];
+		counter[0] := idx + 1;
+		if(idx = target & mode = 1) {
+			return repl;
+		};
+
+		type := element->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			out := String->New();
+			out->Append('{');
+			first := true;
+			names := element->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				child := counter[0];
+				value := Emit(element->Get(name), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				member := JsonElement->New(name)->ToString() + ":" + value;
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(member);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(member);
+				};
+			};
+			if(idx = target & mode = 4) {
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append("\"zz_unknown\":1");
+			};
+			out->Append('}');
+
+			return out;
+		};
+
+		if(type = JsonElement->JsonType->ARRAY) {
+			out := String->New();
+			out->Append('[');
+			first := true;
+			each(i : element->Size()) {
+				child := counter[0];
+				value := Emit(element->Get(i), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(value);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(value);
+				};
+			};
+			out->Append(']');
+
+			return out;
+		};
+
+		return element->ToString();
+	}
+
+	function : IsDigits(quoted : String) ~ Bool {
+		if(quoted->Size() < 3) {
+			return false;
+		};
+		for(i := 1; i < quoted->Size() - 1; i += 1;) {
+			c := quoted->Get(i);
+			if(c < '0' | c > '9') {
+				return false;
+			};
+		};
+
+		return true;
+	}
+
+	# the texts that a node may be replaced with: each is of a kind other than the node's, or is a fraction, a negative or a
+	# huge number where a whole one was, or says the same thing in the wrong form (digits as text)
+	function : Alternatives(node : Node) ~ Vector<String> {
+		alts := Vector->New()<String>;
+		kind := node->GetKind();
+		if(kind = 0) {
+			# digits as text are the same value as the number of those digits
+			alts->AddBack(IsDigits(node->GetText()) ? node->GetText()->SubString(1, node->GetText()->Size() - 2) : "7");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			alts->AddBack("[" + node->GetText() + "]");
+		}
+		else if(kind = 1) {
+			alts->AddBack("\"" + node->GetText() + "\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			if(node->IsWhole()) {
+				alts->AddBack(node->GetText() + ".5");
+				alts->AddBack("-1");
+				alts->AddBack("1e30");
+			};
+		}
+		else if(kind = 2) {
+			alts->AddBack(node->GetText()->Equals("true") ? "\"true\"" : "\"false\"");
+			alts->AddBack("1");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+		}
+		else if(kind = 4) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("[]");
+		}
+		else if(kind = 5) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+		};
+
+		return alts;
+	}
+
+	# whether a node is inside a member that a getter hands back as it came (its members are not the library's to check)
+	function : IsRaw(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith("=")) {
+				continue;
+			};
+			if(path->StartsWith(places[i] + ".") | path->StartsWith(places[i] + "[")) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : IsRawNode(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(path->Equals(places[i]) | ("=" + path)->Equals(places[i])) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : Diff(was : String, now : String) ~ String {
+		a := was->Split("\n");
+		b := now->Split("\n");
+		each(i : a) {
+			if(i >= b->Size()) {
+				return "{$a[i]} -> (gone)";
+			};
+			if(<>a[i]->Equals(b[i])) {
+				return "{$a[i]} -> {$b[i]}";
+			};
+		};
+
+		return "(longer)";
+	}
+
+	function : Try(s : Sample, root : JsonElement, node : Node, target : Int, mode : Int, repl : String, why : String, base : String) ~ Nil {
+		# a record that hands a part of itself on as it came (a getter of raw JSON) shows a null as the null it was
+		if(mode = 1 & repl->Equals("null") & s->GetRaw()->Find("~null") > -1) {
+			return;
+		};
+		counter := Int->New[1];
+		text := Emit(root, counter, target, mode, repl);
+		got := Parse(s->GetKind(), text);
+		@checks += 1;
+		if(got = Nil) {
+			return;
+		};
+		if(got->Equals(base)) {
+			return;
+		};
+		# a null where a member may be left out is the member left out
+		if(mode = 1 & repl->Equals("null") & node->InObject()) {
+			removed := Parse(s->GetKind(), Emit(root, Int->New[1], target, 2, ""));
+			if(removed <> Nil) {
+				if(removed->Equals(got)) {
+					return;
+				};
+			};
+		};
+
+		@failures += 1;
+		@shown += 1;
+		if(@shown <= 12) {
+			"  [FAIL] {$s->GetName()}: {$node->GetPath()}: {$why}: read, and the result changed: {$Diff(base, got)}"->PrintLine();
+		};
+	}
+
+	function : Run(s : Sample) ~ Nil {
+		@shown := 0;
+		before := @failures;
+		root := JsonParser->TextToElement(Q(s->GetJson()));
+		if(root = Nil) {
+			Check("{$s->GetName()}: the sample is JSON", false);
+			return;
+		};
+		base := Parse(s->GetKind(), Emit(root, Int->New[1], -1, 0, ""));
+		Check("{$s->GetName()}: the sample is read", base <> Nil);
+		if(base = Nil) {
+			return;
+		};
+
+		nodes := Vector->New()<Node>;
+		Collect(root, "", "", false, false, nodes);
+		required := "," + s->GetRequired() + ",";
+		each(n : nodes) {
+			node := nodes->Get(n);
+			if(IsRaw(node->GetPath(), s->GetRaw())) {
+				continue;
+			};
+			if(node->GetKind() = 4 & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+				Try(s, root, node, n, 4, "", "an unknown member added", base);
+			};
+			# the record says what kind it is, and a record of another kind is not this one
+			if(node->GetKind() = 0 & node->GetName()->Equals("object") & node->InObject()) {
+				other_kind := Parse(s->GetKind(), Emit(root, Int->New[1], n, 1, "\"zz_kind\""));
+				Check("{$s->GetName()}: {$node->GetPath()}: a record of another kind is refused", other_kind = Nil);
+			};
+			if(node->InObject()) {
+				Try(s, root, node, n, 3, "", "the member said twice", base);
+				if(required->Find("," + node->GetName() + ",") > -1) {
+					text := Emit(root, Int->New[1], n, 2, "");
+					got := Parse(s->GetKind(), text);
+					@checks += 1;
+					if(got <> Nil) {
+						@failures += 1;
+						@shown += 1;
+						if(@shown <= 12) {
+							"  [FAIL] {$s->GetName()}: {$node->GetPath()}: a member the record cannot be without was left out, and it was read"->PrintLine();
+						};
+					};
+				};
+			};
+			alts := Alternatives(node);
+			each(a : alts) {
+				Try(s, root, node, n, 1, alts->Get(a), "replaced by {$alts->Get(a)}", base);
+			};
+		};
+		count := @failures - before;
+		if(count > 12) {
+			"  ... {$count} in all for {$s->GetName()}"->PrintLine();
+		};
+	}
+	function : FpFile(b : String, p : String, o : API.OpenAI.File) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetBytes", o->GetBytes()->ToString());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetFilename", o->GetFilename());
+		Fp(b, p + ".GetPurpose", o->GetPurpose());
+	}
+
+	function : FpModel(b : String, p : String, o : API.OpenAI.ModelCard) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetOwnedBy", o->GetOwnedBy());
+		Fp(b, p + ".GetShutdownDate", o->GetShutdownDate());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+	}
+
+	function : FpBatch(b : String, p : String, o : API.OpenAI.BatchJob) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetStatus", o->GetStatus());
+		Fp(b, p + ".GetEndpoint", o->GetEndpoint());
+		Fp(b, p + ".GetInputFileId", o->GetInputFileId());
+		Fp(b, p + ".GetOutputFileId", o->GetOutputFileId());
+		Fp(b, p + ".GetErrorFileId", o->GetErrorFileId());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetCompletedAt", o->GetCompletedAt()->ToString());
+		Fp(b, p + ".GetTotal", o->GetTotal()->ToString());
+		Fp(b, p + ".GetCompleted", o->GetCompleted()->ToString());
+		Fp(b, p + ".GetFailed", o->GetFailed()->ToString());
+		Fp(b, p + ".IsComplete", o->IsComplete()->ToString());
+	}
+
+	function : FpStore(b : String, p : String, o : API.OpenAI.VectorStore) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetBytes", o->GetBytes()->ToString());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetLastActiveAt", o->GetLastActiveAt()->ToString());
+		Fp(b, p + ".GetExpiresAt", o->GetExpiresAt()->ToString());
+		Fp(b, p + ".CompletedCount", o->CompletedCount()->ToString());
+		Fp(b, p + ".InProgressCount", o->InProgressCount()->ToString());
+		Fp(b, p + ".FailedCount", o->FailedCount()->ToString());
+		Fp(b, p + ".TotalCount", o->TotalCount()->ToString());
+		Fp(b, p + ".GetStatus", o->GetStatus());
+		Fp(b, p + ".GetName", o->GetName());
+	}
+
+	function : FpStoreFile(b : String, p : String, o : API.OpenAI.VectorStoreFile) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetBytes", o->GetBytes()->ToString());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetStatus", o->GetStatus());
+	}
+
+	function : FpSearch(b : String, p : String, o : API.OpenAI.VectorSearchResult) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetFileId", o->GetFileId());
+		Fp(b, p + ".GetFilename", o->GetFilename());
+		Fp(b, p + ".GetScore", o->GetScore()->ToString());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetAttributes", Js(o->GetAttributes()));
+	}
+
+	function : FpImage(b : String, p : String, o : API.OpenAI.Image) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetBase64Images", Strs2(o->GetBase64Images()));
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+	}
+
+	function : FpModeration(b : String, p : String, o : API.OpenAI.ModerationResult) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".IsFlagged", o->IsFlagged()->ToString());
+		Fp(b, p + ".GetCategories", Js(o->GetCategories()));
+		Fp(b, p + ".GetScores", Js(o->GetScores()));
+	}
+
+	function : FpTuner(b : String, p : String, o : API.OpenAI.Tuning.Tuner) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetFinishedAt", o->GetFinishedAt()->ToString());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetTrainingFilename", o->GetTrainingFilename());
+		Fp(b, p + ".GetStatus", o->GetStatus());
+	}
+
+	function : FpCheckpoint(b : String, p : String, o : API.OpenAI.Tuning.Checkpoint) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetStep", o->GetStep()->ToString());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetJobId", o->GetJobId());
+	}
+
+	function : FpTuneEvent(b : String, p : String, o : API.OpenAI.Tuning.Job) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetObject", o->GetObject());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetLevel", o->GetLevel());
+		Fp(b, p + ".GetMessage", o->GetMessage());
+		Fp(b, p + ".GetType", o->GetType());
+	}
+
+	function : FpConversation(b : String, p : String, o : API.OpenAI.Responses.ConversationInfo) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
+		Fp(b, p + ".GetMetadata", Js(o->GetMetadata()));
+	}
+
+	function : FpDecision(b : String, p : String, o : API.OpenAI.DecisionOutcome) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, "<nil>");
+			return;
+		};
+		Fp(b, p + ".GetType", o->GetType());
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetProbability", o->GetProbability()->ToString());
+		Fp(b, p + ".GetChoice", o->GetChoice());
+		Fp(b, p + ".GetScore", o->GetScore()->ToString());
+		Fp(b, p + ".GetConfidence", o->GetConfidence()->ToString());
+		Fp(b, p + ".IsRefusal", o->IsRefusal()->ToString());
+	}
+
+
+	function : Parse(kind : Int, text : String) ~ String {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		b := String->New();
+		if(kind = 0) {
+			list0 := API.OpenAI.File->ParseFileList(text, "t");
+			if(list0 = Nil) { return Nil; };
+			each(i : list0) { FpFile(b, "[{$i}]", list0->Get(i)); };
+		}
+		else if(kind = 1) {
+			one1 := API.OpenAI.File->ParseFile(text, "t");
+			if(one1 = Nil) { return Nil; };
+			FpFile(b, "file", one1);
+		}
+		else if(kind = 2) {
+			list2 := API.OpenAI.Models->ParseList(text);
+			if(list2 = Nil) { return Nil; };
+			each(i : list2) { FpModel(b, "[{$i}]", list2->Get(i)); };
+		}
+		else if(kind = 3) {
+			one3 := API.OpenAI.Models->ParseModel(text);
+			if(one3 = Nil) { return Nil; };
+			FpModel(b, "model", one3);
+		}
+		else if(kind = 4) {
+			one4 := API.OpenAI.Batch->ParseBatchJob(text);
+			if(one4 = Nil) { return Nil; };
+			FpBatch(b, "batch", one4);
+		}
+		else if(kind = 5) {
+			list5 := API.OpenAI.Batch->ParseBatchList(text);
+			if(list5 = Nil) { return Nil; };
+			each(i : list5) { FpBatch(b, "[{$i}]", list5->Get(i)); };
+		}
+		else if(kind = 6) {
+			one6 := API.OpenAI.VectorStore->ParseStore(text);
+			if(one6 = Nil) { return Nil; };
+			FpStore(b, "store", one6);
+		}
+		else if(kind = 7) {
+			list7 := API.OpenAI.VectorStore->ParseStoreList(text, true);
+			if(list7 = Nil) { return Nil; };
+			each(i : list7) { FpStore(b, "[{$i}]", list7->Get(i)); };
+		}
+		else if(kind = 8) {
+			store8 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"));
+			one8 := API.OpenAI.VectorStoreFile->ParseStoreFile(text, store8);
+			if(one8 = Nil) { return Nil; };
+			FpStoreFile(b, "file", one8);
+			Fp(b, "store", one8->GetVectorStore()->GetId());
+		}
+		else if(kind = 9) {
+			store9 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"));
+			list9 := API.OpenAI.VectorStoreFile->ParseStoreFileList(text, store9);
+			if(list9 = Nil) { return Nil; };
+			each(i : list9) { FpStoreFile(b, "[{$i}]", list9->Get(i)); };
+		}
+		else if(kind = 10) {
+			list10 := API.OpenAI.VectorStore->ParseSearch(text);
+			if(list10 = Nil) { return Nil; };
+			each(i : list10) { FpSearch(b, "[{$i}]", list10->Get(i)); };
+		}
+		else if(kind = 11) {
+			one11 := API.OpenAI.Image->ParseImage(text);
+			if(one11 = Nil) { return Nil; };
+			FpImage(b, "image", one11);
+			urls11 := one11->GetUrls();
+			each(i : urls11) { Fp(b, "url[{$i}]", urls11[i] = Nil ? Nil : urls11[i]->ToString()); };
+		}
+		else if(kind = 12) {
+			one12 := API.OpenAI.Embedding->ParseEmbedding(text);
+			if(one12 = Nil) { return Nil; };
+			Fp(b, "embedding", Flts(one12));
+		}
+		else if(kind = 13) {
+			one13 := API.OpenAI.Moderation->ParseModeration(text, "omni");
+			if(one13 = Nil) { return Nil; };
+			FpModeration(b, "moderation", one13);
+			Fp(b, "hate", one13->GetCategory("hate")->ToString());
+			Fp(b, "hate score", one13->GetScore("hate")->ToString());
+		}
+		else if(kind = 14) {
+			list14 := API.OpenAI.DecisionRequest->ParseDecisions(text);
+			if(list14 = Nil) { return Nil; };
+			each(i : list14) { FpDecision(b, "[{$i}]", list14->Get(i)); };
+		}
+		else if(kind = 15) {
+			one15 := API.OpenAI.Tuning.Tuner->ParseJob(text);
+			if(one15 = Nil) { return Nil; };
+			FpTuner(b, "job", one15);
+		}
+		else if(kind = 16) {
+			list16 := API.OpenAI.Tuning.Tuner->ParseJobs(text);
+			if(list16 = Nil) { return Nil; };
+			each(i : list16) { FpTuner(b, "[{$i}]", list16->Get(i)); };
+		}
+		else if(kind = 17) {
+			list17 := API.OpenAI.Tuning.Tuner->ParseEvents(text);
+			if(list17 = Nil) { return Nil; };
+			each(i : list17) { FpTuneEvent(b, "[{$i}]", list17->Get(i)); };
+		}
+		else if(kind = 18) {
+			list18 := API.OpenAI.Tuning.Tuner->ParseCheckpoints(text);
+			if(list18 = Nil) { return Nil; };
+			each(i : list18) { FpCheckpoint(b, "[{$i}]", list18->Get(i)); };
+		}
+		else if(kind = 19) {
+			one19 := API.OpenAI.Responses.Conversations->ParseConversation(text);
+			if(one19 = Nil) { return Nil; };
+			FpConversation(b, "conversation", one19);
+		};
+
+		return b;
+	}
+
+	function : Samples() ~ Vector<Sample> {
+		list := Vector->New()<Sample>;
+		list->AddBack(Sample->New("OpenAI file list", 0, "{'object':'list','data':[{'id':'file-1','object':'file','bytes':120,'created_at':1700000000,'expires_at':1800000000,'filename':'a.txt','purpose':'user_data','status':'processed'}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object,object", ""));
+		list->AddBack(Sample->New("OpenAI file", 1, "{'id':'file-1','object':'file','bytes':120,'created_at':1700000000,'expires_at':1800000000,'filename':'a.txt','purpose':'user_data','status':'processed'}", "id,object", ""));
+		list->AddBack(Sample->New("OpenAI model list", 2, "{'object':'list','data':[{'id':'gpt-x','object':'model','created':1700000000,'owned_by':'openai'}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ""));
+		list->AddBack(Sample->New("OpenAI model", 3, "{'id':'gpt-x','object':'model','created':1700000000,'owned_by':'openai'}", "id,object", ""));
+		list->AddBack(Sample->New("OpenAI batch", 4, "{'id':'batch_1','object':'batch','endpoint':'/v1/responses','status':'completed','model':'gpt-x','input_file_id':'f1','output_file_id':'f2','error_file_id':'f3','created_at':1700000000,'in_progress_at':1700000010,'expires_at':1700090000,'finalizing_at':1700000090,'completed_at':1700000100,'request_counts':{'total':3,'completed':3,'failed':0},'metadata':{'k':'v'}}", "id,object", ".metadata"));
+		list->AddBack(Sample->New("OpenAI batch list", 5, "{'object':'list','data':[{'id':'batch_1','object':'batch','endpoint':'/v1/responses','status':'completed','model':'gpt-x','input_file_id':'f1','output_file_id':'f2','error_file_id':'f3','created_at':1700000000,'in_progress_at':1700000010,'expires_at':1700090000,'finalizing_at':1700000090,'completed_at':1700000100,'request_counts':{'total':3,'completed':3,'failed':0},'metadata':{'k':'v'}}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ".data[0].metadata"));
+		list->AddBack(Sample->New("OpenAI vector store", 6, "{'id':'vs_1','object':'vector_store','name':'n','status':'completed','created_at':1700000000,'last_active_at':1700000500,'expires_at':1800000000,'usage_bytes':1024,'file_counts':{'in_progress':0,'completed':1,'failed':0,'cancelled':0,'total':1},'metadata':{'k':'v'}}", "id,object", ".metadata"));
+		list->AddBack(Sample->New("OpenAI vector store list", 7, "{'object':'list','data':[{'id':'vs_1','object':'vector_store','name':'n','status':'completed','created_at':1700000000,'last_active_at':1700000500,'expires_at':1800000000,'usage_bytes':1024,'file_counts':{'in_progress':0,'completed':1,'failed':0,'cancelled':0,'total':1},'metadata':{'k':'v'}}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ".data[0].metadata"));
+		list->AddBack(Sample->New("OpenAI vector store file", 8, "{'id':'file-1','object':'vector_store.file','usage_bytes':1024,'created_at':1700000000,'vector_store_id':'vs_1','status':'completed','last_error':null}", "id,object", ""));
+		list->AddBack(Sample->New("OpenAI vector store file list", 9, "{'object':'list','data':[{'id':'file-1','object':'vector_store.file','usage_bytes':1024,'created_at':1700000000,'vector_store_id':'vs_1','status':'completed','last_error':null}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ""));
+		list->AddBack(Sample->New("OpenAI vector store search", 10, "{'object':'vector_store.search_results.page','search_query':'q','data':[{'file_id':'file-1','filename':'a.txt','score':0.5,'attributes':{'k':'v'},'content':[{'type':'text','text':'t'}]}],'has_more':false,'next_page':null}", "data,object", ".data[0].attributes"));
+		list->AddBack(Sample->New("OpenAI image", 11, "{'created':1700000000,'data':[{'url':'https://example.com/a.png','revised_prompt':'p'},{'b64_json':'AAAA'}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7}}", "data", ""));
+		list->AddBack(Sample->New("OpenAI embedding", 12, "{'object':'list','data':[{'object':'embedding','index':0,'embedding':[0.1,0.2,0.3]}],'model':'text-embedding-3-small','usage':{'prompt_tokens':3,'total_tokens':3}}", "data,embedding,object", ""));
+		list->AddBack(Sample->New("OpenAI moderation", 13, "{'id':'modr-1','model':'omni','results':[{'flagged':true,'categories':{'hate':true,'violence':false},'category_scores':{'hate':0.9,'violence':0.1}}]}", "results,flagged", ".results[0].categories,.results[0].category_scores"));
+		list->AddBack(Sample->New("OpenAI decisions", 14, "{'answers':[{'type':'choice','name':'c','choice':'a','probability':0.7},{'type':'score','name':'s','score':3.5,'confidence':0.5}]}", "answers,type", ""));
+		list->AddBack(Sample->New("OpenAI tuning job", 15, "{'id':'ftjob-1','object':'fine_tuning.job','model':'gpt-x','created_at':1700000000,'finished_at':1700000100,'status':'succeeded','fine_tuned_model':'ft:gpt-x:me','trained_tokens':5000,'training_file':'file-1','validation_file':'file-2','organization_id':'org-1','hyperparameters':{'n_epochs':3},'result_files':['file-3'],'seed':42}", "id,object", ".hyperparameters"));
+		list->AddBack(Sample->New("OpenAI tuning job list", 16, "{'object':'list','data':[{'id':'ftjob-1','object':'fine_tuning.job','model':'gpt-x','created_at':1700000000,'finished_at':1700000100,'status':'succeeded','fine_tuned_model':'ft:gpt-x:me','trained_tokens':5000,'training_file':'file-1','validation_file':'file-2','organization_id':'org-1','hyperparameters':{'n_epochs':3},'result_files':['file-3'],'seed':42}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ".data[0].hyperparameters"));
+		list->AddBack(Sample->New("OpenAI tuning events", 17, "{'object':'list','data':[{'id':'ftevent-1','object':'fine_tuning.job.event','created_at':1700000050,'level':'info','message':'step 1','type':'message'}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ""));
+		list->AddBack(Sample->New("OpenAI tuning checkpoints", 18, "{'object':'list','data':[{'id':'ftckpt-1','object':'fine_tuning.job.checkpoint','created_at':1700000060,'fine_tuned_model_checkpoint':'ft:gpt-x:me:ckpt','step_number':100,'fine_tuning_job_id':'ftjob-1','metrics':{'loss':0.5}}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", ".data[0].metrics"));
+		list->AddBack(Sample->New("OpenAI conversation", 19, "{'id':'conv_1','object':'conversation','created_at':1700000000,'metadata':{'k':'v'}}", "id,object", ".metadata"));
+		return list;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@checks := 0;
+		@failures := 0;
+		only := Runtime->GetEnvironmentVariable("ORACLE_ONLY") ?? "";
+		samples := Samples();
+		each(i : samples) {
+			if(only->IsEmpty() | samples->Get(i)->GetName()->Find(only) > -1) {
+				Run(samples->Get(i));
+			};
+		};
+		if(@failures = 0) {
+			"PASS: RecordOracleOpenAi ({$@checks} checks)"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
