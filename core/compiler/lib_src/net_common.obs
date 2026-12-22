@@ -2885,6 +2885,26 @@ bundle Web.HTTP {
 			return reason->Has("peer notified us that the connection is going to be closed");
 		}
 
+		# Whether the read that just returned some bytes was ended by a failure, a reset say. The bytes come
+		# first and the reason is in GetLastError(), until the socket's next call: Linux and macOS tell of a
+		# reset once, and the read after that finds what looks like an orderly close. A read that waited as
+		# long as it may is no such failure; the next one waits again.
+		function : ReadCut(socket : System.IO.InputStream) ~ Bool {
+			reason : String := Nil;
+			if(socket->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				reason := System.IO.Net.TCPSecureSocket->GetLastError();
+				# the peer said that it closes: the end of the body
+				if(IsClosed(socket, -1)) {
+					return false;
+				};
+			}
+			else if(socket->TypeOf(System.IO.Net.TCPSocket)) {
+				reason := System.IO.Net.TCPSocket->GetLastError();
+			};
+
+			return reason <> Nil & <>reason->ToLower()->Has("timed out");
+		}
+
 		# Streams a body that ends when the server closes: the bytes written, or -1
 		# when a write failed, or a read did before the server had closed.
 		function : CopyUntilClose(socket : System.IO.InputStream, out : System.IO.OutputStream) ~ Int {
@@ -2894,7 +2914,7 @@ bundle Web.HTTP {
 			do {
 				read := socket->ReadBuffer(0, buffer->Size(), buffer);
 				if(read > 0) {
-					if(out->WriteBuffer(0, read, buffer) <> read) {
+					if(ReadCut(socket) | out->WriteBuffer(0, read, buffer) <> read) {
 						return -1;
 					};
 					total += read;
@@ -2987,6 +3007,9 @@ bundle Web.HTTP {
 			do {
 				read := socket->ReadBuffer(0, chunk, buffer);
 				if(read > 0) {
+					if(ReadCut(socket)) {
+						return Nil;
+					};
 					output->Append(read, buffer);
 				};
 			}

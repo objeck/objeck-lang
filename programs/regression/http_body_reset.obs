@@ -3,7 +3,9 @@
 #~
 An HTTP body with neither a length nor chunks ends when the server closes the connection. A read that
 fails, when the connection is reset, was taken for that close, so part of a body came back as a
-whole one with status 200. It is a failed response now, in memory, in a file and in a stream.
+whole one with status 200. It is a failed response now, in memory, in a file and in a stream. A read of many
+bytes that is reset returns those it had, and on Linux and macOS the next one finds an orderly close: only
+the reason the first left tells that the body was cut.
 
 A socket whose reads are scripted gives the two ends exactly. A real server resets as well: a second process
 that ends with bytes of the request unread. The client may lose what it had received when the reset comes, the
@@ -21,9 +23,9 @@ class ScriptedSocket from TCPSocket {
 	@given : Bool;
 	@end : Int;
 
-	New(end : Int) {
-		# port 1 answers nothing: only the scripted bytes are read
-		Parent("127.0.0.1", 1, 1);
+	# connected to a server that never answers: only the scripted bytes are read
+	New(port : Int, end : Int) {
+		Parent("127.0.0.1", port);
 		@end := end;
 	}
 
@@ -184,23 +186,27 @@ class HttpBodyReset {
 	}
 
 	function : Scripted() ~ Nil {
-		body := WebCommon->ReadUntilClose(ScriptedSocket->New(0));
+		quiet := TCPSocketServer->New("127.0.0.1", 0);
+		quiet->Listen(8);
+		port := quiet->GetPort();
+		body := WebCommon->ReadUntilClose(ScriptedSocket->New(port, 0));
 		Check(body <> Nil, "a close ends the body");
 		if(body <> Nil) {
 			Check(body->Size() = 7, "with all of it");
 		};
-		Check(WebCommon->ReadUntilClose(ScriptedSocket->New(-1)) = Nil, "a read that failed does not");
+		Check(WebCommon->ReadUntilClose(ScriptedSocket->New(port, -1)) = Nil, "a read that failed does not");
 
 		path := "http_body_scripted_{$Runtime->GetProcessId()}.tmp";
 		ends := [0, -1];
 		wants := [7, -1];
 		each(i : ends) {
 			writer := FileWriter->New(path);
-			wrote := WebCommon->CopyUntilClose(ScriptedSocket->New(ends[i]), writer);
+			wrote := WebCommon->CopyUntilClose(ScriptedSocket->New(port, ends[i]), writer);
 			writer->Close();
 			Check(wrote = wants[i], "to a file: a read that ends with {$ends[i]} gives {$wrote}");
 		};
 		File->Delete(path);
+		quiet->Close();
 	}
 
 	function : Start(reset : Bool) ~ Url {
