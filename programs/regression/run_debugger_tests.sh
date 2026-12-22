@@ -140,6 +140,21 @@ cd "$REGRESSION_DIR"
 echo "  Compiled successfully."
 echo ""
 
+# Probabilistic model fixture (needs ai)
+MODEL_SRC="debugger_model_test.obs"
+MODEL_BIN="${REGRESSION_DIR}/debugger_model_test.obe"
+
+echo "Compiling model test program..."
+cd "${DEPLOY_DIR}/bin"
+"$ABS_COMPILER" -src "${REGRESSION_DIR}/${MODEL_SRC}" -lib gen_collect,ai -dest "$MODEL_BIN" -debug > /dev/null 2>&1
+if [ $? -ne 0 ]; then
+    echo "  [FAIL] Model test compilation error"
+    exit 1
+fi
+cd "$REGRESSION_DIR"
+echo "  Compiled successfully."
+echo ""
+
 # Helper function to run an expect test
 run_test() {
     local TEST_NAME="$1"
@@ -175,7 +190,14 @@ run_test() {
     local ALL_PASS=true
     IFS='|' read -ra PATTERNS <<< "$EXPECTED_PATTERNS"
     for pattern in "${PATTERNS[@]}"; do
-        if ! echo "$OUTPUT" | grep -qF "$pattern"; then
+        # '!text' must not be in the output
+        if [ "${pattern:0:1}" = "!" ]; then
+            if echo "$OUTPUT" | grep -qF -- "${pattern:1}"; then
+                ALL_PASS=false
+                echo ""
+                echo "  Unexpected output: '${pattern:1}'"
+            fi
+        elif ! echo "$OUTPUT" | grep -qF "$pattern"; then
             ALL_PASS=false
             echo ""
             echo "  Missing expected output: '$pattern'"
@@ -1051,12 +1073,138 @@ run_test "threads_lists_workers" '
     expect eof
 ' "thread #1: ThreadDebugTest->Main|Worker->Run|(stopped here)" "$THREAD_BIN"
 
+# ===========================================================================
+# Models. The compiler writes a class, a lambda and names with a '$' for each:
+# none of it is a place to stop, a frame or a name of the program's.
+# A pattern that starts with '!' must not appear.
+# ===========================================================================
+
+# Test 42: step in from an 'infer' walks the model's own lines, and never line 0
+run_test "model_step_in" '
+    expect ">"
+    send "b debugger_model_test.obs:27\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "s\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "break: file='debugger_model_test.obs:27', method='ModelSteps->Main(..)'|break: file='debugger_model_test.obs:9', method='Coin->Run(..)'|break: file='debugger_model_test.obs:10', method='Coin->Run(..)'|break: file='debugger_model_test.obs:11', method='Coin->Run(..)'|break: file='debugger_model_test.obs:12', method='Coin->Run(..)'|break: file='debugger_model_test.obs:28', method='ModelSteps->Main(..)'|!debugger_model_test.obs:0|!#{L" "$MODEL_BIN"
+
+# Test 43: step over an 'infer' stays in the caller
+run_test "model_step_over" '
+    expect ">"
+    send "b debugger_model_test.obs:27\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "n\r"
+    expect ">"
+    send "n\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "break: file='debugger_model_test.obs:28', method='ModelSteps->Main(..)'|break: file='debugger_model_test.obs:29', method='ModelSteps->Main(..)'|!Coin->Run|!debugger_model_test.obs:0" "$MODEL_BIN"
+
+# Test 44: step out of a model's body comes back to the caller of the 'infer'
+run_test "model_step_out" '
+    expect ">"
+    send "b debugger_model_test.obs:10\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "d debugger_model_test.obs:10\r"
+    expect ">"
+    send "j\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "break: file='debugger_model_test.obs:10', method='Coin->Run(..)'|break: file='debugger_model_test.obs:27', method='ModelSteps->Main(..)'|!debugger_model_test.obs:0" "$MODEL_BIN"
+
+# Test 45: a breakpoint in a lambda the user wrote in a model stops there, and stepping walks its lines and out of it
+run_test "model_lambda" '
+    expect ">"
+    send "b debugger_model_test.obs:18\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "p x\r"
+    expect ">"
+    send "n\r"
+    expect ">"
+    send "p y\r"
+    expect ">"
+    send "j\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "break: file='debugger_model_test.obs:18', method='Bend->{lambda 0}(..)'|value=4(0x4)|break: file='debugger_model_test.obs:19', method='Bend->{lambda 0}(..)'|value=7(0x7)|break: file='debugger_model_test.obs:21', method='Bend->Run(..)'|!#{L|!debugger_model_test.obs:0" "$MODEL_BIN"
+
+# Test 46: the stack leaves out what the compiler wrote, and a frame with no source has no file
+run_test "model_stack" '
+    expect ">"
+    send "b debugger_model_test.obs:18\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "stack\r"
+    expect ">"
+    send "frame 7\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "method='Bend->{lambda 0}(a:Int)', file=debugger_model_test.obs:18|method='Bend->Run(a:Int)', file=debugger_model_test.obs:21|System.AI.ProbModel->Run|method='ModelSteps->Main(a:System.String[])', file=debugger_model_test.obs:29|no such frame|!#{L|!debugger_model_test.obs:0|!file=:-1" "$MODEL_BIN"
+
+# Test 47: the names the compiler wrote are not listed, printed, set or watched; the program's own are
+run_test "model_names" '
+    expect ">"
+    send "b debugger_model_test.obs:12\r"
+    expect ">"
+    send "r\r"
+    expect ">"
+    send "locals\r"
+    expect ">"
+    send "p prob\$trace\r"
+    expect ">"
+    send "set prob\$trace = 1\r"
+    expect ">"
+    send "watch prob\$trace\r"
+    expect ">"
+    send "set prob__total = 9\r"
+    expect ">"
+    send "p prob__total\r"
+    expect ">"
+    send "p prob\$\r"
+    expect ">"
+    send "q\r"
+    expect eof
+' "heads -> |prob__total -> |Unknown token: '\$'|set: value=9(0x9)|print: type=Int/Byte/Bool, value=9(0x9)|!trace -> |!type=System.AI.ProbTrace" "$MODEL_BIN"
+
 echo ""
 echo "========================================"
 echo "  Results: $PASS_COUNT passed, $FAIL_COUNT failed"
 echo "========================================"
 
 # Clean up
-rm -f "$TEST_BIN" "$EVAL_BIN" "$THREAD_BIN"
+rm -f "$TEST_BIN" "$EVAL_BIN" "$THREAD_BIN" "$MODEL_BIN"
 
 [ $FAIL_COUNT -eq 0 ] && exit 0 || exit 1

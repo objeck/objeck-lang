@@ -61,6 +61,9 @@
 #include <readline/history.h>
 #endif
 
+// defined in vm/arch/memory.cpp: called before the VM ends the process
+extern void (*program_exit_hook)(int);
+
 namespace Runtime {
   class StackInterpreter;
   class Debugger;
@@ -91,6 +94,8 @@ namespace Runtime {
     // DAP logpoint: when non-empty, the breakpoint logs this message (with
     // {expr} interpolation) and resumes instead of stopping
     std::wstring log_message;
+    // DAP: set by setFunctionBreakpoints, which replaces these and no others
+    bool is_function;
   } UserBreak;
 
   typedef struct _WatchPoint {
@@ -240,6 +245,9 @@ namespace Runtime {
     // request thread (which edits them while the program runs) and the VM
     // threads (which read them on every instruction). Never held across a stop.
     std::recursive_mutex state_lock;
+    // Held while the program image is loaded or freed, and by a DAP request that
+    // reads the image of a program that may be running, or may be ending.
+    std::recursive_mutex image_lock;
     void SyncBreakWork() {
       SetWork(WORK_BREAKS, !breaks.empty());
     }
@@ -337,10 +345,24 @@ namespace Runtime {
     // run-to-line (until); -1 when inactive
     int until_line;
     std::wstring until_file;
-    // previous instruction's (line, frame) so a breakpoint is evaluated only on
-    // the first opcode of each line-entry (a source line maps to many opcodes)
-    int prev_instr_line;
-    long prev_instr_pos;
+    // The last stop: its thread, its depth, the lowest depth that thread has been
+    // at since, and whether the stopped frame has ended. The step commands are
+    // measured from these; cur_call_stack_pos also moves to where a condition or
+    // a logpoint is evaluated. Guarded by hook_lock.
+    std::thread::id stop_thread;
+    long stop_pos;
+    long stop_depth;
+    bool stop_frame_left;
+    // tells one run of the program from the next to the state each thread keeps
+    unsigned run_id;
+    static unsigned NextRunId() {
+      static std::atomic<unsigned> next_run{0};
+      return ++next_run;
+    }
+    // true when the frame at this depth has just come to this line
+    bool ArrivedOnLine(int line_num, long pos);
+    // methods the compiler wrote, as far as they have been asked for (state_lock)
+    std::unordered_map<StackMethod*, bool> hidden_methods;
     // DAP function breakpoints set before the program loads; resolved to file:line
     // once the symbol table is available (in DapRun/ProcessRun)
     std::vector<std::pair<std::wstring, std::wstring>> pending_method_breaks;
@@ -356,6 +378,7 @@ namespace Runtime {
 
     // pretty prints a method
     std::wstring PrintMethod(StackMethod* method);
+    static std::wstring ShownMethodName(const std::wstring& long_name);
 
     // checks to see if a file exists
     bool FileExists(const std::wstring &file_name, bool is_exe = false);
@@ -379,7 +402,8 @@ namespace Runtime {
     // duplicate check and the later match use the path; 'preferred_id' reuses an
     // id when it is positive.
     UserBreak* AddBreakEntry(int line_num, const std::wstring& file_name, const std::wstring& full_path,
-                             Expression* condition, bool temporary, const std::wstring& log_message, int preferred_id);
+                             Expression* condition, bool temporary, const std::wstring& log_message, int preferred_id,
+                             bool is_function = false);
 
     // Whether 'user_break' is the breakpoint for 'file_name', the file name an
     // instruction's class carries, and 'class_name', that class.
@@ -392,10 +416,11 @@ namespace Runtime {
     void PrintDeclarations(StackDclr** dclrs, int dclrs_num);
 
     void ClearProgram(bool clear_loader = true);
-    void DoLoad();
-    void ClearReload() {
+    // false when the program could not be loaded (DAP only; the console exits)
+    bool DoLoad();
+    bool ClearReload() {
       ClearProgram(false);
-      DoLoad();
+      return DoLoad();
     }
 
     Command* ProcessCommand(const std::wstring &line);
@@ -409,7 +434,9 @@ namespace Runtime {
     void ProcessBreaks();
     void ProcessDelete(FilePostion* break_command);
     void ProcessDeleteById(int id);
-    bool StringTextOf(Expression* expression, StackClass* klass, std::wstring &out);
+    bool StringTextOf(Expression* expression, std::wstring &out);
+    static Reference* LastReference(Reference* reference);
+    static bool ReferenceType(Reference* reference, ParamType& type);
     void PrintObjectFields(size_t* instance, StackClass* klass);
     void ProcessPrint(Print* print);
     void ProcessFrame(Frame* frame);
@@ -425,6 +452,7 @@ namespace Runtime {
     void ProcessWatches();
     bool CheckWatches(StackFrame* frame, StackFrame** call_stack, long call_stack_pos);
     // breakpoint helpers
+    bool BreakApplies(UserBreak* user_break, StackFrame** call_stack, long call_stack_pos, StackFrame* frame);
     bool LineHasInstruction(const std::wstring& file_name, int line_num);
 
     // Every line in a file that carries an instruction, collected in one pass.
@@ -465,9 +493,8 @@ namespace Runtime {
     void EvaluateReference(Reference* &reference, MemoryContext context);
     void EvaluateInstanceReference(Reference* reference, int index);
     void EvaluateClassReference(Reference* reference, StackClass* klass, int index);
-    void EvaluateByteReference(Reference* reference, int index);
-    void EvaluateCharReference(Reference* reference, int index);
-    void EvaluateIntFloatReference(Reference* reference, int index, bool is_float);
+    void EvaluateArrayReference(Reference* reference, int index);
+    bool CheckReferenceShape(Reference* reference);
     // reports an evaluation error: printed for the console, kept for DAP
     void EvalError(const std::wstring& msg);
     void EvaluateCalculation(CalculatedExpression* expression);
@@ -640,8 +667,9 @@ namespace Runtime {
       next_break_id = 1;
       next_watch_id = 1;
       until_line = -1;
-      prev_instr_line = -1;
-      prev_instr_pos = -1;
+      stop_pos = stop_depth = -1;
+      stop_frame_left = false;
+      run_id = NextRunId();
       is_step_into = is_next_line = false;
       continue_state = 0;
       cur_ip = -1;
@@ -683,7 +711,12 @@ namespace Runtime {
     // the loaded program (null until DapRun has loaded it) and the instruction
     // the stop is at (-1 when it is not at one)
     StackProgram* GetLoadedProgram() { return cur_program; }
+    std::recursive_mutex& ImageLock() { return image_lock; }
     long GetStopIp() const { return cur_ip; }
+    // whether the compiler wrote this method (a model's glue): no stop, no frame
+    bool IsHiddenMethod(StackMethod* method);
+    // the source line of the frame at depth 'pos' of the stopped program; 0 for none
+    int FrameLine(StackFrame* frame, long pos);
     std::wstring PrintMethodPublic(StackMethod* method) { return PrintMethod(method); }
 
     // The full path of an existing file -- absolute, one separator, no "." or
@@ -731,6 +764,9 @@ namespace Runtime {
     // Works on a RUNNING program, which never reaches the 'resume after a stop'
     // branch of ProcessInstruction, and from any thread: the halt flag is atomic.
     void RequestHaltAll();
+
+    // the session to tell when the program ends the process; nullptr for none
+    static void SetExitHook(DapAdapter* adapter);
     void CancelPause();
 
     // parse a condition expression string (for DAP conditional breakpoints)
@@ -784,6 +820,9 @@ namespace Runtime {
     // add a breakpoint at a method's entry (for DAP function breakpoints); spec
     // may be "Class->Method", "Class.Method", or a bare "Method"
     bool AddMethodBreak(const std::wstring& spec, const std::wstring& condition_str = L"");
+
+    // drops the function breakpoints, set and queued: a request names the whole set
+    void ClearMethodBreaks();
 
     // resolve any function breakpoints queued before the program loaded
     void ResolvePendingMethodBreaks();

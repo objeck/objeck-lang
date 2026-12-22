@@ -157,6 +157,7 @@ class IntermediateEmitter {
   void EmitBundles();
   IntermediateEnum* EmitEnum(Enum* eenum);
   IntermediateClass* EmitClass(Class* klass);
+  bool IsModelGlue(Method* method);
   IntermediateMethod* EmitMethod(Method* method);
   void EmitLambda(Lambda* lambda);
   void EmitStatement(Statement* statement);

@@ -108,6 +108,9 @@ The debug adapter (`obd --dap`) is shared by every editor that speaks DAP.
 - **Debug console completion** &mdash; `completions` suggests the variables visible in the selected frame
 - **Also supported** &mdash; conditional breakpoints, function breakpoints, logpoints, exception breakpoints with `exceptionInfo`, `setVariable`/`setExpression`, `restart`, `terminate`, `modules` and `loadedSources`
 
+- **Generated code stays out of sight** &mdash; stepping, stack frames, variables and completions leave out what the compiler writes for a `model` or an `agent`
+- **Checked requests** &mdash; a request out of order, or with a wrong argument, gets an error and the session goes on; a program that ends itself (an uncaught error, `Runtime->Exit`) ends with `terminated`
+
 Not supported: stepping backwards, and `goto`/`restartFrame` &mdash; the last two would need the VM's interpreter loop to expose its program counter, which it currently passes to the debugger by value.
 
 ## Architecture

@@ -1014,6 +1014,8 @@ std::vector<std::wstring> alt_error_method_names;
 #ifdef _DIAG_LIB
 
 
+  SymbolTableManager* MethodTables(Method* method);
+
   bool GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str,
                      const int line_num, const int line_pos, std::vector<std::pair<int, std::wstring> >& found_completion);
 

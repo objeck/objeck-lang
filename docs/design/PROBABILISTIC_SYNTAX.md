@@ -213,12 +213,14 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 ## In the editor and the debugger
 
 * **Debugger.** The compiler gives the glue it writes (the `Model` function and the lambda handed to `ProbModel`) no line, so a
-  breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code. The
+  breakpoint on a model's header stops once per run, at the entry of the model, and a step never lands in generated code: step in on an `infer`
+  goes to the first line of the model's body, step out of the body comes back to the caller, and the generated frames are left out
+  of the stack. A lambda written in a model's body is the program's, and has its lines. The
   locals the lowering adds (`prob$trace`, `prob$t`) and the compiler's other generated names (`agent$...`, the `#` temporaries)
-  are not listed; a name of the program such as `prob__total` is. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
+  are not listed, and are unknown to `evaluate`, `setVariable` and the `obd` commands; a name of the program such as `prob__total` is. A `Bool` is shown as `true` or `false` with the type `Bool`, in models and everywhere else: a `-debug` image
   records the type of a `Bool` local (`BOOL_PARM_MARK` in `core/shared/sys.h`; without `-debug` the image is unchanged), so the
   compiler, `obr` and `obd` have to be the same build.
-* **Completion.** At the top of a file `model`, `agent`, `class` and the other declarations are offered; in a class body `function`,
+* **Completion.** At the top of a file, and in the braces of a `bundle`, `model`, `agent`, `class` and the other declarations are offered; in a class body `function`,
   `method` and `New`. The words come from the text, since the word being typed is not yet a program.
 * **Formatter.** `observe (x + 1.0) ~ Normal(0.0, 1.0);` keeps the space after `observe`, which the parser does not need but a
   reader does: `observe(x + 1.0)` reads as a call. A model is the only place `observe` is a word, so the formatter reads the space as written.

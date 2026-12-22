@@ -19,6 +19,17 @@ the VM refused it at load ("the method can run past its last instruction"). Both
 -opt levels fail, but differently: at s3 the library's instructions are inlined
 into the caller, at s0 they are copied unchanged.
 
+A debug library also marks the Bool among its declarations (BOOL_PARM_MARK), for
+the debugger, and only a debug library or program is read with the mark in mind.
+The reader took it off a method's declarations and left it on those of classes
+and instances, so a class deriving from a debug library's class copied it into a
+program built without -debug, which the VM refused. The BOOLS programs below
+take a Bool through every place the compiler copies a declaration from a
+library: an inherited field (from one class up and from two), a class variable,
+parameters and locals (called, inlined, and overridden), an interface, a generic
+class, a closure's captured variable, and a Bool array. Each is built with and
+without -debug.
+
 This builds a debug library with a loop, a branch and a call, links a program
 against it and runs it. Three things would let a broken check pass silently, and
 each one fails here:
@@ -65,6 +76,154 @@ PROGRAM = """class User {
   }
 }
 """
+
+BOOL_LIBRARY = """interface Switch {
+  method : virtual : public : Turn(on : Bool) ~ Bool;
+}
+
+class BoolBase {
+  @flag : Bool;
+  @count : Int;
+  @ratio : Float;
+  @flags : Bool[];
+  @last : static : Bool;
+  @uses : static : Int;
+
+  New() {
+    @flag := true;
+    @count := 7;
+    @ratio := 2.5;
+    @flags := Bool->New[2];
+    @flags[1] := true;
+  }
+
+  method : public : GetFlag() ~ Bool { return @flag; }
+  method : public : SetFlag(flag : Bool) ~ Nil { @flag := flag; @last := flag; @uses += 1; }
+  method : public : GetCount() ~ Int { return @count; }
+  method : public : GetRatio() ~ Float { return @ratio; }
+  method : public : Second() ~ Bool { return @flags[1]; }
+  method : virtual : public : Ask(q : Bool, n : Int) ~ Bool;
+  function : Last() ~ Bool { return @last; }
+  function : Uses() ~ Int { return @uses; }
+
+  function : Mix(a : Bool, n : Int, b : Bool) ~ Int {
+    both := a & b;
+    either := a | b;
+    total := n;
+    if(both) { total += 100; };
+    if(either) { total += 10; };
+    return total;
+  }
+}
+
+class Middle from BoolBase {
+  @mine : Bool;
+  New() { Parent(); @mine := false; }
+  method : public : Mine() ~ Bool { return @mine; }
+  method : public : Ask(q : Bool, n : Int) ~ Bool { return q; }
+}
+
+class Lamp implements Switch {
+  @lit : Bool;
+  New() { @lit := false; }
+  method : public : Turn(on : Bool) ~ Bool { was := @lit; @lit := on; return was; }
+}
+
+class Pair<T> {
+  @item : T;
+  @seen : Bool;
+  New(item : T) { @item := item; @seen := false; }
+  method : public : Get() ~ T { @seen := true; return @item; }
+  method : public : Seen() ~ Bool { return @seen; }
+}
+
+class Maker {
+  function : Gate(open : Bool) ~ FuncRef<IntRef> {
+    f := \\() ~ IntRef : () => { n := open ? 1 : 0; return IntRef->New(n); };
+    return FuncRef->New(f)<IntRef>;
+  }
+}
+"""
+
+BOOL_PROGRAM = """class Derived from BoolBase {
+  @extra : Bool;
+  @tail : Int;
+  New() { Parent(); @extra := true; @tail := 9; }
+  method : public : Ask(q : Bool, n : Int) ~ Bool { r := q & @extra; return r & n > 1; }
+  method : public : Tail() ~ Int { return @tail; }
+}
+
+class Lower from Middle {
+  @own : Bool;
+  New() { Parent(); @own := true; }
+  method : public : Ask(q : Bool, n : Int) ~ Bool { return q <> @own; }
+}
+
+class Dimmer implements Switch {
+  @on : Bool;
+  New() { @on := true; }
+  method : public : Turn(on : Bool) ~ Bool { was := @on; @on := on; return was; }
+}
+
+class User {
+  function : Main(args : String[]) ~ Nil {
+    d := Derived->New();
+    a := d->GetFlag(); b := d->GetCount(); c := d->GetRatio(); e := d->Tail(); f := d->Second();
+    "derived {$a} {$b} {$c} {$e} {$f}"->PrintLine();
+    d->SetFlag(false);
+    a := d->GetFlag(); f := BoolBase->Last(); b := BoolBase->Uses();
+    "set {$a} {$f} {$b}"->PrintLine();
+    d->SetFlag(true);
+    a := d->GetFlag(); f := BoolBase->Last(); b := BoolBase->Uses(); e := d->Tail();
+    "set {$a} {$f} {$b} {$e}"->PrintLine();
+    a := d->Ask(true, 2); f := d->Ask(false, 2);
+    "ask {$a} {$f}"->PrintLine();
+
+    l := Lower->New();
+    a := l->GetFlag(); f := l->Mine(); g := l->Ask(true, 1); b := l->GetCount();
+    "lower {$a} {$f} {$g} {$b}"->PrintLine();
+
+    b := BoolBase->Mix(true, 1, true); e := BoolBase->Mix(true, 2, false); h := BoolBase->Mix(false, 3, false);
+    "mix {$b} {$e} {$h}"->PrintLine();
+
+    switches := Switch->New[2];
+    switches[0] := Lamp->New();
+    switches[1] := Dimmer->New();
+    each(i : switches) {
+      s := switches[i];
+      a := s->Turn(true); f := s->Turn(false);
+      "turn {$a} {$f}"->PrintLine();
+    };
+
+    p := Pair->New("item")<String>;
+    a := p->Seen(); t := p->Get(); f := p->Seen();
+    "pair {$a} {$t} {$f}"->PrintLine();
+    q := Pair->New(BoolRef->New(true))<BoolRef>;
+    a := q->Get()->Get(); f := q->Seen();
+    "pair {$a} {$f}"->PrintLine();
+
+    gate := Maker->Gate(true)->Get();
+    v := gate()->Get();
+    gate := Maker->Gate(false)->Get();
+    w := gate()->Get();
+    "gate {$v} {$w}"->PrintLine();
+  }
+}
+"""
+
+BOOL_EXPECTED = [
+    "derived true 7 2.500000 9 true",
+    "set false false 1",
+    "set true true 2 9",
+    "ask true false",
+    "lower true false false 7",
+    "mix 111 12 3",
+    "turn false true",
+    "turn true true",
+    "pair false item true",
+    "pair true true",
+    "gate 1 0",
+]
 
 # 1+..+10 = 55; Pick(9,4) = 5; Pick(3,4) = 8
 EXPECTED = ["sum=55 pick=5,8"]
@@ -135,6 +294,13 @@ def main():
         with open(prog_src, "w") as handle:
             handle.write(PROGRAM)
 
+        bool_src = os.path.join(work, "boollib.obs")
+        bool_prog = os.path.join(work, "booluser.obs")
+        with open(bool_src, "w") as handle:
+            handle.write(BOOL_LIBRARY)
+        with open(bool_prog, "w") as handle:
+            handle.write(BOOL_PROGRAM)
+
         # Distinct names per level, so a file left by the first round cannot
         # stand in for one the second round failed to write.
         for opt in ("s3", "s0"):
@@ -158,7 +324,26 @@ def main():
                 fail("wrong output%s\n  expected: %s\n  got:      %s"
                      % (at, EXPECTED, lines))
 
-    print("PASS: a library built with -debug links and runs (-opt s3 and s0)")
+            # the plain library is the control: whatever it does, the debug one does
+            for lib_debug in (False, True):
+                lib_name = "boollib_%s_%s" % (opt, "debug" if lib_debug else "plain")
+                lib_obl = os.path.join(private_lib, lib_name + ".obl")
+                run([obc, "-src", bool_src, "-tar", "lib", "-dest", lib_obl, "-opt", opt] + (["-debug"] if lib_debug else []),
+                    work, env, "Bool library build" + at)
+                non_empty(lib_obl, "Bool library build" + at)
+                for prog_debug in (False, True):
+                    what = " (library %s, program %s)" % ("-debug" if lib_debug else "plain", "-debug" if prog_debug else "plain")
+                    prog_obe = os.path.join(work, "%s_%d.obe" % (lib_name, prog_debug))
+                    run([obc, "-src", bool_prog, "-lib", lib_name, "-dest", prog_obe, "-opt", opt] + (["-debug"] if prog_debug else []),
+                        work, env, "Bool program build" + at + what)
+                    non_empty(prog_obe, "Bool program build" + at + what)
+                    for jit in ([], ["--jit=off"]):
+                        out = run([obr] + jit + [prog_obe], work, env, "Bool program run" + at + what)
+                        lines = [l.strip() for l in out.splitlines() if l.strip()]
+                        if lines != BOOL_EXPECTED:
+                            fail("wrong output%s%s\n  expected: %s\n  got:      %s" % (at, what, BOOL_EXPECTED, lines))
+
+    print("PASS: a library built with -debug links and runs, its Bool declarations too (-opt s3 and s0)")
     return 0
 
 

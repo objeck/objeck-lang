@@ -504,6 +504,7 @@ def run_standalone_tests(bin_dir):
                  "dap_goto_test.py",
                  "dap_cancel_progress_test.py",
                  "dap_disassemble_test.py",
+                 "dap_model_step_test.py", "dap_fuzz_test.py",
                  "obd_teardown_test.py"):
         path = os.path.join(REG_DIR, name)
         if not os.path.exists(path):

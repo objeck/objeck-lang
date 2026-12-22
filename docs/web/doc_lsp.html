@@ -151,6 +151,8 @@ export OBJECK_STDIO=binary</pre>
      <li><strong>Data breakpoints</strong> &amp;mdash; break when a value <em>changes</em> rather than when a line is reached, which is how you find the one write among many that corrupts a field. Right-click a variable and choose "Break on Value Change"; the stop names the watch and reports the old &amp;rarr; new transition. Write/change only: the watch compares values after each instruction, so a read that leaves the value alone cannot be seen</li>
      <li><strong>Debug console completion</strong> &amp;mdash; <code>completions</code> suggests the variables visible in the selected frame</li>
      <li><strong>Also supported</strong> &amp;mdash; conditional breakpoints, function breakpoints, logpoints, exception breakpoints with <code>exceptionInfo</code>, <code>setVariable</code>/<code>setExpression</code>, <code>restart</code>, <code>terminate</code>, <code>modules</code> and <code>loadedSources</code></li>
+     <li><strong>Generated code stays out of sight</strong> &amp;mdash; stepping, stack frames, variables and completions leave out what the compiler writes for a <code>model</code> or an <code>agent</code></li>
+     <li><strong>Checked requests</strong> &amp;mdash; a request out of order, or with a wrong argument, gets an error and the session goes on; a program that ends itself (an uncaught error, <code>Runtime-&gt;Exit</code>) ends with <code>terminated</code></li>
     </ul>
     <p>Not supported: stepping backwards, and <code>goto</code>/<code>restartFrame</code> &amp;mdash; the last two would need the VM's interpreter loop to expose its program counter, which it currently passes to the debugger by value.</p>
     <h2 id="architecture">Architecture</h2>

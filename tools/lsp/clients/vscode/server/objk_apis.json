@@ -4,14 +4,38 @@
 		"API.Agent.Agent": {
 			"description": "The loop. Run sends the prompt, runs the tool calls the model asks for and sends the results back, until the model answers without a tool call, the step limit is reached or the backend fails. The conversation is kept, so Run can be called again to carry on; Reset starts over.\n\nEvery call goes through the same gates, in order: the tool must exist (unknown otherwise), the registry's allow and deny lists must permit it (denied), the arguments must satisfy the tool's schema (invalid), a dangerous tool, a tool whose destructive hint is true, any tool when SetApproveAll is on, and any tool not known to be read-only when SetApproveUnlessReadOnly is on, must be approved (refused), and the handler runs with its errors caught (error) and its time measured (timeout). Whatever goes wrong becomes an error result the model can read and the loop carries on.",
 			"functions": {
+				"AllArguments": {
+					"descriptions": ["**Gets the arguments of a call as text**\n\n```method : private : AllArguments() ~ String```\n\n\n\nreturn: String"]
+				},
+				"AnswerCalls": {
+					"descriptions": ["**Answers every call of a reply, so the conversation stays valid. A call that is not run, past the last step or after the run was halted, gets a skipped result**\n\n```method : private : AnswerCalls(step:AgentStep, reply:AgentReply, skip:Bool) ~ Nil```\n\n\n\nstep: AgentStep\n\nreply: AgentReply\n\nskip: Bool\n\nreturn: Nil"]
+				},
 				"AvailableNames": {
 					"descriptions": ["**Lists the tools the model may use, for the message about an unknown tool**\n\n```method : private : AvailableNames() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Await": {
+					"descriptions": ["**Waits for a worker, until it is done, over its limit, cancelled or past the deadline. A worker still running when the wait ends is abandoned: a thread cannot be killed, so it keeps running but its late result is dropped**\n\n```method : private : Await(slot:AgentSlot, limit:Int) ~ String```\n\n\n\nslot: AgentSlot\n\nlimit: Int\n\nreturn: String"]
+				},
+				"BeforeModel": {
+					"descriptions": ["**Tests the limits that end the run before a model call, and traces the check when tracing is on**\n\n```method : private : BeforeModel(step_number:Int) ~ String```\n\n\n\nstep_number: Int\n\nreturn: String"]
+				},
+				"CallLimit": {
+					"descriptions": ["**Works out how long a model call may take: the per-call limit, cut down to the time left before the deadline**\n\n```method : private : CallLimit() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Checkpoint": {
+					"descriptions": ["**Tests whether the run must stop now. A deadline passing also cancels the token. Once a reason is found it is kept**\n\n```method : private : Checkpoint() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Emit": {
 					"descriptions": ["**Sends an event to the trace sink and to the observer when that also takes events**\n\n```method : private : Emit(kind:String, step:Int, data:JsonElement) ~ Nil```\n\n\n\nkind: String\n\nstep: Int\n\ndata: JsonElement\n\nreturn: Nil"]
 				},
 				"EmitHalt": {
 					"descriptions": ["**Traces a halt when tracing is on**\n\n```method : private : EmitHalt(reason:String, step:Int) ~ Nil```\n\n\n\nreason: String\n\nstep: Int\n\nreturn: Nil"]
+				},
+				"Execute": {
+					"descriptions": ["**Runs one call through the gates: the tool must exist, be permitted, have valid arguments and be approved when it needs to be**\n\n```method : private : Execute(call:AgentToolCall) ~ AgentToolResult```\n\n\n\ncall: AgentToolCall\n\nreturn: AgentToolResult"]
+				},
+				"Finish": {
+					"descriptions": ["**Turns how a call ended into the result the model reads: cancelled, timeout, error, or ok with the output cut to the result size limit**\n\n```method : private : Finish(tool:AgentTool, id:String, name:String, arguments:String, output:String, failure:String, how:String, limit:Int, millis:Int) ~ AgentToolResult```\n\n\n\ntool: AgentTool\n\nid: String\n\nname: String\n\narguments: String\n\noutput: String\n\nfailure: String\n\nhow: String\n\nlimit: Int\n\nmillis: Int\n\nreturn: AgentToolResult"]
 				},
 				"GetBackend": {
 					"descriptions": ["**Gets the model the agent talks to**\n\n```method : public : GetBackend() ~ ChatBackend```\n\n\n\nreturn: ChatBackend"]
@@ -31,8 +55,20 @@
 				"ModeName": {
 					"descriptions": ["**Names a tool mode for the trace**\n\n```method : private : ModeName(mode:AgentTool-&gt;Mode) ~ String```\n\n\n\nmode: AgentTool-&gt;Mode\n\nreturn: String"]
 				},
+				"ModelCall": {
+					"descriptions": ["**Makes one model call and retries it up to the retry limit, pausing between attempts. Each attempt counts as a model call**\n\n```method : private : ModelCall(tools:Vector&lt;AgentTool&gt;, step_number:Int) ~ AgentReply```\n\n\n\ntools: Vector&lt;AgentTool&gt;\n\nstep_number: Int\n\nreturn: AgentReply"]
+				},
+				"NearDeadline": {
+					"descriptions": ["**Halts the run when the deadline is less than 25 ms away, because a deadline-aware backend gives up that much before the loop's own clock does**\n\n```method : private : NearDeadline() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(backend:ChatBackend, registry:ToolRegistry)```\n\n\n\nbackend: ChatBackend\n\nregistry: ToolRegistry"]
+				},
+				"OverBudget": {
+					"descriptions": ["**Tests the token and cost budgets, which are known only after a reply**\n\n```method : private : OverBudget() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Pause": {
+					"descriptions": ["**Sleeps in slices of 10 ms, and stops early when the run is cancelled or past its deadline**\n\n```method : private : Pause(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
 				},
 				"Reset": {
 					"descriptions": ["**Forgets the conversation; the system prompt stays**\n\n```method : public : Reset() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -84,6 +120,12 @@
 				},
 				"SetTrace": {
 					"descriptions": ["**Sets who receives the trace events of a run**\n\n```method : public : SetTrace(sink:AgentTraceSink) ~ Agent```\n\n\n\nsink: AgentTraceSink\n\nreturn: Agent"]
+				},
+				"Snapshot": {
+					"descriptions": ["**Copies the conversation, so a worker that outlives the call does not see it change**\n\n```method : private : Snapshot() ~ AgentConversation```\n\n\n\nreturn: AgentConversation"]
+				},
+				"Stop": {
+					"descriptions": ["**Ends the result with a stop reason and the sentence that explains it**\n\n```method : private : Stop(result:AgentResult, reason:String) ~ Nil```\n\n\n\nresult: AgentResult\n\nreason: String\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -423,6 +465,9 @@
 				"Check": {
 					"descriptions": ["**Checks a value against a schema**\n\n```function : Check(schema:JsonElement, value:JsonElement) ~ String```\n\n\n\nschema: JsonElement\n\nvalue: JsonElement\n\nreturn: String"]
 				},
+				"Combined": {
+					"descriptions": ["**Checks anyOf and oneOf, either of which needs at least one option to fit**\n\n```function : Combined(schema:JsonElement, value:JsonElement, path:String) ~ String```\n\n\n\nschema: JsonElement\n\nvalue: JsonElement\n\npath: String\n\nreturn: String"]
+				},
 				"Describe": {
 					"descriptions": ["**Names the type of a value for a message**\n\n```function : Describe(value:JsonElement) ~ String```\n\n\n\nvalue: JsonElement\n\nreturn: String"]
 				},
@@ -434,6 +479,12 @@
 				},
 				"IsType": {
 					"descriptions": ["**Tests a value against one JSON Schema type name. An unknown name accepts everything**\n\n```function : IsType(name:String, value:JsonElement) ~ Bool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: Bool"]
+				},
+				"IsWhole": {
+					"descriptions": ["**Tests whether the text of a number is a whole number**\n\n```function : IsWhole(text:String) ~ Bool```\n\n\n\ntext: String\n\nreturn: Bool"]
+				},
+				"TypeMatches": {
+					"descriptions": ["**Tests a value against a type keyword**\n\n```function : TypeMatches(kind:JsonElement, value:JsonElement) ~ Bool```\n\n\n\nkind: JsonElement\n\nvalue: JsonElement\n\nreturn: Bool"]
 				},
 				"Walk": {
 					"descriptions": ["**Checks a value against a schema, then descends into it by its kind**\n\n```function : Walk(schema:JsonElement, value:JsonElement, path:String) ~ String```\n\n\n\nschema: JsonElement\n\nvalue: JsonElement\n\npath: String\n\nreturn: String"]
@@ -455,6 +506,9 @@
 		"API.Agent.AgentScope": {
 			"description": "Limits for every agent run inside a block of code, with cleanup on every exit path. Make a scope, set its limits, and run a function under it (a function reference, `Name() ~ Nil`); the example is at the end.\n\nRules:\n* The limits are totals for the block, not per run: what a run used (steps = model replies, tokens, tool calls) is subtracted, the next run gets only what is left, and a run that finds nothing left is not started: it returns a result halted with `budget_steps`, `budget_tokens`, `budget_tool_calls` or `deadline`. The wall-clock limit counts the time spent inside agent runs. A model reply is checked after it arrives, so a run can pass a token limit by the size of one reply.\n* Use is charged as it happens: a step is taken from the scope before the model is asked (and given back when no reply arrives), a tool call before it starts, the tokens of a reply when it arrives. A run started from inside another run (a tool or an observer that runs an agent) is therefore admitted against what is left at that moment, and the outer run stops with the budget's stop reason when it finds the scope spent. A call that was answered as skipped did not run and is not charged. A run that ends by raising has still paid for what it did, and counts as a run halted with `error`.\n* An agent's own budget still applies; the smaller limit wins. A scope never loosens anything.\n* Nesting: a scope run inside another is limited by both (every limit in the chain is checked and charged), so an inner scope can only tighten. Its cancellation token is a child of the outer one.\n* Cancellation: `scope->Cancel(reason)` (any thread) stops the running agent at its next checkpoint and every later run in the scope; the agent's own token is honoured as well. The stop reason is `cancelled`.\n* Exit: the scope is left whether the body returns, returns early or raises (`finally`); an exception goes on to the caller. The trace (`SetTrace(true)`, read with `GetTrace()`) holds the events of every run, and `SetPrintTrace(true)` prints a one-line summary when the block exits.\n* Threads and actors: the scope applies to agent runs made on the thread that called Run, and to nothing else; a new thread or actor does not inherit it. To bring a worker under the limits, hand it `scope->Child()` and have it call `AgentScope->Run(child, ...)`: the child's runs are charged to the parent too. A step or a tool call is checked and taken in one move, so parallel children never pass the parent's step or tool call limit; they can pass its token limit by the model replies already in flight. Call `AgentScope->Init()` once before starting threads that may enter their first scope at the same time. A child may also be entered on the parent's own thread; when it is left the thread is back in the scope it was in before. The worker threads an agent starts itself (a BOUNDED_THREAD tool, a model call under SetBoundedModelCalls) are the exception: they run inside a child of the run's scope, so an agent such a tool runs is limited and charged as it is when the tool runs on the loop's own thread.\n* A child entered inside a scope that is not its parent is limited by both: its parent (and what the parent is inside) and the scope around it (and what that is inside). Each scope is checked and charged once, and cancelling any of them stops the child's runs.\n* A child's parent need not be entered: its counters then simply add up over the children (they start from zero only when the parent is entered). The child is tied to the parent's cancellation only when the parent is entered at the moment the child is; a token left over from an earlier entry of the parent is never used.\n* A child that outlives the scopes above it (it is still at work on another thread when they are left) stays limited by them: the scopes that limit a scope are fixed when it is entered and kept until it is left, and they go on being checked and charged. A scope further up that is entered again in the meantime is a new block with counters of its own; the child neither charges it nor is limited by it (its own parent it is always charged to, as above). What that parent is entered inside later, a scope that was never above the child, does not limit the child and is not charged by it.\n* A scope may not be entered by two threads at once (use Child); running it again afterwards starts its counters from zero. A scope may not be entered inside its own child either (it would be limited by itself): that raises, like entering it twice.",
 			"functions": {
+				"Abandon": {
+					"descriptions": ["**Cuts the worker loose so that its late result is dropped**\n\n```method : public : Abandon() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"Cancel": {
 					"descriptions": ["**Cancels the scope: the running agent stops at its next checkpoint and later runs do not start**\n\n```method : public : Cancel(reason:String) ~ Nil```\n\n\n\nreason: String\n\nreturn: Nil"]
 				},
@@ -760,6 +814,9 @@
 				"Peek": {
 					"descriptions": ["**Looks at the next character without consuming it**\n\n```method : private : Peek() ~ Char```\n\n\n\nreturn: Char"]
 				},
+				"Power": {
+					"descriptions": ["**Reads a power**\n\n```method : private : Power() ~ Float```\n\n\n\nreturn: Float"]
+				},
 				"Primary": {
 					"descriptions": ["**Reads a parenthesised sum, a number or a name**\n\n```method : private : Primary() ~ Float```\n\n\n\nreturn: Float"]
 				},
@@ -893,6 +950,9 @@
 				"Clean": {
 					"descriptions": ["**Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped**\n\n```function : Clean(schema:JsonElement) ~ JsonElement```\n\n\n\nschema: JsonElement\n\nreturn: JsonElement"]
 				},
+				"CleanType": {
+					"descriptions": ["**Copies a type keyword into a trimmed schema**\n\n```function : CleanType(clean:JsonElement, value:JsonElement) ~ Nil```\n\n\n\nclean: JsonElement\n\nvalue: JsonElement\n\nreturn: Nil"]
+				},
 				"Contents": {
 					"descriptions": ["**Builds the contents array; the results of one reply's calls share one user turn**\n\n```method : private : Contents(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
 				},
@@ -1022,11 +1082,17 @@
 				"Add": {
 					"descriptions": ["**Registers a secret so it is masked wherever it appears**\n\n```function : Add(secret:String) ~ Nil```\n\n\n\nsecret: String\n\nreturn: Nil"]
 				},
+				"Arguments": {
+					"descriptions": ["**Parses the text of tool call arguments**\n\n```function : Arguments(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
+				},
 				"Array": {
 					"descriptions": ["**Makes an empty JSON array**\n\n```function : Array() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"Child": {
 					"descriptions": ["**Gets a member of an object**\n\n```function : Child(json:JsonElement, name:String) ~ JsonElement```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"Copy": {
+					"descriptions": ["**Makes an independent copy of an element by writing and parsing it again**\n\n```function : Copy(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
 				},
 				"Init": {
 					"descriptions": ["**Creates the lock now; call once at start up when threads may register their first keys together**\n\n```function : Init() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -1055,11 +1121,14 @@
 				"Scrub": {
 					"descriptions": ["**Masks keys in a text**\n\n```function : Scrub(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
 				},
+				"ScrubPrefix": {
+					"descriptions": ["**Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word**\n\n```function : ScrubPrefix(text:String, prefix:String, min_size:Int) ~ String```\n\n\n\ntext: String\n\nprefix: String\n\nmin_size: Int\n\nreturn: String"]
+				},
 				"Size": {
 					"descriptions": ["**Gets how many keys are registered**\n\n```function : Size() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Text": {
-					"descriptions": ["**Gets the text of a member of an object**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
+					"descriptions": ["**Gets the text of an element**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Gets the text of a member of an object**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
 				}
 			}
 		},
@@ -1069,8 +1138,17 @@
 				"Add": {
 					"descriptions": ["**Adds a reply to the end of the script**\n\n```method : public : Add(reply:AgentReply) ~ ScriptedBackend```\n\n\n\nreply: AgentReply\n\nreturn: ScriptedBackend"]
 				},
+				"Body": {
+					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AgentOutcome```\n\n\n\ntext: String\n\nreturn: AgentOutcome"]
+				},
 				"Chat": {
 					"descriptions": ["**Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
+				},
+				"ErrorText": {
+					"descriptions": ["**Reads the message out of an error body**\n\n```function : ErrorText(json:JsonElement) ~ String```\n\n\n\njson: JsonElement\n\nreturn: String"]
+				},
+				"Find": {
+					"descriptions": ["**Finds an API key and registers it for redaction**\n\n```function : Find(explicit:String, env_one:String, env_two:String, file:String) ~ String```\n\n\n\nexplicit: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nreturn: String"]
 				},
 				"FromEnvironment": {
 					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
@@ -1104,6 +1182,9 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AgentReply&gt;)```\n\n\n\nscript: Vector&lt;AgentReply&gt;", "**Constructor**\n\n```New(json:JsonElement, error:String)```\n\n\n\njson: JsonElement\n\nerror: String"]
+				},
+				"Post": {
+					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(url:String, headers:Vector&lt;String&gt;, body:JsonElement, pem:String, plain:Bool, who:String) ~ AgentOutcome```\n\n\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\npem: String\n\nplain: Bool\n\nwho: String\n\nreturn: AgentOutcome"]
 				},
 				"Refusal": {
 					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
@@ -3431,6 +3512,9 @@
 				"AddAll": {
 					"descriptions": ["**Registers every tool of a server on an agent's registry**\n\n```function : AddAll(registry:ToolRegistry, client:McpClient) ~ Int```\n\n\n\nregistry: ToolRegistry\n\nclient: McpClient\n\nreturn: Int"]
 				},
+				"CopyHints": {
+					"descriptions": ["**Copies the read-only and destructive hints that the tool states onto the agent tool; a hint the tool does not state is left at the agent's default**\n\n```function : CopyHints(tool:McpTool, made:AgentTool) ~ Nil```\n\n\n\ntool: McpTool\n\nmade: AgentTool\n\nreturn: Nil"]
+				},
 				"FromClient": {
 					"descriptions": ["**Makes agent tools from the tools of a server. Each call goes to the server over the client**\n\n```function : FromClient(client:McpClient) ~ Vector&lt;AgentTool&gt;```\n\n\n\nclient: McpClient\n\nreturn: Vector&lt;AgentTool&gt;"]
 				},
@@ -3492,6 +3576,9 @@
 		"API.MCP.McpClient": {
 			"description": "An MCP client. It initializes the connection, lists and calls a server's tools, reads its resources and gets its prompts. A call that fails returns Nil (or false) and GetError() and GetErrorCode() say why; a tool that ran and failed is not that: it returns a McpToolResult whose IsError() is true",
 			"functions": {
+				"Call": {
+					"descriptions": ["**Makes one request and takes its result. The error and its code are cleared first and are set when the transport gives no reply, the reply is not a JSON object, it carries an error or it has no result**\n\n```method : private : Call(rpc:String, params:JsonElement) ~ JsonElement```\n\n\n\nrpc: String\n\nparams: JsonElement\n\nreturn: JsonElement"]
+				},
 				"CallTool": {
 					"descriptions": ["**Calls a tool**\n\n```method : public : CallTool(name:String, arguments:String) ~ McpToolResult```\n\n\n\nname: String\n\narguments: String\n\nreturn: McpToolResult", "**Calls a tool**\n\n```method : public : CallTool(name:String, arguments:JsonElement) ~ McpToolResult```\n\n\n\nname: String\n\narguments: JsonElement\n\nreturn: McpToolResult", "**Calls a tool and asks for progress notifications with a progress token (they reach a loopback transport's GetNotifications())**\n\n```method : public : CallTool(name:String, arguments:JsonElement, progress_token:String) ~ McpToolResult```\n\n\n\nname: String\n\narguments: JsonElement\n\nprogress_token: String\n\nreturn: McpToolResult"]
 				},
@@ -3667,6 +3754,9 @@
 				"Close": {
 					"descriptions": ["**Ends the session with a DELETE when the server gave one, and forgets it**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
+				"FromEvents": {
+					"descriptions": ["**Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined, and an event ends at a blank line**\n\n```method : private : FromEvents(text:String, id:String) ~ String```\n\n\n\ntext: String\n\nid: String\n\nreturn: String"]
+				},
 				"GetError": {
 					"descriptions": ["**Gets why the last call failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -3801,6 +3891,9 @@
 				"NullId": {
 					"descriptions": ["**Makes a JSON null, the id an error reply carries when the request's id is unknown**\n\n```function : NullId() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
+				"Parse": {
+					"descriptions": ["**Parses the text of a message**\n\n```function : Parse(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
+				},
 				"ParseError": {
 					"descriptions": ["**JSON-RPC: the text is not JSON**\n\n```function : ParseError() ~ Int```\n\n\n\nreturn: Int"]
 				},
@@ -3812,6 +3905,12 @@
 				},
 				"Result": {
 					"descriptions": ["**Builds a JSON-RPC 2.0 success reply**\n\n```function : Result(id:JsonElement, result:JsonElement) ~ JsonElement```\n\n\n\nid: JsonElement\n\nresult: JsonElement\n\nreturn: JsonElement"]
+				},
+				"Str": {
+					"descriptions": ["**Reads a string field of a JSON object**\n\n```function : Str(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
+				},
+				"Tail": {
+					"descriptions": ["**Gets the text from an offset to its end**\n\n```function : Tail(text:String, offset:Int) ~ String```\n\n\n\ntext: String\n\noffset: Int\n\nreturn: String"]
 				},
 				"Version": {
 					"descriptions": ["**The protocol revision this library implements**\n\n```function : Version() ~ String```\n\n\n\nreturn: String"]
@@ -3882,6 +3981,12 @@
 				"CallTool": {
 					"descriptions": ["**Answers tools/call. Arguments are checked against the tool's input schema first. A bad argument, a handler failure or a Nil result becomes a result with isError set, which the model can read; only a missing name, an unknown tool or arguments that are not an object are protocol errors. The call is registered as in flight while the handler runs so a cancellation can reach it**\n\n```method : private : CallTool(id:JsonElement, params:JsonElement, sink:McpSink, scope:String, slot:McpCall) ~ JsonElement```\n\n\n\nid: JsonElement\n\nparams: JsonElement\n\nsink: McpSink\n\nscope: String\n\nslot: McpCall\n\nreturn: JsonElement"]
 				},
+				"Check": {
+					"descriptions": ["**Checks arguments against the input schema: the required names, and the type, enum and array item type of each property that was given. Anything else in the schema is ignored**\n\n```function : Check(schema:JsonElement, args:JsonElement) ~ String```\n\n\n\nschema: JsonElement\n\nargs: JsonElement\n\nreturn: String"]
+				},
+				"Constraint": {
+					"descriptions": ["**Checks a value against a property's \"enum\", \"minimum\" and \"maximum\", \"minLength\" and \"maxLength\", and an array against the type of its \"items\"**\n\n```function : Constraint(prop:JsonElement, value:JsonElement) ~ String```\n\n\n\nprop: JsonElement\n\nvalue: JsonElement\n\nreturn: String"]
+				},
 				"Count": {
 					"descriptions": ["**Adds one call to a tool's counters, creating them on first use**\n\n```method : private : Count(name:String, kind:Int, ms:Float) ~ Nil```\n\n\n\nname: String\n\nkind: Int\n\nms: Float\n\nreturn: Nil"]
 				},
@@ -3917,6 +4022,9 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(name:String, version:String)```\n\n\n\nname: String\n\nversion: String", "**Constructor**\n\n```New()```\n\n"]
+				},
+				"Notify": {
+					"descriptions": ["**Handles a notification. Only notifications/cancelled does anything: it cancels the in-flight call whose id is the requestId. Nothing is ever answered**\n\n```method : private : Notify(rpc:String, params:JsonElement, ) ~ Nil```\n\n\n\nrpc: String\n\nparams: JsonElement\n\nscope: String\n\nreturn: Nil"]
 				},
 				"ReadResource": {
 					"descriptions": ["**Answers resources/read with the first resource whose URI matches**\n\n```method : private : ReadResource(id:JsonElement, params:JsonElement) ~ JsonElement```\n\n\n\nid: JsonElement\n\nparams: JsonElement\n\nreturn: JsonElement"]
@@ -3986,8 +4094,14 @@
 				"Alnum": {
 					"descriptions": ["**Says whether a character is an ASCII letter or digit**\n\n```function : Alnum(c:Char) ~ Bool```\n\n\n\nc: Char\n\nreturn: Bool"]
 				},
+				"ClassName": {
+					"descriptions": ["**Makes a class name from a server name: the words joined, each starting with a capital, then \"Client\"; \"McpClient\" when no word is left**\n\n```function : ClassName(server_name:String) ~ String```\n\n\n\nserver_name: String\n\nreturn: String"]
+				},
 				"Contains": {
 					"descriptions": ["**Says whether a list holds a name**\n\n```function : Contains(list:Vector&lt;String&gt;, name:String) ~ Bool```\n\n\n\nlist: Vector&lt;String&gt;\n\nname: String\n\nreturn: Bool"]
+				},
+				"DocText": {
+					"descriptions": ["**Makes text safe for a doc block: the comment terminator is broken up and line breaks become spaces**\n\n```function : DocText(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
 				},
 				"EmitInsert": {
 					"descriptions": ["**Appends the statement that puts one parameter into the argument object. An Int, Float or Bool is always put in; any other type only when it is not Nil**\n\n```function : EmitInsert(out:String, json_name:String, var_name:String, type:String) ~ Nil```\n\n\n\nout: String\n\njson_name: String\n\nvar_name: String\n\ntype: String\n\nreturn: Nil"]
@@ -4001,17 +4115,32 @@
 				"Generate": {
 					"descriptions": ["**Generates the client class of a server**\n\n```function : Generate(server_name:String, server_version:String, tools:Vector&lt;McpTool&gt;, class_name:String) ~ String```\n\n\n\nserver_name: String\n\nserver_version: String\n\ntools: Vector&lt;McpTool&gt;\n\nclass_name: String\n\nreturn: String"]
 				},
+				"IsSafe": {
+					"descriptions": ["**Says whether a name can go into a string literal and a method or parameter name: letters, digits, underscore and hyphen, and a dot for a tool name**\n\n```function : IsSafe(name:String, is_tool:Bool) ~ Bool```\n\n\n\nname: String\n\nis_tool: Bool\n\nreturn: Bool"]
+				},
+				"MethodName": {
+					"descriptions": ["**Makes a method name from a tool name; weather_forecast and getForecast become WeatherForecast and GetForecast, and a name that starts with a digit gets \"Tool\" in front. \"Tool\" when no word is left**\n\n```function : MethodName(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
 				"ObjeckType": {
 					"descriptions": ["**Maps an input schema property to the Objeck type of the stub's parameter: Int, Float, Bool, String, Int[], Float[], Bool[], String[] or JsonElement**\n\n```function : ObjeckType(prop:JsonElement) ~ String```\n\n\n\nprop: JsonElement\n\nreturn: String"]
 				},
+				"ParamDoc": {
+					"descriptions": ["**Writes the doc text of a parameter: its description, then the values a string may take**\n\n```function : ParamDoc(prop:JsonElement) ~ String```\n\n\n\nprop: JsonElement\n\nreturn: String"]
+				},
 				"Pascal": {
 					"descriptions": ["**Joins the letters and digits of a name into words that start with a capital; any other character starts a new word**\n\n```function : Pascal(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"Plain": {
+					"descriptions": ["**Makes text safe for a line comment or a string literal: line breaks become spaces and double quotes become single quotes**\n\n```function : Plain(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
 				},
 				"Reserved": {
 					"descriptions": ["**Says whether a name is a keyword of the language or a name the generated code uses itself**\n\n```function : Reserved(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
 				},
 				"Taken": {
 					"descriptions": ["**Says whether a name is in use in the stub class: already used, or one of its own methods (New, GetError, CallText, CallJson)**\n\n```function : Taken(used:Vector&lt;String&gt;, name:String) ~ Bool```\n\n\n\nused: Vector&lt;String&gt;\n\nname: String\n\nreturn: Bool"]
+				},
+				"VarName": {
+					"descriptions": ["**Makes a parameter name from an argument name: camel case becomes snake case, other characters become underscores, a name that is empty or starts with a digit gets \"arg_\" in front, and a keyword or a name already taken gets underscores added**\n\n```function : VarName(name:String, taken:Vector&lt;String&gt;) ~ String```\n\n\n\nname: String\n\ntaken: Vector&lt;String&gt;\n\nreturn: String"]
 				}
 			}
 		},
@@ -4060,8 +4189,14 @@
 				"HasReadOnlyHint": {
 					"descriptions": ["**Says whether the tool's readOnlyHint is stated**\n\n```method : public : HasReadOnlyHint() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"Hint": {
+					"descriptions": ["**Converts a hint value to the form the tool stores it in**\n\n```function : Hint(value:Bool) ~ Int```\n\n\n\nvalue: Bool\n\nreturn: Int"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, schema:JsonElement, handler:Func2Ref&lt;McpCall,McpToolResult&gt;)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nhandler: Func2Ref&lt;McpCall,McpToolResult&gt;"]
+				},
+				"ReadHint": {
+					"descriptions": ["**Copies one boolean annotation of a tools/list entry onto a tool. A value that is absent or is not JSON true or false leaves the hint unstated**\n\n```function : ReadHint(notes:JsonElement, key:String, tool:McpTool, which:Int) ~ Nil```\n\n\n\nnotes: JsonElement\n\nkey: String\n\ntool: McpTool\n\nwhich: Int\n\nreturn: Nil"]
 				},
 				"SetDestructiveHint": {
 					"descriptions": ["**Sets the destructiveHint annotation: the tool may destroy or overwrite something (only meaningful when it is not read-only)**\n\n```method : public : SetDestructiveHint(destructive:Bool) ~ Nil```\n\n\n\ndestructive: Bool\n\nreturn: Nil"]
@@ -4206,6 +4341,9 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(name:String, description:String)```\n\n\n\nname: String\n\ndescription: String"]
+				},
+				"Normalize": {
+					"descriptions": ["**Brings a type name to one spelling: the Collection, Data.JSON and System namespaces are dropped, a \"|\" between type arguments becomes a comma and spaces are removed**\n\n```function : Normalize(type:String) ~ String```\n\n\n\ntype: String\n\nreturn: String"]
 				},
 				"OpenWorld": {
 					"descriptions": ["**Marks the tool as reaching outside this server (openWorldHint true)**\n\n```method : public : OpenWorld() ~ McpToolSpec```\n\n\n\nreturn: McpToolSpec"]
@@ -9650,6 +9788,9 @@
 				"New": {
 					"descriptions": ["**Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character constructors require: such an input is not read at all, Parse() fails and GetError() says why.**\n\n```New(stream_in:String)```\n\n\n\nstream_in: String", "**Constructor. Every character counts: Char[]->ToString() ends at the first NUL, so `{}`, a NUL and `x` would be read as `{}`. An input that holds a NUL or an unpaired surrogate is not read at all: Parse() fails and GetError() says why.**\n\n```New(stream_in:Char[])```\n\n\n\nstream_in: Char[]", "**Constructor. The bytes must be UTF-8 text with no NUL: the VM turns bytes into text up to the first NUL, so `{}`, a NUL and `x` would be read as `{}`, and a sequence that is not UTF-8 is dropped or replaced. Such an input is not read at all: Parse() fails and GetError() says why.**\n\n```New(stream_in:Byte[])```\n\n\n\nstream_in: Byte[]"]
 				},
+				"NextTextState": {
+					"descriptions": ["**The check IsValidText makes, a byte at a time, for a reader that must refuse its input at the first byte that shows it is not text instead of keeping all of it first. Start from state 0 and give each byte in turn; the bytes so far are whole text when the state is 0.**\n\n```function : NextTextState(state:Int, value:Int) ~ Int```\n\n\n\nstate: Int\n\nvalue: Int\n\nreturn: Int"]
+				},
 				"Parse": {
 					"descriptions": ["**Parses a Json string**\n\n```method : public : Parse() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nparser := Data.JSON.JsonParser->New(\"{\\\"name\\\":\\\"Alice\\\",\\\"age\\\":30}\");\nif(parser->Parse()) {\n  name := parser->GetRoot()->Get(\"name\");   # Nil for a missing member\n  if(name <> Nil) {\n    name->GetString()->PrintLine();\n  };\n} else {\n  parser->GetError()->PrintLine();\n};\n```"]
 				},
@@ -9676,24 +9817,6 @@
 				"SetMaxMessageSize": {
 					"descriptions": ["**Sets the longest reply a call reads, in bytes without its line ending. A longer one fails the call with error -32600. The limit is 16777216 (16 MiB) unless set.**\n\n```method : public : SetMaxMessageSize(size:Int) ~ Nil```\n\n\n\nsize: Int\n\nreturn: Nil\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nclient->SetMaxMessageSize(65536);\n```"]
 				}
-			}
-		},
-		"Data.JSON.RPC.RpcConnection": {
-			"description": "",
-			"functions": {
-
-			}
-		},
-		"Data.JSON.RPC.RpcId": {
-			"description": "",
-			"functions": {
-
-			}
-		},
-		"Data.JSON.RPC.RpcLine": {
-			"description": "",
-			"functions": {
-
 			}
 		},
 		"Data.JSON.RPC.Server": {
@@ -17853,12 +17976,6 @@
 				}
 			}
 		},
-		"System.AI.ProbBands": {
-			"description": "",
-			"functions": {
-
-			}
-		},
 		"System.AI.ProbError": {
 			"description": "Raised by the probabilistic execution classes for a call that cannot be answered: a probability outside 0 to 1, a distribution parameter that is not valid, an observation that ruled out every run, an enumeration of a continuous choice. The message names the problem. Uncaught, the program ends printing it; catch it with try { } on(e : ProbError) { }.",
 			"functions": {
@@ -17910,24 +18027,6 @@
 				"NextReal": {
 					"descriptions": ["**The next number, strictly between 0 and 1.**\n\n```method : public : NextReal() ~ Float```\n\n\n\nreturn: Float"]
 				}
-			}
-		},
-		"System.AI.ProbShare": {
-			"description": "",
-			"functions": {
-
-			}
-		},
-		"System.AI.ProbSum": {
-			"description": "",
-			"functions": {
-
-			}
-		},
-		"System.AI.ProbTable": {
-			"description": "",
-			"functions": {
-
 			}
 		},
 		"System.AI.ProbTrace": {
@@ -28160,38 +28259,6 @@
 				}
 			}
 		},
-		"System.Utility.JsonSame": {
-			"description": "Whether two JSON values are the same, and what a JSON number is worth, for the readers that hold what a provider streamed to what it finished with. Objects are the same when they have the same members, in any order, where a member that is null, or a list with nothing in it, is a member that is not there (Identical holds to every member); arrays when their elements are, in order; text exactly, code unit by code unit; true, false and null by kind; and a number by its exact decimal value, read from the digits it was written with and never through a Float, so that 1, 1.0 and 1e0 are the same value, as are 0, -0 and 0e5, and 9007199254740992 and 9007199254740993 are not, nor 1.0000000000000001 and 1.0, nor 1e400 and 1e401.",
-			"functions": {
-				"Contains": {
-					"descriptions": ["**Whether everything a stream said of a value is in the value it ended with: the same kind, and for an object each member that is not null is there with the same value (the end may have members that no event gave), for an array the same number of elements each of which is, and for a number, text or boolean the same value**\n\n```function : Contains(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
-				},
-				"Equal": {
-					"descriptions": ["**Whether two values are the same (see the class)**\n\n```function : Equal(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
-				},
-				"Identical": {
-					"descriptions": ["**Whether two values are the same all the way down with nothing left out: as Equal, but a member that is null is a member, and is not the same as one that is not there. For the arguments of a tool call, where a tool may take a null to mean something an absent argument does not**\n\n```function : Identical(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
-				},
-				"IsAbsent": {
-					"descriptions": ["**Whether a value is missing or null (a member that says nothing)**\n\n```function : IsAbsent(value:JsonElement) ~ Bool```\n\n\n\nvalue: JsonElement\n\nreturn: Bool"]
-				},
-				"IsInteger": {
-					"descriptions": ["**Whether a number is a whole number, however it is written (7, 7.0, 7e0, -7 and 1e30 are, 7.5 and 1e-1 are not)**\n\n```function : IsInteger(number:JsonElement) ~ Bool```\n\n\n\nnumber: JsonElement\n\nreturn: Bool"]
-				},
-				"IsPrefix": {
-					"descriptions": ["**Whether the elements of an array of what a stream said are the first elements of an array the end lists, each the same as the one it was (the end may list more)**\n\n```function : IsPrefix(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
-				},
-				"NumberKey": {
-					"descriptions": ["**The exact value of a number written in JSON, as text that is the same for every way of writing the same value: the sign, the significant digits (no zero before the first or after the last) and the power of ten, \"-125e-2\" for -1.25, \"1e1\" for 10, \"1\" for 1.0, and \"0\" for every zero. Text that is not a JSON number is its own key, with a '?' before it.**\n\n```function : NumberKey(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
-				},
-				"SameNumber": {
-					"descriptions": ["**Whether two numbers, as they were written, are worth the same**\n\n```function : SameNumber(left:String, right:String) ~ Bool```\n\n\n\nleft: String\n\nright: String\n\nreturn: Bool"]
-				},
-				"WholeNumber": {
-					"descriptions": ["**The value of a number that is a whole number from 0 up that fits an Int, as a JSON element says it in its digits (7, 7.0, 7e0 and 0.7e1 are 7; 7.5, -1, 1e30 and a number of another kind are not whole numbers)**\n\n```function : WholeNumber(number:JsonElement) ~ Int```\n\n\n\nnumber: JsonElement\n\nreturn: Int"]
-				}
-			}
-		},
 		"System.Utility.Parser": {
 			"description": "Utilities for parsing",
 			"functions": {
@@ -28200,17 +28267,6 @@
 				},
 				"Tokenize": {
 					"descriptions": ["**Simple tokenizer**\n\n```function : Tokenize(stream_in:String) ~ Vector&lt;String&gt;```\n\n\n\nstream_in: String\n\nreturn: Vector&lt;String&gt;\n\n```\ntokens := Parser->Tokenize(\"foo + bar * 42\");\neach(tok := tokens) {\n  tok->PrintLine();\n};\n```"]
-				}
-			}
-		},
-		"System.Utility.RowShape": {
-			"description": "The rows of the tables that the AI readers keep of the events, parts and items they recognise, and the check of an object against one of them. A row is \"kind|member:kinds,member?:kinds\": a member is its name and the kinds of JSON value it may be, as letters (s text, n number, o object, a array, b boolean; more than one letter means any of them); a name that ends in '?' may be left out or be null; names joined by '/' are alternatives, one of which must be there (data/uri:s). The tests of each reader go through its tables, so a kind cannot be added to one without a test.",
-			"functions": {
-				"Fits": {
-					"descriptions": ["**Whether an object has the members a row gives, each of its kind**\n\n```function : Fits(json:JsonElement, members:String) ~ Bool```\n\n\n\njson: JsonElement\n\nmembers: String\n\nreturn: Bool"]
-				},
-				"Members": {
-					"descriptions": ["**The members a row of a table gives for a kind**\n\n```function : Members(rows:String[], kind:String) ~ String```\n\n\n\nrows: String[]\n\nkind: String\n\nreturn: String"]
 				}
 			}
 		},
@@ -28223,26 +28279,6 @@
 				"Next": {
 					"descriptions": ["**Prints and advances the spinner to the next state**\n\n```function : Next() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nfor(i := 0; i < 20; i += 1;) {\n  Spinner->Next();\n};\nSpinner->Last();\n```"]
 				}
-			}
-		},
-		"System.Utility.TailEvents": {
-			"description": "",
-			"functions": {
-				"SetFinish": {
-					"descriptions": ["**The reason the reply gave for ending, which a candidate in what follows may say again and not change**\n\n```method : public : SetFinish(reason:String) ~ Nil```\n\n\n\nreason: String\n\nreturn: Nil"]
-				},
-				"SetIdentity": {
-					"descriptions": ["**The id and the model the reply gave, which a trailer after it may say again and not change (one with another id is a second reply's)**\n\n```method : public : SetIdentity(id:String, model:String) ~ Nil```\n\n\n\nid: String\n\nmodel: String\n\nreturn: Nil"]
-				},
-				"SetUsage": {
-					"descriptions": ["**The usage the reply gave, as JSON text, which a trailer after it may say again and not change**\n\n```method : public : SetUsage(usage:String) ~ Nil```\n\n\n\nusage: String\n\nreturn: Nil"]
-				}
-			}
-		},
-		"Web.HTTP.BodyScan": {
-			"description": "",
-			"functions": {
-
 			}
 		},
 		"Web.HTTP.Cookie": {
@@ -28914,12 +28950,6 @@
 				"WriteSocket": {
 					"descriptions": ["**Writes binary output to the web socket**\n\n```method : public : WriteSocket(data:Byte[], fragment:Bool) ~ Bool```\n\n\n\ndata: Byte[]\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  payload := Byte->New[4];\n  payload[0] := 0xDE; payload[1] := 0xAD; payload[2] := 0xBE; payload[3] := 0xEF;\n  client->WriteSocket(payload);\n  echo := client->ReadSocketBinary();\n  echo->ToHexString()->PrintLine();  # deadbeef\n  client->CloseSocket();\n};\n```", "**Writes text to the web socket**\n\n```method : public : WriteSocket(message:String, fragment:Bool) ~ Bool```\n\n\n\nmessage: String\n\nfragment: Bool\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  client->WriteSocket(\"ping\");\n  reply := client->ReadSocketText();\n  reply->PrintLine();   # ping\n  client->CloseSocket();\n};\n```"]
 				}
-			}
-		},
-		"Web.HTTP.TailCheck": {
-			"description": "",
-			"functions": {
-
 			}
 		},
 		"Web.HTTP.TailPolicy": {
@@ -31566,24 +31596,6 @@
 				"file": "json.obl"
 			}
 		],
-		"RpcConnection": [
-			{
-				"bundle": "Data.JSON.RPC",
-				"file": "json_rpc.obl"
-			}
-		],
-		"RpcId": [
-			{
-				"bundle": "Data.JSON.RPC",
-				"file": "json_rpc.obl"
-			}
-		],
-		"RpcLine": [
-			{
-				"bundle": "Data.JSON.RPC",
-				"file": "json_rpc.obl"
-			}
-		],
 		"Server": [
 			{
 				"bundle": "Data.JSON.RPC",
@@ -32826,12 +32838,6 @@
 				"file": "ai.obl"
 			}
 		],
-		"ProbBands": [
-			{
-				"bundle": "System.AI",
-				"file": "ai.obl"
-			}
-		],
 		"ProbError": [
 			{
 				"bundle": "System.AI",
@@ -32851,24 +32857,6 @@
 			}
 		],
 		"ProbRandom": [
-			{
-				"bundle": "System.AI",
-				"file": "ai.obl"
-			}
-		],
-		"ProbShare": [
-			{
-				"bundle": "System.AI",
-				"file": "ai.obl"
-			}
-		],
-		"ProbSum": [
-			{
-				"bundle": "System.AI",
-				"file": "ai.obl"
-			}
-		],
-		"ProbTable": [
 			{
 				"bundle": "System.AI",
 				"file": "ai.obl"
@@ -34656,19 +34644,7 @@
 				"file": "misc.obl"
 			}
 		],
-		"JsonSame": [
-			{
-				"bundle": "System.Utility",
-				"file": "misc.obl"
-			}
-		],
 		"Parser": [
-			{
-				"bundle": "System.Utility",
-				"file": "misc.obl"
-			}
-		],
-		"RowShape": [
 			{
 				"bundle": "System.Utility",
 				"file": "misc.obl"
@@ -34678,18 +34654,6 @@
 			{
 				"bundle": "System.Utility",
 				"file": "misc.obl"
-			}
-		],
-		"TailEvents": [
-			{
-				"bundle": "System.Utility",
-				"file": "misc.obl"
-			}
-		],
-		"BodyScan": [
-			{
-				"bundle": "Web.HTTP",
-				"file": "net.obl"
 			}
 		],
 		"Cookie": [
@@ -34765,12 +34729,6 @@
 			}
 		],
 		"SecureWebSocket": [
-			{
-				"bundle": "Web.HTTP",
-				"file": "net.obl"
-			}
-		],
-		"TailCheck": [
 			{
 				"bundle": "Web.HTTP",
 				"file": "net.obl"
@@ -37328,5 +37286,178 @@
 				{ "name": "PATCH", "value": "8", "description": "" }
 			]
 		}
+	},
+	"hidden-functions": {
+		"AbortStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
+		"AddDeepPath": ["System.AI.ProbOutcome"],
+		"AddField": ["API.OpenAI.EndPoint"],
+		"AddFilePart": ["API.OpenAI.EndPoint"],
+		"AddPath": ["System.AI.ProbOutcome"],
+		"AddResult": ["API.Agent.AgentStep"],
+		"AddStep": ["API.Agent.AgentResult"],
+		"AnnotationTable": ["API.OpenAI.Responses.ResponseStream"],
+		"Append": ["API.Agent.AgentTape"],
+		"Beyond": ["System.AI.ProbTrace"],
+		"BlockTable": ["API.Anthropic.StreamAssembler"],
+		"Cancel": ["API.MCP.McpCall"],
+		"CaptureDebug": ["API.OpenAI.EndPoint"],
+		"CheckOutcome": ["API.Agent.AgentTape"],
+		"ChooseTable": ["System.AI.ProbTrace"],
+		"ChunkTable": ["API.OpenAI.Chat.ChatStream"],
+		"ChunkingStrategy": ["API.OpenAI.VectorStore"],
+		"Clean": ["API.Google.Gemini.EndPoint"],
+		"Compare": ["System.AI.ProbValue"],
+		"DebugText": ["API.OpenAI.EndPoint"],
+		"DeletePath": ["API.Google.Gemini.EndPoint"],
+		"DeltaTable": ["API.Anthropic.StreamAssembler"],
+		"Dispatch": ["API.Google.Gemini.Model"],
+		"EndSession": ["API.MCP.McpService"],
+		"EnterWorker": ["API.Agent.AgentScope"],
+		"ErrorText": ["API.Google.Gemini.EndPoint"],
+		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
+		"Fail": ["API.Agent.AgentTape"],
+		"Feed": ["API.OpenAI.Responses.ResponseStream"],
+		"Finish": ["API.Agent.AgentResult"],
+		"FinishStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
+		"FromJson": ["API.Anthropic.Reply", "API.Google.Gemini.Candidate"],
+		"GaveUp": ["API.Agent.AgentTape"],
+		"GetExplicitReason": ["API.Agent.AgentCancel"],
+		"GetFirstLookDone": ["API.Agent.Agent"],
+		"GetFunctions": ["API.Google.Gemini.ContentRequest"],
+		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
+		"GetHistory": ["API.Google.Gemini.ContentRequest"],
+		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
+		"GetJson": ["API.Google.Gemini.EndPoint"],
+		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
+		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
+		"GetRawLog": ["System.AI.ProbOutcome"],
+		"GetRelativeError": ["System.AI.ProbOutcome"],
+		"GetScaled": ["System.AI.ProbOutcome"],
+		"GetShare": ["System.AI.ProbOutcome"],
+		"GetText": ["API.Google.Gemini.EndPoint"],
+		"GetTrace": ["API.Agent.Agent"],
+		"GetWeight": ["System.AI.ProbTrace"],
+		"Guard": ["API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream"],
+		"Halt": ["API.Agent.AgentResult"],
+		"HandleReserved": ["API.MCP.McpService"],
+		"HasSession": ["API.MCP.McpService"],
+		"Hold": ["API.Agent.AgentTape"],
+		"IsBeyond": ["System.AI.ProbTrace"],
+		"IsBillingError": ["Web.HTTP.KeyGuard"],
+		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
+		"IsErrorJson": ["Web.HTTP.KeyGuard"],
+		"IsErrorLine": ["Web.HTTP.KeyGuard"],
+		"IsExpired": ["API.Agent.AgentCancel"],
+		"IsHeld": ["API.Agent.AgentTape"],
+		"IsMissing": ["System.AI.ProbValue"],
+		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
+		"IsOriginAllowed": ["API.MCP.McpService"],
+		"IsReplaying": ["API.Agent.Agent"],
+		"IsThought": ["API.Google.Gemini.EndPoint"],
+		"IsUploadUrl": ["API.Google.Gemini.EndPoint"],
+		"IsUtf8": ["Web.HTTP.KeyGuard"],
+		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
+		"IsWhole": ["API.OpenAI.Responses.TokenUsage"],
+		"IsWholeOutput": ["API.OpenAI.Responses.Response"],
+		"JsonArray": ["API.Google.Gemini.EndPoint"],
+		"JsonInt": ["API.Google.Gemini.EndPoint"],
+		"JsonString": ["API.Google.Gemini.EndPoint"],
+		"JsonStrings": ["API.Google.Gemini.EndPoint"],
+		"LeaveWorker": ["API.Agent.AgentScope"],
+		"Limit": ["System.AI.ProbTrace"],
+		"LimitDraws": ["System.AI.ProbTrace"],
+		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
+		"MaskedSwap": ["API.Agent.AgentTape"],
+		"MaskedUrl": ["Web.HTTP.KeyGuard"],
+		"MaskedUrls": ["Web.HTTP.KeyGuard"],
+		"MessageTable": ["API.Anthropic.StreamAssembler"],
+		"Meter": ["API.Agent.AgentScope"],
+		"New": ["API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
+		"NewArray": ["API.Google.Gemini.EndPoint"],
+		"NewObject": ["API.Google.Gemini.EndPoint"],
+		"NewSession": ["API.MCP.McpService"],
+		"NextEnd": ["API.Agent.AgentTape"],
+		"NextJob": ["API.MCP.McpService"],
+		"NextModel": ["API.Agent.AgentTape"],
+		"NextRefused": ["API.Agent.AgentTape"],
+		"NextTool": ["API.Agent.AgentTape"],
+		"Open": ["API.OpenAI.Responses.ResponseStream"],
+		"OpenEvents": ["API.Google.Gemini.EndPoint"],
+		"OpenStream": ["API.Google.Gemini.Model"],
+		"Own": ["API.Agent.AgentTape"],
+		"ParameterSchema": ["API.Google.Gemini.ContentRequest"],
+		"ParseResponse": ["API.Google.Gemini.Model"],
+		"PartTable": ["API.Google.Gemini.ContentStream"],
+		"PatchJson": ["API.Google.Gemini.EndPoint"],
+		"PeekKind": ["API.Agent.AgentTape"],
+		"PeekStop": ["API.Agent.AgentTape"],
+		"PeekWhy": ["API.Agent.AgentTape"],
+		"PieceTail": ["API.Google.Gemini.EndPoint"],
+		"Pin": ["API.Agent.AgentScope"],
+		"PostJson": ["API.Google.Gemini.EndPoint"],
+		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
+		"ReadErrorBody": ["Web.HTTP.SSEStream"],
+		"ReaperTest": ["API.Agent.Agent"],
+		"RecordEnd": ["API.Agent.AgentTape"],
+		"RecordModel": ["API.Agent.AgentTape"],
+		"RecordRefused": ["API.Agent.AgentTape"],
+		"RecordTool": ["API.Agent.AgentTape"],
+		"RecordUnreplayable": ["API.Agent.AgentTape"],
+		"Refused": ["API.Agent.Agent"],
+		"Release": ["API.MCP.McpService"],
+		"ReplayRefused": ["API.Agent.Agent"],
+		"ReserveForTest": ["API.MCP.McpService"],
+		"ResourceName": ["API.Google.Gemini.EndPoint"],
+		"Restored": ["API.Agent.AgentTape"],
+		"RetryDelay": ["API.OpenAI.EndPoint"],
+		"RunAgent": ["API.Agent.AgentScope"],
+		"RunScoped": ["API.Agent.Agent"],
+		"ScoreProduct": ["System.AI.ProbTrace"],
+		"Sent": ["API.Agent.AgentTape"],
+		"SetArguments": ["API.Agent.AgentToolCall"],
+		"SetArmDelayMs": ["API.Agent.Agent"],
+		"SetAssistant": ["API.Agent.AgentEntry"],
+		"SetCallDeadline": ["Web.HTTP.SSEStream"],
+		"SetDeadlineAt": ["API.Agent.AgentCancel"],
+		"SetDeadlineMs": ["API.Agent.AgentCancel"],
+		"SetDeep": ["System.AI.Posterior"],
+		"SetDetails": ["API.Google.Gemini.Candidate"],
+		"SetErrors": ["System.AI.Posterior"],
+		"SetFunction": ["API.OpenAI.Responses.Tool"],
+		"SetId": ["API.OpenAI.LiveSession"],
+		"SetLastReply": ["API.OpenAI.EndPoint"],
+		"SetParent": ["API.Agent.AgentScope"],
+		"SetRelativeError": ["System.AI.ProbOutcome"],
+		"SetResult": ["API.Agent.AgentEntry"],
+		"SetScaled": ["System.AI.ProbOutcome"],
+		"SetService": ["API.MCP.McpHttpHandler"],
+		"SetStats": ["API.Agent.AgentResult"],
+		"SetWorkerTestDelays": ["API.Agent.Agent"],
+		"SettleStream": ["API.Google.Gemini.Chat"],
+		"Spans": ["API.Agent.Redactor"],
+		"Spells": ["API.Google.Gemini.EndPoint"],
+		"SpentSteps": ["API.Agent.AgentScope"],
+		"SpentTokens": ["API.Agent.AgentScope"],
+		"StreamTable": ["API.Ollama.ReplyStream"],
+		"StrikeJson": ["Web.HTTP.KeyGuard"],
+		"StrikeKey": ["API.Google.Gemini.EndPoint"],
+		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
+		"Struck": ["API.Anthropic.EndPoint", "API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"StruckHeaders": ["API.OpenAI.EndPoint"],
+		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"SystemJson": ["API.Google.Gemini.ContentRequest"],
+		"TakeStep": ["API.Agent.AgentScope"],
+		"TakeToolCall": ["API.Agent.AgentScope"],
+		"ToArray": ["API.OpenAI.EndPoint"],
+		"ToJson": ["API.OpenAI.ImageOptions"],
+		"ToolsJson": ["API.Google.Gemini.ContentRequest"],
+		"Transmit": ["API.OpenAI.EndPoint"],
+		"TrimIncompleteUtf8": ["Web.HTTP.KeyGuard"],
+		"UndoEscapes": ["Web.HTTP.KeyGuard"],
+		"Unspelled": ["Web.HTTP.KeyGuard"],
+		"UploadResumable": ["API.Google.Gemini.EndPoint"],
+		"UsesSessions": ["API.MCP.McpService"],
+		"WholeValue": ["System.AI.ProbValue"],
+		"WorkerChild": ["API.Agent.AgentScope"]
 	}
 }

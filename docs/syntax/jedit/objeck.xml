@@ -39,7 +39,7 @@
 		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="a" AT_WHITESPACE_END="TRUE">agent(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])</SEQ_REGEXP>
 		<!-- 'x := sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)' -->
 		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="s" AT_WORD_START="TRUE">sample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</SEQ_REGEXP>
-		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="o" AT_WHITESPACE_END="TRUE">observe(?=\s+(?:[A-Za-z_0-9"'(!]|-(?!&gt;)))</SEQ_REGEXP>
+		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="o" AT_WHITESPACE_END="TRUE">observe(?=(?:\s+(?:[A-Za-z_0-9"'!]|-(?!&gt;))|\s*\([^()\n]*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^()\n]*)*\)\s*(?:[~|&amp;=&lt;&gt;+*/%?]|-(?!&gt;))))</SEQ_REGEXP>
 		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="i" AT_WORD_START="TRUE">infer(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</SEQ_REGEXP>
 		<SEQ_REGEXP TYPE="KEYWORD1" HASH_CHAR="u" AT_WORD_START="TRUE">using(?=\s+(?:importance|rejection|enumerate)\s*\()</SEQ_REGEXP>
 		<!-- 'json{ ... }' and 'class Name : json { }', 'if(value is Type name)', 'match subject { ... }' -->

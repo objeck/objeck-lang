@@ -2097,6 +2097,7 @@ Lambda* Parser::ParseLambda(int depth, Type* block_type) {
   const std::wstring lambda_name = L"#{L" + ToString(current_class->NextLambda()) + L"}#";
   const std::wstring method_name = current_class->GetName() + L':' + lambda_name;
   Method* method = TreeFactory::Instance()->MakeMethod(file_name, line_num, line_pos, -1, -1, method_name);
+  method->SetCompilerWritten(scanner->IsCompilerText());
 
   // declarations
   Method* outter_method = current_method;

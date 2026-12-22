@@ -3502,6 +3502,85 @@ PROB_DIR = os.path.join(TESTS_DIR, "ws_prob")
 PROB_BUNDLE_DIR = os.path.join(TESTS_DIR, "ws_prob_bundle")
 
 
+MIXED_BUNDLE = """use Collection;
+
+bundle Shapes {
+	class Square {
+		@side : Int;
+
+		New(side : Int) {
+			@side := side;
+		}
+
+		method : public : Area() ~ Int {
+			total := @side * @side;
+			sizes := Vector->New()<IntRef>;
+			return total + sizes->Size();
+		}
+	}
+}
+"""
+
+MIXED_PLAIN = """class Helper {
+	function : Twice(n : Int) ~ Int {
+		twice := n * 2;
+		return twice;
+	}
+}
+
+class Plain {
+	function : Main(args : String[]) ~ Nil {
+		value := Helper->Twice(21);
+		value->PrintLine();
+		Shapes.Square->New(3)->Area()->PrintLine();
+	}
+}
+"""
+
+
+def check_mixed_bundles(obr, server_obe, apis_json, bin_dir):
+    """A program of a file with a bundle and one without, or with another: every question about a method was asked
+    of the symbols of the last bundle only, so one of the two files had no hover, highlight, references or rename."""
+    second = MIXED_BUNDLE.replace("Shapes", "Forms").replace("Square", "Block")
+    for title, files in (("a bundle, then a file without one", (("a.obs", MIXED_BUNDLE), ("b.obs", MIXED_PLAIN))),
+                         ("a file without a bundle, then one with", (("b.obs", MIXED_PLAIN), ("a.obs", MIXED_BUNDLE))),
+                         ("two bundles", (("a.obs", MIXED_BUNDLE), ("c.obs", second), ("b.obs", MIXED_PLAIN)))):
+        work = tempfile.mkdtemp(prefix="objk-lsp-mixed-")
+        for name, text in files:
+            with open(os.path.join(work, name), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        with open(os.path.join(work, "build.json"), "w", encoding="utf-8") as fh:
+            json.dump({"files": [name for name, _ in files], "libs": ["gen_collect.obl"], "flags": ""}, fh)
+        folder = path_to_uri(work)
+        c = LspClient(obr, server_obe, apis_json, bin_dir)
+        try:
+            c.request("initialize", {"processId": os.getpid(), "rootUri": folder, "capabilities": {},
+                                     "workspaceFolders": [{"uri": folder, "name": "mixed"}]}, timeout=90)
+            c.notify("initialized", {})
+            for name, text in files:
+                uri = path_to_uri(os.path.join(work, name))
+                c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+                diags = c.diagnostics_for(uri, timeout=90)
+                log_result(f"{title}: {name} has no diagnostics", diags == [], f"{[d.get('message') for d in diags or []]}")
+                # (the text the place is found by, the variable there, how often it is written)
+                for needle, word, count in ((("return twice", "twice", 2), ("value->Print", "value", 2)) if name == "b.obs" else (("return total", "total", 2),)):
+                    at = position_in(text, uri, needle, 1, needle.index(word) + 1)
+                    hover = result_of(c.request("textDocument/hover", at, timeout=30)) or {}
+                    log_result(f"{title}: hover answers for {word} in {name}", "Int" in (markup_value(hover.get("contents")) or ""), f"got {hover}")
+                    lights = result_of(c.request("textDocument/documentHighlight", at, timeout=30)) or []
+                    log_result(f"{title}: highlight finds {word}", len(lights) == count, f"got {len(lights)}")
+                    refs = result_of(c.request("textDocument/references", {**at, "context": {"includeDeclaration": True}}, timeout=30)) or []
+                    log_result(f"{title}: references finds {word}", len(refs) == count, f"got {len(refs)}")
+                    where = result_of(c.request("textDocument/declaration", at, timeout=30))
+                    log_result(f"{title}: its declaration is found", bool(where), f"got {where}")
+                    edits = result_of(c.request("textDocument/rename", {**at, "newName": "renamed"}, timeout=30)) or {}
+                    changed = sum(len(e) for e in (edits.get("changes") or {}).values()) + sum(len(d.get("edits", [])) for d in edits.get("documentChanges") or [])
+                    log_result(f"{title}: rename changes {word}", changed == count, f"got {changed}")
+        finally:
+            c.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def check_probabilistic(obr, server_obe, apis_json, bin_dir):
     """The probabilistic syntax: model, sample, observe and infer (2026.12.1).
 
@@ -3679,14 +3758,62 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         model_body = words_at("model Coin ~ Bool {\n\tmo\n\treturn true;\n}\n", 1, 3)
         log_result("and neither is a model body", not model_body, f"got {sorted(model_body)}")
 
-        # the API index knows the classes of the syntax: ProbSum is hidden from the reference, but a
-        # signature names it, so hover and completion have to
+        # in a bundle, what the top of a file is offered but for 'use' and another bundle; its classes are classes
+        bundled = "bundle Games.Dice {\n%s\n\tclass Inner {\n%s\n\t}\n}\n"
+        inside = words_at(bundled % ("\tmod", "\t\t@s : String;"), 1, 4)
+        log_result("the body of a bundle is offered model, for the word being typed", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\tage", "\t\t@s : String;"), 1, 4)
+        log_result("and agent", inside == {"agent"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\t", "\t\t@s : String;"), 1, 1)
+        log_result("a blank line there is offered the declarations of a bundle",
+                   {"model", "agent", "class", "interface", "record", "enum", "consts", "alias"} <= inside
+                   and not ({"use", "bundle", "function", "method", "New"} & inside), f"got {sorted(inside)}")
+        inside = words_at("use System.AI;\n\n# the first { of two\nbundle One {\n\tclass A {\n\t}\n}\n\nbundle Two {\n\tmo\n}\n", 9, 3)
+        log_result("and so is the second bundle of a file", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tme"), 3, 4)
+        log_result("a class in a bundle is offered method", inside == {"method"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tmethod : A() ~ Nil {\n\t\t\tmo\n\t\t}"), 4, 5)
+        log_result("a method of a class in a bundle is offered none", not inside, f"got {sorted(inside)}")
+
+        # the API index knows the classes of the syntax, and not those whose author marked them '@hidden'
         with open(apis_json, encoding="utf-8") as fh:
             index = json.load(fh)
-        log_result("the API index has System.AI.ProbSum", "System.AI.ProbSum" in index.get("class-details", {}))
+        log_result("the API index has System.AI.ProbTrace", "System.AI.ProbTrace" in index.get("class-details", {}))
         log_result("and names ai.obl as its library, which is a library that is built",
-                   index.get("class-bundle-names", {}).get("ProbSum") == [{"bundle": "System.AI", "file": "ai.obl"}],
-                   f"got {index.get('class-bundle-names', {}).get('ProbSum')}")
+                   index.get("class-bundle-names", {}).get("ProbTrace") == [{"bundle": "System.AI", "file": "ai.obl"}],
+                   f"got {index.get('class-bundle-names', {}).get('ProbTrace')}")
+        hidden = {"ProbSum", "ProbBands", "ProbShare", "ProbTable"}
+        log_result("a class marked @hidden is not in it", not hidden & {name.split(".")[-1] for name in index["class-details"]}
+                   and not hidden & set(index["class-bundle-names"]), f"got {sorted(hidden & set(index['class-bundle-names']))}")
+
+        # a hidden method of a class that is not: the compiled library does not say it is, the index does
+        method_text = ("use System.AI;\n\nclass Mine {\n\tNew() { }\n\tmethod : public : IsMissing() ~ Bool { return false; }\n}\n\n"
+                       "class Hold {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := ProbValue->Of(1);\n\t\tmine := Mine->New();\n"
+                       "\t\ta := value->IsMissing();\n\t\tb := mine->IsMissing();\n\t}\n}\n")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": method_text}]})
+        c.diagnostics_for(uri, timeout=30)
+        for line, who, wanted in ((11, "a library's class", False), (12, "the user's own class", True)):
+            items = completion_items(c.request("textDocument/completion", {
+                "textDocument": {"uri": uri}, "position": {"line": line, "character": 16 if line == 11 else 15}}, timeout=30))
+            found = {i["label"] for i in items if i.get("kind") != 14}
+            log_result(f"IsMissing of {who} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       ("IsMissing" in found) == wanted and (wanted or "IsNumeric" in found), f"got {sorted(found)}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": text}]})
+
+        # nor offered: by the fix for an unknown class, or by completion
+        for word, wanted in (("ProbTrace", True), ("ProbSum", False), ("ProbBands", False), ("ProbShare", False)):
+            fix_uri = path_to_uri(os.path.join(PROB_DIR, f"model_fix_{word}.obs"))
+            fix_text = "class Fix {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := %s->New();\n\t}\n}\n" % word
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": fix_uri, "languageId": "objeck", "version": 1, "text": fix_text}})
+            found = c.diagnostics_for(fix_uri, timeout=30) or []
+            span = {"start": {"line": 2, "character": 11}, "end": {"line": 2, "character": 11 + len(word)}}
+            actions = result_of(c.request("textDocument/codeAction", {
+                "textDocument": {"uri": fix_uri}, "range": span, "context": {"diagnostics": found}}, timeout=30)) or []
+            offers = [a.get("title") for a in actions if "System.AI" in json.dumps(a)]
+            log_result(f"the fix for an unknown {word} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       bool(offers) == wanted, f"got {[a.get('title') for a in actions]}")
+            c.notify("textDocument/didClose", {"textDocument": {"uri": fix_uri}})
     finally:
         c.close()
 
@@ -3716,6 +3843,8 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         log_result("and highlight finds each use of its variable", len(lights) == 3, f"got {[h['range']['start'] for h in lights]}")
     finally:
         c.close()
+
+    check_mixed_bundles(obr, server_obe, apis_json, bin_dir)
 
     # formatting writes the syntax as it is written everywhere else
     messy = ("use System.AI;\n\nmodel   Coin( p : Float )~Bool{\nloaded:=sample Bernoulli( p );\n"

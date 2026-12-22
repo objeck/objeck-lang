@@ -1462,19 +1462,7 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
     int mem_size = ReadInt();
 
     // read type parameters
-    backend::IntermediateDeclarations* entries = new backend::IntermediateDeclarations;
-    int num_params = ReadInt();
-    for(int i = 0; i < num_params; ++i) {
-      int raw_type = ReadInt();
-      // a Bool of a program built with debug symbols (instructions::BOOL_PARM_MARK)
-      const bool is_bool = is_debug && raw_type == instructions::INT_PARM + instructions::BOOL_PARM_MARK;
-      instructions::ParamType type = (instructions::ParamType)(is_bool ? instructions::INT_PARM : raw_type);
-      std::wstring var_name;
-      if(is_debug) {
-        var_name = ReadString();
-      }
-      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type, is_bool));
-    }
+    backend::IntermediateDeclarations* entries = LoadEntries(is_debug);
 
 #ifdef _DEBUG
     const std::wstring &msg = L"(method: name=" + name + L"; id=" + Linker::ToString(id) + L"; num_params: " +

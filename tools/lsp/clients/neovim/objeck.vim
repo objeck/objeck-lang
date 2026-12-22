@@ -81,7 +81,7 @@ syn match objeckDeclaration /\%(\<class\s\+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\)\@<=js
 syn match objeckDeclaration /^\s*\zsmodel\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*[(~{]/
 " 'sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)'
 syn match objeckKeyword /\<sample\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
-syn match objeckKeyword /\%(^\s*\|[;{}]\s*\)\@<=observe\>\%(\s*\%(:=\|->\)\)\@!\ze\s\+[A-Za-z_0-9"'(!-]/
+syn match objeckKeyword /\%(^\s*\|[;{}]\s*\)\@<=observe\>\ze\%(\s\+\%([A-Za-z_0-9"'!]\|->\@!\)\|\s*([^()]*\%(([^()]*\%(([^()]*)[^()]*\)*)[^()]*\)*)\s*\%([~|&=<>+*/%?]\|->\@!\)\)/
 syn match objeckKeyword /\<infer\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
 syn match objeckKeyword /\<using\>\ze\s\+\%(importance\|rejection\|enumerate\)\s*(/
 syn match objeckInferMethod /\%(\<using\s\+\)\@<=\%(importance\|rejection\|enumerate\)\ze\s*(/

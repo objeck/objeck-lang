@@ -14,6 +14,9 @@ bundle LSP {
 		# 'enum-details': enums by compiler name ('Bundle.Name', 'Bundle.Klass#Name');
 		# Nil for an index written before it had them
 		@enum_details_json : static : JsonElement;
+		# 'hidden-functions': a function's name -> the classes whose author marked it '@hidden'; Nil for an index
+		# written before it had them
+		@hidden_functions_json : static : JsonElement;
 		# an enum's short name -> the 'enum-details' keys that declare it
 		@enum_keys : static : Map<String, Vector<String>>;
 		@doc_bundles : static : Set<String>;
@@ -345,6 +348,10 @@ bundle LSP {
 
 					code := completion->GetCode();
 					keyword := completion->GetName();
+					# the compiled library does not say what its author hid; the API index does
+					if((code = 2 | code = 3) & IsHiddenFunction(keyword, line_pos, char_pos, var_str, uri, sys_path)) {
+						continue;
+					};
 
 					item := JsonElement->New(JsonElement->JsonType->OBJECT);
 					item->Insert("label", keyword);
@@ -372,6 +379,39 @@ bundle LSP {
 			};
 
 			return Nil;
+		}
+
+		#
+		# Whether a method offered for a variable is one its library's author marked '@hidden'. Few names are, and
+		# only for those is the receiver's class looked up: the class that declares the method, so one the user's
+		# own class declares under the same name is offered.
+		#
+		method : IsHiddenFunction(name : String, line_pos : Int, char_pos : Int, var_str : String, uri : String, sys_path : String) ~ Bool {
+			if(@hidden_functions_json = Nil) {
+				return false;
+			};
+			classes := @hidden_functions_json->Get(name);
+			if(classes = Nil) {
+				return false;
+			};
+
+			root_signature := @analysis->SignatureHelp(uri, line_pos, char_pos, var_str, name, sys_path);
+			if(root_signature = Nil) {
+				return false;
+			};
+			signatures := root_signature->GetResults();
+			if(signatures = Nil | signatures->Size() = 0 | signatures[0]->GetName() = Nil) {
+				return false;
+			};
+
+			klass_name := SignatureClass(signatures[0]->GetName());
+			each(i : classes) {
+				if(classes->Get(i)->GetString()->Equals(klass_name)) {
+					return true;
+				};
+			};
+
+			return false;
 		}
 
 		#
@@ -974,6 +1014,7 @@ bundle LSP {
 			@klass_details_json := root->Get("class-details");
 			@klass_bundles_json := root->Get("class-bundle-names");
 			@enum_details_json := root->Get("enum-details");
+			@hidden_functions_json := root->Get("hidden-functions");
 
 			@enum_keys := Map->New()<String, Vector<String>>;
 			if(@enum_details_json <> Nil & @enum_details_json->GetType() = JsonElement->JsonType->OBJECT) {
@@ -1004,6 +1045,7 @@ bundle LSP {
 			@klass_details_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			@klass_bundles_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			@enum_details_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@hidden_functions_json := Nil;
 			@enum_keys := Map->New()<String, Vector<String>>;
 			BuildDocBundles();
 		}
