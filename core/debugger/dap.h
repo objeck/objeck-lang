@@ -159,6 +159,7 @@ namespace Runtime {
     std::mutex reader_mtx;
     std::condition_variable reader_cv;
     int readers_running = 0;
+    std::atomic<size_t> readers_bytes{0};     // all they have read
     std::atomic<int> readers_forwarding{0};   // of those, the ones with bytes read and not yet sent
 
     // The VM execution thread spawned in HandleConfigurationDone. Stored
@@ -294,8 +295,8 @@ namespace Runtime {
     void OnStopped(const std::string& reason, int line, const std::wstring& file,
                    StackFrame* frame, StackFrame** call_stack, long call_stack_pos);
 
-    // Called when program terminates
-    void OnTerminated();
+    // Called when program terminates; with the status when it ended the process itself
+    void OnTerminated(const int* exit_status = nullptr);
 
     // called on the program's thread when it is about to end the process
     void OnProgramExit(int status);
