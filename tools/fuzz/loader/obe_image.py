@@ -140,6 +140,9 @@ def read_header(r):
 OBJ_PARM, OBJ_ARY_PARM, FUNC_PARM = -1493, -1492, -1491
 # ... and what stands in place of a class id (DCLR_CLASS_*)
 CLASS_UNSAID, CLASS_ABSENT, CLASS_ENUM = -1, -2, -3
+# ... or, since MAGIC_NUM_EXE 0xffc3, one of the types listed after the classes
+# (DCLR_TYPE_FIRST): the first is -16, the second -17
+TYPE_FIRST = -16
 
 
 class Dclr:
@@ -263,7 +266,25 @@ def parse(data):
     r = Reader(data)
     classes_at = read_header(r)
     classes = [read_class(r) for _ in range(r.int())]
+    read_types(r)
     return classes_at, classes, r.pos
+
+
+def read_types(r):
+    """The types listed after the classes: one (offset, text) each. A type is a generic
+    class with its arguments, 'o.Collection.Vector<o.System.String,>', or a type parameter."""
+    types = []
+    for _ in range(r.int()):
+        at = r.pos
+        types.append((at, r.string()))
+    return types
+
+
+def types_of(data):
+    """Where the list of types starts (its count), and the types."""
+    classes = parse(data)[1]
+    r = Reader(data, classes[-1]["end"])
+    return r.pos, read_types(r)
 
 
 def set_version(data, version):
@@ -291,7 +312,8 @@ def slice_image(data, keep_classes, keep_methods, strip_strings=True):
         out += struct.pack("<i", len(methods))
         for mid, (_, mstart, mend) in enumerate(methods):
             out += struct.pack("<i", mid) + data[mstart + 4:mend]
-    return bytes(out)
+    # (the declarations kept may name any of the types)
+    return bytes(out) + data[classes[-1]["end"]:]
 
 
 def main():

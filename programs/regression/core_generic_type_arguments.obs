@@ -1,0 +1,131 @@
+#~
+What a generic class or method is given is recorded with every variable, field,
+capture and result, and the loader holds the code to it (docs/design/
+OBE_TYPE_VERIFIER.md, section 0a). Each shape here must load, and give the same
+answer, at every -opt level: the inliner numbers the type parameters of a method
+it copies, and a call's are found from what it is passed.
+~#
+use Collection;
+
+class Num {
+	@n : Int;
+	New(n : Int) { @n := n; }
+	method : public : Get() ~ Int { return @n; }
+}
+
+class Cell<T> {
+	@item : T;
+	@next : Cell<T>;
+	@all : Vector<T>;
+	New(item : T) { @item := item; @all := Vector->New()<T>; @all->AddBack(item); }
+	method : public : Get() ~ T { return @item; }
+	method : public : Set(item : T) ~ Cell<T> { @item := item; @all->AddBack(item); return @self; }
+	method : public : Link(next : Cell<T>) ~ Nil { @next := next; }
+	method : public : GetNext() ~ Cell<T> { return @next; }
+	method : public : All() ~ Vector<T> { return @all; }
+	method : public : Row() ~ T[] { return [@item, @item]; }
+	method : public : Each(f : (T) ~ Int) ~ Int {
+		sum := 0;
+		each(item in @all) { sum += f(item); };
+		return sum;
+	}
+	method : public : Swap(with : Cell<T>) ~ Nil {
+		held := @item;
+		@item := with->Get();
+		with->Set(held);
+	}
+}
+
+# its own type parameters in another order than those of the class it holds
+class Two<A, B> {
+	@left : Cell<B>;
+	@right : Cell<A>;
+	New(a : A, b : B) { @left := Cell->New(b)<B>; @right := Cell->New(a)<A>; }
+	method : public : A() ~ A { return @right->Get(); }
+	method : public : B() ~ B { return @left->Get(); }
+	method : public : Turn() ~ Two<B, A> { return Two->New(@left->Get(), @right->Get())<B, A>; }
+}
+
+class CoreGenericTypeArguments {
+	@failures : Int;
+
+	New() {}
+
+	method : Check(what : String, got : Int, want : Int) ~ Nil {
+		if(got = want) { "PASS: {$what}"->PrintLine(); }
+		else { "FAIL: {$what}: got {$got}, want {$want}"->PrintLine(); @failures += 1; };
+	}
+
+	function : First<T>(items : Vector<T>) ~ T { return items->Get(0); }
+	function : Wrap<T>(item : T) ~ Cell<T> { return Cell->New(item)<T>; }
+	function : Either<T>(take : Bool, a : T, b : T) ~ T { return take ? a : b; }
+	method : Run() ~ Nil {
+		names := Vector->New()<String>;
+		names->AddBack("one"); names->AddBack("three");
+		Check("a generic's result used as its argument", names->Get(1)->Size(), 5);
+
+		# generics in generics
+		rows := Vector->New()<Vector<String>>;
+		rows->AddBack(names); rows->AddBack(Vector->New()<String>);
+		rows->Get(1)->AddBack("eleven");
+		Check("Vector<Vector<String>>", rows->Get(0)->Get(0)->Size() + rows->Get(1)->Get(0)->Size(), 9);
+		index := Map->New()<String, Vector<Num>>;
+		index->Insert("a", Vector->New()<Num>);
+		index->Find("a")->AddBack(Num->New(7));
+		Check("Map<String, Vector<Num>>", index->Find("a")->Get(0)->Get(), 7);
+		table := Hash->New()<String, Map<IntRef, String>>;
+		table->Insert("k", Map->New()<IntRef, String>);
+		table->Find("k")->Insert(IntRef->New(3), "four");
+		Check("Hash<String, Map<IntRef, String>>", table->Find("k")->Find(IntRef->New(3))->Size(), 4);
+
+		# a class of the program's own, its own type among its fields and results
+		cell := Cell->New("ab")<String>;
+		cell->Link(Cell->New("abcd")<String>);
+		Check("a field of the class's own type", cell->GetNext()->Get()->Size(), 4);
+		Check("a call on a call's result", cell->Set("abc")->Set("abcdef")->Get()->Size(), 6);
+		Check("an array of a type parameter", cell->Row()[1]->Size(), 6);
+		cell->Swap(cell->GetNext());
+		Check("a parameter of the class's own type", cell->Get()->Size(), 4);
+		Check("a function value over a type parameter", cell->Each(\(String) ~ Int : (s) => s->Size()), 11);
+
+		# type arguments handed on in another order
+		two := Two->New("abc", Num->New(5))<String, Num>;
+		Check("two type parameters", two->A()->Size() + two->B()->Get(), 8);
+		turned := two->Turn();
+		Check("the same turned", turned->A()->Get() * 10 + turned->B()->Size(), 53);
+
+		# methods with type parameters of their own
+		Check("inferred from a Vector<T>", First(names)->Size(), 3);
+		Check("inferred twice", First(First(rows))->Size(), 3);
+		Check("a result of Cell<T>", Wrap(Wrap("xyz"))->Get()->Get()->Size(), 3);
+		Check("one of two", Either(false, "a", "bcd")->Size() + Either(true, Num->New(4), Num->New(9))->Get(), 7);
+
+		# captured, and in a loop that makes a new one each time
+		held := Cell->New(Num->New(20))<Num>;
+		add := FuncRef->New(\() ~ IntRef : () => IntRef->New(held->Get()->Get() + names->Size()))<IntRef>;
+		get := add->Get();
+		Check("a captured generic", get()->Get(), 22);
+		sum := 0;
+		for(i := 0; i < 5; i += 1;) {
+			each_one := Wrap(Num->New(i));
+			sum += each_one->All()->Get(0)->Get() + Wrap("{$i}")->Get()->Size();
+		};
+		Check("made in a loop", sum, 15);
+
+		# arguments written after a call are taken at their word; what is stored under
+		# them is still found
+		numbers := Vector->New([IntRef->New(1), IntRef->New(2)])<IntRef>;
+		pairs := Vector->Zip(numbers, numbers)<IntRef>;
+		Check("arguments written after a call", pairs->Size(), 2);
+
+		if(@failures > 0) {
+			"{$@failures} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"All tests passed."->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		CoreGenericTypeArguments->New()->Run();
+	}
+}

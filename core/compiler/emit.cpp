@@ -232,6 +232,14 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
     }
     classes[i]->Write(emit_lib, emit_lib ? nullptr : &class_ids, out_stream);
   }
+  // the types declarations were given a number for, below the class ids
+  if(!emit_lib) {
+    const std::vector<std::wstring>& types = class_ids.GetTypes();
+    WriteInt((int)types.size(), out_stream);
+    for(size_t i = 0; i < types.size(); ++i) {
+      WriteString(types[i], out_stream);
+    }
+  }
 
   if(!mute) {
     std::wcout << L"Compiled " << num_src_classes << (num_src_classes > 1 ? L" classes" : L" class");
@@ -249,7 +257,7 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
 /****************************
  * Class class
  ****************************/
-void IntermediateClass::Write(bool emit_lib, const ClassIds* class_ids, OutputStream& out_stream) {
+void IntermediateClass::Write(bool emit_lib, ClassIds* class_ids, OutputStream& out_stream) {
   // write id and name
   WriteInt(id, out_stream);
   WriteString(name, out_stream);
@@ -330,7 +338,7 @@ void IntermediateClass::Write(bool emit_lib, const ClassIds* class_ids, OutputSt
 /****************************
  * Method class
  **************************/
-void IntermediateMethod::Write(bool emit_lib, bool is_debug, const ClassIds* class_ids, OutputStream& out_stream) {
+void IntermediateMethod::Write(bool emit_lib, bool is_debug, ClassIds* class_ids, OutputStream& out_stream) {
   // write attributes
   WriteInt(id, out_stream);
 

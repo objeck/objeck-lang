@@ -941,6 +941,7 @@ std::vector<std::wstring> alt_error_method_names;
   Type* WrittenTypeArgument(Type* type);
   bool UnifyClassGeneric(Type* param, Type* arg, int arg_dimension, Class* klass, LibraryClass* lib_klass,
                          std::vector<Type*> &bindings, std::wstring &error);
+  void MarkAssertedArguments(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass);
   Type* SubstituteClassGenerics(Type* param, Class* klass, LibraryClass* lib_klass, const std::vector<Type*> &bindings);
   bool ArgumentMayFit(Type* param, Type* arg, int arg_dimension, Expression* argument, Class* klass);
   bool GenericArgumentsMayFit(Type* param, Type* arg, Class* klass, LibraryClass* lib_klass, Class* context);

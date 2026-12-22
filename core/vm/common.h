@@ -1192,6 +1192,9 @@ struct StackDclr
   // for an object and an object array the class of the object, or of the elements: an id, or DCLR_CLASS_UNSAID or
   // DCLR_CLASS_ABSENT. What the verifier holds the code to (ref_map.h); nothing reads it once a program runs.
   long cls = instructions::DCLR_CLASS_UNSAID;
+  // the same with a generic class's type arguments, or a type parameter: one more than its place in the types the
+  // program lists (Loader::ResolveDeclaredTypes), 0 for neither. For a function value 1 when its type has either.
+  int type_id = 0;
   // for a function value its type, "m.(o.System.String,i,)~o.?"; empty when the program does not say
   std::wstring func_type;
 };
@@ -1569,6 +1572,7 @@ class StackMethod {
   // the class or the function type of what is returned, as a declaration's (StackDclr)
   long rtrn_cls = instructions::DCLR_CLASS_UNSAID;
   std::wstring rtrn_func_type;
+  int rtrn_type_id = 0;
   StackDclr** dclrs;
   long num_dclrs;
   StackClass* cls;
@@ -1757,9 +1761,14 @@ class StackMethod {
 
   // the encoded return type ("o.System.String", "i*", "n"), for reflection's
   // Method->GetReturn(); rtrn_type keeps only its memory type (#1175)
-  void SetReturnClass(long c, const std::wstring& f) {
+  void SetReturnClass(long c, const std::wstring& f, int id = 0) {
     rtrn_cls = c;
     rtrn_func_type = f;
+    rtrn_type_id = id;
+  }
+
+  int GetReturnTypeId() const {
+    return rtrn_type_id;
   }
 
   long GetReturnClass() const {

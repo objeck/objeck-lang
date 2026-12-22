@@ -7374,6 +7374,23 @@ Type* ContextAnalyzer::SubstituteClassGenerics(Type* param, Class* klass, Librar
 }
 
 /****************************
+ * Type arguments written after a call, 'map->GetValues()<Foo>', are taken as the
+ * result's whether or not they are what the method returns. Where they are not
+ * what its declaration and the receiver give, the result's type says so.
+ ****************************/
+void ContextAnalyzer::MarkAssertedArguments(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass)
+{
+  Type* eval_type = method_call->GetEvalType();
+  if(!method_call->HasConcreteTypes() || method_call->GetCallType() == NEW_INST_CALL || !eval_type || eval_type->GetType() != CLASS_TYPE) {
+    return;
+  }
+
+  const std::vector<Type*> receiver = method_call->GetEntry() && method_call->GetEntry()->GetType() ?
+    method_call->GetEntry()->GetType()->GetGenerics() : method_call->GetReceiverGenerics();
+  eval_type->SetAsserted(FormatGenericType(SubstituteClassGenerics(rtrn, klass, lib_klass, receiver)) != FormatGenericType(eval_type));
+}
+
+/****************************
  * False when two type arguments of one generic class cannot stand for each
  * other: the parameter's ('IntRef' in 'Vector<IntRef>', after a candidate's
  * bindings were put in) and the argument's ('String' in 'Vector<String>').
@@ -8279,6 +8296,8 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
                    FormatTypeString(eval_type->GetName()) + L"'");
     }
 
+    MarkAssertedArguments(method_call, method->GetReturn(), klass, nullptr);
+
     // set subsequent call type
     if(method_call->GetMethodCall()) {
       // `c->Wrap(x)->Get()`: Wrap's Cell<T> is a Cell<String> to the next call
@@ -9088,6 +9107,7 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryMethod* lib_method, MethodCall* m
       ResolveClassEnumType(first_type);
       method_call->SetEvalType(first_type, true);
     }
+    MarkAssertedArguments(method_call, lib_method->GetReturn(), nullptr, lib_method->GetLibraryClass());
 
     // The next call in a chain takes its type arguments from its own eval type,
     // which was set above to the RAW return -- 'V' for Map->Find -- so

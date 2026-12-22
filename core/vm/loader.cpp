@@ -583,6 +583,70 @@ void Loader::LoadClasses()
   loaded.classes = nullptr;
   loaded.interfaces = nullptr;
   loaded.hierarchy = nullptr;
+
+  const int num_types = ReadCount();
+  declared_types.clear();
+  for(int i = 0; i < num_types; ++i) {
+    declared_types.push_back(ReadString());
+  }
+  ResolveDeclaredTypes(classes, num_classes);
+}
+
+// What a declaration was given a number for below the class ids: the class it is of
+// (a type parameter is of none that is said) and its place in the list
+long Loader::ResolveDeclaredType(long cls, int &type_id)
+{
+  type_id = 0;
+  if(cls > DCLR_TYPE_FIRST) {
+    return cls;
+  }
+
+  const long index = DCLR_TYPE_FIRST - cls;
+  if(index >= (long)declared_types.size() || declared_types[index].size() < 3 || declared_types[index].compare(0, 2, L"o.")) {
+    error << L">>> Invalid bytecode: a declaration of an unknown type, " << index << L" <<<" << std::endl;
+    LoadFailed();
+  }
+  type_id = (int)index + 1;
+
+  const std::wstring& type = declared_types[index];
+  const size_t arguments = type.find(L'<');
+  if(arguments == std::wstring::npos) {
+    return DCLR_CLASS_UNSAID;
+  }
+  StackClass* named = program->GetClass(type.substr(2, arguments - 2));
+  return named ? named->GetId() : DCLR_CLASS_ABSENT;
+}
+
+void Loader::ResolveDeclaredTypes(StackClass** classes, const int num_classes)
+{
+  auto resolve = [this](StackDclr** dclrs, long num) {
+    for(long i = 0; i < num; ++i) {
+      if(dclrs[i]->type == FUNC_PARM) {
+        dclrs[i]->type_id = dclrs[i]->func_type.find_first_of(L"<$%&") != std::wstring::npos ? 1 : 0;
+      }
+      else {
+        dclrs[i]->cls = ResolveDeclaredType(dclrs[i]->cls, dclrs[i]->type_id);
+      }
+    }
+  };
+
+  for(int i = 0; i < num_classes; ++i) {
+    StackClass* cls = classes[i];
+    resolve(cls->GetClassDeclarations(), cls->GetNumberClassDeclarations());
+    resolve(cls->GetInstanceDeclarations(), cls->GetNumberInstanceDeclarations());
+    for(long j = 0; j < cls->GetMethodCount(); ++j) {
+      StackMethod* mthd = cls->GetMethods()[j];
+      resolve(mthd->GetDeclarations(), mthd->GetNumberDeclarations());
+      const std::pair<int, StackDclr**> captures = cls->GetClosureDeclarations((int)mthd->GetId());
+      resolve(captures.second, captures.first);
+      int type_id = 0;
+      const long rtrn_cls = ResolveDeclaredType(mthd->GetReturnClass(), type_id);
+      if(mthd->GetReturnFunctionType().find_first_of(L"<$%&") != std::wstring::npos) {
+        type_id = 1;
+      }
+      mthd->SetReturnClass(rtrn_cls, mthd->GetReturnFunctionType(), type_id);
+    }
+  }
 }
 
 // The class beside a declaration, or beside what a method returns: the id of one of
@@ -590,7 +654,8 @@ void Loader::LoadClasses()
 long Loader::ReadDeclaredClass(const int lowest)
 {
   const int id = static_cast<int>(ReadInt());
-  if(id < lowest || id >= (int)class_spaces.size()) {
+  // (the types are read after the classes: ResolveDeclaredTypes)
+  if((id < lowest && id > DCLR_TYPE_FIRST) || id >= (int)class_spaces.size()) {
     error << L">>> Invalid bytecode: a declaration of an unknown class, " << id << L" <<<" << std::endl;
     LoadFailed();
   }
@@ -1963,6 +2028,7 @@ void Loader::Verify()
 #endif
   }
   VerifyContext context;
+  context.declared_types = &declared_types;
   for(long i = 0; i < num_classes; ++i) {
     StackClass* cls = classes[i];
     for(long j = 0; j < cls->GetMethodCount(); ++j) {

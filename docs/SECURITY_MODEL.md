@@ -193,14 +193,12 @@ compiler does in valid programs (the design page says what).
 
 ## What is still not checked
 
-- **What a generic returns.** The image records the class of every declaration, and
-  the loader holds each value to it, but not a generic's type arguments:
-  `names->Get(0)` is declared to return `Vector`'s parameter. The compiler knows it
-  is a String and the image does not say so, so the loader accepts it wherever a
-  class is wanted; a changed program can use it as another. The same goes for a
-  value declared an interface or `System.Base` that is used as a class below it, and
-  for the error a handler is given. About 0.7% of the uses in the libraries are of
-  this kind.
+- **A value whose class the image does not say.** The image records the class of every
+  declaration and, for a generic, its type arguments, so `names->Get(0)` is a String
+  where `names` is a `Vector<String>`. Not said are a value declared an interface or
+  `System.Base` that is used as a class below it, the error a handler is given, a row
+  of a jagged array, and a type argument recorded as `?`. The loader accepts such a
+  value wherever a class is wanted, and a hostile file can declare its variables so.
 - **What a trap does with a well-typed argument.** The table types the words; a
   handler that trusts a length or an index it is given is the handler's bug, not
   a loader rule. The four traps no library method holds as written
@@ -210,8 +208,8 @@ compiler does in valid programs (the design page says what).
   its file's and `ThreadMutex` its lock's address in an `Int` of their own. The
   compiler lets no other class write them; a changed program can store any number
   there, which every rule about types allows, and the VM then uses it.
-- **Values nothing types.** A variable read through a generic's result, and an
-  untyped trap's result, may be read through unchecked.
+- **Values nothing types.** A variable read through a value whose class is not
+  said, and an untyped trap's result, may be read through unchecked.
 - **Instructions no path reaches.** The verifier walks the paths of a method;
   the JIT compiles its instructions in order, the unreachable ones too, and one
   that pops an empty stack stops the compile with a null dereference.
@@ -223,7 +221,7 @@ compiler does in valid programs (the design page says what).
   bounds-checked while it is read.
 
 So the rule at the top of this page still stands: a crafted `.obe` can still
-corrupt memory, through a trap's arguments or through a generic's result used as another class
+corrupt memory, through a trap's arguments, a native handle or a value whose class the image does not say
 ([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0).
 
 ---
@@ -261,10 +259,8 @@ process as hostile and contain it from outside.
 
 ## Planned
 
-- **A generic's type arguments**, completing the verifier: recorded in the image, or
-  checked at run time where the loader cannot prove a class
-  ([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0). With it, "a
-  crafted `.obe` is native code" becomes "a crafted `.obe` is refused".
+- **A check at run time where the loader cannot prove a class**, which would complete the
+  verifier ([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0a).
 - **Deny flags** on `obr`, for capabilities a program should not have even when
   it asks: native libraries (`DllProxy`), running commands, the file system,
   the network. Each would make the matching traps fail as a runtime error.

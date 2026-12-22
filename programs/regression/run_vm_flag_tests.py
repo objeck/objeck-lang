@@ -1528,6 +1528,7 @@ def main():
 
     check_loader_rejects_malformed(obc, obr, env, bin_dir)
     check_loader_refuses_changed(obc, obr, env, bin_dir)
+    check_loader_generic_arguments(obc, obr, env, bin_dir)
     check_nil_trap_receiver(obc, obr, env, bin_dir)
     check_loader_depth_limit(obc, obr, env, bin_dir)
     check_address_int_array(obc, obr, env, bin_dir)
@@ -4139,6 +4140,55 @@ def check_loader_depth_limit(obc, obr, env, bin_dir):
             text = err.decode(errors="replace")
             check(f"the loader refuses {label} ({time.time() - started:.1f} s)", loader_refused(rc, text, message),
                   f"rc={rc} err={text[-300:]!r}")
+
+
+def check_loader_generic_arguments(obc, obr, env, bin_dir):
+    # ---- 34b. what a generic gives is of the class the generic was given, in every JIT mode ----
+    import struct
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import obe_image
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "loader_generic_arguments.obs")
+    message = "a method called on an object of another class"
+    modes = (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"]))
+    ways = ("Local", "Parameter", "Field", "Nested", "Mapped", "OwnClass", "Element", "Captured")
+    with tempfile.TemporaryDirectory() as scratch:
+        for opt in ("s0", "s3"):
+            control = os.path.join(scratch, f"loader_generic_arguments_{opt}.obe")
+            rc, out, err = run([obc, "-src", src, "-lib", "collect", "-opt", opt, "-dest", control], env=env, cwd=bin_dir)
+            check(f"loader_generic_arguments compiles at -opt {opt}", rc == 0 and os.path.exists(control),
+                  err.decode(errors="replace")[-300:])
+            if rc != 0:
+                continue
+            for label, flags in modes:
+                rc, out, err = run([obr] + flags + [control], env=env, cwd=bin_dir)
+                check(f"the unchanged program runs with {label} (-opt {opt})", rc == 0 and b"generic arguments 8" in out,
+                      f"rc={rc} out={out[-200:]!r} err={err[-300:]!r}")
+            image = obe_image_of(control)
+            _, classes, _ = obe_image.parse(image)
+            see = {}
+            for c in classes:
+                for name, start, _ in c["methods"]:
+                    if name.startswith(("Num:See:", "Wide:See:")):
+                        see[c["name"]] = struct.unpack_from("<i", image, c["start"]) + struct.unpack_from("<i", image, start)
+            changed = {}
+            for c in (c for c in classes if c["name"] == "GenericArguments"):
+                for name, start, _ in c["methods"]:
+                    for which, _, at in obe_image.method_code(image, start, c["debug"])[1]:
+                        if which == obe_image.OP["MTHD_CALL"] and struct.unpack_from("<2i", image, at) == see.get("Num"):
+                            changed.setdefault(name, bytearray(image))[at:at + 8] = struct.pack("<2i", *see["Wide"])
+            # (the lambda's name is its creator's: 'GenericArguments:#Captured...')
+            lost = [way for way in ways if not any(way in name for name in changed)]
+            check(f"every way of getting an object from a generic has its call (-opt {opt})", not lost or lost == ["Captured"] and
+                  len(changed) >= len(ways), repr((lost, sorted(changed))))
+            for name, case in sorted(changed.items()):
+                path = os.path.join(scratch, "changed.obe")
+                with open(path, "wb") as f:
+                    f.write(obe_file_of(bytes(case)))
+                for label, flags in modes:
+                    rc, out, err = run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60)
+                    text = err.decode(errors="replace")
+                    check(f"the loader refuses another class's method in {name} (-opt {opt}, {label})",
+                          loader_refused(rc, text, message) and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):

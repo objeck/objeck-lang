@@ -112,6 +112,7 @@ class Seed:
         self.image = zlib.decompress(raw[4:])
         _, classes, _ = obe_image.parse(self.image)
         self.classes = classes
+        self.types_at, self.types = obe_image.types_of(self.image)
         self.methods = []  # (class index, method name, start)
         self.own = []
         for ci, cls in enumerate(classes):
@@ -175,7 +176,10 @@ def get_int(b, at):
 
 
 def class_id(rng, seed, old):
-    """Another class for a declaration or a return: one of the program's, or none said."""
+    """Another class for a declaration or a return: one of the program's, none said, or a
+    type with type arguments."""
+    if seed.types and rng.random() < 0.4:
+        return obe_image.TYPE_FIRST - rng.randrange(len(seed.types) + 1)
     if rng.random() < 0.2:
         return rng.choice([obe_image.CLASS_UNSAID, obe_image.CLASS_ABSENT, obe_image.CLASS_ENUM])
     if rng.random() < 0.3:
@@ -216,6 +220,22 @@ def change_dclr(rng, seed, dclr):
     return dclr_record(kind, of)
 
 
+def change_type(rng, seed):
+    """One of the listed types with one of its parts another's. Returns (description, image)."""
+    at, old = rng.choice(seed.types)
+    parts = re.split(r"([<>,]|o\.)", old)
+    if rng.random() < 0.3:
+        new = rng.choice(seed.types)[1]
+    else:
+        names = ["?", "$0", "$1", "$7", "%T", "&1$0", "System.String", "System.Base"] + [c["name"] for c in seed.classes]
+        parts[rng.randrange(len(parts))] = rng.choice(names + ["", "<", ">", ",", "o."])
+        new = "".join(parts)
+    end = at + 4 + len(old.encode("utf-8"))
+    text = new.encode("utf-8")
+    image = seed.image[:at] + struct.pack("<i", len(text)) + text + seed.image[end:]
+    return "type %s -> %s" % (old, new), image
+
+
 def structured(rng, seed):
     """One change to something the VM acts on. Returns (description, image)."""
     b = bytearray(seed.image)
@@ -229,7 +249,11 @@ def structured(rng, seed):
         return blind(rng, seed)
     where = "%s" % method[1]
     kind = rng.choice(["opcode", "opcode", "opcode", "operand", "operand", "operand", "drop", "repeat", "swap",
-                       "params", "frame", "dclr", "dclr", "return", "class", "lit"])
+                       "params", "frame", "dclr", "dclr", "return", "class", "lit", "type"])
+    if kind == "type":
+        if seed.types:
+            return change_type(rng, seed)
+        kind = "operand"
     count_at = code[0][1] - 4
     idx = rng.randrange(len(code))
     op, at, operands_at = code[idx]
@@ -562,7 +586,8 @@ def said(text):
 def classify(rc, text):
     if rc == 0:
         return "ran"
-    if rc < 0 or rc >= 0xC0000000 or rc in (139, 134, 136, 132, 135, 138):
+    # (0xFFFFFFFF is exit(-1), 'load error: ...', on Windows)
+    if rc < 0 or 0xC0000000 <= rc < 0xFFFFFFFF or rc in (139, 134, 136, 132, 135, 138):
         return "crash"
     if rc in (1, 255, 4294967295) and text.strip():
         return "refused"

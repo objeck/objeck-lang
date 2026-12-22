@@ -793,6 +793,10 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
   if(method->GetReturn() && (method->GetReturn()->GetType() == frontend::CLASS_TYPE || method->GetReturn()->GetType() == frontend::FUNC_TYPE)) {
     std::wstring rtrn_type_name;
     const instructions::ParamType kind = DeclaredKind(method->GetReturn(), current_class, rtrn_type_name);
+    // (a constructor gives an instance of its class as it is, whatever it is called with)
+    if(method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) {
+      rtrn_type_name = imm_klass->GetSelfTypeName();
+    }
     imm_method->SetReturnTypeName(kind == INT_PARM || kind == INT_ARY_PARM ? RETURNS_ENUM : rtrn_type_name);
   }
 
@@ -8320,7 +8324,12 @@ int IntermediateEmitter::AddDeclaration(SymbolEntry* entry, Class* owner, Interm
     << L", type='" << type_name << L"', dim=" << type->GetDimension() << std::endl;
 #endif
   const bool is_bool = type->GetType() == frontend::BOOLEAN_TYPE && type->GetDimension() == 0;
-  declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), kind, is_bool, type_name));
+  IntermediateDeclaration* declaration = new IntermediateDeclaration(entry->GetName(), kind, is_bool, type_name);
+  declarations->AddParameter(declaration);
+  // (a parent's field in a class below it)
+  if(owner != current_class) {
+    declaration->ForgetClassParameters();
+  }
 
   return kind == FUNC_PARM ? 2 : 1;
 }
@@ -8349,7 +8358,7 @@ instructions::ParamType IntermediateEmitter::DeclaredKind(Type* type, Class* own
     return is_array ? FLOAT_ARY_PARM : FLOAT_PARM;
 
   case frontend::CLASS_TYPE:
-    if(DeclaredClass(type, owner, type_name)) {
+    if(DeclaredObject(type, owner, type_name)) {
       return is_array ? INT_ARY_PARM : INT_PARM;
     }
     return is_array ? OBJ_ARY_PARM : OBJ_PARM;
@@ -8407,7 +8416,7 @@ std::wstring IntermediateEmitter::DeclaredFunction(Type* type, Class* owner)
       encoded += L'f';
       break;
     case frontend::CLASS_TYPE:
-      if(DeclaredClass(word, owner, class_name)) {
+      if(DeclaredObject(word, owner, class_name)) {
         encoded += L'i';
       }
       else {
@@ -8434,6 +8443,71 @@ std::wstring IntermediateEmitter::DeclaredFunction(Type* type, Class* owner)
   }
 
   return encoded;
+}
+
+/****************************
+ * The class a type names, as a declaration records it: with the types a generic
+ * class is given ('Collection.Vector<o.System.String,>'), or the type parameter it
+ * is, '$0' for a class's first and '%T' for a method's own T. True for an enum, and
+ * no name when nothing is known (DeclaredClass).
+ ****************************/
+bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring &type_name)
+{
+  if(DeclaredClass(type, owner, type_name)) {
+    return true;
+  }
+
+  if(type_name.empty()) {
+    if(!type->GetMethodGeneric().empty()) {
+      type_name = L'%' + type->GetMethodGeneric();
+    }
+    else {
+      const int index = owner->GenericIndex(type->GetClassGeneric().empty() ? type->GetName() : type->GetClassGeneric());
+      if(index > -1) {
+        type_name = L'$' + std::to_wstring(index);
+      }
+    }
+    return false;
+  }
+
+  if(type->HasGenerics()) {
+    const std::vector<Type*> arguments = type->GetGenerics();
+    type_name += L'<';
+    const std::vector<bool> varies = VaryingParameters(type_name.substr(0, type_name.size() - 1));
+    for(size_t i = 0; i < arguments.size(); ++i) {
+      std::wstring argument;
+      if(!arguments[i] || arguments[i]->GetType() != frontend::CLASS_TYPE || arguments[i]->GetDimension() > 0 ||
+         DeclaredObject(arguments[i], owner, argument) || argument.empty() || type->IsAsserted() || (i < varies.size() && varies[i])) {
+        argument = L"?";
+      }
+      type_name += L"o." + argument + L',';
+    }
+    type_name += L'>';
+  }
+
+  return false;
+}
+
+/****************************
+ * The type parameters of a class declared 'out' or 'in'. A 'Producer<Dog>' is
+ * passed as a 'Producer<Animal>', so what such an argument is says nothing the
+ * loader could hold another to; it is recorded as unsaid.
+ ****************************/
+std::vector<bool> IntermediateEmitter::VaryingParameters(const std::wstring &class_name)
+{
+  std::vector<bool> varies;
+  if(Class* klass = SearchProgramClasses(class_name)) {
+    for(Class* parameter : klass->GetGenericClasses()) {
+      varies.push_back(parameter->GetVariance() != frontend::GENERIC_INVARIANT);
+    }
+  }
+  else if(LibraryClass* lib_klass = parsed_program->GetLinker()->SearchClassLibraries(class_name, parsed_program->GetLibUses())) {
+    for(LibraryClass* parameter : lib_klass->GetGenericClasses()) {
+      varies.push_back(parameter->GetVariance() != frontend::GENERIC_INVARIANT);
+    }
+  }
+
+  return varies;
 }
 
 /****************************
@@ -8515,7 +8589,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         // update entries
         std::vector<IntermediateDeclaration*> lib_cls_dclrs = lib_parent->GetClassEntries()->GetParameters();
         for(size_t i = 0; i < lib_cls_dclrs.size(); ++i) {
-          declarations->AddParameter(lib_cls_dclrs[i]->Copy());
+          declarations->AddParameter(lib_cls_dclrs[i]->CopyForChild());
         }
       }
       else {
@@ -8523,7 +8597,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         // update entries
         std::vector<IntermediateDeclaration*> lib_inst_dclrs = lib_parent->GetInstanceEntries()->GetParameters();
         for(size_t i = 0; i < lib_inst_dclrs.size(); ++i) {
-          declarations->AddParameter(lib_inst_dclrs[i]->Copy());
+          declarations->AddParameter(lib_inst_dclrs[i]->CopyForChild());
         }
       }
       index = size / sizeof(INT64_VALUE);

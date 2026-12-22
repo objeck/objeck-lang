@@ -240,7 +240,9 @@ class IntermediateEmitter {
   static const instructions::ParamType NO_DECLARATION = static_cast<instructions::ParamType>(0);
   int AddDeclaration(SymbolEntry* entry, Class* owner, IntermediateDeclarations* declarations);
   instructions::ParamType DeclaredKind(Type* type, Class* owner, std::wstring &type_name);
+  std::vector<bool> VaryingParameters(const std::wstring &class_name);
   bool DeclaredClass(Type* type, Class* owner, std::wstring &class_name);
+  bool DeclaredObject(Type* type, Class* owner, std::wstring &type_name);
   bool IsEnumArray(Type* type);
   std::wstring DeclaredFunction(Type* type, Class* owner);
   int CalculateEntrySpace(IntermediateDeclarations* parameters, bool is_static);
