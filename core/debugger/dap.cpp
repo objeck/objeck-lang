@@ -550,8 +550,9 @@ void DapAdapter::OutputReaderLoop(int fd, const std::string& category)
       return;
     }
 
-    pending.append(buf, n);
     readers_forwarding++;
+    readers_bytes += n;
+    pending.append(buf, n);
 
 #ifdef _WIN32
     // whole code units only, and not ending between the halves of a pair
@@ -610,7 +611,9 @@ void DapAdapter::DrainProgramOutput()
   // write ends, wait for the readers to reach end-of-file and send what was
   // left, and read the new pipes from here on. A child process the program
   // left behind would hold the old write end open; two seconds is the most
-  // the end of a session waits for it.
+  // the end of a session waits for it. A client that is slow to read is not
+  // such a child: while a reader is still sending, the wait goes on, up to
+  // more than the pipes can hold (a child that never stops printing).
   std::wcout.flush();
   std::cout.flush();
   fflush(stdout);
@@ -629,10 +632,12 @@ void DapAdapter::DrainProgramOutput()
     CLOSE(err_pipe[1]);
   }
 
-  bool drained;
   {
+    const size_t most = readers_bytes + 256 * 1024;
     std::unique_lock<std::mutex> lock(reader_mtx);
-    drained = reader_cv.wait_for(lock, std::chrono::seconds(2), [this]() { return readers_running == 0; });
+    while(!reader_cv.wait_for(lock, std::chrono::seconds(2), [this]() { return readers_running == 0; }) &&
+          readers_forwarding > 0 && readers_bytes < most) {
+    }
   }
 
   // the old readers own the old read ends and close them on end-of-file; a
@@ -646,7 +651,6 @@ void DapAdapter::DrainProgramOutput()
   if(out_pipe[0] >= 0 || err_pipe[0] >= 0) {
     StartOutputReaders();
   }
-  (void)drained;
 }
 
 void DapAdapter::SendResponse(int request_seq, const std::string& command, const json& body, bool success, const std::string& message)
@@ -3420,10 +3424,7 @@ void DapAdapter::OnProgramExit(int status)
     if(debugger) {
       debugger->RequestHaltAll();
     }
-    json body;
-    body["exitCode"] = status;
-    SendEvent("exited", body);
-    OnTerminated();
+    OnTerminated(&status);
   }
   {
     std::lock_guard<std::mutex> lock(mtx);
@@ -3436,11 +3437,16 @@ void DapAdapter::OnProgramExit(int status)
   }
 }
 
-void DapAdapter::OnTerminated()
+void DapAdapter::OnTerminated(const int* exit_status)
 {
   if(!is_terminated.exchange(true)) {
-    // every `output` event of the run goes out before the `terminated` that ends it
+    // every `output` event of the run goes out before the `exited` and `terminated` that end it
     DrainProgramOutput();
+    if(exit_status) {
+      json body;
+      body["exitCode"] = *exit_status;
+      SendEvent("exited", body);
+    }
     SendEvent("terminated");
 
     json thread_body;

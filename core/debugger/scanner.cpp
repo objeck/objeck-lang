@@ -140,9 +140,10 @@ void Scanner::LoadKeywords()
  ****************************/
 void Scanner::CheckIdentifier(int index)
 {
-  // copy std::wstring
+  // copy the token's characters. (buffer, start_pos, length) would copy the whole
+  // input for each token: it makes a std::wstring of the buffer first.
   const int length = end_pos - start_pos;
-  std::wstring ident(buffer, start_pos, length);
+  std::wstring ident(buffer + start_pos, length);
 
   // The keyword map is authoritative -- the same fix as the compiler's scanner.
   // The whitelist switch this replaces had to be kept in step by hand: the
