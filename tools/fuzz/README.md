@@ -310,7 +310,7 @@ among the corpus's own; that run must end with `verdict: FAIL` and exit 1.
 
 It takes about 5 minutes on 32 CPUs, so it is not one of the static checks of `tools/cicd/local_ci.py`
 (which runs the gate's unit tests, `test_obe_gates.py`). Run it for a change to the compiler, the loader
-or the verifier, and before a release: `tools/cicd/local_linux.sh <ref> --corpus` does it on the tree it
+or the verifier, and before a release: `tools/cicd/local_linux.sh <ref>` does it on the tree it
 has just built.
 
 The same run holds the two counts of the operand stack equal. `obc` reports an

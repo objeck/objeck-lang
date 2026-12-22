@@ -1,17 +1,73 @@
 # Completing the `.obe` verifier: what is still trusted, and how to stop trusting it
 
-**Status (2026-11): sections 2, 3 and 5 are built as far as an image allows.
-Section 1 is built for the classes an image spells and, since 2026-11-27, on:
-it refuses no valid program and 3 of the 19 changed programs that crashed in
-the campaign of that day (it had been switched off, having refused none of the
-crashes of the campaign before, on other seeds). What would close most of the
-rest is a format change that is designed here and not made.** This page says which
-changes to a compiled program the loader still accepts and the VM cannot
-survive, why each one cannot be refused with what an `.obe` holds today, and
-what would close it. What the loader does check is in
-[SECURITY_MODEL.md](../SECURITY_MODEL.md); the rule at the top of that page --
-an `.obe` is native code, do not run one you do not trust -- stands until the
-work below is done.
+**Status (2026-12, v2026.12.1): the declarations are in the image and the loader
+holds every value to them (section 0). What it still lets through is a value whose
+class the image does not say, nearly always what a generic returned
+(`names->Get(0)`): section 0 says what that is worth and how many places it is.**
+The later sections are the history of how the rules came to be and what was
+measured on the way; each says what section 0 has changed. What the loader checks
+is in [SECURITY_MODEL.md](../SECURITY_MODEL.md); the rule at the top of that page --
+an `.obe` is native code, do not run one you do not trust -- still stands.
+
+## 0. Declared classes (v2026.12.1)
+
+**What an image records.** Beside each `OBJ_PARM` and `OBJ_ARY_PARM` declaration
+(locals, instance and class variables, a lambda's captures) the id of its class,
+beside each `FUNC_PARM` its function type (`m.(o.System.String,i,)~o.?`), and beside
+an object return its class. An `.obl` holds the class's name in place of the id, and
+the linker looks it up. Three ids are not classes (`core/shared/sys.h`):
+
+| id | meaning | what it may hold |
+|---|---|---|
+| -1 `DCLR_CLASS_UNSAID` | the declaration names a generic's parameter | anything |
+| -2 `DCLR_CLASS_ABSENT` | a class nothing else in the program uses, so it is not in the image | `Nil` |
+| -3 `DCLR_CLASS_ENUM` | (a return) an enum | a number |
+
+The magics are `0xffc1` and `0xffbd`. The ids are read when a program loads and by
+nothing after that: no instruction changed.
+
+**What is held to it** (`Builder::CheckDeclaredTypes`, `core/vm/arch/ref_map.h`).
+Every value on the operand stack keeps the declared type of each thing that can
+have made it. Each is held to the declaration of what the value is stored to (a
+local, a variable, a capture, an element), passed as, returned as, and called on:
+an object must be of the class or below it, an array of the same kind (Byte, Char,
+Float, word) or of objects of the class, a function value of a type whose
+parameters and return fit, and a reference is not kept as a number. A variable read
+or written through a reference is one its class declares, of the kind the
+instruction takes. A word of the frame that nothing declares is a number.
+
+The declarations are held to each other too: a method's to the classes its name
+spells, an override's to what it overrides, and a class's variables begin with its
+parent's.
+
+**What had to be true first.** A checker that refuses what the compiler writes
+refuses valid programs, so the compiler's declarations were made to say what a slot
+holds: a temporary for a nil test and for a row of a jagged array is declared of
+its class and shared only by values of it, and an enum's array is allocated as the
+Int array it is declared as. The gate that compiles and loads every program in the
+tree (9,121 images) refuses none.
+
+**What is let through.** The compiler checks a generic's type arguments and does
+not record them: `Vector:Get` is declared to return its parameter, and
+`names->Get(0)->Size()` calls a String's method on it with nothing between. Such a
+value is accepted wherever a class is wanted, as is one declared an interface or
+`System.Base` used as a class below it, and the error a handler is given. Of the uses
+held to a declaration, 0.6 to 0.7% are of this kind (2,443 of 341,901 in all
+libraries at `-opt s3`), nearly all of them a generic's result or a variable read
+through one. None is in a program with no collections: the six CLBG programs
+execute no such instruction, and a benchmark that does nothing but use
+String-keyed maps executes 7% of them.
+
+So a changed program can still use a generic's result as another class, and read
+or write past the end of an object with it. Two ways to close it, neither made:
+
+- record the type arguments (`Vector<String>`) in the declarations and substitute
+  them at each call, which costs nothing at run time;
+- check at run time, only where the loader could not prove the class, that the
+  object is of it. The check has to be where the value *becomes* the class (a
+  store, an argument, a receiver, a return), not only at a variable read through
+  it: a method called on the wrong object reads that object as its own instance,
+  which every instruction in it is entitled to do.
 
 ## Where things are
 
@@ -56,8 +112,9 @@ programs broke them, and each is recorded where it applies.
 
 ## 1. A reference's class
 
-**Built and on (`CLASS_RULES`; one constant in `core/vm/arch/ref_map.h` turns
-it off again).** A reference is given the
+**Built (`CLASS_RULES`), and since v2026.12.1 a second line behind section 0: it
+needs only the names an image spells. One constant in `core/vm/arch/ref_map.h` turns
+it off. A reference is given the
 static class of the expression that made it, as far as an image says one: `NEW_OBJ_INST`, `OBJ_INST_CAST`, the method's
 own instance, a parameter or a call's result whose name spells a *qualified*
 class (`o.System.String`), a trap's result, and a load of a parameter's local.
@@ -104,7 +161,7 @@ also parks in a local, so only a callee that *reads* its instance (a field
 through it, a store, an argument, a return, a trap that reads it, or a call to
 a method that does) holds its callers to its class.
 
-**What is still open.** Everything the builder cannot give a static class:
+**What was open** until section 0: everything the builder could not give a static class:
 
 - a field read from an object that is not the method's own instance or one
   `NEW_OBJ_INST` just made: the loader bounds the field's index by the
@@ -113,10 +170,11 @@ a method that does) holds its callers to its class.
   capture or an array element, and then used as a receiver or an argument;
 - a class of the program's own (unqualified) bundle anywhere a name spells it.
 
-These are most of the crashes that remain (the list at the end).
+These were most of the crashes that remained (the list at the end).
 
-**What closes it.** The static class of each declaration, written by the
-compiler: a class id beside each `OBJ_PARM` and `OBJ_ARY_PARM` (locals,
+**What closed it** (as planned; section 0 is what was built, in which an interface
+and `System.Base` keep their ids). The static class of each declaration, written by
+the compiler: a class id beside each `OBJ_PARM` and `OBJ_ARY_PARM` (locals,
 instance and class variables, closure captures), -1 for a generic's parameter,
 an interface and `System.Base`. With it every load has a static class, and the
 rules above (unrelated classes only) apply to all of them. For a field read
@@ -136,11 +194,11 @@ programs:
    without a run-time check, "is an instance of" replaces "is related to", and
    a field index can be held to the static class itself. It costs one check per
    cast that is skipped today; measure it on the benchmarks before deciding.
-2. **Enums are not objects.** An enum-typed local, field or parameter holds an
+2. **Enums are not objects** (done in v2026.12.1). An enum-typed local, field or parameter holds an
    `Int` and is declared `OBJ_PARM` (and an enum's array is declared
    `INT_ARY_PARM` and allocated with `NEW_OBJ_ARY`). Give enums their own
    declaration type, scanned by the collector as an `Int`.
-3. **A temporary is declared as what it holds.** The inliner's temporary for
+3. **A temporary is declared as what it holds** (done in v2026.12.1). The inliner's temporary for
    `a ? b : c` is declared `Int` whatever the branches are (the loader takes an
    `Int` local for untyped because of it, and lets a Float be stored to one),
    and one slot serves temporaries of different classes. Either declare a
@@ -216,13 +274,16 @@ does, and two classes that are both known are related. The class a local holds
 is known where all that is stored to it is of one class, and a field such a
 class declares a number is not read through.
 
-What the campaign still finds accepted is a field reached through a reference
-whose class the image does not record: a capture (the captured variable's class
-is not in the closure's declarations), and an object of a class of no bundle,
-whose name a signature spells as it spells a generic's parameter. Both wait for
-the declared classes of section 1.
+What that campaign still found accepted was a field reached through a reference
+whose class the image did not record: a capture (the captured variable's class
+was not in the closure's declarations), and an object of a class of no bundle,
+whose name a signature spells as it spells a generic's parameter. **With section 0
+all 20 programs of the table below are refused** (made again in the new format,
+each change at every place in its class where the same operand stands; what is
+still accepted there puts a value of the same class, or one Int for another, in the
+place of the first).
 
-What that is worth to someone who writes such a file was measured on the 20
+What that was worth to someone who writes such a file was measured on the 20
 changed programs of one campaign of 20,000 (`--focus closures --seed 3`), each
 run on the release VM, on a VM built with AddressSanitizer at `-O3`, and on one
 that compares every field access with the object's own size:
@@ -235,22 +296,22 @@ that compares every field access with the object's own size:
 | 1 | a number used as an array and read through: the VM crashes |
 | 1 | a number declared an object array in a closure: the collector follows it and the VM crashes |
 
-So the accepted files are not only wrong programs: a file made on purpose can
-read and write memory of its choice. That is what the rule at the top of
+So the accepted files were not only wrong programs: a file made on purpose could
+read and write memory of its choice, and with a generic's result (section 0) it
+still can. That is what the rule at the top of
 SECURITY_MODEL.md says of every `.obe`. `obc` writes no such file.
 
-Declared classes would add an id to each object and object-array declaration.
-Measured by adding one to 347 compiled programs, a compressed `.obe` grows by
-about 3% (4.3% at most); a `.obl`, which names classes by text until it is
-linked, by 4% to 9%.
+The 64 libraries grew by 2.3% with the declarations (1,519,634 to 1,555,081 bytes;
+6.4% at most).
 
-**What is still open.** A function value loaded from a field, a capture or an
-array element has no type in an image, so a call through it is unchecked, and
-so is the pairing of an id and a closure that were not made together in the
-method that uses them. The declarations of section 1 would carry the function
-type (`m.(i,)~i`, as a parameter's name already does) beside each `FUNC_PARM`.
+**What is still open.** A function value loaded from a field or a capture has the
+type declared for it since section 0. The pairing of an id and a closure that were
+not made together in the method that uses them is not checked.
 
 ## 4. Values nothing types
+
+(Before section 0. What is left of this is what section 0 lets through, and the
+results of the four untyped traps.)
 
 A value loaded from a field of an object that is not the method's own instance,
 from an element of an array, or returned by one of the four untyped traps has
@@ -261,7 +322,9 @@ lenient mode can refuse a read through an untyped value outright.
 
 ## 4a. The kind of an array
 
-**Built, measured, switched off (`ARRAY_KIND_RULES`).** Per reference, the
+**On since v2026.12.1 as part of section 0**, from the declarations; the text below
+is of an earlier form that worked from the instructions alone
+(`ARRAY_KIND_RULES`, still switched off). Per reference, the
 arrays it was made as (an allocation, a declared local, field, capture or
 parameter, a spelled result, a trap's result) against the arrays every use
 allows (an element instruction, a copy, a clear, a text conversion, a declared
@@ -283,7 +346,7 @@ literal where the array should be read the literal's register before
 path through `ProcessInstructions` nobody has compiled before; the campaign's
 `OBJECK_JIT_THRESHOLD=1` mode is the test for that.
 
-## What still crashes
+## What still crashed in 2026-11
 
 Measured again on 2026-11-27 with more seeds, so the changed programs are other
 ones than in the table at the top and the counts do not continue it: 30,000
@@ -314,11 +377,11 @@ that site is the missing Nil check of the first row, not a class problem.
 
 ## Order of work
 
-1. The three compiler changes of section 1 (casts, enums, temporaries), each
-   measured on the benchmarks and the corpus before the next.
-2. Declared classes and function types (format change, with a version bump) and
-   the builder's rules over them.
-3. Turn the lenient mode off: an instruction the builder does not model, or a
+1. (done) The three compiler changes of section 1 (casts, enums, temporaries).
+2. (done) Declared classes and function types and the builder's rules over them:
+   section 0.
+3. A generic's result: one of the two ways at the end of section 0.
+4. Turn the lenient mode off: an instruction the builder does not model, or a
    read through an untyped value, refuses the program.
 
 After each step: the campaign, and the valid-program corpus must load with no

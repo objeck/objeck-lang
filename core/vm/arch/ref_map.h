@@ -489,10 +489,10 @@
     // (run_vm_flag_tests.py section 34 then fails its three class cases, which
     // is the reminder to take them out).
     //
-    // ARRAY_KIND_RULES: Byte, Char, Float and word arrays told apart. OFF: it
-    // refuses none of those 19 and no valid image, so it would only be a risk. It
-    // becomes worth having when declarations carry a class
-    // (docs/design/OBE_TYPE_VERIFIER.md).
+    // ARRAY_KIND_RULES: Byte, Char, Float and word arrays told apart by the
+    // instructions alone. OFF: CheckDeclaredTypes does it from what the arrays are
+    // declared, which an image records since 0xffc1
+    // (docs/design/OBE_TYPE_VERIFIER.md, section 0).
     static const bool CLASS_RULES = true;
     static const bool ARRAY_KIND_RULES = false;
 
