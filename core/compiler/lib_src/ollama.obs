@@ -2085,6 +2085,26 @@ if(stream <> Nil) {
 ```
 	~#
 	class ReplyStream {
+		#~
+		The lines of a stream that the reader recognises, as rows of "kind|member:kinds,member?:kinds" (see
+		System.Utility.RowShape: s text, n number, o object, a array, b boolean; '?' may be left out or null): a line
+		of a generate stream, of a chat stream and of the progress of a pull, a push or a create, the message of a
+		chat line, a call in it and the function of the call, and an entry of the log probabilities. A line that
+		lacks a member that is not marked, or has one of another kind, fails the stream; none is skipped. The
+		tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : StreamTable() ~ String[] {
+			return ["generate|response:s,thinking?:s,context?:a,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:n,load_duration?:n,prompt_eval_count?:n,prompt_eval_duration?:n,eval_count?:n,eval_duration?:n,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:n,load_duration?:n,prompt_eval_count?:n,prompt_eval_duration?:n,eval_count?:n,eval_duration?:n,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat.message|role?:s,content?:s,thinking?:s,tool_calls?:a,images?:a",
+				"chat.tool_call|function:o,id?:s",
+				"chat.tool_call.function|name:s,arguments?:o,index?:n",
+				"progress|status:s,digest?:s,total?:n,completed?:n",
+				"logprob|token?:s,logprob?:n,bytes?:a,top_logprobs?:a"];
+		}
+
 		@stream : Web.HTTP.HttpStream;
 		@chat : Chat;
 		@content : String;
@@ -2230,6 +2250,35 @@ if(stream <> Nil) {
 				EndPoint->SetLastError("the stream gave a reason for being done on a line that is not the last");
 				Fail();
 				return;
+			};
+			# a line has the members its kind of stream gives, in the kinds it gives
+			rows := ReplyStream->StreamTable();
+			line_kind := @chat <> Nil ? "chat" : "generate";
+			# the last line may say only that the reply is done, as the reply itself is what came before it (a line that
+			# is done and has nothing else is refused below, where nothing came before)
+			closing := Field->BoolOf(json, "done") & json->Get(@chat <> Nil ? "message" : "response") = Nil;
+			if(<>closing & <>System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(rows, line_kind))) {
+				EndPoint->SetLastError("the stream held a line that lacks a member, or has one that is not of its kind");
+				Fail();
+				return;
+			};
+			if(message_json <> Nil) {
+				if(<>System.Utility.RowShape->Fits(message_json, System.Utility.RowShape->Members(rows, "chat.message"))) {
+					EndPoint->SetLastError("the stream held a message that lacks a member, or has one that is not of its kind");
+					Fail();
+					return;
+				};
+				calls := Field->Array(message_json, "tool_calls");
+				if(calls <> Nil) {
+					each(i : calls) {
+						if(<>System.Utility.RowShape->Fits(calls->Get(i), System.Utility.RowShape->Members(rows, "chat.tool_call")) |
+								<>System.Utility.RowShape->Fits(Field->Object(calls->Get(i), "function"), System.Utility.RowShape->Members(rows, "chat.tool_call.function"))) {
+							EndPoint->SetLastError("the stream held a call that lacks a member, or has one that is not of its kind");
+							Fail();
+							return;
+						};
+					};
+				};
 			};
 			if(@chat <> Nil) {
 				if(message_json = Nil & <>Field->BoolOf(json, "done")) {
@@ -4108,7 +4157,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 				return false;
 			};
 
-			if(<>Shape->Event(json)) {
+			if(<>Shape->Event(json) | <>System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(ReplyStream->StreamTable(), "progress"))) {
 				EndPoint->SetLastError("the stream held an event of the wrong kind");
 				Fail();
 				return false;

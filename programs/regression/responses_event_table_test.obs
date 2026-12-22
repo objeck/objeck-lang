@@ -1,0 +1,879 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 400
+#~
+Every kind of event that the OpenAI Responses reader recognises (gate 76). The reader publishes the table of
+them, with the members each has to carry and the kind of each member (ResponseStream->EventTable()); this test
+has an event of every kind in that table, and a kind that is in the table with no test here fails it.
+
+For each kind, in each of the three ways a body is framed:
+
+* the event as the API sends it stands
+* each member of the table, taken out, null, or of each other kind of JSON value, fails the reply where the
+  member is not optional (and where it is, taking it out or null stands, and any other kind does not)
+* a part or an item that carries no type, or one that is not text, fails the reply
+* text that is finished (output_text.done, refusal.done, the summaries and the reasoning, the arguments of a
+  call, the input of a custom tool, the code of an interpreter, a part that is done) is the text that was
+  streamed for it, or, where none was, the text the finished response says; another text fails the reply
+* an event of an item that was never announced, that the finished response does not hold, or that was
+  announced as another kind of item fails the reply
+* an event of a kind that is not in the table, with a type and members, is let by (the API adds kinds)
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Web.HTTP;
+use Data.JSON;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+
+# one event that follows the end of a reply, and whether the reply stands with it
+# one event of the reader's table, and the reply it is tried in
+class Sample {
+	@type : String;
+	@kind : String;
+	@pieces : Bool;
+	@mode : Int;
+	@text : String;
+	@json : String;
+
+	New(type : String, kind : String, pieces : Bool, mode : Int, text : String, json : String) {
+		@type := type;
+		@kind := kind;
+		@pieces := pieces;
+		@mode := mode;
+		@text := text;
+		@json := json;
+	}
+
+	method : public : GetType() ~ String { return @type; }
+	method : public : GetKind() ~ String { return @kind; }
+	method : public : HasPieces() ~ Bool { return @pieces; }
+	method : public : GetMode() ~ Int { return @mode; }
+	method : public : GetText() ~ String { return @text; }
+	method : public : GetJson() ~ String { return @json; }
+}
+
+
+class StreamEventsStrictTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# a JSON text written with ' for ", so that it can be read
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Data(json : String) ~ String {
+		return "data: " + Q(json) + "\n\n";
+	}
+
+	function : Event(name : String, json : String) ~ String {
+		return "event: " + name + "\ndata: " + Q(json) + "\n\n";
+	}
+
+	# the reply, framed one of three ways (0 Content-Length, 1 chunked, 2 to the close)
+	function : Frame(framing : Int, type : String, body : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\n";
+		if(framing = 0) {
+			size := body->Size();
+			return "{$head}Content-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+		};
+
+		if(framing = 1) {
+			# the body in two chunks, the cut in the middle of a line
+			cut := body->Size() / 2;
+			first := body->SubString(cut);
+			rest := body->SubString(cut, body->Size() - cut);
+			one := Hex(first->Size());
+			two := Hex(rest->Size());
+			return "{$head}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$one}\r\n{$first}\r\n{$two}\r\n{$rest}\r\n0\r\n\r\n"->ToByteArray();
+		};
+
+		return "{$head}Connection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Hex(n : Int) ~ String {
+		digits := "0123456789abcdef";
+		text := "";
+		if(n = 0) {
+			return "0";
+		};
+		while(n > 0) {
+			text := digits->SubString(n % 16, 1) + text;
+			n /= 16;
+		};
+		return text;
+	}
+
+	function : FramingName(framing : Int) ~ String {
+		if(framing = 0) {
+			return "Content-Length";
+		};
+		if(framing = 1) {
+			return "chunked";
+		};
+		return "to the close";
+	}
+
+	# ----- the readers: true when the reply stood
+
+	function : OpenAiResponses() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+	}
+
+	function : OpenAiChat() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := Data.JSON.JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return false;
+		};
+		while(chat->HasNext()) {
+			chat->Next();
+		};
+		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+	}
+
+	function : Anthropic() ~ Bool {
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetReply() <> Nil;
+	}
+
+	function : GeminiContent() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetCandidate() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : GeminiInteraction() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetInteraction() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Ollama() ~ Bool {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Run(provider : Int) ~ Bool {
+		if(provider = 0) {
+			return OpenAiResponses();
+		};
+		if(provider = 1) {
+			return OpenAiChat();
+		};
+		if(provider = 2) {
+			return Anthropic();
+		};
+		if(provider = 3) {
+			return GeminiContent();
+		};
+		if(provider = 4) {
+			return GeminiInteraction();
+		};
+		return Ollama();
+	}
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI Responses", "OpenAI chat", "Anthropic", "Gemini content", "Gemini interactions", "Ollama"];
+		return names[provider];
+	}
+
+	# ----- whole replies
+
+	function : ResponsesReply() ~ String {
+		return Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}");
+	}
+
+	function : ChatReply(extra : String) ~ String {
+		chunk := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}";
+		last := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}";
+		usage := "{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}";
+		return Data(chunk) + Data(last) + extra + Data(usage) + "data: [DONE]\n\n";
+	}
+
+	function : AnthropicReply() ~ String {
+		return Event("message_start", "{'type':'message_start','message':{'id':'msg_s','model':'m','usage':{'input_tokens':7,'output_tokens':1}}}") +
+			Event("content_block_start", "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}") +
+			Event("content_block_delta", "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}") +
+			Event("content_block_stop", "{'type':'content_block_stop','index':0}") +
+			Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}") +
+			Event("message_stop", "{'type':'message_stop'}");
+	}
+
+	function : GeminiReply() ~ String {
+		return Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}") +
+			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash','responseId':'r1'}");
+	}
+
+	function : InteractionReply() ~ String {
+		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
+			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
+			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
+	}
+
+	function : OllamaReply() ~ String {
+		return Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}\n{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,'done_reason':'stop'}\n");
+	}
+
+
+	function : Mime(provider : Int) ~ String {
+		if(provider = 5) {
+			return "application/x-ndjson";
+		};
+		return "text/event-stream";
+	}
+
+	function : Try(provider : Int, framing : Int, name : String, body : String, want : Bool) ~ Nil {
+		Fixture->Set(Frame(framing, Mime(provider), body));
+		got := Run(provider);
+		@checks += 1;
+		if(got <> want) {
+			who := ProviderName(provider);
+			how := FramingName(framing);
+			said := got ? "stood" : "failed";
+			should := want ? "stand" : "fail";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# ----- JSON edits: a value of a given kind put in place of a member of an event, or the member taken out
+
+	function : OfKind(kind : Int) ~ JsonElement {
+		if(kind = 1) {
+			return JsonElement->New(JsonElement->JsonType->NULL);
+		};
+		if(kind = 2) {
+			return JsonElement->New(7);
+		};
+		if(kind = 3) {
+			return JsonElement->New("x");
+		};
+		if(kind = 4) {
+			return JsonElement->New(JsonElement->JsonType->TRUE);
+		};
+		if(kind = 5) {
+			return JsonElement->New(JsonElement->JsonType->ARRAY);
+		};
+		return JsonElement->New(JsonElement->JsonType->OBJECT);
+	}
+
+	function : KindName(kind : Int) ~ String {
+		names := ["missing", "null", "a number", "a string", "a boolean", "an array", "an object"];
+		return names[kind];
+	}
+
+	# the kind number of a letter of a row of the table
+	function : KindOf(code : Char) ~ Int {
+		if(code = 'n') {
+			return 2;
+		};
+		if(code = 's') {
+			return 3;
+		};
+		if(code = 'b') {
+			return 4;
+		};
+		if(code = 'a') {
+			return 5;
+		};
+		return 6;
+	}
+
+	# the object with one member replaced, or taken out
+	function : With(obj : JsonElement, name : String, value : JsonElement, drop : Bool) ~ JsonElement {
+		copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+		names := obj->GetNames();
+		found := false;
+		each(i : names) {
+			key := names->Get(i);
+			if(key->Equals(name)) {
+				found := true;
+				if(<>drop) {
+					copy->Insert(key, value);
+				};
+			}
+			else {
+				copy->Insert(key, obj->Get(key));
+			};
+		};
+		if(<>found & <>drop) {
+			copy->Insert(name, value);
+		};
+		return copy;
+	}
+
+	# the event with the member at a path ("a" or "a.b") of a kind (0 takes it out)
+	function : Mutate(event : String, path : String, kind : Int) ~ String {
+		root := JsonParser->TextToElement(Q(event));
+		dot := path->Find('.');
+		if(dot < 0) {
+			return With(root, path, OfKind(kind), kind = 0)->ToString();
+		};
+		head := path->SubString(0, dot);
+		rest := path->SubString(dot + 1, path->Size() - dot - 1);
+		inner := With(root->Get(head), rest, OfKind(kind), kind = 0);
+		return With(root, head, inner, false)->ToString();
+	}
+
+	# the event with a text member put as another text
+	function : Retext(event : String, path : String, text : String) ~ String {
+		root := JsonParser->TextToElement(Q(event));
+		dot := path->Find('.');
+		if(dot < 0) {
+			return With(root, path, JsonElement->New(text), false)->ToString();
+		};
+		head := path->SubString(0, dot);
+		rest := path->SubString(dot + 1, path->Size() - dot - 1);
+		inner := With(root->Get(head), rest, JsonElement->New(text), false);
+		return With(root, head, inner, false)->ToString();
+	}
+
+	function : Both(framing : Int, name : String, body : String, want : Bool) ~ Nil {
+		Try(0, framing, name, body, want);
+	}
+
+	function : Created() ~ String {
+		return Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}");
+	}
+
+	function : Completed(items : String) ~ String {
+		return Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{$items}],'usage':{'total_tokens':3}}}");
+	}
+
+
+	# ----- every kind of item that is streamed, against the finished response
+
+	# the finished item of a kind, with the text that came in pieces for it (or, for a kind that has none, as it was)
+	function : FinalItem(kind : String, id : String, content : String) ~ String {
+		if(kind->Equals("function_call")) {
+			return "{'type':'function_call','id':'{$id}','call_id':'c','name':'f','arguments':'{$content}'}";
+		};
+		if(kind->Equals("custom_tool_call")) {
+			return "{'type':'custom_tool_call','id':'{$id}','call_id':'cc','name':'n','input':'{$content}'}";
+		};
+		if(kind->Equals("mcp_call")) {
+			return "{'type':'mcp_call','id':'{$id}','name':'t','server_label':'s','arguments':'{$content}'}";
+		};
+		if(kind->Equals("code_interpreter_call")) {
+			return "{'type':'code_interpreter_call','id':'{$id}','code':'{$content}','status':'completed'}";
+		};
+		if(kind->Equals("reasoning_summary")) {
+			return "{'type':'reasoning','id':'{$id}','summary':[{'type':'summary_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("reasoning_text")) {
+			return "{'type':'reasoning','id':'{$id}','content':[{'type':'reasoning_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("message_text")) {
+			return "{'type':'message','id':'{$id}','role':'assistant','content':[{'type':'output_text','text':'{$content}'}]}";
+		};
+		if(kind->Equals("message_refusal")) {
+			return "{'type':'message','id':'{$id}','role':'assistant','content':[{'type':'refusal','refusal':'{$content}'}]}";
+		};
+		if(kind->Equals("mcp_list_tools")) {
+			return "{'type':'mcp_list_tools','id':'{$id}','server_label':'s','tools':[]}";
+		};
+		if(kind->Equals("web_search_call")) {
+			return "{'type':'web_search_call','id':'{$id}','status':'completed'}";
+		};
+		if(kind->Equals("file_search_call")) {
+			return "{'type':'file_search_call','id':'{$id}','status':'completed'}";
+		};
+		if(kind->Equals("computer_call")) {
+			return "{'type':'computer_call','id':'{$id}','call_id':'cc','action':{'type':'screenshot'},'status':'completed'}";
+		};
+		return "{'type':'image_generation_call','id':'{$id}','status':'completed','result':'abc'}";
+	}
+
+	# the event of a kind that brings its text in pieces, or "" for a kind that has none
+	function : PieceEvent(kind : String) ~ String {
+		if(kind->Equals("function_call")) {
+			return "response.function_call_arguments.delta";
+		};
+		if(kind->Equals("custom_tool_call")) {
+			return "response.custom_tool_call_input.delta";
+		};
+		if(kind->Equals("mcp_call")) {
+			return "response.mcp_call_arguments.delta";
+		};
+		if(kind->Equals("code_interpreter_call")) {
+			return "response.code_interpreter_call_code.delta";
+		};
+		if(kind->Equals("reasoning_summary")) {
+			return "response.reasoning_summary_text.delta";
+		};
+		if(kind->Equals("reasoning_text")) {
+			return "response.reasoning_text.delta";
+		};
+		if(kind->Equals("message_text")) {
+			return "response.output_text.delta";
+		};
+		if(kind->Equals("message_refusal")) {
+			return "response.refusal.delta";
+		};
+		return "";
+	}
+
+	function : TypeOfKind(kind : String) ~ String {
+		if(kind->StartsWith("reasoning")) {
+			return "reasoning";
+		};
+		if(kind->StartsWith("message")) {
+			return "message";
+		};
+		return kind;
+	}
+
+	# a reply made of the events given and a finished response of the items given
+	function : Items(events : String, finals : String) ~ String {
+		start := Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}");
+		end := Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{$finals}],'usage':{'total_tokens':3}}}");
+		return start + events + end;
+	}
+
+	function : AddedEvent(kind : String, id : String) ~ String {
+		type := TypeOfKind(kind);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	function : DoneEvent(kind : String, id : String, content : String) ~ String {
+		item := FinalItem(kind, id, content);
+		return Event("response.output_item.done", "{'type':'response.output_item.done','output_index':0,'item':{$item}}");
+	}
+
+	function : PieceOf(kind : String, id : String, content : String) ~ String {
+		type := PieceEvent(kind);
+		return Event(type, "{'type':'{$type}','item_id':'{$id}','output_index':0,'delta':'{$content}'}");
+	}
+
+	# ----- the table of the events that the Responses reader recognises, against the events it is sent
+
+	function : Content(kind : String) ~ String {
+		return kind->Equals("function_call") ? "{}" : "x";
+	}
+
+	function : Add(samples : Vector<Sample>, type : String, kind : String, pieces : Bool, mode : Int, text : String, json : String) ~ Nil {
+		samples->AddBack(Sample->New(type, kind, pieces, mode, text, json));
+	}
+
+	# an event of every kind in the table: the kind of item it is of, whether text was streamed before it, where
+	# the event goes (0 inside the reply, 1 in place of its start, 2 in place of its end, 3 it ends the reply as a
+	# failure), the member whose text has to be what was streamed, and the event itself
+	function : Samples() ~ Vector<Sample> {
+		samples := Vector->New()<Sample>;
+		seq := ",'sequence_number':1";
+		running := "{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}";
+		Add(samples, "response.created", "", false, 1, "", "{'type':'response.created','response':{$running}{$seq}}");
+		Add(samples, "response.in_progress", "", false, 0, "", "{'type':'response.in_progress','response':{$running}{$seq}}");
+		Add(samples, "response.queued", "", false, 0, "", "{'type':'response.queued','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'queued','output':[]}{$seq}}");
+		Add(samples, "response.completed", "", false, 2, "", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[],'usage':{'total_tokens':3}}{$seq}}");
+		Add(samples, "response.incomplete", "", false, 2, "", "{'type':'response.incomplete','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'incomplete','output':[],'incomplete_details':{'reason':'max_output_tokens'}}{$seq}}");
+		Add(samples, "response.failed", "", false, 3, "", "{'type':'response.failed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'failed','output':[],'error':{'code':'server_error','message':'boom'}}{$seq}}");
+		Add(samples, "error", "", false, 3, "", "{'type':'error','message':'boom','code':'server_error'}");
+
+		Add(samples, "response.output_item.added", "function_call", false, 4, "", "{'type':'response.output_item.added','output_index':0,'item':{'type':'function_call','id':'it1'}{$seq}}");
+		Add(samples, "response.output_item.done", "function_call", false, 0, "", "{'type':'response.output_item.done','output_index':0,'item':{'type':'function_call','id':'it1','call_id':'c','name':'f','arguments':'{}'}{$seq}}");
+
+		part := "{'type':'output_text','text':'x','annotations':[]}";
+		Add(samples, "response.content_part.added", "message_text", false, 0, "", "{'type':'response.content_part.added','item_id':'it1','output_index':0,'content_index':0,'part':{$part}}");
+		Add(samples, "response.content_part.done", "message_text", true, 0, "part.text", "{'type':'response.content_part.done','item_id':'it1','output_index':0,'content_index':0,'part':{$part}}");
+		Add(samples, "response.output_text.delta", "message_text", false, 0, "", "{'type':'response.output_text.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x'}");
+		Add(samples, "response.output_text.done", "message_text", true, 0, "text", "{'type':'response.output_text.done','item_id':'it1','output_index':0,'content_index':0,'text':'x'}");
+		Add(samples, "response.output_text.annotation.added", "message_text", false, 0, "", "{'type':'response.output_text.annotation.added','item_id':'it1','output_index':0,'content_index':0,'annotation_index':0,'annotation':{'type':'url_citation','url':'u','title':'t','start_index':0,'end_index':1}}");
+		Add(samples, "response.refusal.delta", "message_refusal", false, 0, "", "{'type':'response.refusal.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x'}");
+		Add(samples, "response.refusal.done", "message_refusal", true, 0, "refusal", "{'type':'response.refusal.done','item_id':'it1','output_index':0,'content_index':0,'refusal':'x'}");
+
+		summary := "{'type':'summary_text','text':'x'}";
+		Add(samples, "response.reasoning_summary_part.added", "reasoning_summary", false, 0, "", "{'type':'response.reasoning_summary_part.added','item_id':'it1','output_index':0,'summary_index':0,'part':{$summary}}");
+		Add(samples, "response.reasoning_summary_part.done", "reasoning_summary", true, 0, "part.text", "{'type':'response.reasoning_summary_part.done','item_id':'it1','output_index':0,'summary_index':0,'part':{$summary}}");
+		Add(samples, "response.reasoning_summary_text.delta", "reasoning_summary", false, 0, "", "{'type':'response.reasoning_summary_text.delta','item_id':'it1','output_index':0,'summary_index':0,'delta':'x'}");
+		Add(samples, "response.reasoning_summary_text.done", "reasoning_summary", true, 0, "text", "{'type':'response.reasoning_summary_text.done','item_id':'it1','output_index':0,'summary_index':0,'text':'x'}");
+		Add(samples, "response.reasoning_text.delta", "reasoning_text", false, 0, "", "{'type':'response.reasoning_text.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x'}");
+		Add(samples, "response.reasoning_text.done", "reasoning_text", true, 0, "text", "{'type':'response.reasoning_text.done','item_id':'it1','output_index':0,'content_index':0,'text':'x'}");
+
+		Add(samples, "response.function_call_arguments.delta", "function_call", false, 0, "", "{'type':'response.function_call_arguments.delta','item_id':'it1','output_index':0,'delta':'{}'}");
+		Add(samples, "response.function_call_arguments.done", "function_call", true, 0, "arguments", "{'type':'response.function_call_arguments.done','item_id':'it1','output_index':0,'name':'f','arguments':'{}'}");
+		Add(samples, "response.custom_tool_call_input.delta", "custom_tool_call", false, 0, "", "{'type':'response.custom_tool_call_input.delta','item_id':'it1','output_index':0,'delta':'x'}");
+		Add(samples, "response.custom_tool_call_input.done", "custom_tool_call", true, 0, "input", "{'type':'response.custom_tool_call_input.done','item_id':'it1','output_index':0,'input':'x'}");
+		Add(samples, "response.mcp_call_arguments.delta", "mcp_call", false, 0, "", "{'type':'response.mcp_call_arguments.delta','item_id':'it1','output_index':0,'delta':'x'}");
+		Add(samples, "response.mcp_call_arguments.done", "mcp_call", true, 0, "arguments", "{'type':'response.mcp_call_arguments.done','item_id':'it1','output_index':0,'arguments':'x'}");
+		Add(samples, "response.code_interpreter_call_code.delta", "code_interpreter_call", false, 0, "", "{'type':'response.code_interpreter_call_code.delta','item_id':'it1','output_index':0,'delta':'x'}");
+		Add(samples, "response.code_interpreter_call_code.done", "code_interpreter_call", true, 0, "code", "{'type':'response.code_interpreter_call_code.done','item_id':'it1','output_index':0,'code':'x'}");
+
+		calls := ["mcp_call", "mcp_list_tools", "web_search_call", "file_search_call", "code_interpreter_call", "image_generation_call"];
+		stages := ["in_progress,completed,failed", "in_progress,completed,failed", "in_progress,searching,completed", "in_progress,searching,completed",
+			"in_progress,interpreting,completed", "in_progress,generating,completed"];
+		each(p : calls) {
+			call := calls[p];
+			steps := stages[p]->Split(",");
+			each(s : steps) {
+				step := steps[s];
+				type := "response.{$call}.{$step}";
+				Add(samples, type, call, false, 0, "", "{'type':'{$type}','item_id':'it1','output_index':0}");
+			};
+		};
+		Add(samples, "response.image_generation_call.partial_image", "image_generation_call", false, 0, "", "{'type':'response.image_generation_call.partial_image','item_id':'it1','output_index':0,'partial_image_index':0,'partial_image_b64':'abc'}");
+		return samples;
+	}
+
+	# the events before the one of a sample, and the items of the finished response
+	function : Before(sample : Sample, pieces : Bool) ~ String {
+		kind := sample->GetKind();
+		if(kind->Size() = 0 | sample->GetMode() = 4) {
+			return "";
+		};
+		before := AddedEvent(kind, "it1");
+		if(pieces & PieceEvent(kind)->Size() > 0) {
+			before += PieceOf(kind, "it1", Content(kind));
+		};
+		return before;
+	}
+
+	function : ItemsOf(sample : Sample) ~ String {
+		if(sample->GetKind()->Size() = 0) {
+			return "";
+		};
+		return FinalItem(sample->GetKind(), "it1", Content(sample->GetKind()));
+	}
+
+	# a reply holding the event of a sample (as given, or edited), where the sample says it goes
+	function : ReplyOf(sample : Sample, json : String, before : String, items : String) ~ String {
+		event := Event(sample->GetType(), json);
+		mode := sample->GetMode();
+		if(mode = 1) {
+			return event + before + Completed(items);
+		};
+		if(mode = 2 | mode = 3) {
+			return Created() + before + event;
+		};
+		return Created() + before + event + Completed(items);
+	}
+
+	# the members the table says an event has: "name:kind" and whether it may be left out
+	function : Spec(rows : String[], type : String) ~ String {
+		head := type + "|";
+		each(i : rows) {
+			if(rows[i]->StartsWith(head)) {
+				return rows[i]->SubString(head->Size(), rows[i]->Size() - head->Size());
+			};
+		};
+		return Nil;
+	}
+
+	function : TryReplies(sample : Sample, rows : String[]) ~ Nil {
+		type := sample->GetType();
+		json := sample->GetJson();
+		mode := sample->GetMode();
+		before := Before(sample, sample->HasPieces());
+		items := ItemsOf(sample);
+		who := type;
+		spec := Spec(rows, type);
+		if(spec = Nil) {
+			"  [FAIL] {$type} has a test, and the reader's table has no row for it"->PrintLine();
+			@failures += 1;
+			return;
+		};
+
+		each(framing : 3) {
+			Both(framing, "{$who}: as it should be", ReplyOf(sample, json, before, items), mode <> 3);
+			if(mode = 3) {
+				continue;
+			};
+
+			# each member the table gives
+			if(spec->Size() > 0) {
+				members := spec->Split(",");
+				each(m : members) {
+					member := members[m];
+					colon := member->Find(':');
+					name := member->SubString(0, colon);
+					code := member->Get(colon + 1);
+					optional := name->EndsWith("?");
+					if(optional) {
+						name := name->SubString(0, name->Size() - 1);
+					};
+					if(JsonParser->TextToElement(Q(json))->Get(name) = Nil) {
+						"  [FAIL] {$who}: the test event has no '{$name}', which the table gives"->PrintLine();
+						@failures += 1;
+						continue;
+					};
+
+					each(kind : 7) {
+						# missing and null go with an optional member, and the kind of its own is the one that stands
+						if(kind >= 2 & KindOf(code) = kind) {
+							continue;
+						};
+						stands := kind < 2 & optional;
+						how := KindName(kind);
+						Both(framing, "{$who}: '{$name}' is {$how}", ReplyOf(sample, Mutate(json, name, kind), before, items), stands);
+					};
+				};
+			};
+
+			if(json->Find("'item':{") > -1) {
+				Both(framing, "{$who}: the item has no type", ReplyOf(sample, Mutate(json, "item.type", 0), before, items), false);
+				Both(framing, "{$who}: the item has a type that is an array", ReplyOf(sample, Mutate(json, "item.type", 5), before, items), false);
+			};
+
+			# the part of an event that is a part of its own
+			if(json->Find("'part':") > -1 | json->Find("'annotation':") > -1) {
+				inner := json->Find("'part':") > -1 ? "part" : "annotation";
+				Both(framing, "{$who}: the {$inner} has no type", ReplyOf(sample, Mutate(json, "{$inner}.type", 0), before, items), false);
+				Both(framing, "{$who}: the {$inner} has a type that is a number", ReplyOf(sample, Mutate(json, "{$inner}.type", 2), before, items), false);
+			};
+
+			if(mode <> 0 | sample->GetKind()->Size() = 0) {
+				continue;
+			};
+			if(sample->GetMode() = 0 & json->Find("'item_id':") > -1) {
+				# an item that was never announced, and one the finished response does not hold
+				Both(framing, "{$who}: an item that was never announced", ReplyOf(sample, Retext(json, "item_id", "zz"), before, items), false);
+				Both(framing, "{$who}: an item the response does not hold", ReplyOf(sample, json, before, ""), false);
+				# the kind of item that the event is of is another kind than the one that was announced
+				alt := sample->GetKind()->StartsWith("message") | sample->GetKind()->StartsWith("function") ? "web_search_call" : "function_call";
+				Both(framing, "{$who}: the item was announced as another kind", ReplyOf(sample, json, AddedEvent(alt, "it1"), FinalItem(alt, "it1", Content(alt))), false);
+			};
+			if(sample->GetText()->Size() > 0) {
+				# a text finished that is not the one that came in pieces, and finished with no pieces to go by
+				text := sample->GetKind()->Equals("function_call") ? "{\"q\":1}" : "y";
+				Both(framing, "{$who}: finished with other text than was streamed", ReplyOf(sample, Retext(json, sample->GetText(), text), before, items), false);
+				bare := Before(sample, false);
+				Both(framing, "{$who}: finished with no pieces, as the response says", ReplyOf(sample, json, bare, items), true);
+				Both(framing, "{$who}: finished with no pieces, and the response says other text", ReplyOf(sample, Retext(json, sample->GetText(), text), bare, items), false);
+			};
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "resp-table-{$Runtime->GetProcessId()}-cert.pem";
+		key := "resp-table-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+
+		rows := API.OpenAI.Responses.ResponseStream->EventTable();
+		samples := Samples();
+		# every kind in the reader's table has a test, and every test is of a kind in it
+		each(r : rows) {
+			bar := rows[r]->Find('|');
+			type := rows[r]->SubString(0, bar);
+			found := false;
+			each(s : samples) {
+				if(samples->Get(s)->GetType()->Equals(type)) {
+					found := true;
+				};
+			};
+			if(<>found) {
+				"  [FAIL] {$type} is in the reader's table and has no test"->PrintLine();
+				@failures += 1;
+			};
+		};
+		"-- {$rows->Size()} kinds in the table"->PrintLine();
+
+		each(s : samples) {
+			TryReplies(samples->Get(s), rows);
+		};
+
+		"-- a kind the reader does not know"->PrintLine();
+		each(framing : 3) {
+			future := "{'type':'response.future.thing','item_id':'it1','detail':{'a':[1,2]}}";
+			Both(framing, "an event of a kind that is not in the table, which has a type and members", Created() + Event("response.future.thing", future) + Completed(""), true);
+			Both(framing, "an event of a kind that is not in the table, with a member that is null", Created() + Event("response.future.thing", "{'type':'response.future.thing','detail':null}") + Completed(""), true);
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} replies were judged the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: responses_event_table_test ({$@checks} replies)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

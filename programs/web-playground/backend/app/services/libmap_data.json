@@ -154,7 +154,7 @@
    "deps": ["gen_collect", "net", "json"],
    "bundles": {
     "System.Time": ["DateUtility"],
-    "System.Utility": ["CodeFormatter", "Parser", "Spinner", "TailEvents"]
+    "System.Utility": ["CodeFormatter", "Parser", "RowShape", "Spinner", "TailEvents"]
    }
   },
   "ml": {

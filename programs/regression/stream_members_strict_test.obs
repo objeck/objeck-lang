@@ -409,6 +409,21 @@ class StreamEventsStrictTest {
 		};
 	}
 
+	# the start of a Responses reply, with the items that the finished response lists announced as they begin
+	function : Created(variant : Int) ~ String {
+		announced := Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}");
+		if(variant >= 1) {
+			announced += AddedEvent("function_call", "fc1");
+		};
+		if(variant = 2) {
+			announced += AddedEvent("reasoning_summary", "rs1");
+			announced += AddedEvent("custom_tool_call", "ct1");
+			announced += AddedEvent("mcp_call", "mc1");
+			announced += AddedEvent("code_interpreter_call", "ci1");
+		};
+		return announced;
+	}
+
 	# ----- the reply of each reader as a list of events, so that one can be put in the place of another
 
 	# variant 1 of the Responses reply has a function call in it, announced and listed at its end
@@ -422,7 +437,8 @@ class StreamEventsStrictTest {
 				call += ",{'type':'code_interpreter_call','id':'ci1','code':'x','status':'completed'}";
 			};
 			refusal := variant = 2 ? ",{'type':'refusal','refusal':'x'}" : "";
-			return [Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}"),
+			# the items that the finished response lists are announced as they begin, with the response
+			return [Created(variant),
 				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}"),
 				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}"),
 				Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}" + refusal + "]}" + call + "],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}")];
@@ -586,10 +602,10 @@ class StreamEventsStrictTest {
 			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'sequence_number':1}", "response", "{'id':'resp_s','status':'{$word}'}", "o");
 			Add(rows, 0, 2, 103, event, "{'type':'{$event}','response':{%M%'status':'{$word}'}}", "id", "'resp_s'", "mls");
 		};
-		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed',%M%'sequence_number':9}", "response",
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed',%M%'sequence_number':9}", "response",
 			"{'id':'resp_s','object':'response','status':'completed','output':{$msg},'usage':{'total_tokens':3}}", "");
-		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','status':'completed',%M%'usage':{'total_tokens':3}}}", "output", msg, "");
-		Add(rows, 0, 2, 3, "response.completed", "{'type':'response.completed','response':{%M%'object':'response','status':'completed','output':{$msg}}}", "id", "'resp_s'", "mls");
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','status':'completed',%M%'usage':{'total_tokens':3}}}", "output", msg, "");
+		Add(rows, 0, 0, 3, "response.completed", "{'type':'response.completed','response':{%M%'object':'response','status':'completed','output':{$msg}}}", "id", "'resp_s'", "mls");
 		return rows;
 	}
 
@@ -933,7 +949,7 @@ class StreamEventsStrictTest {
 			};
 			# the content is JSON text where the kind has arguments, since the finished call has to hold an object
 			content := kind->Equals("function_call") ? "{}" : "x";
-			differs := kind->Equals("function_call") ? "{ }" : "y";
+			differs := kind->Equals("function_call") ? "{\\\"q\\\":1}" : "y";
 			pieces := PieceEvent(kind)->Size() > 0;
 			id := "it1";
 			added := AddedEvent(kind, id);

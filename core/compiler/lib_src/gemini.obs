@@ -6382,6 +6382,21 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 		# a part of a streamed candidate: one payload, each of its fields of its kind
 		function : Part(part_json : JsonElement) ~ Bool {
+			# the part, and the payload it holds, have the members the table gives
+			rows := ContentStream->PartTable();
+			if(<>System.Utility.RowShape->Fits(part_json, System.Utility.RowShape->Members(rows, "part"))) {
+				return false;
+			};
+			payload_names := ["inlineData", "inline_data", "fileData", "file_data", "functionCall", "functionResponse", "executableCode", "executable_code",
+				"codeExecutionResult", "code_execution_result"];
+			each(i : payload_names) {
+				if(Holds(part_json, payload_names[i])) {
+					if(<>System.Utility.RowShape->Fits(part_json->Get(payload_names[i]), System.Utility.RowShape->Members(rows, payload_names[i]))) {
+						return false;
+					};
+				};
+			};
+
 			thought_json := part_json->Get("thought");
 			if(thought_json <> Nil) {
 				kind := thought_json->GetType();
@@ -6539,6 +6554,9 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			};
 
 			type := step_json->Get("type")->GetString();
+			if(<>System.Utility.RowShape->Fits(step_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "step:{$type}"))) {
+				return false;
+			};
 			if(type->Equals("function_call")) {
 				# the id answers the call, the name runs it, and arguments are an object
 				return Named(step_json, "name") & Named(step_json, "id") &
@@ -6594,6 +6612,34 @@ candidate := stream->GetCandidate();
 			TAIL_BYTES := 65536,
 			TAIL_MS := 2000,
 			CLOSE_MS := 300
+		}
+
+		#~
+		What a streamed reply is made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape:
+		s text, n number, o object, a array, b boolean; '?' may be left out or null; names joined by '/' are
+		alternatives, one of which must be there). An event, a candidate, a content or a part that lacks a member
+		that is not marked, or has one of another kind, fails the stream, and so does a payload of a part (inline
+		data, a file, a call, a response, code, a result of code) that lacks the members its row gives. A kind
+		that is not in the table is not read. The tests go through this table, so a row cannot be added to it
+		without a test
+		@return the rows
+		@hidden
+		~#
+		function : PartTable() ~ String[] {
+			return ["chunk|candidates?:a,usageMetadata?:o,modelVersion?:s,responseId?:s,promptFeedback?:o,createTime?:s",
+				"candidate|content?:o,finishReason?:s,finishMessage?:s,index?:n,safetyRatings?:a,citationMetadata?:o,groundingMetadata?:o,urlContextMetadata?:o,url_context_metadata?:o,logprobsResult?:o,tokenCount?:n,avgLogprobs?:n",
+				"content|role?:s,parts?:a",
+				"part|text?:s,thought?:b,thoughtSignature?:s,thought_signature?:s,videoMetadata?:o,inlineData?:o,inline_data?:o,fileData?:o,file_data?:o,functionCall?:o,functionResponse?:o,executableCode?:o,executable_code?:o,codeExecutionResult?:o,code_execution_result?:o",
+				"inlineData|mimeType:s,data:s",
+				"inline_data|mime_type:s,data:s",
+				"fileData|fileUri:s,mimeType?:s",
+				"file_data|file_uri:s,mime_type?:s",
+				"functionCall|name:s,args?:o,id?:s",
+				"functionResponse|name:s,response?:o,id?:s,parts?:a",
+				"executableCode|code:s,language?:s,id?:s",
+				"executable_code|code:s,language?:s,id?:s",
+				"codeExecutionResult|outcome:s,output?:s,id?:s",
+				"code_execution_result|outcome:s,output?:s,id?:s"];
 		}
 
 		@key : String;
@@ -6788,6 +6834,10 @@ stream->Close();
 				return Nil;
 			};
 
+			if(<>System.Utility.RowShape->Fits(chunk_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "chunk"))) {
+				Unread();
+				return Nil;
+			};
 			if(<>ReplyCheck->Usage(chunk_json, "usageMetadata") |
 					<>ReplyCheck->OptionalTexts(chunk_json, ["responseId", "modelVersion"])) {
 				Unread();
@@ -6870,12 +6920,22 @@ stream->Close();
 			if(candidate_json = Nil) {
 				return Nil;
 			};
+			if(<>System.Utility.RowShape->Fits(candidate_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "candidate"))) {
+				Unread();
+				return Nil;
+			};
 			if(<>Keep(candidate_json)) {
 				return Nil;
 			};
 
 			text := "";
 			content_json := candidate_json->Get("content");
+			if(content_json <> Nil) {
+				if(<>System.Utility.RowShape->Fits(content_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "content"))) {
+					Unread();
+					return Nil;
+				};
+			};
 			if(<>Fits(candidate_json, "content", JsonElement->JsonType->OBJECT)) {
 				return Nil;
 			};
@@ -10155,6 +10215,9 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			if(type = Nil) {
 				return false;
 			};
+			if(<>System.Utility.RowShape->Fits(delta_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "delta:{$type}"))) {
+				return false;
+			};
 
 			member : String;
 			if(type->Equals("text")) {
@@ -10434,6 +10497,35 @@ reply := stream->GetInteraction();
 ```
 	~#
 	class InteractionStream {
+		#~
+		What a streamed interaction is made of, as rows of "kind|member:kinds,member?:kinds" (see
+		System.Utility.RowShape): the events (by event_type), the steps (by type) and the deltas of a step (by type).
+		An event, a step or a delta of a kind in the table that lacks a member that is not marked, or has one of
+		another kind, fails the stream. An event of a kind that is not in the table, which names its kind, is
+		let by, as kinds are added; one that names none and has members is not. The tests go through this table
+		@return the rows, each beginning "event:", "step:" or "delta:"
+		@hidden
+		~#
+		function : EventTable() ~ String[] {
+			return ["event:interaction.created|interaction:o",
+				"event:interaction.completed|interaction:o",
+				"event:step.start|index:n,step:o",
+				"event:step.delta|index:n,delta:o",
+				"event:step.stop|index:n",
+				"event:error|",
+				"step:function_call|id:s,name:s,arguments?:o,signature?:s",
+				"step:model_output|content?:a,signature?:s",
+				"step:thought|summary?:a,signature?:s",
+				"delta:text|text:s,annotations?:a",
+				"delta:thought_summary|content:o",
+				"delta:arguments_delta|arguments:s",
+				"delta:thought_signature|signature:s",
+				"delta:image|data/uri:s,mime_type?:s",
+				"delta:audio|data/uri:s,mime_type?:s",
+				"delta:video|data/uri:s,mime_type?:s",
+				"delta:document|data/uri:s,mime_type?:s"];
+		}
+
 		@key : String;
 		@events : SSEStream;
 		@steps : Vector<InteractionStep>;
@@ -10598,6 +10690,12 @@ stream->Close();
 						return Nil;
 					};
 				};
+			};
+
+			# an event of a kind in the table carries what its row says
+			if(<>System.Utility.RowShape->Fits(event_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "event:{$type}"))) {
+				Unread();
+				return Nil;
 			};
 
 			if(type->Equals("interaction.created")) {

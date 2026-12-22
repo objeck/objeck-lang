@@ -2786,6 +2786,106 @@ Spinner->Last();
 	# formatter:end
 
 	#~
+	The rows of the tables that the AI readers keep of the events, parts and items they recognise, and the check
+	of an object against one of them. A row is "kind|member:kinds,member?:kinds": a member is its name and the
+	kinds of JSON value it may be, as letters (s text, n number, o object, a array, b boolean; more than one
+	letter means any of them); a name that ends in '?' may be left out or be null; names joined by '/' are
+	alternatives, one of which must be there (data/uri:s). The tests of each reader go through its tables, so a
+	kind cannot be added to one without a test.
+	@hidden
+	~#
+	class RowShape {
+		#~
+		The members a row of a table gives for a kind
+		@param rows the table
+		@param kind the kind of event, part or item
+		@return the members as the row has them, or Nil where the table has no row for the kind
+		~#
+		function : Members(rows : String[], kind : String) ~ String {
+			head := kind + "|";
+			each(i : rows) {
+				if(rows[i]->StartsWith(head)) {
+					return rows[i]->SubString(head->Size(), rows[i]->Size() - head->Size());
+				};
+			};
+
+			return Nil;
+		}
+
+		#~
+		Whether an object has the members a row gives, each of its kind
+		@param json the object
+		@param members the members of a row (see Members)
+		@return true when it does, false when one that is not marked is missing or null, or one is of another kind
+		~#
+		function : Fits(json : JsonElement, members : String) ~ Bool {
+			if(members = Nil | members->Size() = 0) {
+				return true;
+			};
+			if(json = Nil) {
+				return false;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			tokens := members->Split(",");
+			each(i : tokens) {
+				colon := tokens[i]->Find(':');
+				names := tokens[i]->SubString(0, colon);
+				kinds := tokens[i]->SubString(colon + 1, tokens[i]->Size() - colon - 1);
+				optional := names->EndsWith("?");
+				if(optional) {
+					names := names->SubString(0, names->Size() - 1);
+				};
+
+				present := false;
+				alternatives := names->Split("/");
+				each(j : alternatives) {
+					member := json->Get(alternatives[j]);
+					if(member <> Nil) {
+						if(<>member->IsNull()) {
+							present := true;
+							if(<>IsOneOf(member, kinds)) {
+								return false;
+							};
+						};
+					};
+				};
+				if(<>present & <>optional) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		function : IsOneOf(member : JsonElement, kinds : String) ~ Bool {
+			type := member->GetType();
+			each(i : kinds->Size()) {
+				kind := kinds->Get(i);
+				if(kind = 's' & type = JsonElement->JsonType->STRING) {
+					return true;
+				};
+				if(kind = 'n' & type = JsonElement->JsonType->NUMBER) {
+					return true;
+				};
+				if(kind = 'o' & type = JsonElement->JsonType->OBJECT) {
+					return true;
+				};
+				if(kind = 'a' & type = JsonElement->JsonType->ARRAY) {
+					return true;
+				};
+				if(kind = 'b' & (type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE)) {
+					return true;
+				};
+			};
+
+			return false;
+		}
+	}
+
+	#~
 	@hidden
 	~#
 	class TailEvents implements TailPolicy {
