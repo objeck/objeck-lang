@@ -2,7 +2,7 @@
 A literal and a '+' of text are Strings: a cast of one to a class that is none was not checked.
 ~#
 # EXPECT_COMPILE_ERROR: Invalid cast between classes: 'Thing' and 'System.String'
-# EXPECT_ERROR_COUNT: 4
+# EXPECT_ERROR_COUNT: 5
 use Collection;
 
 enum Tone := 5 {
@@ -72,8 +72,10 @@ class Test {
 		r0->Kind()->PrintLine();
 		r1 := (name + "x")->As(Thing);
 		r1->Kind()->PrintLine();
-		r2 := (true ? thing : thing)->As(IntRef);
-		r2->Get()->PrintLine();
+		r2 := names[0]->As(Thing)->Kind();
+		r2->PrintLine();
+		r3 := (true ? thing : thing)->As(IntRef);
+		r3->Get()->PrintLine();
 
 		inside := \() ~ Nil : () => {
 			q0 := "x"->As(Thing);

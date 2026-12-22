@@ -9706,10 +9706,20 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     MethodCall* chain = expression->GetMethodCall();
     if(chain && cast_type->GetType() == CLASS_TYPE) {
       expression->ClearMethodCall();
-      if(root_type && root_type->GetType() == CLASS_TYPE && cast_type->GetDimension() == root_type->GetDimension() &&
+      // (an element, 'names[0]->As(C)->M()', is one object, though its type has the array's dimension)
+      if(root_type && root_type->GetType() == CLASS_TYPE &&
+         (cast_type->GetDimension() == root_type->GetDimension() || (cast_type->GetDimension() == 0 && IsScalar(expression))) &&
          (SearchProgramClasses(root_type->GetName()) ||
           SearchLibraryClasses(root_type->GetName(), program->GetLibUses(current_class->GetFileName())))) {
+        const bool is_element = cast_type->GetDimension() != root_type->GetDimension();
+        Class* to_class = expression->GetToClass();
+        LibraryClass* to_lib_class = expression->GetToLibraryClass();
         AnalyzeClassCast(cast_type, root_type, expression, false, depth + 1);
+        // refused if no object can satisfy it, and not checked at run time (see AnalyzeExpressionMethodCall)
+        if(is_element) {
+          expression->SetToClass(to_class);
+          expression->SetToLibraryClass(to_lib_class);
+        }
       }
       else {
         AnalyzeRightCast(cast_type, root_type, expression, IsScalar(expression), depth + 1);

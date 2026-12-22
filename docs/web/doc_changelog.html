@@ -138,6 +138,7 @@
      <li>the result of a function value: <code>f()[1]</code> ignored the subscript, an <code>Int[]</code> it returned was taken for one number, its address, functions that return an array of objects were refused, and <code>f() ?? 3</code>, <code>f()?-&gt;M()</code>, <code>f()-&gt;As(C)</code> and <code>f()-&gt;TypeOf(C)</code> gave code the VM refused or left the cast unchecked;</li>
      <li>an element of an array literal (<code>[a, b][0]</code>) and of a call's result (<code>Items()[1]</code>) can be cast, compared, joined to text and used as an index; <code>total += [1, 2][0]</code> was a syntax error, and <code>Items()[1]-&gt;As(Char)</code> read the wrong bytes;</li>
      <li><code>"a" + (b + c)</code>, <code>tones[1] += 1</code> on an enum array, and <code>each</code> over an element ended the compiler or gave wrong code;</li>
+     <li><code>(v-&gt;As(C))-&gt;M()</code> checks the cast when it runs, as <code>v-&gt;As(C)-&gt;M()</code> does; <code>M()</code> ran on whatever <code>v</code> held. <code>Nil-&gt;As(Int[])-&gt;Size()</code> is a <code>Nil</code> error and no longer code the VM refuses;</li>
      <li><code>ToString()</code> on the <code>String[]</code> a call returns, and an object's class check on the value of a <code>?:</code>.</li>
     </ul>
      </li>

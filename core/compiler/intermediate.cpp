@@ -4322,7 +4322,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
     // `("a" + b)->ToUpper()` (the chain moves to the concatenation node in analysis)
     // (and 'Nil->As(C)->M()' its Nil)
     bool is_nested = expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR ||
-      expression->GetExpressionType() == NIL_LIT_EXPR;
+      (expression->GetExpressionType() == NIL_LIT_EXPR && expression->GetCastType() && expression->GetCastType()->GetType() == frontend::CLASS_TYPE);
     // so does one element of a String[] literal: '["a", "b"][1]->Size()'
     if(expression->GetExpressionType() == STAT_ARY_EXPR && static_cast<StaticArray*>(expression)->GetIndices() &&
        static_cast<StaticArray*>(expression)->GetType() == frontend::CLASS_TYPE) {
@@ -8104,6 +8104,10 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
       EmitVariable(variable);
       if(!CastsCallResult(method_call)) {
         EmitClassCast(method_call);
+      }
+      // '(v->As(C))->M()': the cast is the variable's alone, and M() ran on whatever v holds
+      else if(variable->GetCastType() && variable->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+        EmitClassCast(variable);
       }
 
       // An unindexed object array receiver reached through a variable (e.g. an

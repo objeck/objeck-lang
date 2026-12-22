@@ -1,0 +1,23 @@
+# EXPECT_RUNTIME_ERROR
+#~
+'(v->As(C))->M()' is checked when it runs, as 'v->As(C)->M()' is: M() ran on
+whatever object the variable held.
+~#
+class Thing {
+	New() {}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+}
+
+class Test {
+	function : Main(args : String[]) ~ Nil {
+		base : Base := Thing->New();
+		(base->As(Thing))->Kind()->PrintLine();
+
+		base := "text";
+		(base->As(Thing))->Kind()->PrintLine();
+		"not reached"->PrintLine();
+	}
+}
