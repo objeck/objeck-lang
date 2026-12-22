@@ -12,7 +12,8 @@ the failure as a line, and ReadFile and ReadBinaryFile returned zeros for the re
 file_read_failure.obs has files that no byte can be read of; these can be read in part:
 
 - Windows: a file with a locked region. Reads before it work, one that touches it is refused.
-  obc and obr read their own input the same way, so a source and a program are tried too.
+  obc, obr and obd read their own input the same way, so a source, a program, obr's @file of
+  arguments, a TLS server's certificate and key, and the source obd lists are tried too.
 - Linux: the memory of the process as a file, from a place near the end of the stack: the stack is
   read, and what is after it is not there (EIO).
 - elsewhere there is no such file, and nothing to test.
@@ -49,6 +50,10 @@ class FileReadPart {
 
   function : Main(args : String[]) ~ Nil {
     mode := args[0];
+    if(mode->StartsWith("@")) {
+      "result={$mode}"->PrintLine();
+      return;
+    };
     start := 0;
     if(args[1]->Equals("/proc/self/mem")) {
       start := StackEnd() - 6000;
@@ -60,6 +65,19 @@ class FileReadPart {
     };
     if(mode->Equals("binary")) {
       ok := FileReader->ReadBinaryFile(args[1]) <> Nil;
+      "result={$ok}"->PrintLine();
+      return;
+    };
+    if(mode->Equals("count")) {
+      count := args->Size();
+      last := args[count - 1];
+      "result={$count}/{$last}"->PrintLine();
+      return;
+    };
+    if(mode->Equals("tls")) {
+      server := System.IO.Net.TCPSecureSocketServer->New(args[1], args[2], "", 0);
+      ok := server->Listen();
+      server->Close();
       "result={$ok}"->PrintLine();
       return;
     };
@@ -123,7 +141,8 @@ def main():
     bin_dir = os.path.abspath(sys.argv[1])
     obc = os.path.join(bin_dir, "obc" + EXE)
     obr = os.path.join(bin_dir, "obr" + EXE)
-    for exe in (obc, obr):
+    obd = os.path.join(bin_dir, "obd" + EXE)
+    for exe in (obc, obr, obd):
         if not os.path.isfile(exe):
             print("FAIL: missing " + exe)
             return 1
@@ -150,6 +169,12 @@ def main():
             failures.append(what)
             print("FAIL: %s: expected %r, got %r" % (what, want, got))
 
+    def listing(obe, folder):
+        """What obd says when it is asked for the first lines of big.obs."""
+        p = subprocess.run([obd, "-b", obe, "-src", folder], cwd=folder, env=env, input=b"l big.obs:1\nq\n",
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
+        return p.stdout.decode("utf-8", "replace")
+
     def ask(obe, mode, path, cwd):
         return result(run([obr, obe, mode, path], cwd)[1])
 
@@ -162,6 +187,24 @@ def main():
         if code != 0 or not os.path.isfile(obe):
             print("FAIL: the fixture did not compile\n" + out)
             return 1
+
+        # obr's @file: the arguments are its lines. One that is not there is an argument like others
+        with open(os.path.join(tmp, "args.txt"), "wb") as f:
+            f.write(b"count\nb c\nlast\n")
+        check("a file of arguments", result(run([obr, obe, "@args.txt"], tmp)[1]), "3/last")
+        check("no file of arguments", result(run([obr, obe, "@missing.txt"], tmp)[1]), "@missing.txt")
+        os.mkdir(os.path.join(tmp, "folder"))
+        code, out = run([obr, obe, "@folder"], tmp)
+        check("a file of arguments that cannot be read", (code != 0, "Unable to read the argument file" in out), (True, True))
+
+        big = os.path.join(tmp, "big.obs")
+        with open(big, "w", newline="\n") as f:
+            f.write("class Big { function : Main(args : String[]) ~ Nil { \"whole\"->PrintLine(); } }\n")
+            f.write(("# " + "x" * 97 + "\n") * 1000)
+        big_obe = os.path.join(tmp, "big.obe")
+        check("compiling with debug information", run([obc, "-src", big, "-dest", big_obe, "-debug"], bin_dir)[0], 0)
+        out = listing(big_obe, tmp)
+        check("obd lists the source", ("class Big" in out, "unable to read source" in out), (True, False))
 
         if os.name == "nt":
             import msvcrt
@@ -203,17 +246,42 @@ def main():
                     unlock(f, on)
 
             # a source and a program of which only a part can be read
-            big = os.path.join(tmp, "big.obs")
-            with open(big, "w", newline="\n") as f:
-                f.write("class Big { function : Main(args : String[]) ~ Nil { \"whole\"->PrintLine(); } }\n")
-                f.write(("# " + "x" * 97 + "\n") * 1000)
-            big_obe = os.path.join(tmp, "big.obe")
             for on in (False, True):
                 f = lock(big, on)
-                code, out = run([obc, "-src", big, "-dest", big_obe], bin_dir)
+                code, out = run([obc, "-src", big, "-dest", os.path.join(tmp, "again.obe")], bin_dir)
                 unlock(f, on)
                 check("compiling a source %s" % ("with a locked region" if on else "that is whole"),
                       code == 0, not on)
+
+            f = lock(big, True)
+            out = listing(big_obe, tmp)
+            unlock(f, True)
+            check("obd and a source with a locked region",
+                  ("class Big" in out, "unable to read source" in out), (False, True))
+
+            args = os.path.join(tmp, "many.txt")
+            with open(args, "wb") as f:
+                f.write(b"count\r\n" + b"argument\r\n" * 20000)
+            f = lock(args, True)
+            code, out = run([obr, obe, "@many.txt"], tmp)
+            unlock(f, True)
+            check("a file of arguments with a locked region",
+                  (code != 0, "Unable to read the argument file" in out), (True, True))
+            check("the same, whole", result(run([obr, obe, "@many.txt"], tmp)[1]), "20001/argument")
+
+            # the certificate and the key come first in their files, so the part before the region holds them
+            cert, key = os.path.join(tmp, "cert.pem"), os.path.join(tmp, "key.pem")
+            code, out = run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                             "-subj", "/CN=localhost", "-keyout", key, "-out", cert], tmp)
+            check("openssl makes a certificate", code, 0)
+            for name in (cert, key):
+                with open(name, "ab") as f:
+                    f.write(b"\n" * 2 * LOCK_AT)
+            for what, name in (("whole", None), ("certificate", cert), ("key", key)):
+                f = lock(name or cert, name is not None)
+                got = result(run([obr, obe, "tls", cert, key], tmp)[1])
+                unlock(f, name is not None)
+                check("a TLS server, locked: " + what, got, "false" if name else "true")
 
             # nowhere to put a command's output: it does not run, and used to say that it had
             check("a command", ask(obe, "command", "-", tmp), "true")
@@ -230,6 +298,11 @@ def main():
         else:
             for mode in ("bytes", "chars"):
                 check("the end of the stack, " + mode, ask(obe, mode, "/proc/self/mem", tmp), "true/-1/false")
+            os.remove(big)
+            os.symlink("/proc/self/mem", big)
+            out = listing(big_obe, tmp)
+            check("obd and a source that cannot be read",
+                  "unable to read source" in out, True)
             # how many lines there are in it is anyone's guess
             check("the end of the stack, lines",
                   ask(obe, "lines", "/proc/self/mem", tmp).partition("/")[2], "false")

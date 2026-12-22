@@ -297,20 +297,25 @@ public:
     close(pipe);
   }
 
-  static bool ReadByte(char &value, int pipe) {
-    if(recv(pipe, &value, 1, 0) != 1) {
+  // error: the errno of a read that failed, 0 when it worked and when the pipe has ended
+  static bool ReadByte(char &value, int pipe, int& error) {
+    ssize_t read = recv(pipe, &value, 1, 0);
+    error = read < 0 ? errno : 0;
+    if(read != 1) {
         return false;
     }
     // the first byte after a line that ended at a CR: an LF is the rest of that line end
     // (DeferredLineFeed in common.h), and the byte asked for is the one after it
     if(DeferredLineFeed::Take((size_t)pipe) && value == '\n') {
-      return recv(pipe, &value, 1, 0) == 1;
+      read = recv(pipe, &value, 1, 0);
+      error = read < 0 ? errno : 0;
+      return read == 1;
     }
 
     return true;
   }
 
-  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, int pipe) {
+  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, int pipe, int& error) {
     ssize_t read = recv(pipe, buffer + offset, num, 0);
     // as ReadByte: an LF that follows a line's CR is not data. When it is all that had arrived
     // the read is made again, since 0 would say the pipe had ended.
@@ -321,6 +326,7 @@ public:
         read = recv(pipe, buffer + offset, num, 0);
       }
     }
+    error = read < 0 ? errno : 0;
     return read;
   }
 
@@ -388,7 +394,7 @@ public:
   }
 
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn)
-  static std::string ReadString(int pipe, bool& ended_at_return) {
+  static std::string ReadString(int pipe, bool& ended_at_return, int& error) {
     ended_at_return = false;
     char buffer[MID_BUFFER_MAX];
     size_t buffer_index = 0;
@@ -400,7 +406,7 @@ public:
     do {
       // through ReadByte: the first byte after a line that ended at a CR is not this line's
       // when it is an LF
-      if(!ReadByte(value, pipe)) {
+      if(!ReadByte(value, pipe, error)) {
         done = failed = true;
       }
       else if(value != '\0' && value != '\r' && value != '\n') {

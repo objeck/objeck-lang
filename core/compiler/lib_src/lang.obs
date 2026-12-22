@@ -9904,8 +9904,9 @@ bundle System.IO {
 		#~
 		Reads a line from STDIN, without its line ending. A blank line is an empty
 		string; Nil is returned only at the end of input (a closed or exhausted
-		STDIN, or Ctrl-D), so a loop can tell the two apart.
-		@return string read, Nil at the end of input
+		STDIN, or Ctrl-D), so a loop can tell the two apart. A read that fails ends the
+		input in the same way, with what came of the line before it: ask IsOK after a loop.
+		@return string read, Nil at the end of input and when the read failed
 		```
 		"Enter your name: "->Print();
 		name := System.IO.Console->ReadLine();
@@ -9917,6 +9918,47 @@ bundle System.IO {
 		function : ReadLine() ~ System.String {
 			console := IO.ConsoleIO->Instance();
 			return console->ReadString();
+		}
+
+		#~
+		Checks that no read of STDIN has failed since the program started (or since ClearError).
+		ReadLine returns Nil both at the end of the input and when the read failed; this
+		tells which it was. The end of the input is not an error.
+		@return true if no read has failed, false otherwise
+		```
+		line := System.IO.Console->ReadLine();
+		while(line <> Nil) {
+		  line->PrintLine();
+		  line := System.IO.Console->ReadLine();
+		};
+		if(<>System.IO.Console->IsOK()) {
+		  "the input was not read to its end, error {$System.IO.Console->GetLastError()}"->ErrorLine();
+		};
+		```
+		~#
+		function : IsOK() ~ Bool {
+			return InputError(false) = 0;
+		}
+
+		#~
+		Gets the error of the first read of STDIN that failed since the program started (or since
+		ClearError), as the C runtime's errno value. The numbering is the platform's: compare
+		against 0 rather than a code.
+		@return error code, 0 if there has been none
+		~#
+		function : GetLastError() ~ Int {
+			return InputError(false);
+		}
+
+		#~
+		Clears the recorded error
+		~#
+		function : ClearError() ~ Nil {
+			InputError(true);
+		}
+
+		function : private : InputError(clear : Bool) ~ Int {
+			STD_IN_ERROR;
 		}
 
 		#~
@@ -10252,6 +10294,7 @@ bundle System.IO {
 		@handle : Int;
 		@mode : Pipe->Mode;
 		@name : String;
+		@error : Int;
 
 		#~
 		Pipe mode
@@ -10297,8 +10340,35 @@ bundle System.IO {
 		}
 
 		#~
+		Checks that no read of the pipe has failed since it was opened (or since ClearError).
+		ReadLine and ReadByte return the same at the end of the data and when the read failed;
+		this tells which it was. The other side closing the pipe is the end, and not an error.
+		@return true if no read has failed, false otherwise
+		~#
+		method : public : IsOK() ~ Bool {
+			return @error = 0;
+		}
+
+		#~
+		Gets the error of the first read that failed since the pipe was opened (or since
+		ClearError), as the system's error number. The numbering is the platform's: compare
+		against 0 rather than a code.
+		@return error code, 0 if there has been none
+		~#
+		method : public : GetLastError() ~ Int {
+			return @error;
+		}
+
+		#~
+		Clears the recorded error
+		~#
+		method : public : ClearError() ~ Nil {
+			@error := 0;
+		}
+
+		#~
 		Reads a byte
-		@return byte read
+		@return byte read; 0 also when the other end has closed and when the read failed (see IsOK)
 		~#
 		method : public : ReadByte() ~ Byte {
 			PIPE_IN_BYTE;
@@ -10328,7 +10398,7 @@ bundle System.IO {
 
 		#~
 		Reads a string until a newline or character return is detected
-		@return character string
+		@return character string; when the other end has closed or the read failed (see IsOK), what came of the line, which can be nothing
 		~#
 		method : public : ReadLine() ~ System.String {
 			if(@handle = 0) {

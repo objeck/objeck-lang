@@ -19151,6 +19151,9 @@
 		"System.IO.Console": {
 			"description": "Provides standard I/O operations",
 			"functions": {
+				"ClearError": {
+					"descriptions": ["**Clears the recorded error**\n\n```function : ClearError() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
 				"Error": {
 					"descriptions": ["**Writes an error value**\n\n```function : Error(b:Bool) ~ ConsoleIO```\n\n\n\nb: Bool\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(b:Byte) ~ ConsoleIO```\n\n\n\nb: Byte\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(c:Char) ~ ConsoleIO```\n\n\n\nc: Char\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(i:Int) ~ ConsoleIO```\n\n\n\ni: Int\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(f:Float) ~ ConsoleIO```\n\n\n\nf: Float\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(cc:Char[]) ~ ConsoleIO```\n\n\n\ncc: Char[]\n\nreturn: ConsoleIO", "**Writes an error value**\n\n```function : Error(s:System.String) ~ ConsoleIO```\n\n\n\ns: System.String\n\nreturn: ConsoleIO"]
 				},
@@ -19163,6 +19166,12 @@
 				"FlushError": {
 					"descriptions": ["**Flushes the STDERR buffer**\n\n```function : FlushError() ~ ConsoleIO```\n\n\n\nreturn: ConsoleIO"]
 				},
+				"GetLastError": {
+					"descriptions": ["**Gets the error of the first read of STDIN that failed since the program started (or since ClearError), as the C runtime's errno value. The numbering is the platform's: compare against 0 rather than a code.**\n\n```function : GetLastError() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsOK": {
+					"descriptions": ["**Checks that no read of STDIN has failed since the program started (or since ClearError). ReadLine returns Nil both at the end of the input and when the read failed; this tells which it was. The end of the input is not an error.**\n\n```function : IsOK() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nline := System.IO.Console->ReadLine();\nwhile(line <> Nil) {\n  line->PrintLine();\n  line := System.IO.Console->ReadLine();\n};\nif(<>System.IO.Console->IsOK()) {\n  \"the input was not read to its end, error {$System.IO.Console->GetLastError()}\"->ErrorLine();\n};\n```"]
+				},
 				"Print": {
 					"descriptions": ["**Writes a value**\n\n```function : Print(b:Bool) ~ ConsoleIO```\n\n\n\nb: Bool\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(b:Byte) ~ ConsoleIO```\n\n\n\nb: Byte\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(c:Char) ~ ConsoleIO```\n\n\n\nc: Char\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(i:Int) ~ ConsoleIO```\n\n\n\ni: Int\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(f:Float) ~ ConsoleIO```\n\n\n\nf: Float\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(cc:Char[]) ~ ConsoleIO```\n\n\n\ncc: Char[]\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : Print(s:System.String) ~ ConsoleIO```\n\n\n\ns: System.String\n\nreturn: ConsoleIO"]
 				},
@@ -19173,7 +19182,7 @@
 					"descriptions": ["**Reads bytes from STDIN**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Byte[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Byte[]\n\nreturn: Int", "**Read characters from STDIN**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Char[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Char[]\n\nreturn: Int"]
 				},
 				"ReadLine": {
-					"descriptions": ["**Reads a line from STDIN, without its line ending. A blank line is an empty string; Nil is returned only at the end of input (a closed or exhausted STDIN, or Ctrl-D), so a loop can tell the two apart.**\n\n```function : ReadLine() ~ System.String```\n\n\n\nreturn: System.String\n\n```\n\"Enter your name: \"->Print();\nname := System.IO.Console->ReadLine();\nif(name <> Nil) {\n  \"Hello, {$name}!\"->PrintLine();\n};\n```"]
+					"descriptions": ["**Reads a line from STDIN, without its line ending. A blank line is an empty string; Nil is returned only at the end of input (a closed or exhausted STDIN, or Ctrl-D), so a loop can tell the two apart. A read that fails ends the input in the same way, with what came of the line before it: ask IsOK after a loop.**\n\n```function : ReadLine() ~ System.String```\n\n\n\nreturn: System.String\n\n```\n\"Enter your name: \"->Print();\nname := System.IO.Console->ReadLine();\nif(name <> Nil) {\n  \"Hello, {$name}!\"->PrintLine();\n};\n```"]
 				},
 				"SetFill": {
 					"descriptions": ["**Sets the output fill**\n\n```function : SetFill(fill:Char) ~ ConsoleIO```\n\n\n\nfill: Char\n\nreturn: ConsoleIO"]
@@ -19288,11 +19297,20 @@
 		"System.IO.Pipe": {
 			"description": "Named pipe support. For POSIX, a file backed UNIX socket. For Windows, a named pipe object.",
 			"functions": {
+				"ClearError": {
+					"descriptions": ["**Clears the recorded error**\n\n```method : public : ClearError() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
 				"Close": {
 					"descriptions": ["**Closes the stream**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
+				"GetLastError": {
+					"descriptions": ["**Gets the error of the first read that failed since the pipe was opened (or since ClearError), as the system's error number. The numbering is the platform's: compare against 0 rather than a code.**\n\n```method : public : GetLastError() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetName": {
 					"descriptions": ["**Gets the pipe name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOK": {
+					"descriptions": ["**Checks that no read of the pipe has failed since it was opened (or since ClearError). ReadLine and ReadByte return the same at the end of the data and when the read failed; this tells which it was. The other side closing the pipe is the end, and not an error.**\n\n```method : public : IsOK() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Returns rather the pipe is open**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]

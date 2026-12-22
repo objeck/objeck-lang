@@ -334,12 +334,11 @@ inline uint32_t TlsVerifyFlags(int error, const mbedtls_ssl_context* ssl)
 //
 #ifdef _WIN32
 inline bool ReadTlsFile(const std::string& name, std::vector<unsigned char>& data) {
-  std::ifstream in(ToFsPath(BytesToUnicode(name)).c_str(), std::ios::binary);
-  if(!in.good()) {
+  // the certificates before a failed read are not all of the file's
+  if(ReadWholeFile(BytesToUnicode(name), data)) {
     return false;
   }
 
-  data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   data.push_back('\0');
   return true;
 }
@@ -3837,6 +3836,7 @@ class TrapProcessor {
   static bool FileDelete(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool FileRename(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool FileCreateNew(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
+  static bool StdInError(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool FileCreatePrivate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool ProcessId(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool ProcessAlive(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);

@@ -3519,6 +3519,9 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case FILE_CREATE_NEW:
     return FileCreateNew(program, inst, op_stack, stack_pos, frame);
 
+  case STD_IN_ERROR:
+    return StdInError(program, inst, op_stack, stack_pos, frame);
+
   case FILE_CREATE_PRIVATE:
     return FileCreatePrivate(program, inst, op_stack, stack_pos, frame);
 
@@ -4591,6 +4594,26 @@ static inline int SocketCount(size_t operand)
   return num > INT_MAX ? INT_MAX : (num < 0 ? -1 : (int)num);
 }
 
+// The first error a read of standard input has met (Console->GetLastError()), 0 for none
+static std::atomic<int> std_in_error{0};
+
+// Notes a read of standard input that came back short because it failed, and not at the end: the end
+// sets feof (FileReadFailed). To be called at once, while errno is the read's.
+static void NoteStdInRead()
+{
+  if(!feof(stdin) && ferror(stdin)) {
+    int none = 0;
+    std_in_error.compare_exchange_strong(none, errno ? errno : EIO);
+  }
+}
+
+bool TrapProcessor::StdInError(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  const bool clear = PopInt(op_stack, stack_pos) != 0;
+  PushInt(clear ? std_in_error.exchange(0) : std_in_error.load(), op_stack, stack_pos);
+  return true;
+}
+
 bool TrapProcessor::StdInByteAryLen(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
@@ -4611,6 +4634,9 @@ bool TrapProcessor::StdInByteAryLen(StackProgram* program, size_t* inst, size_t*
     // the bytes read, as every read returns: this asked fread for one item of 'num' bytes, so a whole
     // read was 1, and bytes that came before the end were dropped and passed for the end
     const size_t read = fread(temp, 1, num, stdin);
+    if(read < (size_t)num) {
+      NoteStdInRead();
+    }
     const bool failed = !read && ferror(stdin);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
@@ -4655,12 +4681,18 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
       // Read code units, which is what the Windows wstring holds.
       std::wstring units(num, L'\0');
       read = units.empty() ? 0 : fread(&units[0], sizeof(wchar_t), (size_t)num, stdin);
+      if(read < (size_t)num) {
+        NoteStdInRead();
+      }
       wide_in.assign(units, 0, read);
     }
     else
 #endif
     {
       read = fread(byte_buffer, 1, num, stdin);
+      if(read < (size_t)num) {
+        NoteStdInRead();
+      }
       // never stop inside a character (see ReadUtf8Tail)
       read = ReadUtf8Tail(byte_buffer, read, [](char& dest, unsigned char lo, unsigned char hi) { return FileNextInRange(stdin, dest, lo, hi); });
       if(read) {
@@ -4713,6 +4745,9 @@ bool TrapProcessor::StdInString(StackProgram* program, size_t* inst, size_t*& op
     else {
       at_eof = !std::getline(std::wcin, wbuffer);
     }
+    if(!std::cin.good() || !std::wcin.good()) {
+      NoteStdInRead();
+    }
 #else
     // Bytes, as the array reads (fread) are. Reading lines through std::wcin
     // made stdin wide-oriented, and C forbids byte functions on a wide stream:
@@ -4730,6 +4765,9 @@ bool TrapProcessor::StdInString(StackProgram* program, size_t* inst, size_t*& op
     int c;
     while((c = getc_unlocked(stdin)) != EOF && c != '\n') {
       buffer += (char)c;
+    }
+    if(c == EOF) {
+      NoteStdInRead();
     }
     at_eof = (c == EOF && buffer.empty());
     wbuffer = BytesToUnicode(buffer);
@@ -11510,9 +11548,19 @@ bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_s
   return true;
 }
 
+// The slot of Pipe's @error, after @handle, @mode and @name: the first error of its reads, 0 for none
+static const size_t PIPE_ERROR_SLOT = 3;
+
+static void SetPipeError(size_t* instance, int error)
+{
+  if(error && instance && instance[PIPE_ERROR_SLOT] == 0) {
+    instance[PIPE_ERROR_SLOT] = (size_t)error;
+  }
+}
+
 bool TrapProcessor::PipeInByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
-  const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if(instance && instance[0]) {
 #ifdef _WIN32
     HANDLE pipe = (HANDLE)instance[0];
@@ -11523,9 +11571,13 @@ bool TrapProcessor::PipeInByte(StackProgram* program, size_t* inst, size_t*& op_
     char value = '\0';
 
     // blocking read; park so a stop-the-world collection elsewhere can proceed
+    int error;
+    PushInt((size_t)instance, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    const bool read = Pipe::ReadByte(value, pipe);
+    const bool read = Pipe::ReadByte(value, pipe, error);
     MemoryManager::EndBlocking();
+    instance = (size_t*)PopInt(op_stack, stack_pos);
+    SetPipeError(instance, error);
     if(read) {
       PushInt(value, op_stack, stack_pos);
     }
@@ -11569,7 +11621,7 @@ bool TrapProcessor::PipeInByteAry(StackProgram* program, size_t* inst, size_t*& 
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const INT64_VALUE num = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
-  const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
@@ -11581,11 +11633,15 @@ bool TrapProcessor::PipeInByteAry(StackProgram* program, size_t* inst, size_t*& 
     // parked thread's GC array can be moved by promotion mid-read), and the
     // array ref is re-rooted on the op_stack so fixup relocates it.
     char* temp = new char[num > 0 ? num : 1];
+    int error;
+    PushInt((size_t)instance, op_stack, stack_pos);
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    const size_t read = Pipe::ReadByteArray(temp, 0, num, pipe);
+    const size_t read = Pipe::ReadByteArray(temp, 0, num, pipe, error);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
+    instance = (size_t*)PopInt(op_stack, stack_pos);
+    SetPipeError(instance, error);
     // a failed POSIX recv() comes back as (size_t)-1
     if(read <= (size_t)num) {
       memcpy((char*)(array + 3) + offset, temp, read);
@@ -11605,7 +11661,7 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const INT64_VALUE num = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
-  const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
@@ -11624,10 +11680,12 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
     size_t read;
     bool only_mark;
     bool failed;
+    int error;
+    PushInt((size_t)instance, op_stack, stack_pos);
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
     do {
-      read = Pipe::ReadByteArray(byte_buffer, 0, num, pipe);
+      read = Pipe::ReadByteArray(byte_buffer, 0, num, pipe, error);
       // a failed read comes back as (size_t)-1, which indexed far past the
       // buffer here; read nothing instead, and return -1 below
       failed = read > (size_t)num;
@@ -11648,6 +11706,8 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
     while(only_mark);   // a mark and nothing else is not the end of the stream, which 0 means: read on
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
+    instance = (size_t*)PopInt(op_stack, stack_pos);
+    SetPipeError(instance, error);
 
     // copy
     StoreCharArraySlice(array, (size_t)offset, (size_t)num, in);
@@ -11731,7 +11791,7 @@ bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*&
 bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
-  const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   if(array && instance && instance[0]) {
 #ifdef _WIN32
@@ -11745,9 +11805,11 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
     PushInt((size_t)instance, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
     bool ended_at_return;
-    std::string buffer = Pipe::ReadString(pipe, ended_at_return);
+    int error;
+    std::string buffer = Pipe::ReadString(pipe, ended_at_return, error);
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
+    SetPipeError(instance, error);
     array = (size_t*)PopInt(op_stack, stack_pos);
     if(ended_at_return) {
       // The line ended at a CR with nothing after it yet: the pipe is remembered, so that the

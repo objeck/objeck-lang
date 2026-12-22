@@ -8,5 +8,8 @@ class StdInToOut {
 			};
 		}
 		while(input <> Nil & <>input->IsEmpty());
+		if(<>System.IO.Console->IsOK()) {
+			"the input was not read to its end"->ErrorLine();
+		};
 	}
 }

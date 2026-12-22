@@ -116,6 +116,7 @@ namespace Runtime {
     std::vector<std::wstring> lines;
     int cur_line_num;
     Debugger* debugger;
+    bool is_loaded;
 
   public:
     SourceFile(const std::wstring &fn, int l, class Debugger* d) {
@@ -123,20 +124,28 @@ namespace Runtime {
       cur_line_num = l;
       debugger = d;
 
-      std::ifstream file_in(ToFsPath(fn).c_str());
-      while(file_in.good()) {
-        std::string line;
-        std::getline(file_in, line);
-        lines.push_back(BytesToUnicode(line));
+      // a part of the file is not shown as if it were the file
+      std::string text;
+      is_loaded = ReadWholeFile(fn, text) == 0;
+      if(is_loaded) {
+        size_t start = 0;
+        while(start != std::string::npos) {
+          const size_t end = text.find('\n', start);
+          std::string line = text.substr(start, end == std::string::npos ? end : end - start);
+          if(!line.empty() && line.back() == '\r') {
+            line.pop_back();
+          }
+          lines.push_back(BytesToUnicode(line));
+          start = end == std::string::npos ? end : end + 1;
+        }
       }
-      file_in.close();
     }
 
     ~SourceFile() {
     }
 
     bool IsLoaded() {
-      return lines.size() > 0;
+      return is_loaded;
     }
 
     bool Print(int start);
