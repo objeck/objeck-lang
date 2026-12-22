@@ -3829,7 +3829,7 @@
 					"descriptions": ["**Ends the session with a DELETE when the server gave one, and forgets it**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FromEvents": {
-					"descriptions": ["**Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so**\n\n```method : public : FromEvents(text:String, id:String) ~ String```\n\n\n\ntext: String\n\nid: String\n\nreturn: String"]
+					"descriptions": ["**Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so. Lines end at a line feed, a carriage return or both (as the SSE specification has it). The id is compared as a JSON value (1 is 1.0, and \"1\" is not 1), and an event that answers the request but cannot be read (a member twice, or not JSON at all where the id can still be told) is a failed call, never a skipped event**\n\n```method : public : FromEvents(text:String, id:String) ~ String```\n\n\n\ntext: String\n\nid: String\n\nreturn: String"]
 				},
 				"GetError": {
 					"descriptions": ["**Gets why the last call failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -37430,6 +37430,7 @@
 		"ChooseTable": ["System.AI.ProbTrace"],
 		"ChunkTable": ["API.OpenAI.Chat.ChatStream"],
 		"ChunkingStrategy": ["API.OpenAI.VectorStore"],
+		"CitationFault": ["API.Anthropic.EndPoint"],
 		"Clean": ["API.Google.Gemini.EndPoint"],
 		"Compare": ["System.AI.ProbValue"],
 		"DebugText": ["API.OpenAI.EndPoint"],
@@ -37474,6 +37475,7 @@
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
 		"IsExpired": ["API.Agent.AgentCancel"],
 		"IsHeld": ["API.Agent.AgentTape"],
+		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
 		"IsOriginAllowed": ["API.MCP.McpService"],
@@ -37512,7 +37514,22 @@
 		"OpenStream": ["API.Google.Gemini.Model"],
 		"Own": ["API.Agent.AgentTape"],
 		"ParameterSchema": ["API.Google.Gemini.ContentRequest"],
+		"ParseCheckpoints": ["API.OpenAI.Tuning.Tuner"],
+		"ParseConversation": ["API.OpenAI.Responses.Conversations"],
+		"ParseDecisions": ["API.OpenAI.DecisionRequest"],
+		"ParseEvents": ["API.OpenAI.Tuning.Tuner"],
+		"ParseFile": ["API.OpenAI.File"],
+		"ParseJob": ["API.OpenAI.Tuning.Tuner"],
+		"ParseJobs": ["API.OpenAI.Tuning.Tuner"],
+		"ParseKind": ["API.OpenAI.EndPoint"],
+		"ParseList": ["API.OpenAI.Models"],
+		"ParseModel": ["API.OpenAI.Models"],
 		"ParseResponse": ["API.Google.Gemini.Model"],
+		"ParseSearch": ["API.OpenAI.VectorStore"],
+		"ParseStore": ["API.OpenAI.VectorStore"],
+		"ParseStoreFile": ["API.OpenAI.VectorStoreFile"],
+		"ParseStoreFileList": ["API.OpenAI.VectorStoreFile"],
+		"ParseStoreList": ["API.OpenAI.VectorStore"],
 		"PartTable": ["API.Google.Gemini.ContentStream"],
 		"PatchJson": ["API.Google.Gemini.EndPoint"],
 		"PeekKind": ["API.Agent.AgentTape"],
@@ -37523,6 +37540,7 @@
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
+		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReaperTest": ["API.Agent.Agent"],
 		"RecordEnd": ["API.Agent.AgentTape"],
 		"RecordModel": ["API.Agent.AgentTape"],
@@ -37537,6 +37555,7 @@
 		"ReserveForTest": ["API.MCP.McpService"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
 		"ResourceTable": ["API.Google.Gemini.EndPoint"],
+		"ResponseTextOf": ["API.OpenAI.EndPoint"],
 		"Restored": ["API.Agent.AgentTape"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
