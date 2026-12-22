@@ -60,14 +60,13 @@ bool CharacterString::AddSegment(const std::wstring& orig)
       wchar_t c = orig[i];
 
       if(is_num_str) {
+        // at most three octal digits: a digit after them is text
         const size_t start = i;
         size_t end = i;
-
-        wchar_t cc = orig[end];
-        while(cc >= '0' && cc <= '7') {
-          cc = orig[end++];
+        while(end < orig.size() && end - start < 3 && orig[end] >= L'0' && orig[end] <= L'7') {
+          end++;
         }
-        const std::wstring escaped_sub_str = orig.substr(start, end - start - 1);
+        const std::wstring escaped_sub_str = orig.substr(start, end - start);
         const wchar_t value = (wchar_t)std::wcstol(escaped_sub_str.c_str(), &check, 8);
         if(escaped_sub_str.c_str() != check) {
           escaped_str += value;
@@ -79,16 +78,13 @@ bool CharacterString::AddSegment(const std::wstring& orig)
         }
       }
       else if(is_unicode_str) {
+        // as many hex digits as the escape has (two for \x, four for \u) and no more: every
+        // hex digit that followed was taken, so "\u000c1" was the one character U+00C1
         const size_t start = i + 1;
-        size_t end = start;
-
-        wchar_t cc = orig[end];
-        while(std::isdigit(cc) || (cc >= 'A' && cc <= 'F') || (cc >= 'a' && cc <= 'f')) {
-          cc = orig[end++];
-        }
-        const std::wstring escaped_sub_str = orig.substr(start, end - start - 1);
-        const wchar_t value = (wchar_t)std::wcstol(escaped_sub_str.c_str(), &check, 16);
-        if(escaped_sub_str.c_str() != check) {
+        const size_t width = CharacterString::EscapeDigits(c);
+        const std::wstring escaped_sub_str = orig.substr(start, width);
+        if(CharacterString::HasHexDigits(escaped_sub_str.c_str(), escaped_sub_str.size(), width)) {
+          const wchar_t value = (wchar_t)std::wcstol(escaped_sub_str.c_str(), &check, 16);
           escaped_str += value;
           i += escaped_sub_str.size();
           is_unicode_str = false;

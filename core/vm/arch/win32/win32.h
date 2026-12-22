@@ -359,6 +359,13 @@ class Pipe {
     return status || GetLastError() == ERROR_MORE_DATA;
   }
 
+  // What a read that did not succeed returns: 0 when the pipe has ended, as recv() does for a closed
+  // peer, and -1 for any other error. Both were 0, so a read that failed passed for the end of the data.
+  static size_t EndOrFailure() {
+    const DWORD error = GetLastError();
+    return error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ? 0 : (size_t)-1;
+  }
+
 public:
   static bool Create(const wchar_t* name, HANDLE& pipe) {
     pipe = CreateNamedPipeW(name,
@@ -467,13 +474,13 @@ public:
         --read;
         memmove(buffer + offset, buffer + offset + 1, read);
         if(read == 0 && !ReadSucceeded(Transfer(pipe, true, buffer + offset, (DWORD)num, read))) {
-          return 0;
+          return EndOrFailure();
         }
       }
       return read;
     }
 
-    return 0;
+    return EndOrFailure();
   }
 
   // A line has just ended at a CR. An LF right after it belongs to the same line end: when the

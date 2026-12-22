@@ -16,7 +16,7 @@ syn region objeckString start='"' skip='\\"' end='"'
 syn match objeckChar "'[^'\\]'"
 syn match objeckChar "'\\[nrtfabe0\\']'"
 syn match objeckChar "'\\x[0-9a-fA-F]\{2\}'"
-syn match objeckChar "'\\u[0-9a-fA-F]\{1,4\}'"
+syn match objeckChar "'\\u[0-9a-fA-F]\{4\}'"
 
 " Numbers
 syn match objeckNumber '\<\d\+\>'

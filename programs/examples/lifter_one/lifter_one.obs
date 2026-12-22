@@ -857,7 +857,7 @@ class LifterOne {
 
       label Phase->OVER: {
         Idle(dt);
-        if(Confirm() & @phase_time > 1.0 | esc) {
+        if((Confirm() & @phase_time > 1.0) | esc) {
           @phase := Phase->TITLE;
           @world->Build(0);
           @battle->Start(0);
@@ -869,7 +869,7 @@ class LifterOne {
 
       label Phase->WON: {
         Idle(dt);
-        if(Confirm() & @phase_time > 1.5 | esc) {
+        if((Confirm() & @phase_time > 1.5) | esc) {
           @phase := Phase->TITLE;
           @world->Build(0);
           @battle->Start(0);

@@ -148,8 +148,9 @@ class JsonParseStrings {
     Check("a raw zero inside a string is refused", JsonParser->TextToElement(zero) = Nil);
     Check("the error names the word and offset", Why("  [tru]  ")->Equals("*** Unexpected bare word 'tru' at offset 1 ***"));
 
-    # String->Trim leaves U+0085 where it is, so it is not space to the parser
-    Check("a next-line character is not space", Reads("[1]\u0085") = Nil & Reads("\u0085[1]") = Nil);
+    # String->Trim takes U+0085 off, so it is space at the ends of a document and not inside
+    Check("a next-line character at the ends is space", Reads("[1]\u0085")->Equals("[1]") & Reads("\u0085[1]")->Equals("[1]"));
+    Check("a next-line character inside is not space", Reads("[1,\u00852]") = Nil);
 
     text := "  [1]  ";
     JsonParser->TextToElement(text);

@@ -1266,6 +1266,20 @@ pi := 3.14159; n := 42; v := 255;
 "hex = {$v:x}"->PrintLine();     # hex = 0xff
 ```
 
+### Escapes
+
+| Escape | Character |
+|---|---|
+| `\n` `\r` `\t` `\b` `\a` `\e` `\f` | Line feed, carriage return, tab, backspace, bell, escape (27), form feed |
+| `\"` `\\` `\$` | A quote, a backslash, a dollar sign that starts no interpolation |
+| `\uXXXX` | The character with that code, exactly four hex digits |
+| `\xXX` | The character with that code, exactly two hex digits |
+| `\0`, `\7`, `\033` | The character with that code, one to three octal digits |
+
+An escape takes no more digits than that, and what follows is text: `"\u00e9cole"` is `école`.
+Too few hex digits is a compile error. A character literal takes the same escapes, with `\'` for
+`\"`; of the octal ones only `'\0'`.
+
 ### String->Format
 For a positional template — handy when the format string is reused or built at
 runtime — use `String->Format`. Placeholders `{0}`, `{1}`, … are replaced by the
@@ -1346,6 +1360,9 @@ if(pipe->Connect()) {
 lines were written one at a time or several in one write. On Windows a write with no line
 end in it is also a line by itself, as in the example above; on Linux and macOS the same
 bytes are returned when a line end follows or the writer closes.
+
+`ReadBuffer` into a `Byte[]` returns 0 when the other end has closed, and -1 when the read failed
+or the pipe is not open.
 
 ### Threading with Mutexes
 ```ruby
