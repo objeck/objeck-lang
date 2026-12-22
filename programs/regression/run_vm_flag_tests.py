@@ -3917,6 +3917,19 @@ def changed_program_cases(image):
                       "a captured variable given another kind of value than the lambda declares",
                       put(at + 4, "<i", second, put(at, "<i", first))))
 
+    # a lambda in place of another with as many parameters and results, of other kinds
+    code, k = find("LoaderVerifyControl:Length", function_literal)
+    of_string = literal(code[k][2])
+    cases.append(("a function value whose method takes a String where its type has an Int",
+                  "a function value whose method takes another kind of argument than its type's", put(three, "<q", of_string)))
+    code, k = find("LoaderVerifyControl:Text", function_literal)
+    cases.append(("a function value whose method returns an Int where its type has a String",
+                  "a function value whose method returns another kind of value than its type's",
+                  put(code[k][2], "<q", literal(three))))
+    code, k = find("LoaderVerifyControl:CallsOwn", function_literal)
+    cases.append(("a number passed to a function value whose method takes a String",
+                  "an argument of another kind than the function value's method takes", put(code[k][2], "<q", of_string)))
+
     # --- a Float local is read as a Float ---
     code, k = find("LoaderVerifyControl:Half", lambda c, k: is_op(c, k, "LOAD_FLOAT_VAR", None, locl))
     cases.append(("a Float local read as an integer", "an integer or a reference read from or stored to a Float local",
@@ -3964,6 +3977,14 @@ def changed_program_cases(image):
         larger = struct.unpack_from("<i", image, at)[0] + 8
         cases.append((f"{name} memory larger than its declarations", "class or instance size above what the class declares",
                       put(at, "<i", larger)))
+
+    # Shape's @id, @name, @scale and @values: the constructor stores its Int in the first
+    fields = struct.pack("<5i", 4, -1499, -1493, -1498, -1495)
+    at = image.index(fields, shape["start"], shape["methods_at"]) + 4
+    cases.append(("an Int stored in a field declared an object", "a field given another kind of value than the class declares",
+                  put(at, "<i", -1493)))
+    cases.append(("an Int[] field declared an object array", "a field given another kind of value than the class declares",
+                  put(at, "<i", -1492)))
 
     # --- the header ---
     cases.append(("a String class id that names another class", "the String class id does not name System.String",

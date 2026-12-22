@@ -658,7 +658,11 @@
       std::vector<long> func_load_slot;
       // a use of two words as a function value: 'words' < 0 where the use names no
       // signature (a store to a local or a field)
-      struct FuncUse { int id; int closure; long ip; long words; int rtrn_words; bool rtrn_float; };
+      // ('args': where a DYN_MTHD_CALL's arguments begin in dyn_args, the first parameter
+      // first, and 'result' the word it leaves; 'type': the function type spelled for it)
+      struct FuncUse { int id; int closure; long ip; long words; int rtrn_words; bool rtrn_float;
+                       long args; int result; const std::wstring* type; };
+      std::vector<int> dyn_args;
       std::vector<FuncUse> func_uses;
       struct FuncStore { long slot; int id; };
       std::vector<FuncStore> func_stores;
@@ -698,7 +702,8 @@
       }
 
       // two words used as a function value: the id on top, the closure below it
-      void UseFunction(int id, int closure, long ip, long words = -1, int rtrn_words = 0, bool rtrn_float = false) {
+      void UseFunction(int id, int closure, long ip, long words = -1, int rtrn_words = 0, bool rtrn_float = false,
+                       long args = -1, const std::wstring* type = nullptr) {
         if(!verify) {
           return;
         }
@@ -708,7 +713,7 @@
         }
         // the callee runs with the closure as its instance, and the collector marks it
         MarkRef(closure);
-        func_uses.push_back({ id, closure, ip, words, rtrn_words, rtrn_float });
+        func_uses.push_back({ id, closure, ip, words, rtrn_words, rtrn_float, args, -1, type });
       }
 
       void UseFunctionAs(int id, int closure, long ip, const std::wstring& type) {
@@ -716,7 +721,7 @@
         int rtrn_words;
         bool rtrn_float;
         if(ParseFunctionType(type, words, rtrn_words, rtrn_float)) {
-          UseFunction(id, closure, ip, words, rtrn_words, rtrn_float);
+          UseFunction(id, closure, ip, words, rtrn_words, rtrn_float, -1, &type);
         }
         else {
           UseFunction(id, closure, ip);
@@ -735,6 +740,45 @@
       }
 
       bool CheckFunctions();
+
+      // A value given where a reference is declared for the collector or a callee to read
+      // through: a new closure's capture, a field of the method's own class, an argument of
+      // a call through a function value. False when it is a number, or an object for an
+      // array or the other way round; what it holds as a load of a local is met with the
+      // declaration when the locals are (CheckFacts).
+      struct GivenRef { int value; long ip; SlotType declared; const wchar_t* why; };
+      std::vector<GivenRef> given_refs;
+
+      bool GiveRef(int value, long ip, const SlotType& declared, const wchar_t* why) {
+        const int v = Find(value);
+        const Facts& given = facts[v];
+        const uint8_t shape = given.shape_made | (given.from_self && !method->IsLambda() ? SHAPE_OBJECT : SHAPE_NONE);
+        if(lit_ip[v] >= 0 || (given.made & (F_INT | F_FLOAT | F_CLS | F_FUNC)) ||
+           ((shape & SHAPE_OBJECT) && declared.shape == SHAPE_ARRAY) || ((shape & SHAPE_ARRAY) && declared.shape == SHAPE_OBJECT)) {
+          return Fail(ip, why, true);
+        }
+        given_refs.push_back({ value, ip, declared, why });
+        return true;
+      }
+
+      bool FitsFunctionType(const FuncUse& use, StackMethod* named);
+      bool FitsSpelledType(const FuncUse& use, const std::wstring& type);
+
+      // the class a reference is of, as far as the method says: its static class, or for a
+      // load of a local the one class of everything stored there
+      std::vector<ClassSet> slot_classes;
+      long StaticClass(int value) {
+        ClassSet claimed;
+        ClassesOf(value, claimed);
+        if(claimed.n == 1) {
+          return claimed.ids[0];
+        }
+        const long slot = facts[Find(value)].load_id;
+        if(slot >= 0 && slot < (long)slot_classes.size() && slot_classes[slot].n == 1) {
+          return slot_classes[slot].ids[0];
+        }
+        return -1;
+      }
 
       int ClassFind(int v) {
         while(class_parent[v] != v) {
@@ -1806,6 +1850,8 @@
         spelled.clear();
         func_load_slot.clear();
         func_uses.clear();
+        dyn_args.clear();
+        given_refs.clear();
         func_stores.clear();
         closure_lambda.clear();
         local_loads.clear();
@@ -2236,11 +2282,19 @@
         // the closure the callee runs with as its instance
         Constrain(v, RK_REF);
         MarkRef(v);
+        long args = -1;
+        if(verify && op1 >= 0 && op1 <= (long)stack.size()) {
+          args = (long)dyn_args.size();
+          dyn_args.insert(dyn_args.end(), stack.end() - op1, stack.end());
+        }
         if(!PopN(stack, ip, op1)) return false;
         std::vector<SlotType>& rtrn = scratch_rtrn;
         ReturnWords(L"", (MemoryType)op2, rtrn);
-        UseFunction(id, v, ip, op1, static_cast<int>(rtrn.size()), rtrn.size() == 1 && rtrn[0].kind == RK_FLOAT);
+        UseFunction(id, v, ip, op1, static_cast<int>(rtrn.size()), rtrn.size() == 1 && rtrn[0].kind == RK_FLOAT, args);
         PushWords(stack, rtrn);
+        if(verify && rtrn.size() == 1) {
+          func_uses.back().result = stack.back();
+        }
       }
         break;
 
@@ -2612,42 +2666,88 @@
         return false;
       }
 
-      // What a new closure is given for a capture is what the lambda declares there:
-      // the collector reads the closure by those declarations, and the lambda reads
-      // the capture as one. A number the collector takes for a reference, or an array
-      // it walks as an object, crashed it (found by the mutation campaign: a
-      // capture's declared type changed, or the id of the lambda). The other way, a
-      // reference given for a number, is an enum's value and is left alone: the lambda
-      // may not read through it (above).
-      struct CapturedRef { int value; long ip; uint8_t ary; };
-      std::vector<CapturedRef> captured_refs;
+      // What a new closure is given for a capture is what the lambda declares there, and
+      // what is stored in a field of the method's own class what the class declares: the
+      // collector reads both by those declarations. A number it takes for a reference, or
+      // an array it walks as an object, crashed it (found by the mutation campaign: a
+      // declared type changed, or the id of the lambda). A reference given for a number
+      // is left alone: nothing may read through one that is loaded from there (above).
       for(size_t i = 0; i < field_links.size(); ++i) {
         const FieldLink& link = field_links[i];
+        if(link.load) {
+          continue;
+        }
         const int r = Find(link.receiver);
-        if(link.load || facts[r].cls_made != CLOSURE) {
+        std::vector<SlotType> captures;
+        const std::vector<SlotType>* layout = nullptr;
+        const wchar_t* why = L"a field given another kind of value than the class declares";
+        if(facts[r].cls_made == CLOSURE) {
+          std::unordered_map<int, StackMethod*>::iterator made_for = closure_lambda.find(r);
+          if(made_for == closure_lambda.end() || !made_for->second || !made_for->second->GetClass()) {
+            continue;
+          }
+          const std::pair<int, StackDclr**> dclrs =
+            made_for->second->GetClass()->GetClosureDeclarations(static_cast<int>(made_for->second->GetId()));
+          DclrLayout(dclrs.second, dclrs.first, captures);
+          layout = &captures;
+          why = L"a captured variable given another kind of value than the lambda declares";
+        }
+        else if(origin[r] == ORIGIN_SELF && !method->IsLambda()) {
+          layout = &self_fields;
+        }
+        else if(origin[r] == ORIGIN_CLS) {
+          layout = &class_fields;
+        }
+        if(!layout || link.index < 0 || link.index >= (long)layout->size() || (*layout)[link.index].kind != RK_REF || (*layout)[link.index].part) {
           continue;
         }
-        std::unordered_map<int, StackMethod*>::iterator made_for = closure_lambda.find(r);
-        if(made_for == closure_lambda.end() || !made_for->second || !made_for->second->GetClass()) {
-          continue;
+        if(!GiveRef(link.value, link.ip, (*layout)[link.index], why)) {
+          return false;
         }
-        const std::pair<int, StackDclr**> captures =
-          made_for->second->GetClass()->GetClosureDeclarations(static_cast<int>(made_for->second->GetId()));
-        std::vector<SlotType> layout;
-        DclrLayout(captures.second, captures.first, layout);
-        if(link.index < 0 || link.index >= (long)layout.size() || layout[link.index].kind != RK_REF || layout[link.index].part) {
-          continue;
+      }
+
+      // The class of what each local holds, where every store to it is of one class (Nil
+      // aside), and a field read through an object of a known class: a word the class
+      // declares a number is not read through. (A field's index is the same in every class
+      // that inherits it.)
+      slot_classes.clear();
+      if(CLASS_RULES && context) {
+        for(size_t i = 0; i < local_stores.size(); ++i) {
+          const LocalUse& st = local_stores[i];
+          if(st.id < 0 || st.id > 0xffff) {
+            continue;
+          }
+          if(tag[st.value] == TAG_LIT && made_ip[st.value] >= 0 && instrs[made_ip[st.value]].GetInt64Operand() == 0) {
+            continue;
+          }
+          if(st.id >= (long)slot_classes.size()) {
+            slot_classes.resize(st.id + 1);
+          }
+          ClassSet known;
+          ClassesOf(st.value, known);
+          if(known.n == 1) {
+            slot_classes[st.id].Add(known.ids[0]);
+          }
+          else {
+            slot_classes[st.id].n = 0;
+            slot_classes[st.id].mixed = true;
+          }
         }
-        const int v = Find(link.value);
-        const Facts& given = facts[v];
-        const SlotType& declared = layout[link.index];
-        if(lit_ip[v] >= 0 || (given.made & (F_INT | F_FLOAT | F_CLS | F_FUNC)) ||
-           ((given.shape_made & SHAPE_OBJECT) && declared.shape == SHAPE_ARRAY) ||
-           ((given.shape_made & SHAPE_ARRAY) && declared.shape == SHAPE_OBJECT) ||
-           (ARRAY_KIND_RULES && declared.ary && (given.ary_made & ~declared.ary))) {
-          return Fail(link.ip, L"a captured variable given another kind of value than the lambda declares", true);
+        for(size_t i = 0; i < field_links.size(); ++i) {
+          const FieldLink& link = field_links[i];
+          if(!link.load || !deref[Find(link.value)] || link.context == CLS) {
+            continue;
+          }
+          const long cls = StaticClass(link.receiver);
+          if(cls < 0 || IsInterface(cls)) {
+            continue;
+          }
+          const std::vector<SlotType>& layout = LayoutOf(cls);
+          if(link.index >= 0 && link.index < (long)layout.size() && !layout[link.index].part &&
+             (layout[link.index].kind == RK_INT || layout[link.index].kind == RK_FLOAT)) {
+            return Fail(link.ip, L"a field its class declares a number used as a reference", true);
+          }
         }
-        captured_refs.push_back({ v, link.ip, declared.ary });
       }
 
       // a field's receiver is what its context says: class memory for CLS (class
@@ -2725,10 +2825,8 @@
           else if(CLASS_RULES && context && cls != CLOSURE) {
             // any other reference whose static class is spelled: no field past the
             // largest object of that class's family
-            ClassSet claimed;
-            ClassesOf(receivers[i].value, claimed);
-            if(claimed.n == 1 && !IsInterface(claimed.ids[0]) &&
-               receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed.ids[0])) {
+            const long claimed = StaticClass(receivers[i].value);
+            if(claimed >= 0 && !IsInterface(claimed) && receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed)) {
               return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be", true);
             }
           }
@@ -2809,17 +2907,25 @@
             }
           }
         }
-        // a local holding a number, or an array of another kind, given to a new closure
-        // for a reference (above). (A Byte[] captured as a Float[] is read eight times
-        // past its end; both declarations are the program's own, so this one is checked
-        // whatever ARRAY_KIND_RULES says)
-        for(size_t i = 0; i < captured_refs.size(); ++i) {
+        // a local given for a declared reference (above): one that holds a number or is
+        // declared one, or an array of another kind. Both declarations are the program's
+        // own, and of one variable, so arrays are told apart here whatever
+        // ARRAY_KIND_RULES says (a Byte[] captured as a Float[] is read eight times past
+        // its end, and an Int[] taken for an array of objects has its numbers marked).
+        for(size_t i = 0; i < given_refs.size(); ++i) {
+          const GivenRef& given = given_refs[i];
+          const int given_value = Find(given.value);
           for(std::vector<std::pair<int, long> >::const_iterator from =
-                std::lower_bound(loaded.begin(), loaded.end(), std::make_pair(captured_refs[i].value, -1L));
-              from != loaded.end() && from->first == captured_refs[i].value; ++from) {
-            const uint8_t holds = from->second < (long)locals.size() ? locals[from->second].ary : 0;
-            if(stored[from->second].number_ip >= 0 || (holds && captured_refs[i].ary && !(holds & captured_refs[i].ary))) {
-              return Fail(captured_refs[i].ip, L"a captured variable given another kind of value than the lambda declares", true);
+                std::lower_bound(loaded.begin(), loaded.end(), std::make_pair(given_value, -1L));
+              from != loaded.end() && from->first == given_value; ++from) {
+            bool fits = stored[from->second].number_ip < 0;
+            if(fits && from->second < (long)locals.size()) {
+              const SlotType& local = locals[from->second];
+              fits = local.kind != RK_INT && local.kind != RK_FLOAT && local.part == given.declared.part &&
+                (!local.ary || !given.declared.ary || (local.ary == given.declared.ary && local.elem == given.declared.elem));
+            }
+            if(!fits) {
+              return Fail(given.ip, given.why, true);
             }
           }
         }
@@ -2844,6 +2950,132 @@
       return true;
     }
 
+    // Load-time verification: a method a function value names against the call or the
+    // function type it is used with, word by word. The counts agree already; here a
+    // number is not given for a parameter the method reads through, nor returned for a
+    // result the caller does, nor an object of another class. (The id of one lambda put
+    // in place of another's did all three, found by the mutation campaign.) A number
+    // taken from a reference does no harm and is left alone.
+    inline bool Builder::FitsFunctionType(const FuncUse& use, StackMethod* named) {
+      if(!context) {
+        return true;
+      }
+      const CalleeWords* words = WordsOf(named);
+      if(!words || !words->sig) {
+        return true;
+      }
+      const VerifyContext::Signature& sig = *words->sig;
+      const std::wstring& rtrn = named->GetReturnName();
+      const bool returns_number = rtrn.size() == 1 && rtrn[0] != L'n';
+      if(use.args >= 0) {
+        for(size_t i = 0; i < words->params.size() && (long)i < use.words; ++i) {
+          const int value = dyn_args[use.args + i];
+          if(i < sig.object_param.size() && sig.object_param[i]) {
+            if(words->params[i].kind == RK_REF &&
+               !GiveRef(value, use.ip, words->params[i], L"an argument of another kind than the function value's method takes")) {
+              return false;
+            }
+            MarkRef(value);
+          }
+          if(words->params[i].part == 1 && i > 0 && i < sig.param_function.size() && !sig.param_function[i].empty()) {
+            UseFunctionAs(value, dyn_args[use.args + i - 1], use.ip, sig.param_function[i]);
+          }
+          if(CLASS_RULES && i < sig.param_class.size() && sig.param_class[i] >= 0) {
+            class_reqs.push_back({ value, sig.param_class[i], nullptr, use.ip, REQ_ARGUMENT });
+          }
+        }
+        if(returns_number && use.result >= 0 && deref[Find(use.result)]) {
+          return Fail(use.ip, L"a function value whose method returns a number the caller uses as a reference", true);
+        }
+        if(CLASS_RULES && use.result >= 0) {
+          Claim(use.result, sig.return_class);
+        }
+      }
+      if(use.type) {
+        // "m.(i,o.System.String,)~i"
+        const std::wstring& type = *use.type;
+        long depth = 1;
+        size_t start = 3;
+        size_t word = 0;
+        size_t at = 3;
+        for(; at < type.size() && depth > 0; ++at) {
+          const wchar_t c = type[at];
+          if(c == L'(') {
+            ++depth;
+          }
+          else if(c == L')') {
+            --depth;
+          }
+          else if(c == L',' && depth == 1) {
+            if(at - start > 1 && type[start] == L'm' && type[start + 1] == L'.') {
+              word += 2;
+            }
+            else {
+              const TypeFacts& given = FactsOfType(type.data() + start, at - start);
+              if(word < sig.object_param.size() && sig.object_param[word] &&
+                 (at - start == 1 || (CLASS_RULES && given.qualified_class >= 0 && sig.param_class[word] >= 0 &&
+                                      !Related(given.qualified_class, sig.param_class[word])))) {
+                return Fail(use.ip, L"a function value whose method takes another kind of argument than its type's", true);
+              }
+              ++word;
+            }
+            start = at + 1;
+          }
+        }
+        if(at < type.size() && type[at] == L'~') {
+          const TypeFacts& wanted = FactsOfType(type.data() + at + 1, type.size() - at - 1);
+          if(wanted.names_object && !(type.size() > at + 2 && type[at + 1] == L'm' && type[at + 2] == L'.') &&
+             (returns_number || (CLASS_RULES && wanted.qualified_class >= 0 && sig.return_class >= 0 &&
+                                 !Related(wanted.qualified_class, sig.return_class)))) {
+            return Fail(use.ip, L"a function value whose method returns another kind of value than its type's", true);
+          }
+        }
+      }
+      return true;
+    }
+
+    // the same for a call through a value whose function type is spelled
+    inline bool Builder::FitsSpelledType(const FuncUse& use, const std::wstring& type) {
+      long depth = 1;
+      size_t start = 3;
+      size_t word = 0;
+      size_t at = 3;
+      for(; at < type.size() && depth > 0; ++at) {
+        const wchar_t c = type[at];
+        if(c == L'(') {
+          ++depth;
+        }
+        else if(c == L')') {
+          --depth;
+        }
+        else if(c == L',' && depth == 1) {
+          if(at - start > 1 && type[start] == L'm' && type[start + 1] == L'.') {
+            word += 2;
+          }
+          else {
+            const TypeFacts& taken = FactsOfType(type.data() + start, at - start);
+            const long cls = taken.qualified_class;
+            const int value = dyn_args[use.args + word];
+            if(taken.names_object) {
+              if(!GiveRef(value, use.ip, { RK_REF, RK_UNKNOWN }, L"an argument of another kind than the function value's method takes")) {
+                return false;
+              }
+              MarkRef(value);
+            }
+            if(CLASS_RULES && cls >= 0) {
+              class_reqs.push_back({ value, cls, nullptr, use.ip, REQ_ARGUMENT });
+            }
+            ++word;
+          }
+          start = at + 1;
+        }
+      }
+      if(use.result >= 0 && at < type.size() && type[at] == L'~') {
+        Claim(use.result, FactsOfType(type.data() + at + 1, type.size() - at - 1).qualified_class);
+      }
+      return true;
+    }
+
     // Load-time verification: every use of two words as a function value against
     // the methods its id may name. An id's sources are the literals it has met on
     // the stack, a spelled function type (a parameter, a call's result), and, for
@@ -2858,7 +3090,8 @@
       std::vector<int> pending;
       std::vector<long> slots_seen;
       for(size_t u = 0; u < func_uses.size(); ++u) {
-        const FuncUse& use = func_uses[u];
+        // (a copy: a function value given to a function value's method is one more use)
+        const FuncUse use = func_uses[u];
         // the lambda a new closure is paired with, where the id is one literal
         StackMethod* paired = nullptr;
         bool one_literal = true;
@@ -2883,6 +3116,9 @@
                    (rtrn.size() == 1 && (rtrn[0].kind == RK_FLOAT) != use.rtrn_float)) {
                   return Fail(use.ip, L"a function value used with other parameters or another return than its method's", true);
                 }
+                if(!FitsFunctionType(use, named)) {
+                  return false;
+                }
               }
               if(direct) {
                 if(paired && paired != named) {
@@ -2898,6 +3134,9 @@
               if(ParseFunctionType(*spelled[member], words, rtrn_words, rtrn_float) &&
                  (words != use.words || rtrn_words != use.rtrn_words || (rtrn_words == 1 && rtrn_float != use.rtrn_float))) {
                 return Fail(use.ip, L"a function value used with other parameters or another return than its type's", true);
+              }
+              if(use.args >= 0 && !FitsSpelledType(use, *spelled[member])) {
+                return false;
               }
             }
             const long slot = func_load_slot[member];
