@@ -1540,8 +1540,8 @@ What a tape covers, and what it does not:
 - `Save` writes the text to a new file beside the one named, which only its owner can read (mode 0600;
   on Windows an access list for the owner and SYSTEM, inheriting nothing), and that file then takes the
   place of the one named in one step. A save that fails returns false, leaves the old file as it was and
-  removes the file it began, and `GetSaveError()` says why. If that unfinished file can't be removed
-  either it stays beside the one named, and the message gives its name. A path that is a symbolic link or a directory is
+  removes the file it began, and only that file, and `GetSaveError()` says why. If that file can't be
+  removed, or it can't be told that it was, the message gives its name and says it may still be there. A path that is a symbolic link or a directory is
   refused.
 - The text is written with `File->WritePrivate`, through the file that was made and checked and never by
   opening its name again, so it cannot be steered into a link or another file that someone put under

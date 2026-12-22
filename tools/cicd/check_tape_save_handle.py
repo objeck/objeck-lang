@@ -69,8 +69,16 @@ def problems(text):
     if body is None:
         return ["AgentTape->Save(path : String) ~ Bool was not found: the check is not looking at anything"]
     found = []
-    if len(re.findall(r"File->WritePrivate\s*\(", body)) != 1:
+    if len(re.findall(r"File->WritePrivate(Status)?\s*\(", body)) != 1:
         found.append("Save does not make its file with exactly one File->WritePrivate call")
+    # the call removes what it made; a file found under the name after a failure may be
+    # someone else's, so Save deletes nothing itself and does not go looking
+    for call in ["File->Delete", "File->Exists"]:
+        if call in body:
+            found.append("Save uses %s: after a failed write the name is not this save's to look up or delete" % call)
+    for name in re.findall(r"Unmade\s*\(\s*(\w+)\s*\)", body):
+        if name != "temp":
+            found.append("Save removes '%s': only the file WritePrivate made (temp) may be removed" % name)
     for name in BY_NAME:
         if name in body:
             found.append("Save uses %s: a file opened by its name is not the file that was checked" % name)
@@ -78,6 +86,16 @@ def problems(text):
         found.append("Save no longer moves its file into place with File->Rename")
     return found
 
+
+# gate 82: a name that was free before and is taken after a failed write was deleted
+GUESS = '''
+    method : public : Save(path : String) ~ Bool {
+      bytes := ToString()->ToByteArray();
+      name := "{$path}.tmp";
+      if(<>File->WritePrivate(name, bytes)) { Unmade(name); return false; };
+      return File->Rename(name, path);
+    }
+'''
 
 OLD = '''
     method : public : Save(path : String) ~ Bool {
@@ -108,6 +126,9 @@ def self_test():
         failed += 1
     if problems(NEW):
         print("  a correct body was refused: %s" % problems(NEW))
+        failed += 1
+    if not problems(GUESS):
+        print("  a body that deletes a name after a failed write was passed")
         failed += 1
     if not problems("class Other { }"):
         print("  a source with no Save was passed")
