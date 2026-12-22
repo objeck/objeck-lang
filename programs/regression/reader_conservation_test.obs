@@ -1,15 +1,19 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 300
+# TIMEOUT: 900
 #~
-Conservation of what a stream says (gate 78). The rule for every reader of a streamed reply: a datum that arrives in
+Conservation of what a stream says (gates 78 and 79; about 290 s on a loaded Linux box, because each of the three scripted
+streams per reader changes and removes every leaf of it, and every read is a TLS connection). The rule for every reader of a streamed reply: a datum that arrives in
 the stream either reaches the result the caller reads, or is proven equal to something that did, or the whole stream
 fails. Nothing is dropped without a word.
 
 The harness is shared by the seven readers (OpenAI Responses, OpenAI chat, Anthropic, Gemini content, Gemini
 interactions, Ollama generate, Ollama chat). For each, a valid scripted stream is read and then:
 
-* every leaf of every event (a text or a number; the path and the value) is listed, and must be found in what the
-  public getters give, unless the leaf is on the reader's ALLOWED-TO-BE-DROPPED table, each with its reason
+* every leaf of every event (a text or a number; the path and the value) is listed, and must be found in the part of
+  the result that its path belongs to (Home: an explicit table of paths and getters per reader; a leaf is not looked
+  for anywhere in the dump), unless the leaf is on the reader's ALLOWED-TO-BE-DROPPED table, each with its reason
+* the scripted streams are three per reader: a plain one, a rich one, and one written from the providers' published
+  schemas (Wide: every kind of item, part, annotation, delta, block, step, usage detail and candidate member)
 * every leaf that is not on the table is changed (the reply must show the change, or fail) and taken out (the reply
   must differ from the whole one, or fail)
 * every event is sent twice (the reply must differ, or fail, unless the event is one that may be said again)
@@ -19,6 +23,9 @@ interactions, Ollama generate, Ollama chat). For each, a valid scripted stream i
   choice, a usage after the end mark, a tool call with no input, citations of an empty block, usage said in pieces,
   metadata said in pieces, a member spelled two ways, arguments that replace arguments, a step never stopped, the text
   a step starts with, an interaction id announced, counts on a line that is not the last, a line with two kinds of text
+* gate 79: what a response is announced with, a response that ends early, two usages, counts that are not counts, a
+  speaker that is not the assistant, the members of a Gemini candidate in pieces and after the end mark, a model announced
+  by an interaction, a stop sequence at the start, a tool call with no arguments, counts that grow, and a member given twice
 ~#
 use Collection;
 use System.IO.Filesystem;
