@@ -14952,27 +14952,28 @@ static bool PrivateFileIsProtected(HANDLE handle)
   return is_protected;
 }
 
-// takes a file this process made away again through its handle, and closes the handle: the
-// name is not looked up a second time. The handle needs DELETE.
-// When that is refused the file is asked for once more by its name, after the close; one
-// that still can't be removed stays, and the caller, told only that there is no finished
-// file, can find it under the name it gave.
-static void DiscardPrivateFile(HANDLE handle, const wchar_t* name)
+// takes a file this call made away again, and closes the handle. Only through the handle
+// (it needs DELETE): the name is never looked up a second time, because by then it could be
+// another file's, and a file this call did not make is not this call's to delete. False
+// when the file could not be marked: it is then still there.
+static bool DiscardPrivateFile(HANDLE handle)
 {
   FILE_DISPOSITION_INFO gone;
   gone.DeleteFile = TRUE;
   const BOOL is_marked = SetFileInformationByHandle(handle, FileDispositionInfo, &gone, sizeof(gone));
   CloseHandle(handle);
-  if(!is_marked) {
-    DeleteFileW(name);
-  }
+
+  return is_marked != FALSE;
 }
 
 // makes the file and reads its protection back: the open handle of a new, empty, protected
-// file, or INVALID_HANDLE_VALUE and no file. The file is opened for this handle alone (no
-// sharing), so until it is closed nobody can open, rename or replace it.
-static HANDLE CreatePrivateFile(const wchar_t* name)
+// file, or INVALID_HANDLE_VALUE. The file is opened for this handle alone (no sharing), so
+// until it is closed nobody can open, rename or replace it. is_left says that this call
+// made a file and could not take it away again; in every other failure nothing was made.
+static HANDLE CreatePrivateFile(const wchar_t* name, bool &is_left)
 {
+  is_left = false;
+
   SECURITY_ATTRIBUTES attributes;
   attributes.nLength = sizeof(attributes);
   attributes.bInheritHandle = FALSE;
@@ -14991,7 +14992,7 @@ static HANDLE CreatePrivateFile(const wchar_t* name)
   // the file is this call's own (CREATE_NEW) and still empty: one that is not protected as
   // asked is taken away again
   if(handle != INVALID_HANDLE_VALUE && !PrivateFileIsProtected(handle)) {
-    DiscardPrivateFile(handle, name);
+    is_left = !DiscardPrivateFile(handle);
     return INVALID_HANDLE_VALUE;
   }
 
@@ -15040,10 +15041,33 @@ static bool PrivateFileHasNoOtherAccess([[maybe_unused]] int fd)
 #endif
 }
 
-// makes the file and reads its protection back: the open descriptor of a new, empty,
-// protected file, or -1 and no file
-static int CreatePrivateFile(const std::string &name)
+// takes a file this call made away again by its name, but only while the name is still that
+// file's: someone who can write the directory may have put another file under it, and that
+// one is not this call's to delete. made is what fstat said of the file when it was new.
+// True when the name is gone or was this file's and is unlinked; false when the file may
+// still be there, under this name or another: the name can't be looked at, it is now
+// something else's, or the unlink failed. Between the look and the unlink the name can
+// still change hands; POSIX has no unlink that takes a descriptor.
+static bool DiscardPrivateFile(const std::string &name, const struct stat &made)
 {
+  struct stat named;
+  if(lstat(name.c_str(), &named) != 0) {
+    return errno == ENOENT;
+  }
+  if(named.st_dev != made.st_dev || named.st_ino != made.st_ino) {
+    return false;
+  }
+
+  return unlink(name.c_str()) == 0;
+}
+
+// makes the file and reads its protection back: the open descriptor of a new, empty,
+// protected file, or -1. made is what fstat says of it. is_left says that this call made a
+// file and could not take it away again; in every other failure nothing was made.
+static int CreatePrivateFile(const std::string &name, struct stat &made, bool &is_left)
+{
+  is_left = false;
+
   const int fd = open(name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
   if(fd < 0) {
     return -1;
@@ -15051,18 +15075,26 @@ static int CreatePrivateFile(const std::string &name)
 
   // what the file system says the file is now: its owner's alone, and this user's. A mount
   // that makes permissions up reports its own mode or owner, and the empty file goes again
-  struct stat made;
-  if(fstat(fd, &made) == 0 && S_ISREG(made.st_mode) && (made.st_mode & 07777) == 0600 && made.st_uid == geteuid() &&
+  if(fstat(fd, &made) != 0) {
+    // nothing to know it by, so its name is left alone
+    is_left = true;
+    close(fd);
+    return -1;
+  }
+  if(S_ISREG(made.st_mode) && (made.st_mode & 07777) == 0600 && made.st_uid == geteuid() &&
      PrivateFileHasNoOtherAccess(fd)) {
     return fd;
   }
-  unlink(name.c_str());
+  is_left = !DiscardPrivateFile(name, made);
   close(fd);
 
   return -1;
 }
 #endif
 
+// what both calls answer: 1, the file is there as asked; 0, it is not and this call left
+// nothing (it made no file, or took away the one it made); -1, this call made a file and
+// could not take it away again, or can't tell that it did
 bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
 {
   size_t* name = (size_t*)PopInt(op_stack, stack_pos);
@@ -15072,19 +15104,21 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
   }
   name = (size_t*)name[0];
 
+  bool is_left = false;
 #ifdef _WIN32
-  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3));
+  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3), is_left);
   if(handle == INVALID_HANDLE_VALUE) {
-    PushInt(0, op_stack, stack_pos);
+    PushInt(is_left ? -1 : 0, op_stack, stack_pos);
   }
   else {
     CloseHandle(handle);
     PushInt(1, op_stack, stack_pos);
   }
 #else
-  const int fd = CreatePrivateFile(UnicodeToBytes((wchar_t*)(name + 3)));
+  struct stat made;
+  const int fd = CreatePrivateFile(UnicodeToBytes((wchar_t*)(name + 3)), made, is_left);
   if(fd < 0) {
-    PushInt(0, op_stack, stack_pos);
+    PushInt(is_left ? -1 : 0, op_stack, stack_pos);
   }
   else {
     close(fd);
@@ -15095,8 +15129,8 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
   return true;
 }
 
-// all of the bytes or no file: a write that comes up short, or bytes that can't be put on
-// the disk, take the file away again
+// all of the bytes, or the file is taken away again: a write that comes up short, or bytes
+// that can't be put on the disk. Only the file this call made is ever removed.
 bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
 {
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
@@ -15109,11 +15143,12 @@ bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[m
 
   const char* bytes = (const char*)(array + 3);
   size_t left = array[0];
+  bool is_left = false;
 
 #ifdef _WIN32
-  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3));
+  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3), is_left);
   if(handle == INVALID_HANDLE_VALUE) {
-    PushInt(0, op_stack, stack_pos);
+    PushInt(is_left ? -1 : 0, op_stack, stack_pos);
     return true;
   }
 
@@ -15134,14 +15169,14 @@ bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[m
     PushInt(1, op_stack, stack_pos);
   }
   else {
-    DiscardPrivateFile(handle, (const wchar_t*)(name + 3));
-    PushInt(0, op_stack, stack_pos);
+    PushInt(DiscardPrivateFile(handle) ? 0 : -1, op_stack, stack_pos);
   }
 #else
   const std::string name_str = UnicodeToBytes((wchar_t*)(name + 3));
-  const int fd = CreatePrivateFile(name_str);
+  struct stat made;
+  const int fd = CreatePrivateFile(name_str, made, is_left);
   if(fd < 0) {
-    PushInt(0, op_stack, stack_pos);
+    PushInt(is_left ? -1 : 0, op_stack, stack_pos);
     return true;
   }
 
@@ -15159,16 +15194,15 @@ bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[m
   if(is_written && fsync(fd) != 0) {
     is_written = false;
   }
-  if(!is_written) {
-    // while the descriptor is still open, so the name is still this file's unless someone
-    // who can write the directory has moved it
-    unlink(name_str.c_str());
-  }
-  if(close(fd) != 0 && is_written) {
+  if(close(fd) != 0) {
     is_written = false;
-    unlink(name_str.c_str());
   }
-  PushInt(is_written ? 1 : 0, op_stack, stack_pos);
+  if(is_written) {
+    PushInt(1, op_stack, stack_pos);
+  }
+  else {
+    PushInt(DiscardPrivateFile(name_str, made) ? 0 : -1, op_stack, stack_pos);
+  }
 #endif
 
   return true;

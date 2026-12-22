@@ -90,8 +90,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   person can still do is swap the finished file's name before the rename, so that their file takes the
   place of the one named: the tape is lost, not read, and they could replace the file named at any time
   anyway. Save tapes in a directory only you can write. A static check, `check_tape_save_handle.py`,
-  fails when `Save` opens a file by name again. A save that fails removes the file it began; when that
-  file can't be removed either, it stays beside the one named and `GetSaveError()` gives its name.
+  fails when `Save` opens a file by name again. A save that fails removes the file it began and no
+  other: the write call takes away only the file it made itself, and `Save` deletes nothing after a
+  failed write, so a file that someone else put under the same name is left alone. When the file can't be
+  removed, or it can't be told that it was, `GetSaveError()` gives its name and says it may still be there.
 - **A tape that is not whole is not read.** A tape cut off exactly at the end of a run read as a shorter
   tape, a member given twice (`"text":"approved","text":"rejected"`) replayed its second value, and a file
   of any size was read into memory before it was looked at. A tape now ends with a line that counts its
@@ -126,10 +128,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   file is made and checked as `CreatePrivate` makes and checks it, and the bytes go through that same open
   file, never through a second look at the name, so they cannot land in a file or behind a link that
   someone else put there. The bytes are flushed to the disk; when the file cannot be made or protected,
-  or any byte cannot be written, the call returns false and removes the file. If the file system refuses
-  the removal as well, the unfinished file stays under its name (on Windows it is first removed through
-  its handle, then once more by name); what is promised is that no finished file is reported, not that
-  nothing is ever left. Move the file into place
+  or any byte cannot be written, the call returns false and removes the file. Only a file the call
+  made itself is ever removed: on Windows through the handle that created it, never by name; on Linux
+  and macOS by name, and only while the name is still that file (same device and inode; the name can
+  still change hands in the instant between that look and the unlink). A name that was taken is not
+  touched. If the removal fails or can't be confirmed, the unfinished file may stay; what is promised is
+  that no finished file is reported, not that nothing is ever left. `File->WritePrivateStatus` and
+  `File->CreatePrivateStatus` return 1 (made), 0 (not made, and nothing of the call left) or -1 (made, and
+  not confirmed removed). Move the file into place
   with `File->Rename`. Test: `file_create_private_test`.
 - **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
   four agent backends say which provider, model, address, token limit and temperature they ask with
@@ -218,6 +224,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Names the compiler wrote (`prob$trace`) are unknown to the debugger everywhere:** completion, evaluate, watch, `setVariable`, data breakpoints, the Variables panel and the `obd` commands. A program's own `prob__total` is an ordinary name.
 - **`obd --dap` checks every request.** A second `configurationDone` or `launch`, or a negative `start` in `variables`, could end the debugger; requests out of order, arguments that are missing, of the wrong type or out of range, and messages that are no request now get an error (or none) and the session goes on. A refused `setBreakpoints` keeps the breakpoints that are set.
 - **A program that ends itself no longer takes the debug session with it.** After an uncaught error or `Runtime->Exit`, `obd --dap` ended without a `terminated` event. It now sends the last output, `exited` with the status, and `terminated`, and answers until the editor disconnects. It also ends when the editor goes away while the program is stopped.
+- **`obd --dap` sends all of a program's output before `exited` and `terminated`,** however slowly the client reads; `exited` came first, and output still waiting for the client after two seconds came last.
+- **A very long expression no longer stalls the debugger.** The scanner copied the whole text for each name and number in it, so one of 400,000 characters took several seconds.
 - **The debugger evaluates `object->@field`, array elements and comparisons with `Nil`** by the type each was declared with; some answered a wrong value, or ended `obd`.
 - **In a program of several bundles the editor answers in every file.** Hover, highlight, references, rename, completion of locals and the import quick fix looked in the last bundle only, so a file with a bundle beside one without had none of them.
 - **The editor offers `model` and `agent` inside a `bundle`,** and no longer offers library classes and methods that are for internal use (`@hidden`) in completion or the import quick fix.

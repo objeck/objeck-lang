@@ -231,10 +231,13 @@ for expression, want in (
     r = s.request("evaluate", {"expression": expression, "context": "watch", "frameId": top})
     value = r.get("body", {}).get("result")
     check(f"evaluate {expression}", value == want, f"got {value!r}, want {want!r}")
-deep = "(" * 200000 + "1" + ")" * 200000
-long = "1" + "+1" * 200000
+# long enough that work per token that grows with the text (the scanner once copied all of it for
+# each number) takes a minute and not a moment
+deep = "(" * 500000 + "1" + ")" * 500000
+long = "1" + "+1" * 500000
+names = "n" + "+n" * 500000
 for expression in ("@x", "ints[3]", "ints[-1]", "ints[9223372036854775807]", "ints[index][0]", "floats[4]", "minus[0]", "minus->@x", "ints->@x",
-                   "spot[0]", "spots[0]->@x", "spots[5]", "spot->@none", "none", "minus / 0", "minus % 0", "ints[1.5]", "prob$", "$", "#", "[", deep, long):
+                   "spot[0]", "spots[0]->@x", "spots[5]", "spot->@none", "none", "minus / 0", "minus % 0", "ints[1.5]", "prob$", "$", "#", "[", deep, long, names):
     r = s.request("evaluate", {"expression": expression, "context": "watch", "frameId": top})
     ok = r is not None and (r["success"] is False or r.get("body", {}).get("result") == "<error>")
     check(f"evaluate {expression[:30]} is refused", ok, str(r)[:200])

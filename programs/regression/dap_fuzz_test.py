@@ -14,9 +14,12 @@ The states: before `initialize`, before `launch`, launched, stopped at a breakpo
 and ended. Then the sequences: requests repeated and out of order, one by one, with what each must do.
 """
 import concurrent.futures
+import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 
 import dap_more_common as common
 
@@ -48,6 +51,13 @@ TEXT = """class Fuzz {
       else if(args[0]->Equals("fail")) {
         none := Nil->As(String);
         none->Size()->PrintLine();    # FAIL
+      }
+      else if(args[0]->Equals("print")) {
+        text := "";
+        for(i := 0; i < 99; i += 1;) { text += "x"; };
+        for(i := args[1]->ToInt(); i > 0; i -= 1;) { text->PrintLine(); };
+        "last"->PrintLine();
+        Runtime->Exit(7);
       }
       else if(args[0]->Equals("exit")) {
         Runtime->Exit(7);
@@ -360,6 +370,16 @@ check("it can be paused", ok(s.request("pause", {"threadId": 1})) and s.wait_eve
 check("terminate", ok(s.request("terminate")))
 check("ends the session with exit code 0", s.close() == 0, s.proc.poll())
 
+# What the program wrote to each of its streams, and the `output` events that came after the first that says it ended
+def order(session):
+    events = [m for m in list(session.log) if m.get("event") in ("output", "exited", "terminated")]
+    ends = [i for i, m in enumerate(events) if m["event"] != "output"]
+    out = {"stdout": "", "stderr": ""}
+    for m in events[:ends[0]] if ends else events:
+        out[m["body"]["category"]] += m["body"]["output"]
+    return out["stdout"], out["stderr"], [m["body"] for m in events[ends[0]:] if m["event"] == "output"] if ends else ["no end"]
+
+
 # an error, and Runtime->Exit, end the process the program shares with the debugger: the session ends in order all the same
 for mode, status in (("fail", 1), ("exit", 7)):
     s = launched(mode)
@@ -369,9 +389,37 @@ for mode, status in (("fail", 1), ("exit", 7)):
         event = s.wait_event("exited", 5)
         check("exit: exited, with the status", event is not None and event["body"]["exitCode"] == status, event)
         check("exit: a restart is refused", no(s.request("restart")))
-    check(f"{mode}: the output came before it", "3\n" in "".join(m["body"]["output"] for m in s.log if m.get("event") == "output"))
+    # Each stream by itself: they are two pipes, so an error can be sent between the "3" and its end of line
+    out, err, after = order(s)
+    check(f"{mode}: the output came before the end", out.endswith("3\n") and not after, (out, after))
+    check(f"{mode}: and so did the error", "'Nil'" in err if mode == "fail" else not err, err)
     check(f"{mode}: requests are answered", s.request("threads") is not None and s.request("stackTrace", {"threadId": 1})["body"]["stackFrames"] == [])
     check(f"{mode}: the debugger ends in order", s.close() == 0, s.proc.poll())
+
+# a client that is slow to read gets all of the output before the end, however long it takes. The sizes leave
+# the program ended with output still in its pipe: 4 KB of it on Windows, 64 KB elsewhere, and as much on the way.
+class Slow(common.Session):
+    reading = threading.Event()
+
+    def _read_msg(self):
+        self.reading.wait()
+        return super()._read_msg()
+
+
+for lines in (45, 60, 75) if os.name == "nt" else (700, 850, 1000):
+    Slow.reading.set()
+    s = Slow(init={})
+    s.request("launch", {"program": obe, "sourceDir": work, "args": f"print'{lines}"})
+    Slow.reading.clear()
+    s.send("configurationDone")
+    time.sleep(4.5)
+    Slow.reading.set()
+    check(f"a slow client, {lines} lines: terminated", s.wait_event("terminated", 20) is not None)
+    time.sleep(0.3)
+    out, err, after = order(s)
+    check(f"a slow client, {lines} lines: all the output came before it", out.count("x" * 99 + "\n") == lines and out.endswith("last\n") and not after,
+          (len(out), len(after)))
+    s.close()
 
 # a client that goes away without a word takes the debugger with it, whether the program is stopped or running
 for name, make in (("stopped", stopped), ("running", running)):
