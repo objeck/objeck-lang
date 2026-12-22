@@ -701,7 +701,7 @@
 					"descriptions": ["**Constructor**\n\n```New(id:String, name:String, arguments:JsonElement)```\n\n\n\nid: String\n\nname: String\n\narguments: JsonElement"]
 				},
 				"ToString": {
-					"descriptions": ["**Describes the call**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Describes the call, for a log**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},

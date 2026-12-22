@@ -1481,6 +1481,9 @@ What a tape covers, and what it does not:
   and a name whose last word is `token`, `secret`, `password`, `passwd`, `bearer`, `apikey` or starts with
   `credential`, or is `key` after `api`, `secret`, `private` or `access` (`access_token`, `clientSecret`,
   `x-api-key`; not `max_tokens` or `token_type`).
+- A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
+  say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
+  you have. A key with characters outside ASCII is not looked for in percent-encoding.
 - What can't be found is a key that is cut in pieces which are written in different values (half in one
   argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
   Nothing in such text says a key is there, so it can't be refused either.

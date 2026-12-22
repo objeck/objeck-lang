@@ -215,8 +215,8 @@ bundle API.Agent {
 		}
 
 		#~
-		Describes the call
-		@return name(arguments)
+		Describes the call, for a log
+		@return name(arguments), with API keys removed
 		~#
 		method : public : ToString() ~ String {
 			text := String->New();
@@ -226,7 +226,7 @@ bundle API.Agent {
 				text->Append(@arguments->ToString());
 			};
 			text->Append(')');
-			return text;
+			return Redactor->Scrub(text);
 		}
 	}
 
@@ -5092,7 +5092,7 @@ result->GetText()->PrintLine();
 		method : EmitHalt(reason : String, step : Int) ~ Nil {
 			if(@tracing) {
 				data := AgentJs->Object();
-				data->Insert("reason", reason);
+				data->Insert("reason", Redactor->Scrub(reason));
 				Emit("halt", step, data);
 			};
 		}
@@ -5722,8 +5722,8 @@ result->GetText()->PrintLine();
 			};
 			if(@tracing & @replayed->Has("ran")) {
 				data := AgentJs->Object();
-				data->Insert("id", id ?? "");
-				data->Insert("tool", name);
+				data->Insert("id", Redactor->Scrub(id ?? ""));
+				data->Insert("tool", Redactor->Scrub(name));
 				data->Insert("status", status);
 				data->Insert("ms", millis);
 				data->Insert("chars", content->Size());
@@ -5797,8 +5797,8 @@ result->GetText()->PrintLine();
 
 			if(@tracing) {
 				data := AgentJs->Object();
-				data->Insert("id", id);
-				data->Insert("tool", name);
+				data->Insert("id", Redactor->Scrub(id));
+				data->Insert("tool", Redactor->Scrub(name));
 				data->Insert("mode", ModeName(mode));
 				data->Insert("limit_ms", limit);
 				data->Insert("arguments", Redactor->Scrub(arguments)->Truncate(500, "..."));
@@ -5874,8 +5874,8 @@ result->GetText()->PrintLine();
 			@halted_in_call := @halt <> Nil;
 			if(@tracing) {
 				data := AgentJs->Object();
-				data->Insert("id", id);
-				data->Insert("tool", name);
+				data->Insert("id", Redactor->Scrub(id));
+				data->Insert("tool", Redactor->Scrub(name));
 				data->Insert("status", outcome->GetStatus());
 				data->Insert("ms", millis);
 				data->Insert("chars", outcome->GetContent()->Size());

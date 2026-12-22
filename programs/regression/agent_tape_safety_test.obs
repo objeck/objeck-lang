@@ -420,6 +420,29 @@ class TapeSafety {
     transcript := Agent->New(ScriptedBackend->New(script), registry)->Run("go")->ToString();
     Check("a key that a transcript would cut in two is taken out whole", transcript->Has("long") & <>transcript->Has("examplecre"));
 
+    # what a trace sink is handed: a call's id, its tool's name and its arguments
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("tool_{$secret}", "A tool", JsonParser->TextToElement("{}"), Echo->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("id-{$secret}", "tool_{$secret}", "{\"k\":\"{$secret}\"}"));
+    script->AddBack(AgentReply->Say("done"));
+    buffer := AgentTraceBuffer->New();
+    traced := Agent->New(ScriptedBackend->New(script), registry);
+    traced->SetTrace(buffer);
+    traced->Run("go");
+    events := buffer->GetEvents();
+    seen := String->New();
+    each(i : events) {
+      event := events->Get(i);
+      seen->Append(event->ToString());
+      if(event->GetData() <> Nil) {
+        seen->Append(event->GetData()->ToString());
+      };
+    };
+    Check("a trace's events hold no key, in a call's id, tool or arguments", seen->Has("tool_start") & <>seen->Has(secret));
+    call := AgentToolCall->New("id", "tool_{$secret}", JsonParser->TextToElement("{\"k\":\"{$secret}\"}"));
+    Check("nor does a call written out", call->ToString()->Has("tool_") & <>call->ToString()->Has(secret));
+
     Check("why a file is not loaded names no key", <>(AgentTape->LoadProblem("no-such-{$secret}.tape") ?? "none")->Has(secret)
       & AgentTape->LoadProblem("no-such-file.tape") <> Nil);
     Check("nor why a text is not a tape", <>(AgentTape->Problem("{\"{$secret}\":1,\"{$secret}\":2}\n{}\n") ?? "none")->Has(secret));
