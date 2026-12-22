@@ -423,6 +423,11 @@ OBJK_TRAP(SOCK_TCP_SHUTDOWN_SEND, PARSED, TRAP, "S")
 // ~570 ns for 71), with exactly the answers, edge cases and errors of the loops
 OBJK_TRAP(STRING_EQUALS, PARSED, RTRN, "Si")
 OBJK_TRAP(STRING_COMPARE, PARSED, RTRN, "Si")
+// File->CreatePrivate(name): CreateNew for a file only its owner may read or
+// write (0600, an owner-only DACL), and never through a symbolic link; what a
+// file that will hold confidential text is made with before anything is written
+// emits: function : CreatePrivate(n : String) ~ Bool
+OBJK_TRAP(FILE_CREATE_PRIVATE, PARSED, RTRN, "i")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

@@ -619,10 +619,13 @@
 			}
 		},
 		"API.Agent.AgentTape": {
-			"description": "A recording of what reaches an agent from outside: each model reply, each tool result and each value the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the run comes out the same, with no network, no cost and no side effects.\n\nBefore each recorded answer is used, the replay checks that the agent asks for the same thing: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does not, the run ends with the stop reason \"replay_mismatch\" and GetMismatch() says where. The model's name and settings belong to the backend and are not checked.\n\nOnly what goes through the tape repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). Keys and key-shaped text are replaced with [REDACTED] before they are recorded (see Redactor), but a tape holds prompts and tool results: treat the file as you would those. The check compares masked text, so two requests that differ only in a key look alike, and a secret added with Redactor->Add has to be added for the replay too. A replay takes a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time.",
+			"description": "A recording of what reaches an agent from outside: each model reply, each tool result and each value the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the run comes out the same, with no network, no cost and no side effects.\n\nBefore each recorded answer is used, the replay checks that the agent asks for the same thing: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does not, the run ends with the stop reason \"replay_mismatch\" and GetMismatch() says where. The model's name and settings are compared too, as the backend gives them (see ChatSettings and SetCheckSettings).\n\nOnly what goes through the tape repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded (see Redactor), and each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the tape keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the tape can try candidates for a short or guessable key against them. A tape also holds prompts and tool results. Keep the file as private as those; Save() makes it readable by its owner alone. A replay takes a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time, and two tapes share nothing.\n\nA saved tape ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which.",
 			"functions": {
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSaveError": {
+					"descriptions": ["**Says why the last Save returned false**\n\n```method : public : GetSaveError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsDone": {
 					"descriptions": ["**Says whether a replay has used every event**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -634,7 +637,16 @@
 					"descriptions": ["**Records a value your own code got from outside the program, such as the time or a random number, or gives the recorded one back on replay. Call it from your own code around and between tool calls, not inside a tool: a replay does not run tools, so a value kept inside one is not recorded.**\n\n```method : public : Keep(name:String, value:String) ~ String```\n\n\n\nname: String\n\nvalue: String\n\nreturn: String"]
 				},
 				"Load": {
-					"descriptions": ["**Reads a saved tape, to replay it**\n\n```function : Load(path:String) ~ AgentTape```\n\n\n\npath: String\n\nreturn: AgentTape"]
+					"descriptions": ["**Reads a saved tape, to replay it. A file larger than MaxBytes(), or one that is a symbolic link, is not read**\n\n```function : Load(path:String) ~ AgentTape```\n\n\n\npath: String\n\nreturn: AgentTape", "**Reads a saved tape, to replay it, with limits of your own**\n\n```function : Load(path:String, max_bytes:Int, follow_links:Bool) ~ AgentTape```\n\n\n\npath: String\n\nmax_bytes: Int\n\nfollow_links: Bool\n\nreturn: AgentTape"]
+				},
+				"LoadProblem": {
+					"descriptions": ["**Says why Load(path) would not read a file**\n\n```function : LoadProblem(path:String) ~ String```\n\n\n\npath: String\n\nreturn: String"]
+				},
+				"MaxBytes": {
+					"descriptions": ["**The largest tape file Load(path) reads**\n\n```function : MaxBytes() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"MaxEvents": {
+					"descriptions": ["**The most events a tape may hold**\n\n```function : MaxEvents() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"New": {
 					"descriptions": ["**Constructor: an empty tape, which records**\n\n```New()```\n\n"]
@@ -642,11 +654,17 @@
 				"Parse": {
 					"descriptions": ["**Reads a tape from text, to replay it**\n\n```function : Parse(text:String) ~ AgentTape```\n\n\n\ntext: String\n\nreturn: AgentTape"]
 				},
+				"Problem": {
+					"descriptions": ["**Says why Parse(text) would not read a text**\n\n```function : Problem(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
 				"Rewind": {
 					"descriptions": ["**Starts replaying from the first event**\n\n```method : public : Rewind() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the tape to a file, one JSON object per line**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. A path that is a symbolic link or a directory is refused**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+				},
+				"SetCheckSettings": {
+					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit and the temperature, as the backend's GetSettings() gives them (see ChatSettings). It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
 				},
 				"Size": {
 					"descriptions": ["**The number of recorded events: model calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
@@ -737,7 +755,7 @@
 					"descriptions": ["**Constructor**\n\n```New(id:String, name:String, arguments:JsonElement)```\n\n\n\nid: String\n\nname: String\n\narguments: JsonElement"]
 				},
 				"ToString": {
-					"descriptions": ["**Describes the call**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Describes the call, for a log**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -804,9 +822,6 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New()```\n\n", "**Constructor**\n\n```New()```\n\n", "**Constructor**\n\n```New(sandbox:String)```\n\n\n\nsandbox: String", "**Constructor**\n\n```New(text:String)```\n\n\n\ntext: String"]
-				},
-				"Next": {
-					"descriptions": ["**Makes an id**\n\n```function : Next(prefix:String) ~ String```\n\n\n\nprefix: String\n\nreturn: String"]
 				},
 				"Number": {
 					"descriptions": ["**Reads a number**\n\n```method : private : Number() ~ Float```\n\n\n\nreturn: Float"]
@@ -892,6 +907,9 @@
 				"GetName": {
 					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
 				"Messages": {
 					"descriptions": ["**Builds the messages array; the results of one reply's calls share one user message**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
 				},
@@ -932,6 +950,14 @@
 				}
 			}
 		},
+		"API.Agent.ChatSettings": {
+			"description": "A backend that can say which model it asks and with what settings. A tape records what it says with each model call, and a replay stops with \"replay_mismatch\" when it says something else: see AgentTape->SetCheckSettings. The backends of this library implement it; for one that does not, the tape records the provider's name alone.",
+			"functions": {
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
 		"API.Agent.GeminiBackend": {
 			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.",
 			"functions": {
@@ -961,6 +987,9 @@
 				},
 				"GetName": {
 					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"HasProperties": {
 					"descriptions": ["**Tests whether a schema declares any properties**\n\n```method : private : HasProperties(schema:JsonElement) ~ Bool```\n\n\n\nschema: JsonElement\n\nreturn: Bool"]
@@ -1012,6 +1041,9 @@
 				"GetName": {
 					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
 				"Messages": {
 					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result that names its tool**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
 				},
@@ -1050,6 +1082,9 @@
 				"GetName": {
 					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
 				"Messages": {
 					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
 				},
@@ -1077,7 +1112,7 @@
 			}
 		},
 		"API.Agent.Redactor": {
-			"description": "Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value (every key a backend has used is registered) and by shape (sk-..., AIza..., and the token after Bearer). Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use; call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be registered by several threads at the same moment.",
+			"description": "Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value (every key a backend has used is registered, see Add for what is found of one) and by shape: sk-..., AIza..., the token after Bearer, and the whole value of a header line named Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape) also takes out the whole value of a JSON member whose name says it holds a credential. Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use; call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be registered by several threads at the same moment.",
 			"functions": {
 				"Add": {
 					"descriptions": ["**Registers a secret so it is masked wherever it appears**\n\n```function : Add(secret:String) ~ Nil```\n\n\n\nsecret: String\n\nreturn: Nil"]
@@ -19355,6 +19390,9 @@
 				"CreateNew": {
 					"descriptions": ["**Creates an empty file, but only if no file of that name exists, as one step: when two processes race to create the same file, exactly one succeeds. This is what a lock file needs.**\n\n```function : CreateNew(n:System.String) ~ Bool```\n\n\n\nn: System.String\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->CreateNew(\"data.lock\")) {\n  # this process holds the lock\n};\n```"]
 				},
+				"CreatePrivate": {
+					"descriptions": ["**Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. Write to it with a FileWriter in append mode or by opening it again, and move it into place with Rename.**\n\n```function : CreatePrivate(n:System.String) ~ Bool```\n\n\n\nn: System.String\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->CreatePrivate(\"notes.tmp\")) {\n  # only this user can open notes.tmp\n};\n```"]
+				},
 				"CreateTime": {
 					"descriptions": ["**Returns the time in which the file was created**\n\n```function : CreateTime(n:System.String) ~ Date```\n\n\n\nn: System.String\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```method : public : CreateTime() ~ Date```\n\n\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```function : CreateTime(n:System.String, gmt:Bool) ~ Date```\n\n\n\nn: System.String\n\ngmt: Bool\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```method : public : CreateTime(gmt:Bool) ~ Date```\n\n\n\ngmt: Bool\n\nreturn: Date"]
 				},
@@ -30067,6 +30105,12 @@
 				"file": "agent.obl"
 			}
 		],
+		"ChatSettings": [
+			{
+				"bundle": "API.Agent",
+				"file": "agent.obl"
+			}
+		],
 		"GeminiBackend": [
 			{
 				"bundle": "API.Agent",
@@ -37370,6 +37414,7 @@
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
+		"MarkSize": ["API.Agent.Redactor"],
 		"MaskedSwap": ["API.Agent.AgentTape"],
 		"MaskedUrl": ["Web.HTTP.KeyGuard"],
 		"MaskedUrls": ["Web.HTTP.KeyGuard"],
@@ -37415,6 +37460,7 @@
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
 		"RunScoped": ["API.Agent.Agent"],
+		"Salted": ["API.Agent.AgentTape"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sent": ["API.Agent.AgentTape"],
 		"SetArguments": ["API.Agent.AgentToolCall"],
@@ -37436,6 +37482,7 @@
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
+		"Settings": ["API.Agent.AgentTape"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"Spans": ["API.Agent.Redactor"],
 		"Spells": ["API.Google.Gemini.EndPoint"],

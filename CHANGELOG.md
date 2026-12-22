@@ -30,6 +30,48 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too. A key under 4 characters is not treated as one. The same goes for a finish message that names the key, and a refused upload's error loses every address and path. A stream whose text pieces add up to the key is stopped, a reply that was not streamed has such pieces masked, and a key in a function call's arguments is masked once they are put together. `API.Ollama` strikes each request's own key from the errors a server reports, so a key changed in the meantime is masked too. Both libraries find a key however a server's JSON escapes spell it. An Interactions stream whose function-call arguments arrive incomplete, or whose step or completed interaction is not an object, now fails instead of returning the call without them or stopping the program. So does an Interactions or Anthropic stream whose delta carries no piece, and an OpenAI Responses stream that ends without a response object, or an OpenAI chat stream holding a piece of the wrong kind. Streams also fail, where they used to drop the piece and report a whole reply, on: a tool call with no name, or two sent at one index (OpenAI); a finished response with no output, a Realtime reply with no status or audio that is not base64, and a live event that is not JSON (OpenAI); a candidate, part, tool call or inline file that cannot be read, and an Interactions step or delta that does not fit (Gemini); a content block that is not opened and closed (Anthropic); and a message, tool call or image list of the wrong kind (Ollama). An Interactions stream keeps a step's opening content, its images and audio, and its annotations. `API.OpenAI` and `API.Anthropic` replace the keys their requests went out with in the errors `GetLastError()` returns; the replies themselves are left as the server sent them.
 - **More ways a server can hand back a key are masked, as a best effort:** percent-encoded spellings, response headers, successful upload and transcription replies, and renamed or renewed upload grants. Masking, here and above, keeps a key out of logs and output when a server or gateway echoes it by accident. It is not a defense against a hostile one: that server already has the key and can write it in a form that is not recognised (base64, reversed, split across fields or replies), and a new token it names nowhere cannot be recognised either. Point a client only at a server you trust with its key. A gateway's ordinary words or long host names can show as `[redacted]`.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
+- **A recorded key has a mark of its own, so a changed prompt does not replay** (`AgentTape`). Every key
+  was recorded as `[REDACTED]`, and a replay compared the masked text: a prompt changed from a key to the
+  text `[REDACTED]`, or to another key, replayed as if nothing had changed. A key is now recorded as
+  `[REDACTED:` and sixteen digits of a hash of the key and of a random salt kept in the tape (SHA-256, 2,049
+  rounds), in a number as 32 digits after `-0e-15`. A replay masks with the tape's salt, so the same key has
+  the same mark and anything else in its place has not; the one text that replays for a key is that key's
+  own mark, which is what a replay hands the program. A key spelled with JSON escapes has another mark than
+  the key spelled out. The marks are made of the keys, so a tape lets someone who has it test guesses for a
+  short key: keep tapes private. The tape format is version 2; a tape of the unreleased version 1 is not
+  read. Test: `agent_tape_safety_test` (140 prompts with a key replaced by another key, the mask or a made-up mark; every pair of 22 arguments),
+  `agent_replay_test` (14,535 pairs of arguments, none recorded alike).
+- **What a replay says differs holds no registered key.** `GetMismatch()` named a kept value, a tool or a
+  prompt as the replay gave it, key and all. Every mismatch is now set in one place, which takes keys out,
+  and so is every error an agent backend keeps: a Gemini block reason that echoed the key was returned by
+  `GetLastError()`.
+- **A tape keeps fewer credentials.** `Redactor->Add` ignored a secret of under 8 characters; it now takes
+  any length (under 8 characters it is masked where it stands alone, so that a short one does not take
+  the middle out of other words). A registered key is found in base64 (either alphabet, at any place in a
+  longer text, such as a `Basic` header's `user:password`), percent-encoded once or twice, and as before
+  spelled with JSON escapes. The whole value of an `Authorization`, `Proxy-Authorization`, `Cookie`,
+  `Set-Cookie`, `X-Api-Key` or `Api-Key` header line is masked whatever its scheme (only `Bearer` was), and
+  in a tape so is the whole value, a number too, of a JSON member named for a credential (`token`,
+  `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). A key cut into
+  pieces that are written in different values can't be found. `Redactor->Scrub("Authorization: Bearer x")`
+  now gives `Authorization: [REDACTED]`.
+- **A tape is saved for its owner alone, in one step, and never through a link.** `AgentTape->Save` wrote
+  with the ordinary file writer: readable by other users under the usual umask, written through a
+  symbolic link, and an old tape was lost when the write failed. It now writes a new file beside the one
+  named, made with `File->CreatePrivate` (mode 0600; on Windows a protected access list for the owner and
+  SYSTEM), and renames it over the one named; a symbolic link or a directory is refused, a failed save
+  leaves the old tape and no other file, and `GetSaveError()` says why.
+- **A tape that is not whole is not read.** A tape cut off exactly at the end of a run read as a shorter
+  tape, a member given twice (`"text":"approved","text":"rejected"`) replayed its second value, and a file
+  of any size was read into memory before it was looked at. A tape now ends with a line that counts its
+  events and gives their SHA-256; `Load` and `Parse` return `Nil` for a tape that is cut short, added to or
+  changed, that gives a member twice at any depth however the name is spelled, that is nested more than 64
+  deep or holds more than 1,000,000 events, and `Load` for a file over `AgentTape->MaxBytes()` (256 MiB,
+  checked before anything is read; `Load(path, max_bytes, follow_links)` takes another limit) or that is a
+  symbolic link. `LoadProblem(path)` and `Problem(text)` say why.
+- **`AgentTools->ReadFile` does not follow a symbolic link out of its directory,** and refuses a file over
+  4 MiB instead of reading it whole to return 64,000 characters. A provider key file larger than 64 KiB is
+  not read.
 - **A Gemini delete trusts the certificate set with `EndPoint->SetCertificate`**, as the other calls do. `HttpsClient` gains `Delete(url, content_type, pem)`, and `QuickDelete` with a certificate now uses it.
 
 ### Added
@@ -40,6 +82,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Ollama library:** HTTPS and API keys (Ollama Cloud), streaming, thinking, call ids in tool loops, logprobs, speech and web search.
 - **`net` library:** `Web.HTTP.HttpStream` for line-by-line streaming, `Web.HTTP.KeyGuard`, `SSEStream->GetRetry`, and limits on line, event and body sizes.
 - **`OpenAIBackend->SetReasoningEffort`** in the agent library.
+- **`File->CreatePrivate(name)`**: makes a new, empty file that only its owner can open (mode 0600; on
+  Windows a protected access list for the owner and SYSTEM), and refuses a name that is taken, a symbolic
+  link included. Test: `file_create_private_test`.
+- **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
+  four agent backends say which provider, model, address, token limit and temperature they ask with
+  (`GetSettings()`), a tape records it with each model call, and a replay with another model or setting
+  stops with `replay_mismatch` and names both. `SetCheckSettings(false)` turns that off.
 - **Record and replay for agents** (`AgentTape`, `Agent->SetTape`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
 - **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
 - **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
@@ -198,6 +247,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   own log weights are `Float`s: a run whose log weight is not one may be above it, and `infer` raises `ProbError`.
   No result changes where every log weight is a `Float`; the digits of all existing programs are unchanged. Tests:
   `prob_log_weights_test` (140 random models of 2 to 5 observations with 2 to 5 results, against mpmath).
+- **Two tapes share nothing.** The count of texts a tape could not mask was one for all tapes, so a run
+  on one tape was left unreplayable by a run recorded on another at the same time, on another thread or
+  from inside a tool. It is the tape's own now, and the Gemini and Ollama backends number the tool calls
+  they name themselves, each on its own. Test: `agent_tape_safety_test`.
 - **A number that is a key is recorded as a number, so no string and no other number compares equal to it.** A
   recording wrote a number that held a key as the string `#number [REDACTED]`, and put `#string ` in front of
   some strings that read like one. A string that said `#number [REDACTED]` itself therefore compared equal to
@@ -243,9 +296,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Three cases that can't be kept apart leave the run recorded but not replayed, as a text escaped too deeply
   already did: JSON in a string whose masked form does not line up with its spelling (it was written afresh,
   which lost how it was spelled), a registered key that spells what masking writes or reaches across a name
-  and its value, and a new member whose name is already one of a handed-back object's recorded names. What
-  still compares equal is what a replay needs to: a key and another key, and a key and the mask `[REDACTED]`
-  written out, since a replay hands the program the mask where the recording handed it the key. A tape with
+  and its value, and a new member whose name is already one of a handed-back object's recorded names. (A key
+  and another key, and a key and the mask `[REDACTED]` written out, still compared equal at this point;
+  see "A recorded key has a mark of its own" under Security.) A tape with
   a member name that holds `[REDACTED#` in the program's own text was recorded differently by an earlier
   build of this version and stops with `replay_mismatch`; every other tape replays. `agent.obl` is rebuilt.
   Test: `agent_replay_test` (14,535 pairs of objects built from names and values that read as each other's

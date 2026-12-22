@@ -48,11 +48,11 @@ Every run says why it ended in one word: `completed`, `cancelled`, `deadline`, `
 
 ## Record and replay
 
-A model answers differently each time, and so can a tool. An `AgentTape` records each model reply and tool result of a run, and a replay hands them back in order, so the run repeats with no model, no tool and no key. Before it uses an answer the replay checks that the agent asks for the same thing (system prompt, messages, tools, tool name and arguments). A run that differs ends as `replay_mismatch`, and `GetMismatch()` says where, so a tape also catches a change to the program that alters what the model sees.
+A model answers differently each time, and so can a tool. An `AgentTape` records each model reply and tool result of a run, and a replay hands them back in order, so the run repeats with no model, no tool and no key. Before it uses an answer the replay checks that the agent asks for the same thing (system prompt, messages, tools, tool name and arguments, the model and its settings). A run that differs ends as `replay_mismatch`, and `GetMismatch()` says where, so a tape also catches a change to the program that alters what the model sees.
 
 {{example:replay}}
 
-`tape->Save(path)` and `AgentTape->Load(path)` keep a tape in a file; `Load` and `Parse` return `Nil` for a tape that cannot be read, and `SetTape(Nil)` removes the tape, so check before using it. Keys and key-shaped text are masked before they are recorded, but a tape holds your prompts and tool results. A clock, a random number or a file read outside a tool goes through `tape->Keep(name, value)`. The [reference](../AI.md#record-and-replay) lists what a tape does not cover.
+`tape->Save(path)` and `AgentTape->Load(path)` keep a tape in a file; `Load` and `Parse` return `Nil` for a tape that cannot be read or is not whole (cut short, changed, a member given twice, too large, a symbolic link), and `SetTape(Nil)` removes the tape, so check before using it. `Save` writes a file that only its owner can read, in one step. Keys and key-shaped text are taken out before they are recorded, each replaced with a mark of its own (`[REDACTED:` and digits of a salted hash), but a tape holds your prompts and tool results: keep it private. A clock, a random number or a file read outside a tool goes through `tape->Keep(name, value)`. The [reference](../AI.md#record-and-replay) lists what a tape does not cover.
 
 ## Local models, no key
 

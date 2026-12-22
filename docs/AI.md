@@ -1241,8 +1241,8 @@ class Live {
 - `AgentTool->SetDangerous(true)` sends every call through the `AgentApprover`; with no approver the call is refused.
 - Arguments are checked against the tool's schema before the handler runs. Write schemas with `required`, `enum`, bounds and `"additionalProperties": false`; a path or command line still needs checking inside the handler.
 - Model output and tool output are untrusted. Do not give one agent both a tool that reads untrusted content and a tool that can send or delete without approval.
-- API keys are masked in error messages and in `AgentResult->ToString()` and `ToJson()` (`Redactor->Scrub(text)` does the same for anything else you log).
-- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader is lexical: it refuses `..` and absolute paths but does not detect a symbolic link that points outside the directory.
+- API keys are masked in error messages and in `AgentResult->ToString()` and `ToJson()` (`Redactor->Scrub(text)` does the same for anything else you log). `Redactor->Add(secret)` registers a key of any length: one of 8 characters or more is masked wherever it is written, a shorter one where it stands alone.
+- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader refuses `..`, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB.
 
 **Limits.**
 
@@ -1459,14 +1459,51 @@ What a tape covers, and what it does not:
   A live cancel, or an `AgentScope` with nothing left, does not keep a replay from starting. Step, call and
   token budgets are counted again. A run that a scope refused while recording, for want of a
   limit or after a cancel, is on the tape too, and replays as refused.
-- The model's name and settings belong to the backend and are not checked.
-- Keys and key-shaped text are replaced with `[REDACTED]` before they are recorded, but a tape holds your
-  prompts and tool results. Treat the file as you would those.
-- Masking finds a key as it is written, in JSON that a string holds too. A key encoded some other way,
-  such as base64 or a URL escape, is not found.
-- The token after `Bearer` is masked by its shape. Written `bearer` or `BEARER`, a word of under 16
-  letters is taken for prose unless `Authorization` is named just before it, so register such a token
-  with `Redactor->Add`.
+- The model and its settings are compared: the provider, the model's name, the address asked, the token
+  limit and the temperature, as the backend's `GetSettings()` gives them (the `ChatSettings` interface; a
+  backend of your own that does not implement it is known by its `GetName()` alone). A replay with another
+  model or setting stops with `replay_mismatch` and says both. `tape->SetCheckSettings(false)` turns the
+  comparison off, for a tape that is replayed with a stand-in backend.
+- Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its
+  own: `[REDACTED:` and sixteen digits of a hash of the key and of a random salt the tape keeps, so the
+  same key has the same mark all through one tape, and another key, or another tape, has another.
+- The marks are made of the keys, and the salt is in the tape. Someone who has the tape can try
+  candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key.
+  A tape also holds your prompts and tool results. Keep the file as private as those: `Save` makes it
+  readable by its owner alone.
+- What is taken out: a registered key wherever it is written, also in base64 (either alphabet, at any
+  place in a longer base64 text such as the `user:password` of a `Basic` header), percent-encoded once or
+  twice, and spelled with JSON escapes, in JSON that a string holds too; a registered key of under 8
+  characters where it stands alone, with no letter or digit against it; text shaped like a key (`sk-...`,
+  `AIza...`, the token after `Bearer`); the whole value of a header line named `Authorization`,
+  `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` or `Api-Key`, whatever its scheme; and the
+  whole value, a number too, of a JSON member whose name says it holds a credential: those header names,
+  and a name whose last word is `token`, `secret`, `password`, `passwd`, `bearer`, `apikey` or starts with
+  `credential`, or is `key` after `api`, `secret`, `private` or `access` (`access_token`, `clientSecret`,
+  `x-api-key`; not `max_tokens` or `token_type`).
+- A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
+  say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
+  you have. A key with characters outside ASCII is not looked for in percent-encoding.
+- What can't be found is a key that is cut in pieces which are written in different values (half in one
+  argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
+  Nothing in such text says a key is there, so it can't be refused either.
+- A registered key of one to three characters is masked like any short key, where it stands alone. One
+  that is a single letter of a JSON escape (`n`, `t`) is met in every line end the tape writes, which
+  leaves the run recorded but not replayed, as described below.
+- `Save` writes the text to a new file beside the one named, which only its owner can read (mode 0600;
+  on Windows an access list for the owner and SYSTEM, inheriting nothing), and that file then takes the
+  place of the one named in one step. A save that fails returns false, leaves the old file as it was and
+  no other file behind, and `GetSaveError()` says why. A path that is a symbolic link or a directory is
+  refused.
+- `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
+  MiB), which is checked before anything is read; `Load(path, max_bytes, follow_links)` takes a limit of
+  your own and can be told to read through a link.
+- A tape ends with a line that counts its events and gives the SHA-256 of all lines before it. A tape
+  that is cut short, also exactly at the end of a run, that has an event added, removed, moved or
+  changed, that gives a member twice anywhere (however the name is spelled), that is nested more than 64
+  deep or holds more than `AgentTape->MaxEvents()` events (1,000,000) is not read: `Load` and `Parse`
+  return `Nil`, and `LoadProblem(path)` and `Problem(text)` say why. The checksum catches damage, not
+  forgery: it is not keyed.
 - A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
   not on the tape, so a replay keeps what it had.
 - A tool or approver that changes the arguments of a call other than its own can't be replayed: the
@@ -1481,13 +1518,16 @@ What a tape covers, and what it does not:
   the tape, so the agent would call the real model and run real tools.
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
   ends as `replay_mismatch`.
-- The check compares the masked text, so two requests that differ only in a key look the same, and so
-  does text that writes out the mask `[REDACTED]` itself where the other had the key. That second case is how a replay
-  works at all: it hands your program the mask where the recording handed it the key, and what the program
-  builds from it (the next prompt, a schema) has to compare as it did. A secret you register with
-  `Redactor->Add` has to be registered for the replay too.
-- A number that is a key is recorded as a number, and comes back as one: `-0e-15`, a zero no one writes,
-  with two more digits for each character beside the key (`-0e-0915` for a 9 in front of it). So a number
+- The check compares what was not taken out as it is written, and each key by its mark. So a request
+  with another key where a key was does not replay, and neither does one with the text `[REDACTED]` or a
+  made-up mark there. The one text that replays in a key's place is that key's own mark from that tape:
+  a replay hands your program the mark where the recording handed it the key, and what the program builds
+  from it (the next prompt, a schema) has to compare as it did. A key spelled another way (with a JSON
+  escape, say) has another mark. A secret you register with `Redactor->Add` has to be registered for the
+  replay too.
+- A number that is a key is recorded as a number, and comes back as one: `-0e-15` and 32 digits for the
+  key's mark, a zero no one writes, with two more digits for each character beside the key (`-0e-0915...`
+  for a 9 in front of it). So a number
   that is a key never compares equal to a string, whatever the string says. Nor to a number of your own
   or the model's that is written that way: such a number is recorded with `16` put in (`-0e-1615`), which
   no masked number starts with. The value a replay hands back is known by which object it is, so pass that
@@ -1500,18 +1540,20 @@ What a tape covers, and what it does not:
   a number, an object a replay hands back is known by which object it is, and keeps its recorded names when
   it is passed on; copy its members into an object of your own and a name like `[REDACTED#2]` is a name you
   wrote, which stops the replay.
-- So two schemas, or two sets of arguments, are recorded as the same text only when they differ in nothing
-  but a key, or the mask written where the other had a key. Where masking can't keep that promise, the run
-  is recorded but not replayed, and a replay of it stops with `replay_mismatch`: a text escaped too many
+- So no two schemas, sets of arguments or prompts are recorded as the same text. Where masking can't
+  keep that promise, the run is recorded but not replayed, and a replay of it stops with `replay_mismatch`: a text escaped too many
   times over to look through, JSON in a string whose masked form does not line up with how it was spelled,
   and a registered key that spells what masking itself writes (`#0#2]...`, `-0e-0915`) or that reaches across
   a name and its value.
 - Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
 - One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
-  inside a tool is replaced by that tool's recorded result.
+  inside a tool is replaced by that tool's recorded result. Two tapes share nothing: what one of them
+  could not mask leaves the other's runs as they are.
+- What a replay says differs (`GetMismatch()`, the result's error) has registered keys taken out, as
+  every error of a backend has.
 - Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
 
-`agent_replay_test` in the regression suite covers these cases.
+`agent_replay_test` and `agent_tape_safety_test` in the regression suite cover these cases.
 
 ### Local models with Ollama
 
