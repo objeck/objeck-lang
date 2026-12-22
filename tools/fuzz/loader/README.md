@@ -16,6 +16,11 @@ allocate without bound.
 | `make_regression_inputs.py` | writes the regression inputs (below) |
 | `run_nightly.py` | the nightly driver: build, seed, fuzz, replay, report (below) |
 
+`build.sh --check [out dir]` builds a third program, `loader_check`, with AddressSanitizer
+and UBSan and no libFuzzer, so g++ will do (`CXX=g++`): it loads and verifies one `.obe` and
+prints `accepted` or `refused` with the reason. `../adhoc/obe_campaign.py --checker` runs it on
+every changed program before the VM does.
+
 The two targets:
 
 - `loader_fuzz` takes a **decompressed image**, the bytes `Loader::Load` reads

@@ -299,6 +299,7 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       // copy vm and file parameters
       wchar_t* vm_name = wide_args[0];
       wchar_t* file_name = wide_args[1];
+      wchar_t* file_name_at = wide_args[2];
 
       delete[] wide_args;
       wide_args = nullptr;
@@ -306,12 +307,18 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       // copy file parameters
       std::string line;
       std::vector<std::wstring> file_line_params;
+      // A line ends in LF or CR LF, on every system, and the last one may end with the file. Every
+      // other byte is the argument's: a CR anywhere else, one that ends the file included, and 0x1A,
+      // which ended the file where the C library read it as text (Windows). A NUL cannot be in one.
+      if(text.find('\0') != std::string::npos) {
+        std::wcerr << L"The argument file holds a NUL byte: '" << (file_name_at + 1) << L"'" << std::endl;
+        VmExit(1);
+      }
       while(std::getline(file_in, line)) {
-#ifdef _WIN32
-        if(!line.empty() && line.back() == '\r') {
+        // at the end of the file there was no LF for the CR to belong to
+        if(!file_in.eof() && !line.empty() && line.back() == '\r') {
           line.pop_back();
         }
-#endif
         file_line_params.push_back(BytesToUnicode(line));
       }
 

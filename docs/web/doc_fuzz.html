@@ -75,6 +75,7 @@
       <tr><td data-label="file"><code>run_nightly.py</code></td><td data-label="role">the nightly driver: build, seed, fuzz, replay, report (below)</td></tr>
      </tbody>
     </table>
+    <p><code>build.sh --check [out dir]</code> builds a third program, <code>loader_check</code>, with AddressSanitizer and UBSan and no libFuzzer, so g++ will do (<code>CXX=g++</code>): it loads and verifies one <code>.obe</code> and prints <code>accepted</code> or <code>refused</code> with the reason. <code>../adhoc/obe_campaign.py --checker</code> runs it on every changed program before the VM does.</p>
     <p>The two targets:</p>
     <ul>
      <li><code>loader_fuzz</code> takes a <strong>decompressed image</strong>, the bytes <code>Loader::Load</code> reads after the file layer has inflated them. This is where the work is done.</li>

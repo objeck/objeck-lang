@@ -961,6 +961,15 @@ socket<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <p>A line read (<code>ReadLine</code>, <code>ReadString</code>) ends at a carriage return, a line feed or the two together, on a TCP socket, a TLS socket and a pipe alike. It returns as soon as the line end has arrived: after a bare carriage return it does not wait to see whether a line feed follows, and a line feed that arrives later is dropped by the next read, so the pair is one line end however its two bytes are delivered.</p>
     <p><strong>Known limit: closing a plain socket under another thread's read.</strong> <code>Close()</code> on a <code>TCPSocket</code>, <code>TCPSocketServer</code>, <code>UDPSocket</code>, <code>UDPSocketServer</code> or <code>Pipe</code> may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked <code>Accept()</code>, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out, and a blocked <code>Pipe</code> read only when the other end closes. A thread that has started a read and is paused just before its system call makes that call after the other thread's <code>Close()</code>; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use <code>SetRecvTimeout</code>), or wait until the reader has returned before opening the next connection. <code>TCPSecureSocket</code> and <code>DTLSSocket</code> do not have this window.</p>
+    <h3 id="arguments-from-a-file">Arguments from a File</h3>
+    <p><code>obr program.obe @arguments.txt</code> takes the program's arguments from a file, one a line:</p>
+    <ul>
+     <li>a line ends in LF or CR LF, on every system, and the last line may end with the file;</li>
+     <li>an empty line is an empty argument;</li>
+     <li>every other byte is part of the argument: spaces and quotes, a CR that no LF follows (also at the end of the file), and 0x1A, which is not an end of file on Windows either;</li>
+     <li>the text is UTF-8, and a file that holds a NUL byte is refused.</li>
+    </ul>
+    <p>A file that is not there is not an error: the program gets the text <code>@arguments.txt</code>. One that is there and cannot be read, or only in part, is.</p>
     <h3 id="named-pipes">Named Pipes</h3>
 <pre class="line-numbers"><code class="language-objeck">pipe <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Pipe</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"foobar"</span>, <span class="t-cls">Pipe</span><span class="t-op">-&gt;</span><span class="t-cls">Mode</span><span class="t-op">-&gt;</span>CREATE);
 <span class="t-kw">if</span>(pipe<span class="t-op">-&gt;</span>Connect()) {
@@ -970,6 +979,7 @@ socket<span class="t-op">-&gt;</span>Close();
 };
 </code></pre>
     <p><code>ReadLine</code> gives one line for each line end in what the other side wrote, whether the lines were written one at a time or several in one write. On Windows a write with no line end in it is also a line by itself, as in the example above; on Linux and macOS the same bytes are returned when a line end follows or the writer closes.</p>
+    <p><code>Close()</code> of a pipe ends the reads that other threads are blocked in on Windows, however many there are; on Linux and macOS they end when the other side closes (see the known limit above).</p>
     <p><code>ReadBuffer</code> returns 0 when the other end has closed, and -1 when the read failed or the pipe is not open. <code>Console-&gt;ReadBuffer</code> does the same for standard input, and a file's <code>ReadBuffer</code> for a file.</p>
     <p>A file, a pipe and the console also keep the error of a failed read: <code>IsOK()</code> is false and <code>GetLastError()</code> has its number, until <code>ClearError()</code>. This does not change what a read returns: <code>ReadLine</code> and <code>ReadByte</code> return the same when the read failed as at the end (<code>Nil</code> for a file and the console, an empty line for a pipe, and 0), and only <code>IsOK()</code> tells which it was:</p>
 <pre class="line-numbers"><code class="language-objeck">line <span class="t-op">:=</span> <span class="t-cls">Console</span><span class="t-op">-&gt;</span>ReadLine();

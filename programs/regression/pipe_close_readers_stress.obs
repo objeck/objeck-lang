@@ -1,0 +1,176 @@
+# TIMEOUT: 90
+#~
+# Close() of a pipe under several blocked reads, many times over
+#
+# pipe_close_blocked_read.obs has one reader and one close of each kind. Here several threads wait in
+# a read of the same end while others close it, also two at once, with no pause that lets the reads
+# settle in: every reader has to return, none with data, and each round's pipe is a new one, which
+# may get the number of the last. On Windows it is this end that is closed; on Linux and macOS a
+# close does not end a read of the same end, so there it is the peer's.
+#
+# A round that hangs is ended after 30 seconds, with a word on where it was.
+~#
+
+use System.Concurrency, System.IO;
+
+class PipeOwner from Thread {
+	@name : String;
+	@pipe : Pipe;
+
+	New(name : String) {
+		Parent("pipe-owner");
+		@name := name;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+	}
+
+	method : public : GetPipe() ~ Pipe {
+		return @pipe;
+	}
+}
+
+class PipeReader from Thread {
+	@pipe : Pipe;
+	@kind : Int;
+	@got : Int;
+
+	New(pipe : Pipe, kind : Int) {
+		Parent("pipe-reader");
+		@pipe := pipe;
+		@kind := kind;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		select(@kind % 4) {
+			label 0: {
+				@got := @pipe->ReadBuffer(0, 8, Byte->New[8]);
+			}
+			label 1: {
+				@got := @pipe->ReadBuffer(0, 8, Char->New[8]);
+			}
+			label 2: {
+				# Nil when the pipe was closed before the read began
+				line := @pipe->ReadLine();
+				@got := line = Nil ? 0 : line->Size();
+			}
+			other: {
+				@got := @pipe->ReadByte();
+			}
+		};
+	}
+
+	method : public : GetGot() ~ Int {
+		return @got;
+	}
+}
+
+class PipeCloser from Thread {
+	@pipe : Pipe;
+
+	New(pipe : Pipe) {
+		Parent("pipe-closer");
+		@pipe := pipe;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@pipe->Close();
+	}
+}
+
+class Watchdog from Thread {
+	New() {
+		Parent("watchdog");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		Thread->Sleep(30000);
+		PipeCloseReadersStress->Fail("it did not return in 30 seconds");
+	}
+}
+
+class PipeCloseReadersStress {
+	@at : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		Watchdog->New()->Execute(Nil);
+		windows := Runtime->GetPlatform()->Has("Windows");
+		readers := 6;
+		rounds := 60;
+		data := 0;
+
+		for(round := 0; round < rounds; round += 1;) {
+			@at := "round {$round}, connecting";
+			ends := Connect(round);
+			side := round % 2;
+			here := ends[side];
+			there := ends[1 - side];
+
+			waiting := PipeReader->New[readers];
+			for(i := 0; i < readers; i += 1;) {
+				waiting[i] := PipeReader->New(here, round + i);
+				waiting[i]->Execute(Nil);
+			};
+			# closed under reads that wait, under reads that are starting, and in between
+			Thread->Sleep(round % 3 * 10);
+
+			@at := "round {$round}, closing";
+			closed := windows ? here : there;
+			closers := PipeCloser->New[2];
+			closers[0] := PipeCloser->New(closed);
+			closers[1] := PipeCloser->New(closed);
+			closers[0]->Execute(Nil);
+			closers[1]->Execute(Nil);
+			closers[0]->Join();
+			closers[1]->Join();
+			if(closed->IsOpen()) {
+				Fail("the pipe is still open");
+			};
+
+			for(i := 0; i < readers; i += 1;) {
+				@at := "round {$round}, reader {$i}";
+				waiting[i]->Join();
+				if(waiting[i]->GetGot() > 0) {
+					data += 1;
+				};
+			};
+			here->Close();
+			there->Close();
+		};
+
+		if(data > 0) {
+			@at := "all rounds";
+			Fail("{$data} reads returned data that nobody wrote");
+		};
+		"PASS: {$rounds} pipes closed under {$readers} reads each"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Fail(why : String) ~ Nil {
+		"FAIL: {$@at}: {$why}"->PrintLine();
+		Runtime->Exit(1);
+	}
+
+	# the two ends of a new pipe: the owner's, then the client's
+	function : Connect(round : Int) ~ Pipe[] {
+		id := Int->Random(100000, 999999);
+		name := "objeck-pipe-stress-{$id}-{$round}";
+		owner := PipeOwner->New(name);
+		owner->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 500; tries += 1;) {
+			Thread->Sleep(5);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		owner->Join();
+
+		ends := Pipe->New[2];
+		ends[0] := owner->GetPipe();
+		ends[1] := client;
+		return ends;
+	}
+}
