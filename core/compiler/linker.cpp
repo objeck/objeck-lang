@@ -1019,8 +1019,13 @@ char* Library::LoadFileBuffer(std::wstring filename, size_t& buffer_size)
       throw CompilerFatal(L"Unable to allocate memory for file: '" + filename + L"'");
     }
     in.read(buffer, buffer_size);
+    const bool whole = (size_t)in.gcount() == buffer_size;
     // close file
     in.close();
+    if(!whole) {
+      free(buffer);
+      throw CompilerFatal(L"Unable to read file: '" + filename + L"'");
+    }
 
 #ifdef _DIAG_LIB
     if(LibraryCacheEnabled()) {

@@ -1128,7 +1128,13 @@ inline wchar_t* LoadFileBuffer(const std::wstring &filename, size_t& buffer_size
     }
 
     in.read(buffer, buffer_size);
+    const bool whole = (size_t)in.gcount() == buffer_size;
     in.close();
+    // the part that was read, with zeros after it, is not the file
+    if(!whole) {
+      free(buffer);
+      return nullptr;
+    }
   }
   else {
     return nullptr;

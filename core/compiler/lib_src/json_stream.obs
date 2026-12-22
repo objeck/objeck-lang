@@ -1057,9 +1057,9 @@ stream->Close();
 		}
 
 		# Whether a read that returned no byte found the end of the input, and not a failure. A socket and a
-		# pipe answer 0 when the peer has closed and a negative number when the read failed or timed out. A TLS peer
-		# says that it closes (close_notify), which the socket reports as an error of that name. A file answers 0
-		# in both cases, and knows whether it is at its end.
+		# pipe answer 0 when the peer has closed, a file at its end, and all of them a negative number when the
+		# read failed or timed out. A TLS peer says that it closes (close_notify), which the socket reports as an
+		# error of that name.
 		method : IsEnd(read : Int) ~ Bool {
 			if(@input->TypeOf(System.IO.Net.TCPSecureSocket)) {
 				if(read = 0) {
@@ -1072,19 +1072,7 @@ stream->Close();
 				return reason->Has("peer notified us that the connection is going to be closed");
 			};
 
-			if(read <> 0) {
-				return false;
-			};
-
-			if(@input->TypeOf(System.IO.Filesystem.FileReader)) {
-				return @input->As(System.IO.Filesystem.FileReader)->IsEoF();
-			};
-
-			if(@input->TypeOf(System.IO.Filesystem.FileReaderWriter)) {
-				return @input->As(System.IO.Filesystem.FileReaderWriter)->IsEoF();
-			};
-
-			return true;
+			return read = 0;
 		}
 
 		# a line of a file, from blocks of it. A line inside the block is cut from it whole and looked at once

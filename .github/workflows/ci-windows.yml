@@ -1288,6 +1288,16 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_console_read_failure.py "%BIN%"
 
+    # A read of a file that failed was 0, the end of the file: ReadFile gave zeros for
+    # the rest. Needs another process on Windows, to lock a region of the file.
+    - name: A file read that fails part way is not the end of the file (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_file_read_failure.py "%BIN%"
+
     - name: Console WriteBuffer honours the offset (Windows)
       working-directory: ./programs/regression
       shell: cmd

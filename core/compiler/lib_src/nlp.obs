@@ -1779,7 +1779,7 @@ suggestions := checker->Suggest("teh", 2, 3);
 		#~
 		Adds the words of a file to the list, case folded.
 		@param path newline-delimited word list
-		@return the number of words read, or -1 when the file did not open (see GetError)
+		@return the number of words read, or -1 when the file did not open or could not be read whole (see GetError)
 		~#
 		method : public : Load(path : String) ~ Int {
 			if(path = Nil) {
@@ -1805,7 +1805,13 @@ suggestions := checker->Suggest("teh", 2, 3);
 				};
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				@error := "the word list '{$path}' could not be read whole";
+				@loaded := false;
+				return -1;
+			};
 
 			@error := Nil;
 			@loaded := added > 0;
@@ -2917,7 +2923,11 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 				};
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return -1;
+			};
 
 			return added;
 		}
@@ -3628,7 +3638,11 @@ tokenizer->Decode(ids)->PrintLine();                  # he ' s unaffable !
 				lines->AddBack(line);
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return Nil;
+			};
 
 			return lines->ToArray();
 		}
@@ -6598,7 +6612,11 @@ text := apis->ToText("CreateFileW,ReadFile", 0);        # "CreateFileW ReadFile"
 				lines->AddBack(line);
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return Nil;
+			};
 
 			if(lines->Size() < 4 | <>lines->Get(0)->Equals("[PAD]") | <>lines->Get(1)->Equals("[UNK]") |
 					<>lines->Get(2)->Equals("[CLS]") | <>lines->Get(3)->Equals("[SEP]")) {

@@ -921,7 +921,7 @@ socket<span class="t-op">-&gt;</span>Close();
 };
 </code></pre>
     <p><code>ReadLine</code> gives one line for each line end in what the other side wrote, whether the lines were written one at a time or several in one write. On Windows a write with no line end in it is also a line by itself, as in the example above; on Linux and macOS the same bytes are returned when a line end follows or the writer closes.</p>
-    <p><code>ReadBuffer</code> returns 0 when the other end has closed, and -1 when the read failed or the pipe is not open. <code>Console-&gt;ReadBuffer</code> does the same for standard input.</p>
+    <p><code>ReadBuffer</code> returns 0 when the other end has closed, and -1 when the read failed or the pipe is not open. <code>Console-&gt;ReadBuffer</code> does the same for standard input, and a file's <code>ReadBuffer</code> for a file. A file also keeps the error of a failed read: <code>IsOK()</code> is false and <code>GetLastError()</code> has its number, which is how to tell why <code>ReadLine</code> returned <code>Nil</code>.</p>
     <h3 id="threading-with-mutexes">Threading with Mutexes</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">class</span> <span class="t-cls">CalculateThread</span> <span class="t-kw">from</span> <span class="t-cls">Thread</span> {
   ...

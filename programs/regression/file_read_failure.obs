@@ -1,0 +1,143 @@
+# EXTRA_LIBS: json,json_stream,nlp
+#~
+# A file read that fails returns -1, and 0 only at the end of the file
+#
+# Both were 0, so what had been read passed for the whole file, and ReadFile and ReadBinaryFile
+# returned a buffer of zeros for a file that could not be read. The error is kept with the file:
+# IsOK is false and GetLastError has its number, for the calls whose result cannot say it.
+#
+# What opens for reading and refuses every read: a directory on Linux and macOS, the root of the
+# named pipes on Windows. check_file_read_failure.py has reads that fail part way through a file.
+~#
+
+use System.IO, System.IO.Filesystem, Data.JSON.Stream, Data.JSON;
+
+class FileReadFailure {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		windows := Runtime->GetPlatform()->Has("Windows");
+		refused := windows ? "\\\\.\\pipe\\" : "/";
+
+		reader := FileReader->New(refused);
+		Check("the refused file opens", reader->IsOpen());
+
+		bytes := Byte->New[8];
+		bytes[0] := 7;
+		Same("bytes", reader->ReadBuffer(0, 8, bytes), -1);
+		Same("bytes again", reader->ReadBuffer(4, 4, bytes), -1);
+		Same("no bytes asked for", reader->ReadBuffer(0, 0, bytes), 0);
+		Check("the array is as it was", bytes[0] = 7);
+		Check("the error is kept", <>reader->IsOK() & reader->GetLastError() <> 0);
+		Check("not at the end", <>reader->IsEoF());
+
+		reader->ClearError();
+		chars := Char->New[8];
+		Same("characters", reader->ReadBuffer(0, 8, chars), -1);
+		Check("the error is kept, characters", <>reader->IsOK());
+
+		reader->ClearError();
+		Check("a line", reader->ReadLine() = Nil);
+		Check("the error is kept, line", <>reader->IsOK());
+
+		reader->ClearError();
+		Check("a byte", reader->ReadByte() = 0);
+		Check("the error is kept, byte", <>reader->IsOK());
+		reader->Close();
+		Same("a closed file", reader->ReadBuffer(0, 8, bytes), -1);
+
+		# a stream over the file fails, and does not find an empty document
+		reader := FileReader->New(refused);
+		stream := StreamParser->New(reader);
+		while(stream->Next()) {};
+		Check("the stream says so", stream->HasError());
+		reader->Close();
+
+		if(<>windows) {
+			# has a size, and gave that many zeros
+			Check("a whole file that cannot be read", FileReader->ReadBinaryFile(refused) = Nil);
+			Check("the same, reader and writer", FileReaderWriter->ReadBinaryFile(refused) = Nil);
+		};
+
+		Check("a vocabulary that cannot be read", <>System.NLP.WordPieceTokenizer->New(refused)->IsLoaded());
+
+		TestGood();
+		TestCommandOutput(windows);
+
+		if(@fails > 0) {
+			"FAIL: {$@fails}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	# a clean end is 0, and no error
+	function : TestGood() ~ Nil {
+		name := "file_read_failure.tmp";
+		FileWriter->WriteFile(name, "one\ntwo");
+
+		reader := FileReader->New(name);
+		bytes := Byte->New[8];
+		Same("a short read", reader->ReadBuffer(0, 8, bytes), 7);
+		Same("the end, bytes", reader->ReadBuffer(0, 8, bytes), 0);
+		chars := Char->New[8];
+		Same("the end, characters", reader->ReadBuffer(0, 8, chars), 0);
+		Check("the end, byte", reader->ReadByte() = 0);
+		Check("the end, line", reader->ReadLine() = Nil);
+		Check("the end is no error", reader->IsOK() & reader->IsEoF());
+
+		reader->Rewind();
+		Check("a line", reader->ReadLine()->Equals("one"));
+		Check("the last line", reader->ReadLine()->Equals("two"));
+		Check("no more lines", reader->ReadLine() = Nil & reader->IsOK());
+		reader->Close();
+		Check("no error at the close", reader->IsOK());
+
+		Check("the whole text", FileReader->ReadFile(name)->Equals("one\ntwo"));
+		Same("the whole file", FileReader->ReadBinaryFile(name)->Size(), 7);
+
+		# reading back what was written
+		both := FileReaderWriter->New(name);
+		both->WriteString("abc");
+		both->Rewind();
+		Same("written and read", both->ReadBuffer(0, 8, bytes), 3);
+		Same("its end", both->ReadBuffer(0, 8, bytes), 0);
+		Check("no error in it", both->IsOK());
+		both->Close();
+
+		File->Delete(name);
+	}
+
+	# a 0x1A in the output of a command ended the output on Windows
+	function : TestCommandOutput(windows : Bool) ~ Nil {
+		name := "file_read_failure.tmp";
+		FileWriter->WriteFile(name, "one\r\nt\x1Awo\r\n\r\nend");
+		command := windows ? "type {$name}" : "cat {$name}";
+		result := Runtime->CommandOutput(command);
+		lines := result->GetOutput();
+		Same("the command's status", result->GetStatus(), 0);
+		Same("all of its lines", lines->Size(), 4);
+		if(lines->Size() = 4) {
+			Same("the line with the 0x1A", lines[1]->Trim()->Size(), 4);
+			Check("the last line", lines[3]->Equals("end"));
+			if(windows) {
+				Check("no line ends", lines[0]->Equals("one") & lines[2]->IsEmpty());
+			};
+		};
+		File->Delete(name);
+	}
+
+	function : Same(what : String, got : Int, want : Int) ~ Nil {
+		if(got <> want) {
+			@fails += 1;
+			"[FAIL] {$what}: {$got}, not {$want}"->PrintLine();
+		};
+	}
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@fails += 1;
+			"[FAIL] {$what}"->PrintLine();
+		};
+	}
+}
