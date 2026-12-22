@@ -151,6 +151,55 @@ class JsonMaker {
 				buffer += ",\n\t";
 			};
 		};
+		buffer += "\n\t},\n\t\"hidden-functions\": {\n\t";
+
+		# The functions left out above because their author marked them '@hidden', by name, each with the classes
+		# that have it. Completion lists the methods of a compiled library, which does not say so itself: this is
+		# what it leaves out, and nothing is offered from here. A name that has another overload is not in it.
+		hidden := Map->New()<String, Vector<String>>;
+		each(bundle_pair in bundle_pairs) {
+			class_pairs := bundle_pair->GetSecond()->GetClasses()->GetKeyValues()<Pair<String, ClassSnippet>>;
+			each(class_pair in class_pairs) {
+				function_names := class_pair->GetSecond()->GetFunctionNames()<String>;
+				each(function_name in function_names) {
+					is_hidden := true;
+					functions := class_pair->GetSecond()->GetFunctions(function_name)<FuncSnippet>;
+					each(func in functions) {
+						is_hidden := is_hidden & func->IsHidden();
+					};
+
+					if(is_hidden) {
+						owners := hidden->Find(function_name);
+						if(owners = Nil) {
+							owners := Vector->New()<String>;
+							hidden->Insert(function_name, owners);
+						};
+						owner := String->New(bundle_pair->GetFirst());
+						owner += '.';
+						owner += class_pair->GetFirst();
+						owners->AddBack(owner);
+					};
+				};
+			};
+		};
+
+		hidden_names := hidden->GetKeys()<String>;
+		each(i : hidden_names) {
+			hidden_name := hidden_names->Get(i);
+			owners := hidden->Find(hidden_name);
+			buffer += "\t\"{$hidden_name}\": [";
+			each(j : owners) {
+				owner := owners->Get(j);
+				buffer += "\"{$owner}\"";
+				if(j + 1 < owners->Size()) {
+					buffer += ", ";
+				};
+			};
+			buffer += "]";
+			if(i + 1 < hidden_names->Size()) {
+				buffer += ",\n\t";
+			};
+		};
 		buffer += "\n\t}\n}";
 
 		FileWriter->WriteFile("out.json", buffer);

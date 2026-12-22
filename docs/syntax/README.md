@@ -18,7 +18,7 @@ where the grammar expects one, and are ordinary names everywhere else
 | `model` | at the start of a declaration, `model Name(`, `model Name ~`, `model Name {` | `^\s*model\s+Name\s*[(~{]` |
 | `infer` | before a model call, `infer Name(...) using importance(...)` (`using` and its method are words there too) | `infer\s+Name\s*\(` |
 | `sample` | before a distribution, `sample Dist(...)` | `sample\s+Name\s*\(` |
-| `observe` | at the start of a statement, followed by a value | `observe\s+value` and not `:=` or `->` |
+| `observe` | at the start of a statement, followed by a value: `observe rain;`, `observe 3.5 ~ Normal(m, s);`, `observe (x + 1.0) ~ Normal(m, s);`. `observe (x);` alone is written as a call of a function named `observe` is, which is what it is outside a model, so it is left alone | `observe\s+value`, or `observe (...)` with an operator after the parenthesis |
 | `json` | before `{` (a JSON literal, and the `class Name : json` modifier) | `json\s*\{` |
 
 A format whose keyword list has no context (Geany, Notepad++, Lite XL, BBEdit, GeSHi) must **not** get these words,

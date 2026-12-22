@@ -45,6 +45,121 @@
 using namespace Runtime;
 
 // ============================================
+// Request arguments
+// ============================================
+
+// An argument a request cannot be carried out with. Run() answers the request
+// with the message; the handler that threw has changed nothing yet.
+struct DapArgError {
+  std::string message;
+};
+
+// Every member of a request's 'arguments' is read through one of these. A
+// member that is missing or null is optional and takes the default; one of the
+// wrong type, or a number that does not fit, is refused by name. The JSON
+// library's own readers answered with an internal error text at best, and an
+// integer it converts without a range check became another number: 'start: -1'
+// indexed an array with it, and 2^32 + 1 named line 1.
+static const json& Member(const json& args, const char* name)
+{
+  static const json absent;
+  if(!args.is_object()) {
+    return absent;
+  }
+  const json::const_iterator found = args.find(name);
+  return found == args.end() ? absent : *found;
+}
+
+static int64_t Int64Arg(const json& args, const char* name, int64_t missing, int64_t low, int64_t high)
+{
+  const json& value = Member(args, name);
+  if(value.is_null()) {
+    return missing;
+  }
+  if(!value.is_number_integer()) {
+    throw DapArgError{std::string("'") + name + "' must be an integer"};
+  }
+  const bool too_large = value.is_number_unsigned() && value.get<uint64_t>() > (uint64_t)INT64_MAX;
+  if(too_large || value.get<int64_t>() < low || value.get<int64_t>() > high) {
+    throw DapArgError{std::string("'") + name + "' is out of range"};
+  }
+  return value.get<int64_t>();
+}
+
+static int IntArg(const json& args, const char* name, int missing, int low = 0)
+{
+  return (int)Int64Arg(args, name, missing, low, INT_MAX);
+}
+
+static bool BoolArg(const json& args, const char* name, bool missing)
+{
+  const json& value = Member(args, name);
+  if(value.is_null()) {
+    return missing;
+  }
+  if(!value.is_boolean()) {
+    throw DapArgError{std::string("'") + name + "' must be true or false"};
+  }
+  return value.get<bool>();
+}
+
+static std::string StringArg(const json& args, const char* name, const std::string& missing = "")
+{
+  const json& value = Member(args, name);
+  if(value.is_null()) {
+    return missing;
+  }
+  if(!value.is_string()) {
+    throw DapArgError{std::string("'") + name + "' must be a string"};
+  }
+  return value.get<std::string>();
+}
+
+static json ObjectArg(const json& args, const char* name)
+{
+  const json& value = Member(args, name);
+  if(value.is_null()) {
+    return json::object();
+  }
+  if(!value.is_object()) {
+    throw DapArgError{std::string("'") + name + "' must be an object"};
+  }
+  return value;
+}
+
+// An array whose elements are all objects, or all strings
+static json ArrayArg(const json& args, const char* name, bool of_objects = true)
+{
+  const json& value = Member(args, name);
+  if(value.is_null()) {
+    return json::array();
+  }
+  if(!value.is_array()) {
+    throw DapArgError{std::string("'") + name + "' must be an array"};
+  }
+  for(const json& element : value) {
+    if(of_objects ? !element.is_object() : !element.is_string()) {
+      throw DapArgError{std::string("'") + name + "' must be an array of " + (of_objects ? "objects" : "strings")};
+    }
+  }
+  return value;
+}
+
+// 'format: {hex: true}' of variables and evaluate
+static bool HexArg(const json& args)
+{
+  return BoolArg(ObjectArg(args, "format"), "hex", false);
+}
+
+// A source line. A line that no file has is not a malformed request: the
+// breakpoint on it is answered as one that cannot be set.
+static int LineOf(const json& args, const char* name)
+{
+  const int64_t line = Int64Arg(args, name, 0, INT64_MIN, INT64_MAX);
+  return line < 1 || line > INT_MAX ? 0 : (int)line;
+}
+
+// ============================================
 // Construction
 // ============================================
 
@@ -54,6 +169,9 @@ DapAdapter::DapAdapter()
   seq = 1;
   is_initialized = false;
   is_launched = false;
+  is_configured = false;
+  is_started = false;
+  worker_looping = false;
   is_terminated = false;
   is_stopped = false;
   resume_requested = false;
@@ -117,6 +235,17 @@ struct DapAdapter::Inbox {
     return true;
   }
 
+  // the next message that has already arrived, without waiting for one
+  bool TryPop(std::string& message) {
+    std::lock_guard<std::mutex> lock(mtx);
+    if(queue.empty()) {
+      return false;
+    }
+    message = std::move(queue.front());
+    queue.pop_front();
+    return true;
+  }
+
   bool IsCancelled(int request_seq) {
     std::lock_guard<std::mutex> lock(mtx);
     return cancelled.count(request_seq) > 0;
@@ -147,17 +276,21 @@ static void ReadRequests(std::shared_ptr<DapAdapter::Inbox> inbox, int fd)
     if(message.find("\"cancel\"") != std::string::npos) {
       try {
         json parsed = json::parse(message);
-        if(parsed.value("command", "") == "cancel" && parsed.contains("arguments") && parsed["arguments"].is_object() &&
-           parsed["arguments"].contains("requestId") && parsed["arguments"]["requestId"].is_number_integer()) {
+        // read as the main thread reads it; what it will refuse names nothing
+        if(parsed.is_object() && StringArg(parsed, "command") == "cancel" && Member(ObjectArg(parsed, "arguments"), "requestId").is_number()) {
+          const int request_id = IntArg(ObjectArg(parsed, "arguments"), "requestId", 0);
           // bounded: ids of requests that already finished are never taken back out
           if(inbox->cancelled.size() > 1024) {
             inbox->cancelled.clear();
           }
-          inbox->cancelled.insert(parsed["arguments"]["requestId"].get<int>());
+          inbox->cancelled.insert(request_id);
         }
       }
       catch(const json::exception&) {
         // not a request the main thread can answer either
+      }
+      catch(const DapArgError&) {
+        // the main thread answers it with the error
       }
     }
 
@@ -560,6 +693,8 @@ void DapAdapter::Run()
   // messages (via SendMessage / ReadMessage) reach the editor.
   RedirectProgramStdio();
   StartOutputReaders();
+  session_thread = std::this_thread::get_id();
+  Debugger::SetExitHook(this);
 
   // The editor's requests are read on a thread of their own; it is never joined
   // (it may be blocked in read() when the session ends) and keeps only the inbox.
@@ -569,6 +704,9 @@ void DapAdapter::Run()
   while(!disconnect_requested) {
     std::string msg_str;
     if(!inbox->Pop(msg_str)) {
+      // The client is gone without a word, as an editor that crashed is. A stopped
+      // program would wait for it for ever, and this process with it.
+      EndSession();
       break;
     }
 
@@ -577,9 +715,14 @@ void DapAdapter::Run()
     int request_seq = 0;
     try {
       msg = json::parse(msg_str);
-      command = msg.value("command", "");
-      request_seq = msg.value("seq", 0);
-      json args = msg.value("arguments", json::object());
+      // Only a request is answered. This adapter sends none of its own, so a
+      // response is to nothing, and a message that is no object has no seq.
+      if(!msg.is_object() || StringArg(msg, "type", "request") != "request") {
+        continue;
+      }
+      request_seq = IntArg(msg, "seq", 0);
+      command = StringArg(msg, "command");
+      const json args = ObjectArg(msg, "arguments");
       current_request_seq = request_seq;
 
       // A request cancelled before its turn is not started
@@ -709,13 +852,35 @@ void DapAdapter::Run()
       // garbled bytes: there is no seq to answer, so drop the message as before
       continue;
     }
-    catch(const json::exception& e) {
-      // A message that parses but carries unexpected types reaches the handlers
-      // and throws from inside nlohmann (type_error, invalid_iterator,
-      // other_error). Unwinding out of Run() reaches main(), which has no
-      // handler, so the process terminates and the whole debug session dies over
-      // one malformed request. Answer with a DAP error and keep serving.
+    catch(const DapArgError& e) {
+      // an argument the handler cannot work with; it said which
+      SendResponse(request_seq, command, json::object(), false, e.message);
+    }
+    catch(const std::exception& e) {
+      // Nothing one request does may end the session: an exception that unwinds
+      // out of Run() ends the process. The arguments are checked before they
+      // are used, so what arrives here is unforeseen (the JSON library's own
+      // errors, no memory); answer with a DAP error and keep serving.
       SendResponse(request_seq, command, json::object(), false, e.what());
+    }
+  }
+
+  // A client may have sent more before it saw the end: 'terminate' is commonly
+  // followed by 'disconnect'. Each request that has arrived is answered.
+  std::string late_message;
+  while(disconnect_requested && inbox->TryPop(late_message)) {
+    try {
+      const json msg = json::parse(late_message);
+      if(msg.is_object() && StringArg(msg, "type", "request") == "request") {
+        const std::string command = StringArg(msg, "command");
+        const bool ending = command == "disconnect" || command == "terminate";
+        SendResponse(IntArg(msg, "seq", 0), command, json::object(), ending, ending ? "" : "The session has ended");
+      }
+    }
+    catch(const std::exception&) {
+      // no seq to answer
+    }
+    catch(const DapArgError&) {
     }
   }
 
@@ -726,9 +891,20 @@ void DapAdapter::Run()
   // (rather than detaching) eliminates the race where the VM is still
   // executing while the C runtime tears down its state, which used to
   // cause an access violation (0xC0000005) on disconnect.
-  if(vm_thread.joinable()) {
+  {
+    std::unique_lock<std::mutex> lock(mtx);
+    cv.wait(lock, [this]() { return !vm_running || program_exited; });
+  }
+  if(program_exited) {
+    // the program's thread is parked in OnProgramExit and cannot be joined
+    if(vm_thread.joinable()) {
+      vm_thread.detach();
+    }
+  }
+  else if(vm_thread.joinable()) {
     vm_thread.join();
   }
+  Debugger::SetExitHook(nullptr);
 
   // Restore the original stdout/stderr fds before returning so the C
   // runtime's static cleanup at process exit doesn't try to flush a
@@ -756,8 +932,8 @@ void DapAdapter::Run()
     std::unique_lock<std::mutex> lock(reader_mtx);
     readers_done = reader_cv.wait_for(lock, std::chrono::seconds(2), [this]() { return readers_running == 0; });
   }
-  if(!readers_done) {
-    const int status = readers_forwarding > 0 ? 1 : 0;
+  if(!readers_done || program_exited) {
+    const int status = !readers_done && readers_forwarding > 0 ? 1 : 0;
     std::cout.flush();
     std::wcout.flush();
     fflush(stdout);
@@ -774,9 +950,12 @@ void DapAdapter::HandleInitialize(int request_seq, const json& args)
 {
   // Client capabilities travel on the initialize request; remember the ones
   // that change what we may send back.
-  client_supports_variable_paging = args.value("supportsVariablePaging", false);
-  client_supports_progress = args.value("supportsProgressReporting", false);
-  client_supports_invalidated = args.value("supportsInvalidatedEvent", false);
+  const bool paging = BoolArg(args, "supportsVariablePaging", false);
+  const bool progress = BoolArg(args, "supportsProgressReporting", false);
+  const bool invalidated = BoolArg(args, "supportsInvalidatedEvent", false);
+  client_supports_variable_paging = paging;
+  client_supports_progress = progress;
+  client_supports_invalidated = invalidated;
 
   json capabilities;
   capabilities["supportsConditionalBreakpoints"] = true;
@@ -823,17 +1002,27 @@ void DapAdapter::HandleInitialize(int request_seq, const json& args)
 
   SendResponse(request_seq, "initialize", capabilities);
 
-  // Send initialized event
-  SendEvent("initialized");
-  is_initialized = true;
+  // Send initialized event, once: it starts the client's configuration, which
+  // ends in a configurationDone, and there is one of those in a session
+  if(!is_initialized) {
+    SendEvent("initialized");
+    is_initialized = true;
+  }
 }
 
 void DapAdapter::HandleLaunch(int request_seq, const json& args)
 {
   // Extract launch parameters
-  std::string program = args.value("program", "");
-  std::string source = args.value("sourceDir", ".");
-  std::string prog_args = args.value("args", "");
+  std::string program = StringArg(args, "program");
+  std::string source = StringArg(args, "sourceDir", ".");
+  std::string prog_args = StringArg(args, "args");
+
+  // The program of a session is launched once: the second one replaced the
+  // debugger the first was running under.
+  if(is_launched) {
+    SendResponse(request_seq, "launch", json::object(), false, "A program has already been launched in this session");
+    return;
+  }
 
   if(program.empty()) {
     SendResponse(request_seq, "launch", json::object(), false, "No program specified");
@@ -878,13 +1067,36 @@ void DapAdapter::HandleLaunch(int request_seq, const json& args)
   thread_body["reason"] = "started";
   thread_body["threadId"] = 1;
   SendEvent("thread", thread_body);
+
+  // the client may end its configuration before the launch is through
+  if(is_configured) {
+    StartProgram(request_seq);
+  }
 }
 
 void DapAdapter::HandleSetBreakpoints(int request_seq, const json& args)
 {
-  json source = args.value("source", json::object());
-  std::string path = source.value("path", "");
-  json breakpoints_json = args.value("breakpoints", json::array());
+  json source = ObjectArg(args, "source");
+  std::string path = StringArg(source, "path");
+  json breakpoints_json = ArrayArg(args, "breakpoints");
+
+  // Read the whole request before anything is changed: a breakpoint that cannot
+  // be read refuses the request, and those that are set stay.
+  struct Requested {
+    int line;
+    std::string condition;
+    std::string log_message;
+    std::string hit_condition;
+  };
+  std::vector<Requested> requested;
+  for(const auto& bp : breakpoints_json) {
+    requested.push_back({LineOf(bp, "line"), StringArg(bp, "condition"), StringArg(bp, "logMessage"), StringArg(bp, "hitCondition")});
+  }
+
+  std::unique_lock<std::recursive_mutex> image_guard;
+  if(debugger) {
+    image_guard = std::unique_lock<std::recursive_mutex>(debugger->ImageLock());
+  }
 
   // Extract just the filename from the path
   std::string file_name = path;
@@ -919,14 +1131,14 @@ void DapAdapter::HandleSetBreakpoints(int request_seq, const json& args)
 
   // Add new breakpoints
   json verified_breakpoints = json::array();
-  for(const auto& bp : breakpoints_json) {
-    int line = bp.value("line", 0);
-    std::string condition_str = bp.value("condition", "");
-    std::string log_message_str = bp.value("logMessage", "");
+  for(const Requested& bp : requested) {
+    int line = bp.line;
+    const std::string& condition_str = bp.condition;
+    const std::string& log_message_str = bp.log_message;
     // The engine has had ignore counts all along (UserBreak::ignore_count, set
     // from the CLI's 'ignore'); nothing bridged them, so a hit-count breakpoint
     // set in the editor quietly became an unconditional one.
-    std::string hit_condition_str = bp.value("hitCondition", "");
+    const std::string& hit_condition_str = bp.hit_condition;
 
     int id = 0;
     std::string failure;
@@ -1011,50 +1223,75 @@ void DapAdapter::HandleSetBreakpoints(int request_seq, const json& args)
 
 void DapAdapter::HandleConfigurationDone(int request_seq, [[maybe_unused]] const json& args)
 {
+  // It starts the program, so it is taken once. A second one put a new thread
+  // where the first was still running, which ends the process.
+  if(is_configured) {
+    SendResponse(request_seq, "configurationDone", json::object(), false, "The configuration has already been done");
+    return;
+  }
+  is_configured = true;
   SendResponse(request_seq, "configurationDone");
 
-  if(debugger && is_launched) {
-    startup_progress_open = true;
-    SendProgressStart("objeck-startup", "Starting the program", "Loading the program", request_seq);
+  // before the launch there is no program yet; HandleLaunch starts it then
+  if(is_launched) {
+    StartProgram(request_seq);
+  }
+}
+
+// Starts the program on a background thread, after configurationDone and again
+// when a restart finds that it has ended. The thread is a member so that Run()
+// can join it on shutdown -- detaching would let the VM race the C runtime
+// teardown and access-violate.
+void DapAdapter::StartProgram(int request_seq)
+{
+  // a worker that has left its loop is only reporting the end of its program
+  if(vm_thread.joinable()) {
+    vm_thread.join();
   }
 
-  // Start the program on a background thread. Store the thread as a
-  // member so Run() can join it on shutdown — detaching would let the
-  // VM race the C runtime teardown and access-violate.
-  if(debugger && is_launched) {
-    vm_running = true;
-    vm_thread = std::thread([this]() {
-      // Re-run on restart from this same thread. The current run is halted
-      // cleanly (RequestHalt via the disconnect path), so a fresh DapRun
-      // re-loads the program from scratch — equivalent to a CLI re-run.
-      bool again = true;
-      while(again) {
-        debugger->DapRun();
+  startup_progress_open = true;
+  SendProgressStart("objeck-startup", "Starting the program", "Loading the program", request_seq);
 
-        // Decide whether to loop under the lock so a restart request that
-        // arrives while DapRun is unwinding isn't lost or double-counted.
-        std::lock_guard<std::mutex> lock(mtx);
-        again = restart_requested;
-        restart_requested = false;
-        if(again) {
-          // clear the stop flags for the fresh run
-          disconnect_requested = false;
-          is_stopped = false;
-          is_terminated = false;
-        }
-      }
+  is_started = true;
+  is_terminated = false;
+  worker_looping = true;
+  vm_running = true;
+  vm_thread = std::thread([this]() {
+    // Re-run on restart from this same thread. The current run is halted
+    // cleanly (RequestHalt via the disconnect path), so a fresh DapRun
+    // re-loads the program from scratch — equivalent to a CLI re-run.
+    bool again = true;
+    while(again) {
+      debugger->DapRun();
 
-      // Program finished naturally — only fire `terminated` if the user
-      // didn't already request disconnect (otherwise the editor sees a
-      // late terminated event after it expects us to be gone).
-      // a program that never loaded must not leave its progress report open
-      OnProgramLoaded();
-      if(!disconnect_requested) {
-        OnTerminated();
+      // Decide whether to loop under the lock so a restart request that
+      // arrives while DapRun is unwinding isn't lost or double-counted.
+      std::lock_guard<std::mutex> lock(mtx);
+      again = restart_requested && !disconnect_requested;
+      restart_requested = false;
+      if(again) {
+        // clear the stop flags for the fresh run
+        is_stopped = false;
+        is_terminated = false;
       }
-      vm_running = false;
-    });
-  }
+      else {
+        // from here on a restart starts a new worker
+        worker_looping = false;
+      }
+    }
+
+    // Program finished naturally — only fire `terminated` if the user
+    // didn't already request disconnect (otherwise the editor sees a
+    // late terminated event after it expects us to be gone).
+    // a program that never loaded must not leave its progress report open
+    OnProgramLoaded();
+    if(!disconnect_requested) {
+      OnTerminated();
+    }
+    std::lock_guard<std::mutex> lock(mtx);
+    vm_running = false;
+    cv.notify_all();
+  });
 }
 
 void DapAdapter::HandleThreads(int request_seq)
@@ -1127,97 +1364,71 @@ std::string DapAdapter::ResolveSourcePath(const std::wstring& file_name, const s
   return candidate;
 }
 
+// One frame of the stopped program as DAP describes it. A frame of a library
+// built without debug symbols has no source to open and no line.
+json DapAdapter::DescribeFrame(long pos)
+{
+  StackFrame* stack_frame = GetFrameByIndex((int)pos);
+  StackMethod* method = stack_frame->method;
+  StackClass* klass = method->GetClass();
+  const bool is_top = pos == stopped_call_stack_pos;
+  const int line = is_top ? stopped_line : debugger->FrameLine(stack_frame, pos);
+
+  json frame;
+  frame["id"] = (int)pos;
+  frame["name"] = UnicodeToBytes(debugger->PrintMethodPublic(method));
+  if(klass->IsDebug() && line > 0) {
+    json source;
+    const std::string resolved = ResolveSourcePath(klass->GetFileName(), klass->GetName());
+    // Extract basename for display name
+    const size_t last_sep = resolved.find_last_of("/\\");
+    source["name"] = last_sep == std::string::npos ? resolved : resolved.substr(last_sep + 1);
+    source["path"] = resolved;
+    source["sourceReference"] = 0;
+    frame["source"] = source;
+    frame["line"] = line;
+    frame["column"] = 1;
+  }
+  else {
+    frame["line"] = 0;
+    frame["column"] = 0;
+    frame["presentationHint"] = "subtle";
+  }
+
+  // the instruction the frame is at: a caller's saved position is the one after its call
+  const long ip = is_top ? debugger->GetStopIp() : stack_frame->ip - 1;
+  if(ip >= 0 && ip < method->GetInstructionCount()) {
+    frame["instructionPointerReference"] = EncodeAddress(klass->GetId(), method->GetId(), ip);
+  }
+
+  return frame;
+}
+
 void DapAdapter::HandleStackTrace(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
-
-  json frames = json::array();
 
   // The request may ask for a window of the stack: startFrame frames from the
   // top are skipped and at most levels returned (0 or absent: all of them).
   // A call stack is up to --call-depth frames deep (16384 by default, 256
   // before), and a client asks for the top 20 first and pages on demand.
   // totalFrames always counts every frame, so the client knows there is more.
-  long start_frame = 0;
-  long levels = 0;
-  if(args.is_object()) {
-    if(args.contains("startFrame") && args["startFrame"].is_number_integer()) {
-      start_frame = (long)args["startFrame"].get<int64_t>();
-    }
-    if(args.contains("levels") && args["levels"].is_number_integer()) {
-      levels = (long)args["levels"].get<int64_t>();
-    }
-  }
-  if(start_frame < 0) {
-    start_frame = 0;
-  }
-  if(levels < 0) {
-    levels = 0;
-  }
+  IntArg(args, "threadId", 0, INT_MIN);
+  const long start_frame = IntArg(args, "startFrame", 0);
+  const long levels = IntArg(args, "levels", 0);
+
+  json frames = json::array();
   long total_frames = 0;
-  // whether the frame at this index (0 = the top) is in the requested window
-  auto in_window = [&](long index) {
-    return index >= start_frame && (levels == 0 || index < start_frame + levels);
-  };
-
-  if(is_stopped && stopped_frame) {
-    // Current frame
-    StackMethod* method = stopped_frame->method;
-    if(method && method->GetClass() && in_window(total_frames++)) {
-      json frame;
-      frame["id"] = (int)stopped_call_stack_pos;
-      frame["name"] = UnicodeToBytes(debugger->PrintMethodPublic(method));
-
-      json source;
-      std::string resolved = ResolveSourcePath(method->GetClass()->GetFileName(), method->GetClass()->GetName());
-      // Extract basename for display name
-      std::string basename = resolved;
-      size_t lastSep = resolved.find_last_of("/\\");
-      if(lastSep != std::string::npos) basename = resolved.substr(lastSep + 1);
-      source["name"] = basename;
-      source["path"] = resolved;
-      source["sourceReference"] = 0;
-      frame["source"] = source;
-      frame["line"] = stopped_line;
-      frame["column"] = 1;
-      if(debugger && debugger->GetStopIp() >= 0) {
-        frame["instructionPointerReference"] = EncodeAddress(method->GetClass()->GetId(), method->GetId(), debugger->GetStopIp());
+  if(is_stopped && stopped_frame && debugger) {
+    // GetFrameByIndex leaves out the frames of compiler-written code
+    for(long pos = stopped_call_stack_pos; pos >= 0; --pos) {
+      StackFrame* frame = GetFrameByIndex((int)pos);
+      if(!frame) {
+        continue;
       }
-      frames.push_back(frame);
-    }
-
-    // Walk call stack
-    long pos = stopped_call_stack_pos;
-    while(pos--) {
-      StackMethod* method = stopped_call_stack[pos]->method;
-      if(method && method->GetClass() && in_window(total_frames++)) {
-        json frame;
-        frame["id"] = (int)pos;
-        frame["name"] = UnicodeToBytes(debugger->PrintMethodPublic(method));
-
-        json source;
-        std::string resolved2 = ResolveSourcePath(method->GetClass()->GetFileName(), method->GetClass()->GetName());
-        std::string basename2 = resolved2;
-        size_t lastSep2 = resolved2.find_last_of("/\\");
-        if(lastSep2 != std::string::npos) basename2 = resolved2.substr(lastSep2 + 1);
-        source["name"] = basename2;
-        source["path"] = resolved2;
-        source["sourceReference"] = 0;
-        frame["source"] = source;
-
-        long ip = stopped_call_stack[pos]->ip;
-        if(ip > -1) {
-          StackInstr* instr = method->GetInstruction(ip);
-          frame["line"] = instr->GetLineNumber();
-        }
-        else {
-          frame["line"] = 0;
-        }
-        frame["column"] = 1;
-        if(ip > -1) {
-          frame["instructionPointerReference"] = EncodeAddress(method->GetClass()->GetId(), method->GetId(), ip);
-        }
-        frames.push_back(frame);
+      const long index = total_frames++;
+      if(index >= start_frame && (levels == 0 || index - start_frame < levels)) {
+        frames.push_back(DescribeFrame(pos));
       }
     }
   }
@@ -1228,10 +1439,27 @@ void DapAdapter::HandleStackTrace(int request_seq, const json& args)
   SendResponse(request_seq, "stackTrace", body);
 }
 
+// The frame a request names, by position; the innermost one when it names none.
+// (Position 0 is the OUTERMOST frame, so that is no default.)
+int DapAdapter::FrameArg(const json& args)
+{
+  const int frame_index = IntArg(args, "frameId", (int)stopped_call_stack_pos, INT_MIN);
+  if(!GetFrameByIndex(frame_index)) {
+    throw DapArgError{"Unknown frame " + std::to_string(frame_index)};
+  }
+  return frame_index;
+}
+
 void DapAdapter::HandleScopes(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
-  int frame_id = args.value("frameId", 0);
+  if(!is_stopped) {
+    // the arguments are checked all the same
+    IntArg(args, "frameId", 0, INT_MIN);
+    SendResponse(request_seq, "scopes", json::object(), false, "Not stopped");
+    return;
+  }
+  const int frame_id = FrameArg(args);
 
   json scopes_arr = json::array();
   json local_scope;
@@ -1270,14 +1498,6 @@ void DapAdapter::HandleScopes(int request_seq, const json& args)
   json body;
   body["scopes"] = scopes_arr;
   SendResponse(request_seq, "scopes", body);
-}
-
-// A name the compiler gives what the user did not write: 'prob$trace' and 'prob$t' of a model, 'agent$...' of an
-// agent (a '$' inside a name), and the hidden locals of an expression ('#index#', '#post_update#', a leading '#').
-// No program can spell either, so a name a program declares ('prob__total' too) is never taken for one.
-bool DapAdapter::IsCompilerName(const std::string& name)
-{
-  return (!name.empty() && name[0] == '#') || name.find('$', 1) != std::string::npos;
 }
 
 // Declarations are stored fully qualified ("Class:method:name"); clients want
@@ -1463,12 +1683,14 @@ void DapAdapter::ExpandObjectFields(size_t* obj_mem, StackClass* klass, int dept
     const size_t name_index = full_name.find_last_of(L':');
     const std::string name = UnicodeToBytes((name_index == std::wstring::npos) ? full_name : full_name.substr(name_index + 1));
 
-    json var;
-    var["name"] = name;
-    var["value"] = ClientValue(*dclr, obj_mem, mem_index);
-    var["type"] = FormatVariableType(*dclr);
-    var["variablesReference"] = MakeChildRef(dclr->type, obj_mem[mem_index], depth);
-    variables.push_back(var);
+    if(!IsCompilerName(full_name)) {
+      json var;
+      var["name"] = name;
+      var["value"] = ClientValue(*dclr, obj_mem, mem_index);
+      var["type"] = FormatVariableType(*dclr);
+      var["variablesReference"] = MakeChildRef(dclr->type, obj_mem[mem_index], depth);
+      variables.push_back(var);
+    }
 
     mem_index++;
     if(dclr->type == FUNC_PARM) {
@@ -1775,202 +1997,118 @@ void DapAdapter::HandleVariables(int request_seq, const json& args)
 
   std::lock_guard<std::mutex> lock(mtx);
 
-  format_hex = args.contains("format") && args["format"].is_object() && args["format"].value("hex", false);
-  int ref = args.value("variablesReference", 0);
-  json variables = json::array();
+  const bool hex = HexArg(args);
+  const int ref = IntArg(args, "variablesReference", 0, INT_MIN);
+  // Paging: a client that asked for a window gets just that slice. 'count' 0 is all of them, as DAP has it.
+  const int start = IntArg(args, "start", 0);
+  const int count = IntArg(args, "count", 0);
+  StringArg(args, "filter");
 
-  // Drill-down into an object, array or collection captured at this stop.
-  if(is_stopped && ref >= DYN_HANDLE_BASE) {
-    const size_t handle_index = (size_t)(ref - DYN_HANDLE_BASE);
-    if(handle_index < var_handles.size()) {
-      ExpandHandle(var_handles[handle_index], variables);
-    }
-
-    // Paging: a client that asked for a window gets just that slice.
-    const int start = args.value("start", 0);
-    const int count = args.value("count", 0);
-    if(start > 0 || count > 0) {
-      json page = json::array();
-      const int total = (int)variables.size();
-      for(int i = start; i < total && (count <= 0 || (int)page.size() < count); ++i) {
-        page.push_back(variables[i]);
-      }
-      variables = page;
-    }
-
-    // the expansion above is bounded, but it is the part of this request that can
-    // take a while on a large structure; an answer nobody wants is not sent
-    if(Cancelled()) {
-      SendResponse(request_seq, "variables", json::object(), false, "cancelled");
-      return;
-    }
-
-    json body;
-    body["variables"] = variables;
-    SendResponse(request_seq, "variables", body);
+  if(!is_stopped) {
+    SendResponse(request_seq, "variables", json::object(), false, "Not stopped");
     return;
   }
 
-  if(is_stopped && ref >= SCOPE_HANDLE_BASE && ref < VAR_HANDLE_BASE) {
-    // Scope reference — enumerate locals
-    int frame_index = ref - SCOPE_HANDLE_BASE;
+  format_hex = hex;
+  json variables = json::array();
+
+  int frame_index = -1;
+  if(ref >= DYN_HANDLE_BASE && (size_t)(ref - DYN_HANDLE_BASE) < var_handles.size()) {
+    // Drill-down into an object, array or collection captured at this stop. (By value: expanding it adds handles.)
+    const VarHandle handle = var_handles[(size_t)(ref - DYN_HANDLE_BASE)];
+    ExpandHandle(handle, variables);
+  }
+  else if(ScopeFrame(ref, SCOPE_HANDLE_BASE, frame_index)) {
+    // Methods with and/or have an additional hidden variable; mem[0] is @self
     StackFrame* frame = GetFrameByIndex(frame_index);
-
-    if(frame && frame->method) {
-      StackDclr** dclrs = frame->method->GetDeclarations();
-      int dclrs_num = frame->method->GetNumberDeclarations();
-
-      // Offset for locals: +1 for instance methods (@self at mem[0])
-      // Methods with and/or have an additional hidden variable
-      int offset = 1;
-      if(frame->method->HasAndOr()) {
-        offset++;
-      }
-
-      // Build memory index the same way as CLI debugger's GetDeclaration:
-      // FLOAT_PARM and FUNC_PARM take 2 slots
-      int mem_index = 0;
-      for(int i = 0; i < dclrs_num; i++) {
-        StackDclr* dclr = dclrs[i];
-
-        // Parse variable name (strip class prefix)
-        std::wstring full_name = dclr->name;
-        size_t name_index = full_name.find_last_of(':');
-        std::string name;
-        if(name_index != std::wstring::npos) {
-          name = UnicodeToBytes(full_name.substr(name_index + 1));
-        }
-        else {
-          name = UnicodeToBytes(full_name);
-        }
-
-        // A name the compiler wrote is not the user's variable: the trace a model's function is given
-        // (prob$trace), the hidden locals of an expression (#index#), and the pieces of an agent. Its slot
-        // is still counted, so the variables after it stay on their own.
-        if(IsCompilerName(name)) {
-          mem_index++;
-          if(dclr->type == FUNC_PARM) {
-            mem_index++;
-          }
-          continue;
-        }
-
-        json var;
-        var["name"] = name;
-        var["value"] = FormatVariableValue(*dclr, frame, mem_index + offset);
-        if(format_hex && dclr->type == INT_PARM && !dclr->is_bool && frame && frame->mem && var["value"].get<std::string>().rfind("<", 0) != 0) {
-          var["value"] = HexText(frame->mem[mem_index + offset]);
-        }
-        var["type"] = FormatVariableType(*dclr);
-
-        // Read the slot before advancing past it.
-        const int slot = mem_index + offset;
-        const long mem_slots = frame->method->GetMemorySize() + 2;
-        if(slot >= 0 && slot < mem_slots && frame->mem) {
-          var["variablesReference"] = MakeChildRef(dclr->type, frame->mem[slot], 0);
-          AnnotateChildCount(var, dclr->type, frame->mem[slot]);
-        }
-        else {
-          var["variablesReference"] = 0;
-        }
-
-        // Advance index: a Float is ONE slot in the 64-bit layout; only funcs take two
-        mem_index++;
-        if(dclr->type == FUNC_PARM) {
-          mem_index++;
-        }
-        variables.push_back(var);
-      }
+    ExpandDeclarations(frame->method->GetDeclarations(), frame->method->GetNumberDeclarations(),
+                       frame->mem, frame->method->HasAndOr() ? 2 : 1, frame->method->GetMemorySize() + 2, variables);
+  }
+  else if(ScopeFrame(ref, INST_SCOPE_HANDLE_BASE, frame_index)) {
+    StackFrame* frame = GetFrameByIndex(frame_index);
+    StackClass* klass = frame->method->GetClass();
+    if(klass && frame->mem && frame->mem[0] && MemoryManager::GetClass((size_t*)frame->mem[0])) {
+      ExpandDeclarations(klass->GetInstanceDeclarations(), klass->GetNumberInstanceDeclarations(),
+                         (size_t*)frame->mem[0], 0, LONG_MAX, variables);
     }
   }
-  // Instance scope — enumerate instance variables
-  else if(is_stopped && ref >= INST_SCOPE_HANDLE_BASE && ref < INST_SCOPE_HANDLE_BASE + 1000) {
-    int frame_index = ref - INST_SCOPE_HANDLE_BASE;
-    StackFrame* frame = GetFrameByIndex(frame_index);
-
-    if(frame && frame->method && frame->mem && frame->mem[0]) {
-      StackClass* klass = frame->method->GetClass();
-      if(klass) {
-        size_t* inst_mem = (size_t*)frame->mem[0];
-        StackDclr** dclrs = klass->GetInstanceDeclarations();
-        int dclrs_num = klass->GetNumberInstanceDeclarations();
-
-        int mem_index = 0;
-        for(int i = 0; i < dclrs_num; i++) {
-          StackDclr* dclr = dclrs[i];
-
-          std::wstring full_name = dclr->name;
-          size_t name_index = full_name.find_last_of(':');
-          std::string name;
-          if(name_index != std::wstring::npos) {
-            name = UnicodeToBytes(full_name.substr(name_index + 1));
-          }
-          else {
-            name = UnicodeToBytes(full_name);
-          }
-
-          json var;
-          var["name"] = name;
-          var["value"] = ClientValue(*dclr, inst_mem, mem_index);
-          var["type"] = FormatVariableType(*dclr);
-          var["variablesReference"] = MakeChildRef(dclr->type, inst_mem[mem_index], 0);
-          variables.push_back(var);
-
-          mem_index++;
-          // A Float is ONE slot in the 64-bit layout; only funcs take two.
-          if(dclr->type == FUNC_PARM) {
-            mem_index++;
-          }
-        }
-      }
+  else if(ScopeFrame(ref, CLS_SCOPE_HANDLE_BASE, frame_index)) {
+    StackClass* klass = GetFrameByIndex(frame_index)->method->GetClass();
+    if(klass) {
+      ExpandDeclarations(klass->GetClassDeclarations(), klass->GetNumberClassDeclarations(),
+                         klass->GetClassMemory(), 0, LONG_MAX, variables);
     }
   }
-  // Class scope — enumerate class variables
-  else if(is_stopped && ref >= CLS_SCOPE_HANDLE_BASE && ref < CLS_SCOPE_HANDLE_BASE + 1000) {
-    int frame_index = ref - CLS_SCOPE_HANDLE_BASE;
-    StackFrame* frame = GetFrameByIndex(frame_index);
+  else {
+    SendResponse(request_seq, "variables", json::object(), false, "Unknown variablesReference " + std::to_string(ref));
+    return;
+  }
 
-    if(frame && frame->method) {
-      StackClass* klass = frame->method->GetClass();
-      if(klass && klass->GetClassMemory()) {
-        size_t* cls_mem = klass->GetClassMemory();
-        StackDclr** dclrs = klass->GetClassDeclarations();
-        int dclrs_num = klass->GetNumberClassDeclarations();
-
-        int mem_index = 0;
-        for(int i = 0; i < dclrs_num; i++) {
-          StackDclr* dclr = dclrs[i];
-
-          std::wstring full_name = dclr->name;
-          size_t name_index = full_name.find_last_of(':');
-          std::string name;
-          if(name_index != std::wstring::npos) {
-            name = UnicodeToBytes(full_name.substr(name_index + 1));
-          }
-          else {
-            name = UnicodeToBytes(full_name);
-          }
-
-          json var;
-          var["name"] = name;
-          var["value"] = ClientValue(*dclr, cls_mem, mem_index);
-          var["type"] = FormatVariableType(*dclr);
-          var["variablesReference"] = MakeChildRef(dclr->type, cls_mem[mem_index], 0);
-          variables.push_back(var);
-
-          mem_index++;
-          // A Float is ONE slot in the 64-bit layout; only funcs take two.
-          if(dclr->type == FUNC_PARM) {
-            mem_index++;
-          }
-        }
-      }
+  if(start > 0 || count > 0) {
+    json page = json::array();
+    const size_t first = (size_t)start;
+    for(size_t i = first; i < variables.size() && (count == 0 || i - first < (size_t)count); ++i) {
+      page.push_back(variables[i]);
     }
+    variables = page;
+  }
+
+  // the expansion above is bounded, but it is the part of this request that can
+  // take a while on a large structure; an answer nobody wants is not sent
+  if(Cancelled()) {
+    SendResponse(request_seq, "variables", json::object(), false, "cancelled");
+    return;
   }
 
   json body;
   body["variables"] = variables;
   SendResponse(request_seq, "variables", body);
+}
+
+// Whether a reference is to a scope of the kind 'base' is for, and of which
+// frame. The bases are far enough apart for any depth of call stack: 1000 apart,
+// the locals of frame 1000 were taken for another scope of frame 0.
+bool DapAdapter::ScopeFrame(int ref, int base, int& frame_index)
+{
+  if(ref < base || ref - base >= SCOPE_HANDLE_SPAN || !GetFrameByIndex(ref - base)) {
+    return false;
+  }
+  frame_index = ref - base;
+  return true;
+}
+
+// The variables of a scope: what a method, an instance or a class declares, from
+// the memory it keeps them in. 'offset' is the slot of the first one, 'slots' how
+// many there are.
+void DapAdapter::ExpandDeclarations(StackDclr** dclrs, long dclrs_num, size_t* mem, int offset, long slots, json& variables)
+{
+  int slot = offset;
+  for(long i = 0; i < dclrs_num && dclrs && mem; ++i) {
+    StackDclr* dclr = dclrs[i];
+
+    // A name the compiler wrote is not the user's variable: the trace a model's function is given (prob$trace), the
+    // hidden locals of an expression (#index#), and the pieces of an agent. A library built without debug symbols
+    // has no names at all. The slot is still counted, so the variables after it stay on their own.
+    const std::string name = ShortDeclarationName(dclr->name);
+    if(!name.empty() && !IsCompilerName(dclr->name)) {
+      json var;
+      var["name"] = name;
+      var["type"] = FormatVariableType(*dclr);
+      var["variablesReference"] = 0;
+      if(slot < slots) {
+        var["value"] = ClientValue(*dclr, mem, slot);
+        var["variablesReference"] = MakeChildRef(dclr->type, mem[slot], 0);
+        AnnotateChildCount(var, dclr->type, mem[slot]);
+      }
+      else {
+        var["value"] = "<out of scope>";
+      }
+      variables.push_back(var);
+    }
+
+    // a Float is ONE slot in the 64-bit layout; only funcs take two
+    slot += dclr->type == FUNC_PARM ? 2 : 1;
+  }
 }
 
 // Every resume clears the expansion handles: they hold raw object pointers and
@@ -1987,15 +2125,36 @@ void DapAdapter::Resume(bool into, bool over, bool out)
   cv.notify_all();
 }
 
-void DapAdapter::HandleContinue(int request_seq, [[maybe_unused]] const json& args)
+// A continue or a step is for a stopped program. One that runs, or has not
+// started or has ended, was told the request had been carried out. True when the
+// request has been answered.
+bool DapAdapter::RefuseResume(int request_seq, const std::string& command, const json& args)
 {
+  IntArg(args, "threadId", 0, INT_MIN);
+  if(is_stopped && debugger) {
+    return false;
+  }
+  SendResponse(request_seq, command, json::object(), false, "Not stopped");
+  return true;
+}
+
+void DapAdapter::HandleContinue(int request_seq, const json& args)
+{
+  if(RefuseResume(request_seq, "continue", args)) {
+    return;
+  }
+
   SendResponse(request_seq, "continue", {{"allThreadsContinued", true}});
 
   Resume(false, false, false);
 }
 
-void DapAdapter::HandleNext(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleNext(int request_seq, const json& args)
 {
+  if(RefuseResume(request_seq, "next", args)) {
+    return;
+  }
+
   SendResponse(request_seq, "next");
 
   Resume(false, true, false);
@@ -2007,21 +2166,17 @@ void DapAdapter::HandleStepIn(int request_seq, const json& args)
   // over the others. The ids are positions in the statement's call list, which
   // does not change while the program is stopped, so a client that never asked
   // for the list can still name a call by its position.
-  if(args.contains("targetId")) {
-    if(!args["targetId"].is_number_integer()) {
-      SendResponse(request_seq, "stepIn", json::object(), false, "targetId must be an integer");
-      return;
-    }
-    if(!is_stopped || !debugger) {
-      SendResponse(request_seq, "stepIn", json::object(), false, "Not stopped");
-      return;
-    }
+  const bool has_target = !Member(args, "targetId").is_null();
+  const int target_id = IntArg(args, "targetId", 0, INT_MIN);
+  if(RefuseResume(request_seq, "stepIn", args)) {
+    return;
+  }
+  if(has_target) {
     std::vector<Debugger::StepInTargetInfo> targets;
     {
       std::lock_guard<std::mutex> lock(mtx);
       debugger->GetStepInTargets(targets);
     }
-    const int target_id = args["targetId"].get<int>();
     if(!debugger->SetStepInTarget(target_id)) {
       SendResponse(request_seq, "stepIn", json::object(), false,
                    "Unknown step-in target " + std::to_string(target_id) + "; the statement has " +
@@ -2040,6 +2195,7 @@ void DapAdapter::HandleStepInTargets(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
 
+  IntArg(args, "frameId", 0, INT_MIN);
   if(!is_stopped || !debugger) {
     SendResponse(request_seq, "stepInTargets", json::object(), false, "Not stopped");
     return;
@@ -2048,7 +2204,7 @@ void DapAdapter::HandleStepInTargets(int request_seq, const json& args)
   json targets = json::array();
   // Only the innermost frame has a statement still to run: a caller frame is
   // already inside the call that led to the frame above it.
-  const int frame_id = args.contains("frameId") && args["frameId"].is_number_integer() ? args["frameId"].get<int>() : (int)stopped_call_stack_pos;
+  const int frame_id = FrameArg(args);
   if(frame_id == (int)stopped_call_stack_pos) {
     std::vector<Debugger::StepInTargetInfo> found;
     debugger->GetStepInTargets(found);
@@ -2071,20 +2227,20 @@ void DapAdapter::HandleGotoTargets(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
 
+  const std::string path = StringArg(ObjectArg(args, "source"), "path");
+  const int line = LineOf(args, "line");
   if(!is_stopped || !debugger) {
     SendResponse(request_seq, "gotoTargets", json::object(), false, "Not stopped");
     return;
   }
 
-  json source = args.value("source", json::object());
-  const std::string path = source.is_object() ? source.value("path", "") : "";
-  if(path.empty() || !args.contains("line") || !args["line"].is_number_integer()) {
+  if(path.empty() || Member(args, "line").is_null()) {
     SendResponse(request_seq, "gotoTargets", json::object(), false, "A source path and a line are required");
     return;
   }
 
   std::vector<Debugger::GotoTargetInfo> found;
-  debugger->GetGotoTargets(BytesToUnicode(path), args["line"].get<int>(), found);
+  debugger->GetGotoTargets(BytesToUnicode(path), line, found);
 
   json targets = json::array();
   for(const Debugger::GotoTargetInfo& info : found) {
@@ -2106,27 +2262,29 @@ void DapAdapter::HandleGoto(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
 
+  const int target_id = IntArg(args, "targetId", -1, INT_MIN);
+  const int thread_id = IntArg(args, "threadId", 0, INT_MIN);
   if(!is_stopped || !debugger) {
     SendResponse(request_seq, "goto", json::object(), false, "Not stopped");
     return;
   }
-  if(!args.contains("targetId") || !args["targetId"].is_number_integer()) {
+  if(Member(args, "targetId").is_null()) {
     SendResponse(request_seq, "goto", json::object(), false, "A targetId from gotoTargets is required");
     return;
   }
 
   // The stopped thread is the only one with a position to move.
   const int stopped_id = debugger->StoppedThreadId() > 0 ? debugger->StoppedThreadId() : 1;
-  if(args.contains("threadId") && args["threadId"].is_number_integer() && args["threadId"].get<int>() != stopped_id) {
+  if(!Member(args, "threadId").is_null() && thread_id != stopped_id) {
     SendResponse(request_seq, "goto", json::object(), false,
-                 "Cannot set the next statement of thread " + std::to_string(args["threadId"].get<int>()) +
+                 "Cannot set the next statement of thread " + std::to_string(thread_id) +
                  ": only the stopped thread (" + std::to_string(stopped_id) + ") can be moved");
     return;
   }
 
   int new_line = 0;
   std::wstring error;
-  if(!debugger->GotoTarget(args["targetId"].get<int>(), true, new_line, error)) {
+  if(!debugger->GotoTarget(target_id, true, new_line, error)) {
     SendResponse(request_seq, "goto", json::object(), false, UnicodeToBytes(error));
     return;
   }
@@ -2146,8 +2304,10 @@ void DapAdapter::HandleGoto(int request_seq, const json& args)
 
 // The main loop has already marked what the request names (the reader thread did
 // it the moment the 'cancel' arrived); there is nothing left to do but say so.
-void DapAdapter::HandleCancel(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleCancel(int request_seq, const json& args)
 {
+  IntArg(args, "requestId", 0);
+  StringArg(args, "progressId");
   SendResponse(request_seq, "cancel");
 }
 
@@ -2255,6 +2415,18 @@ std::string DapAdapter::DescribeInstruction(StackMethod* method, long ip)
 // instructionPointerReference or from an earlier disassembly.
 void DapAdapter::HandleDisassemble(int request_seq, const json& args)
 {
+  // Each instruction is one address unit, so a byte offset and an instruction
+  // offset move by the same amount.
+  const int64_t far = (int64_t)1 << 32;
+  const std::string reference = StringArg(args, "memoryReference");
+  const int64_t offset = Int64Arg(args, "offset", 0, -far, far) + Int64Arg(args, "instructionOffset", 0, -far, far);
+  const int64_t count = Int64Arg(args, "instructionCount", 0, INT64_MIN, INT64_MAX);
+  const bool with_symbols = BoolArg(args, "resolveSymbols", true);
+
+  std::unique_lock<std::recursive_mutex> image_guard;
+  if(debugger) {
+    image_guard = std::unique_lock<std::recursive_mutex>(debugger->ImageLock());
+  }
   StackProgram* program = debugger ? debugger->GetLoadedProgram() : nullptr;
   if(!program) {
     SendResponse(request_seq, "disassemble", json::object(), false, "The program is not loaded");
@@ -2262,8 +2434,7 @@ void DapAdapter::HandleDisassemble(int request_seq, const json& args)
   }
 
   long cls_id, mthd_id, ip;
-  if(!args.contains("memoryReference") || !args["memoryReference"].is_string() ||
-     !DecodeAddress(args["memoryReference"].get<std::string>(), cls_id, mthd_id, ip)) {
+  if(!DecodeAddress(reference, cls_id, mthd_id, ip)) {
     SendResponse(request_seq, "disassemble", json::object(), false,
                  "memoryReference must be an address from a stack frame or an earlier disassembly");
     return;
@@ -2276,19 +2447,7 @@ void DapAdapter::HandleDisassemble(int request_seq, const json& args)
     return;
   }
 
-  // Each instruction is one address unit, so a byte offset and an instruction
-  // offset move by the same amount.
-  long start = ip;
-  long count = 0;
-  if(args.contains("offset") && args["offset"].is_number_integer()) {
-    start += (long)args["offset"].get<int64_t>();
-  }
-  if(args.contains("instructionOffset") && args["instructionOffset"].is_number_integer()) {
-    start += (long)args["instructionOffset"].get<int64_t>();
-  }
-  if(args.contains("instructionCount") && args["instructionCount"].is_number_integer()) {
-    count = (long)args["instructionCount"].get<int64_t>();
-  }
+  const int64_t start = ip + offset;
   if(count < 1 || count > 10000) {
     SendResponse(request_seq, "disassemble", json::object(), false, "instructionCount must be between 1 and 10000");
     return;
@@ -2298,7 +2457,6 @@ void DapAdapter::HandleDisassemble(int request_seq, const json& args)
     return;
   }
 
-  const bool with_symbols = !args.contains("resolveSymbols") || !args["resolveSymbols"].is_boolean() || args["resolveSymbols"].get<bool>();
   const std::string source_path = ResolveSourcePath(cls->GetFileName(), cls->GetName());
   std::string source_name = source_path;
   const size_t last_sep = source_name.find_last_of("/\\");
@@ -2307,7 +2465,8 @@ void DapAdapter::HandleDisassemble(int request_seq, const json& args)
   }
 
   json listing = json::array();
-  for(long at = start; at < start + count; ++at) {
+  // both ends were checked above, so a position fits a long wherever that is 32 bits
+  for(long at = (long)start; at < (long)(start + count); ++at) {
     json entry;
     // outside the method there is nothing to show; the placeholders keep the
     // count and the positions the client asked for
@@ -2432,15 +2591,20 @@ void DapAdapter::SendInvalidated()
   SendEvent("invalidated", body);
 }
 
-void DapAdapter::HandleStepOut(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleStepOut(int request_seq, const json& args)
 {
+  if(RefuseResume(request_seq, "stepOut", args)) {
+    return;
+  }
+
   SendResponse(request_seq, "stepOut");
 
   Resume(false, false, true);
 }
 
-void DapAdapter::HandlePause(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandlePause(int request_seq, const json& args)
 {
+  IntArg(args, "threadId", 0, INT_MIN);
   // This used to answer an error ("Pause is not supported") because nothing in
   // the VM could be interrupted from outside. Every thread now passes through the
   // debugger's per-instruction hook, so a pause is a flag that the first thread
@@ -2451,7 +2615,7 @@ void DapAdapter::HandlePause(int request_seq, [[maybe_unused]] const json& args)
     return;
   }
 
-  if(!debugger || !vm_thread.joinable() || is_terminated) {
+  if(!debugger || !vm_running || is_terminated) {
     SendResponse(request_seq, "pause", json::object(), false, "The program is not running");
     return;
   }
@@ -2493,21 +2657,29 @@ void DapAdapter::HaltProgramAndWatch()
   }).detach();
 }
 
-void DapAdapter::HandleDisconnect(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleDisconnect(int request_seq, const json& args)
 {
-  disconnect_requested = true;
+  BoolArg(args, "restart", false);
+  BoolArg(args, "terminateDebuggee", false);
+  BoolArg(args, "suspendDebuggee", false);
 
+  EndSession();
+
+  SendResponse(request_seq, "disconnect");
+}
+
+void DapAdapter::EndSession()
+{
   // If stopped, resume so the VM thread can exit
   {
     std::lock_guard<std::mutex> lock(mtx);
+    disconnect_requested = true;
     restart_requested = false;   // a disconnect must never trigger a re-run
     resume_requested = true;
     is_stopped = false;
     cv.notify_all();
   }
   HaltProgramAndWatch();
-
-  SendResponse(request_seq, "disconnect");
 }
 
 void DapAdapter::HandleEvaluate(int request_seq, const json& args)
@@ -2517,8 +2689,10 @@ void DapAdapter::HandleEvaluate(int request_seq, const json& args)
     return;
   }
 
-  std::string expression = args.value("expression", "");
-  std::string context = args.value("context", "");
+  std::string expression = StringArg(args, "expression");
+  StringArg(args, "context");
+  const bool hex = HexArg(args);
+  IntArg(args, "frameId", 0, INT_MIN);
 
   if(expression.empty() || !is_stopped) {
     SendResponse(request_seq, "evaluate", json::object(), false, "Cannot evaluate");
@@ -2530,15 +2704,9 @@ void DapAdapter::HandleEvaluate(int request_seq, const json& args)
   // editor silently answered from the top frame instead -- a wrong value rather
   // than an error, and 'supportsEvaluateForHovers' is advertised true.
   //
-  // Only when the client actually sends one. Frame indices here run bottom-up
-  // (GetFrameByIndex(0) is the OUTERMOST frame, the top being
-  // stopped_call_stack_pos), so defaulting the absent case to 0 would redirect
-  // every frame-less evaluate to the wrong end of the stack. A null frame
-  // leaves the debugger's own default -- the top frame -- in place.
-  StackFrame* frame = nullptr;
-  if(args.contains("frameId") && args["frameId"].is_number_integer()) {
-    frame = GetFrameByIndex(args["frameId"].get<int>());
-  }
+  // Without one it is the top frame (see FrameArg); one that names no frame is
+  // refused, where it used to be answered from the top frame too.
+  StackFrame* frame = GetFrameByIndex(FrameArg(args));
 
   std::wstring wexpr = BytesToUnicode(expression);
   std::wstring resolved = wexpr;
@@ -2582,9 +2750,9 @@ void DapAdapter::HandleEvaluate(int request_seq, const json& args)
 
   // format.hex: an Int result in hexadecimal
   std::string result_text = UnicodeToBytes(result);
-  if(args.contains("format") && args["format"].is_object() && args["format"].value("hex", false) &&
-     result != L"<error>" && !result.empty() && result.find_first_not_of(L"-0123456789") == std::wstring::npos) {
-    result_text = HexText((size_t)std::stoll(result));
+  int64_t number = 0;
+  if(hex && objeck_parse::ToInt64(result_text.c_str(), 10, number)) {
+    result_text = HexText((size_t)number);
   }
 
   json body;
@@ -2602,15 +2770,15 @@ void DapAdapter::HandleCompletions(int request_seq, const json& args)
 
   json targets = json::array();
 
-  const std::string text = args.value("text", "");
-  // DAP columns are 1-based and address the position after the typed text.
-  int column = args.value("column", (int)text.size() + 1);
-  if(column < 1) {
-    column = 1;
-  }
-  if(column > (int)text.size() + 1) {
-    column = (int)text.size() + 1;
-  }
+  const std::string text = StringArg(args, "text");
+  IntArg(args, "line", 0, INT_MIN);
+  IntArg(args, "frameId", 0, INT_MIN);
+  // DAP columns are 1-based and address the position after the typed text; one
+  // outside it is taken for the nearest end. (A message is at most 64 MB, so the
+  // size fits an int.)
+  const int64_t end_column = (int64_t)text.size() + 1;
+  const int64_t asked_column = Int64Arg(args, "column", end_column, INT64_MIN, INT64_MAX);
+  const int column = (int)(asked_column < 1 ? 1 : (asked_column > end_column ? end_column : asked_column));
 
   // Walk back over the word being typed so the client can replace just it.
   int word_start = column - 1;
@@ -2626,19 +2794,22 @@ void DapAdapter::HandleCompletions(int request_seq, const json& args)
   const std::string prefix = text.substr(word_start, (column - 1) - word_start);
 
   if(is_stopped) {
-    const int frame_index = args.value("frameId", 0);
-    StackFrame* frame = GetFrameByIndex(frame_index);
+    StackFrame* frame = GetFrameByIndex(FrameArg(args));
 
+    // a name the compiler wrote is not offered: evaluate refuses it
     std::vector<std::string> names;
+    auto offer = [this, &names](StackDclr* dclr) {
+      if(dclr && !IsCompilerName(dclr->name)) {
+        names.push_back(ShortDeclarationName(dclr->name));
+      }
+    };
 
     // Locals
     if(frame && frame->method) {
       StackDclr** dclrs = frame->method->GetDeclarations();
       const int dclrs_num = frame->method->GetNumberDeclarations();
       for(int i = 0; i < dclrs_num && dclrs; ++i) {
-        if(dclrs[i]) {
-          names.push_back(ShortDeclarationName(dclrs[i]->name));
-        }
+        offer(dclrs[i]);
       }
     }
 
@@ -2649,17 +2820,13 @@ void DapAdapter::HandleCompletions(int request_seq, const json& args)
       StackDclr** inst_dclrs = klass->GetInstanceDeclarations();
       const int inst_num = (int)klass->GetNumberInstanceDeclarations();
       for(int i = 0; i < inst_num && inst_dclrs; ++i) {
-        if(inst_dclrs[i]) {
-          names.push_back(ShortDeclarationName(inst_dclrs[i]->name));
-        }
+        offer(inst_dclrs[i]);
       }
 
       StackDclr** cls_dclrs = klass->GetClassDeclarations();
       const int cls_num = (int)klass->GetNumberClassDeclarations();
       for(int i = 0; i < cls_num && cls_dclrs; ++i) {
-        if(cls_dclrs[i]) {
-          names.push_back(ShortDeclarationName(cls_dclrs[i]->name));
-        }
+        offer(cls_dclrs[i]);
       }
     }
 
@@ -2719,6 +2886,7 @@ void DapAdapter::HandleLoadedSources(int request_seq, [[maybe_unused]] const jso
   json sources = json::array();
 
   if(debugger) {
+    std::lock_guard<std::recursive_mutex> image_guard(debugger->ImageLock());
     const std::vector<std::wstring> files = debugger->GetLoadedSourceFiles();
     for(size_t i = 0; i < files.size(); ++i) {
       json source;
@@ -2740,13 +2908,16 @@ void DapAdapter::HandleDataBreakpointInfo(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
 
-  const std::string name = args.value("name", "");
+  const std::string name = StringArg(args, "name");
+  IntArg(args, "variablesReference", 0, INT_MIN);
+  IntArg(args, "frameId", 0, INT_MIN);
 
   json body;
-  if(!is_stopped || name.empty()) {
+  const bool is_hidden = IsCompilerName(BytesToUnicode(name));
+  if(!is_stopped || name.empty() || is_hidden) {
     // A null dataId tells the client this variable cannot be watched.
     body["dataId"] = nullptr;
-    body["description"] = name.empty() ? "no variable selected" : "not stopped";
+    body["description"] = name.empty() ? "no variable selected" : (is_hidden ? "no variable of this name" : "not stopped");
     SendResponse(request_seq, "dataBreakpointInfo", body);
     return;
   }
@@ -2765,26 +2936,24 @@ void DapAdapter::HandleSetDataBreakpoints(int request_seq, const json& args)
 {
   std::lock_guard<std::mutex> lock(mtx);
 
-  json breakpoints = json::array();
+  // read all of it before the set is replaced
+  std::vector<std::string> data_ids;
+  for(const auto& bp : ArrayArg(args, "breakpoints")) {
+    data_ids.push_back(StringArg(bp, "dataId"));
+  }
 
+  // The request carries the complete set, so replace rather than append.
   if(debugger) {
-    // The request carries the complete set, so replace rather than append.
     debugger->ClearDataWatches();
-
-    const json requested = args.value("breakpoints", json::array());
-    for(const auto& bp : requested) {
-      const std::string data_id = bp.value("dataId", "");
-
-      json verified;
-      if(data_id.empty() || debugger->AddDataWatch(BytesToUnicode(data_id)) == 0) {
-        verified["verified"] = false;
-        verified["message"] = "cannot watch this expression";
-      }
-      else {
-        verified["verified"] = true;
-      }
-      breakpoints.push_back(verified);
+  }
+  json breakpoints = json::array();
+  for(const std::string& data_id : data_ids) {
+    json verified;
+    verified["verified"] = debugger && !data_id.empty() && debugger->AddDataWatch(BytesToUnicode(data_id)) != 0;
+    if(!verified["verified"].get<bool>()) {
+      verified["message"] = debugger ? "cannot watch this expression" : "The program has not been launched";
     }
+    breakpoints.push_back(verified);
   }
 
   json body;
@@ -2792,8 +2961,9 @@ void DapAdapter::HandleSetDataBreakpoints(int request_seq, const json& args)
   SendResponse(request_seq, "setDataBreakpoints", body);
 }
 
-void DapAdapter::HandleTerminate(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleTerminate(int request_seq, const json& args)
 {
+  BoolArg(args, "restart", false);
   SendResponse(request_seq, "terminate");
 
   // Graceful counterpart to disconnect: let the client ask the program to
@@ -2808,13 +2978,14 @@ void DapAdapter::HandleTerminate(int request_seq, [[maybe_unused]] const json& a
   }
   HaltProgramAndWatch();
 
-  SendEvent("terminated");
+  if(!is_terminated.exchange(true)) {
+    SendEvent("terminated");
+  }
 }
 
 void DapAdapter::HandleBreakpointLocations(int request_seq, const json& args)
 {
-  json source = args.value("source", json::object());
-  std::string path = source.value("path", "");
+  std::string path = StringArg(ObjectArg(args, "source"), "path");
 
   std::string file_name = path;
   const size_t sep_pos = path.find_last_of("/\\");
@@ -2822,8 +2993,10 @@ void DapAdapter::HandleBreakpointLocations(int request_seq, const json& args)
     file_name = path.substr(sep_pos + 1);
   }
 
-  const int start_line = args.value("line", 0);
-  const int end_line = args.value("endLine", start_line);
+  const int64_t start_line = LineOf(args, "line");
+  const int64_t asked_end = Int64Arg(args, "endLine", start_line, INT64_MIN, INT64_MAX);
+  // at most 1000 lines of an answer
+  const int64_t end_line = start_line > 0 && asked_end - start_line > 999 ? start_line + 999 : asked_end;
 
   json locations = json::array();
   if(start_line > 0) {
@@ -2837,13 +3010,14 @@ void DapAdapter::HandleBreakpointLocations(int request_seq, const json& args)
     // class and method in the program again for each of up to 1000 lines.
     std::set<int> executable;
     if(can_validate) {
+      std::lock_guard<std::recursive_mutex> image_guard(debugger->ImageLock());
       executable = debugger->GetExecutableLines(wfile_name);
     }
 
-    for(int line = start_line; line <= end_line && line - start_line < 1000; ++line) {
+    for(int64_t line = start_line; line <= end_line && line <= INT_MAX; ++line) {
       // Otherwise report only lines that actually carry an instruction, so
       // the client never offers a breakpoint that could not bind.
-      if(!can_validate || executable.count(line)) {
+      if(!can_validate || executable.count((int)line)) {
         json location;
         location["line"] = line;
         locations.push_back(location);
@@ -2856,8 +3030,9 @@ void DapAdapter::HandleBreakpointLocations(int request_seq, const json& args)
   SendResponse(request_seq, "breakpointLocations", body);
 }
 
-void DapAdapter::HandleExceptionInfo(int request_seq, [[maybe_unused]] const json& args)
+void DapAdapter::HandleExceptionInfo(int request_seq, const json& args)
 {
+  IntArg(args, "threadId", 0, INT_MIN);
   std::lock_guard<std::mutex> lock(mtx);
 
   if(!is_stopped || stop_reason != "exception") {
@@ -2873,7 +3048,13 @@ void DapAdapter::HandleExceptionInfo(int request_seq, [[maybe_unused]] const jso
   json details;
   details["message"] = "Uncaught runtime error";
   std::ostringstream oss;
-  oss << UnicodeToBytes(stopped_file) << ':' << stopped_line;
+  // an error no frame of which has a line is placed by its method
+  if(stopped_line > 0) {
+    oss << UnicodeToBytes(stopped_file) << ':' << stopped_line;
+  }
+  else if(stopped_frame && stopped_frame->method) {
+    oss << UnicodeToBytes(debugger->PrintMethodPublic(stopped_frame->method));
+  }
   details["stackTrace"] = oss.str();
   body["details"] = details;
 
@@ -2882,19 +3063,21 @@ void DapAdapter::HandleExceptionInfo(int request_seq, [[maybe_unused]] const jso
 
 void DapAdapter::HandleSetExpression(int request_seq, const json& args)
 {
+  const std::string expression = StringArg(args, "expression");
+  const std::string value = StringArg(args, "value");
+  HexArg(args);
+  IntArg(args, "frameId", 0, INT_MIN);
+
   if(!is_stopped || !debugger) {
     SendResponse(request_seq, "setExpression", json::object(), false, "Not stopped");
     return;
   }
 
-  const std::string expression = args.value("expression", "");
-  const std::string value = args.value("value", "");
-  const int frame_id = args.value("frameId", 0);
-
   if(expression.empty()) {
     SendResponse(request_seq, "setExpression", json::object(), false, "No expression");
     return;
   }
+  const int frame_id = FrameArg(args);
 
   // setVariable works by name within a frame; an lvalue expression that is a
   // plain variable maps onto it directly.
@@ -2914,14 +3097,16 @@ void DapAdapter::HandleSetExpression(int request_seq, const json& args)
 
 void DapAdapter::HandleSetVariable(int request_seq, const json& args)
 {
+  const int ref = IntArg(args, "variablesReference", 0, INT_MIN);
+  const std::wstring name = BytesToUnicode(StringArg(args, "name"));
+  const std::wstring value = BytesToUnicode(StringArg(args, "value"));
+  HexArg(args);
+
   if(!is_stopped || !debugger) {
     SendResponse(request_seq, "setVariable", json::object(), false, "Not stopped");
     return;
   }
 
-  const int ref = args.value("variablesReference", 0);
-  const std::wstring name = BytesToUnicode(args.value("name", ""));
-  const std::wstring value = BytesToUnicode(args.value("value", ""));
   if(name.empty()) {
     SendResponse(request_seq, "setVariable", json::object(), false, "Invalid variable reference");
     return;
@@ -2931,7 +3116,8 @@ void DapAdapter::HandleSetVariable(int request_seq, const json& args)
   std::wstring error;
   bool ok = false;
 
-  if(ref >= DYN_HANDLE_BASE) {
+  int frame_index = -1;
+  if(ref >= DYN_HANDLE_BASE && ref < SCOPE_HANDLE_BASE) {
     // A child of an expanded object or array. This used to fall into the
     // class-scope arm below -- it had no upper bound -- and decode 100000+ as
     // a frame index that DbgFrameAt then CLAMPED to the top frame, so editing
@@ -2983,17 +3169,8 @@ void DapAdapter::HandleSetVariable(int request_seq, const json& args)
   }
   else {
     // a scope handle maps back to a frame index
-    int frame_index = -1;
-    if(ref >= SCOPE_HANDLE_BASE && ref < VAR_HANDLE_BASE) {
-      frame_index = ref - SCOPE_HANDLE_BASE;
-    }
-    else if(ref >= INST_SCOPE_HANDLE_BASE && ref < CLS_SCOPE_HANDLE_BASE) {
-      frame_index = ref - INST_SCOPE_HANDLE_BASE;
-    }
-    else if(ref >= CLS_SCOPE_HANDLE_BASE && ref < DYN_HANDLE_BASE) {
-      frame_index = ref - CLS_SCOPE_HANDLE_BASE;
-    }
-    if(frame_index < 0) {
+    if(!ScopeFrame(ref, SCOPE_HANDLE_BASE, frame_index) && !ScopeFrame(ref, INST_SCOPE_HANDLE_BASE, frame_index) &&
+       !ScopeFrame(ref, CLS_SCOPE_HANDLE_BASE, frame_index)) {
       SendResponse(request_seq, "setVariable", json::object(), false, "Invalid variable reference");
       return;
     }
@@ -3014,20 +3191,42 @@ void DapAdapter::HandleSetVariable(int request_seq, const json& args)
 
 void DapAdapter::HandleSetFunctionBreakpoints(int request_seq, const json& args)
 {
-  json breakpoints_json = args.value("breakpoints", json::array());
+  // read all of it before the set is replaced
+  std::vector<std::pair<std::string, std::string>> requested;
+  for(const auto& bp : ArrayArg(args, "breakpoints")) {
+    requested.push_back(std::make_pair(StringArg(bp, "name"), StringArg(bp, "condition")));
+    StringArg(bp, "hitCondition");
+  }
+
+  std::unique_lock<std::recursive_mutex> image_guard;
+  if(debugger) {
+    image_guard = std::unique_lock<std::recursive_mutex>(debugger->ImageLock());
+    // the request names the whole set, as setBreakpoints does for a file: one
+    // that was taken away in the editor used to go on stopping the program
+    debugger->ClearMethodBreaks();
+  }
 
   json verified = json::array();
-  for(const auto& bp : breakpoints_json) {
-    std::string name = bp.value("name", "");
-    std::string condition_str = bp.value("condition", "");
-
-    bool added = false;
-    if(debugger && !name.empty()) {
-      added = debugger->AddMethodBreak(BytesToUnicode(name), BytesToUnicode(condition_str));
+  for(const std::pair<std::string, std::string>& bp : requested) {
+    std::string failure;
+    if(!debugger) {
+      failure = "The program has not been launched";
+    }
+    else if(bp.first.empty()) {
+      failure = "No function is named";
+    }
+    else if(!bp.second.empty() && !debugger->ParseCondition(BytesToUnicode(bp.second))) {
+      failure = "Cannot parse the condition '" + bp.second + "'";
+    }
+    else if(!debugger->AddMethodBreak(BytesToUnicode(bp.first), BytesToUnicode(bp.second))) {
+      failure = "No function of this name has a line to stop on";
     }
 
     json bp_result;
-    bp_result["verified"] = added;
+    bp_result["verified"] = failure.empty();
+    if(!failure.empty()) {
+      bp_result["message"] = failure;
+    }
     verified.push_back(bp_result);
   }
 
@@ -3039,36 +3238,55 @@ void DapAdapter::HandleSetFunctionBreakpoints(int request_seq, const json& args)
 void DapAdapter::HandleSetExceptionBreakpoints(int request_seq, const json& args)
 {
   // enable break-on-error if the "uncaught" filter is selected
-  break_on_exception = false;
-  json filters = args.value("filters", json::array());
-  for(const auto& f : filters) {
-    if(f.is_string() && f.get<std::string>() == "uncaught") {
-      break_on_exception = true;
-    }
+  bool uncaught = false;
+  for(const auto& f : ArrayArg(args, "filters", false)) {
+    uncaught = uncaught || f.get<std::string>() == "uncaught";
   }
+  break_on_exception = uncaught;
 
   SendResponse(request_seq, "setExceptionBreakpoints");
 }
 
 void DapAdapter::HandleRestart(int request_seq, [[maybe_unused]] const json& args)
 {
+  if(!is_started) {
+    SendResponse(request_seq, "restart", json::object(), false, "The program has not been started");
+    return;
+  }
+
+  if(program_exited) {
+    // its thread is still in the call that ended it
+    SendResponse(request_seq, "restart", json::object(), false, "The program ended its process; start a new session to run it again");
+    return;
+  }
+
   // Ask the VM worker thread to end the current run and loop back into DapRun.
   // We set restart_requested (NOT disconnect_requested) so the parked run halts
   // via RequestHalt while the adapter's main loop keeps serving requests.
   // Breakpoints persist in the Debugger across runs.
+  bool looping;
   {
     std::lock_guard<std::mutex> lock(mtx);
-    restart_requested = true;
-    resume_requested = true;
-    is_stopped = false;
-    is_terminated = false;
-    cv.notify_all();
-  }
-  if(debugger) {
-    debugger->RequestHaltAll();
+    looping = worker_looping;
+    if(looping) {
+      restart_requested = true;
+      resume_requested = true;
+      is_stopped = false;
+      is_terminated = false;
+      ClearVarHandles();
+      cv.notify_all();
+    }
   }
 
   SendResponse(request_seq, "restart");
+  if(looping) {
+    debugger->RequestHaltAll();
+  }
+  else {
+    // The program has ended, and its worker with it: nothing was left to see the
+    // flag, and a restart that was answered with success never ran.
+    StartProgram(request_seq);
+  }
 }
 
 void DapAdapter::EmitLogPoint(const std::wstring& message)
@@ -3178,10 +3396,49 @@ void DapAdapter::OnProgramLoaded(bool has_debug_info, const std::vector<Debugger
   }
 }
 
+// The program ends the process: an error nothing recovered, or Runtime->Exit. The
+// process is the adapter's too, and it used to go without a word: no `terminated`,
+// the output of the last moments lost, and what the client asked next unanswered.
+// So the session ends as it does for any program, and the thread stays here until
+// the client is done; Run() then ends the process.
+void DapAdapter::OnProgramExit(int status)
+{
+  if(std::this_thread::get_id() == session_thread) {
+    return;
+  }
+
+  bool first;
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    first = !program_exited && !disconnect_requested;
+    program_exited = true;
+    is_stopped = false;
+    ClearVarHandles();
+  }
+  if(first) {
+    // the program's other threads end with it
+    if(debugger) {
+      debugger->RequestHaltAll();
+    }
+    json body;
+    body["exitCode"] = status;
+    SendEvent("exited", body);
+    OnTerminated();
+  }
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    vm_running = false;
+    cv.notify_all();
+  }
+
+  while(true) {
+    std::this_thread::sleep_for(std::chrono::hours(1));
+  }
+}
+
 void DapAdapter::OnTerminated()
 {
-  if(!is_terminated) {
-    is_terminated = true;
+  if(!is_terminated.exchange(true)) {
     // every `output` event of the run goes out before the `terminated` that ends it
     DrainProgramOutput();
     SendEvent("terminated");
@@ -3199,13 +3456,19 @@ void DapAdapter::OnTerminated()
 
 StackFrame* DapAdapter::GetFrameByIndex(int frame_index)
 {
+  StackFrame* frame = nullptr;
   if(frame_index == (int)stopped_call_stack_pos) {
-    return stopped_frame;
+    frame = stopped_frame;
   }
   else if(frame_index >= 0 && frame_index < (int)stopped_call_stack_pos) {
-    return stopped_call_stack[frame_index];
+    frame = stopped_call_stack[frame_index];
   }
-  return nullptr;
+  // the frame of a method the compiler wrote is no frame a client can name
+  // (nor is the VM's own, at the bottom of the stack: it belongs to no class)
+  if(!frame || !frame->method || !frame->method->GetClass() || !debugger || debugger->IsHiddenMethod(frame->method)) {
+    return nullptr;
+  }
+  return frame;
 }
 
 // ============================================

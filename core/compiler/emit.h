@@ -197,7 +197,8 @@ namespace backend {
       return type;
     }
 
-    // takes the instruction off the line it was written for (0 is no line): a debugger does not stop on it
+    // takes the instruction off the line it was written for (-1 is no line, as in a program built without debug
+    // symbols): a debugger does not stop on it
     void SetLineNumber(long l) {
       line_num = l;
     }
@@ -713,7 +714,7 @@ namespace backend {
       for(size_t i = 0; i < blocks.size(); ++i) {
         const std::vector<IntermediateInstruction*> instructions = blocks[i]->GetInstructions();
         for(size_t j = 0; j < instructions.size(); ++j) {
-          instructions[j]->SetLineNumber(0);
+          instructions[j]->SetLineNumber(-1);
         }
       }
     }

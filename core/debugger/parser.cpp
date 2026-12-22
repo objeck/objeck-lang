@@ -709,6 +709,30 @@ ExpressionList* Parser::ParseIndices(int depth)
 }
 
 /****************************
+ * Whether the expression is larger than any
+ * a person writes. It is parsed, and later
+ * evaluated, by recursion, and its text can
+ * come from an editor's request: a megabyte
+ * of parentheses, or of '1+1+1...', ran the
+ * stack out. The rest of it is skipped.
+ ****************************/
+bool Parser::TooLarge(int depth)
+{
+  if(depth <= MAX_EXPRESSION_DEPTH && ++terms <= MAX_EXPRESSION_TERMS) {
+    return false;
+  }
+
+  if(!too_large) {
+    too_large = true;
+    ProcessError(L"Expression too large");
+  }
+  while(!Match(TOKEN_END_OF_STREAM)) {
+    NextToken();
+  }
+  return true;
+}
+
+/****************************
  * Parses an expression.
  ****************************/
 Expression* Parser::ParseExpression(int depth)
@@ -730,6 +754,10 @@ Expression* Parser::ParseLogic(int depth)
 #ifdef _DEBUG
   Show(L"Boolean logic", depth);
 #endif
+
+  if(TooLarge(depth)) {
+    return nullptr;
+  }
 
   Expression* left = ParseMathLogic(depth + 1);
 
@@ -954,6 +982,10 @@ Expression* Parser::ParseSimpleExpression(int depth)
 #ifdef _DEBUG
   Show(L"Simple expression", depth);
 #endif
+  if(TooLarge(depth)) {
+    return nullptr;
+  }
+
   Expression* expression = nullptr;
 
   if(Match(TOKEN_IDENT)) {
@@ -1098,6 +1130,9 @@ Reference* Parser::ParseReference(const std::wstring &ident, int depth)
 #endif
 
   Reference* inst_ref = TreeFactory::Instance()->MakeReference(ident);
+  if(TooLarge(depth)) {
+    return inst_ref;
+  }
   if(Match(TOKEN_OPEN_BRACKET)) {
     inst_ref->SetIndices(ParseIndices(depth + 1));
   }

@@ -86,6 +86,131 @@ def model_checks(label, head, sample, observe, infer, using):
     check("%s: the plain 'using' statement is left alone" % label, using.search("using(w := Open()) {") is None)
 
 
+# Statements, and whether the contextual word that is their first (or only) one is a keyword there. Every grammar with
+# such rules is asked the same questions: the regular expressions of the files below, and the files Vim runs.
+WORDS = {
+    "observe": (
+        ("observe rain;", True), ("observe rain | sprinkler;", True), ("observe 3.5 ~ Normal(x, 1.0);", True), ("observe -1.5 ~ Normal(x, 1.0);", True),
+        ('observe "a" ~ Categorical(names, odds);', True), ("observe !rain;", True), ("observe  @seen ~ Bernoulli(p);".replace("@", ""), True),
+        ("observe (rain + 1.0) ~ Normal(0.0, 1.0);", True), ("observe(rain + 1.0) ~ Normal(0.0, 1.0);", True), ("observe (a) | b;", True),
+        ("observe (F(x, (y + 1)) * 2.0) ~ Normal(G(0.0), 1.0);", True), ("observe (a > 1) & (b > 1);", True), ("observe (a) - 1 > 0;", True),
+        ("observe (1);", False), ("observe(1);", False), ("observe();", False), ("observe (a, F(b), (c));", False), ("observe (a)->Run();", False),
+        ("observe ((a) + b);", False), ("observe (F(a) ~ b);", False), ("observe := 3;", False), ("observe->Add(1);", False), ("observe  := x;", False),
+        ("observe -> Add(1);", False), ("observe : Int;", False), ("observed (x) ~ 1;", False), ("my_observe x;", False), ("observer x;", False)),
+    "sample": (
+        ("sample Bernoulli(0.5);", True), ("sample System.AI.Normal(0.0, 1.0);", True), ("sample  Uniform (0.0, 1.0);", True),
+        ("sample (1);", False), ("sample(1);", False), ("sample := 3;", False), ("sample->Size();", False), ("sample : Int;", False), ("sample + F(1);", False),
+        ("resample Bernoulli(0.5);", False), ("samples Bernoulli(0.5);", False)),
+    "infer": (
+        ("infer Rain(0.2) using enumerate();", True), ("infer Games.Rain (0.2) using enumerate();", True),
+        ("infer (1);", False), ("infer(1);", False), ("infer := 3;", False), ("infer->Run();", False), ("infer : Int;", False), ("infers Rain(0.2);", False)),
+    "model": (
+        ("model Rain(p : Float) ~ Bool {", True), ("model Coin ~ Bool {", True), ("model Coin {", True),
+        ("model (1);", False), ("model(1);", False), ("model := 3;", False), ("model->Run();", False), ("model : String;", False), ("remodel Rain(1) {", False)),
+    "agent": (
+        ("agent Helper(script : Vector<AgentReply>) {", True), ("agent Plain {", True),
+        ("agent (1);", False), ("agent(budget, tools);", False), ("agent := 3;", False), ("agent->Run(x);", False), ("agent : Agent;", False), ("agents Helper {", False)),
+}
+# words that need not be the first of their statement
+INNER = ("sample", "infer")
+
+
+def grammar_rules():
+    """{(file, contextual word): its regular expression, as Python's}, for the files whose rules are ones."""
+    import xml.etree.ElementTree as ET
+    out = {}
+
+    def add(rel, pattern, word, prefix=""):
+        out[(rel, word)] = re.compile(prefix + pattern)
+
+    def holds(pattern, word):
+        return re.search(r"(?<![A-Za-z|])%s(?![A-Za-z|])" % word, re.sub(r"\\[bs]", " ", pattern)) is not None
+
+    for rel in ("tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json", "docs/syntax/vscode/syntaxes/objeck.tmLanguage.json"):
+        with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            repo = json.load(f)["repository"]
+        rules = [r["match"] for r in repo["model-declarations"]["patterns"] if "match" in r] + [repo["agent-declarations"]["begin"]]
+        for word in WORDS:
+            for rule in rules:
+                if holds(rule, word):
+                    add(rel, rule, word)
+    for rel in ("tools/lsp/clients/sublime/objeck.sublime-syntax", "docs/syntax/sublime/objeck.sublime-syntax"):
+        with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            rules = sublime_rules(f.read(), "main")
+        for word in WORDS:
+            for rule in rules:
+                if holds(rule.pattern, word):
+                    add(rel, rule.pattern, word)
+    rel = "docs/syntax/kate/objeck.xml"
+    for rule in ET.parse(os.path.join(ROOT, rel)).iter("RegExpr"):
+        for word in WORDS:
+            if holds(rule.get("String"), word):
+                # Kate tries a rule at every column but not inside a word, or at the first that is not blank
+                add(rel, rule.get("String"), word, r"^\s*" if rule.get("firstNonSpace") == "true" else r"\b")
+    rel = "docs/syntax/jedit/objeck.xml"
+    for rule in ET.parse(os.path.join(ROOT, rel)).iter("SEQ_REGEXP"):
+        for word in WORDS:
+            if holds(rule.text, word):
+                add(rel, rule.text, word, r"^\s*" if rule.get("AT_WHITESPACE_END") == "TRUE" else r"\b")
+    rel = "docs/syntax/objeck.lang"
+    root = ET.parse(os.path.join(ROOT, rel))
+    for rule in list(root.iter("match")) + list(root.iter("start")):
+        for word in WORDS:
+            if rule.text and holds(rule.text, word):
+                add(rel, rule.text, word)
+    for rel in ("docs/syntax/emacs/objeck-mode.el", "tools/lsp/clients/emacs/objeck-mode.el"):
+        with io.open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            text = f.read()
+        for quoted in re.findall(r'^\s*\("((?:[^"\\]|\\.)*)"', text, re.M):
+            rule = quoted.replace("\\t", "\t").replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+            # Emacs's groups and alternatives are Python's with the backslash moved to the plain parenthesis
+            swapped = re.sub(r"\\([(){}|<>])|\[\^?\]?[^\]]*\]|[(){}|]",
+                             lambda m: {"<": r"\b", ">": r"\b"}.get(m.group(1), m.group(1)) if m.group(1) else
+                             (m.group(0) if m.group(0).startswith("[") else "\\" + m.group(0)), rule)
+            for word in WORDS:
+                if holds(swapped, word):
+                    add(rel, swapped, word)
+    return out
+
+
+def word_checks():
+    """Each contextual word, where it is one and where it is a name, in every grammar with rules for it."""
+    import time
+    rules = grammar_rules()
+    files = sorted({rel for rel, _ in rules})
+    check("contextual words: the rules of 9 files are read", len(files) == 9)
+    for rel in files:
+        for word, lines in WORDS.items():
+            rule = rules.get((rel, word))
+            if rule is None:
+                check("%s: has a rule for '%s'" % (rel, word), False)
+                continue
+            wrong = [line for line, want in lines for lead in ("", "\t\t") + (("x := ",) if word in INNER else ())
+                     if (rule.search(lead + line) is not None) != want]
+            check("%s: '%s' is a word in the lines where it is one, and a name in the others" % (rel, word), not wrong)
+            for line in wrong[:4]:
+                print("      %r" % line)
+            # An editor runs the rule on every line it shows, whatever is in it: a minified file, a table, a paste.
+            slowest = 0.0
+            for tail in ("(" * 40000, "()" * 20000, "(()" * 15000, "((a) (b)" * 6000, "a " * 20000, "(" + "(a, b) + " * 6000, "(" + " " * 40000, " " * 40000,
+                         "(((((" + "a" * 40000, "(a) " * 10000, "-" * 40000, ("; " + word + " (a)") * 4000, "a." * 20000, "(" * 200 + ")" * 200):
+                started = time.time()
+                rule.search(word + " " + tail)
+                rule.search("  " + word + tail)
+                slowest = max(slowest, time.time() - started)
+            check("%s: the rule for '%s' takes a line of 40,000 characters in its stride" % (rel, word), slowest < 1.0)
+            if slowest >= 1.0:
+                print("      %.1f s" % slowest)
+    # the site highlighter reads the same places
+    sys.path.insert(0, os.path.join(ROOT, "tools", "docs"))
+    import objeck_highlight
+    for word, lines in WORDS.items():
+        wrong = [line for line, want in lines if ('<span class="t-kw">%s</span>' % word in objeck_highlight.highlight_objeck("\t" + line)) != want]
+        check("the site highlighter agrees on '%s'" % word, not wrong)
+        for line in wrong[:4]:
+            print("      %r" % line)
+
+
 def agent_checks(label, head, settings, limits, budget):
     found = head.search("agent Helper(script : Vector<AgentReply>) {")
     check("%s: an agent declaration" % label, found is not None and found.group(1) == "agent" and found.group(2) == "Helper")
@@ -195,6 +320,21 @@ qa!
 """
 
 
+# the group of the first word of each line, which is a contextual one
+VIM_WORDS = r"""set nocompatible
+syntax on
+set synmaxcol=0
+execute 'source ' . $SYNFILE
+let out = []
+for l in range(1, line('$'))
+  let c = match(getline(l), '\S') + 1
+  call add(out, synIDattr(synID(l, c, 1), 'name'))
+endfor
+call writefile(out, $OUTF)
+qa!
+"""
+
+
 def vim_checks():
     """The Vim and Neovim syntax files, run in Vim itself (skipped when no vim is installed)."""
     import shutil
@@ -234,6 +374,36 @@ def vim_checks():
             check("%s: infer and its method" % rel, "%s[infer]" % control in lines[17] and "objeckInferMethod[enumerate]" in lines[17])
             check("%s: model, infer, prompt, agent as names are left alone" % rel,
                   all(("[model]" not in lines[i] and "[infer]" not in lines[i] and "[prompt]" not in lines[i] and "[agent]" not in lines[i] and "[steps]" not in lines[i]) for i in range(18, 26)))
+
+        # the table of WORDS, and the long lines, in Vim itself
+        listed = [(word, line, want) for word, lines in WORDS.items() for line, want in lines]
+        long_lines = ["\tobserve " + tail for tail in ("(" * 5000, "()" * 2500, "((a) (b)" * 800, "(" + "(a, b) + " * 700, "a " * 2500, " " * 5000)]
+        with io.open(os.path.join(tmp, "words.obs"), "w", encoding="utf-8", newline="\n") as f:
+            # each in its own braces: what one leaves open is not the next one's
+            f.write("".join("\t%s\n" % line for _, line, _ in listed))
+        with io.open(os.path.join(tmp, "long.obs"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(long_lines) + "\n")
+        with io.open(os.path.join(tmp, "words.vim"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(VIM_WORDS)
+        for rel, control, decl in files:
+            out = os.path.join(tmp, "out.txt")
+            for sample in ("words.obs", "long.obs"):
+                env = dict(os.environ, SYNFILE=os.path.join(ROOT, rel).replace("\\", "/"), OUTF=out.replace("\\", "/"))
+                if os.path.exists(out):
+                    os.remove(out)
+                try:
+                    subprocess.run([vim, "-es", "-u", "NONE", "-N", "-S", os.path.join(tmp, "words.vim").replace("\\", "/"), os.path.join(tmp, sample).replace("\\", "/")],
+                                   env=env, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except subprocess.TimeoutExpired:
+                    pass
+                got = io.open(out, encoding="utf-8").read().split("\n") if os.path.exists(out) else []
+                if sample == "long.obs":
+                    check("%s: long lines are highlighted without a hang" % rel, len(got) >= len(long_lines))
+                    continue
+                wrong = [(line, group) for (word, line, want), group in zip(listed, got) if (group in (control, decl)) != want]
+                check("%s: every contextual word is one where it is, and a name elsewhere" % rel, len(got) >= len(listed) and not wrong)
+                for line, group in wrong[:6]:
+                    print("      %r: %r" % (line, group))
 
 
 # One sample for the editors that are run: the line numbers below index into it.
@@ -616,7 +786,7 @@ def main():
         agent_checks("Sublime", heads[0], named[0], limited[0], budgeted[0])
     else:
         check("Sublime: the agent declaration rules exist", False)
-    pieces = [next((r for r in main_rules if w in r.pattern), None) for w in (r"^\s*(model)", r"\b(sample)", r"^\s*(observe)", r"\b(infer)", r"\b(using)\s+(importance")]
+    pieces = [next((r for r in main_rules if w in r.pattern), None) for w in (r"^\s*(model)", r"\b(sample)", r"\b(observe)", r"\b(infer)", r"\b(using)\s+(importance")]
     if all(pieces):
         model_checks("Sublime", *pieces)
     else:
@@ -631,6 +801,7 @@ def main():
     else:
         check("Sublime: the prompt literal rule exists", False)
 
+    word_checks()
     plain_list_checks()
     mirror_checks()
     vim_checks()

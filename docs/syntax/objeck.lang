@@ -101,7 +101,7 @@
                     <match>\bsample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()</match>
                 </context>
                 <context id="observe-word">
-                    <match>(?:^|(?&lt;=[;{}]))\s*\b(observe)(?=\s+(?:[A-Za-z_0-9"'(!]|-(?!&gt;)))</match>
+                    <match>(?:^|(?&lt;=[;{}]))\s*\b(observe)(?=(?:\s+(?:[A-Za-z_0-9"'!]|-(?!&gt;))|\s*\([^()\n]*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^()\n]*)*\)\s*(?:[~|&amp;=&lt;&gt;+*/%?]|-(?!&gt;))))</match>
                     <include>
                         <context sub-pattern="1" style-ref="keyword"/>
                     </include>

@@ -111,12 +111,12 @@ def make_env(extra=None):
     return env
 
 
-def compile_fixture(work, name, text=FIXTURE):
+def compile_fixture(work, name, text=FIXTURE, libs=None):
     src = os.path.join(work, name + ".obs")
     obe = os.path.join(work, name + ".obe")
     with open(src, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    rc = subprocess.run([OBC, "-src", src, "-dest", obe, "-debug"], cwd=BIN_DIR, env=make_env(),
+    rc = subprocess.run([OBC, "-src", src, "-dest", obe, "-debug"] + (["-lib", libs] if libs else []), cwd=BIN_DIR, env=make_env(),
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
     if rc != 0 or not os.path.exists(obe):
         return src, None
@@ -126,9 +126,10 @@ def compile_fixture(work, name, text=FIXTURE):
 class Session:
     """One obd --dap session. 'init' are extra initialize arguments (the client's
     capabilities); 'env' extra environment for obd. Every message is kept in
-    'log', in order, as well as being offered to the wait_* helpers."""
+    'log', in order, as well as being offered to the wait_* helpers. Without
+    'handshake' nothing is sent: the session is as it is before 'initialize'."""
 
-    def __init__(self, init=None, env=None):
+    def __init__(self, init=None, env=None, handshake=True):
         self.proc = subprocess.Popen(
             [OBD, "--dap"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -136,10 +137,14 @@ class Session:
         )
         self.events = []
         self.log = []
-        self.lock = threading.Lock()
+        # notified for every message that arrives
+        self.lock = threading.Condition()
+        self.ended = False
         self.seq = 1
         self.last_seq = 0
         threading.Thread(target=self._reader, daemon=True).start()
+        if not handshake:
+            return
         args = {"adapterID": "objeck"}
         if init:
             args.update(init)
@@ -165,11 +170,15 @@ class Session:
     def _reader(self):
         while True:
             m = self._read_msg()
+            with self.lock:
+                if m is None:
+                    self.ended = True
+                else:
+                    self.events.append(m)
+                    self.log.append(m)
+                self.lock.notify_all()
             if m is None:
                 return
-            with self.lock:
-                self.events.append(m)
-                self.log.append(m)
 
     def send(self, command, args=None):
         """Sends a request without waiting; returns its seq."""
@@ -189,14 +198,16 @@ class Session:
 
     def wait_for(self, predicate, timeout=10.0):
         deadline = time.time() + timeout
-        while time.time() < deadline:
-            with self.lock:
+        with self.lock:
+            while True:
                 for i, m in enumerate(self.events):
                     if predicate(m):
                         self.events.pop(i)
                         return m
-            time.sleep(0.02)
-        return None
+                left = deadline - time.time()
+                if left <= 0 or self.ended:
+                    return None
+                self.lock.wait(left)
 
     def wait_response(self, command, timeout=10.0):
         return self.wait_for(lambda m: m.get("command") == command and m.get("type") == "response", timeout)

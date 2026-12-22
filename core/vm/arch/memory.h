@@ -636,6 +636,8 @@ class MemoryManager {
   [[noreturn]] static void TestCollectorOutOfMemory();
   // The one place the process ends (see memory.cpp): flushes every stream, then exit()
   // when run_teardown, else _Exit.
+  // Under the debugger program_exit_hook is called first, if one is set: the debugger of an
+  // editor shares the process with the program and has its session to end.
   [[noreturn]] static void EndProcess(int status, bool run_teardown);
   // Nursery limit for the next Initialize; the caller has validated it
   // (vm_options.h: 64k..128m). 0 restores the default.

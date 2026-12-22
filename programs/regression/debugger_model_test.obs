@@ -1,0 +1,33 @@
+# EXTRA_LIBS: ai
+# Fixture for the debugger tests of a probabilistic model (run_debugger_tests.sh and .cmd).
+#
+# The compiler writes a class, a lambda and names with a '$' in them for each 'model'. Stepping goes
+# between the lines below and never into what the compiler wrote; 'prob__total' is the program's own.
+
+use System.AI;
+
+model Coin() ~ Bool {
+	heads := sample Bernoulli(0.5);
+	prob__total := 5;
+	return heads;
+}
+
+model Bend(n : Int) ~ Int {
+	k := 3;
+	f := \(Int) ~ Int : (x) => {
+		y := x + k;
+		return y;
+	};
+	bent := f(n);
+	return bent;
+}
+
+class ModelSteps {
+	function : Main(args : String[]) ~ Nil {
+		coin := infer Coin() using enumerate();
+		odds := coin->Probability(true);
+		bend := infer Bend(4) using enumerate();
+		seven := bend->Probability(7);
+		"odds={$odds} seven={$seven}"->PrintLine();
+	}
+}

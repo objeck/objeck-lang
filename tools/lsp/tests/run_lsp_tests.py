@@ -3678,14 +3678,62 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
         model_body = words_at("model Coin ~ Bool {\n\tmo\n\treturn true;\n}\n", 1, 3)
         log_result("and neither is a model body", not model_body, f"got {sorted(model_body)}")
 
-        # the API index knows the classes of the syntax: ProbSum is hidden from the reference, but a
-        # signature names it, so hover and completion have to
+        # in a bundle, what the top of a file is offered but for 'use' and another bundle; its classes are classes
+        bundled = "bundle Games.Dice {\n%s\n\tclass Inner {\n%s\n\t}\n}\n"
+        inside = words_at(bundled % ("\tmod", "\t\t@s : String;"), 1, 4)
+        log_result("the body of a bundle is offered model, for the word being typed", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\tage", "\t\t@s : String;"), 1, 4)
+        log_result("and agent", inside == {"agent"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\t", "\t\t@s : String;"), 1, 1)
+        log_result("a blank line there is offered the declarations of a bundle",
+                   {"model", "agent", "class", "interface", "record", "enum", "consts", "alias"} <= inside
+                   and not ({"use", "bundle", "function", "method", "New"} & inside), f"got {sorted(inside)}")
+        inside = words_at("use System.AI;\n\n# the first { of two\nbundle One {\n\tclass A {\n\t}\n}\n\nbundle Two {\n\tmo\n}\n", 9, 3)
+        log_result("and so is the second bundle of a file", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tme"), 3, 4)
+        log_result("a class in a bundle is offered method", inside == {"method"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tmethod : A() ~ Nil {\n\t\t\tmo\n\t\t}"), 4, 5)
+        log_result("a method of a class in a bundle is offered none", not inside, f"got {sorted(inside)}")
+
+        # the API index knows the classes of the syntax, and not those whose author marked them '@hidden'
         with open(apis_json, encoding="utf-8") as fh:
             index = json.load(fh)
-        log_result("the API index has System.AI.ProbSum", "System.AI.ProbSum" in index.get("class-details", {}))
+        log_result("the API index has System.AI.ProbTrace", "System.AI.ProbTrace" in index.get("class-details", {}))
         log_result("and names ai.obl as its library, which is a library that is built",
-                   index.get("class-bundle-names", {}).get("ProbSum") == [{"bundle": "System.AI", "file": "ai.obl"}],
-                   f"got {index.get('class-bundle-names', {}).get('ProbSum')}")
+                   index.get("class-bundle-names", {}).get("ProbTrace") == [{"bundle": "System.AI", "file": "ai.obl"}],
+                   f"got {index.get('class-bundle-names', {}).get('ProbTrace')}")
+        hidden = {"ProbSum", "ProbBands", "ProbShare", "ProbTable"}
+        log_result("a class marked @hidden is not in it", not hidden & {name.split(".")[-1] for name in index["class-details"]}
+                   and not hidden & set(index["class-bundle-names"]), f"got {sorted(hidden & set(index['class-bundle-names']))}")
+
+        # a hidden method of a class that is not: the compiled library does not say it is, the index does
+        method_text = ("use System.AI;\n\nclass Mine {\n\tNew() { }\n\tmethod : public : IsMissing() ~ Bool { return false; }\n}\n\n"
+                       "class Hold {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := ProbValue->Of(1);\n\t\tmine := Mine->New();\n"
+                       "\t\ta := value->IsMissing();\n\t\tb := mine->IsMissing();\n\t}\n}\n")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": method_text}]})
+        c.diagnostics_for(uri, timeout=30)
+        for line, who, wanted in ((11, "a library's class", False), (12, "the user's own class", True)):
+            items = completion_items(c.request("textDocument/completion", {
+                "textDocument": {"uri": uri}, "position": {"line": line, "character": 16 if line == 11 else 15}}, timeout=30))
+            found = {i["label"] for i in items if i.get("kind") != 14}
+            log_result(f"IsMissing of {who} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       ("IsMissing" in found) == wanted and (wanted or "IsNumeric" in found), f"got {sorted(found)}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": text}]})
+
+        # nor offered: by the fix for an unknown class, or by completion
+        for word, wanted in (("ProbTrace", True), ("ProbSum", False), ("ProbBands", False), ("ProbShare", False)):
+            fix_uri = path_to_uri(os.path.join(PROB_DIR, f"model_fix_{word}.obs"))
+            fix_text = "class Fix {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := %s->New();\n\t}\n}\n" % word
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": fix_uri, "languageId": "objeck", "version": 1, "text": fix_text}})
+            found = c.diagnostics_for(fix_uri, timeout=30) or []
+            span = {"start": {"line": 2, "character": 11}, "end": {"line": 2, "character": 11 + len(word)}}
+            actions = result_of(c.request("textDocument/codeAction", {
+                "textDocument": {"uri": fix_uri}, "range": span, "context": {"diagnostics": found}}, timeout=30)) or []
+            offers = [a.get("title") for a in actions if "System.AI" in json.dumps(a)]
+            log_result(f"the fix for an unknown {word} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       bool(offers) == wanted, f"got {[a.get('title') for a in actions]}")
+            c.notify("textDocument/didClose", {"textDocument": {"uri": fix_uri}})
     finally:
         c.close()
 
