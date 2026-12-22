@@ -71,6 +71,29 @@ class CreatePrivateTest {
     Check("a name with other letters", File->CreatePrivate(odd) & File->Exists(odd));
     File->Delete(odd);
 
+    # a mount that makes permissions up, such as a Windows drive under WSL without metadata:
+    # the mode asked for is not the mode the file has, so nothing is made there
+    if(<>windows) {
+      mounts := ["/mnt/c/Users/Public", "/mnt/c/Windows/Temp", "/mnt/d"];
+      tried := false;
+      each(i : mounts) {
+        probe := "{$mounts[i]}/objeck-private-probe-{$id}.txt";
+        if(<>tried & Directory->Exists(mounts[i]) & FileWriter->WriteFile(probe, "x")) {
+          Runtime->Command("chmod 600 {$probe}");
+          emulated := <>Listing("ls -l {$probe}")->Has("-rw-------");
+          File->Delete(probe);
+          if(emulated) {
+            tried := true;
+            Check("a mount that does not keep permissions is refused", <>File->CreatePrivate(probe));
+            Check("and no file is left there", <>File->Exists(probe));
+          };
+        };
+      };
+      if(<>tried) {
+        "  [SKIP] no mount here that makes permissions up"->PrintLine();
+      };
+    };
+
     # many, as a loop the JIT compiles
     made := 0;
     refused := 0;

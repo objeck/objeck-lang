@@ -1386,6 +1386,8 @@ content->Size()->PrintLine();
 System.IO.Filesystem.File->Size(filename)->PrintLine();
 ```
 
+`File->CreatePrivate(name)` makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind.
+
 ### Sockets
 ```ruby
 socket->WriteString("GET / HTTP/1.1\nHost:google.com\nUser Agent: Mozilla/5.0 (compatible)\nConnection: Close\n\n");

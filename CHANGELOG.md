@@ -71,7 +71,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   symbolic link, and an old tape was lost when the write failed. It now writes a new file beside the one
   named, made with `File->CreatePrivate` (mode 0600; on Windows a protected access list for the owner and
   SYSTEM), and renames it over the one named; a symbolic link or a directory is refused, a failed save
-  leaves the old tape and no other file, and `GetSaveError()` says why.
+  leaves the old tape and no other file, and `GetSaveError()` says why. A tape is not saved on a file
+  system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata,
+  some network shares); there is no setting that saves it anyway.
 - **A tape that is not whole is not read.** A tape cut off exactly at the end of a run read as a shorter
   tape, a member given twice (`"text":"approved","text":"rejected"`) replayed its second value, and a file
   of any size was read into memory before it was looked at. A tape now ends with a line that counts its
@@ -95,7 +97,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`OpenAIBackend->SetReasoningEffort`** in the agent library.
 - **`File->CreatePrivate(name)`**: makes a new, empty file that only its owner can open (mode 0600; on
   Windows a protected access list for the owner and SYSTEM), and refuses a name that is taken, a symbolic
-  link included. Test: `file_create_private_test`.
+  link included. The new file's protection is read back (the volume keeps access lists and the list is
+  the one asked for; the mode is 0600 and the owner is this user), and where it is not there the file is
+  deleted again and the call returns false, as on FAT32, exFAT or a mount that makes permissions up. Test: `file_create_private_test`.
 - **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
   four agent backends say which provider, model, address, token limit and temperature they ask with
   (`GetSettings()`), a tape records it with each model call, and a replay with another model or setting

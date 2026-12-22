@@ -7603,7 +7603,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. A path that is a symbolic link or a directory is refused
+		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway
 		@param path the file, replaced when it exists
 		@return true when it was written; GetSaveError() says why not
 		~#
@@ -7636,7 +7636,7 @@ if(tape->GetMismatch() <> Nil) {
 				};
 			};
 			if(temp = Nil) {
-				@save_error := "a file can't be made beside the one named";
+				@save_error := "a file that only its owner can read can't be made beside the one named: the directory can't be written, or its file system keeps no permissions or access lists";
 				return false;
 			};
 

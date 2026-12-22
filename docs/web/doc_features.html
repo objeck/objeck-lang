@@ -945,6 +945,7 @@ buffer<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>Pr
 content<span class="t-op">-&gt;</span>Size()<span class="t-op">-&gt;</span>PrintLine();
 <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Filesystem</span>.<span class="t-cls">File</span><span class="t-op">-&gt;</span>Size(filename)<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
+    <p><code>File-&gt;CreatePrivate(name)</code> makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind.</p>
     <h3 id="sockets">Sockets</h3>
 <pre class="line-numbers"><code class="language-objeck">socket<span class="t-op">-&gt;</span>WriteString(<span class="t-str">"GET / HTTP/1.1\nHost:google.com\nUser Agent: Mozilla/5.0 (compatible)\nConnection: Close\n\n"</span>);
 line <span class="t-op">:=</span> socket<span class="t-op">-&gt;</span>ReadString();
