@@ -426,7 +426,8 @@ OBJK_TRAP(STRING_COMPARE, PARSED, RTRN, "Si")
 // File->CreatePrivate(name): CreateNew for a file only its owner may read or
 // write (0600, an owner-only DACL), and never through a symbolic link; what a
 // file that will hold confidential text is made with before anything is written
-// emits: function : CreatePrivate(n : String) ~ Bool
+// emits: function : CreatePrivateStatus(n : String) ~ Int (1 made, 0 not made and nothing
+// left, -1 made and not removed again); CreatePrivate is that = 1
 OBJK_TRAP(FILE_CREATE_PRIVATE, PARSED, RTRN, "i")
 // Console->GetLastError() and Console->ClearError(): the first error a read of
 // standard input has met, 0 for none; and forgets it when the parameter is true
@@ -435,7 +436,8 @@ OBJK_TRAP(STD_IN_ERROR, PARSED, RTRN, "i")
 // File->WritePrivate(name, data): CreatePrivate and the bytes, written through the
 // handle that was created and checked and never by opening the name again; all
 // of the bytes are on the disk, or the file is removed again
-// emits: function : WritePrivate(n : String, data : Byte[]) ~ Bool
+// emits: function : WritePrivateStatus(n : String, data : Byte[]) ~ Int (1, 0, -1 as
+// for FILE_CREATE_PRIVATE); WritePrivate is that = 1
 OBJK_TRAP(FILE_WRITE_PRIVATE, PARSED, RTRN, "ii")
 
 #undef OBJK_TRAP_FIRST

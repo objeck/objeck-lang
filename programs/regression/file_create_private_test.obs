@@ -68,6 +68,19 @@ class CreatePrivateTest {
     Check("an empty name", <>File->WritePrivate("", spare));
     Check("no bytes, and no file is made for them", <>File->WritePrivate("{$dir}/nil.txt", no_bytes) & <>File->Exists("{$dir}/nil.txt"));
 
+    # what became of the file: 1 made, 0 not made and nothing of the call left. A name that
+    # is taken is someone's file, and a call that fails on it leaves it alone
+    counted := "{$dir}/counted.txt";
+    Check("a file that is written answers 1", File->WritePrivateStatus(counted, text->ToByteArray()) = 1);
+    Check("a name that is taken answers 0", File->WritePrivateStatus(counted, spare) = 0 & File->CreatePrivateStatus(counted) = 0);
+    Check("and the file under it is not deleted", File->Exists(counted) & FileReader->ReadFile(counted)->Equals(text));
+    Check("a directory that is not there answers 0", File->WritePrivateStatus("{$dir}/none/counted.txt", spare) = 0
+      & File->CreatePrivateStatus("{$dir}/none/counted.txt") = 0);
+    Check("no bytes answers 0", File->WritePrivateStatus("{$dir}/nil.txt", no_bytes) = 0);
+    File->Delete(counted);
+    Check("a new empty file answers 1", File->CreatePrivateStatus(counted) = 1 & File->Size(counted) = 0);
+    File->Delete(counted);
+
     empty := "{$dir}/empty.txt";
     Check("an array of no bytes makes an empty file", File->WritePrivate(empty, Byte->New[0]) & File->Exists(empty) & File->Size(empty) = 0);
     File->Delete(empty);
