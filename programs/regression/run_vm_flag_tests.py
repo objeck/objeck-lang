@@ -3799,6 +3799,14 @@ def changed_program_cases(image):
 
     cases = []
 
+    # --- the start method, which no call holds to its declarations ---
+    c, start = record("LoaderVerifyControl:Main")
+    args = obe_image.read_dclrs(obe_image.Reader(image, obe_image.method_code(image, start, c["debug"])[0]), c["debug"])[0]
+    cases.append(("a start method that takes a Char[]", "the start method does not take a String[]",
+                  image[:args.at] + struct.pack("<i", -1496) + image[args.end:]))
+    cases.append(("a start method that takes another class's array", "the start method does not take a String[]",
+                  put(args.of_at, "<i", class_ids["Shape"])))
+
     # --- a method without a body, a word of the frame that is no variable's ---
     code = code_of("Tally:Bump")
     count_at = code[0][1] - 4

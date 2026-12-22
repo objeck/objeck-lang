@@ -1995,6 +1995,12 @@ void Loader::Verify()
   if(!string_cls || string_cls->GetName() != L"System.String") {
     VerifyFailed(nullptr, nullptr, -1, L"the String class id does not name System.String");
   }
+  // (nothing in the program calls it, so no call holds the parameter to its declaration)
+  StackMethod* start_mthd = start_cls->GetMethod(start_method_id);
+  if(start_mthd->GetNumberDeclarations() < 1 || start_mthd->GetDeclarations()[0]->type != OBJ_ARY_PARM ||
+     start_mthd->GetDeclarations()[0]->cls != string_cls->GetId()) {
+    VerifyFailed(nullptr, start_mthd, -1, L"the start method does not take a String[]");
+  }
 
   // The operand stack, per method. Every instruction above checked its own operands;
   // none of that says what is on the stack when it runs. The reference map the JIT
