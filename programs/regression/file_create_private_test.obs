@@ -5,6 +5,9 @@ in the one step that creates it. A name that is taken is refused, also when it i
 link, to a file or to nothing, or a directory, and nothing is made through a link. On POSIX the
 mode is 0600 whatever the umask; on Windows the access list names the owner and SYSTEM and
 inherits nothing from the directory.
+
+File->WritePrivate: the same file with its bytes, written through the file that was made and
+checked and not by opening the name again. All of the bytes, or no file.
 ~#
 use System.IO.Filesystem;
 
@@ -24,6 +27,138 @@ class CreatePrivateTest {
   function : Listing(command : String) ~ String {
     output := Runtime->CommandOutput(command);
     return output = Nil ? "" : output->ToString();
+  }
+
+  function : Same(left : Byte[], right : Byte[]) ~ Bool {
+    if(left = Nil | right = Nil | left->Size() <> right->Size()) {
+      return false;
+    };
+    each(i : left) {
+      if(left[i] <> right[i]) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  function : WritePrivate(dir : String, windows : Bool, id : Int) ~ Nil {
+    path := "{$dir}/written.txt";
+    text := "line one\nline two\n";
+    Check("a new file is written", File->WritePrivate(path, text->ToByteArray()) & File->Exists(path));
+    Check("and holds the bytes, all of them and no more", File->Size(path) = text->Size() & FileReader->ReadFile(path)->Equals(text));
+    if(windows) {
+      # the positive case of the read-back: an access list of two allow entries, each with
+      # the whole mask (F), passes; anything else and the call above returns false
+      listing := Listing("icacls \"{$dir}\\written.txt\"");
+      Check("its access list names its owner and SYSTEM in full, and no group", listing->Has("OWNER RIGHTS:(F)") & listing->Has("SYSTEM:(F)")
+        & <>listing->Has("BUILTIN") & <>listing->Has("Everyone") & <>listing->Has("Users") & <>listing->Has("(I)"));
+    }
+    else {
+      Check("only its owner can read or write it", Listing("ls -l {$path}")->Has("-rw-------"));
+    };
+
+    spare := "replaced"->ToByteArray();
+    Check("a name that is taken is refused", <>File->WritePrivate(path, spare));
+    Check("and the file is as it was", FileReader->ReadFile(path)->Equals(text));
+    Check("a directory's name is refused", <>File->WritePrivate(dir, spare));
+    Check("a file in a directory that is not there", <>File->WritePrivate("{$dir}/none/written.txt", spare) & <>Directory->Exists("{$dir}/none"));
+    no_name : String := Nil;
+    no_bytes : Byte[] := Nil;
+    Check("no name", <>File->WritePrivate(no_name, spare));
+    Check("an empty name", <>File->WritePrivate("", spare));
+    Check("no bytes, and no file is made for them", <>File->WritePrivate("{$dir}/nil.txt", no_bytes) & <>File->Exists("{$dir}/nil.txt"));
+
+    empty := "{$dir}/empty.txt";
+    Check("an array of no bytes makes an empty file", File->WritePrivate(empty, Byte->New[0]) & File->Exists(empty) & File->Size(empty) = 0);
+    File->Delete(empty);
+
+    # every byte value, and enough of them to need more than one buffer
+    big := Byte->New[3000000];
+    each(i : big) {
+      big[i] := (i * 7 + i / 251) % 256;
+    };
+    large := "{$dir}/large.bin";
+    Check("three million bytes of every value", File->WritePrivate(large, big) & File->Size(large) = 3000000
+      & Same(FileReader->ReadBinaryFile(large), big));
+    File->Delete(large);
+
+    link := "{$dir}/wlink.txt";
+    if(SymbolicLink->Create(link, "written.txt")) {
+      Check("a symbolic link to a file is refused, and the file is not written", <>File->WritePrivate(link, spare) & FileReader->ReadFile(path)->Equals(text));
+      SymbolicLink->Delete(link);
+      SymbolicLink->Create(link, "wnowhere.txt");
+      Check("a link to nothing is refused, and nothing is written where it points", <>File->WritePrivate(link, spare) & <>File->Exists("{$dir}/wnowhere.txt"));
+      SymbolicLink->Delete(link);
+    }
+    else {
+      "  [SKIP] symbolic links can't be made here"->PrintLine();
+    };
+
+    # the move into place: the written file takes the name of an older one in one step
+    moved := "{$dir}/final.txt";
+    FileWriter->WriteFile(moved, "old");
+    Check("and it is moved over an older file", File->Rename(path, moved) & <>File->Exists(path) & FileReader->ReadFile(moved)->Equals(text));
+    if(<>windows) {
+      Check("which is then its owner's alone too", Listing("ls -l {$moved}")->Has("-rw-------"));
+    };
+    File->Delete(moved);
+
+    if(<>windows) {
+      mounts := ["/mnt/c/Users/Public", "/mnt/c/Windows/Temp", "/mnt/d"];
+      tried := false;
+      each(i : mounts) {
+        probe := "{$mounts[i]}/objeck-written-probe-{$id}.txt";
+        if(<>tried & Directory->Exists(mounts[i]) & FileWriter->WriteFile(probe, "x")) {
+          Runtime->Command("chmod 600 {$probe}");
+          emulated := <>Listing("ls -l {$probe}")->Has("-rw-------");
+          File->Delete(probe);
+          if(emulated) {
+            tried := true;
+            Check("nothing is written on a mount that does not keep permissions", <>File->WritePrivate(probe, spare));
+            Check("and no file is left there", <>File->Exists(probe));
+          };
+        };
+      };
+      if(<>tried) {
+        "  [SKIP] no mount here that makes permissions up"->PrintLine();
+      };
+
+      # a list beside the permissions that lets another user in: a directory whose new
+      # files inherit an entry for someone else
+      shared := "{$dir}/shared";
+      Directory->Create(shared);
+      Runtime->Command("setfacl -d -m u:nobody:rw {$shared}");
+      if(Listing("getfacl -c {$shared}")->Has("default:user:nobody:rw-")) {
+        inherited := "{$shared}/inherited.txt";
+        Check("a file that would inherit an entry for another user is not written", <>File->WritePrivate(inherited, spare));
+        Check("nor made empty", <>File->CreatePrivate(inherited));
+        Check("and none is left there", <>File->Exists(inherited));
+      }
+      else {
+        "  [SKIP] no access lists to inherit here (setfacl, or the file system)"->PrintLine();
+      };
+      Runtime->Command("rm -rf {$shared}");
+    };
+
+    # many, as a loop the JIT compiles
+    made := 0;
+    refused := 0;
+    right := 0;
+    for(i := 0; i < 200; i += 1;) {
+      name := "{$dir}/w{$i}.txt";
+      line := "tape {$i}";
+      if(File->WritePrivate(name, line->ToByteArray())) {
+        made += 1;
+      };
+      if(<>File->WritePrivate(name, spare)) {
+        refused += 1;
+      };
+      if(FileReader->ReadFile(name)->Equals(line)) {
+        right += 1;
+      };
+      File->Delete(name);
+    };
+    Check("200 written, each refused the second time and each as written", made = 200 & refused = 200 & right = 200);
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -93,6 +228,8 @@ class CreatePrivateTest {
         "  [SKIP] no mount here that makes permissions up"->PrintLine();
       };
     };
+
+    WritePrivate(dir, windows, id);
 
     # many, as a loop the JIT compiles
     made := 0;

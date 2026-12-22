@@ -152,6 +152,12 @@ static bool h3_valid_header_name(const std::string& n)
 #include <signal.h>
 #include <errno.h>
 #include <unistd.h>
+// FILE_CREATE_PRIVATE and FILE_WRITE_PRIVATE: no access list beside the mode bits
+#if defined(__APPLE__)
+#include <sys/acl.h>
+#elif defined(__linux__)
+#include <sys/xattr.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -3524,6 +3530,9 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case FILE_CREATE_PRIVATE:
     return FileCreatePrivate(program, inst, op_stack, stack_pos, frame);
+
+  case FILE_WRITE_PRIVATE:
+    return FileWritePrivate(program, inst, op_stack, stack_pos, frame);
 
   case PROCESS_ID:
     return ProcessId(program, inst, op_stack, stack_pos, frame);
@@ -14878,10 +14887,17 @@ bool TrapProcessor::FileRename(StackProgram* program, size_t* inst, size_t* &op_
 // drvfs without metadata, some FUSE and SMB mounts) takes the mode and reports its own. So
 // the new file is read back, and when it is not protected as asked it is deleted again and
 // the call fails: a false return, never a file that others can read.
+//
+// function : WritePrivate(name : String, data : Byte[]) ~ Bool: the same file, with its
+// bytes. CreatePrivate closes what it checked, and a caller that then opens the NAME to
+// write may be opening something else: whoever can write the directory can put another file
+// or a link under that name in between. WritePrivate writes through the one handle that was
+// created and checked, so the bytes can go nowhere but into that file.
 #ifdef _WIN32
 // whether a file just made is on a volume that keeps access lists, and its list is the one
 // asked for: protected from inheritance, and nothing in it but an allow entry for OWNER
-// RIGHTS and one for SYSTEM, neither inherited. The handle needs READ_CONTROL.
+// RIGHTS and one for SYSTEM, neither inherited, each granting exactly what "FA" asks for
+// (FILE_ALL_ACCESS). The handle needs READ_CONTROL.
 static bool PrivateFileIsProtected(HANDLE handle)
 {
   DWORD flags = 0;
@@ -14909,16 +14925,18 @@ static bool PrivateFileIsProtected(HANDLE handle)
     bool only_those = true;
     for(DWORD i = 0; i < size.AceCount; ++i) {
       ACE_HEADER* header = nullptr;
+      // an allow entry and no other kind (the SID of an object or callback entry sits
+      // elsewhere), of this file's own, with the whole mask and nothing odd in it
       if(!GetAce(dacl, i, (LPVOID*)&header) || header->AceType != ACCESS_ALLOWED_ACE_TYPE ||
-         (header->AceFlags & INHERITED_ACE)) {
+         (header->AceFlags & INHERITED_ACE) || ((ACCESS_ALLOWED_ACE*)header)->Mask != FILE_ALL_ACCESS) {
         only_those = false;
         break;
       }
       PSID sid = (PSID)&((ACCESS_ALLOWED_ACE*)header)->SidStart;
-      if(IsWellKnownSid(sid, WinCreatorOwnerRightsSid)) {
+      if(IsWellKnownSid(sid, WinCreatorOwnerRightsSid) && !has_owner) {
         has_owner = true;
       }
-      else if(IsWellKnownSid(sid, WinLocalSystemSid)) {
+      else if(IsWellKnownSid(sid, WinLocalSystemSid) && !has_system) {
         has_system = true;
       }
       else {
@@ -14930,6 +14948,109 @@ static bool PrivateFileIsProtected(HANDLE handle)
   LocalFree(descriptor);
 
   return is_protected;
+}
+
+// takes a file this process made away again through its handle, and closes the handle: the
+// name is not looked up a second time. The handle needs DELETE.
+static void DiscardPrivateFile(HANDLE handle)
+{
+  FILE_DISPOSITION_INFO gone;
+  gone.DeleteFile = TRUE;
+  SetFileInformationByHandle(handle, FileDispositionInfo, &gone, sizeof(gone));
+  CloseHandle(handle);
+}
+
+// makes the file and reads its protection back: the open handle of a new, empty, protected
+// file, or INVALID_HANDLE_VALUE and no file. The file is opened for this handle alone (no
+// sharing), so until it is closed nobody can open, rename or replace it.
+static HANDLE CreatePrivateFile(const wchar_t* name)
+{
+  SECURITY_ATTRIBUTES attributes;
+  attributes.nLength = sizeof(attributes);
+  attributes.bInheritHandle = FALSE;
+  attributes.lpSecurityDescriptor = nullptr;
+  // without the descriptor the file would take the directory's entries: fail instead
+  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)", SDDL_REVISION_1,
+                                                           &attributes.lpSecurityDescriptor, nullptr)) {
+    return INVALID_HANDLE_VALUE;
+  }
+
+  // FILE_FLAG_OPEN_REPARSE_POINT: a symbolic link is the name itself and is not followed, so
+  // CREATE_NEW fails on one that points at nothing instead of making the file it points at
+  HANDLE handle = CreateFileW(name, GENERIC_WRITE | READ_CONTROL | DELETE, 0, &attributes, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  LocalFree(attributes.lpSecurityDescriptor);
+  // the file is this call's own (CREATE_NEW) and still empty: one that is not protected as
+  // asked is taken away again
+  if(handle != INVALID_HANDLE_VALUE && !PrivateFileIsProtected(handle)) {
+    DiscardPrivateFile(handle);
+    return INVALID_HANDLE_VALUE;
+  }
+
+  return handle;
+}
+#else
+// whether no access list gives anyone but the owner a way in. The mode bits are not the
+// whole story where a file can carry a list beside them.
+static bool PrivateFileHasNoOtherAccess([[maybe_unused]] int fd)
+{
+#if defined(__APPLE__)
+  // macOS: an extended list is checked apart from the mode, and a new file takes the
+  // inheritable entries of its directory. No list (ENOENT), or a file system with none, is
+  // what is wanted; a list with any entry is not.
+  acl_t list = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+  if(!list) {
+    return errno == ENOENT || errno == ENOTSUP || errno == EOPNOTSUPP;
+  }
+  acl_entry_t entry;
+  const bool is_empty = acl_get_entry(list, ACL_FIRST_ENTRY, &entry) != 0;
+  acl_free(list);
+  return is_empty;
+#elif defined(__linux__)
+  // Linux: a POSIX list is stored as a 4-byte header and 8-byte entries (tag, permissions,
+  // id), little-endian. No list is what is wanted. One that names more than the three base
+  // entries (a user, a group, and with them a mask) is refused, whatever its mask says.
+  unsigned char list[4 + 8 * 32];
+  const ssize_t size = fgetxattr(fd, "system.posix_acl_access", list, sizeof(list));
+  if(size < 0) {
+    return errno == ENODATA || errno == ENOTSUP;
+  }
+  if(size < 4 || (size - 4) % 8 != 0) {
+    return false;
+  }
+  for(ssize_t i = 4; i < size; i += 8) {
+    const unsigned tag = list[i] | (list[i + 1] << 8);
+    // ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER
+    if(tag != 0x01 && tag != 0x04 && tag != 0x20) {
+      return false;
+    }
+  }
+  return true;
+#else
+  return true;
+#endif
+}
+
+// makes the file and reads its protection back: the open descriptor of a new, empty,
+// protected file, or -1 and no file
+static int CreatePrivateFile(const std::string &name)
+{
+  const int fd = open(name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if(fd < 0) {
+    return -1;
+  }
+
+  // what the file system says the file is now: its owner's alone, and this user's. A mount
+  // that makes permissions up reports its own mode or owner, and the empty file goes again
+  struct stat made;
+  if(fstat(fd, &made) == 0 && S_ISREG(made.st_mode) && (made.st_mode & 07777) == 0600 && made.st_uid == geteuid() &&
+     PrivateFileHasNoOtherAccess(fd)) {
+    return fd;
+  }
+  unlink(name.c_str());
+  close(fd);
+
+  return -1;
 }
 #endif
 
@@ -14943,53 +15064,102 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
   name = (size_t*)name[0];
 
 #ifdef _WIN32
-  SECURITY_ATTRIBUTES attributes;
-  attributes.nLength = sizeof(attributes);
-  attributes.bInheritHandle = FALSE;
-  attributes.lpSecurityDescriptor = nullptr;
-  // without the descriptor the file would take the directory's entries: fail instead
-  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)", SDDL_REVISION_1,
-                                                           &attributes.lpSecurityDescriptor, nullptr)) {
-    PushInt(0, op_stack, stack_pos);
-    return true;
-  }
-
-  // FILE_FLAG_OPEN_REPARSE_POINT: a symbolic link is the name itself and is not followed, so
-  // CREATE_NEW fails on one that points at nothing instead of making the file it points at
-  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE | READ_CONTROL, 0, &attributes, CREATE_NEW,
-                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  LocalFree(attributes.lpSecurityDescriptor);
+  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3));
   if(handle == INVALID_HANDLE_VALUE) {
     PushInt(0, op_stack, stack_pos);
   }
   else {
-    // the file is this call's own (CREATE_NEW) and still empty: one that is not protected
-    // as asked is taken away again
-    const bool is_protected = PrivateFileIsProtected(handle);
     CloseHandle(handle);
-    if(!is_protected) {
-      DeleteFileW((const wchar_t*)(name + 3));
-    }
-    PushInt(is_protected ? 1 : 0, op_stack, stack_pos);
+    PushInt(1, op_stack, stack_pos);
   }
 #else
-  const std::string name_str = UnicodeToBytes((wchar_t*)(name + 3));
-  const int fd = open(name_str.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  const int fd = CreatePrivateFile(UnicodeToBytes((wchar_t*)(name + 3)));
   if(fd < 0) {
     PushInt(0, op_stack, stack_pos);
   }
   else {
-    // what the file system says the file is now: its owner's alone, and this user's. A mount
-    // that makes permissions up reports its own mode or owner, and the empty file goes again
-    struct stat made;
-    const bool is_protected = fstat(fd, &made) == 0 && S_ISREG(made.st_mode) && (made.st_mode & 07777) == 0600 &&
-                              made.st_uid == geteuid();
     close(fd);
-    if(!is_protected) {
-      unlink(name_str.c_str());
-    }
-    PushInt(is_protected ? 1 : 0, op_stack, stack_pos);
+    PushInt(1, op_stack, stack_pos);
   }
+#endif
+
+  return true;
+}
+
+// all of the bytes or no file: a write that comes up short, or bytes that can't be put on
+// the disk, take the file away again
+bool TrapProcessor::FileWritePrivate([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
+{
+  const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* name = (size_t*)PopInt(op_stack, stack_pos);
+  if(!name || !array) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+  name = (size_t*)name[0];
+
+  const char* bytes = (const char*)(array + 3);
+  size_t left = array[0];
+
+#ifdef _WIN32
+  HANDLE handle = CreatePrivateFile((const wchar_t*)(name + 3));
+  if(handle == INVALID_HANDLE_VALUE) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+
+  bool is_written = true;
+  while(is_written && left > 0) {
+    const DWORD some = left > 0x40000000 ? 0x40000000 : (DWORD)left;
+    DWORD done = 0;
+    if(!WriteFile(handle, bytes, some, &done, nullptr) || done == 0) {
+      is_written = false;
+    }
+    else {
+      bytes += done;
+      left -= done;
+    }
+  }
+  if(is_written && FlushFileBuffers(handle)) {
+    CloseHandle(handle);
+    PushInt(1, op_stack, stack_pos);
+  }
+  else {
+    DiscardPrivateFile(handle);
+    PushInt(0, op_stack, stack_pos);
+  }
+#else
+  const std::string name_str = UnicodeToBytes((wchar_t*)(name + 3));
+  const int fd = CreatePrivateFile(name_str);
+  if(fd < 0) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+
+  bool is_written = true;
+  while(is_written && left > 0) {
+    const ssize_t done = write(fd, bytes, left);
+    if(done > 0) {
+      bytes += done;
+      left -= (size_t)done;
+    }
+    else if(done == 0 || errno != EINTR) {
+      is_written = false;
+    }
+  }
+  if(is_written && fsync(fd) != 0) {
+    is_written = false;
+  }
+  if(!is_written) {
+    // while the descriptor is still open, so the name is still this file's unless someone
+    // who can write the directory has moved it
+    unlink(name_str.c_str());
+  }
+  if(close(fd) != 0 && is_written) {
+    is_written = false;
+    unlink(name_str.c_str());
+  }
+  PushInt(is_written ? 1 : 0, op_stack, stack_pos);
 #endif
 
   return true;

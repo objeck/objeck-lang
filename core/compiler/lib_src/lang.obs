@@ -11411,7 +11411,7 @@ bundle System.IO.Filesystem {
 		}
 
 		#~
-		Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. The new file is read back, and where the protection is not there the file is deleted again and the call returns false: on a volume that keeps no access lists or permissions (FAT32, exFAT, some network shares) and on a mount that makes them up (vfat, a Windows drive under WSL without metadata, some FUSE and SMB mounts). There is no way to turn that check off. Write to it with a FileWriter in append mode or by opening it again, and move it into place with Rename.
+		Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. The new file is read back, and where the protection is not there the file is deleted again and the call returns false: on a volume that keeps no access lists or permissions (FAT32, exFAT, some network shares) and on a mount that makes them up (vfat, a Windows drive under WSL without metadata, some FUSE and SMB mounts). An access list beside the permissions that names anyone else (a POSIX list on Linux, an extended list on macOS) is refused the same way. There is no way to turn that check off. The file is closed again before the call returns, so this is for a file that must exist and be private, such as a lock or a marker; it is not a safe way to write confidential text, because opening the name again to write trusts the name, and whoever can write the directory can put another file or a link under it in between. Write such text with WritePrivate, which writes through the file it made.
 		@param n filename
 		@return true if this call created the file and it is its owner's alone, false if the name exists, the file could not be created or the file system cannot protect it
 		```
@@ -11422,6 +11422,21 @@ bundle System.IO.Filesystem {
 		~#
 		function : CreatePrivate(n : System.String) ~ Bool {
 			FILE_CREATE_PRIVATE;
+		}
+
+		#~
+		Writes bytes to a new file that only its owner can read or write, if no file of that name exists. The file is made and checked as CreatePrivate makes and checks it (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing; never through a symbolic link; refused where the file system cannot protect it), and the bytes are then written through that same open file, never by opening the name a second time, so they cannot end up in a file or behind a link that someone else put under the name. The bytes are flushed to the disk before the file is closed. It is all or nothing: when the file cannot be made or protected, or any of the bytes cannot be written, the file is removed again and the call returns false. To replace a file with new contents, write a new file beside it and move it into place with Rename.
+		@param n filename
+		@param data the bytes, all of which are written
+		@return true if this call created the file, it is its owner's alone and it holds all of the bytes; false, and no file, otherwise
+		```
+		if(System.IO.Filesystem.File->WritePrivate("notes.tmp", "for my eyes only"->ToByteArray())) {
+		  System.IO.Filesystem.File->Rename("notes.tmp", "notes.txt");
+		};
+		```
+		~#
+		function : WritePrivate(n : System.String, data : Byte[]) ~ Bool {
+			FILE_WRITE_PRIVATE;
 		}
 
 		#~

@@ -25,6 +25,7 @@ Each fails (exit 1) when two things that must agree by hand have drifted. Severa
 | `check_doc_lists.py`, `check_doc_fences.py`, `check_docs_deps.py`, `check_doc_links.py` | library lists vs `lib_src`; doc-comment code fences; install instructions vs `runtime_deps.json`; Markdown links and anchors vs the tree (known breaks in `doc_links_known.txt`) |
 | `check_api_index.py`, `check_examples_index.py`, `check_sdl_natives.py`, `check_openai_image_dispatch.py` | the editor API index, the shipped example index, SDL bindings and OpenAI image calls vs their sources; the first and last need a built toolchain. `check_sdl_natives.py` is run by no workflow and not by `local_ci.py`: run it by hand |
 | `check_test_exit_codes.py`, `check_jit_optouts.py`, `check_diff_markers.py` | regression-test conventions: a test can fail, an opt-out has a stated reason |
+| `check_tape_save_handle.py` | `AgentTape->Save` writes its file with `File->WritePrivate`, through the file that was made and checked, and opens nothing by name |
 | `check_native_write_barrier.py` | native code that stores a received object runs the write barrier |
 | `check_benchmark_inputs.py` | `perf-results/run_benchmarks.sh` vs the inputs documented in `docs/performance.md` |
 | `gate_manifest.py`, `skip_allowlist.json` | per-test manifests of a regression run and the skips a release gate accepts (see below); `lint` and `test_gate_manifest.py` run in the `tools` job |

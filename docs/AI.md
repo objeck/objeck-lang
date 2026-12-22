@@ -1533,8 +1533,15 @@ What a tape covers, and what it does not:
   place of the one named in one step. A save that fails returns false, leaves the old file as it was and
   no other file behind, and `GetSaveError()` says why. A path that is a symbolic link or a directory is
   refused.
+- The text is written with `File->WritePrivate`, through the file that was made and checked and never by
+  opening its name again, so it cannot be steered into a link or another file that someone put under
+  the name. In a directory that other users can write, one of them can still swap the finished file's
+  name before it is moved, and then their file takes the place of the one named: the tape is lost but
+  not read, and they could have replaced the file named at any time. Keep tapes in a directory that
+  only you can write.
 - A tape can't be saved where a file can't be kept to its owner: on FAT32 or exFAT, on a Windows drive
-  seen from WSL without metadata, on some network shares and FUSE mounts. `File->CreatePrivate` reads the
+  seen from WSL without metadata, on some network shares and FUSE mounts, or in a directory whose new
+  files inherit an access list entry for another user. `File->WritePrivate` reads the
   new file's protection back and fails when it is not there, so `Save` returns false with the reason and
   the old tape stays. There is no setting to save anyway: save to a disk that keeps permissions.
 - `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
