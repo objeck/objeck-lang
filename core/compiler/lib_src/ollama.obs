@@ -286,8 +286,23 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 			thinking_json := json->Get("thinking");
 			if(thinking_json <> Nil) {
 				if(thinking_json->GetType() = JsonElement->JsonType->OBJECT) {
-					if(System.Utility.RowShape->Misfit(thinking_json, "default?:s,values?:a,levels?:a") <> Nil) {
+					# the default and each of the values are a flag (thinking on or off) or a level of text; the levels are text
+					if(System.Utility.RowShape->Misfit(thinking_json, "default?:sb,values?:a,levels?:a") <> Nil) {
 						return "thinking";
+					};
+					values_json := thinking_json->Get("values");
+					if(values_json <> Nil) {
+						if(values_json->GetType() = JsonElement->JsonType->ARRAY) {
+							each(v : values_json->Size()) {
+								value_type := values_json->Get(v)->GetType();
+								if(value_type <> JsonElement->JsonType->STRING & value_type <> JsonElement->JsonType->TRUE & value_type <> JsonElement->JsonType->FALSE) {
+									return "thinking.values[{$v}]";
+								};
+							};
+						};
+					};
+					if(<>AllTexts(thinking_json, "levels")) {
+						return "thinking.levels";
 					};
 				};
 			};
@@ -1180,21 +1195,12 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			return member = Nil | member->IsNull() | System.Utility.JsonSame->WholeNumber(member) >= 0;
 		}
 
-		# a duration is a number of nanoseconds from 0 up (a fraction is let by: see below), null or left out
+		# a duration is a whole number of nanoseconds from 0 up that fits an Int (the getters give it as one: a fraction or a
+		# number beyond the range would be changed on the way to them), null or left out
 		function : private : Duration(json : JsonElement, name : String) ~ Bool {
-			member := json->Get(name);
-			if(member = Nil) {
-				return true;
-			};
-			if(member->IsNull()) {
-				return true;
-			};
-
-			return member->GetType() = JsonElement->JsonType->NUMBER & member->GetFloat() >= 0.0;
+			return Size(json, name);
 		}
 
-		# durations may carry a fraction of a nanosecond, which a gateway that converts
-		# from another unit sends; counts may not
 		function : private : Metadata(json : JsonElement) ~ Bool {
 			return OptionalFits(json, "model", JsonElement->JsonType->STRING) &
 				OptionalFits(json, "created_at", JsonElement->JsonType->STRING) &
@@ -2279,12 +2285,12 @@ if(stream <> Nil) {
 		@hidden
 		~#
 		function : StreamTable() ~ String[] {
-			return ["generate|response:s,thinking?:s,context?:a,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:n,load_duration?:n,prompt_eval_count?:n,prompt_eval_duration?:n,eval_count?:n,eval_duration?:n,remote_model?:s,remote_host?:s,logprobs?:a",
-				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:n,load_duration?:n,prompt_eval_count?:n,prompt_eval_duration?:n,eval_count?:n,eval_duration?:n,remote_model?:s,remote_host?:s,logprobs?:a",
+			return ["generate|response:s,thinking?:s,context?:a,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
 				"chat.message|role?:s,content?:s,thinking?:s,tool_calls?:a,images?:a",
 				"chat.tool_call|function:o,id?:s",
 				"chat.tool_call.function|name:s,arguments:o,index?:n",
-				"progress|status:s,digest?:s,total?:n,completed?:n",
+				"progress|status:s,digest?:s,total?:c,completed?:c",
 				"logprob|token?:s,logprob?:n,bytes?:a,top_logprobs?:a"];
 		}
 
@@ -2426,6 +2432,16 @@ if(stream <> Nil) {
 				EndPoint->SetLastError("the stream held a line with both a 'message' and a 'response'");
 				Fail();
 				return;
+			};
+			# a line of a generate stream gives the text in 'response' (and its 'thinking' and 'context'), a line of a chat stream in
+			# 'message': the member of the other kind is not read, so a line that has one would lose it, the last line as well
+			foreign := @chat <> Nil ? ["response", "thinking", "context"] : ["message"];
+			each(f : foreign) {
+				if(<>System.Utility.JsonSame->IsAbsent(json->Get(foreign[f]))) {
+					EndPoint->SetLastError("the stream held a line with '{$foreign[f]}', which a stream of the other endpoint has");
+					Fail();
+					return;
+				};
 			};
 			# a piece of another kind would be dropped from a reply that then reads as whole
 			piece_json := @chat <> Nil ? message_json : json;
@@ -3776,7 +3792,9 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		}
 
 		#~
-		Get every setting 'think' accepts for this model: "true" and "false", and the names of its levels
+		Get every setting 'think' accepts for this model: "true" and "false", and the names of its levels. A model
+		that thinks or does not (qwen3) sends flags, as {"values":[false,true],"default":true}: its settings are "false" and "true"
+		and it has no levels; a model with levels (gpt-oss) sends flags and names, as {"values":[false,"low","medium","high"],"default":"medium"}
 		@return settings, empty if the model has no thinking metadata
 		~#
 		method : public : GetThinkingValues() ~ Vector<String> {
@@ -3785,7 +3803,7 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 
 		#~
 		Get the model's named thinking levels, for Options->SetThink(String)
-		@return level names, empty if the model has none
+		@return level names, empty if the model has none (a model that thinks or does not, such as qwen3, has none)
 
 ```
 info := Model->Show("gpt-oss")->GetInfo();
@@ -3800,7 +3818,7 @@ each(level in info->GetThinkingLevels()) {
 
 		#~
 		Get the setting used when 'think' is not set
-		@return "true", "false" or a level name, or Nil if the model has no thinking metadata
+		@return "true" or "false" (the flag the model sends, a Boolean), or a level name, or Nil if the model has no thinking metadata
 		~#
 		method : public : GetDefaultThinking() ~ String {
 			return @thinking_default;
@@ -4771,7 +4789,11 @@ if(models <> Nil) {
 				};
 				# a listing row names its model: one that does not is no entry, and the listing is not whole without it
 				entry_json := models_json->Get(i);
-				if(Field->Text(entry_json, "name") = Nil & Field->Text(entry_json, "model") = Nil) {
+				named := Field->Text(entry_json, "name") ?? "";
+				if(named->Size() = 0) {
+					named := Field->Text(entry_json, "model") ?? "";
+				};
+				if(named->Size() = 0) {
 					SetLastError("Unexpected response: entry {$i} of the models names no model");
 					return Nil;
 				};

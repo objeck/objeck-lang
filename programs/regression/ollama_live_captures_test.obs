@@ -1,0 +1,118 @@
+# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+#~
+Ollama replies recorded from a real server (Ollama 0.40.18; qwen3:8b, llama3.1:8b), read by the parsers that read them: the
+listing of models, the model that is shown (qwen3 sends its thinking settings as flags, not as levels of text), the whole replies, and
+the replies that are errors (each is refused, and the server's own message is the error). The streams of the same recordings are in
+reader_conservation_test (its recordings section).
+~#
+use Collection;
+use API.Ollama;
+
+class OllamaLiveCaptures {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# the body of a recording that is one reply: its first line, after the number and the bar
+	function : Body(name : String) ~ String {
+		text := System.IO.Filesystem.FileReader->ReadFile("data/live_captures/ollama_{$name}.txt");
+		if(text = Nil) {
+			return Nil;
+		};
+		lines := text->Split("\n");
+		line := lines[0];
+		if(line->EndsWith("\r")) {
+			line := line->SubString(0, line->Size() - 1);
+		};
+		bar := line->Find('|');
+
+		return line->SubString(bar + 1, line->Size() - bar - 1);
+	}
+
+	function : Refused(name : String, said : String) ~ Nil {
+		EndPoint->SetLastError(Nil);
+		body := Body(name);
+		Check("{$name}: the recording was found", body <> Nil);
+		if(body = Nil) {
+			return;
+		};
+		Check("{$name}: the error reply is refused", Reply->Parse(body) = Nil);
+		error := EndPoint->GetLastError();
+		Check("{$name}: the server's message is the error", error <> Nil & error->Find(said) > -1);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		"-- the listings"->PrintLine();
+		tags := Body("tags");
+		Check("tags: found", tags <> Nil);
+		models := Model->ParseModelList(tags);
+		Check("tags: read", models <> Nil & models->Size() > 0);
+		ps := Body("ps");
+		running := Model->ParseModelList(ps);
+		Check("ps: read", running <> Nil & running->Size() > 0);
+		version := Model->ParseVersionResponse(Body("version"));
+		Check("version: read", version <> Nil & version->Equals("0.40.18"));
+
+		"-- the model that is shown"->PrintLine();
+		qwen := Model->ParseShowResponse(Body("show_qwen"));
+		Check("show of qwen3: read (its thinking settings are flags)", qwen <> Nil);
+		if(qwen <> Nil & qwen->GetInfo() <> Nil) {
+			Check("qwen3 thinks", qwen->GetInfo()->SupportsThinking());
+			Check("its default is the flag, as text", qwen->GetInfo()->GetDefaultThinking()->Equals("true"));
+		};
+		llama := Model->ParseShowResponse(Body("show_llama"));
+		Check("show of llama3.1: read", llama <> Nil);
+		if(llama <> Nil & llama->GetInfo() <> Nil) {
+			Check("llama3.1 does not think", <>llama->GetInfo()->SupportsThinking());
+		};
+
+		"-- whole replies"->PrintLine();
+		chat := Reply->Parse(Body("chat_nonstream"));
+		Check("chat: read", chat <> Nil);
+		if(chat <> Nil) {
+			Check("chat: done", chat->IsDone());
+			Check("chat: its text", chat->GetText()->Equals("Hello, how are you today?"));
+			Check("chat: its counts", chat->GetEvalCount() = 8 & chat->GetPromptEvalCount() = 16 & chat->GetPromptEvalCachedCount() = 15);
+			Check("chat: its durations are as sent", chat->GetTotalDuration() = 90731314 & chat->GetEvalDuration() = 68855000);
+			Check("chat: its speed is a number", chat->GetTokensPerSecond() > 100.0);
+		};
+		generate := Reply->Parse(Body("generate_nonstream"));
+		Check("generate: read", generate <> Nil);
+		if(generate <> Nil) {
+			Check("generate: done", generate->IsDone());
+			Check("generate: it has a context", generate->GetContext() <> Nil & generate->GetContext()->Size() > 0);
+			Check("generate: it has a text", generate->GetText()->Size() > 0);
+		};
+		odds := Reply->Parse(Body("generate_logprobs_ns"));
+		Check("generate with logprobs: read", odds <> Nil);
+		if(odds <> Nil) {
+			Check("generate with logprobs: the entries", odds->GetLogprobs() <> Nil & odds->GetLogprobs()->Size() > 0);
+		};
+
+		"-- replies that are errors"->PrintLine();
+		Refused("err_unknown_model_chat", "not found");
+		Refused("err_unknown_model_gen", "not found");
+		Refused("err_bad_option", "must be of type integer");
+		Refused("err_bad_json", "unexpected EOF");
+		EndPoint->SetLastError(Nil);
+		Check("embed: found", Body("embed_llama") <> Nil & Body("embed_legacy") <> Nil);
+		Check("embed (501): refused", Model->ParseEmbedResponse(Body("embed_llama")) = Nil);
+		Check("embed (501): the server's message", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("does not support embeddings") > -1);
+		EndPoint->SetLastError(Nil);
+		Check("embed (500): refused", Model->ParseEmbedResponse(Body("embed_legacy")) = Nil);
+		Check("embed (500): the server's message", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("does not support embeddings") > -1);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ollama_live_captures_test ({$@checks} checks)"->PrintLine();
+	}
+}

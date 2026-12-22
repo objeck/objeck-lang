@@ -1,18 +1,41 @@
 # EXTRA_LIBS: mcp,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
-A getter-differential oracle over every MCP parser of a record that is not a chat or a Responses reply (those are in reader_conservation_test, leaf by leaf).
-For each parser there is one reply that is whole, read, and every getter of what it gave (and of every record in it) is written down: the
-fingerprint. Then, for every node of the reply (each member, each entry of a list, and the object and list nodes), a copy is made that differs
-in that one place: the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a
-fraction, a negative number or one beyond 64 bits, digits written as text, the member said twice, an unknown member added, and, for the
-members the record cannot be without, the member left out. The parser must refuse the copy, or give a result with the SAME fingerprint
-(the change was in a member nobody reads). Anything else is a silent change: a result in which a 3.5 became 3, a {} became 0, a list became
-empty or an entry was skipped. A null stands for the member left out. Members that a getter hands back as they came (raw JSON) are not entered.
+A getter-differential oracle over the parsers of MCP records, whole replies and listings (the lines of a stream are read in
+reader_conservation_test, leaf by leaf).
+
+For each sample (a reply that is whole) the oracle writes down the fingerprint: what every public getter of the result, and of every
+record in it, says (the //ORACLE-CLASS lines name the classes and the getters; tools/cicd/check_oracle_getters.py fails when a public getter
+of such a class is not in the list). A value is written with its kind and its length, so that no value can be taken for another.
+A getter that hands JSON back as it came (//ORACLE-EXCLUDED) is not written: what it holds is what the server sent.
+
+For every node of the sample (each member, each entry of a list, each object and list) copies are made that differ in that one place, and the
+parser must refuse the copy or give the fingerprint of the sample, as follows:
+  - the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a fraction,
+    a negative number or one beyond 64 bits, digits written as text: refused, or the same fingerprint (the change was in a member no getter
+    says); a null is the member left out
+  - an unknown member added: refused, or the same fingerprint
+  - a member said twice: always refused
+  - a member or a list entry taken out: refused if the sample lists it as one the record cannot be without; else the fingerprint must
+    differ in a line that says a value of what was taken out, unless that member is on the sample's list of the members no getter says
+    (a '-' entry, reviewed: the members that are read, checked and not given by any getter), or is a flag that is false, a count of 0, or a
+    text, a list or an object that is empty (that is what a member left out says)
+  - every text and every whole number of the sample is in some getter's value, unless it is on that list
+The entries of the list of a sample: '=path' (a part that a getter hands back as it came: its members are not entered, a null in it is
+a null of that getter), 'path' (the same, below it), '-path' (read and not given by a getter), '~path' (read and said another way than it was
+written: a date, a name), '^path' (a null in it is a null of a getter that hands JSON back).
 ~#
 use Collection;
 use Data.JSON;
 use API.MCP;
+# ORACLE-CLASS mcp.obs McpToolResult IsError,GetStructured,GetContent,GetText,ToJson
+# ORACLE-CLASS mcp.obs McpTool GetOutputSchema,HasReadOnlyHint,GetReadOnlyHint,HasDestructiveHint,GetDestructiveHint,HasIdempotentHint,GetIdempotentHint,HasOpenWorldHint,GetOpenWorldHint,GetName,GetTitle,GetDescription,GetInputSchema,ToJson
+# ORACLE-CLASS mcp.obs McpContents GetUri,GetMimeType,GetText,GetBlob,ToJson
+# ORACLE-CLASS mcp.obs McpResource GetUri,GetName,GetDescription,GetMimeType,GetTitle,GetSize,IsTemplate,ToJson
+# ORACLE-CLASS mcp.obs McpPromptResult GetDescription,GetMessages,ToJson
+# ORACLE-CLASS mcp.obs McpPrompt GetName,GetDescription,GetTitle,GetArguments,GetRequired,ToJson
+# ORACLE-EXCLUDED API.MCP.McpTool.GetHandler (a function, not data)
+# ORACLE-EXCLUDED API.MCP.McpPrompt.GetHandler (a function, not data)
 
 class CannedTransport from McpTransport {
 	@reply : String;
@@ -36,8 +59,10 @@ class Node {
 	@in_object : Bool;
 	@in_array : Bool;
 	@text : String;
+	@value : String;
 
-	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String) {
+	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String, value : String) {
+		@value := value;
 		@kind := kind;
 		@whole := whole;
 		@path := path;
@@ -54,6 +79,7 @@ class Node {
 	method : public : InObject() ~ Bool { return @in_object; }
 	method : public : InArray() ~ Bool { return @in_array; }
 	method : public : GetText() ~ String { return @text; }
+	method : public : GetValue() ~ String { return @value; }
 }
 
 class Sample {
@@ -95,11 +121,29 @@ class Oracle {
 		return text->ReplaceAll("'", "\"");
 	}
 
-	# ---- fingerprints: what every getter of a result says
+	# ---- fingerprints: what every getter of a result says. Each value is written with its kind and, for a text, its length, so that a Nil,
+	# the text "<nil>", an empty text and a list of texts that run together cannot be taken for one another
+	function : Enc(value : String) ~ String {
+		if(value = Nil) {
+			return "N;";
+		};
+
+		return "S{$value->Size()}:{$value};";
+	}
+
 	function : Fp(b : String, why : String, value : String) ~ Nil {
 		b->Append(why);
 		b->Append('=');
-		b->Append(value = Nil ? "<nil>" : value);
+		b->Append(Enc(value));
+		b->Append('\n');
+	}
+
+	# what a getter that hands JSON back as it came says: kept apart (R:), so that what a record carries whole is told from what it reads
+	function : FpRaw(b : String, why : String, value : String) ~ Nil {
+		b->Append("R:");
+		b->Append(why);
+		b->Append('=');
+		b->Append(Enc(value));
 		b->Append('\n');
 	}
 
@@ -121,12 +165,10 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values->Get(i) = Nil ? "<nil>" : values->Get(i));
-			text->Append(']');
+			text->Append(Enc(values->Get(i)));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
 	}
 
 	function : Strs2(values : String[]) ~ String {
@@ -135,12 +177,22 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values[i] = Nil ? "<nil>" : values[i]);
-			text->Append(']');
+			text->Append(Enc(values[i]));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Urls(values : Web.HTTP.Url[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i] = Nil ? Nil : values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
 	}
 
 	function : Flts(values : Float[]) ~ String {
@@ -149,12 +201,34 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values[i]->ToString());
-			text->Append(']');
+			text->Append(Enc(values[i]->ToString()));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Ints(values : Int[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Bytes(values : Byte[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
 	}
 
 	# ---- the tree of a sample, in the order Emit writes it
@@ -179,7 +253,7 @@ class Oracle {
 		else if(type = JsonElement->JsonType->ARRAY) {
 			kind := 5;
 		};
-		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text));
+		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text, type = JsonElement->JsonType->STRING ? element->GetString() : text));
 
 		if(kind = 4) {
 			names := element->GetNames();
@@ -379,9 +453,175 @@ class Oracle {
 		return "(longer)";
 	}
 
+	# whether a node is in a member of the record that no getter says (it frames the record: the kind it says it is, a version): such a
+	# member may be left out or changed with no change in the result. Each of these is in the sample's list, with '-' before it
+	function : Marked(path : String, raw : String, mark : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith(mark)) {
+				member := places[i]->SubString(1, places[i]->Size() - 1);
+				if(path->Equals(member) | path->StartsWith(member + ".") | path->StartsWith(member + "[")) {
+					return true;
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : IsUnread(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "-");
+	}
+
+	# read, and said another way than it was written (a date, a count in words): its value is not looked for as written
+	function : IsConverted(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "~");
+	}
+
+	# a part that a getter hands back as it came, so that a null in it is a null in the result
+	function : IsNullRaw(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "^");
+	}
+
+	# the lines of a fingerprint
+	function : Lines(text : String) ~ Map<String, IntRef> {
+		lines := Map->New()<String, IntRef>;
+		parts := text->Split("\n");
+		each(i : parts) {
+			held := lines->Find(parts[i]);
+			if(held = Nil) {
+				lines->Insert(parts[i], IntRef->New(1));
+			}
+			else {
+				held->Set(held->Get() + 1);
+			};
+		};
+
+		return lines;
+	}
+
+	# the first line of the fingerprint 'was' that 'now' does not have, or Nil
+	function : Lost(was : String, now : String) ~ String {
+		have := Lines(now);
+		parts := was->Split("\n");
+		counts := Map->New()<String, IntRef>;
+		each(i : parts) {
+			seen := counts->Find(parts[i]);
+			if(seen = Nil) {
+				counts->Insert(parts[i], IntRef->New(1));
+				seen := counts->Find(parts[i]);
+			}
+			else {
+				seen->Set(seen->Get() + 1);
+			};
+			held := have->Find(parts[i]);
+			if(held = Nil) {
+				return parts[i];
+			};
+			if(seen->Get() > held->Get()) {
+				return parts[i];
+			};
+		};
+
+		return Nil;
+	}
+
+	# whether some line that the result lost says a value of the node taken out (or one of the members of it)
+	function : LostValue(base : String, got : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		have := Lines(got);
+		parts := base->Split("\n");
+		node := nodes->Get(at);
+		each(i : parts) {
+			if(have->Find(parts[i]) <> Nil) {
+				continue;
+			};
+			each(n : nodes) {
+				leaf := nodes->Get(n);
+				if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+					if((leaf->GetKind() = 0 | leaf->GetKind() = 1 | leaf->GetKind() = 2) & leaf->GetValue()->Size() > 0) {
+						if(parts[i]->Find(leaf->GetValue()) > -1) {
+							return true;
+						};
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Limit() ~ Int {
+		value := Runtime->GetEnvironmentVariable("ORACLE_SHOW") ?? "";
+		return value->IsEmpty() ? 12 : value->ToInt();
+	}
+
+	# a fingerprint without the lines of the getters that hand JSON back as it came (they start with R:), and the lines of the ones the sample names
+	function : Strip(text : String) ~ String {
+		keys := RawKeys()->Split(",");
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			drop := parts[i]->StartsWith("R:");
+			each(k : keys) {
+				if(keys[k]->Size() > 0 & parts[i]->StartsWith(keys[k] + "=")) {
+					drop := true;
+				};
+			};
+			if(<>drop) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# the lines of a fingerprint of the getters that hand JSON back as it came
+	function : RawLines(text : String) ~ String {
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			if(parts[i]->StartsWith("R:")) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# whether a value of the node (or of a member below it) is in what a getter hands back as it came: the member is carried, not read
+	function : CarriedRaw(base : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		held := RawLines(base);
+		node := nodes->Get(at);
+		each(n : nodes) {
+			leaf := nodes->Get(n);
+			if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+				if((leaf->GetKind() = 0 | leaf->GetKind() = 1) & leaf->GetValue()->Size() > 0) {
+					if(held->Find(leaf->GetValue()) > -1) {
+						return true;
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Note(s : Sample, path : String, text : String) ~ Nil {
+		@failures += 1;
+		@shown += 1;
+		if(@shown <= Limit()) {
+			"  [FAIL] {$s->GetName()}: {$path}: {$text}"->PrintLine();
+		};
+	}
+
 	function : Try(s : Sample, root : JsonElement, node : Node, target : Int, mode : Int, repl : String, why : String, base : String) ~ Nil {
 		# a record that hands a part of itself on as it came (a getter of raw JSON) shows a null as the null it was
-		if(mode = 1 & repl->Equals("null") & s->GetRaw()->Find("~null") > -1) {
+		if(mode = 1 & repl->Equals("null") & IsRawNode(node->GetPath(), s->GetRaw())) {
 			return;
 		};
 		counter := Int->New[1];
@@ -391,24 +631,26 @@ class Oracle {
 		if(got = Nil) {
 			return;
 		};
-		if(got->Equals(base)) {
+		if(Strip(got)->Equals(Strip(base))) {
 			return;
+		};
+		# a part that a getter hands back as it came: a null in it is a null in that getter's result, and in no other
+		if(mode = 1 & repl->Equals("null") & IsNullRaw(node->GetPath(), s->GetRaw())) {
+			if(Strip(got)->Equals(Strip(base))) {
+				return;
+			};
 		};
 		# a null where a member may be left out is the member left out
 		if(mode = 1 & repl->Equals("null") & node->InObject()) {
 			removed := Parse(s->GetKind(), Emit(root, Int->New[1], target, 2, ""));
 			if(removed <> Nil) {
-				if(removed->Equals(got)) {
+				if(Strip(removed)->Equals(Strip(got))) {
 					return;
 				};
 			};
 		};
 
-		@failures += 1;
-		@shown += 1;
-		if(@shown <= 12) {
-			"  [FAIL] {$s->GetName()}: {$node->GetPath()}: {$why}: read, and the result changed: {$Diff(base, got)}"->PrintLine();
-		};
+		Note(s, node->GetPath(), "{$why}: read, and the result changed: {$Diff(Strip(base), Strip(got))}");
 	}
 
 	function : Run(s : Sample) ~ Nil {
@@ -433,6 +675,16 @@ class Oracle {
 			if(IsRaw(node->GetPath(), s->GetRaw())) {
 				continue;
 			};
+			unread := IsUnread(node->GetPath(), s->GetRaw());
+
+			# what the sample says is in the result: every text, and every whole number (the others by the check of what taking them out does)
+			if((node->GetKind() = 0 | (node->GetKind() = 1 & node->IsWhole())) & <>unread & <>IsConverted(node->GetPath(), s->GetRaw()) & <>IsRawNode(node->GetPath(), s->GetRaw()) & node->GetValue()->Size() > 0) {
+				@checks += 1;
+				if(base->Find(node->GetValue()) < 0) {
+					Note(s, node->GetPath(), "the value {$node->GetText()} is in no getter of the result (a member that is read and not given, or one to list as unread)");
+				};
+			};
+
 			if(node->GetKind() = 4 & <>IsRawNode(node->GetPath(), s->GetRaw())) {
 				Try(s, root, node, n, 4, "", "an unknown member added", base);
 			};
@@ -442,17 +694,36 @@ class Oracle {
 				Check("{$s->GetName()}: {$node->GetPath()}: a record of another kind is refused", other_kind = Nil);
 			};
 			if(node->InObject()) {
-				Try(s, root, node, n, 3, "", "the member said twice", base);
-				if(required->Find("," + node->GetName() + ",") > -1) {
-					text := Emit(root, Int->New[1], n, 2, "");
-					got := Parse(s->GetKind(), text);
-					@checks += 1;
+				# a member said twice is refused, always: which of the two is the member is not known
+				text := Emit(root, Int->New[1], n, 3, "");
+				@checks += 1;
+				if(Parse(s->GetKind(), text) <> Nil) {
+					Note(s, node->GetPath(), "the member said twice was read");
+				};
+			};
+			if(node->InObject() | node->InArray()) {
+				text := Emit(root, Int->New[1], n, 2, "");
+				got := Parse(s->GetKind(), text);
+				@checks += 1;
+				if(required->Find("," + node->GetName() + ",") > -1 & node->InObject()) {
 					if(got <> Nil) {
-						@failures += 1;
-						@shown += 1;
-						if(@shown <= 12) {
-							"  [FAIL] {$s->GetName()}: {$node->GetPath()}: a member the record cannot be without was left out, and it was read"->PrintLine();
+						Note(s, node->GetPath(), "a member the record cannot be without was left out, and it was read");
+					};
+				}
+				else if(got <> Nil) {
+					if(unread | IsRawNode(node->GetPath(), s->GetRaw())) {
+						if(<>Strip(got)->Equals(Strip(base)) & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+							Note(s, node->GetPath(), "a member that is listed as unread was left out and the result changed: {$Diff(base, got)}");
 						};
+					}
+					else if(Strip(got)->Equals(Strip(base))) {
+						# a flag that is false, a count of 0, a text or a list or an object that is empty are what a member that is left out says
+						if(<>CarriedRaw(base, nodes, n) & <>((node->GetKind() = 2 & node->GetText()->Equals("false")) | (node->GetKind() = 1 & node->GetText()->Equals("0")) | (node->GetKind() = 0 & node->GetValue()->Size() = 0) | (node->GetKind() = 5 & node->GetText()->Equals("[]")) | (node->GetKind() = 4 & node->GetText()->Equals("{}")))) {
+							Note(s, node->GetPath(), "taken out and the result did not change: no getter says it");
+						};
+					}
+					else if(<>IsConverted(node->GetPath(), s->GetRaw()) & <>LostValue(Strip(base), Strip(got), nodes, n)) {
+						Note(s, node->GetPath(), "taken out and the result changed where it does not say the member: {$Diff(base, got)}");
 					};
 				};
 			};
@@ -462,28 +733,32 @@ class Oracle {
 			};
 		};
 		count := @failures - before;
-		if(count > 12) {
+		if(count > Limit()) {
 			"  ... {$count} in all for {$s->GetName()}"->PrintLine();
 		};
 	}
+
+	function : RawKeys() ~ String {
+		return "";
+	}
 	function : FpResult(b : String, p : String, o : API.MCP.McpToolResult) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".IsError", o->IsError()->ToString());
-		Fp(b, p + ".GetStructured", Js(o->GetStructured()));
-		Fp(b, p + ".GetContent", Js(o->GetContent()));
+		FpRaw(b, p + ".GetStructured", Js(o->GetStructured()));
+		FpRaw(b, p + ".GetContent", Js(o->GetContent()));
 		Fp(b, p + ".GetText", o->GetText());
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : FpTool(b : String, p : String, o : API.MCP.McpTool) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetOutputSchema", Js(o->GetOutputSchema()));
+		FpRaw(b, p + ".GetOutputSchema", Js(o->GetOutputSchema()));
 		Fp(b, p + ".HasReadOnlyHint", o->HasReadOnlyHint()->ToString());
 		Fp(b, p + ".GetReadOnlyHint", o->GetReadOnlyHint()->ToString());
 		Fp(b, p + ".HasDestructiveHint", o->HasDestructiveHint()->ToString());
@@ -495,57 +770,59 @@ class Oracle {
 		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetTitle", o->GetTitle());
 		Fp(b, p + ".GetDescription", o->GetDescription());
-		Fp(b, p + ".GetInputSchema", Js(o->GetInputSchema()));
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".GetInputSchema", Js(o->GetInputSchema()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : FpContents(b : String, p : String, o : API.MCP.McpContents) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetUri", o->GetUri());
 		Fp(b, p + ".GetMimeType", o->GetMimeType());
 		Fp(b, p + ".GetText", o->GetText());
 		Fp(b, p + ".GetBlob", o->GetBlob());
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : FpResource(b : String, p : String, o : API.MCP.McpResource) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetUri", o->GetUri());
 		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetDescription", o->GetDescription());
 		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetSize", o->GetSize()->ToString());
 		Fp(b, p + ".IsTemplate", o->IsTemplate()->ToString());
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : FpPromptResult(b : String, p : String, o : API.MCP.McpPromptResult) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetDescription", o->GetDescription());
-		Fp(b, p + ".GetMessages", Js(o->GetMessages()));
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".GetMessages", Js(o->GetMessages()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : FpPrompt(b : String, p : String, o : API.MCP.McpPrompt) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetDescription", o->GetDescription());
-		Fp(b, p + ".GetArguments", Js(o->GetArguments()));
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
 		Fp(b, p + ".GetRequired", Strs(o->GetRequired()));
-		Fp(b, p + ".ToJson", Js(o->ToJson()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
-
 
 	function : Client(result : String) ~ McpClient {
 		return McpClient->New(CannedTransport->New("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + result + "}"));
@@ -595,13 +872,13 @@ class Oracle {
 
 	function : Samples() ~ Vector<Sample> {
 		list := Vector->New()<Sample>;
-		list->AddBack(Sample->New("MCP tool list", 0, "{'tools':[{'name':'t','title':'T','description':'d','inputSchema':{'type':'object'},'outputSchema':{'type':'object'},'annotations':{'readOnlyHint':true,'title':'x'},'_meta':{'k':'v'}}],'nextCursor':'c'}", "", ".tools[0].inputSchema,.tools[0].outputSchema,.tools[0]._meta,=.tools[0].annotations,=.tools[0],~null"));
-		list->AddBack(Sample->New("MCP tool result", 1, "{'content':[{'type':'text','text':'hi','annotations':{'audience':['user']}}],'structuredContent':{'a':1},'isError':false,'_meta':{'k':'v'}}", "", "=.content[0],.content[0].annotations,.structuredContent,._meta,=,~null"));
-		list->AddBack(Sample->New("MCP resource list", 2, "{'resources':[{'uri':'file:///a','name':'a','title':'A','description':'d','mimeType':'text/plain','size':12,'annotations':{'priority':1},'_meta':{'k':'v'}}]}", "", "=.resources[0],.resources[0].annotations,.resources[0]._meta,~null"));
-		list->AddBack(Sample->New("MCP resource contents", 3, "{'contents':[{'uri':'file:///a','mimeType':'text/plain','text':'hi','_meta':{'k':'v'}}]}", "", "=.contents[0],.contents[0]._meta,~null"));
-		list->AddBack(Sample->New("MCP prompt list", 4, "{'prompts':[{'name':'p','title':'P','description':'d','arguments':[{'name':'x','description':'dd','required':true}],'_meta':{'k':'v'}}]}", "", "=.prompts[0],=.prompts[0].arguments[0],.prompts[0]._meta,~null"));
-		list->AddBack(Sample->New("MCP prompt result", 5, "{'description':'d','messages':[{'role':'user','content':{'type':'text','text':'hi','annotations':{'audience':['user']}}}],'_meta':{'k':'v'}}", "", "=,=.messages[0],=.messages[0].content,.messages[0].content.annotations,._meta,~null"));
-		list->AddBack(Sample->New("MCP resource template list", 6, "{'resourceTemplates':[{'uriTemplate':'file:///{x}','name':'a','mimeType':'text/plain'}]}", "", "=.resourceTemplates[0],~null"));
+		list->AddBack(Sample->New("MCP tool list", 0, "{'tools':[{'name':'t','title':'T','description':'d','inputSchema':{'type':'object'},'outputSchema':{'type':'object'},'annotations':{'readOnlyHint':true,'title':'x'},'_meta':{'k':'v'}}],'nextCursor':'c'}", "", ".tools[0].inputSchema,.tools[0].outputSchema,.tools[0]._meta,=.tools[0].annotations,=.tools[0],-.tools[0].annotations.title"));
+		list->AddBack(Sample->New("MCP tool result", 1, "{'content':[{'type':'text','text':'hi','annotations':{'audience':['user']}}],'structuredContent':{'a':1},'isError':false,'_meta':{'k':'v'}}", "", "=.content[0],.content[0].annotations,.structuredContent,._meta,="));
+		list->AddBack(Sample->New("MCP resource list", 2, "{'resources':[{'uri':'file:///a','name':'a','title':'A','description':'d','mimeType':'text/plain','size':12,'annotations':{'priority':1},'_meta':{'k':'v'}}]}", "", "=.resources[0],.resources[0].annotations,.resources[0]._meta"));
+		list->AddBack(Sample->New("MCP resource contents", 3, "{'contents':[{'uri':'file:///a','mimeType':'text/plain','text':'hi','_meta':{'k':'v'}}]}", "", "=.contents[0],.contents[0]._meta"));
+		list->AddBack(Sample->New("MCP prompt list", 4, "{'prompts':[{'name':'p','title':'P','description':'d','arguments':[{'name':'x','description':'dd','required':true}],'_meta':{'k':'v'}}]}", "", "=.prompts[0],=.prompts[0].arguments[0],.prompts[0]._meta,~.prompts[0].arguments[0].required"));
+		list->AddBack(Sample->New("MCP prompt result", 5, "{'description':'d','messages':[{'role':'user','content':{'type':'text','text':'hi','annotations':{'audience':['user']}}}],'_meta':{'k':'v'}}", "", "=,=.messages[0],=.messages[0].content,.messages[0].content.annotations,._meta"));
+		list->AddBack(Sample->New("MCP resource template list", 6, "{'resourceTemplates':[{'uriTemplate':'file:///{x}','name':'a','mimeType':'text/plain'}]}", "", "=.resourceTemplates[0]"));
 		return list;
 	}
 

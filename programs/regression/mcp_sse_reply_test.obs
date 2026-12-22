@@ -78,6 +78,19 @@ class McpSseReplyTest {
 		diff := McpHttpTransport->New("http://127.0.0.1:1/mcp");
 		Check("the same id answered with another result is no reply", diff->FromEvents("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":1}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1.0,\"result\":{\"value\":3}}\n\n", "1") = Nil);
 
+		# an event that has the id twice is addressed to the request when any of its ids is the request's: which one a parser keeps is not known
+		twin := McpHttpTransport->New("http://127.0.0.1:1/mcp");
+		Check("an event with the id twice, the first the request's, is no reply", twin->FromEvents("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"result\":{\"text\":\"first\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"second\"}}\n\n", "1") = Nil);
+		Check("and the error says it cannot be read", (twin->GetError() ?? "")->Find("cannot be read") > -1);
+		Check("one with the request's id second is no reply", Reply("data: {'jsonrpc':'2.0','id':2,'id':1,'result':{'text':'first'}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") = Nil);
+		Check("one with the id written 1.0 is the request's", Reply("data: {'jsonrpc':'2.0','id':2,'id':1.0,'result':{'text':'first'}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") = Nil);
+		Check("one with the id twice that is not the request's is another's", Reply("data: {'jsonrpc':'2.0','id':2,'id':3,'result':{'text':'other'}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
+		Check("one that is cut, with the request's id, is no reply", Reply("data: {'jsonrpc':'2.0','id':1,'result':{'text':'fir\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") = Nil);
+		Check("one that is cut, with another request's id, is passed over", Reply("data: {'jsonrpc':'2.0','id':2,'result':{'text':'fir\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
+		Check("one that is a request of the server's, with the id twice, is passed over", Reply("data: {'jsonrpc':'2.0','id':1,'id':1,'method':'ping'}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
+		Check("one with the id as text twice, the request's, is no reply", Reply("data: {'jsonrpc':'2.0','id':'a','id':'b','result':{}}\n\ndata: {'jsonrpc':'2.0','id':'b','result':{'text':'second'}}\n\n", "b") = Nil);
+		Check("an id that is inside another member is not the id", Reply("data: {'jsonrpc':'2.0','id':2,'result':{'id':1,'id':1}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
+
 		# a bare CR ends a line, as the SSE specification says
 		Check("a bare CR ends a line", Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\r\r", "1") <> Nil);
 		Check("so does CR LF", Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\r\n\r\n", "1") <> Nil);

@@ -959,6 +959,13 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				return Nil;
 			};
 
+			# a reply that says what it is is a response
+			object := TextMember(body_json, "object");
+			if(object <> Nil & <>object->Equals("response")) {
+				SetLastError("Unexpected response: the reply is a '{$object}', not a response");
+				return Nil;
+			};
+
 			return Response->New(body_json);
 		}
 
@@ -1315,7 +1322,7 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				each(p : positions) {
 					at_json := annotation->Get(positions[p]);
 					if(at_json <> Nil) {
-						if(System.Utility.JsonSame->WholeNumber(at_json) < 0) {
+						if(<>at_json->IsNull() & System.Utility.JsonSame->WholeNumber(at_json) < 0) {
 							return false;
 						};
 					};
@@ -2325,7 +2332,19 @@ resp->GetText()->PrintLine();
 		~#
 		New(json : JsonElement) {
 			@json := json;
-			if(json->Has("input_tokens")) {
+			# the counts of the Responses API are input and output tokens, those of chat completions are prompt and completion tokens;
+			# which one this is does not depend on one count being there (a usage with an input count left out is not read as the other kind)
+			responses := false;
+			names := ["input_tokens", "output_tokens", "input_tokens_details", "output_tokens_details"];
+			each(i : names) {
+				held := json->Get(names[i]);
+				if(held <> Nil) {
+					if(<>held->IsNull()) {
+						responses := true;
+					};
+				};
+			};
+			if(responses) {
 				@input := API.OpenAI.EndPoint->IntMember(json, "input_tokens");
 				@output := API.OpenAI.EndPoint->IntMember(json, "output_tokens");
 				@cached := API.OpenAI.EndPoint->IntMember(json->Get("input_tokens_details"), "cached_tokens");
@@ -4307,8 +4326,9 @@ if(stream <> Nil) {
 									if(<>Claim(announced_id, announced_type)) {
 										return;
 									};
-									if(@announced->Find(announced_id) = Nil) {
-										@announced->Insert(announced_id, announced_item);
+									if(<>Remember(announced_id, announced_item)) {
+										Fail("An item was announced again as other than it was announced as");
+										return;
 									};
 								};
 							};
@@ -4352,7 +4372,10 @@ if(stream <> Nil) {
 				if(known <> Nil) {
 					if(known->Size() > 0) {
 						if(type->Equals("response.output_item.added")) {
-							@announced->Insert(known, item_json);
+							if(<>Remember(known, item_json)) {
+								Fail("An item was announced again as other than it was announced as");
+								return;
+							};
 						}
 						else {
 							held_json := @announced->Find(known);
@@ -4930,6 +4953,21 @@ if(stream <> Nil) {
 			return true;
 		}
 
+		# an announcement of an item (the response's own list of output, or the item's own event): the first one is kept; a later
+		# one has to say the same of what the first said (empty may be filled), and then stands for the item, since it says all
+		# of what the first said
+		method : private : Remember(id : String, item_json : JsonElement) ~ Bool {
+			held_json := @announced->Find(id);
+			if(held_json <> Nil) {
+				if(<>IsAnnounced(held_json, item_json)) {
+					return false;
+				};
+			};
+			@announced->Insert(id, item_json);
+
+			return true;
+		}
+
 		# whether an item is the one that was announced: what the announcement SAID of it is what it is. A member the
 		# announcement left empty (no text yet, no content yet, an empty list) may be filled; one it gave is the end's too,
 		# the same (a text, an argument, a name, an id, a part of the content, down to every member of a part), except a
@@ -4947,11 +4985,6 @@ if(stream <> Nil) {
 		# whether the end still says what was announced of a thing: Nil, "", [] and {} were no saying
 		method : private : Keeps(held : JsonElement, now : JsonElement, name : String) ~ Bool {
 			if(System.Utility.JsonSame->IsAbsent(held)) {
-				return true;
-			};
-
-			# a reasoning item's sealed text is sealed again when the item ends (the announced one and the ended one differ in the real recordings)
-			if(name->Equals("encrypted_content")) {
 				return true;
 			};
 
@@ -4990,9 +5023,33 @@ if(stream <> Nil) {
 			};
 
 			if(held_type = JsonElement->JsonType->OBJECT) {
+				# a reasoning item's sealed text is sealed again when the item ends (the announced one and the ended one differ in
+				# the real recordings): an announced seal is a seal at the end, of whatever bytes, and nothing else
+				sealed := false;
+				kind := API.OpenAI.EndPoint->TextMember(held, "type");
+				if(kind <> Nil) {
+					sealed := kind->Equals("reasoning");
+				};
 				names := held->GetNames();
 				each(i : names) {
-					if(<>Keeps(held->Get(names->Get(i)), now->Get(names->Get(i)), names->Get(i))) {
+					member := names->Get(i);
+					if(sealed & member->Equals("encrypted_content")) {
+						if(System.Utility.JsonSame->IsAbsent(held->Get(member))) {
+							continue;
+						};
+						ended := now->Get(member);
+						if(ended = Nil) {
+							return false;
+						};
+						if(ended->GetType() <> JsonElement->JsonType->STRING) {
+							return false;
+						};
+						if(ended->GetString()->Size() = 0) {
+							return false;
+						};
+						continue;
+					};
+					if(<>Keeps(held->Get(member), now->Get(member), member)) {
 						return false;
 					};
 				};
@@ -6124,6 +6181,13 @@ bundle API.OpenAI.Chat {
 					if(choices_json->GetType() = JsonElement->JsonType->ARRAY) {
 						fault := CallsFault(choices_json);
 					};
+				};
+			};
+			if(fault = Nil) {
+				# a reply that says what it is is a chat completion
+				object := TextMember(body_json, "object");
+				if(object <> Nil & <>object->Equals("chat.completion")) {
+					fault := "Unexpected response: the reply is a '{$object}', not a chat completion";
 				};
 			};
 			if(fault <> Nil) {
@@ -7357,9 +7421,7 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 			Parent();
 			@tool_calls := Vector->New()<API.OpenAI.Chat.ToolCall>;
 			@index := API.OpenAI.EndPoint->IntMember(chat_json, "index");
-			if(chat_json->Has("finish_reason")) {
-				@finish_reason := chat_json->Get("finish_reason")->GetString();
-			};
+			@finish_reason := API.OpenAI.EndPoint->TextMember(chat_json, "finish_reason");
 			logprobs_json := chat_json->Get("logprobs");
 			if(logprobs_json <> Nil & logprobs_json->GetType() = JsonElement->JsonType->OBJECT) {
 				@logprobs_json := logprobs_json;
@@ -7382,12 +7444,8 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 			};
 			if(message_json <> Nil) {
 				@refusal := API.OpenAI.EndPoint->TextMember(message_json, "refusal");
-				if(message_json->Has("role")) {
-					role := message_json->Get("role")->GetString();
-				};
-				if(message_json->Has("content")) {
-					content := message_json->Get("content")->GetString();
-				};
+				role := API.OpenAI.EndPoint->TextMember(message_json, "role") ?? role;
+				content := API.OpenAI.EndPoint->TextMember(message_json, "content") ?? content;
 			};
 			@message := Pair->New(role, content)<String, String>;
 		}
