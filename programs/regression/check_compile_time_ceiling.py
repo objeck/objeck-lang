@@ -18,6 +18,10 @@ string's hidden local was named by probing upward from 0 (4,000 strings: 1.6 s; 
 16,000 '+' concatenations, which name their local the same way). The names are now found by bisection. The
 test holds both shapes at 16,000.
 
+The chains of operators are here for the stack and not for the time: 1,800 additions ended obc on Windows,
+where a program's stack is 1 MB, when the analyzer's function for one operator had grown to half a kilobyte
+of locals. On Linux, with 8 MB, the same obc compiled them.
+
 Nested array subscripts are not here: check_nesting_limit.py holds the nesting shapes.
 """
 import os
@@ -96,8 +100,14 @@ def cases():
     sel += "\n\t\t};\n\t\ty->PrintLine();"
     out.append(("a select of 2,000 labels", program(sel), "", True))
 
+    # up to MAX_CHAIN_OPERATORS (2,000 in a statement): the analyzer is a call in another for each operator
     n = 1800
     out.append(("1,800 chained additions", program("a := 1;\n\t\tx := " + " + ".join(["a"] * n) + ";\n\t\tx->PrintLine();"), "", True))
+    out.append(("2,000 chained additions", program("a := 1;\n\t\tx := " + " + ".join(["a"] * 2000) + ";\n\t\tx->PrintLine();"), "", True))
+    out.append(("2,000 chained additions in parentheses 40 deep",
+                program("a := 1;\n\t\tx := " + "(" * 40 + " + ".join(["a"] * 2000) + ")" * 40 + ";\n\t\tx->PrintLine();"), "", True))
+    out.append(("2,100 chained additions (refused: the limit is 2,000)",
+                program("a := 1;\n\t\tx := " + " + ".join(["a"] * 2100) + ";\n\t\tx->PrintLine();"), "", False))
 
     return out
 
