@@ -9261,7 +9261,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(LibraryClass* klass, MethodCall* 
 
   LibraryMethod* method = klass->GetMethod(encoded_name);
   if(method) {
-    const std::wstring func_type_id = L'(' + func_encoding + L")~" + method->GetEncodedReturn();
+    const std::wstring func_type_id = L"m.(" + func_encoding + L")~" + method->GetEncodedReturn();
     Type* type = TypeParser::ParseType(func_type_id);
     type->SetFunctionParameterCount((int)method_call->GetCallingParameters()->GetExpressions().size());
     type->SetFunctionReturn(method->GetReturn());
