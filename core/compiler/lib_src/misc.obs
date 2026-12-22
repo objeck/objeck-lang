@@ -3378,6 +3378,365 @@ Spinner->Last();
 	}
 
 	#~
+	What the AI readers hold a JSON text to before they read it: no object has a member twice, at any depth. The
+	JSON parser keeps the last of two members of one name, so `{"content":"first","content":"second"}` would reach a
+	reader as "second" and "first" would be lost without a word. This scans the raw text once (O(n)), tracking the
+	member names of each object that is open, with an escaped spelling (`"a\u0062"` for "ab") read as the name it
+	is. It judges text that is not JSON as it finds it (it may say nothing of it, for the parser to refuse)
+	@hidden
+	~#
+	class JsonDuplicates {
+		#~
+		The first member name that an object of the text has twice
+		@param text JSON text, or Nil
+		@return the name (as decoded), or Nil when no object repeats a member
+		~#
+		function : Find(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			size := text->Size();
+			scopes := Vector->New()<Hash<String, String>>;
+			kinds := Vector->New()<String>;
+			key_next := false;
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					plain := true;
+					i += 1;
+					done := false;
+					while(i < size & <>done) {
+						d := text->Get(i);
+						if(d = '\\') {
+							plain := false;
+							i += 2;
+						}
+						else if(d = '"') {
+							done := true;
+						}
+						else {
+							i += 1;
+						};
+					};
+					if(<>done) {
+						return Nil;
+					};
+
+					if(key_next & kinds->Size() > 0) {
+						if(kinds->Get(kinds->Size() - 1)->Equals("o")) {
+							name := text->SubString(start, i - start);
+							if(<>plain) {
+								decoded := JsonParser->TextToElement("[\"" + name + "\"]");
+								if(decoded = Nil) {
+									return Nil;
+								};
+								name := decoded->Get(0)->GetString();
+							};
+							if(<>scopes->Get(scopes->Size() - 1)->InsertIfAbsent(name, "")) {
+								return name;
+							};
+							key_next := false;
+						};
+					};
+					i += 1;
+				}
+				else if(c = '{') {
+					scopes->AddBack(Hash->New()<String, String>);
+					kinds->AddBack("o");
+					key_next := true;
+					i += 1;
+				}
+				else if(c = '[') {
+					scopes->AddBack(Nil);
+					kinds->AddBack("a");
+					key_next := false;
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					if(kinds->Size() > 0) {
+						scopes->RemoveBack();
+						kinds->RemoveBack();
+					};
+					key_next := false;
+					i += 1;
+				}
+				else if(c = ',') {
+					key_next := false;
+					if(kinds->Size() > 0) {
+						key_next := kinds->Get(kinds->Size() - 1)->Equals("o");
+					};
+					i += 1;
+				}
+				else {
+					if(c = ':') {
+						key_next := false;
+					};
+					i += 1;
+				};
+			};
+
+			return Nil;
+		}
+	}
+
+	#~
+	JSON text of an AI reply, an event or an error body, read so that nothing in it is lost on the way in: text that
+	has an object with a member twice is refused (see JsonDuplicates) and reads as Nil, as text that is not JSON does
+	@hidden
+	~#
+	class StrictJson {
+		#~
+		Reads JSON text, strictly
+		@param text JSON text
+		@return the value, or Nil when the text is not JSON or an object of it has a member twice
+		~#
+		function : Parse(text : String) ~ JsonElement {
+			if(text = Nil) {
+				return Nil;
+			};
+			if(JsonDuplicates->Find(text) <> Nil) {
+				return Nil;
+			};
+
+			return JsonParser->TextToElement(text);
+		}
+
+		#~
+		Reads JSON text that a model wrote (see JsonParser->TextToElementLenient), refusing a member that is given twice
+		@param text JSON text
+		@return the value, or Nil
+		~#
+		function : ParseLenient(text : String) ~ JsonElement {
+			if(text = Nil) {
+				return Nil;
+			};
+			if(JsonDuplicates->Find(text) <> Nil) {
+				return Nil;
+			};
+
+			return JsonParser->TextToElementLenient(text);
+		}
+
+		#~
+		Says what is wrong when the text has a member twice
+		@param text JSON text
+		@return a sentence naming the member, or Nil when no object of the text repeats one
+		~#
+		function : Repeated(text : String) ~ String {
+			name := JsonDuplicates->Find(text);
+			if(name = Nil) {
+				return Nil;
+			};
+
+			return "an object has the member '{$name}' twice";
+		}
+	}
+
+	#~
+	The two rules by which the AI readers put what a reply says in pieces together: that a count is a count, and how
+	two sayings of one object (a usage, a record of metadata) join.
+	@hidden
+	~#
+	class JsonUnion {
+		#~
+		Whether a usage object holds only counts where it names a count (each a whole number from 0 up, so 3.5, -1 and
+		1e30 are not), at any depth: a member whose name says token, count, request or duration is a count, so "7" is
+		not one. A number in another member (a price) is not held to anything (unless 'digits': a count written as a string of digits, as a
+		64-bit count is in protobuf JSON). Text in any other member (a service tier, a modality) is let by
+		@param usage a usage object, or Nil
+		@param digits whether a string of digits is a count where a count is named
+		@return the path of the first member that is not a count, or Nil
+		~#
+		function : Fault(usage : JsonElement, digits : Bool) ~ String {
+			return Faulty(usage, "usage", "", digits);
+		}
+
+		function : IsCountName(name : String) ~ Bool {
+			lower := name->ToLower();
+			return lower->Find("token") > -1 | lower->Find("count") > -1 | lower->Find("request") > -1 | lower->Find("duration") > -1;
+		}
+
+		function : Faulty(json : JsonElement, path : String, name : String, digits : Bool) ~ String {
+			if(json = Nil) {
+				return Nil;
+			};
+			if(json->IsNull()) {
+				return Nil;
+			};
+
+			type := json->GetType();
+			if(type = JsonElement->JsonType->NUMBER) {
+				# a number that is not named for a count (a price, a ratio) is not held to be one
+				if(IsCountName(name) & JsonSame->WholeNumber(json) < 0) {
+					return path;
+				};
+				return Nil;
+			};
+
+			if(type = JsonElement->JsonType->STRING) {
+				if(IsCountName(name)) {
+					if(<>digits) {
+						return path;
+					};
+					text := json->GetString();
+					if(text->Size() = 0) {
+						return path;
+					};
+					each(i : text->Size()) {
+						if(text->Get(i) < '0' | text->Get(i) > '9') {
+							return path;
+						};
+					};
+				};
+				return Nil;
+			};
+
+			if(type = JsonElement->JsonType->OBJECT) {
+				names := json->GetNames();
+				each(i : names) {
+					fault := Faulty(json->Get(names->Get(i)), "{$path}.{$names->Get(i)}", names->Get(i), digits);
+					if(fault <> Nil) {
+						return fault;
+					};
+				};
+			}
+			else if(type = JsonElement->JsonType->ARRAY) {
+				each(i : json->Size()) {
+					fault := Faulty(json->Get(i), "{$path}[{$i}]", name, digits);
+					if(fault <> Nil) {
+						return fault;
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		#~
+		Whether what is said now says no more than what was said (a trailer that repeats, or repeats a part of, a usage)
+		@param held what is held
+		@param added what is said
+		@return true when each member of it is in what is held, with the same value (a list: each element is one that is held)
+		~#
+		function : Within(held : JsonElement, added : JsonElement) ~ Bool {
+			if(added = Nil) {
+				return true;
+			};
+			if(added->IsNull()) {
+				return true;
+			};
+			if(held = Nil) {
+				return false;
+			};
+			if(held->IsNull()) {
+				return false;
+			};
+
+			if(added->GetType() = JsonElement->JsonType->OBJECT & held->GetType() = JsonElement->JsonType->OBJECT) {
+				names := added->GetNames();
+				each(i : names) {
+					if(<>Within(held->Get(names->Get(i)), added->Get(names->Get(i)))) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			if(added->GetType() = JsonElement->JsonType->ARRAY & held->GetType() = JsonElement->JsonType->ARRAY) {
+				each(i : added->Size()) {
+					found := false;
+					each(j : held->Size()) {
+						if(Within(held->Get(j), added->Get(i))) {
+							found := true;
+						};
+					};
+					if(<>found) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			return JsonSame->Equal(held, added);
+		}
+
+		#~
+		What two sayings of one object make together: the members of both, where a member that both give is the same,
+		or for a count (where 'grows') the same or more, because counts of a reply only go up
+		@param held what was said
+		@param added what is said now
+		@param grows whether a count that is said again may be more
+		@return the object, or Nil where the two contradict
+		~#
+		function : Join(held : JsonElement, added : JsonElement, grows : Bool) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(added = Nil) {
+				return held;
+			};
+			if(held->IsNull()) {
+				return added;
+			};
+			if(added->IsNull()) {
+				return held;
+			};
+
+			if(held->GetType() = JsonElement->JsonType->OBJECT & added->GetType() = JsonElement->JsonType->OBJECT) {
+				merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := held->GetNames();
+				each(i : names) {
+					merged->Insert(names->Get(i), held->Get(names->Get(i)));
+				};
+				names := added->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					value := added->Get(name);
+					if(value->IsNull()) {
+						continue;
+					};
+					if(merged->Has(name)) {
+						if(merged->Get(name)->IsNull()) {
+							merged->Insert(name, value);
+						}
+						else {
+							joined := Join(merged->Get(name), value, grows);
+							if(joined = Nil) {
+								return Nil;
+							};
+							merged->Insert(name, joined);
+						};
+					}
+					else {
+						merged->Insert(name, value);
+					};
+				};
+
+				return merged;
+			};
+
+			if(grows & held->GetType() = JsonElement->JsonType->NUMBER & added->GetType() = JsonElement->JsonType->NUMBER) {
+				was := JsonSame->WholeNumber(held);
+				now := JsonSame->WholeNumber(added);
+				if(was >= 0 & now >= 0) {
+					return now >= was ? added : Nil;
+				};
+			};
+
+			if(JsonSame->Equal(held, added)) {
+				return held;
+			};
+
+			return Nil;
+		}
+	}
+
+	#~
 	@hidden
 	~#
 	class TailEvents implements TailPolicy {
@@ -3410,6 +3769,9 @@ Spinner->Last();
 		@model : String;
 		@usage : String;
 		@sealed : Bool;
+		@created : Int;
+		@has_created : Bool;
+		@candidate : JsonElement;
 
 		enum Mode {
 			PING,
@@ -3449,10 +3811,30 @@ Spinner->Last();
 			@usage := usage;
 		}
 
-		# whether a trailer's id or model says what the reply said, or one of them was not given
+		#~
+		The time the reply was made, which a trailer after it may say again and not change
+		@param has whether the reply gave one
+		@param created the time
+		~#
+		method : public : SetCreated(has : Bool, created : Int) ~ Nil {
+			@has_created := has;
+			@created := created;
+		}
+
+		#~
+		What the reply holds of its first candidate besides its content (why it stopped, the safety ratings, the sources,
+		the log probabilities), as an object. A candidate after the reply's end may say these again, and no more
+		@param candidate the members, or Nil
+		~#
+		method : public : SetCandidate(candidate : JsonElement) ~ Nil {
+			@candidate := candidate;
+		}
+
+		# whether a trailer's id or model says what the reply said. One that the reply was not given is refused once
+		# the end mark has been read, because it can no longer reach the reply
 		method : Same(json : JsonElement, member : String, held : String) ~ Bool {
 			value := json->Get(member);
-			if(value = Nil | held = Nil) {
+			if(value = Nil) {
 				return true;
 			};
 
@@ -3460,11 +3842,35 @@ Spinner->Last();
 				return true;
 			};
 
-			if(value->GetString()->Size() = 0 | held->Size() = 0) {
+			if(value->GetString()->Size() = 0) {
 				return true;
 			};
 
+			if(held = Nil) {
+				return <>@sealed;
+			};
+			if(held->Size() = 0) {
+				return <>@sealed;
+			};
+
 			return value->GetString()->Equals(held);
+		}
+
+		# whether the time of a trailer is the time the reply was made. One that the reply did not give is refused once the
+		# end mark has been read
+		method : SameTime(json : JsonElement) ~ Bool {
+			value := json->Get("created");
+			if(value = Nil) {
+				return true;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return true;
+			};
+			if(<>@has_created) {
+				return <>@sealed;
+			};
+
+			return JsonSame->WholeNumber(value) = @created;
 		}
 
 		#~
@@ -3490,7 +3896,13 @@ Spinner->Last();
 				return false;
 			};
 
-			return System.Utility.JsonSame->Equal(given, usage);
+			# after the end mark: nothing but a part of what the reply holds. Before it the reader reads and joins it, and
+			# a usage that does not contradict the one held (the counts of Gemini only go up) is the reply's too
+			if(@sealed) {
+				return JsonUnion->Within(given, usage);
+			};
+
+			return JsonUnion->Join(given, usage, @mode = 2) <> Nil;
 		}
 
 		method : public : Accepts(name : String, data : String) ~ Bool {
@@ -3588,7 +4000,7 @@ Spinner->Last();
 				return false;
 			};
 
-			if(<>Same(json, "id", @id) | <>Same(json, "model", @model) | <>SameUsage(usage)) {
+			if(<>Same(json, "id", @id) | <>Same(json, "model", @model) | <>SameTime(json) | <>SameUsage(usage)) {
 				return false;
 			};
 
@@ -3662,6 +4074,26 @@ Spinner->Last();
 						};
 
 						if(<>@finish->Equals(reason->GetString())) {
+							return false;
+						};
+					};
+				};
+
+				# the first candidate is the reply's: all it may say is what the reply holds of it (its sources, its safety
+				# ratings, why it stopped, in whole or in part). Anything else would not reach the reply
+				if(first) {
+					members := candidate->GetNames();
+					each(m : members) {
+						member := members->Get(m);
+						value := candidate->Get(member);
+						if(member->Equals("index") | member->Equals("content") | member->Equals("finishReason") | value->IsNull()) {
+							continue;
+						};
+
+						if(@candidate = Nil) {
+							return false;
+						};
+						if(<>JsonUnion->Within(@candidate->Get(member), value)) {
 							return false;
 						};
 					};

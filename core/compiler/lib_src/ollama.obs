@@ -238,9 +238,9 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 				SetLastError("empty response");
 				return Nil;
 			};
-			json := JsonParser->TextToElement(body);
+			json := System.Utility.StrictJson->Parse(body);
 			if(json = Nil) {
-				SetLastError("response was not JSON");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "response was not JSON");
 			};
 			return json;
 		}
@@ -999,6 +999,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 					return false;
 				};
 				role := Field->Text(piece, "role");
+				# an empty role states none
 				if(role <> Nil & role->Size() > 0 & <>role->Equals("assistant")) {
 					return false;
 				};
@@ -1103,8 +1104,16 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 					return false;
 				};
 
-				if(<>OptionalFits(function_json, "arguments", JsonElement->JsonType->OBJECT) |
-						<>Size(function_json, "index") |
+				# a call that gives no arguments object is not a call with none: they may have been lost on the way
+				arguments_json := function_json->Get("arguments");
+				if(arguments_json = Nil) {
+					return false;
+				};
+				if(arguments_json->IsNull() | arguments_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				if(<>Size(function_json, "index") |
 						<>OptionalFits(call, "id", JsonElement->JsonType->STRING)) {
 					return false;
 				};
@@ -1592,7 +1601,7 @@ each(call in reply->GetToolCalls()) {
 		@received : JsonElement;
 
 		#~
-		Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object.
+		Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object here, for a call that a program builds; a reply or a stream that holds a call with no arguments object is refused before it gets here.
 		@param call_json tool call JSON object
 		~#
 		New(call_json : JsonElement) {
@@ -2104,7 +2113,7 @@ if(stream <> Nil) {
 				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:n,load_duration?:n,prompt_eval_count?:n,prompt_eval_duration?:n,eval_count?:n,eval_duration?:n,remote_model?:s,remote_host?:s,logprobs?:a",
 				"chat.message|role?:s,content?:s,thinking?:s,tool_calls?:a,images?:a",
 				"chat.tool_call|function:o,id?:s",
-				"chat.tool_call.function|name:s,arguments?:o,index?:n",
+				"chat.tool_call.function|name:s,arguments:o,index?:n",
 				"progress|status:s,digest?:s,total?:n,completed?:n",
 				"logprob|token?:s,logprob?:n,bytes?:a,top_logprobs?:a"];
 		}
@@ -2228,9 +2237,9 @@ if(stream <> Nil) {
 				return;
 			};
 
-			json := JsonParser->TextToElement(line);
+			json := System.Utility.StrictJson->Parse(line);
 			if(json = Nil) {
-				EndPoint->SetLastError("the stream held a line that is not JSON");
+				EndPoint->SetLastError(System.Utility.StrictJson->Repeated(line) ?? "the stream held a line that is not JSON");
 				Fail();
 				return;
 			};
@@ -2331,14 +2340,17 @@ if(stream <> Nil) {
 			each(i : counted) {
 				if(json->Has(counted[i])) {
 					held_count := @metadata->Get(counted[i]);
-					if(held_count <> Nil) {
-						if(<>System.Utility.JsonSame->Equal(held_count, json->Get(counted[i]))) {
-							EndPoint->SetLastError("the stream gave two different values for '{$counted[i]}'");
+					if(held_count <> Nil & <>json->Get(counted[i])->IsNull()) {
+						# the counts and the durations are the totals so far: a line may say the same or more, never less
+						joined := System.Utility.JsonUnion->Join(held_count, json->Get(counted[i]), true);
+						if(joined = Nil) {
+							EndPoint->SetLastError("the stream gave a count of '{$counted[i]}' that went down, or another value for it");
 							Fail();
 							return;
 						};
+						@metadata->Insert(counted[i], joined);
 					}
-					else {
+					else if(held_count = Nil) {
 						@metadata->Insert(counted[i], json->Get(counted[i]));
 					};
 				};

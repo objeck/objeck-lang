@@ -1426,6 +1426,9 @@
 				"GetToolUses": {
 					"descriptions": ["**Get the tool calls**\n\n```method : public : GetToolUses() ~ Vector&lt;ToolUse&gt;```\n\n\n\nreturn: Vector&lt;ToolUse&gt;"]
 				},
+				"GetUsageJson": {
+					"descriptions": ["**Get the whole usage object the reply came with: the counts above, and with them the cache breakdowns, the server tool counts, the service tier and whatever else the API gave**\n\n```method : public : GetUsageJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
 				"HasToolUses": {
 					"descriptions": ["**Check for tool calls**\n\n```method : public : HasToolUses() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -1609,6 +1612,9 @@
 				"GetContentJson": {
 					"descriptions": ["**Gets the model's turn exactly as it was sent, thought signatures included**\n\n```method : public : GetContentJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nhistory->AddBack(candidate->GetContentJson());\n```"]
 				},
+				"GetCreateTime": {
+					"descriptions": ["**Gets the time the response was created, as the service names it**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetFinishMessage": {
 					"descriptions": ["**Gets the text the API sends with some finish reasons**\n\n```method : public : GetFinishMessage() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetFinishMessage()->PrintLine();\n```"]
 				},
@@ -1620,6 +1626,9 @@
 				},
 				"GetGroundingSupports": {
 					"descriptions": ["**Gets which text the grounding sources support**\n\n```method : public : GetGroundingSupports() ~ Vector&lt;GroundingSupport&gt;```\n\n\n\nreturn: Vector&lt;GroundingSupport&gt;\n\n```\neach(support in candidate->GetGroundingSupports()) { support->GetText()->PrintLine(); };\n```"]
+				},
+				"GetJson": {
+					"descriptions": ["**Gets the whole candidate as received: every member it has, such as the scores of its safety ratings, the license of a citation, the grounding and the URL context metadata. A streamed candidate holds what its chunks said of each member, put together**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetLogprobs": {
 					"descriptions": ["**Gets the log probabilities (GenerationConfig->SetLogprobs)**\n\n```method : public : GetLogprobs() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\ncandidate->GetLogprobs()->ToString()->PrintLine();\n```"]
@@ -2658,6 +2667,9 @@
 				},
 				"GetCandidatesTokens": {
 					"descriptions": ["**Gets the reply tokens**\n\n```method : public : GetCandidatesTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetCandidatesTokens()->PrintLine();\n```"]
+				},
+				"GetJson": {
+					"descriptions": ["**Gets the whole usage object as received, with every member the getters do not give (the counts by modality, for one)**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetPromptTokens": {
 					"descriptions": ["**Gets the prompt tokens**\n\n```method : public : GetPromptTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetPromptTokens()->PrintLine();\n```"]
@@ -5372,7 +5384,7 @@
 					"descriptions": ["**Get the name of the function to call**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object.**\n\n```New(call_json:JsonElement)```\n\n\n\ncall_json: JsonElement"]
+					"descriptions": ["**Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object here, for a call that a program builds; a reply or a stream that holds a call with no arguments object is refused before it gets here.**\n\n```New(call_json:JsonElement)```\n\n\n\ncall_json: JsonElement"]
 				},
 				"ToJson": {
 					"descriptions": ["**Converts the call to JSON, as it appears in an assistant message: as the server sent it, so ids and indexes go back unchanged**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
@@ -6840,6 +6852,9 @@
 				"GetIndex": {
 					"descriptions": ["**Get index**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"GetLogprobs": {
+					"descriptions": ["**Get the log probabilities of the tokens of the reply, as received (the 'content' and 'refusal' entries); a streamed reply holds the entries of all of its chunks**\n\n```method : public : GetLogprobs() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
 				"GetMessage": {
 					"descriptions": ["**Get message**\n\n```method : public : GetMessage() ~ Pair&lt;String,String&gt;```\n\n\n\nreturn: Pair&lt;String,String&gt;"]
 				},
@@ -6895,6 +6910,12 @@
 				},
 				"GetObject": {
 					"descriptions": ["**Get the object type**\n\n```method : public : GetObject() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetServiceTier": {
+					"descriptions": ["**The service tier that served the request, as the service names it**\n\n```method : public : GetServiceTier() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSystemFingerprint": {
+					"descriptions": ["**The fingerprint of the configuration of the backend that made the reply, as the service names it**\n\n```method : public : GetSystemFingerprint() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetUsage": {
 					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ API.OpenAI.Responses.TokenUsage```\n\n\n\nreturn: API.OpenAI.Responses.TokenUsage\n\n```\nusage := result->GetUsage();\nif(usage <> Nil) { usage->ToString()->PrintLine(); };\n```"]
@@ -7361,6 +7382,9 @@
 				},
 				"GetInputTokens": {
 					"descriptions": ["****\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetJson": {
+					"descriptions": ["**The whole usage object as the service gave it, with every count it holds (the audio and the prediction tokens of a chat completion, for one) that the getters above do not**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetOutputTokens": {
 					"descriptions": ["****\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]

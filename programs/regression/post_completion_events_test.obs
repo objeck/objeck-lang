@@ -478,7 +478,9 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a prompt feedback", Data("{'promptFeedback':{'blockReason':'SAFETY'}}"), false));
 		list->AddBack(After->New("a trailer of another response", Data("{'usageMetadata':{'totalTokenCount':9},'responseId':'r2'}"), false));
 		list->AddBack(After->New("a trailer of another model", Data("{'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-4'}"), false));
-		list->AddBack(After->New("a trailer with another usage", Data("{'usageMetadata':{'totalTokenCount':10}}"), false));
+		# the counts of Gemini only go up: a trailer that says more is the reply's own, one that says less is another reply's
+		list->AddBack(After->New("a trailer with a usage that went down", Data("{'usageMetadata':{'totalTokenCount':8}}"), false));
+		list->AddBack(After->New("a trailer with a usage that grew", Data("{'usageMetadata':{'totalTokenCount':10}}"), true));
 		list->AddBack(After->New("a trailer with the same usage, response and model", Data("{'usageMetadata':{'totalTokenCount':9},'responseId':'r1','modelVersion':'gemini-3.8-flash'}"), true));
 		# the finish reason of the first candidate said again, or changed, in each of the places an event may be
 		each(place : 2) {
