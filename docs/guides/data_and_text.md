@@ -275,6 +275,11 @@ fresh request id each call and rejects a reply that echoes another id, and a JSO
 without `params` (allowed by the specification) reaches the handler as an empty object instead
 of ending the server.
 
+Since v2026.12.1 a read that fails or times out is never taken for the end of a document. A
+`StreamParser` sets `HasError()`, with the reason in `GetError()`; a JSON-RPC call fails with code
+-32000; a JSON-RPC server drops the connection. Both hold a line or a message to 16 MiB unless
+`SetMaxLineSize` or `SetMaxMessageSize` sets another limit.
+
 ## RegEx behaviour worth knowing
 
 - **How it matches.** A match is the leftmost-longest one. The end of a match is found with a lazily built DFA (one table lookup per character), and capture groups are then recovered from the matched text. Patterns that use `\b` or `\B`, or that need more than 1,024 DFA states, run on an NFA instead; the answers are the same, only slower. See `docs/performance.md`, "Library workloads".

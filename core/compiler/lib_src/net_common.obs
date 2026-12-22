@@ -2481,11 +2481,32 @@ bundle Web.HTTP {
 			return false;
 		}
 
+		# Whether a read of a body that runs to the close, which returned no byte, found that close and
+		# not a failure: a read that failed or timed out (a negative number) says nothing about where the
+		# body ends. A TLS peer says that it closes (close_notify), which the socket reports as an error
+		# of that name.
+		function : IsClosed(socket : System.IO.InputStream, read : Int) ~ Bool {
+			if(read = 0) {
+				return true;
+			};
+
+			if(<>socket->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				return false;
+			};
+
+			reason := System.IO.Net.TCPSecureSocket->GetLastError();
+			if(reason = Nil) {
+				return false;
+			};
+			return reason->Has("peer notified us that the connection is going to be closed");
+		}
+
 		# Streams a body that ends when the server closes: the bytes written, or -1
-		# when a write failed.
+		# when a write failed, or a read did before the server had closed.
 		function : CopyUntilClose(socket : System.IO.InputStream, out : System.IO.OutputStream) ~ Int {
 			buffer := Byte->New[256*1024];
 			total := 0;
+			read := 0;
 			do {
 				read := socket->ReadBuffer(0, buffer->Size(), buffer);
 				if(read > 0) {
@@ -2496,6 +2517,10 @@ bundle Web.HTTP {
 				};
 			}
 			while(read > 0);
+
+			if(<>IsClosed(socket, read)) {
+				return -1;
+			};
 			return total;
 		}
 
@@ -2568,10 +2593,13 @@ bundle Web.HTTP {
 			return ByteBuffer->Wrap(buffer); # the array is ours: no copy
 		}
 
+		# A body that ends when the server closes; Nil when a read failed before it had, since what
+		# arrived may be any part of the body
 		function : ReadUntilClose(socket : System.IO.InputStream) ~ ByteBuffer {
 			chunk := 4096;
 			output := ByteBuffer->New();
 			buffer := Byte->New[chunk];
+			read := 0;
 			do {
 				read := socket->ReadBuffer(0, chunk, buffer);
 				if(read > 0) {
@@ -2579,6 +2607,10 @@ bundle Web.HTTP {
 				};
 			}
 			while(read > 0);
+
+			if(<>IsClosed(socket, read)) {
+				return Nil;
+			};
 			return output;
 		}
 
@@ -5223,7 +5255,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				};
 			};
 
-			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
+			read := @socket->ReadBuffer(0, 1, @one);
+			if(read <> 1) {
 				# a body that runs to the close would otherwise end here as if it were whole
 				if(TimedOut()) {
 					# in the tail a quiet server is the limit running out: no failure for a
@@ -5233,6 +5266,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 						return -1;
 					};
 					Fail("the stream timed out waiting for the server");
+				}
+				else if(@tail_bytes < 0 & <>@is_chunked & @content_length < 0 & <>WebCommon->IsClosed(@socket, read)) {
+					# the read failed (a reset, say): that is not the close such a body ends at
+					Fail("the connection failed before the server closed it");
 				};
 				return -1;
 			};

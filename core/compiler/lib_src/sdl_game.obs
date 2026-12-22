@@ -1645,7 +1645,7 @@ bundle Game.Framework {
 		~#
 		method : public : BuildFromFile(file : String) ~ Bool {
 			if(@is_ok) {
-				parser := JsonParser->New(System.IO.Filesystem.FileReader->ReadFile(file));
+				parser := JsonParser->New(JsonParser->FileToText(file));
 				if(parser->Parse()) {
 					root := parser->GetRoot();
 

@@ -535,7 +535,13 @@ bundle API.MCP {
 
 			exact := Byte->New[length];
 			Runtime->Copy(exact, 0, bytes, 0, length);
-			return String->New(exact->ToUnicode())->Trim();
+			# the conversion to text ends at a NUL, and drops or replaces what is not UTF-8
+			text := JsonParser->BytesToText(exact);
+			if(text = Nil) {
+				# answered as a parse error, never dispatched
+				return "{";
+			};
+			return text->Trim();
 		}
 
 		# a line of UTF-16LE: two bytes a character
@@ -3585,7 +3591,8 @@ bundle API.MCP {
 			if(code <> 200 & code <> 202) {
 				body := "";
 				if(response->GetContent() <> Nil) {
-					body := String->New(response->GetContent());
+					# Nil when it holds a NUL or is not UTF-8: then it is no reply
+					body := JsonParser->BytesToText(response->GetContent());
 				};
 
 				# a JSON-RPC error body is the reply, whatever the status

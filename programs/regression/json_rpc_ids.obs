@@ -1,0 +1,250 @@
+# EXTRA_LIBS: json_rpc,net
+# TIMEOUT: 120
+#~
+Ids, batches and notifications of Data.JSON.RPC, by JSON-RPC 2.0.
+
+- The client compared a reply's id with GetInt(), which drops a fraction: a reply for id 1.9 was taken as
+  the one for request 1. Ids are compared as JSON values: numbers by their exact decimal value, strings
+  character by character, and never one type with another.
+- The server answers with the id as it was sent, whatever its size or its kind; runs a notification (a
+  request with no id) without a reply; and answers a batch with an array.
+
+Only calls the library had before are used, so the test also runs on the previous one.
+~#
+
+use System.IO.Net;
+use System.Concurrency;
+use Collection;
+use Data.JSON;
+use Data.JSON.RPC;
+
+# answers each request in turn with the next reply of its list
+class ScriptedPeer from Thread {
+	@server : TCPSocketServer;
+	@replies : String[];
+
+	New(server : TCPSocketServer, replies : String[]) {
+		Parent("scripted");
+		@server := server;
+		@replies := replies;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		each(i : @replies) {
+			client := @server->Accept();
+			if(client <> Nil) {
+				client->ReadLine();
+				client->WriteString("{$@replies[i]}\r\n");
+				# the client closes first
+				client->SetRecvTimeout(3000);
+				client->ReadBuffer(0, 1, Byte->New[1]);
+				client->Close();
+			};
+		};
+	}
+}
+
+class ServerThread from Thread {
+	@server : Data.JSON.RPC.Server;
+
+	New(server : Data.JSON.RPC.Server) {
+		Parent("rpc");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@server->Process();
+	}
+}
+
+class JsonRpcIds {
+	@failures : static : Int;
+	@checks : static : Int;
+	@ran : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Replies();
+		Requests();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON-RPC id checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: JSON-RPC ids ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	# the ids a client takes and refuses; each call of a new client has the id 1
+	function : Replies() ~ Nil {
+		"-- a reply's id --"->PrintLine();
+		good := ["1", "1.0", "1e0", "10e-1", "0.1E+1", "100e-2"];
+		bad := ["1.9", "1.0000000000000000001", "0.99999999999999999999", "\"1\"", "-1", "10", "1e1", "0", "2", "true", "[1]",
+			"{\"id\":1}", "18446744073709551617", "1e-1", "null", "1e99999999999999999999"];
+
+		replies := String->New[good->Size() + bad->Size() * 2 + 6];
+		at := 0;
+		each(i : good) {
+			replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":{$good[i]},\"result\":42}";
+		};
+		each(i : bad) {
+			replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":{$bad[i]},\"result\":42}";
+			replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":{$bad[i]},\"error\":{\"code\":-7,\"message\":\"no\"}}";
+		};
+		replies[at++] := "{\"jsonrpc\":\"2.0\",\"result\":42}";
+		replies[at++] := "[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":42}]";
+		replies[at++] := "42";
+		replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":42,\"error\":{\"code\":-7,\"message\":\"no\"}}";
+		replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":42,\"error\":null}";
+		replies[at++] := "{\"jsonrpc\":\"2.0\",\"id\":1}";
+
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"FAIL: the peer cannot listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+		peer := ScriptedPeer->New(server, replies);
+		peer->Execute(Nil);
+		port := server->GetPort();
+
+		each(i : good) {
+			client := Client->New("127.0.0.1", port);
+			result := Ask(client);
+			Check(result <> Nil, "id {$good[i]} is 1");
+		};
+		each(i : bad) {
+			client := Client->New("127.0.0.1", port);
+			Check(Ask(client) = Nil & Code(client) = -32600, "a result for id {$bad[i]} is not for 1");
+			client := Client->New("127.0.0.1", port);
+			result := Ask(client);
+			# an error with a null id is the server saying that it could not read the request
+			want := bad[i]->Equals("null") ? -7 : -32600;
+			code := Code(client);
+			Check(result = Nil & code = want, "an error for id {$bad[i]}, code {$code}");
+		};
+
+		names := ["no id", "an array", "a bare value", "a result and an error", "a null error", "neither"];
+		each(i : names) {
+			client := Client->New("127.0.0.1", port);
+			result := Ask(client);
+			Check((result <> Nil) = (i = 4), "a reply with {$names[i]}");
+			Check(i = 4 | client->GetLastError() <> Nil, "and its error, {$names[i]}");
+		};
+		peer->Join();
+	}
+
+	function : Ask(client : Client) ~ JsonElement {
+		return client->Call("any", JsonElement->New(JsonElement->JsonType->OBJECT));
+	}
+
+	function : Code(client : Client) ~ Int {
+		if(client->GetLastError() = Nil) {
+			return 0;
+		};
+		return client->GetLastError()->GetFirst()->Get();
+	}
+
+	# the reply line to what is sent, "" for none
+	function : Send(port : Int, text : String) ~ String {
+		socket := TCPSocket->New("127.0.0.1", port);
+		socket->WriteString("{$text}\n");
+		socket->SetRecvTimeout(15000);
+		line := ByteBuffer->New();
+		one := Byte->New[1];
+		while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+			line->Append(one[0]);
+		};
+		socket->Close();
+		return String->New(line->ToByteArray()->ToUnicode())->Trim();
+	}
+
+	# whether the reply holds that id, written that way
+	function : HasId(reply : String, id : String) ~ Bool {
+		read := JsonParser->TextToElement(reply);
+		if(read = Nil) {
+			return false;
+		};
+		found := read->Get("id");
+		if(found = Nil) {
+			return false;
+		};
+		return found->ToString()->Equals(id);
+	}
+
+	function : Requests() ~ Nil {
+		"-- what the server answers --"->PrintLine();
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("echo", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonRpcIds->Echo(p))<JsonElement, JsonElement>);
+		funcs->Insert("nil", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonRpcIds->Nothing(p))<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+
+		ids := ["1", "0", "-5", "9007199254740993", "123456789012345678901234567890", "1.5", "1.50", "1e3", "0.1", "\"\"", "\"a b\"",
+			"\"1\"", "\"q\\\"\\\\\\n\"", "\"\\u0000\"", "null"];
+		each(i : ids) {
+			got := Send(port, "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[7],\"id\":{$ids[i]}}");
+			Check(HasId(got, ids[i]) & got->Has("\"result\":[7]"), "id {$ids[i]} goes back as sent [{$got}]");
+			got := Send(port, "{\"jsonrpc\":\"2.0\",\"method\":\"none\",\"id\":{$ids[i]}}");
+			Check(HasId(got, ids[i]) & got->Has("-32601"), "id {$ids[i]}, no such method [{$got}]");
+		};
+
+		# an id that is no id, and requests that are none
+		others := ["{\"method\":\"echo\",\"id\":[1]}", "{\"method\":\"echo\",\"id\":{}}", "{\"method\":\"echo\",\"id\":true}", "[]", "7", "\"echo\"", "null"];
+		each(i : others) {
+			got := Send(port, others[i]);
+			Check(got->Has("-32600") & HasId(got, "null"), "not a request: {$others[i]} [{$got}]");
+		};
+		got := Send(port, "{\"id\":4}");
+		Check(got->Has("-32600") & HasId(got, "4"), "a request with no method [{$got}]");
+		got := Send(port, "{\"id\":4,");
+		Check(got->Has("-32700") & HasId(got, "null"), "not JSON [{$got}]");
+		got := Send(port, "{\"method\":\"nil\",\"id\":4}");
+		Check(got->Has("-32603") & HasId(got, "4"), "a handler that returns Nil [{$got}]");
+
+		# a notification is run, and answered with nothing, whatever becomes of it
+		quiet := ["{\"method\":\"echo\"}", "{\"method\":\"none\"}", "{\"method\":\"nil\"}", "[{\"method\":\"echo\"},{\"method\":\"none\"}]"];
+		before := @ran;
+		each(i : quiet) {
+			got := Send(port, quiet[i]);
+			Check(got->IsEmpty(), "a notification: {$quiet[i]} [{$got}]");
+		};
+		Check(@ran = before + 3, "the notifications ran");
+
+		# a batch
+		got := Send(port, "[{\"method\":\"echo\",\"params\":[1],\"id\":1},{\"method\":\"echo\",\"params\":[2]},{\"method\":\"none\",\"id\":\"x\"},5]");
+		read := JsonParser->TextToElement(got);
+		ok := read <> Nil;
+		if(ok) {
+			ok := read->GetType() = JsonElement->JsonType->ARRAY & read->Size() = 3;
+		};
+		Check(ok, "a batch of four, one a notification [{$got}]");
+		if(ok) {
+			Check(read->Get(0)->Get("result") <> Nil & read->Get(0)->Get("id")->GetValue()->Equals("1"), "its first reply");
+			Check(read->Get(1)->Get("error") <> Nil & read->Get(1)->Get("id")->GetValue()->Equals("x"), "its second");
+			Check(read->Get(2)->Get("error") <> Nil & JsonElement->IsNull(read->Get(2)->Get("id")), "its third");
+		};
+	}
+
+	function : Echo(params : JsonElement) ~ JsonElement {
+		@ran += 1;
+		return params;
+	}
+
+	function : Nothing(params : JsonElement) ~ JsonElement {
+		@ran += 1;
+		return Nil;
+	}
+}
