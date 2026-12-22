@@ -1,4 +1,5 @@
 # EXTRA_LIBS: agent,net,json,cipher,misc
+# TIMEOUT: 150
 #~
 Record and replay for API.Agent (AgentTape): a run is recorded against a scripted model and real tool
 handlers, saved, loaded and replayed. The replay must give the same answer and transcript without

@@ -1,0 +1,1169 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 300
+#~
+Conservation of what a stream says (gate 78). The rule for every reader of a streamed reply: a datum that arrives in
+the stream either reaches the result the caller reads, or is proven equal to something that did, or the whole stream
+fails. Nothing is dropped without a word.
+
+The harness is shared by the seven readers (OpenAI Responses, OpenAI chat, Anthropic, Gemini content, Gemini
+interactions, Ollama generate, Ollama chat). For each, a valid scripted stream is read and then:
+
+* every leaf of every event (a text or a number; the path and the value) is listed, and must be found in what the
+  public getters give, unless the leaf is on the reader's ALLOWED-TO-BE-DROPPED table, each with its reason
+* every leaf that is not on the table is changed (the reply must show the change, or fail) and taken out (the reply
+  must differ from the whole one, or fail)
+* every event is sent twice (the reply must differ, or fail, unless the event is one that may be said again)
+* the non-streamed parsers are given the whole replies, and each leaf of them is held to the same rule
+* one targeted check for each way a datum was found to vanish: an item with no id, two items with one id, text a part
+  is announced with, an id announced and left out of the end, a legacy call beside a modern one, two entries for one
+  choice, a usage after the end mark, a tool call with no input, citations of an empty block, usage said in pieces,
+  metadata said in pieces, a member spelled two ways, arguments that replace arguments, a step never stopped, the text
+  a step starts with, an interaction id announced, counts on a line that is not the last, a line with two kinds of text
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Data.JSON;
+use API.Google.Gemini;
+use API.Ollama;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+# one leaf of one event: where it is and what it says
+class Leaf {
+	@event : Int;
+	@path : String;
+	@value : String;
+	@text : Bool;
+
+	New(event : Int, path : String, value : String, text : Bool) {
+		@event := event;
+		@path := path;
+		@value := value;
+		@text := text;
+	}
+
+	method : public : GetEvent() ~ Int { return @event; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetValue() ~ String { return @value; }
+	method : public : IsText() ~ Bool { return @text; }
+}
+
+class ReaderConservationTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@tls_port : static : Int;
+	@plain_port : static : Int;
+	@cert : static : String;
+	@chunk : static : Int;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# a JSON text written with ' for ", so that it can be read
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# ----- the readers (0 Responses, 1 chat, 2 Anthropic, 3 Gemini content, 4 Gemini interactions, 5 Ollama generate, 6 Ollama chat)
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI Responses", "OpenAI chat", "Anthropic", "Gemini content", "Gemini interactions", "Ollama generate", "Ollama chat"];
+		return names[provider];
+	}
+
+	# the events of the whole reply, each as JSON written with '
+	function : Script(provider : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		if(provider >= 10) {
+			return Rich(provider - 10);
+		};
+		if(provider = 0) {
+			events->AddBack("{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}");
+			events->AddBack("{'type':'response.output_item.added','output_index':1,'item':{'type':'function_call','id':'fc_c72'}}");
+			events->AddBack("{'type':'response.output_text.delta','delta':'Hel','item_id':'msg_c73','output_index':0,'content_index':0}");
+			events->AddBack("{'type':'response.output_text.delta','delta':'lo','item_id':'msg_c73','output_index':0,'content_index':0}");
+			events->AddBack("{'type':'response.function_call_arguments.delta','delta':'{\\'city\\':','item_id':'fc_c72','output_index':1}");
+			events->AddBack("{'type':'response.function_call_arguments.delta','delta':'\\'Cairo\\'}','item_id':'fc_c72','output_index':1}");
+			events->AddBack("{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[{'type':'message','id':'msg_c73','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]},{'type':'function_call','id':'fc_c72','name':'fn_c75','call_id':'call_c74','arguments':'{\\'city\\':\\'Cairo\\'}','status':'completed'}],'usage':{'input_tokens':4243,'output_tokens':5167,'total_tokens':9410}}}");
+		}
+		else if(provider = 1) {
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'call_c83','type':'function','function':{'name':'fn_c84','arguments':'{\\'q\\':'}}]},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'function':{'arguments':'\\'x\\'}'}}]},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{},'finish_reason':'tool_calls'}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}");
+		}
+		else if(provider = 2) {
+			events->AddBack("{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':4243,'output_tokens':11}}}");
+			events->AddBack("{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'lo'}}");
+			events->AddBack("{'type':'content_block_stop','index':0}");
+			events->AddBack("{'type':'content_block_start','index':1,'content_block':{'type':'tool_use','id':'toolu_c93','name':'fn_c94','input':{}}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json':'{\\'k\\':'}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json':'\\'v\\'}'}}");
+			events->AddBack("{'type':'content_block_stop','index':1}");
+			events->AddBack("{'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':5167}}");
+			events->AddBack("{'type':'message_stop'}");
+		}
+		else if(provider = 3) {
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]},'index':0}],'responseId':'resp_c95','modelVersion':'mdl-c96'}");
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'},{'functionCall':{'name':'fn_c98','args':{'a':7919}}}]},'finishReason':'STOP','citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://c97.example/'}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410},'responseId':'resp_c95','modelVersion':'mdl-c96'}");
+		}
+		else if(provider = 4) {
+			events->AddBack("{'event_type':'interaction.created','interaction':{'id':'v1_c99','status':'in_progress'}}");
+			events->AddBack("{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'He'}]}}");
+			events->AddBack("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'llo'}}");
+			events->AddBack("{'event_type':'step.stop','index':0}");
+			events->AddBack("{'event_type':'step.start','index':1,'step':{'type':'function_call','id':'call_c100','name':'fn_c101','arguments':{}}}");
+			events->AddBack("{'event_type':'step.delta','index':1,'delta':{'type':'arguments_delta','arguments':'{\\'z\\':7919}'}}");
+			events->AddBack("{'event_type':'step.stop','index':1}");
+			events->AddBack("{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'requires_action','usage':{'total_tokens':9410}}}");
+		}
+		else if(provider = 5) {
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','response':'Hi','done':false}");
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','response':'','done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}");
+		}
+		else {
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':'Hi'},'done':false}");
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':''},'done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}");
+		};
+
+		return events;
+	}
+
+	# a stream that has the other kinds of data a reply carries: thoughts and their signatures, citations, the stop sequence,
+	# the counts of a cache, the safety ratings, the summary of a thought, the images and the tool calls of Ollama
+	function : Rich(provider : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		if(provider = 2) {
+			events->AddBack("{'type':'message_start','message':{'id':'msg_r91','model':'mdl-r92','usage':{'input_tokens':4243,'cache_creation_input_tokens':71,'cache_read_input_tokens':73,'output_tokens':11}}}");
+			events->AddBack("{'type':'content_block_start','index':0,'content_block':{'type':'thinking','thinking':''}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'thinking_delta','thinking':'Hmm'}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'signature_delta','signature':'sig_r93'}}");
+			events->AddBack("{'type':'content_block_stop','index':0}");
+			events->AddBack("{'type':'content_block_start','index':1,'content_block':{'type':'text','text':'','citations':[]}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'text_delta','text':'Answer'}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'citations_delta','citation':{'type':'char_location','cited_text':'quote_r94','document_index':0,'document_title':'title_r95','start_char_index':1,'end_char_index':4}}}");
+			events->AddBack("{'type':'content_block_stop','index':1}");
+			events->AddBack("{'type':'message_delta','delta':{'stop_reason':'stop_sequence','stop_sequence':'seq_r96'},'usage':{'output_tokens':5167}}");
+			events->AddBack("{'type':'message_stop'}");
+		}
+		else if(provider = 3) {
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hm','thought':true,'thoughtSignature':'sig_r97'}]},'index':0,'safetyRatings':[{'category':'HARM_CATEGORY_r1','probability':'NEGLIGIBLE'}]}],'responseId':'resp_r98','modelVersion':'mdl-r99'}");
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'Answer'},{'inlineData':{'mimeType':'image/png','data':'QUFBQQ=='}}]},'finishReason':'STOP','finishMessage':'done_r100','groundingMetadata':{'webSearchQueries':['query_r101']},'avgLogprobs':-0.5}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'thoughtsTokenCount':77,'cachedContentTokenCount':79,'totalTokenCount':9410},'responseId':'resp_r98','modelVersion':'mdl-r99'}");
+		}
+		else if(provider = 4) {
+			events->AddBack("{'event_type':'interaction.created','interaction':{'id':'v1_r99','status':'in_progress'}}");
+			events->AddBack("{'event_type':'step.start','index':0,'step':{'type':'thought','summary':[]}}");
+			events->AddBack("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'Hm_r1'}}}");
+			events->AddBack("{'event_type':'step.delta','index':0,'delta':{'type':'thought_signature','signature':'sig_r2'}}");
+			events->AddBack("{'event_type':'step.stop','index':0}");
+			events->AddBack("{'event_type':'step.start','index':1,'step':{'type':'model_output','content':[]}}");
+			events->AddBack("{'event_type':'step.delta','index':1,'delta':{'type':'text','text':'Answer_r3','annotations':[{'type':'url_citation','url':'https://r4.example/','title':'title_r5','start_index':1,'end_index':4}]}}");
+			events->AddBack("{'event_type':'step.stop','index':1}");
+			events->AddBack("{'event_type':'interaction.completed','interaction':{'id':'v1_r99','status':'completed','model':'mdl-r6','usage':{'total_input_tokens':4243,'total_output_tokens':5167,'total_tokens':9410}}}");
+		}
+		else if(provider = 5) {
+			events->AddBack("{'model':'mdl-r102','created_at':'2024-01-01T00:00:01Z','response':'Hi','thinking':'think_r1','done':false}");
+			events->AddBack("{'model':'mdl-r102','created_at':'2024-01-01T00:00:01Z','response':'','done':true,'done_reason':'stop','total_duration':70001,'prompt_eval_count':4243,'prompt_eval_cached_count':4000,'eval_count':5167}");
+		}
+		else if(provider = 6) {
+			events->AddBack("{'model':'mdl-r102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':'','thinking':'think_r1','tool_calls':[{'function':{'name':'fn_r2','arguments':{'a':7919}}}]},'done':false}");
+			events->AddBack("{'model':'mdl-r102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':'Hi'},'done':true,'done_reason':'stop','prompt_eval_count':4243,'prompt_eval_cached_count':4000,'eval_count':5167}");
+		}
+		else if(provider = 0) {
+			events->AddBack("{'type':'response.created','response':{'id':'resp_r71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}");
+			events->AddBack("{'type':'response.reasoning_summary_text.delta','delta':'Hm_r1','item_id':'rs_r72','output_index':0,'summary_index':0}");
+			events->AddBack("{'type':'response.output_text.delta','delta':'Answer_r2','item_id':'msg_r73','output_index':1,'content_index':0}");
+			events->AddBack("{'type':'response.completed','response':{'id':'resp_r71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[{'type':'reasoning','id':'rs_r72','summary':[{'type':'summary_text','text':'Hm_r1'}]},{'type':'message','id':'msg_r73','role':'assistant','content':[{'type':'output_text','text':'Answer_r2','annotations':[{'type':'url_citation','url':'https://r3.example/','title':'title_r4','start_index':1,'end_index':4}]}]}],'usage':{'input_tokens':4243,'output_tokens':5167,'total_tokens':9410,'input_tokens_details':{'cached_tokens':4000},'output_tokens_details':{'reasoning_tokens':77}}}}");
+		}
+		else {
+			events->AddBack("{'id':'chatcmpl-r81','object':'chat.completion.chunk','created':1700042,'model':'mdl-r82','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi','refusal':null},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-r81','object':'chat.completion.chunk','created':1700042,'model':'mdl-r82','choices':[{'index':0,'delta':{'content':' there'},'finish_reason':'stop'}]}");
+			events->AddBack("{'id':'chatcmpl-r81','object':'chat.completion.chunk','created':1700042,'model':'mdl-r82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410,'prompt_tokens_details':{'cached_tokens':4000},'completion_tokens_details':{'reasoning_tokens':77}}}");
+		};
+
+		return events;
+	}
+
+	# the name an event goes by, for the readers whose events have one
+	function : EventName(provider : Int, json : String) ~ String {
+		type := "message";
+		parsed := JsonParser->TextToElement(Q(json));
+		if(parsed <> Nil & (provider = 0 | provider = 2)) {
+			named := parsed->Get("type");
+			if(named <> Nil) {
+				type := named->GetString();
+			};
+		};
+
+		return type;
+	}
+
+	# the events as the body of the reply
+	function : Body(provider : Int, events : Vector<String>) ~ String {
+		body := "";
+		each(i : events) {
+			text := Q(events->Get(i));
+			if(provider = 0 | provider = 2) {
+				name := EventName(provider, events->Get(i));
+				body += "event: {$name}\ndata: {$text}\n\n";
+			}
+			else if(provider >= 5) {
+				body += "{$text}\n";
+			}
+			else {
+				body += "data: {$text}\n\n";
+			};
+		};
+		if(provider = 1) {
+			body += "data: [DONE]\n\n";
+		};
+
+		return body;
+	}
+
+	function : Frame(provider : Int, body : String) ~ Byte[] {
+		type := provider >= 5 ? "application/x-ndjson" : "text/event-stream";
+		size := body->Size();
+		return "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	# what the public getters give for the reply that a reader made, or Nil when the stream failed
+	function : Dump(provider : Int, body : String) ~ String {
+		Fixture->Set(Frame(provider, body));
+		if(provider = 0) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			response := stream->GetResponse();
+			if(response = Nil | stream->IsFailed()) {
+				return Nil;
+			};
+			return response->GetJson()->ToString() + "|" + response->GetUsage()->ToString();
+		};
+
+		if(provider = 1) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+			tools := JsonParser->TextToElement("[]");
+			chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+			if(chat = Nil) {
+				return Nil;
+			};
+			while(chat->HasNext()) {
+				chat->Next();
+			};
+			completion := chat->GetCompletion();
+			if(completion = Nil | chat->IsFailed()) {
+				return Nil;
+			};
+			return OpenAiText(completion);
+		};
+
+		if(provider = 2) {
+			API.Anthropic.EndPoint->SetLastError(Nil);
+			chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+			stream := chat->Stream("hello", Nil);
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			told := stream->GetReply();
+			if(told = Nil) {
+				return Nil;
+			};
+			return AnthropicText(told);
+		};
+
+		if(provider = 3) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+			stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			candidate := stream->GetCandidate();
+			if(candidate = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+				return Nil;
+			};
+			return GeminiText(candidate);
+		};
+
+		if(provider = 4) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+			stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			pieces := "";
+			while(stream->HasNext()) {
+				pieces += stream->Next() + "~";
+			};
+			interaction := stream->GetInteraction();
+			if(interaction = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+				return Nil;
+			};
+			told := interaction->GetJson()->ToString() + "|" + pieces + "|";
+			if(interaction->GetUsage() <> Nil) {
+				told += interaction->GetUsage()->ToString();
+			};
+			return told;
+		};
+
+		API.Ollama.EndPoint->SetLastError(Nil);
+		reply : API.Ollama.Reply := Nil;
+		if(provider = 5) {
+			stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream->GetReply();
+		}
+		else {
+			stream := API.Ollama.Chat->New("m", false)->Stream("hi");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream->GetReply();
+		};
+		if(reply = Nil | API.Ollama.EndPoint->GetLastError() <> Nil | <>reply->IsDone()) {
+			return Nil;
+		};
+
+		return OllamaText(reply);
+	}
+
+	function : OpenAiText(completion : API.OpenAI.Chat.Completion) ~ String {
+		text := completion->ToString() + "|" + completion->GetId() + "|" + completion->GetModel() + "|";
+		created := completion->GetCreatedAt();
+		text += "{$created}|";
+		if(completion->GetUsage() <> Nil) {
+			text += completion->GetUsage()->ToString();
+		};
+		choice := completion->GetFirstChoice();
+		if(choice <> Nil) {
+			text += "|" + choice->ToString() + "|" + choice->GetMessageJson()->ToString() + "|" + (choice->GetFinishReason() ?? "");
+		};
+
+		return text;
+	}
+
+	function : AnthropicText(reply : API.Anthropic.Reply) ~ String {
+		in_count := reply->GetInputTokens();
+		out_count := reply->GetOutputTokens();
+		written := reply->GetCacheCreationTokens();
+		reads := reply->GetCacheReadTokens();
+		return (reply->GetStopSequence() ?? "") + "|{$written}|{$reads}|" + (reply->GetId() ?? "") + "|" + (reply->GetModel() ?? "") + "|" + (reply->GetStopReason() ?? "") + "|" + reply->GetText() + "|" +
+			reply->GetThinking() + "|{$in_count}|{$out_count}|" + reply->GetContent()->ToString();
+	}
+
+	function : GeminiText(candidate : API.Google.Gemini.Candidate) ~ String {
+		text := (candidate->GetFinishReason() ?? "") + "|" + (candidate->GetResponseId() ?? "") + "|" + (candidate->GetModelVersion() ?? "") + "|";
+		text += candidate->GetContentJson()->ToString() + "|" + (candidate->GetFinishMessage() ?? "") + "|";
+		avg := candidate->GetAvgLogprobs();
+		cached := candidate->GetUsage() = Nil ? 0 : candidate->GetUsage()->GetCachedContentTokens();
+		text += "{$avg}|{$cached}|";
+		for(i := 0; i < candidate->GetSafetyRatings()->Size(); i += 1;) {
+			text += candidate->GetSafetyRatings()->Get(i)->GetFirst() + ":" + candidate->GetSafetyRatings()->Get(i)->GetSecond() + "|";
+		};
+		for(i := 0; i < candidate->GetSearchQueries()->Size(); i += 1;) {
+			text += candidate->GetSearchQueries()->Get(i) + "|";
+		};
+		if(candidate->GetUsage() <> Nil) {
+			text += candidate->GetUsage()->ToString();
+		};
+		for(i := 0; i < candidate->GetCitations()->Size(); i += 1;) {
+			text += "|" + candidate->GetCitations()->Get(i)->ToString();
+		};
+
+		return text;
+	}
+
+	function : OllamaText(reply : API.Ollama.Reply) ~ String {
+		total := reply->GetTotalDuration();
+		load := reply->GetLoadDuration();
+		prompt := reply->GetPromptEvalCount();
+		cached := reply->GetPromptEvalCachedCount();
+		prompt_time := reply->GetPromptEvalDuration();
+		eval := reply->GetEvalCount();
+		eval_time := reply->GetEvalDuration();
+		text := reply->GetText() + "|" + (reply->GetThinking() ?? "") + "|" + (reply->GetModel() ?? "") + "|" + (reply->GetDoneReason() ?? "") + "|" + (reply->GetCreatedAt() ?? "");
+		text += "|{$total}|{$load}|{$prompt}|{$cached}|{$prompt_time}|{$eval}|{$eval_time}";
+		for(i := 0; i < reply->GetToolCalls()->Size(); i += 1;) {
+			text += "|" + reply->GetToolCalls()->Get(i)->ToJson()->ToString();
+		};
+
+		return text;
+	}
+
+	# ----- the leaves of an event, and the event written again with one of them taken out or changed
+
+	function : Leaves(element : JsonElement, path : String, event : Int, found : Vector<Leaf>) ~ Nil {
+		type := element->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			names := element->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				Leaves(element->Get(name), path + "." + name, event, found);
+			};
+		}
+		else if(type = JsonElement->JsonType->ARRAY) {
+			each(i : element->Size()) {
+				Leaves(element->Get(i), "{$path}[{$i}]", event, found);
+			};
+		}
+		else if(type = JsonElement->JsonType->STRING) {
+			found->AddBack(Leaf->New(event, path, element->GetString(), true));
+		}
+		else if(type = JsonElement->JsonType->NUMBER) {
+			found->AddBack(Leaf->New(event, path, element->ToString(), false));
+		};
+	}
+
+	function : Quote(text : String) ~ String {
+		return "\"" + text->ReplaceAll("\\", "\\\\")->ReplaceAll("\"", "\\\"") + "\"";
+	}
+
+	# the element as JSON text, with the leaf at 'target' taken out (mode 1) or given 'sub' in its place (mode 2); Nil
+	# when the element is the leaf that was taken out
+	function : Rewrite(element : JsonElement, path : String, mode : Int, target : String, sub : String, text : Bool) ~ String {
+		type := element->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			parts := "";
+			names := element->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				written := Rewrite(element->Get(name), path + "." + name, mode, target, sub, text);
+				if(written <> Nil) {
+					if(parts->Size() > 0) {
+						parts += ",";
+					};
+					parts += Quote(name) + ":" + written;
+				};
+			};
+			return "{" + parts + "}";
+		};
+
+		if(type = JsonElement->JsonType->ARRAY) {
+			parts := "";
+			each(i : element->Size()) {
+				written := Rewrite(element->Get(i), "{$path}[{$i}]", mode, target, sub, text);
+				if(written <> Nil) {
+					if(parts->Size() > 0) {
+						parts += ",";
+					};
+					parts += written;
+				};
+			};
+			return "[" + parts + "]";
+		};
+
+		if(path->Equals(target)) {
+			if(mode = 1) {
+				return Nil;
+			};
+			if(text) {
+				return Quote(sub);
+			};
+			return sub;
+		};
+
+		if(type = JsonElement->JsonType->STRING) {
+			return Quote(element->GetString());
+		};
+
+		return element->ToString();
+	}
+
+	# a text with the quotes, the backslashes and the blanks taken out, for finding a text in the JSON that holds it
+	function : Squash(text : String) ~ String {
+		return text->ReplaceAll("\\", "")->ReplaceAll("\"", "")->ReplaceAll(" ", "");
+	}
+
+	function : Contains(dump : String, value : String) ~ Bool {
+		return Squash(dump)->Find(Squash(value)) > -1;
+	}
+
+	# ----- what each reader may leave out of its result, and why
+
+	# the members that only route or frame an event, with the reason each is not in the result. Every piece of text, every
+	# number and every id is held to the result; what is here is the kind of an event, where something is in a list, and the
+	# transient status of a thing that is still going
+	function : Allowed(provider : Int, path : String, value : String, event : Int, count : Int) ~ String {
+		last := Last(path);
+		bracket := last->Find("[");
+		if(bracket > -1) {
+			last := last->SubString(bracket);
+		};
+
+		if(provider = 0) {
+			if(last->Equals("type")) { return "the kind of an event or an item is its framing; the end gives the kind that is kept"; };
+			if(last->Equals("item_id") | last->Equals("output_index") | last->Equals("content_index") | last->Equals("summary_index")) { return "routes a piece to the item it belongs to: it is checked against the items the end lists"; };
+			if(last->Equals("object")) { return "the constant name of the resource"; };
+			if(event = 0 & (last->Equals("model") | last->Equals("created_at"))) { return "the snapshot of a response that is still going: the end's own value supersedes it (a model asked for by an alias is named by its dated version at the end), and is kept when the end omits it"; };
+			if(last->Equals("status") & value->Equals("in_progress")) { return "the status of a response that is still going; the end's status is kept"; };
+		};
+		if(provider = 1) {
+			if(last->Equals("object")) { return "the constant name of the chunk"; };
+			if(last->Equals("index")) { return "the place of a choice or a call, which the completion fixes"; };
+			if(last->Equals("role") | last->Equals("type")) { return "the speaker and the kind of a call, which the completion fixes"; };
+		};
+		if(provider = 2) {
+			if(path->EndsWith(".message.usage.output_tokens")) { return "a count of the message so far that the end's count supersedes (the end's must not be smaller)"; };
+			if(last->Equals("type")) { return "the kind of an event, a block or a piece is its framing"; };
+			if(last->Equals("index")) { return "the place of a block, which the content list fixes"; };
+			if(last->Equals("role")) { return "the role is checked to be the assistant's"; };
+		};
+		if(provider = 3) {
+			if(last->Equals("role") | last->Equals("index")) { return "the speaker and the number of the candidate"; };
+		};
+		if(provider = 4) {
+			if(last->Equals("event_type")) { return "the kind of an event is its framing"; };
+			if(last->Equals("index")) { return "the place of a step, which the step list fixes"; };
+			if(last->Equals("type")) { return "the kind of a step or a piece is its framing; the step keeps its own"; };
+			if(last->Equals("status") & value->Equals("in_progress")) { return "the status of an interaction that is still going; the end's status is kept"; };
+		};
+		if(provider >= 5) {
+			if(last->Equals("created_at") & event < count - 1) { return "each line is stamped with its own time: the last line's is the reply's"; };
+			if(last->Equals("role")) { return "the speaker of the message"; };
+		};
+
+		return Nil;
+	}
+
+	function : Last(path : String) ~ String {
+		at := path->FindLast('.');
+		if(at < 0) {
+			return path;
+		};
+		return path->SubString(at + 1, path->Size() - at - 1);
+	}
+
+	# whether an event carries text that adds to the reply (a piece, a delta), so that saying it twice is not the same as once
+	function : Additive(json : String) ~ Bool {
+		parsed := JsonParser->TextToElement(Q(json));
+		found := Vector->New()<Leaf>;
+		Leaves(parsed, "", 0, found);
+		each(i : found) {
+			last := Last(found->Get(i)->GetPath());
+			if(found->Get(i)->IsText() & found->Get(i)->GetValue()->Size() > 0) {
+				if(last->Equals("delta") | last->Equals("text") | last->Equals("partial_json") | last->Equals("arguments") | last->Equals("response") | last->Equals("content")) {
+					return true;
+				};
+			};
+		};
+
+		return false;
+	}
+
+	# ----- the checks
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# whether the reply of a changed stream shows the change or fails
+	function : Fuzz(provider : Int, rich : Bool) ~ Nil {
+		who := ProviderName(provider);
+		if(rich) {
+			who += " (rich)";
+		};
+		"-- {$who}"->PrintLine();
+		events := Script(rich ? provider + 10 : provider);
+		base := Dump(provider, Body(provider, events));
+		Check("{$who}: the whole reply stands", base <> Nil);
+		if(base = Nil) {
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"     the reply failed: {$why}"->PrintLine();
+			return;
+		};
+
+		# every leaf of every event
+		leaves := Vector->New()<Leaf>;
+		each(e : events) {
+			parsed := JsonParser->TextToElement(Q(events->Get(e)));
+			Leaves(parsed, "", e, leaves);
+		};
+
+		kept := 0;
+		allowed := 0;
+		each(l : leaves) {
+			leaf := leaves->Get(l);
+			path := leaf->GetPath();
+			value := leaf->GetValue();
+			reason := Allowed(provider, path, value, leaf->GetEvent(), events->Size());
+			if(reason <> Nil | value->Size() = 0) {
+				allowed += 1;
+				continue;
+			};
+			kept += 1;
+			event := leaf->GetEvent();
+			# a member that another event says again, with the same value, is proven by it: taking it out of one changes nothing
+			repeated := false;
+			each(o : leaves) {
+				peer := leaves->Get(o);
+				if(peer->GetEvent() <> event & Last(peer->GetPath())->Equals(Last(path)) & peer->GetValue()->Equals(value)) {
+					repeated := true;
+				};
+			};
+
+			# it is in the result
+			if(<>Contains(base, value)) {
+				"  [FAIL] {$who}: event {$event}, {$path} = {$value}: it did not reach the result and is not on the table"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+
+			# a changed leaf: the result shows it, or the stream fails
+			changed := "{$value}7";
+			if(leaf->IsText()) {
+				changed := value + "ZZ";
+			};
+			parsed := JsonParser->TextToElement(Q(events->Get(event)));
+			written := Rewrite(parsed, "", 2, path, changed, leaf->IsText());
+			mutated := Vector->New()<String>;
+			each(m : events) {
+				mutated->AddBack(m = event ? written->ReplaceAll("\"", "'") : events->Get(m));
+			};
+			got := Dump(provider, Body(provider, mutated));
+			if(got <> Nil & <>Contains(got, changed)) {
+				"  [FAIL] {$who}: event {$event}, {$path}: changed to {$changed} and the reply stood without it"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+
+			# a leaf taken out: the result differs, or the stream fails
+			written := Rewrite(parsed, "", 1, path, "", leaf->IsText());
+			mutated := Vector->New()<String>;
+			each(m : events) {
+				mutated->AddBack(m = event ? written->ReplaceAll("\"", "'") : events->Get(m));
+			};
+			got := Dump(provider, Body(provider, mutated));
+			if(got <> Nil & got->Equals(base) & <>repeated) {
+				"  [FAIL] {$who}: event {$event}, {$path}: taken out and the reply did not change"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+		};
+
+		# every event said twice
+		each(e : events) {
+			twice := Vector->New()<String>;
+			each(m : events) {
+				twice->AddBack(events->Get(m));
+				if(m = e) {
+					twice->AddBack(events->Get(m));
+				};
+			};
+			got := Dump(provider, Body(provider, twice));
+			if(got <> Nil & got->Equals(base) & Additive(events->Get(e))) {
+				"  [FAIL] {$who}: event {$e} said twice and the reply did not change"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+		};
+		"   {$kept} leaves held to the result, {$allowed} on the table"->PrintLine();
+	}
+
+	# ----- the ways a datum was found to vanish, one by one
+
+	# the events of a stream written one to a line
+	function : Evs(lines : String) ~ Vector<String> {
+		events := Vector->New()<String>;
+		start := 0;
+		while(start <= lines->Size()) {
+			at := lines->Find(start, "\n");
+			if(at < 0) {
+				at := lines->Size();
+			};
+			if(at > start) {
+				events->AddBack(lines->SubString(start, at - start));
+			};
+			start := at + 1;
+		};
+
+		return events;
+	}
+
+	function : Stands(name : String, provider : Int, events : Vector<String>) ~ String {
+		got := Dump(provider, Body(provider, events));
+		Check("{$name}: the reply stands", got <> Nil);
+		if(got = Nil) {
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"     ({$why})"->PrintLine();
+		};
+
+		return got;
+	}
+
+	function : Fails(name : String, provider : Int, events : Vector<String>) ~ Nil {
+		got := Dump(provider, Body(provider, events));
+		Check("{$name}: the reply fails", got = Nil);
+	}
+
+	function : Shows(name : String, provider : Int, events : Vector<String>, text : String) ~ Nil {
+		got := Stands(name, provider, events);
+		if(got <> Nil) {
+			Check("{$name}: the result holds {$text}", Contains(got, text));
+		};
+	}
+
+	function : RespCreated() ~ String {
+		return "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}";
+	}
+
+	function : RespEnd(output : String) ~ String {
+		return "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':" + output + ",'usage':{'input_tokens':4243,'output_tokens':5167,'total_tokens':9410}}}";
+	}
+
+	function : TestResponses() ~ Nil {
+		"-- Responses: items and parts"->PrintLine();
+		message := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'A','annotations':[]}]}";
+		nameless := "{'type':'message','role':'assistant','content':[{'type':'output_text','text':'A','annotations':[]}]}";
+		done := "{'type':'response.output_item.done','output_index':0,'item':";
+		Fails("1. an item finished with no id is not lost", 0, Evs(RespCreated() + "\n" + done + nameless + "}" + "\n" + RespEnd("[]")));
+		Fails("1. and not when the end lists it", 0, Evs(RespCreated() + "\n" + done + nameless + "}" + "\n" + RespEnd("[" + nameless + "]")));
+		unlike := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'B','annotations':[]}]}";
+		Fails("2. two different items with one id", 0, Evs(RespCreated() + "\n" + done + message + "}" + "\n" + done + unlike + "}" + "\n" + RespEnd("[" + unlike + "]")));
+		Shows("2. the same item twice is one", 0, Evs(RespCreated() + "\n" + done + message + "}" + "\n" + done + message + "}" + "\n" + RespEnd("[" + message + "]")), "msg_t1");
+
+		added := "{'type':'response.output_item.added','output_index':0,'item':{'type':'message','id':'msg_t1'}}";
+		opened := "{'type':'response.content_part.added','item_id':'msg_t1','output_index':0,'content_index':0,'part':{'type':'output_text','text':'A','annotations':[]}}";
+		piece := "{'type':'response.output_text.delta','delta':'B','item_id':'msg_t1','output_index':0,'content_index':0}";
+		joined := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'AB','annotations':[]}]}";
+		cut := "{'type':'message','id':'msg_t1','role':'assistant','content':[{'type':'output_text','text':'B','annotations':[]}]}";
+		Shows("3. the text a part is announced with is the text", 0, Evs(RespCreated() + "\n" + added + "\n" + opened + "\n" + piece + "\n" + RespEnd("[" + joined + "]")), "AB");
+		Fails("3. an end that lacks it fails", 0, Evs(RespCreated() + "\n" + added + "\n" + opened + "\n" + piece + "\n" + RespEnd("[" + cut + "]")));
+
+		endless := "{'type':'response.completed','response':{'object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[" + message + "],'usage':{'total_tokens':9410}}}";
+		Shows("4. the id the response began with reaches the end", 0, Evs(RespCreated() + "\n" + endless), "resp_c71");
+		wrong := "{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700049,'model':'mdl-r7','status':'completed','output':[" + message + "],'usage':{'total_tokens':9410}}}";
+		Shows("4. a time that the end says another way: the end's is kept", 0, Evs(RespCreated() + "\n" + wrong), "1700049");
+	}
+
+	function : ChunkOf(choices : String) ~ String {
+		return "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':" + choices + "}";
+	}
+
+	function : TestChat() ~ Nil {
+		"-- Chat: calls, choices and the usage after the end"->PrintLine();
+		text := ChunkOf("[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]");
+		legacy := ChunkOf("[{'index':0,'delta':{'function_call':{'name':'fn_old','arguments':'{}'}},'finish_reason':null}]");
+		modern := ChunkOf("[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'call_t1','type':'function','function':{'name':'fn_new','arguments':'{}'}}]},'finish_reason':null}]");
+		finish := ChunkOf("[{'index':0,'delta':{},'finish_reason':'tool_calls'}]");
+		Fails("5. a legacy call beside a modern one", 1, Evs(text + "\n" + modern + "\n" + legacy + "\n" + finish));
+		Shows("5. a modern call alone stands", 1, Evs(text + "\n" + modern + "\n" + finish), "fn_new");
+		twin := ChunkOf("[{'index':0,'delta':{'content':'A'},'finish_reason':null},{'index':0,'delta':{'content':'B'},'finish_reason':null}]");
+		Fails("6. two entries for one choice", 1, Evs(twin + "\n" + ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]")));
+
+		stop := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]");
+		trailer := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}\n\n";
+		again := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243.0,'completion_tokens':5167,'total_tokens':9410}}\n\n";
+		unlike := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5168,'total_tokens':9411}}\n\n";
+		bare := Evs(text + "\n" + stop);
+		Fails("7. a usage after the end mark that the reply did not have", 1, Evs(text + "\n" + stop + "\n" + "{'__raw__':1}"));
+		whole := Body(1, bare) + Q(trailer);
+		Check("7. a usage only after [DONE] is refused, not dropped", Dump(1, whole) = Nil);
+		given := Evs(text + "\n" + stop + "\n" + ChunkOf("[]")->ReplaceAll("[]", "[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}"));
+		said := Body(1, given);
+		Check("7. the same usage said again after [DONE] stands", Dump(1, said + Q(trailer)) <> Nil);
+		Check("7. and so does one spelled another way", Dump(1, said + Q(again)) <> Nil);
+		Check("7. another usage after [DONE] fails", Dump(1, said + Q(unlike)) = Nil);
+		Check("7. the usage the reply gave is in the result", Contains(Dump(1, said), "4243"));
+	}
+
+	function : TestAnthropic() ~ Nil {
+		"-- Anthropic: input, citations and counts"->PrintLine();
+		start := "{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':4243,'output_tokens':11}}}";
+		final := "{'type':'message_stop'}";
+		tool := "{'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'toolu_t1','name':'fn_t1'}}";
+		stopped := "{'type':'content_block_stop','index':0}";
+		reason := "{'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':5167}}";
+		Fails("8. a tool call with no input and no pieces", 2, Evs(start + "\n" + tool + "\n" + stopped + "\n" + reason + "\n" + final));
+		given := "{'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'toolu_t1','name':'fn_t1','input':{}}}";
+		Shows("8. one with an empty input stands", 2, Evs(start + "\n" + given + "\n" + stopped + "\n" + reason + "\n" + final), "toolu_t1");
+
+		text := "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}";
+		cited := "{'type':'content_block_delta','index':0,'delta':{'type':'citations_delta','citation':{'type':'char_location','cited_text':'quote_t9','document_index':0,'start_char_index':1,'end_char_index':4}}}";
+		end := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5167}}";
+		Shows("9. citations of an empty block are kept", 2, Evs(start + "\n" + text + "\n" + cited + "\n" + stopped + "\n" + end + "\n" + final), "quote_t9");
+
+		counts := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':5167}}";
+		Shows("10. the input count of the start is the reply's when the end gives one count", 2, Evs(start + "\n" + text + "\n" + stopped + "\n" + counts + "\n" + final), "4243");
+		more := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'input_tokens':4300,'output_tokens':5167}}";
+		Shows("10. a later count that is larger is the reply's", 2, Evs(start + "\n" + text + "\n" + stopped + "\n" + more + "\n" + final), "4300");
+		less := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'input_tokens':4000,'output_tokens':5167}}";
+		Fails("10. a later count that is smaller fails", 2, Evs(start + "\n" + text + "\n" + stopped + "\n" + less + "\n" + final));
+		small := "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':3}}";
+		Fails("10. an output count smaller than the start's fails", 2, Evs(start + "\n" + text + "\n" + stopped + "\n" + small + "\n" + final));
+	}
+
+	function : TestGemini() ~ Nil {
+		"-- Gemini content: metadata in pieces and members spelled two ways"->PrintLine();
+		one := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://t1.example/'}]}}],'usageMetadata':{'promptTokenCount':4243}}";
+		two := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','citationMetadata':{'citationSources':[{'startIndex':5,'endIndex':9,'uri':'https://t2.example/'}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410}}";
+		Shows("11. the sources of the first chunk are kept", 3, Evs(one + "\n" + two), "t1.example");
+		Shows("11. and the second's", 3, Evs(one + "\n" + two), "t2.example");
+		Shows("11. a count that only the first gave is kept", 3, Evs(one + "\n" + two), "4243");
+		less := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP'}],'usageMetadata':{'promptTokenCount':4000}}";
+		Fails("11. a count that goes down fails", 3, Evs(one + "\n" + less));
+		again := "{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://t1.example/'}]}}]}";
+		Shows("11. a source said again is one source", 3, Evs(one + "\n" + again), "t1.example");
+
+		signed := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A','thoughtSignature':'sigA','thought_signature':'sigB'}]},'finishReason':'STOP'}]}";
+		Fails("12. a signature spelled two ways with two values", 3, Evs(signed));
+		same := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A','thoughtSignature':'sigA','thought_signature':'sigA'}]},'finishReason':'STOP'}]}";
+		Shows("12. the same value both ways stands", 3, Evs(same), "sigA");
+		media := "{'candidates':[{'content':{'role':'model','parts':[{'inlineData':{'mimeType':'image/png','data':'QUFBQQ=='},'inline_data':{'mime_type':'image/png','data':'QkJCQg=='}}]},'finishReason':'STOP'}]}";
+		Fails("12. media spelled two ways with two payloads", 3, Evs(media));
+		held := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigB\"}]},\"finishReason\":\"STOP\"}]}"));
+		Check("12. a whole reply with a signature spelled two ways with two values is refused", held->Size() = 0);
+		held := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigA\"}]},\"finishReason\":\"STOP\"}]}"));
+		Check("12. and with the same value both ways it stands", held->Size() = 1);
+	}
+
+	function : TestInteractions() ~ Nil {
+		"-- Gemini interactions: arguments, stops, the start and the id"->PrintLine();
+		created := "{'event_type':'interaction.created','interaction':{'id':'v1_c99','status':'in_progress'}}";
+		done := "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'requires_action','usage':{'total_tokens':9410}}}";
+		call := "{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'call_t1','name':'fn_t1','arguments':{'city':'Cairo'}}}";
+		replace := "{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'Giza\\'}'}}";
+		stop := "{'event_type':'step.stop','index':0}";
+		Fails("13. pieces that replace whole arguments", 4, Evs(created + "\n" + call + "\n" + replace + "\n" + stop + "\n" + done));
+		empty := "{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'call_t1','name':'fn_t1','arguments':{}}}";
+		Shows("13. pieces that fill arguments the call began without", 4, Evs(created + "\n" + empty + "\n" + replace + "\n" + stop + "\n" + done), "Giza");
+
+		Fails("14. a step that was started and never stopped", 4, Evs(created + "\n" + call + "\n" + done));
+
+		opening := "{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'Ab'}]}}";
+		piece := "{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Cd'}}";
+		got := Stands("15. the text a step starts with", 4, Evs(created + "\n" + opening + "\n" + piece + "\n" + stop + "\n" + "{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'completed'}}"));
+		if(got <> Nil) {
+			Check("15. is the first piece the iterator gives", got->Find("Ab~Cd~") > -1);
+		};
+
+		bare := "{'event_type':'interaction.completed','interaction':{'status':'completed'}}";
+		Shows("16. the id the interaction began with reaches the end", 4, Evs(created + "\n" + opening + "\n" + stop + "\n" + bare), "v1_c99");
+	}
+
+	function : TestOllama() ~ Nil {
+		"-- Ollama: counts on a line that is not the last, and a line of two kinds"->PrintLine();
+		first := "{'model':'mdl-c102','response':'Hi','done':false,'prompt_eval_count':4243,'prompt_eval_cached_count':4000}";
+		last := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','eval_count':5167}";
+		Shows("17. the counts of an earlier line are the reply's", 5, Evs(first + "\n" + last), "4243");
+		Shows("17. and its cached count", 5, Evs(first + "\n" + last), "4000");
+		again := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4243,'eval_count':5167}";
+		Shows("17. a count said again says the same", 5, Evs(first + "\n" + again), "5167");
+		unlike := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4244,'eval_count':5167}";
+		Fails("17. a count said again another way fails", 5, Evs(first + "\n" + unlike));
+		both := "{'model':'mdl-c102','response':'Hi','message':{'role':'assistant','content':'Yo'},'done':false}";
+		Fails("18. a line with a response and a message", 5, Evs(both + "\n" + last));
+		bothchat := "{'model':'mdl-c102','response':'Hi','message':{'role':'assistant','content':'Yo'},'done':false}";
+		Fails("18. and in a chat stream", 6, Evs(bothchat + "\n" + "{'model':'mdl-c102','message':{'role':'assistant','content':''},'done':true,'done_reason':'stop'}"));
+		parsed := API.Ollama.Reply->Parse("{\"model\":\"m\",\"response\":\"Hi\",\"message\":{\"role\":\"assistant\",\"content\":\"Yo\"},\"done\":true}");
+		Check("18. a whole reply with both is refused", parsed = Nil);
+	}
+
+	# ----- the parsers of whole replies, held to the same rule
+
+	function : WholeReply(provider : Int) ~ String {
+		if(provider = 2) {
+			return "{'id':'msg_w1','type':'message','role':'assistant','model':'mdl-w2','stop_reason':'stop_sequence','stop_sequence':'seq_w3','content':[{'type':'thinking','thinking':'Hmm_w4','signature':'sig_w5'},{'type':'text','text':'Answer_w6','citations':[{'type':'char_location','cited_text':'quote_w7','document_index':0,'start_char_index':1,'end_char_index':4}]},{'type':'tool_use','id':'toolu_w8','name':'fn_w9','input':{'k':7919}}],'usage':{'input_tokens':4243,'cache_creation_input_tokens':71,'cache_read_input_tokens':73,'output_tokens':5167}}";
+		};
+		if(provider = 3) {
+			return "{'candidates':[{'content':{'role':'model','parts':[{'text':'Hm','thought':true,'thoughtSignature':'sig_w1'},{'text':'Answer_w2'},{'functionCall':{'name':'fn_w3','args':{'a':7919}}}]},'index':0,'finishReason':'STOP','finishMessage':'done_w4','safetyRatings':[{'category':'HARM_w5','probability':'NEGLIGIBLE'}],'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://w6.example/'}]},'groundingMetadata':{'webSearchQueries':['query_w7']},'avgLogprobs':-0.5}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'thoughtsTokenCount':77,'cachedContentTokenCount':79,'totalTokenCount':9410},'responseId':'resp_w8','modelVersion':'mdl-w9'}";
+		};
+		if(provider = 5) {
+			return "{'model':'mdl-w1','created_at':'2024-01-01T00:00:01Z','response':'Answer_w2','thinking':'think_w3','done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_cached_count':4000,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}";
+		};
+		return "{'model':'mdl-w1','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':'Answer_w2','thinking':'think_w3','tool_calls':[{'function':{'name':'fn_w4','arguments':{'a':7919}}}]},'done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_cached_count':4000,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}";
+	}
+
+	function : ParsedDump(provider : Int, json : String) ~ String {
+		text := Q(json);
+		if(provider = 2) {
+			API.Anthropic.EndPoint->SetLastError(Nil);
+			reply := API.Anthropic.Reply->Parse(text);
+			if(reply = Nil) {
+				return Nil;
+			};
+			return AnthropicText(reply);
+		};
+		if(provider = 3) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			found := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(text));
+			if(found->Size() = 0) {
+				return Nil;
+			};
+			return GeminiText(found->Get(0));
+		};
+
+		API.Ollama.EndPoint->SetLastError(Nil);
+		told := API.Ollama.Reply->Parse(text);
+		if(told = Nil) {
+			return Nil;
+		};
+
+		return OllamaText(told);
+	}
+
+	function : Whole(provider : Int) ~ Nil {
+		who := ProviderName(provider) + " (whole reply)";
+		"-- {$who}"->PrintLine();
+		json := WholeReply(provider);
+		base := ParsedDump(provider, json);
+		Check("{$who}: stands", base <> Nil);
+		if(base = Nil) {
+			return;
+		};
+
+		leaves := Vector->New()<Leaf>;
+		parsed := JsonParser->TextToElement(Q(json));
+		Leaves(parsed, "", 0, leaves);
+		kept := 0;
+		each(l : leaves) {
+			leaf := leaves->Get(l);
+			path := leaf->GetPath();
+			value := leaf->GetValue();
+			if(Allowed(provider, path, value, 0, 1) <> Nil | value->Size() = 0) {
+				continue;
+			};
+			kept += 1;
+			if(<>Contains(base, value)) {
+				"  [FAIL] {$who}: {$path} = {$value}: it did not reach the result and is not on the table"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+
+			changed := "{$value}7";
+			if(leaf->IsText()) {
+				changed := value + "ZZ";
+			};
+			written := Rewrite(parsed, "", 2, path, changed, leaf->IsText());
+			got := ParsedDump(provider, written->ReplaceAll("\"", "'"));
+			if(got <> Nil & <>Contains(got, changed)) {
+				"  [FAIL] {$who}: {$path}: changed to {$changed} and the reply stood without it"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+
+			written := Rewrite(parsed, "", 1, path, "", leaf->IsText());
+			got := ParsedDump(provider, written->ReplaceAll("\"", "'"));
+			if(got <> Nil & got->Equals(base)) {
+				"  [FAIL] {$who}: {$path}: taken out and the reply did not change"->PrintLine();
+				@failures += 1;
+			};
+			@checks += 1;
+		};
+		"   {$kept} leaves held to the result"->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "reader-conservation-{$Runtime->GetProcessId()}-cert.pem";
+		key := "reader-conservation-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		plain_port := @plain_port;
+		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
+
+		only := Runtime->GetEnvironmentVariable("READER_CONSERVATION_ONLY") ?? "";
+		if(only->IsEmpty() | only->Equals("responses")) { TestResponses(); };
+		if(only->IsEmpty() | only->Equals("chat")) { TestChat(); };
+		if(only->IsEmpty() | only->Equals("anthropic")) { TestAnthropic(); };
+		if(only->IsEmpty() | only->Equals("gemini")) { TestGemini(); };
+		if(only->IsEmpty() | only->Equals("interactions")) { TestInteractions(); };
+		if(only->IsEmpty() | only->Equals("ollama")) { TestOllama(); };
+		if(only->IsEmpty() | only->Equals("whole")) {
+			Whole(2);
+			Whole(3);
+			Whole(5);
+			Whole(6);
+		};
+		if(only->IsEmpty() | only->Equals("fuzz")) {
+			each(provider : 7) {
+				Fuzz(provider, false);
+				Fuzz(provider, true);
+			};
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: reader_conservation_test ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

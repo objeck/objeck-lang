@@ -360,6 +360,7 @@ class PostCompletionEventsTest {
 		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
 			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
 			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'step.stop','index':0}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
 	}
 

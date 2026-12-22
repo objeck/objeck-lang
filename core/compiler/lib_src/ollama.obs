@@ -1872,6 +1872,11 @@ if(reply <> Nil) {
 			# a chat reply carries a 'message' object and a generate reply a 'response' string; a
 			# 'message' that is text is how a proxy or a gateway words its own error
 			is_reply := false;
+			# a reply is of one kind: with the text of both, one of the two would be dropped
+			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil & <>json->Has("error")) {
+				EndPoint->SetLastError("the reply held both a 'message' and a 'response'");
+				return Nil;
+			};
 			if(<>json->Has("error")) {
 				message_json := json->Get("message");
 				if(message_json <> Nil) {
@@ -2237,6 +2242,12 @@ if(stream <> Nil) {
 			};
 
 			message_json := Field->Object(json, "message");
+			# a line is of one kind of stream: with the text of both, one of the two would be dropped
+			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil) {
+				EndPoint->SetLastError("the stream held a line with both a 'message' and a 'response'");
+				Fail();
+				return;
+			};
 			# a piece of another kind would be dropped from a reply that then reads as whole
 			piece_json := @chat <> Nil ? message_json : json;
 			if(<>Shape->Usable(json, piece_json, @call_ids)) {
@@ -2306,9 +2317,32 @@ if(stream <> Nil) {
 			Collect(Field->Array(message_json, "images"), @images);
 			Collect(Field->Array(json, "logprobs"), @logprobs);
 			Remember(json, "model");
-			Remember(json, "created_at");
+			# a line is stamped with its own time: the last one's is the reply's
+			if(Field->Text(json, "created_at") <> Nil) {
+				@metadata->Insert("created_at", json->Get("created_at"));
+			};
 			Remember(json, "remote_model");
 			Remember(json, "remote_host");
+			if(@failed) {
+				return;
+			};
+			# the counts and the durations of any line are the reply's, and a line that says them again says the same
+			counted := ["total_duration", "load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count", "eval_duration"];
+			each(i : counted) {
+				if(json->Has(counted[i])) {
+					held_count := @metadata->Get(counted[i]);
+					if(held_count <> Nil) {
+						if(<>System.Utility.JsonSame->Equal(held_count, json->Get(counted[i]))) {
+							EndPoint->SetLastError("the stream gave two different values for '{$counted[i]}'");
+							Fail();
+							return;
+						};
+					}
+					else {
+						@metadata->Insert(counted[i], json->Get(counted[i]));
+					};
+				};
+			};
 
 			if(@chat <> Nil) {
 				if(Field->Object(json, "message") <> Nil) {
@@ -2333,6 +2367,15 @@ if(stream <> Nil) {
 
 		method : private : Remember(json : JsonElement, name : String) ~ Nil {
 			if(Field->Text(json, name) <> Nil) {
+				# a line of another model, or of another time, is of another reply: what it said would be lost
+				held := @metadata->Get(name);
+				if(held <> Nil) {
+					if(<>System.Utility.JsonSame->Equal(held, json->Get(name))) {
+						EndPoint->SetLastError("the stream gave two different values for '{$name}'");
+						Fail();
+						return;
+					};
+				};
 				@metadata->Insert(name, json->Get(name));
 			};
 		}
