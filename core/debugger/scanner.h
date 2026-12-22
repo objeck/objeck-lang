@@ -251,7 +251,7 @@ class Scanner {
   inline void CheckString(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring char_string(buffer, start_pos, length);
+    std::wstring char_string(buffer + start_pos, length);
     // set std::wstring
     tokens[index]->SetType(TOKEN_CHAR_STRING_LIT);
     tokens[index]->SetIdentifier(char_string);
@@ -261,7 +261,7 @@ class Scanner {
   inline void ParseInteger(int index, int base = 10) {
     // copy std::wstring
     int length = end_pos - start_pos;
-    std::wstring ident(buffer, start_pos, length);
+    std::wstring ident(buffer + start_pos, length);
 
     // A decimal literal with a leading zero ('010', '09') is an error, as in
     // the compiler. It was read as octal: 'p 010' printed 8, and 'p 09'
@@ -322,7 +322,7 @@ class Scanner {
   inline void ParseDouble(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring wident(buffer, start_pos, length);
+    std::wstring wident(buffer + start_pos, length);
     // set token
     wchar_t* end = nullptr;
     const double value = wcstod(wident.c_str(), &end);
@@ -356,7 +356,7 @@ class Scanner {
   inline void ParseUnicodeChar(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring ident(buffer, start_pos, length);
+    std::wstring ident(buffer + start_pos, length);
     // exactly four digits after \u and two after \x, as in the compiler
     wchar_t value;
     if(HexValue(ident, buffer[start_pos - 1] == L'u' ? 4 : 2, value)) {
