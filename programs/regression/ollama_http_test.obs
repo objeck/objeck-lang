@@ -1749,13 +1749,13 @@ class OllamaHttpTest {
 			Check("a duration with a fraction, a count written 6.0", reply->GetTotalDuration() = 12 & reply->GetEvalCount() = 6);
 		};
 
-		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\"}}]},\"done\":false}",
-			"{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":null,\"function\":{\"name\":\"f\",\"arguments\":null,\"index\":null}}]},\"done\":true}"]);
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":false}",
+			"{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":null,\"function\":{\"name\":\"f\",\"arguments\":{},\"index\":null}}]},\"done\":true}"]);
 		Check("the same call twice, with no ids, is two calls", reply <> Nil & reply->GetToolCalls()->Size() = 2);
 		if(reply <> Nil & reply->GetToolCalls()->Size() = 2) {
 			call := reply->GetToolCalls()->Get(1);
 			arguments := call->GetArguments();
-			Check("null arguments are an empty object", arguments <> Nil & arguments->GetType() = JsonElement->JsonType->OBJECT);
+			Check("explicit empty arguments are an empty object", arguments <> Nil & arguments->GetType() = JsonElement->JsonType->OBJECT);
 			Check("and go back as one", call->ToJson()->ToString()->Find("\"arguments\":{}") > -1);
 			Check("a null index is none", call->GetIndex() = -1 & call->GetId() = Nil);
 		};
@@ -1769,8 +1769,21 @@ class OllamaHttpTest {
 			"{\"response\":\"\",\"done\":true,\"images\":[\"aGVsbG8=\"]}"]);
 		Check("a generate stream's tool calls are handed over", reply <> Nil & reply->GetToolCalls()->Size() = 1 & Same(reply->GetText(), "ok"));
 		Check("and its images", reply <> Nil & reply->GetImages()->Size() = 1);
-		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\"}}],\"images\":[\"aGVsbG8=\"]}");
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}],\"images\":[\"aGVsbG8=\"]}");
 		Check("as a whole generate reply's are", reply <> Nil & reply->GetToolCalls()->Size() = 1 & reply->GetImages()->Size() = 1);
+		# a call with no arguments object is not a call with none: they may have been lost, and a stream or a whole reply that holds one is refused
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\"}}]}");
+		Check("a whole reply whose call has no arguments is refused", reply = Nil);
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":null}}]}");
+		Check("nor with null ones", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"run\"}}]},\"done\":true}"]);
+		Check("a stream that ends with a call that has no arguments is refused", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"run\",\"arguments\":null}}]},\"done\":true}"]);
+		Check("nor with null ones, in a stream", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"observer\",\"content\":\"x\"},\"done\":true}"]);
+		Check("a message of a speaker that is not the assistant is refused", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"\",\"content\":\"x\"},\"done\":true}"]);
+		Check("while an empty role states none, and the reply stands", reply <> Nil);
 
 		reply := StreamedGenerate(["{\"response\":\"Hel\",\"done\":false}",
 			"{\"response\":\"lo\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}"]);

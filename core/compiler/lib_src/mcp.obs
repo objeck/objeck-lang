@@ -3622,7 +3622,7 @@ bundle API.MCP {
 				# a JSON-RPC error body is the reply, whatever the status
 				if(code = 400) {
 					# decided on the document, not on the text of it: JSON may spell "error" with escapes
-					error_json := JsonParser->TextToElement(body);
+					error_json := System.Utility.StrictJson->Parse(body);
 					if(error_json <> Nil) {
 						if(error_json->GetType() = JsonElement->JsonType->OBJECT & error_json->Has("error")) {
 							return response;
@@ -3664,7 +3664,7 @@ bundle API.MCP {
 					data += value;
 				}
 				else if(line->IsEmpty() & data->Size() > 0) {
-					json := JsonParser->TextToElement(data);
+					json := System.Utility.StrictJson->Parse(data);
 					data := "";
 					if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
 						return json->ToString();
@@ -3673,7 +3673,7 @@ bundle API.MCP {
 			};
 
 			if(data->Size() > 0) {
-				json := JsonParser->TextToElement(data);
+				json := System.Utility.StrictJson->Parse(data);
 				if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
 					return json->ToString();
 				};
@@ -3803,7 +3803,7 @@ bundle API.MCP {
 			each(line in lines) {
 				trimmed := line->Trim();
 				if(trimmed->StartsWith("{")) {
-					json := JsonParser->TextToElement(trimmed);
+					json := System.Utility.StrictJson->Parse(trimmed);
 					if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
 						return trimmed;
 					};
@@ -4233,9 +4233,9 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			reply := JsonParser->TextToElement(text);
+			reply := System.Utility.StrictJson->Parse(text);
 			if(reply = Nil | reply->GetType() <> JsonElement->JsonType->OBJECT) {
-				Fail(McpProtocol->ParseError(), "the reply to {$rpc} is not JSON");
+				Fail(McpProtocol->ParseError(), System.Utility.StrictJson->Repeated(text) ?? "the reply to {$rpc} is not JSON");
 				return Nil;
 			};
 

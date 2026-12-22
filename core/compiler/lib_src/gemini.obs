@@ -218,9 +218,9 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			response_json := JsonParser->TextToElement(body);
+			response_json := System.Utility.StrictJson->Parse(body);
 			if(response_json = Nil) {
-				SetLastError("Unable to parse response");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "Unable to parse response");
 				"### Error: Unable to parse response ###"->ErrorLine();
 				return Nil;
 			};
@@ -5105,6 +5105,7 @@ content->ToJson()->ToString()->PrintLine();
 		@thoughts : Int;
 		@total : Int;
 		@service_tier : String;
+		@json : JsonElement;
 
 		#~
 		Reads 'usageMetadata' of a generateContent reply, or 'usage' of an interaction
@@ -5115,6 +5116,7 @@ usage := UsageMetadata->New(response_json->Get("usageMetadata"));
 ```
 		~#
 		New(usage_json : JsonElement) {
+			@json := usage_json;
 			@prompt := Count(usage_json, "promptTokenCount", "total_input_tokens");
 			@cached := Count(usage_json, "cachedContentTokenCount", "total_cached_tokens");
 			@candidates := Count(usage_json, "candidatesTokenCount", "total_output_tokens");
@@ -5122,6 +5124,14 @@ usage := UsageMetadata->New(response_json->Get("usageMetadata"));
 			@thoughts := Count(usage_json, "thoughtsTokenCount", "total_thought_tokens");
 			@total := Count(usage_json, "totalTokenCount", "total_tokens");
 			@service_tier := EndPoint->JsonString(usage_json, "serviceTier");
+		}
+
+		#~
+		Gets the whole usage object as received, with every member the getters do not give (the counts by modality, for one)
+		@return usage JSON object, or Nil
+		~#
+		method : public : GetJson() ~ JsonElement {
+			return @json;
 		}
 
 		function : private : Count(usage_json : JsonElement, name : String, interaction_name : String) ~ Int {
@@ -5549,6 +5559,8 @@ support->GetChunkIndices()->Size()->PrintLine();
 		@url_retrievals : Vector<Collection.Tuple.Pair<String,String>>;
 		@avg_logprobs : Float;
 		@logprobs_json : JsonElement;
+		@json : JsonElement;
+		@create_time : String;
 
 		New(role : String, finish_reason : String, parts : Vector<Part>, safety_ratings : Vector<Collection.Tuple.Pair<String,String>>) {
 			Parent(parts, role);
@@ -5614,6 +5626,8 @@ support->GetChunkIndices()->Size()->PrintLine();
 		@hidden
 		~#
 		method : public : SetDetails(candidate_json : JsonElement, response_json : JsonElement) ~ Nil {
+			@json := candidate_json;
+			@create_time := JsonString(response_json, "createTime");
 			@content_json := candidate_json->Get("content");
 			@finish_message := JsonString(candidate_json, "finishMessage");
 
@@ -5860,6 +5874,24 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		~#
 		method : public : GetLogprobs() ~ JsonElement {
 			return @logprobs_json;
+		}
+
+		#~
+		Gets the whole candidate as received: every member it has, such as the scores of its safety ratings, the license of a
+		citation, the grounding and the URL context metadata. A streamed candidate holds what its chunks said of each member,
+		put together
+		@return candidate JSON object
+		~#
+		method : public : GetJson() ~ JsonElement {
+			return @json;
+		}
+
+		#~
+		Gets the time the response was created, as the service names it
+		@return 'createTime' text, or Nil
+		~#
+		method : public : GetCreateTime() ~ String {
+			return @create_time;
 		}
 
 		#~
@@ -6227,7 +6259,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 			for(i := 0; i < size; i += 1;) {
 				c := text->Get(i);
-				if((c < '0' | c > '9') & <>(c = '-' & i = 0 & size > 1)) {
+				if(c < '0' | c > '9') {
 					return false;
 				};
 			};
@@ -6246,11 +6278,13 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				return true;
 			};
 
+			# every count, at any depth (the details of each modality too), is a whole number from 0 up
 			return Counts(usage_json, ["promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
 					"toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount", "total_input_tokens",
 					"total_cached_tokens", "total_output_tokens", "total_tool_use_tokens", "total_thought_tokens",
 					"total_tokens"]) &
-				OptionalTexts(usage_json, ["serviceTier"]);
+				OptionalTexts(usage_json, ["serviceTier"]) &
+				System.Utility.JsonUnion->Fault(usage_json, true) = Nil;
 		}
 
 		# citation sources, or the annotations of an interaction's text
@@ -6733,9 +6767,11 @@ candidate := stream->GetCandidate();
 		@url_json : JsonElement;
 		@mean_json : JsonElement;
 		@odds_json : JsonElement;
+		@token_json : JsonElement;
 		@usage_json : JsonElement;
 		@response_id : String;
 		@model_version : String;
+		@create_time : String;
 		@candidate : Candidate;
 
 		# the key of the request this stream answers, struck from an error part way through
@@ -6762,6 +6798,7 @@ candidate := stream->GetCandidate();
 		# tells what may follow the reply what the reply has said so far: its id, its model, its usage
 		method : TellTail() ~ Nil {
 			@tail_events->SetIdentity(@response_id, @model_version);
+			@tail_events->SetCandidate(Held());
 			if(@usage_json <> Nil) {
 				@tail_events->SetUsage(@usage_json->ToString());
 			};
@@ -6886,10 +6923,10 @@ stream->Close();
 				return Nil;
 			};
 
-			chunk_json := JsonParser->TextToElement(data);
+			chunk_json := System.Utility.StrictJson->Parse(data);
 			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				@failed := true;
-				EndPoint->SetLastError("Unable to parse a stream event");
+				EndPoint->SetLastError(System.Utility.StrictJson->Repeated(data) ?? "Unable to parse a stream event");
 				return Nil;
 			};
 
@@ -6951,6 +6988,19 @@ stream->Close();
 				};
 				if(model_version->Size() > 0) {
 					@model_version := model_version;
+				};
+			};
+
+			created_time := EndPoint->JsonString(chunk_json, "createTime");
+			if(created_time <> Nil) {
+				if(@create_time <> Nil & created_time->Size() > 0) {
+					if(<>@create_time->Equals(created_time)) {
+						Unread();
+						return Nil;
+					};
+				};
+				if(created_time->Size() > 0) {
+					@create_time := created_time;
 				};
 			};
 
@@ -7112,6 +7162,170 @@ stream->Close();
 			return text;
 		}
 
+		# what the reply holds of its first candidate beside its content, as an object: what a candidate that follows its end
+		# may say again
+		method : private : Held() ~ JsonElement {
+			held_json := EndPoint->NewObject();
+			if(@finish_reason <> Nil) {
+				held_json->Insert("finishReason", @finish_reason);
+			};
+			if(@finish_message <> Nil) {
+				held_json->Insert("finishMessage", @finish_message);
+			};
+			if(@safety_json <> Nil) {
+				held_json->Insert("safetyRatings", @safety_json);
+			};
+			if(@citation_json <> Nil) {
+				held_json->Insert("citationMetadata", @citation_json);
+			};
+			if(@grounding_json <> Nil) {
+				held_json->Insert("groundingMetadata", @grounding_json);
+			};
+			if(@url_json <> Nil) {
+				held_json->Insert("urlContextMetadata", @url_json);
+			};
+			if(@mean_json <> Nil) {
+				held_json->Insert("avgLogprobs", @mean_json);
+			};
+			if(@odds_json <> Nil) {
+				held_json->Insert("logprobsResult", @odds_json);
+			};
+			if(@token_json <> Nil) {
+				held_json->Insert("tokenCount", @token_json);
+			};
+
+			return held_json;
+		}
+
+		# how severe a rating of harm is, by the word it uses; -1 for a word not known
+		function : private : Severity(rating_json : JsonElement) ~ Int {
+			word := EndPoint->JsonString(rating_json, "probability");
+			if(word = Nil) {
+				return -1;
+			};
+			if(word->Equals("NEGLIGIBLE")) {
+				return 0;
+			};
+			if(word->Equals("LOW")) {
+				return 1;
+			};
+			if(word->Equals("MEDIUM")) {
+				return 2;
+			};
+			if(word->Equals("HIGH")) {
+				return 3;
+			};
+
+			return -1;
+		}
+
+		# the safety ratings of a chunk with those of the chunks before: each category of either is kept, and a category
+		# that both rate keeps the more severe rating (what is said of it by only one of them is added to it). Nil where two
+		# ratings of one category differ in something that is not a degree
+		method : private : Rated(held : JsonElement, added : JsonElement) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(held->GetType() <> JsonElement->JsonType->ARRAY | added->GetType() <> JsonElement->JsonType->ARRAY) {
+				return System.Utility.JsonSame->Equal(held, added) ? held : Nil;
+			};
+
+			ratings := Vector->New()<JsonElement>;
+			each(i : held->Size()) {
+				ratings->AddBack(held->Get(i));
+			};
+			each(i : added->Size()) {
+				incoming := added->Get(i);
+				if(incoming->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Nil;
+				};
+				category := EndPoint->JsonString(incoming, "category");
+				at := -1;
+				each(j : ratings->Size()) {
+					if(category <> Nil) {
+						if(category->Equals(EndPoint->JsonString(ratings->Get(j), "category") ?? "")) {
+							at := j;
+						};
+					}
+					else if(System.Utility.JsonSame->Equal(ratings->Get(j), incoming)) {
+						at := j;
+					};
+				};
+				if(at < 0) {
+					ratings->AddBack(incoming);
+				}
+				else {
+					chosen := Severer(ratings->Get(at), incoming);
+					if(chosen = Nil) {
+						return Nil;
+					};
+					ratings->Set(chosen, at);
+				};
+			};
+
+			merged := EndPoint->NewArray();
+			each(i : ratings->Size()) {
+				merged->Add(ratings->Get(i));
+			};
+
+			return merged;
+		}
+
+		# of two ratings of one category the more severe, with what only the other says added; Nil where they differ in
+		# another way than in how severe they say it is
+		method : private : Severer(one : JsonElement, second_one : JsonElement) ~ JsonElement {
+			if(System.Utility.JsonSame->Equal(one, second_one)) {
+				return one;
+			};
+
+			first := Severity(one);
+			second := Severity(second_one);
+			# a word for the degree that is not known cannot be put in order with another
+			if((first < 0 & one->Get("probability") <> Nil) | (second < 0 & second_one->Get("probability") <> Nil)) {
+				return Nil;
+			};
+			lead := one;
+			rest := second_one;
+			if(second > first) {
+				lead := second_one;
+				rest := one;
+			}
+			else if(second = first) {
+				blocked := lead->Get("blocked");
+				if(blocked = Nil | blocked->GetType() <> JsonElement->JsonType->TRUE) {
+					if(rest->Get("blocked") <> Nil) {
+						if(rest->Get("blocked")->GetType() = JsonElement->JsonType->TRUE) {
+							lead := second_one;
+							rest := one;
+						};
+					};
+				};
+			};
+
+			merged := EndPoint->NewObject();
+			names := lead->GetNames();
+			each(i : names) {
+				merged->Insert(names->Get(i), lead->Get(names->Get(i)));
+			};
+			names := rest->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(merged->Has(name)) {
+					# the degrees may differ; nothing else
+					degree := name->Equals("probability") | name->Equals("blocked") | name->Equals("probabilityScore") |
+						name->Equals("severity") | name->Equals("severityScore");
+					if(<>degree & <>System.Utility.JsonSame->Equal(merged->Get(name), rest->Get(name))) {
+						return Nil;
+					};
+				}
+				else {
+					merged->Insert(name, rest->Get(name));
+				};
+			};
+
+			return merged;
+		}
+
 		# a call with no name, or with arguments that are not an object, cannot be run
 		method : private : IsRunnableCall(part_json : JsonElement) ~ Bool {
 			if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
@@ -7196,14 +7410,38 @@ stream->Close();
 				};
 			};
 
+			# why the model stopped, in words: said again it is the same, and one that is said another way is two replies'
 			finish_message := EndPoint->JsonString(candidate_json, "finishMessage");
 			if(finish_message <> Nil) {
-				@finish_message := finish_message;
+				if(finish_message->Size() > 0) {
+					if(@finish_message <> Nil) {
+						if(<>@finish_message->Equals(finish_message)) {
+							Unread();
+							return false;
+						};
+					};
+					@finish_message := finish_message;
+				};
 			};
 
+			# the ratings of each category: a category that is rated in two chunks keeps the more severe rating
 			member := Given(candidate_json, "safetyRatings");
 			if(member <> Nil) {
-				@safety_json := member;
+				@safety_json := Rated(@safety_json, member);
+				if(@safety_json = Nil) {
+					Unread();
+					return false;
+				};
+			};
+
+			# the count of tokens of the candidate so far is cumulative
+			member := Given(candidate_json, "tokenCount");
+			if(member <> Nil) {
+				@token_json := System.Utility.JsonUnion->Join(@token_json, member, true);
+				if(@token_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
 			# what each chunk says of the sources of its text adds to what the chunks before said: the union, in order
@@ -7244,8 +7482,15 @@ stream->Close();
 				};
 			};
 
+			# the mean of the log probabilities of the whole candidate: a chunk that says it again says the same
 			member := Given(candidate_json, "avgLogprobs");
 			if(member <> Nil) {
+				if(@mean_json <> Nil) {
+					if(<>System.Utility.JsonSame->Equal(@mean_json, member)) {
+						Unread();
+						return false;
+					};
+				};
 				@mean_json := member;
 			};
 
@@ -7440,6 +7685,9 @@ stream->Close();
 			if(@odds_json <> Nil) {
 				candidate_json->Insert("logprobsResult", @odds_json);
 			};
+			if(@token_json <> Nil) {
+				candidate_json->Insert("tokenCount", @token_json);
+			};
 
 			response_json := EndPoint->NewObject();
 			if(@usage_json <> Nil) {
@@ -7450,6 +7698,9 @@ stream->Close();
 			};
 			if(@model_version <> Nil) {
 				response_json->Insert("modelVersion", @model_version);
+			};
+			if(@create_time <> Nil) {
+				response_json->Insert("createTime", @create_time);
 			};
 
 			@candidate := Candidate->FromJson(candidate_json, response_json);
@@ -10585,7 +10836,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 			# model-generated text: a raw control character in a string is read, as the reply's
 			# framing stays strict
-			arguments_json := JsonParser->TextToElementLenient(@arguments);
+			arguments_json := System.Utility.StrictJson->ParseLenient(@arguments);
 			return arguments_json <> Nil & arguments_json->GetType() = JsonElement->JsonType->OBJECT;
 		}
 
@@ -10663,7 +10914,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 				arguments_json : JsonElement := Nil;
 				if(<>@arguments->IsEmpty()) {
-					arguments_json := JsonParser->TextToElementLenient(@arguments);
+					arguments_json := System.Utility.StrictJson->ParseLenient(@arguments);
 				};
 				if(arguments_json = Nil) {
 					arguments_json := @start->Get("arguments");
@@ -10693,7 +10944,7 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 					step_json->Insert(member, @start->Get(member));
 				};
 				if(<>@arguments->IsEmpty()) {
-					step_json->Insert("arguments", JsonParser->TextToElementLenient(@arguments));
+					step_json->Insert("arguments", System.Utility.StrictJson->ParseLenient(@arguments));
 				};
 				AddSent(step_json);
 			};
@@ -10785,6 +11036,7 @@ reply := stream->GetInteraction();
 		@completed : JsonElement;
 		@interaction : Interaction;
 		@id : String;      # of the interaction, when it was announced
+		@began_json : JsonElement;   # the other members it was announced with (its model, say), which its end carries on
 
 		# the key of the request this stream answers, struck from an error part way through
 		#~
@@ -10902,11 +11154,11 @@ stream->Close();
 				return Nil;
 			};
 
-			event_json := JsonParser->TextToElement(data);
+			event_json := System.Utility.StrictJson->Parse(data);
 			if(event_json = Nil | event_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				if(data->Trim()->Size() > 0) {
 					@failed := true;
-					EndPoint->SetLastError("Unable to parse a stream event");
+					EndPoint->SetLastError(System.Utility.StrictJson->Repeated(data) ?? "Unable to parse a stream event");
 				};
 				return Nil;
 			};
@@ -10976,6 +11228,26 @@ stream->Close();
 						if(created->Size() > 0) {
 							@id := created;
 						};
+					};
+					# what else it was announced with is the end's too, said again the same or left out
+					if(@began_json = Nil) {
+						@began_json := EndPoint->NewObject();
+					};
+					announced_names := created_json->GetNames();
+					each(a : announced_names) {
+						announced_name := announced_names->Get(a);
+						announced_value := created_json->Get(announced_name);
+						if(IsProgress(announced_name) | announced_value->IsNull()) {
+							continue;
+						};
+						held_value := @began_json->Get(announced_name);
+						if(held_value <> Nil) {
+							if(<>System.Utility.JsonSame->Equal(held_value, announced_value)) {
+								Unread();
+								return Nil;
+							};
+						};
+						@began_json->Insert(announced_name, announced_value);
 					};
 				};
 			}
@@ -11079,6 +11351,12 @@ stream->Close();
 			};
 
 			return Nil;
+		}
+
+		# the members of an interaction that are its progress and not what it is: the end says them in its own way
+		function : private : IsProgress(name : String) ~ Bool {
+			return name->Equals("id") | name->Equals("status") | name->Equals("steps") | name->Equals("updated") | name->Equals("usage") |
+				name->Equals("error");
 		}
 
 		# whether a member an event must carry is an object; a stream that sends otherwise fails
@@ -11297,6 +11575,26 @@ stream->Close();
 					};
 				};
 			};
+			# what it was announced with that its end leaves out is carried to it; one that it says another way is not the
+			# interaction that began
+			if(@began_json <> Nil) {
+				began_names := @began_json->GetNames();
+				each(b : began_names) {
+					began_name := began_names->Get(b);
+					ended_value := interaction_json->Get(began_name);
+					if(ended_value = Nil) {
+						interaction_json->Insert(began_name, @began_json->Get(began_name));
+					}
+					else if(ended_value->IsNull()) {
+						interaction_json->Insert(began_name, @began_json->Get(began_name));
+					}
+					else if(<>System.Utility.JsonSame->Equal(@began_json->Get(began_name), ended_value)) {
+						@failed := true;
+						EndPoint->SetLastError("The interaction that completed says '{$began_name}' another way than the one that was created");
+						return;
+					};
+				};
+			};
 			# again, over the whole: a function call's arguments and a thought come in pieces
 			interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
 			# the text and the thoughts are read joined across the steps, where halves of the key meet
@@ -11445,7 +11743,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11478,7 +11776,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11508,7 +11806,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -11545,7 +11843,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11708,7 +12006,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11760,7 +12058,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11793,7 +12091,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11828,7 +12126,7 @@ each(result in results) {
 			if(response <> Nil) {
 
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -11855,7 +12153,7 @@ each(result in results) {
 							return Nil;
 						}
 						else {
-							response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+							response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 							if(response_json = Nil) {
 								"### Error: Unable to parse response ###"->ErrorLine();
 								return Nil;
@@ -11899,7 +12197,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -12044,7 +12342,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -12077,7 +12375,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -12108,7 +12406,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -12140,7 +12438,7 @@ each(result in results) {
 			response := HttpsClient->QuickGet(Url->New("https://generativelanguage.googleapis.com/v1beta/{$doc_id}/chunks"), "application/json", headers);
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -12167,7 +12465,7 @@ each(result in results) {
 							return Nil;
 						}
 						else {
-							response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+							response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 							if(response_json = Nil) {
 								"### Error: Unable to parse response ###"->ErrorLine();
 								return Nil;
