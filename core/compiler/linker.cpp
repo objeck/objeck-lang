@@ -1463,6 +1463,10 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
     const bool is_mcp_entry = ReadByte() != 0;
     const std::wstring &name = ReadString();
     const std::wstring &rtrn_name = ReadString();
+    std::wstring rtrn_type_name;
+    if(!rtrn_name.empty() && (rtrn_name[0] == L'o' || rtrn_name[0] == L'm')) {
+      rtrn_type_name = ReadString();
+    }
     int params = ReadInt();
     int mem_size = ReadInt();
 
@@ -1480,6 +1484,7 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
                                             is_native, is_static, is_lambda, params, mem_size, cls, entries);
     mthd->SetAndOrTempType(LibraryMethod::DecodeAndOrTempType(and_or));
     mthd->SetMcpEntry(is_mcp_entry);
+    mthd->SetReturnTypeName(rtrn_type_name);
 
     // the parameters' names, and which take a default value (#1244)
     std::vector<std::wstring> param_names;

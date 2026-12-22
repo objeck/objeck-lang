@@ -3637,7 +3637,7 @@ def verifier_cases(image):
     reader.int()
     obe_image.skip_method_flags(reader)
     reader.string()
-    reader.string()
+    obe_image.read_return(reader)
     # The operand stack (Loader::Verify walks every method with the reference-map builder).
     # Each is a one-operand change found by the loader fuzzer, made on the first place the
     # control program offers it.
@@ -3654,7 +3654,7 @@ def verifier_cases(image):
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return n if n >= 1 and n == r.int() else 0
 
     store_at = next(code[leading_stores(m, code) - 1][1] for m, (_, code) in codes if leading_stores(m, code))
@@ -3771,7 +3771,7 @@ def changed_program_cases(image):
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return start, r.pos, r.pos + 4
 
     def operand(at, n=0):
@@ -3910,12 +3910,13 @@ def changed_program_cases(image):
                   put(code[k][2], "<q", literal(three))))
     # AddBoth's captures are an Int and a String: the collector marks the second as an object
     klass = next(c for c in classes if c["name"] == "LoaderVerifyControl")
-    both = struct.pack("<iii", 2, -1499, -1493)
+    string_dclr = struct.pack("<ii", -1493, class_ids["System.String"])
+    both = struct.pack("<ii", 2, -1499) + string_dclr
     at = image.index(both, klass["start"], klass["methods_at"]) + 4
-    for name, first, second in (("a number", -1493, -1493), ("an object captured as an array", -1499, -1497)):
-        cases.append((f"{name} given for a captured reference" if first == -1493 else name,
-                      "a captured variable given another kind of value than the lambda declares",
-                      put(at + 4, "<i", second, put(at, "<i", first))))
+    for name, captured in (("a number given for a captured reference", string_dclr + string_dclr),
+                           ("an object captured as an array", struct.pack("<ii", -1499, -1497))):
+        cases.append((name, "a captured variable given another kind of value than the lambda declares",
+                      image[:at] + captured + image[at + 12:]))
 
     # a lambda in place of another with as many parameters and results, of other kinds
     code, k = find("LoaderVerifyControl:Length", function_literal)
@@ -3979,12 +3980,69 @@ def changed_program_cases(image):
                       put(at, "<i", larger)))
 
     # Shape's @id, @name, @scale and @values: the constructor stores its Int in the first
-    fields = struct.pack("<5i", 4, -1499, -1493, -1498, -1495)
+    fields = struct.pack("<6i", 4, -1499, -1493, class_ids["System.String"], -1498, -1495)
     at = image.index(fields, shape["start"], shape["methods_at"]) + 4
     cases.append(("an Int stored in a field declared an object", "a field given another kind of value than the class declares",
-                  put(at, "<i", -1493)))
+                  image[:at] + struct.pack("<ii", -1493, -1) + image[at + 4:]))
     cases.append(("an Int[] field declared an object array", "a field given another kind of value than the class declares",
-                  put(at, "<i", -1492)))
+                  image[:at] + struct.pack("<ii", -1492, -1) + image[at + 4:]))
+
+    # --- the class beside a declaration: Ledger's Shape and Tally, which no name tells apart ---
+    def dclr_of(name, which):
+        """Where the class id of a method's declaration 'which' is."""
+        c, start = record(name)
+        r = obe_image.Reader(image, obe_image.method_code(image, start, c["debug"])[0])
+        return obe_image.read_dclrs(r, c["debug"])[which].of_at
+
+    shape_id, tally_id = class_ids["Shape"], class_ids["Tally"]
+    for about, name, context, message in (
+            ("a field of an unrelated class used as a receiver", "Ledger:Fields", inst, "a method called on an object of another class"),
+            ("a parameter of an unrelated class used as a receiver", "Ledger:Parameters", locl, "a method called on an object of another class"),
+            ("an object stored to an array of an unrelated class", "Ledger:Elements", locl, "an object stored to an array of another class")):
+        code = code_of(name)
+        loads = [k for k in range(len(code)) if is_op(code, k, "LOAD_INT_VAR", None, context)]
+        slots = {n: operand(code[k][2]) for k in loads for n in ("Shape:Fill", "Tally:Bump")
+                 if is_op(code, k + 1, "MTHD_CALL", class_ids[n.split(":")[0]])}
+        if name == "Ledger:Elements":
+            # the stored value's load: 'shape' is the parameter before 'tally'
+            slots["Shape:Fill"] = slots["Tally:Bump"] - 1
+        k = next(k for k in loads if operand(code[k][2]) == slots["Shape:Fill"])
+        cases.append((about, message, put(code[k][2], "<i", slots["Tally:Bump"])))
+
+    ledger = next(c for c in classes if c["name"] == "Ledger")
+    later = next(m[1] for m in ledger["methods"] if "#{" in m[0] and
+                 any(is_op(obe_image.method_code(image, m[1], False)[1], k, "MTHD_CALL", tally_id)
+                     for k in range(len(obe_image.method_code(image, m[1], False)[1]))))
+    code = obe_image.method_code(image, later, False)[1]
+    k = next(k for k in range(len(code)) if is_op(code, k, "LOAD_INT_VAR", None, inst))
+    cases.append(("a captured object of an unrelated class used as a receiver", "a method called on an object of another class",
+                  put(code[k][2], "<i", 1 - operand(code[k][2]))))
+    cases.append(("a variable past the end of a lambda's captures", "a captured variable beyond the lambda's closure",
+                  put(code[k][2], "<i", 2)))
+    code, k = find("Ledger:GetTally", lambda c, k: is_op(c, k, "LOAD_INT_VAR", None, inst))
+    cases.append(("an object returned where the method declares an unrelated class", "a value returned of another type than the method declares",
+                  put(code[k][2], "<i", 0)))
+    code, k = find("Ledger:New", function_literal)
+    cases.append(("a function value stored to a field of another function type",
+                  "a function value stored to a variable of another function type", put(code[k][2], "<q", of_string)))
+    fields = struct.pack("<5i", 3, -1493, shape_id, -1493, tally_id)
+    at = image.index(fields, ledger["start"], ledger["methods_at"])
+    cases.append(("a field declared of an unrelated class", "a value stored to a variable declared of another type",
+                  put(at + 16, "<i", shape_id)))
+    for value in (len(classes), -3, 0x7fffffff):
+        cases.append((f"a field declared of class {value}", "a declaration of an unknown class", put(at + 16, "<i", value)))
+    cases.append(("a parameter declared of a class its method's name does not say", "a method declared with other classes than its name says",
+                  put(dclr_of("LoaderVerifyControl:Pair", 0), "<i", class_ids["System.IntRef"])))
+    cases.append(("an override that takes an unrelated class", "takes or returns another type than the method it overrides",
+                  put(dclr_of("Square:Meet", 0), "<i", tally_id)))
+    square = next(c for c in classes if c["name"] == "Square")
+    inherited = struct.pack("<6i", 5, -1499, -1493, class_ids["System.String"], -1498, -1495)
+    at = image.index(inherited, square["start"], square["methods_at"]) + 20
+    cases.append(("a class whose variables do not begin with its parent's", "do not begin with those of its parent 'Shape'",
+                  put(at, "<i", -1498)))
+    code, k = find("LoaderVerifyControl:Low", lambda c, k: is_op(c, k, "LOAD_BYTE_ARY_ELM"))
+    cases.append(("a Byte[] read as an Int[]", "an array used as one of another kind",
+                  put(code[k][1], "<B", op["LOAD_INT_ARY_ELM"])))
 
     # --- the header ---
     cases.append(("a String class id that names another class", "the String class id does not name System.String",

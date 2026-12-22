@@ -209,6 +209,7 @@ class LibraryMethod {
   // the 'obr --mcp' entry the library's compiler wrote for a class with tagged
   // functions; carried into the program that links the class
   bool is_mcp_entry;
+  std::wstring rtrn_type_name;
   // what the and/or temporary holds (IntermediateMethod::GetAndOrTempType); -1 unknown
   int and_or_temp_type;
   int num_params;
@@ -353,6 +354,15 @@ class LibraryMethod {
 
   int GetAndOrTempType() {
     return and_or_temp_type;
+  }
+
+  // the class or function type of its result (IntermediateMethod::SetReturnTypeName)
+  const std::wstring& GetReturnTypeName() const {
+    return rtrn_type_name;
+  }
+
+  void SetReturnTypeName(const std::wstring &n) {
+    rtrn_type_name = n;
   }
 
   bool IsMcpEntry() {
@@ -1079,7 +1089,11 @@ class Library {
       if(is_debug) {
         var_name = ReadString();
       }
-      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type, is_bool));
+      std::wstring type_name;
+      if(backend::IntermediateDeclaration::HasTypeName(type)) {
+        type_name = ReadString();
+      }
+      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type, is_bool, type_name));
     }
 
     return entries;

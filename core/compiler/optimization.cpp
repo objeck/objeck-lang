@@ -1640,7 +1640,10 @@ IntermediateBlock* ItermediateOptimizer::InlineMethod(IntermediateBlock* inputs)
           }
         }
 
-        current_entries->AddParameter(new IntermediateDeclaration(L"", OBJ_PARM));
+        // the callee's instance: an object of its class, but a function is handed
+        // whatever instance its caller has
+        current_entries->AddParameter(new IntermediateDeclaration(L"", OBJ_PARM, false,
+                                                                  mthd_called->IsFunction() ? L"" : mthd_called->GetClass()->GetName()));
         if(mthd_called->HasAndOr()) {
           // declared as what it holds, so an object a conditional leaves there
           // is a root (InlinedAndOrType; CanInlineMethod refused the rest)

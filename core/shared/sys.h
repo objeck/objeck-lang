@@ -113,6 +113,17 @@ namespace instructions {
   // can show it as true or false and not as 0 or 1. Only the loader and the linker see it: they take it off, and
   // the type everything else works with is INT_PARM, as it always was.
   const int BOOL_PARM_MARK = 100;
+
+  // What a program writes beside an object's or an object array's declaration, and
+  // for a method that returns one, when it is not the id of a class:
+  // the declaration does not say (a type parameter, a jagged array's row, a
+  // temporary that holds objects of several classes)
+  const int DCLR_CLASS_UNSAID = -1;
+  // a class the program does not hold, as nothing in it makes or calls one: the
+  // only value such a variable can have is Nil
+  const int DCLR_CLASS_ABSENT = -2;
+  // (a method's return only) an enum, which is an Int
+  const int DCLR_CLASS_ENUM = -3;
 }
 
 /**

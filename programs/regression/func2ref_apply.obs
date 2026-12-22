@@ -1,0 +1,40 @@
+#~
+Func2Ref->Apply calls the function the reference holds. It was declared a function,
+not a method, so it had no reference to take the function from.
+~#
+class Func2RefApply {
+	function : Double(x : IntRef) ~ IntRef {
+		return IntRef->New(x->Get() * 2);
+	}
+
+	function : Name(x : IntRef) ~ String {
+		return "n{$x}";
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		double := Func2Ref->New(Func2RefApply->Double(IntRef) ~ IntRef)<IntRef, IntRef>;
+		name := Func2Ref->New(Func2RefApply->Name(IntRef) ~ String)<IntRef, String>;
+
+		first : IntRef := double->Apply(IntRef->New(21));
+		"double={$first}"->PrintLine();
+		twice : IntRef := double->Apply(double->Apply(IntRef->New(3)));
+		"twice={$twice}"->PrintLine();
+		text : String := name->Apply(first);
+		"name={$text}"->PrintLine();
+
+		total := 0;
+		for(i := 0; i < 2000; i += 1;) {
+			part : IntRef := double->Apply(IntRef->New(i));
+			total += part->Get();
+		};
+		"total={$total}"->PrintLine();
+
+		if(first->Get() = 42 & twice->Get() = 12 & text->Equals("n42") & total = 3998000) {
+			"PASS: func2ref_apply"->PrintLine();
+		}
+		else {
+			"FAIL: func2ref_apply"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

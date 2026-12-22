@@ -136,7 +136,7 @@ class Seed:
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return r.pos, r.pos + 4
 
     def class_fields(self, ci):
@@ -174,6 +174,48 @@ def get_int(b, at):
     return struct.unpack_from("<i", b, at)[0]
 
 
+def class_id(rng, seed, old):
+    """Another class for a declaration or a return: one of the program's, or none said."""
+    if rng.random() < 0.2:
+        return rng.choice([obe_image.CLASS_UNSAID, obe_image.CLASS_ABSENT, obe_image.CLASS_ENUM])
+    if rng.random() < 0.3:
+        return near(rng, old if isinstance(old, int) else 0)
+    return rng.randrange(len(seed.classes))
+
+
+def function_type(rng, seed):
+    """The function type of another declaration of the program, or one written here."""
+    if not hasattr(seed, "function_types"):
+        seed.function_types = sorted({of for info in closure_layout(seed.image) for _, _, _, dclrs in info["lists"]
+                                      for of in (d.of for d in dclrs) if isinstance(of, str)}) or [""]
+    return rng.choice(seed.function_types + ["", "m.()~n", "m.(i,)~i", "m.(o.?,)~o.?", "m.(f,)~f", "m.(o.System.String,)~i"])
+
+
+def dclr_record(kind, of):
+    """The bytes of a declaration in a program built without debug symbols."""
+    out = struct.pack("<i", kind)
+    if kind in (obe_image.OBJ_PARM, obe_image.OBJ_ARY_PARM):
+        out += struct.pack("<i", of if isinstance(of, int) and -0x80000000 <= of <= 0x7fffffff else obe_image.CLASS_UNSAID)
+    elif kind == FUNC_PARM:
+        text = (of if isinstance(of, str) else "").encode("utf-8")
+        out += struct.pack("<i", len(text)) + text
+    return out
+
+
+def change_dclr(rng, seed, dclr):
+    """What a declaration becomes: another type, or another class or function type.
+    (The bytes of the class id come and go with the type, so that the change is read
+    as one and not as a record out of step.)"""
+    kind, of = dclr.type, dclr.of
+    if dclr.of_at is None or rng.random() < 0.4:
+        kind = rng.randrange(CHAR_PARM - 1, FUNC_PARM + 2)
+    if kind == FUNC_PARM and (kind != dclr.type or rng.random() < 0.9):
+        of = function_type(rng, seed)
+    elif kind in (obe_image.OBJ_PARM, obe_image.OBJ_ARY_PARM) and (kind == dclr.type or rng.random() < 0.8):
+        of = class_id(rng, seed, of)
+    return dclr_record(kind, of)
+
+
 def structured(rng, seed):
     """One change to something the VM acts on. Returns (description, image)."""
     b = bytearray(seed.image)
@@ -187,7 +229,7 @@ def structured(rng, seed):
         return blind(rng, seed)
     where = "%s" % method[1]
     kind = rng.choice(["opcode", "opcode", "opcode", "operand", "operand", "operand", "drop", "repeat", "swap",
-                       "params", "frame", "dclr", "class", "lit"])
+                       "params", "frame", "dclr", "dclr", "return", "class", "lit"])
     count_at = code[0][1] - 4
     idx = rng.randrange(len(code))
     op, at, operands_at = code[idx]
@@ -257,12 +299,24 @@ def structured(rng, seed):
             old = get_int(b, dclrs_at)
             put_int(b, dclrs_at, near(rng, old))
             return "dclr count %s %d" % (where, old), bytes(b)
+        r = obe_image.Reader(seed.image, dclrs_at)
         which = rng.randrange(n)
-        at = dclrs_at + 4 + 4 * which
-        old = get_int(b, at)
-        new = rng.randrange(-1, 12)
-        put_int(b, at, new)
-        return "dclr %s #%d type %d -> %d" % (where, which, old, new), bytes(b)
+        dclr = obe_image.read_dclrs(r, False)[which]
+        new = change_dclr(rng, seed, dclr)
+        b[dclr.at:dclr.end] = new
+        return "dclr %s #%d %d (%s) -> %s" % (where, which, dclr.type, dclr.of, new.hex()), bytes(b)
+    if kind == "return":
+        r = obe_image.Reader(seed.image, obe_image.method_name_at(method[2]))
+        r.string()
+        rtrn, of_at, of = obe_image.read_return(r)
+        if isinstance(of, int):
+            new = class_id(rng, seed, of)
+            put_int(b, of_at, new)
+            return "return %s %d -> %d" % (where, of, new), bytes(b)
+        if of is not None:
+            new = function_type(rng, seed)
+            b[of_at:r.pos] = struct.pack("<i", len(new.encode())) + new.encode()
+            return "return %s %s -> %s" % (where, of, new), bytes(b)
     # class
     parent_at, cls_size_at, inst_size_at = seed.class_fields(method[0])
     at = rng.choice([parent_at, cls_size_at, inst_size_at])
@@ -294,12 +348,9 @@ def closure_layout(image):
 
         def dclrs():
             count_at = r.pos
-            types = []
-            for _ in range(r.int()):
-                types.append((r.pos, r.int()))
-                if debug:
-                    r.string()
-            info["lists"].append((count_at, types, r.pos))
+            records = obe_image.read_dclrs(r, debug)
+            types = [(d.at, d.type) for d in records]
+            info["lists"].append((count_at, types, r.pos, records))
             return types
 
         info["class"] = dclrs()
@@ -368,9 +419,9 @@ def closures(rng, seed):
     for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
         info = rng.choice(own if own and rng.random() < 0.8 else seed.layout)
         kind = rng.choice(["space", "space", "space", "field", "field", "id", "flag", "size", "closure-id", "closure-count",
-                           "dclr-count", "dclr-type", "dclr-type", "dclr-add", "dclr-drop", "flip", "insert", "delete"])
+                           "dclr-count", "dclr-type", "dclr-type", "dclr-type", "dclr-type", "dclr-add", "dclr-drop", "flip", "insert", "delete"])
         lists = info["lists"][2:] if rng.random() < 0.7 else info["lists"]
-        count_at, types, end = rng.choice(lists)
+        count_at, types, end, records = rng.choice(lists)
         if kind == "space" and info["makes"]:
             at = rng.choice(info["makes"])
             old = get_int(b, at)
@@ -403,15 +454,20 @@ def closures(rng, seed):
             touched.append(count_at)
             put_int(b, count_at, near(rng, get_int(b, count_at)))
         elif kind == "dclr-type" and types:
-            at = rng.choice(types)[0]
-            touched.append(at)
-            put_int(b, at, rng.randrange(CHAR_PARM - 1, FUNC_PARM + 2))
+            dclr = rng.choice(records)
+            if info["debug"]:
+                touched.append(dclr.at)
+                put_int(b, dclr.at, rng.randrange(CHAR_PARM - 1, FUNC_PARM + 2))
+            else:
+                cuts.append((dclr.at, dclr.end - dclr.at, change_dclr(rng, seed, dclr)))
         elif kind == "dclr-add" and not info["debug"]:
             put_int(b, count_at, get_int(b, count_at) + 1)
-            cuts.append((rng.choice([count_at + 4, end]), 0, struct.pack("<i", rng.randrange(CHAR_PARM, FUNC_PARM + 1))))
+            cuts.append((rng.choice([count_at + 4, end]), 0, 
+                         dclr_record(rng.randrange(CHAR_PARM, FUNC_PARM + 1), None)))
         elif kind == "dclr-drop" and types and not info["debug"]:
             put_int(b, count_at, get_int(b, count_at) - 1)
-            cuts.append((rng.choice(types)[0], 4, b""))
+            dclr = rng.choice(records)
+            cuts.append((dclr.at, dclr.end - dclr.at, b""))
         elif kind == "flip":
             for _ in range(rng.randint(1, 4)):
                 b[rng.randrange(info["start"], info["methods_at"])] ^= 1 << rng.randrange(8)
@@ -424,6 +480,8 @@ def closures(rng, seed):
             continue
         what.append("%s of %s" % (kind, info["name"]))
     changed = [at for at in touched if get_int(b, at) != get_int(seed.image, at)]
+    if len({at for at, _, _ in cuts}) != len(cuts):
+        cuts = cuts[:1]  # (two changes of one place would undo each other's bounds)
     for at, size, new in sorted(cuts, reverse=True):
         b[at:at + size] = new
     if bytes(b) == seed.image:

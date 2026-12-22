@@ -544,6 +544,7 @@ namespace backend {
     std::vector<IntermediateBlock*> blocks;
     IntermediateDeclarations* entries;
     IntermediateClass* klass;
+    std::wstring rtrn_type_name;
     // a library method's parameter names, and which take a default value (#1244)
     std::vector<std::wstring> param_names;
     std::vector<bool> param_defaults;
@@ -592,6 +593,7 @@ namespace backend {
       // as the library's compiler recorded it; unknown from an older one
       and_or_temp_type = lib_method->GetAndOrTempType();
       is_mcp_entry = lib_method->IsMcpEntry();
+      rtrn_type_name = lib_method->GetReturnTypeName();
       klass = k;
       param_names = lib_method->GetParameterNames();
       param_defaults = lib_method->GetParameterDefaults();
@@ -613,6 +615,12 @@ namespace backend {
 
     void SetGenericMarks(const std::vector<std::pair<std::wstring, std::wstring> > &m) {
       generic_marks = m;
+    }
+
+    // The class, or the function type, of what the method returns: as a declaration
+    // names it (IntermediateDeclaration::GetTypeName), or RETURNS_ENUM
+    void SetReturnTypeName(const std::wstring &n) {
+      rtrn_type_name = n;
     }
 
     void SetMcpEntry(bool e) {
@@ -645,6 +653,11 @@ namespace backend {
 
     IntermediateDeclarations* GetEntries() {
       return entries;
+    }
+
+    // a function has no instance of its own
+    bool IsFunction() {
+      return is_function;
     }
 
     IntermediateClass* GetClass() {
@@ -727,7 +740,7 @@ namespace backend {
       blocks = std::move(b);
     }
 
-    void Write(bool emit_lib, bool is_debug, OutputStream &out_stream);
+    void Write(bool emit_lib, bool is_debug, const ClassIds* class_ids, OutputStream &out_stream);
 
     void Debug();
   };
@@ -905,7 +918,7 @@ namespace backend {
       closure_entries[dclrs] = std::pair<std::wstring, int>(mthd_name, mthd_id);
     }
 
-    void Write(bool emit_lib, OutputStream& out_stream);
+    void Write(bool emit_lib, const ClassIds* class_ids, OutputStream& out_stream);
 
     void Debug() {
       GetLogger() << L"=========================================================" << std::endl;

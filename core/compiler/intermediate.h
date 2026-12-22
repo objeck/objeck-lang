@@ -136,13 +136,23 @@ class IntermediateEmitter {
   bool IsRepeatableIndex(Expression* expression);
   bool BeginIndexCapture(Variable* variable, bool is_deferred);
   void EndIndexCapture(Variable* variable);
-  std::vector<long> free_array_temps;
-  long NewArrayTemp();
+  // An array temporary is declared as the kind of array it holds, so one is used
+  // again only for an array of the same kind and class
+  typedef std::pair<instructions::ParamType, std::wstring> ArrayTempType;
+  std::map<ArrayTempType, std::vector<long> > free_array_temps;
+  std::map<long, ArrayTempType> array_temp_types;
+  // The temporaries the method's interpolations test an object for Nil with, by the class
+  // each is declared of. An interpolation holds one only between storing a value and
+  // loading it back, and a nested one finishes inside the outer value's expression, so one
+  // for a class is enough; one per interpolation ran a long method out of local space.
+  std::map<std::wstring, long> nil_temps;
+  long NewArrayTemp(Type* type, bool is_element);
+  void FreeArrayTemp(long temp);
   void EmitArrayVariable(Variable* variable, MemoryContext mem_context);
   void ResolveCapturedTarget(Variable* variable, MemoryContext mem_context);
   void EmitCapturedElement(Variable* variable, MemoryContext mem_context, bool is_load);
   instructions::InstructionType ElementInstruction(frontend::Type* type, bool is_load);
-  long NewHiddenLocal(instructions::ParamType kind, const std::wstring &label);
+  long NewHiddenLocal(instructions::ParamType kind, const std::wstring &label, const std::wstring &type_name = L"");
   // the value of a '?->' chain (EmitTryIntrinsic)
   enum { GUARDED_REFERENCE, GUARDED_VALUE, GUARDED_FLOAT };
   int GuardedResultKind(MethodCall* method_call);
@@ -225,7 +235,14 @@ class IntermediateEmitter {
   void EmitMethodCallStatement(MethodCall* method_call);
   void EmitSimpleStatement(SimpleStatement* simple);
   void EmitSystemDirective(SystemStatement* statement);
-  int CalculateEntrySpace(SymbolTable* table, int &index, IntermediateDeclarations* parameters, bool is_static);
+  int CalculateEntrySpace(SymbolTable* table, int &index, IntermediateDeclarations* parameters, Class* owner, bool is_static);
+  // how a variable, or a value a method returns, is declared (AddDeclaration)
+  static const instructions::ParamType NO_DECLARATION = static_cast<instructions::ParamType>(0);
+  int AddDeclaration(SymbolEntry* entry, Class* owner, IntermediateDeclarations* declarations);
+  instructions::ParamType DeclaredKind(Type* type, Class* owner, std::wstring &type_name);
+  bool DeclaredClass(Type* type, Class* owner, std::wstring &class_name);
+  bool IsEnumArray(Type* type);
+  std::wstring DeclaredFunction(Type* type, Class* owner);
   int CalculateEntrySpace(IntermediateDeclarations* parameters, bool is_static);
 
   // emits class cast checks
