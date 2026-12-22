@@ -143,6 +143,10 @@ static bool h3_valid_header_name(const std::string& n)
 #endif
 
 // FILE_CREATE_NEW (open with O_EXCL) and PROCESS_ALIVE (kill with signal 0)
+#ifdef _WIN32
+// FILE_CREATE_PRIVATE: the owner-only security descriptor is written as SDDL
+#include <sddl.h>
+#endif
 #ifndef _WIN32
 #include <fcntl.h>
 #include <signal.h>
@@ -3514,6 +3518,9 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
 
   case FILE_CREATE_NEW:
     return FileCreateNew(program, inst, op_stack, stack_pos, frame);
+
+  case FILE_CREATE_PRIVATE:
+    return FileCreatePrivate(program, inst, op_stack, stack_pos, frame);
 
   case PROCESS_ID:
     return ProcessId(program, inst, op_stack, stack_pos, frame);
@@ -14672,6 +14679,59 @@ bool TrapProcessor::FileRename(StackProgram* program, size_t* inst, size_t* &op_
     PushInt(0, op_stack, stack_pos);
   }
   else {
+    PushInt(1, op_stack, stack_pos);
+  }
+#endif
+
+  return true;
+}
+
+// function : CreatePrivate(name : String) ~ Bool: CreateNew for a file that only its owner
+// can open. The file is made with its final protection in the one call that creates it, so
+// there is no moment at which another user could open it, and nothing is ever created
+// through a symbolic link: O_EXCL and CREATE_NEW both fail when the name exists, a link
+// included, and O_NOFOLLOW says so outright.
+//   POSIX:   mode 0600. The umask can only take bits away, and 0600 has none to lose.
+//   Windows: a protected DACL (no inherited entries) that grants full access to the file's
+//            owner and to SYSTEM, and to nobody else: "D:P(A;;FA;;;OW)(A;;FA;;;SY)".
+bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
+{
+  size_t* name = (size_t*)PopInt(op_stack, stack_pos);
+  if(!name) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+  name = (size_t*)name[0];
+
+#ifdef _WIN32
+  SECURITY_ATTRIBUTES attributes;
+  attributes.nLength = sizeof(attributes);
+  attributes.bInheritHandle = FALSE;
+  attributes.lpSecurityDescriptor = nullptr;
+  // without the descriptor the file would take the directory's entries: fail instead
+  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)", SDDL_REVISION_1,
+                                                           &attributes.lpSecurityDescriptor, nullptr)) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+
+  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  LocalFree(attributes.lpSecurityDescriptor);
+  if(handle == INVALID_HANDLE_VALUE) {
+    PushInt(0, op_stack, stack_pos);
+  }
+  else {
+    CloseHandle(handle);
+    PushInt(1, op_stack, stack_pos);
+  }
+#else
+  const std::string name_str = UnicodeToBytes((wchar_t*)(name + 3));
+  const int fd = open(name_str.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if(fd < 0) {
+    PushInt(0, op_stack, stack_pos);
+  }
+  else {
+    close(fd);
     PushInt(1, op_stack, stack_pos);
   }
 #endif

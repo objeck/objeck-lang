@@ -11341,6 +11341,20 @@ bundle System.IO.Filesystem {
 		}
 
 		#~
+		Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. Write to it with a FileWriter in append mode or by opening it again, and move it into place with Rename.
+		@param n filename
+		@return true if this call created the file, false if the name exists or the file could not be created
+		```
+		if(System.IO.Filesystem.File->CreatePrivate("notes.tmp")) {
+		  # only this user can open notes.tmp
+		};
+		```
+		~#
+		function : CreatePrivate(n : System.String) ~ Bool {
+			FILE_CREATE_PRIVATE;
+		}
+
+		#~
 		Copies a file
 		@param s source filename
 		@param d destination filename
