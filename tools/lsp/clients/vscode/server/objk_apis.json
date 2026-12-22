@@ -17009,7 +17009,7 @@
 			"description": "Holds a function of in type X and out type R",
 			"functions": {
 				"Apply": {
-					"descriptions": ["**Apply function**\n\n```function : Apply(arg:X) ~ R```\n\n\n\narg: X\n\nreturn: R"]
+					"descriptions": ["**Apply function**\n\n```method : public : Apply(arg:X) ~ R```\n\n\n\narg: X\n\nreturn: R"]
 				},
 				"Get": {
 					"descriptions": ["**Gets function**\n\n```method : public : Get() ~ (X)~R```\n\n\n\nreturn: (X)~R"]
