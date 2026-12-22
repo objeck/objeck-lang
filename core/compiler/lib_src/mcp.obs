@@ -5426,7 +5426,7 @@ spec->AddTo(service, Func2Ref->New(Calc->Add(McpCall) ~ McpToolResult)<McpCall, 
 				if(c >= 'A' & c <= 'Z') {
 					if(i > 0 & out->Size() > 0 & out->Get(out->Size() - 1) <> '_') {
 						previous := name->Get(i - 1);
-						if(previous >= 'a' & previous <= 'z' | previous >= '0' & previous <= '9') {
+						if((previous >= 'a' & previous <= 'z') | (previous >= '0' & previous <= '9')) {
 							out->Append('_');
 						};
 					};

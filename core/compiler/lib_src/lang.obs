@@ -1086,7 +1086,7 @@ bundle System {
 		~#
 		function : native : IsWhitespace(c : Char) ~ Bool {
 			if(c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '\v' | c = '\f' |
-					c = 0xa0 | c = 0x1680 | c >= 0x2000 & c <= 0x200a | c >= 0x000a & c <= 0x000d |
+					c = 0xa0 | c = 0x1680 | (c >= 0x2000 & c <= 0x200a) | (c >= 0x000a & c <= 0x000d) |
 					c = 0x202f | c = 0x205f | c = 0x3000 | c = 0x0085 | c = 0x2028 | c = 0x2029) {
 				return true;
 			};
@@ -7324,7 +7324,7 @@ each(i : cities) {
 	            while(start < @pos) {
 	            	c := @string[start];
 	            	if(c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '\v' | c = '\f' |
-						c = 0xa0 | c = 0x1680 | c >= 0x2000 & c <= 0x200a | c >= 0x000a & c <= 0x000d |
+						c = 0xa0 | c = 0x1680 | (c >= 0x2000 & c <= 0x200a) | (c >= 0x000a & c <= 0x000d) |
 						c = 0x202f | c = 0x205f | c = 0x3000 | c = 0x0085 | c = 0x2028 | c = 0x2029) {
 					start += 1;
 				}
@@ -7380,7 +7380,7 @@ each(i : cities) {
 			while(start < @pos) {
 				c := @string[start];
 				if(c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '\v' | c = '\f' |
-					c = 0xa0 | c = 0x1680 | c >= 0x2000 & c <= 0x200a | c >= 0x000a & c <= 0x000d |
+					c = 0xa0 | c = 0x1680 | (c >= 0x2000 & c <= 0x200a) | (c >= 0x000a & c <= 0x000d) |
 					c = 0x202f | c = 0x205f | c = 0x3000 | c = 0x0085 | c = 0x2028 | c = 0x2029) {
 					start += 1;
 				}
@@ -7395,7 +7395,7 @@ each(i : cities) {
 				c := @string[end];
 			}
 			while(end > 0 & (c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '\v' | c = '\f' |
-				c = 0xa0 | c = 0x1680 | c >= 0x2000 & c <= 0x200a | c >= 0x000a & c <= 0x000d |
+				c = 0xa0 | c = 0x1680 | (c >= 0x2000 & c <= 0x200a) | (c >= 0x000a & c <= 0x000d) |
 				c = 0x202f | c = 0x205f | c = 0x3000 | c = 0x0085 | c = 0x2028 | c = 0x2029));
 
 			if(end < start) {
@@ -10309,7 +10309,7 @@ bundle System.IO {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read
+		@return number of values read; 0 when the other end has closed, -1 when the read failed or the pipe is not open
 		~#
 		method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
 			PIPE_IN_BYTE_ARY;

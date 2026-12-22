@@ -1,0 +1,70 @@
+#~
+# Trim(), TrimFront() and TrimBack() remove every white space character they name
+#
+# The tests in lang.obs mixed & and | without parentheses. The two are one level, grouped from
+# the right, so `a | c >= x & c <= y | b` asked for `c >= x` before it looked at anything
+# after it: U+0085 (next line), below the first range, was never white space.
+~#
+
+class StringTrimSet {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		space := [0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x0085, 0x00a0, 0x1680, 0x2000, 0x2001,
+			0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
+
+		# every character of 16 bits but NUL and the surrogates: white space if it is listed, and not otherwise
+		listed := Bool->New[0x10000];
+		each(i : space) {
+			listed[space[i]] := true;
+		};
+
+		for(code := 1; code < 0x10000; code += 1;) {
+			if(code < 0xd800 | code > 0xdfff) {
+				Test(code, listed[code]);
+			};
+		};
+
+		all := "";
+		each(i : space) {
+			all->Append(space[i]->As(Char));
+		};
+		Check("a string of white space only", 0, all->Trim()->IsEmpty() & all->TrimFront()->IsEmpty() & all->TrimBack()->IsEmpty());
+		both := "{$all}a{$all}b{$all}";
+		Check("all of them at both ends", 0, both->Trim()->Equals("a{$all}b"));
+
+		if(@fails > 0) {
+			"FAIL: {$@fails}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Check(what : String, code : Int, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@fails += 1;
+			if(@fails <= 40) {
+				hex := code->ToHexString();
+				"FAIL: {$what}: {$hex}"->PrintLine();
+			};
+		};
+	}
+
+	function : Test(code : Int, space : Bool) ~ Nil {
+		c := code->As(Char);
+		text := "";
+		text->Append(c);
+		text->Append("a");
+		text->Append(c);
+		text->Append("b");
+		text->Append(c);
+
+		Check("IsWhitespace", code, Char->IsWhitespace(c) = space);
+		size := text->Trim()->Size();
+		Check("Trim", code, size = (space ? 3 : 5));
+		front := text->TrimFront();
+		Check("TrimFront", code, front->Size() = (space ? 4 : 5) & front->Get(0) = (space ? 'a' : c));
+		back := text->TrimBack();
+		Check("TrimBack", code, back->Size() = (space ? 4 : 5) & back->Get(0) = c);
+	}
+}

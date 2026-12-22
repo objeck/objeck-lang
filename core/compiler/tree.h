@@ -1048,6 +1048,27 @@ namespace frontend {
     }
 
   public:
+    // the hex digits an escape takes: four after \u, two after \x
+    static size_t EscapeDigits(wchar_t kind) {
+      return kind == L'u' || kind == L'U' ? 4 : 2;
+    }
+
+    // true when the text of 'size' characters starts with 'count' hex digits
+    static bool HasHexDigits(const wchar_t* text, size_t size, size_t count) {
+      if(size < count) {
+        return false;
+      }
+
+      for(size_t i = 0; i < count; ++i) {
+        const wchar_t c = text[i];
+        if(!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     void SetTextStart(int line, int pos) {
       if(line > 0 && pos > 0) {
         text_line = line;

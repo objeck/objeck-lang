@@ -446,7 +446,7 @@ class LetCord {
     if(@controls->Right()) {
       turn := 1;
     };
-    if(@row = 0 & @controls->Accept() | @row = 7 & @controls->Accept()) {
+    if((@row = 0 | @row = 7) & @controls->Accept()) {
       @demo := false;
       if(@knockout) {
         surface := LcSurface->Make(@venue, @era);

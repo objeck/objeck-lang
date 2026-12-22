@@ -886,7 +886,9 @@ void Scanner::ParseUnicodeChar(int index)
 {
   // copy string
   const size_t length = end_pos - start_pos;
-  if(length < 5) {
+  const wchar_t kind = buffer[start_pos - 1];
+  const size_t width = frontend::CharacterString::EscapeDigits(kind);
+  if(length == width) {
     std::wstring ident(buffer + start_pos, length);
     // set token
     tokens[index]->SetType(TOKEN_CHAR_LIT);
@@ -896,8 +898,10 @@ void Scanner::ParseUnicodeChar(int index)
     tokens[index]->SetFileName(filename);
   }
   else {
-    Reject(index, L"Unicode escape has " + std::to_wstring(length) + L" hex digits: '\\u" +
-                  std::wstring(buffer + start_pos, length) + L"'\n\tA \\u escape takes at most 4 hex digits, as in '\\u00e9'");
+    const std::wstring escape = std::wstring(L"\\") + kind;
+    Reject(index, L"Unicode escape has " + std::to_wstring(length) + L" hex digits: '" + escape +
+                  std::wstring(buffer + start_pos, length) + L"'\n\tA " + escape + L" escape takes exactly " + std::to_wstring(width) +
+                  L" hex digits, as in " + (width == 4 ? L"'\\u00e9'" : L"'\\xe9'"));
     tokens[index]->SetLineNbr(line_nbr);
     tokens[index]->SetLinePos((int)(line_pos - length - 1));
     tokens[index]->SetFileName(filename);
@@ -1491,11 +1495,20 @@ void Scanner::ParseToken(int index)
         NextChar();
         if(!is_lit && !std::isdigit(cur_char)) {
           switch(cur_char) {
-          case L'"':
-          case L'\\':
+          // the hex digits an escape needs are there; those after them are text
           case L'u':
           case L'x':
           case L'X':
+            if(is_valid && !frontend::CharacterString::HasHexDigits(buffer + buffer_pos, buffer_size - buffer_pos, frontend::CharacterString::EscapeDigits(cur_char))) {
+              bad_escape = cur_char;
+              bad_line = line_nbr;
+              bad_pos = (int)line_pos - 2;
+              is_valid = false;
+            }
+            break;
+
+          case L'"':
+          case L'\\':
           case L'n':
           case L'r':
           case L'b':
@@ -1572,7 +1585,7 @@ void Scanner::ParseToken(int index)
     else if(!is_valid) {
       tokens[index]->SetError(L"Invalid escape sequence '\\" + std::wstring(1, bad_escape) + L"' in a string literal" +
                               Excerpt(bad_line, bad_pos) +
-                              L"\n\tValid escapes: \\\\ \\\" \\n \\r \\t \\b \\a \\e \\f \\$ \\0 \\uXXXX \\xXX and \\ followed by a digit."
+                              L"\n\tValid escapes: \\\\ \\\" \\n \\r \\t \\b \\a \\e \\f \\$ \\0 \\uXXXX (four hex digits) \\xXX (two) and \\ followed by one to three octal digits."
                               L" To write a literal backslash, double it: \\\\", bad_line, bad_pos);
     }
     return;
