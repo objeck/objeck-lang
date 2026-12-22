@@ -6517,7 +6517,7 @@ each(i : 3) {
 		@return OAuth configuration if successful, Nil otherwise
 		~#
 		function : Load(filename : String, scopes : String[]) ~ OAuthConfig {
-			buffer := System.IO.Filesystem.FileReader->ReadFile(filename);
+			buffer := JsonParser->FileToText(filename);
 			if(buffer <> Nil) {
 				config_json := JsonParser->TextToElement(buffer);
 				if(config_json <> Nil) {

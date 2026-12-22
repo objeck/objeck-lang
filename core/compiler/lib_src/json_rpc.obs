@@ -6,59 +6,372 @@ use Data.JSON, Collection, System.IO.Net;
 
 #~
 JSON-RPC 2.0 client and server. Client sends method calls to a remote endpoint and returns typed results; Server dispatches incoming requests to registered handlers. Compile with -lib json_rpc.
+
+A connection carries one message each way: the request (or a batch of them) and the reply. A message is one line of JSON text, UTF-8 with no NUL, that ends with LF, CR LF or CR; both sides write CR LF. It holds no raw line break (JSON text needs none), and what follows its line ending is not read. A sender may leave the line ending out and close its side of the connection instead. A read that fails or times out before either is an error, however complete the text looks: the client's call fails and the server drops the connection. A message longer than the limit, 16777216 bytes (16 MiB) unless SetMaxMessageSize() sets another, is refused as soon as it is one byte too long.
 ~#
 bundle Data.JSON.RPC {
 	#~
 	@hidden
 	~#
 	class RpcLine {
-		# One line of a JSON-RPC exchange, read a byte at a time. The socket's own ReadLine() ends the
-		# line at a NUL and drops it, so `{"id":1}`, a NUL and anything after it read as the document
-		# before the NUL: the line is checked as bytes (no NUL, UTF-8) before it becomes text. Nil at
-		# the end of the input, or when the line is not text. The line is as the sender ended it: LF,
-		# or CR LF with the CR taken off.
-		function : Read(socket : TCPSocket) ~ String {
+		@text : String;
+		@code : Int;
+		@error : String;
+		@dropped : Bool;
+
+		# Reads one message, a byte at a time. The socket's own ReadLine() ends the line at a NUL and drops
+		# it, so `{"id":1}`, a NUL and anything after it read as the document before the NUL, and it cannot say
+		# whether a read failed. Here each byte is looked at as it comes, so that a line that is not text, or
+		# never ends, is refused at the byte that shows it and not when all of it has been kept.
+		New(socket : TCPSocket, max : Int) {
 			line := ByteBuffer->New();
 			one := Byte->New[1];
-			seen := false;
+			size := 0;
+			state := 0;
 			done := false;
 			while(<>done) {
-				if(socket->ReadBuffer(0, 1, one) <> 1) {
+				read := socket->ReadBuffer(0, 1, one);
+				if(read < 0) {
+					reason := TCPSocket->GetLastError();
+					reason := reason ?? "the read failed";
+					Fail(-32000, "Transport error: {$reason}", true);
+					return;
+				};
+
+				if(read = 0) {
+					# the peer closed: that ends a message, but it is not one
+					if(size = 0) {
+						Fail(-32000, "Transport error: the connection was closed with no message", true);
+						return;
+					};
 					done := true;
 				}
 				else {
-					seen := true;
-					if(one[0] = 10) {
+					value := one[0]->As(Int);
+					if(value = 10) {
 						done := true;
 					}
+					else if(value = 13) {
+						# the message ends here: an LF may follow, now, later or never, and is not waited for.
+						# One that has arrived is taken, so that it is not left unread when the socket closes
+						if(socket->Select(false) = 1) {
+							socket->ReadBuffer(0, 1, one);
+						};
+						done := true;
+					}
+					else if(value = 0) {
+						Fail(-32700, "Parse error: the message holds a NUL byte", false);
+						return;
+					}
 					else {
+						if(size = max) {
+							Fail(-32600, "the message is longer than the limit of {$max} bytes", false);
+							return;
+						};
+						if(state <> 0 | value > 127) {
+							state := JsonParser->NextTextState(state, value);
+							if(state < 0) {
+								Fail(-32700, "Parse error: the message is not UTF-8", false);
+								return;
+							};
+						};
 						line->Append(one[0]);
+						size += 1;
 					};
 				};
 			};
 
-			if(<>seen) {
-				return Nil;
+			@text := JsonParser->BytesToText(line->ToByteArray());
+			if(@text = Nil) {
+				Fail(-32700, "Parse error: the message is not UTF-8", false);
+			};
+		}
+
+		method : Fail(code : Int, error : String, dropped : Bool) ~ Nil {
+			@code := code;
+			@error := error;
+			@dropped := dropped;
+		}
+
+		# the message, Nil when none was read whole
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		method : public : GetCode() ~ Int {
+			return @code;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		# true when the connection gave no message: it was closed, or a read failed or timed out
+		method : public : IsDropped() ~ Bool {
+			return @dropped;
+		}
+
+		function : DefaultMax() ~ Int {
+			return 16777216;
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	class RpcId {
+		# A request's id is a string, a number or null (JSON-RPC 2.0 section 4)
+		function : IsId(id : JsonElement) ~ Bool {
+			type := id->GetType();
+			return type = JsonElement->JsonType->STRING | type = JsonElement->JsonType->NUMBER | type = JsonElement->JsonType->NULL;
+		}
+
+		# Whether two ids are the same JSON value: of one type, strings character by character and numbers by
+		# their exact decimal value (1, 1.0 and 10e-1 are one id; 1 and 1.9, or two integers past 2^53
+		# that round to one Float, are not)
+		function : Same(left : JsonElement, right : JsonElement) ~ Bool {
+			if(left = Nil | right = Nil) {
+				return false;
 			};
 
-			bytes := line->ToByteArray();
-			size := bytes->Size();
-			if(size > 0 & bytes[size - 1] = 13) {
+			if(left->GetType() <> right->GetType()) {
+				return false;
+			};
+
+			if(left->GetType() = JsonElement->JsonType->NULL) {
+				return true;
+			};
+
+			if(left->GetType() = JsonElement->JsonType->STRING) {
+				return left->GetValue()->Equals(right->GetValue());
+			};
+
+			if(left->GetType() = JsonElement->JsonType->NUMBER) {
+				return Exact(left->GetValue())->Equals(Exact(right->GetValue()));
+			};
+
+			return false;
+		}
+
+		# One spelling for each value: the significant digits as an integer with no zero at either end, and the
+		# power of ten it is multiplied by. An exponent of more than 15 digits is not worked out: the
+		# number is then only the same as one written the same way.
+		function : Exact(number : String) ~ String {
+			digits := String->New();
+			power := String->New();
+			negative := false;
+			power_negative := false;
+			fraction := 0;
+			in_fraction := false;
+			in_power := false;
+			each(i : number) {
+				c := number->Get(i);
+				if(c = '-') {
+					if(in_power) {
+						power_negative := true;
+					}
+					else {
+						negative := true;
+					};
+				}
+				else if(c = '.') {
+					in_fraction := true;
+				}
+				else if(c = 'e' | c = 'E') {
+					in_power := true;
+				}
+				else if(c >= '0' & c <= '9') {
+					if(in_power) {
+						if(c <> '0' | power->Size() > 0) {
+							power->Append(c);
+						};
+					}
+					else {
+						if(c <> '0' | digits->Size() > 0) {
+							digits->Append(c);
+						};
+						if(in_fraction) {
+							fraction += 1;
+						};
+					};
+				};
+			};
+
+			if(digits->Size() = 0) {
+				return "0";
+			};
+
+			if(power->Size() > 15) {
+				return number;
+			};
+
+			scale := power->Size() > 0 ? power->ToInt() : 0;
+			if(power_negative) {
+				scale := 0 - scale;
+			};
+			scale -= fraction;
+
+			size := digits->Size();
+			while(digits->Get(size - 1) = '0') {
 				size -= 1;
+				scale += 1;
 			};
-			if(<>JsonParser->IsValidText(bytes, size)) {
+			whole := digits->SubString(0, size);
+			sign := negative ? "-" : "";
+			return "{$sign}{$whole}e{$scale}";
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	class RpcConnection from System.Concurrency.Thread {
+		@client : TCPSocket;
+		@funcs : Hash<String, Func2Ref<JsonElement, JsonElement>>;
+		@max : Int;
+
+		New(client : TCPSocket, funcs : Hash<String, Func2Ref<JsonElement, JsonElement>>, max : Int) {
+			Parent();
+			@client := client;
+			@funcs := funcs;
+			@max := max;
+		}
+
+		method : public : Run(arg : System.Base) ~ Nil {
+			line := RpcLine->New(@client, @max);
+			if(line->IsDropped()) {
+				# there is no request, and no one to tell: a request a failed read cut short is never run
+				@client->Close();
+				return;
+			};
+
+			reply : String;
+			wait := 30000;
+			if(line->GetText() = Nil) {
+				# refused before its end: the sender may never stop, so it is not listened to for long
+				wait := 2000;
+				reply := Failure(Nil, line->GetCode(), line->GetError())->ToString();
+			}
+			else {
+				reply := Answer(line->GetText());
+			};
+
+			@client->SetDeadline(wait);
+			if(reply = Nil) {
+				# a notification: the close is all there is to say
+				@client->CloseGracefully(wait);
+				return;
+			};
+			@client->WriteString(reply + "\r\n");
+
+			# Hold the connection until the client has read the reply and closed its end, then close. Closing first,
+			# or only ending this side's sending (as CloseGracefully() does), can lose the reply on Windows
+			# loopback, where unread bytes are discarded with the connection (#669). The reply ends with
+			# a line break, so the client does not need the close to know that it has it all. The deadline and
+			# the count bound the wait, whatever the client goes on sending.
+			@client->SetRecvTimeout(wait);
+			drain := Byte->New[4096];
+			reads := 0;
+			while(reads < 16 & @client->ReadBuffer(0, drain->Size(), drain) > 0) {
+				reads += 1;
+			};
+			@client->Close();
+		}
+
+		# the reply to one message, Nil when it asks for none
+		method : Answer(text : String) ~ String {
+			message := JsonParser->TextToElement(text);
+			if(message = Nil) {
+				return Failure(Nil, -32700, "Parse error")->ToString();
+			};
+
+			# a batch (section 6): an array of replies, one for each request that is not a notification
+			if(message->GetType() = JsonElement->JsonType->ARRAY) {
+				if(message->Size() = 0) {
+					return Failure(Nil, -32600, "Invalid Request")->ToString();
+				};
+
+				replies := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < message->Size(); i += 1;) {
+					reply := AnswerOne(message->Get(i));
+					if(reply <> Nil) {
+						replies->Add(reply);
+					};
+				};
+
+				if(replies->Size() = 0) {
+					return Nil;
+				};
+				return replies->ToString();
+			};
+
+			reply := AnswerOne(message);
+			if(reply = Nil) {
+				return Nil;
+			};
+			return reply->ToString();
+		}
+
+		# the reply to one request, Nil for a notification (a request with no id), which gets none even
+		# when it fails. The id goes back as the element that came, so it is written as it was sent.
+		method : AnswerOne(request : JsonElement) ~ JsonElement {
+			if(request->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Failure(Nil, -32600, "Invalid Request");
+			};
+
+			id := request->Get("id");
+			if(id <> Nil) {
+				if(<>RpcId->IsId(id)) {
+					return Failure(Nil, -32600, "Invalid Request");
+				};
+			};
+
+			method_json := request->Get("method");
+			if(<>JsonElement->MatchType(method_json, JsonElement->JsonType->STRING)) {
+				return Failure(id, -32600, "Invalid Request");
+			};
+
+			func_ref := @funcs->Find(method_json->GetString());
+			if(func_ref = Nil) {
+				if(id = Nil) {
+					return Nil;
+				};
+				return Failure(id, -32601, "Method not found");
+			};
+
+			# "params" may be left out of a request (JSON-RPC 2.0): the handler
+			# gets an empty object, not Nil, so a handler that reads its
+			# parameters does not end the server with a Nil dereference
+			func := func_ref->Get();
+			call_params := request->Get("params");
+			call_params := call_params ?? JsonElement->New(JsonElement->JsonType->OBJECT);
+			result := func(call_params);
+			if(id = Nil) {
 				return Nil;
 			};
 
-			if(size = 0) {
-				return "";
+			if(result = Nil) {
+				return Failure(id, -32603, "Internal error");
 			};
-			if(size < bytes->Size()) {
-				whole := Byte->New[size];
-				Runtime->Copy(whole, 0, bytes, 0, size);
-				bytes := whole;
-			};
-			return bytes->ToString();
+
+			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
+			reply->Insert("jsonrpc", "2.0");
+			reply->Insert("result", result);
+			reply->Insert("id", id);
+			return reply;
+		}
+
+		# an error reply; its id is null when the request's could not be read
+		function : Failure(id : JsonElement, code : Int, message : String) ~ JsonElement {
+			error := JsonElement->New(JsonElement->JsonType->OBJECT);
+			error->Insert("code", code);
+			error->Insert("message", message);
+
+			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
+			reply->Insert("jsonrpc", "2.0");
+			reply->Insert("error", error);
+			reply->Insert("id", id ?? JsonElement->New(JsonElement->JsonType->NULL));
+			return reply;
 		}
 	}
 
@@ -70,6 +383,7 @@ bundle Data.JSON.RPC {
 		@port : Int;
 		@funcs : Hash<String, Func2Ref<JsonElement, JsonElement>>;
 		@listening : Bool;
+		@max_message : Int;
 
 		#~
 		Constructor
@@ -94,6 +408,24 @@ bundle Data.JSON.RPC {
 
 			@server := TCPSocketServer->New(@port);
 			@port := @server->GetPort();
+			@max_message := RpcLine->DefaultMax();
+		}
+
+		#~
+		Sets the longest request the server reads, in bytes without its line ending. A longer one is answered with
+		error -32600 and its connection is closed. The limit is 16777216 (16 MiB) unless set. Call
+		it before Process().
+		@param size the limit, at least 1 (a smaller one is ignored)
+		```
+		server := Data.JSON.RPC.Server->New(funcs, 9090);
+		server->SetMaxMessageSize(65536);
+		server->Process();
+		```
+		~#
+		method : public : SetMaxMessageSize(size : Int) ~ Nil {
+			if(size > 0) {
+				@max_message := size;
+			};
 		}
 
 		#~
@@ -132,7 +464,10 @@ bundle Data.JSON.RPC {
 		}
 
 		#~
-		Start the server to accept requests
+		Start the server to accept requests. Each connection carries one message: a request, which is
+		answered with its result or an error and the id as it was sent; a notification (a request
+		with no id), which is run and gets no reply; or a batch, an array of them, answered with an array of the
+		replies there are. A handler that returns Nil is answered with error -32603.
 		```
 		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
 		server := Data.JSON.RPC.Server->New(funcs, 9090);
@@ -143,87 +478,10 @@ bundle Data.JSON.RPC {
 			while(@server->Listen(8)) {
 				@listening := true;
 				client := @server->Accept();
-
-				thread := System.Concurrency.Thread->New() {
-					New() {
-						Parent()
-					}
-
-					method : public : Run(arg : System.Base) ~ Nil {
-						client_funs := arg->As(Collection.Tuple.Pair<TCPSocket, Hash<String, Func2Ref<JsonElement, JsonElement>>>);
-						client := client_funs->GetFirst();
-						funcs := client_funs->GetSecond();
-
-						response_str := RpcLine->Read(client);
-						if(response_str <> Nil) {
-							response_json := JsonParser->TextToElement(response_str);
-							if(response_json <> Nil) {
-								method_json := response_json->Get("method");
-								if(method_json <> Nil) {
-									method_str := method_json->GetString();
-									func_ref := funcs->Find(method_str);
-									if(func_ref <> Nil) {
-										func := func_ref->Get();
-
-										# "params" may be left out of a request (JSON-RPC 2.0): the handler
-										# gets an empty object, not Nil, so a handler that reads its
-										# parameters does not end the server with a Nil dereference
-										call_params := response_json->Get("params");
-										call_params := call_params ?? JsonElement->New(JsonElement->JsonType->OBJECT);
-										result_params_json := func(call_params);
-									 	result_id_json := response_json->Get("id");
-									 	if(result_params_json = Nil | result_id_json = Nil) {
-											client->WriteString("null\r\n");
-									 	}
-									 	else {
-											# The id is echoed as it was sent, a string id included
-											# (JSON-RPC 2.0 section 5). This wrote the id read as an
-											# Int, plus one: a string id came back as 1.
-											reply_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-											reply_json->Insert("jsonrpc", "2.0");
-											reply_json->Insert("result", result_params_json);
-											reply_json->Insert("id", result_id_json);
-
-											buffer := reply_json->ToString();
-									 		buffer += "\r\n";
-											client->WriteString(buffer);
-										};
-
-									 }
-									 else {
-										err_msg := "{\"jsonrpc\": \"2.0\", \"error\": {\"code\": -32601, \"message\": \"Method not found\"}, \"id\": null}";
-										client->WriteString(err_msg + "\r\n");
-									 };
-								}
-								else {
-									err_msg := "{\"jsonrpc\": \"2.0\", \"error\": {\"code\": -32600, \"message\": \"Invalid Request\"}, \"id\": null}";
-									client->WriteString(err_msg + "\r\n");
-								};
-							}
-							else {
-								err_msg := "{\"jsonrpc\": \"2.0\", \"error\": {\"code\": -32700, \"message\": \"Parse error\"}, \"id\": null}";
-								client->WriteString(err_msg + "\r\n");
-							};
-						}
-						else {
-							err_msg := "{\"jsonrpc\": \"2.0\", \"error\": {\"code\": -32600, \"message\": \"Invalid Request\"}, \"id\": null}";
-							client->WriteString(err_msg + "\r\n");
-						};
-
-						# Hold the connection until the client has read the reply and
-						# closed its end, then close. Closing first lost the reply on
-						# Windows loopback, where the peer that tears down first has
-						# the unread bytes discarded (#669); Accept's receive timeout
-						# bounds the wait. Every reply above ends its line, so the
-						# client's ReadLine returns without waiting for the close.
-						client->ReadLine();
-						client->Close();
-					}
+				if(client <> Nil) {
+					RpcConnection->New(client, @funcs, @max_message)->Execute(Nil);
 				};
-
-				params := Collection.Tuple.Pair->New(client, @funcs)<TCPSocket, Hash<String, Func2Ref<JsonElement, JsonElement>>>;
-				thread->Execute(params);
-			}
+			};
 		}
 	}
 
@@ -235,6 +493,7 @@ bundle Data.JSON.RPC {
 		@port : Int;
 		@last_error : Collection.Tuple.Pair<IntRef, String>;
 		@id : Int;
+		@max_message : Int;
 
 		#~
 		Constructor
@@ -251,13 +510,33 @@ bundle Data.JSON.RPC {
 			@address := address;
 			@port := port;
 			@id := 1;
+			@max_message := RpcLine->DefaultMax();
 		}
 
 		#~
-		Call remote procedure
+		Sets the longest reply a call reads, in bytes without its line ending. A longer one fails the call with
+		error -32600. The limit is 16777216 (16 MiB) unless set.
+		@param size the limit, at least 1 (a smaller one is ignored)
+		```
+		client := Data.JSON.RPC.Client->New("localhost", 9090);
+		client->SetMaxMessageSize(65536);
+		```
+		~#
+		method : public : SetMaxMessageSize(size : Int) ~ Nil {
+			if(size > 0) {
+				@max_message := size;
+			};
+		}
+
+		#~
+		Call remote procedure. The reply must be one object that carries the request's id, compared as an exact
+		JSON value: for request 1, neither 1.9 nor "1" will do. It must hold a result or an error, not both; an
+		error may carry a null id.
 		@param func_name name of function to call
 		@param func_params function call parameters
-		@return JSON response
+		@return JSON response; Nil when the call failed, see GetLastError(): the code and message the server sent,
+		-32000 when there was no connection or a read failed or timed out before the reply was whole, -32700 when the
+		reply is not JSON, -32600 when it is too long or does not answer this request
 		```
 		client := Data.JSON.RPC.Client->New("localhost", 9090);
 		params := JsonParser->TextToElement("{\"x\": 10}");
@@ -292,71 +571,82 @@ bundle Data.JSON.RPC {
 					@id := 1;
 				};
 
-				response_str := RpcLine->Read(socket);
+				line := RpcLine->New(socket, @max_message);
 				socket->Close();
+				if(line->GetText() = Nil) {
+					return Fail(line->GetCode(), line->GetError());
+				};
 
-				if(response_str <> Nil) {
-					response_json := JsonParser->TextToElement(response_str);
-					if(response_json <> Nil) {
-						# the reply is for this request: it echoes the id that was sent. An error
-						# reply may carry a null id (the server could not read the request's id)
-						reply_id := response_json->Get("id");
-						id_echoed := false;
-						id_null := reply_id = Nil;
-						if(reply_id <> Nil) {
-							id_null := reply_id->GetType() = JsonElement->JsonType->NULL;
-							id_echoed := reply_id->GetType() = JsonElement->JsonType->NUMBER & reply_id->GetInt() = sent_id;
+				response_json := JsonParser->TextToElement(line->GetText());
+				if(response_json = Nil) {
+					return Fail(-32700, "Parse error");
+				};
+
+				# one request was sent, so an array (the reply to a batch) or a bare value answers nothing
+				if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Fail(-32600, "Invalid Response: the reply is not an object");
+				};
+
+				# the reply is for this request: it echoes the id that was sent. An error
+				# reply may carry a null id (the server could not read the request's id)
+				reply_id := response_json->Get("id");
+				id_echoed := RpcId->Same(reply_id, JsonElement->New(sent_id));
+				id_null := reply_id = Nil | JsonElement->IsNull(reply_id);
+
+				# a null error beside a result is no error, and a null result beside an error is no result
+				result_json := response_json->Get("result");
+				error_json := response_json->Get("error");
+				if(error_json <> Nil) {
+					if(error_json->GetType() = JsonElement->JsonType->NULL) {
+						error_json := Nil;
+					};
+				};
+
+				if(error_json <> Nil) {
+					if(<>id_echoed & <>id_null) {
+						return Fail(-32600, "Invalid Response: the id does not match the request");
+					};
+
+					if(result_json <> Nil) {
+						if(result_json->GetType() <> JsonElement->JsonType->NULL) {
+							return Fail(-32600, "Invalid Response: the reply holds a result and an error");
+						};
+					};
+
+					# the server's error need not be an object with a code and a message
+					err_id := -32000;
+					err_msg := "Server error";
+					if(error_json->GetType() = JsonElement->JsonType->OBJECT) {
+						code_json := error_json->Get("code");
+						if(code_json <> Nil) {
+							err_id := code_json->GetInt();
 						};
 
-						result_json := response_json->Get("result");
-						if(result_json <> Nil) {
-							if(<>id_echoed) {
-								@last_error := Collection.Tuple.Pair->New(IntRef->New(-32600), "Invalid Response: the id does not match the request")<IntRef, String>;
-								return Nil;
-							};
-							return result_json;
-						};
-
-						error_json := response_json->Get("error");
-						if(error_json <> Nil) {
-							if(<>id_echoed & <>id_null) {
-								@last_error := Collection.Tuple.Pair->New(IntRef->New(-32600), "Invalid Response: the id does not match the request")<IntRef, String>;
-								return Nil;
-							};
-							# the server's error need not be an object with a code and a message
-							err_id := -32000;
-							err_msg := "Server error";
-							if(error_json->GetType() = JsonElement->JsonType->OBJECT) {
-								code_json := error_json->Get("code");
-								if(code_json <> Nil) {
-									err_id := code_json->GetInt();
-								};
-
-								message_json := error_json->Get("message");
-								if(message_json <> Nil) {
-									err_msg := message_json->GetString();
-								};
-							}
-							else if(error_json->GetType() = JsonElement->JsonType->STRING) {
-								err_msg := error_json->GetString();
-							};
-
-							@last_error := Collection.Tuple.Pair->New(err_id, err_msg)<IntRef, String>;
-							return Nil;
+						message_json := error_json->Get("message");
+						if(message_json <> Nil) {
+							err_msg := message_json->GetString();
 						};
 					}
-					else {
-						@last_error := Collection.Tuple.Pair->New(IntRef->New(-32700), "Parse error")<IntRef, String>;
-						return Nil;
+					else if(error_json->GetType() = JsonElement->JsonType->STRING) {
+						err_msg := error_json->GetString();
 					};
-				}
-				else {
-					@last_error := Collection.Tuple.Pair->New(IntRef->New(-32600), "Invalid Request")<IntRef, String>;
-					return Nil;
+					return Fail(err_id, err_msg);
+				};
+
+				if(result_json <> Nil) {
+					if(<>id_echoed) {
+						return Fail(-32600, "Invalid Response: the id does not match the request");
+					};
+					return result_json;
 				};
 			};
 
-			@last_error := Collection.Tuple.Pair->New(IntRef->New(-32000), "Server error")<IntRef, String>;
+			return Fail(-32000, "Server error");
+		}
+
+		# keeps why the call failed; there is no result
+		method : Fail(code : Int, message : String) ~ JsonElement {
+			@last_error := Collection.Tuple.Pair->New(IntRef->New(code), message)<IntRef, String>;
 			return Nil;
 		}
 

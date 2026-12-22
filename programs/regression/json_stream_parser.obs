@@ -9,9 +9,10 @@ two lines read as 1234), and checked no structure: "[1 2]", "[1,2,]", "[1}",
 "[1,[2" and {"a" 1} all passed.
 
 Checks: the exact tokens and levels, malformed documents (JsonParser refuses
-the same ones), line breaks, a file, and the two ways a socket's ReadLine()
-differs from a file's: it cuts a long line into pieces, and returns "" rather
-than Nil once the connection is closed.
+the same ones), line breaks, a file, and a socket whose ReadLine() returns "" rather
+than Nil once the connection is closed. Each string a ReadLine() returns is one line
+and a line break follows it, however long it is: a line of 2000 characters or more used
+to be joined to the next, so that "[", 1997 spaces and "12" and then "34]" read as 1234.
 ~#
 
 use Data.JSON;
@@ -320,16 +321,17 @@ class JsonStreamParserTest {
 		Refuse("[\"a\\u");
 	}
 
-	# a line under 2000 characters ends what is on it; from 2000 it may be a socket's
-	# piece of a longer line, and is joined to the next
+	# a line ends what is on it, whatever its length
 	function : LineBoundary() ~ Nil {
-		short := Padded(1999);
-		Refuse([short, "34]"], "a number across a line of 1999 characters");
+		sizes := [1999, 2000, 2001, 8191, 20000];
+		each(i : sizes) {
+			size := sizes[i];
+			Refuse([Padded(size), "34]"], "a number across a line of {$size} characters");
 
-		long := Padded(2000);
-		parser := StreamParser->New(LinesStream->New([long, "34]"]));
-		got := Tokens(parser);
-		Check(got->Equals("[@1 n:1234@1 ]@0") & <>parser->HasError(), "a line of 2000 characters is joined [{$got}]");
+			parser := StreamParser->New(LinesStream->New([Padded(size), ",34]"]));
+			got := Tokens(parser);
+			Check(got->Equals("[@1 n:12@1 n:34@1 ]@0") & <>parser->HasError(), "a number that ends a line of {$size} characters [{$got}]");
+		};
 	}
 
 	# '[', spaces, then "12", 'size' characters in all
@@ -343,33 +345,29 @@ class JsonStreamParserTest {
 		return text;
 	}
 
-	# a socket's ReadLine() returns a long line in pieces: nothing may end at a cut
+	# a ReadLine() that hands back a long line in pieces: a piece that ends between two tokens
+	# changes nothing, one that ends inside a token fails the document and never changes a value
 	function : CutLines() ~ Nil {
 		text := String->New("[");
-		each(i : 3000) {
+		each(i : 1000) {
 			text->Append("1234567,\"abcdefg\",true,");
 		};
 		text->Append("0]");
-
 		want := Tokens(StreamParser->New(LinesStream->New([text])));
-		# cuts that fall at different places inside numbers, strings and words
-		sizes := [8191, 4095, 2003];
-		each(i : sizes) {
-			size := sizes[i];
-			pieces := text->Size() / size + 1;
-			lines := String->New[pieces];
-			each(j : pieces) {
-				start := j * size;
-				length := size;
-				if(start + length > text->Size()) {
-					length := text->Size() - start;
-				};
-				lines[j] := text->SubString(start, length);
-			};
 
+		# the text repeats every 23 characters after the '[': offsets 0, 7, 8, 17, 18 and 22 are between tokens
+		for(at := 0; at < 23; at += 1;) {
+			start := 1 + 23 * 200 + at;
+			lines := [text->SubString(0, start), text->SubString(start, text->Size() - start)];
 			parser := StreamParser->New(LinesStream->New(lines));
 			got := Tokens(parser);
-			Check(<>parser->HasError() & got->Equals(want), "pieces of {$size} characters");
+			if(at = 0 | at = 7 | at = 8 | at = 17 | at = 18 | at = 22) {
+				Check(<>parser->HasError() & got->Equals(want), "a cut between tokens, at {$at}");
+			}
+			else {
+				# a number ends at its line's end, so its first part is reported before the error
+				Check(parser->HasError() & (at < 7 | want->StartsWith(got)), "a cut inside a token, at {$at}");
+			};
 		};
 	}
 

@@ -1307,6 +1307,15 @@ response->GetStatusCode()->PrintLine();
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
+								# a body that could not be read whole is no response, whatever status its head had
+								if(content = Nil) {
+									if(@limits->Timeout(TCPSocket->GetLastError(), false)) {
+										socket->Close();
+										return @limits->Failed();
+									};
+									socket->Close();
+									return WebCommon->BodyFailed();
+								};
 							};
 						};
 					};
@@ -1682,6 +1691,15 @@ if(response <> Nil & response->GetCode() = 200) {
 							}
 							else {
 								content := WebCommon->ReadUntilClose(socket);
+								# a body that could not be read whole is no response, whatever status its head had
+								if(content = Nil) {
+									if(@limits->Timeout(TCPSocket->GetLastError(), false)) {
+										socket->Close();
+										return @limits->Failed();
+									};
+									socket->Close();
+									return WebCommon->BodyFailed();
+								};
 							};
 						};
 					};

@@ -1,0 +1,46 @@
+# EXTRA_LIBS: telemetry,gen_collect,json
+#~
+A telemetry profile is loaded from all of its file or not at all. ReadFile() ends the text at a NUL, so a
+profile followed by a NUL and anything else (a damaged file) loaded as if it were whole.
+~#
+use System.Telemetry;
+use System.IO.Filesystem;
+
+class TelemetryProfileNul {
+	function : Loads(path : String, bytes : Byte[]) ~ Bool {
+		FileWriter->WriteFile(path, bytes);
+		store := ProfileStore->New();
+		loaded := store->LoadInto(path);
+		if(<>loaded & store->GetError()->IsEmpty()) {
+			"  [FAIL] refused with no reason"->PrintLine();
+			Runtime->Exit(1);
+		};
+		return loaded;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		path := "telemetry_profile_nul_{$Runtime->GetProcessId()}.tmp";
+		text := ProfileStore->New()->ToJsonString();
+		good := text->ToByteArray();
+		text += " x";
+		bad := text->ToByteArray();
+		bad[bad->Size() - 2] := 0;
+
+		failed := 0;
+		if(<>Loads(path, good)) {
+			"  [FAIL] a whole profile is loaded"->PrintLine();
+			failed += 1;
+		};
+		if(Loads(path, bad)) {
+			"  [FAIL] a profile, a NUL and more is refused"->PrintLine();
+			failed += 1;
+		};
+		File->Delete(path);
+
+		if(failed > 0) {
+			"FAIL: {$failed} of 2 telemetry profile checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: telemetry profile with a NUL"->PrintLine();
+	}
+}
