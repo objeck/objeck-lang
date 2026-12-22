@@ -844,6 +844,35 @@ class AgentReplayTest {
     "PASS: agent_replay_test"->PrintLine();
   }
 
+  # a tape's text closed again after it was edited by hand: the last line counts the events and
+  # gives the checksum of the lines before it. A first line of the old kind is made a new one
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    if(lines->Size() = 0) {
+      lines := String->New[1];
+      lines[0] := text;
+    };
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Equals("{\"event\":\"tape\",\"version\":1}")) {
+        line := "{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":2}";
+      };
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  @told : static : AgentTape;
+
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
       "  [PASS] {$name}"->PrintLine();
@@ -917,7 +946,7 @@ class AgentReplayTest {
     Check("the tool ran and was approved", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
     Check("saves", tape->Save(path));
     saved := FileReader->ReadFile(path);
-    Check("a key is not written", saved <> Nil & <>saved->Has("sk-abcdefghij") & saved->Has("[REDACTED]"));
+    Check("a key is not written", saved <> Nil & <>saved->Has("sk-abcdefghij") & saved->Has("[REDACTED:"));
     Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-argumentkey")
       & <>saved->Has("sk-promptkey"));
 
@@ -940,8 +969,8 @@ class AgentReplayTest {
     Check("the model is not asked", silent->GetAskedCount() = 0);
     Check("no tool runs, nobody is asked", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
     # the recording has keys masked, so the results are compared masked
-    Check("the same tool results", Contents(second)->Equals(Redactor->Scrub(Contents(first))));
-    Check("the same answer", second->GetText()->StartsWith("done: \"yes\"\nsecond line, key [REDACTED]"));
+    Check("the same tool results", Contents(second)->Equals(loaded->MaskedString(Contents(first))));
+    Check("the same answer", second->GetText()->StartsWith("done: \"yes\"\nsecond line, key [REDACTED:"));
     Check("the same number of model calls", second->GetModelCalls() = first->GetModelCalls());
 
     # a tape just recorded replays after Rewind()
@@ -1225,7 +1254,7 @@ class AgentReplayTest {
 
   function : Damaged(line : String, name : String, expect : String) ~ Nil {
     text := "{\"event\":\"tape\",\"version\":1}\n{$line}\n";
-    tape := AgentTape->Parse(text);
+    tape := AgentTape->Parse(Sealed(text));
     if(tape = Nil) {
       Check("{$name}: parses", false);
       return;
@@ -1424,7 +1453,7 @@ class AgentReplayTest {
   function : Tampered(text : String, was : String, now : String, name : String) ~ Nil {
     altered := text->ReplaceAll(was, now);
     Check("{$name}: the tape was altered", <>altered->Equals(text));
-    tape := AgentTape->Parse(altered);
+    tape := AgentTape->Parse(Sealed(altered));
     if(tape = Nil) {
       Check("{$name}: parses", false);
       return;
@@ -1487,7 +1516,7 @@ class AgentReplayTest {
     agent->SetTape(tape);
     agent->Run("go");
     text := tape->ToString();
-    Check("it is masked", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+    Check("it is masked", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
   }
 
   function : TestKeptInTrace() ~ Nil {
@@ -1510,7 +1539,7 @@ class AgentReplayTest {
     "-- a kept value and a count altered"->PrintLine();
     tape := AgentTape->New();
     tape->Keep("number", "7");
-    altered := AgentTape->Parse(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42"));
+    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42")));
     Check("the altered tape parses", altered <> Nil);
     if(altered <> Nil) {
       altered->Keep("number", "0");
@@ -1634,8 +1663,8 @@ class AgentReplayTest {
     text := Kept("raw-credential-XYZ\\n", "raw-credential-XYZ\\nsuffix-credential");
     Check("keys that run together at different depths", text->Find("raw-cred") < 0 & text->Find("suffix-cred") < 0);
     Check("a number that holds a key keeps its other digits", Redactor->Scrub("912345678")->Equals("9[REDACTED]") &
-      Kept("n", "{\"minimum\":912345678}")->Find("12345678") < 0);
-    Check("a bearer token reads as before", Redactor->Scrub("Authorization: Bearer sk-abcdefghijklmnopqrst")->Equals("Authorization: Bearer [REDACTED]"));
+      Kept("12345678", "{\"minimum\":912345678}")->Find("12345678") < 0);
+    Check("the whole value of a header goes, its scheme too", Redactor->Scrub("Authorization: Bearer sk-abcdefghijklmnopqrst")->Equals("Authorization: [REDACTED]"));
   }
 
   function : TestSinkEvents() ~ Nil {
@@ -1812,7 +1841,7 @@ class AgentReplayTest {
     };
     Check("arguments taken away are still none in a replay", tape->GetMismatch() = Nil & none);
 
-    damaged := AgentTape->Parse(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":"));
+    damaged := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":")));
     replay := Agent->New(Silent(), asks);
     replay->SetTape(damaged);
     Check("a flag that is not true is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
@@ -2265,7 +2294,7 @@ class AgentReplayTest {
 
   # a tape read from its text, replayed with a tool of this schema
   function : Reread(text : String, schema : String) ~ String {
-    tape := AgentTape->Parse(text);
+    tape := AgentTape->Parse(Sealed(text));
     if(tape = Nil) {
       return "unreadable";
     };
@@ -2418,8 +2447,12 @@ class AgentReplayTest {
   }
 
   # the text a tape records for these arguments
+  # on one tape: a mark is made with the tape's salt, so only what one tape writes is compared
   function : Told(arguments : String) ~ String {
-    return AgentTape->New()->MaskedArguments(JsonParser->TextToElement(arguments));
+    if(@told = Nil) {
+      @told := AgentTape->New();
+    };
+    return @told->MaskedArguments(JsonParser->TextToElement(arguments));
   }
 
   # one run in which the model asks for a tool with these arguments, recorded and replayed
@@ -2530,8 +2563,9 @@ class AgentReplayTest {
       Called(alike)->Equals("completed") & Called(spelled)->Equals("completed")
       & Called("{\"a\":{\"{$one}\":[1],\"{$two}\":{\"[REDACTED#2]\":1,\"{$one}\":2,\"{$two}\":3}}}")->Equals("completed"));
 
-    # many objects, of names and values that read as each other's masks. Two are recorded as one
-    # only when they differ in nothing but which key stands where
+    # many objects, of names and values that read as each other's masks. No two are recorded as
+    # one: a key's mark is of that key, so the same text with another key, or with the text of a
+    # mark where the key was, is recorded as another
     names := Vector->New()<String>;
     names->AddBack(one);
     names->AddBack(two);
@@ -2644,13 +2678,17 @@ class AgentReplayTest {
     alikes := 0;
     wrong := 0;
     each(i : texts) {
+      # the same text is recorded the same each time, or nothing would replay
+      if(<>Told(texts->Get(i))->Equals(told->Get(i))) {
+        wrong += 1;
+      };
+      # and the old masking would have recorded these as one: the pairs that count
       for(j := i + 1; j < texts->Size(); j += 1;) {
         pairs += 1;
-        same := classes->Get(i)->Equals(classes->Get(j));
-        if(same) {
+        if(classes->Get(i)->Equals(classes->Get(j))) {
           alikes += 1;
         };
-        if(told->Get(i)->Equals(told->Get(j)) <> same) {
+        if(told->Get(i)->Equals(told->Get(j))) {
           wrong += 1;
           if(wrong < 6) {
             "    {$texts->Get(i)}\n    {$texts->Get(j)}\n    -> {$told->Get(i)}\n    -> {$told->Get(j)}"->PrintLine();
@@ -2658,7 +2696,7 @@ class AgentReplayTest {
         };
       };
     };
-    Check("of {$pairs} pairs of arguments, the only ones recorded alike are the {$alikes} that differ in which key stands where", wrong = 0 & alikes > 0);
+    Check("of {$pairs} pairs of arguments none is recorded alike, the {$alikes} that differ only in which key stands where too", wrong = 0 & alikes > 0);
     kept := 0;
     each(i : texts) {
       if(told->Get(i)->Has("aaaaaaaa") | told->Get(i)->Has("bbbbbbbb")) {
@@ -2667,18 +2705,17 @@ class AgentReplayTest {
     };
     Check("and no key is recorded", kept = 0);
 
-    # as schemas, through a recording and a replay: each with the next ones, and each pair that
-    # is recorded alike
+    # as schemas, through a recording and a replay: each with the next ones, each pair that
+    # differs only in which key stands where, and each with itself
     wrong := 0;
     pairs := 0;
     each(i : texts) {
       for(j := i + 1; j < texts->Size(); j += 1;) {
-        same := classes->Get(i)->Equals(classes->Get(j));
-        if(same | j < i + 4) {
+        if(classes->Get(i)->Equals(classes->Get(j)) | j < i + 4) {
           pairs += 1;
           stop := Schemed(texts->Get(i), texts->Get(j));
           back := Schemed(texts->Get(j), texts->Get(i));
-          want := same ? "completed" : "replay_mismatch";
+          want := "replay_mismatch";
           if(<>stop->Equals(want) | <>back->Equals(want)) {
             wrong += 1;
             if(wrong < 6) {
@@ -2688,7 +2725,19 @@ class AgentReplayTest {
         };
       };
     };
-    Check("of {$pairs} pairs of schemas replayed both ways, only those replay", wrong = 0);
+    each(i : texts) {
+      if(i % 4 = 0) {
+        pairs += 1;
+        stop := Schemed(texts->Get(i), texts->Get(i));
+        if(<>stop->Equals("completed")) {
+          wrong += 1;
+          if(wrong < 6) {
+            "    {$texts->Get(i)}\n    -> {$stop} as itself"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$pairs} pairs of schemas replayed both ways, none replays but a schema as itself", wrong = 0);
 
     "-- what masking itself writes, and a key that reaches into it"->PrintLine();
     # a number is any text a program makes one of
@@ -3010,7 +3059,7 @@ class AgentReplayTest {
     silent := 0;
     unnamed := 0;
     for(n := 1; n < lines->Size(); n += 1;) {
-      if(lines[n]->Trim()->Size() > 0) {
+      if(lines[n]->Trim()->Size() > 0 & <>lines[n]->Has("\"event\":\"sealed\"")) {
         event := JsonParser->TextToElement(lines[n]);
         paths := Vector->New()<String>;
         kinds := Vector->New()<String>;
@@ -3041,7 +3090,7 @@ class AgentReplayTest {
               };
             };
             tried += 1;
-            damaged := AgentTape->Parse(edited);
+            damaged := AgentTape->Parse(Sealed(edited));
             if(damaged = Nil) {
               silent += 1;
               "    not read: {$line}"->PrintLine();
@@ -3160,10 +3209,10 @@ class AgentReplayTest {
 
     marks := Recorded(keyed);
     Check("the recording holds a number in the key's place, and no key",
-      marks->Has(":-0e-15}") & <>marks->Has("#number") & marks->Find("123456789012") < 0);
+      (marks->Has(":-0e-152") | marks->Has(":-0e-153")) & <>marks->Has("#number") & marks->Find("123456789012") < 0);
     Check("and replays from its text", Reread(marks, keyed)->Equals("completed") & Reread(marks, reads)->Equals("replay_mismatch"));
     Check("the digits beside a key are recorded, and no key",
-      Recorded("{\"const\":9123456789012}")->Has(":-0e-0915}") & Recorded("{\"const\":9123456789012}")->Find("123456789012") < 0);
+      Recorded("{\"const\":9123456789012}")->Has(":-0e-0915") & Recorded("{\"const\":9123456789012}")->Find("123456789012") < 0);
 
     # in a call's arguments: what the model asked with, and what the program put in the conversation
     Check("a number that is a key in a call's arguments comes back as a number", Asked("{\"pin\":123456789012}")->Equals("completed number"));
@@ -3298,7 +3347,7 @@ class AgentReplayTest {
     tape := AgentTape->New();
     tape->Keep("credentials", "{\"a\":\"\\u0065xamplepassword\",\"b\":\"{\\\"key\\\":\\\"\\\\u0065xamplepassword\\\"}\"}");
     text := tape->ToString();
-    Check("neither depth is kept", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+    Check("neither depth is kept", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
 
     spelled := "Credential: {\"key\":\"\\u0065xamplepassword\"}";
     literal := "Print the literal notation \\u0041. {$spelled}";
@@ -3306,7 +3355,7 @@ class AgentReplayTest {
     Check("the same prompt replays", Prompted(literal, literal)->Equals("completed"));
     Check("text beside a key is compared as written", Prompted(literal, plain)->Equals("replay_mismatch"));
 
-    altered := AgentTape->Parse(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\""));
+    altered := AgentTape->Parse(Sealed(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\"")));
     Check("a status that is none is damage", altered <> Nil & Remarked(altered, Nil)->Equals("replay_mismatch") & (altered->GetMismatch() ?? "")->Has("damaged"));
   }
 
@@ -3334,7 +3383,7 @@ class AgentReplayTest {
     second := replay->Run("go")->GetStopReason();
     Check("replayed the same way", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
 
-    altered := AgentTape->Parse(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\""));
+    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\"")));
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetTape(altered);
     Check("a reason that is none is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
@@ -3394,7 +3443,7 @@ class AgentReplayTest {
       deep := deep->ReplaceAll("\\", "\\u005c");
     };
     text := Kept("examplepassword", deep);
-    Check("twenty-five levels down", text->Find("xamplepassword") < 0 & text->Has("[REDACTED]"));
+    Check("twenty-five levels down", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
     deep := String->New("\\u0041");
     each(i : 90) {
       deep := deep->ReplaceAll("\\", "\\u005c");
@@ -3450,8 +3499,8 @@ class AgentReplayTest {
     "-- files that are not tapes"->PrintLine();
     Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
     Check("not a tape", AgentTape->Parse("hello") = Nil & AgentTape->Parse("{\"a\":1}") = Nil);
-    Check("a later version", AgentTape->Parse("{\"event\":\"tape\",\"version\":2}\n") = Nil);
-    empty := AgentTape->Parse("{\"event\":\"tape\",\"version\":1}\n");
+    Check("a later version", AgentTape->Parse(Sealed("{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":3}\n")) = Nil);
+    empty := AgentTape->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n"));
     Check("an empty tape", empty <> Nil);
     agent := Agent->New(Silent(), ToolRegistry->New());
     agent->SetTape(empty);

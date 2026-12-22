@@ -4226,7 +4226,7 @@ result->GetText()->PrintLine();
 			@event_seq := 0;
 			@sink_edited := false;
 			@edited_elsewhere := false;
-			@gave_up_before := AgentTape->GaveUp();
+			@gave_up_before := @tape = Nil ? 0 : @tape->GaveUp();
 			@tracing := @trace <> Nil | (@observer <> Nil & @observer->TypeOf(AgentTraceSink));
 			if(@tracing) {
 				data := AgentJs->Object();
@@ -4390,7 +4390,7 @@ result->GetText()->PrintLine();
 				@tape->RecordUnreplayable("elsewhere");
 			};
 			# a text masked whole compares like any other that reads as its mask, so it is not replayed
-			if(@tape <> Nil & AgentTape->GaveUp() <> @gave_up_before) {
+			if(@tape <> Nil & @tape->GaveUp() <> @gave_up_before) {
 				if(@replaying) {
 					@tape->Fail("a text is escaped too many times over to mask, or masks to what another text does, so the run can't be replayed");
 				}
@@ -6308,6 +6308,8 @@ result->GetText()->PrintLine();
 	~#
 	class Redactor {
 		@secrets : static : Vector<String>;
+		@short : static : Vector<String>;   # under 8 characters: masked where they stand alone
+		@forms : static : Vector<String>;   # what is constant of each key's base64, see Forms
 		@lock : static : ThreadMutex;
 
 		#~
@@ -6321,14 +6323,36 @@ result->GetText()->PrintLine();
 
 		#~
 		Registers a secret so it is masked wherever it appears
-		@param secret the key; values under 8 characters are ignored
+		@param secret the key. One of 8 characters or more is masked wherever it is written, inside a longer word too, and so is its base64 (in either alphabet, at any place in a longer base64 text, such as the user:password of a Basic header) and its percent-encoding. A shorter one, down to a single character, is masked only where it stands alone, with no letter or digit against it, so that registering "abc" does not take the middle out of other words; one of 4 to 7 characters is also found in base64 and percent-encoding
 		~#
 		function : Add(secret : String) ~ Nil {
-			if(secret = Nil | secret->Size() < 8) {
+			if(secret = Nil | secret->Size() = 0) {
 				return;
 			};
 
 			Init();
+			if(secret->Size() < 8) {
+				critical(@lock) {
+					old := @short;
+					known := false;
+					next := Vector->New()<String>;
+					if(old <> Nil) {
+						each(i : old) {
+							known := known | old->Get(i)->Equals(secret);
+							next->AddBack(old->Get(i));
+						};
+					};
+					if(<>known) {
+						next->AddBack(secret);
+						if(secret->Size() > 3) {
+							AddForms(secret);
+						};
+						@short := next;
+					};
+				};
+				return;
+			};
+
 			critical(@lock) {
 				# a new list replaces the old one, which a Scrub on another thread may be reading
 				old := @secrets;
@@ -6347,7 +6371,54 @@ result->GetText()->PrintLine();
 
 				if(<>known) {
 					next->AddBack(secret);
+					AddForms(secret);
 					@secrets := next;
+				};
+			};
+		}
+
+		# under the lock: a new list of forms with this key's added
+		function : private : AddForms(secret : String) ~ Nil {
+			next := Vector->New()<String>;
+			old := @forms;
+			if(old <> Nil) {
+				each(i : old) {
+					next->AddBack(old->Get(i));
+				};
+			};
+			Forms(secret, next);
+			@forms := next;
+		}
+
+		# base64 writes three bytes as four characters, so how a key reads inside a longer base64
+		# text depends on where it starts, by threes, and its first and last characters also carry
+		# bits of its neighbours. What is left, for each of the three starts, is the same in every
+		# text that holds the key: these are looked for as they are, in both alphabets
+		function : private : Forms(secret : String, forms : Vector<String>) ~ Nil {
+			bytes := secret->ToByteArray();
+			size := bytes->Size();
+			for(lead := 0; lead < 3; lead += 1;) {
+				padded := Byte->New[lead + size];
+				for(i := 0; i < size; i += 1;) {
+					padded[lead + i] := bytes[i];
+				};
+				written := Cipher.Encrypt->Base64(padded);
+				if(written <> Nil) {
+					written := written->Trim();
+					# the characters that hold a byte before the key, and those that hold one after
+					first := lead = 0 ? 0 : lead + 1;
+					last := ((lead + size) * 8) / 6;
+					if(last > written->Size()) {
+						last := written->Size();
+					};
+					if(last - first >= 4) {
+						form := written->SubString(first, last - first);
+						forms->AddBack(form);
+						safe := form->ReplaceAll("+", "-")->ReplaceAll("/", "_");
+						if(<>safe->Equals(form)) {
+							forms->AddBack(safe);
+						};
+					};
 				};
 			};
 		}
@@ -6423,6 +6494,18 @@ result->GetText()->PrintLine();
 				};
 			};
 
+			brief := @short;
+			if(brief <> Nil) {
+				each(i : brief) {
+					found := MarkWord(text, brief->Get(i), until) | found;
+				};
+			};
+			found := MarkHeaders(text, until) | found;
+			found := MarkBase64(text, until) | found;
+			if(text->Has('%')) {
+				found := MarkPercent(text, until) | found;
+			};
+
 			# which characters those keys take: a token right after one starts a word
 			taken := Bool->New[text->Size()];
 			covered := 0;
@@ -6437,6 +6520,264 @@ result->GetText()->PrintLine();
 			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
 			found := MarkBearer(text, until, taken) | found;
 			return found ? until : Nil;
+		}
+
+		# a short key, where no letter or digit stands against it
+		function : private : MarkWord(text : String, key : String, until : Int[]) ~ Bool {
+			found := false;
+			at := text->Find(0, key);
+			while(at > -1) {
+				end := at + key->Size();
+				alone := at = 0;
+				if(<>alone) {
+					alone := <>WordChar(text->Get(at - 1)) | AfterEscape(text, at);
+				};
+				if(alone & end < text->Size()) {
+					alone := <>WordChar(text->Get(end));
+				};
+				if(alone) {
+					if(end > until[at]) {
+						until[at] := end;
+					};
+					found := true;
+				};
+				at := text->Find(at + 1, key);
+			};
+			return found;
+		}
+
+		function : private : WordChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
+		}
+
+		# how long the mark is that starts here, or 0: "[REDACTED]", or the mark a tape writes,
+		# "[REDACTED:" and 16 hexadecimal digits and "]"
+		#~
+		@hidden
+		~#
+		function : MarkSize(text : String, at : Int) ~ Int {
+			if(at + 10 > text->Size() | text->Get(at) <> '[') {
+				return 0;
+			};
+			if(text->Find(at, "[REDACTED") <> at) {
+				return 0;
+			};
+			if(text->Get(at + 9) = ']') {
+				return 10;
+			};
+			if(text->Get(at + 9) <> ':' | at + 27 > text->Size()) {
+				return 0;
+			};
+			if(text->Get(at + 26) <> ']') {
+				return 0;
+			};
+			for(i := at + 10; i < at + 26; i += 1;) {
+				c := text->Get(i);
+				if(<>((c >= '0' & c <= '9') | (c >= 'a' & c <= 'f'))) {
+					return 0;
+				};
+			};
+			return 27;
+		}
+
+		# the value of a header that carries a credential, whatever its scheme: Basic, Digest,
+		# Bearer, Token, AWS4 or one of a service's own. All of it goes, to the end of the line or
+		# to the quote that closes it. A value that is a mark already is left as it is
+		function : private : MarkHeaders(text : String, until : Int[]) ~ Bool {
+			lower := text->ToLower();
+			if(<>(lower->Has("authorization") | lower->Has("cookie") | lower->Has("api-key"))) {
+				return false;
+			};
+
+			found := false;
+			names := ["authorization", "cookie", "api-key"];
+			each(n : names) {
+				name := names[n];
+				at := lower->Find(0, name);
+				while(at > -1) {
+					starts := at = 0;
+					if(<>starts) {
+						before := lower->Get(at - 1);
+						starts := <>((before >= 'a' & before <= 'z') | (before >= '0' & before <= '9')) | AfterEscape(text, at);
+					};
+					i := at + name->Size();
+					# the quote that ends a name written as a JSON member, inside a string too
+					while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
+						i += 1;
+					};
+					if(starts & i < text->Size() & text->Get(i) = ':') {
+						i += 1;
+						quoted := false;
+						while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
+							quoted := quoted | text->Get(i) = '"' | text->Get(i) = '\'';
+							i += 1;
+						};
+						end := i;
+						done := false;
+						while(end < text->Size() & <>done) {
+							c := text->Get(end);
+							if(c = '\r' | c = '\n' | c = '"' | (quoted & c = '\'')) {
+								done := true;
+							}
+							else if(c = '\\' & end + 1 < text->Size()) {
+								next := text->Get(end + 1);
+								# a line's end or a quote, written as an escape
+								if(next = 'n' | next = 'r' | next = '"' | next = '\\') {
+									done := true;
+								}
+								else {
+									end += 1;
+								};
+							}
+							else {
+								end += 1;
+							};
+						};
+						while(end > i & (text->Get(end - 1) = ' ' | text->Get(end - 1) = '\t')) {
+							end -= 1;
+						};
+						# marks alone are what masking left
+						marks := end > i;
+						k := i;
+						while(marks & k < end) {
+							size := MarkSize(text, k);
+							if(size > 0) {
+								k += size;
+							}
+							else if(text->Get(k) = ' ') {
+								k += 1;
+							}
+							else {
+								marks := false;
+							};
+						};
+						first := i < end ? text->Get(i) : ' ';
+						scalar := first <> '{' & first <> '[';
+						if(end > i & <>marks & scalar) {
+							if(end > until[i]) {
+								until[i] := end;
+							};
+							found := true;
+						};
+					};
+					at := lower->Find(at + 1, name);
+				};
+			};
+			return found;
+		}
+
+		# a key written in base64: the whole stretch of base64 it is in goes
+		function : private : MarkBase64(text : String, until : Int[]) ~ Bool {
+			forms := @forms;
+			if(forms = Nil) {
+				return false;
+			};
+			found := false;
+			each(f : forms) {
+				form := forms->Get(f);
+				at := text->Find(0, form);
+				while(at > -1) {
+					first := at;
+					while(first > 0 & Base64Char(text->Get(first - 1))) {
+						first -= 1;
+					};
+					end := at + form->Size();
+					while(end < text->Size() & (Base64Char(text->Get(end)) | text->Get(end) = '=')) {
+						end += 1;
+					};
+					if(end > until[first]) {
+						until[first] := end;
+					};
+					found := true;
+					at := end < text->Size() ? text->Find(end, form) : -1;
+				};
+			};
+			return found;
+		}
+
+		function : private : Base64Char(c : Char) ~ Bool {
+			return WordChar(c) | c = '+' | c = '/' | c = '-' | c = '_';
+		}
+
+		# a key written with percent escapes, as in a URL, once or twice over
+		function : private : MarkPercent(text : String, until : Int[]) ~ Bool {
+			size := text->Size();
+			begins := Int->New[size];
+			ends := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				begins[i] := i;
+				ends[i] := i + 1;
+			};
+			found := false;
+			plain := text;
+			for(level := 0; level < 2; level += 1;) {
+				out := String->New();
+				next_begins := Int->New[plain->Size()];
+				next_ends := Int->New[plain->Size()];
+				changed := false;
+				i := 0;
+				while(i < plain->Size()) {
+					c := plain->Get(i);
+					width := 1;
+					if(c = '%' & i + 2 < plain->Size()) {
+						high := HexDigit(plain->Get(i + 1));
+						low := HexDigit(plain->Get(i + 2));
+						if(high > -1 & low > -1) {
+							c := (high * 16 + low)->As(Char);
+							width := 3;
+							changed := true;
+						};
+					};
+					next_begins[out->Size()] := begins[i];
+					next_ends[out->Size()] := ends[i + width - 1];
+					out->Append(c);
+					i += width;
+				};
+				if(<>changed) {
+					return found;
+				};
+				plain := out;
+				begins := next_begins;
+				ends := next_ends;
+
+				for(kind := 0; kind < 2; kind += 1;) {
+					keys := kind = 0 ? @secrets : @short;
+					if(keys <> Nil) {
+						each(k : keys) {
+							key := keys->Get(k);
+							if(kind = 0 | key->Size() > 3) {
+								at := plain->Find(0, key);
+								while(at > -1) {
+									first := begins[at];
+									to := ends[at + key->Size() - 1];
+									# as it is written it was found already; here an escape is part of it
+									if(to - first > key->Size()) {
+										if(to > until[first]) {
+											until[first] := to;
+										};
+										found := true;
+									};
+									at := plain->Find(at + 1, key);
+								};
+							};
+						};
+					};
+				};
+			};
+			return found;
+		}
+
+		function : private : HexDigit(c : Char) ~ Int {
+			if(c >= '0' & c <= '9') {
+				return c->As(Int) - '0'->As(Int);
+			};
+			if(c >= 'a' & c <= 'f') {
+				return c->As(Int) - 'a'->As(Int) + 10;
+			};
+			if(c >= 'A' & c <= 'F') {
+				return c->As(Int) - 'A'->As(Int) + 10;
+			};
+			return -1;
 		}
 
 		# notes, where the key starts, how far it reaches
@@ -6881,8 +7222,11 @@ if(tape->GetMismatch() <> Nil) {
 		@sent_head : String;
 		@replaying : Bool;
 		@next : Int;
-		@gave_up : static : Int;
+		@gave_up : Int;                  # how often masking could not keep two texts apart
+		@salt : String;                  # what this tape's marks are made with, see Tag
+		@tags : Hash<String, String>;    # the mark made for each text taken out
 		@mismatch : String;
+		@save_error : String;
 		@seen : Vector<String>;
 		@head : String;
 		@held : Bool;
@@ -6895,62 +7239,314 @@ if(tape->GetMismatch() <> Nil) {
 		~#
 		New() {
 			@handed := Vector->New()<JsonElement>;
+			@tags := Hash->New()<String, String>;
+			@salt := NewSalt();
 			@events := Vector->New()<String>;
 			@seen := Vector->New()<String>;
 			@owner := Thread->GetCurrentId();
 		}
 
 		#~
-		Reads a saved tape, to replay it
+		Reads a saved tape, to replay it. A file larger than MaxBytes(), or one that is a symbolic link, is not read
 		@param path the file Save wrote
-		@return the tape, or Nil when the file cannot be read or is not a tape. Check before SetTape,
-		which takes Nil for no tape: the agent would then run live
+		@return the tape, or Nil when the file cannot be read or is not a whole tape; LoadProblem(path) says why. Check before SetTape, which takes Nil for no tape: the agent would then run live
 		~#
 		function : Load(path : String) ~ AgentTape {
+			return Load(path, MaxBytes(), false);
+		}
+
+		#~
+		Reads a saved tape, to replay it, with limits of your own
+		@param path the file Save wrote
+		@param max_bytes the largest file to read; the size is checked before anything is read, and no more than that is read from a file that grows
+		@param follow_links true to read through a symbolic link, which Load(path) refuses
+		@return the tape, or Nil when the file cannot be read, is too large or is not a whole tape
+		~#
+		function : Load(path : String, max_bytes : Int, follow_links : Bool) ~ AgentTape {
+			return Read(FileText(path, max_bytes, follow_links, Nil), Nil);
+		}
+
+		#~
+		Says why Load(path) would not read a file
+		@param path the file
+		@return the reason, or Nil for a tape that loads
+		~#
+		function : LoadProblem(path : String) ~ String {
+			why := String->New();
+			text := FileText(path, MaxBytes(), false, why);
+			if(text <> Nil) {
+				Read(text, why);
+			};
+			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
+		}
+
+		#~
+		The largest tape file Load(path) reads
+		@return 67,108,864 bytes (64 MiB); Load(path, max_bytes, follow_links) takes another limit
+		~#
+		function : MaxBytes() ~ Int {
+			return 67108864;
+		}
+
+		#~
+		The most events a tape may hold
+		@return 1,000,000
+		~#
+		function : MaxEvents() ~ Int {
+			return 1000000;
+		}
+
+		# the text of a tape file, or Nil with the reason added to 'why' when there is one to add to
+		function : private : FileText(path : String, max_bytes : Int, follow_links : Bool, why : String) ~ String {
 			if(path = Nil) {
+				Because(why, "no file is named");
 				return Nil;
 			};
-			return Parse(JsonParser->FileToText(path));
+			if(<>follow_links & SymbolicLink->Exists(path)) {
+				Because(why, "the file is a symbolic link, which is read only when asked to be");
+				return Nil;
+			};
+			if(Directory->Exists(path) | <>File->Exists(path)) {
+				Because(why, "there is no such file");
+				return Nil;
+			};
+			# the size first: nothing is set aside for a file that is too large, and no more than
+			# this is read from one that grows meanwhile
+			size := File->Size(path);
+			if(size < 0 | size > max_bytes) {
+				Because(why, "the file has {$size} bytes, more than the {$max_bytes} a tape may have");
+				return Nil;
+			};
+			if(size = 0) {
+				return String->New();
+			};
+			buffer := Byte->New[size];
+			input := FileReader->New(path);
+			if(<>input->IsOpen()) {
+				Because(why, "the file cannot be opened");
+				return Nil;
+			};
+			input->ReadBuffer(0, size, buffer);
+			input->Close();
+			# strict: bytes that are not UTF-8, or a zero byte, are no text
+			text := JsonParser->BytesToText(buffer);
+			if(text = Nil) {
+				Because(why, "the file is not UTF-8 text");
+			};
+			return text;
+		}
+
+		function : private : Because(why : String, reason : String) ~ Nil {
+			if(why <> Nil) {
+				if(why->Size() = 0) {
+					why->Append(reason);
+				};
+			};
 		}
 
 		#~
 		Reads a tape from text, to replay it
 		@param text what ToString() returned
-		@return the tape, or Nil when the text is not a tape
+		@return the tape, or Nil when the text is not a whole tape; Problem(text) says why
 		~#
 		function : Parse(text : String) ~ AgentTape {
+			return Read(text, Nil);
+		}
+
+		#~
+		Says why Parse(text) would not read a text
+		@param text the text
+		@return the reason, or Nil for a tape that parses
+		~#
+		function : Problem(text : String) ~ String {
+			why := String->New();
+			Read(text, why);
+			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
+		}
+
+		# a tape is a first line that says so and gives the salt its marks were made with, one
+		# line for each event, and a last line that counts the events and gives the SHA-256 of all
+		# the lines before it. A tape cut short, at the end of a run too, has no such last line or
+		# one that does not agree, and is not read. No member may be given twice anywhere: the
+		# parser keeps the last one, so a line that says "text" twice would replay the second
+		function : private : Read(text : String, why : String) ~ AgentTape {
 			if(text = Nil) {
+				Because(why, "there is no text");
 				return Nil;
 			};
 
 			tape := AgentTape->New();
 			lines := text->Split("\n");
-			header := false;
+			# one line with no line end is not split
+			if(lines->Size() = 0 & text->Trim()->Size() > 0) {
+				lines := String->New[1];
+				lines[0] := text;
+			};
+			kept := Vector->New()<String>;
 			each(i : lines) {
 				line := lines[i]->Trim();
 				if(line->Size() > 0) {
-					json := JsonParser->TextToElement(line);
-					if(<>AgentJs->IsObject(json)) {
-						return Nil;
-					};
-
-					if(<>header) {
-						if(<>AgentJs->Same(AgentJs->Text(json, "event"), "tape") | <>IsWhole(AgentJs->Child(json, "version")) | AgentJs->IntOf(json, "version") <> 1) {
-							return Nil;
-						};
-						header := true;
-					}
-					else {
-						tape->Append(line);
-					};
+					kept->AddBack(line);
 				};
 			};
-
-			if(<>header) {
+			if(kept->Size() < 2) {
+				Because(why, "it is not a tape: a tape has a first line and a last line of its own");
 				return Nil;
+			};
+			if(kept->Size() - 2 > MaxEvents()) {
+				count := kept->Size() - 2;
+				limit := MaxEvents();
+				Because(why, "it has {$count} events, more than the {$limit} a tape may have");
+				return Nil;
+			};
+
+			sealed := String->New();
+			each(i : kept) {
+				line := kept->Get(i);
+				number := i + 1;
+				twice := Doubled(line);
+				if(twice <> Nil) {
+					Because(why, "line {$number}: {$twice}");
+					return Nil;
+				};
+				json := JsonParser->TextToElement(line);
+				if(<>AgentJs->IsObject(json)) {
+					Because(why, "line {$number} is not a JSON object");
+					return Nil;
+				};
+
+				kind := AgentJs->Text(json, "event");
+				if(i = 0) {
+					if(<>AgentJs->Same(kind, "tape")) {
+						Because(why, "it is not a tape: the first line does not say so");
+						return Nil;
+					};
+					if(<>IsWhole(AgentJs->Child(json, "version")) | AgentJs->IntOf(json, "version") <> 2) {
+						Because(why, "the tape is not of version 2, the one this library reads");
+						return Nil;
+					};
+					salt := AgentJs->Child(json, "salt");
+					if(<>IsString(salt)) {
+						Because(why, "the first line has no salt");
+						return Nil;
+					};
+					if(salt->GetString()->Size() <> 32) {
+						Because(why, "the first line's salt is not 32 characters");
+						return Nil;
+					};
+					tape->Salted(salt->GetString());
+				}
+				else if(i = kept->Size() - 1) {
+					count := kept->Size() - 2;
+					if(<>AgentJs->Same(kind, "sealed") | <>IsWhole(AgentJs->Child(json, "events")) | <>IsString(AgentJs->Child(json, "check"))) {
+						Because(why, "the tape is cut short: its last line does not close it");
+						return Nil;
+					};
+					if(AgentJs->IntOf(json, "events") <> count) {
+						said := AgentJs->IntOf(json, "events");
+						Because(why, "the tape is cut short or added to: it holds {$count} events and its last line says {$said}");
+						return Nil;
+					};
+					if(<>Check(sealed)->Equals(AgentJs->Text(json, "check"))) {
+						Because(why, "the tape was changed after it was written: its lines do not have the checksum its last line gives");
+						return Nil;
+					};
+				}
+				else {
+					if(AgentJs->Same(kind, "tape") | AgentJs->Same(kind, "sealed")) {
+						Because(why, "line {$number} starts or closes a tape in the middle of one");
+						return Nil;
+					};
+					tape->Append(line);
+				};
+				sealed->Append(line);
+				sealed->Append('\n');
 			};
 			tape->Rewind();
 			return tape;
+		}
+
+		# the checksum of a tape's lines
+		function : private : Check(lines : String) ~ String {
+			return Cipher.Hash->SHA256(lines->ToByteArray())->ToHexString()->ToLower();
+		}
+
+		# why a line of JSON cannot be trusted to mean one thing: the name of a member given twice
+		# in one object, however the two are spelled, or objects and lists more than 64 deep. Nil
+		# when neither. Whether it is JSON at all is the parser's to say
+		function : private : Doubled(text : String) ~ String {
+			names := Vector->New()<Hash<String, String>>;
+			# for each object or list that is open: 0 a list, 1 an object that a name comes next in,
+			# 2 an object whose value comes next
+			states := Vector->New()<IntRef>;
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '{' | c = '[') {
+					if(states->Size() >= 64) {
+						return "it is nested more than 64 deep";
+					};
+					states->AddBack(IntRef->New(c = '{' ? 1 : 0));
+					names->AddBack(Hash->New()<String, String>);
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					if(states->Size() > 0) {
+						states->RemoveBack();
+						names->RemoveBack();
+					};
+					i += 1;
+				}
+				else if(c = ',') {
+					if(states->Size() > 0) {
+						top := states->Get(states->Size() - 1);
+						if(top->Get() = 2) {
+							top->Set(1);
+						};
+					};
+					i += 1;
+				}
+				else if(c = ':') {
+					i += 1;
+				}
+				else if(c = '"') {
+					end := i + 1;
+					escaped := false;
+					while(end < size & text->Get(end) <> '"') {
+						if(text->Get(end) = '\\') {
+							escaped := true;
+							end += 1;
+						};
+						end += 1;
+					};
+					if(end >= size) {
+						return Nil;
+					};
+					if(states->Size() > 0) {
+						top := states->Get(states->Size() - 1);
+						if(top->Get() = 1) {
+							name := text->SubString(i + 1, end - i - 1);
+							if(escaped) {
+								name := Literal(text->SubString(i, end - i + 1));
+							};
+							if(name <> Nil) {
+								seen := names->Get(names->Size() - 1);
+								if(seen->Has(name)) {
+									return "the member '{$name}' is given twice";
+								};
+								seen->Insert(name, name);
+							};
+							top->Set(2);
+						};
+					};
+					i := end + 1;
+				}
+				else {
+					i += 1;
+				};
+			};
+			return Nil;
 		}
 
 		#~
@@ -6961,28 +7557,100 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Writes the tape to a file, one JSON object per line
+		@hidden
+		~#
+		method : public : Salted(salt : String) ~ Nil {
+			@salt := salt;
+			@tags := Hash->New()<String, String>;
+		}
+
+		#~
+		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. A path that is a symbolic link or a directory is refused
 		@param path the file, replaced when it exists
-		@return true when it was written
+		@return true when it was written; GetSaveError() says why not
 		~#
 		method : public : Save(path : String) ~ Bool {
+			@save_error := Nil;
 			if(path = Nil) {
+				@save_error := "no file is named";
 				return false;
 			};
-			return System.IO.Filesystem.FileWriter->WriteFile(path, ToString());
+			if(SymbolicLink->Exists(path)) {
+				@save_error := "the path is a symbolic link";
+				return false;
+			};
+			if(Directory->Exists(path)) {
+				@save_error := "the path is a directory";
+				return false;
+			};
+
+			text := ToString();
+			bytes := text->ToByteArray();
+			# a file of its own beside the one named, made so that no one else can open it and
+			# never through a link
+			temp : String;
+			id := Runtime->GetProcessId();
+			for(i := 0; temp = Nil & i < 16; i += 1;) {
+				spin := (Float->Random() * 1000000000.0)->As(Int);
+				name := "{$path}.{$id}.{$spin}.tmp";
+				if(File->CreatePrivate(name)) {
+					temp := name;
+				};
+			};
+			if(temp = Nil) {
+				@save_error := "a file can't be made beside the one named";
+				return false;
+			};
+
+			written := false;
+			writer := FileWriter->New(temp);
+			if(writer->IsOpen()) {
+				count := writer->WriteBuffer(bytes);
+				flushed := writer->Flush();
+				closed := writer->CloseChecked();
+				written := count = bytes->Size() & flushed & closed & File->Size(temp) = bytes->Size();
+			};
+			if(<>written) {
+				File->Delete(temp);
+				@save_error := "the tape could not be written in full";
+				return false;
+			};
+			# again, now that the text is safe: nothing is moved onto a link made meanwhile
+			if(SymbolicLink->Exists(path) | Directory->Exists(path)) {
+				File->Delete(temp);
+				@save_error := "the path is a symbolic link or a directory";
+				return false;
+			};
+			if(<>File->Rename(temp, path)) {
+				File->Delete(temp);
+				@save_error := "the new file could not take the place of the one named";
+				return false;
+			};
+			return true;
+		}
+
+		#~
+		Says why the last Save returned false
+		@return the reason, or Nil after a save that worked
+		~#
+		method : public : GetSaveError() ~ String {
+			return @save_error;
 		}
 
 		#~
 		The tape as text
-		@return one JSON object per line
+		@return one JSON object per line: a first line with the version and the salt of the tape's marks, the events, and a last line with their count and a checksum
 		~#
 		method : public : ToString() ~ String {
 			text := String->New();
-			text->Append("{\"event\":\"tape\",\"version\":1}\n");
+			text->Append("{\"event\":\"tape\",\"salt\":\"{$@salt}\",\"version\":2}\n");
 			each(i : @events) {
 				text->Append(@events->Get(i));
 				text->Append('\n');
 			};
+			count := @events->Size();
+			check := Check(text);
+			text->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
 			return text;
 		}
 
@@ -7338,8 +8006,63 @@ if(tape->GetMismatch() <> Nil) {
 
 		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
 		# that starts a line, which is written after the two characters of an escape
+		# whether a member of this name holds a credential, so that its whole value is taken out:
+		# the headers Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key and Api-Key,
+		# and names whose last word is token, secret, password, passwd, bearer, apikey or starts
+		# with credential, or is key after api, secret, private or access (access_token,
+		# clientSecret, "refresh token", x-api-key). A word is what a case change or anything but
+		# a letter sets apart, so max_tokens, tokenCount and token_type are not such names
 		function : private : IsHeaderName(name : String) ~ Bool {
-			return name->ToLower()->Has("authorization");
+			lower := name->ToLower();
+			if(lower->Has("authorization") | lower->Has("cookie")) {
+				return true;
+			};
+			words := Vector->New()<String>;
+			word := String->New();
+			each(i : name) {
+				c := name->Get(i);
+				small := c >= 'a' & c <= 'z';
+				capital := c >= 'A' & c <= 'Z';
+				# a capital after a small letter starts a word
+				if(capital & word->Size() > 0) {
+					last := name->Get(i - 1);
+					if(last >= 'a' & last <= 'z') {
+						words->AddBack(word);
+						word := String->New();
+					};
+				};
+				if(small | capital) {
+					word->Append(c);
+				}
+				else if(word->Size() > 0) {
+					words->AddBack(word);
+					word := String->New();
+				};
+			};
+			if(word->Size() > 0) {
+				words->AddBack(word);
+			};
+			# the last word says what the member is: tokenCount and token_type are not tokens
+			if(words->Size() = 0) {
+				return false;
+			};
+			one := words->Get(words->Size() - 1)->ToLower();
+			if(one->Equals("token") | one->Equals("secret") | one->Equals("password") | one->Equals("passwd") |
+					one->Equals("bearer") | one->Equals("apikey") | one->StartsWith("credential")) {
+				return true;
+			};
+			if(one->Equals("key") & words->Size() > 1) {
+				kind := words->Get(words->Size() - 2)->ToLower();
+				return kind->Equals("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access");
+			};
+			return false;
+		}
+
+		# whether a text can hold a member of such a name at all
+		function : private : MayName(text : String) ~ Bool {
+			lower := text->ToLower();
+			return lower->Has("authorization") | lower->Has("cookie") | lower->Has("token") | lower->Has("secret") |
+				lower->Has("passw") | lower->Has("bearer") | lower->Has("credential") | lower->Has("key");
 		}
 
 		function : private : IsIndex(step : String) ~ Bool {
@@ -7356,8 +8079,8 @@ if(tape->GetMismatch() <> Nil) {
 		# that name masked where they are written, however its brackets and spaces are laid out.
 		# Nothing else of it changes: writing it again from what it parses to would drop a name given
 		# twice, and two texts that differ there would then read as one
-		function : private : Embedded(text : String, under : Bool) ~ String {
-			if(<>(under | text->ToLower()->Has("authorization") | text->Has("\\u"))) {
+		method : private : Embedded(text : String, under : Bool) ~ String {
+			if(<>(under | MayName(text) | text->Has("\\u"))) {
 				return text;
 			};
 			return Embedded(text, under, Bool->New[text->Size() + 1], Bool->New[1]);
@@ -7365,9 +8088,9 @@ if(tape->GetMismatch() <> Nil) {
 
 		# 'struck' is set for each character of the text that is taken out, and 'unknown' when which
 		# ones were could not be told for some string in it
-		function : private : Embedded(text : String, under : Bool, struck : Bool[], unknown : Bool[]) ~ String {
+		method : private : Embedded(text : String, under : Bool, struck : Bool[], unknown : Bool[]) ~ String {
 			# under the header's name already, JSON a string carries is under it too
-			if(<>(under | text->ToLower()->Has("authorization") | text->Has("\\u"))) {
+			if(<>(under | MayName(text) | text->Has("\\u"))) {
 				return text;
 			};
 
@@ -7410,7 +8133,20 @@ if(tape->GetMismatch() <> Nil) {
 						};
 						header := header | under;
 						pending := false;
-						if(value <> Nil) {
+						if(header) {
+							# under such a name the whole value goes, as it is spelled: the mark is of the
+							# characters between the quotes, so another spelling is another mark. One
+							# that is marks already, as a replay hands back, stays
+							raw := token->SubString(1, token->Size() - 2);
+							whole := Authorized(raw);
+							if(<>whole->Equals(raw)) {
+								for(k := i + 1; k < end; k += 1;) {
+									struck[k] := true;
+								};
+								token := "\"{$whole}\"";
+							};
+						}
+						else if(value <> Nil) {
 							# the string may carry JSON of its own. Which characters of the value are taken
 							# out, there and then by the header, is kept, so that every other one can be
 							# written as the token spelled it
@@ -7418,28 +8154,6 @@ if(tape->GetMismatch() <> Nil) {
 							lost := Bool->New[1];
 							inner := Embedded(value, header, taken, lost);
 							masked := inner;
-							if(header) {
-								over := Bool->New[inner->Size() + 1];
-								masked := Authorized(inner, over, lost);
-								if(inner->Equals(value)) {
-									for(k := 0; k < value->Size(); k += 1;) {
-										taken[k] := over[k];
-									};
-								}
-								else if(<>lost[0]) {
-									origin := Aligned(value, taken, inner);
-									if(origin = Nil) {
-										lost[0] := true;
-									}
-									else {
-										for(k := 0; k < inner->Size(); k += 1;) {
-											if(over[k] & origin[k] > -1) {
-												taken[origin[k]] := true;
-											};
-										};
-									};
-								};
-							};
 							if(<>masked->Equals(value)) {
 								spelled : String;
 								if(<>lost[0]) {
@@ -7478,8 +8192,36 @@ if(tape->GetMismatch() <> Nil) {
 					else if(c = ',') {
 						pending := false;
 					};
-					out->Append(c);
-					i += 1;
+					# a number under such a name goes whole too
+					numbered := under | pending;
+					if(open->Size() > 0) {
+						numbered := numbered | open->Get(open->Size() - 1)->Get();
+					};
+					if(numbered & open->Size() > 0 & (c = '-' | (c >= '0' & c <= '9'))) {
+						end := i;
+						while(end < size & (text->Get(end) = '-' | text->Get(end) = '+' | text->Get(end) = '.' | text->Get(end) = 'e' |
+								text->Get(end) = 'E' | (text->Get(end) >= '0' & text->Get(end) <= '9'))) {
+							end += 1;
+						};
+						digits := text->SubString(i, end - i);
+						if(digits->StartsWith("-0e-15")) {
+							out->Append(digits);
+						}
+						else {
+							all := Bool->New[digits->Size() + 1];
+							for(k := 0; k < digits->Size(); k += 1;) {
+								all[k] := true;
+								struck[i + k] := true;
+							};
+							out->Append(MaskedNumber(digits, all));
+						};
+						pending := false;
+						i := end;
+					}
+					else {
+						out->Append(c);
+						i += 1;
+					};
 				};
 			};
 			return out;
@@ -7525,7 +8267,6 @@ if(tape->GetMismatch() <> Nil) {
 		# character of a mark. The masked value is the value with each run of taken characters
 		# replaced by one mark or by several; Nil when it is not that
 		function : private : Aligned(value : String, taken : Bool[], masked : String) ~ Int[] {
-			mark := "[REDACTED]";
 			origin := Int->New[masked->Size() + 1];
 			size := value->Size();
 			i := 0;
@@ -7556,13 +8297,11 @@ if(tape->GetMismatch() <> Nil) {
 					after := j;
 					found := false;
 					while(<>found) {
-						if(after + mark->Size() > masked->Size()) {
+						width := Redactor->MarkSize(masked, after);
+						if(width = 0) {
 							return Nil;
 						};
-						if(masked->Find(after, mark) <> after) {
-							return Nil;
-						};
-						after += mark->Size();
+						after += width;
 						if(next = size) {
 							# the last stretch runs to the end
 							found := after + kept->Size() = masked->Size();
@@ -7591,8 +8330,10 @@ if(tape->GetMismatch() <> Nil) {
 		# out: a mark is written as it is, and every other character as the old token spelled it, so
 		# that two texts which differ in how one is written still differ, also beside the text of a
 		# mark that the value itself held. 'struck' is set, from 'base' on, for the characters of the
-		# old token that were taken out. Nil when the token and the masked value do not line up
-		function : private : Kept(token : String, value : String, masked : String, taken : Bool[], struck : Bool[], base : Int) ~ String {
+		# old token that were taken out. Nil when the token and the masked value do not line up.
+		# Where the token spelled what was taken out with escapes, the mark is made again, of
+		# those characters as they were spelled: two spellings of one key are two texts
+		method : private : Kept(token : String, value : String, masked : String, taken : Bool[], struck : Bool[], base : Int) ~ String {
 			written := Written(token, value);
 			if(written = Nil) {
 				return Nil;
@@ -7607,8 +8348,25 @@ if(tape->GetMismatch() <> Nil) {
 			k := 0;
 			while(k < masked->Size()) {
 				if(origin[k] < 0) {
-					out->Append(masked->Get(k));
-					k += 1;
+					stop := k;
+					while(stop < masked->Size() & origin[stop] < 0) {
+						stop += 1;
+					};
+					from_value := k = 0 ? 0 : origin[k - 1] + 1;
+					to_value := stop = masked->Size() ? value->Size() : origin[stop];
+					start := written[from_value];
+					after := written[to_value];
+					if(start < 0 | after < start | to_value < from_value) {
+						return Nil;
+					};
+					spelled := token->SubString(start, after - start);
+					if(spelled->Equals(value->SubString(from_value, to_value - from_value))) {
+						out->Append(masked->SubString(k, stop - k));
+					}
+					else {
+						out->Append(Mark(spelled));
+					};
+					k := stop;
 				}
 				else {
 					first := origin[k];
@@ -7641,73 +8399,10 @@ if(tape->GetMismatch() <> Nil) {
 			return out;
 		}
 
-		# the quoted token for 'masked' where which characters were taken out is not known: every
-		# stretch between two marks is looked for in the value and written as the old token spelled
-		# it. A mark that the value itself held beside one cannot be told from it, and the token is
-		# then written afresh
+		# the quoted token for 'masked' where which characters were taken out is not known: it is
+		# written afresh. How the old token spelled the rest is lost, so the run is not one to replay
 		function : private : Respelled(token : String, value : String, masked : String) ~ String {
-			plain := JsonElement->New(masked)->ToString();
-			mark := "[REDACTED]";
-
-			# where in the value each kept stretch starts and ends
-			starts := Vector->New()<IntRef>;
-			ends := Vector->New()<IntRef>;
-			taken := 0;
-			at := 0;
-			done := false;
-			while(<>done) {
-				next := masked->Find(taken, mark);
-				stop := next < 0 ? masked->Size() : next;
-				kept := masked->SubString(taken, stop - taken);
-				done := next < 0;
-
-				found := at;
-				if(starts->Size() = 0) {
-					if(kept->Size() > value->Size()) {
-						return plain;
-					};
-				}
-				else if(done) {
-					found := value->Size() - kept->Size();
-				}
-				else if(kept->Size() > 0 & at < value->Size()) {
-					found := value->Find(at + 1, kept);
-				}
-				else {
-					return plain;
-				};
-				if(found < at | found + kept->Size() > value->Size()) {
-					return plain;
-				};
-				if(<>value->SubString(found, kept->Size())->Equals(kept)) {
-					return plain;
-				};
-				starts->AddBack(IntRef->New(found));
-				at := found + kept->Size();
-				ends->AddBack(IntRef->New(at));
-				taken := stop + mark->Size();
-			};
-
-			written := Written(token, value);
-			if(written = Nil) {
-				return plain;
-			};
-
-			out := String->New();
-			out->Append('"');
-			for(k := 0; k < starts->Size(); k += 1;) {
-				if(k > 0) {
-					out->Append(mark);
-				};
-				first := written[starts->Get(k)->Get()];
-				after := written[ends->Get(k)->Get()];
-				if(first < 0 | after < first) {
-					return plain;
-				};
-				out->Append(token->SubString(first, after - first));
-			};
-			out->Append('"');
-			return out;
+			return JsonElement->New(masked)->ToString();
 		}
 
 		# the string a quoted JSON token stands for, or Nil when it is not one
@@ -7726,56 +8421,124 @@ if(tape->GetMismatch() <> Nil) {
 			return value->GetType() = JsonElement->JsonType->STRING ? value->GetString() : Nil;
 		}
 
-		# a member named for the header, masked as the header line would be
-		function : private : Authorized(value : String) ~ String {
-			return Authorized(value, Bool->New[value->Size() + 1], Bool->New[1]);
+		# the value of a member whose name says it holds a credential: all of it is one mark. One
+		# that is marks already, as a replay hands back, stays
+		method : private : Authorized(value : String) ~ String {
+			if(value->Size() = 0) {
+				return value;
+			};
+			at := 0;
+			while(at < value->Size()) {
+				size := Redactor->MarkSize(value, at);
+				if(size = 0) {
+					return Mark(value);
+				};
+				at += size;
+			};
+			return value;
 		}
 
-		# 'struck' is set for each character of the value that is taken out
-		function : private : Authorized(value : String, struck : Bool[], unknown : Bool[]) ~ String {
-			text := "Authorization: {$value}";
-			taken := Bool->New[text->Size() + 1];
-			line := MaskedString(text, true, taken, unknown);
-			if(line->StartsWith("Authorization: ")) {
-				for(i := 0; i < value->Size(); i += 1;) {
-					struck[i] := taken[i + 15];
-				};
-				return line->SubString(15, line->Size() - 15);
+		# the mark that stands for a text taken out: "[REDACTED:" and 16 hexadecimal digits and
+		# "]". The digits are the first 64 bits of SHA-256 run 2,049 times over this tape's salt and
+		# the text, so on one tape a text always has the same mark and two texts have different
+		# ones, and a replay, which masks with the tape's salt, makes the same marks as the
+		# recording did. That is what a replay compares: what was not taken out, as it is, and
+		# for what was, its mark. The text "[REDACTED]" that a prompt writes out is neither.
+		# The salt is in the tape and the mark is of the secret, so a short or guessable secret
+		# can be found from a tape by trying candidates, 2,049 hashes each: a tape is to be kept
+		# as private as the prompts in it
+		method : private : Mark(run : String) ~ String {
+			known := @tags->Find(run);
+			if(known <> Nil) {
+				return known;
 			};
-			# too deep to mask: the whole line's mask stands for it, and the run is not replayed
-			if(unknown[0]) {
-				for(i := 0; i < value->Size(); i += 1;) {
-					struck[i] := true;
-				};
-				return line;
+			digest := Cipher.Hash->SHA256("{$@salt}:{$run}"->ToByteArray());
+			for(i := 0; i < 2048; i += 1;) {
+				digest := Cipher.Hash->SHA256(digest);
 			};
-			# a key reaches from the header's name into the value. The value is written from what
-			# was taken out of it, so that what is left of it is still told apart
-			out := String->New();
-			inside := taken[14];
-			if(inside) {
-				out->Append("[REDACTED]");
+			hex := digest->ToHexString()->ToLower()->SubString(0, 16);
+			mark := "[REDACTED:{$hex}]";
+			@tags->Insert(run, mark);
+			return mark;
+		}
+
+		function : private : NewSalt() ~ String {
+			seed := String->New();
+			for(i := 0; i < 8; i += 1;) {
+				seed->Append(Float->Random()->ToString());
+				seed->Append(' ');
 			};
-			for(i := 0; i < value->Size(); i += 1;) {
-				struck[i] := taken[i + 15];
-				if(<>struck[i]) {
-					out->Append(value->Get(i));
+			seed->Append(System.Time.Date->New()->ToString());
+			seed->Append(System.Time.Timer->New(true)->GetElapsedTime()->ToString());
+			seed->Append(Thread->GetCurrentId()->ToString());
+			seed->Append(Runtime->GetProcessId()->ToString());
+			return Cipher.Hash->SHA256(seed->ToByteArray())->ToHexString()->ToLower()->SubString(0, 32);
+		}
+
+		# which characters of a text are taken out. A mark, "[REDACTED]" or one of a tape's, is
+		# never taken apart: it holds the constant and digits of a hash, nothing of a key, and a
+		# replay must find what the tape handed it as it was. A stretch that reaches past a mark
+		# on either side takes the mark with it
+		function : private : Taken(text : String) ~ Bool[] {
+			spans := Redactor->Spans(text);
+			size := text->Size();
+			at := text->Find(0, "[REDACTED");
+			while(at > -1) {
+				width := Redactor->MarkSize(text, at);
+				if(width > 0) {
+					before := at > 0 ? spans[at - 1] : false;
+					after := at + width < size ? spans[at + width] : false;
+					whole := true;
+					for(i := at; i < at + width; i += 1;) {
+						whole := whole & spans[i];
+					};
+					if(<>(whole & (before | after))) {
+						# what is taken inside it starts and ends inside it, or it is the whole
+						# mark alone: left
+						if(<>(before & spans[at]) & <>(after & spans[at + width - 1])) {
+							for(i := at; i < at + width; i += 1;) {
+								spans[i] := false;
+							};
+						};
+					};
+					at := text->Find(at + width, "[REDACTED");
 				}
-				else if(<>inside) {
-					out->Append("[REDACTED]");
+				else {
+					at := text->Find(at + 1, "[REDACTED");
 				};
-				inside := struck[i];
+			};
+			return spans;
+		}
+
+		# a text with each stretch that is taken out replaced by its mark
+		method : private : Struck(text : String, taken : Bool[]) ~ String {
+			out := String->New();
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				if(taken[i]) {
+					end := i;
+					while(end < size & taken[end]) {
+						end += 1;
+					};
+					out->Append(Mark(text->SubString(i, end - i)));
+					i := end;
+				}
+				else {
+					out->Append(text->Get(i));
+					i += 1;
+				};
 			};
 			return out;
 		}
 
-		function : Masked(elem : JsonElement) ~ JsonElement {
+		method : public : Masked(elem : JsonElement) ~ JsonElement {
 			return Masked(elem, false, Nil);
 		}
 
 		# 'header' says the value sits under a member named for the Authorization header
 		# and 'handed' holds the numbers a replay handed back, which are left as they are
-		function : private : Masked(elem : JsonElement, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
+		method : private : Masked(elem : JsonElement, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
 			if(elem = Nil) {
 				return Nil;
 			};
@@ -7835,16 +8598,26 @@ if(tape->GetMismatch() <> Nil) {
 
 			if(elem->GetType() = JsonElement->JsonType->STRING) {
 				if(header) {
-					return JsonElement->New(Authorized(Embedded(elem->GetString(), true)));
+					return JsonElement->New(Authorized(elem->GetString()));
 				};
 				return JsonElement->New(MaskedString(Embedded(elem->GetString(), false)));
 			};
 			# a key made of digits would be masked in the written text, which would then not read
 			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
 				written := elem->ToString();
-				masked := Redactor->Scrub(written);
-				if(<>masked->Equals(written)) {
-					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(masked));
+				spans := Taken(written);
+				# under a name that says it holds a credential, all of it
+				if(header & Handed(elem, handed) < 0 & <>written->StartsWith("-0e-15")) {
+					each(i : spans) {
+						spans[i] := true;
+					};
+				};
+				some := false;
+				each(i : spans) {
+					some := some | spans[i];
+				};
+				if(some) {
+					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(written, spans));
 				};
 				# a number that is written as a masked one is, and holds no key: one of the program's
 				# own, or one the model sent. It is recorded with 16 put in, which no masked number
@@ -7935,7 +8708,7 @@ if(tape->GetMismatch() <> Nil) {
 		# one way only: "[REDACTED#0#" was "[REDACTED#" in the name, "[REDACTED#n]" is a mark and
 		# says which of the alike names this is, and the rest is as the name had it. Two names that
 		# differ outside a key are so never recorded as one, whatever they spell
-		function : private : MaskedName(name : String) ~ String {
+		method : private : MaskedName(name : String) ~ String {
 			return MaskedString(name)->ReplaceAll("[REDACTED#", "[REDACTED#0#");
 		}
 
@@ -7955,16 +8728,26 @@ if(tape->GetMismatch() <> Nil) {
 		# and then two digits for each character of the masked number: 15 for a key, 00 to 09 for a
 		# digit left beside one, 10 to 14 for - + . e E. A whole number that is a key is "-0e-15",
 		# shorter than any key, so masking it again leaves it alone, as a replay needs
-		function : private : MaskedNumber(masked : String) ~ String {
+		method : private : MaskedNumber(written : String, taken : Bool[]) ~ String {
 			out := String->New();
 			out->Append("-0e-");
-			mark := "[REDACTED]";
 			i := 0;
-			while(i < masked->Size()) {
-				c := masked->Get(i);
-				if(c = '[' & masked->Find(i, mark) = i) {
+			while(i < written->Size()) {
+				c := written->Get(i);
+				if(taken[i]) {
+					# 15, and then the sixteen digits of the mark, each as two: 20 to 35
+					end := i;
+					while(end < written->Size() & taken[end]) {
+						end += 1;
+					};
+					mark := Mark(written->SubString(i, end - i));
 					out->Append("15");
-					i += mark->Size();
+					for(k := 10; k < 26; k += 1;) {
+						digit := mark->Get(k);
+						value := digit >= 'a' ? digit->As(Int) - 'a'->As(Int) + 10 : digit->As(Int) - '0'->As(Int);
+						out->Append((20 + value)->ToString());
+					};
+					i := end;
 				}
 				else {
 					if(c >= '0' & c <= '9') {
@@ -8006,22 +8789,22 @@ if(tape->GetMismatch() <> Nil) {
 		# show, in a document or in part of one, so each level of escapes is undone in turn and
 		# every key found is marked where it was written. Only those characters change: the rest
 		# stays as it was, so two texts that differ outside a key still differ
-		function : MaskedString(text : String) ~ String {
+		method : public : MaskedString(text : String) ~ String {
 			return MaskedString(text, false, Nil, Nil);
 		}
 
 		# with 'want', 'struck' is set for each character of the text that is taken out, and
 		# 'unknown' when the text was too deep to say
-		function : private : MaskedString(text : String, want : Bool, struck : Bool[], unknown : Bool[]) ~ String {
+		method : private : MaskedString(text : String, want : Bool, struck : Bool[], unknown : Bool[]) ~ String {
 			size := text->Size();
 			if(size = 0 | <>text->Has("\\")) {
+				spans := Taken(text);
 				if(want) {
-					spans := Redactor->Spans(text);
 					for(i := 0; i < size; i += 1;) {
 						struck[i] := spans[i];
 					};
 				};
-				return Redactor->Scrub(text);
+				return Struck(text, spans);
 			};
 
 			# where in the text each character of the current level was written
@@ -8033,7 +8816,7 @@ if(tape->GetMismatch() <> Nil) {
 			};
 
 			# the text as written first: a key may be spelled here and run into one that needs decoding
-			marked := Redactor->Spans(text);
+			marked := Taken(text);
 			found := false;
 			for(i := 0; i < size; i += 1;) {
 				found := found | marked[i];
@@ -8063,7 +8846,7 @@ if(tape->GetMismatch() <> Nil) {
 				begins := next_begins;
 				ends := next_ends;
 
-				hits := Redactor->Spans(plain);
+				hits := Taken(plain);
 				for(i := 0; i < plain->Size(); i += 1;) {
 					if(hits[i]) {
 						found := true;
@@ -8080,39 +8863,48 @@ if(tape->GetMismatch() <> Nil) {
 						struck[i] := marked[i];
 					};
 				};
-				return Redactor->Scrub(text);
+				return Struck(text, marked);
 			};
 
-			out := String->New();
-			inside := false;
-			for(i := 0; i < size; i += 1;) {
-				if(<>marked[i]) {
-					out->Append(text->Get(i));
-				}
-				else if(<>inside) {
-					out->Append("[REDACTED]");
+			# what a deeper level found may cut into a mark that the text holds: such a mark goes whole
+			at := text->Find(0, "[REDACTED");
+			while(at > -1) {
+				width := Redactor->MarkSize(text, at);
+				some := false;
+				for(i := at; i < at + width; i += 1;) {
+					some := some | marked[i];
 				};
-				inside := marked[i];
+				if(some) {
+					for(i := at; i < at + width; i += 1;) {
+						marked[i] := true;
+					};
+				};
+				at := text->Find(at + (width > 0 ? width : 1), "[REDACTED");
 			};
 
+			out := Struck(text, marked);
+			# what a last pass takes out of the text that is left counts too. Where each
+			# character that was kept is in the new text follows from the marks' lengths
+			again := Taken(out);
 			if(want) {
-				# what the last pass takes out of the text that is left counts too
-				again := Redactor->Spans(out);
 				at := 0;
-				inside := false;
-				for(i := 0; i < size; i += 1;) {
-					struck[i] := marked[i];
-					if(<>marked[i]) {
+				i := 0;
+				while(i < size) {
+					if(marked[i]) {
+						while(i < size & marked[i]) {
+							struck[i] := true;
+							i += 1;
+						};
+						at += 27;
+					}
+					else {
 						struck[i] := again[at];
 						at += 1;
-					}
-					else if(<>inside) {
-						at += 10;
+						i += 1;
 					};
-					inside := marked[i];
 				};
 			};
-			return Redactor->Scrub(out);
+			return Struck(out, again);
 		}
 
 		# text with one level of JSON's escapes undone, and for each character left, where it was
@@ -8203,7 +8995,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		# the text of a value with keys masked, or Nil for none
-		function : MaskedText(elem : JsonElement) ~ String {
+		method : public : MaskedText(elem : JsonElement) ~ String {
 			return elem = Nil ? Nil : Masked(elem)->ToString();
 		}
 
@@ -8217,8 +9009,8 @@ if(tape->GetMismatch() <> Nil) {
 		# string, name and number in it is masked already, so a key found now reaches across them,
 		# or is one that spells what masking itself writes: what it takes out could make two
 		# different texts one, so the run is not one to replay
-		function : private : Scrubbed(text : String) ~ String {
-			scrubbed := Redactor->Scrub(text);
+		method : private : Scrubbed(text : String) ~ String {
+			scrubbed := Struck(text, Taken(text));
 			if(<>scrubbed->Equals(text)) {
 				@gave_up += 1;
 			};
@@ -8855,7 +9647,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		function : GaveUp() ~ Int {
+		method : public : GaveUp() ~ Int {
 			return @gave_up;
 		}
 
