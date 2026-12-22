@@ -324,11 +324,8 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       for(size_t i = 0; i < response_file_size; ++i) {
         const std::wstring file_line_arg = file_line_params[i];
         wchar_t* wide_arg = new wchar_t[file_line_arg.size() + 1];
-#ifdef _WIN32
-        wcsncpy_s(wide_arg, file_line_arg.size() + 1, file_line_arg.c_str(), file_line_arg.size());
-#else
-        wcsncpy(wide_arg, file_line_arg.c_str(), file_line_arg.size());
-#endif
+        // with its end: wcsncpy wrote none on POSIX, and the argument went on into whatever followed
+        std::char_traits<wchar_t>::copy(wide_arg, file_line_arg.c_str(), file_line_arg.size() + 1);
         wide_args[i + ARG_OFFSET] = wide_arg;
       }
       argc = (int)response_file_size + ARG_OFFSET;
