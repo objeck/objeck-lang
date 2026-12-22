@@ -170,6 +170,130 @@ bundle System.AI {
 
 	#~
 	@hidden
+	Weighted values added up exactly whatever their sizes: a term is a Float times a Float times a
+	power of two, and is kept, scaled by a power of two, in the exact sum for its own band of 512
+	powers of two, so that no term overflows or underflows, however large the result and however
+	small the probability. The bands are put together from the top down, so that what huge terms
+	leave when they cancel is kept, down to the smallest Float.
+	~#
+	class ProbBands {
+		@bands : ProbSum[];  # the band of terms of size 2^(512 b) is held at b + 3, for b from -3 to 4
+		@mantissa : Float;
+		@exponent : Int;
+
+		New() {
+			@bands := ProbSum->New[8];
+			each(i : 8) {
+				@bands[i] := ProbSum->New();
+			};
+		}
+
+		# x times mantissa times 2^exponent. A term below 2^-1200 is below half the smallest Float
+		# even when millions are added, and is left out
+		method : public : Add(x : Float, mantissa : Float, exponent : Int) ~ Nil {
+			if(x = 0.0 | mantissa = 0.0) {
+				return;
+			};
+
+			size := Float->Floor(Float->Log2(x->Abs()))->As(Int) + exponent;
+			if(size < -1200) {
+				return;
+			};
+
+			band := size / 512;
+			if(size < 0 & band * 512 <> size) {
+				band -= 1;
+			};
+
+			@bands[band + 3]->AddProduct(ScaleBy(x, exponent - band * 512), mantissa);
+		}
+
+		# the sum as a Float, correctly rounded but for a result among the smallest Floats, which is
+		# rounded twice, once to 53 digits and once to the digits it has there
+		method : public : Total() ~ Float {
+			Combine();
+			return ScaleBy(@mantissa, @exponent);
+		}
+
+		# the sum as a Float of 0.5 to 1 in size, or 0, which times 2 to the exponent is the sum: held so
+		# that a sum below the smallest Float keeps its digits, as well as one above the largest
+		method : public : GetMantissa() ~ Float {
+			Combine();
+			return @mantissa;
+		}
+
+		method : public : GetExponent() ~ Int {
+			Combine();
+			return @exponent;
+		}
+
+		# the bands put together from the top down
+		method : private : Combine() ~ Nil {
+			shift := Float->Pow(2.0, 512.0);
+			acc := ProbSum->New();
+			band := 4;
+			total := 0.0;
+			while(band >= -3) {
+				part := @bands[band + 3];
+				each(i : part->GetCount()) {
+					acc->Add(part->GetPart(i));
+				};
+
+				total := acc->Total();
+				if(band > -3) {
+					# not cancelled: what the lower bands hold is below the last digit
+					if(total->Abs() > 2.582249878086909e120) {
+						@mantissa := total;
+						@exponent := band * 512;
+						Normalize();
+						return;
+					};
+
+					lower := ProbSum->New();
+					each(i : acc->GetCount()) {
+						lower->Add(acc->GetPart(i) * shift);
+					};
+					acc := lower;
+				};
+
+				band -= 1;
+			};
+
+			@mantissa := total;
+			@exponent := -3 * 512;
+			Normalize();
+		}
+
+		method : private : Normalize() ~ Nil {
+			if(@mantissa = 0.0) {
+				@exponent := 0;
+				return;
+			};
+
+			size := Float->Floor(Float->Log2(@mantissa->Abs()))->As(Int) + 1;
+			@mantissa := ScaleBy(@mantissa, 0 - size);
+			@exponent += size;
+		}
+
+		# x times 2^k where the result is a Float, by steps that never overflow or underflow before it does
+		function : ScaleBy(x : Float, k : Int) ~ Float {
+			big := Float->Pow(2.0, 1000.0);
+			small := Float->Pow(2.0, -1000.0);
+			while(k > 1000) {
+				x *= big;
+				k -= 1000;
+			};
+			while(k < -1000) {
+				x *= small;
+				k += 1000;
+			};
+
+			return x * Float->Pow(2.0, k->As(Float));
+		}
+	}
+
+	#~
+	@hidden
 	Probabilities that are added up, each given as a number and as a logarithm, so that the share of
 	results whose weights are each too small to be numbers is still found: those are added through
 	their logarithms, the rest as numbers.
@@ -2905,12 +3029,15 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		#~
-		@return the mean of a numeric result
+		@return the mean of a numeric result: the probability-weighted sum of the results, added up
+		exactly whatever their sizes and however small the probabilities (a result of 1e300 on a path of
+		1e-620 adds 1e-320), so that results which cancel leave what is beside them, and always finite
+		where the results are, within their smallest and largest. An infinite result, or one that is not
+		a number, that can happen makes the mean so.
 		~#
 		method : public : Mean() ~ Float {
 			RequireNumeric();
-			# the finite results' range, which the mean cannot leave; results near either end of what a
-			# Float holds are summed scaled, so that their shares neither overflow nor vanish
+			# the finite results' range, which the mean cannot leave
 			least := Float->Inf();
 			most := Float->NegInf();
 			each(i : @count) {
@@ -2922,60 +3049,27 @@ posterior->Outcomes();                         # every distinct result, most pro
 					};
 				};
 			};
-			# a result beyond 1e290 is summed in a sum of its own, scaled, and the others in another, so
-			# that results near either end of what a Float holds do not swallow a result beside them
-			# that is smaller by hundreds of orders of magnitude
-			rest_size := 0.0;
-			each(i : @count) {
-				if(Possible(i)) {
-					x := @values[i]->ToNumber();
-					if(x - x = 0.0 & x->Abs() <= 1.0e290 & x->Abs() > rest_size) {
-						rest_size := x->Abs();
-					};
-				};
-			};
-			scale := 1.0;
-			if(rest_size < 1.0e-290) {
-				scale := Float->Pow(2.0, 600.0);
-			};
-			big_scale := Float->Pow(2.0, -64.0);
 
-			sum := ProbSum->New();
-			big := ProbSum->New();
-			# terms below 1e-290, which are added up times 2^1000 so that the many that are each too small to
-			# be a number still count where the mean is that small
-			faint := ProbSum->New();
+			bands := ProbBands->New();
 			unbounded := 0.0;
 			each(i : @count) {
 				# a result that was ruled out may be infinite, and 0 times that is not a number
 				if(Possible(i)) {
 					x := @values[i]->ToNumber();
-					if(@values[i]->GetKind() = ProbValue->Kind->INT & @weights[i] >= 1.0e-300) {
+					if(@values[i]->GetKind() = ProbValue->Kind->INT) {
 						# in two parts, each of which a Float holds exactly
 						n := @values[i]->AsInt();
 						low := n % 4294967296;
-						sum->AddProduct(@weights[i], (n - low)->As(Float) * scale);
-						sum->AddProduct(@weights[i], low->As(Float) * scale);
+						AddTerm(bands, i, (n - low)->As(Float), 0);
+						AddTerm(bands, i, low->As(Float), 0);
 					}
 					else if(x - x <> 0.0) {
 						unbounded += x;
 					}
-					else if(x->Abs() > 1.0e290) {
-						big->Add(Share(i, x * big_scale));
-					}
 					else {
-						term := Faint(i, x * scale);
-						if(term = 0.0) {
-							sum->Add(Share(i, x * scale));
-						}
-						else {
-							faint->Add(term);
-						};
+						AddTerm(bands, i, x, 0);
 					};
 				};
-			};
-			each(i : faint->GetCount()) {
-				sum->Add(faint->GetPart(i) * Float->Pow(2.0, -1000.0));
 			};
 
 			# an infinite result, or one that is not a number, decides the mean
@@ -2983,73 +3077,47 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return unbounded;
 			};
 			if(least > most) {
-				return sum->Total() / scale;
+				return 0.0;
 			};
 			if(least = most) {
 				return least;
 			};
 
-			mean := sum->Total() / scale;
-			if(big->GetCount() > 0) {
-				mean := WithBig(sum, scale, big, big_scale);
-			};
+			mean := bands->Total();
 			if(mean < least) {
 				return least;
 			};
 			return mean > most ? most : mean;
 		}
 
-		# the mean when some results are huge: both sums added up as they are, so that what the huge
-		# results leave when they cancel is kept
-		method : private : WithBig(sum : ProbSum, scale : Float, big : ProbSum, big_scale : Float) ~ Float {
-			# near the end of what a Float holds, what the others add is below its last digit
-			top := big->Total();
-			if(top->Abs() > 1.0e288 | sum->GetCount() = 0) {
-				return top / big_scale;
+		# x times 2^extra times the weight of result i, added to the bands: the weight as a Float times a power of
+		# two, from the Float where there is one and otherwise from the logarithm, which holds what a
+		# Float does not; the logarithm of 2 in two parts, so that a multiple of it loses no digits
+		method : private : AddTerm(bands : ProbBands, i : Int, x : Float, extra : Int) ~ Nil {
+			if(x = 0.0) {
+				return;
 			};
 
-			whole := ProbSum->New();
-			each(i : sum->GetCount()) {
-				whole->Add(sum->GetPart(i) / scale);
-			};
-			each(i : big->GetCount()) {
-				whole->Add(big->GetPart(i) / big_scale);
+			if(@weights[i] >= 1.0e-290) {
+				exponent := Float->Floor(Float->Log2(@weights[i]))->As(Int);
+				bands->Add(x, ProbBands->ScaleBy(@weights[i], 0 - exponent), exponent + extra);
+				return;
 			};
 
-			return whole->Total();
+			log := @logs[i];
+			whole := Float->Floor(log / 0.6931471805599453);
+			# a path below 2^-3000 adds nothing to a Float, and the logarithm may be minus infinity
+			if(log - log <> 0.0 | whole < -3000.0) {
+				return;
+			};
+
+			rest := (log - whole * 0.693147180369123816490) - whole * 1.90821492927058770002e-10;
+			bands->Add(x, Float->Exp(rest), whole->As(Int) + extra);
 		}
 
-		# x times the weight of result i, times 2^1000, where that is below 1e-290 and so loses digits
-		# or all of them as a Float; 0 where it does not
-		method : private : Faint(i : Int, x : Float) ~ Float {
-			if(x = 0.0 | @logs[i] = Float->NegInf()) {
-				return 0.0;
-			};
-
-			size := x->Abs()->Log() + @logs[i];
-			if(size >= -667.0) {
-				return 0.0;
-			};
-
-			term := Float->Exp(size + 693.1471805599453);
-			return x > 0.0 ? term : 0.0 - term;
-		}
-
-		# x times the weight of result i, through logarithms when the weight is too small to multiply by
-		method : private : Share(i : Int, x : Float) ~ Float {
-			if(@weights[i] >= 1.0e-300 | x = 0.0) {
-				return @weights[i] * x;
-			};
-
-			term := Float->Exp(x->Abs()->Log() + @logs[i]);
-			return x > 0.0 ? term : 0.0 - term;
-		}
-
-		# how far result i lies from result 'anchor', times 'factor': halves, so that opposite huge
-		# results do not overflow, or a large power of two where all the results are tiny, so that
-		# the smallest Floats are not rounded away. Ints are subtracted as Ints, so that neighbours
-		# past 2 to the 53rd differ
-		method : private : Distance(i : Int, anchor : Int, factor : Float) ~ Float {
+		# how far result i lies from result 'anchor'; Ints are subtracted as Ints, so that neighbours
+		# past 2 to the 53rd differ. Infinite where the Floats are far apart, for HalfDistance
+		method : private : Distance(i : Int, anchor : Int) ~ Float {
 			x := @values[i];
 			start := @values[anchor];
 			if(x->GetKind() = ProbValue->Kind->INT & start->GetKind() = ProbValue->Kind->INT) {
@@ -3057,11 +3125,17 @@ posterior->Outcomes();                         # every distinct result, most pro
 				b := start->AsInt();
 				# two of one sign cannot overflow when subtracted
 				if((a >= 0 & b >= 0) | (a < 0 & b < 0)) {
-					return (a - b)->As(Float) * factor;
+					return (a - b)->As(Float);
 				};
 			};
 
-			return x->ToNumber() * factor - start->ToNumber() * factor;
+			return x->ToNumber() - start->ToNumber();
+		}
+
+		# half of that, where opposite results near the ends of what a Float holds are further apart
+		# than a Float holds
+		method : private : HalfDistance(i : Int, anchor : Int) ~ Float {
+			return @values[i]->ToNumber() * 0.5 - @values[anchor]->ToNumber() * 0.5;
 		}
 
 		#~
@@ -3105,6 +3179,12 @@ posterior->Outcomes();                         # every distinct result, most pro
 			anchor := -1;
 			each(i : @count) {
 				if(Possible(i)) {
+					x := @values[i]->ToNumber();
+					# a result that is infinite or not a number makes the variance not a number
+					if(x - x <> 0.0) {
+						return Float->Inf() - Float->Inf();
+					};
+
 					if(anchor < 0) {
 						anchor := i;
 					}
@@ -3117,48 +3197,34 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return Float->NegInf();
 			};
 
-			# the distances are halved, or multiplied by 2^600 when every result is smaller than 1e-290,
-			# where a half would round the smallest Floats away
-			top := 0.0;
+			# each distance is a Float times 1 or 2, so that two huge results of opposite signs are not
+			# further apart than a Float holds, and no distance is rounded to a smaller scale than its own
+			distances := Float->New[@count];
+			units := Int->New[@count];
+			sum := ProbBands->New();
 			each(i : @count) {
 				if(Possible(i)) {
-					x := @values[i]->ToNumber();
-					if(x - x = 0.0 & x->Abs() > top) {
-						top := x->Abs();
+					distances[i] := Distance(i, anchor);
+					if(distances[i] - distances[i] <> 0.0) {
+						distances[i] := HalfDistance(i, anchor);
+						units[i] := 1;
 					};
+					AddTerm(sum, i, distances[i], units[i]);
 				};
 			};
-			factor := 0.5;
-			shift := 2.0->Log();
-			if(top < 1.0e-290) {
-				factor := Float->Pow(2.0, 600.0);
-				shift := 0.0 - factor->Log();
-			};
 
-			# the mean of the scaled distances, then each result's distance from that
-			sum := ProbSum->New();
-			each(i : @count) {
-				if(Possible(i)) {
-					sum->Add(Share(i, Distance(i, anchor, factor)));
-				};
-			};
-			mean := sum->Total();
-
+			# the mean of the distances, as a Float of 0.5 to 1 times a power of two, which is as exact as
+			# a Float of any size, and then each result's distance from that
+			mantissa := sum->GetMantissa();
+			exponent := sum->GetExponent();
 			terms := Float->New[@count];
 			largest := Float->NegInf();
 			each(i : @count) {
 				terms[i] := Float->NegInf();
 				if(Possible(i)) {
-					d := Distance(i, anchor, factor) - mean;
-					if(d <> 0.0) {
-						terms[i] := @logs[i] + 2.0 * (d->Abs()->Log() + shift);
-						# a result that is not a number, or infinitely far off, makes the variance so
-						if(terms[i] <> terms[i]) {
-							return terms[i];
-						};
-						if(terms[i] > largest) {
-							largest := terms[i];
-						};
+					terms[i] := @logs[i] + 2.0 * LogDeviation(distances[i], units[i], mantissa, exponent);
+					if(terms[i] > largest) {
+						largest := terms[i];
 					};
 				};
 			};
@@ -3173,6 +3239,38 @@ posterior->Outcomes();                         # every distinct result, most pro
 			};
 
 			return largest + total->Log();
+		}
+
+		# the logarithm of how far d * 2^unit lies from m * 2^exponent, of which neither is rounded to the
+		# size of the other: where one is 2^80 times the other the difference is the larger, and otherwise
+		# both are held in units of 2^exponent, where neither overflows nor underflows
+		function : private : LogDeviation(d : Float, unit : Int, m : Float, exponent : Int) ~ Float {
+			two := 0.6931471805599453;
+			if(m = 0.0) {
+				if(d = 0.0) {
+					return Float->NegInf();
+				};
+
+				return d->Abs()->Log() + unit->As(Float) * two;
+			};
+			if(d = 0.0) {
+				return m->Abs()->Log() + exponent->As(Float) * two;
+			};
+
+			gap := Float->Floor(Float->Log2(d->Abs()))->As(Int) + unit - exponent;
+			if(gap > 80) {
+				return d->Abs()->Log() + unit->As(Float) * two;
+			};
+			if(gap < -80) {
+				return m->Abs()->Log() + exponent->As(Float) * two;
+			};
+
+			difference := ProbBands->ScaleBy(d, unit - exponent) - m;
+			if(difference = 0.0) {
+				return Float->NegInf();
+			};
+
+			return difference->Abs()->Log() + exponent->As(Float) * two;
 		}
 
 		#~
@@ -3439,6 +3537,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		function : Round4(x : Float) ~ String {
+			# a number this large is a whole number already, and 10000 times it is not a Float
+			if(x->Abs() > 1.0e300 & x - x = 0.0) {
+				return x->ToString();
+			};
+
 			return (Float->Round(x * 10000.0) / 10000.0)->ToString();
 		}
 

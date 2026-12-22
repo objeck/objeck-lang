@@ -128,9 +128,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   each path's probability to a `Float` before adding, so a result of four paths of 2e-324 had a `Probability` and a
   `Quantile` at that probability that skipped it. Probabilities are now added exactly times 2^1000 (a `Float` can
   hold them there), so `Quantile(Probability(x))` is `x` and the quantile never goes down as the level goes up, also
-  across the two halves of the range. `Mean` adds terms below 1e-290 the same way (it was 0 for a mean of four terms
+  across the two halves of the range. `Mean` adds terms the same way (it was 0 for a mean of four terms
   of 2e-324), and `Outcomes` orders results whose probabilities are a few of the smallest `Float`s and round alike by
   their logarithms. Tests: `prob_rare_paths_test`.
+- `Posterior->Mean` no longer returns 0 where the mean is a number a `Float` holds: it scaled a large result by 2^-64
+  before multiplying by its probability, so 1e300 on a path of 1e-620 (a mean of 1e-320) underflowed before it was
+  scaled back. Each result times its probability is now added exactly, as a `Float` times a power of two, in a sum for
+  its own band of 512 powers of two, the bands are combined from the top down (what huge results of opposite signs leave
+  when they cancel is kept, down to the smallest `Float`), and one rounding at the end gives the mean, which stays
+  inside the smallest and largest result. `Variance`, `StdDev`, `LogVariance` and `LogStdDev` form the mean of the
+  distances the same way and take each result's distance from it at its own scale, where one scale for all lost results a
+  few of the smallest `Float`s apart as soon as any result, however unlikely, was large; and a summary (`ToString`) of a
+  mean past 1e304 is no longer printed as infinity. The last digits of some variances and deviations change (by one to
+  four units in the 16th digit, where the mean's rounded products are now exact; a deviation near 1e-305 by up to
+  1e-13, the resolution of the logarithm it is the exponential of). Tests: `prob_mean_exact_test`.
 - `Posterior->Quantile` is exact where the posterior is. It compared a cumulative probability with the level after
   allowing a relative 1e-12, which is more than the gap between a level and a cumulative probability can be: for a
   model returning 0 or 1000000, each with probability 0.5, `Quantile(0.5000000000001)` was 0, not 1000000. The

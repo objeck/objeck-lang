@@ -17805,6 +17805,12 @@
 				}
 			}
 		},
+		"System.AI.ProbBands": {
+			"description": "",
+			"functions": {
+
+			}
+		},
 		"System.AI.ProbError": {
 			"description": "Raised by the probabilistic execution classes for a call that cannot be answered: a probability outside 0 to 1, a distribution parameter that is not valid, an observation that ruled out every run, an enumeration of a continuous choice. The message names the problem. Uncaught, the program ends printing it; catch it with try { } on(e : ProbError) { }.",
 			"functions": {
@@ -32706,6 +32712,12 @@
 			}
 		],
 		"Posterior": [
+			{
+				"bundle": "System.AI",
+				"file": "ai.obl"
+			}
+		],
+		"ProbBands": [
 			{
 				"bundle": "System.AI",
 				"file": "ai.obl"
