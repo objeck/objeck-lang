@@ -3559,6 +3559,7 @@ namespace frontend {
     bool is_try_guarded = false;
     bool is_otherwise_intrinsic;
     bool is_class_receiver = false;
+    bool is_unqualified = false;
     // Subscript applied to the RESULT of this call, as in 'GetItems()[0]'.
     // Distinct from Variable::indices, which subscripts a named variable.
     // Defaulted in-class so the five constructors need not each set it.
@@ -3690,6 +3691,14 @@ namespace frontend {
     // the compiler writes for a 'model' or an 'agent', whose names a program's variables may share.
     bool IsClassReceiver() const { return is_class_receiver; }
     void SetClassReceiver() { is_class_receiver = true; }
+
+    // 'Run(x)', with nothing before it: the variable name is the class the call is written in, put there
+    // by the parser. It is not a name in the program, so no variable is meant by it.
+    bool IsUnqualified() const { return is_unqualified; }
+    void SetUnqualified() { is_unqualified = true; }
+
+    // the name of the receiver is never looked up as a variable
+    bool HasNoVariableReceiver() const { return is_class_receiver || is_unqualified; }
 
     // Subscript applied to this call's result: 'GetItems()[0]'
     ExpressionList* GetCallIndices() { return call_indices; }

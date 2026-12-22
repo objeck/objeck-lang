@@ -756,6 +756,31 @@ std::wstring ContextAnalyzer::CallDetail(MethodCall* method_call)
   return detail;
 }
 
+/****************************
+ * A name before '->' is a variable before it
+ * is a class. When the call then fails, say
+ * which of the two was meant
+ ****************************/
+std::wstring ContextAnalyzer::NameClashDetail(MethodCall* method_call)
+{
+  std::wstring name = method_call->GetVariableName();
+  SymbolEntry* entry = nullptr;
+  if(method_call->GetVariable()) {
+    name = method_call->GetVariable()->GetName();
+    entry = method_call->GetVariable()->GetEntry();
+  }
+  else if(!name.empty() && !method_call->HasNoVariableReceiver() && current_method) {
+    entry = GetEntry(name);
+  }
+
+  if(!entry || !entry->GetType() || name.empty() || !HasProgramOrLibraryClass(name)) {
+    return L"";
+  }
+
+  return L"\n\t'" + name + L"' is the variable (" + DescribeType(entry->GetType()) + L") here, not the class '" + name +
+    L"': a variable comes before a class of the same name. Rename the variable to call the class";
+}
+
 // what a value in a JSON literal can be (see Parser::ParseJsonObject)
 static const wchar_t* const JSON_VALUE_KINDS = L"a String, Int, Float, Bool, Nil, JsonElement, or a nested { } or [ ]";
 
@@ -818,7 +843,7 @@ std::wstring ContextAnalyzer::Elaborate(ParseNode* node, const std::wstring& msg
     while(!head.empty() && head[head.size() - 1] == L'\n') {
       head.erase(head.size() - 1);
     }
-    return head + CallDetail(diag_call);
+    return head + CallDetail(diag_call) + NameClashDetail(diag_call);
   }
 
   // an operator between a String and a number: say how to convert
@@ -5167,6 +5192,8 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
 
       AnalyzeVariable(method_call->GetVariable(), depth + 1);
 
+      CheckTypeOfVariable(method_call->GetVariable(), static_cast<Expression*>(method_call));
+
       Type* type_of = method_call->GetTypeOf();
       if(SearchProgramClasses(type_of->GetName())) {
         Class* klass = SearchProgramClasses(type_of->GetName());
@@ -5312,6 +5339,15 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
 
     // static check
     const std::wstring variable_name = method_call->GetVariableName();
+
+    // 'X->New(..)' and the reference 'X->F(Int) ~ Int' can only be of a class, whatever variable has its
+    // name. For any other call a variable comes before a class (docs/FEATURES.md, "A variable with the name of a class").
+    if(!method_call->GetVariable() && !method_call->HasNoVariableReceiver() &&
+       (method_call->GetCallType() == NEW_INST_CALL || method_call->IsFunctionDefinition()) &&
+       !(current_method && current_method->HasGenericName(variable_name)) && HasProgramOrLibraryClass(variable_name)) {
+      method_call->SetClassReceiver();
+    }
+
     SymbolEntry* entry = GetEntry(method_call, variable_name, depth);
     if(entry) {
       entry->WasLoaded();
@@ -5323,17 +5359,50 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
     else if(method_call->GetVariable()) {
       AnalyzeVariable(method_call->GetVariable(), depth + 1);
     }
-    else if(capture_lambda && !method_call->IsClassReceiver()) {
-      const std::wstring full_class_name = GetProgramOrLibraryClassName(variable_name);
-      if(!HasProgramOrLibraryEnum(full_class_name) && !HasProgramOrLibraryClass(full_class_name)) {
+    else if(capture_lambda && !method_call->HasNoVariableReceiver()) {
+      std::wstring full_class_name = GetProgramOrLibraryClassName(variable_name);
+      const bool is_type = HasProgramOrLibraryEnum(full_class_name) || HasProgramOrLibraryClass(full_class_name);
+      // a captured variable, or a field, before a class of its name, as outside a lambda
+      const bool is_variable = is_type && ((entry && !entry->IsLocal()) ||
+                                           (!entry && !capture_frames.empty() && ResolveCaptureEntry(variable_name, capture_frames.size() - 1)));
+      if(is_variable) {
+        full_class_name = variable_name;
+      }
+      if(!is_type || is_variable) {
         Variable* variable = TreeFactory::Instance()->MakeVariable(static_cast<Expression*>(method_call)->GetFileName(),
                                                                    static_cast<Expression*>(method_call)->GetLineNumber(),
                                                                    static_cast<Expression*>(method_call)->GetLinePosition(),
                                                                    full_class_name);
+        if(is_variable) {
+          variable->SetCompilerWritten();   // the receiver of a call, not the name by itself
+        }
         AnalyzeVariable(variable, depth + 1);
         method_call->SetVariable(variable);
         entry = GetEntry(method_call, full_class_name, depth);
       }
+    }
+
+    // An object is made from a class: 'x->New()' of a variable left the variable's value on the stack as
+    // well as the new object, which the VM refuses.
+    if(entry && entry->GetType() && method_call->GetCallType() == NEW_INST_CALL) {
+      const std::wstring type_name = DescribeType(entry->GetType());
+      ProcessError(static_cast<Expression*>(method_call), L"'" + variable_name + L"' is a variable (" + type_name + L"), and 'New(..)' is called on a class" +
+                   (entry->GetType()->GetType() == CLASS_TYPE && !entry->GetType()->GetDimension() ? L": write '" + type_name + L"->New(..)'" : L""));
+      method_call->SetEvalType(entry->GetType(), false);
+      --nested_call_depth;
+      return;
+    }
+
+    // a 'ref' parameter (#1243) holds the caller's cell, an array of one: the call is on the value in it,
+    // which AnalyzeVariable reads as element 0, not on the array
+    if(entry && entry->IsReference() && !method_call->GetVariable()) {
+      Variable* variable = TreeFactory::Instance()->MakeVariable(static_cast<Expression*>(method_call)->GetFileName(),
+                                                                 static_cast<Expression*>(method_call)->GetLineNumber(),
+                                                                 static_cast<Expression*>(method_call)->GetLinePosition(), variable_name);
+      variable->SetCompilerWritten();
+      AnalyzeVariable(variable, depth + 1);
+      method_call->SetVariable(variable);
+      entry = variable->GetEntry();
     }
 
     // A method's own type parameter is not a class (#1242): 'T->New()' or
@@ -5478,6 +5547,8 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
            klass, lib_klass, is_enum_call) && !IsCascade(entry)) {
           ProcessError(static_cast<Expression*>(method_call), L"Invalid class type or assignment");
         }
+        // an enum captured by a lambda, or an element of an enum array: its value is the receiver
+        method_call->SetEnumCall(is_enum_call);
       }
       else {
         if(!AnalyzeExpressionMethodCall(entry, encoding, klass, lib_klass) && !IsCascade(entry)) {
@@ -6259,8 +6330,8 @@ Class* ContextAnalyzer::AnalyzeProgramMethodCall(MethodCall* method_call, std::w
         klass = SearchProgramClasses(entry->GetType()->GetName());
       }
     }
-    // static method call
-    if(!klass) {
+    // static method call; a variable, of whatever type, is not the class that has its name
+    if(!klass && !entry) {
       klass = SearchProgramClasses(variable_name);
     }
   }
@@ -6314,8 +6385,8 @@ LibraryClass* ContextAnalyzer::AnalyzeLibraryMethodCall(MethodCall* method_call,
       }
     }
   }
-  // static method call
-  if(!klass) {
+  // static method call; a variable, of whatever type, is not the class that has its name
+  if(!klass && !entry) {
     klass = SearchLibraryClasses(variable_name, program->GetLibUses(current_class->GetFileName()));
   }
 
@@ -9312,6 +9383,21 @@ void ContextAnalyzer::AnalyzeFunctionReference(LibraryClass* klass, MethodCall* 
 }
 
 /****************************
+ * 'x->TypeOf(C)' of a number, a function or an enum:
+ * the value has no class to ask about, and was read
+ * as a reference
+ ****************************/
+void ContextAnalyzer::CheckTypeOfVariable(Variable* variable, Expression* expression)
+{
+  Type* type = variable->GetEntry() ? variable->GetEntry()->GetType() : nullptr;
+  if(type && type->GetType() != VAR_TYPE && type->GetType() != NIL_TYPE && !variable->GetCastType() &&
+     (type->GetDimension() == 0 || variable->GetIndices()) &&
+     (type->GetType() != CLASS_TYPE || HasProgramOrLibraryEnum(type->GetName()))) {
+    ProcessError(expression, L"Invalid 'TypeOf' check, only complex classes are supported: '" + variable->GetName() + L"' is " + DescribeType(type));
+  }
+}
+
+/****************************
  * Analyzes a cast
  ****************************/
 void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
@@ -9378,6 +9464,10 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     if(expression->GetExpressionType() == METHOD_CALL_EXPR &&
        (static_cast<MethodCall*>(expression)->GetCallType() == NEW_INST_CALL || static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {
       ProcessError(expression, L"Invalid 'TypeOf' check during object instantiation");
+    }
+
+    if(expression->GetExpressionType() == VAR_EXPR) {
+      CheckTypeOfVariable(static_cast<Variable*>(expression), expression);
     }
 
     Type* type_of = expression->GetTypeOf();
@@ -10147,7 +10237,7 @@ void ContextAnalyzer::AnalyzeFor(For* for_stmt, const int depth)
   if(cond_expr && cond_expr->GetRight() && cond_expr->GetRight()->GetExpressionType() == METHOD_CALL_EXPR) {
     MethodCall* mthd_call_expr = static_cast<MethodCall*>(cond_expr->GetRight());
     const std::wstring cond_expr_name = mthd_call_expr->GetVariableName();
-    if(IsRangeName(cond_expr_name)) {
+    if(IsRangeName(cond_expr_name) && (mthd_call_expr->GetCallType() == NEW_INST_CALL || !GetEntry(cond_expr_name))) {
       AnalyzeMethodCall(mthd_call_expr, depth + 1);
       is_range = true;
     }
@@ -13820,7 +13910,7 @@ bool ContextAnalyzer::InvalidStatic(MethodCall* method_call, Method* method)
      method->GetMethodType() != NEW_PUBLIC_METHOD && method->GetMethodType() != NEW_PRIVATE_METHOD) {
     // a receiver captured by a lambda is loaded from closure memory, so an
     // instance call on it is valid even though the lambda itself is static
-    SymbolEntry* entry = method_call->IsClassReceiver() ? nullptr : GetEntry(method_call->GetVariableName());
+    SymbolEntry* entry = method_call->HasNoVariableReceiver() ? nullptr : GetEntry(method_call->GetVariableName());
     if(entry && (entry->IsLocal() || entry->IsStatic() || entry->IsClosureEntry())) {
       return false;
     }
@@ -14000,6 +14090,8 @@ SymbolEntry* ContextAnalyzer::ResolveCaptureEntry(const std::wstring& name, size
     const std::wstring var_scope_name = frame.method->GetName() + L':' + name;
     copy_entry = TreeFactory::Instance()->MakeSymbolEntry(var_scope_name, outer_capture->GetType(), false, false);
     copy_entry->SetClosureEntry();
+    // as in AnalyzeVariable: what is captured of a 'ref' parameter is its cell (#1243)
+    copy_entry->SetReference(outer_capture->IsReference());
     symbol_table->GetSymbolTable(current_class->GetName())->AddEntry(copy_entry, true);
     outer.lambda->AddClosure(copy_entry, outer_capture);
   }
@@ -14062,8 +14154,8 @@ SymbolEntry* ContextAnalyzer::GetEntry(MethodCall* method_call, const std::wstri
     AnalyzeVariable(variable, depth);
     entry = variable->GetEntry();
   }
-  else if(method_call->IsClassReceiver()) {
-    entry = nullptr;   // a class by its place in the syntax: no variable of that name is meant
+  else if(method_call->HasNoVariableReceiver()) {
+    entry = nullptr;   // a class by its place in the syntax, or no receiver: no variable of that name is meant
   }
   else {
     entry = GetEntry(variable_name);

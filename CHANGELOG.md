@@ -125,6 +125,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A 429 or 503 that says the account is out of quota or credit is not retried.** The OpenAI stream passed no body to the retry rule, so an `insufficient_quota` 429 was retried; it now reads the error body, and `HttpClient` and `HttpsClient` do not retry a response that names `insufficient_quota`, `credit_balance_exhausted` or `spend_limit_exceeded` either. A plain 429 retries as before. Tests: `stream_members_strict_test` (849 replies), `billing_retry_test`.
 - **A malformed `infer` no longer ends the compiler.** `infer Coin() using enumerate(1, 2) ?? Nil` was an access violation in place of the error, as was an operator, a call or the end of the file after one. An expression that is not a variable on the left of `:=`, and a `ref` parameter with no type could do the same.
 - **`infer Coin(...)` is always the model `Coin`.** A variable, parameter, field or lambda parameter named `Coin`, of a class with a `Model` method, was used in its place with no message. The distribution after `sample` and the library classes behind `model`, `agent` and `prompt` are held to the same, and a model in a bundle runs itself when a class outside has its name.
+- **A variable with the name of a class is the variable in every call.** `Named->ToString()` with `Named : Int` inside `class Named` was
+  compiled as a call of the class, which the VM refused as invalid bytecode; with a `String`, a `Vector` or an array it could run the
+  class's method on the other type's value, and in a lambda the captured variable was passed over for the class. The call is now the
+  variable's, and if its type has no such method the compile error says that the name is the variable. `Named->New(..)` and a
+  function reference are always the class, and a call with nothing before it (`Run(x)`) in a class is no longer taken for a call on a
+  parameter with the class's name. The rules are in `docs/FEATURES.md`, "A variable with the name of a class".
+  **Changed:** a lambda that called a function of the class through a captured variable's name is now a compile error, and
+  `Named->New(..)` with a variable of another class makes a `Named` and not one of the variable's class.
+- **Other calls that compiled to bytecode the VM refuses.** `thing->New(..)` on a variable and `n->TypeOf(String)` on a number or an enum
+  are compile errors; a method of an enum that a lambda captured, or of an element of an enum array (`tones[1]->ToString()`), works.
+- **A call on a `ref` parameter is made on its value.** It was made on the array of one that carries it: `n->ToString()` of 11 was `[11]`
+  and `s->Size()` of any `String` was 1. Tests: `ref_parameter_receiver`, `variable_named_like_class_test`.
 - **`sample` and `observe` cannot name a parameter or a variable inside a model.** A parameter called `sample` was accepted and then could not be used; it is now a compile error that says the word is reserved there. Outside a model both stay ordinary names.
 - **A string interpolation cannot read the compiler's own variables.** `"{$prob$trace}"` in a model and `"{$agent$i}"` in an agent compiled; each is now an undefined variable.
 - **The editor works inside the body of a `model` in a `bundle`.** Completion there offered no variables and hover answered nothing.
