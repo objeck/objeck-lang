@@ -2172,6 +2172,14 @@ jobs:
       - name: Differential and verifier markers have a stated reason
         run: python3 tools/cicd/check_diff_markers.py
 
+      # The record oracles (programs/regression/record_oracle_*_test.obs) write down what every public getter of a record says;
+      # a getter added to a record and not to its oracle would be a member nobody tests.
+      - name: Oracle tests fingerprint every public getter of their records
+        run: python3 tools/cicd/check_oracle_getters.py
+
+      - name: The getter check can still find a getter left out
+        run: python3 tools/cicd/check_oracle_getters.py --test
+
       - name: Differential runner catches divergence
         run: python3 programs/regression/test_run_differential.py
 

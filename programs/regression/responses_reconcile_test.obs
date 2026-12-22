@@ -595,7 +595,9 @@ class StreamEventsStrictTest {
 			announced += ",'name':" + Str(item->Get("name")->GetString());
 		};
 		announced += "}";
-		events->AddBack(Ev("response.output_item.added", "'sequence_number':1,'output_index':{$slot},'item':{$announced}"));
+		# the events of a stream are numbered in the order they come in: the items go one after the other
+		first_number := 1 + slot * 10;
+		events->AddBack(Ev("response.output_item.added", "'sequence_number':{$first_number},'output_index':{$slot},'item':{$announced}"));
 
 		if(type->Equals("message")) {
 			parts := item->Get("content");
@@ -668,7 +670,8 @@ class StreamEventsStrictTest {
 			events->AddBack(Ev("response.image_generation_call.completed", "'item_id':'{$id}','output_index':{$slot}"));
 		};
 
-		events->AddBack(Ev("response.output_item.done", "'sequence_number':50,'output_index':{$slot},'item':{$whole}"));
+		done_number := 5 + slot * 10;
+		events->AddBack(Ev("response.output_item.done", "'sequence_number':{$done_number},'output_index':{$slot},'item':{$whole}"));
 		return events;
 	}
 
@@ -1067,7 +1070,7 @@ class StreamEventsStrictTest {
 			"an event of a kind other than a delta or an annotation, dropped, said twice (a part announced twice fails), put after or before its neighbour, or of a kind that is not known: it says again what the item done and the finished response say. (An event of a kind that is not known is let by, the API adds kinds.)",
 			"the place of an annotation (annotation_index), taken out: an annotation with no place is the next of its part. The place of any other event (output_index, content_index, summary_index), taken out, where the place is the first: an event with no place is at the first. A place that is there, or one that is not the first, is held to the place of the item and the part.",
 			"the last annotation event of a part, dropped or of a kind that is not known: the response may list more annotations than streamed (an annotation that never streamed is accepted). One that is not the last leaves a gap in the places and fails.",
-			"an announced item or part (output_item.added, content_part.added, reasoning_summary_part.added): the members other than those that say which item it is (see IdentityMembers) and the type of a part. It is a snapshot taken before the item has its status, text, arguments and content. An identity member that is there is held to the end; one that is not there is the item's to say later.",
+			"an announced item or part (output_item.added, content_part.added, reasoning_summary_part.added): what it says is the end's too (an empty member, null or a list with nothing in it says nothing, and the end may fill it; a member that is there and not empty is held to the end, down to every member of it). The members that say which item it is (see IdentityMembers) may be left out of the announcement, and the item says them later.",
 			"sequence_number: it says where an event is among the events, and the finished response has no member for it (it is a number, or not there)"];
 	}
 
@@ -1104,7 +1107,8 @@ class StreamEventsStrictTest {
 		};
 		if(type->Equals("response.output_item.added") & path->StartsWith("/kitem")) {
 			if(path->Equals("/kitem")) {
-				return op = 3 | op = 4;
+				# a member that is put in says something that the end does not: it is not what was announced. (Null says nothing.)
+				return op = 4;
 			};
 			identity := API.OpenAI.Responses.ResponseStream->IdentityMembers();
 			is_identity := false;
@@ -1122,7 +1126,10 @@ class StreamEventsStrictTest {
 			if(path->Equals("/kitem/kid") & kind->Equals("function_call")) {
 				return false;
 			};
-			return taken;
+			# what an announcement says of which item it is is the item's: taken out it is the end's to say, and said another way
+			# (a key in another case is a member put in) it is not what was announced
+			# (an announcement with no id has nothing to be held to: the item says its id later, and what it spelled another way is not read)
+			return op = 2 | (op = 7 & path->Equals("/kitem/kid"));
 		};
 		# an item finished with no id cannot be held to the finished response, and the id it is finished under is what says which item it is
 		if(type->Equals("response.output_item.done") & path->Equals("/kitem/kid")) {
@@ -1201,6 +1208,10 @@ class StreamEventsStrictTest {
 					if(path->Equals("")) {
 						continue;
 					};
+					# the number of an event is held to the order of the stream in the other tests, where the events are numbered
+					if(path->EndsWith("ksequence_number")) {
+						continue;
+					};
 					steps := Steps(path);
 					each(op : 12) {
 						edited := Edit(event, steps, 0, op);
@@ -1225,7 +1236,13 @@ class StreamEventsStrictTest {
 
 	# the events that, said twice, say no more than they said once. A piece of text said twice is said twice
 	function : Twice(type : String) ~ Bool {
-		return Redundant(type) & <>type->EndsWith("_part.added");
+		return Redundant(type) & <>type->EndsWith("_part.added") & <>Numbered(type);
+	}
+
+	# the events that carry the number of their place in the stream (the one that ends the stream is not read after it: said twice, it
+	# is said once): said twice, or after the one that follows them, they are out of their place
+	function : Numbered(type : String) ~ Bool {
+		return type->Equals("response.created") | type->Equals("response.output_item.added") | type->Equals("response.output_item.done");
 	}
 
 	function : Doubled(events : Vector<String>, at : Int) ~ Vector<String> {
@@ -1263,6 +1280,9 @@ class StreamEventsStrictTest {
 		# a piece of text swapped with the event that says all of it is said before the text is
 		if(first->EndsWith(".delta") & second->EndsWith(".done")) {
 			return false;
+		};
+		if(Numbered(first) & (Numbered(second) | second->Equals("response.completed"))) {
+			return second->Equals("response.completed");
 		};
 		if(Redundant(first) | Redundant(second)) {
 			return true;
@@ -1624,7 +1644,12 @@ class StreamEventsStrictTest {
 						continue;
 					};
 					how := done = 0 ? "the item done as it streamed" : (done = 1 ? "the item done as the response has it" : "no item done");
-					Both("{$carriers[c]}: {$parts[0]} streamed, {$parts[1]} in the response, {$how}", Variant(held, final, done), parts[2]->Equals("true"));
+					# the position of a citation is a whole number from 0 up that fits an Int: a stream that gives another is refused
+					stands := parts[2]->Equals("true");
+					if(c = 4) {
+						stands := stands & System.Utility.JsonSame->WholeNumber(JsonParser->TextToElement(parts[0])) >= 0 & System.Utility.JsonSame->WholeNumber(JsonParser->TextToElement(parts[1])) >= 0;
+					};
+					Both("{$carriers[c]}: {$parts[0]} streamed, {$parts[1]} in the response, {$how}", Variant(held, final, done), stands);
 				};
 			};
 		};
@@ -1750,6 +1775,84 @@ class StreamEventsStrictTest {
 		};
 	}
 
+	# ----- an item is announced more than once: each announcement is held to the ones before it and to the end
+
+	function : Reasoning(summary : String, seal : String) ~ String {
+		text := "{'type':'reasoning','id':'r1','summary':[" + (summary->IsEmpty() ? "" : "{'type':'summary_text','text':'{$summary}'}") + "]";
+		if(seal <> Nil) {
+			text += ",'encrypted_content':{$seal}";
+		};
+		return Q(text + "}");
+	}
+
+	function : Announces(type : String, item : String) ~ String {
+		return Ev(type, "'response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[{$item}]}");
+	}
+
+	function : Added(item : String) ~ String {
+		return Ev("response.output_item.added", "'output_index':0,'item':{$item}");
+	}
+
+	function : Done(item : String) ~ String {
+		return Ev("response.output_item.done", "'output_index':0,'item':{$item}");
+	}
+
+	function : Ended(item : String) ~ String {
+		items := Vector->New()<JsonElement>;
+		items->AddBack(Parse(item));
+		return Completed(items);
+	}
+
+	function : Seq(a : String, b : String, c : String, d : String, e : String) ~ Vector<String> {
+		events := Vector->New()<String>;
+		list := [a, b, c, d, e];
+		each(i : list) {
+			if(list[i] <> Nil) {
+				events->AddBack(list[i]);
+			};
+		};
+
+		return events;
+	}
+
+	function : Announcements() ~ Nil {
+		"-- an item announced more than once: said the same, filled in, or said otherwise"->PrintLine();
+		a := Reasoning("A", Nil);
+		b := Reasoning("B", Nil);
+		empty := Reasoning("", Nil);
+		start := Announces("response.created", empty);
+		Both("one announcement", Seq(Announces("response.created", a), Done(a), Ended(a), Nil, Nil), true);
+		Both("announced twice, the same", Seq(Announces("response.created", a), Announces("response.in_progress", a), Done(a), Ended(a), Nil), true);
+		Both("announced twice, the second says another summary", Seq(Announces("response.created", a), Announces("response.in_progress", b), Done(a), Ended(a), Nil), false);
+		Both("announced twice, the second says another summary, the end says the second", Seq(Announces("response.created", a), Announces("response.in_progress", b), Done(b), Ended(b), Nil), false);
+		Both("announced empty, then filled", Seq(start, Announces("response.in_progress", a), Done(a), Ended(a), Nil), true);
+		Both("announced, then empty", Seq(Announces("response.created", a), Announces("response.in_progress", empty), Done(a), Ended(a), Nil), false);
+		Both("announced by the response, then by its own event, the same", Seq(Announces("response.in_progress", a), Added(a), Done(a), Ended(a), Nil), true);
+		Both("announced by the response, then by its own event, another", Seq(Announces("response.in_progress", a), Added(b), Done(a), Ended(a), Nil), false);
+		Both("announced by its own event, then by the response, another", Seq(Added(a), Announces("response.in_progress", b), Done(a), Ended(a), Nil), false);
+		Both("announced by its own event twice, the same", Seq(start, Added(a), Added(a), Done(a), Ended(a)), true);
+		Both("announced by its own event twice, another", Seq(start, Added(a), Added(b), Done(b), Ended(b)), false);
+		Both("announced by its own event, empty and then filled", Seq(start, Added(empty), Added(a), Done(a), Ended(a)), true);
+
+		"-- a sealed reasoning item: an announced seal is a seal at the end, of whatever bytes, and nothing else"->PrintLine();
+		sealed := Reasoning("A", "'S1'");
+		resealed := Reasoning("A", "'S2'");
+		unsealed := Reasoning("A", Nil);
+		numbered := Reasoning("A", "7");
+		blank := Reasoning("A", "''");
+		nothing := Reasoning("A", "null");
+		Both("a seal that is the same", Seq(start, Added(sealed), Done(sealed), Ended(sealed), Nil), true);
+		Both("a seal that is sealed again", Seq(start, Added(sealed), Done(resealed), Ended(resealed), Nil), true);
+		Both("a seal that is gone from the item done and the response", Seq(start, Added(sealed), Done(unsealed), Ended(unsealed), Nil), false);
+		Both("a seal that is gone from the response", Seq(start, Added(sealed), Done(sealed), Ended(unsealed), Nil), false);
+		Both("a seal that is no text at the end", Seq(start, Added(sealed), Done(numbered), Ended(numbered), Nil), false);
+		Both("a seal that is empty at the end", Seq(start, Added(sealed), Done(blank), Ended(blank), Nil), false);
+		Both("a seal that is null at the end", Seq(start, Added(sealed), Done(nothing), Ended(nothing), Nil), false);
+		Both("a seal that was not announced, given at the end", Seq(start, Added(unsealed), Done(sealed), Ended(sealed), Nil), true);
+		Both("a seal announced by the response, gone at the end", Seq(Announces("response.created", sealed), Done(unsealed), Ended(unsealed), Nil, Nil), false);
+		Both("a seal announced by the response, sealed again", Seq(Announces("response.created", sealed), Done(resealed), Ended(resealed), Nil, Nil), true);
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@checks := 0;
@@ -1774,6 +1877,7 @@ class StreamEventsStrictTest {
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
+		Announcements();
 		Numbers();
 		Notes();
 		Parts();

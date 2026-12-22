@@ -255,7 +255,7 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : ResourceTable() ~ String[] {
-			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s,supportedGenerationMethods?:a,temperature?:n,maxTemperature?:n,topP?:n,topK?:c,thinking?:b,state?:s,embeddingModel?:s,activeDocumentsCount?:d,pendingDocumentsCount?:d,failedDocumentsCount?:d,source?:s,customMetadata?:a,promptTokensDetails?:a,cacheTokensDetails?:a",
+			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s,supportedGenerationMethods?:a,subscribed_events?:a,new_signing_secret?:s,temperature?:n,maxTemperature?:n,topP?:n,topK?:c,thinking?:b,state?:s,embeddingModel?:s,activeDocumentsCount?:d,pendingDocumentsCount?:d,failedDocumentsCount?:d,source?:s,customMetadata?:a,promptTokensDetails?:a,cacheTokensDetails?:a",
 				"values|values:a"];
 		}
 
@@ -276,6 +276,9 @@ EndPoint->SetCertificate("gateway.pem");
 			if(<>IsTexts(response_json, "supportedGenerationMethods")) {
 				return "the reply's 'supportedGenerationMethods' holds a value that is not text";
 			};
+			if(<>IsTexts(response_json, "subscribed_events")) {
+				return "the reply's 'subscribed_events' holds a value that is not text";
+			};
 
 			lists := ["models", "files", "cachedContents", "operations", "batches", "fileSearchStores", "documents", "corpora", "webhooks", "interactions", "tunedModels", "embeddings"];
 			each(i : lists) {
@@ -293,9 +296,18 @@ EndPoint->SetCertificate("gateway.pem");
 						if(member <> Nil) {
 							return "entry {$j} of the reply's '{$lists[i]}' has no '{$member}' or has one that is not of its kind";
 						};
-						# an entry of a listing is a resource, and names itself (a webhook or an interaction by its id)
-						if(<>(HasName(entry_json) | HasId(entry_json)) & <>lists[i]->Equals("embeddings")) {
+						# an entry of a listing is a resource, and names itself as the resource of its endpoint does: by its 'name' (a webhook
+						# or an interaction by its id); the 'id' of any other is no name
+						if(lists[i]->Equals("webhooks") | lists[i]->Equals("interactions")) {
+							if(<>(HasName(entry_json) | HasId(entry_json))) {
+								return "entry {$j} of the reply's '{$lists[i]}' has no id";
+							};
+						}
+						else if(<>lists[i]->Equals("embeddings") & <>HasName(entry_json)) {
 							return "entry {$j} of the reply's '{$lists[i]}' has no name";
+						};
+						if(<>IsTexts(entry_json, "subscribed_events")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'subscribed_events' with a value that is not text";
 						};
 						if(<>IsTexts(entry_json, "supportedGenerationMethods")) {
 							return "entry {$j} of the reply's '{$lists[i]}' has a 'supportedGenerationMethods' with a value that is not text";
@@ -3853,6 +3865,13 @@ part->SetThoughtSignature(signature);
 				member := json->Get(snake);
 			};
 
+			# a payload that is null is no payload
+			if(member <> Nil) {
+				if(member->IsNull()) {
+					return Nil;
+				};
+			};
+
 			return member;
 		}
 
@@ -3880,8 +3899,8 @@ part := Part->FromJson(JsonParser->TextToElement("{\"text\":\"hi\"}"));
 
 			inline_json := Member(part_json, "inlineData", "inline_data");
 			file_json := Member(part_json, "fileData", "file_data");
-			call_json := part_json->Get("functionCall");
-			response_json := part_json->Get("functionResponse");
+			call_json := Member(part_json, "functionCall", "functionCall");
+			response_json := Member(part_json, "functionResponse", "functionResponse");
 			code_json := Member(part_json, "executableCode", "executable_code");
 			result_json := Member(part_json, "codeExecutionResult", "code_execution_result");
 
@@ -5396,14 +5415,9 @@ citation := Citation->New(JsonParser->TextToElement("{\"uri\":\"https://www.obje
 ```
 		~#
 		New(citation_json : JsonElement) {
-			if(citation_json->Has("startIndex")) {
-				@start_index := EndPoint->JsonInt(citation_json, "startIndex");
-				@end_index := EndPoint->JsonInt(citation_json, "endIndex");
-			}
-			else {
-				@start_index := EndPoint->JsonInt(citation_json, "start_index");
-				@end_index := EndPoint->JsonInt(citation_json, "end_index");
-			};
+			# each position is spelled either way, on its own
+			@start_index := System.Utility.JsonSame->IsAbsent(citation_json->Get("startIndex")) ? EndPoint->JsonInt(citation_json, "start_index") : EndPoint->JsonInt(citation_json, "startIndex");
+			@end_index := System.Utility.JsonSame->IsAbsent(citation_json->Get("endIndex")) ? EndPoint->JsonInt(citation_json, "end_index") : EndPoint->JsonInt(citation_json, "endIndex");
 
 			@uri := EndPoint->JsonString(citation_json, "uri");
 			if(@uri = Nil) {
@@ -5523,6 +5537,9 @@ chunk := GroundingChunk->New(JsonParser->TextToElement("{\"web\":{\"uri\":\"http
 		method : Source(chunk_json : JsonElement, kind : String) ~ JsonElement {
 			source_json := chunk_json->Get(kind);
 			if(source_json <> Nil) {
+				if(source_json->IsNull()) {
+					return Nil;
+				};
 				@kind := kind;
 			};
 
@@ -5778,7 +5795,9 @@ support->GetChunkIndices()->Size()->PrintLine();
 
 			usage_json := response_json->Get("usageMetadata");
 			if(usage_json <> Nil) {
-				@usage := UsageMetadata->New(usage_json);
+				if(<>usage_json->IsNull()) {
+					@usage := UsageMetadata->New(usage_json);
+				};
 			};
 			@response_id := JsonString(response_json, "responseId");
 			@model_version := JsonString(response_json, "modelVersion");
@@ -6429,6 +6448,11 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				System.Utility.JsonUnion->Fault(usage_json, true) = Nil;
 		}
 
+		# whether a member is said in both of its spellings
+		function : private : Spelled(json : JsonElement, first : String, second : String) ~ Bool {
+			return <>System.Utility.JsonSame->IsAbsent(json->Get(first)) & <>System.Utility.JsonSame->IsAbsent(json->Get(second));
+		}
+
 		# citation sources, or the annotations of an interaction's text
 		function : Citations(json : JsonElement, name : String) ~ Bool {
 			if(<>Objects(json, name)) {
@@ -6441,6 +6465,10 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 					citation_json := citations_json->Get(i);
 					if(<>Counts(citation_json, ["startIndex", "endIndex", "start_index", "end_index"]) |
 							<>OptionalTexts(citation_json, ["uri", "url", "title", "license"])) {
+						return false;
+					};
+					# a member said in both spellings is two sayings of one (the getters read one of them)
+					if(Spelled(citation_json, "startIndex", "start_index") | Spelled(citation_json, "endIndex", "end_index") | Spelled(citation_json, "uri", "url")) {
 						return false;
 					};
 				};
@@ -6921,7 +6949,8 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			seen := Vector->New()<String>;
 			for(i := 0; i < steps_json->Size(); i += 1;) {
 				step_json := steps_json->Get(i);
-				if("function_call"->Equals(EndPoint->JsonString(step_json, "type"))) {
+				step_type := EndPoint->JsonString(step_json, "type");
+				if(step_type <> Nil & step_type->Equals("function_call")) {
 					id := EndPoint->JsonString(step_json, "id");
 					if(id <> Nil) {
 						each(held in seen) {
@@ -10940,6 +10969,9 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			if(usage_json = Nil) {
 				return Nil;
 			};
+			if(usage_json->IsNull()) {
+				return Nil;
+			};
 
 			return UsageMetadata->New(usage_json);
 		}
@@ -11417,6 +11449,7 @@ reply := stream->GetInteraction();
 		@completed : JsonElement;
 		@interaction : Interaction;
 		@id : String;      # of the interaction, when it was announced
+		@named : String;   # the interaction that a status of its own named before any event announced the interaction: the announcement says the same
 		@began_json : JsonElement;   # the other members it was announced with (its model, say), which its end carries on
 		@told : String;  # the status an event of its own gave the interaction when it was a final one, which the end must say too
 		@began_usage : JsonElement;  # the usage it was announced with, which what the end says joins (the counts only go up)
@@ -11608,6 +11641,12 @@ stream->Close();
 								return Nil;
 							};
 						};
+						if(@named <> Nil & created->Size() > 0) {
+							if(<>@named->Equals(created)) {
+								Unread();
+								return Nil;
+							};
+						};
 						if(created->Size() > 0) {
 							@id := created;
 						};
@@ -11657,6 +11696,16 @@ stream->Close();
 						Unread();
 						return Nil;
 					};
+				}
+				else if(named <> Nil & named->Size() > 0) {
+					# no event has announced the interaction yet: what is said of it now is held to what announces it
+					if(@named <> Nil) {
+						if(<>@named->Equals(named)) {
+							Unread();
+							return Nil;
+						};
+					};
+					@named := named;
 				};
 				# in_progress and requires_action are the statuses of an interaction under way; completed and incomplete are
 				# ones it may end with (the end must say the same); any other (failed, cancelled, a word nobody defined) is a
@@ -11873,6 +11922,12 @@ stream->Close();
 			id := EndPoint->JsonString(completed_json, "id");
 			if(id <> Nil & @id <> Nil) {
 				if(id->Size() > 0 & @id->Size() > 0 & <>id->Equals(@id)) {
+					Unread();
+					return false;
+				};
+			};
+			if(id <> Nil & @named <> Nil) {
+				if(id->Size() > 0 & <>id->Equals(@named)) {
 					Unread();
 					return false;
 				};
@@ -12342,6 +12397,65 @@ each(result in results) {
 			return Nil;
 		}
 
+		# why a relevant chunk of a query is not one, or Nil
+		function : private : ChunkFault(chunk_json : JsonElement) ~ String {
+			if(chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "is not an object";
+			};
+			score_json := chunk_json->Get("chunkRelevanceScore");
+			if(score_json <> Nil) {
+				if(<>score_json->IsNull() & score_json->GetType() <> JsonElement->JsonType->NUMBER) {
+					return "has a 'chunkRelevanceScore' that is not a number";
+				};
+			};
+			inner_json := chunk_json->Get("chunk");
+			if(inner_json <> Nil) {
+				if(<>inner_json->IsNull()) {
+					if(inner_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						return "has a 'chunk' that is not an object";
+					};
+					data_json := inner_json->Get("data");
+					if(data_json <> Nil) {
+						if(<>data_json->IsNull()) {
+							if(data_json->GetType() <> JsonElement->JsonType->OBJECT) {
+								return "has 'data' that is not an object";
+							};
+							text_json := data_json->Get("stringValue");
+							if(text_json <> Nil) {
+								if(<>text_json->IsNull() & text_json->GetType() <> JsonElement->JsonType->STRING) {
+									return "has a 'stringValue' that is not text";
+								};
+							};
+						};
+					};
+					metadata_json := inner_json->Get("customMetadata");
+					if(metadata_json <> Nil) {
+						if(<>metadata_json->IsNull()) {
+							if(metadata_json->GetType() <> JsonElement->JsonType->ARRAY) {
+								return "has a 'customMetadata' that is not a list";
+							};
+							each(m : metadata_json->Size()) {
+								entry_json := metadata_json->Get(m);
+								if(entry_json->GetType() <> JsonElement->JsonType->OBJECT) {
+									return "has a 'customMetadata' entry that is not an object";
+								};
+								key_json := entry_json->Get("key");
+								value_json := entry_json->Get("stringValue");
+								if(key_json = Nil | value_json = Nil) {
+									return "has a 'customMetadata' entry that has no 'key' or no 'stringValue' (a number or a list of text cannot be held)";
+								};
+								if(key_json->GetType() <> JsonElement->JsonType->STRING | value_json->GetType() <> JsonElement->JsonType->STRING) {
+									return "has a 'customMetadata' entry whose 'key' or 'stringValue' is not text";
+								};
+							};
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
 		#~
 		Parses the body of a corpus or document query response. Each relevant
 		chunk's text and metadata strings are JSON-unescaped and otherwise kept as
@@ -12359,12 +12473,31 @@ each(result in results) {
 			if(chunks_array_json = Nil) {
 				return relevance_results;
 			};
+			if(chunks_array_json->IsNull()) {
+				return relevance_results;
+			};
+
+			# a result is read as it is made: a list of chunks, each an object with a score that is a number (one left out is
+			# a score of 0, as the API leaves out a zero), a text that is text, and metadata of text
+			if(chunks_array_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				SetLastError("Unexpected response: the 'relevantChunks' of the query are not a list");
+				return Nil;
+			};
+			each(i : chunks_array_json->Size()) {
+				fault := ChunkFault(chunks_array_json->Get(i));
+				if(fault <> Nil) {
+					SetLastError("Unexpected response: relevant chunk {$i} " + fault);
+					return Nil;
+				};
+			};
 
 			each(chunk_json in chunks_array_json) {
 				relevance_score := 0.0;
 				score_json := chunk_json->Get("chunkRelevanceScore");
 				if(score_json <> Nil) {
-					relevance_score := score_json->GetFloat();
+					if(<>score_json->IsNull()) {
+						relevance_score := score_json->GetFloat();
+					};
 				};
 
 				# The parser decodes a string's JSON escapes, so GetString() is the

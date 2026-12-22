@@ -81,6 +81,17 @@ class OpenAIParseTest {
     Check("a failed download is still struck", EndPoint->ResponseText(failed)->Find(key) < 0);
   }
 
+  # the position of an annotation is a whole number from 0 up, or null (as every other optional member says nothing)
+  function : TestAnnotationPositions() ~ Nil {
+    shape := "{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'Hello','annotations':[{'type':'url_citation','url':'https://x.example/','title':'t',POS}]}]}]}";
+    Check("positions that are null are none", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':null"))) <> Nil);
+    Check("one null, one whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':3"))) <> Nil);
+    Check("positions that are whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0,'end_index':3"))) <> Nil);
+    Check("a position with a fraction", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0.5,'end_index':3"))) = Nil);
+    Check("a position below 0", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':-1,'end_index':3"))) = Nil);
+    Check("a position that is text", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':'0','end_index':3"))) = Nil);
+  }
+
   # a finished reply with a piece that cannot be read is not whole
   function : TestTornOutput() ~ Nil {
     part := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':{}}]}]}");
@@ -281,6 +292,7 @@ class OpenAIParseTest {
     TestStruckReplies();
     TestUploadReplies();
     TestTornOutput();
+    TestAnnotationPositions();
     TestMembers();
     TestCalls();
     TestTolerated();

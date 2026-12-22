@@ -1,0 +1,80 @@
+# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+#~
+Ollama records (gate 82): a duration is a whole number of nanoseconds that the getters give as it is, a listing names each
+model with text that is not empty, and the thinking settings of a model are flags or levels of text (the lines of a stream are
+in reader_conservation_test).
+~#
+use Collection;
+use API.Ollama;
+
+class RecordGate82Ollama {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Body(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		"-- durations"->PrintLine();
+		whole := Reply->Parse(Body("{'response':'hello','done':true,'total_duration':5000000000,'load_duration':7,'prompt_eval_duration':11,'eval_count':2,'eval_duration':1000000000}"));
+		Check("durations that are whole are read", whole <> Nil);
+		if(whole <> Nil) {
+			Check("the total is as it was said", whole->GetTotalDuration() = 5000000000);
+			Check("the load is as it was said", whole->GetLoadDuration() = 7);
+			Check("the evaluation is as it was said", whole->GetEvalDuration() = 1000000000);
+			Check("the speed is the count over the time", whole->GetTokensPerSecond() > 1.99 & whole->GetTokensPerSecond() < 2.01);
+		};
+		written := Reply->Parse(Body("{'response':'hello','done':true,'total_duration':5e9,'eval_count':2,'eval_duration':1.0e9}"));
+		Check("durations written as exponents are read as what they are", written <> Nil & written->GetTotalDuration() = 5000000000 & written->GetEvalDuration() = 1000000000);
+		bad := ["'total_duration':1e30", "'eval_duration':0.5", "'load_duration':-1", "'prompt_eval_duration':1.5", "'total_duration':9223372036854775808", "'eval_duration':'7'", "'eval_duration':true", "'eval_duration':{}"];
+		each(b : bad) {
+			Check("a reply with {$bad[b]} is refused", Reply->Parse(Body("{'response':'hello','done':true,'eval_count':2," + bad[b] + "}")) = Nil);
+		};
+		Check("a duration that is null is none", Reply->Parse(Body("{'response':'hello','done':true,'eval_duration':null}")) <> Nil);
+
+		"-- a listing"->PrintLine();
+		Check("a model with a name", Model->ParseModelList(Body("{'models':[{'name':'llama3'}]}")) <> Nil);
+		Check("a model with a model and no name", Model->ParseModelList(Body("{'models':[{'model':'llama3'}]}")) <> Nil);
+		Check("a name that is empty", Model->ParseModelList(Body("{'models':[{'name':''}]}")) = Nil);
+		Check("a name and a model that are empty", Model->ParseModelList(Body("{'models':[{'name':'','model':''}]}")) = Nil);
+		Check("no name", Model->ParseModelList(Body("{'models':[{'size':1}]}")) = Nil);
+
+		"-- the thinking settings of a model"->PrintLine();
+		show := "{'modelfile':'FROM x','thinking':THINK}";
+		good := Model->ParseShowResponse(Body(show->ReplaceAll("THINK", "{'default':'medium','values':[false,'low','medium','high']}")));
+		Check("settings that are flags and levels are read", good <> Nil);
+		if(good <> Nil) {
+			Check("the levels are the text ones", good->GetInfo() = Nil | good->GetInfo()->GetThinkingLevels()->Size() = 3);
+		};
+		flags := Model->ParseShowResponse(Body(show->ReplaceAll("THINK", "{'default':true,'values':[true,false]}")));
+		Check("a flag is a default", flags <> Nil);
+		if(flags <> Nil & flags->GetInfo() <> Nil) {
+			Check("and its text is 'true'", flags->GetInfo()->GetDefaultThinking()->Equals("true"));
+			Check("and the model thinks", flags->GetInfo()->SupportsThinking());
+		};
+		off := Model->ParseShowResponse(Body(show->ReplaceAll("THINK", "{'default':false,'values':[false]}")));
+		Check("settings that are only 'false' are read", off <> Nil);
+		if(off <> Nil & off->GetInfo() <> Nil) {
+			Check("and the model does not think", <>off->GetInfo()->SupportsThinking());
+		};
+		refused := ["{'values':[false,{'invalid':1}]}", "{'values':[7]}", "{'values':[null]}", "{'values':[[]]}", "{'default':7}", "{'default':{}}", "{'default':[]}", "{'values':'low'}", "{'levels':[7]}", "{'levels':'low'}"];
+		each(r : refused) {
+			Check("settings {$refused[r]} are refused", Model->ParseShowResponse(Body(show->ReplaceAll("THINK", refused[r]))) = Nil);
+		};
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: record_gate82_ollama_test ({$@checks} checks)"->PrintLine();
+	}
+}

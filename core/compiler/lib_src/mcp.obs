@@ -753,7 +753,7 @@ bundle API.MCP {
 					if(text->Size() > 0) {
 						text += "\n";
 					};
-					text += McpMessage->Str(item, "text");
+					text += McpMessage->Str(item, "text") ?? "";
 				};
 			};
 			return text;
@@ -1522,6 +1522,8 @@ bundle API.MCP {
 		@description : String;
 		@mime_type : String;
 		@text : String;
+		@title : String;
+		@size : Int;
 		@handler : Func2Ref<String, McpContents>;
 
 		#~
@@ -1538,6 +1540,7 @@ bundle API.MCP {
 			@description := description;
 			@mime_type := mime_type;
 			@handler := handler;
+			@size := -1;
 		}
 
 		#~
@@ -1554,6 +1557,7 @@ bundle API.MCP {
 			@description := description;
 			@mime_type := mime_type;
 			@text := text;
+			@size := -1;
 		}
 
 		#~
@@ -1586,6 +1590,38 @@ bundle API.MCP {
 		~#
 		method : public : GetMimeType() ~ String {
 			return @mime_type;
+		}
+
+		#~
+		Sets the title, the name for a person to read
+		@param title title, Nil for none
+		~#
+		method : public : SetTitle(title : String) ~ Nil {
+			@title := title;
+		}
+
+		#~
+		Gets the title
+		@return title, Nil if none
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Sets the size in bytes of what the resource holds
+		@param size size, -1 for not known
+		~#
+		method : public : SetSize(size : Int) ~ Nil {
+			@size := size;
+		}
+
+		#~
+		Gets the size in bytes of what the resource holds, as the server said it
+		@return size, -1 if the server gave none
+		~#
+		method : public : GetSize() ~ Int {
+			return @size;
 		}
 
 		#~
@@ -1641,11 +1677,17 @@ bundle API.MCP {
 				json->Insert("uri", @uri);
 			};
 			json->Insert("name", @name);
+			if(@title <> Nil) {
+				json->Insert("title", @title);
+			};
 			if(@description <> Nil) {
 				json->Insert("description", @description);
 			};
 			if(@mime_type <> Nil) {
 				json->Insert("mimeType", @mime_type);
+			};
+			if(@size > -1) {
+				json->Insert("size", @size);
 			};
 			return json;
 		}
@@ -1663,7 +1705,13 @@ bundle API.MCP {
 			};
 
 			handler : Func2Ref<String, McpContents>;
-			return McpResource->New(uri, McpMessage->Str(json, "name"), McpMessage->Str(json, "description"), McpMessage->Str(json, "mimeType"), handler);
+			resource := McpResource->New(uri, McpMessage->Str(json, "name"), McpMessage->Str(json, "description"), McpMessage->Str(json, "mimeType"), handler);
+			resource->SetTitle(McpMessage->Str(json, "title"));
+			size_json := json->Get("size");
+			if(size_json <> Nil & size_json->GetType() = JsonElement->JsonType->NUMBER) {
+				resource->SetSize(size_json->GetInt());
+			};
+			return resource;
 		}
 	}
 
@@ -1764,6 +1812,7 @@ bundle API.MCP {
 		@description : String;
 		@args : JsonElement;
 		@required : Vector<String>;
+		@title : String;
 		@handler : Func2Ref<McpCall, McpPromptResult>;
 
 		#~
@@ -1816,6 +1865,22 @@ bundle API.MCP {
 		}
 
 		#~
+		Sets the title, the name for a person to read
+		@param title title, Nil for none
+		~#
+		method : public : SetTitle(title : String) ~ Nil {
+			@title := title;
+		}
+
+		#~
+		Gets the title
+		@return title, Nil if none
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
 		Gets the declared arguments as a JSON array
 		@return array of {name, description, required}
 		~#
@@ -1845,6 +1910,9 @@ bundle API.MCP {
 		method : public : ToJson() ~ JsonElement {
 			json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			json->Insert("name", @name);
+			if(@title <> Nil) {
+				json->Insert("title", @title);
+			};
 			if(@description <> Nil) {
 				json->Insert("description", @description);
 			};
@@ -1866,6 +1934,7 @@ bundle API.MCP {
 			};
 
 			prompt := McpPrompt->New(name, McpMessage->Str(json, "description"), Nil);
+			prompt->SetTitle(McpMessage->Str(json, "title"));
 			args := json->Get("arguments");
 			if(args <> Nil & args->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < args->Size(); i += 1;) {
@@ -3699,19 +3768,111 @@ bundle API.MCP {
 			return replies->Get(0)->ToString();
 		}
 
+		# whether the text of a value that an event gives as its 'id' is the id of the request
+		function : private : IsId(token : String, id : String, wanted : JsonElement) ~ Bool {
+			token := token->Trim();
+			if(token->Equals(id)) {
+				return true;
+			};
+			if(token->Size() >= 2 & token->StartsWith("\"") & token->EndsWith("\"")) {
+				return token->SubString(1, token->Size() - 2)->Equals(id);
+			};
+			if(wanted <> Nil) {
+				if(wanted->GetType() = JsonElement->JsonType->NUMBER) {
+					return System.Utility.JsonSame->SameNumber(token, wanted->GetString());
+				};
+			};
+
+			return false;
+		}
+
+		# the values, as they are written, that members named 'key' have at the top level of the text of an event, however the
+		# text is broken: every one of a member said twice is found, which a parser that keeps one of them cannot tell
+		function : private : TopValues(data : String, key : String) ~ Vector<String> {
+			found := Vector->New()<String>;
+			size := data->Size();
+			depth := 0;
+			i := 0;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					j := start;
+					while(j < size & data->Get(j) <> '"') {
+						if(data->Get(j) = '\\') {
+							j += 1;
+						};
+						j += 1;
+					};
+					if(j > size) {
+						j := size;
+					};
+					text := data->SubString(start, j - start);
+					i := j + 1;
+					if(depth = 1 & text->Equals(key)) {
+						k := i;
+						while(k < size & (data->Get(k) = ' ' | data->Get(k) = '\t' | data->Get(k) = '\n' | data->Get(k) = '\r')) {
+							k += 1;
+						};
+						if(k < size) {
+							if(data->Get(k) = ':') {
+								k += 1;
+								while(k < size & (data->Get(k) = ' ' | data->Get(k) = '\t' | data->Get(k) = '\n' | data->Get(k) = '\r')) {
+									k += 1;
+								};
+								end := k;
+								if(end < size) {
+									if(data->Get(end) = '"') {
+										end += 1;
+										while(end < size & data->Get(end) <> '"') {
+											if(data->Get(end) = '\\') {
+												end += 1;
+											};
+											end += 1;
+										};
+										end += 1;
+									}
+									else {
+										while(end < size & data->Get(end) <> ',' & data->Get(end) <> '}' & data->Get(end) <> ']') {
+											end += 1;
+										};
+									};
+								};
+								if(end > size) {
+									end := size;
+								};
+								found->AddBack(data->SubString(k, end - k));
+							};
+						};
+					};
+				}
+				else {
+					if(c = '{' | c = '[') {
+						depth += 1;
+					}
+					else if(c = '}' | c = ']') {
+						depth -= 1;
+					};
+					i += 1;
+				};
+			};
+
+			return found;
+		}
+
 		# keeps the message of an event when it is the reply to the request: it has the id, and is not a request of the server's
 		method : Answer(data : String, id : String, wanted : JsonElement, replies : Vector<JsonElement>) ~ Bool {
 			json := System.Utility.StrictJson->Parse(data);
 			if(json = Nil) {
-				# not a document that can be kept: when it is addressed to this request, the call is not whole without it
-				loose := JsonParser->TextToElement(data);
-				if(loose <> Nil & wanted <> Nil) {
-					if(loose->GetType() = JsonElement->JsonType->OBJECT) {
-						if(<>loose->Has("method") & loose->Has("id")) {
-							if(System.Utility.JsonSame->Equal(loose->Get("id"), wanted)) {
-								@last_error := "an event that answers request {$id} cannot be read (" + (System.Utility.StrictJson->Repeated(data) ?? "it is not valid JSON") + ")";
-								return false;
-							};
+				# not a document that can be kept: when it is addressed to this request, the call is not whole without it. It is
+				# addressed to it when ANY 'id' of its top level is the request's (a member said twice may be said twice
+				# differently, and the one that counts is not known), and it is not a request of the server's
+				if(TopValues(data, "method")->IsEmpty()) {
+					tokens := TopValues(data, "id");
+					each(t : tokens) {
+						if(IsId(tokens->Get(t), id, wanted)) {
+							@last_error := "an event that answers request {$id} cannot be read (" + (System.Utility.StrictJson->Repeated(data) ?? "it is not valid JSON") + ")";
+							return false;
 						};
 					};
 				};
@@ -4276,7 +4437,7 @@ bundle API.MCP {
 			messages := result->Get("messages");
 			each(i : messages->Size()) {
 				one := messages->Get(i);
-				if(System.Utility.RowShape->Misfit(one, System.Utility.RowShape->Members(ShapeTable(), "promptmessage")) <> Nil | System.Utility.RowShape->Misfit(one->Get("content"), System.Utility.RowShape->Members(ShapeTable(), "content")) <> Nil) {
+				if(System.Utility.RowShape->Misfit(one, System.Utility.RowShape->Members(ShapeTable(), "promptmessage")) <> Nil | System.Utility.RowShape->Misfit(one->Get("content"), System.Utility.RowShape->Members(ShapeTable(), "content")) <> Nil | Deeper(one->Get("content"), "content") <> Nil) {
 					Fail(McpProtocol->InvalidRequest(), "message {$i} of the reply's 'messages' has no 'role' or 'content' of its kind");
 					return Nil;
 				};
@@ -4317,6 +4478,38 @@ bundle API.MCP {
 				notes := entry->Get("annotations");
 				if(notes <> Nil & <>notes->IsNull() & System.Utility.RowShape->Misfit(notes, System.Utility.RowShape->Members(ShapeTable(), "toolhints")) <> Nil) {
 					return "annotations";
+				};
+			}
+			else if(kind->Equals("content")) {
+				# an item of the kind it says it is: a text has its text, a picture or a sound its bytes and their media type, a resource its resource,
+				# a link its address and name (a getter that reads the text of a text item would have none to read)
+				type := McpMessage->Str(entry, "type");
+				if(type <> Nil) {
+					if(type->Equals("text") & McpMessage->Str(entry, "text") = Nil) {
+						return "text";
+					};
+					if(type->Equals("image") | type->Equals("audio")) {
+						if(McpMessage->Str(entry, "data") = Nil) {
+							return "data";
+						};
+						if(McpMessage->Str(entry, "mimeType") = Nil) {
+							return "mimeType";
+						};
+					};
+					if(type->Equals("resource")) {
+						held := entry->Get("resource");
+						if(held = Nil | held->GetType() <> JsonElement->JsonType->OBJECT) {
+							return "resource";
+						};
+					};
+					if(type->Equals("resource_link")) {
+						if(McpMessage->Str(entry, "uri") = Nil) {
+							return "uri";
+						};
+						if(McpMessage->Str(entry, "name") = Nil) {
+							return "name";
+						};
+					};
 				};
 			}
 			else if(kind->Equals("prompt")) {
