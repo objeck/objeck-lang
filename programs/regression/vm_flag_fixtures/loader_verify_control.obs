@@ -195,6 +195,18 @@ class LoaderVerifyControl {
 		return value / 2.0;
 	}
 
+	# (0 for any number of 8 or less)
+	function : Guarded(v : Int) ~ Int {
+		got := 0;
+		try {
+			got := v / 9;
+		}
+		on(e : System.DivideByZeroError) {
+			got := 1;
+		};
+		return got;
+	}
+
 	function : Mean(a : Int, b : Int) ~ Float {
 		return (a + b)->As(Float) / 2.0;
 	}
@@ -213,7 +225,7 @@ class LoaderVerifyControl {
 		join := Join();
 		bytes := Byte->New[2];
 		# every term is 0 (Fill(1) leaves 4 in the last element)
-		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8 + Ledger->New(Square->New(1, 1.0), Tally->New())->Check();
+		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8 + Ledger->New(Square->New(1, 1.0), Tally->New())->Check() + Guarded(8);
 		# 10 + 7 + 7 + 5 + 1 + 6 = 36
 		total := Sum(ints) + Twice(add, 1) + square->GetId() + square->Fill(2) + Shape->Count() + square->GetName()->Size() + extra;
 		# 4.0, 3.0, 2.0 and 20.0

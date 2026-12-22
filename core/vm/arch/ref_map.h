@@ -1188,6 +1188,10 @@
       Fit TermFits(int have, int want);
       // what is known of a variable, for a member of it to be found
       int KnownTerm(int term);
+      // whether a type parameter is one of the class whose method this is
+      inline bool IsOwnParameter(long value) {
+        return value >= 0 && method->GetClass() && value < (long)ArityOf(method->GetClass()->GetId());
+      }
       Fit FitsClass(long have, long want);
       Fit FitsType(int value, const DeclaredType& want);
       Fit FitsFunction(StackMethod* named, const std::wstring& type);
@@ -1317,6 +1321,13 @@
       // refused valid programs. The meets are held back until the slot's liveness is
       // known and made only where a path goes on to read it.
       struct AndOrJoin { long to; int known; int arriving; };
+      // Load-time verification only: the try regions an instruction is inside, as an
+      // index into 'tries' (0 is none). The interpreter keeps its handlers beside the
+      // call stack and trusts the code to open and close them in pairs.
+      struct TryRegion { int outer; long handler; size_t height; };
+      std::vector<TryRegion> tries;
+      std::vector<int> try_state;
+      int cur_try = 0;
       std::vector<AndOrJoin> andor_joins;
       std::vector<std::pair<long, long> > edges;
       std::vector<bool> seen;
@@ -1514,8 +1525,14 @@
           state_size[to] = static_cast<uint32_t>(stack.size());
           arena.insert(arena.end(), stack.begin(), stack.end());
           andor_state[to] = andor;
+          if(verify) {
+            try_state[to] = cur_try;
+          }
           worklist.push_back(to);
           return true;
+        }
+        if(verify && try_state[to] != cur_try) {
+          return Fail(to, L"control flow joins inside different try regions", true);
         }
         const size_t known_size = state_size[to];
         const size_t known_at = state_at[to];
@@ -2202,6 +2219,8 @@
         scratch_params.clear();
         scratch_rtrn.clear();
         andor_state.clear();
+        try_state.clear();
+        tries.clear();
         andor_joins.clear();
         edges.clear();
         seen.clear();
@@ -2232,6 +2251,8 @@
       int v;
       min_height = stack.size();
       cur_ip = ip;
+      const int entry_andor = andor;
+      const int entry_try = cur_try = verify ? try_state[ip] : 0;
 
       switch(instr->GetType()) {
       case LOAD_INT_LIT: {
@@ -2710,7 +2731,6 @@
         break;
 
       case LBL:
-      case TRY_END:
       case END_STMTS:
       case ASYNC_MTHD_CALL:
       case THREAD_JOIN:
@@ -2723,11 +2743,35 @@
       case TRY_START:
         // a handler resumes with the stack as it was here (PushTryHandler)
         if(!Flow(ip, instr->JumpTargetIndex(), stack, andor)) return false;
+        if(verify) {
+          const TryRegion opened = { cur_try, instr->JumpTargetIndex(), stack.size() };
+          size_t i = 1;
+          while(i < tries.size() && (tries[i].outer != opened.outer || tries[i].handler != opened.handler || tries[i].height != opened.height)) {
+            ++i;
+          }
+          if(i == tries.size()) {
+            tries.push_back(opened);
+          }
+          cur_try = static_cast<int>(i);
+        }
+        break;
+
+      case TRY_END:
+        if(verify) {
+          if(!cur_try) {
+            return Fail(ip, L"the end of a try region that is not open", true);
+          }
+          cur_try = tries[cur_try].outer;
+        }
         break;
 
       case RTRN: {
         const std::vector<SlotType>& rtrn = OwnReturnWords();
         if(verify) {
+          // the handler would name a frame that is gone
+          if(cur_try) {
+            return Fail(ip, L"a return inside a try region", true);
+          }
           returns.push_back({ ip, (long)stack.size() });
         }
         if(stack.size() >= rtrn.size()) {
@@ -2952,6 +2996,17 @@
       // dimensions, a call's receiver and arguments) or not yet popped (a new
       // object): the collector accepts any height from this one to the entry's
       map->pops[ip] = entry_height - static_cast<int>(min_height);
+
+      // An error anywhere in a region resumes at its handler with the words that were
+      // on the stack when it opened, and with whatever the and/or slot holds by then.
+      for(int region = entry_try; region; region = tries[region].outer) {
+        if(min_height < tries[region].height) {
+          return Fail(ip, L"a try region that takes what was on the stack before it", true);
+        }
+        if(andor != entry_andor && andor >= 0 && andor_state[tries[region].handler] >= 0) {
+          andor_joins.push_back({ tries[region].handler, andor_state[tries[region].handler], andor });
+        }
+      }
 
       if(falls_through) {
         return Flow(ip, ip + 1, stack, andor);
@@ -4210,7 +4265,10 @@
         instance = KnownTerm(of.term);
         const long of_cls = of.cls >= 0 || !instance || context->terms[instance].kind != VerifyContext::TK_CLASS ? of.cls : context->terms[instance].value;
         if(of_cls < 0 || IsInterface(of_cls)) {
-          return UNPROVEN;
+          // no code reads a variable of a value of its own type parameter: nothing says
+          // which class it is, and the compiler casts first
+          return instance && context->terms[instance].kind == VerifyContext::TK_PARAMETER &&
+            (instance == of.term || IsOwnParameter(context->terms[instance].value)) ? REFUSED : UNPROVEN;
         }
         StackClass* cls = prgm->GetClass(of_cls);
         dclrs = cls->GetInstanceDeclarations();
@@ -4398,9 +4456,15 @@
         return true;
       };
 
-      // what is loaded, in the order it is; again while one waits for another
-      for(bool changed = true; changed; ) {
+      // what is loaded, in the order it is; again while one waits for another. One read
+      // through an object whose class is not known yet waits for the calls and the loads
+      // that say it, until nothing else is left to learn from ('guess')
+      bool stuck = false;
+      bool guess = false;
+      for(bool changed = true; changed || (stuck && !guess); ) {
+        guess = !changed;
         changed = false;
+        stuck = false;
         // (first what says which types a generic's instances and calls are of)
         if(!meet(false)) {
           return false;
@@ -4418,6 +4482,7 @@
               waits = waits || member != skip;
             }
             else if(types[member].kind != DK_NIL && gives(member, one)) {
+              waits = waits || one.kind == DK_PENDING;
               if(any && !(one == found)) {
                 one = one.kind == found.kind && one.kind == DK_OBJECT ? ObjectOf(one.cls == found.cls ? one.cls : (long)instructions::DCLR_CLASS_UNSAID) : DeclaredType();
               }
@@ -4431,12 +4496,18 @@
             changed = true;
           }
         };
+        auto field_of = [&](int member, long context_of, long index, DeclaredType& one) {
+          if(FieldOf(member, context_of, index, one) == UNPROVEN && !guess) {
+            one.kind = DK_PENDING;
+            stuck = true;
+          }
+          return true;
+        };
         for(size_t i = 0; i < field_links.size(); ++i) {
           const FieldLink& link = field_links[i];
           if(link.load && types[link.value].kind == DK_PENDING) {
             settle(link.value, link.receiver, link.value, [&](int member, DeclaredType& one) {
-              FieldOf(member, link.context, link.index, one);
-              return true;
+              return field_of(member, link.context, link.index, one);
             });
           }
         }
@@ -4444,8 +4515,7 @@
           const FunctionLoad& link = function_links[i];
           if(link.load && types[link.id].kind == DK_PENDING) {
             settle(link.id, link.receiver, link.id, [&](int member, DeclaredType& one) {
-              FieldOf(member, INST, link.index, one);
-              return true;
+              return field_of(member, INST, link.index, one);
             });
           }
         }
@@ -4863,6 +4933,11 @@
       state_at.assign(count, 0);
       state_size.assign(count, 0);
       andor_state.assign(count, -1);
+      if(verify) {
+        try_state.assign(count, 0);
+        tries.assign(1, { 0, 0, 0 });
+      }
+      cur_try = 0;
       seen.assign(count, false);
       if(verify) {
         // about one value an instruction: grow the per-value tables once

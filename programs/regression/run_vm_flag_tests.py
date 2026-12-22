@@ -3741,6 +3741,23 @@ def check_loader_rejects_malformed(obc, obr, env, bin_dir):
                   f"rc={rc} err={text[-300:]!r}")
 
 
+def with_instructions(image, code, at, added):
+    """The image with instructions put before the one at 'at' of the method whose code is
+    'code' (obe_image.method_code): (name, operand integers) each. What jumps past them does."""
+    import struct
+    import obe_image
+    jumps = {obe_image.OP["JMP"], obe_image.OP["TRY_START"]}
+    out = bytearray(image)
+    for which, _, operands in code:
+        target = struct.unpack_from("<i", image, operands)[0] if which in jumps else 0
+        if target > at:
+            struct.pack_into("<i", out, operands, target + len(added))
+    struct.pack_into("<I", out, code[0][1] - 4, len(code) + len(added))
+    raw = b"".join(bytes([obe_image.OP[name]]) + (struct.pack("<q", *ints) if name == "LOAD_INT_LIT" else struct.pack(f"<{len(ints)}i", *ints))
+                   for name, *ints in added)
+    return bytes(out[:code[at][1]] + raw + out[code[at][1]:])
+
+
 def changed_program_cases(image):
     """(about, message, image) for section 34: the control program with one thing changed.
     Instructions are found by what they are, in the control's own methods."""
@@ -3807,6 +3824,24 @@ def changed_program_cases(image):
     cases.append(("a start method that takes another class's array", "the start method does not take a String[]",
                   put(args.of_at, "<i", class_ids["Shape"])))
 
+    # --- the regions of a 'try': the interpreter keeps the handlers beside the call stack ---
+    code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
+    leaves = len(code) - 1
+    if not is_op(code, leaves, "RTRN"):
+        raise RuntimeError("Guarded does not end with its return")
+    again = ("TRY_START", *struct.unpack_from("<2i", image, code[k][2]))
+    cases.append(("a return inside a try region", "a return inside a try region",
+                  with_instructions(image, code, leaves - 1, [again])))
+    cases.append(("the end of a try region that is not open", "the end of a try region that is not open",
+                  with_instructions(image, code, leaves, [("TRY_END",)])))
+    cases.append(("a try region opened twice and closed once", "control flow joins inside different try regions",
+                  with_instructions(image, code, k, [(again[0], again[1] + 1, again[2])])))
+    pushed = with_instructions(image, code, k, [("LOAD_INT_LIT", 7)])
+    _, pushed_classes, _ = obe_image.parse(pushed)
+    at, debug = [(m[1], c["debug"]) for c in pushed_classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Guarded")][0]
+    cases.append(("a try region that takes what was on the stack", "a try region that takes what was on the stack before it",
+                  with_instructions(pushed, obe_image.method_code(pushed, at, debug)[1], k + 2, [("POP_INT",)])))
+
     # --- a method without a body, a word of the frame that is no variable's ---
     code = code_of("Tally:Bump")
     count_at = code[0][1] - 4
@@ -3870,8 +3905,8 @@ def changed_program_cases(image):
     code, k = find("Shape:GetId", lambda c, k: is_op(c, k, "LOAD_INST_MEM"))
     cases.append(("a pop of a word nobody pushed", "the operand stack runs out", put(code[k][1], "<B", op["POP_INT"])))
     code, k = find("Square:New", lambda c, k: is_op(c, k, "POP_INT"))
-    cases.append(("a method that returns with a word too many", "a return with 2 words on the operand stack where the method returns 1",
-                  put(code[k][1], "<B", op["TRY_END"])))
+    cases.append(("a method that returns with a word too many", "words on the operand stack where the method returns 1",
+                  put(code[k][1], "<B", op["LOAD_INST_MEM"])))
 
     # --- literals copied from the constant tables ---
     k = next(k for k in range(len(main)) if is_op(main, k, "TRAP_RTRN") and literal(main[k - 1][2]) == literal_ids["int"])
@@ -4184,6 +4219,17 @@ def check_loader_generic_arguments(obc, obr, env, bin_dir):
                     for which, _, at in obe_image.method_code(image, start, c["debug"])[1]:
                         if which == obe_image.OP["MTHD_CALL"] and struct.unpack_from("<2i", image, at) == see.get("Num"):
                             changed.setdefault(name, bytearray(image))[at:at + 8] = struct.pack("<2i", *see["Wide"])
+            # what nothing says the class of: a value of the class's own type parameter, and
+            # what a generic gives read through twice
+            def code_in(name):
+                c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith(name)][0]
+                return obe_image.method_code(image, start, c["debug"])[1]
+            code = code_in("Holder:Item:")
+            changed["Holder:Item (a variable of a T)"] = with_instructions(image, code, len(code) - 1, [("LOAD_INT_VAR", 0, -3499)])
+            code = code_in("GenericArguments:Field:")
+            at = [k for k, (which, _, _) in enumerate(code) if which == obe_image.OP["MTHD_CALL"]][0] + 1
+            changed["GenericArguments:Field (a variable of a variable)"] = with_instructions(
+                image, code, at, [("LOAD_INT_VAR", 0, -3499), ("LOAD_INT_VAR", 0, -3499)])
             # (the lambda's name is its creator's: 'GenericArguments:#Captured...')
             lost = [way for way in ways if not any(way in name for name in changed)]
             check(f"every way of getting an object from a generic has its call (-opt {opt})", not lost or lost == ["Captured"] and
@@ -4196,7 +4242,7 @@ def check_loader_generic_arguments(obc, obr, env, bin_dir):
                     rc, out, err = run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60)
                     text = err.decode(errors="replace")
                     check(f"the loader refuses another class's method in {name} (-opt {opt}, {label})",
-                          loader_refused(rc, text, message) and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
+                          loader_refused(rc, text, message if "(" not in name else "a variable the object's class does not declare") and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):
@@ -4265,6 +4311,18 @@ def check_loader_refuses_changed(obc, obr, env, bin_dir):
                 check(f"{name} on a literal is the same in every JIT mode (-opt {opt})",
                       all(rc == 0 for rc, _, _ in said) and len({out for _, out, _ in said}) == 1 and said[0][1].strip(),
                       repr([(rc, out[-60:]) for rc, out, _ in said]))
+
+            # Safe too: code that nothing reaches takes from an empty stack. Compiled code
+            # was made of it all the same, from a value that was not there.
+            c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith("LoaderVerifyControl:Low")][0]
+            code = obe_image.method_code(image, start, c["debug"])[1]
+            path = os.path.join(scratch, "unreached.obe")
+            with open(path, "wb") as f:
+                f.write(obe_file_of(with_instructions(image, code, len(code) - 1, [("RTRN",), ("STOR_INT_VAR", 0, -3498), ("ADD_INT",)])))
+            for label, flags in modes:
+                rc, out, err = run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60)
+                check(f"code that nothing reaches does not matter (-opt {opt}, {label})", rc == 0 and expected in out,
+                      f"rc={rc} out={out[-200:]!r} err={err[-300:]!r}")
 
             # A virtual call whose override is gone: the walk up the receiver's classes
             # ends at the declaration, which has no body to run. Renaming Square's Area
