@@ -1,0 +1,20 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: Undefined variable: 'prob$trace'
+# EXPECT_ERROR_COUNT: 4
+#~
+The names the compiler gives what it writes for a model are not a program's to read, in a string interpolation as
+anywhere: alone, with a format, in a lambda and in the arguments of an 'observe'.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	"{$prob$trace}"->PrintLine();
+	f := \() ~ String : () => "a {$prob$trace} b";
+	observe "{$prob$trace}"->Size() > 0;
+	return "{$prob$trace}"->Size() > sample Uniform(0.0, 1.0);
+}
+
+class BadModelHiddenName {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

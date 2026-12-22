@@ -543,6 +543,12 @@ class Scanner {
  public:
   // default constructor
   Scanner(std::wstring f, bool a, const std::wstring c = L"", bool compiler_written = false);
+
+  // whether the text is one the compiler wrote, where a name may have a '$' in it
+  bool IsCompilerText() const {
+    return compiler_text;
+  }
+
   // default destructor
   ~Scanner();
 

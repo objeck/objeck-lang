@@ -1,0 +1,9 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: The model 'Coin' is not closed
+#~
+The file ends in the middle of a model, after 'sample' and an operator.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample Bernoulli(0.5) ??

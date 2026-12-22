@@ -1500,6 +1500,7 @@ def main():
     check_virtual_table_memory(obc, obr, env, bin_dir)
 
     check_compiler_fatal(obc, obr, env, bin_dir)
+    check_model_bundle_run(obc, obr, env, bin_dir)
 
     check_gc_roots_audit(obc, obr, env, bin_dir)
 
@@ -3352,6 +3353,47 @@ def check_compiler_fatal(obc, obr, env, bin_dir):
               "Unable to use executable '" in text and "as linked library." in text,
               f"stderr={text[-300:]!r}")
         check("fatal: and writes no program either", not os.path.exists(missing))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def check_model_bundle_run(obc, obr, env, bin_dir):
+    # A model in a bundle runs itself when a class in no bundle has its name. Several sources, since a file with a
+    # bundle holds nothing else, which is why this is not a test of run_regression. It ran the other class: false.
+    work = tempfile.mkdtemp(prefix="objk-model-bundle-")
+    try:
+        texts = (("other", """use System.AI;
+class Coin {
+	function : public : Run(trace : ProbTrace, p : Float) ~ Bool { return false; }
+}
+"""), ("shop", """use System.AI;
+bundle Shop {
+	model Coin(p : Float) ~ Bool { return sample Bernoulli(p); }
+	class Teller {
+		function : public : Ask() ~ Float { return (infer Shop.Coin(1.0) using enumerate())->Probability(true); }
+	}
+}
+"""), ("main", """use System.AI;
+use Shop;
+class ModelBundleRun {
+	function : Main(args : String[]) ~ Nil {
+		here := (infer Shop.Coin(1.0) using enumerate())->Probability(true);
+		"bundle {$Teller->Ask()} main {$here}"->PrintLine();
+	}
+}
+"""))
+        paths = []
+        for name, text in texts:
+            paths.append(os.path.join(work, name + ".obs"))
+            with open(paths[-1], "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        dest = os.path.join(work, "bundle.obe")
+        rc, out, err = run([obc, "-src", ",".join(paths), "-lib", "gen_collect,ai", "-dest", dest], env=env, cwd=bin_dir)
+        check("model in a bundle: compiles beside a class of its name", rc == 0, (out + err).decode(errors="replace")[-300:])
+        if rc == 0:
+            rc, out, err = run([obr, dest], env=env, cwd=bin_dir)
+            text = out.decode(errors="replace")
+            check("model in a bundle: runs its own body", rc == 0 and "bundle 1 main 1" in re.sub(r"1\.0*\b", "1", text), f"rc={rc} out={text[-300:]!r}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

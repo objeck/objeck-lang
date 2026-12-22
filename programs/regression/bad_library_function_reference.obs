@@ -1,0 +1,12 @@
+# EXTRA_LIBS: agent,net,cipher,misc
+# EXPECT_COMPILE_ERROR: (10,34): Mismatch function return types
+#~
+A reference to a library's function with the wrong return type is an error; it ended the compiler.
+~#
+use API.Agent;
+
+class BadLibraryFunctionReference {
+	function : Main(args : String[]) ~ Nil {
+		say : (String) ~ AgentReply := AgentReply->Say(String) ~ Int;
+	}
+}
