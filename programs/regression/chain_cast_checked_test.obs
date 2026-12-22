@@ -1,0 +1,237 @@
+#~
+A class cast in the middle of a chain is checked before the call after it, as one on a variable is:
+'t->Me()->Me()->As(Kid)->Only()' ran Only() on a Thing that is no Kid. So is the value of a '?:' that
+becomes an interface without a written cast, and what a function value, a '??' or an element gives.
+
+'?->' recovers a cast that fails, so "refused" says that the check was made; a wrong answer says that the
+call ran on the wrong object. Nil is no failure of the cast: 'Nil->As(Kid)' is Nil.
+~#
+interface Namer {
+	method : virtual : public : Name() ~ String;
+}
+
+class Thing {
+	@next : Thing;
+
+	New() {}
+
+	method : public : SetNext(next : Thing) ~ Nil {
+		@next := next;
+	}
+
+	method : public : Next() ~ Thing {
+		return @next;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Any() ~ Base {
+		return @self;
+	}
+
+	method : public : List() ~ Thing[] {
+		list := Thing->New[1];
+		list[0] := @self;
+		return list;
+	}
+}
+
+class Kid from Thing implements Namer {
+	@age : Int;
+
+	New() {
+		Parent();
+		@age := 7;
+	}
+
+	method : public : Only() ~ String {
+		return "kid {$@age}";
+	}
+
+	method : public : Age() ~ Int {
+		return @age;
+	}
+
+	method : public : Name() ~ String {
+		return "named";
+	}
+}
+
+class Test {
+	@failed : static : Int;
+
+	function : Check(what : String, is : String, wanted : String) ~ Nil {
+		if(is <> Nil & is->Equals(wanted)) {
+			return;
+		};
+		@failed += 1;
+		"FAIL {$what}: got '{$is}', wanted '{$wanted}'"->PrintLine();
+	}
+
+	function : Play(kid : Kid) ~ String {
+		return kid->Only();
+	}
+
+	function : Str(value : String) ~ String {
+		return value;
+	}
+
+	function : Greet(namer : Namer) ~ String {
+		return namer->Name();
+	}
+
+	function : Pick(yes : Bool, a : Base, b : Base) ~ String {
+		namer : Namer := yes ? a : b;
+		return namer->Name();
+	}
+
+	function : PickArgument(yes : Bool, a : Base, b : Base) ~ String {
+		return Greet((yes ? a : b)->As(Namer));
+	}
+
+	function : Convert(yes : Bool, a : Base, b : Base) ~ Namer {
+		return yes ? a : b;
+	}
+
+	function : PickReturned(yes : Bool, a : Base, b : Base) ~ String {
+		return Convert(yes, a, b)->Name();
+	}
+
+	# the conversion fails, and not only the call after it
+	function : PickOnly(yes : Bool, a : Base, b : Base) ~ String {
+		namer : Namer := yes ? a : b;
+		return namer = Nil ? "nil" : "converted";
+	}
+
+	function : Statement(t : Thing) ~ String {
+		t->Me()->Me()->As(Kid)->Only();
+		return "ran";
+	}
+
+	function : Guarded(t : Thing) ~ String {
+		try {
+			return t->Me()->Me()->As(Kid)->Only();
+		}
+		on(e : CastError) {
+			return "caught";
+		};
+		return "neither";
+	}
+
+	function : Run(t : Thing, fits : Bool) ~ Nil {
+		kid := fits ? "kid 7" : "refused";
+		who := fits ? "a Kid" : "a Thing";
+		things := Collection.Vector->New()<Thing>;
+		things->AddBack(t);
+		array := Thing->New[1];
+		array[0] := t;
+		made := \() ~ Thing : () => t;
+
+		Check("the first link, {$who}", t?->Me()->As(Kid)->Only() ?? "refused", kid);
+		Check("the second link, {$who}", t?->Me()->Me()->As(Kid)->Only() ?? "refused", kid);
+		Check("the third link, {$who}", t?->Me()->Me()->Me()->As(Kid)->Only() ?? "refused", kid);
+		Check("another object, {$who}", t?->Me()->Next()->As(Kid)->Only() ?? "refused", kid);
+		Check("from a Base, {$who}", t?->Me()->Any()->As(Kid)->Only() ?? "refused", kid);
+		Check("calls after it, {$who}", t?->Me()->Me()->As(Kid)->Only()->Trim() ?? "refused", kid);
+		Check("a cast and a cast, {$who}", t?->Me()->Any()->As(Thing)->Me()->As(Kid)->Only() ?? "refused", kid);
+		Check("to an interface, {$who}", t?->Me()->Any()->As(Kid)->Me()->As(Namer)->Name() ?? "refused", fits ? "named" : "refused");
+		Check("a number after it, {$who}", t?->Me()->Me()->As(Kid)->Age()->ToString() ?? "refused", fits ? "7" : "refused");
+		Check("an element of a result, {$who}", t?->Me()->List()[0]->As(Kid)->Only() ?? "refused", kid);
+		of_things := "";
+		try { of_things := things->Get(0)->Me()->As(Kid)->Only(); } on(e : CastError) { of_things := "refused"; };
+		Check("of a collection, {$who}", of_things, kid);
+		Check("in an argument, {$who}", Str(t?->Me()->Me()->As(Kid)->Only() ?? "refused"), kid);
+		result := "";
+		try { result := array[0]->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a variable's element, {$who}", result, kid);
+		try { result := made()->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a function value's result, {$who}", result, kid);
+		try { result := made()->Me()->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a function value's link, {$who}", result, kid);
+	}
+
+	# the value of something else than a call
+	function : Values(t : Thing, fits : Bool) ~ Nil {
+		kid := fits ? "kid 7" : "refused";
+		who := fits ? "a Kid" : "a Thing";
+		made := \() ~ Thing : () => t;
+		result := "";
+		missing : Thing := Nil;
+		try { result := [t, t][0]->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("an element of a literal, {$who}", result, kid);
+		try { result := (missing ?? t)->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a ??, {$who}", result, kid);
+		try { result := (t?->Me() ?? t)->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a ?? after ?->, {$who}", result, kid);
+		try { result := (fits ? t : t)->Me()->As(Kid)->Only(); } on(e : CastError) { result := "refused"; };
+		Check("a ?:, {$who}", result, kid);
+		try { result := "{$t->Me()->Me()->As(Kid)->Only()}"; } on(e : CastError) { result := "refused"; };
+		Check("in text, {$who}", result, kid);
+		try { result := Play(t->Me()->Me()->As(Kid)); } on(e : CastError) { result := "refused"; };
+		Check("an argument, {$who}", result, kid);
+		try { to : Kid := made(); result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, function value, {$who}", result, kid);
+		try { to : Kid := [t, t][1]; result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, element of a literal, {$who}", result, kid);
+		try { to : Kid := missing ?? t; result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, ??, {$who}", result, kid);
+		try { to : Kid := t->Me()->Next() ?? t; result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, ?? of a call, {$who}", result, kid);
+		try { to : Kid := t->List()[0]; result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, element of a result, {$who}", result, kid);
+		try { to : Kid := t->Me()->Me(); result := to->Only(); } on(e : CastError) { result := "refused"; };
+		Check("unwritten, last link, {$who}", result, kid);
+		lambda := \() ~ String : () => t?->Me()->Me()->As(Kid)->Only() ?? "refused";
+		Check("in a lambda, {$who}", lambda(), kid);
+
+		joined := "<" + (t?->Me()->Me()->As(Kid)->Only() ?? "refused") + ">";
+		Check("joined, {$who}", joined, "<" + kid + ">");
+		ran := "";
+		try { ran := Statement(t); } on(e : CastError) { ran := "refused"; };
+		Check("a statement, {$who}", ran, fits ? "ran" : "refused");
+		Check("in a try, {$who}", Guarded(t), fits ? "kid 7" : "caught");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		thing := Thing->New();
+		thing->SetNext(Thing->New());
+		kid := Kid->New();
+		kid->SetNext(Kid->New());
+
+		# often enough that the methods are compiled
+		each(i : 400) {
+			Run(kid, true);
+			Values(kid, true);
+			Run(thing, false);
+			Values(thing, false);
+		};
+
+		text : Base := "text";
+		named : Base := Kid->New();
+		plain : Base := Thing->New();
+		none : Base := Nil;
+		each(i : 400) {
+			Check("?: to an interface", Pick(true, named, plain), "named");
+			Check("?: cast to an interface", PickArgument(false, plain, named), "named");
+			Check("?: returned as an interface", PickReturned(true, named, text), "named");
+			Check("?: of Nil to an interface", PickOnly(true, none, plain), "nil");
+			picked := "";
+			try { picked := PickOnly(true, plain, named); } on(e : CastError) { picked := "refused"; };
+			Check("?: no interface", picked, "refused");
+			try { picked := PickArgument(false, named, text); } on(e : CastError) { picked := "refused"; };
+			Check("?: cast, no interface", picked, "refused");
+			try { picked := PickReturned(true, plain, named); } on(e : CastError) { picked := "refused"; };
+			Check("?: returned, no interface", picked, "refused");
+		};
+
+		if(@failed = 0) {
+			"casts in a chain: ok"->PrintLine();
+		}
+		else {
+			"casts in a chain: {$@failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

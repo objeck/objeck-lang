@@ -849,6 +849,7 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeConditional(Cond* conditional, const int depth);
   void AnalyzeSequence(SequenceExpression* sequence, const int depth);
   void AnalyzeTryIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
+  void AnalyzeLinkCast(MethodCall* method_call, const int depth);
   void AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
   void AnalyzeStaticArray(StaticArray* array, const int depth);
   void AnalyzeDynamicArray(StaticArray* array, const int depth);

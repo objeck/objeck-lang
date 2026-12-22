@@ -1958,8 +1958,8 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
     // its subscript and cast, 'f()[1]->PrintLine();', as in EmitMethodCallExpression
     EmitCallIndices(method_call);
     EmitCast(method_call);
-    // 'f()->As(C)'; a conversion to the class of a parameter or a variable is made where it is stored
-    if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+    // 'f()->As(C)', and an unwritten conversion: 'k : Kid := f()'
+    if(IsOwnClassCast(method_call)) {
       EmitClassCast(method_call);
     }
 
@@ -4208,9 +4208,9 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       // the element's cast, as a variable's: '[1, 2][0]->As(Float)' was the bits of the Int
       if(array->GetCastType()) {
         EmitCast(array);
-        if(array->GetCastType()->GetType() == frontend::CLASS_TYPE) {
-          EmitClassCast(array);
-        }
+      }
+      if(IsOwnClassCast(array)) {
+        EmitClassCast(array);
       }
     }
   }
@@ -4601,8 +4601,8 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     // an operand of `h(4) * 2.0`. Only the chained calls below got one, so the
     // Int's bits were read as a Float (4.9e-323 for 10).
     EmitCast(method_call);
-    // 'f()->As(C)'; a conversion to the class of a parameter or a variable is made where it is stored
-    if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+    // 'f()->As(C)', and an unwritten conversion: 'k : Kid := f()'
+    if(IsOwnClassCast(method_call)) {
       EmitClassCast(method_call);
     }
     if(!method_call->GetMethodCall()) {
@@ -5230,12 +5230,9 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   // expression end
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, LBL, end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, load_type, temp_id, LOCL));
-  // The class of the value is checked as a variable's is; it was only in an argument. A conversion of what a
-  // call after it returns is not of this value, and one to an interface that is not written is not checked.
-  const bool is_class_cast = conditional->GetCastType() && conditional->GetCastType()->GetType() == frontend::CLASS_TYPE;
-  const bool to_interface = (conditional->GetToClass() && conditional->GetToClass()->IsInterface()) ||
-    (conditional->GetToLibraryClass() && conditional->GetToLibraryClass()->IsInterface());
-  if(is_class_cast || (!conditional->GetMethodCall() && !to_interface)) {
+  // The class of the value is checked as a variable's is, whether the conversion is written or not; it was
+  // only in an argument. A conversion of what a call after it returns is not of this value.
+  if(IsOwnClassCast(conditional)) {
     EmitClassCast(conditional);
   }
 }
@@ -5270,7 +5267,9 @@ void IntermediateEmitter::EmitSequence(SequenceExpression* sequence)
   if(sequence->GetCastType()) {
     EmitCast(sequence);
   }
-  EmitClassCast(sequence, true);
+  if(IsOwnClassCast(sequence)) {
+    EmitClassCast(sequence);
+  }
 }
 
 /****************************
@@ -5633,8 +5632,11 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LBL, end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INT_VAR, 0, LOCL));
   // a conversion of the result is of whichever value was taken (see the
-  // value default in EmitTryIntrinsic)
+  // value default in EmitTryIntrinsic), and so is the check of its class
   EmitCast(method_call);
+  if(IsOwnClassCast(method_call)) {
+    EmitClassCast(method_call);
+  }
   }
 
   // Emit the rest of the chain, the way EmitTryIntrinsic does. Both callers
@@ -8712,10 +8714,37 @@ bool IntermediateEmitter::CastsCallResult(MethodCall* method_call)
   return !(receiver_cast && receiver_cast->GetType() == frontend::CLASS_TYPE && method_call->GetCastType());
 }
 
+/****************************
+ * Whether an expression's class
+ * cast is of its own value: one
+ * that is written, 'f()->As(C)',
+ * or any if no call follows. The
+ * unwritten conversion of
+ * 'k : Kid := f()->M()' is of
+ * what M() returns. Nor is a
+ * conversion to the type the value
+ * has, 'v : H := f(item)' for a
+ * function that returns H, which
+ * cannot fail: it would be made for
+ * each element of a Map().
+ ****************************/
+bool IntermediateEmitter::IsOwnClassCast(Expression* expression)
+{
+  if(expression->IsToOwnType() && !expression->GetCastType()) {
+    const bool to_interface = (expression->GetToClass() && expression->GetToClass()->IsInterface()) ||
+      (expression->GetToLibraryClass() && expression->GetToLibraryClass()->IsInterface());
+    if(expression->GetExpressionType() != COND_EXPR || to_interface) {
+      return false;
+    }
+  }
+
+  return !expression->GetMethodCall() || (expression->GetCastType() && expression->GetCastType()->GetType() == frontend::CLASS_TYPE);
+}
+
 void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expression)
 {
-  // ensure scalar cast
-  if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
+  // ensure scalar cast (one element of an array a call returned, 'Items()[0]->As(C)', is one)
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !static_cast<MethodCall*>(expression)->GetCallIndices()) {
     if(static_cast<MethodCall*>(expression)->GetLibraryMethod()) {
       if(static_cast<MethodCall*>(expression)->GetLibraryMethod()->GetReturn()->GetDimension() > 0) {
         return;
@@ -8747,10 +8776,10 @@ void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expre
     }
   }
 
-  // EmitConditional has checked its value, but for an unwritten conversion to an interface
-  if(whole_expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && (expression->GetCastType() ||
-     (!(expression->GetToClass() && expression->GetToClass()->IsInterface()) &&
-      !(expression->GetToLibraryClass() && expression->GetToLibraryClass()->IsInterface())))) {
+  // checked where the value was made
+  if(whole_expression && !expression->GetMethodCall() && IsOwnClassCast(expression) &&
+     (expression->GetExpressionType() == COND_EXPR || expression->GetExpressionType() == STAT_ARY_EXPR ||
+      (expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->IsFunctionalCall()))) {
     return;
   }
 

@@ -552,6 +552,7 @@ namespace frontend {
     Type* cast_type;
     Type* type_of;
     bool conversion_checked = false;
+    bool to_own_type = false;
     MethodCall* method_call;
     Expression* prev_expr;
     Class* to_class;
@@ -579,6 +580,15 @@ namespace frontend {
     }
 
   public:
+    // the class cast is unwritten and to the type the value has already
+    void SetToOwnType(bool t) {
+      to_own_type = t;
+    }
+
+    bool IsToOwnType() {
+      return to_own_type;
+    }
+
     void SetToClass(Class* t) {
       to_class = t;
     }
