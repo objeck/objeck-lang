@@ -405,6 +405,18 @@ bundle API.Anthropic {
 			if(<>(AllowsOptional(usage, "input_tokens", JsonElement->JsonType->NUMBER) & AllowsOptional(usage, "output_tokens", JsonElement->JsonType->NUMBER))) {
 				return "a reply's token count is not a number";
 			};
+			# a count is a whole number, read from its digits: 5.5 and 1e30 are not counts that can be kept
+			if(usage <> Nil) {
+				names := ["input_tokens", "output_tokens"];
+				each(i : names) {
+					count := Given(usage, names[i]);
+					if(count <> Nil) {
+						if(System.Utility.JsonSame->WholeNumber(count) < 0) {
+							return "a reply's token count is not a whole number";
+						};
+					};
+				};
+			};
 			return Nil;
 		}
 
@@ -1285,8 +1297,7 @@ bundle API.Anthropic {
 			if(index_json->GetType() <> JsonElement->JsonType->NUMBER) {
 				return false;
 			};
-			whole := index_json->GetInt();
-			return whole >= 0 & index_json->GetFloat() = whole->As(Float);
+			return System.Utility.JsonSame->WholeNumber(index_json) >= 0;
 		}
 
 		# the block's number, or -1 where the event carries none; see IsIndexed

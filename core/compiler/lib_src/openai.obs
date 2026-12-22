@@ -3350,10 +3350,40 @@ if(stream <> Nil) {
 		# the same pieces, by "family|ID|part": a finished piece of text is the text of one part
 		@parts : Map<String, String>;
 		@done_items : Map<String, JsonElement>;
+		# the parts of an item as they were streamed, by "box|ID|index" (the box is "content" or "summary"): the kind of
+		# each part, and the part as it was finished
+		@kinds : Map<String, String>;
+		@announced : Map<String, JsonElement>;
+		@opened : Map<String, String>;
+		@done_parts : Map<String, JsonElement>;
+		# by "ID|index" of a part of content: the annotations that were streamed (an array, in the order of their
+		# indexes) and the log probabilities that were streamed (an array, as they came)
+		@notes : Map<String, JsonElement>;
+		@logs : Map<String, JsonElement>;
+		# the position in the response's output that each item was streamed at, by ID
+		@positions : Map<String, String>;
 		@response_id : String;
 		@response : Response;
 		@done : Bool;
 		@failed : Bool;
+
+		#~
+		A stream with no connection, which is given its events one at a time with Feed. It is read as any other is: the
+		tests of the reader use it to try every way a stream can differ from the response that ends it
+		@hidden
+		~#
+		New() {
+			@text := "";
+			@summary := "";
+			@calls := Map->New()<String, String>;
+			@call_names := Map->New()<String, String>;
+			@call_ids := Map->New()<String, String>;
+			@item_types := Map->New()<String, String>;
+			@streamed := Map->New()<String, String>;
+			@parts := Map->New()<String, String>;
+			@done_items := Map->New()<String, JsonElement>;
+			Remember();
+		}
 
 		#~
 		@hidden
@@ -3372,6 +3402,7 @@ if(stream <> Nil) {
 			@streamed := Map->New()<String, String>;
 			@parts := Map->New()<String, String>;
 			@done_items := Map->New()<String, JsonElement>;
+			Remember();
 		}
 
 		#~
@@ -3389,6 +3420,36 @@ if(stream <> Nil) {
 			@streamed := Map->New()<String, String>;
 			@parts := Map->New()<String, String>;
 			@done_items := Map->New()<String, JsonElement>;
+			Remember();
+		}
+
+		method : private : Remember() ~ Nil {
+			@kinds := Map->New()<String, String>;
+			@announced := Map->New()<String, JsonElement>;
+			@opened := Map->New()<String, String>;
+			@done_parts := Map->New()<String, JsonElement>;
+			@notes := Map->New()<String, JsonElement>;
+			@logs := Map->New()<String, JsonElement>;
+			@positions := Map->New()<String, String>;
+		}
+
+		#~
+		Gives a stream made with no connection its next event, as a stream would read it
+		@param named the name of the event ("event:" of a server-sent event), or Nil for one with no name
+		@param data the data of the event
+		@hidden
+		~#
+		method : public : Feed(named : String, data : String) ~ Nil {
+			if(@done) {
+				return;
+			};
+
+			# not every ".failed" name ends the response: a tool call may fail within it
+			failing := false;
+			if(named <> Nil) {
+				failing := named->Equals("error") | named->Equals("response.failed");
+			};
+			Receive(named, data, failing);
 		}
 
 		#~
@@ -3484,46 +3545,57 @@ if(stream <> Nil) {
 					return Nil;
 				};
 
-				event_json := JsonParser->TextToElement(data);
-				if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
-					# the data names the event a second time, and the two must agree: an event of a
-					# kind that is named but not typed lost what it carried
-					if(<>failing & named <> Nil) {
-						if(named->Size() > 0 & <>named->Equals("message")) {
-							kind := API.OpenAI.EndPoint->TextMember(event_json, "type");
-							if(kind = Nil | <>kind->Equals(named)) {
-								Fail("The stream held an event whose name and type disagree");
-								return Nil;
-							};
-						};
-					};
-
-					# an event named for an error is one, whatever kind its data says it is
-					Apply(event_json);
-					if(failing & <>@failed) {
-						Fail("The stream reported an error");
-					};
+				event_json := Receive(named, data, failing);
+				if(event_json <> Nil) {
 					return event_json;
 				};
+			};
 
-				if(failing) {
-					Fail("The stream reported an error");
-					return Nil;
-				};
+			return Nil;
+		}
 
-				# a response event that lost what it carried
-				if(named <> Nil) {
-					if(named->StartsWith("response.")) {
-						Fail("The stream held an event with no data");
-						return Nil;
+		# what an event that was read, with its name and its data, comes to: the event as JSON, or Nil when it was not
+		# one to give (the stream has failed, or it held nothing)
+		method : private : Receive(named : String, data : String, failing : Bool) ~ JsonElement {
+			event_json := JsonParser->TextToElement(data);
+			if(event_json <> Nil & event_json->GetType() = JsonElement->JsonType->OBJECT) {
+				# the data names the event a second time, and the two must agree: an event of a
+				# kind that is named but not typed lost what it carried
+				if(<>failing & named <> Nil) {
+					if(named->Size() > 0 & <>named->Equals("message")) {
+						kind := API.OpenAI.EndPoint->TextMember(event_json, "type");
+						if(kind = Nil | <>kind->Equals(named)) {
+							Fail("The stream held an event whose name and type disagree");
+							return Nil;
+						};
 					};
 				};
 
-				# skipping it would leave a hole in a reply that then reports success
-				if(data->Trim()->Size() > 0) {
-					Fail("The stream held an event that is not a JSON object");
+				# an event named for an error is one, whatever kind its data says it is
+				Apply(event_json);
+				if(failing & <>@failed) {
+					Fail("The stream reported an error");
+				};
+				return event_json;
+			};
+
+			if(failing) {
+				Fail("The stream reported an error");
+				return Nil;
+			};
+
+			# a response event that lost what it carried
+			if(named <> Nil) {
+				if(named->StartsWith("response.")) {
+					Fail("The stream held an event with no data");
 					return Nil;
 				};
+			};
+
+			# skipping it would leave a hole in a reply that then reports success
+			if(data->Trim()->Size() > 0) {
+				Fail("The stream held an event that is not a JSON object");
+				return Nil;
 			};
 
 			return Nil;
@@ -3551,8 +3623,8 @@ if(stream <> Nil) {
 				"response.output_item.done|item:o,output_index?:n,sequence_number?:n",
 				"response.content_part.added|item_id:s,part:o,output_index?:n,content_index?:n",
 				"response.content_part.done|item_id:s,part:o,output_index?:n,content_index?:n",
-				"response.output_text.delta|delta:s,item_id?:s,output_index?:n,content_index?:n",
-				"response.output_text.done|item_id:s,text:s,output_index?:n,content_index?:n",
+				"response.output_text.delta|delta:s,item_id?:s,output_index?:n,content_index?:n,logprobs?:a",
+				"response.output_text.done|item_id:s,text:s,output_index?:n,content_index?:n,logprobs?:a",
 				"response.output_text.annotation.added|item_id:s,annotation:o,output_index?:n,content_index?:n,annotation_index?:n",
 				"response.refusal.delta|delta:s,item_id?:s,output_index?:n,content_index?:n",
 				"response.refusal.done|item_id:s,refusal:s,output_index?:n,content_index?:n",
@@ -3589,6 +3661,20 @@ if(stream <> Nil) {
 				"response.image_generation_call.generating|item_id:s,output_index?:n",
 				"response.image_generation_call.completed|item_id:s,output_index?:n",
 				"response.image_generation_call.partial_image|item_id:s,partial_image_b64:s,partial_image_index?:n,output_index?:n"];
+		}
+
+		#~
+		Every kind of annotation of a piece of text that the reader recognises, with the members each must carry (the
+		rows are as those of EventTable). An annotation of a kind that is not here, with a text 'type', is let by; one
+		that is here and lacks a member, or has one of another kind, fails the stream.
+		@return the rows
+		@hidden
+		~#
+		function : AnnotationTable() ~ String[] {
+			return ["url_citation|url:s,title:s,start_index:n,end_index:n",
+				"file_citation|file_id:s,filename:s,index:n",
+				"container_file_citation|container_id:s,file_id:s,filename:s,start_index:n,end_index:n",
+				"file_path|file_id:s,index:n"];
 		}
 
 		# the members that an event of this kind has to carry (see EventTable), or Nil for a kind that is not in it
@@ -3722,6 +3808,11 @@ if(stream <> Nil) {
 				};
 			};
 
+			# an item is at one place in the output of the response, whatever event says so
+			if(<>Locate(event_json)) {
+				return;
+			};
+
 			if(type->Equals("response.output_text.delta")) {
 				# a piece that is lost leaves a reply that reads as whole
 				if(<>IsRequiredKind(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
@@ -3732,6 +3823,7 @@ if(stream <> Nil) {
 				if(<>Keep("text", API.OpenAI.EndPoint->TextMember(event_json, "item_id"), Slot(event_json, "content_index"), API.OpenAI.EndPoint->TextMember(event_json, "delta"))) {
 					return;
 				};
+				NoteLogprobs(API.OpenAI.EndPoint->TextMember(event_json, "item_id"), Slot(event_json, "content_index"), event_json->Get("logprobs"));
 			}
 			else if(type->Equals("response.reasoning_summary_text.delta")) {
 				if(<>IsRequiredKind(event_json, "delta", JsonElement->JsonType->STRING) | <>IsOptionalMember(event_json, "item_id", JsonElement->JsonType->STRING)) {
@@ -3855,6 +3947,12 @@ if(stream <> Nil) {
 				if(<>Finished(family, API.OpenAI.EndPoint->TextMember(event_json, "item_id"), Slot(event_json, SlotName(family)), API.OpenAI.EndPoint->TextMember(event_json, DoneMember(family)))) {
 					return;
 				};
+				# the log probabilities of a text, which are the ones that came for it
+				if(family->Equals("text")) {
+					if(<>LogprobsDone(API.OpenAI.EndPoint->TextMember(event_json, "item_id"), Slot(event_json, "content_index"), event_json->Get("logprobs"))) {
+						return;
+					};
+				};
 			}
 			else if(type->Equals("response.content_part.added") | type->Equals("response.content_part.done")) {
 				# a part of a message, with the text it has when it is finished
@@ -3867,8 +3965,15 @@ if(stream <> Nil) {
 				if(<>Claim(item, "message")) {
 					return;
 				};
+				kind := API.OpenAI.EndPoint->TextMember(part_json, "type");
+				slot := Slot(event_json, "content_index");
+				if(<>Register("content", item, slot, kind)) {
+					return;
+				};
+				if(<>Opened(type->Equals("response.content_part.added"), "content", item, slot)) {
+					return;
+				};
 				if(type->Equals("response.content_part.done")) {
-					kind := API.OpenAI.EndPoint->TextMember(part_json, "type");
 					member : String := Nil;
 					family : String := Nil;
 					if(kind->Equals("output_text")) {
@@ -3884,9 +3989,12 @@ if(stream <> Nil) {
 							Fail("Unable to parse a stream event");
 							return;
 						};
-						if(<>Finished(family, item, Slot(event_json, "content_index"), API.OpenAI.EndPoint->TextMember(part_json, member))) {
+						if(<>Finished(family, item, slot, API.OpenAI.EndPoint->TextMember(part_json, member))) {
 							return;
 						};
+					};
+					if(<>PartFinished("content", item, slot, part_json)) {
+						return;
 					};
 				};
 			}
@@ -3900,23 +4008,71 @@ if(stream <> Nil) {
 				if(<>Claim(item, "reasoning")) {
 					return;
 				};
-				if(type->Equals("response.reasoning_summary_part.done") & "summary_text"->Equals(API.OpenAI.EndPoint->TextMember(part_json, "type"))) {
-					if(<>IsRequiredKind(part_json, "text", JsonElement->JsonType->STRING)) {
-						Fail("Unable to parse a stream event");
-						return;
+				kind := API.OpenAI.EndPoint->TextMember(part_json, "type");
+				slot := Slot(event_json, "summary_index");
+				if(<>Register("summary", item, slot, kind)) {
+					return;
+				};
+				if(<>Opened(type->Equals("response.reasoning_summary_part.added"), "summary", item, slot)) {
+					return;
+				};
+				if(type->Equals("response.reasoning_summary_part.done")) {
+					if(kind->Equals("summary_text")) {
+						if(<>IsRequiredKind(part_json, "text", JsonElement->JsonType->STRING)) {
+							Fail("Unable to parse a stream event");
+							return;
+						};
+						if(<>Finished("summary", item, slot, API.OpenAI.EndPoint->TextMember(part_json, "text"))) {
+							return;
+						};
 					};
-					if(<>Finished("summary", item, Slot(event_json, "summary_index"), API.OpenAI.EndPoint->TextMember(part_json, "text"))) {
+					if(<>PartFinished("summary", item, slot, part_json)) {
 						return;
 					};
 				};
 			}
 			else if(type->Equals("response.output_text.annotation.added")) {
-				if(<>IsRequiredKind(event_json->Get("annotation"), "type", JsonElement->JsonType->STRING)) {
+				annotation_json := event_json->Get("annotation");
+				if(<>IsRequiredKind(annotation_json, "type", JsonElement->JsonType->STRING)) {
 					Fail("Unable to parse a stream event");
 					return;
 				};
-				if(<>Claim(API.OpenAI.EndPoint->TextMember(event_json, "item_id"), "message")) {
+				# a kind of annotation that is known has the members it is given
+				kind := API.OpenAI.EndPoint->TextMember(annotation_json, "type");
+				members := System.Utility.RowShape->Members(AnnotationTable(), kind);
+				if(members <> Nil) {
+					if(<>System.Utility.RowShape->Fits(annotation_json, members)) {
+						Fail("Unable to parse a stream event");
+						return;
+					};
+				};
+				item := API.OpenAI.EndPoint->TextMember(event_json, "item_id");
+				if(<>Claim(item, "message")) {
 					return;
+				};
+				slot := Slot(event_json, "content_index");
+				if(<>Register("content", item, slot, "output_text")) {
+					return;
+				};
+				# an annotation is kept where it is said to be: the next one of its part, or the stream lost one
+				# or said one twice
+				if(item <> Nil & item->Size() > 0) {
+					note_key := "{$item}|{$slot}";
+					note_list := @notes->Find(note_key);
+					if(note_list = Nil) {
+						note_list := JsonElement->New(JsonElement->JsonType->ARRAY);
+						@notes->Insert(note_key, note_list);
+					};
+					note_said := event_json->Get("annotation_index");
+					if(note_said <> Nil) {
+						if(<>note_said->IsNull()) {
+							if(System.Utility.JsonSame->WholeNumber(note_said) <> note_list->Size()) {
+								Fail("An annotation was streamed out of order, twice, or after one that was lost");
+								return;
+							};
+						};
+					};
+					note_list->Add(annotation_json);
 				};
 			}
 			else if(ProgressKind(type) <> Nil) {
@@ -3933,6 +4089,15 @@ if(stream <> Nil) {
 					return;
 				};
 				item := API.OpenAI.EndPoint->TextMember(event_json, "item_id") ?? "";
+				# the call that finished is the one that was announced
+				finished_name := API.OpenAI.EndPoint->TextMember(event_json, "name");
+				announced_name := @call_names->Find(item);
+				if(finished_name <> Nil & announced_name <> Nil) {
+					if(<>finished_name->Equals(announced_name)) {
+						Fail("A call finished as another call than it was announced as");
+						return;
+					};
+				};
 				came := @calls->Find(item);
 				if(came <> Nil) {
 					if(<>SameText(came, whole_args)) {
@@ -3984,6 +4149,24 @@ if(stream <> Nil) {
 				# whatever kind of item it is, it is the one that has to be in the finished response, as it was here
 				if(<>Claim(API.OpenAI.EndPoint->TextMember(item_json, "id"), API.OpenAI.EndPoint->TextMember(item_json, "type"))) {
 					return;
+				};
+				# what the announcement says of the item is what the item is
+				known := API.OpenAI.EndPoint->TextMember(item_json, "id");
+				if(known <> Nil) {
+					if(known->Size() > 0) {
+						if(type->Equals("response.output_item.added")) {
+							@announced->Insert(known, item_json);
+						}
+						else {
+							held_json := @announced->Find(known);
+							if(held_json <> Nil) {
+								if(<>IsAnnounced(held_json, item_json)) {
+									Fail("An item was finished as other than what it was announced as");
+									return;
+								};
+							};
+						};
+					};
 				};
 				if(type->Equals("response.output_item.done")) {
 					finished := API.OpenAI.EndPoint->TextMember(item_json, "id");
@@ -4140,10 +4323,263 @@ if(stream <> Nil) {
 				return false;
 			};
 
+			box := BoxOf(family);
+			if(box->Size() > 0) {
+				if(<>Register(box, item, slot, PartKind(family))) {
+					return false;
+				};
+			};
+
 			key := "{$family}|" + (item ?? "");
 			@streamed->Insert(key, (@streamed->Find(key) ?? "") + piece);
 			part := "{$key}|{$slot}";
 			@parts->Insert(part, (@parts->Find(part) ?? "") + piece);
+			return true;
+		}
+
+		# the box of an item that the parts of a family are in ("content" or "summary"), or "" for text that is not in parts
+		method : private : BoxOf(family : String) ~ String {
+			if(family->Equals("text") | family->Equals("refusal") | family->Equals("reasoning")) {
+				return "content";
+			};
+			if(family->Equals("summary")) {
+				return "summary";
+			};
+
+			return "";
+		}
+
+		# the kind of part that a family is the text of
+		method : private : PartKind(family : String) ~ String {
+			if(family->Equals("text")) {
+				return "output_text";
+			};
+			if(family->Equals("refusal")) {
+				return "refusal";
+			};
+			if(family->Equals("reasoning")) {
+				return "reasoning_text";
+			};
+
+			return "summary_text";
+		}
+
+		# the family of text that a kind of part holds, or Nil for a kind with none
+		method : private : FamilyOfKind(kind : String) ~ String {
+			if(kind->Equals("output_text")) {
+				return "text";
+			};
+			if(kind->Equals("refusal")) {
+				return "refusal";
+			};
+			if(kind->Equals("reasoning_text")) {
+				return "reasoning";
+			};
+			if(kind->Equals("summary_text")) {
+				return "summary";
+			};
+
+			return Nil;
+		}
+
+		# a part is of one kind: the same place in an item, said again as another kind, is not the same part. The
+		# place has to be a whole number
+		method : private : Register(box : String, item : String, slot : String, kind : String) ~ Bool {
+			if(slot->StartsWith("-")) {
+				Fail("The index of a part is not a whole number");
+				return false;
+			};
+			if(item = Nil | kind = Nil) {
+				return true;
+			};
+			if(item->Size() = 0) {
+				return true;
+			};
+
+			key := "{$box}|{$item}|{$slot}";
+			held := @kinds->Find(key);
+			if(held <> Nil) {
+				if(<>held->Equals(kind)) {
+					Fail("A part of an item was announced as two different kinds of part");
+					return false;
+				};
+			}
+			else {
+				@kinds->Insert(key, kind);
+			};
+
+			return true;
+		}
+
+		# the position of an item that an event gives (output_index), which is the one the item has in the finished response
+		method : private : Locate(event_json : JsonElement) ~ Bool {
+			index := event_json->Get("output_index");
+			if(index = Nil) {
+				return true;
+			};
+			if(index->IsNull()) {
+				return true;
+			};
+
+			item := API.OpenAI.EndPoint->TextMember(event_json, "item_id");
+			if(item = Nil) {
+				item := API.OpenAI.EndPoint->TextMember(event_json->Get("item"), "id");
+			};
+			if(item = Nil) {
+				return true;
+			};
+			if(item->Size() = 0) {
+				return true;
+			};
+
+			at := System.Utility.JsonSame->WholeNumber(index);
+			if(at < 0) {
+				Fail("The position of an item is not a whole number");
+				return false;
+			};
+			held := @positions->Find(item);
+			if(held <> Nil) {
+				if(<>held->Equals(at->ToString())) {
+					Fail("An item was streamed at two different positions");
+					return false;
+				};
+			}
+			else {
+				@positions->Insert(item, at->ToString());
+			};
+
+			return true;
+		}
+
+		# log probabilities that came with a piece of text, kept in the order they came
+		method : private : NoteLogprobs(item : String, slot : String, given : JsonElement) ~ Nil {
+			if(item = Nil | given = Nil) {
+				return;
+			};
+			if(item->Size() = 0 | given->GetType() <> JsonElement->JsonType->ARRAY) {
+				return;
+			};
+
+			key := "{$item}|{$slot}";
+			held := @logs->Find(key);
+			if(held = Nil) {
+				held := JsonElement->New(JsonElement->JsonType->ARRAY);
+				@logs->Insert(key, held);
+			};
+			each(i : given->Size()) {
+				held->Add(given->Get(i));
+			};
+		}
+
+		# the log probabilities of a whole text have to be the ones that came for it
+		method : private : LogprobsDone(item : String, slot : String, given : JsonElement) ~ Bool {
+			if(item = Nil) {
+				return true;
+			};
+			held := item->Size() = 0 ? Nil : @logs->Find("{$item}|{$slot}");
+			# log probabilities that came for a text are in the text when it is finished
+			if(System.Utility.JsonSame->IsAbsent(given)) {
+				if(held <> Nil) {
+					if(held->Size() > 0) {
+						Fail("A text was finished without the log probabilities that were streamed");
+						return false;
+					};
+				};
+				return true;
+			};
+			if(item->Size() = 0 | given->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+
+			if(held = Nil) {
+				NoteLogprobs(item, slot, given);
+				return true;
+			};
+			if(held->Size() = 0) {
+				NoteLogprobs(item, slot, given);
+				return true;
+			};
+			if(<>System.Utility.JsonSame->Equal(held, given)) {
+				Fail("A text was finished with log probabilities other than the ones that were streamed");
+				return false;
+			};
+
+			return true;
+		}
+
+		# a part is announced once: one announced twice is one announced at a place it is not
+		method : private : Opened(added : Bool, box : String, item : String, slot : String) ~ Bool {
+			if(<>added | item = Nil) {
+				return true;
+			};
+			if(item->Size() = 0) {
+				return true;
+			};
+
+			key := "{$box}|{$item}|{$slot}";
+			if(@opened->Find(key) <> Nil) {
+				Fail("A part of an item was announced twice");
+				return false;
+			};
+			@opened->Insert(key, "1");
+
+			return true;
+		}
+
+		# whether an item is the one that was announced: the members that say which item it is, as many of them as the
+		# announcement had, are the same. The rest of an announced item is a snapshot taken before the item had its
+		# status, its arguments, its text or its content, and is not held to the end (see IdentityMembers)
+		method : private : IsAnnounced(announced : JsonElement, item : JsonElement) ~ Bool {
+			names := IdentityMembers();
+			each(i : names) {
+				held := announced->Get(names[i]);
+				if(<>System.Utility.JsonSame->IsAbsent(held)) {
+					if(<>System.Utility.JsonSame->Equal(held, item->Get(names[i]))) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# the members that say which item an item is. Hidden: the table the stream checks are made from
+		function : IdentityMembers() ~ String[] {
+			return ["type", "id", "role", "call_id", "name", "server_label", "container_id", "approval_request_id"];
+		}
+
+		# a part that is finished is whole: what was streamed for it has to be in it
+		method : private : PartFinished(box : String, item : String, slot : String, part_json : JsonElement) ~ Bool {
+			if(item = Nil) {
+				return true;
+			};
+			if(item->Size() = 0) {
+				return true;
+			};
+
+			key := "{$item}|{$slot}";
+			if(box->Equals("content")) {
+				notes := @notes->Find(key);
+				if(notes <> Nil) {
+					if(notes->Size() > 0) {
+						if(<>System.Utility.JsonSame->IsPrefix(notes, part_json->Get("annotations"))) {
+							Fail("A part was finished with annotations other than the ones that were streamed");
+							return false;
+						};
+					};
+				};
+				logs := @logs->Find(key);
+				if(logs <> Nil) {
+					if(logs->Size() > 0) {
+						if(<>System.Utility.JsonSame->Equal(logs, part_json->Get("logprobs"))) {
+							Fail("A part was finished with log probabilities other than the ones that were streamed");
+							return false;
+						};
+					};
+				};
+			};
+			@done_parts->Insert("{$box}|{$key}", part_json);
+
 			return true;
 		}
 
@@ -4153,7 +4589,17 @@ if(stream <> Nil) {
 				return "0";
 			};
 
-			return API.OpenAI.EndPoint->TextMember(event_json, name) ?? "0";
+			# the index as the whole number it is worth ("1", "1.0" and "1e0" are one place); one that is not a whole
+			# number is -1
+			member := event_json->Get(name);
+			if(member = Nil) {
+				return "0";
+			};
+			if(member->IsNull()) {
+				return "0";
+			};
+
+			return System.Utility.JsonSame->WholeNumber(member)->ToString();
 		}
 
 		method : private : SlotName(family : String) ~ String {
@@ -4322,41 +4768,40 @@ if(stream <> Nil) {
 			return Nil;
 		}
 
-		# whether an item that was finished in the stream is the one the finished response holds: the same
-		# members, where both say them
+		# whether an item that was finished in the stream is the one the finished response holds: the same in every
+		# member, however deep (see JsonSame), a member that says nothing (null) being one that is not there. The
+		# arguments of a call are the one text that may be spaced or ordered otherwise: they are held to the same JSON
 		method : private : SameItem(done : JsonElement, held : JsonElement) ~ Bool {
-			# every member the finished item carried is in the finished response, equal to it in every part: a
-			# member the response has and the item had not is what the response may add
-			names := done->GetNames();
-			each(i : names) {
-				left := done->Get(names->Get(i));
-				if(left = Nil) {
-					continue;
-				};
-
-				right := held->Get(names->Get(i));
-				if(right = Nil) {
-					# a member that says nothing may be left out of the response
-					if(left->IsNull()) {
-						continue;
-					};
-					return false;
-				};
-				if(left->GetType() = JsonElement->JsonType->STRING & right->GetType() = JsonElement->JsonType->STRING) {
-					if(<>SameText(left->GetString(), right->GetString())) {
+			done_args := done->Get("arguments");
+			held_args := held->Get("arguments");
+			if(<>System.Utility.JsonSame->IsAbsent(done_args) & <>System.Utility.JsonSame->IsAbsent(held_args)) {
+				if(done_args->GetType() = JsonElement->JsonType->STRING & held_args->GetType() = JsonElement->JsonType->STRING) {
+					if(<>SameText(done_args->GetString(), held_args->GetString())) {
 						return false;
 					};
-				}
-				else if(<>SameJson(left, right)) {
-					return false;
+
+					return System.Utility.JsonSame->Equal(Without(done, "arguments"), Without(held, "arguments"));
 				};
 			};
 
-			return true;
+			return System.Utility.JsonSame->Equal(done, held);
+		}
+
+		# the object with one member left out
+		method : private : Without(object : JsonElement, name : String) ~ JsonElement {
+			copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := object->GetNames();
+			each(i : names) {
+				if(<>names->Get(i)->Equals(name)) {
+					copy->Insert(names->Get(i), object->Get(names->Get(i)));
+				};
+			};
+
+			return copy;
 		}
 
 		# whether two texts of a member of an item say the same: the same characters, or the same JSON document (the
-		# arguments of a call may be spaced differently by the one that finished them)
+		# arguments of a call may be spaced differently by the one that finished them), a number being its exact value
 		method : private : SameText(left : String, right : String) ~ Bool {
 			if(left->Equals(right)) {
 				return true;
@@ -4371,61 +4816,8 @@ if(stream <> Nil) {
 				return false;
 			};
 
-			return SameJson(left_json, right_json);
-		}
-
-		# whether two JSON values are the same: objects by their members in any order, arrays by their elements in
-		# order, numbers by value, text exactly
-		method : private : SameJson(left : JsonElement, right : JsonElement) ~ Bool {
-			if(left = Nil | right = Nil) {
-				return left = Nil & right = Nil;
-			};
-			if(left->IsNull() | right->IsNull()) {
-				return left->IsNull() & right->IsNull();
-			};
-			type := left->GetType();
-			if(type <> right->GetType()) {
-				return false;
-			};
-
-			if(type = JsonElement->JsonType->OBJECT) {
-				names := left->GetNames();
-				if(names->Size() <> right->Size()) {
-					return false;
-				};
-				each(i : names) {
-					if(<>right->Has(names->Get(i))) {
-						return false;
-					};
-					if(<>SameJson(left->Get(names->Get(i)), right->Get(names->Get(i)))) {
-						return false;
-					};
-				};
-
-				return true;
-			};
-
-			if(type = JsonElement->JsonType->ARRAY) {
-				if(left->Size() <> right->Size()) {
-					return false;
-				};
-				each(i : left->Size()) {
-					if(<>SameJson(left->Get(i), right->Get(i))) {
-						return false;
-					};
-				};
-
-				return true;
-			};
-
-			if(type = JsonElement->JsonType->NUMBER) {
-				return left->GetFloat() = right->GetFloat();
-			};
-			if(type = JsonElement->JsonType->STRING) {
-				return left->GetString()->Equals(right->GetString());
-			};
-
-			return true;
+			# the arguments of a call are the same where they say the same, a null being something an absent one is not
+			return System.Utility.JsonSame->Identical(left_json, right_json);
 		}
 
 		# whether the finished response holds every item that was streamed, as the kind it was, and says what came
@@ -4452,6 +4844,27 @@ if(stream <> Nil) {
 				}
 				else if(<>@item_types->Find(ids->Get(i))->Equals(API.OpenAI.EndPoint->TextMember(found, "type") ?? "")) {
 					return false;
+				}
+				else {
+					announced_json := @announced->Find(ids->Get(i));
+					if(announced_json <> Nil) {
+						if(<>IsAnnounced(announced_json, found)) {
+							return false;
+						};
+					};
+				};
+			};
+
+			# an item is where it was said to be in the output
+			places := @positions->GetKeys();
+			each(i : places) {
+				each(at : outputs->Size()) {
+					listed := API.OpenAI.EndPoint->TextMember(outputs->Get(at), "id");
+					if(listed <> Nil) {
+						if(listed->Equals(places->Get(i)) & <>at->ToString()->Equals(@positions->Find(places->Get(i)))) {
+							return false;
+						};
+					};
 				};
 			};
 
@@ -4467,6 +4880,11 @@ if(stream <> Nil) {
 				};
 
 				if(id->Size() > 0) {
+					# the parts of an item are held to part by part, below: where one part ends is part of what it says
+					if(BoxOf(family)->Size() > 0) {
+						continue;
+					};
+
 					found := ItemOfId(outputs, id);
 					if(found <> Nil) {
 						held := Held(found, family);
@@ -4496,12 +4914,133 @@ if(stream <> Nil) {
 				};
 			};
 
+			# each part of an item, by its place in it
+			each(i : ids) {
+				found := ItemOfId(outputs, ids->Get(i));
+				if(found <> Nil) {
+					if(<>PartsAgree(found, ids->Get(i))) {
+						return false;
+					};
+				};
+			};
+
 			dones := @done_items->GetKeys();
 			each(i : dones) {
 				found := ItemOfId(outputs, dones->Get(i));
 				if(found <> Nil) {
 					if(<>SameItem(@done_items->Find(dones->Get(i)), found)) {
 						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether the parts of an item of the finished response are the ones that were streamed for it: as many, each
+		# of the kind it was, with the text that came for it, the annotations and the log probabilities that came for it
+		# (the response may hold more of those than came), and, where the part was finished, the part as it was finished.
+		# Where one part ends and the next begins is part of what each says
+		method : private : PartsAgree(found : JsonElement, id : String) ~ Bool {
+			keys := @kinds->GetKeys();
+			each(b : 2) {
+				box := b = 0 ? "content" : "summary";
+				head := "{$box}|{$id}|";
+				top := -1;
+				each(k : keys) {
+					if(keys->Get(k)->StartsWith(head)) {
+						slot := keys->Get(k)->SubString(head->Size(), keys->Get(k)->Size() - head->Size())->ToInt();
+						if(slot > top) {
+							top := slot;
+						};
+					};
+				};
+				if(top < 0) {
+					continue;
+				};
+
+				list := found->Get(box);
+				if(list = Nil) {
+					return false;
+				};
+				if(list->GetType() <> JsonElement->JsonType->ARRAY) {
+					return false;
+				};
+				if(list->Size() <> top + 1) {
+					return false;
+				};
+
+				each(k : keys) {
+					key := keys->Get(k);
+					if(<>key->StartsWith(head)) {
+						continue;
+					};
+
+					slot_text := key->SubString(head->Size(), key->Size() - head->Size());
+					part := list->Get(slot_text->ToInt());
+					if(part = Nil) {
+						return false;
+					};
+					if(part->GetType() <> JsonElement->JsonType->OBJECT) {
+						return false;
+					};
+					kind := @kinds->Find(key);
+					if(<>kind->Equals(API.OpenAI.EndPoint->TextMember(part, "type") ?? "")) {
+						return false;
+					};
+
+					family := FamilyOfKind(kind);
+					if(family <> Nil) {
+						came := @parts->Find("{$family}|{$id}|{$slot_text}");
+						if(came <> Nil) {
+							member := kind->Equals("refusal") ? "refusal" : "text";
+							held := Text(part, member);
+							if(held = Nil) {
+								return false;
+							};
+							if(<>held->Equals(came)) {
+								return false;
+							};
+						};
+					};
+
+					done := @done_parts->Find(key);
+					if(done <> Nil) {
+						if(<>System.Utility.JsonSame->Equal(done, part)) {
+							return false;
+						};
+					};
+
+					if(box->Equals("content")) {
+						notes := @notes->Find("{$id}|{$slot_text}");
+						if(notes <> Nil) {
+							if(notes->Size() > 0) {
+								given := part->Get("annotations");
+								if(given = Nil) {
+									return false;
+								};
+								if(given->GetType() <> JsonElement->JsonType->ARRAY) {
+									return false;
+								};
+								if(given->Size() < notes->Size()) {
+									return false;
+								};
+								each(n : notes->Size()) {
+									if(<>System.Utility.JsonSame->Equal(notes->Get(n), given->Get(n))) {
+										return false;
+									};
+								};
+							};
+						};
+
+						logs := @logs->Find("{$id}|{$slot_text}");
+						if(logs <> Nil) {
+							if(logs->Size() > 0) {
+								if(<>System.Utility.JsonSame->Equal(logs, part->Get("logprobs"))) {
+									return false;
+								};
+							};
+						};
 					};
 				};
 			};
@@ -6919,7 +7458,7 @@ if(completion <> Nil) {
 				return true;
 			};
 			if(member->GetType() = JsonElement->JsonType->NUMBER) {
-				if(member->GetFloat() = member->GetInt()->As(Float)) {
+				if(System.Utility.JsonSame->WholeNumber(member) >= 0) {
 					return true;
 				};
 			};

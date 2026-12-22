@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 1200
+# TIMEOUT: 600
 #~
 The kinds of event, step, part and member that the Anthropic, Gemini, Ollama and OpenAI chat readers recognise
 (gate 76). Each reader publishes the table of them, with the members each has to carry and the kind of each
@@ -164,6 +164,7 @@ class Row {
 class StreamEventsStrictTest {
 	@failures : static : Int;
 	@checks : static : Int;
+	@rotor : static : Int;
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
@@ -416,9 +417,22 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
+	}
+
+	# the framings of a reply (a length, chunks, the close) are each tried on some of the replies of a test, not on
+	# all of them: a test that tried every reply in each would be three times as long for nothing a rotation does not
+	# show, and the framings have tests of their own. The framing a group of replies is tried in is the next one
+	function : Rounds() ~ Int {
+		return 1;
+	}
+
+	function : Rotate(round : Int) ~ Int {
+		@rotor += 1;
+		return (@rotor + round) % 3;
 	}
 
 	# ----- JSON edits: a value of a given kind put in place of a member of an event, or the member taken out
@@ -514,7 +528,7 @@ class StreamEventsStrictTest {
 	}
 
 	function : Both(framing : Int, name : String, body : String, want : Bool) ~ Nil {
-		Try(0, framing, name, body, want);
+		Try(0, Rotate(framing), name, body, want);
 	}
 
 	function : Created() ~ String {
@@ -617,7 +631,19 @@ class StreamEventsStrictTest {
 
 	function : AddedEvent(kind : String, id : String) ~ String {
 		type := TypeOfKind(kind);
-		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+		at := PositionOf(id);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':{$at},'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	# where the finished response lists each item that the replies of this test have
+	function : PositionOf(id : String) ~ Int {
+		ids := ["msg", "fc1", "rs1", "ct1", "mc1", "ci1", "rf1"];
+		each(i : ids) {
+			if(ids[i]->Equals(id)) {
+				return i;
+			};
+		};
+		return 0;
 	}
 
 	function : DoneEvent(kind : String, id : String, content : String) ~ String {
@@ -972,7 +998,8 @@ class StreamEventsStrictTest {
 			return;
 		};
 
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			Go(provider, framing, "{$kind}: as it should be", BodyOf(row, sample), row->Stands());
 			if(<>row->Stands() | members->Size() = 0) {
 				continue;

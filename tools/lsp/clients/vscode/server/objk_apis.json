@@ -28106,6 +28106,38 @@
 				}
 			}
 		},
+		"System.Utility.JsonSame": {
+			"description": "Whether two JSON values are the same, and what a JSON number is worth, for the readers that hold what a provider streamed to what it finished with. Objects are the same when they have the same members, in any order, where a member that is null, or a list with nothing in it, is a member that is not there (Identical holds to every member); arrays when their elements are, in order; text exactly, code unit by code unit; true, false and null by kind; and a number by its exact decimal value, read from the digits it was written with and never through a Float, so that 1, 1.0 and 1e0 are the same value, as are 0, -0 and 0e5, and 9007199254740992 and 9007199254740993 are not, nor 1.0000000000000001 and 1.0, nor 1e400 and 1e401.",
+			"functions": {
+				"Contains": {
+					"descriptions": ["**Whether everything a stream said of a value is in the value it ended with: the same kind, and for an object each member that is not null is there with the same value (the end may have members that no event gave), for an array the same number of elements each of which is, and for a number, text or boolean the same value**\n\n```function : Contains(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
+				},
+				"Equal": {
+					"descriptions": ["**Whether two values are the same (see the class)**\n\n```function : Equal(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
+				},
+				"Identical": {
+					"descriptions": ["**Whether two values are the same all the way down with nothing left out: as Equal, but a member that is null is a member, and is not the same as one that is not there. For the arguments of a tool call, where a tool may take a null to mean something an absent argument does not**\n\n```function : Identical(left:JsonElement, right:JsonElement) ~ Bool```\n\n\n\nleft: JsonElement\n\nright: JsonElement\n\nreturn: Bool"]
+				},
+				"IsAbsent": {
+					"descriptions": ["**Whether a value is missing or null (a member that says nothing)**\n\n```function : IsAbsent(value:JsonElement) ~ Bool```\n\n\n\nvalue: JsonElement\n\nreturn: Bool"]
+				},
+				"IsInteger": {
+					"descriptions": ["**Whether a number is a whole number, however it is written (7, 7.0, 7e0, -7 and 1e30 are, 7.5 and 1e-1 are not)**\n\n```function : IsInteger(number:JsonElement) ~ Bool```\n\n\n\nnumber: JsonElement\n\nreturn: Bool"]
+				},
+				"IsPrefix": {
+					"descriptions": ["**Whether the elements of an array of what a stream said are the first elements of an array the end lists, each the same as the one it was (the end may list more)**\n\n```function : IsPrefix(held:JsonElement, listed:JsonElement) ~ Bool```\n\n\n\nheld: JsonElement\n\nlisted: JsonElement\n\nreturn: Bool"]
+				},
+				"NumberKey": {
+					"descriptions": ["**The exact value of a number written in JSON, as text that is the same for every way of writing the same value: the sign, the significant digits (no zero before the first or after the last) and the power of ten, \"-125e-2\" for -1.25, \"1e1\" for 10, \"1\" for 1.0, and \"0\" for every zero. Text that is not a JSON number is its own key, with a '?' before it.**\n\n```function : NumberKey(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
+				"SameNumber": {
+					"descriptions": ["**Whether two numbers, as they were written, are worth the same**\n\n```function : SameNumber(left:String, right:String) ~ Bool```\n\n\n\nleft: String\n\nright: String\n\nreturn: Bool"]
+				},
+				"WholeNumber": {
+					"descriptions": ["**The value of a number that is a whole number from 0 up that fits an Int, as a JSON element says it in its digits (7, 7.0, 7e0 and 0.7e1 are 7; 7.5, -1, 1e30 and a number of another kind are not whole numbers)**\n\n```function : WholeNumber(number:JsonElement) ~ Int```\n\n\n\nnumber: JsonElement\n\nreturn: Int"]
+				}
+			}
+		},
 		"System.Utility.Parser": {
 			"description": "Utilities for parsing",
 			"functions": {
@@ -34547,6 +34579,12 @@
 			}
 		],
 		"CodeFormatter": [
+			{
+				"bundle": "System.Utility",
+				"file": "misc.obl"
+			}
+		],
+		"JsonSame": [
 			{
 				"bundle": "System.Utility",
 				"file": "misc.obl"

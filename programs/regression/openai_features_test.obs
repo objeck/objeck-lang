@@ -450,7 +450,11 @@ class OpenAIFeaturesTest {
 			"{\"tool_calls\":[{\"function\":{\"name\":\"refund\",\"arguments\":\"\"}}]}",
 			"{},\"finish_reason\":false",
 			"{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}}]}",
-			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}"];
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}",
+			"{\"tool_calls\":[{\"index\":0.5,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1e30,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":-1,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":18446744073709551616,\"function\":{\"arguments\":\"\"}}]}"];
 		delta := deltas[index];
 		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
 		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";
@@ -1036,7 +1040,7 @@ class OpenAIFeaturesTest {
 				};
 				if(body->Find("m-c-shape-") > -1) {
 					at := body->Find("m-c-shape-") + 10;
-					return MockReply->New(200, "text/event-stream", ChatShapeReply(body->SubString(at, 1)->ToInt()));
+					return MockReply->New(200, "text/event-stream", ChatShapeReply(Numbered(body, "m-c-shape-")));
 				};
 				if(body->Find("m-c-audio-") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatAudioReply(body->Find("m-c-audio-late") > -1));
@@ -1818,6 +1822,15 @@ class OpenAIFeaturesTest {
 			EndPoint->SetLastError(Nil);
 			shaped := Completion->StreamWithTools("m-c-shape-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
 			Check("a chat piece of the wrong kind fails the stream: {$i}",
+				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+		};
+
+		# a position that is not a whole number, or does not fit one
+		each(i : 4) {
+			EndPoint->SetLastError(Nil);
+			at := 15 + i;
+			shaped := Completion->StreamWithTools("m-c-shape-{$at}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat tool call at a position that is not a whole number fails the stream: {$i}",
 				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
 		};
 

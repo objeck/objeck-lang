@@ -1041,8 +1041,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(elem->GetType() <> JsonElement->JsonType->NUMBER) {
 				return false;
 			};
-			value := elem->GetFloat();
-			return value->Floor() = value;
+			return System.Utility.JsonSame->IsInteger(elem);
 		}
 
 		# a whole number, or left out
@@ -1060,7 +1059,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return false;
 			};
 			member := json->Get(name);
-			return member = Nil | member->IsNull() | member->GetFloat() >= 0.0;
+			return member = Nil | member->IsNull() | System.Utility.JsonSame->WholeNumber(member) >= 0;
 		}
 
 		# durations may carry a fraction of a nanosecond, which a gateway that converts
@@ -1075,9 +1074,9 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				OptionalFits(json, "load_duration", JsonElement->JsonType->NUMBER) &
 				OptionalFits(json, "prompt_eval_duration", JsonElement->JsonType->NUMBER) &
 				OptionalFits(json, "eval_duration", JsonElement->JsonType->NUMBER) &
-				OptionalWhole(json, "prompt_eval_count") &
-				OptionalWhole(json, "prompt_eval_cached_count") &
-				OptionalWhole(json, "eval_count");
+				Size(json, "prompt_eval_count") &
+				Size(json, "prompt_eval_cached_count") &
+				Size(json, "eval_count");
 		}
 
 		# a call a caller can run and answer: a name, arguments by name, and an id, if
@@ -1204,7 +1203,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 						if(<>IsWhole(value)) {
 							return false;
 						};
-						if(value->GetFloat() < 0.0 | value->GetFloat() > 255.0) {
+						if(System.Utility.JsonSame->WholeNumber(value) < 0 | System.Utility.JsonSame->WholeNumber(value) > 255) {
 							return false;
 						};
 					};

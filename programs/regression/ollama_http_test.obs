@@ -1718,6 +1718,14 @@ class OllamaHttpTest {
 		Refused("a count as text", AtTop("\"done\":true,\"prompt_eval_count\":\"3\""));
 		Refused("a count with a fraction", AtTop("\"done\":true,\"eval_count\":1.5"));
 		Refused("a count that is a boolean", AtTop("\"done\":true,\"prompt_eval_cached_count\":true"));
+		# a count is a whole number, read from its digits, of any size that is not negative
+		Refused("a count of a tenth", AtTop("\"done\":true,\"eval_count\":1e-1"));
+		Refused("a negative count", AtTop("\"done\":true,\"eval_count\":-1"));
+		Refused("a count with a fraction a Float rounds away", AtTop("\"done\":true,\"prompt_eval_count\":9007199254740993.5"));
+		Refused("a byte of 255.5", Entry("\"bytes\":[255.5]"));
+		Refused("a byte of 2.56e2", Entry("\"bytes\":[2.56e2]"));
+		Refused("a byte of 1e400", Entry("\"bytes\":[1e400]"));
+		Refused("a byte below 0", Entry("\"bytes\":[-1]"));
 
 		chat := Chat->New("scripted", false);
 		reply := StreamedChat(["{\"done\":true}"]);
@@ -1734,7 +1742,7 @@ class OllamaHttpTest {
 		reply := StreamedChat(["{\"message\":{},\"done\":false}",
 			"{\"model\":\"m1\",\"created_at\":\"t1\",\"remote_model\":\"big\",\"remote_host\":\"h\",\"message\":{\"role\":\"\",\"content\":null,\"thinking\":null,\"tool_calls\":null,\"images\":null},\"done\":null,\"logprobs\":null}",
 			"{\"message\":{\"content\":\"hi\"}}",
-			"{\"done\":true,\"model\":null,\"total_duration\":12.5,\"eval_count\":6.0,\"prompt_eval_count\":null}"]);
+			"{\"done\":true,\"model\":null,\"total_duration\":12.5,\"eval_count\":6.0,\"prompt_eval_count\":null,\"prompt_eval_cached_count\":9007199254740993,\"load_duration\":1e3}"]);
 		Check("missing and null members are accepted", reply <> Nil & Same(reply->GetText(), "hi") & reply->IsDone());
 		if(reply <> Nil) {
 			Check("earlier metadata is kept when the last line lacks it", Same(reply->GetModel(), "m1") & Same(reply->GetCreatedAt(), "t1") & Same(reply->GetRemoteModel(), "big") & Same(reply->GetRemoteHost(), "h"));

@@ -2075,6 +2075,12 @@ class GeminiHttpTest {
 			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':7}]}}]",
 			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':{'text':7}}]}}]",
 			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':['0']}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[0.5]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[1e30]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[-1]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[18446744073709551616]}]}}]",
+			"'usageMetadata':{'promptTokenCount':5.5}", "'usageMetadata':{'totalTokenCount':-1}", "'usageMetadata':{'candidatesTokenCount':1e30}",
+			"'candidates':[{'index':1e30}]",
 			"'candidates':[{'groundingMetadata':{'webSearchQueries':[7]}}]",
 			"'candidates':[{'groundingMetadata':{'webSearchQueries':'q'}}]",
 			"'candidates':[{'groundingMetadata':{'searchEntryPoint':{'renderedContent':7}}}]",
@@ -2099,6 +2105,15 @@ class GeminiHttpTest {
 		accepted += Data("{'candidates':[{'finishReason':'STOP','safetyRatings':null}]}");
 		candidate := Reply(accepted);
 		Check("what a provider sends is read", candidate <> Nil);
+
+		# whole numbers, as they are written: 7.0, 7e0 and a count larger than a Float holds exactly
+		numbers := ["'candidates':[{'index':0.0}]", "'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[0,1.0,2e0,9007199254740993]}]}}]",
+			"'usageMetadata':{'promptTokenCount':7.0}", "'usageMetadata':{'totalTokenCount':9007199254740993}"];
+		each(i : numbers) {
+			chunk := numbers[i];
+			whole := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a'}]}}]}") + Data("{{$chunk}}") + Data("{'candidates':[{'finishReason':'STOP'}]}");
+			Check("a number written as a whole number is read: {$i}", Reply(whole) <> Nil);
+		};
 		if(candidate <> Nil) {
 			Check("with its sources", candidate->GetCitations()->Size() = 1 & candidate->GetGroundingChunks()->Size() = 2);
 			Check("its safety ratings kept past a null", candidate->GetSafetyRatings() <> Nil);
@@ -2780,6 +2795,17 @@ class GeminiHttpTest {
 		Check("a call listed with other arguments", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Kyiv'}}]}") = Nil);
 		Check("a call listed with another name", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_time','arguments':{'city':'Cairo'}}]}") = Nil);
 		Check("an output listed with other text", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Howdy'}]}]}") = Nil);
+
+		# the whole of a step, however deep, and a number to its last digit
+		big := Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{'n':9007199254740992,'a':[1,{'b':2.0}],'s':'x'}}");
+		whole := "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'f','arguments':{'s':'x','a':[1,{'b':2}],'n':9007199254740992}}]}";
+		Check("a call listed with its members in another order and a number written another way", Interacted(big, whole) <> Nil);
+		each(i : 6) {
+			changes := ["'n':9007199254740993", "'n':9007199254740992,'extra':1", "'a':[1,{'b':3}]", "'a':[{'b':2},1]", "'s':'X'", "'a':[1,{'b':2},4]"];
+			Check("a call listed with a number or a member changed: {$i}",
+				Interacted(big, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'f','arguments':{'s':'x','a':[1,{'b':2}],'n':9007199254740992," + changes[i] + "}}]}") = Nil);
+		};
+		Check("an output listed with a member that never streamed", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','signature':'zz'}]}") = Nil);
 
 		# a stored interaction holds what a created one does
 		Reset();

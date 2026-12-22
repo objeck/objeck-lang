@@ -1,0 +1,1784 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 300
+#~
+The OpenAI Responses reader holds the finished response to what streamed (gate 77).
+~#
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Web.HTTP;
+use Data.JSON;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+
+# one event that follows the end of a reply, and whether the reply stands with it
+class StreamEventsStrictTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@rotor : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# a JSON text written with ' for ", so that it can be read
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Data(json : String) ~ String {
+		return "data: " + Q(json) + "\n\n";
+	}
+
+	function : Event(name : String, json : String) ~ String {
+		return "event: " + name + "\ndata: " + Q(json) + "\n\n";
+	}
+
+	# the reply, framed one of three ways (0 Content-Length, 1 chunked, 2 to the close)
+	function : Frame(framing : Int, type : String, body : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\n";
+		if(framing = 0) {
+			size := body->Size();
+			return "{$head}Content-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+		};
+
+		if(framing = 1) {
+			# the body in two chunks, the cut in the middle of a line
+			cut := body->Size() / 2;
+			first := body->SubString(cut);
+			rest := body->SubString(cut, body->Size() - cut);
+			one := Hex(first->Size());
+			two := Hex(rest->Size());
+			return "{$head}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$one}\r\n{$first}\r\n{$two}\r\n{$rest}\r\n0\r\n\r\n"->ToByteArray();
+		};
+
+		return "{$head}Connection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Hex(n : Int) ~ String {
+		digits := "0123456789abcdef";
+		text := "";
+		if(n = 0) {
+			return "0";
+		};
+		while(n > 0) {
+			text := digits->SubString(n % 16, 1) + text;
+			n /= 16;
+		};
+		return text;
+	}
+
+	function : FramingName(framing : Int) ~ String {
+		if(framing = 0) {
+			return "Content-Length";
+		};
+		if(framing = 1) {
+			return "chunked";
+		};
+		return "to the close";
+	}
+
+	# ----- the readers: true when the reply stood
+
+	function : OpenAiResponses() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+	}
+
+	function : OpenAiChat() ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := Data.JSON.JsonParser->TextToElement("[]");
+		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+		if(chat = Nil) {
+			return false;
+		};
+		while(chat->HasNext()) {
+			chat->Next();
+		};
+		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+	}
+
+	function : Anthropic() ~ Bool {
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		stream := chat->Stream("hello", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetReply() <> Nil;
+	}
+
+	function : GeminiContent() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetCandidate() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : GeminiInteraction() ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetInteraction() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Ollama() ~ Bool {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
+		if(stream = Nil) {
+			return false;
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+	}
+
+	function : Run(provider : Int) ~ Bool {
+		if(provider = 0) {
+			return OpenAiResponses();
+		};
+		if(provider = 1) {
+			return OpenAiChat();
+		};
+		if(provider = 2) {
+			return Anthropic();
+		};
+		if(provider = 3) {
+			return GeminiContent();
+		};
+		if(provider = 4) {
+			return GeminiInteraction();
+		};
+		return Ollama();
+	}
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI Responses", "OpenAI chat", "Anthropic", "Gemini content", "Gemini interactions", "Ollama"];
+		return names[provider];
+	}
+
+	# ----- whole replies
+
+	function : ResponsesReply() ~ String {
+		return Event("response.created", "{'type':'response.created','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'lo','item_id':'msg','output_index':0,'content_index':0}") +
+			Event("response.completed", "{'type':'response.completed','response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]}],'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3}}}");
+	}
+
+	function : ChatReply(extra : String) ~ String {
+		chunk := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}";
+		last := "{'id':'c','object':'chat.completion.chunk','created':5,'model':'m','choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}";
+		usage := "{'id':'c','choices':[],'usage':{'prompt_tokens':4,'completion_tokens':6,'total_tokens':10}}";
+		return Data(chunk) + Data(last) + extra + Data(usage) + "data: [DONE]\n\n";
+	}
+
+	function : AnthropicReply() ~ String {
+		return Event("message_start", "{'type':'message_start','message':{'id':'msg_s','model':'m','usage':{'input_tokens':7,'output_tokens':1}}}") +
+			Event("content_block_start", "{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}") +
+			Event("content_block_delta", "{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}") +
+			Event("content_block_stop", "{'type':'content_block_stop','index':0}") +
+			Event("message_delta", "{'type':'message_delta','delta':{'stop_reason':'end_turn'},'usage':{'output_tokens':2}}") +
+			Event("message_stop", "{'type':'message_stop'}");
+	}
+
+	function : GeminiReply() ~ String {
+		return Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]}}]}") +
+			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'}]},'finishReason':'STOP'}],'usageMetadata':{'totalTokenCount':9},'modelVersion':'gemini-3.8-flash','responseId':'r1'}");
+	}
+
+	function : InteractionReply() ~ String {
+		return Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}") +
+			Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
+			Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hello'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'completed','usage':{'total_tokens':8}}}");
+	}
+
+	function : OllamaReply() ~ String {
+		return Q("{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}\n{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,'done_reason':'stop'}\n");
+	}
+
+
+	function : Mime(provider : Int) ~ String {
+		if(provider = 5) {
+			return "application/x-ndjson";
+		};
+		return "text/event-stream";
+	}
+
+	function : Try(provider : Int, framing : Int, name : String, body : String, want : Bool) ~ Nil {
+		Fixture->Set(Frame(framing, Mime(provider), body));
+		got := Run(provider);
+		@checks += 1;
+		if(got <> want) {
+			who := ProviderName(provider);
+			how := FramingName(framing);
+			said := got ? "stood" : "failed";
+			should := want ? "stand" : "fail";
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# the framings of a reply (a length, chunks, the close) are each tried on some of the replies of a test, not on
+	# all of them: a test that tried every reply in each would be three times as long for nothing a rotation does not
+	# show, and the framings have tests of their own. The framing a group of replies is tried in is the next one
+	function : Rounds() ~ Int {
+		return 1;
+	}
+
+	function : Rotate(round : Int) ~ Int {
+		@rotor += 1;
+		return (@rotor + round) % 3;
+	}
+
+	@sampled : static : Int;
+
+	# ----- the Responses reader, in the process: a stream is fed its events one by one, with no connection
+
+	function : Parse(text : String) ~ JsonElement {
+		return JsonParser->TextToElement(Q(text));
+	}
+
+	function : Copy(element : JsonElement) ~ JsonElement {
+		return JsonParser->TextToElement(element->ToString());
+	}
+
+	# whether a stream that is given these events (each the text of its data) stands: it is whole, and has not failed
+	function : Stands(events : Vector<String>) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		stream := API.OpenAI.Responses.ResponseStream->New();
+		each(i : events) {
+			name := JsonParser->TextToElement(events->Get(i))->Get("type");
+			label_text : String := Nil;
+			if(name <> Nil) {
+				if(name->GetType() = JsonElement->JsonType->STRING) {
+					label_text := name->GetString();
+				};
+			};
+			stream->Feed(label_text, events->Get(i));
+		};
+		return stream->IsDone() & <>stream->IsFailed() & stream->GetResponse() <> Nil;
+	}
+
+	# the reply, as the body of a response, for the sample that goes over the network
+	function : BodyOf(events : Vector<String>) ~ String {
+		body := "";
+		each(i : events) {
+			name := JsonParser->TextToElement(events->Get(i))->Get("type");
+			label_text := name = Nil ? "message" : name->GetString();
+			body += "event: " + label_text + "\ndata: " + events->Get(i) + "\n\n";
+		};
+		return body;
+	}
+
+	# one reply: judged in the process, and one in each of so many over the network, in the three framings
+	function : Judge(name : String, events : Vector<String>, want : Bool) ~ Nil {
+		got := Stands(events);
+		@checks += 1;
+		if(got <> want) {
+			said := got ? "stood" : "failed";
+			should := want ? "stand" : "fail";
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
+			@failures += 1;
+		};
+		@sampled += 1;
+		if(@sampled % 40 = 0) {
+			framing := (@sampled / 40) % 3;
+			Try(0, framing, "{$name} (over the network)", BodyOf(events), want);
+		};
+	}
+
+	# ----- the items of a response, and the events a stream of each of them has
+
+	function : Item(kind : String) ~ JsonElement {
+		if(kind->Equals("function_call")) {
+			return Parse("{'type':'function_call','id':'it1','call_id':'c','name':'f','arguments':'{\\\"a\\\":1,\\\"b\\\":[1,2],\\\"c\\\":{\\\"d\\\":\\\"e\\\"}}','status':'completed'}");
+		};
+		if(kind->Equals("custom_tool_call")) {
+			return Parse("{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'n','input':'some input','status':'completed'}");
+		};
+		if(kind->Equals("mcp_call")) {
+			return Parse("{'type':'mcp_call','id':'it1','name':'t','server_label':'s','arguments':'{\\\"a\\\":1}','output':'o','error':null,'approval_request_id':null,'status':'completed'}");
+		};
+		if(kind->Equals("code_interpreter_call")) {
+			return Parse("{'type':'code_interpreter_call','id':'it1','code':'print(1)','container_id':'k','outputs':[{'type':'logs','logs':'l'},{'type':'image','url':'u'}],'status':'completed'}");
+		};
+		if(kind->Equals("reasoning")) {
+			return Parse("{'type':'reasoning','id':'it1','summary':[{'type':'summary_text','text':'ab'},{'type':'summary_text','text':'cde'}],'content':[{'type':'reasoning_text','text':'xyz'}],'encrypted_content':'enc','status':'completed'}");
+		};
+		if(kind->Equals("message")) {
+			return Parse("{'type':'message','id':'it1','role':'assistant','status':'completed','content':[" +
+				"{'type':'output_text','text':'Rome and Paris','annotations':[{'type':'url_citation','url':'https://a.example','title':'A','start_index':0,'end_index':4}," +
+				"{'type':'file_citation','file_id':'f1','filename':'n.txt','index':1}," +
+				"{'type':'container_file_citation','container_id':'c1','file_id':'f2','filename':'m.txt','start_index':9,'end_index':14}," +
+				"{'type':'file_path','file_id':'f3','index':2}]," +
+				"'logprobs':[{'token':'Rome','logprob':-0.5,'bytes':[82],'top_logprobs':[{'token':'Rom','logprob':-1.5,'bytes':[82]}]},{'token':' and','logprob':-0.25,'bytes':[32],'top_logprobs':[]}]}," +
+				"{'type':'output_text','text':'cde','annotations':[]},{'type':'refusal','refusal':'no'}]}");
+		};
+		if(kind->Equals("mcp_list_tools")) {
+			return Parse("{'type':'mcp_list_tools','id':'it1','server_label':'s','error':null,'tools':[{'name':'t','description':'d','annotations':null,'input_schema':{'type':'object','properties':{'a':{'type':'number'}},'required':['a']}}]}");
+		};
+		if(kind->Equals("web_search_call")) {
+			return Parse("{'type':'web_search_call','id':'it1','status':'completed','action':{'type':'search','query':'q','sources':[{'type':'url','url':'u'},{'type':'url','url':'v'}]}}");
+		};
+		if(kind->Equals("file_search_call")) {
+			return Parse("{'type':'file_search_call','id':'it1','status':'completed','queries':['a','b'],'results':[{'file_id':'f','filename':'n','score':0.5,'text':'t','attributes':{'k':'v'}}]}");
+		};
+		if(kind->Equals("computer_call")) {
+			return Parse("{'type':'computer_call','id':'it1','call_id':'cc','action':{'type':'click','button':'left','x':100,'y':100},'pending_safety_checks':[{'id':'s','code':'c','message':'m'}],'status':'completed'}");
+		};
+		return Parse("{'type':'image_generation_call','id':'it1','status':'completed','result':'abc','revised_prompt':'p','size':'1024x1024','quality':'high'}");
+	}
+
+	function : Kinds() ~ String[] {
+		return ["function_call", "custom_tool_call", "mcp_call", "code_interpreter_call", "reasoning", "message", "mcp_list_tools", "web_search_call", "file_search_call", "computer_call", "image_generation_call"];
+	}
+
+	function : AddAll(target : Vector<String>, more : Vector<String>) ~ Nil {
+		each(i : more) {
+			target->AddBack(more->Get(i));
+		};
+	}
+
+	# an event: its type and its members, as JSON text; a text is its text, anything else is JSON
+	function : Ev(type : String, members : String) ~ String {
+		return Q("{'type':'{$type}',{$members}}");
+	}
+
+	# a text cut in two (a text of one character is not cut)
+	function : First(text : String) ~ String {
+		return text->Size() < 2 ? text : text->SubString(text->Size() / 2);
+	}
+
+	function : Rest(text : String) ~ String {
+		return text->Size() < 2 ? "" : text->SubString(text->Size() / 2, text->Size() - text->Size() / 2);
+	}
+
+	function : Str(text : String) ~ String {
+		return JsonElement->New(text)->ToString();
+	}
+
+	# the events of a text that comes in two pieces and is finished: a delta each, then the whole
+	function : Pieces(id : String, slot : Int, delta_type : String, done_type : String, member : String, text : String, place : String, extra : String) ~ Vector<String> {
+		events := Vector->New()<String>;
+		first := Str(First(text));
+		events->AddBack(Ev(delta_type, "'item_id':'{$id}','output_index':{$slot},{$place}'delta':{$first}"));
+		if(Rest(text)->Size() > 0) {
+			second := Str(Rest(text));
+			events->AddBack(Ev(delta_type, "'item_id':'{$id}','output_index':{$slot},{$place}'delta':{$second}"));
+		};
+		whole := Str(text);
+		events->AddBack(Ev(done_type, "'item_id':'{$id}','output_index':{$slot},{$place}'{$member}':{$whole}{$extra}"));
+		return events;
+	}
+
+	function : Created() ~ String {
+		return Ev("response.created", "'sequence_number':0,'response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'in_progress','output':[]}");
+	}
+
+	function : Completed(items : Vector<JsonElement>) ~ String {
+		output := JsonElement->New(JsonElement->JsonType->ARRAY);
+		each(i : items) {
+			output->Add(items->Get(i));
+		};
+		text := output->ToString();
+		return Ev("response.completed", "'sequence_number':99,'response':{'id':'resp_s','object':'response','created_at':1,'model':'m','status':'completed','output':{$text},'usage':{'total_tokens':3}}");
+	}
+
+	# the events of the part of a message that is text (a part of the item at 'at' of the output)
+	function : TextPart(id : String, slot : Int, part : JsonElement, at : Int, streamed : JsonElement) ~ Vector<String> {
+		events := Vector->New()<String>;
+		place := "'content_index':{$at},";
+		empty := "{'type':'output_text','text':'','annotations':[]}";
+		events->AddBack(Ev("response.content_part.added", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{$empty}"));
+		text := part->Get("text")->GetString();
+		logs := part->Get("logprobs");
+		cut := logs = Nil ? 0 : logs->Size() / 2;
+		first_logs := JsonElement->New(JsonElement->JsonType->ARRAY);
+		second_logs := JsonElement->New(JsonElement->JsonType->ARRAY);
+		if(logs <> Nil) {
+			each(i : logs->Size()) {
+				if(i < cut) {
+					first_logs->Add(logs->Get(i));
+				}
+				else {
+					second_logs->Add(logs->Get(i));
+				};
+			};
+		};
+		first := Str(First(text));
+		first_text := first_logs->ToString();
+		given := logs <> Nil ? ",'logprobs':{$first_text}" : "";
+		events->AddBack(Ev("response.output_text.delta", "'item_id':'{$id}','output_index':{$slot},{$place}'delta':{$first}{$given}"));
+		if(Rest(text)->Size() > 0) {
+			second := Str(Rest(text));
+			second_text := second_logs->ToString();
+			given := logs <> Nil ? ",'logprobs':{$second_text}" : "";
+			events->AddBack(Ev("response.output_text.delta", "'item_id':'{$id}','output_index':{$slot},{$place}'delta':{$second}{$given}"));
+		};
+		notes := streamed <> Nil ? streamed : part->Get("annotations");
+		if(notes <> Nil) {
+			each(i : notes->Size()) {
+				note := notes->Get(i)->ToString();
+				events->AddBack(Ev("response.output_text.annotation.added", "'item_id':'{$id}','output_index':{$slot},{$place}'annotation_index':{$i},'annotation':{$note}"));
+			};
+		};
+		whole := Str(text);
+		logs_text := logs = Nil ? "" : logs->ToString();
+		all_logs := logs <> Nil ? ",'logprobs':{$logs_text}" : "";
+		events->AddBack(Ev("response.output_text.done", "'item_id':'{$id}','output_index':{$slot},{$place}'text':{$whole}{$all_logs}"));
+		finished := part->ToString();
+		events->AddBack(Ev("response.content_part.done", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{$finished}"));
+		return events;
+	}
+
+	# the events that a stream of an item has, from the item as the finished response has it
+	function : Core(item : JsonElement, slot : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		type := item->Get("type")->GetString();
+		id := item->Get("id")->GetString();
+		whole := item->ToString();
+		announced := "{'type':'{$type}','id':'{$id}'";
+		if(type->Equals("function_call") | type->Equals("custom_tool_call") | type->Equals("computer_call")) {
+			announced += ",'call_id':" + Str(item->Get("call_id")->GetString());
+		};
+		if(type->Equals("function_call") | type->Equals("custom_tool_call")) {
+			announced += ",'name':" + Str(item->Get("name")->GetString());
+		};
+		announced += "}";
+		events->AddBack(Ev("response.output_item.added", "'sequence_number':1,'output_index':{$slot},'item':{$announced}"));
+
+		if(type->Equals("message")) {
+			parts := item->Get("content");
+			each(c : parts->Size()) {
+				part := parts->Get(c);
+				kind := part->Get("type")->GetString();
+				if(kind->Equals("output_text")) {
+					AddAll(events, TextPart(id, slot, part, c, Nil));
+				}
+				else {
+					place := "'content_index':{$c},";
+					events->AddBack(Ev("response.content_part.added", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{'type':'refusal','refusal':''}"));
+					text := part->Get("refusal")->GetString();
+					AddAll(events, Pieces(id, slot, "response.refusal.delta", "response.refusal.done", "refusal", text, place, ""));
+					finished := part->ToString();
+					events->AddBack(Ev("response.content_part.done", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{$finished}"));
+				};
+			};
+		}
+		else if(type->Equals("reasoning")) {
+			summary := item->Get("summary");
+			each(c : summary->Size()) {
+				place := "'summary_index':{$c},";
+				events->AddBack(Ev("response.reasoning_summary_part.added", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{'type':'summary_text','text':''}"));
+				text := summary->Get(c)->Get("text")->GetString();
+				AddAll(events, Pieces(id, slot, "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done", "text", text, place, ""));
+				finished := summary->Get(c)->ToString();
+				events->AddBack(Ev("response.reasoning_summary_part.done", "'item_id':'{$id}','output_index':{$slot},{$place}'part':{$finished}"));
+			};
+			content := item->Get("content");
+			each(c : content->Size()) {
+				place := "'content_index':{$c},";
+				text := content->Get(c)->Get("text")->GetString();
+				AddAll(events, Pieces(id, slot, "response.reasoning_text.delta", "response.reasoning_text.done", "text", text, place, ""));
+			};
+		}
+		else if(type->Equals("function_call")) {
+			text := item->Get("arguments")->GetString();
+			AddAll(events, Pieces(id, slot, "response.function_call_arguments.delta", "response.function_call_arguments.done", "arguments", text, "", ",'name':'f'"));
+		}
+		else if(type->Equals("custom_tool_call")) {
+			text := item->Get("input")->GetString();
+			AddAll(events, Pieces(id, slot, "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done", "input", text, "", ""));
+		}
+		else if(type->Equals("mcp_call")) {
+			text := item->Get("arguments")->GetString();
+			AddAll(events, Pieces(id, slot, "response.mcp_call_arguments.delta", "response.mcp_call_arguments.done", "arguments", text, "", ""));
+			events->AddBack(Ev("response.mcp_call.in_progress", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.mcp_call.completed", "'item_id':'{$id}','output_index':{$slot}"));
+		}
+		else if(type->Equals("code_interpreter_call")) {
+			text := item->Get("code")->GetString();
+			events->AddBack(Ev("response.code_interpreter_call.in_progress", "'item_id':'{$id}','output_index':{$slot}"));
+			AddAll(events, Pieces(id, slot, "response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done", "code", text, "", ""));
+			events->AddBack(Ev("response.code_interpreter_call.interpreting", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.code_interpreter_call.completed", "'item_id':'{$id}','output_index':{$slot}"));
+		}
+		else if(type->Equals("web_search_call") | type->Equals("file_search_call")) {
+			events->AddBack(Ev("response.{$type}.in_progress", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.{$type}.searching", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.{$type}.completed", "'item_id':'{$id}','output_index':{$slot}"));
+		}
+		else if(type->Equals("mcp_list_tools")) {
+			events->AddBack(Ev("response.mcp_list_tools.in_progress", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.mcp_list_tools.completed", "'item_id':'{$id}','output_index':{$slot}"));
+		}
+		else if(type->Equals("image_generation_call")) {
+			events->AddBack(Ev("response.image_generation_call.in_progress", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.image_generation_call.generating", "'item_id':'{$id}','output_index':{$slot}"));
+			events->AddBack(Ev("response.image_generation_call.completed", "'item_id':'{$id}','output_index':{$slot}"));
+		};
+
+		events->AddBack(Ev("response.output_item.done", "'sequence_number':50,'output_index':{$slot},'item':{$whole}"));
+		return events;
+	}
+
+	# the stream of one item: it is announced and finished at the first place of the output
+	function : StreamOf(item : JsonElement) ~ Vector<String> {
+		events := Vector->New()<String>;
+		events->AddBack(Created());
+		AddAll(events, Core(item, 0));
+		items := Vector->New()<JsonElement>;
+		items->AddBack(item);
+		events->AddBack(Completed(items));
+		return events;
+	}
+
+	# the events of an item, with the finished response holding another item (or, with Nil, the same one)
+	function : WithFinal(events : Vector<String>, final : JsonElement) ~ Vector<String> {
+		copy := Vector->New()<String>;
+		each(i : events) {
+			if(i = events->Size() - 1) {
+				items := Vector->New()<JsonElement>;
+				items->AddBack(final);
+				copy->AddBack(Completed(items));
+			}
+			else {
+				copy->AddBack(events->Get(i));
+			};
+		};
+		return copy;
+	}
+	# the object with one member replaced, or taken out
+	function : With(obj : JsonElement, name : String, value : JsonElement, drop : Bool) ~ JsonElement {
+		copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+		names := obj->GetNames();
+		found := false;
+		each(i : names) {
+			key := names->Get(i);
+			if(key->Equals(name)) {
+				found := true;
+				if(<>drop) {
+					copy->Insert(key, value);
+				};
+			}
+			else {
+				copy->Insert(key, obj->Get(key));
+			};
+		};
+		if(<>found & <>drop) {
+			copy->Insert(name, value);
+		};
+		return copy;
+	}
+
+	# ----- one edit of a JSON value, however deep
+
+	function : Steps(path : String) ~ String[] {
+		if(path->Size() = 0) {
+			return String->New[0];
+		};
+		return path->SubString(1, path->Size() - 1)->Split("/");
+	}
+
+	function : Walk(node : JsonElement, path : String, paths : Vector<String>) ~ Nil {
+		paths->AddBack(path);
+		if(node->IsNull()) {
+			return;
+		};
+		if(node->GetType() = JsonElement->JsonType->OBJECT) {
+			names := node->GetNames();
+			each(n : names) {
+				name := names->Get(n);
+				Walk(node->Get(name), path + "/k" + name, paths);
+			};
+		}
+		else if(node->GetType() = JsonElement->JsonType->ARRAY) {
+			each(i : node->Size()) {
+				Walk(node->Get(i), path + "/i{$i}", paths);
+			};
+		};
+	}
+
+	function : Lit(text : String) ~ JsonElement {
+		return JsonParser->TextToElement(text);
+	}
+
+	function : NewObject() ~ JsonElement {
+		return JsonElement->New(JsonElement->JsonType->OBJECT);
+	}
+
+	function : NewArray() ~ JsonElement {
+		return JsonElement->New(JsonElement->JsonType->ARRAY);
+	}
+
+	# the number with its last digit one higher
+	function : Bumped(text : String) ~ String {
+		last := text->Get(text->Size() - 1);
+		if(last >= '0' & last <= '9') {
+			next := last = '9' ? '0' : (last + 1)->As(Char);
+			return text->SubString(text->Size() - 1) + next->ToString();
+		};
+		return text + "1";
+	}
+
+	function : Name(op : Int) ~ String {
+		names := ["a value that differs", "a value of another kind", "taken out", "a member put in", "a null member put in", "the first two swapped", "the first one again",
+			"a key in another case", "a text split in two", "the first two joined", "in the opposite order", "its last digit one higher"];
+		return names[op];
+	}
+
+	# what an edit does to the value itself, or Nil where it has no place
+	function : OfNode(node : JsonElement, op : Int) ~ JsonElement {
+		type := node->GetType();
+		if(op = 0 | op = 11) {
+			if(node->IsNull()) {
+				return op = 0 ? JsonElement->New("x") : Nil;
+			};
+			if(type = JsonElement->JsonType->STRING) {
+				return op = 0 ? JsonElement->New(node->GetString() + "X") : Nil;
+			};
+			if(type = JsonElement->JsonType->NUMBER) {
+				return Lit(Bumped(node->GetString()));
+			};
+			if(type = JsonElement->JsonType->TRUE) {
+				return op = 0 ? Lit("false") : Nil;
+			};
+			if(type = JsonElement->JsonType->FALSE) {
+				return op = 0 ? Lit("true") : Nil;
+			};
+			return Nil;
+		};
+		if(op = 1) {
+			if(node->IsNull()) {
+				return NewObject();
+			};
+			if(type = JsonElement->JsonType->STRING) {
+				return JsonElement->New(7);
+			};
+			if(type = JsonElement->JsonType->NUMBER) {
+				return JsonElement->New("7");
+			};
+			if(type = JsonElement->JsonType->OBJECT) {
+				return NewArray();
+			};
+			if(type = JsonElement->JsonType->ARRAY) {
+				return NewObject();
+			};
+			return JsonElement->New("true");
+		};
+		if(op = 3 | op = 4) {
+			if(type <> JsonElement->JsonType->OBJECT | node->IsNull()) {
+				return Nil;
+			};
+			copy := Copy(node);
+			if(op = 3) {
+				copy->Insert("zz", JsonElement->New(1));
+			}
+			else {
+				copy->Insert("zz", Lit("null"));
+			};
+			return copy;
+		};
+		if(type <> JsonElement->JsonType->ARRAY | node->IsNull()) {
+			return Nil;
+		};
+		size := node->Size();
+		if(op = 5 | op = 10) {
+			if(size < 2) {
+				return Nil;
+			};
+			if(node->Get(0)->ToString()->Equals(node->Get(size - 1)->ToString()) & (op = 10 | node->Get(0)->ToString()->Equals(node->Get(1)->ToString()))) {
+				return Nil;
+			};
+			copy := NewArray();
+			each(i : size) {
+				if(op = 10) {
+					copy->Add(node->Get(size - 1 - i));
+				}
+				else if(i = 0) {
+					copy->Add(node->Get(1));
+				}
+				else if(i = 1) {
+					copy->Add(node->Get(0));
+				}
+				else {
+					copy->Add(node->Get(i));
+				};
+			};
+			return copy;
+		};
+		if(op = 6) {
+			if(size < 1) {
+				return Nil;
+			};
+			copy := Copy(node);
+			copy->Add(Copy(node->Get(0)));
+			return copy;
+		};
+		if(op = 9) {
+			if(size < 2) {
+				return Nil;
+			};
+			first := node->Get(0);
+			second := node->Get(1);
+			if(first->GetType() <> JsonElement->JsonType->OBJECT | second->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			if(first->Get("text") = Nil | second->Get("text") = Nil) {
+				return Nil;
+			};
+			joined := Copy(first);
+			joined->Insert("text", JsonElement->New(first->Get("text")->GetString() + second->Get("text")->GetString()));
+			copy := NewArray();
+			copy->Add(joined);
+			each(i : size) {
+				if(i > 1) {
+					copy->Add(node->Get(i));
+				};
+			};
+			return copy;
+		};
+
+		return Nil;
+	}
+
+	# what an edit does to a member or an element of a container, or Nil where it has no place
+	function : OfMember(node : JsonElement, step : String, op : Int) ~ JsonElement {
+		if(node->GetType() = JsonElement->JsonType->OBJECT) {
+			name := step->SubString(1, step->Size() - 1);
+			if(op = 2 | op = 7) {
+				copy := NewObject();
+				names := node->GetNames();
+				each(n : names) {
+					key := names->Get(n);
+					if(<>key->Equals(name)) {
+						copy->Insert(key, node->Get(key));
+					}
+					else if(op = 7) {
+						first := key->SubString(1);
+						rest := key->SubString(1, key->Size() - 1);
+						flipped := first->ToUpper()->Equals(first) ? first->ToLower() : first->ToUpper();
+						copy->Insert(flipped + rest, node->Get(key));
+					};
+				};
+				return copy;
+			};
+			return Nil;
+		};
+
+		if(node->GetType() = JsonElement->JsonType->ARRAY) {
+			at := step->SubString(1, step->Size() - 1)->ToInt();
+			if(op = 2) {
+				copy := NewArray();
+				each(i : node->Size()) {
+					if(i <> at) {
+						copy->Add(node->Get(i));
+					};
+				};
+				return copy;
+			};
+			if(op = 8) {
+				part := node->Get(at);
+				if(part->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Nil;
+				};
+				if(part->Get("text") = Nil) {
+					return Nil;
+				};
+				text := part->Get("text")->GetString();
+				if(text->Size() < 2) {
+					return Nil;
+				};
+				first := Copy(part);
+				first->Insert("text", JsonElement->New(First(text)));
+				second := Copy(part);
+				second->Insert("text", JsonElement->New(Rest(text)));
+				if(second->Get("annotations") <> Nil) {
+					second->Insert("annotations", NewArray());
+				};
+				if(second->Get("logprobs") <> Nil) {
+					second->Insert("logprobs", NewArray());
+				};
+				copy := NewArray();
+				each(i : node->Size()) {
+					if(i = at) {
+						copy->Add(first);
+						copy->Add(second);
+					}
+					else {
+						copy->Add(node->Get(i));
+					};
+				};
+				return copy;
+			};
+		};
+
+		return Nil;
+	}
+
+	# the value with one edit made at a place in it: a path of steps, "k" and a name for a member, "i" and a number
+	# for an element. Nil where the edit has no place
+	function : Edit(node : JsonElement, steps : String[], at : Int, op : Int) ~ JsonElement {
+		if(at = steps->Size()) {
+			return OfNode(node, op);
+		};
+		if(at = steps->Size() - 1 & (op = 2 | op = 7 | op = 8)) {
+			return OfMember(node, steps[at], op);
+		};
+
+		step := steps[at];
+		if(node->GetType() = JsonElement->JsonType->OBJECT) {
+			name := step->SubString(1, step->Size() - 1);
+			changed := Edit(node->Get(name), steps, at + 1, op);
+			if(changed = Nil) {
+				return Nil;
+			};
+			copy := NewObject();
+			names := node->GetNames();
+			each(n : names) {
+				if(names->Get(n)->Equals(name)) {
+					copy->Insert(name, changed);
+				}
+				else {
+					copy->Insert(names->Get(n), node->Get(names->Get(n)));
+				};
+			};
+			return copy;
+		};
+
+		index := step->SubString(1, step->Size() - 1)->ToInt();
+		changed := Edit(node->Get(index), steps, at + 1, op);
+		if(changed = Nil) {
+			return Nil;
+		};
+		copy := NewArray();
+		each(i : node->Size()) {
+			if(i = index) {
+				copy->Add(changed);
+			}
+			else {
+				copy->Add(node->Get(i));
+			};
+		};
+		return copy;
+	}
+
+	# ----- the finished response is edited, one place at a time, and the stream is of the item as it was
+
+	function : FinalSide() ~ Nil {
+		"-- each place of the finished item, edited"->PrintLine();
+		kinds := Kinds();
+		each(k : kinds) {
+			kind := kinds[k];
+			item := Item(kind);
+			events := StreamOf(item);
+			Judge("{$kind}: as it is", events, true);
+
+			paths := Vector->New()<String>;
+			Walk(item, "", paths);
+			each(p : paths) {
+				path := paths->Get(p);
+				steps := Steps(path);
+				each(op : 12) {
+					edited := Edit(item, steps, 0, op);
+					if(edited = Nil) {
+						continue;
+					};
+					how := Name(op);
+					# what is not changed, as JSON, is the item still (a member that is null is a member that is not there)
+					Judge("{$kind}: the finished item has, at '{$path}', {$how}", WithFinal(events, edited), System.Utility.JsonSame->Equal(item, edited));
+				};
+			};
+		};
+	}
+
+	# the event with an edit, in the place of the event it was
+	function : WithEvent(events : Vector<String>, at : Int, replacement : String) ~ Vector<String> {
+		copy := Vector->New()<String>;
+		each(i : events) {
+			if(i = at) {
+				if(replacement <> Nil) {
+					copy->AddBack(replacement);
+				};
+			}
+			else {
+				copy->AddBack(events->Get(i));
+			};
+		};
+		return copy;
+	}
+
+	# THE TABLE OF WHAT MAY DIFFER. Whether a stream whose event has the edit at the path may stand. A stream is held
+	# to the finished response (the response is the reply) in every member of every item, part, annotation and log
+	# probability; of what a stream carries that the response has no counterpart of, these are all that may differ:
+	function : AllowedTable() ~ String[] {
+		return [
+			"response.created: all of it. It is the response as it began, empty; the finished response says what the reply is. (Its members are typed by the event table.)",
+			"an event of a kind other than a delta or an annotation, dropped, said twice (a part announced twice fails), put after or before its neighbour, or of a kind that is not known: it says again what the item done and the finished response say. (An event of a kind that is not known is let by, the API adds kinds.)",
+			"the place of an annotation (annotation_index), taken out: an annotation with no place is the next of its part. The place of any other event (output_index, content_index, summary_index), taken out, where the place is the first: an event with no place is at the first. A place that is there, or one that is not the first, is held to the place of the item and the part.",
+			"the last annotation event of a part, dropped or of a kind that is not known: the response may list more annotations than streamed (an annotation that never streamed is accepted). One that is not the last leaves a gap in the places and fails.",
+			"an announced item or part (output_item.added, content_part.added, reasoning_summary_part.added): the members other than those that say which item it is (see IdentityMembers) and the type of a part. It is a snapshot taken before the item has its status, text, arguments and content. An identity member that is there is held to the end; one that is not there is the item's to say later.",
+			"sequence_number: it says where an event is among the events, and the finished response has no member for it (it is a number, or not there)"];
+	}
+
+	function : Allowed(kind : String, type : String, path : String, op : Int, zero : Bool, last_note : Bool) ~ Bool {
+		taken := op = 2 | op = 7;
+		if(path->EndsWith("ksequence_number")) {
+			return op <> 1;
+		};
+		if(path->Equals("/ktype")) {
+			return op = 0 & (Redundant(type) | (type->Equals("response.output_text.annotation.added") & last_note));
+		};
+		if(type->Equals("response.created")) {
+			if(path->Equals("/kresponse")) {
+				return op = 3 | op = 4;
+			};
+			if(path->Equals("/kresponse/kid") | path->Equals("/kresponse/kstatus")) {
+				return taken;
+			};
+			return path->StartsWith("/kresponse/k");
+		};
+		if(taken & path->EndsWith("/kannotation_index")) {
+			return true;
+		};
+		if(taken & zero & (path->EndsWith("/koutput_index") | path->EndsWith("/kcontent_index") | path->EndsWith("/ksummary_index"))) {
+			return true;
+		};
+		if(taken & type->Equals("response.function_call_arguments.done") & path->Equals("/kname")) {
+			return true;
+		};
+		if(type->Equals("response.output_item.added") & path->StartsWith("/kitem")) {
+			if(path->Equals("/kitem")) {
+				return op = 3 | op = 4;
+			};
+			identity := API.OpenAI.Responses.ResponseStream->IdentityMembers();
+			is_identity := false;
+			each(i : identity) {
+				if(path->Equals("/kitem/k" + identity[i])) {
+					is_identity := true;
+				};
+			};
+			if(<>is_identity) {
+				return true;
+			};
+			if(path->Equals("/kitem/ktype")) {
+				return false;
+			};
+			if(path->Equals("/kitem/kid") & kind->Equals("function_call")) {
+				return false;
+			};
+			return taken;
+		};
+		if(type->Equals("response.output_item.done") & taken & path->Equals("/kitem/kid")) {
+			return <>kind->Equals("function_call");
+		};
+		if(type->Equals("response.content_part.added") | type->Equals("response.reasoning_summary_part.added")) {
+			if(path->Equals("/kpart")) {
+				return op = 3 | op = 4;
+			};
+			return path->StartsWith("/kpart/k") & <>path->Equals("/kpart/ktype");
+		};
+		return false;
+	}
+
+	# the value at a path, or Nil
+	function : ValueAt(node : JsonElement, steps : String[]) ~ JsonElement {
+		each(s : steps) {
+			if(node = Nil) {
+				return Nil;
+			};
+			step := steps[s];
+			if(node->GetType() = JsonElement->JsonType->OBJECT) {
+				node := node->Get(step->SubString(1, step->Size() - 1));
+			}
+			else if(node->GetType() = JsonElement->JsonType->ARRAY) {
+				node := node->Get(step->SubString(1, step->Size() - 1)->ToInt());
+			}
+			else {
+				return Nil;
+			};
+		};
+		return node;
+	}
+
+	# whether the event is the last of the annotations of its part (the response may list more than streamed)
+	function : LastNote(events : Vector<String>, at : Int) ~ Bool {
+		if(events->Get(at)->Find("response.output_text.annotation.added") < 0) {
+			return false;
+		};
+		part := Parse(events->Get(at))->Get("content_index")->ToString();
+		for(i := at + 1; i < events->Size(); i += 1;) {
+			other_event := events->Get(i);
+			if(other_event->Find("response.output_text.annotation.added") > -1) {
+				if(Parse(other_event)->Get("content_index")->ToString()->Equals(part)) {
+					return false;
+				};
+			};
+		};
+		return true;
+	}
+
+	function : StreamSide() ~ Nil {
+		"-- each place of each event of the stream, edited"->PrintLine();
+		"The table of what may differ:"->PrintLine();
+		table := AllowedTable();
+		each(i : table) {
+			"  * {$table[i]}"->PrintLine();
+		};
+		kinds := Kinds();
+		each(k : kinds) {
+			kind := kinds[k];
+			item := Item(kind);
+			events := StreamOf(item);
+			last := events->Size() - 1;
+			each(e : last) {
+				event := Parse(events->Get(e));
+				type := event->Get("type")->GetString();
+				paths := Vector->New()<String>;
+				Walk(event, "", paths);
+				each(p : paths) {
+					path := paths->Get(p);
+					if(path->Equals("")) {
+						continue;
+					};
+					steps := Steps(path);
+					each(op : 12) {
+						edited := Edit(event, steps, 0, op);
+						if(edited = Nil) {
+							continue;
+						};
+						how := Name(op);
+						value := ValueAt(event, steps);
+						zero := value <> Nil & value->GetType() = JsonElement->JsonType->NUMBER & System.Utility.JsonSame->WholeNumber(value) = 0;
+						want := System.Utility.JsonSame->Equal(event, edited) | Allowed(kind, type, path, op, zero, LastNote(events, e));
+						Judge("{$kind}: event {$e} ({$type}) has, at '{$path}', {$how}", WithEvent(events, e, edited->ToString()), want);
+					};
+				};
+
+				# an event that is not there, one that is there twice, two that are in the other order
+				Judge("{$kind}: event {$e} ({$type}) is not there", WithEvent(events, e, Nil), Redundant(type) | LastNote(events, e));
+				Judge("{$kind}: event {$e} ({$type}) is there twice", Doubled(events, e), Twice(type));
+				Judge("{$kind}: event {$e} ({$type}) and the one after it are in the other order", Swapped(events, e), Swappable(events, e));
+			};
+		};
+	}
+
+	# the events that, said twice, say no more than they said once. A piece of text said twice is said twice
+	function : Twice(type : String) ~ Bool {
+		return Redundant(type) & <>type->EndsWith("_part.added");
+	}
+
+	function : Doubled(events : Vector<String>, at : Int) ~ Vector<String> {
+		copy := Vector->New()<String>;
+		each(i : events) {
+			copy->AddBack(events->Get(i));
+			if(i = at) {
+				copy->AddBack(events->Get(i));
+			};
+		};
+		return copy;
+	}
+
+	function : Swapped(events : Vector<String>, at : Int) ~ Vector<String> {
+		copy := Vector->New()<String>;
+		each(i : events) {
+			if(i = at) {
+				copy->AddBack(events->Get(at + 1));
+			}
+			else if(i = at + 1) {
+				copy->AddBack(events->Get(at));
+			}
+			else {
+				copy->AddBack(events->Get(i));
+			};
+		};
+		return copy;
+	}
+
+	# two events that are in the other order say what they said: one of them is said again by the end, or one is a
+	# piece of text and the other an annotation
+	function : Swappable(events : Vector<String>, at : Int) ~ Bool {
+		first := Parse(events->Get(at))->Get("type")->GetString();
+		second := Parse(events->Get(at + 1))->Get("type")->GetString();
+		# a piece of text swapped with the event that says all of it is said before the text is
+		if(first->EndsWith(".delta") & second->EndsWith(".done")) {
+			return false;
+		};
+		if(Redundant(first) | Redundant(second)) {
+			return true;
+		};
+		return (first->EndsWith(".delta") & second->Equals("response.output_text.annotation.added")) | (second->EndsWith(".delta") & first->Equals("response.output_text.annotation.added"));
+	}
+
+	# the events of which the reply says no more than what comes after it says: its loss is no loss. The pieces of
+	# text and the annotations are not: nothing says them again but the end, which has to say what they said
+	function : Redundant(type : String) ~ Bool {
+		return <>type->EndsWith(".delta") & <>type->Equals("response.output_text.annotation.added");
+	}
+	# ----- the same reply, judged in the process and over the network, in one of the three framings
+
+	function : Both(name : String, events : Vector<String>, want : Bool) ~ Nil {
+		got := Stands(events);
+		@checks += 1;
+		if(got <> want) {
+			said := got ? "stood" : "failed";
+			should := want ? "stand" : "fail";
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
+			@failures += 1;
+		};
+		@sampled += 1;
+		Try(0, @sampled % 3, "{$name} (over the network)", BodyOf(events), want);
+	}
+
+	# ----- an item put together from the pieces that a test says
+
+	function : Text(value : String) ~ String {
+		return JsonElement->New(value)->ToString();
+	}
+
+	function : Mixed(parts : JsonElement, name : String, text : String, type : String) ~ JsonElement {
+		part := NewObject();
+		part->Insert("type", JsonElement->New(type));
+		part->Insert(name, JsonElement->New(text));
+		if(type->Equals("output_text")) {
+			part->Insert("annotations", NewArray());
+		};
+		parts->Add(part);
+		return parts;
+	}
+
+	# an item whose parts are of a kind of part ("message_text", "message_refusal", "reasoning_summary", "reasoning_text")
+	function : PartsItem(kind : String, texts : String[]) ~ JsonElement {
+		parts := NewArray();
+		each(i : texts) {
+			if(kind->Equals("message_text")) {
+				Mixed(parts, "text", texts[i], "output_text");
+			}
+			else if(kind->Equals("message_refusal")) {
+				Mixed(parts, "refusal", texts[i], "refusal");
+			}
+			else if(kind->Equals("reasoning_summary")) {
+				Mixed(parts, "text", texts[i], "summary_text");
+			}
+			else {
+				Mixed(parts, "text", texts[i], "reasoning_text");
+			};
+		};
+
+		item := NewObject();
+		if(kind->StartsWith("message")) {
+			item->Insert("type", JsonElement->New("message"));
+			item->Insert("id", JsonElement->New("it1"));
+			item->Insert("role", JsonElement->New("assistant"));
+			item->Insert("status", JsonElement->New("completed"));
+			item->Insert("content", parts);
+		}
+		else {
+			item->Insert("type", JsonElement->New("reasoning"));
+			item->Insert("id", JsonElement->New("it1"));
+			item->Insert("summary", kind->Equals("reasoning_summary") ? parts : NewArray());
+			item->Insert("content", kind->Equals("reasoning_text") ? parts : NewArray());
+			item->Insert("status", JsonElement->New("completed"));
+		};
+		return item;
+	}
+
+	# the events of a stream of one item, with the item the finished response lists in its place. How the finished
+	# item of the stream is carried: 0 as it streamed, 1 as the response has it, 2 not at all
+	function : Variant(streamed : JsonElement, final : JsonElement, done : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		events->AddBack(Created());
+		core := Core(streamed, 0);
+		each(i : core) {
+			event := core->Get(i);
+			if(event->Find("response.output_item.done") > -1) {
+				if(done = 1) {
+					whole := final->ToString();
+					events->AddBack(Ev("response.output_item.done", "'sequence_number':50,'output_index':0,'item':{$whole}"));
+				}
+				else if(done = 0) {
+					events->AddBack(event);
+				};
+			}
+			else {
+				events->AddBack(event);
+			};
+		};
+		items := Vector->New()<JsonElement>;
+		items->AddBack(final);
+		events->AddBack(Completed(items));
+		return events;
+	}
+
+	function : TextsName(texts : String[]) ~ String {
+		name := "";
+		each(i : texts) {
+			if(i > 0) {
+				name += " | ";
+			};
+			name += texts[i];
+		};
+		return name;
+	}
+
+	# ----- blocker 3: a part is the part that streamed at its index
+
+	function : Parts() ~ Nil {
+		"-- parts: every part is what streamed at its index"->PrintLine();
+		kinds := ["message_text", "message_refusal", "reasoning_summary", "reasoning_text"];
+		streamed := ["a", "bc"];
+		finals := [["a", "bc"], ["ab", "c"], ["abc"], ["a", "b", "c"], ["bc", "a"], ["a"], ["a", "bc", "d"], ["", "abc"], ["abc", ""]];
+		want := [true, false, false, false, false, false, false, false, false];
+		each(k : kinds) {
+			kind := kinds[k];
+			held := PartsItem(kind, streamed);
+			each(f : finals) {
+				final := PartsItem(kind, finals[f]);
+				each(done : 3) {
+					how := done = 0 ? "the item done as it streamed" : (done = 1 ? "the item done as the response has it" : "no item done");
+					Both("{$kind}: parts streamed as a | bc, the response has {$TextsName(finals[f])}, {$how}", Variant(held, final, done), want[f] & (done <> 0 | f = 0));
+				};
+			};
+
+			# the index reused for another kind of part
+			final := PartsItem(kind, streamed);
+			parts := kind->Equals("message_text") ? final->Get("content") : (kind->Equals("message_refusal") ? final->Get("content") :
+				(kind->Equals("reasoning_summary") ? final->Get("summary") : final->Get("content")));
+			other_type := kind->Equals("message_text") ? "refusal" : (kind->Equals("message_refusal") ? "output_text" : (kind->Equals("reasoning_summary") ? "reasoning_text" : "summary_text"));
+			retyped := With(parts->Get(1), "type", JsonElement->New(other_type), false);
+			list := NewArray();
+			list->Add(parts->Get(0));
+			list->Add(retyped);
+			name := kind->StartsWith("message") ? "content" : (kind->Equals("reasoning_summary") ? "summary" : "content");
+			Both("{$kind}: the second part is of another kind in the response", Variant(held, With(final, name, list, false), 1), false);
+		};
+
+		# one kind of part streamed at two places, and the same index used for two kinds
+		held := PartsItem("message_text", streamed);
+		events := Variant(held, held, 0);
+		doubled := Vector->New()<String>;
+		each(e : events) {
+			doubled->AddBack(events->Get(e));
+			if(events->Get(e)->Find("response.content_part.added") > -1 & events->Get(e)->Find("\"content_index\":0") > -1) {
+				doubled->AddBack(events->Get(e)->ReplaceAll("output_text", "refusal"));
+			};
+		};
+		Judge("a part announced twice at one index, as two kinds", doubled, false);
+	}
+
+	# ----- blocker 2: a streamed annotation is in the response, where it was streamed
+
+	function : NoteOf(kind : Int, which : Int) ~ JsonElement {
+		notes := ["{'type':'url_citation','url':'https://a.example','title':'A','start_index':0,'end_index':4}",
+			"{'type':'file_citation','file_id':'f1','filename':'n.txt','index':1}",
+			"{'type':'container_file_citation','container_id':'c1','file_id':'f2','filename':'m.txt','start_index':9,'end_index':14}",
+			"{'type':'file_path','file_id':'f3','index':2}"];
+		notes_other := ["{'type':'url_citation','url':'https://b.example','title':'B','start_index':5,'end_index':9}",
+			"{'type':'file_citation','file_id':'g1','filename':'o.txt','index':3}",
+			"{'type':'container_file_citation','container_id':'d1','file_id':'g2','filename':'p.txt','start_index':20,'end_index':30}",
+			"{'type':'file_path','file_id':'g3','index':4}"];
+		return Parse(which = 0 ? notes[kind] : notes_other[kind]);
+	}
+
+	function : AnnotatedMessage(first : Vector<JsonElement>, second : Vector<JsonElement>) ~ JsonElement {
+		parts := NewArray();
+		each(p : 2) {
+			list := p = 0 ? first : second;
+			notes := NewArray();
+			each(i : list) {
+				notes->Add(list->Get(i));
+			};
+			part := NewObject();
+			part->Insert("type", JsonElement->New("output_text"));
+			part->Insert("text", JsonElement->New(p = 0 ? "ab" : "cd"));
+			part->Insert("annotations", notes);
+			parts->Add(part);
+		};
+		item := NewObject();
+		item->Insert("type", JsonElement->New("message"));
+		item->Insert("id", JsonElement->New("it1"));
+		item->Insert("role", JsonElement->New("assistant"));
+		item->Insert("status", JsonElement->New("completed"));
+		item->Insert("content", parts);
+		return item;
+	}
+
+	function : One(note : JsonElement) ~ Vector<JsonElement> {
+		list := Vector->New()<JsonElement>;
+		if(note <> Nil) {
+			list->AddBack(note);
+		};
+		return list;
+	}
+
+	function : Two(a : JsonElement, b : JsonElement) ~ Vector<JsonElement> {
+		list := Vector->New()<JsonElement>;
+		list->AddBack(a);
+		list->AddBack(b);
+		return list;
+	}
+
+	function : NoteEvent(part : Int, at : Int, note : JsonElement) ~ String {
+		text := note->ToString();
+		return Ev("response.output_text.annotation.added", "'item_id':'it1','output_index':0,'content_index':{$part},'annotation_index':{$at},'annotation':{$text}");
+	}
+
+	# the stream of a message with the annotation events that a test gives, in the place of the ones it would have
+	function : Annotated(final : JsonElement, notes : Vector<String>, done : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		events->AddBack(Created());
+		placed := false;
+		core := Core(final, 0);
+		last := -1;
+		each(e : core) {
+			if(core->Get(e)->Find("response.output_text.done") > -1) {
+				last := e;
+			};
+		};
+		each(e : core) {
+			event := core->Get(e);
+			if(event->Find("response.output_text.annotation.added") > -1) {
+				continue;
+			};
+			if(e = last) {
+				each(n : notes) {
+					events->AddBack(notes->Get(n));
+				};
+			};
+			if(event->Find("response.output_item.done") > -1 & done = 2) {
+				continue;
+			};
+			events->AddBack(event);
+		};
+		items := Vector->New()<JsonElement>;
+		items->AddBack(final);
+		events->AddBack(Completed(items));
+		return events;
+	}
+
+	function : Strings(a : String, b : String) ~ Vector<String> {
+		list := Vector->New()<String>;
+		if(a <> Nil) {
+			list->AddBack(a);
+		};
+		if(b <> Nil) {
+			list->AddBack(b);
+		};
+		return list;
+	}
+
+	# a row: the annotation events that streamed, and the annotations of the two parts of the finished message, with
+	# the finished item carried by the item done, and with no item done
+	function : NoteRow(name : String, streamed : Vector<String>, first : Vector<JsonElement>, second : Vector<JsonElement>, want : Bool) ~ Nil {
+		final := AnnotatedMessage(first, second);
+		each(done : 2) {
+			how := done = 0 ? "item done as the response has it" : "no item done";
+			Both("{$name}, {$how}", Annotated(final, streamed, done + 1), want);
+		};
+	}
+
+	function : Notes() ~ Nil {
+		"-- annotations: every streamed one is in the response, at its place, as it was"->PrintLine();
+		names := ["url_citation", "file_citation", "container_file_citation", "file_path"];
+		string_member := ["url", "file_id", "container_id", "file_id"];
+		number_member := ["start_index", "index", "end_index", "index"];
+		none := Vector->New()<JsonElement>;
+		each(k : names) {
+			kind := names[k];
+			note := NoteOf(k, 0);
+			second := NoteOf(k, 1);
+			changed_text := With(note, string_member[k], JsonElement->New("changed"), false);
+			changed_number := With(note, number_member[k], JsonElement->New(99), false);
+			taken_out := With(note, string_member[k], Nil, true);
+			other_kind := NoteOf((k + 1) % 4, 0);
+
+			NoteRow("{$kind}: as streamed", Strings(NoteEvent(1, 0, note), Nil), none, One(note), true);
+			NoteRow("{$kind}: streamed, and the response has none", Strings(NoteEvent(1, 0, note), Nil), none, none, false);
+			NoteRow("{$kind}: streamed, and the response has it on the other part", Strings(NoteEvent(1, 0, note), Nil), One(note), none, false);
+			NoteRow("{$kind}: streamed, and the response has one that differs in a text member", Strings(NoteEvent(1, 0, note), Nil), none, One(changed_text), false);
+			NoteRow("{$kind}: streamed, and the response has one that differs in a number member", Strings(NoteEvent(1, 0, note), Nil), none, One(changed_number), false);
+			NoteRow("{$kind}: streamed, and the response has one with a member taken out", Strings(NoteEvent(1, 0, note), Nil), none, One(taken_out), false);
+			NoteRow("{$kind}: streamed, and the response has one of another kind", Strings(NoteEvent(1, 0, note), Nil), none, One(other_kind), false);
+			NoteRow("{$kind}: streamed with a text member that differs from the response", Strings(NoteEvent(1, 0, changed_text), Nil), none, One(note), false);
+			NoteRow("{$kind}: streamed with a number member that differs from the response", Strings(NoteEvent(1, 0, changed_number), Nil), none, One(note), false);
+			NoteRow("{$kind}: streamed twice at one index", Strings(NoteEvent(1, 0, note), NoteEvent(1, 0, note)), none, One(note), false);
+			NoteRow("{$kind}: streamed from an index that is not the first", Strings(NoteEvent(1, 1, note), Nil), none, Two(note, note), false);
+			NoteRow("{$kind}: streamed with a gap before it", Strings(NoteEvent(1, 0, note), NoteEvent(1, 2, other_kind)), none, Three(note, second, other_kind), false);
+			NoteRow("{$kind}: two streamed, in the order of the response", Strings(NoteEvent(1, 0, note), NoteEvent(1, 1, second)), none, Two(note, second), true);
+			NoteRow("{$kind}: two streamed, in the other order", Strings(NoteEvent(1, 0, second), NoteEvent(1, 1, note)), none, Two(note, second), false);
+			NoteRow("{$kind}: the response has one more than streamed", Strings(NoteEvent(1, 0, note), Nil), none, Two(note, second), true);
+			NoteRow("{$kind}: none streamed, the response has it", Strings(Nil, Nil), none, One(note), true);
+			NoteRow("{$kind}: streamed on the first part, the response has it there", Strings(NoteEvent(0, 0, note), Nil), One(note), none, true);
+			NoteRow("{$kind}: streamed on the first part, the response has it on the second", Strings(NoteEvent(0, 0, note), Nil), none, One(note), false);
+		};
+	}
+
+	function : Three(a : JsonElement, b : JsonElement, c : JsonElement) ~ Vector<JsonElement> {
+		list := Two(a, b);
+		list->AddBack(c);
+		return list;
+	}
+
+	# ----- blocker 1: a number is the number that streamed, to the last digit
+
+	function : With2(text : String, number : String) ~ String {
+		return text->ReplaceAll("NUM", number);
+	}
+
+	function : Carrier(which : Int, number : String) ~ JsonElement {
+		if(which = 0) {
+			text := "{\"id\":" + number + "}";
+			return With(Item("function_call"), "arguments", JsonElement->New(text), false);
+		};
+		if(which = 1) {
+			return Parse(With2("{'type':'computer_call','id':'it1','call_id':'cc','action':{'type':'click','button':'left','x':NUM,'y':1},'pending_safety_checks':[],'status':'completed'}", number));
+		};
+		if(which = 2) {
+			return Parse(With2("{'type':'file_search_call','id':'it1','status':'completed','queries':['a'],'results':[{'file_id':'f','filename':'n','score':NUM,'text':'t'}]}", number));
+		};
+		if(which = 3) {
+			return Parse(With2("{'type':'message','id':'it1','role':'assistant','status':'completed','content':[{'type':'output_text','text':'ab','annotations':[],'logprobs':[{'token':'a','logprob':NUM,'bytes':[97],'top_logprobs':[]}]}]}", number));
+		};
+		return Parse(With2("{'type':'message','id':'it1','role':'assistant','status':'completed','content':[{'type':'output_text','text':'ab','annotations':[{'type':'file_citation','file_id':'f','filename':'n','index':NUM}]}]}", number));
+	}
+
+	function : Numbers() ~ Nil {
+		"-- numbers: compared by their exact value, as written"->PrintLine();
+		carriers := ["the arguments of a call, as text", "a number of an action", "a score of a result", "a logprob", "the index of a citation"];
+		pairs := ["1|1.0|true", "1|1e0|true", "1E0|1|true", "100|1e2|true", "0.5|5e-1|true", "-0|0|true", "-0.0|0e5|true", "1e400|1e400|true", "1e400|0.1e401|true",
+			"9007199254740992|9007199254740993|false", "9007199254740993|9007199254740992|false", "9223372036854775807|9223372036854775808|false",
+			"18446744073709551615|18446744073709551616|false", "123456789012345678901234567890|123456789012345678901234567891|false",
+			"1e400|1e401|false", "1.0000000000000001|1.0|false", "0.1|0.10000000000000001|false", "1e99999999999999999999|1e99999999999999999998|false",
+			"-1|1|false", "10|1e1|true", "10|1e2|false", "0.1|0.1000000000000000000000000001|false", "3.141592653589793|3.1415926535897931|false"];
+		each(p : pairs) {
+			parts := pairs[p]->Split("|");
+			each(c : carriers) {
+				held := Carrier(c, parts[0]);
+				final := Carrier(c, parts[1]);
+				# a number that streamed in pieces is in the events that carried it; one that only the item done
+				# carries is in that
+				whole := c = 1 | c = 2;
+				each(done : 3) {
+					if(whole & done > 0) {
+						continue;
+					};
+					how := done = 0 ? "the item done as it streamed" : (done = 1 ? "the item done as the response has it" : "no item done");
+					Both("{$carriers[c]}: {$parts[0]} streamed, {$parts[1]} in the response, {$how}", Variant(held, final, done), parts[2]->Equals("true"));
+				};
+			};
+		};
+
+		"-- the arguments of a call as text: exactly, or as the same JSON"->PrintLine();
+		args := ["{\"a\":1,\"b\":2}|{\"b\":2,\"a\":1}|true",
+			"{\"a\": 1}|{\"a\":1}|true",
+			"{\"a\":1}|{\"a\":2}|false",
+			"{\"a\":\"x\"}|{\"a\":\"y\"}|false",
+			"{\"a\":\"x\"}|{\"a\":\"X\"}|false",
+			"{\"a\":[1,2]}|{\"a\":[2,1]}|false",
+			"{\"a\":null}|{}|false",
+			"{}|{\"a\":null}|false",
+			"{\"a\":1}|{\"a\":1,\"b\":2}|false",
+			"{\"a\":\"caf\\u00e9\"}|{\"a\":\"cafe\\u0301\"}|false",
+			"{\"a\":\"caf\\u00e9\"}|{\"a\":\"caf\\u00E9\"}|true",
+			"{\"a\":{\"b\":[1,2.0,{\"c\":1e0}]}}|{\"a\":{\"b\":[1,2,{\"c\":1}]}}|true"];
+		"-- the input of a custom tool: its text, exactly"->PrintLine();
+		inputs := ["some input|some input|true", "some input|some input |false", "A|a|false", "ab|a b|false", "x y|x  y|false", "{\"a\":1}|{\"a\": 1}|false"];
+		each(a : inputs) {
+			parts := inputs[a]->Split("|");
+			held := With(Item("custom_tool_call"), "input", JsonElement->New(parts[0]), false);
+			final := With(Item("custom_tool_call"), "input", JsonElement->New(parts[1]), false);
+			each(done : 3) {
+				how := done = 0 ? "the item done as it streamed" : (done = 1 ? "the item done as the response has it" : "no item done");
+				Both("input {$parts[0]} streamed, {$parts[1]} in the response, {$how}", Variant(held, final, done), parts[2]->Equals("true"));
+			};
+		};
+
+		each(a : args) {
+			parts := args[a]->Split("|");
+			held := With(Item("function_call"), "arguments", JsonElement->New(parts[0]), false);
+			final := With(Item("function_call"), "arguments", JsonElement->New(parts[1]), false);
+			each(done : 3) {
+				how := done = 0 ? "the item done as it streamed" : (done = 1 ? "the item done as the response has it" : "no item done");
+				Both("arguments {$parts[0]} streamed, {$parts[1]} in the response, {$how}", Variant(held, final, done), parts[2]->Equals("true"));
+			};
+		};
+	}
+
+	# ----- the places of items: the order of the output is the order it streamed in
+
+	function : Several() ~ Nil {
+		"-- items: the output is the items that streamed, each at its place"->PrintLine();
+		call := Renamed(Item("function_call"), "fa");
+		message := Renamed(Item("custom_tool_call"), "mb");
+		reason := Renamed(Item("reasoning"), "rc");
+		events := Vector->New()<String>;
+		events->AddBack(Created());
+		AddAll(events, Core(call, 0));
+		AddAll(events, Core(message, 1));
+		AddAll(events, Core(reason, 2));
+
+		Both("three items, in the order they streamed", WithOutput(events, Three(call, message, reason)), true);
+		Both("two items swapped", WithOutput(events, Three(message, call, reason)), false);
+		Both("the last two swapped", WithOutput(events, Three(call, reason, message)), false);
+		Both("an item that streamed is not listed", WithOutput(events, Two(call, reason)), false);
+		Both("the last item that streamed is not listed", WithOutput(events, Two(call, message)), false);
+		Both("an item that never streamed is listed after them", WithOutput(events, Four(call, message, reason, Renamed(Item("web_search_call"), "wd"))), true);
+		Both("an item that never streamed is listed before them", WithOutput(events, Four(Renamed(Item("web_search_call"), "wd"), call, message, reason)), false);
+		Both("an item is listed twice", WithOutput(events, Four(call, message, reason, reason)), false);
+		Both("an item is listed with another ID", WithOutput(events, Three(call, message, Renamed(reason, "zz"))), false);
+		Both("an item that streamed is not listed, another is, in its place", WithOutput(events, Three(call, message, Renamed(Item("web_search_call"), "wd"))), false);
+
+		# an item that streams at two places
+		moved := Vector->New()<String>;
+		moved->AddBack(Created());
+		AddAll(moved, Core(call, 0));
+		again := Core(message, 1);
+		each(e : again) {
+			moved->AddBack(again->Get(e));
+		};
+		Both("each item at its own place", WithOutput(moved, Two(call, message)), true);
+		each(e : again) {
+			if(again->Get(e)->Find("\"output_index\":1") > -1) {
+				mixed := Vector->New()<String>;
+				mixed->AddBack(Created());
+				AddAll(mixed, Core(call, 0));
+				each(f : again) {
+					mixed->AddBack(f = e ? again->Get(f)->ReplaceAll("\"output_index\":1", "\"output_index\":2") : again->Get(f));
+				};
+				Judge("an event of an item at another place than the one it was announced at (event {$e})", WithOutput(mixed, Two(call, message)), false);
+			};
+		};
+	}
+
+	function : Four(a : JsonElement, b : JsonElement, c : JsonElement, d : JsonElement) ~ Vector<JsonElement> {
+		list := Three(a, b, c);
+		list->AddBack(d);
+		return list;
+	}
+
+	function : Renamed(item : JsonElement, id : String) ~ JsonElement {
+		return With(item, "id", JsonElement->New(id), false);
+	}
+
+	function : WithOutput(events : Vector<String>, items : Vector<JsonElement>) ~ Vector<String> {
+		copy := Vector->New()<String>;
+		each(e : events) {
+			copy->AddBack(events->Get(e));
+		};
+		copy->AddBack(Completed(items));
+		return copy;
+	}
+
+	# ----- the response itself: of what it says beside its output, the stream holds it to its id, its status, its
+	# error and its output; its model, its usage and the rest are what the end says, and the stream had no say
+
+	function : TopLevel() ~ Nil {
+		"-- the response: what is held to the stream, and what is not"->PrintLine();
+		events := StreamOf(Item("function_call"));
+		last := events->Size() - 1;
+		response := Parse(events->Get(last))->Get("response");
+		edits := ["model|'other'|true", "usage|{'total_tokens':99}|true", "created_at|2|true", "metadata|{'k':'v'}|true", "extra|[1,2]|true", "object|'thing'|true",
+			"id|'resp_other'|false", "status|'failed'|false", "status|'in_progress'|false", "status|'incomplete'|false", "error|{'message':'boom'}|false",
+			"output|[]|false", "output|7|false"];
+		each(e : edits) {
+			parts := edits[e]->Split("|");
+			value := Parse(parts[1]);
+			edited := With(response, parts[0], value, false);
+			wrapped := With(Parse(events->Get(last)), "response", edited, false);
+			Both("the response's {$parts[0]} is {$parts[1]}", WithEvent(events, last, wrapped->ToString()), parts[2]->Equals("true"));
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@sampled := 0;
+		@cert := "resp-recon-{$Runtime->GetProcessId()}-cert.pem";
+		key := "resp-recon-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+
+		Numbers();
+		Notes();
+		Parts();
+		Several();
+		TopLevel();
+		FinalSide();
+		StreamSide();
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} replies were judged the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: responses_reconcile_test ({$@checks} replies)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

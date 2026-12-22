@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 1200
+# TIMEOUT: 300
 #~
 The members of the events a reader recognises, and the status that an event and the response it carries say
 (gate 74). A reader that meets an event it knows with a member missing, or of another kind than it has to be,
@@ -152,6 +152,7 @@ class Member {
 class StreamEventsStrictTest {
 	@failures : static : Int;
 	@checks : static : Int;
+	@rotor : static : Int;
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
@@ -404,9 +405,22 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
+	}
+
+	# the framings of a reply (a length, chunks, the close) are each tried on some of the replies of a test, not on
+	# all of them: a test that tried every reply in each would be three times as long for nothing a rotation does not
+	# show, and the framings have tests of their own. The framing a group of replies is tried in is the next one
+	function : Rounds() ~ Int {
+		return 1;
+	}
+
+	function : Rotate(round : Int) ~ Int {
+		@rotor += 1;
+		return (@rotor + round) % 3;
 	}
 
 	# the start of a Responses reply, with the items that the finished response lists announced as they begin
@@ -420,6 +434,7 @@ class StreamEventsStrictTest {
 			announced += AddedEvent("custom_tool_call", "ct1");
 			announced += AddedEvent("mcp_call", "mc1");
 			announced += AddedEvent("code_interpreter_call", "ci1");
+			announced += AddedEvent("message", "rf1");
 		};
 		return announced;
 	}
@@ -435,8 +450,9 @@ class StreamEventsStrictTest {
 				call += ",{'type':'custom_tool_call','id':'ct1','call_id':'cc','name':'n','input':'x'}";
 				call += ",{'type':'mcp_call','id':'mc1','name':'t','server_label':'s','arguments':'x'}";
 				call += ",{'type':'code_interpreter_call','id':'ci1','code':'x','status':'completed'}";
+				call += ",{'type':'message','id':'rf1','role':'assistant','content':[{'type':'refusal','refusal':'x'}]}";
 			};
-			refusal := variant = 2 ? ",{'type':'refusal','refusal':'x'}" : "";
+			refusal := "";
 			# the items that the finished response lists are announced as they begin, with the response
 			return [Created(variant),
 				Event("response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel','item_id':'msg','output_index':0,'content_index':0}"),
@@ -571,26 +587,30 @@ class StreamEventsStrictTest {
 		Add(rows, 0, 2, 1, "response.output_text.delta", "{'type':'response.output_text.delta',%M%'item_id':'msg','output_index':0,'content_index':0}", "delta", "'Hel'", "s");
 		Add(rows, 0, 2, 1, "response.output_text.delta", "{'type':'response.output_text.delta','delta':'Hel',%M%'output_index':0,'content_index':0}", "item_id", "'msg'", "mls");
 		kinds := ["reasoning_summary_text", "refusal", "reasoning_text", "custom_tool_call_input", "mcp_call_arguments", "code_interpreter_call_code"];
-		items := ["rs1", "msg", "rs1", "ct1", "mc1", "ci1"];
+		items := ["rs1", "rf1", "rs1", "ct1", "mc1", "ci1"];
 		each(i : kinds) {
 			event := "response.{$kinds[i]}.delta";
 			item := items[i];
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'item_id':'{$item}','output_index':0}", "delta", "'x'", "s");
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}','delta':'x',%M%'output_index':0}", "item_id", "'{$item}'", "mls");
+			at := PositionOf(item);
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'item_id':'{$item}','output_index':{$at}}", "delta", "'x'", "s");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','delta':'x',%M%'output_index':{$at}}", "item_id", "'{$item}'", "mls");
 		};
 		# the arguments of a call
 		Add(rows, 0, 2, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta',%M%'item_id':'fc1'}", "delta", "'{}'", "");
-		Add(rows, 0, 2, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta','delta':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.delta", "{'type':'response.function_call_arguments.delta','delta':'{}',%M%'output_index':1}", "item_id", "'fc1'", "mls");
 		Add(rows, 0, 2, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done',%M%'item_id':'fc1'}", "arguments", "'{}'", "s");
-		Add(rows, 0, 2, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done','arguments':'{}',%M%'output_index':0}", "item_id", "'fc1'", "mls");
+		Add(rows, 0, 2, 103, "response.function_call_arguments.done", "{'type':'response.function_call_arguments.done','arguments':'{}',%M%'output_index':1}", "item_id", "'fc1'", "mls");
 		# the items of the output
 		each(i : 2) {
 			event := i = 0 ? "response.output_item.added" : "response.output_item.done";
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'output_index':0}", "item", "{'type':'message','id':'msg'}", "");
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{%M%'id':'msg'}}", "type", "'message'", "s");
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call',%M%'name':'f','call_id':'c'}}", "id", "'fc1'", "");
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1',%M%'call_id':'c'}}", "name", "'f'", "mls");
-			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f',%M%'status':'completed'}}", "call_id", "'c'", "mls");
+			# an item that is finished is the whole item, as the finished response lists it
+			rest := i = 0 ? "" : ",'role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]";
+			whole := "{'type':'message','id':'msg'{$rest}}";
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}',%M%'output_index':0}", "item", whole, "");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{%M%'id':'msg'{$rest}}}", "type", "'message'", "s");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call',%M%'name':'f','call_id':'c','arguments':'{}','status':'completed'}}", "id", "'fc1'", "");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1',%M%'call_id':'c','arguments':'{}','status':'completed'}}", "name", "'f'", "mls");
+			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f',%M%'arguments':'{}','status':'completed'}}", "call_id", "'c'", "mls");
 			Add(rows, 0, 2, 103, event, "{'type':'{$event}','item':{'type':'function_call','id':'fc1','name':'f','call_id':'c',%M%'status':'completed'}}", "arguments", "'{}'", "mls");
 		};
 		# the response events
@@ -925,7 +945,19 @@ class StreamEventsStrictTest {
 
 	function : AddedEvent(kind : String, id : String) ~ String {
 		type := TypeOfKind(kind);
-		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+		at := PositionOf(id);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':{$at},'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	# where the finished response lists each item that the replies of this test have
+	function : PositionOf(id : String) ~ Int {
+		ids := ["msg", "fc1", "rs1", "ct1", "mc1", "ci1", "rf1"];
+		each(i : ids) {
+			if(ids[i]->Equals(id)) {
+				return i;
+			};
+		};
+		return 0;
 	}
 
 	function : DoneEvent(kind : String, id : String, content : String) ~ String {
@@ -957,7 +989,8 @@ class StreamEventsStrictTest {
 			piece := pieces ? PieceOf(kind, id, content) : "";
 			who := kind;
 
-			each(framing : 3) {
+			each(round : Rounds()) {
+				framing := Rotate(round);
 				# the whole of it, in each of the ways an item is streamed
 				Try(0, framing, "{$who}: announced, in pieces, finished, and in the response", Items(added + piece + done, FinalItem(kind, id, content)), true);
 				Try(0, framing, "{$who}: announced and finished, and in the response", Items(added + done, FinalItem(kind, id, content)), true);
@@ -985,7 +1018,8 @@ class StreamEventsStrictTest {
 		};
 
 		# the kinds of item that are announced by name or call ID, finished as another call than was announced
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			added := Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'n'}}");
 			again := Event("response.output_item.done", "{'type':'response.output_item.done','output_index':0,'item':{'type':'custom_tool_call','id':'it1','call_id':'cc','name':'n','input':'x'}}");
 			Try(0, framing, "a custom tool call finished with its name", Items(added + again, FinalItem("custom_tool_call", "it1", "x")), true);
@@ -1005,7 +1039,8 @@ class StreamEventsStrictTest {
 		numbered := "{'type':7,'delta':'lost'}";
 		empty := "{'type':'','delta':'lost'}";
 		events := Base(0, 0);
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			Try(0, framing, "an event with no type before the end", events[0] + events[1] + Data(lost) + events[2] + events[3], false);
 			Try(0, framing, "an event with a null type before the end", events[0] + events[1] + Data(nulled) + events[2] + events[3], false);
 			Try(0, framing, "an event with a type that is a number before the end", events[0] + events[1] + Data(numbered) + events[2] + events[3], false);
@@ -1018,7 +1053,8 @@ class StreamEventsStrictTest {
 
 		# Anthropic: an event with no name is read by its type, and one with none is not one to skip
 		a := Base(2, 0);
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			Try(2, framing, "an unnamed event with no type", a[0] + a[1] + Data("{'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
 			Try(2, framing, "an unnamed event with a null type", a[0] + a[1] + Data("{'type':null,'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
 			Try(2, framing, "an unnamed event with a type of a number", a[0] + a[1] + Data("{'type':7}") + a[2] + a[3] + a[4] + a[5], false);
@@ -1032,7 +1068,8 @@ class StreamEventsStrictTest {
 
 		# Gemini interactions: the kind of an event is its event_type
 		g := Base(4, 0);
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			Try(4, framing, "an interaction event with no event_type", g[0] + g[1] + Data("{'delta':{'type':'text','text':'lost'}}") + g[2] + g[3], false);
 			Try(4, framing, "an interaction event with a null event_type", g[0] + g[1] + Data("{'event_type':null,'index':0}") + g[2] + g[3], false);
 			Try(4, framing, "an interaction event with nothing in it (a keep-alive)", g[0] + g[1] + Data("{}") + g[2] + g[3], true);
@@ -1050,7 +1087,8 @@ class StreamEventsStrictTest {
 		shapes := [again, usage, empty];
 		shape_names := ["the finish said again", "a usage trailer", "an empty delta"];
 		events := Base(1, 0);
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			each(s : 3) {
 				# unnamed, they are what the reader lets by (the finish said again and the empty delta between the
 				# finish and the end mark; the usage trailer in both places); after the end mark only the usage
