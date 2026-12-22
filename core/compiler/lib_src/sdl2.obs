@@ -7092,7 +7092,7 @@ bundle Game.SDL2 {
 
 			if(@fn_sdl_renderer_destroy = Nil) { @fn_sdl_renderer_destroy := "sdl_renderer_destroy"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_sdl_renderer_destroy, array_args);
-
+			@renderer := 0;
 		}
 
 		#~
@@ -8834,6 +8834,7 @@ bundle Game.SDL2 {
 
 			if(@fn_sdl_texture_destroy = Nil) { @fn_sdl_texture_destroy := "sdl_texture_destroy"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_sdl_texture_destroy, array_args);
+			@texture := 0;
 		}
 
 		#~

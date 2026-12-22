@@ -3561,6 +3561,7 @@ static void InitVMContext(VMContext& context, size_t* args, size_t* op_stack, si
   context.end_blocking = MemoryManager::EndBlocking;
   context.abi_version = APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION;
   context.struct_size = sizeof(VMContext);
+  context.invalid_handle = HandleTable::SetBad;
 }
 
 // A native library may export "objk_lib_abi" (see lib_api.h) to say which VMContext
@@ -4144,6 +4145,10 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
     VMContext context{};
     InitVMContext(context, args, op_stack, stack_pos);
     (*ext_func)(context);
+    if(HandleTable::TakeBad() && !CallbackFailed()) {
+      InvalidHandle(stack_pos);
+      return;
+    }
     SharedLibraryCallbackFailure(stack_pos);
   }
 #else
@@ -4169,6 +4174,10 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
     VMContext context{};
     InitVMContext(context, args, op_stack, stack_pos);
     (*ext_func)(context);
+    if(HandleTable::TakeBad() && !CallbackFailed()) {
+      InvalidHandle(stack_pos);
+      return;
+    }
     SharedLibraryCallbackFailure(stack_pos);
   }
 #endif

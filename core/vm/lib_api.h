@@ -53,6 +53,7 @@ typedef void(*APITools_WriteBarrier_Ptr) (size_t* target_obj);
 // Parks and unparks the calling thread for the garbage collector (see
 // APITools_Parked below).
 typedef void(*APITools_Blocking_Ptr) ();
+typedef void(*APITools_InvalidHandle_Ptr) ();
 // Set in VMContext::blocking_abi by a VM that provides begin_blocking and
 // end_blocking ("OBJKPARK").
 #define APITOOLS_BLOCKING_ABI ((size_t)0x4B5241504B4A424FULL)
@@ -126,6 +127,10 @@ struct VMContext {
   // check the tags first.
   size_t abi_version;
   size_t struct_size;
+  // Reports that the calling function was given a word that is not a handle of
+  // the kind it asked for: the program gets a runtime error when the function
+  // returns. Use APITools_InvalidHandle, which checks that the VM has the field.
+  APITools_InvalidHandle_Ptr invalid_handle;
 };
 
 //
@@ -204,6 +209,67 @@ class APITools_Parked {
 
   APITools_Parked(const APITools_Parked&) = delete;
   APITools_Parked& operator=(const APITools_Parked&) = delete;
+};
+
+//
+// Handles
+//
+// A library's own things -- a window, a session, a statement -- cross into a
+// program as an Int, which the program keeps in an object and passes back. Do not
+// pass the address: an image can put any number in an Int, and a program can keep
+// one it has freed, and either is then used as an address. Pass a handle
+// (shared/handle_table.h) and look it up:
+//
+//   static constexpr HandleTable::Kind WINDOW = HandleKind("mylib.window");
+//
+//   APITools_SetIntValue(context, 0, HandleTable::Open(WINDOW, (size_t)window));
+//
+//   APITools_Handle<Window> window(context, WINDOW, APITools_GetIntValue(context, 0));
+//   if(window.Invalid()) {
+//     return;               // the program gets a runtime error
+//   }
+//   if(window.Get()) ...    // nullptr for 0, which a program passes for "none"
+//
+//   HandleTable::Close(WINDOW, handle)
+//
+// What Get() returns is not released before the APITools_Handle goes, whoever closes
+// the handle meanwhile. (The table is this library's own: see handle_table.h.)
+//
+inline void APITools_InvalidHandle(VMContext& context) {
+  if(APITools_HasField(context, offsetof(VMContext, invalid_handle) + sizeof(context.invalid_handle)) && context.invalid_handle) {
+    context.invalid_handle();
+  }
+}
+
+template<typename T>
+class APITools_Handle {
+  size_t handle;
+  size_t native;
+  bool found;
+  bool invalid;
+
+ public:
+  APITools_Handle(VMContext& context, HandleTable::Kind kind, size_t word) : handle(word), native(0), found(false), invalid(false) {
+    if(!HandleSlot::NotOpen(word)) {
+      found = HandleTable::Enter(kind, word, native);
+      if(!found) {
+        invalid = true;
+        APITools_InvalidHandle(context);
+      }
+    }
+  }
+
+  ~APITools_Handle() {
+    if(found) {
+      HandleTable::Leave(handle);
+    }
+  }
+
+  APITools_Handle(const APITools_Handle&) = delete;
+  APITools_Handle& operator=(const APITools_Handle&) = delete;
+
+  bool Invalid() const { return invalid; }
+  T* Get() const { return (T*)native; }
 };
 
 //

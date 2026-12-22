@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <mutex>
 #include <random>
+#include <thread>
 #include <vector>
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -79,7 +80,7 @@ class HandleTable {
   // needs no list of kinds in common with the VM.
   typedef uint64_t Kind;
 
-  // frees the native thing when the last user of a closed handle is done with it
+  // frees the native thing, never 0, when the last user of a closed handle is done with it
   typedef void (*Release)(size_t native);
 
  private:
@@ -172,7 +173,7 @@ class HandleTable {
       std::lock_guard<std::mutex> guard(lock);
       unused.push_back((uint32_t)(handle & INDEX_MASK));
     }
-    if(release) {
+    if(release && native) {          // 0: see Empty
       release(native);
     }
   }
@@ -298,6 +299,32 @@ class HandleTable {
     while(!entry->state.compare_exchange_weak(state, state & ~OPEN, std::memory_order_acq_rel, std::memory_order_acquire));
     if(!(state & USERS_MASK)) {
       table.Finish(entry, handle);
+    }
+    return true;
+  }
+
+  //
+  // The native thing is about to be freed by something other than its handle, which
+  // stays open and stands for nothing (0) from here on. Returns true once nobody is
+  // using what it stood for, false if somebody still is after a few seconds: then the
+  // thing must not be freed. The caller may not be using it itself.
+  //
+  static bool Empty(Kind kind, size_t handle) {
+    Entry* entry = Table().Find(handle);
+    if(!entry || !IsOpen(entry->state.load(std::memory_order_acquire), handle) || entry->kind.load(std::memory_order_relaxed) != kind) {
+      return true;
+    }
+    entry->native.store(0, std::memory_order_relaxed);
+    // a write, though it changes nothing: whoever enters after it sees the 0, and
+    // whoever entered before it is counted
+    uint64_t state = entry->state.fetch_add(0, std::memory_order_acq_rel);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while(IsOpen(state, handle) && (state & USERS_MASK)) {
+      if(std::chrono::steady_clock::now() > limit) {
+        return false;
+      }
+      std::this_thread::yield();
+      state = entry->state.load(std::memory_order_acquire);
     }
     return true;
   }
