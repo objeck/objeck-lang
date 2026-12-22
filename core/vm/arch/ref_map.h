@@ -988,7 +988,7 @@
       // 'load': the value comes from the element or field (it produces the value);
       // otherwise it goes there (a use of the value)
       struct ElemLink { int array; int value; bool load; };
-      struct FieldLink { int receiver; long index; int value; bool load; long context; };
+      struct FieldLink { int receiver; long index; int value; bool load; long context; long ip; };
       std::vector<ElemLink> elem_links;
       std::vector<FieldLink> field_links;
       std::vector<SlotType> self_fields;
@@ -1948,7 +1948,7 @@
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver)) return false;
         const int value = NewValue(RK_UNKNOWN);
-        field_links.push_back({ receiver, op1, value, true, op2 });
+        field_links.push_back({ receiver, op1, value, true, op2, ip });
         stack.push_back(value);
       }
         break;
@@ -1956,7 +1956,7 @@
       case STOR_CLS_INST_INT_VAR: {
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver) || !Pop(stack, ip, v)) return false;
-        field_links.push_back({ receiver, op1, v, false, op2 });
+        field_links.push_back({ receiver, op1, v, false, op2, ip });
       }
         break;
 
@@ -1964,7 +1964,7 @@
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver)) return false;
         if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
-        field_links.push_back({ receiver, op1, stack.back(), false, op2 });
+        field_links.push_back({ receiver, op1, stack.back(), false, op2, ip });
       }
         break;
 
@@ -2612,6 +2612,44 @@
         return false;
       }
 
+      // What a new closure is given for a capture is what the lambda declares there:
+      // the collector reads the closure by those declarations, and the lambda reads
+      // the capture as one. A number the collector takes for a reference, or an array
+      // it walks as an object, crashed it (found by the mutation campaign: a
+      // capture's declared type changed, or the id of the lambda). The other way, a
+      // reference given for a number, is an enum's value and is left alone: the lambda
+      // may not read through it (above).
+      struct CapturedRef { int value; long ip; uint8_t ary; };
+      std::vector<CapturedRef> captured_refs;
+      for(size_t i = 0; i < field_links.size(); ++i) {
+        const FieldLink& link = field_links[i];
+        const int r = Find(link.receiver);
+        if(link.load || facts[r].cls_made != CLOSURE) {
+          continue;
+        }
+        std::unordered_map<int, StackMethod*>::iterator made_for = closure_lambda.find(r);
+        if(made_for == closure_lambda.end() || !made_for->second || !made_for->second->GetClass()) {
+          continue;
+        }
+        const std::pair<int, StackDclr**> captures =
+          made_for->second->GetClass()->GetClosureDeclarations(static_cast<int>(made_for->second->GetId()));
+        std::vector<SlotType> layout;
+        DclrLayout(captures.second, captures.first, layout);
+        if(link.index < 0 || link.index >= (long)layout.size() || layout[link.index].kind != RK_REF || layout[link.index].part) {
+          continue;
+        }
+        const int v = Find(link.value);
+        const Facts& given = facts[v];
+        const SlotType& declared = layout[link.index];
+        if(lit_ip[v] >= 0 || (given.made & (F_INT | F_FLOAT | F_CLS | F_FUNC)) ||
+           ((given.shape_made & SHAPE_OBJECT) && declared.shape == SHAPE_ARRAY) ||
+           ((given.shape_made & SHAPE_ARRAY) && declared.shape == SHAPE_OBJECT) ||
+           (ARRAY_KIND_RULES && declared.ary && (given.ary_made & ~declared.ary))) {
+          return Fail(link.ip, L"a captured variable given another kind of value than the lambda declares", true);
+        }
+        captured_refs.push_back({ v, link.ip, declared.ary });
+      }
+
       // a field's receiver is what its context says: class memory for CLS (class
       // memory read as an instance was refused above: the loader bounded the id
       // by the context)
@@ -2771,6 +2809,20 @@
             }
           }
         }
+        // a local holding a number, or an array of another kind, given to a new closure
+        // for a reference (above). (A Byte[] captured as a Float[] is read eight times
+        // past its end; both declarations are the program's own, so this one is checked
+        // whatever ARRAY_KIND_RULES says)
+        for(size_t i = 0; i < captured_refs.size(); ++i) {
+          for(std::vector<std::pair<int, long> >::const_iterator from =
+                std::lower_bound(loaded.begin(), loaded.end(), std::make_pair(captured_refs[i].value, -1L));
+              from != loaded.end() && from->first == captured_refs[i].value; ++from) {
+            const uint8_t holds = from->second < (long)locals.size() ? locals[from->second].ary : 0;
+            if(stored[from->second].number_ip >= 0 || (holds && captured_refs[i].ary && !(holds & captured_refs[i].ary))) {
+              return Fail(captured_refs[i].ip, L"a captured variable given another kind of value than the lambda declares", true);
+            }
+          }
+        }
         for(size_t i = 0; i < local_loads.size(); ++i) {
           const LocalUse& ld = local_loads[i];
           if(ld.id < 0 || ld.id >= (long)stored.size()) {
@@ -2868,7 +2920,13 @@
 
         // A lambda reads its captures through the closure it is called with, and the
         // collector walks that closure by the lambda's declarations: the closure is
-        // one made large enough for them (or one this method was handed whole).
+        // one made for exactly them (or one this method was handed whole).
+        // A method that captures nothing is not given one.
+        if(paired && one_literal && tag[Find(use.closure)] == TAG_CLOSURE_NEW &&
+           (!paired->IsLambda() || !paired->GetClass() ||
+            paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId())).first < 1)) {
+          return Fail(use.ip, L"a closure given to a method that captures nothing", true);
+        }
         if(paired && paired->IsLambda() && paired->GetClass()) {
           const std::pair<int, StackDclr**> captures = paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId()));
           long capture_words = 0;
@@ -2882,7 +2940,7 @@
             do {
               switch(tag[member]) {
               case TAG_CLOSURE_NEW:
-                fits = fits || instrs[made_ip[member]].GetOperand() >= capture_words * (long)sizeof(size_t);
+                fits = fits || instrs[made_ip[member]].GetOperand() == capture_words * (long)sizeof(size_t);
                 break;
               case TAG_FUNC_WORD:
               case TAG_NONE:

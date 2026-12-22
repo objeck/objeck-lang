@@ -1407,6 +1407,18 @@ line end however its two bytes are delivered.
 
 **Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out, and a blocked `Pipe` read only when the other end closes. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
 
+### Arguments from a File
+`obr program.obe @arguments.txt` takes the program's arguments from a file, one a line:
+
+- a line ends in LF or CR LF, on every system, and the last line may end with the file;
+- an empty line is an empty argument;
+- every other byte is part of the argument: spaces and quotes, a CR that no LF follows (also at
+  the end of the file), and 0x1A, which is not an end of file on Windows either;
+- the text is UTF-8, and a file that holds a NUL byte is refused.
+
+A file that is not there is not an error: the program gets the text `@arguments.txt`. One that is
+there and cannot be read, or only in part, is.
+
 ### Named Pipes
 ```ruby
 pipe := System.IO.Pipe->New("foobar", Pipe->Mode->CREATE);
@@ -1421,6 +1433,9 @@ if(pipe->Connect()) {
 lines were written one at a time or several in one write. On Windows a write with no line
 end in it is also a line by itself, as in the example above; on Linux and macOS the same
 bytes are returned when a line end follows or the writer closes.
+
+`Close()` of a pipe ends the reads that other threads are blocked in on Windows, however many there are;
+on Linux and macOS they end when the other side closes (see the known limit above).
 
 `ReadBuffer` returns 0 when the other end has closed, and -1 when the read failed or the pipe is
 not open. `Console->ReadBuffer` does the same for standard input, and a file's `ReadBuffer` for a file.

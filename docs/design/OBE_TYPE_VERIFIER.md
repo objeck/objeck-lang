@@ -200,6 +200,17 @@ lambda's captures, each as the kind declared.
 No comparison was added to the call path: `ProcessDynamicMethodCall` is
 unchanged.
 
+Added on 2026-12-22, after a campaign that changes only where captures are
+described (`obe_campaign.py --focus closures`): `NEW_FUNC_INST` asks for the
+size of some lambda's captures, and for exactly the size of the lambda the
+closure is paired with; a closure is not paired with a method that captures
+nothing; what is stored for a capture declared a reference is not a number, nor
+an object for an array or an array of another primitive (from a local's
+declaration, whatever `ARRAY_KIND_RULES` says); and a class's and an instance's
+memory are exactly as large as declared, not only as large. An `Int` array and
+an array of objects stay one kind (an enum's array is declared the first and
+allocated as the second), so a capture changed from one to the other loads.
+
 **What is still open.** A function value loaded from a field, a capture or an
 array element has no type in an image, so a call through it is unchecked, and
 so is the pairing of an id and a closure that were not made together in the

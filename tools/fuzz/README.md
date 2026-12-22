@@ -267,6 +267,19 @@ mutating (to re-derive signatures), `--write-accepted FILE` writes a skeleton to
 `--no-accepted` accepts nothing. What still crashes, and why, is in
 [docs/design/OBE_TYPE_VERIFIER.md](../../docs/design/OBE_TYPE_VERIFIER.md).
 
+`--focus closures` puts every change where a lambda's captures are described: the size
+`NEW_FUNC_INST` asks for, the closure, instance and class declarations and sizes of a class
+record, a method's lambda flag, and the ids of captured variables and lambdas. With
+`--checker <loader_check>` (`loader/build.sh --check`) a sanitizer build of the loader reads each
+mutant first, and one it accepts whose captures do not fit is a crash of the kind
+`accepted-invalid`. `--modes default,off,jit1,gc` adds a run with a 64 KB nursery and
+`OBJECK_GC_VERIFY=1`, which stops at the first word the collector was told wrongly of.
+
+    CXX=g++ bash tools/fuzz/loader/build.sh --check <check dir>
+    python3 tools/fuzz/adhoc/obe_campaign.py --obr <obr> --checker <check dir>/loader_check \
+        --focus closures --seeds <dir of .obe> --out <dir> --count 20000 --seed 1 \
+        --modes default,off,jit1,gc --no-accepted
+
 The other half is `adhoc/obe_corpus_gate.py <tree> <deploy dir> <out dir> [jobs]`:
 every `.obs` of the tree compiled at `-opt s0`, `s1`, `s2` and `s3` (a quarter with
 `-debug` too), and one program per library that names every

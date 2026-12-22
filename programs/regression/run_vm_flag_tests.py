@@ -3890,6 +3890,7 @@ def changed_program_cases(image):
     def function_literal(c, k):
         return is_op(c, k, "LOAD_INT_LIT") and literal(c[k][2]) > (1 << 32)
     code, k = find("LoaderVerifyControl:AddThree", function_literal)
+    three = code[k][2]
     join, j = find("LoaderVerifyControl:Join", function_literal)
     cases.append(("a function value that names a lambda of another type",
                   "a function value used with other parameters or another return than its method's",
@@ -3897,8 +3898,24 @@ def changed_program_cases(image):
     cases.append(("a function value that names no method", "a function value that names no method",
                   put(code[k][2], "<q", literal(code[k][2]) | 0xFFFF)))
     code, k = find("LoaderVerifyControl:AddN", lambda c, k: is_op(c, k, "NEW_FUNC_INST"))
-    cases.append(("a closure smaller than its lambda's captures",
-                  "a lambda paired with a closure that was not made for its captures", put(code[k][2], "<i", 0)))
+    cases.append(("a closure of the size of another lambda's captures",
+                  "a lambda paired with a closure that was not made for its captures",
+                  put(code[k][2], "<i", 16)))
+    # the size bounds what a field of any object may be, so it is one that some lambda declares
+    for size in (0, -8, 24, 0x7ffffff8):
+        cases.append((f"a closure of {size} bytes", "function value memory of a size that no lambda captures",
+                      put(code[k][2], "<i", size)))
+    k = next(n for n in range(k, len(code)) if function_literal(code, n))
+    cases.append(("a closure given to a lambda that captures nothing", "a closure given to a method that captures nothing",
+                  put(code[k][2], "<q", literal(three))))
+    # AddBoth's captures are an Int and a String: the collector marks the second as an object
+    klass = next(c for c in classes if c["name"] == "LoaderVerifyControl")
+    both = struct.pack("<iii", 2, -1499, -1493)
+    at = image.index(both, klass["start"], klass["methods_at"]) + 4
+    for name, first, second in (("a number", -1493, -1493), ("an object captured as an array", -1499, -1497)):
+        cases.append((f"{name} given for a captured reference" if first == -1493 else name,
+                      "a captured variable given another kind of value than the lambda declares",
+                      put(at + 4, "<i", second, put(at, "<i", first))))
 
     # --- a Float local is read as a Float ---
     code, k = find("LoaderVerifyControl:Half", lambda c, k: is_op(c, k, "LOAD_FLOAT_VAR", None, locl))
@@ -3943,6 +3960,10 @@ def changed_program_cases(image):
         r.string()
     cases.append(("an instance smaller than its declarations", "instance size below the class's instance declarations",
                   put(r.pos + 4, "<i", 8)))
+    for name, at in (("class", r.pos), ("instance", r.pos + 4)):
+        larger = struct.unpack_from("<i", image, at)[0] + 8
+        cases.append((f"{name} memory larger than its declarations", "class or instance size above what the class declares",
+                      put(at, "<i", larger)))
 
     # --- the header ---
     cases.append(("a String class id that names another class", "the String class id does not name System.String",

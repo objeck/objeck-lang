@@ -476,7 +476,7 @@ void Loader::LoadClasses()
   verify.max_called.assign(num_classes, -1);
   verify.called_where.assign(num_classes, std::pair<StackMethod*, long>(nullptr, -1));
   verify.inst_end = 0;
-  verify.closure_space = 0;
+  verify.closure_spaces.clear();
   verify.inst_where = nullptr;
   verify.inst_ip = -1;
 
@@ -1148,9 +1148,7 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
 
     case NEW_FUNC_INST: {
       const long space = ReadInt();
-      if(space > verify.closure_space) {
-        verify.closure_space = space;
-      }
+      verify.closure_spaces.emplace(space, std::pair<StackMethod*, long>(method, ip));
       mthd_instrs[i] = StackInstr(line_num, NEW_FUNC_INST, space);
     }
       break;
@@ -1804,6 +1802,11 @@ void Loader::CheckDeclaredSize(StackClass* cls, StackDclr** dclrs, long count, I
   if(bytes < 0 || bytes < words * (INT64_VALUE)sizeof(size_t)) {
     VerifyFailed(cls, nullptr, -1, why);
   }
+  // nor above them: with a declaration taken out the ones after it name the wrong
+  // words, and a number is marked as an object (found by the mutation campaign)
+  if(bytes > words * (INT64_VALUE)sizeof(size_t)) {
+    VerifyFailed(cls, nullptr, -1, L"class or instance size above what the class declares");
+  }
 }
 
 // The checks that need the whole program, run once every class has loaded;
@@ -1819,8 +1822,29 @@ void Loader::Verify()
   // compiler addresses a field through a holder class whose own layout can be
   // smaller (System.$Byte), so the bound is the largest object any class makes.
   // What a function value captures is read the same way: a lambda that used more
-  // variables than the largest class has fields was refused.
-  INT64_VALUE max_inst_space = verify.closure_space;
+  // variables than the largest class has fields was refused. How large that memory
+  // can be is what the lambdas declare, not what an instruction asks for: with the
+  // operand believed, one NEW_FUNC_INST of 2 GB let any field of any object pass.
+  INT64_VALUE max_inst_space = 0;
+  std::set<long> captures;
+  for(long i = 0; i < num_classes; ++i) {
+    for(const auto& closure : classes[i]->GetClosures()) {
+      long words = 0;
+      for(int j = 0; j < closure.second.first; ++j) {
+        words += closure.second.second[j]->type == FUNC_PARM ? 2 : 1;
+      }
+      captures.insert(words * (long)sizeof(size_t));
+    }
+  }
+  for(const auto& space : verify.closure_spaces) {
+    // (which lambda it is made for is settled per method: ref_map.h, CheckFunctions)
+    if(space.first < 1 || captures.find(space.first) == captures.end()) {
+      VerifyFailed(nullptr, space.second.first, space.second.second, L"function value memory of a size that no lambda captures");
+    }
+    if(space.first > max_inst_space) {
+      max_inst_space = space.first;
+    }
+  }
   for(long i = 0; i < num_classes; ++i) {
     if(classes[i]->GetInstanceMemorySize() > max_inst_space) {
       max_inst_space = classes[i]->GetInstanceMemorySize();

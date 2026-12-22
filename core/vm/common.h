@@ -2048,6 +2048,11 @@ class StackClass {
     return inst_dclrs;
   }
 
+  // every lambda's captures, by method id
+  inline const std::map<int, std::pair<int, StackDclr**> >& GetClosures() const {
+    return closure_dclrs;
+  }
+
   inline std::pair<int, StackDclr**> GetClosureDeclarations(const int id) const {
     // A LOOKUP, never an insert. The collector calls this from its marking threads
     // (CheckStatic / CheckStack / CheckPdaRoots / CheckJitRoots) for every FUNC_PARM

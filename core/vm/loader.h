@@ -65,8 +65,9 @@ class Loader {
     std::vector<std::pair<StackMethod*, long> > called_where;
     // the furthest instance-variable byte any instruction reaches, and where
     INT64_VALUE inst_end;
-    // the largest memory a function value is given for what it captures, in bytes
-    INT64_VALUE closure_space;
+    // the sizes, in bytes, of the memory NEW_FUNC_INST gives function values for
+    // what they capture, each with the first instruction that asks for it
+    std::map<long, std::pair<StackMethod*, long> > closure_spaces;
     StackMethod* inst_where;
     long inst_ip;
     // the element count of each literal in the five constant tables, for the

@@ -147,6 +147,23 @@ class FileReadPart {
       "result={$ok}"->PrintLine();
       return;
     };
+    if(mode->Equals("show")) {
+      # each argument's size and characters
+      out := "";
+      for(i := 1; i < args->Size(); i += 1;) {
+        text := args[i];
+        size := text->Size();
+        out += (i > 1 ? " " : "");
+        out += "{$size}:";
+        each(j : size) {
+          code := text->Get(j)->As(Int);
+          out += (j > 0 ? "," : "");
+          out += code;
+        };
+      };
+      "result={$out}"->PrintLine();
+      return;
+    };
     if(mode->Equals("edge")) {
       Edge(args[1], args[2]->ToInt(), args[3]);
       return;
@@ -293,6 +310,24 @@ def main():
             f.write(b"count\nb c\nlast\n")
         check("a file of arguments", result(run([obr, obe, "@args.txt"], tmp)[1]), "3/last")
         check("no file of arguments", result(run([obr, obe, "@missing.txt"], tmp)[1]), "@missing.txt")
+        # its lines end in LF or CR LF on every system; every other byte is an argument's
+        for what, content, want in (
+                ("LF", b"show\na\nb\n", "1:97 1:98"),
+                ("CR LF", b"show\r\na\r\nb\r\n", "1:97 1:98"),
+                ("a last line that is not ended", b"show\r\na\r\nb", "1:97 1:98"),
+                ("a CR at the end of the file", b"show\na\nb\r", "1:97 2:98,13"),
+                ("a CR inside a line, and two before the LF", b"show\na\rb\nc\r\r\n", "3:97,13,98 2:99,13"),
+                ("a 0x1A inside a line", b"show\r\na\x1ab\r\nc\r\n", "3:97,26,98 1:99"),
+                ("a 0x1A at the end", b"show\na\n\x1a", "1:97 1:26"),
+                ("empty lines", b"show\n\n\r\nb\n\n", "0: 0: 1:98 0:"),
+                ("a character of two bytes", b"show\r\n\xc3\xa9\r\n", "1:233")):
+            with open(os.path.join(tmp, "lines.txt"), "wb") as f:
+                f.write(content)
+            check("a file of arguments, " + what, result(run([obr, obe, "@lines.txt"], tmp)[1]), want)
+        with open(os.path.join(tmp, "lines.txt"), "wb") as f:
+            f.write(b"show\na\0b\n")
+        code, out = run([obr, obe, "@lines.txt"], tmp)
+        check("a file of arguments with a NUL", (code != 0, "holds a NUL byte" in out), (True, True))
         os.mkdir(os.path.join(tmp, "folder"))
         code, out = run([obr, obe, "@folder"], tmp)
         check("a file of arguments that cannot be read", (code != 0, "Unable to read the argument file" in out), (True, True))
