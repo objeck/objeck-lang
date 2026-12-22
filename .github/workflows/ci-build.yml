@@ -30,10 +30,12 @@ jobs:
     # 6 hours (per-test timeouts in run_regression.sh are the first line of
     # defense; this caps the whole job). The Windows legs are not here: they are
     # the `windows` job below, split into parallel jobs by ci-windows.yml.
-    # macOS gets more: it runs about 55 minutes (both regression passes about 15
-    # each, the VM flag tests about 9), and at 60 a slow runner was cancelled
-    # with nothing wrong.
-    timeout-minutes: ${{ matrix.platform == 'macos-arm64' && 90 || 60 }}
+    # The regression suite is one serial run here, and since the AI-library oracle
+    # and error-shape tests it takes about 85 minutes on a Linux runner (the
+    # heaviest five tests alone are about 30), so at 60 the job was cancelled in
+    # the middle of the suite with nothing wrong. macOS gets more: it runs both
+    # regression passes and the VM flag tests.
+    timeout-minutes: ${{ matrix.platform == 'macos-arm64' && 150 || 120 }}
 
     strategy:
       fail-fast: false
