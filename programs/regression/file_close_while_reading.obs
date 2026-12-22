@@ -1,0 +1,82 @@
+#~
+A File closed by one thread while others are reading it. Close() freed the FILE under the
+readers, which went on with it: a crash, or a read of whatever had been opened in its
+place. The close now waits for the last read in progress, and a read after it finds the
+file closed.
+~#
+use System.IO.Filesystem;
+use System.Concurrency;
+
+class Reader from Thread {
+	@file : FileReader;
+	@wrong : Int;
+
+	New(file : FileReader) {
+		Parent("reader");
+		@file := file;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		buffer := Byte->New[512];
+		while(@file->IsOpen()) {
+			read := @file->ReadBuffer(0, buffer->Size(), buffer);
+			for(i := 0; i < read; i += 1;) {
+				if(buffer[i] <> 'a') {
+					@wrong += 1;
+				};
+			};
+			if(read < buffer->Size()) {
+				@file->Rewind();
+			};
+		};
+	}
+
+	method : public : Wrong() ~ Int {
+		return @wrong;
+	}
+}
+
+class FileCloseWhileReading {
+	function : Main(args : String[]) ~ Nil {
+		path := File->GetTempName();
+		second := path + ".other";
+		text := String->New();
+		each(i : 4096) {
+			text->Append('a');
+		};
+		FileWriter->WriteFile(path, text);
+		FileWriter->WriteFile(second, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+		wrong := 0;
+		each(round : 300) {
+			file := FileReader->New(path);
+			readers := Reader->New[4];
+			each(i : readers) {
+				readers[i] := Reader->New(file);
+				readers[i]->Execute(Nil);
+			};
+			if(round % 3 = 0) {
+				Thread->Sleep(1);
+			};
+			file->Close();
+			# likely to be given the FILE just freed
+			next := FileReader->New(second);
+			each(i : readers) {
+				readers[i]->Join();
+				wrong += readers[i]->Wrong();
+			};
+			next->Close();
+			if(file->IsOpen() | file->ReadByte() <> 0) {
+				wrong += 1;
+			};
+		};
+		File->Delete(path);
+		File->Delete(second);
+
+		if(wrong <> 0) {
+			"FAIL: {$wrong} bytes read from another file"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		"a close waits for the reads in progress"->PrintLine();
+	}
+}

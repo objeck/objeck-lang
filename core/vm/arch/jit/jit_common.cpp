@@ -1237,6 +1237,15 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     // handle either before this, and is joined here, or after, and is left alone.
     size_t fault_key = 0;
     HANDLE vm_thread = (HANDLE)Runtime::StackInterpreter::TakeThreadHandle(instance, fault_key);
+    if(HandleTable::TakeBad()) {
+      if(Runtime::StackInterpreter::ThreadHasTryHandler()) {
+        Runtime::StackInterpreter::RecordRecoveredError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
+        return JIT_STATUS_TRAP_FAILED;
+      }
+      std::wcerr << L">>> " << OBJECK_INVALID_HANDLE_MESSAGE << L" <<<" << std::endl;
+      std::wcerr << L"  native method: name=" << program->GetClass(cls_id)->GetMethod(mthd_id)->GetName() << std::endl;
+      VmExit(1);
+    }
     if(!vm_thread) {
       // already joined, or being joined: that Join took the handle
       break;
@@ -1262,6 +1271,15 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     // as above: out of the object and with its key in one step
     size_t fault_key = 0;
     pthread_t vm_thread = (pthread_t)Runtime::StackInterpreter::TakeThreadHandle(instance, fault_key);
+    if(HandleTable::TakeBad()) {
+      if(Runtime::StackInterpreter::ThreadHasTryHandler()) {
+        Runtime::StackInterpreter::RecordRecoveredError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
+        return JIT_STATUS_TRAP_FAILED;
+      }
+      std::wcerr << L">>> " << OBJECK_INVALID_HANDLE_MESSAGE << L" <<<" << std::endl;
+      std::wcerr << L"  native method: name=" << program->GetClass(cls_id)->GetMethod(mthd_id)->GetName() << std::endl;
+      VmExit(1);
+    }
     if(!vm_thread) {
       // already joined, or being joined: that Join took the handle
       break;
@@ -1333,6 +1351,15 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
     ThreadMutexLock(instance);
+    if(HandleTable::TakeBad()) {
+      if(Runtime::StackInterpreter::ThreadHasTryHandler()) {
+        Runtime::StackInterpreter::RecordRecoveredError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
+        return JIT_STATUS_TRAP_FAILED;
+      }
+      std::wcerr << L">>> " << OBJECK_INVALID_HANDLE_MESSAGE << L" <<<" << std::endl;
+      std::wcerr << L"  native method: name=" << program->GetClass(cls_id)->GetMethod(mthd_id)->GetName() << std::endl;
+      VmExit(1);
+    }
   }
     break;
 
@@ -1347,6 +1374,15 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
     ThreadMutexUnlock(instance);
+    if(HandleTable::TakeBad()) {
+      if(Runtime::StackInterpreter::ThreadHasTryHandler()) {
+        Runtime::StackInterpreter::RecordRecoveredError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
+        return JIT_STATUS_TRAP_FAILED;
+      }
+      std::wcerr << L">>> " << OBJECK_INVALID_HANDLE_MESSAGE << L" <<<" << std::endl;
+      std::wcerr << L"  native method: name=" << program->GetClass(cls_id)->GetMethod(mthd_id)->GetName() << std::endl;
+      VmExit(1);
+    }
   }
     break;
 

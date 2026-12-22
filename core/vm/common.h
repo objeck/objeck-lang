@@ -72,6 +72,7 @@
 #include "../shared/traps.h"
 #include "../shared/int_ops.h"
 #include "../shared/num_parse.h"
+#include "../shared/handle_table.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/entropy.h>
@@ -4033,6 +4034,7 @@ class TrapProcessor {
  public:
 
   static bool ProcessTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
+  static bool RunTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
 
 #ifdef _MODULE
   static StackProgram* program;

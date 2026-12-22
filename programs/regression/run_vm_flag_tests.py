@@ -1529,6 +1529,7 @@ def main():
     check_loader_rejects_malformed(obc, obr, env, bin_dir)
     check_loader_refuses_changed(obc, obr, env, bin_dir)
     check_loader_generic_arguments(obc, obr, env, bin_dir)
+    check_native_handle_words(obc, obr, env, bin_dir)
     check_nil_trap_receiver(obc, obr, env, bin_dir)
     check_loader_depth_limit(obc, obr, env, bin_dir)
     check_address_int_array(obc, obr, env, bin_dir)
@@ -4243,6 +4244,93 @@ def check_loader_generic_arguments(obc, obr, env, bin_dir):
                     text = err.decode(errors="replace")
                     check(f"the loader refuses another class's method in {name} (-opt {opt}, {label})",
                           loader_refused(rc, text, message if "(" not in name else "a variable the object's class does not declare") and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
+
+
+def handle_word_image(image):
+    """The native_handle_words program with Peek and Poke of each class reading and
+    writing the class's handle word."""
+    import obe_image
+    locl, inst = -3498, -3499
+    _, classes, _ = obe_image.parse(image)
+    names = [m[0] for c in classes if c["name"] == "Words" for m in c["methods"]]
+    for name in names:
+        does = name.split(":")[1]
+        if not does.startswith(("Peek", "Poke")):
+            continue
+        c, start = [(c, m[1]) for c in obe_image.parse(image)[1] for m in c["methods"] if m[0] == name][0]
+        code = obe_image.method_code(image, start, c["debug"])[1]
+        # @handle, @sock or @ctx, the first field; @m0 and @ptr, after a name; @addr, after @sock
+        slot = 1 if does[4:] in ("Mutex", "Library", "Udp") else 0
+        end = [k for k, (which, _, _) in enumerate(code) if which == obe_image.OP["RTRN"]][0]
+        added = [("LOAD_INT_VAR", 0, locl), ("LOAD_INT_VAR", slot, inst), ("ADD_INT",)] if does.startswith("Peek") else \
+                [("LOAD_INT_VAR", 1, locl), ("LOAD_INT_VAR", 0, locl), ("STOR_INT_VAR", slot, inst)]
+        image = with_instructions(image, code, end, added)
+    return image
+
+
+# the kinds of native_handle_words.obs: how many operations each has, and whether it can
+# show a handle used after its close
+HANDLE_WORD_KINDS = (("file", 4, True), ("reader", 7, True), ("pipe", 6, False), ("tcp", 7, True), ("tcp_server", 3, True),
+                     ("tls", 4, False), ("tls_server", 2, False), ("dtls_server", 2, False), ("udp", 4, True),
+                     ("http2", 2, False), ("http3", 2, False), ("mutex", 2, False), ("condition", 3, False),
+                     ("thread", 1, True), ("library", 2, True))
+
+
+def check_native_handle_words(obc, obr, env, bin_dir):
+    # ---- 34c. a word that is not the object's own handle is a runtime error, in every JIT mode ----
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import concurrent.futures
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "native_handle_words.obs")
+    message = "Invalid native handle"
+    library = any(os.path.exists(os.path.join(lib, "native", "libobjk_crypto" + ext)) for ext in (".dll", ".so", ".dylib")
+                  for lib in (env.get("OBJECK_LIB_PATH", ""), os.path.join(bin_dir, "..", "lib")))
+    with tempfile.TemporaryDirectory() as scratch:
+        control = os.path.join(scratch, "native_handle_words.obe")
+        rc, out, err = run([obc, "-src", src, "-opt", "s0", "-dest", control], env=env, cwd=bin_dir)
+        check("native_handle_words compiles", rc == 0 and os.path.exists(control), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        changed = os.path.join(scratch, "changed.obe")
+        with open(changed, "wb") as f:
+            f.write(obe_file_of(handle_word_image(obe_image_of(control))))
+
+        def one(case):
+            label, flags, kind, what, op, taken, image, k = case
+            path = os.path.join(scratch, f"data{k}")
+            with open(path + ".in", "wb") as f:
+                f.write(b"line one\nline two\n")
+            rc, out, err = run([obr] + flags + [image, kind, what, str(op), taken, path], env=env, cwd=bin_dir, timeout=60)
+            later = b""
+            if kind == "file" and os.path.exists(path + ".later"):
+                with open(path + ".later", "rb") as f:
+                    later = f.read()
+            return case, rc, out, err.decode(errors="replace"), later
+
+        cases = []
+        for label, flags in (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"])):
+            for kind, ops, stale in HANDLE_WORD_KINDS:
+                if kind == "library" and not library:
+                    continue
+                for op in range(ops):
+                    cases.append((label, flags, kind, "stale", op, "handled", control, len(cases)))
+                    for what in ("forged", "small", "negative", "other") + (("stale",) if stale else ()):
+                        for taken in ("handled", "fatal"):
+                            cases.append((label, flags, kind, what, op, taken, changed, len(cases)))
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for (label, _, kind, what, op, taken, image, _), rc, out, err, later in pool.map(one, cases):
+                detail = f"rc={rc} out={out[-120:]!r} err={err[-200:]!r}"
+                if image == control:
+                    # (the program as written closes and uses its own handles, which is no error)
+                    check(f"native handles: {kind} {op} as written runs ({label})", rc == 0 and b"clean" in out, detail)
+                elif taken == "handled":
+                    check(f"native handles: {what} word in a {kind}, operation {op}, is an error a ?-> takes ({label})",
+                          rc == 0 and b"recovered: " + message.encode() in out and b"still running" in out, detail)
+                else:
+                    check(f"native handles: {what} word in a {kind}, operation {op}, ends the program with the error ({label})",
+                          rc == 1 and message in err and b"clean" not in out, detail)
+                if kind == "file" and what == "stale" and image == changed and taken == "handled":
+                    check(f"native handles: a closed file's word does not reach the file opened since (operation {op}, {label})",
+                          later == b"", repr(later))
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):

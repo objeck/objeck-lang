@@ -44,6 +44,22 @@
 #include "common.h"
 #include "loader.h"
 
+// The kinds of native handle the VM's own classes hold (handle_table.h)
+static constexpr HandleTable::Kind FILE_HANDLE = HandleKind("vm.file");
+static constexpr HandleTable::Kind PIPE_HANDLE = HandleKind("vm.pipe");
+static constexpr HandleTable::Kind TCP_HANDLE = HandleKind("vm.tcp");
+static constexpr HandleTable::Kind UDP_HANDLE = HandleKind("vm.udp");
+static constexpr HandleTable::Kind MUTEX_HANDLE = HandleKind("vm.mutex");
+static constexpr HandleTable::Kind CONDITION_HANDLE = HandleKind("vm.condition");
+[[maybe_unused]] static constexpr HandleTable::Kind HTTP2_HANDLE = HandleKind("vm.http2");
+[[maybe_unused]] static constexpr HandleTable::Kind HTTP3_HANDLE = HandleKind("vm.http3");
+
+// The TLS and DTLS contexts, by type: the code that keeps them is written once
+static constexpr HandleTable::Kind ContextHandle(const SecureServerCtx*) { return HandleKind("vm.tls.server"); }
+static constexpr HandleTable::Kind ContextHandle(const SecureSocketCtx*) { return HandleKind("vm.tls.socket"); }
+static constexpr HandleTable::Kind ContextHandle(const DtlsServerCtx*) { return HandleKind("vm.dtls.server"); }
+static constexpr HandleTable::Kind ContextHandle(const DtlsSocketCtx*) { return HandleKind("vm.dtls.socket"); }
+
 // --- HTTP header field validation -------------------------------------------
 //
 // Caller-supplied header content must never be able to add a header line of
@@ -2800,8 +2816,23 @@ static bool NilInstanceError()
   return TrapError(Runtime::StackInterpreter::RECOVERED_NIL_DEREFERENCE, L"Attempting to dereference a 'Nil' memory instance");
 }
 
+// An object's handle word was not a handle (see handle_table.h): a changed image, or a
+// program that stores into the field, put a number there. The trap has gone on as if the
+// thing were closed.
+static bool InvalidHandleError()
+{
+  return TrapError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
+}
+
 bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
-                                size_t* &op_stack, size_t* &stack_pos, StackFrame* frame) {
+                                size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+{
+  const bool done = RunTrap(program, inst, op_stack, stack_pos, frame);
+  return HandleTable::TakeBad() ? InvalidHandleError() : done;
+}
+
+bool TrapProcessor::RunTrap(StackProgram* program, size_t* inst,
+                            size_t* &op_stack, size_t* &stack_pos, StackFrame* frame) {
   const INT64_VALUE id = (INT64_VALUE)PopInt(op_stack, stack_pos);
   switch(id) {
   case LOAD_CLS_INST_ID:
@@ -6129,13 +6160,14 @@ static std::wstring SocketErrorText(const SocketError& error)
 
 //
 // The handle word of a TCPSocket or TCPSocketServer object, instance[0]: the
-// descriptor, or -1 when the socket is not open. One thread closes a socket
+// handle the descriptor is kept under (handle_table.h), or -1 when the socket is
+// not open; the functions here answer the descriptor. One thread closes a socket
 // while another is in Accept() or a read on it -- that is how a server is
 // stopped and how a blocked read is ended -- so the word is read and written
 // by different threads with nothing else ordering them. Every trap goes
 // through these three: a relaxed atomic load or store is the one instruction
 // the plain access was, and says what the access is (the value is either the
-// descriptor or -1, never a mixture). ThreadSanitizer reported the plain pair
+// handle or -1, never a mixture). ThreadSanitizer reported the plain pair
 // in the v2026.11.4 soak (socket_server_stop_exit_time: SockTcpAccept against
 // SockTcpClose).
 //
@@ -6154,11 +6186,8 @@ static std::wstring SocketErrorText(const SocketError& error)
 // this, and only the "is it open" test from SocketHandle's long (32 bits there).
 static inline size_t SocketWord(const size_t* instance)
 {
-#if defined(_MSC_VER)
-  return (size_t)ReadNoFence64((const volatile LONG64*)&instance[0]);
-#else
-  return __atomic_load_n(&instance[0], __ATOMIC_RELAXED);
-#endif
+  size_t sock;
+  return HandleSlot::Find(TCP_HANDLE, &instance[0], sock) ? sock : (size_t)-1;
 }
 
 // open when > -1, the test every trap makes
@@ -6167,22 +6196,15 @@ static inline long SocketHandle(const size_t* instance)
   return (long)SocketWord(instance);
 }
 
-static inline void SetSocketHandle(size_t* instance, size_t handle)
+static inline void SetSocketHandle(size_t* instance, size_t sock)
 {
-#if defined(_MSC_VER)
-  WriteNoFence64((volatile LONG64*)&instance[0], (LONG64)handle);
-#else
-  __atomic_store_n(&instance[0], handle, __ATOMIC_RELAXED);
-#endif
+  HandleSlot::Store(&instance[0], (long)sock > -1 ? HandleTable::Open(TCP_HANDLE, sock) : (size_t)-1);
 }
 
 static inline size_t TakeSocketHandle(size_t* instance)
 {
-#if defined(_MSC_VER)
-  return (size_t)_InterlockedExchange64((volatile LONG64*)&instance[0], (LONG64)-1);
-#else
-  return __atomic_exchange_n(&instance[0], (size_t)-1, __ATOMIC_ACQ_REL);
-#endif
+  size_t sock;
+  return HandleSlot::Close(TCP_HANDLE, HandleSlot::Take(&instance[0], (size_t)-1), &sock) ? sock : (size_t)-1;
 }
 
 bool TrapProcessor::SockTcpConnect(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
@@ -6523,7 +6545,7 @@ bool TrapProcessor::SockTcpAccept(StackProgram* program, size_t* inst, size_t* &
     const std::wstring wclient_address = BytesToUnicode(client_address);
     size_t* sock_obj = MemoryManager::AllocateObject(program->GetSocketObjectId(),
                                                      op_stack, *stack_pos, false);
-    sock_obj[0] = client;
+    SetSocketHandle(sock_obj, (size_t)client);
     sock_obj[1] = (size_t)CreateStringObject(wclient_address, program, op_stack, stack_pos);
     sock_obj[2] = client_port;
     // the socket may be old while its address string is young: see CreateMethodObject
@@ -6679,7 +6701,7 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
 //
 // TLS contexts and the threads that use them
 //
-// A TLS server object and a TLS socket object each point (instance[0]) to a context on the C heap: the
+// A TLS server object and a TLS socket object each hold (instance[0], by its handle) a context on the C heap: the
 // mbedTLS state. Rooting the object keeps the object alive, not the context, and Close() deleted the
 // context whoever else was using it:
 //
@@ -6745,7 +6767,8 @@ class ServerCtxUse {
   explicit ServerCtxUse(const size_t* instance) : srv(nullptr) {
     if(instance) {
       std::lock_guard<std::mutex> guard(tls_context_lock);
-      srv = (Server*)instance[0];
+      size_t context;
+      srv = HandleSlot::Find(ContextHandle((Server*)nullptr), &instance[0], context) ? (Server*)context : nullptr;
       if(srv) {
         ++srv->refs;
       }
@@ -6858,9 +6881,9 @@ static void ServerCtxClose(size_t* instance)
   bool accepting = false;
   {
     std::lock_guard<std::mutex> guard(tls_context_lock);
-    srv = (Server*)instance[0];
+    size_t context;
+    srv = HandleSlot::Close(ContextHandle((Server*)nullptr), HandleSlot::Take(&instance[0]), &context) ? (Server*)context : nullptr;
     if(srv) {
-      instance[0] = 0;
       srv->closed = true;
       ShutListener(srv);
       accepting = srv->accepting > 0;
@@ -6924,7 +6947,8 @@ class SocketCtxUse {
   explicit SocketCtxUse(const size_t* instance) : sctx(nullptr), open(false) {
     if(instance) {
       std::lock_guard<std::mutex> guard(tls_context_lock);
-      sctx = (Socket*)instance[0];
+      size_t context;
+      sctx = HandleSlot::Find(ContextHandle((Socket*)nullptr), &instance[0], context) ? (Socket*)context : nullptr;
       open = instance[3] != 0;
       if(sctx) {
         ++sctx->users;
@@ -6958,7 +6982,7 @@ template<typename Socket>
 static void SocketCtxInstall(size_t* instance, Socket* sctx)
 {
   std::lock_guard<std::mutex> guard(tls_context_lock);
-  instance[0] = (size_t)sctx;
+  instance[0] = sctx ? HandleTable::Open(ContextHandle(sctx), (size_t)sctx) : 0;
   instance[1] = instance[2] = 0;
   instance[3] = sctx ? 1 : 0;
 }
@@ -6967,8 +6991,9 @@ template<typename Socket>
 static Socket* SocketCtxDetach(size_t* instance)
 {
   std::lock_guard<std::mutex> guard(tls_context_lock);
-  Socket* sctx = (Socket*)instance[0];
-  instance[0] = instance[1] = instance[2] = instance[3] = 0;
+  size_t context;
+  Socket* sctx = HandleSlot::Close(ContextHandle((Socket*)nullptr), HandleSlot::Take(&instance[0]), &context) ? (Socket*)context : nullptr;
+  instance[1] = instance[2] = instance[3] = 0;
   if(sctx) {
     sctx->closed = true;
     ++sctx->users;
@@ -7930,7 +7955,7 @@ void TrapProcessor::SecureServerListen(size_t* instance, const std::string& host
       NativeTestPause("tls-listen-publishing");   // test point: just before the object has its context
       {
         std::lock_guard<std::mutex> guard(tls_context_lock);
-        instance[0] = (size_t)srv;
+        instance[0] = HandleTable::Open(ContextHandle(srv), (size_t)srv);
         instance[1] = 0;
         instance[2] = 0;
         if(bound_port > 0) {
@@ -8058,7 +8083,7 @@ bool TrapProcessor::SockTcpSslAccept(StackProgram* program, size_t* inst, size_t
       IPSocket::FormatAddress((struct sockaddr*)&pin, host_name, sizeof(host_name), peer_port);
 
       size_t* sock_obj = MemoryManager::AllocateObject(program->GetSecureSocketObjectId(), op_stack, *stack_pos, false);
-      sock_obj[0] = (size_t)client;
+      sock_obj[0] = HandleTable::Open(ContextHandle(client), (size_t)client);
       sock_obj[1] = 0;
       sock_obj[3] = 1;
       sock_obj[4] = (size_t)CreateStringObject(BytesToUnicode(host_name), program, op_stack, stack_pos);
@@ -8974,8 +8999,8 @@ static void UdpInstall(size_t* instance, UdpEndpoint* ep)
 {
   if(ep) {
     std::lock_guard<std::mutex> guard(udp_endpoint_lock);
-    instance[0] = (size_t)ep->sock.load();
-    instance[1] = (size_t)ep;
+    // both words of the object: the class asks @sock whether the socket is open
+    instance[0] = instance[1] = HandleTable::Open(UDP_HANDLE, (size_t)ep);
   }
 }
 
@@ -9009,7 +9034,8 @@ class UdpUse {
   explicit UdpUse(const size_t* instance) : ep(nullptr) {
     if(instance) {
       std::lock_guard<std::mutex> guard(udp_endpoint_lock);
-      ep = (UdpEndpoint*)instance[1];
+      size_t endpoint;
+      ep = HandleSlot::Find(UDP_HANDLE, &instance[1], endpoint) ? (UdpEndpoint*)endpoint : nullptr;
       if(ep) {
         ++ep->users;
       }
@@ -9102,13 +9128,13 @@ static void UdpClose(size_t* instance)
   bool alone = true;
   {
     std::lock_guard<std::mutex> guard(udp_endpoint_lock);
-    ep = (UdpEndpoint*)instance[1];
+    size_t endpoint;
+    ep = HandleSlot::Close(UDP_HANDLE, HandleSlot::Take(&instance[1]), &endpoint) ? (UdpEndpoint*)endpoint : nullptr;
     // Forgotten once closed. The handle and the freed address were left in
     // place, so a second Close() deleted the address again (heap corruption),
     // and a read or write after Close() used a handle the system may have
     // given to something else.
     instance[0] = 0;
-    instance[1] = 0;
     if(ep) {
       ep->closed = true;
       alone = ep->users == 0;
@@ -10474,6 +10500,38 @@ static void FileLookAhead(FILE* file, int& error)
   }
 }
 
+// The failure of the close that ran last on this thread, 0 for none
+static thread_local int file_close_error = 0;
+
+// The last thread to use a closed File is done with it: Close() itself, unless another
+// thread is inside a read or a write. That one used to go on with a FILE that had been
+// freed; it now finishes, and the close happens after it.
+static void ReleaseFile(size_t native)
+{
+  FILE* file = (FILE*)native;
+  NoteFileClosed(file);
+  // fclose writes out what is buffered: a failure here is the usual way a lost
+  // write is discovered. ferror catches a failed earlier write whose own result
+  // was a short count that the program ignored.
+  const int failed_earlier = ferror(file);
+  const int rc = fclose(file);
+  file_close_error = rc != 0 || failed_earlier ? (errno ? errno : EIO) : 0;
+}
+
+static void SetFileHandle(size_t* instance, FILE* file)
+{
+  instance[0] = file ? HandleTable::Open(FILE_HANDLE, (size_t)file, ReleaseFile) : 0;
+}
+
+// The FILE of a File object for as long as a trap uses it, or nullptr when it is not open
+class FileUse {
+  HandleUse use;
+
+ public:
+  explicit FileUse(const size_t* instance) : use(FILE_HANDLE, instance) {}
+  FILE* Get() const { return (FILE*)use.Native(); }
+};
+
 bool TrapProcessor::FileOpenRead(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
@@ -10505,7 +10563,7 @@ bool TrapProcessor::FileOpenRead(StackProgram* program, size_t* inst, size_t* &o
     std::wcout << L"# file open: name='" << FromNativePath(filename) << L"'; instance=" << instance << L"("
 	       << (size_t)instance << L")" << L"; addr=" << file << L"(" << (size_t)file << L") #" << std::endl;
 #endif
-    instance[0] = (size_t)file;
+    SetFileHandle(instance, file);
   }
 
   return true;
@@ -10526,7 +10584,7 @@ bool TrapProcessor::FileOpenAppend(StackProgram* program, size_t* inst, size_t* 
     std::wcout << L"# file open: name='" << FromNativePath(filename) << L"'; instance=" << instance << L"("
 	       << (size_t)instance << L")" << L"; addr=" << file << L"(" << (size_t)file << L") #" << std::endl;
 #endif
-    instance[0] = (size_t)file;
+    SetFileHandle(instance, file);
   }
 
   return true;
@@ -10547,7 +10605,7 @@ bool TrapProcessor::FileOpenWrite(StackProgram* program, size_t* inst, size_t* &
     std::wcout << L"# file open: name='" << FromNativePath(filename) << L"'; instance=" << instance << L"("
 	       << (size_t)instance << L")" << L"; addr=" << file << L"(" << (size_t)file << L") #" << std::endl;
 #endif
-    instance[0] = (size_t)file;
+    SetFileHandle(instance, file);
   }
 
   return true;
@@ -10570,7 +10628,7 @@ bool TrapProcessor::FileOpenReadWrite(StackProgram* program, size_t* inst, size_
       << (size_t)instance << L")" << L"; addr=" << file << L"(" << (size_t)file
       << L") #" << std::endl;
 #endif
-    instance[0] = (size_t)file;
+    SetFileHandle(instance, file);
   }
 
   return true;
@@ -10579,20 +10637,14 @@ bool TrapProcessor::FileOpenReadWrite(StackProgram* program, size_t* inst, size_
 bool TrapProcessor::FileClose(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const size_t handle = instance ? HandleSlot::Take(&instance[0]) : 0;
+  if(handle) {
 #ifdef _DEBUG
-    std::wcout << L"# file close: addr=" << file << L"(" << (size_t)file << L") #" << std::endl;
+    std::wcout << L"# file close: handle=" << handle << L" #" << std::endl;
 #endif
-    instance[0] = 0;
-    NoteFileClosed(file);
-    // fclose writes out what is buffered: a failure here is the usual way a lost
-    // write is discovered. ferror catches a failed earlier write whose own result
-    // was a short count that the program ignored.
-    const int failed_earlier = ferror(file);
-    const int rc = fclose(file);
-    if(rc != 0 || failed_earlier) {
-      SetFileError(instance, errno);
+    file_close_error = 0;
+    if(HandleSlot::Close(FILE_HANDLE, handle) && file_close_error) {
+      SetFileError(instance, file_close_error);
     }
   }
 
@@ -10602,8 +10654,9 @@ bool TrapProcessor::FileClose(StackProgram* program, size_t* inst, size_t* &op_s
 bool TrapProcessor::FileFlush(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(instance && use.Get()) {
+    FILE* file = use.Get();
 #ifdef _DEBUG
     std::wcout << L"# file flush: addr=" << file << L"(" << (size_t)file << L") #" << std::endl;
 #endif
@@ -10629,8 +10682,9 @@ bool TrapProcessor::FileInString(StackProgram* program, size_t* inst, size_t* &o
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && instance && instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(array && instance && use.Get()) {
+    FILE* file = use.Get();
     char buffer[MID_BUFFER_MAX] = {0};
     // The line, with the thread parked when the file can wait (see FileMayBlock); the array is
     // re-rooted on the op_stack for that and re-read after.
@@ -10868,7 +10922,8 @@ bool TrapProcessor::FloatToStrPrec(StackProgram* program, size_t* inst, size_t*&
 bool TrapProcessor::FileInLine(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  FILE* file = instance ? (FILE*)instance[0] : nullptr;
+  const FileUse use(instance);
+  FILE* file = use.Get();
   if(!file) {
     PushInt(0, op_stack, stack_pos);
     return true;
@@ -10952,7 +11007,7 @@ void ThreadMutexCreate(size_t* instance)
 #else
   pthread_mutex_init(mutex, nullptr);
 #endif
-  instance[1] = (size_t)mutex;
+  instance[1] = HandleTable::Open(MUTEX_HANDLE, (size_t)mutex);
 }
 
 // The locks this thread holds, in the order it took them. Kept so a thread that
@@ -10964,12 +11019,8 @@ static std::vector<NativeThreadMutex*>& HeldThreadMutexes()
   return held;
 }
 
-void ThreadMutexLock(size_t* instance)
+static void LockNative(NativeThreadMutex* mutex)
 {
-  NativeThreadMutex* mutex = (NativeThreadMutex*)instance[1];
-  if(!mutex) {
-    return;
-  }
 #ifdef _WIN32
   if(!TryEnterCriticalSection(mutex)) {
     MemoryManager::BeginBlocking();
@@ -10984,6 +11035,14 @@ void ThreadMutexLock(size_t* instance)
   }
 #endif
   HeldThreadMutexes().push_back(mutex);
+}
+
+void ThreadMutexLock(size_t* instance)
+{
+  size_t mutex;
+  if(HandleSlot::Find(MUTEX_HANDLE, &instance[1], mutex)) {
+    LockNative((NativeThreadMutex*)mutex);
+  }
 }
 
 size_t ThreadMutexReleaseAll()
@@ -11002,24 +11061,33 @@ size_t ThreadMutexReleaseAll()
   return count;
 }
 
-void ThreadMutexUnlock(size_t* instance)
+// False when this thread does not hold the lock: only a changed image unlocks one that it
+// has not locked, and what the system then does to the lock is undefined
+static bool UnlockNative(NativeThreadMutex* mutex)
 {
-  NativeThreadMutex* mutex = (NativeThreadMutex*)instance[1];
-  if(!mutex) {
-    return;
-  }
   std::vector<NativeThreadMutex*>& held = HeldThreadMutexes();
-  for(size_t i = held.size(); i > 0; --i) {
-    if(held[i - 1] == mutex) {
-      held.erase(held.begin() + (long)(i - 1));
-      break;
-    }
+  size_t i = held.size();
+  while(i > 0 && held[i - 1] != mutex) {
+    --i;
   }
+  if(!i) {
+    return false;
+  }
+  held.erase(held.begin() + (long)(i - 1));
 #ifdef _WIN32
   LeaveCriticalSection(mutex);
 #else
   pthread_mutex_unlock(mutex);
 #endif
+  return true;
+}
+
+void ThreadMutexUnlock(size_t* instance)
+{
+  size_t mutex;
+  if(HandleSlot::Find(MUTEX_HANDLE, &instance[1], mutex)) {
+    UnlockNative((NativeThreadMutex*)mutex);
+  }
 }
 
 // The error a Try() region last recovered from, on this thread (#1247): its
@@ -11395,7 +11463,7 @@ bool TrapProcessor::BytesToAry(StackProgram* program, size_t* inst, size_t*& op_
 // function : Create() ~ Int
 bool TrapProcessor::CondNew(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
-  PushInt((size_t)new ConditionVariable, op_stack, stack_pos);
+  PushInt(HandleTable::Open(CONDITION_HANDLE, (size_t)new ConditionVariable), op_stack, stack_pos);
   return true;
 }
 
@@ -11415,18 +11483,21 @@ bool TrapProcessor::CondWait(StackProgram* program, size_t* inst, size_t*& op_st
   size_t* mutex = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  ConditionVariable* condition = instance ? (ConditionVariable*)instance[0] : nullptr;
-  if(!condition || !mutex) {
+  size_t native_condition;
+  size_t native_mutex = 0;
+  if(!instance || !mutex || !HandleSlot::Find(CONDITION_HANDLE, &instance[0], native_condition) ||
+     (!HandleSlot::Find(MUTEX_HANDLE, &mutex[1], native_mutex) && !HandleSlot::NotOpen(HandleSlot::Word(&mutex[1])))) {
     PushInt(0, op_stack, stack_pos);
     return true;
   }
 
-  // copy the lock's address: the object holding it can move once we park
-  size_t native_mutex[2] = { 0, mutex[1] };
+  // the locks themselves from here on: the objects holding their handles can move once we park
+  ConditionVariable* condition = (ConditionVariable*)native_condition;
+  NativeThreadMutex* held_mutex = (NativeThreadMutex*)native_mutex;
 
   bool signaled = true;
   std::unique_lock<std::mutex> guard(condition->lock);
-  ThreadMutexUnlock(native_mutex);
+  const bool was_held = held_mutex && UnlockNative(held_mutex);
   MemoryManager::BeginBlocking();
   if(millis < 0) {
     condition->cond.wait(guard);
@@ -11437,7 +11508,10 @@ bool TrapProcessor::CondWait(StackProgram* program, size_t* inst, size_t*& op_st
   guard.unlock();
   MemoryManager::EndBlocking();
 
-  ThreadMutexLock(native_mutex);
+  // a lock the caller did not hold is not left held
+  if(was_held) {
+    LockNative(held_mutex);
+  }
 
   PushInt(signaled ? 1 : 0, op_stack, stack_pos);
   return true;
@@ -11449,8 +11523,9 @@ bool TrapProcessor::CondSignal(StackProgram* program, size_t* inst, size_t*& op_
   const bool all = PopInt(op_stack, stack_pos) != 0;
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  ConditionVariable* condition = instance ? (ConditionVariable*)instance[0] : nullptr;
-  if(condition) {
+  size_t native_condition;
+  if(instance && HandleSlot::Find(CONDITION_HANDLE, &instance[0], native_condition)) {
+    ConditionVariable* condition = (ConditionVariable*)native_condition;
     std::lock_guard<std::mutex> guard(condition->lock);
     if(all) {
       condition->cond.notify_all();
@@ -11468,7 +11543,8 @@ bool TrapProcessor::FileOutString(StackProgram* program, size_t* inst, size_t* &
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if(array && instance) {
-    FILE* file = (FILE*)instance[0];
+    const FileUse use(instance);
+    FILE* file = use.Get();
     const wchar_t* data = (wchar_t*)(array + 3);
     if(file) {
       if(fputs(UnicodeToBytes(data).c_str(), file) == EOF) {
@@ -11483,8 +11559,9 @@ bool TrapProcessor::FileOutString(StackProgram* program, size_t* inst, size_t* &
 bool TrapProcessor::FileRewind(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(instance && use.Get()) {
+    FILE* file = use.Get();
     rewind(file);
   }
 
@@ -11518,7 +11595,7 @@ bool TrapProcessor::PipeCreate(StackProgram* program, size_t* inst, size_t*& op_
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     if(created) {
-      instance[0] = (size_t)pipe;
+      instance[0] = HandleTable::Open(PIPE_HANDLE, (size_t)pipe);
     }
   }
 
@@ -11551,7 +11628,7 @@ bool TrapProcessor::PipeOpen(StackProgram* program, size_t* inst, size_t*& op_st
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     if(opened) {
-      instance[0] = (size_t)pipe;
+      instance[0] = HandleTable::Open(PIPE_HANDLE, (size_t)pipe);
       NativeTestNote("pipe-open " + std::to_string((size_t)pipe));
     }
     else {
@@ -11572,12 +11649,8 @@ bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_s
     // closed that number again -- by then, perhaps, another file or socket of the program's
     // (pipe_close_twice.obs). The swap is atomic, as a socket's is (TakeSocketHandle): of two
     // threads closing one pipe exactly one gets the handle.
-#if defined(_MSC_VER)
-    const size_t taken = (size_t)_InterlockedExchange64((volatile LONG64*)&instance[0], 0);
-#else
-    const size_t taken = __atomic_exchange_n(&instance[0], (size_t)0, __ATOMIC_ACQ_REL);
-#endif
-    if(taken) {
+    size_t taken;
+    if(HandleSlot::Close(PIPE_HANDLE, HandleSlot::Take(&instance[0]), &taken)) {
 #ifdef _WIN32
       Pipe::Close((HANDLE)taken);
 #else
@@ -11587,6 +11660,13 @@ bool TrapProcessor::PipeClose(StackProgram* program, size_t* inst, size_t*& op_s
   }
 
   return true;
+}
+
+// The native handle the pipe object still holds, or -1
+static size_t PipeWord(const size_t* word)
+{
+  size_t native;
+  return HandleSlot::Find(PIPE_HANDLE, word, native) ? native : (size_t)-1;
 }
 
 // The slot of Pipe's @error, after @handle, @mode and @name: the first error of its reads, 0 for none
@@ -11602,11 +11682,12 @@ static void SetPipeError(size_t* instance, int error)
 bool TrapProcessor::PipeInByte(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && instance[0]) {
+  size_t native;
+  if(instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
 
     char value = '\0';
@@ -11638,11 +11719,12 @@ bool TrapProcessor::PipeOutByte(StackProgram* program, size_t* inst, size_t*& op
   const int value = (int)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(instance && (FILE*)instance[0]) {
+  size_t native;
+  if(instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     // a write blocks while the pipe is full; park for it
     MemoryManager::BeginBlocking();
@@ -11664,11 +11746,12 @@ bool TrapProcessor::PipeInByteAry(StackProgram* program, size_t* inst, size_t*& 
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     // blocking read; park for the duration. Bytes land in a temp C buffer (a
     // parked thread's GC array can be moved by promotion mid-read), and the
@@ -11704,11 +11787,12 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
 
     // read from pipe
@@ -11778,11 +11862,12 @@ bool TrapProcessor::PipeOutByteAry(StackProgram* program, size_t* inst, size_t*&
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     // a write blocks while the pipe is full; park for it. Data is staged in a
     // temp C buffer first -- a parked thread's GC array can be moved.
@@ -11808,11 +11893,12 @@ bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*&
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native) && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     const wchar_t* buffer = (wchar_t*)(array + 3);
     // copy sub buffer
@@ -11837,11 +11923,12 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && instance[0]) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     // the line read blocks on the peer; park for it, with the array and the pipe
     // re-rooted on the op_stack and re-read after the wait
@@ -11866,7 +11953,7 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       // test point and test fault: as in SockTcpInString
       NativeTestPause("line-end-before-mark", std::to_string(handle));
       const bool unchecked = NativeTestFault("line-end-mark-unchecked");
-      DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || SocketWord(word) == handle; });
+      DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || PipeWord(word) == handle; });
     }
 
     if(!buffer.empty()) {
@@ -11887,12 +11974,13 @@ bool TrapProcessor::PipeOutString(StackProgram* program, size_t* inst, size_t*& 
 {
   const size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && instance && instance[0]) {
+  size_t native;
+  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
     const std::string output = UnicodeToBytes((wchar_t*)(array + 3));
 #ifdef _WIN32
-    HANDLE pipe = (HANDLE)instance[0];
+    HANDLE pipe = (HANDLE)native;
 #else
-    int pipe = (int)instance[0];
+    int pipe = (int)native;
 #endif
     // a write blocks while the pipe is full; park (output is C heap)
     MemoryManager::BeginBlocking();
@@ -12454,6 +12542,14 @@ static bool h2_run_loop(Http2SessionCtx* ctx) {
 
 #endif // OBJECK_HAS_NGHTTP2
 
+#ifdef OBJECK_HAS_NGHTTP2
+// by Close(), or by the last request still on the session
+static void ReleaseHttp2(size_t native)
+{
+  delete (Http2SessionCtx*)native;
+}
+#endif
+
 bool TrapProcessor::Http2Connect(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   // Stack: port(Int), host(String), instance
@@ -12491,7 +12587,7 @@ bool TrapProcessor::Http2Connect(StackProgram* program, size_t* inst, size_t*& o
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
 
-    instance[0] = (size_t)ctx;
+    instance[0] = ctx ? HandleTable::Open(HTTP2_HANDLE, (size_t)ctx, ReleaseHttp2) : 0;
   }
 #else
   if(instance) instance[0] = 0;
@@ -12581,7 +12677,8 @@ bool TrapProcessor::Http2Request(StackProgram* program, size_t* inst, size_t*& o
   [[maybe_unused]] size_t* instance     = (size_t*)PopInt(op_stack, stack_pos);
 
 #ifdef OBJECK_HAS_NGHTTP2
-  Http2SessionCtx* ctx = instance ? (Http2SessionCtx*)instance[0] : nullptr;
+  const HandleUse use(HTTP2_HANDLE, instance);
+  Http2SessionCtx* ctx = (Http2SessionCtx*)use.Native();
   // Caller headers, when the _HDRS trap supplied them. Set before the
   // request is built so both backends pick them up from the map they
   // already consume.
@@ -12733,12 +12830,11 @@ bool TrapProcessor::Http2Request(StackProgram* program, size_t* inst, size_t*& o
 bool TrapProcessor::Http2Close(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && instance[0]) {
-    Http2SessionCtx* ctx = (Http2SessionCtx*)instance[0];
-    instance[0] = 0;
+  const size_t handle = instance ? HandleSlot::Take(&instance[0]) : 0;
+  if(handle) {
     // the destructor's close_notify is a write that can block; park for it
     MemoryManager::BeginBlocking();
-    delete ctx;
+    HandleSlot::Close(HTTP2_HANDLE, handle);
     MemoryManager::EndBlocking();
   }
   return true;
@@ -13228,6 +13324,18 @@ static Http3SessionCtx* h3_open_session(const std::string& host, const int port)
 
 #endif // OBJECK_HAS_NGTCP2
 
+#if defined(OBJECK_HAS_NGTCP2) || defined(OBJECK_HAS_WINHTTP_H3)
+// by Close(), or by the last request still on the session
+static void ReleaseHttp3(size_t native)
+{
+#ifdef OBJECK_HAS_NGTCP2
+  delete (Http3SessionCtx*)native;
+#else
+  delete (Http3WinCtx*)native;
+#endif
+}
+#endif
+
 bool TrapProcessor::Http3Connect(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   // Stack: port(Int), host(String), instance
@@ -13253,7 +13361,7 @@ bool TrapProcessor::Http3Connect(StackProgram* program, size_t* inst, size_t*& o
   MemoryManager::EndBlocking();
   instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  instance[0] = (size_t)ctx;   // nullptr on failure
+  instance[0] = ctx ? HandleTable::Open(HTTP3_HANDLE, (size_t)ctx, ReleaseHttp3) : 0;   // nullptr on failure
 #elif defined(OBJECK_HAS_WINHTTP_H3)
   if(!host_array || !instance) { if(instance) { instance[0] = 0; } return true; }
 
@@ -13269,7 +13377,7 @@ bool TrapProcessor::Http3Connect(StackProgram* program, size_t* inst, size_t*& o
   Http3WinCtx* wctx = h3win_connect(host, port);
   MemoryManager::EndBlocking();
   instance = (size_t*)PopInt(op_stack, stack_pos);
-  instance[0] = (size_t)wctx;   // nullptr on failure -- same contract as POSIX
+  instance[0] = wctx ? HandleTable::Open(HTTP3_HANDLE, (size_t)wctx, ReleaseHttp3) : 0;   // nullptr on failure -- same contract as POSIX
 #else
   if(instance) instance[0] = 0;
   std::wcerr << L">>> HTTP/3 not available: this VM was built without an HTTP/3 engine "
@@ -13291,7 +13399,8 @@ bool TrapProcessor::Http3Request(StackProgram* program, size_t* inst, size_t*& o
   [[maybe_unused]] size_t* instance     = (size_t*)PopInt(op_stack, stack_pos);
 
 #ifdef OBJECK_HAS_NGTCP2
-  Http3SessionCtx* ctx = instance ? (Http3SessionCtx*)instance[0] : nullptr;
+  const HandleUse use(HTTP3_HANDLE, instance);
+  Http3SessionCtx* ctx = (Http3SessionCtx*)use.Native();
   // Caller headers, when the _HDRS trap supplied them. Set before the
   // request is built so both backends pick them up from the map they
   // already consume.
@@ -13429,7 +13538,8 @@ bool TrapProcessor::Http3Request(StackProgram* program, size_t* inst, size_t*& o
 
   PushInt(1, op_stack, stack_pos);
 #elif defined(OBJECK_HAS_WINHTTP_H3)
-  Http3WinCtx* ctx = instance ? (Http3WinCtx*)instance[0] : nullptr;
+  const HandleUse use(HTTP3_HANDLE, instance);
+  Http3WinCtx* ctx = (Http3WinCtx*)use.Native();
   // Caller headers, when the _HDRS trap supplied them. Set before the
   // request is built so both backends pick them up from the map they
   // already consume.
@@ -13509,14 +13619,8 @@ bool TrapProcessor::Http3Request(StackProgram* program, size_t* inst, size_t*& o
 bool TrapProcessor::Http3Close(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && instance[0]) {
-#ifdef OBJECK_H3_WINHTTP
-    Http3WinCtx* ctx = (Http3WinCtx*)instance[0];
-#else
-    Http3SessionCtx* ctx = (Http3SessionCtx*)instance[0];
-#endif
-    instance[0] = 0;
-    delete ctx;
+  if(instance) {
+    HandleSlot::Close(HTTP3_HANDLE, HandleSlot::Take(&instance[0]));
   }
   return true;
 }
@@ -13981,7 +14085,7 @@ void TrapProcessor::DtlsServerListen(size_t* instance, const std::string& host, 
       NativeTestPause("dtls-listen-publishing");   // test point: just before the object has its context
       {
         std::lock_guard<std::mutex> guard(tls_context_lock);
-        instance[0] = (size_t)srv;
+        instance[0] = HandleTable::Open(ContextHandle(srv), (size_t)srv);
         instance[1] = 0;
         instance[2] = 0;
         if(bound_port > 0) {
@@ -14105,7 +14209,7 @@ bool TrapProcessor::SockDtlsAccept(StackProgram* program, size_t* inst, size_t*&
       IPSocket::FormatAddress((struct sockaddr*)&pin, host_name, sizeof(host_name), peer_port);
 
       size_t* sock_obj = MemoryManager::AllocateObject(program->GetDtlsSocketObjectId(), op_stack, *stack_pos, false);
-      sock_obj[0] = (size_t)client_sctx;
+      sock_obj[0] = HandleTable::Open(ContextHandle(client_sctx), (size_t)client_sctx);
       sock_obj[1] = 0;
       sock_obj[3] = 1;
       sock_obj[4] = (size_t)CreateStringObject(BytesToUnicode(host_name), program, op_stack, stack_pos);
@@ -14387,8 +14491,9 @@ bool TrapProcessor::FileInByte(StackProgram* program, size_t* inst, size_t* &op_
   if(!instance) {
     return NilInstanceError();
   }
-  if((FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(use.Get()) {
+    FILE* file = use.Get();
     int value;
     int error = 0;
     PushInt((size_t)instance, op_stack, stack_pos);
@@ -14420,8 +14525,9 @@ bool TrapProcessor::FileInCharAry(StackProgram* program, size_t* inst, size_t* &
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(array && instance && use.Get() && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+    FILE* file = use.Get();
 
     // read from file
     char* byte_buffer = new char[num + UTF8_TAIL_MAX + 1];
@@ -14502,8 +14608,9 @@ bool TrapProcessor::FileInByteAry(StackProgram* program, size_t* inst, size_t* &
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(array && instance && use.Get() && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+    FILE* file = use.Get();
     size_t read;
     int error = 0;
     if(FileMayBlock(file)) {
@@ -14554,8 +14661,9 @@ bool TrapProcessor::FileOutByte(StackProgram* program, size_t* inst, size_t* &op
   const int value = (int)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(instance && use.Get()) {
+    FILE* file = use.Get();
     const int result = fputc(value, file);
     if(result == EOF) {
       SetFileError(instance, errno);
@@ -14582,8 +14690,9 @@ bool TrapProcessor::FileOutByteAry(StackProgram* program, size_t* inst, size_t* 
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(array && instance && use.Get() && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+    FILE* file = use.Get();
     char* buffer = (char*)(array + 3);
     const size_t written = fwrite(buffer + offset, 1, num, file);
     if(written != (size_t)num) {
@@ -14605,8 +14714,9 @@ bool TrapProcessor::FileOutCharAry(StackProgram* program, size_t* inst, size_t* 
   const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(array && instance && (FILE*)instance[0] && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(array && instance && use.Get() && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
+    FILE* file = use.Get();
     const wchar_t* buffer = (wchar_t*)(array + 3);
     // copy sub buffer
     const std::wstring sub_buffer(buffer + offset, num);
@@ -14630,8 +14740,9 @@ bool TrapProcessor::FileSeek(StackProgram* program, size_t* inst, size_t* &op_st
   long pos = (long)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(instance && use.Get()) {
+    FILE* file = use.Get();
     if(fseek(file, pos, SEEK_CUR) != 0) {
       PushInt(0, op_stack, stack_pos);
     }
@@ -14649,8 +14760,9 @@ bool TrapProcessor::FileSeek(StackProgram* program, size_t* inst, size_t* &op_st
 bool TrapProcessor::FileEof(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && (FILE*)instance[0]) {
-    FILE* file = (FILE*)instance[0];
+  const FileUse use(instance);
+  if(instance && use.Get()) {
+    FILE* file = use.Get();
     PushInt(feof(file) != 0, op_stack, stack_pos);
   }
   else {
@@ -14663,7 +14775,8 @@ bool TrapProcessor::FileEof(StackProgram* program, size_t* inst, size_t* &op_sta
 bool TrapProcessor::FileIsOpen(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance && (FILE*)instance[0]) {
+  const FileUse use(instance);
+  if(use.Get()) {
     PushInt(1, op_stack, stack_pos);
   }
   else {

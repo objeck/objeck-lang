@@ -890,6 +890,7 @@ namespace Runtime {
     void SharedLibraryLoad(StackInstr* instr);
     void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
     void SharedLibraryNilInstance(size_t* &stack_pos);
+    void InvalidHandle(size_t* &stack_pos);
     void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void SharedLibraryCallbackFailure(size_t* &stack_pos);
     // Drops every thread's cache of resolved native entry points. Called

@@ -1836,6 +1836,10 @@ void StackInterpreter::ThreadJoin([[maybe_unused]] size_t* &op_stack, size_t* &s
   // returned at once without waiting for that thread or reporting its fault.
   size_t fault_key = 0;
   HANDLE vm_thread = (HANDLE)TakeThreadHandle(instance, fault_key);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(!vm_thread) {
     // already joined, or being joined: that Join took the handle
     return;
@@ -1866,6 +1870,10 @@ void StackInterpreter::ThreadJoin([[maybe_unused]] size_t* &op_stack, size_t* &s
   // empty instead of joining a thread that no longer exists
   size_t fault_key = 0;
   pthread_t vm_thread = (pthread_t)TakeThreadHandle(instance, fault_key);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(!vm_thread) {
     // already joined, or being joined: that Join took the handle
     return;
@@ -1949,6 +1957,9 @@ void StackInterpreter::CriticalStart(size_t* &op_stack, size_t* &stack_pos)
 #endif
   }
   ThreadMutexLock(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+  }
 }
 
 void StackInterpreter::CriticalEnd(size_t* &op_stack, size_t* &stack_pos)
@@ -1971,6 +1982,9 @@ void StackInterpreter::CriticalEnd(size_t* &op_stack, size_t* &stack_pos)
 #endif
   }
   ThreadMutexUnlock(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+  }
 }
 
 /********************************
@@ -2430,6 +2444,8 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
   // itself (ReleaseReplacedThread; with no handle replaced it lets go of any
   // such thread that has ended since).
   ReleaseReplacedThread(PublishThreadHandle(instance, (size_t)vm_thread, fault_key));
+  // a word that was no thread's handle has been overwritten, and was not used
+  HandleTable::TakeBad();
 #ifdef _DEBUG
   std::wcout << L"*** New Thread ID: " << vm_thread  << L": " << instance << L" ***" << std::endl;
 #endif
@@ -3574,6 +3590,20 @@ static bool NativeLibraryAbiAccepted(ext_abi_def ext_abi, const std::wstring& li
   return false;
 }
 
+// The library a DllProxy loaded, or 0: by its handle (handle_table.h), in instance[1]
+static constexpr HandleTable::Kind LIBRARY_HANDLE = HandleKind("vm.library");
+
+static size_t LibraryOf(const size_t* instance)
+{
+  size_t library;
+  return HandleSlot::Find(LIBRARY_HANDLE, &instance[1], library) ? library : 0;
+}
+
+static void CloseLibraryHandle(size_t* instance)
+{
+  HandleSlot::Close(LIBRARY_HANDLE, HandleSlot::Take(&instance[1]));
+}
+
 void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
 {
 #ifdef _DEBUG
@@ -3688,12 +3718,12 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
     VmExit(1);
 #endif
   }
-  instance[1] = (size_t)dll_handle;
+  instance[1] = HandleTable::Open(LIBRARY_HANDLE, (size_t)dll_handle);
 
   // optional ABI declaration, checked before the library runs any code of its own
   if(!NativeLibraryAbiAccepted((ext_abi_def)GetProcAddress(dll_handle, "objk_lib_abi"), post_path_str)) {
     FreeLibrary(dll_handle);
-    instance[1] = 0;
+    CloseLibraryHandle(instance);
 #ifdef _NO_HALT
     return;
 #else
@@ -3705,6 +3735,7 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
   ext_load_def ext_load = (ext_load_def)GetProcAddress(dll_handle, "load_lib");
   if(!ext_load) {
     std::wcerr << L">>> Runtime error calling function: load_lib <<<" << std::endl;
+    CloseLibraryHandle(instance);
     FreeLibrary(dll_handle);
 #ifdef _NO_HALT
     return;
@@ -3728,14 +3759,14 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
     VmExit(1);
 #endif
   }
-  instance[1] = (size_t)dll_handle;
+  instance[1] = HandleTable::Open(LIBRARY_HANDLE, (size_t)dll_handle);
 
   // optional ABI declaration, checked before the library runs any code of its own
   ext_abi_def ext_abi = (ext_abi_def)dlsym(dll_handle, "objk_lib_abi");
   dlerror();  // the symbol is optional: its absence is not an error to report below
   if(!NativeLibraryAbiAccepted(ext_abi, post_path_str)) {
     dlclose(dll_handle);
-    instance[1] = 0;
+    CloseLibraryHandle(instance);
 #ifdef _NO_HALT
     return;
 #else
@@ -3759,6 +3790,25 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
   InitVMContext(context, nullptr, nullptr, nullptr);
   (*ext_load)(context);
   NativeLibraryLoaded(dll_handle);
+#endif
+}
+
+//
+// The thread, lock or library handle an instruction read from an object was not a
+// handle (HandleSlot): the runtime error the traps give (TrapProcessor::ProcessTrap),
+// recovered under a handler. The instruction has used nothing.
+//
+void StackInterpreter::InvalidHandle(size_t* &stack_pos)
+{
+  if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE)) {
+    return;
+  }
+  std::wcerr << L">>> " << OBJECK_INVALID_HANDLE_MESSAGE << L" <<<" << std::endl;
+  StackErrorUnwind();
+#ifdef _NO_HALT
+  halt = true;
+#else
+  VmExit(1);
 #endif
 }
 
@@ -3796,7 +3846,11 @@ void StackInterpreter::SharedLibraryUnload([[maybe_unused]] StackInstr* instr, s
   }
   // unload shared library
 #ifdef _WIN32
-  HINSTANCE dll_handle = (HINSTANCE)instance[1];
+  HINSTANCE dll_handle = (HINSTANCE)LibraryOf(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(dll_handle) {
     // the program releases it here, so the exit path must not
     NativeLibraryUnloaded((void*)dll_handle);
@@ -3807,7 +3861,7 @@ void StackInterpreter::SharedLibraryUnload([[maybe_unused]] StackInstr* instr, s
       // released all the same; nothing may keep a pointer into it, or its handle
       InvalidateSharedLibraryCache();
       FreeLibrary(dll_handle);
-      instance[1] = 0;
+      CloseLibraryHandle(instance);
 #ifdef _NO_HALT
       return;
 #else
@@ -3824,10 +3878,14 @@ void StackInterpreter::SharedLibraryUnload([[maybe_unused]] StackInstr* instr, s
     // none instead of using it. Read again from the frame, as unload_lib is
     // the library's code and may have called back into the program.
     instance = (size_t*)(*stack_frame)->mem[0];
-    instance[1] = 0;
+    CloseLibraryHandle(instance);
   }
 #else
-  void* dll_handle = (void*)instance[1];
+  void* dll_handle = (void*)LibraryOf(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(dll_handle) {
     // the program releases it here, so the exit path must not
     NativeLibraryUnloaded(dll_handle);
@@ -3842,7 +3900,7 @@ void StackInterpreter::SharedLibraryUnload([[maybe_unused]] StackInstr* instr, s
       // loaded with nothing to release it.
       InvalidateSharedLibraryCache();
       dlclose(dll_handle);
-      instance[1] = 0;
+      CloseLibraryHandle(instance);
 #ifdef _NO_HALT
       return;
 #else
@@ -3860,7 +3918,7 @@ void StackInterpreter::SharedLibraryUnload([[maybe_unused]] StackInstr* instr, s
     // none instead of using it. Read again from the frame, as unload_lib is
     // the library's code and may have called back into the program.
     instance = (size_t*)(*stack_frame)->mem[0];
-    instance[1] = 0;
+    CloseLibraryHandle(instance);
   }
 #endif
 }
@@ -4062,14 +4120,19 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
 #endif
 
 #ifdef _WIN32
-  HINSTANCE dll_handle = (HINSTANCE)instance[1];
+  HINSTANCE dll_handle = (HINSTANCE)LibraryOf(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(dll_handle) {
     // resolved once per library per thread; see ResolveSharedLibraryFunction
     ext_func = ResolveSharedLibraryFunction((void*)dll_handle, wstr);
     if(!ext_func) {
       std::wcerr << L">>> Runtime error calling function: " << wstr << L" <<<" << std::endl;
-      // The library is going away, so nothing may keep a pointer into it.
+      // The library is going away, so nothing may keep a pointer into it, or its handle.
       InvalidateSharedLibraryCache();
+      CloseLibraryHandle(instance);
       FreeLibrary(dll_handle);
 #ifdef _NO_HALT
       return;
@@ -4085,7 +4148,11 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
   }
 #else
   // load function
-  void* dll_handle = (void*)instance[1];
+  void* dll_handle = (void*)LibraryOf(instance);
+  if(HandleTable::TakeBad()) {
+    InvalidHandle(stack_pos);
+    return;
+  }
   if(dll_handle) {
     // resolved once per library per thread; see ResolveSharedLibraryFunction
     ext_func = ResolveSharedLibraryFunction(dll_handle, wstr);
@@ -4721,10 +4788,17 @@ void StackInterpreter::ReleaseReplacedThread(size_t handle)
 #endif
 }
 
+// a Thread object holds its thread by a handle (handle_table.h); the thread's own is what
+// the registry and everything below know it by
+static constexpr HandleTable::Kind THREAD_HANDLE = HandleKind("vm.thread");
+
 size_t StackInterpreter::PublishThreadHandle(size_t* slot, size_t handle, size_t fault_key)
 {
   std::lock_guard<std::mutex> guard(thread_fault_lock);
-  const size_t replaced = *slot;
+  size_t replaced;
+  if(!HandleSlot::Close(THREAD_HANDLE, HandleSlot::Take(slot), &replaced)) {
+    replaced = 0;
+  }
   if(replaced) {
     // never to be joined: its binding goes now, and its entry now if the thread
     // has ended, else when it does (EndThreadFault)
@@ -4752,15 +4826,17 @@ size_t StackInterpreter::PublishThreadHandle(size_t* slot, size_t handle, size_t
     entry->second.handle = handle;
     ThreadFaultKeys()[handle] = fault_key;
   }
-  *slot = handle;
+  HandleSlot::Store(slot, HandleTable::Open(THREAD_HANDLE, handle));
   return replaced;
 }
 
 size_t StackInterpreter::TakeThreadHandle(size_t* slot, size_t& fault_key)
 {
   std::lock_guard<std::mutex> guard(thread_fault_lock);
-  const size_t handle = *slot;
-  *slot = 0;
+  size_t handle;
+  if(!HandleSlot::Close(THREAD_HANDLE, HandleSlot::Take(slot), &handle)) {
+    handle = 0;
+  }
   fault_key = 0;
   if(handle) {
     const auto found = ThreadFaultKeys().find(handle);
