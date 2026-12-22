@@ -9606,10 +9606,10 @@
 			}
 		},
 		"Data.JSON.JsonParser": {
-			"description": "Support for JSON parsing",
+			"description": "Support for JSON parsing\n\nThe input is one JSON document (RFC 8259), nested 64 levels deep at most, with two extensions: a comment, from `//` to the end of its line, is skipped wherever white space may stand, and form feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that String->Trim() takes off (a no-break space, say) is ignored before and after the document, and nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.",
 			"functions": {
 				"AllowControlCharacters": {
-					"descriptions": ["**Sets whether a raw control character (U+0000 to U+001F) inside a string is read as the character it is. It is refused by default, as RFC 8259 requires; allow it only for text a language model generated. Call it before Parse().**\n\n```method : public : AllowControlCharacters(allow:Bool) ~ JsonParser```\n\n\n\nallow: Bool\n\nreturn: JsonParser\n\n```\nparser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);\n```"]
+					"descriptions": ["**Sets whether a raw control character (U+0001 to U+001F) inside a string is read as the character it is; a NUL never is. It is refused by default, as RFC 8259 requires; allow it only for text a language model generated. Call it before Parse().**\n\n```method : public : AllowControlCharacters(allow:Bool) ~ JsonParser```\n\n\n\nallow: Bool\n\nreturn: JsonParser\n\n```\nparser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);\n```"]
 				},
 				"BytesToElement": {
 					"descriptions": ["**Parses JSON bytes the way TextToElement parses text, after IsValidText**\n\n```function : BytesToElement(bytes:Byte[]) ~ JsonElement```\n\n\n\nbytes: Byte[]\n\nreturn: JsonElement"]
@@ -9630,7 +9630,7 @@
 					"descriptions": ["**Whether the first `size` bytes are text a JSON document may be read from: UTF-8 as RFC 3629 has it (no overlong form, no surrogate, nothing past U+10FFFF, no sequence cut short) and no NUL byte. The VM's conversion of bytes to text ends at the first NUL and gives up on a bad sequence (an empty string on Linux and macOS, a replacement character on Windows), so a reply must pass this before it is turned into text: what the conversion dropped could be an error document. Every library that reads a reply as JSON uses this one check.**\n\n```function : IsValidText(bytes:Byte[], size:Int) ~ Bool```\n\n\n\nbytes: Byte[]\n\nsize: Int\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(stream_in:String)```\n\n\n\nstream_in: String", "**Constructor**\n\n```New(stream_in:Char[])```\n\n\n\nstream_in: Char[]", "**Constructor. The bytes must be UTF-8 text with no NUL: the VM turns bytes into text up to the first NUL, so `{}`, a NUL and `x` would be read as `{}`, and a sequence that is not UTF-8 is dropped or replaced. Such an input is not read at all: Parse() fails and GetError() says why.**\n\n```New(stream_in:Byte[])```\n\n\n\nstream_in: Byte[]"]
+					"descriptions": ["**Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character constructors require: such an input is not read at all, Parse() fails and GetError() says why.**\n\n```New(stream_in:String)```\n\n\n\nstream_in: String", "**Constructor. Every character counts: Char[]->ToString() ends at the first NUL, so `{}`, a NUL and `x` would be read as `{}`. An input that holds a NUL or an unpaired surrogate is not read at all: Parse() fails and GetError() says why.**\n\n```New(stream_in:Char[])```\n\n\n\nstream_in: Char[]", "**Constructor. The bytes must be UTF-8 text with no NUL: the VM turns bytes into text up to the first NUL, so `{}`, a NUL and `x` would be read as `{}`, and a sequence that is not UTF-8 is dropped or replaced. Such an input is not read at all: Parse() fails and GetError() says why.**\n\n```New(stream_in:Byte[])```\n\n\n\nstream_in: Byte[]"]
 				},
 				"Parse": {
 					"descriptions": ["**Parses a Json string**\n\n```method : public : Parse() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nparser := Data.JSON.JsonParser->New(\"{\\\"name\\\":\\\"Alice\\\",\\\"age\\\":30}\");\nif(parser->Parse()) {\n  name := parser->GetRoot()->Get(\"name\");   # Nil for a missing member\n  if(name <> Nil) {\n    name->GetString()->PrintLine();\n  };\n} else {\n  parser->GetError()->PrintLine();\n};\n```"]
@@ -9639,7 +9639,7 @@
 					"descriptions": ["**Parses JSON text**\n\n```function : TextToElement(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElement(\"{\\\"k\\\":\\\"v\\\"}\");\nif(elem <> Nil) {\n  k := elem->Get(\"k\");   # Nil for a missing member\n  if(k <> Nil) {\n    k->GetString()->PrintLine();  # v\n  };\n};\n```"]
 				},
 				"TextToElementLenient": {
-					"descriptions": ["**Parses JSON text the way TextToElement does, except that a raw control character (U+0000 to U+001F, such as a tab or a line break) inside a string is read as the character it is. RFC 8259 forbids it and TextToElement refuses it; this entry point exists for text a language model wrote, such as tool-call arguments and structured output, where a raw newline inside a string is a common slip. Everything else is as strict as TextToElement. Use TextToElement for anything a program or a server wrote.**\n\n```function : TextToElementLenient(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElementLenient(\"{\\\"note\\\":\\\"a\\tb\\\"}\");\n```"]
+					"descriptions": ["**Parses JSON text the way TextToElement does, except that a raw control character (U+0001 to U+001F, such as a tab or a line break) inside a string is read as the character it is. A NUL is refused, here as everywhere. RFC 8259 forbids it and TextToElement refuses it; this entry point exists for text a language model wrote, such as tool-call arguments and structured output, where a raw newline inside a string is a common slip. Everything else is as strict as TextToElement. Use TextToElement for anything a program or a server wrote.**\n\n```function : TextToElementLenient(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElementLenient(\"{\\\"note\\\":\\\"a\\tb\\\"}\");\n```"]
 				}
 			}
 		},
@@ -9647,14 +9647,29 @@
 			"description": "JSON RPC client",
 			"functions": {
 				"Call": {
-					"descriptions": ["**Call remote procedure**\n\n```method : public : Call(func_name:String, func_params:JsonElement) ~ JsonElement```\n\n\n\nfunc_name: String\n\nfunc_params: JsonElement\n\nreturn: JsonElement\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nparams := JsonParser->TextToElement(\"{\\\"x\\\": 10}\");\nresult := client->Call(\"square\", params); # invoke remote method\nif(result <> Nil) {\n  result->GetInt()->PrintLine(); # print returned value\n};\n```"]
+					"descriptions": ["**Call remote procedure. The reply must be one object that carries the request's id, compared as an exact JSON value: for request 1, neither 1.9 nor \"1\" will do. It must hold a result or an error, not both; an error may carry a null id.**\n\n```method : public : Call(func_name:String, func_params:JsonElement) ~ JsonElement```\n\n\n\nfunc_name: String\n\nfunc_params: JsonElement\n\nreturn: JsonElement\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nparams := JsonParser->TextToElement(\"{\\\"x\\\": 10}\");\nresult := client->Call(\"square\", params); # invoke remote method\nif(result <> Nil) {\n  result->GetInt()->PrintLine(); # print returned value\n};\n```"]
 				},
 				"GetLastError": {
 					"descriptions": ["**Get the last error**\n\n```method : public : GetLastError() ~ Collection.Tuple.Pair&lt;IntRef,String&gt;```\n\n\n\nreturn: Collection.Tuple.Pair&lt;IntRef,String&gt;\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nparams := JsonParser->TextToElement(\"{}\");\nresult := client->Call(\"missing_method\", params);\nif(result = Nil) {\n  err := client->GetLastError(); # retrieve error code and message\n  err->GetSecond()->PrintLine();\n};\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(address:String, port:Int)```\n\n\n\naddress: String\n\nport: Int\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nparams := JsonParser->TextToElement(\"{\\\"a\\\": 3, \\\"b\\\": 4}\");\nresult := client->Call(\"add\", params);\nif(result <> Nil) { result->GetInt()->PrintLine(); }; # 7\n```"]
+				},
+				"SetMaxMessageSize": {
+					"descriptions": ["**Sets the longest reply a call reads, in bytes without its line ending. A longer one fails the call with error -32600. The limit is 16777216 (16 MiB) unless set.**\n\n```method : public : SetMaxMessageSize(size:Int) ~ Nil```\n\n\n\nsize: Int\n\nreturn: Nil\n\n```\nclient := Data.JSON.RPC.Client->New(\"localhost\", 9090);\nclient->SetMaxMessageSize(65536);\n```"]
 				}
+			}
+		},
+		"Data.JSON.RPC.RpcConnection": {
+			"description": "",
+			"functions": {
+
+			}
+		},
+		"Data.JSON.RPC.RpcId": {
+			"description": "",
+			"functions": {
+
 			}
 		},
 		"Data.JSON.RPC.RpcLine": {
@@ -9676,7 +9691,10 @@
 					"descriptions": ["**Constructor**\n\n```New(funcs:Hash&lt;String,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;)```\n\n\n\nfuncs: Hash&lt;String,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;\n\n```\nfuncs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;\n# register an \"add\" method\nfuncs->Insert(\"add\", Func2Ref->New(\\\n  method(params : JsonElement) ~ JsonElement {\n    a := params->Get(\"a\")->GetInt();\n    b := params->Get(\"b\")->GetInt();\n    return JsonElement->New(a + b);\n  }));\nserver := Data.JSON.RPC.Server->New(funcs, 9090);\nserver->Process(); # blocks, accepts connections\n```"]
 				},
 				"Process": {
-					"descriptions": ["**Start the server to accept requests**\n\n```method : public : Process() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nfuncs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;\nserver := Data.JSON.RPC.Server->New(funcs, 9090);\nserver->Process(); # listen on port 9090 for incoming RPC calls\n```"]
+					"descriptions": ["**Start the server to accept requests. Each connection carries one message: a request, which is answered with its result or an error and the id as it was sent; a notification (a request with no id), which is run and gets no reply; or a batch, an array of them, answered with an array of the replies there are. A handler that returns Nil is answered with error -32603.**\n\n```method : public : Process() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nfuncs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;\nserver := Data.JSON.RPC.Server->New(funcs, 9090);\nserver->Process(); # listen on port 9090 for incoming RPC calls\n```"]
+				},
+				"SetMaxMessageSize": {
+					"descriptions": ["**Sets the longest request the server reads, in bytes without its line ending. A longer one is answered with error -32600 and its connection is closed. The limit is 16777216 (16 MiB) unless set. Call it before Process().**\n\n```method : public : SetMaxMessageSize(size:Int) ~ Nil```\n\n\n\nsize: Int\n\nreturn: Nil\n\n```\nserver := Data.JSON.RPC.Server->New(funcs, 9090);\nserver->SetMaxMessageSize(65536);\nserver->Process();\n```"]
 				}
 			}
 		},
@@ -9757,13 +9775,16 @@
 			}
 		},
 		"Data.JSON.Stream.StreamParser": {
-			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true. Level 0 is outside the document's object or array, level 1 is inside it. A file (FileReader or FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a Pipe are read as bytes, and a line comes whole however long: a file is read in blocks, the others a byte at a time. A NUL byte, or bytes that are not UTF-8, anywhere in that input fail the document (HasError() is true); the stream's own ReadLine() would end a line at a NUL and drop the rest of it. A stream of any other kind (a datagram socket, one of your own) is read by its ReadLine(), which hands back a long line in pieces, so from it a line of 2000 characters or more is joined to the next one, and 65536 empty lines in a row end the input.",
+			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true and GetError() says why. Level 0 is outside the document's object or array, level 1 is inside it. The documents are the ones Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white space may stand, form feed and vertical tab are white space, and white space of any other kind that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64 levels of nesting; this parser goes on to 1048576.\n\nThe input is read a line at a time, the first one by the first Next(). A file (FileReader or FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a Pipe are read as bytes: a file in blocks, the others a byte at a time. A NUL byte, or bytes that are not UTF-8, anywhere in that input fail the document; the stream's own ReadLine() would end a line at a NUL and drop the rest of it. A read that fails or times out fails the document too, even after a value that looks whole: only the end of a file, or a peer that closed the connection, ends the input. So on a connection that stays open, stop at the token that brings the level back to 0; another Next() waits for what follows the document.\n\nA line from a socket or a pipe may hold 16777216 bytes (16 MiB) and a longer one fails the document as soon as it is one byte too long, so a peer that never ends its line cannot use up the memory. SetMaxLineSize() sets another limit. A file's lines are bounded by the file, and have no limit until one is set.\n\nA stream of any other kind (a datagram socket, one of your own) is read by its ReadLine(), and each string it returns is one line: a line break stands after it, whatever its length, so a number, a word or a string never continues in the next one. A ReadLine() that hands back a long line in pieces fails the document when a piece ends inside a token. Nil ends the input, and so do 65536 empty lines in a row, since a closed datagram socket's ReadLine() returns \"\" for ever.",
 			"functions": {
 				"AtLevel": {
 					"descriptions": ["**Checks the current parse level**\n\n```method : public : AtLevel(level:Int) ~ Bool```\n\n\n\nlevel: Int\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  if(parser->AtLevel(1)) { # only process tokens at depth 1\n    parser->GetTypeValue()->PrintLine();\n  };\n};\nstream->Close();\n```"]
 				},
 				"FindElement": {
 					"descriptions": ["**Find element by name**\n\n```method : public : FindElement(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"config.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nif(parser->FindElement(\"version\")) { # seek to \"version\" label\n  parser->Next();\n  parser->GetTypeValue()->PrintLine(); # print the value\n};\nstream->Close();\n```", "**Find element by name**\n\n```method : public : FindElement(name:String, level:Int) ~ Bool```\n\n\n\nname: String\n\nlevel: Int\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\n# find \"id\" only at nesting depth 2\nif(parser->FindElement(\"id\", 2)) {\n  parser->Next();\n  parser->GetTypeValue()->PrintLine();\n};\nstream->Close();\n```", "**Find element by type**\n\n```method : public : FindElement(type:StreamParser-&gt;Type) ~ Bool```\n\n\n\ntype: StreamParser-&gt;Type\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\n# advance to the first array token\nif(parser->FindElement(Data.JSON.Stream.StreamParser->Type->ARRAY)) {\n  parser->GetTypeValue()->PrintLine(); # prints \"[\"\n};\nstream->Close();\n```", "**Find element by type**\n\n```method : public : FindElement(type:StreamParser-&gt;Type, level:Int) ~ Bool```\n\n\n\ntype: StreamParser-&gt;Type\n\nlevel: Int\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\n# find a number token at depth 1\nif(parser->FindElement(Data.JSON.Stream.StreamParser->Type->NUMBER, 1)) {\n  parser->GetTypeValue()->PrintLine();\n};\nstream->Close();\n```"]
+				},
+				"GetError": {
+					"descriptions": ["**Says why the document failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLevel": {
 					"descriptions": ["**Get JSON parse level. Level increase as objects and arrays are parsed.**\n\n```method : public : GetLevel() ~ Int```\n\n\n\nreturn: Int\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  level := parser->GetLevel(); # depth: 0=top, 1=first object, etc.\n  \"{$level}: {$parser->GetTypeValue()}\"->PrintLine();\n};\nstream->Close();\n```"]
@@ -9785,6 +9806,9 @@
 				},
 				"Next": {
 					"descriptions": ["**Checks for the next JSON token**\n\n```method : public : Next() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) { # iterate all tokens\n  parser->GetTypeName()->Print();\n  \" => \"->Print();\n  parser->GetTypeValue()->PrintLine();\n};\nstream->Close();\n```"]
+				},
+				"SetMaxLineSize": {
+					"descriptions": ["**Sets the most a line of the input may hold, without its line ending: bytes from a file, a socket or a pipe, characters from a stream read by its ReadLine(). A longer line fails the document; one that is read as bytes fails as soon as it is too long. The limit is 16777216 (16 MiB) unless set, and none for a file. Call it before the first Next().**\n\n```method : public : SetMaxLineSize(size:Int) ~ StreamParser```\n\n\n\nsize: Int\n\nreturn: StreamParser\n\n```\nparser := Data.JSON.Stream.StreamParser->New(socket)->SetMaxLineSize(65536);\n```"]
 				}
 			}
 		},
@@ -31478,6 +31502,18 @@
 			{
 				"bundle": "Data.JSON",
 				"file": "json.obl"
+			}
+		],
+		"RpcConnection": [
+			{
+				"bundle": "Data.JSON.RPC",
+				"file": "json_rpc.obl"
+			}
+		],
+		"RpcId": [
+			{
+				"bundle": "Data.JSON.RPC",
+				"file": "json_rpc.obl"
 			}
 		],
 		"RpcLine": [
