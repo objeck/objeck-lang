@@ -1386,7 +1386,7 @@ content->Size()->PrintLine();
 System.IO.Filesystem.File->Size(filename)->PrintLine();
 ```
 
-`File->CreatePrivate(name)` makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind.
+`File->CreatePrivate(name)` makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind. `File->WritePrivate(name, bytes)` makes the same file and writes the bytes through it before closing it, all of them or no file: use it for confidential text, because opening a name again to write trusts whatever is under the name by then.
 
 ### Sockets
 ```ruby
