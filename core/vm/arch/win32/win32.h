@@ -362,8 +362,13 @@ class Pipe {
   // What a read that did not succeed returns: 0 when the pipe has ended, as recv() does for a closed
   // peer, and -1 for any other error. Both were 0, so a read that failed passed for the end of the data.
   static size_t EndOrFailure() {
+    return ReadError() ? (size_t)-1 : 0;
+  }
+
+  // The system's error for a read that did not succeed, 0 when the pipe has ended
+  static int ReadError() {
     const DWORD error = GetLastError();
-    return error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ? 0 : (size_t)-1;
+    return error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ? 0 : (int)error;
   }
 
 public:
@@ -451,24 +456,31 @@ public:
     return true;
   }
 
-  static bool ReadByte(char &value, HANDLE pipe) {
+  // error: the system's error for a read that failed, 0 when it worked and when the pipe has ended
+  static bool ReadByte(char &value, HANDLE pipe, int& error) {
     DWORD read = 0;
+    error = 0;
 
     if(ReadSucceeded(Transfer(pipe, true, &value, 1, read))) {
       // the first byte after a line that ended at a CR: an LF is the rest of that line end
       // (DeferredLineFeed in common.h), and the byte asked for is the one after it
       if(read == 1 && DeferredLineFeed::Take((size_t)pipe) && value == '\n') {
         read = 0;
-        return ReadSucceeded(Transfer(pipe, true, &value, 1, read)) && read == 1;
+        if(!ReadSucceeded(Transfer(pipe, true, &value, 1, read))) {
+          error = ReadError();
+          return false;
+        }
       }
       return read == 1;
     }
 
+    error = ReadError();
     return false;
   }
 
-  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, HANDLE pipe) {
+  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, HANDLE pipe, int& error) {
     DWORD read = 0;
+    error = 0;
     if(ReadSucceeded(Transfer(pipe, true, buffer + offset, (DWORD)num, read))) {
       // as ReadByte: an LF that follows a line's CR is not data. When it is all the read
       // returned the read is made again, since 0 would say the pipe had ended.
@@ -476,12 +488,14 @@ public:
         --read;
         memmove(buffer + offset, buffer + offset + 1, read);
         if(read == 0 && !ReadSucceeded(Transfer(pipe, true, buffer + offset, (DWORD)num, read))) {
+          error = ReadError();
           return EndOrFailure();
         }
       }
       return read;
     }
 
+    error = ReadError();
     return EndOrFailure();
   }
 
@@ -494,11 +508,14 @@ public:
   // True when nothing is here yet. Remembering the stream is then the caller's to do, where it can
   // tell whether the stream is still open (DeferredLineFeed::SetIf): this used to do it, by the
   // handle alone, and so for a handle another thread had closed while this one looked.
-  static bool EndLineAtReturn(HANDLE pipe) {
+  //
+  // error is set when the look failed, and is as it was otherwise.
+  static bool EndLineAtReturn(HANDLE pipe, int& error) {
     char next = 0;
     DWORD peeked = 0;
     if(!PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
-      // the pipe has ended: nothing follows the line
+      // the pipe has ended, or failed: nothing follows the line
+      error = ReadError();
       return false;
     }
     if(peeked == 0) {
@@ -506,29 +523,34 @@ public:
     }
     if(next == '\n') {
       DWORD read = 0;
-      Transfer(pipe, true, &next, 1, read);
+      if(!ReadSucceeded(Transfer(pipe, true, &next, 1, read))) {
+        error = ReadError();
+      }
     }
     return false;
   }
 
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character: see
   // ReadUtf8Tail), read into 'value': true then. Any other byte is looked at and left where it is
-  // (PeekNamedPipe), for the read that follows; false for it, and when the pipe has ended or failed.
+  // (PeekNamedPipe), for the read that follows; false for it, and when the pipe has ended or failed,
+  // with the error of a failure in error as ReadByte leaves it.
   // PeekNamedPipe does not wait, so a pipe with nothing in it yet is asked again a millisecond later:
   // this is reached only by a Char[] read whose last character was cut by the count, whose other
   // bytes the writer has usually sent already.
-  static bool ReadByteInRange(char &value, HANDLE pipe, unsigned char lo, unsigned char hi) {
+  static bool ReadByteInRange(char &value, HANDLE pipe, unsigned char lo, unsigned char hi, int& error) {
+    error = 0;
     while(true) {
       char next = 0;
       DWORD peeked = 0;
       if(!PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
+        error = ReadError();
         return false;
       }
       if(peeked == 1) {
         if((unsigned char)next < lo || (unsigned char)next > hi) {
           return false;
         }
-        return ReadByte(value, pipe);
+        return ReadByte(value, pipe, error);
       }
       Sleep(1);
     }
@@ -565,8 +587,9 @@ public:
   // written for this platform alone may send its lines that way.
   //
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn).
-  static std::string ReadString(HANDLE pipe, bool& ended_at_return) {
+  static std::string ReadString(HANDLE pipe, bool& ended_at_return, int& error) {
     ended_at_return = false;
+    error = 0;
     std::string line;
     char buffer[MID_BUFFER_MAX];
     while(line.size() < MID_BUFFER_MAX - 1) {
@@ -574,6 +597,7 @@ public:
       DWORD peeked = 0;
       if(!PeekNamedPipe(pipe, buffer, room, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
         // the pipe has ended or failed: the line is what there was
+        error = ReadError();
         break;
       }
 
@@ -584,19 +608,24 @@ public:
         // Nothing to read yet. A read of no bytes returns when there is, and takes nothing.
         DWORD read = 0;
         if(!ReadSucceeded(Transfer(pipe, true, buffer, 0, read))) {
+          error = ReadError();
           break;
         }
         if(PeekNamedPipe(pipe, buffer, 1, &peeked, nullptr, nullptr) && peeked == 0) {
           // woken with nothing to see: a write of no bytes, which is read as the empty line it
           // always was. (A byte that arrives just now is the line's first.)
-          if(!ReadSucceeded(Transfer(pipe, true, buffer, 1, read)) || read == 0) {
+          if(!ReadSucceeded(Transfer(pipe, true, buffer, 1, read))) {
+            error = ReadError();
+            break;
+          }
+          if(read == 0) {
             break;
           }
           if(DeferredLineFeed::Take((size_t)pipe) && buffer[0] == '\n') {
             continue;
           }
           if(buffer[0] == '\r') {
-            ended_at_return = EndLineAtReturn(pipe);
+            ended_at_return = EndLineAtReturn(pipe, error);
             break;
           }
           if(buffer[0] == '\n' || buffer[0] == '\0') {
@@ -610,7 +639,11 @@ public:
       // the first byte after a line that ended at a CR: an LF is the rest of that line end
       if(DeferredLineFeed::Take((size_t)pipe) && buffer[0] == '\n') {
         DWORD read = 0;
-        if(!ReadSucceeded(Transfer(pipe, true, buffer, 1, read)) || read == 0) {
+        if(!ReadSucceeded(Transfer(pipe, true, buffer, 1, read))) {
+          error = ReadError();
+          break;
+        }
+        if(read == 0) {
           break;
         }
         continue;
@@ -631,11 +664,12 @@ public:
       DWORD read = 0;
       const DWORD take = length + (ended ? 1 : 0) + (line_feed_follows ? 1 : 0);
       if(!ReadSucceeded(Transfer(pipe, true, buffer, take, read))) {
+        error = ReadError();
         break;
       }
       if(end == '\r' && !more_follows) {
         // the CR was the last byte here: an LF may still come
-        ended_at_return = EndLineAtReturn(pipe);
+        ended_at_return = EndLineAtReturn(pipe, error);
       }
       break;
     }
@@ -845,8 +879,8 @@ class IPSocket {
   // the line -- and the next read of the socket drops the LF if one comes first.
   //
   // True when nothing is here yet; remembering the socket is then the caller's to do (see
-  // Pipe::EndLineAtReturn).
-  static bool EndLineAtReturn(SOCKET sock) {
+  // Pipe::EndLineAtReturn). error is set when the look failed, and is as it was otherwise.
+  static bool EndLineAtReturn(SOCKET sock, int& error) {
     fd_set read_set;
     FD_ZERO(&read_set);
     FD_SET(sock, &read_set);
@@ -859,9 +893,13 @@ class IPSocket {
     }
 
     // readable, so this does not wait (a socket that was closed or reset answers at once)
-    char next;
-    if(ready > 0 && recv(sock, &next, 1, 2 /* MSG_PEEK */) == 1 && next == '\n') {
-      recv(sock, &next, 1, 0);
+    char next = 0;
+    int read = ready < 0 ? SOCKET_ERROR : recv(sock, &next, 1, 2 /* MSG_PEEK */);
+    if(read == 1 && next == '\n') {
+      read = recv(sock, &next, 1, 0);
+    }
+    if(read == SOCKET_ERROR) {
+      error = WSAGetLastError();
     }
     return false;
   }

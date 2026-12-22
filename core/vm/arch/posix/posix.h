@@ -297,20 +297,25 @@ public:
     close(pipe);
   }
 
-  static bool ReadByte(char &value, int pipe) {
-    if(recv(pipe, &value, 1, 0) != 1) {
+  // error: the errno of a read that failed, 0 when it worked and when the pipe has ended
+  static bool ReadByte(char &value, int pipe, int& error) {
+    ssize_t read = recv(pipe, &value, 1, 0);
+    error = read < 0 ? errno : 0;
+    if(read != 1) {
         return false;
     }
     // the first byte after a line that ended at a CR: an LF is the rest of that line end
     // (DeferredLineFeed in common.h), and the byte asked for is the one after it
     if(DeferredLineFeed::Take((size_t)pipe) && value == '\n') {
-      return recv(pipe, &value, 1, 0) == 1;
+      read = recv(pipe, &value, 1, 0);
+      error = read < 0 ? errno : 0;
+      return read == 1;
     }
 
     return true;
   }
 
-  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, int pipe) {
+  static size_t ReadByteArray(char* buffer, size_t offset, size_t num, int pipe, int& error) {
     ssize_t read = recv(pipe, buffer + offset, num, 0);
     // as ReadByte: an LF that follows a line's CR is not data. When it is all that had arrived
     // the read is made again, since 0 would say the pipe had ended.
@@ -321,6 +326,7 @@ public:
         read = recv(pipe, buffer + offset, num, 0);
       }
     }
+    error = read < 0 ? errno : 0;
     return read;
   }
 
@@ -333,7 +339,10 @@ public:
   // True when nothing is here yet. Remembering the stream is then the caller's to do, where it can
   // tell whether the stream is still open (DeferredLineFeed::SetIf): this used to do it, by the
   // number alone, and so for a number another thread had closed while this one looked.
-  static bool EndLineAtReturn(int pipe) {
+  //
+  // error is set when the look failed, and is as it was otherwise. A reset is reported once: taken
+  // here and not told, the next read finds a pipe or socket that ended as it should.
+  static bool EndLineAtReturn(int pipe, int& error) {
     struct pollfd pfd;
     pfd.fd = pipe;
     pfd.events = POLLIN;
@@ -347,13 +356,15 @@ public:
       return true;
     }
 
-    char next;
-    if(ready > 0 && recv(pipe, &next, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && next == '\n') {
+    char next = 0;
+    ssize_t read = ready < 0 ? -1 : recv(pipe, &next, 1, MSG_PEEK | MSG_DONTWAIT);
+    if(read == 1 && next == '\n') {
       // take the LF without waiting: if another thread took it between the peek and here the byte is
       // gone (EAGAIN, or 0 for a closed peer) and there is nothing to take; no retry
-      if(recv(pipe, &next, 1, MSG_DONTWAIT) != 1) {
-        return false;
-      }
+      read = recv(pipe, &next, 1, MSG_DONTWAIT);
+    }
+    if(read < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+      error = errno;
     }
     return false;
   }
@@ -361,19 +372,22 @@ public:
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:
   // see ReadUtf8Tail), read into 'value': true then. Any other byte is looked at and left where it is
   // (the pipe is a stream socket, so MSG_PEEK), for the read that follows; false for it, and when the
-  // pipe has ended or failed.
-  static bool ReadByteInRange(char &value, int pipe, unsigned char lo, unsigned char hi) {
+  // pipe has ended or failed, with the errno of a failure in error as ReadByte leaves it.
+  static bool ReadByteInRange(char &value, int pipe, unsigned char lo, unsigned char hi, int& error) {
     char next;
     ssize_t status;
     do {
       status = recv(pipe, &next, 1, MSG_PEEK);
     }
     while(status < 0 && errno == EINTR);
+    error = status < 0 ? errno : 0;
     if(status != 1 || (unsigned char)next < lo || (unsigned char)next > hi) {
       return false;
     }
 
-    return recv(pipe, &value, 1, 0) == 1;
+    status = recv(pipe, &value, 1, 0);
+    error = status < 0 ? errno : 0;
+    return status == 1;
   }
 
   static size_t WriteByteArray(const char* buffer, size_t offset, size_t num, int pipe) {
@@ -388,7 +402,7 @@ public:
   }
 
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn)
-  static std::string ReadString(int pipe, bool& ended_at_return) {
+  static std::string ReadString(int pipe, bool& ended_at_return, int& error) {
     ended_at_return = false;
     char buffer[MID_BUFFER_MAX];
     size_t buffer_index = 0;
@@ -400,7 +414,7 @@ public:
     do {
       // through ReadByte: the first byte after a line that ended at a CR is not this line's
       // when it is an LF
-      if(!ReadByte(value, pipe)) {
+      if(!ReadByte(value, pipe, error)) {
         done = failed = true;
       }
       else if(value != '\0' && value != '\r' && value != '\n') {
@@ -418,7 +432,7 @@ public:
     // taken only when it is an LF (as SockTcpInString in common.cpp does). It is not waited for:
     // that held the line back from a reader whose answer the writer was waiting for.
     if(!failed && value == '\r') {
-      ended_at_return = EndLineAtReturn(pipe);
+      ended_at_return = EndLineAtReturn(pipe, error);
     }
 
     return buffer;
@@ -948,8 +962,8 @@ public:
   // is here yet the line read does not wait for it -- the peer may be waiting for the answer to
   // the line -- and the next read of the socket drops the LF if one comes first.
   // True when nothing is here yet: see Pipe::EndLineAtReturn.
-  static bool EndLineAtReturn(SOCKET sock) {
-    return Pipe::EndLineAtReturn(sock);
+  static bool EndLineAtReturn(SOCKET sock, int& error) {
+    return Pipe::EndLineAtReturn(sock, error);
   }
 
   // The socket's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character:

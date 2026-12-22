@@ -35,6 +35,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <io.h>
+#include <share.h>
 #endif
 
 #if !defined(_WIN32)
@@ -51,6 +52,8 @@
 #include <math.h>
 #include <zlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <errno.h>
 #include <iostream>
 #include <fstream>
 #include <string>
@@ -1107,6 +1110,33 @@ inline std::wstring GetLibraryPath() {
   }
 
   return path;
+}
+
+/**
+ * Reads the whole of a file: 0, or the errno of what went wrong. A stream (std::ifstream) does not
+ * tell a read that failed from the end of the file, and then the part that was read passes for all.
+ */
+template<typename Bytes>
+int ReadWholeFile(const std::wstring &filename, Bytes &data)
+{
+  errno = 0;
+#ifdef _WIN32
+  FILE* file = _wfsopen(filename.c_str(), L"rb", _SH_DENYNO);
+#else
+  FILE* file = fopen(ToFsPath(filename).c_str(), "rb");
+#endif
+  if(!file) {
+    return errno ? errno : EIO;
+  }
+
+  char buffer[8192];
+  size_t read;
+  while((read = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+    data.insert(data.end(), buffer, buffer + read);
+  }
+  const int error = ferror(file) ? (errno ? errno : EIO) : 0;
+  fclose(file);
+  return error;
 }
 
 /**

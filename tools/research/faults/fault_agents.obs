@@ -497,6 +497,9 @@ class FaultAgents {
 			};
 			line := System.IO.Console->ReadLine();
 		};
+		if(<>System.IO.Console->IsOK()) {
+			"the input was not read to its end"->ErrorLine();
+		};
 
 		"STDIN_END served={$served} empty_reads={$empty} nil={$(line = Nil)}"->PrintLine();
 	}

@@ -1275,6 +1275,16 @@ bundle LSP {
 			return value->ToInt();
 		}
 
+		# Whether the reads of standard input or the pipe have worked: one that fails gives
+		# the line there was, or none, as the end does.
+		method : IsReadOK() ~ Bool {
+			if(@socket <> Nil) {
+				return true;
+			};
+
+			return @pipe <> Nil ? @pipe->IsOK() : Console->IsOK();
+		}
+
 		# A header line without its line ending, or Nil when the stream has closed.
 		method : ReadHeaderLine() ~ String {
 			line : String;
@@ -1286,6 +1296,11 @@ bundle LSP {
 			}
 			else {
 				line := Console->ReadLine();
+			};
+
+			if(<>IsReadOK()) {
+				System.IO.Filesystem.Logger->Instance()->Error("*** The input could not be read, closing the connection ***");
+				return Nil;
 			};
 
 			if(line = Nil) {

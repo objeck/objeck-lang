@@ -2823,11 +2823,10 @@ std::wstring Runtime::Debugger::PathKey(const std::wstring& normalized_path)
 static std::set<std::wstring> DbgScanDeclaredClasses(const std::wstring& path)
 {
   std::set<std::wstring> classes;
-  std::ifstream in(ToFsPath(path).c_str(), std::ios::binary);
-  if(!in.is_open()) {
+  std::string text;
+  if(ReadWholeFile(path, text)) {
     return classes;
   }
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
   const size_t size = text.size();
   bool declares = false;      // the previous word was a declaring keyword
@@ -4103,7 +4102,11 @@ Command* Runtime::Debugger::ProcessCommand(const std::wstring &line) {
 
       if(line_num > 0 && FileExists(path)) {
         SourceFile src_file(path, cur_line_num, this);
-        if(!src_file.Print(line_num)) {
+        if(!src_file.IsLoaded()) {
+          std::wcout << L"unable to read source file='" << path << L"'." << std::endl;
+          is_error = true;
+        }
+        else if(!src_file.Print(line_num)) {
           std::wcout << L"invalid line number." << std::endl;
           is_error = true;
         }

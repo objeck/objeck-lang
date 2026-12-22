@@ -2524,6 +2524,11 @@ def check_jsonrpc_conformance(obr, server_obe, apis_json, bin_dir):
         log_result(f"exit {label} ends the process with {expected}", rc == expected,
                    f"exit code {rc}")
 
+    # --- a standard input that cannot be read is logged; one that ends is not --
+    for label, refused in (("cannot be read is logged", True), ("has ended is not", False)):
+        logged = stdio_input_logged(obr, server_obe, apis_json, bin_dir, refused)
+        log_result(f"a standard input that {label}", logged == refused, f"logged: {logged}")
+
     if os.name == "nt":
         check_pipe_transport(obr, server_obe, apis_json, bin_dir)
 
@@ -2555,6 +2560,30 @@ def stdio_exit_code(obr, server_obe, apis_json, bin_dir, shutdown_first):
     except (subprocess.TimeoutExpired, OSError) as e:
         proc.kill()
         return f"no exit ({type(e).__name__})"
+
+
+def stdio_input_logged(obr, server_obe, apis_json, bin_dir, refused):
+    """Whether a server whose standard input is empty, or refuses every read, logs that it failed."""
+    env = make_env(bin_dir)
+    env["OBJECK_STDIO"] = "binary"
+    with tempfile.TemporaryDirectory() as tmp:
+        # where the logger writes: TEMP on Windows, the system's directory elsewhere
+        env["TEMP"] = env["TMP"] = tmp
+        pattern = os.path.join(tmp if os.name == "nt" else "/tmp", "objk-err-*.log")
+        before = set(glob.glob(pattern))
+        path = os.path.join(tmp, "stdin")
+        open(path, "wb").close()
+        with open(path, "ab" if refused else "rb") as stdin:
+            try:
+                subprocess.run([obr, server_obe, apis_json, "stdio"], stdin=stdin, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, cwd=bin_dir, env=env, timeout=90)
+            except subprocess.TimeoutExpired:
+                return "no exit"
+        for name in set(glob.glob(pattern)) - before:
+            with open(name, encoding="utf-8", errors="replace") as f:
+                if "The input could not be read" in f.read():
+                    return True
+        return False
 
 
 class StdioClient(LspClient):

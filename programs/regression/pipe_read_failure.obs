@@ -12,6 +12,8 @@
 # tested on Windows, where opening the empty name opens the named pipe file system itself: it
 # opens, it is not a pipe, and every read from it is an error. On Linux a pipe is a UNIX socket:
 # one whose peer closed with bytes left unread answers the next read with a reset, once.
+#
+# ReadLine and ReadByte cannot say which it was: the pipe keeps the error (IsOK, GetLastError).
 ~#
 
 use System.Concurrency, System.IO, Data.JSON.Stream;
@@ -46,6 +48,7 @@ class PipeReadFailure {
 		}
 		else if(Runtime->GetPlatform()->Has("Linux")) {
 			TestReset();
+			TestResetLater();
 		}
 		else {
 			"not tested on this system: a read that the system refuses (Windows and Linux only)"->PrintLine();
@@ -110,6 +113,9 @@ class PipeReadFailure {
 			Check("end {$side}: 0 again, got {$read}", read = 0);
 			read := reader->ReadBuffer(0, 8, chars);
 			Check("end {$side}: 0 characters at the end, got {$read}", read = 0);
+			Check("end {$side}: no line at the end", reader->ReadLine()->IsEmpty());
+			Check("end {$side}: no byte at the end", reader->ReadByte() = 0);
+			Check("end {$side}: the end is not an error", reader->IsOK() & reader->GetLastError() = 0);
 			reader->Close();
 			read := reader->ReadBuffer(0, 8, buffer);
 			Check("end {$side}: -1 once closed here, got {$read}", read = -1);
@@ -132,16 +138,71 @@ class PipeReadFailure {
 	function : TestReset() ~ Nil {
 		bytes := Byte->New[8];
 		chars := Char->New[8];
-		for(kind := 0; kind < 2; kind += 1;) {
+		for(kind := 0; kind < 4; kind += 1;) {
 			ends := Connect();
 			ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
 			ends[1]->Close();
-			read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			read := -1;
+			if(kind = 2) {
+				Check("a reset is no line", ends[0]->ReadLine()->IsEmpty());
+			}
+			else if(kind = 3) {
+				Check("a reset is no byte", ends[0]->ReadByte() = 0);
+			}
+			else {
+				read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			};
 			Check("kind {$kind}: a reset is -1, got {$read}", read = -1);
+			CheckError("kind {$kind}", ends[0]);
 			read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
 			Check("kind {$kind}: then the end, got {$read}", read = 0);
+			Check("kind {$kind}: which is no error", ends[0]->IsOK());
 			ends[0]->Close();
 		};
+	}
+
+	# A reset is told once. The one that meets it can be a read past what was asked for: for the rest
+	# of a character, or for the LF that may follow a CR. It was dropped there, and the next read
+	# found a pipe that had ended as it should.
+	function : TestResetLater() ~ Nil {
+		chars := Char->New[8];
+
+		reader := ResetAfter([0x61, 0xe2]);
+		read := reader->ReadBuffer(0, 2, chars);
+		Check("a character cut by a reset: the one before it, got {$read}", read = 1 & chars[0] = 'a');
+		CheckError("a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0xe2]);
+		read := reader->ReadBuffer(0, 1, chars);
+		Check("only a character cut by a reset is -1, got {$read}", read = -1);
+		CheckError("only a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0x61, 0x62, 0x0d]);
+		Check("a line and then a reset", reader->ReadLine()->Equals("ab"));
+		CheckError("a line and then a reset", reader);
+		reader->Close();
+	}
+
+	# the end of a pipe that has these bytes and then a reset
+	function : ResetAfter(values : Int[]) ~ Pipe {
+		bytes := Byte->New[values->Size()];
+		for(i := 0; i < values->Size(); i += 1;) {
+			bytes[i] := values[i];
+		};
+		ends := Connect();
+		ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
+		ends[1]->WriteBuffer(0, bytes->Size(), bytes);
+		ends[1]->Close();
+		return ends[0];
+	}
+
+	# the read before this failed: the pipe says so, until it is cleared
+	function : CheckError(what : String, pipe : Pipe) ~ Nil {
+		Check("{$what}: the error is kept", <>pipe->IsOK() & pipe->GetLastError() <> 0);
+		pipe->ClearError();
+		Check("{$what}: and cleared", pipe->IsOK() & pipe->GetLastError() = 0);
 	}
 
 	function : TestFailure() ~ Nil {
@@ -155,6 +216,7 @@ class PipeReadFailure {
 		buffer[0] := 42;
 		read := refused->ReadBuffer(0, 8, buffer);
 		Check("a refused read is -1, got {$read}", read = -1);
+		CheckError("bytes", refused);
 		read := refused->ReadBuffer(2, 1, buffer);
 		Check("a refused read of one byte is -1, got {$read}", read = -1);
 		Check("a refused read leaves the buffer as it was", buffer[0] = 42);
@@ -163,6 +225,11 @@ class PipeReadFailure {
 		chars[0] := 'z';
 		read := refused->ReadBuffer(0, 8, chars);
 		Check("a refused read of characters is -1, got {$read}", read = -1);
+		CheckError("characters", refused);
+		Check("a refused line is empty", refused->ReadLine()->IsEmpty());
+		CheckError("a line", refused);
+		Check("a refused byte is 0", refused->ReadByte() = 0);
+		CheckError("a byte", refused);
 
 		parser := StreamParser->New(refused);
 		while(parser->Next()) {};

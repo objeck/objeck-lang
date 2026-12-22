@@ -428,6 +428,10 @@ OBJK_TRAP(STRING_COMPARE, PARSED, RTRN, "Si")
 // file that will hold confidential text is made with before anything is written
 // emits: function : CreatePrivate(n : String) ~ Bool
 OBJK_TRAP(FILE_CREATE_PRIVATE, PARSED, RTRN, "i")
+// Console->GetLastError() and Console->ClearError(): the first error a read of
+// standard input has met, 0 for none; and forgets it when the parameter is true
+// emits: function : InputError(clear : Bool) ~ Int
+OBJK_TRAP(STD_IN_ERROR, PARSED, RTRN, "i")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

@@ -283,8 +283,17 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
 
   if(is_response_file) {
     // skip '@'
-    std::ifstream file_in(ToFsPath(wide_args[2] + 1).c_str());
-    if(file_in.is_open()) {
+    std::string text;
+    const int error = ReadWholeFile(wide_args[2] + 1, text);
+    // no such file: the argument is not the name of one, and is passed as it is. A file that is
+    // there and cannot be read whole is an error, not fewer arguments
+    if(error && error != ENOENT && error != ENOTDIR && error != EINVAL && error != ENAMETOOLONG) {
+      std::wcerr << L"Unable to read the argument file: '" << (wide_args[2] + 1) << L"'" << std::endl;
+      VmExit(1);
+    }
+
+    if(!error) {
+      std::istringstream file_in(text);
       constexpr int ARG_OFFSET = 2;
 
       // copy vm and file parameters
@@ -298,9 +307,13 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       std::string line;
       std::vector<std::wstring> file_line_params;
       while(std::getline(file_in, line)) {
+#ifdef _WIN32
+        if(!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+#endif
         file_line_params.push_back(BytesToUnicode(line));
       }
-      file_in.close();
 
       // rebuilt command line with file parameters
       wide_args = new wchar_t*[file_line_params.size() + ARG_OFFSET];
@@ -311,11 +324,8 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       for(size_t i = 0; i < response_file_size; ++i) {
         const std::wstring file_line_arg = file_line_params[i];
         wchar_t* wide_arg = new wchar_t[file_line_arg.size() + 1];
-#ifdef _WIN32
-        wcsncpy_s(wide_arg, file_line_arg.size() + 1, file_line_arg.c_str(), file_line_arg.size());
-#else
-        wcsncpy(wide_arg, file_line_arg.c_str(), file_line_arg.size());
-#endif
+        // with its end: wcsncpy wrote none on POSIX, and the argument went on into whatever followed
+        std::char_traits<wchar_t>::copy(wide_arg, file_line_arg.c_str(), file_line_arg.size() + 1);
         wide_args[i + ARG_OFFSET] = wide_arg;
       }
       argc = (int)response_file_size + ARG_OFFSET;
