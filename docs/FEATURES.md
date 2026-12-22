@@ -1402,8 +1402,9 @@ bytes are returned when a line end follows or the writer closes.
 not open. `Console->ReadBuffer` does the same for standard input, and a file's `ReadBuffer` for a file.
 
 A file, a pipe and the console also keep the error of a failed read: `IsOK()` is false and
-`GetLastError()` has its number, until `ClearError()`. `ReadLine` returns the same at the end and when
-the read failed, so this is how to tell which it was:
+`GetLastError()` has its number, until `ClearError()`. This does not change what a read returns:
+`ReadLine` and `ReadByte` return the same when the read failed as at the end (`Nil` for a file and the
+console, an empty line for a pipe, and 0), and only `IsOK()` tells which it was:
 ```ruby
 line := Console->ReadLine();
 while(line <> Nil) {
@@ -1414,6 +1415,10 @@ if(<>Console->IsOK()) {
   "the input was not read to its end"->ErrorLine();
 };
 ```
+
+A file on disk is read one byte ahead when it is opened for reading and after each line, so that
+`IsEoF()` is true as soon as the last line has been read. When that byte cannot be read the line is
+still returned, and `IsOK()` is false.
 
 ### Threading with Mutexes
 ```ruby

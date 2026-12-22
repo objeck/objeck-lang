@@ -21,6 +21,11 @@ class FileReadFailure {
 
 		reader := FileReader->New(refused);
 		Check("the refused file opens", reader->IsOpen());
+		if(<>windows) {
+			# the look at the first byte of a file on disk, which tells IsEoF, has failed by now
+			Check("with an error", <>reader->IsOK());
+			reader->ClearError();
+		};
 
 		bytes := Byte->New[8];
 		bytes[0] := 7;

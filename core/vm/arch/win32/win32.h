@@ -508,11 +508,14 @@ public:
   // True when nothing is here yet. Remembering the stream is then the caller's to do, where it can
   // tell whether the stream is still open (DeferredLineFeed::SetIf): this used to do it, by the
   // handle alone, and so for a handle another thread had closed while this one looked.
-  static bool EndLineAtReturn(HANDLE pipe) {
+  //
+  // error is set when the look failed, and is as it was otherwise.
+  static bool EndLineAtReturn(HANDLE pipe, int& error) {
     char next = 0;
     DWORD peeked = 0;
     if(!PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
-      // the pipe has ended: nothing follows the line
+      // the pipe has ended, or failed: nothing follows the line
+      error = ReadError();
       return false;
     }
     if(peeked == 0) {
@@ -520,30 +523,34 @@ public:
     }
     if(next == '\n') {
       DWORD read = 0;
-      Transfer(pipe, true, &next, 1, read);
+      if(!ReadSucceeded(Transfer(pipe, true, &next, 1, read))) {
+        error = ReadError();
+      }
     }
     return false;
   }
 
   // The pipe's next byte when it is in [lo, hi] (the values that still continue a UTF-8 character: see
   // ReadUtf8Tail), read into 'value': true then. Any other byte is looked at and left where it is
-  // (PeekNamedPipe), for the read that follows; false for it, and when the pipe has ended or failed.
+  // (PeekNamedPipe), for the read that follows; false for it, and when the pipe has ended or failed,
+  // with the error of a failure in error as ReadByte leaves it.
   // PeekNamedPipe does not wait, so a pipe with nothing in it yet is asked again a millisecond later:
   // this is reached only by a Char[] read whose last character was cut by the count, whose other
   // bytes the writer has usually sent already.
-  static bool ReadByteInRange(char &value, HANDLE pipe, unsigned char lo, unsigned char hi) {
+  static bool ReadByteInRange(char &value, HANDLE pipe, unsigned char lo, unsigned char hi, int& error) {
+    error = 0;
     while(true) {
       char next = 0;
       DWORD peeked = 0;
       if(!PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
+        error = ReadError();
         return false;
       }
       if(peeked == 1) {
         if((unsigned char)next < lo || (unsigned char)next > hi) {
           return false;
         }
-        int ignored;
-        return ReadByte(value, pipe, ignored);
+        return ReadByte(value, pipe, error);
       }
       Sleep(1);
     }
@@ -618,7 +625,7 @@ public:
             continue;
           }
           if(buffer[0] == '\r') {
-            ended_at_return = EndLineAtReturn(pipe);
+            ended_at_return = EndLineAtReturn(pipe, error);
             break;
           }
           if(buffer[0] == '\n' || buffer[0] == '\0') {
@@ -662,7 +669,7 @@ public:
       }
       if(end == '\r' && !more_follows) {
         // the CR was the last byte here: an LF may still come
-        ended_at_return = EndLineAtReturn(pipe);
+        ended_at_return = EndLineAtReturn(pipe, error);
       }
       break;
     }
@@ -872,8 +879,8 @@ class IPSocket {
   // the line -- and the next read of the socket drops the LF if one comes first.
   //
   // True when nothing is here yet; remembering the socket is then the caller's to do (see
-  // Pipe::EndLineAtReturn).
-  static bool EndLineAtReturn(SOCKET sock) {
+  // Pipe::EndLineAtReturn). error is set when the look failed, and is as it was otherwise.
+  static bool EndLineAtReturn(SOCKET sock, int& error) {
     fd_set read_set;
     FD_ZERO(&read_set);
     FD_SET(sock, &read_set);
@@ -886,9 +893,13 @@ class IPSocket {
     }
 
     // readable, so this does not wait (a socket that was closed or reset answers at once)
-    char next;
-    if(ready > 0 && recv(sock, &next, 1, 2 /* MSG_PEEK */) == 1 && next == '\n') {
-      recv(sock, &next, 1, 0);
+    char next = 0;
+    int read = ready < 0 ? SOCKET_ERROR : recv(sock, &next, 1, 2 /* MSG_PEEK */);
+    if(read == 1 && next == '\n') {
+      read = recv(sock, &next, 1, 0);
+    }
+    if(read == SOCKET_ERROR) {
+      error = WSAGetLastError();
     }
     return false;
   }

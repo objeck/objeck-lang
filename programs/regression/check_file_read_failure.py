@@ -17,16 +17,32 @@ file_read_failure.obs has files that no byte can be read of; these can be read i
 - Linux: the memory of the process as a file, from a place near the end of the stack: the stack is
   read, and what is after it is not there (EIO).
 - elsewhere there is no such file, and nothing to test.
+
+Where the failure falls matters as well. A read that has what it was asked for reads on: for the rest
+of a character whose first byte came last, and one byte after a line, to know whether the file has
+ended. A failure there was not told. So the readable part is also made to end at a chosen byte: before
+a locked region, or on Linux at the end of a page of this process's memory, which the program opens
+as /proc/<pid>/mem and after which nothing is mapped. A TCP socket's line that ends in a carriage return
+is followed by such a look too (for a line feed), and there a reset was dropped: tried on Linux, where
+the system still gives what arrived before the reset.
 """
 
+import ctypes
+import mmap
+
 import os
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 EXE = ".exe" if os.name == "nt" else ""
 TIMEOUT = 120
 LOCK_AT = 65536
+PAGE = 4096
 
 PROGRAM = """use System.IO, System.IO.Filesystem, Data.JSON.Stream;
 class FileReadPart {
@@ -46,6 +62,41 @@ class FileReadPart {
     };
     maps->Close();
     return end;
+  }
+
+  # reads of the 4096 bytes at 'start', which nothing can be read after
+  function : Edge(name : String, start : Int, what : String) ~ Nil {
+    reader := FileReader->New(name);
+    if(start > 0) {
+      reader->Seek(start);
+      reader->ClearError();
+    }
+    else {
+      # the line before them (after a seek the C library of Windows reads other sizes than its buffer's)
+      reader->ReadLine();
+    };
+    out := "";
+    if(what->Equals("lines")) {
+      for(i := 0; i < 3; i += 1;) {
+        line := reader->ReadLine();
+        size := line = Nil ? -1 : line->Size();
+        ok := reader->IsOK();
+        out += "{$size}/{$ok} ";
+      };
+    }
+    else {
+      # 4096 bytes in one read, or in two of which the second is the last byte
+      sizes := what->Equals("whole") ? [4096, 1] : [4095, 1];
+      each(size in sizes) {
+        chars := Char->New[4096];
+        got := reader->ReadBuffer(0, size, chars);
+        last := got > 0 ? chars[got - 1]->As(Int) : 0;
+        ok := reader->IsOK();
+        out += "{$got}/{$last}/{$ok} ";
+      };
+    };
+    reader->Close();
+    "result={$out}"->PrintLine();
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -74,6 +125,16 @@ class FileReadPart {
       "result={$count}/{$last}"->PrintLine();
       return;
     };
+    if(mode->Equals("reset")) {
+      client := System.IO.Net.TCPSocket->New("127.0.0.1", args[1]->ToInt());
+      # by now the line and the reset are both here
+      System.Concurrency.Thread->Sleep(1500);
+      line := client->ReadLine();
+      told := System.IO.Net.TCPSocket->GetLastError() <> Nil;
+      client->Close();
+      "result={$line}/{$told}"->PrintLine();
+      return;
+    };
     if(mode->Equals("tls")) {
       server := System.IO.Net.TCPSecureSocketServer->New(args[1], args[2], "", 0);
       ok := server->Listen();
@@ -86,7 +147,17 @@ class FileReadPart {
       "result={$ok}"->PrintLine();
       return;
     };
+    if(mode->Equals("edge")) {
+      Edge(args[1], args[2]->ToInt(), args[3]);
+      return;
+    };
     reader := FileReader->New(args[1]);
+    if(mode->Equals("open")) {
+      open := reader->IsOpen();
+      ok := reader->IsOK();
+      "result={$open}/{$ok}"->PrintLine();
+      return;
+    };
     if(start > 0) {
       reader->Seek(start);
     };
@@ -131,6 +202,35 @@ class FileReadPart {
   }
 }
 """
+
+
+def page_before_nothing(content):
+    """Linux: 'content', one page, in the memory of this process, with nothing mapped after it."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    # where a program that this one starts may not read its memory without being let (Yama)
+    PR_SET_PTRACER, ANY = 0x59616d61, ctypes.c_ulong(-1)
+    libc.prctl(PR_SET_PTRACER, ANY, 0, 0, 0)
+    size = mmap.PAGESIZE
+    at = libc.mmap(None, 2 * size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)
+    if at in (None, ctypes.c_void_p(-1).value) or libc.munmap(at + size, size) != 0:
+        raise OSError(ctypes.get_errno(), "no page")
+    ctypes.memmove(at + size - len(content), content, len(content))
+    return at + size - len(content)
+
+
+# What the last 4096 bytes before the failure hold, how they are read, and the answers wanted: for
+# characters the number read, the last of them and IsOK(); for lines the size (-1 for Nil) and IsOK()
+EDGES = (
+    ("a character cut after its first byte", b"a" * (PAGE - 1) + b"\xe2", "whole", "4095/97/false -1/0/false"),
+    ("a character cut after its second byte", b"a" * (PAGE - 2) + b"\xe2\x82", "whole", "4094/97/false -1/0/false"),
+    ("only the first byte of a character", b"a" * (PAGE - 1) + b"\xe2", "last", "4095/97/true -1/0/false"),
+    ("a whole character last", b"a" * (PAGE - 3) + b"\xe2\x82\xac", "whole", "4094/8364/true -1/0/false"),
+    ("a whole line last", b"a" * (PAGE - 6) + b"\nline\n", "lines", "4090/true 4/false -1/false"),
+    ("a part of a line last", b"a" * (PAGE - 5) + b"\nline", "lines", "4091/true -1/false -1/false"),
+)
 
 
 def main():
@@ -245,6 +345,20 @@ def main():
                 finally:
                     unlock(f, on)
 
+            edge = os.path.join(tmp, "edge.txt")
+            for what, content, how, want in EDGES:
+                with open(edge, "wb") as f:
+                    f.write(b" " * (LOCK_AT - PAGE - 1) + b"\n" + content + b"\xac" * PAGE)
+                f = lock(edge, True)
+                got = result(run([obr, obe, "edge", edge, "0" if how == "lines" else str(LOCK_AT - PAGE), how], tmp)[1])
+                unlock(f, True)
+                check(what, got, want)
+            for on in (False, True):
+                f = lock(edge, on, 0)
+                check("opening a file whose first byte is %s" % ("locked" if on else "not"),
+                      ask(obe, "open", edge, tmp), "true/false" if on else "true/true")
+                unlock(f, on, 0)
+
             # a source and a program of which only a part can be read
             for on in (False, True):
                 f = lock(big, on)
@@ -298,6 +412,25 @@ def main():
         else:
             for mode in ("bytes", "chars"):
                 check("the end of the stack, " + mode, ask(obe, mode, "/proc/self/mem", tmp), "true/-1/false")
+            for what, content, how, want in EDGES:
+                at = page_before_nothing(content)
+                check(what, result(run([obr, obe, "edge", "/proc/%d/mem" % os.getpid(), str(at), how], tmp)[1]), want)
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                server.settimeout(TIMEOUT)
+
+                def peer():
+                    s = server.accept()[0]
+                    s.sendall(b"ab\r")
+                    time.sleep(0.3)
+                    # a close with no time to linger is a reset
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    s.close()
+                threading.Thread(target=peer, daemon=True).start()
+                check("a line of a socket and then a reset",
+                      ask(obe, "reset", str(server.getsockname()[1]), tmp), "ab/true")
+            # a folder opens, and no byte of it can be read
+            check("opening a folder", ask(obe, "open", "/", tmp), "true/false")
+            check("opening a file", ask(obe, "open", big, tmp), "true/true")
             os.remove(big)
             os.symlink("/proc/self/mem", big)
             out = listing(big_obe, tmp)

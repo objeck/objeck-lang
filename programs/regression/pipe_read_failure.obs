@@ -48,6 +48,7 @@ class PipeReadFailure {
 		}
 		else if(Runtime->GetPlatform()->Has("Linux")) {
 			TestReset();
+			TestResetLater();
 		}
 		else {
 			"not tested on this system: a read that the system refuses (Windows and Linux only)"->PrintLine();
@@ -158,6 +159,43 @@ class PipeReadFailure {
 			Check("kind {$kind}: which is no error", ends[0]->IsOK());
 			ends[0]->Close();
 		};
+	}
+
+	# A reset is told once. The one that meets it can be a read past what was asked for: for the rest
+	# of a character, or for the LF that may follow a CR. It was dropped there, and the next read
+	# found a pipe that had ended as it should.
+	function : TestResetLater() ~ Nil {
+		chars := Char->New[8];
+
+		reader := ResetAfter([0x61, 0xe2]);
+		read := reader->ReadBuffer(0, 2, chars);
+		Check("a character cut by a reset: the one before it, got {$read}", read = 1 & chars[0] = 'a');
+		CheckError("a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0xe2]);
+		read := reader->ReadBuffer(0, 1, chars);
+		Check("only a character cut by a reset is -1, got {$read}", read = -1);
+		CheckError("only a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0x61, 0x62, 0x0d]);
+		Check("a line and then a reset", reader->ReadLine()->Equals("ab"));
+		CheckError("a line and then a reset", reader);
+		reader->Close();
+	}
+
+	# the end of a pipe that has these bytes and then a reset
+	function : ResetAfter(values : Int[]) ~ Pipe {
+		bytes := Byte->New[values->Size()];
+		for(i := 0; i < values->Size(); i += 1;) {
+			bytes[i] := values[i];
+		};
+		ends := Connect();
+		ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
+		ends[1]->WriteBuffer(0, bytes->Size(), bytes);
+		ends[1]->Close();
+		return ends[0];
 	}
 
 	# the read before this failed: the pipe says so, until it is cleared

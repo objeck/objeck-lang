@@ -15,12 +15,16 @@ is refused on, on every system.
 
 ReadLine returns Nil for both; Console->IsOK() and GetLastError() tell. They are checked after a
 refused read, a closed standard input, and one that fails part way through: a locked region of a
-file on Windows, and on Linux this process's memory, read past the end of the stack.
+file on Windows, and on Linux this process's memory, read past the end of the stack. The read
+for the rest of a character that the count cut can fail too: the first byte of one is then the
+last that can be read.
 
 On Windows each case runs with standard input as text (the default) and as OBJECK_STDIO=binary;
 text arrives as UTF-16, two bytes a character, so byte counts are doubled there.
 """
 
+import ctypes
+import mmap
 import os
 import subprocess
 import sys
@@ -39,6 +43,14 @@ PROGRAM = """class ConsoleReadFailure {
         got := System.IO.Console->ReadBuffer(0, 8, buffer);
         first := buffer[0]->As(Int);
         out += "{$got}/{$first} ";
+      }
+      else if(args[0]->Equals("cut")) {
+        # 4096 bytes, the last of them the first of a character
+        buffer := Char->New[4096];
+        got := System.IO.Console->ReadBuffer(0, 4096, buffer);
+        last := got > 0 ? buffer[got - 1]->As(Int) : 0;
+        ok := System.IO.Console->IsOK();
+        out += "{$got}/{$last}/{$ok} ";
       }
       else if(args[0]->Equals("lines")) {
         line := System.IO.Console->ReadLine();
@@ -133,6 +145,36 @@ def main():
             memory.seek(end - 6000)
             return memory, lambda: None
 
+        def cut():
+            """A standard input of 4096 bytes that ends inside a character with a failure."""
+            content = b"a" * 4095 + b"\xe2"
+            if os.name == "nt":
+                import msvcrt
+                path = os.path.join(tmp, "cut.txt")
+                with open(path, "wb") as f:
+                    f.write(content + b"\x82\xac")
+                locked = open(path, "r+b")
+                locked.seek(4096)
+                msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+
+                def unlock():
+                    locked.seek(4096)
+                    msvcrt.locking(locked.fileno(), msvcrt.LK_UNLCK, 1)
+                    locked.close()
+                return open(path, "rb", buffering=0), unlock
+            # the end of a page of this process's memory, with nothing mapped after it
+            libc = ctypes.CDLL(None)
+            libc.mmap.restype = ctypes.c_void_p
+            libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+            libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            size = mmap.PAGESIZE
+            at = libc.mmap(None, 2 * size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)
+            libc.munmap(at + size, size)
+            ctypes.memmove(at + size - 4096, content, 4096)
+            memory = open("/proc/self/mem", "rb", buffering=0)
+            memory.seek(at + size - 4096)
+            return memory, lambda: None
+
         def expect(what, got, want):
             if got != want:
                 print("FAIL: %s: expected %r, got %r" % (what, want, got))
@@ -167,6 +209,14 @@ def main():
                 failures += expect("lines of an input that fails part way (%s)" % mode, rest, "false/false/true")
                 if os.name == "nt":
                     failures += expect("which are some of them (%s)" % mode, 0 < int(count or 0) < 1000, True)
+
+        if os.name == "nt" or sys.platform.startswith("linux"):
+            stdin, done = cut()
+            try:
+                got = reads("cut", b"", "binary", stdin)
+            finally:
+                done()
+            failures += expect("a character that a failure cuts", got, "4095/97/false -1/0/false -1/0/false false")
 
         if os.name != "nt":
             # no standard input at all; the descriptor is not left for a file the VM opens to take
