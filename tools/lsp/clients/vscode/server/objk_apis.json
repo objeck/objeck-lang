@@ -2367,6 +2367,9 @@
 				"New": {
 					"descriptions": ["**Reads an interaction resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement\n\n```\ninteraction := Interaction->New(JsonParser->TextToElement(\"{\\\"id\\\":\\\"v1_1\\\",\\\"status\\\":\\\"completed\\\"}\"));\n```"]
 				},
+				"ParseInteraction": {
+					"descriptions": ["**Reads an interaction from the body of a reply: the body is held to the kinds of a Gemini resource (counts whole, a usage whole, ids and words text), and its steps to the rules of an interaction**\n\n```function : ParseInteraction(body:String) ~ Interaction```\n\n\n\nbody: String\n\nreturn: Interaction"]
+				},
 				"Stream": {
 					"descriptions": ["**Creates an interaction and streams it**\n\n```function : Stream(request:InteractionRequest, key:String) ~ InteractionStream```\n\n\n\nrequest: InteractionRequest\n\nkey: String\n\nreturn: InteractionStream\n\n```\nstream := Interaction->Stream(request, key);\nwhile(stream <> Nil & stream->HasNext()) { stream->Next()->Print(); };\nreply := stream->GetInteraction();\n```"]
 				},
@@ -37524,13 +37527,16 @@
 		"RecordEnd": ["API.Agent.AgentTape"],
 		"RecordModel": ["API.Agent.AgentTape"],
 		"RecordRefused": ["API.Agent.AgentTape"],
+		"RecordTable": ["API.OpenAI.EndPoint"],
 		"RecordTool": ["API.Agent.AgentTape"],
 		"RecordUnreplayable": ["API.Agent.AgentTape"],
 		"Refused": ["API.Agent.Agent"],
 		"Release": ["API.MCP.McpService"],
 		"ReplayRefused": ["API.Agent.Agent"],
+		"ReplyTable": ["API.Ollama.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
+		"ResourceTable": ["API.Google.Gemini.EndPoint"],
 		"Restored": ["API.Agent.AgentTape"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
@@ -37559,6 +37565,7 @@
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.Agent.AgentTape"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
+		"ShapeTable": ["API.MCP.McpClient"],
 		"Spans": ["API.Agent.Redactor"],
 		"Spells": ["API.Google.Gemini.EndPoint"],
 		"SpentSteps": ["API.Agent.AgentScope"],
