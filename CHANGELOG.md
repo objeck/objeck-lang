@@ -230,6 +230,23 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   was never assigned`). Both now link the class. No library changes, and a program that loaded before compiles
   to the same bytes (the 1,085 regression programs that compile do). Test: `check_lib_typeof.py`.
 
+- Probabilistic programs, the runtime around the numbers: a run that never ends is stopped. A model that waits for a draw
+  that cannot come (`while(<>(sample Bernoulli(1.0e-12))) {}`, which the generator's steps of 2.3e-10 never produce) hung under
+  `importance` and `rejection`, filling memory, and only `enumerate` had a limit; every run now stops with a `ProbError` that names
+  the limit and how to raise it after 1,000,000 random draws or observations (`Infer->SetMaxDraws(n)`, or a last `max_draws`
+  argument of `Infer->Importance`, `Rejection` and `Enumerate`). An `Int` and a `Float` result in one posterior are compared and
+  subtracted exactly, so the variance of the `Int` 9007199254740993 and the `Float` 9007199254740992.0 at a half each is 0.25 and not 0,
+  and `Min`, `Max` and `Quantile` order them exactly; they stay two results (`Probability(Int)` asks for the `Int`s). A result that is
+  NaN makes `Min`, `Max`, `Quantile`, `Mean`, `Variance` and `StdDev` NaN at every level (`Min` was +infinity and `Max` -infinity); it was
+  sorted as equal to everything. A `String` result that is Nil, boxed as a `ProbValue`, is a `ProbError` as the unboxed Nil is and not
+  an empty `String`. `ChooseLog` checks what `Choose` checks, and never chooses an outcome whose logarithm is negative infinity (it
+  returned one when sampling and refused in enumeration). Smaller: `Probability(Int)` ignores a ruled-out `String` path instead of
+  raising a type error; `Bernoulli(1e-20)->LogProb(false)` is -1e-20 and not 0, and so for the likely outcome of a `Binomial` and a `Categorical`;
+  `ProbRandom->NextInt(0)` raises a `ProbError` and not -1; enumerating a `Binomial` draw makes its table once for each `n` and `p` and not for every path
+  (`Binomial(5000, 0.5)` 2.4 s to 0.3 s); and the evidence of `rejection` is `(kept - 1) / (attempts - 1)`, unbiased, where it was `kept / attempts`, which
+  overstates it for a few runs (a half read 0.61 for two runs). Results of existing programs are unchanged except the evidence and log-evidence of `rejection`.
+  Tests: `prob_runtime_limits_test`, `prob_mixed_numeric_test`.
+
 ### Performance
 
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.

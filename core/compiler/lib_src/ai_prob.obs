@@ -494,8 +494,13 @@ bundle System.AI {
 
 		#~
 		The next integer in 0 to bound - 1.
+		@param bound how many integers, at least 1; ProbError otherwise, as for a choice among none
 		~#
 		method : public : NextInt(bound : Int) ~ Int {
+			if(bound < 1) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
+			};
+
 			if(bound <= 1048576) {
 				n := (NextReal() * bound->As(Float))->As(Int);
 				if(n >= bound) {
@@ -616,6 +621,80 @@ value->AsInt()->PrintLine();        # 3
 		~#
 		method : public : GetKind() ~ ProbValue->Kind {
 			return @kind;
+		}
+
+		#~
+		@hidden
+		~#
+		# a String result that is Nil, which Of accepts and AsString shows as empty
+		method : public : IsMissing() ~ Bool {
+			return @kind = ProbValue->Kind->STRING & @text = Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# the order of two numeric results, exact: an Int is not rounded to a Float to be compared with
+		# one, so 2^53 + 1 is above the Float 2^53, and a result that is not a number is above every
+		# number and equal to another. -1, 0 or 1
+		function : Compare(a : ProbValue, b : ProbValue) ~ Int {
+			a_whole := a->GetKind() <> ProbValue->Kind->FLOAT;
+			b_whole := b->GetKind() <> ProbValue->Kind->FLOAT;
+			if(a_whole & b_whole) {
+				x := a->WholeValue();
+				y := b->WholeValue();
+				return x < y ? -1 : (x > y ? 1 : 0);
+			};
+
+			if(<>a_whole & <>b_whole) {
+				x := a->ToNumber();
+				y := b->ToNumber();
+				if(x <> x) {
+					return y <> y ? 0 : 1;
+				};
+				if(y <> y) {
+					return -1;
+				};
+				return x < y ? -1 : (x > y ? 1 : 0);
+			};
+
+			if(a_whole) {
+				return CompareWhole(a->WholeValue(), b->ToNumber());
+			};
+
+			return 0 - CompareWhole(b->WholeValue(), a->ToNumber());
+		}
+
+		# an Int against a Float, without rounding the Int
+		function : private : CompareWhole(n : Int, f : Float) ~ Int {
+			if(f <> f) {
+				return -1;
+			};
+			if(f >= 9223372036854775808.0) {
+				return -1;
+			};
+			if(f < -9223372036854775808.0) {
+				return 1;
+			};
+
+			below := Float->Floor(f);
+			whole := below->As(Int);
+			if(n < whole) {
+				return -1;
+			};
+			if(n > whole) {
+				return 1;
+			};
+
+			return f > below ? -1 : 0;
+		}
+
+		#~
+		@hidden
+		~#
+		# a Bool's 0 or 1, or the Int held
+		method : public : WholeValue() ~ Int {
+			return @whole;
 		}
 
 		#~
@@ -786,6 +865,112 @@ value->AsInt()->PrintLine();        # 3
 	}
 
 	#~
+	@hidden
+	The outcomes of a choice, checked once: each with its probability and the logarithm of it, which of
+	them can happen, and the weights a draw is made from. Built by ProbTrace->ChooseLog for a choice,
+	and held by a distribution whose table is large (a Binomial) so that a model that makes the
+	distribution again for every path of an enumeration does not make the table again.
+	~#
+	class ProbTable {
+		@logs : Float[];
+		@weights : Float[];
+		@live : Int[];
+		@live_count : Int;
+		@draw : Float[];
+		@draw_total : Float;
+		@key : String;
+
+		# log_probabilities: the logarithm of each outcome's probability, negative infinity for one that
+		# cannot happen. probabilities: the same as numbers, which sampling draws from
+		New(log_probabilities : Float[], probabilities : Float[]) {
+			if(log_probabilities = Nil | probabilities = Nil) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
+			};
+			if(log_probabilities->Size() = 0 | log_probabilities->Size() <> probabilities->Size()) {
+				Runtime->Raise(ProbError->New("a choice needs at least one outcome, each with its probability"));
+			};
+
+			size := log_probabilities->Size();
+			@live := Int->New[size];
+			@live_count := 0;
+			@draw := Float->New[size];
+			total := 0.0;
+			largest := Float->NegInf();
+			each(i : size) {
+				w := probabilities[i];
+				log := log_probabilities[i];
+				if(w < 0.0 | w <> w | log <> log | log = Float->Inf()) {
+					Runtime->Raise(ProbError->New("a probability cannot be negative or not a number"));
+				};
+
+				# an outcome whose logarithm says it cannot happen is never drawn, whatever its probability says
+				if(log > Float->NegInf()) {
+					@live[@live_count] := i;
+					@live_count += 1;
+					@draw[i] := w;
+					total += w;
+					if(log > largest) {
+						largest := log;
+					};
+				};
+			};
+			if(@live_count = 0 | total = Float->Inf()) {
+				Runtime->Raise(ProbError->New("the probabilities of a choice must add up to a positive, finite number"));
+			};
+
+			# outcomes that can happen whose probabilities are all too small to be numbers are drawn
+			# from their logarithms
+			if(total <= 0.0) {
+				total := 0.0;
+				each(i : @live_count) {
+					@draw[@live[i]] := Float->Exp(log_probabilities[@live[i]] - largest);
+					total += @draw[@live[i]];
+				};
+			};
+
+			@logs := log_probabilities;
+			@weights := probabilities;
+			@draw_total := total;
+			@key := "";
+		}
+
+		method : public : GetLogs() ~ Float[] {
+			return @logs;
+		}
+
+		method : public : GetWeights() ~ Float[] {
+			return @weights;
+		}
+
+		# how many outcomes can happen
+		method : public : GetLiveCount() ~ Int {
+			return @live_count;
+		}
+
+		# the outcome that is the nth of those that can happen
+		method : public : GetLive(position : Int) ~ Int {
+			return @live[position];
+		}
+
+		# the weights to draw from: 0 for an outcome that cannot happen
+		method : public : GetDraw() ~ Float[] {
+			return @draw;
+		}
+
+		method : public : GetDrawTotal() ~ Float {
+			return @draw_total;
+		}
+
+		method : public : SetKey(key : String) ~ Nil {
+			@key := key;
+		}
+
+		method : public : GetKey() ~ String {
+			return @key;
+		}
+	}
+
+	#~
 	One run of a model: the source of its randomness, the record of every random draw it
 	made, and the weight its observations gave it.
 
@@ -808,6 +993,8 @@ value->AsInt()->PrintLine();        # 3
 		@beyond : Bool;  # ruled out only because a logarithm overflowed
 		@branches : Int;
 		@max_branches : Int;
+		@max_draws : Int;
+		@observed : Int;
 
 		# the record: one entry per draw
 		@sites : Int[];
@@ -841,6 +1028,8 @@ value->AsInt()->PrintLine();        # 3
 			@beyond := false;
 			@branches := 0;
 			@max_branches := 0;
+			@max_draws := Infer->GetMaxDraws();
+			@observed := 0;
 			@sites := Int->New[8];
 			@occurrences := Int->New[8];
 			@values := Float->New[8];
@@ -907,8 +1096,14 @@ value->AsInt()->PrintLine();        # 3
 			return ProbTrace->New(ProbTrace->Mode->ENUMERATING, Nil, path);
 		}
 
-		# records a draw
+		# records a draw. A run that makes more draws than the limit is stopped: a loop that waits for
+		# a draw that cannot come (an outcome rarer than the generator's 2.3e-10 steps) would otherwise
+		# run, and fill memory, for ever
 		method : Record(site : Int, value : Float) ~ Nil {
+			if(@count >= @max_draws) {
+				Runtime->Raise(ProbError->New("a run of the model made more than {$@max_draws} random draws and has not finished: a loop that waits for an outcome that cannot be drawn (the generator's steps are 2.3e-10, so a probability below that never comes up), or a model that never ends; raise the limit with Infer->SetMaxDraws(n) if the run is meant to be this long"));
+			};
+
 			key := IntRef->New(site);
 			seen := @site_counts->Find(key);
 			occurrence := 0;
@@ -1010,37 +1205,31 @@ value->AsInt()->PrintLine();        # 3
 
 		#~
 		A choice among outcomes whose probabilities are known as logarithms too, so that one too
-		small to hold as a number is still followed while enumerating.
+		small to hold as a number is still followed while enumerating. Checked as Choose is: no
+		probability negative, not a number or infinite, and at least one outcome that can happen; an
+		outcome whose logarithm is negative infinity is never chosen, by sampling or enumeration.
 		@param site the place in the model that is drawing
 		@param log_probabilities the logarithm of each outcome's probability; negative infinity for one that cannot happen
 		@param probabilities the same probabilities as numbers, which sampling draws from
 		@return the outcome chosen
 		~#
 		method : public : ChooseLog(site : Int, log_probabilities : Float[], probabilities : Float[]) ~ Int {
-			if(log_probabilities = Nil | probabilities = Nil) {
-				Runtime->Raise(ProbError->New("a choice needs at least one outcome"));
-			};
-			if(log_probabilities->Size() = 0 | log_probabilities->Size() <> probabilities->Size()) {
-				Runtime->Raise(ProbError->New("a choice needs at least one outcome, each with its probability"));
-			};
+			return ChooseTable(site, ProbTable->New(log_probabilities, probabilities));
+		}
 
+		#~
+		@hidden
+		~#
+		# a choice from a table that has been checked
+		method : public : ChooseTable(site : Int, table : ProbTable) ~ Int {
 			if(@mode = ProbTrace->Mode->ENUMERATING) {
-				live := Bool->New[log_probabilities->Size()];
-				each(i : log_probabilities) {
-					live[i] := log_probabilities[i] > Float->NegInf();
-				};
-				index := NextLive(live);
-				@log_prior += log_probabilities[index];
+				index := table->GetLive(NextPathIndex(table->GetLiveCount()));
+				@log_prior += table->GetLogs()[index];
 				Record(site, index->As(Float));
 				return index;
 			};
 
-			total := 0.0;
-			each(i : probabilities) {
-				total += probabilities[i];
-			};
-
-			return ChooseNormalized(site, probabilities, total);
+			return ChooseNormalized(site, table->GetDraw(), table->GetDrawTotal());
 		}
 
 		# while enumerating, only the outcomes that can happen are followed: the one whose turn it is
@@ -1114,6 +1303,11 @@ value->AsInt()->PrintLine();        # 3
 				};
 			};
 
+			# no outcome whose weight is 0 is ever returned
+			if(weights[index] <= 0.0) {
+				Runtime->Raise(ProbError->New("the probabilities of a choice must add up to a positive, finite number"));
+			};
+
 			Record(site, index->As(Float));
 			return index;
 		}
@@ -1158,6 +1352,7 @@ value->AsInt()->PrintLine();        # 3
 		@param holds the condition that was observed
 		~#
 		method : public : Condition(holds : Bool) ~ Nil {
+			Observed();
 			if(<>holds) {
 				@ruled_out := true;
 			};
@@ -1171,6 +1366,7 @@ value->AsInt()->PrintLine();        # 3
 		@param log_likelihood the natural logarithm of the likelihood; negative infinity rules the run out
 		~#
 		method : public : Score(log_likelihood : Float) ~ Nil {
+			Observed();
 			if(@mode = ProbTrace->Mode->REJECTING) {
 				Runtime->Raise(ProbError->New("rejection sampling cannot weight a run by an observed value: use importance sampling, or observe a condition instead"));
 			};
@@ -1188,6 +1384,15 @@ value->AsInt()->PrintLine();        # 3
 			};
 
 			@weight->Add(log_likelihood / ProbMath->Scale());
+		}
+
+		# an observation, which counts toward the same limit as a draw: a loop that only observes
+		# would otherwise never be stopped
+		method : private : Observed() ~ Nil {
+			@observed += 1;
+			if(@observed > @max_draws) {
+				Runtime->Raise(ProbError->New("a run of the model made more than {$@max_draws} observations and has not finished: a model that never ends; raise the limit with Infer->SetMaxDraws(n) if the run is meant to be this long"));
+			};
 		}
 
 		#~
@@ -1245,6 +1450,14 @@ value->AsInt()->PrintLine();        # 3
 		~#
 		method : public : Limit(max_branches : Int) ~ Nil {
 			@max_branches := max_branches;
+		}
+
+		#~
+		@hidden
+		~#
+		# the most random draws, and the most observations, one run may make
+		method : public : LimitDraws(max_draws : Int) ~ Nil {
+			@max_draws := max_draws;
 		}
 
 		#~
@@ -1505,6 +1718,11 @@ model := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (trace) => {
 		@return the high part and the low part, the low at most half a unit in the last place of the high
 		~#
 		function : LogParts(x : Float) ~ Float[] {
+			# a number that has no such logarithm to give, and would loop below
+			if(x <= 0.0 | x - x <> 0.0) {
+				return [SafeLog(x), 0.0];
+			};
+
 			m := x;
 			k := 0;
 			while(m >= 1.4142135623730951) {
@@ -1748,7 +1966,12 @@ heads->Observe(trace, 1, true);                  # weight the run by 0.7
 				return ProbMath->SafeLog(@p);
 			};
 
-			return ProbMath->SafeLog(1.0 - @p);
+			# the logarithm of 1 - p, which keeps what 1 - p rounds off where p is small
+			if(@p >= 1.0) {
+				return Float->NegInf();
+			};
+
+			return ProbMath->Log1p(0.0 - @p);
 		}
 	}
 
@@ -1812,6 +2035,21 @@ face := die->Draw(trace, 0);                     # an Int, 0 to 2
 				# difference of three logarithms, each as large as the weights are, is not
 				if(@weights[i] >= 1.0e-290) {
 					@log_weights[i] := @weights[i]->Log();
+					# an outcome that is nearly all of it: its weight rounds to 1 and the logarithm of that
+					# to 0, where what the others add is the small difference. The logarithm of its share
+					# is minus the logarithm of 1 + the others' sum over its own weight
+					if(@weights[i] > 0.999) {
+						rest := ProbSum->New();
+						each(j : weights) {
+							if(j <> i) {
+								rest->Add(weights[j] / scale);
+							};
+						};
+						others := rest->Total();
+						if(others < 1.0e-4 * (weights[i] / scale)) {
+							@log_weights[i] := 0.0 - ProbMath->Log1p(others / (weights[i] / scale));
+						};
+					};
 				};
 			};
 		}
@@ -1925,9 +2163,14 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 		@p : Float;
 		@log_pmf : Float[];
 		@pmf : Float[];
+		@table : ProbTable;
+		@tables : static : ProbTable[];
+		@next_table : static : Int;
 
 		#~
-		Constructor
+		Constructor. The table of probabilities, which takes a step for each of the n + 1 counts, is
+		made once for each n and p and kept (the last few): a model that makes the distribution again
+		for every path of an enumeration, as a model does, then does not make it again for each.
 		@param n the number of trials, 0 to 100000
 		@param p the probability of success in a trial, 0 to 1
 		~#
@@ -1941,6 +2184,47 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 
 			@n := n;
 			@p := p;
+			key := "{$n}:" + ProbValue->Of(p)->Key();
+			@table := Remembered(key);
+			if(@table = Nil) {
+				Build();
+				@table := ProbTable->New(@log_pmf, @pmf);
+				@table->SetKey(key);
+				Remember(@table);
+			};
+			@log_pmf := @table->GetLogs();
+			@pmf := @table->GetWeights();
+		}
+
+		# the table made for these parameters lately, or Nil
+		function : private : Remembered(key : String) ~ ProbTable {
+			tables := @tables;
+			if(tables = Nil) {
+				return Nil;
+			};
+
+			each(i : tables) {
+				held := tables[i];
+				if(held <> Nil & held->GetKey()->Equals(key)) {
+					return held;
+				};
+			};
+
+			return Nil;
+		}
+
+		function : private : Remember(table : ProbTable) ~ Nil {
+			if(@tables = Nil) {
+				@tables := ProbTable->New[4];
+			};
+
+			@tables[@next_table % 4] := table;
+			@next_table += 1;
+		}
+
+		method : private : Build() ~ Nil {
+			n := @n;
+			p := @p;
 			size := n + 1;
 			@log_pmf := Float->New[size];
 			@pmf := Float->New[size];
@@ -1969,17 +2253,29 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 
 			# the errors of up to 100000 steps add up, and no probability may pass 1
 			top := Float->NegInf();
+			peak := 0;
 			each(k : size) {
 				if(@log_pmf[k] > top) {
 					top := @log_pmf[k];
+					peak := k;
 				};
 			};
 			total := 0.0;
+			rest := ProbSum->New();
 			each(k : size) {
 				total += Float->Exp(@log_pmf[k] - top);
+				if(k <> peak) {
+					rest->Add(Float->Exp(@log_pmf[k] - top));
+				};
+			};
+			# where all but the likeliest count adds less than a unit in the last place of 1, the sum is
+			# 1 and its logarithm 0, and what they add is lost: the logarithm of 1 + what they add is that
+			log_total := total->Log();
+			if(total = 1.0) {
+				log_total := ProbMath->Log1p(rest->Total());
 			};
 			each(k : size) {
-				@log_pmf[k] := @log_pmf[k] - top - total->Log();
+				@log_pmf[k] := @log_pmf[k] - top - log_total;
 				@pmf[k] := Float->Exp(@log_pmf[k]);
 			};
 		}
@@ -1991,7 +2287,7 @@ hits := Binomial->New(10, 0.3)->Draw(trace, 0);  # an Int, 0 to 10
 		@return the number of successes, 0 to n
 		~#
 		method : public : Draw(trace : ProbTrace, site : Int) ~ Int {
-			return trace->ChooseLog(site, @log_pmf, @pmf);
+			return trace->ChooseTable(site, @table);
 		}
 
 		#~
@@ -2822,7 +3118,9 @@ posterior->Outcomes();                         # every distinct result, most pro
 		#~
 		The probability of the observations (a density, which may pass 1, when continuous values are
 		observed), which enumeration finds exactly and the sampling
-		methods estimate: for rejection the share of runs that were kept, for importance sampling
+		methods estimate: for rejection the share of runs that were kept (one fewer kept over one
+		fewer attempts, which is unbiased where kept over attempts, which overstates it, is not; with
+		one run wanted no estimator is unbiased, and it is kept over attempts), for importance sampling
 		the mean weight.
 		@return the natural logarithm of that probability; ProbError where it is below -1.8e308
 		(observations that each weigh a Float and together weigh more than one holds), which no
@@ -2935,15 +3233,31 @@ posterior->Outcomes();                         # every distinct result, most pro
 
 		# the paths whose result is the one asked for, added up
 		method : PathShare(wanted : ProbValue, kind : ProbValue->Kind) ~ ProbShare {
+			# a path that was ruled out is not a result: its kind does not count, as in Outcomes and the
+			# numeric summaries. A kind that no result has is an error; one that some have and others do
+			# not (an Int and a Float in one posterior, which are different results even where they are
+			# the same number) is a probability of those that do
+			first := -1;
+			present := false;
+			each(i : @count) {
+				if(Possible(i)) {
+					if(first < 0) {
+						first := i;
+					};
+					if(@values[i]->GetKind() = kind) {
+						present := true;
+					};
+				};
+			};
+			if(first >= 0 & <>present) {
+				asked := KindName(kind);
+				held := KindName(@values[first]->GetKind());
+				Runtime->Raise(ProbError->New("Posterior: asked for the probability of a {$asked} result, but this posterior holds {$held} results"));
+			};
+
 			total := ProbShare->New();
 			each(i : @count) {
-				if(@values[i]->GetKind() <> kind) {
-					asked := KindName(kind);
-					held := KindName(@values[i]->GetKind());
-					Runtime->Raise(ProbError->New("Posterior: asked for the probability of a {$asked} result, but this posterior holds {$held} results"));
-				};
-
-				if(@values[i]->Equals(wanted)) {
+				if(Possible(i) & @values[i]->Equals(wanted)) {
 					AddTo(total, i);
 				};
 			};
@@ -2974,6 +3288,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		method : private : RangeShare(low : Float, high : Float) ~ ProbShare {
+			if(low <> low | high <> high) {
+				Runtime->Raise(ProbError->New("Posterior: the ends of a range cannot be not a number"));
+			};
+
 			RequireNumeric();
 			total := ProbShare->New();
 			each(i : @count) {
@@ -3115,8 +3433,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 			bands->Add(x, Float->Exp(rest), whole->As(Int) + extra);
 		}
 
-		# how far result i lies from result 'anchor'; Ints are subtracted as Ints, so that neighbours
-		# past 2 to the 53rd differ. Infinite where the Floats are far apart, for HalfDistance
+		# how far result i lies from result 'anchor', to the nearest Float. An Int past 2 to the 53rd is
+		# not rounded to a Float first, whatever it is subtracted from: its two halves, which a Float
+		# holds exactly, are added up with the other's, so 2^53 + 1 and the Float 2^53 are 1 apart.
+		# Infinite where the Floats are far apart, for HalfDistance
 		method : private : Distance(i : Int, anchor : Int) ~ Float {
 			x := @values[i];
 			start := @values[anchor];
@@ -3129,7 +3449,38 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 			};
 
-			return x->ToNumber() - start->ToNumber();
+			plain := x->ToNumber() - start->ToNumber();
+			if(plain - plain <> 0.0 | (<>Wide(x) & <>Wide(start))) {
+				return plain;
+			};
+
+			exact := ProbSum->New();
+			AddExact(exact, x, 1.0);
+			AddExact(exact, start, -1.0);
+			return exact->Total();
+		}
+
+		# whether a result is an Int that a Float cannot hold
+		function : private : Wide(value : ProbValue) ~ Bool {
+			if(value->GetKind() <> ProbValue->Kind->INT) {
+				return false;
+			};
+
+			n := value->AsInt();
+			return n > 9007199254740992 | n < -9007199254740992;
+		}
+
+		# a result times 1 or -1 added exactly: an Int in two halves
+		function : private : AddExact(sum : ProbSum, value : ProbValue, sign : Float) ~ Nil {
+			if(value->GetKind() = ProbValue->Kind->INT) {
+				n := value->AsInt();
+				low := n % 4294967296;
+				sum->Add(sign * (n - low)->As(Float));
+				sum->Add(sign * low->As(Float));
+			}
+			else {
+				sum->Add(sign * value->ToNumber());
+			};
 		}
 
 		# half of that, where opposite results near the ends of what a Float holds are further apart
@@ -3274,35 +3625,68 @@ posterior->Outcomes();                         # every distinct result, most pro
 		}
 
 		#~
-		@return the smallest numeric result that can happen
+		@return the smallest numeric result that can happen, found without rounding an Int to a Float to compare it (the Float returned is the nearest to it);
+		not a number where a result that can happen is not a number, as for every summary
 		~#
 		method : public : Min() ~ Float {
 			RequireNumeric();
-			low := Float->Inf();
-			each(i : @count) {
-				x := @values[i]->ToNumber();
-				if(Possible(i) & x < low) {
-					low := x;
-				};
+			if(HasNaN()) {
+				return Float->NaN();
 			};
 
-			return low;
+			low : ProbValue;
+			each(i : @count) {
+				if(Possible(i)) {
+					if(low = Nil | ProbValue->Compare(@values[i], low) < 0) {
+						low := @values[i];
+					};
+				};
+			};
+			if(low = Nil) {
+				return Float->Inf();
+			};
+
+			return low->ToNumber();
 		}
 
 		#~
-		@return the largest numeric result that can happen
+		@return the largest numeric result that can happen, found as Min is; not a number where a
+		result that can happen is not a number
 		~#
 		method : public : Max() ~ Float {
 			RequireNumeric();
-			high := Float->NegInf();
+			if(HasNaN()) {
+				return Float->NaN();
+			};
+
+			high : ProbValue;
 			each(i : @count) {
-				x := @values[i]->ToNumber();
-				if(Possible(i) & x > high) {
-					high := x;
+				if(Possible(i)) {
+					if(high = Nil | ProbValue->Compare(@values[i], high) > 0) {
+						high := @values[i];
+					};
+				};
+			};
+			if(high = Nil) {
+				return Float->NegInf();
+			};
+
+			return high->ToNumber();
+		}
+
+		# whether a result that can happen is a Float that is not a number: every numeric summary of
+		# such a posterior (Mean, Variance, Min, Max, Quantile) is not a number, and no range holds it
+		method : private : HasNaN() ~ Bool {
+			each(i : @count) {
+				if(Possible(i) & @values[i]->GetKind() = ProbValue->Kind->FLOAT) {
+					x := @values[i]->ToNumber();
+					if(x <> x) {
+						return true;
+					};
 				};
 			};
 
-			return high;
+			return false;
 		}
 
 		#~
@@ -3319,6 +3703,10 @@ posterior->Outcomes();                         # every distinct result, most pro
 			};
 
 			RequireNumeric();
+			if(HasNaN()) {
+				return Float->NaN();
+			};
+
 			# the ends, which adding up probabilities too small to count would miss
 			if(q = 0.0) {
 				return Min();
@@ -3342,15 +3730,7 @@ posterior->Outcomes();                         # every distinct result, most pro
 				};
 			};
 			ordered->Sort(\(a, b) => {
-				x := a->GetValue()->ToNumber();
-				y := b->GetValue()->ToNumber();
-				if(x < y) {
-					return -1;
-				};
-				if(x > y) {
-					return 1;
-				};
-				return 0;
+				return ProbValue->Compare(a->GetValue(), b->GetValue());
 			});
 
 			# From the bottom up to a half, and otherwise from the top down, where 1 - q is exact. The
@@ -3618,6 +3998,35 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 ```
 	~#
 	class Infer {
+		@max_draws : static : Int;
+
+		#~
+		The most random draws, and the most observations, one run of a model may make before it is
+		stopped with a ProbError: 1,000,000 unless set. A run that never ends (a loop that waits for
+		a draw that cannot come, such as an outcome rarer than the generator's steps of 2.3e-10) would
+		otherwise run, and fill memory, for ever. It applies to every run of every inference method,
+		sampling and enumeration alike, and to a ProbTrace made by hand.
+		@param limit the most draws, and the most observations, in one run, at least 1
+		~#
+		function : SetMaxDraws(limit : Int) ~ Nil {
+			if(limit < 1) {
+				Runtime->Raise(ProbError->New("Infer: the most draws in a run must be at least 1, not {$limit}"));
+			};
+
+			@max_draws := limit;
+		}
+
+		#~
+		@return the most draws, and the most observations, one run may make
+		~#
+		function : GetMaxDraws() ~ Int {
+			if(@max_draws < 1) {
+				return 1000000;
+			};
+
+			return @max_draws;
+		}
+
 		#~
 		Importance sampling (likelihood weighting).
 		@param model the program
@@ -3626,7 +4035,20 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 		@return the weighted results
 		~#
 		function : Importance(model : ProbModel, samples : Int, seed : Int) ~ Posterior {
+			return Importance(model, samples, seed, GetMaxDraws());
+		}
+
+		#~
+		Importance sampling with a limit on the draws of a run.
+		@param model the program
+		@param samples how many runs, at least 1
+		@param seed seed of the random stream
+		@param max_draws the most draws, and the most observations, one run may make; see SetMaxDraws
+		@return the weighted results
+		~#
+		function : Importance(model : ProbModel, samples : Int, seed : Int, max_draws : Int) ~ Posterior {
 			Require(model, samples);
+			RequireDraws(max_draws);
 
 			rand := ProbRandom->New(seed);
 			values := ProbValue->New[samples];
@@ -3634,6 +4056,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			beyond := false;
 			each(i : samples) {
 				trace := ProbTrace->Sampling(rand);
+				trace->LimitDraws(max_draws);
 				values[i] := Result(model, trace);
 				sums[i] := trace->GetWeight();
 				beyond := beyond | trace->IsBeyond();
@@ -3667,7 +4090,20 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 		@return the results, equally weighted
 		~#
 		function : Rejection(model : ProbModel, samples : Int, seed : Int) ~ Posterior {
+			return Rejection(model, samples, seed, GetMaxDraws());
+		}
+
+		#~
+		Rejection sampling with a limit on the draws of a run.
+		@param model the program
+		@param samples how many accepted runs to collect, at least 1
+		@param seed seed of the random stream
+		@param max_draws the most draws, and the most observations, one run may make; see SetMaxDraws
+		@return the results, equally weighted
+		~#
+		function : Rejection(model : ProbModel, samples : Int, seed : Int, max_draws : Int) ~ Posterior {
 			Require(model, samples);
+			RequireDraws(max_draws);
 
 			rand := ProbRandom->New(seed);
 			values := ProbValue->New[samples];
@@ -3676,6 +4112,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			limit := samples * 1000;
 			while(accepted < samples & attempts < limit) {
 				trace := ProbTrace->Rejecting(rand);
+				trace->LimitDraws(max_draws);
 				value := Result(model, trace);
 				attempts += 1;
 				if(<>trace->IsRuledOut()) {
@@ -3695,7 +4132,16 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 				logs[i] := weights[i]->Log();
 			};
 
-			return Posterior->New("rejection", values, weights, logs, samples, attempts, (samples->As(Float) / attempts->As(Float))->Log());
+			# The runs are drawn until the wanted number are kept, so the attempts it took are a negative
+			# binomial count, and kept / attempts overstates the share that is kept (one run wanted, one
+			# attempt in 2 on average, reads 0.69 for a half). One fewer of each, (kept - 1) / (attempts - 1),
+			# is unbiased. With one run wanted no estimator is, so that case reads kept / attempts.
+			share := samples->As(Float) / attempts->As(Float);
+			if(samples >= 2) {
+				share := (samples - 1)->As(Float) / (attempts - 1)->As(Float);
+			};
+
+			return Posterior->New("rejection", values, weights, logs, samples, attempts, share->Log());
 		}
 
 		#~
@@ -3715,7 +4161,19 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 		@return the exact posterior, one result per path through the choices
 		~#
 		function : Enumerate(model : ProbModel, max_runs : Int) ~ Posterior {
+			return Enumerate(model, max_runs, GetMaxDraws());
+		}
+
+		#~
+		Exact inference by enumeration with a limit on the draws of a run.
+		@param model the program
+		@param max_runs the most runs allowed; ProbError is raised beyond it
+		@param max_draws the most draws, and the most observations, one run may make; see SetMaxDraws
+		@return the exact posterior, one result per path through the choices
+		~#
+		function : Enumerate(model : ProbModel, max_runs : Int, max_draws : Int) ~ Posterior {
 			Require(model, max_runs);
+			RequireDraws(max_draws);
 
 			values := ProbValue->New[16];
 			priors := Float->New[16];
@@ -3731,6 +4189,7 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 
 				trace := ProbTrace->Enumerating(path);
 				trace->Limit(max_runs);
+				trace->LimitDraws(max_draws);
 				value := Result(model, trace);
 
 				if(count = values->Size()) {
@@ -3798,9 +4257,16 @@ posterior->Probability(true)->PrintLine();    # 0.384615
 			};
 		}
 
+		function : RequireDraws(max_draws : Int) ~ Nil {
+			if(max_draws < 1) {
+				Runtime->Raise(ProbError->New("Infer: the most draws in a run must be at least 1, not {$max_draws}"));
+			};
+		}
+
 		function : Result(model : ProbModel, trace : ProbTrace) ~ ProbValue {
 			value := model->Run(trace);
-			if(value = Nil) {
+			# a String result that is Nil is boxed as a value, which AsString would show as empty
+			if(value = Nil | value->IsMissing()) {
 				Runtime->Raise(ProbError->New("Infer: the model '{$model->GetName()}' returned Nil"));
 			};
 

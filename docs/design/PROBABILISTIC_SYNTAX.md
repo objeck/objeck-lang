@@ -85,7 +85,20 @@ meaning is the distribution over returns, weighted by how well each path explain
 * **Importance** draws every `sample` from its own distribution (the prior) and weighs by the observations. It is a self-normalized
   estimator: the evidence is the mean weight, and `GetEffectiveSampleSize` is `(sum w)^2 / sum w^2`, which falls when few runs carry the weight.
 * **Rejection** keeps a run if no `observe cond;` failed. It stops after `runs * 1000` attempts with a `ProbError` saying how many of the
-  wanted runs were accepted, so a condition that can never hold is an error and not a hang.
+  wanted runs were accepted, so a condition that can never hold is an error and not a hang. Its evidence is the share of runs that were
+  kept: runs are drawn until the wanted number are kept, so the attempts are a negative binomial count and `kept / attempts` overstates the
+  share (one run wanted, a half kept: 0.69 on average). `(kept - 1) / (attempts - 1)` is unbiased and is what `GetEvidence` returns for 2 runs or more;
+  with one run wanted no estimator is unbiased and it is `kept / attempts`. The seeded runs and the posterior are not changed, only that number.
+* **A run that never ends** is stopped by a limit on the random draws one run makes (and on its observations, so that a loop
+  that only observes is stopped too): 1,000,000 unless `Infer->SetMaxDraws(n)` is called, or a `max_draws` is given as the last
+  argument of `Infer->Importance`, `Rejection` or `Enumerate`; a `ProbTrace` made by hand has the limit too. It applies to
+  sampling, rejection and enumeration alike, and raises a `ProbError` that names the limit and how to raise it, from inside the run, so a
+  model that waits for a draw that cannot come (`while(<>(sample Bernoulli(1.0e-12))) {}`: a draw is at least 2.3e-10 and at most
+  1 - 2.3e-10, so a probability below that never comes up) ends in an error and not in memory filling for ever. The `infer ... using`
+  settings of the syntax do not take it: that would be a change to the compiler, so the limit is set with the call above or left at its default.
+  A model that never draws or observes (`while(true) {}`) cannot be seen from a draw and is not stopped.
+* **A result that is Nil**, as a `String` that is Nil boxed into a `ProbValue` or no value at all, is a `ProbError` in every method with the
+  same message (`returned Nil`); the empty `String` is a result.
 * **Randomness.** A seeded MRG32k3a stream (L'Ecuyer), seeded through six steps of MINSTD so nearby seeds are not correlated. It is
   integer arithmetic and one division to the unit interval, so the same seed gives the same stream on every platform and
   in the interpreter and the JIT. A posterior computed from it goes through the platform's `log`, `cos` and `exp`, so two
@@ -119,6 +132,27 @@ difference past the largest `Float` in quarters. `Poisson->LogProbParts` and `No
 probability as two `Float`s, a high part and what it leaves, where one `Float` has gaps wider than what one unit in the
 last place of a rate or mean changes (at a count of 9e18, 65,536 against 1,462); for `Poisson` the logarithm of the count's
 factorial is a `Float`, the same for every rate, so the difference of two rates' pairs is exact.
+
+Int and Float results in one posterior are different results, even where they are the same number (the Int
+2^53 + 1 is not the Float 2^53, and the Int 3 is not the Float 3.0): `Outcomes` lists both, `Probability(Int)` asks for the
+Ints only, and `ProbabilityBetween` counts either by its exact value. Every numeric summary compares and subtracts an Int and a
+Float exactly, without rounding the Int to a Float first, so `Variance` of 2^53 + 1 and the Float 2^53 at a half each is 0.25 and not 0
+(`Min`, `Max`, `Quantile`, `Mean`, `Variance`, `StdDev` and `LogVariance`; `prob_mixed_numeric_test`, 120 random posteriors against
+`Fraction`s). A `Probability(Int)` asked of a posterior whose possible results are all Floats is a `ProbError`, as for a `String`
+one; a result that was ruled out does not count toward that, as it does not count toward `Outcomes` or any summary.
+
+A result that is not a number (a model that returns NaN) is handled once for every accessor: where one that can happen exists, `Min`,
+`Max`, `Quantile` (at every level, the ends too), `Mean`, `Variance`, `StdDev` and `LogVariance` are NaN, as the mean and variance
+were; `Outcomes` and `Mode` list it as a result of its own; `ProbabilityBetween` puts it in no range, and its ends cannot be NaN
+(`ProbError`). A NaN that was ruled out is no result. Where an order is needed (`Quantile` of a posterior without NaN) the order is total.
+
+A `Binomial` makes its table of probabilities once for each `n` and `p` and keeps the last four, so a model that makes it again
+for every path of an enumeration does not make it again (enumerating one `Binomial(5000, 0.5)` draw went from 2.4 s to 0.3 s,
+and 100000 counts from a quarter of an hour to a second or so). The logarithm of a likely outcome keeps what 1 - p rounds off
+(`Bernoulli(1e-20)` false is -1e-20, a `Binomial` of 10 trials and 1e-20 has -1e-19 for none, a `Categorical` of 1 and 1e-20
+has -1e-20 for the first), and `ProbRandom->NextInt(n)` and `ProbTrace->ChooseUniform` refuse n below 1. `ChooseLog` checks what
+`Choose` checks (no negative, NaN or infinite probability, a logarithm that is NaN or +infinity, at least one outcome that can
+happen) in sampling and enumeration alike, and an outcome whose logarithm is negative infinity is never chosen.
 
 Precision has limits: parameters and values are 64-bit `Float`s, so a difference lost before a distribution sees it
 (as in `Normal(1.0e10 + 1.0e-10, 1.0)`) is gone; sampling draws have 32 bits, so an outcome rarer than about 1 in
@@ -197,6 +231,8 @@ After a malformed header the parser skips the body, so one mistake gives one mes
 | `prob_quantile_exact_test` | `Quantile` at, a hair above and a hair below each cumulative probability of 240 random exact distributions (with equal results, tiny and huge weights), of 1000 equally weighted draws and of an importance posterior |
 | `prob_log_weights_test` | 140 random models whose observations each weigh a `Float` and together weigh more than one holds: the order, probabilities, logarithms, evidence, mean and variance against mpmath, enumerated and sampled (generated by `gen_prob_log_weights.py`) |
 | `prob_normal_range_test` | the logarithm of a Normal density over 181 values from 1e150 to 2e154 deviations out and at both sides of the point where it rounds past the largest `Float`, against mpmath (generated by `gen_prob_normal_range.py`) |
+| `prob_runtime_limits_test` | a run that never ends stopped in sampling, rejection and enumeration, `ChooseLog` and `Choose` in both modes, `NextInt(0)`, a Nil `String` result, `Probability(Int)` beside a ruled-out `String`, log-densities near 1, the table of a `Binomial(100000, 0.5)` enumerated, the evidence of rejection |
+| `prob_mixed_numeric_test` | Int and Float results together near 2^53 to 2^62, and results that are NaN, against `Fraction`s (generated by `gen_prob_mixed_numeric.py`) |
 | `prob_enumerate_test` | exact posteriors, to 1e-9 |
 | `prob_sampling_test` | importance and rejection against exact answers, within tolerances taken from the standard error |
 | `prob_errors_test` | constructor validation, trace misuse |

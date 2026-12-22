@@ -17469,7 +17469,7 @@
 					"descriptions": ["****\n\n```method : public : LogProb(value:Int) ~ Float```\n\n\n\nvalue: Int\n\nreturn: Float"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(n:Int, p:Float)```\n\n\n\nn: Int\n\np: Float"]
+					"descriptions": ["**Constructor. The table of probabilities, which takes a step for each of the n + 1 counts, is made once for each n and p and kept (the last few): a model that makes the distribution again for every path of an enumeration, as a model does, then does not make it again for each.**\n\n```New(n:Int, p:Float)```\n\n\n\nn: Int\n\np: Float"]
 				},
 				"Observe": {
 					"descriptions": ["**Weight the run by the probability of a count that was seen.**\n\n```method : public : Observe(trace:ProbTrace, site:Int, value:Int) ~ Nil```\n\n\n\ntrace: ProbTrace\n\nsite: Int\n\nvalue: Int\n\nreturn: Nil"]
@@ -17636,13 +17636,19 @@
 			"description": "Inference: running a model to find the distribution of its result given what it observed.\n\nThree methods, which differ in what they can answer and what they cost:\n\n* Importance runs the model a fixed number of times, weighting each run by the likelihood of its observations. It answers any model, discrete or continuous, with any kind of observation. How good the answer is depends on how well the observations fit what the model would have produced unaided; Posterior->GetEffectiveSampleSize says.\n* Rejection runs the model until a fixed number of runs satisfy every observed condition. Its answers are exact samples of the posterior and need no weights, but it can only use conditions ('observe holds;'), and it is slow when the conditions are rarely true.\n* Enumerate follows every combination of choices, exactly. It needs every distribution to have finitely many outcomes, and the number of runs is their product.\n\nEvery method that samples is seeded: the same model, count and seed give the same random stream on every platform, and so the same posterior to the last digits, which the platform's own logarithm and exponential decide.\n\nThe syntax, with the exact answer 0.2 / 0.52 = 0.384615 (importance sampling gives a nearby number):",
 			"functions": {
 				"Enumerate": {
-					"descriptions": ["**Exact inference by enumeration, with at most one million runs.**\n\n```function : Enumerate(model:ProbModel) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nreturn: Posterior", "**Exact inference by enumeration: the model is run once for every combination of its choices, each weighted by the probability of the choices and of the observations.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nreturn: Posterior"]
+					"descriptions": ["**Exact inference by enumeration, with at most one million runs.**\n\n```function : Enumerate(model:ProbModel) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nreturn: Posterior", "**Exact inference by enumeration: the model is run once for every combination of its choices, each weighted by the probability of the choices and of the observations.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nreturn: Posterior", "**Exact inference by enumeration with a limit on the draws of a run.**\n\n```function : Enumerate(model:ProbModel, max_runs:Int, max_draws:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nmax_runs: Int\n\nmax_draws: Int\n\nreturn: Posterior"]
+				},
+				"GetMaxDraws": {
+					"descriptions": ["****\n\n```function : GetMaxDraws() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Importance": {
-					"descriptions": ["**Importance sampling (likelihood weighting).**\n\n```function : Importance(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+					"descriptions": ["**Importance sampling (likelihood weighting).**\n\n```function : Importance(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior", "**Importance sampling with a limit on the draws of a run.**\n\n```function : Importance(model:ProbModel, samples:Int, seed:Int, max_draws:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nmax_draws: Int\n\nreturn: Posterior"]
 				},
 				"Rejection": {
-					"descriptions": ["**Rejection sampling: runs are discarded until the requested number have satisfied every observed condition. Raises ProbError when 'observe value ~ Distribution' is used (that needs importance sampling) or when too few runs are accepted in 1000 attempts per requested sample.**\n\n```function : Rejection(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior"]
+					"descriptions": ["**Rejection sampling: runs are discarded until the requested number have satisfied every observed condition. Raises ProbError when 'observe value ~ Distribution' is used (that needs importance sampling) or when too few runs are accepted in 1000 attempts per requested sample.**\n\n```function : Rejection(model:ProbModel, samples:Int, seed:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nreturn: Posterior", "**Rejection sampling with a limit on the draws of a run.**\n\n```function : Rejection(model:ProbModel, samples:Int, seed:Int, max_draws:Int) ~ Posterior```\n\n\n\nmodel: ProbModel\n\nsamples: Int\n\nseed: Int\n\nmax_draws: Int\n\nreturn: Posterior"]
+				},
+				"SetMaxDraws": {
+					"descriptions": ["**The most random draws, and the most observations, one run of a model may make before it is stopped with a ProbError: 1,000,000 unless set. A run that never ends (a loop that waits for a draw that cannot come, such as an outcome rarer than the generator's steps of 2.3e-10) would otherwise run, and fill memory, for ever. It applies to every run of every inference method, sampling and enumeration alike, and to a ProbTrace made by hand.**\n\n```function : SetMaxDraws(limit:Int) ~ Nil```\n\n\n\nlimit: Int\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -17744,7 +17750,7 @@
 					"descriptions": ["****\n\n```method : public : GetEvidence() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"GetLogEvidence": {
-					"descriptions": ["**The probability of the observations (a density, which may pass 1, when continuous values are observed), which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept, for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
+					"descriptions": ["**The probability of the observations (a density, which may pass 1, when continuous values are observed), which enumeration finds exactly and the sampling methods estimate: for rejection the share of runs that were kept (one fewer kept over one fewer attempts, which is unbiased where kept over attempts, which overstates it, is not; with one run wanted no estimator is unbiased, and it is kept over attempts), for importance sampling the mean weight.**\n\n```method : public : GetLogEvidence() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"GetMethod": {
 					"descriptions": ["****\n\n```method : public : GetMethod() ~ String```\n\n\n\nreturn: String"]
@@ -17857,7 +17863,7 @@
 					"descriptions": ["**Constructor**\n\n```New(seed:Int)```\n\n\n\nseed: Int"]
 				},
 				"NextInt": {
-					"descriptions": ["**The next integer in 0 to bound - 1.**\n\n```method : public : NextInt() ~ Int```\n\n\n\nbound: Int\n\nreturn: Int"]
+					"descriptions": ["**The next integer in 0 to bound - 1.**\n\n```method : public : NextInt(bound:Int) ~ Int```\n\n\n\nbound: Int\n\nreturn: Int"]
 				},
 				"NextReal": {
 					"descriptions": ["**The next number, strictly between 0 and 1.**\n\n```method : public : NextReal() ~ Float```\n\n\n\nreturn: Float"]
@@ -17876,6 +17882,12 @@
 
 			}
 		},
+		"System.AI.ProbTable": {
+			"description": "",
+			"functions": {
+
+			}
+		},
 		"System.AI.ProbTrace": {
 			"description": "One run of a model: the source of its randomness, the record of every random draw it made, and the weight its observations gave it.\n\nA model does not make a ProbTrace; Infer does, one per run, and hands it to the model. The distribution classes are what call it. A program that writes its own distribution calls Unit for continuous randomness and Choose for a choice among a few outcomes.\n\nA draw is identified by its site, a number that names the place in the model's source that made it (the syntax numbers the sites of a model in the order they are written) and by its occurrence, how many times that site has drawn so far in this run: the third trip round a loop is occurrence 2 of the loop body's site. The record keeps both, and the value drawn, so a run can be inspected and, later, replayed.",
 			"functions": {
@@ -17883,7 +17895,7 @@
 					"descriptions": ["**A choice among outcomes 0 to n - 1 with the given weights, which need not add up to 1. While enumerating, every outcome with a weight above zero is followed in turn.**\n\n```method : public : Choose(site:Int, weights:Float[]) ~ Int```\n\n\n\nsite: Int\n\nweights: Float[]\n\nreturn: Int"]
 				},
 				"ChooseLog": {
-					"descriptions": ["**A choice among outcomes whose probabilities are known as logarithms too, so that one too small to hold as a number is still followed while enumerating.**\n\n```method : public : ChooseLog(site:Int, log_probabilities:Float[], probabilities:Float[]) ~ Int```\n\n\n\nsite: Int\n\nlog_probabilities: Float[]\n\nprobabilities: Float[]\n\nreturn: Int"]
+					"descriptions": ["**A choice among outcomes whose probabilities are known as logarithms too, so that one too small to hold as a number is still followed while enumerating. Checked as Choose is: no probability negative, not a number or infinite, and at least one outcome that can happen; an outcome whose logarithm is negative infinity is never chosen, by sampling or enumeration.**\n\n```method : public : ChooseLog(site:Int, log_probabilities:Float[], probabilities:Float[]) ~ Int```\n\n\n\nsite: Int\n\nlog_probabilities: Float[]\n\nprobabilities: Float[]\n\nreturn: Int"]
 				},
 				"ChooseUniform": {
 					"descriptions": ["**A choice among n equally likely outcomes, 0 to n - 1.**\n\n```method : public : ChooseUniform(site:Int, n:Int) ~ Int```\n\n\n\nsite: Int\n\nn: Int\n\nreturn: Int"]
@@ -32765,6 +32777,12 @@
 			}
 		],
 		"ProbSum": [
+			{
+				"bundle": "System.AI",
+				"file": "ai.obl"
+			}
+		],
+		"ProbTable": [
 			{
 				"bundle": "System.AI",
 				"file": "ai.obl"

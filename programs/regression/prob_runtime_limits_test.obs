@@ -1,0 +1,429 @@
+# EXTRA_LIBS: ai
+# TIMEOUT: 30
+#~
+The probabilistic runtime where a run, a choice or a result is not what a model should make:
+a run that never ends is stopped (by a limit on the draws it makes, in sampling and enumeration
+alike), a choice made through either entry point is checked the same way and never returns an
+outcome that cannot happen, a Nil String result is an error and not the empty string, a bound
+that is not a bound is refused, and the log-density of a likely outcome keeps what 1 - p rounds
+off. Each check says what it found.
+~#
+use System.AI;
+use Collection;
+
+class ProbRuntimeLimitsTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+		Limits();
+		Choices();
+		Bounds();
+		Missing();
+		Kinds();
+		Densities();
+		BigTable();
+		Evidence();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob runtime limits ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	# the message of the ProbError a call raised, or "" for none
+	function : Raised(which : Int) ~ String {
+		msg := "";
+		try {
+			Call(which);
+		}
+		on(e : ProbError) {
+			msg := e->GetMessage();
+			if(msg->Size() = 0) {
+				msg := "(empty)";
+			};
+		};
+
+		return msg;
+	}
+
+	# --- a run that never ends
+
+	# draws 'count' times and ends: the limit allows exactly that many
+	function : Counting(count : Int) ~ ProbModel {
+		return ProbModel->New("counting", \(ProbTrace) ~ ProbValue : (t) => {
+			each(i : count) {
+				Bernoulli->New(0.5)->Draw(t, 0);
+			};
+			return ProbValue->Of(count);
+		});
+	}
+
+	# waits for a draw that cannot come: a probability below the generator's 2.3e-10 steps
+	function : Waiting() ~ ProbModel {
+		return ProbModel->New("waiting", \(ProbTrace) ~ ProbValue : (t) => {
+			while(<>Bernoulli->New(1.0e-12)->Draw(t, 0)) {
+			};
+			return ProbValue->Of(true);
+		});
+	}
+
+	# only observes, for ever
+	function : Observing() ~ ProbModel {
+		return ProbModel->New("observing", \(ProbTrace) ~ ProbValue : (t) => {
+			i := 0;
+			while(i >= 0) {
+				Bernoulli->New(0.5)->Observe(t, 0, true);
+			};
+			return ProbValue->Of(true);
+		});
+	}
+
+	function : Limits() ~ Nil {
+		Infer->SetMaxDraws(3000);
+		Check(Infer->GetMaxDraws() = 3000, "the limit is what was set");
+
+		# the three methods stop a run that never ends, and say what to do
+		each(k : 3) {
+			msg := Raised(k);
+			Check(msg->Has("3000 random draws"), "method {$k}: the message names the limit: '{$msg}'");
+			Check(msg->Has("SetMaxDraws"), "method {$k}: and how to raise it: '{$msg}'");
+		};
+		msg := Raised(3);
+		Check(msg->Has("3000 observations"), "a model that only observes is stopped too: '{$msg}'");
+
+		# exactly the limit is allowed, one more is not
+		p := Infer->Importance(Counting(3000), 2, 5);
+		Check(p->Mean() = 3000.0, "3000 draws under a limit of 3000 end");
+		Check(Raised(4)->Has("random draws"), "3001 draws under a limit of 3000 do not");
+		e := Infer->Enumerate(Counting(11));
+		Check(e->Size() = 2048, "enumerating 11 draws is 2048 paths, not {$e->Size()}");
+
+		# the limit is given per call too, and does not change the one that is set
+		Check(Infer->Importance(Counting(100), 1, 1, 100)->Size() = 1, "a limit of 100 allows 100");
+		msg := Raised(5);
+		Check(msg->Has("100 random draws"), "a limit of 100 refuses 101: '{$msg}'");
+		Check(Infer->GetMaxDraws() = 3000, "the call's limit is its own");
+		Check(Raised(6)->Has("at least 1"), "a limit below 1 is refused");
+		Check(Raised(7)->Has("at least 1"), "so is the one given to a call");
+
+		# a trace made by hand has the limit too
+		t := ProbTrace->Sampling(1);
+		hand := "";
+		try {
+			each(i : 3001) {
+				t->Unit(0);
+			};
+		}
+		on(x : ProbError) {
+			hand := x->GetMessage();
+		};
+		Check(hand->Has("3000 random draws"), "a trace made by hand is limited: '{$hand}'");
+
+		# the default is large and finite, and a run of many draws is still allowed
+		Infer->SetMaxDraws(1000000);
+		Check(Infer->GetMaxDraws() = 1000000, "the default is a million");
+		Check(Infer->Importance(Counting(20000), 1, 1)->Mean() = 20000.0, "20000 draws are fine");
+	}
+
+	function : Call(which : Int) ~ Nil {
+		select(which) {
+			label 0: { Infer->Importance(Waiting(), 1, 42); }
+			label 1: { Infer->Rejection(Waiting(), 1, 42); }
+			label 2: { Infer->Enumerate(Waiting()); }
+			label 3: { Infer->Importance(Observing(), 1, 42); }
+			label 4: { Infer->Importance(Counting(3001), 1, 42); }
+			label 5: { Infer->Importance(Counting(101), 1, 42, 100); }
+			label 6: { Infer->SetMaxDraws(0); }
+			label 7: { Infer->Importance(Counting(1), 1, 42, 0); }
+			label 8: { ProbRandom->New(1)->NextInt(0); }
+			label 9: { ProbRandom->New(1)->NextInt(-5); }
+			label 10: { Infer->Rejection(Missing(false), 3, 1); }
+			label 11: { Infer->Importance(Missing(false), 3, 1); }
+			label 12: { Infer->Enumerate(Missing(false)); }
+			label 13: { Infer->Rejection(Missing(true), 3, 1); }
+			label 14: { Infer->Importance(Missing(true), 3, 1); }
+			label 15: { Infer->Enumerate(Missing(true)); }
+			label 20: { p := infer NilString() using enumerate(); }
+		};
+	}
+
+	# --- a choice, by either entry point, in either mode
+
+	# the outcome of a choice, or -1 for a ProbError, from the trace of a mode
+	function : Picked(mode : Int, log : Bool, logs : Float[], weights : Float[]) ~ Int {
+		t : ProbTrace;
+		if(mode = 0) {
+			t := ProbTrace->Sampling(42);
+		}
+		else {
+			t := ProbTrace->Enumerating(Nil);
+		};
+
+		try {
+			if(log) {
+				return t->ChooseLog(0, logs, weights);
+			};
+			return t->Choose(0, weights);
+		}
+		on(e : ProbError) {
+			return -1;
+		};
+
+		return -2;
+	}
+
+	function : Choices() ~ Nil {
+		ninf := Float->NegInf();
+		inf := Float->Inf();
+		nan := Float->NaN();
+
+		# what no choice may be made from, by every entry point in every mode
+		each(mode : 2) {
+			Check(Picked(mode, true, [ninf], [0.0]) = -1, "mode {$mode}: ChooseLog among none that can happen");
+			Check(Picked(mode, true, [ninf, ninf], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with every logarithm minus infinity");
+			Check(Picked(mode, true, [0.0, -1.0], [nan, 0.5]) = -1, "mode {$mode}: ChooseLog with a probability that is not a number");
+			Check(Picked(mode, true, [0.0, -1.0], [-0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with a negative probability");
+			Check(Picked(mode, true, [0.0, -1.0], [inf, 0.5]) = -1, "mode {$mode}: ChooseLog with an infinite probability");
+			Check(Picked(mode, true, [0.0, nan], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with a logarithm that is not a number");
+			Check(Picked(mode, true, [0.0, inf], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with an infinite logarithm");
+			Check(Picked(mode, true, [0.0], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with sizes that differ");
+			Check(Picked(mode, true, Float->New[0], Float->New[0]) = -1, "mode {$mode}: ChooseLog among none");
+			Check(Picked(mode, true, Nil, [1.0]) = -1, "mode {$mode}: ChooseLog with Nil logarithms");
+			Check(Picked(mode, false, Nil, Float->New[0]) = -1, "mode {$mode}: Choose among none");
+			Check(Picked(mode, false, Nil, [0.0, 0.0]) = -1, "mode {$mode}: Choose with weights that add up to 0");
+			Check(Picked(mode, false, Nil, [nan, 1.0]) = -1, "mode {$mode}: Choose with a weight that is not a number");
+			Check(Picked(mode, false, Nil, [-1.0, 2.0]) = -1, "mode {$mode}: Choose with a negative weight");
+			Check(Picked(mode, false, Nil, [inf, 1.0]) = -1, "mode {$mode}: Choose with an infinite weight");
+		};
+
+		# an outcome whose logarithm is minus infinity is never chosen, whatever its probability says;
+		# one whose probability is 0 and whose logarithm is not (too small to be a number) is drawn from
+		# the logarithms where nothing else can be
+		each(mode : 2) {
+			Check(Picked(mode, true, [ninf, 0.0], [0.5, 0.5]) = 1, "mode {$mode}: the one outcome that can happen is chosen");
+			Check(Picked(mode, true, [-800.0, ninf, -801.0], [0.0, 0.7, 0.0]) <> 1, "mode {$mode}: an outcome that cannot happen is not chosen, though its probability is 0.7");
+			Check(Picked(mode, true, [-800.0, ninf, -801.0], [0.0, 0.0, 0.0]) >= 0, "mode {$mode}: outcomes below the smallest Float are chosen from their logarithms");
+		};
+
+		# sampled many times, an outcome that cannot happen never comes, and the others do
+		seen := Int->New[4];
+		each(seed : 400) {
+			t := ProbTrace->Sampling(seed);
+			seen[t->ChooseLog(0, [-0.7, ninf, -1.2, ninf], [0.5, 0.25, 0.3, 0.0])] += 1;
+		};
+		Check(seen[1] = 0 & seen[3] = 0, "sampling never chooses an outcome that cannot happen: {$seen[1]} and {$seen[3]}");
+		Check(seen[0] > 100 & seen[2] > 100, "sampling chooses the others: {$seen[0]} and {$seen[2]}");
+
+		# enumerating follows each outcome that can happen, once, with its logarithm as the prior
+		followed := Vector->New()<IntRef>;
+		path : Int[];
+		done := false;
+		while(<>done) {
+			t := ProbTrace->Enumerating(path);
+			followed->AddBack(IntRef->New(t->ChooseLog(0, [-0.7, ninf, -1.2, ninf], [0.5, 0.25, 0.3, 0.0])));
+			if(t->GetTaken(0) + 1 >= t->GetArity(0)) {
+				done := true;
+			}
+			else {
+				path := Int->New[1];
+				path[0] := t->GetTaken(0) + 1;
+			};
+		};
+		Check(followed->Size() = 2 & followed->Get(0)->Get() = 0 & followed->Get(1)->Get() = 2, "enumerating follows the two outcomes that can happen, not {$followed->Size()}");
+	}
+
+	function : Bounds() ~ Nil {
+		first := Raised(8);
+		Check(first->Has("at least one outcome"), "NextInt(0) is refused: '{$first}'");
+		Check(Raised(9)->Has("at least one outcome"), "NextInt(-5) is refused");
+		rand := ProbRandom->New(1);
+		Check(rand->NextInt(1) = 0, "NextInt(1) is 0");
+		ok := true;
+		each(i : 2000) {
+			n := rand->NextInt(7);
+			if(n < 0 | n > 6) {
+				ok := false;
+			};
+		};
+		Check(ok, "NextInt(7) stays in 0 to 6");
+		t := ProbTrace->Sampling(1);
+		said := "";
+		try {
+			t->ChooseUniform(0, 0);
+		}
+		on(e : ProbError) {
+			said := e->GetMessage();
+		};
+		Check(said->Has("at least one outcome"), "ChooseUniform(0) says the same: '{$said}'");
+	}
+
+	# --- a result that is Nil
+
+	function : Missing(boxed : Bool) ~ ProbModel {
+		if(boxed) {
+			return ProbModel->New("missing", \(ProbTrace) ~ ProbValue : (t) => {
+				none : String;
+				return ProbValue->Of(none);
+			});
+		};
+
+		return ProbModel->New("missing", \(ProbTrace) ~ ProbValue : (t) => {
+			return Nil;
+		});
+	}
+
+	function : Missing() ~ Nil {
+		# the same message, whether the result is no value or a String that is Nil, in every method
+		each(k : 3) {
+			plain := Raised(10 + k);
+			boxed := Raised(13 + k);
+			Check(plain->Has("returned Nil"), "method {$k}: a Nil result is refused: '{$plain}'");
+			Check(plain->Equals(boxed), "method {$k}: and so is a Nil String, with the same message: '{$boxed}'");
+		};
+
+		# a model declared with the syntax: a String that is Nil, and the empty String, which is a result
+		n := Raised(20);
+		Check(n->Has("returned Nil"), "a model that returns a Nil String is refused: '{$n}'");
+		p := infer Empty() using enumerate();
+		Check(p->Probability("") = 1.0, "the empty String is a result");
+	}
+
+	# --- Int and Float results, and results that were ruled out
+
+	function : Kinds() ~ Nil {
+		# an Int on one path and a String on a path that was ruled out: asked for the Int
+		m := ProbModel->New("ruled", \(ProbTrace) ~ ProbValue : (t) => {
+			if(Bernoulli->New(0.5)->Draw(t, 0)) {
+				t->Condition(false);
+				return ProbValue->Of("never");
+			};
+			return ProbValue->Of(3);
+		});
+		p := Infer->Enumerate(m);
+		said := "";
+		got := 0.0;
+		try {
+			got := p->Probability(3);
+		}
+		on(e : ProbError) {
+			said := e->GetMessage();
+		};
+		Check(said->Size() = 0 & got = 1.0, "Probability(Int) with a ruled-out String path is 1, not an error: '{$said}'");
+		Check(p->LogProbability(3) = 0.0, "and so is its logarithm");
+
+		# an Int and a Float in one posterior are different results, even where they are the same number
+		both := ProbModel->New("both", \(ProbTrace) ~ ProbValue : (t) => {
+			if(Bernoulli->New(0.5)->Draw(t, 0)) {
+				return ProbValue->Of(9007199254740993);
+			};
+			return ProbValue->Of(9007199254740992.0);
+		});
+		q := Infer->Enumerate(both);
+		Check(q->Probability(9007199254740993) = 0.5, "the Int is half of it");
+		Check(q->Probability(9007199254740992) = 0.0 & q->Outcomes()->Size() = 2, "an Int 2^53 is not the Float 2^53");
+		Check(Near(q->Variance(), 0.25, 1.0e-14), "the variance of 2^53 + 1 and 2^53 is 0.25, not {$q->Variance()}");
+		Check(Near(q->StdDev(), 0.5, 1.0e-14), "the deviation is 0.5, not {$q->StdDev()}");
+		Check(q->Min() = 9007199254740992.0 & q->Max() = 9007199254740992.0, "the extremes are the nearest Floats");
+
+		# a String posterior asked for an Int is still an error
+		s := ProbModel->New("string", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of("a");
+		});
+		said := "";
+		try {
+			Infer->Enumerate(s)->Probability(1);
+		}
+		on(e : ProbError) {
+			said := e->GetMessage();
+		};
+		Check(said->Has("holds String results"), "a String posterior asked for an Int says so: '{$said}'");
+	}
+
+	function : Near(got : Float, want : Float, relative : Float) ~ Bool {
+		return (got - want)->Abs() <= relative * want->Abs();
+	}
+
+	function : Densities() ~ Nil {
+		tiny := Bernoulli->New(1.0e-20);
+		Check(Near(tiny->LogProb(false), -1.0e-20, 1.0e-12), "Bernoulli(1e-20): the log of false is -1e-20, not {$tiny->LogProb(false)}");
+		Check(Near(tiny->LogProb(true), -46.051701859880914, 1.0e-12), "and of true");
+		Check(Bernoulli->New(1.0)->LogProb(false) = Float->NegInf(), "Bernoulli(1): false cannot happen");
+		Check(Bernoulli->New(0.0)->LogProb(true) = Float->NegInf(), "Bernoulli(0): true cannot happen");
+		Check(Near(Bernoulli->New(0.25)->LogProb(false), -0.2876820724517809, 1.0e-14), "Bernoulli(0.25): false");
+
+		# a Binomial whose likeliest count takes all but 1e-15 of it
+		b := Binomial->New(10, 1.0e-20);
+		Check(Near(b->LogProb(0), -1.0e-19, 1.0e-9), "Binomial(10, 1e-20): the log of 0 is -1e-19, not {$b->LogProb(0)}");
+		Check(Near(b->LogProb(1), -46.051701859880914 + 2.302585092994046, 1.0e-9), "and of 1");
+		same := Binomial->New(10, 1.0e-20);
+		Check(same->LogProb(0) = b->LogProb(0) & same->LogProb(10) = b->LogProb(10), "a second one, made from the kept table, is the same");
+
+		# a Categorical whose first outcome is all but 1e-20 of it
+		c := Categorical->New([1.0, 1.0e-20]);
+		Check(Near(c->LogProb(0), -1.0e-20, 1.0e-12), "Categorical: the log of the likely outcome is -1e-20, not {$c->LogProb(0)}");
+		Check(Near(c->LogProb(1), -46.051701859880914, 1.0e-12), "and of the other");
+		d := Categorical->New([0.5, 0.25, 0.25]);
+		Check(d->LogProb(0) = (0.5)->Log() & d->LogProb(1) = (0.25)->Log(), "an ordinary Categorical's logarithms are as they were");
+	}
+
+	# --- the share of runs rejection keeps, estimated without bias
+
+	function : Evidence() ~ Nil {
+		half := ProbModel->New("half", \(ProbTrace) ~ ProbValue : (t) => {
+			kept := Bernoulli->New(0.5)->Draw(t, 0);
+			t->Condition(kept);
+			return ProbValue->Of(kept);
+		});
+
+		# the mean over many seeds of the evidence for a half: kept / attempts reads 0.61 for 2 runs wanted
+		each(wanted : 2) {
+			n := wanted + 2;
+			sum := 0.0;
+			seeds := 1500;
+			each(seed : seeds) {
+				sum += Infer->Rejection(half, n, seed + 1)->GetEvidence();
+			};
+			mean := sum / seeds->As(Float);
+			Check((mean - 0.5)->Abs() < 0.02, "rejection of {$n} runs: the mean evidence is {$mean}, not 0.5");
+		};
+
+		# all kept: evidence 1, and the log of it 0
+		sure := ProbModel->New("sure", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(true);
+		});
+		all := Infer->Rejection(sure, 5, 1);
+		Check(all->GetEvidence() = 1.0 & all->GetLogEvidence() = 0.0, "no run rejected: evidence 1");
+	}
+
+	# --- a table of 100001 counts, enumerated: the table is made once, not for every path
+
+	function : BigTable() ~ Nil {
+		p := infer Big() using enumerate();
+		Check(p->Size() = 100001, "one path for each of 100001 counts, not {$p->Size()}");
+		Check(Near(p->Mean(), 50000.0, 1.0e-12), "the mean is 50000, not {$p->Mean()}");
+		Check(Near(p->Probability(50000), 0.0025231262142, 1.0e-9), "the likeliest count has 0.0025231, not {$p->Probability(50000)}");
+	}
+}
+
+model Empty() ~ String {
+	return "";
+}
+
+model Big() ~ Int {
+	return sample Binomial(100000, 0.5);
+}
+
+model NilString() ~ String {
+	return Nil;
+}

@@ -2086,7 +2086,7 @@ An error in a model's own text, a misspelled variable or a type that does not ma
 
 ### Without the syntax
 
-The syntax is a convenience over a library. `ProbModel->New(name, \(ProbTrace) ~ ProbValue : (t) => ...)` takes a function of a `ProbTrace`, which hands out choices (`Bernoulli->New(p)->Draw(t, site)`, with your own number for each site) and records observations (`t->Condition(holds)`, `Normal->New(m, s)->Observe(t, site, value)`); `Infer->Importance`, `Infer->Rejection` and `Infer->Enumerate` run it. Use it to build models from data at run time, which a `model` declaration, being fixed text, cannot.
+The syntax is a convenience over a library. `ProbModel->New(name, \(ProbTrace) ~ ProbValue : (t) => ...)` takes a function of a `ProbTrace`, which hands out choices (`Bernoulli->New(p)->Draw(t, site)`, with your own number for each site) and records observations (`t->Condition(holds)`, `Normal->New(m, s)->Observe(t, site, value)`); `Infer->Importance`, `Infer->Rejection` and `Infer->Enumerate` run it. Use it to build models from data at run time, which a `model` declaration, being fixed text, cannot. A run is stopped with a `ProbError` after 1,000,000 random draws or observations, so a loop that waits for an outcome that cannot be drawn (below about 2.3e-10, the generator's step) ends in an error and not a hang; `Infer->SetMaxDraws(n)` or a last `max_draws` argument of the three calls changes the limit. An `Int` and a `Float` result are different results even where they are the same number, a result that is NaN makes `Min`, `Max`, `Quantile`, `Mean` and `Variance` NaN, and a `String` result that is Nil is an error.
 
 ## Inference telemetry (System.Telemetry)
 
