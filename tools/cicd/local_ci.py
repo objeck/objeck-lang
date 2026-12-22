@@ -91,6 +91,8 @@ CHECKS = [
     ("The playground's library map is current (gen_libmap.py --check)",
      lambda: py("-I", "programs/web-playground/tools/gen_libmap.py", "--check")),
     ("Differential and verifier markers have a stated reason", lambda: py("tools/cicd/check_diff_markers.py")),
+    ("Oracle tests fingerprint every public getter of their records", lambda: py("tools/cicd/check_oracle_getters.py")),
+    ("The getter check can still find a getter left out", lambda: py("tools/cicd/check_oracle_getters.py", "--test")),
     ("Differential runner catches divergence", lambda: py("programs/regression/test_run_differential.py")),
     ("Shipped examples are all indexed", lambda: py("tools/cicd/check_examples_index.py")),
     ("The examples harness compares every runnable example's output strictly",

@@ -1,0 +1,9 @@
+0|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.012243271Z","response":"Hello","done":false}
+1|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.022122255Z","response":",","done":false}
+2|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.031664809Z","response":" how","done":false}
+3|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.041466651Z","response":" are","done":false}
+4|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.051258743Z","response":" you","done":false}
+5|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.061314062Z","response":" today","done":false}
+6|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.071145517Z","response":"?","done":false}
+7|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.081480778Z","response":"","done":true,"done_reason":"stop","context":[128006,882,128007,271,46864,24748,304,4330,4339,13,128009,128006,78191,128007,271,9906,11,1268,527,499,3432,30],"total_duration":93562043,"load_duration":856903,"prompt_eval_count":16,"prompt_eval_cached_count":15,"prompt_eval_duration":9876000,"eval_count":8,"eval_duration":68920000}
+HTTP 200

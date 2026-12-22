@@ -1,0 +1,106 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+#~
+Gemini records (gate 82): a listing names its entries by the member of its own endpoint, a list of text holds text, a position
+said in either spelling is read, a query result is read as it is made, and a status that comes before the interaction is
+announced names the interaction that is announced (that stream case is in reader_conservation_test).
+~#
+use Collection;
+use Data.JSON;
+use API.Google.Gemini;
+use API.Google.Gemini.Corpus;
+
+class RecordGate82Gemini {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Body(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Reads(text : String) ~ Bool {
+		EndPoint->SetLastError(Nil);
+		return EndPoint->ParseBody(Body(text)) <> Nil;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		"-- a listing: each entry names its resource as the resource of the endpoint does"->PrintLine();
+		Check("models: an entry with a name", Model->ParseModels(Body("{'models':[{'name':'models/gemini-x'}]}")) <> Nil);
+		Check("models: an entry with an id and no name", Model->ParseModels(Body("{'models':[{'id':'unrelated-resource'}]}")) = Nil);
+		Check("models: an entry with a name that is empty", Model->ParseModels(Body("{'models':[{'name':''}]}")) = Nil);
+		Check("models: an entry with neither", Model->ParseModels(Body("{'models':[{'displayName':'x'}]}")) = Nil);
+		Check("models: an entry that is not an object", Model->ParseModels(Body("{'models':['models/x']}")) = Nil);
+		Check("files: an entry with a name", Reads("{'files':[{'name':'files/a'}]}"));
+		Check("files: an entry with an id and no name", <>Reads("{'files':[{'id':'a'}]}"));
+		Check("cached contents: an entry with an id and no name", <>Reads("{'cachedContents':[{'id':'a'}]}"));
+		Check("operations: an entry with an id and no name", <>Reads("{'operations':[{'id':'a'}]}"));
+		Check("batches: an entry with an id and no name", <>Reads("{'batches':[{'id':'a'}]}"));
+		Check("stores: an entry with an id and no name", <>Reads("{'fileSearchStores':[{'id':'a'}]}"));
+		Check("documents: an entry with an id and no name", <>Reads("{'documents':[{'id':'a'}]}"));
+		Check("corpora: an entry with an id and no name", <>Reads("{'corpora':[{'id':'a'}]}"));
+		Check("tuned models: an entry with an id and no name", <>Reads("{'tunedModels':[{'id':'a'}]}"));
+		Check("webhooks: an entry with an id", Reads("{'webhooks':[{'id':'wh_1'}]}"));
+		Check("webhooks: an entry with neither", <>Reads("{'webhooks':[{'uri':'https://x.example/'}]}"));
+		Check("interactions: an entry with an id", Reads("{'interactions':[{'id':'v1_a'}]}"));
+
+		"-- a webhook: the events it subscribes to are text"->PrintLine();
+		Check("events that are text", Reads("{'id':'wh_1','subscribed_events':['batch.succeeded','batch.failed']}"));
+		Check("an event that is a number", <>Reads("{'id':'wh_1','subscribed_events':['batch.succeeded',7]}"));
+		Check("an event that is a flag", <>Reads("{'id':'wh_1','subscribed_events':[true]}"));
+		Check("an event that is an object", <>Reads("{'id':'wh_1','subscribed_events':[{'a':1}]}"));
+		Check("an event that is null", <>Reads("{'id':'wh_1','subscribed_events':[null]}"));
+		Check("events that are not a list", <>Reads("{'id':'wh_1','subscribed_events':'batch.succeeded'}"));
+		Check("an event of an entry of a listing that is a number", <>Reads("{'webhooks':[{'id':'wh_1','subscribed_events':[7]}]}"));
+		webhook := Webhook->New(JsonParser->TextToElement(Body("{'id':'wh_1','subscribed_events':['a','b']}")));
+		Check("the getter gives them", webhook->GetEvents()->Size() = 2 & webhook->GetEvents()->Get(1)->Equals("b"));
+
+		"-- the citations of an interaction: each position in either spelling, on its own"->PrintLine();
+		stand := "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'hello','annotations':[{POS,'url':'https://example.invalid/'}]}]}]}";
+		spellings := ["'startIndex':1,'endIndex':4", "'start_index':1,'end_index':4", "'startIndex':1,'end_index':4", "'start_index':1,'endIndex':4"];
+		each(s : spellings) {
+			interaction := Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", spellings[s])));
+			Check("positions spelled {$spellings[s]}: the interaction is read", interaction <> Nil);
+			if(interaction <> Nil) {
+				citations := interaction->GetCitations();
+				Check("positions spelled {$spellings[s]}: there is a citation", citations->Size() = 1);
+				if(citations->Size() = 1) {
+					Check("positions spelled {$spellings[s]}: it starts at 1", citations->Get(0)->GetStartIndex() = 1);
+					Check("positions spelled {$spellings[s]}: it ends at 4", citations->Get(0)->GetEndIndex() = 4);
+				};
+			};
+		};
+		Check("a start said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':1,'endIndex':4"))) = Nil);
+		Check("a start said in both spellings, differently", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':2,'endIndex':4"))) = Nil);
+		Check("an end said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'end_index':4"))) = Nil);
+		Check("an address said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'uri':'https://other.invalid/'"))) = Nil);
+		Check("a position that is not whole", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'end_index':4.5"))) = Nil);
+
+		"-- the results of a query: a list of chunks, each read as it is made"->PrintLine();
+		good := Corpus->ParseQueryResults(JsonParser->TextToElement(Body("{'relevantChunks':[{'chunkRelevanceScore':0.5,'chunk':{'data':{'stringValue':'a'},'customMetadata':[{'key':'k','stringValue':'v'}]}},{'chunk':{'data':{'stringValue':'b'}}}]}")));
+		Check("a result is read", good <> Nil & good->Size() = 2);
+		if(good <> Nil & good->Size() = 2) {
+			Check("a score that was left out is a score of 0", good->Get(1)->GetFirst()->Get() = 0.0);
+		};
+		Check("none is none", Corpus->ParseQueryResults(JsonParser->TextToElement("{}"))->Size() = 0);
+		bad := ["{'relevantChunks':[{'chunkRelevanceScore':{},'chunk':{}}]}", "{'relevantChunks':[{'chunkRelevanceScore':'0.5','chunk':{}}]}", "{'relevantChunks':{}}",
+			"{'relevantChunks':[7]}", "{'relevantChunks':[{'chunk':7}]}", "{'relevantChunks':[{'chunk':{'data':{'stringValue':7}}}]}", "{'relevantChunks':[{'chunk':{'data':[]}}]}",
+			"{'relevantChunks':[{'chunk':{'customMetadata':{}}}]}", "{'relevantChunks':[{'chunk':{'customMetadata':[{'key':'k','numericValue':1}]}}]}",
+			"{'relevantChunks':[{'chunk':{'customMetadata':[{'key':7,'stringValue':'v'}]}}]}"];
+		each(b : bad) {
+			Check("a result that is made wrong: {$bad[b]}", Corpus->ParseQueryResults(JsonParser->TextToElement(Body(bad[b]))) = Nil);
+		};
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: record_gate82_gemini_test ({$@checks} checks)"->PrintLine();
+	}
+}

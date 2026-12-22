@@ -1,0 +1,2 @@
+0|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.706347642Z","response":"Hello, I am happy to see you.","done":true,"done_reason":"stop","context":[128006,882,128007,271,46864,24748,304,4330,4339,13,128009,128006,78191,128007,271,9906,11,358,1097,6380,311,1518,499,13],"total_duration":107280966,"load_duration":2849555,"prompt_eval_count":16,"prompt_eval_cached_count":15,"prompt_eval_duration":9900000,"eval_count":10,"eval_duration":89688000}
+HTTP 200

@@ -982,7 +982,8 @@ class StreamEventsStrictTest {
 		count := 0;
 		each(k : 5) {
 			letter := "nsbao"->Get(k);
-			if(code->Find(letter) < 0) {
+			# a count (c) is a whole number: the number tried here, 7, is one
+			if(code->Find(letter) < 0 & <>(k = 0 & code->Find('c') > -1)) {
 				kinds[count] := k + 2;
 				count += 1;
 			};
