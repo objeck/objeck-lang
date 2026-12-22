@@ -14767,6 +14767,66 @@ bool TrapProcessor::FileRename(StackProgram* program, size_t* inst, size_t* &op_
 //   POSIX:   mode 0600. The umask can only take bits away, and 0600 has none to lose.
 //   Windows: a protected DACL (no inherited entries) that grants full access to the file's
 //            owner and to SYSTEM, and to nobody else: "D:P(A;;FA;;;OW)(A;;FA;;;SY)".
+// Asking is not having: a volume with no access lists (FAT32, exFAT, some network shares)
+// takes the descriptor and keeps nothing of it, and a mount that makes permissions up (vfat,
+// drvfs without metadata, some FUSE and SMB mounts) takes the mode and reports its own. So
+// the new file is read back, and when it is not protected as asked it is deleted again and
+// the call fails: a false return, never a file that others can read.
+#ifdef _WIN32
+// whether a file just made is on a volume that keeps access lists, and its list is the one
+// asked for: protected from inheritance, and nothing in it but an allow entry for OWNER
+// RIGHTS and one for SYSTEM, neither inherited. The handle needs READ_CONTROL.
+static bool PrivateFileIsProtected(HANDLE handle)
+{
+  DWORD flags = 0;
+  if(!GetVolumeInformationByHandleW(handle, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) ||
+     !(flags & FILE_PERSISTENT_ACLS)) {
+    return false;
+  }
+
+  PACL dacl = nullptr;
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if(GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr,
+                     &descriptor) != ERROR_SUCCESS) {
+    return false;
+  }
+
+  bool is_protected = false;
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  ACL_SIZE_INFORMATION size;
+  // no list at all (a null DACL) is everyone's
+  if(dacl && GetSecurityDescriptorControl(descriptor, &control, &revision) && (control & SE_DACL_PROTECTED) &&
+     GetAclInformation(dacl, &size, sizeof(size), AclSizeInformation) && size.AceCount == 2) {
+    bool has_owner = false;
+    bool has_system = false;
+    bool only_those = true;
+    for(DWORD i = 0; i < size.AceCount; ++i) {
+      ACE_HEADER* header = nullptr;
+      if(!GetAce(dacl, i, (LPVOID*)&header) || header->AceType != ACCESS_ALLOWED_ACE_TYPE ||
+         (header->AceFlags & INHERITED_ACE)) {
+        only_those = false;
+        break;
+      }
+      PSID sid = (PSID)&((ACCESS_ALLOWED_ACE*)header)->SidStart;
+      if(IsWellKnownSid(sid, WinCreatorOwnerRightsSid)) {
+        has_owner = true;
+      }
+      else if(IsWellKnownSid(sid, WinLocalSystemSid)) {
+        has_system = true;
+      }
+      else {
+        only_those = false;
+      }
+    }
+    is_protected = only_those && has_owner && has_system;
+  }
+  LocalFree(descriptor);
+
+  return is_protected;
+}
+#endif
+
 bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
 {
   size_t* name = (size_t*)PopInt(op_stack, stack_pos);
@@ -14790,15 +14850,21 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
 
   // FILE_FLAG_OPEN_REPARSE_POINT: a symbolic link is the name itself and is not followed, so
   // CREATE_NEW fails on one that points at nothing instead of making the file it points at
-  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE | READ_CONTROL, 0, &attributes, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   LocalFree(attributes.lpSecurityDescriptor);
   if(handle == INVALID_HANDLE_VALUE) {
     PushInt(0, op_stack, stack_pos);
   }
   else {
+    // the file is this call's own (CREATE_NEW) and still empty: one that is not protected
+    // as asked is taken away again
+    const bool is_protected = PrivateFileIsProtected(handle);
     CloseHandle(handle);
-    PushInt(1, op_stack, stack_pos);
+    if(!is_protected) {
+      DeleteFileW((const wchar_t*)(name + 3));
+    }
+    PushInt(is_protected ? 1 : 0, op_stack, stack_pos);
   }
 #else
   const std::string name_str = UnicodeToBytes((wchar_t*)(name + 3));
@@ -14807,8 +14873,16 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
     PushInt(0, op_stack, stack_pos);
   }
   else {
+    // what the file system says the file is now: its owner's alone, and this user's. A mount
+    // that makes permissions up reports its own mode or owner, and the empty file goes again
+    struct stat made;
+    const bool is_protected = fstat(fd, &made) == 0 && S_ISREG(made.st_mode) && (made.st_mode & 07777) == 0600 &&
+                              made.st_uid == geteuid();
     close(fd);
-    PushInt(1, op_stack, stack_pos);
+    if(!is_protected) {
+      unlink(name_str.c_str());
+    }
+    PushInt(is_protected ? 1 : 0, op_stack, stack_pos);
   }
 #endif
 

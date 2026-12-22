@@ -1522,6 +1522,10 @@ What a tape covers, and what it does not:
   place of the one named in one step. A save that fails returns false, leaves the old file as it was and
   no other file behind, and `GetSaveError()` says why. A path that is a symbolic link or a directory is
   refused.
+- A tape can't be saved where a file can't be kept to its owner: on FAT32 or exFAT, on a Windows drive
+  seen from WSL without metadata, on some network shares and FUSE mounts. `File->CreatePrivate` reads the
+  new file's protection back and fails when it is not there, so `Save` returns false with the reason and
+  the old tape stays. There is no setting to save anyway: save to a disk that keeps permissions.
 - `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
   MiB), which is checked before anything is read; `Load(path, max_bytes, follow_links)` takes a limit of
   your own and can be told to read through a link.
