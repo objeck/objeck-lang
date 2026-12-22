@@ -72,6 +72,12 @@ regexes = [
   # of the agent PR has it as one literal (generic-api-key), a later commit builds it from two pieces, and
   # gitleaks scans every commit of a PR
   '''AIzaSyA1234567890abcdefghijklmnopqrstu''',
+  # made-up API keys that programs/regression/gemini_http_test.obs and anthropic_http_test.obs send to a local
+  # fake server to check that the client puts the key where the provider expects it and keeps it out of its
+  # error text; they belong to no account (generic-api-key reads them as keys next to a variable named key)
+  '''scoped-key-123''',
+  '''echo-key-7Qp2x9''',
+  '''echo-stream-5Rt8w1''',
 ]
 
 # The seventeen historical commits behind the 326 findings a FULL-HISTORY scan
