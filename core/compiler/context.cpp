@@ -11495,7 +11495,6 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
  ****************************/
 void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const int depth)
 {
-  Type* cls_type = nullptr;
   Expression* left = expression->GetLeft();
   Expression* right = expression->GetRight();
 
@@ -11520,191 +11519,213 @@ void ContextAnalyzer::AnalyzeCalculation(CalculatedExpression* expression, const
     AnalyzeExpression(left, depth + 1);
     AnalyzeExpression(right, depth + 1);
 
-    // An operand that is a concatenation with a call chain, `("a" + t)->Size() * 2`:
-    // the chain was resolved on the concatenation node, so that node is the operand
-    // (as for a return value, an assignment and a call argument).
-    // One without a chain is too: 'name = (a + b)' has no other node with a type,
-    // and obc crashed on it.
-    if(left->GetPreviousExpression() && left->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
-      left = left->GetPreviousExpression();
-      expression->SetLeft(left);
+    AnalyzeCalculationOperands(expression, depth);
+  }
+}
+
+/****************************
+ * The checks and conversions of an
+ * operation whose operands have been
+ * analyzed. It is a function of its own,
+ * and must stay one: a chain of additions
+ * is a call of AnalyzeCalculation in
+ * another for each '+', so the names and
+ * messages that only this part has would
+ * be on the stack once for each. With them
+ * there 1,500 additions ended obc on Windows
+ * (a stack of 1 MB), where MAX_CHAIN_OPERATORS
+ * allows 2,000.
+ ****************************/
+PARSER_NO_INLINE void ContextAnalyzer::AnalyzeCalculationOperands(CalculatedExpression* expression, const int depth)
+{
+  Type* cls_type = nullptr;
+  Expression* left = expression->GetLeft();
+  Expression* right = expression->GetRight();
+
+  // An operand that is a concatenation with a call chain, `("a" + t)->Size() * 2`:
+  // the chain was resolved on the concatenation node, so that node is the operand
+  // (as for a return value, an assignment and a call argument).
+  // One without a chain is too: 'name = (a + b)' has no other node with a type,
+  // and obc crashed on it.
+  if(left->GetPreviousExpression() && left->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
+    left = left->GetPreviousExpression();
+    expression->SetLeft(left);
+  }
+  if(right->GetPreviousExpression() && right->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
+    right = right->GetPreviousExpression();
+    expression->SetRight(right);
+  }
+
+  // check operations
+  const size_t errors_before = diagnostics.ErrorCount();
+  AnalyzeCalculationCast(expression, depth);
+
+  // a holder variable that was unboxed is now the call that reads its value
+  left = expression->GetLeft();
+  right = expression->GetRight();
+
+  // check for valid operation cast; an operand whose cast is followed by a call
+  // chain, `x->As(Kid)->Only() <> "only"`, casts the receiver, which AnalyzeCast
+  // already checked: its eval type is the chain's end, not the cast's source
+  if(left->GetCastType() && left->GetEvalType() && !left->GetMethodCall()) {
+    AnalyzeRightCast(left->GetCastType(), left->GetEvalType(), left, IsScalar(left), depth);
+  }
+
+  // check for valid operation cast
+  if(right->GetCastType() && right->GetEvalType() && !right->GetMethodCall()) {
+    AnalyzeRightCast(right->GetCastType(), right->GetEvalType(), right, IsScalar(right), depth);
+  }
+
+  switch(expression->GetExpressionType()) {
+  case AND_EXPR:
+  case OR_EXPR:
+    if(!IsBooleanExpression(left) || !IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
     }
-    if(right->GetPreviousExpression() && right->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
-      right = right->GetPreviousExpression();
-      expression->SetRight(right);
+    break;
+
+  case EQL_EXPR:
+  case NEQL_EXPR:
+    if(IsBooleanExpression(left) && !IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
     }
-
-    // check operations
-    const size_t errors_before = diagnostics.ErrorCount();
-    AnalyzeCalculationCast(expression, depth);
-
-    // a holder variable that was unboxed is now the call that reads its value
-    left = expression->GetLeft();
-    right = expression->GetRight();
-
-    // check for valid operation cast; an operand whose cast is followed by a call
-    // chain, `x->As(Kid)->Only() <> "only"`, casts the receiver, which AnalyzeCast
-    // already checked: its eval type is the chain's end, not the cast's source
-    if(left->GetCastType() && left->GetEvalType() && !left->GetMethodCall()) {
-      AnalyzeRightCast(left->GetCastType(), left->GetEvalType(), left, IsScalar(left), depth);
+    else if(!IsBooleanExpression(left) && IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
     }
+    expression->SetEvalType(TypeFactory::Instance()->MakeType(BOOLEAN_TYPE), true);
+    break;
 
-    // check for valid operation cast
-    if(right->GetCastType() && right->GetEvalType() && !right->GetMethodCall()) {
-      AnalyzeRightCast(right->GetCastType(), right->GetEvalType(), right, IsScalar(right), depth);
+  case LES_EXPR:
+  case GTR_EXPR:
+  case LES_EQL_EXPR:
+  case GTR_EQL_EXPR:
+    if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
     }
+    else if(IsEnumExpression(left) && IsEnumExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
+    }
+    else if((left->GetEvalType() && left->GetEvalType()->GetType() == NIL_TYPE) || (right->GetEvalType() && right->GetEvalType()->GetType() == NIL_TYPE)) {
+      ProcessError(expression, L"Invalid mathematical operation");
+    }
+    expression->SetEvalType(TypeFactory::Instance()->MakeType(BOOLEAN_TYPE), true);
+    break;
 
-    switch(expression->GetExpressionType()) {
-    case AND_EXPR:
-    case OR_EXPR:
-      if(!IsBooleanExpression(left) || !IsBooleanExpression(right)) {
+  case MOD_EXPR: {
+    if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
+    }
+    else if(((cls_type = GetExpressionType(left, depth + 1)) && cls_type->GetType() == CLASS_TYPE) || ((cls_type = GetExpressionType(right, depth + 1)) && cls_type->GetType() == CLASS_TYPE)) {
+      const std::wstring cls_name = cls_type->GetName();
+      if(cls_name != L"System.ByteRef" && cls_name != L"System.CharRef" && cls_name != L"System.IntRef") {
         ProcessError(expression, L"Invalid mathematical operation");
-      }
-      break;
-
-    case EQL_EXPR:
-    case NEQL_EXPR:
-      if(IsBooleanExpression(left) && !IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      else if(!IsBooleanExpression(left) && IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      expression->SetEvalType(TypeFactory::Instance()->MakeType(BOOLEAN_TYPE), true);
-      break;
-
-    case LES_EXPR:
-    case GTR_EXPR:
-    case LES_EQL_EXPR:
-    case GTR_EQL_EXPR:
-      if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      else if(IsEnumExpression(left) && IsEnumExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      else if((left->GetEvalType() && left->GetEvalType()->GetType() == NIL_TYPE) || (right->GetEvalType() && right->GetEvalType()->GetType() == NIL_TYPE)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      expression->SetEvalType(TypeFactory::Instance()->MakeType(BOOLEAN_TYPE), true);
-      break;
-
-    case MOD_EXPR: {
-      if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      else if(((cls_type = GetExpressionType(left, depth + 1)) && cls_type->GetType() == CLASS_TYPE) || ((cls_type = GetExpressionType(right, depth + 1)) && cls_type->GetType() == CLASS_TYPE)) {
-        const std::wstring cls_name = cls_type->GetName();
-        if(cls_name != L"System.ByteRef" && cls_name != L"System.CharRef" && cls_name != L"System.IntRef") {
-          ProcessError(expression, L"Invalid mathematical operation");
-        }
-      }
-
-      Type* expr_type = GetExpressionType(left, depth + 1);
-      if(expr_type && expr_type->GetType() == FLOAT_TYPE && left->GetEvalType()) {
-        if(left->GetCastType()) {
-          switch(left->GetCastType()->GetType()) {
-          case BYTE_TYPE:
-          case INT_TYPE:
-          case CHAR_TYPE:
-            break;
-          default:
-            ProcessError(expression, L"Expected Byte, Char, Int or Enum class type\n\tConsider 'Float->Mod(..)' for floating point values");
-            break;
-          }
-        }
-        else {
-          ProcessError(expression, L"Expected Byte, Char, Int Enum class type\n\tConsider 'Float->Mod(..)' for floating point values");
-        }
-      }
-
-      expr_type = GetExpressionType(right, depth + 1);
-      if(expr_type && expr_type->GetType() == FLOAT_TYPE && right->GetEvalType()) {
-        if(right->GetCastType()) {
-          switch(right->GetCastType()->GetType()) {
-          case BYTE_TYPE:
-          case INT_TYPE:
-          case CHAR_TYPE:
-            break;
-          default:
-            ProcessError(expression, L"Expected Byte, Char, Int Enum class type");
-            break;
-          }
-        }
-        else {
-          ProcessError(expression, L"Expected Byte, Char, Int Enum class type");
-        }
       }
     }
-      break;
 
-    case ADD_EXPR:
-    case SUB_EXPR:
-    case MUL_EXPR:
-    case DIV_EXPR:
-      if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-      }
-      break;
-
-    // The bitwise operators and the shifts take whole numbers, as '%' does. A
-    // Float operand was accepted here and the program refused when it was
-    // loaded ("Invalid bytecode: .. a float used as an integer or a
-    // reference"): `(m or 0) = 5.0` with a Float 'm' compiled.
-    case SHL_EXPR:
-    case SHR_EXPR:
-    case BIT_AND_EXPR:
-    case BIT_OR_EXPR:
-    case BIT_XOR_EXPR: {
-      if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
-        ProcessError(expression, L"Invalid mathematical operation");
-        break;
-      }
-
-      Expression* operands[2] = { left, right };
-      for(int i = 0; i < 2; ++i) {
-        Expression* operand = operands[i];
-        Type* expr_type = GetExpressionType(operand, depth + 1);
-        if(!expr_type || expr_type->GetType() != FLOAT_TYPE || !operand->GetEvalType()) {
-          continue;
-        }
-
-        bool is_whole = false;
-        if(operand->GetCastType()) {
-          switch(operand->GetCastType()->GetType()) {
-          case BYTE_TYPE:
-          case INT_TYPE:
-          case CHAR_TYPE:
-            is_whole = true;
-            break;
-
-          default:
-            break;
-          }
-        }
-        if(!is_whole) {
-          ProcessError(expression, L"Expected Byte, Char, Int or Enum class type\n\tA bitwise operator ('and', 'or', 'xor', '<<', '>>') takes whole numbers: convert a Float with '->As(Int)'");
+    Type* expr_type = GetExpressionType(left, depth + 1);
+    if(expr_type && expr_type->GetType() == FLOAT_TYPE && left->GetEvalType()) {
+      if(left->GetCastType()) {
+        switch(left->GetCastType()->GetType()) {
+        case BYTE_TYPE:
+        case INT_TYPE:
+        case CHAR_TYPE:
+          break;
+        default:
+          ProcessError(expression, L"Expected Byte, Char, Int or Enum class type\n\tConsider 'Float->Mod(..)' for floating point values");
           break;
         }
       }
-    }
-      break;
-
-    default:
-      break;
-    }
-
-    // An operation that was given no type is of types no operator is defined for, such as 'name - Nil'.
-    // Nothing said so, and the emitter read the missing type.
-    if(!expression->GetEvalType() && diagnostics.ErrorCount() == errors_before &&
-       expression->GetExpressionType() != AND_EXPR && expression->GetExpressionType() != OR_EXPR) {
-      Type* left_type = GetExpressionType(left, depth + 1);
-      Type* right_type = GetExpressionType(right, depth + 1);
-      // an operand of no type had its own error
-      if((left_type && right_type) || !diagnostics.ErrorCount()) {
-        ProcessError(expression, L"Invalid operation '" + ExpressionTypeToOperator(expression->GetExpressionType()) + L"' between types: " +
-                     (left_type ? DescribeType(left_type) : L"Var") + L" and " + (right_type ? DescribeType(right_type) : L"Var"));
+      else {
+        ProcessError(expression, L"Expected Byte, Char, Int Enum class type\n\tConsider 'Float->Mod(..)' for floating point values");
       }
+    }
+
+    expr_type = GetExpressionType(right, depth + 1);
+    if(expr_type && expr_type->GetType() == FLOAT_TYPE && right->GetEvalType()) {
+      if(right->GetCastType()) {
+        switch(right->GetCastType()->GetType()) {
+        case BYTE_TYPE:
+        case INT_TYPE:
+        case CHAR_TYPE:
+          break;
+        default:
+          ProcessError(expression, L"Expected Byte, Char, Int Enum class type");
+          break;
+        }
+      }
+      else {
+        ProcessError(expression, L"Expected Byte, Char, Int Enum class type");
+      }
+    }
+  }
+    break;
+
+  case ADD_EXPR:
+  case SUB_EXPR:
+  case MUL_EXPR:
+  case DIV_EXPR:
+    if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
+    }
+    break;
+
+  // The bitwise operators and the shifts take whole numbers, as '%' does. A
+  // Float operand was accepted here and the program refused when it was
+  // loaded ("Invalid bytecode: .. a float used as an integer or a
+  // reference"): `(m or 0) = 5.0` with a Float 'm' compiled.
+  case SHL_EXPR:
+  case SHR_EXPR:
+  case BIT_AND_EXPR:
+  case BIT_OR_EXPR:
+  case BIT_XOR_EXPR: {
+    if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
+      ProcessError(expression, L"Invalid mathematical operation");
+      break;
+    }
+
+    Expression* operands[2] = { left, right };
+    for(int i = 0; i < 2; ++i) {
+      Expression* operand = operands[i];
+      Type* expr_type = GetExpressionType(operand, depth + 1);
+      if(!expr_type || expr_type->GetType() != FLOAT_TYPE || !operand->GetEvalType()) {
+        continue;
+      }
+
+      bool is_whole = false;
+      if(operand->GetCastType()) {
+        switch(operand->GetCastType()->GetType()) {
+        case BYTE_TYPE:
+        case INT_TYPE:
+        case CHAR_TYPE:
+          is_whole = true;
+          break;
+
+        default:
+          break;
+        }
+      }
+      if(!is_whole) {
+        ProcessError(expression, L"Expected Byte, Char, Int or Enum class type\n\tA bitwise operator ('and', 'or', 'xor', '<<', '>>') takes whole numbers: convert a Float with '->As(Int)'");
+        break;
+      }
+    }
+  }
+    break;
+
+  default:
+    break;
+  }
+
+  // An operation that was given no type is of types no operator is defined for, such as 'name - Nil'.
+  // Nothing said so, and the emitter read the missing type.
+  if(!expression->GetEvalType() && diagnostics.ErrorCount() == errors_before &&
+     expression->GetExpressionType() != AND_EXPR && expression->GetExpressionType() != OR_EXPR) {
+    Type* left_type = GetExpressionType(left, depth + 1);
+    Type* right_type = GetExpressionType(right, depth + 1);
+    // an operand of no type had its own error
+    if((left_type && right_type) || !diagnostics.ErrorCount()) {
+      ProcessError(expression, L"Invalid operation '" + ExpressionTypeToOperator(expression->GetExpressionType()) + L"' between types: " +
+                   (left_type ? DescribeType(left_type) : L"Var") + L" and " + (right_type ? DescribeType(right_type) : L"Var"));
     }
   }
 }

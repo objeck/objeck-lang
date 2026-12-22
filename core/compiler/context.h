@@ -885,6 +885,7 @@ std::vector<std::wstring> alt_error_method_names;
   Expression* BoxExpression(Type* type, Expression* expression, int depth);
   Expression* UnboxingExpression(Type* right, Expression* expression, bool is_cast, int depth);
   void AnalyzeCalculation(CalculatedExpression* expression, const int depth);
+  void AnalyzeCalculationOperands(CalculatedExpression* expression, const int depth);
   void AnalyzeCalculationCast(CalculatedExpression* expression, const int depth);
   bool UnboxingCalculation(Type* type, Expression* expression, CalculatedExpression* calc_expression, bool set_left, const int depth);
   // a holder (IntRef, FloatRef, BoolRef, CharRef, ByteRef) where a primitive is wanted, and the reverse
