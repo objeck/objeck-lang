@@ -474,7 +474,8 @@ found by review, not by a provider. What they do not promise:
 - The streamed whole replies are held to the same rule leaf by leaf (every leaf of the scripted streams, of the whole replies
   and of the recorded streams, taken out, changed, and replaced by a value of another kind, must fail the reply or leave the
   result as it was). This includes the script written from the published schema of every member (`Wide`), which the default run
-  of `reader_conservation_test` now holds to the kinds too. A leaf that only a getter of JSON as it came reads (a `usage`, a
+  of `reader_conservation_test` now holds to the kinds too (the test takes about 15 minutes on Linux, 346 s of it the Wide script of the
+  Responses reader and 70 s each for four others; `READER_SKIP_WIDE_KINDS=1` leaves the Wide wrong-kind replacements out of a quick run). A leaf that only a getter of JSON as it came reads (a `usage`, a
   message, a Gemini candidate's content, an interaction, an Anthropic content block or container: 218 leaves of the script of
   every member, among them the results of the server tools of Anthropic, the steps of an interaction, the modalities of a usage and
   the safety scores of a candidate) may be of another kind, and is carried exactly as it was (the test requires that the part
