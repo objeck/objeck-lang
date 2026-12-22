@@ -15027,7 +15027,9 @@ bool ContextAnalyzer::ResolveClassEnumType(Type* type, Class* context_klass)
       if(klass) {
          if(klass->HasGenericInterface()) {
             Type* inf_type = klass->GetGenericInterface();
-            if(ResolveClassEnumType(inf_type)) {
+            // a bound that is a type parameter, 'S<T : T>' or 'S<T : U, U : T>', is no class (AnalyzeGenerics
+            // says so), and following it went round until the stack ran out
+            if(!current_class->GetGenericClass(inf_type->GetName()) && ResolveClassEnumType(inf_type)) {
                // keep the parameter's name: the rename is in place, on the
                // declaration a caller later maps to its type argument
                if(type->GetClassGeneric().empty()) {
