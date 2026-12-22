@@ -45,16 +45,16 @@ try:
     body, frame = s.stop_at()
     check("stopped at the breakpoint", body is not None and frame.get("line") == MAIN_JUMP, f"got: {frame}")
 
-    started = time.time()
+    started = time.monotonic()
     first = s.send("evaluate", {"expression": "x", "frameId": frame.get("id", 0), "context": "watch"})
     second = s.send("evaluate", {"expression": "x", "frameId": frame.get("id", 0), "context": "watch"})
     cancel = s.send("cancel", {"requestId": second})
     r_cancel = s.wait_response_to(cancel, timeout=30.0)
     check("the cancel itself is answered", r_cancel is not None and r_cancel.get("success") is True, f"got: {r_cancel}")
     r_first = s.wait_response_to(first, timeout=30.0)
-    first_done = time.time() - started
+    first_done = time.monotonic() - started
     r_second = s.wait_response_to(second, timeout=30.0)
-    second_done = time.time() - started
+    second_done = time.monotonic() - started
     check("the first request is unaffected and takes its delay",
           r_first is not None and r_first.get("success") is True and first_done >= DELAY / 1000.0 * 0.8,
           f"got: {r_first} after {first_done:.2f}s")
@@ -65,12 +65,12 @@ try:
           f"first {first_done:.2f}s, second {second_done:.2f}s")
 
     # ---- 2. the request in flight ------------------------------------------------------
-    started = time.time()
+    started = time.monotonic()
     flight = s.send("variables", {"variablesReference": 1000 + frame.get("id", 0)})
     time.sleep(0.4)
     cancel = s.send("cancel", {"requestId": flight})
     r_flight = s.wait_response_to(flight, timeout=10.0)
-    ended = time.time() - started
+    ended = time.monotonic() - started
     check("a request cancelled while it runs is answered 'cancelled'",
           r_flight is not None and r_flight.get("success") is False and r_flight.get("message") == "cancelled",
           f"got: {r_flight}")

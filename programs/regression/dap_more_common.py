@@ -197,14 +197,14 @@ class Session:
         return seq
 
     def wait_for(self, predicate, timeout=10.0):
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         with self.lock:
             while True:
                 for i, m in enumerate(self.events):
                     if predicate(m):
                         self.events.pop(i)
                         return m
-                left = deadline - time.time()
+                left = deadline - time.monotonic()
                 if left <= 0 or self.ended:
                     return None
                 self.lock.wait(left)
@@ -266,8 +266,8 @@ class Session:
         """Continues the stopped program and carries on past any further stop until
         it ends; returns whether it terminated."""
         self.request("continue", {"threadId": thread_id})
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if self.events_named("terminated"):
                 return True
             stopped = self.wait_for(lambda m: m.get("event") in ("stopped", "terminated"), timeout=0.5)
