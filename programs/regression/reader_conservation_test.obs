@@ -1,8 +1,10 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 900
+# TIMEOUT: 2400
 #~
-Conservation of what a stream says (gates 78 and 79; about 290 s on a loaded Linux box, because each of the three scripted
-streams per reader changes and removes every leaf of it, and every read is a TLS connection). The rule for every reader of a streamed reply: a datum that arrives in
+Conservation of what a stream says (gates 78, 79 and 82; about 15 minutes on Linux, because each of the three scripted
+streams per reader changes, removes and replaces by another kind every leaf of it, and every read is a TLS connection: the script of every member (Wide)
+alone is about 346 s for the Responses reader and 70 s for each of Anthropic, OpenAI chat and the two Gemini readers; `READER_SKIP_WIDE_KINDS=1` leaves the
+wrong-kind replacements of the Wide script out of a run, and `READER_CONSERVATION_ONLY=fuzzone READER_CONSERVATION_FUZZ=<0..6> READER_CONSERVATION_WIDE=1` runs one reader's). The rule for every reader of a streamed reply: a datum that arrives in
 the stream either reaches the result the caller reads, or is proven equal to something that did, or the whole stream
 fails. Nothing is dropped without a word.
 
@@ -750,7 +752,15 @@ class ReaderConservationTest {
 			for(j := 0; j < top_count; j += 1;) {
 				alternative := tops->Get(j);
 				alt_odd := alternative->GetLogprob();
-				odds += "[" + (alternative->GetToken() ?? "NILTOP") + ":{$alt_odd}]";
+				odds += "[" + (alternative->GetToken() ?? "NILTOP") + ":{$alt_odd}:";
+				alt_bytes := alternative->GetBytes();
+				if(alt_bytes <> Nil) {
+					for(k := 0; k < alt_bytes->Size(); k += 1;) {
+						alt_byte := alt_bytes[k];
+						odds += "{$alt_byte},";
+					};
+				};
+				odds += "]";
 			};
 		};
 		text += Sec("logprobs", odds);
@@ -911,7 +921,18 @@ class ReaderConservationTest {
 			return false;
 		};
 
-		return Squash(part)->Find(Squash(value)) > -1;
+		if(Squash(part)->Find(Squash(value)) > -1) {
+			return true;
+		};
+
+		# a number with a fraction or an exponent is shown by a getter as the Float it was read as (six digits of it)
+		if(value->Find('.') > -1 | value->Find('e') > -1 | value->Find('E') > -1) {
+			if(value->Get(0) = '-' | (value->Get(0) >= '0' & value->Get(0) <= '9')) {
+				return Squash(part)->Find(Squash(value->ToFloat()->ToString())) > -1;
+			};
+		};
+
+		return false;
 	}
 
 	# a path without its list positions: .candidates[0].content -> .candidates[].content
@@ -1094,6 +1115,59 @@ class ReaderConservationTest {
 	}
 
 	# whether the reply of a changed stream shows the change or fails
+	# the parts of a result that a getter hands back as the JSON came: what is in them is carried, not read
+	function : IsRawSection(tag : String) ~ Bool {
+		raws := ["json", "usage", "message", "logprobs", "content", "container", "stop_details", "diagnostics", "usage_json", "pieces"];
+		each(i : raws) {
+			if(raws[i]->Equals(tag)) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	# the parts of a result, by the name of the getter
+	function : Sections(dump : String) ~ Map<String, String> {
+		sections := Map->New()<String, String>;
+		parts := dump->Split("@@");
+		for(i := 1; i + 1 < parts->Size(); i += 2;) {
+			sections->Insert(parts[i], parts[i + 1]);
+		};
+
+		return sections;
+	}
+
+	# whether two results differ only in parts that are carried as they came, and the part that differs holds the new value exactly
+	# (a leaf of a part that no getter reads: it may be of another kind, because it is not read as one)
+	function : CarriedOnly(base : String, got : String, written : String) ~ Bool {
+		was := Sections(base);
+		now := Sections(got);
+		if(was->Size() <> now->Size()) {
+			return false;
+		};
+		carried := false;
+		keys := was->GetKeys();
+		each(k : keys) {
+			tag := keys->Get(k);
+			if(now->Find(tag) = Nil) {
+				return false;
+			};
+			if(<>was->Find(tag)->Equals(now->Find(tag))) {
+				if(<>IsRawSection(tag)) {
+					return false;
+				};
+				# the part that carries it holds the new value exactly
+				if(Squash(now->Find(tag))->Find(Squash(written)) < 0) {
+					return false;
+				};
+				carried := true;
+			};
+		};
+
+		return carried;
+	}
+
 	function : Fuzz(provider : Int, rich : Bool, wide : Bool) ~ Nil {
 		who := ProviderName(provider);
 		if(wide) {
@@ -1121,6 +1195,7 @@ class ReaderConservationTest {
 
 		kept := 0;
 		allowed := 0;
+		carried := 0;
 		each(l : leaves) {
 			leaf := leaves->Get(l);
 			path := leaf->GetPath();
@@ -1186,7 +1261,7 @@ class ReaderConservationTest {
 			others := Wrongs(leaf);
 			# the script of every member of the published schema has members the readers do not read piece by piece (the details of a
 			# server tool's result, the modality of a count); the kinds of its members are held by the whole-reply check
-			if((wide & (Runtime->GetEnvironmentVariable("READER_WIDE_KINDS") ?? "")->IsEmpty()) | path->Find(".input.") > -1 | path->Find(".args.") > -1 | path->Find(".arguments.") > -1 | path->Find(".parameters.") > -1) {
+			if((wide & <>(Runtime->GetEnvironmentVariable("READER_SKIP_WIDE_KINDS") ?? "")->IsEmpty()) | path->Find(".input.") > -1 | path->Find(".args.") > -1 | path->Find(".arguments.") > -1 | path->Find(".parameters.") > -1) {
 				others->Empty();
 			};
 			each(w : others) {
@@ -1198,8 +1273,14 @@ class ReaderConservationTest {
 				got := Dump(provider, Body(provider, mutated));
 				@checks += 1;
 				if(got <> Nil & <>got->Equals(base)) {
-					"  [FAIL] {$who}: event {$event}, {$path}: replaced by {$others->Get(w)} and the stream stood with a different result"->PrintLine();
-					@failures += 1;
+					# a leaf that only the getters of the JSON as it came have: it is carried exactly, whatever its kind
+					if(CarriedOnly(base, got, others->Get(w))) {
+						carried += 1;
+					}
+					else {
+						"  [FAIL] {$who}: event {$event}, {$path}: replaced by {$others->Get(w)} and the stream stood with a different result"->PrintLine();
+						@failures += 1;
+					};
 				};
 			};
 		};
@@ -1220,7 +1301,7 @@ class ReaderConservationTest {
 			};
 			@checks += 1;
 		};
-		"   {$kept} leaves held to the result, {$allowed} on the table"->PrintLine();
+		"   {$kept} leaves held to the result, {$allowed} on the table, {$carried} of another kind carried as they came"->PrintLine();
 	}
 
 	# ----- the ways a datum was found to vanish, one by one
@@ -1247,7 +1328,7 @@ class ReaderConservationTest {
 		got := Dump(provider, Body(provider, events));
 		Check("{$name}: the reply stands", got <> Nil);
 		if(got = Nil) {
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := API.OpenAI.EndPoint->GetLastError() ?? (API.Ollama.EndPoint->GetLastError() ?? "<none>");
 			"     ({$why})"->PrintLine();
 		};
 
@@ -1412,6 +1493,10 @@ class ReaderConservationTest {
 		Fails("19. a cancelled status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'cancelled'}" + "\n" + opening + "\n" + stop + "\n" + completed));
 		Fails("19. a status nobody defined", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'exploded'}" + "\n" + opening + "\n" + stop + "\n" + completed));
 		Fails("19. a status of another interaction", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_other','status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
+		# a status that comes before the event that announces the interaction names the interaction that is announced
+		Stands("19. a status that names the interaction before it is announced", 4, Evs("{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'in_progress'}" + "\n" + created + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. a status that names another interaction before it is announced", 4, Evs("{'event_type':'interaction.status_update','interaction_id':'v1_other','status':'in_progress'}" + "\n" + created + "\n" + opening + "\n" + stop + "\n" + completed));
+		Fails("19. two statuses before it is announced that name two interactions", 4, Evs("{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':'in_progress'}" + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_other','status':'in_progress'}" + "\n" + created + "\n" + opening + "\n" + stop + "\n" + completed));
 		Fails("19. a status that is not text", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99','status':7}" + "\n" + opening + "\n" + stop + "\n" + completed));
 		Fails("19. an interaction id that is not text", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':7,'status':'in_progress'}" + "\n" + opening + "\n" + stop + "\n" + completed));
 		Fails("19. a status with no status", 4, Evs(created + "\n" + "{'event_type':'interaction.status_update','interaction_id':'v1_c99'}" + "\n" + opening + "\n" + stop + "\n" + completed));
@@ -2064,6 +2149,22 @@ class ReaderConservationTest {
 		};
 		fewer := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4000}";
 		Fails("durations. a count that goes down still fails", 5, Evs(timed + "\n" + fewer));
+
+		# a duration is a whole number of nanoseconds that an Int holds: the getters say it as one
+		Fails("durations. one that is beyond an Int", 5, Evs(first + "\n" + last->ReplaceAll("'eval_count':5", "'total_duration':1e30")));
+		Fails("durations. one that has a fraction", 5, Evs(first + "\n" + last->ReplaceAll("'eval_count':5", "'eval_duration':0.5")));
+		Stands("durations. one that is whole, written as a float", 5, Evs(first + "\n" + last->ReplaceAll("'eval_count':5", "'eval_duration':5e2")));
+
+		# a line of a stream has the members of the stream's own endpoint: the text of the other would be dropped, on the last line too
+		closing := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop'}";
+		Stands("endpoints. a generate stream that ends with a line of its own", 5, Evs(first + "\n" + closing));
+		Fails("endpoints. a generate stream that ends with the message of a chat line", 5, Evs(first + "\n" + "{'model':'mdl-c102','message':{'role':'assistant','content':'B'},'done':true,'done_reason':'stop'}"));
+		Fails("endpoints. a generate stream with a message in the middle", 5, Evs("{'model':'mdl-c102','response':'Hi','message':{'role':'assistant','content':'B'},'done':false}" + "\n" + closing));
+		chat_first := "{'model':'mdl-c102','message':{'role':'assistant','content':'Hi'},'done':false}";
+		chat_closing := "{'model':'mdl-c102','message':{'role':'assistant','content':''},'done':true,'done_reason':'stop'}";
+		Stands("endpoints. a chat stream that ends with a line of its own", 6, Evs(chat_first + "\n" + chat_closing));
+		Fails("endpoints. a chat stream that ends with the response of a generate line", 6, Evs(chat_first + "\n" + "{'model':'mdl-c102','response':'B','done':true,'done_reason':'stop'}"));
+		Fails("endpoints. a chat stream that ends with the context of a generate line", 6, Evs(chat_first + "\n" + "{'model':'mdl-c102','message':{'role':'assistant','content':''},'context':[1,2],'done':true,'done_reason':'stop'}"));
 	}
 
 	# a reply that is held whole is held to what a streamed one is
@@ -2345,6 +2446,13 @@ class ReaderConservationTest {
 				line := line->SubString(0, line->Size() - 1);
 			};
 			first := line->Find('|');
+			# a stream of Ollama is lines of JSON, "number|line", with no name of an event
+			if(first > 0 & first + 1 < line->Size()) {
+				if(line->Get(first + 1) = '{') {
+					events->AddBack(Recorded(line->SubString(first + 1, line->Size() - first - 1)));
+					continue;
+				};
+			};
 			if(first > 0) {
 				second := line->Find(first + 1, "|");
 				if(second > first & line->SubString(0, first)->Size() > 0) {
@@ -2358,7 +2466,8 @@ class ReaderConservationTest {
 
 	function : TestRecordings() ~ Nil {
 		"-- Streams recorded from the real APIs"->PrintLine();
-		names := ["ant_haiku_adaptive", "ant_haiku_plain", "ant_haiku_tool", "ant_sonnet_adaptive", "ant_sonnet_think2", "gem25_fn", "gem25_ground", "gem25_plain", "gem25_think", "gem35_fn", "gem35_plain", "gem38_fn", "int25_plain", "int35_fn", "int35_plain", "oai_chat_plain", "oai_chat_tool", "oai_resp_incomplete", "oai_resp_plain", "oai_resp_reason", "oai_resp_tool", "oai_resp_websearch"];
+		names := ["ant_haiku_adaptive", "ant_haiku_plain", "ant_haiku_tool", "ant_sonnet_adaptive", "ant_sonnet_think2", "gem25_fn", "gem25_ground", "gem25_plain", "gem25_think", "gem35_fn", "gem35_plain", "gem38_fn", "int25_plain", "int35_fn", "int35_plain", "oai_chat_plain", "oai_chat_tool", "oai_resp_incomplete", "oai_resp_plain", "oai_resp_reason", "oai_resp_tool", "oai_resp_websearch",
+			"ollama_chat_llama_plain", "ollama_chat_llama_tool", "ollama_chat_qwen_tool", "ollama_chat_qwen_think", "ollama_chat_logprobs", "ollama_generate_llama_plain", "ollama_generate_llama_raw", "ollama_generate_qwen_think", "ollama_err_unknown_option"];
 		each(n : names) {
 			name := names[n];
 			provider := 0;
@@ -2373,6 +2482,12 @@ class ReaderConservationTest {
 			}
 			else if(name->StartsWith("oai_chat")) {
 				provider := 1;
+			}
+			else if(name->StartsWith("ollama_generate")) {
+				provider := 5;
+			}
+			else if(name->StartsWith("ollama_chat") | name->StartsWith("ollama_err")) {
+				provider := 6;
 			};
 
 			events := Recording(name);

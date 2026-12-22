@@ -1,18 +1,40 @@
 # EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
-A getter-differential oracle over every Ollama parser of a record that is not a chat or a Responses reply (those are in reader_conservation_test, leaf by leaf).
-For each parser there is one reply that is whole, read, and every getter of what it gave (and of every record in it) is written down: the
-fingerprint. Then, for every node of the reply (each member, each entry of a list, and the object and list nodes), a copy is made that differs
-in that one place: the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a
-fraction, a negative number or one beyond 64 bits, digits written as text, the member said twice, an unknown member added, and, for the
-members the record cannot be without, the member left out. The parser must refuse the copy, or give a result with the SAME fingerprint
-(the change was in a member nobody reads). Anything else is a silent change: a result in which a 3.5 became 3, a {} became 0, a list became
-empty or an entry was skipped. A null stands for the member left out. Members that a getter hands back as they came (raw JSON) are not entered.
+A getter-differential oracle over the parsers of Ollama records, whole replies and listings (the lines of a stream are read in
+reader_conservation_test, leaf by leaf).
+
+For each sample (a reply that is whole) the oracle writes down the fingerprint: what every public getter of the result, and of every
+record in it, says (the //ORACLE-CLASS lines name the classes and the getters; tools/cicd/check_oracle_getters.py fails when a public getter
+of such a class is not in the list). A value is written with its kind and its length, so that no value can be taken for another.
+A getter that hands JSON back as it came (//ORACLE-EXCLUDED) is not written: what it holds is what the server sent.
+
+For every node of the sample (each member, each entry of a list, each object and list) copies are made that differ in that one place, and the
+parser must refuse the copy or give the fingerprint of the sample, as follows:
+  - the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a fraction,
+    a negative number or one beyond 64 bits, digits written as text: refused, or the same fingerprint (the change was in a member no getter
+    says); a null is the member left out
+  - an unknown member added: refused, or the same fingerprint
+  - a member said twice: always refused
+  - a member or a list entry taken out: refused if the sample lists it as one the record cannot be without; else the fingerprint must
+    differ in a line that says a value of what was taken out, unless that member is on the sample's list of the members no getter says
+    (a '-' entry, reviewed: the members that are read, checked and not given by any getter), or is a flag that is false, a count of 0, or a
+    text, a list or an object that is empty (that is what a member left out says)
+  - every text and every whole number of the sample is in some getter's value, unless it is on that list
+The entries of the list of a sample: '=path' (a part that a getter hands back as it came: its members are not entered, a null in it is
+a null of that getter), 'path' (the same, below it), '-path' (read and not given by a getter), '~path' (read and said another way than it was
+written: a date, a name), '^path' (a null in it is a null of a getter that hands JSON back).
 ~#
 use Collection;
 use Data.JSON;
 use API.Ollama;
+# ORACLE-CLASS ollama.obs ToolCall GetName,GetId,GetIndex,GetArguments,ToJson
+# ORACLE-CLASS ollama.obs Logprob GetToken,GetLogprob,GetBytes,GetTopLogprobs
+# ORACLE-CLASS ollama.obs Reply GetText,GetThinking,GetContext,GetRole,GetModel,GetToolCalls,HasToolCalls,GetLogprobs,GetImages,IsDone,GetDoneReason,GetCreatedAt,GetRemoteModel,GetRemoteHost,GetTotalDuration,GetLoadDuration,GetPromptEvalCount,GetPromptEvalCachedCount,GetPromptEvalDuration,GetEvalCount,GetEvalDuration,GetTokensPerSecond
+# ORACLE-CLASS ollama.obs ModelPulled GetName,GetModel,GetModifiedTime,GetExpiresAt,GetSize,GetSizeVram,GetContextLength,GetRemoteModel,GetRemoteHost,GetDigest,GetCapabilities
+# ORACLE-CLASS ollama.obs ModelInfo GetModelFile,GetParameters,GetTemplate,GetLicense,GetLicenses,GetSystem,GetRenderer,GetParser,GetTemplateSource,GetModifiedAt,GetRequires,GetVoices,GetCapabilities,GetThinkingValues,GetThinkingLevels,GetDefaultThinking,SupportsThinking,GetModelInfo
+# ORACLE-CLASS ollama.obs ModelDetails GetParentModel,GetFormat,GetFamily,GetFamilies,GetParameterSize,GetQuantizationLevel
+# ORACLE-CLASS ollama.obs Progress GetStatus,GetDigest,GetTotal,GetCompleted,GetPercent
 class Node {
 	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
 	@whole : Bool;
@@ -21,8 +43,10 @@ class Node {
 	@in_object : Bool;
 	@in_array : Bool;
 	@text : String;
+	@value : String;
 
-	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String) {
+	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String, value : String) {
+		@value := value;
 		@kind := kind;
 		@whole := whole;
 		@path := path;
@@ -39,6 +63,7 @@ class Node {
 	method : public : InObject() ~ Bool { return @in_object; }
 	method : public : InArray() ~ Bool { return @in_array; }
 	method : public : GetText() ~ String { return @text; }
+	method : public : GetValue() ~ String { return @value; }
 }
 
 class Sample {
@@ -80,11 +105,29 @@ class Oracle {
 		return text->ReplaceAll("'", "\"");
 	}
 
-	# ---- fingerprints: what every getter of a result says
+	# ---- fingerprints: what every getter of a result says. Each value is written with its kind and, for a text, its length, so that a Nil,
+	# the text "<nil>", an empty text and a list of texts that run together cannot be taken for one another
+	function : Enc(value : String) ~ String {
+		if(value = Nil) {
+			return "N;";
+		};
+
+		return "S{$value->Size()}:{$value};";
+	}
+
 	function : Fp(b : String, why : String, value : String) ~ Nil {
 		b->Append(why);
 		b->Append('=');
-		b->Append(value = Nil ? "<nil>" : value);
+		b->Append(Enc(value));
+		b->Append('\n');
+	}
+
+	# what a getter that hands JSON back as it came says: kept apart (R:), so that what a record carries whole is told from what it reads
+	function : FpRaw(b : String, why : String, value : String) ~ Nil {
+		b->Append("R:");
+		b->Append(why);
+		b->Append('=');
+		b->Append(Enc(value));
 		b->Append('\n');
 	}
 
@@ -106,12 +149,10 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values->Get(i) = Nil ? "<nil>" : values->Get(i));
-			text->Append(']');
+			text->Append(Enc(values->Get(i)));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
 	}
 
 	function : Strs2(values : String[]) ~ String {
@@ -120,12 +161,22 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values[i] = Nil ? "<nil>" : values[i]);
-			text->Append(']');
+			text->Append(Enc(values[i]));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Urls(values : Web.HTTP.Url[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i] = Nil ? Nil : values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
 	}
 
 	function : Flts(values : Float[]) ~ String {
@@ -134,12 +185,34 @@ class Oracle {
 		};
 		text := String->New();
 		each(i : values) {
-			text->Append('[');
-			text->Append(values[i]->ToString());
-			text->Append(']');
+			text->Append(Enc(values[i]->ToString()));
 		};
 
-		return "{$values->Size()}:{$text}";
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Ints(values : Int[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Bytes(values : Byte[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
 	}
 
 	# ---- the tree of a sample, in the order Emit writes it
@@ -164,7 +237,7 @@ class Oracle {
 		else if(type = JsonElement->JsonType->ARRAY) {
 			kind := 5;
 		};
-		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text));
+		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text, type = JsonElement->JsonType->STRING ? element->GetString() : text));
 
 		if(kind = 4) {
 			names := element->GetNames();
@@ -364,9 +437,175 @@ class Oracle {
 		return "(longer)";
 	}
 
+	# whether a node is in a member of the record that no getter says (it frames the record: the kind it says it is, a version): such a
+	# member may be left out or changed with no change in the result. Each of these is in the sample's list, with '-' before it
+	function : Marked(path : String, raw : String, mark : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith(mark)) {
+				member := places[i]->SubString(1, places[i]->Size() - 1);
+				if(path->Equals(member) | path->StartsWith(member + ".") | path->StartsWith(member + "[")) {
+					return true;
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : IsUnread(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "-");
+	}
+
+	# read, and said another way than it was written (a date, a count in words): its value is not looked for as written
+	function : IsConverted(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "~");
+	}
+
+	# a part that a getter hands back as it came, so that a null in it is a null in the result
+	function : IsNullRaw(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "^");
+	}
+
+	# the lines of a fingerprint
+	function : Lines(text : String) ~ Map<String, IntRef> {
+		lines := Map->New()<String, IntRef>;
+		parts := text->Split("\n");
+		each(i : parts) {
+			held := lines->Find(parts[i]);
+			if(held = Nil) {
+				lines->Insert(parts[i], IntRef->New(1));
+			}
+			else {
+				held->Set(held->Get() + 1);
+			};
+		};
+
+		return lines;
+	}
+
+	# the first line of the fingerprint 'was' that 'now' does not have, or Nil
+	function : Lost(was : String, now : String) ~ String {
+		have := Lines(now);
+		parts := was->Split("\n");
+		counts := Map->New()<String, IntRef>;
+		each(i : parts) {
+			seen := counts->Find(parts[i]);
+			if(seen = Nil) {
+				counts->Insert(parts[i], IntRef->New(1));
+				seen := counts->Find(parts[i]);
+			}
+			else {
+				seen->Set(seen->Get() + 1);
+			};
+			held := have->Find(parts[i]);
+			if(held = Nil) {
+				return parts[i];
+			};
+			if(seen->Get() > held->Get()) {
+				return parts[i];
+			};
+		};
+
+		return Nil;
+	}
+
+	# whether some line that the result lost says a value of the node taken out (or one of the members of it)
+	function : LostValue(base : String, got : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		have := Lines(got);
+		parts := base->Split("\n");
+		node := nodes->Get(at);
+		each(i : parts) {
+			if(have->Find(parts[i]) <> Nil) {
+				continue;
+			};
+			each(n : nodes) {
+				leaf := nodes->Get(n);
+				if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+					if((leaf->GetKind() = 0 | leaf->GetKind() = 1 | leaf->GetKind() = 2) & leaf->GetValue()->Size() > 0) {
+						if(parts[i]->Find(leaf->GetValue()) > -1) {
+							return true;
+						};
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Limit() ~ Int {
+		value := Runtime->GetEnvironmentVariable("ORACLE_SHOW") ?? "";
+		return value->IsEmpty() ? 12 : value->ToInt();
+	}
+
+	# a fingerprint without the lines of the getters that hand JSON back as it came (they start with R:), and the lines of the ones the sample names
+	function : Strip(text : String) ~ String {
+		keys := RawKeys()->Split(",");
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			drop := parts[i]->StartsWith("R:");
+			each(k : keys) {
+				if(keys[k]->Size() > 0 & parts[i]->StartsWith(keys[k] + "=")) {
+					drop := true;
+				};
+			};
+			if(<>drop) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# the lines of a fingerprint of the getters that hand JSON back as it came
+	function : RawLines(text : String) ~ String {
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			if(parts[i]->StartsWith("R:")) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# whether a value of the node (or of a member below it) is in what a getter hands back as it came: the member is carried, not read
+	function : CarriedRaw(base : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		held := RawLines(base);
+		node := nodes->Get(at);
+		each(n : nodes) {
+			leaf := nodes->Get(n);
+			if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+				if((leaf->GetKind() = 0 | leaf->GetKind() = 1) & leaf->GetValue()->Size() > 0) {
+					if(held->Find(leaf->GetValue()) > -1) {
+						return true;
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Note(s : Sample, path : String, text : String) ~ Nil {
+		@failures += 1;
+		@shown += 1;
+		if(@shown <= Limit()) {
+			"  [FAIL] {$s->GetName()}: {$path}: {$text}"->PrintLine();
+		};
+	}
+
 	function : Try(s : Sample, root : JsonElement, node : Node, target : Int, mode : Int, repl : String, why : String, base : String) ~ Nil {
 		# a record that hands a part of itself on as it came (a getter of raw JSON) shows a null as the null it was
-		if(mode = 1 & repl->Equals("null") & s->GetRaw()->Find("~null") > -1) {
+		if(mode = 1 & repl->Equals("null") & IsRawNode(node->GetPath(), s->GetRaw())) {
 			return;
 		};
 		counter := Int->New[1];
@@ -376,24 +615,26 @@ class Oracle {
 		if(got = Nil) {
 			return;
 		};
-		if(got->Equals(base)) {
+		if(Strip(got)->Equals(Strip(base))) {
 			return;
+		};
+		# a part that a getter hands back as it came: a null in it is a null in that getter's result, and in no other
+		if(mode = 1 & repl->Equals("null") & IsNullRaw(node->GetPath(), s->GetRaw())) {
+			if(Strip(got)->Equals(Strip(base))) {
+				return;
+			};
 		};
 		# a null where a member may be left out is the member left out
 		if(mode = 1 & repl->Equals("null") & node->InObject()) {
 			removed := Parse(s->GetKind(), Emit(root, Int->New[1], target, 2, ""));
 			if(removed <> Nil) {
-				if(removed->Equals(got)) {
+				if(Strip(removed)->Equals(Strip(got))) {
 					return;
 				};
 			};
 		};
 
-		@failures += 1;
-		@shown += 1;
-		if(@shown <= 12) {
-			"  [FAIL] {$s->GetName()}: {$node->GetPath()}: {$why}: read, and the result changed: {$Diff(base, got)}"->PrintLine();
-		};
+		Note(s, node->GetPath(), "{$why}: read, and the result changed: {$Diff(Strip(base), Strip(got))}");
 	}
 
 	function : Run(s : Sample) ~ Nil {
@@ -418,6 +659,16 @@ class Oracle {
 			if(IsRaw(node->GetPath(), s->GetRaw())) {
 				continue;
 			};
+			unread := IsUnread(node->GetPath(), s->GetRaw());
+
+			# what the sample says is in the result: every text, and every whole number (the others by the check of what taking them out does)
+			if((node->GetKind() = 0 | (node->GetKind() = 1 & node->IsWhole())) & <>unread & <>IsConverted(node->GetPath(), s->GetRaw()) & <>IsRawNode(node->GetPath(), s->GetRaw()) & node->GetValue()->Size() > 0) {
+				@checks += 1;
+				if(base->Find(node->GetValue()) < 0) {
+					Note(s, node->GetPath(), "the value {$node->GetText()} is in no getter of the result (a member that is read and not given, or one to list as unread)");
+				};
+			};
+
 			if(node->GetKind() = 4 & <>IsRawNode(node->GetPath(), s->GetRaw())) {
 				Try(s, root, node, n, 4, "", "an unknown member added", base);
 			};
@@ -427,17 +678,36 @@ class Oracle {
 				Check("{$s->GetName()}: {$node->GetPath()}: a record of another kind is refused", other_kind = Nil);
 			};
 			if(node->InObject()) {
-				Try(s, root, node, n, 3, "", "the member said twice", base);
-				if(required->Find("," + node->GetName() + ",") > -1) {
-					text := Emit(root, Int->New[1], n, 2, "");
-					got := Parse(s->GetKind(), text);
-					@checks += 1;
+				# a member said twice is refused, always: which of the two is the member is not known
+				text := Emit(root, Int->New[1], n, 3, "");
+				@checks += 1;
+				if(Parse(s->GetKind(), text) <> Nil) {
+					Note(s, node->GetPath(), "the member said twice was read");
+				};
+			};
+			if(node->InObject() | node->InArray()) {
+				text := Emit(root, Int->New[1], n, 2, "");
+				got := Parse(s->GetKind(), text);
+				@checks += 1;
+				if(required->Find("," + node->GetName() + ",") > -1 & node->InObject()) {
 					if(got <> Nil) {
-						@failures += 1;
-						@shown += 1;
-						if(@shown <= 12) {
-							"  [FAIL] {$s->GetName()}: {$node->GetPath()}: a member the record cannot be without was left out, and it was read"->PrintLine();
+						Note(s, node->GetPath(), "a member the record cannot be without was left out, and it was read");
+					};
+				}
+				else if(got <> Nil) {
+					if(unread | IsRawNode(node->GetPath(), s->GetRaw())) {
+						if(<>Strip(got)->Equals(Strip(base)) & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+							Note(s, node->GetPath(), "a member that is listed as unread was left out and the result changed: {$Diff(base, got)}");
 						};
+					}
+					else if(Strip(got)->Equals(Strip(base))) {
+						# a flag that is false, a count of 0, a text or a list or an object that is empty are what a member that is left out says
+						if(<>CarriedRaw(base, nodes, n) & <>((node->GetKind() = 2 & node->GetText()->Equals("false")) | (node->GetKind() = 1 & node->GetText()->Equals("0")) | (node->GetKind() = 0 & node->GetValue()->Size() = 0) | (node->GetKind() = 5 & node->GetText()->Equals("[]")) | (node->GetKind() = 4 & node->GetText()->Equals("{}")))) {
+							Note(s, node->GetPath(), "taken out and the result did not change: no getter says it");
+						};
+					}
+					else if(<>IsConverted(node->GetPath(), s->GetRaw()) & <>LostValue(Strip(base), Strip(got), nodes, n)) {
+						Note(s, node->GetPath(), "taken out and the result changed where it does not say the member: {$Diff(base, got)}");
 					};
 				};
 			};
@@ -447,20 +717,77 @@ class Oracle {
 			};
 		};
 		count := @failures - before;
-		if(count > 12) {
+		if(count > Limit()) {
 			"  ... {$count} in all for {$s->GetName()}"->PrintLine();
 		};
 	}
+
+	function : RawKeys() ~ String {
+		return "";
+	}
+	function : FpToolCall(b : String, p : String, o : API.Ollama.ToolCall) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetIndex", o->GetIndex()->ToString());
+		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+	}
+
+	function : FpLogprob(b : String, p : String, o : API.Ollama.Logprob) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetToken", o->GetToken());
+		Fp(b, p + ".GetLogprob", o->GetLogprob()->ToString());
+		Fp(b, p + ".GetBytes", Bytes(o->GetBytes()));
+		v_GetTopLogprobs := o->GetTopLogprobs();
+		if(v_GetTopLogprobs <> Nil) {
+			Fp(b, p + ".GetTopLogprobs.Size", v_GetTopLogprobs->Size()->ToString());
+			each(i : v_GetTopLogprobs) {
+				FpLogprob(b, p + ".GetTopLogprobs[{$i}]", v_GetTopLogprobs->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetTopLogprobs", Nil);
+		};
+	}
+
 	function : FpReply(b : String, p : String, o : API.Ollama.Reply) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetText", o->GetText());
 		Fp(b, p + ".GetThinking", o->GetThinking());
+		Fp(b, p + ".GetContext", Ints(o->GetContext()));
 		Fp(b, p + ".GetRole", o->GetRole());
 		Fp(b, p + ".GetModel", o->GetModel());
+		v_GetToolCalls := o->GetToolCalls();
+		if(v_GetToolCalls <> Nil) {
+			Fp(b, p + ".GetToolCalls.Size", v_GetToolCalls->Size()->ToString());
+			each(i : v_GetToolCalls) {
+				FpToolCall(b, p + ".GetToolCalls[{$i}]", v_GetToolCalls->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetToolCalls", Nil);
+		};
 		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		v_GetLogprobs := o->GetLogprobs();
+		if(v_GetLogprobs <> Nil) {
+			Fp(b, p + ".GetLogprobs.Size", v_GetLogprobs->Size()->ToString());
+			each(i : v_GetLogprobs) {
+				FpLogprob(b, p + ".GetLogprobs[{$i}]", v_GetLogprobs->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetLogprobs", Nil);
+		};
 		Fp(b, p + ".GetImages", Strs(o->GetImages()));
 		Fp(b, p + ".IsDone", o->IsDone()->ToString());
 		Fp(b, p + ".GetDoneReason", o->GetDoneReason());
@@ -479,14 +806,14 @@ class Oracle {
 
 	function : FpPulled(b : String, p : String, o : API.Ollama.ModelPulled) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetModifiedTime", (o->GetModifiedTime() = Nil ? Nil : o->GetModifiedTime()->ToString()));
 		Fp(b, p + ".GetExpiresAt", o->GetExpiresAt());
 		Fp(b, p + ".GetSize", o->GetSize()->ToString());
-		if(o->GetModifiedTime() <> Nil) { Fp(b, p + ".GetModifiedTime", o->GetModifiedTime()->ToString()); };
 		Fp(b, p + ".GetSizeVram", o->GetSizeVram()->ToString());
 		Fp(b, p + ".GetContextLength", o->GetContextLength()->ToString());
 		Fp(b, p + ".GetRemoteModel", o->GetRemoteModel());
@@ -497,7 +824,7 @@ class Oracle {
 
 	function : FpInfo(b : String, p : String, o : API.Ollama.ModelInfo) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetModelFile", o->GetModelFile());
@@ -517,12 +844,12 @@ class Oracle {
 		Fp(b, p + ".GetThinkingLevels", Strs(o->GetThinkingLevels()));
 		Fp(b, p + ".GetDefaultThinking", o->GetDefaultThinking());
 		Fp(b, p + ".SupportsThinking", o->SupportsThinking()->ToString());
-		Fp(b, p + ".GetModelInfo", Js(o->GetModelInfo()));
+		FpRaw(b, p + ".GetModelInfo", Js(o->GetModelInfo()));
 	}
 
 	function : FpDetails(b : String, p : String, o : API.Ollama.ModelDetails) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetParentModel", o->GetParentModel());
@@ -535,7 +862,7 @@ class Oracle {
 
 	function : FpProgress(b : String, p : String, o : API.Ollama.Progress) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetStatus", o->GetStatus());
@@ -545,10 +872,9 @@ class Oracle {
 		Fp(b, p + ".GetPercent", o->GetPercent()->ToString());
 	}
 
-
 	function : FpModelOf(b : String, p : String, o : API.Ollama.Model) ~ Nil {
 		if(o = Nil) {
-			Fp(b, p, "<nil>");
+			Fp(b, p, Nil);
 			return;
 		};
 		FpInfo(b, p + ".info", o->GetInfo());
@@ -609,15 +935,18 @@ class Oracle {
 
 	function : Samples() ~ Vector<Sample> {
 		list := Vector->New()<Sample>;
-		list->AddBack(Sample->New("Ollama tags", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','modified_at':'2026-01-01T00:00:00Z','size':4661224676,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'}}]}", "models", ".models[0].details"));
-		list->AddBack(Sample->New("Ollama ps", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','size':5137025024,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'expires_at':'2026-01-01T00:05:00Z','size_vram':5137025024,'context_length':4096}]}", "models", ""));
-		list->AddBack(Sample->New("Ollama show", 1, "{'modelfile':'FROM x','parameters':'stop a','template':'{{ .Prompt }}','system':'s','license':'MIT','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'model_info':{'general.architecture':'llama','general.parameter_count':8030261248},'capabilities':['completion','tools'],'modified_at':'2026-01-01T00:00:00Z','renderer':'r','parser':'p','requires':'0.6.4'}", "", ".model_info"));
+		list->AddBack(Sample->New("Ollama tags", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','modified_at':'2026-01-01T00:00:00Z','size':4661224676,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'}}]}", "models", ".models[0].details,~.models[0].modified_at"));
+		list->AddBack(Sample->New("Ollama ps", 0, "{'models':[{'name':'llama3:8b','model':'llama3:8b','size':5137025024,'digest':'abc','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'expires_at':'2026-01-01T00:05:00Z','size_vram':5137025024,'context_length':4096}]}", "models", "~.models[0].details.parent_model"));
+		list->AddBack(Sample->New("Ollama show", 1, "{'modelfile':'FROM x','parameters':'stop a','template':'{{ .Prompt }}','system':'s','license':'MIT','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'model_info':{'general.architecture':'llama','general.parameter_count':8030261248},'capabilities':['completion','tools'],'modified_at':'2026-01-01T00:00:00Z','renderer':'r','parser':'p','requires':'0.6.4'}", "", ".model_info,~.details.parent_model"));
 		list->AddBack(Sample->New("Ollama version", 2, "{'version':'0.6.4'}", "version", ""));
 		list->AddBack(Sample->New("Ollama pull status", 3, "{'status':'success'}", "status", ""));
-		list->AddBack(Sample->New("Ollama embed", 4, "{'model':'e','embeddings':[[0.1,0.2],[0.3,0.4]],'total_duration':10,'load_duration':1,'prompt_eval_count':3}", "embeddings", ""));
+		list->AddBack(Sample->New("Ollama embed", 4, "{'model':'e','embeddings':[[0.1,0.2],[0.3,0.4]],'total_duration':10,'load_duration':1,'prompt_eval_count':3}", "embeddings", "-.load_duration,-.model,-.prompt_eval_count,-.total_duration"));
 		list->AddBack(Sample->New("Ollama chat reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','message':{'role':'assistant','content':'hi','thinking':'t'},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
 		list->AddBack(Sample->New("Ollama generate reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
-		list->AddBack(Sample->New("Ollama generate text", 6, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama generate text", 6, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", "-.context,-.context[0],-.context[1],-.context[2],-.created_at,-.done,-.done_reason,-.eval_count,-.eval_duration,-.load_duration,-.model,-.prompt_eval_count,-.prompt_eval_duration,-.total_duration"));
+		list->AddBack(Sample->New("Ollama chat reply with a tool call", 5, "{'model':'qwen3:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'','tool_calls':[{'id':'call_1','function':{'index':0,'name':'get_weather','arguments':{'city':'Paris','days':3}}},{'id':'call_2','function':{'index':1,'name':'now','arguments':{}}}]},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_cached_count':1,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ".message.tool_calls[0].function.arguments,=.message.tool_calls[0].function.arguments,.message.tool_calls[1].function.arguments,=.message.tool_calls[1].function.arguments"));
+		list->AddBack(Sample->New("Ollama chat reply with logprobs", 5, "{'model':'llama3.1:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'Hi!'},'done':true,'done_reason':'stop','logprobs':[{'token':'!','logprob':-0.25,'bytes':[33],'top_logprobs':[{'token':'!','logprob':-0.25,'bytes':[33]},{'token':' there','logprob':-3.5,'bytes':[32,116]}]},{'token':'Hi','logprob':-0.5,'bytes':[72,105],'top_logprobs':[]}],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama generate reply with logprobs", 5, "{'model':'llama3.1:8b','created_at':'2026-01-01T00:00:00.123456789Z','response':'Hi!','done':true,'done_reason':'stop','context':[1,2],'logprobs':[{'token':'!','logprob':-0.25,'bytes':[33],'top_logprobs':[{'token':'!','logprob':-0.25,'bytes':[33]},{'token':' there','logprob':-3.5,'bytes':[32,116]}]},{'token':'Hi','logprob':-0.5,'bytes':[72,105],'top_logprobs':[]}],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
 		return list;
 	}
 

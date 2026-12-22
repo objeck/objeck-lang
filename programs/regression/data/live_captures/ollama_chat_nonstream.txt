@@ -1,0 +1,2 @@
+0|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:12.492875405Z","message":{"role":"assistant","content":"Hello, how are you today?"},"done":true,"done_reason":"stop","total_duration":90731314,"load_duration":2442216,"prompt_eval_count":16,"prompt_eval_cached_count":15,"prompt_eval_duration":9752000,"eval_count":8,"eval_duration":68855000}
+HTTP 200
