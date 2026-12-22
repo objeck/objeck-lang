@@ -1,0 +1,98 @@
+#~
+File->CreatePrivate: a new, empty file that only its owner can open, made with that protection
+in the one step that creates it. A name that is taken is refused, also when it is a symbolic
+link, to a file or to nothing, or a directory, and nothing is made through a link. On POSIX the
+mode is 0600 whatever the umask; on Windows the access list names the owner and SYSTEM and
+inherits nothing from the directory.
+~#
+use System.IO.Filesystem;
+
+class CreatePrivateTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Listing(command : String) ~ String {
+    output := Runtime->CommandOutput(command);
+    return output = Nil ? "" : output->ToString();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    windows := Runtime->GetPlatform()->Has("Windows");
+    id := Runtime->GetProcessId();
+    dir := "file-create-private-{$id}";
+    Directory->Create(dir);
+    path := "{$dir}/private.txt";
+
+    Check("a new file is made", File->CreatePrivate(path) & File->Exists(path) & File->Size(path) = 0);
+    if(windows) {
+      listing := Listing("icacls \"{$dir}\\private.txt\"");
+      Check("its access list names its owner and SYSTEM, and no group", listing->Has("OWNER RIGHTS:(F)") & listing->Has("SYSTEM:(F)")
+        & <>listing->Has("BUILTIN") & <>listing->Has("Everyone") & <>listing->Has("Users") & <>listing->Has("(I)"));
+    }
+    else {
+      Check("only its owner can read or write it", Listing("ls -l {$path}")->Has("-rw-------"));
+    };
+    Check("its owner writes to it and reads it", FileWriter->WriteFile(path, "kept") & FileReader->ReadFile(path)->Equals("kept"));
+    if(<>windows) {
+      Check("and it is still its owner's alone", Listing("ls -l {$path}")->Has("-rw-------"));
+    };
+
+    Check("a name that is taken is refused", <>File->CreatePrivate(path));
+    Check("and the file is as it was", FileReader->ReadFile(path)->Equals("kept"));
+    Check("a directory's name is refused", <>File->CreatePrivate(dir));
+    Check("a file in a directory that is not there", <>File->CreatePrivate("{$dir}/none/private.txt") & <>Directory->Exists("{$dir}/none"));
+    no_name : String := Nil;
+    Check("no name", <>File->CreatePrivate(no_name));
+    Check("an empty name", <>File->CreatePrivate(""));
+
+    link := "{$dir}/link.txt";
+    if(SymbolicLink->Create(link, "private.txt")) {
+      Check("a symbolic link to a file is refused", <>File->CreatePrivate(link) & FileReader->ReadFile(path)->Equals("kept"));
+      SymbolicLink->Delete(link);
+      SymbolicLink->Create(link, "nowhere.txt");
+      Check("a link to nothing is refused, and nothing is made where it points", <>File->CreatePrivate(link) & <>File->Exists("{$dir}/nowhere.txt"));
+      SymbolicLink->Delete(link);
+    }
+    else {
+      "  [SKIP] symbolic links can't be made here"->PrintLine();
+    };
+
+    odd := "{$dir}/caf\u00e9 \u4e16.txt";
+    Check("a name with other letters", File->CreatePrivate(odd) & File->Exists(odd));
+    File->Delete(odd);
+
+    # many, as a loop the JIT compiles
+    made := 0;
+    refused := 0;
+    for(i := 0; i < 200; i += 1;) {
+      name := "{$dir}/n{$i}.txt";
+      if(File->CreatePrivate(name)) {
+        made += 1;
+      };
+      if(<>File->CreatePrivate(name)) {
+        refused += 1;
+      };
+      File->Delete(name);
+    };
+    Check("200 made and each refused the second time", made = 200 & refused = 200);
+
+    File->Delete(path);
+    Directory->Delete(dir);
+    if(@failures = 0) {
+      "PASS: file_create_private_test"->PrintLine();
+    }
+    else {
+      "FAIL: file_create_private_test"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}

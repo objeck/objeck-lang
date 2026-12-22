@@ -1,0 +1,1077 @@
+# EXTRA_LIBS: agent,net,json,cipher,misc
+# TIMEOUT: 90
+#~
+What a tape of API.Agent may not do. A key is recorded as a mark of that key, so a prompt with
+another key, or with the text "[REDACTED]" where the key was, is another prompt and does not
+replay. No message a replay or a backend gives holds a registered key. Short keys, the value of
+every header and member that is named for a credential, and a key in base64, percent-encoding
+or JSON escapes are taken out. A tape is saved to a file of its owner's alone, in one step, and
+never through a link; it is loaded only when it is whole, of a size and depth within limits, with
+no member given twice, and not through a link. The model and its settings are compared, and two
+tapes do not share what one of them could not mask. No key and no network.
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.IO.Filesystem, System.Concurrency;
+
+class Echo implements AgentToolHandler {
+  New() {}
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    return "echo";
+  }
+}
+
+# a tool whose result has a key across the place where a transcript cuts it
+class Long implements AgentToolHandler {
+  New() {}
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    text := String->New();
+    each(i : 290) {
+      text->Append('.');
+    };
+    text->Append("examplecredential and more");
+    return text;
+  }
+}
+
+# a tool that, while it runs, has another agent record a run its tape cannot keep apart
+class Nested implements AgentToolHandler {
+  New() {}
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    TapeSafety->Unkept();
+    return "nested";
+  }
+}
+
+# a model that says which it is
+class Model implements ChatBackend, ChatSettings {
+  @script : ScriptedBackend;
+  @model : String;
+  @temperature : String;
+
+  New(model : String, temperature : String) {
+    replies := Vector->New()<AgentReply>;
+    replies->AddBack(AgentReply->Say("done"));
+    @script := ScriptedBackend->New(replies);
+    @model := model;
+    @temperature := temperature;
+  }
+
+  method : public : GetName() ~ String {
+    return "model";
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    return @script->Chat(conversation, tools);
+  }
+
+  method : public : GetLastError() ~ String {
+    return @script->GetLastError();
+  }
+
+  method : public : GetSettings() ~ String {
+    return "{\"model\":\"{$@model}\",\"temperature\":{$@temperature}}";
+  }
+}
+
+# records and replays clean runs on its own tape, while another thread records ones that are not
+class Recorder from Thread {
+  @clean : Bool;
+  @count : Int;
+  @bad : Int;
+
+  New(clean : Bool, count : Int) {
+    Parent("tape_recorder");
+    @clean := clean;
+    @count := count;
+  }
+
+  method : public : GetBad() ~ Int {
+    return @bad;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    for(i := 0; i < @count; i += 1;) {
+      if(@clean) {
+        if(<>TapeSafety->Prompted("the same prompt", "the same prompt")->Equals("completed")) {
+          @bad += 1;
+        };
+      }
+      else {
+        TapeSafety->Unkept();
+      };
+    };
+  }
+}
+
+class TapeSafety {
+  @failures : static : Int;
+  @told : static : AgentTape;
+
+  function : Main(args : String[]) ~ Nil {
+    TestMarks();
+    TestDiagnostics();
+    TestRedaction();
+    TestSave();
+    TestDuplicates();
+    TestLimits();
+    TestSeal();
+    TestLinks();
+    TestSettings();
+    TestBackendErrors();
+    TestTapesApart();
+    if(@failures = 0) {
+      "PASS: agent_tape_safety_test"->PrintLine();
+    }
+    else {
+      "FAIL: agent_tape_safety_test"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Silent() ~ ScriptedBackend {
+    return ScriptedBackend->New(Vector->New()<AgentReply>);
+  }
+
+  function : Saying(text : String) ~ ScriptedBackend {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say(text));
+    return ScriptedBackend->New(script);
+  }
+
+  # one run recorded with one prompt and replayed with another
+  function : Prompted(recorded : String, replayed : String) ~ String {
+    tape := AgentTape->New();
+    live := Agent->New(Saying("done"), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run(recorded);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    return replay->Run(replayed)->GetStopReason();
+  }
+
+  # a tape with one run of one prompt
+  function : Taped(prompt : String) ~ AgentTape {
+    tape := AgentTape->New();
+    live := Agent->New(Saying("done"), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run(prompt);
+    return tape;
+  }
+
+  # a run its tape cannot keep apart from another: a key spells what masking writes for a name
+  function : Unkept() ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement("{\"[REDACTED#2]zq-tail\":1}"), Echo->New()));
+    tape := AgentTape->New();
+    live := Agent->New(Saying("done"), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # arguments as one tape records them
+  function : Told(arguments : String) ~ String {
+    if(@told = Nil) {
+      @told := AgentTape->New();
+    };
+    return @told->MaskedArguments(JsonParser->TextToElement(arguments));
+  }
+
+  # a tape's text closed again after an edit by hand
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    if(lines->Size() = 0) {
+      lines := String->New[1];
+      lines[0] := text;
+    };
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  function : Lines(text : String) ~ Vector<String> {
+    out := Vector->New()<String>;
+    lines := text->Split("\n");
+    each(i : lines) {
+      if(lines[i]->Trim()->Size() > 0) {
+        out->AddBack(lines[i]->Trim());
+      };
+    };
+    return out;
+  }
+
+  function : Joined(lines : Vector<String>, first : Int, count : Int) ~ String {
+    out := String->New();
+    for(i := first; i < first + count; i += 1;) {
+      out->Append(lines->Get(i));
+      out->Append('\n');
+    };
+    return out;
+  }
+
+  #
+  # a key's mark is of that key
+  #
+  function : TestMarks() ~ Nil {
+    "-- a changed prompt does not replay, whatever is masked in it"->PrintLine();
+    one := "examplecredential";
+    two := "othercredential9";
+    Redactor->Add(one);
+    Redactor->Add(two);
+    Redactor->Add("123456789012");
+    Redactor->Add("987654321098");
+
+    Check("the text of the mark where a key was", Prompted("Use {$one}", "Use [REDACTED]")->Equals("replay_mismatch")
+      & Prompted("Use [REDACTED]", "Use {$one}")->Equals("replay_mismatch"));
+    Check("another key where a key was", Prompted("Use {$one}", "Use {$two}")->Equals("replay_mismatch")
+      & Prompted("Use {$two}", "Use {$one}")->Equals("replay_mismatch"));
+    Check("each replays as itself", Prompted("Use {$one}", "Use {$one}")->Equals("completed")
+      & Prompted("Use [REDACTED]", "Use [REDACTED]")->Equals("completed") & Prompted("Use {$two}", "Use {$two}")->Equals("completed"));
+
+    # every place a key can stand in a text, with the mark's text and with the other key there
+    shapes := ["{$one}", "{$one} tail", "head {$one}", "a {$one} b", "x{$one}y", "{$one}{$one}", "{$one} {$two}", "[REDACTED] {$one}",
+      "{$one}[REDACTED]", "{\"k\":\"{$one}\"}", "{\"{$one}\":1}", "[\"{$one}\",\"x\"]", "{\"a\":{\"b\":[\"{$one}\"]}}",
+      "{\"s\":\"{\\\"k\\\":\\\"{$one}\\\"}\"}", "{\"pin\":123456789012}", "{\"pin\":[1,123456789012]}", "{\"pin\":9123456789012}",
+      "{\"Authorization\":\"Bearer {$one}\"}", "Authorization: Basic {$one}", "{\"password\":\"{$one}\"}"];
+    wrong := 0;
+    tried := 0;
+    each(i : shapes) {
+      shape := shapes[i];
+      others := Vector->New()<String>;
+      others->AddBack(shape->ReplaceAll(one, "[REDACTED]"));
+      others->AddBack(shape->ReplaceAll(one, two));
+      others->AddBack(shape->ReplaceAll(one, "[REDACTED:0123456789abcdef]"));
+      others->AddBack(shape->ReplaceAll("123456789012", "987654321098"));
+      others->AddBack(shape->ReplaceAll("123456789012", "-0e-15"));
+      others->AddBack(shape->ReplaceAll("\"Bearer {$one}\"", "\"Bearer {$two}\""));
+      others->AddBack(shape->ReplaceAll("Bearer {$one}", "Basic {$one}"));
+      others->AddBack(shape->ReplaceAll("Basic {$one}", "Basic [REDACTED]"));
+      each(j : others) {
+        changed := others->Get(j);
+        if(<>changed->Equals(shape)) {
+          tried += 2;
+          if(<>Prompted(shape, changed)->Equals("replay_mismatch")) {
+            wrong += 1;
+            "    replays: {$shape} as {$changed}"->PrintLine();
+          };
+          if(<>Prompted(changed, shape)->Equals("replay_mismatch")) {
+            wrong += 1;
+            "    replays: {$changed} as {$shape}"->PrintLine();
+          };
+        };
+      };
+      tried += 1;
+      if(<>Prompted(shape, shape)->Equals("completed")) {
+        wrong += 1;
+        "    does not replay as itself: {$shape}"->PrintLine();
+      };
+    };
+    Check("of {$tried} prompts with a key replaced, none replays, and each replays as itself", wrong = 0 & tried > 100);
+
+    # a key spelled with JSON escapes is another text than the key spelled out
+    Check("a key spelled with an escape is not the key spelled out",
+      Prompted("{\"k\":\"ex\\u0061mplecredential\"}", "{\"k\":\"{$one}\"}")->Equals("replay_mismatch")
+      & Prompted("{\"k\":\"ex\\u0061mplecredential\"}", "{\"k\":\"[REDACTED]\"}")->Equals("replay_mismatch")
+      & Prompted("{\"k\":\"ex\\u0061mplecredential\"}", "{\"k\":\"ex\\u0061mplecredential\"}")->Equals("completed"));
+
+    # as arguments: names, numbers, lists
+    texts := ["{\"{$one}\":1}", "{\"{$two}\":1}", "{\"[REDACTED]\":1}", "{\"k\":\"{$one}\"}", "{\"k\":\"{$two}\"}", "{\"k\":\"[REDACTED]\"}",
+      "{\"k\":[\"{$one}\"]}", "{\"k\":[\"{$two}\"]}", "{\"k\":[\"[REDACTED]\"]}", "{\"k\":123456789012}", "{\"k\":987654321098}",
+      "{\"k\":-0e-15}", "{\"k\":\"x{$one}\"}", "{\"k\":\"x{$two}\"}", "{\"k\":\"x[REDACTED]\"}", "{\"k\":\"{$one}{$two}\"}",
+      "{\"k\":\"{$two}{$one}\"}", "{\"token\":\"a\"}", "{\"token\":\"b\"}", "{\"token\":1}", "{\"token\":2}", "{\"token\":\"[REDACTED]\"}"];
+    alike := 0;
+    kept := 0;
+    each(i : texts) {
+      told := Told(texts[i]);
+      if(told->Has(one) | told->Has(two) | told->Has("123456789012") | told->Has("987654321098") | <>told->Equals(Told(texts[i]))) {
+        kept += 1;
+      };
+      for(j := i + 1; j < texts->Size(); j += 1;) {
+        if(told->Equals(Told(texts[j]))) {
+          alike += 1;
+          "    alike: {$texts[i]} and {$texts[j]}"->PrintLine();
+        };
+      };
+    };
+    Check("no two arguments are recorded alike, none keeps a key, each is recorded the same twice", alike = 0 & kept = 0);
+
+    # the mark is made with the tape's salt
+    tape := Taped("Use {$one}");
+    first := tape->ToString();
+    second := Taped("Use {$one}")->ToString();
+    at := first->Find("[REDACTED:");
+    mark := at < 0 ? "none" : first->SubString(at, 27);
+    Check("a mark is \"[REDACTED:\" and sixteen digits of a hash", at > -1 & mark->EndsWith("]") & <>first->Has(one));
+    Check("and another tape makes another of the same key", <>second->Has(mark) & second->Has("[REDACTED:"));
+    # what a replay hands back in a key's place is that mark, and it has to replay
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    Check("only the key's own mark from that tape replays in its place", replay->Run("Use {$mark}")->GetStopReason()->Equals("completed"));
+    loaded := AgentTape->Parse(first);
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(loaded);
+    Check("a tape read back makes the marks it was written with", loaded <> Nil & replay->Run("Use {$one}")->GetStopReason()->Equals("completed"));
+  }
+
+  #
+  # no message holds a key
+  #
+  function : TestDiagnostics() ~ Nil {
+    "-- what a replay says differs holds no key"->PrintLine();
+    secret := "examplecredential";
+    Redactor->Add(secret);
+    Redactor->Add("q7w8");
+
+    tape := AgentTape->New();
+    tape->Keep("clock", "12:00");
+    tape->Rewind();
+    tape->Keep(secret, "13:00");
+    why := tape->GetMismatch();
+    Check("a kept value of another name", why <> Nil & <>why->Has(secret));
+
+    tape := AgentTape->New();
+    tape->Keep("clock", "12:00");
+    tape->Rewind();
+    tape->Keep("the q7w8 name", "13:00");
+    why := tape->GetMismatch();
+    Check("a short key in the name", why <> Nil & <>why->Has("q7w8"));
+
+    # every place of a run: the prompt, the system prompt, a tool's name, description and schema
+    places := ["prompt", "system", "tool", "description", "schema", "kept", "early"];
+    leaked := String->New();
+    each(i : places) {
+      place := places[i];
+      each(turn : 2) {
+        # the key in the recording, then in the replay
+        old := turn = 0 ? secret : "plain";
+        new := turn = 0 ? "plain" : "{$secret} dXNlcjpleGFtcGxlY3JlZGVudGlhbA==";
+        result : AgentResult;
+        tape := AgentTape->New();
+        agent : Agent;
+        each(pass : 2) {
+          put := pass = 0 ? old : new;
+          registry := ToolRegistry->New();
+          name := place->Equals("tool") ? put->ReplaceAll(" ", "_")->ReplaceAll("=", "") : "t";
+          description := place->Equals("description") ? put : "A tool";
+          schema := place->Equals("schema") ? "{\"const\":\"{$put}\"}" : "{}";
+          registry->Add(AgentTool->New(name, description, JsonParser->TextToElement(schema), Echo->New()));
+          script := Vector->New()<AgentReply>;
+          script->AddBack(AgentReply->Ask("c1", name, "{}"));
+          script->AddBack(AgentReply->Say("done"));
+          agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+          agent->SetSystem(place->Equals("system") ? put : "Be brief.");
+          if(pass = 1) {
+            tape->Rewind();
+          };
+          agent->SetTape(tape);
+          if(place->Equals("kept")) {
+            tape->Keep(put, "v");
+          };
+          if(place->Equals("early") & pass = 1) {
+            tape->Keep(put, "v");
+          };
+          result := agent->Run(place->Equals("prompt") ? put : "go");
+        };
+        why := tape->GetMismatch();
+        said := "{$why} | {$result->GetError()} | {$result->ToString()} | {$result->GetStopReason()}";
+        if(why = Nil | said->Has(secret) | said->Has("dXNlcjpleGFtcGxlY3JlZGVudGlhbA")) {
+          leaked->Append(" {$place}/{$turn}");
+          "    {$place}: {$said}"->PrintLine();
+        };
+      };
+    };
+    Check("the prompt, the system prompt, a tool's name, description and schema, a kept name: none is said with its key{$leaked}", leaked->Size() = 0);
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("long", "A tool", JsonParser->TextToElement("{}"), Long->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "long", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    transcript := Agent->New(ScriptedBackend->New(script), registry)->Run("go")->ToString();
+    Check("a key that a transcript would cut in two is taken out whole", transcript->Has("long") & <>transcript->Has("examplecre"));
+
+    Check("why a file is not loaded names no key", <>(AgentTape->LoadProblem("no-such-{$secret}.tape") ?? "none")->Has(secret)
+      & AgentTape->LoadProblem("no-such-file.tape") <> Nil);
+    Check("nor why a text is not a tape", <>(AgentTape->Problem("{\"{$secret}\":1,\"{$secret}\":2}\n{}\n") ?? "none")->Has(secret));
+  }
+
+  # whether a tape that is given this text in every place keeps any of these
+  function : Held(text : String, gone : String[]) ~ String {
+    holder := "{\"whole\":\"{$text}\",\"pre\":\"{$text} tail\",\"suf\":\"head {$text}\",\"mid\":\"a {$text} b\",\"list\":[\"{$text}\",1],\"deep\":{\"x\":{\"y\":[\"{$text}\"]}}}";
+    inner := JsonElement->New(holder)->ToString();
+    tape := AgentTape->New();
+    tape->Keep("bare", text);
+    tape->Keep("prose", "it says {$text} here");
+    tape->Keep("json", holder);
+    tape->Keep("deeper", "{\"s\":{$inner}}");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool for {$text}", JsonParser->TextToElement("{\"const\":{$inner},\"enum\":[\"{$text}\"]}"), Echo->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "t", holder));
+    script->AddBack(AgentReply->Say("it was {$text}"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetSystem("System {$text}");
+    agent->SetTape(tape);
+    agent->Run("prompt {$text}\nand {$holder}");
+    out := "{$tape->ToString()}\n{$tape->MaskedArguments(JsonParser->TextToElement(holder))}";
+    # a text that is not JSON is looked through as it is written, with no escape read
+    if(<>text->Has("\\")) {
+      out := "{$out}\n{$Redactor->Scrub(holder)}\n{$Redactor->Scrub(text)}";
+    };
+    found := String->New();
+    each(i : gone) {
+      if(out->Has(gone[i])) {
+        found->Append(" '{$gone[i]}'");
+      };
+    };
+    return found;
+  }
+
+  function : UrlSafe(text : String) ~ String {
+    return text->ReplaceAll("+", "-")->ReplaceAll("/", "_")->ReplaceAll("=", "");
+  }
+
+  function : Percent(text : String, every : Int) ~ String {
+    out := String->New();
+    bytes := text->ToByteArray();
+    each(i : bytes) {
+      if(i % every = 0) {
+        out->Append('%');
+        digits := "0123456789ABCDEF";
+        value := bytes[i]->As(Int);
+        out->Append(digits->Get(value / 16));
+        out->Append(digits->Get(value % 16));
+      }
+      else {
+        out->Append(bytes[i]->As(Char));
+      };
+    };
+    return out;
+  }
+
+  #
+  # what is taken out
+  #
+  function : TestRedaction() ~ Nil {
+    "-- keys of every length, in every encoding and place"->PrintLine();
+    # one whose base64 has both of the characters the two alphabets differ in
+    secrets := ["examplecredential", "ex>>ample??cred~~~", "abc123", "k9z2"];
+    wrong := 0;
+    tried := 0;
+    each(s : secrets) {
+      secret := secrets[s];
+      Redactor->Add(secret);
+      forms := Vector->New()<String>;
+      if(<>secret->Has(">")) {
+        forms->AddBack(secret);
+        if(secret->Size() > 7) {
+          forms->AddBack("ex\\u0061{$secret->SubString(3, secret->Size() - 3)}");
+        };
+      };
+      forms->AddBack(Percent(secret, 1));
+      forms->AddBack(Percent(secret, 2));
+      forms->AddBack(Percent(secret, 5));
+      forms->AddBack(Percent(Percent(secret, 1), 3));
+      forms->AddBack(Percent(secret, 1)->ToLower());
+      # at each of the three places a text can start in base64, with text after it or not
+      leads := ["", "u", "us", "user:", "a-longer-user-name:"];
+      trails := ["", "!", "@host", ":more"];
+      each(i : leads) {
+        each(j : trails) {
+          plain := "{$leads[i]}{$secret}{$trails[j]}";
+          encoded := Cipher.Encrypt->Base64(plain->ToByteArray());
+          forms->AddBack(encoded);
+          forms->AddBack(UrlSafe(encoded));
+          if(i = 3 & j = 0) {
+            forms->AddBack("Basic {$encoded}");
+          };
+        };
+      };
+      each(i : forms) {
+        form := forms->Get(i);
+        gone := String->New[2];
+        gone[0] := form;
+        gone[1] := secret;
+        tried += 1;
+        found := Held(form, gone);
+        if(found->Size() > 0) {
+          wrong += 1;
+          if(wrong < 12) {
+            "    kept: {$found} of the key '{$secret}' written as {$form}"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$tried} ways to write four keys, none is kept in any place", wrong = 0 & tried > 150);
+
+    Check("a short key is taken out where it stands alone",
+      Redactor->Scrub("abc123 (abc123) \"abc123\" k=abc123&x")->Equals("[REDACTED] ([REDACTED]) \"[REDACTED]\" k=[REDACTED]&x"));
+    Check("and left inside a longer word", Redactor->Scrub("xabc123 abc1234 9abc123z")->Equals("xabc123 abc1234 9abc123z"));
+    Redactor->Add("q7");
+    Check("down to two characters", Redactor->Scrub("q7 aq7 q7b (q7)")->Equals("[REDACTED] aq7 q7b ([REDACTED])"));
+    tape := AgentTape->New();
+    tape->Keep("credential", "abc123");
+    tape->Keep("header", "{\"Authorization\":\"Basic dXNlcjpwYXNzd29yZA==\"}");
+    text := tape->ToString();
+    Check("a tape keeps neither a six-character key nor a Basic header", <>text->Has("abc123") & <>text->Has("dXNlcjpwYXNzd29yZA"));
+
+    "-- every header and member that is named for a credential"->PrintLine();
+    values := ["Basic dXNlcjpwYXNzd29yZA==", "Bearer zzTOKENzz.payload.sig", "Token 0a1b2c3d4e5f", "Digest username=u, response=6629fae49393a05397450978507c4ef1",
+      "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261220/us-east-1/s3/aws4_request, Signature=fe5f80f77d5fa3be", "Custom-Scheme zz-private-zz", "zz-bare-value-zz",
+      "sid=zz31d4d96e407aad42zz; Path=/; HttpOnly"];
+    tells := ["dXNlcjpwYXNzd29yZA", "zzTOKENzz", "0a1b2c3d4e5f", "6629fae49393a05397450978507c4ef1", "fe5f80f77d5fa3be", "zz-private-zz", "zz-bare-value-zz", "zz31d4d96e407aad42zz"];
+    names := ["Authorization", "authorization", "Proxy-Authorization", "X-Api-Key", "x-api-key", "api-key", "api_key", "apiKey", "apikey", "Cookie", "Set-Cookie",
+      "token", "Token", "secret", "password", "passwd", "credential", "credentials", "access_token", "refresh_token", "client_secret", "bearer",
+      "accessToken", "refreshToken", "clientSecret", "id token", "X-Auth-Token", "secret_key", "private-key", "awsSecretAccessKey"];
+    wrong := 0;
+    tried := 0;
+    each(n : names) {
+      each(v : values) {
+        name := names[n];
+        value := values[v];
+        tell := String->New[1];
+        tell[0] := tells[v];
+        member := "{\"host\":\"example.org\",\"{$name}\":\"{$value}\",\"after\":\"kept-after\"}";
+        inner := JsonElement->New(member)->ToString();
+        tape := AgentTape->New();
+        tape->Keep("json", member);
+        tape->Keep("nested", "{\"request\":{\"headers\":[{$member}]}}");
+        tape->Keep("string", "{\"body\":{$inner}}");
+        out := "{$tape->ToString()}\n{$tape->MaskedArguments(JsonParser->TextToElement(member))}";
+        tried += 1;
+        if(out->Has(tell[0]) | <>out->Has("kept-after") | <>out->Has("example.org")) {
+          wrong += 1;
+          if(wrong < 12) {
+            "    kept under '{$name}': {$value}"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$tried} members named for a credential, the value of none is kept, and what stands beside each is", wrong = 0 & tried > 200);
+
+    lines := ["Authorization", "Proxy-Authorization", "authorization", "Cookie", "Set-Cookie", "X-Api-Key", "x-api-key", "Api-Key", "api-key"];
+    wrong := 0;
+    tried := 0;
+    each(n : lines) {
+      each(v : values) {
+        request := "POST /v1 HTTP/1.1\r\nHost: example.org\r\n{$lines[n]}: {$values[v]}\r\nAccept: kept-after\r\n\r\nbody";
+        tape := AgentTape->New();
+        tape->Keep("request", request);
+        tape->Keep("one line", "{$lines[n]}: {$values[v]}");
+        out := "{$tape->ToString()}\n{$Redactor->Scrub(request)}";
+        tried += 1;
+        if(out->Has(tells[v]) | <>out->Has("kept-after") | <>out->Has("example.org")) {
+          wrong += 1;
+          if(wrong < 12) {
+            "    kept after '{$lines[n]}:': {$values[v]}"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$tried} header lines, the value of none is kept, and the lines beside each are", wrong = 0 & tried > 60);
+
+    Check("a number under such a name goes too", <>Told("{\"token\":4815162342,\"port\":8080}")->Has("4815162342")
+      & Told("{\"token\":4815162342,\"port\":8080}")->Has("8080"));
+    tape := AgentTape->New();
+    tape->Keep("json", "{\"password\":4815162342,\"port\":8080}");
+    Check("in JSON that a string holds too", <>tape->ToString()->Has("4815162342") & tape->ToString()->Has("8080"));
+    plain := "{\"max_tokens\":4096,\"input_tokens\":12,\"tokenCount\":7,\"token_type\":\"word\",\"keyboard\":\"qwerty\",\"secretary\":\"Ada\",\"author\":\"Bo\",\"monkey\":\"see\",\"passwordless\":\"yes\"}";
+    Told(plain)->PrintLine();
+    Check("names that only look like one are left", Told(plain)->Equals(JsonParser->TextToElement(plain)->ToString()));
+  }
+
+  # the names in a directory
+  function : Names(dir : String) ~ String {
+    out := String->New();
+    names := Directory->List(dir);
+    if(names <> Nil) {
+      each(i : names) {
+        if(<>names[i]->Equals(".") & <>names[i]->Equals("..")) {
+          out->Append("{$names[i]};");
+        };
+      };
+    };
+    return out;
+  }
+
+  #
+  # a tape's file
+  #
+  function : TestSave() ~ Nil {
+    "-- a tape is saved to a file of its owner's alone, in one step"->PrintLine();
+    windows := Runtime->GetPlatform()->Has("Windows");
+    id := Runtime->GetProcessId();
+    dir := "agent-tape-safety-{$id}";
+    Directory->Create(dir);
+    path := "{$dir}/run.tape";
+
+    first := Taped("the first prompt");
+    Check("saves", first->Save(path) & first->GetSaveError() = Nil);
+    saved := FileReader->ReadFile(path);
+    Check("what is saved is the tape", saved <> Nil & saved->Equals(first->ToString()) & AgentTape->Load(path) <> Nil);
+    Check("and nothing else is left beside it", Names(dir)->Equals("run.tape;"));
+    if(windows) {
+      output := Runtime->CommandOutput("icacls \"{$dir}\\run.tape\"");
+      listing := output = Nil ? "" : output->ToString();
+      listing->PrintLine();
+      Check("its access list names no group of other users", listing->Has("SYSTEM") & <>listing->Has("BUILTIN") & <>listing->Has("Everyone") & <>listing->Has("Authenticated Users"));
+    }
+    else {
+      output := Runtime->CommandOutput("ls -l {$path}");
+      listing := output = Nil ? "" : output->ToString();
+      Check("only its owner can read or write it (mode 0600)", listing->Has("-rw-------"));
+    };
+
+    second := Taped("the second prompt");
+    Check("saves over a tape", second->Save(path));
+    saved := FileReader->ReadFile(path);
+    Check("which is replaced whole", saved <> Nil & saved->Equals(second->ToString()) & Names(dir)->Equals("run.tape;"));
+    if(<>windows) {
+      output := Runtime->CommandOutput("ls -l {$path}");
+      listing := output = Nil ? "" : output->ToString();
+      Check("and is its owner's alone again, whatever the old file was", listing->Has("-rw-------"));
+    };
+
+    Check("a directory is refused", <>first->Save(dir) & first->GetSaveError() <> Nil);
+    Check("and a file in a directory that is not there", <>first->Save("{$dir}/none/run.tape") & first->GetSaveError() <> Nil);
+    no_path : String := Nil;
+    Check("and no path", <>first->Save(no_path));
+    Check("the tape saved before is as it was", FileReader->ReadFile(path)->Equals(second->ToString()) & Names(dir)->Equals("run.tape;"));
+
+    # a link: the file it names is not written, and stays a link
+    target := "{$dir}/target.txt";
+    FileWriter->WriteFile(target, "not a tape");
+    link := "{$dir}/link.tape";
+    if(SymbolicLink->Create(link, "target.txt")) {
+      Check("a symbolic link is refused", <>first->Save(link) & first->GetSaveError()->Has("link"));
+      Check("what it names is not written", FileReader->ReadFile(target)->Equals("not a tape") & SymbolicLink->Exists(link));
+      dangling := "{$dir}/dangling.tape";
+      SymbolicLink->Create(dangling, "nowhere.txt");
+      Check("nor is a link that names nothing followed", <>first->Save(dangling) & <>File->Exists("{$dir}/nowhere.txt"));
+      Check("a link is not loaded", AgentTape->Load(link) = Nil & AgentTape->LoadProblem(link)->Has("link"));
+      SymbolicLink->Delete(link);
+      SymbolicLink->Delete(dangling);
+      Check("a link to a tape is not loaded either", SymbolicLink->Create(link, "run.tape") & AgentTape->Load(link) = Nil
+        & AgentTape->LoadProblem(link)->Has("symbolic link"));
+      Check("unless it is asked for", AgentTape->Load(link, AgentTape->MaxBytes(), true) <> Nil);
+      SymbolicLink->Delete(link);
+    }
+    else {
+      "  [SKIP] symbolic links can't be made here"->PrintLine();
+    };
+    File->Delete(target);
+
+    if(<>windows) {
+      # a directory that can't be written: the save fails and the tape in it is as it was
+      Runtime->Command("chmod 555 {$dir}");
+      probe := "{$dir}/probe.txt";
+      if(FileWriter->WriteFile(probe, "x")) {
+        File->Delete(probe);
+        "  [SKIP] this user writes to a read-only directory"->PrintLine();
+      }
+      else {
+        Check("a save that can't write fails", <>first->Save(path) & first->GetSaveError() <> Nil);
+        Check("and the tape is as it was", FileReader->ReadFile(path)->Equals(second->ToString()));
+      };
+      Runtime->Command("chmod 755 {$dir}");
+      Check("nothing is left beside it", Names(dir)->Equals("run.tape;"));
+    };
+
+    File->Delete(path);
+    Directory->Delete(dir);
+  }
+
+  #
+  # a member given twice
+  #
+  function : TestDuplicates() ~ Nil {
+    "-- a tape with a member given twice is not read"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement("{}"), Echo->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "t", "{\"a\":{\"b\":1}}"));
+    script->AddBack(AgentReply->Say("approved"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    text := tape->ToString();
+    Check("the tape itself is read", AgentTape->Parse(text) <> Nil & AgentTape->Problem(text) = Nil & text->Has("\"text\":\"approved\""));
+
+    edits := Vector->New()<String>;
+    edits->AddBack("\"text\":\"approved\"|\"text\":\"approved\",\"text\":\"rejected\"");
+    edits->AddBack("\"text\":\"approved\"|\"text\":\"rejected\",\"text\":\"approved\"");
+    edits->AddBack("\"text\":\"approved\"|\"text\":\"approved\",\"te\\u0078t\":\"rejected\"");
+    edits->AddBack("\"text\":\"approved\"|\"\\u0074\\u0065\\u0078\\u0074\":\"rejected\",\"text\":\"approved\"");
+    edits->AddBack("\"text\":\"approved\"|\"text\":\"approved\" , \"text\" : \"rejected\"");
+    edits->AddBack("\"id\":\"c1\"|\"id\":\"c1\",\"id\":\"c2\"");
+    edits->AddBack("\"name\":\"t\"|\"name\":\"t\",\"n\\u0061me\":\"u\"");
+    edits->AddBack("\"event\":\"tool\"|\"event\":\"tool\",\"event\":\"model\"");
+    edits->AddBack("\"version\":2|\"version\":2,\"version\":2");
+    edits->AddBack("\"event\":\"end\"|\"event\":\"end\",\"deep\":{\"a\":[{\"b\":{\"c\":1,\"d\":[2],\"c\":3}}]}");
+    wrong := 0;
+    each(i : edits) {
+      parts := edits->Get(i)->Split("|");
+      if(<>text->Has(parts[0])) {
+        wrong += 1;
+        "    the tape has no {$parts[0]}"->PrintLine();
+      }
+      else {
+        edited := Sealed(text->ReplaceAll(parts[0], parts[1]));
+        why := AgentTape->Problem(edited);
+        if(AgentTape->Parse(edited) <> Nil | why = Nil) {
+          wrong += 1;
+          "    read: {$parts[1]}"->PrintLine();
+        }
+        else if(<>why->Has("given twice")) {
+          wrong += 1;
+          "    {$parts[1]}: {$why}"->PrintLine();
+        };
+      };
+    };
+    Check("at any depth and however the name is spelled", wrong = 0);
+    seal := Lines(text)->Get(Lines(text)->Size() - 1);
+    twice := text->ReplaceAll(seal, seal->ReplaceAll("\"event\":\"sealed\"", "\"event\":\"sealed\",\"event\":\"sealed\""));
+    Check("in the last line too", AgentTape->Parse(twice) = Nil & AgentTape->Problem(twice)->Has("given twice"));
+
+    # a name twice in a string is the string's own, and the same name in two objects is two names
+    tape := AgentTape->New();
+    tape->Keep("json", "{\"a\":1,\"a\":2}");
+    tape->Keep("again", "{\"a\":{\"a\":{\"a\":[{\"a\":1},{\"a\":2}]}}}");
+    Check("a name given twice inside a string is not the tape's", AgentTape->Parse(tape->ToString()) <> Nil);
+
+    # a large tape is looked through in good time
+    tape := AgentTape->New();
+    for(i := 0; i < 20000; i += 1;) {
+      tape->Keep("name {$i}", "{\"value\":[{$i},{\"at\":\"a \\\"quoted\\\" text\"}]}");
+    };
+    large := tape->ToString();
+    timer := System.Time.Timer->New();
+    timer->Start();
+    loaded := AgentTape->Parse(large);
+    timer->End();
+    millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
+    bytes := large->Size();
+    "    {$bytes} characters, 20000 events: read in {$millis} ms"->PrintLine();
+    Check("a tape of 20,000 events is read, in under 20 seconds", loaded <> Nil & loaded->Size() = 20000 & millis < 20000);
+  }
+
+  #
+  # limits
+  #
+  function : TestLimits() ~ Nil {
+    "-- a tape that is too large or too deep is not read"->PrintLine();
+    id := Runtime->GetProcessId();
+    path := "agent-tape-limit-{$id}.tape";
+    tape := Taped("a prompt");
+    tape->Save(path);
+    size := File->Size(path);
+    Check("a file of exactly the limit is read", size > 0 & AgentTape->Load(path, size, false) <> Nil);
+    Check("one byte over is not", AgentTape->Load(path, size - 1, false) = Nil & AgentTape->Load(path, 0, false) = Nil);
+    Check("the limit is 256 MiB unless another is given", AgentTape->MaxBytes() = 268435456 & AgentTape->Load(path) <> Nil);
+
+    # a file that says it is larger than the limit: nothing of it is read
+    writer := FileWriter->New(path);
+    made := writer->IsOpen();
+    if(made) {
+      made := writer->Seek(AgentTape->MaxBytes());
+      writer->WriteString("x");
+      writer->Close();
+    };
+    if(made & File->Size(path) > AgentTape->MaxBytes()) {
+      timer := System.Time.Timer->New();
+      timer->Start();
+      loaded := AgentTape->Load(path);
+      why := AgentTape->LoadProblem(path);
+      timer->End();
+      millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
+      Check("a file larger than the limit is refused before it is read ({$millis} ms)", loaded = Nil & why <> Nil & why->Has("more than") & millis < 5000);
+    }
+    else {
+      "  [SKIP] a file larger than the limit can't be made here"->PrintLine();
+    };
+    File->Delete(path);
+
+    deep := String->New();
+    # the event is one level, and these are 64 more
+    each(i : 64) {
+      deep->Append('[');
+    };
+    each(i : 64) {
+      deep->Append(']');
+    };
+    text := Sealed(tape->ToString()->ReplaceAll("\"event\":\"end\"", "\"event\":\"end\",\"extra\":{$deep}"));
+    Check("65 levels deep is refused", AgentTape->Parse(text) = Nil & AgentTape->Problem(text)->Has("nested"));
+    text := Sealed(tape->ToString()->ReplaceAll("\"event\":\"end\"", "\"event\":\"end\",\"extra\":{$deep->SubString(1, 126)}"));
+    Check("64 levels is read", AgentTape->Parse(text) <> Nil);
+
+    # more events than a tape may have: counted before any is looked at
+    lines := Lines(tape->ToString());
+    many := String->New();
+    many->Append(lines->Get(0));
+    many->Append('\n');
+    limit := AgentTape->MaxEvents();
+    for(i := 0; i <= limit; i += 1;) {
+      many->Append("{}\n");
+    };
+    many->Append(lines->Get(lines->Size() - 1));
+    many->Append('\n');
+    timer := System.Time.Timer->New();
+    timer->Start();
+    why := AgentTape->Problem(many);
+    timer->End();
+    millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
+    Check("one event more than {$limit} is refused ({$millis} ms)", why <> Nil & why->Has("events, more than"));
+  }
+
+  #
+  # a tape cut short
+  #
+  function : TestSeal() ~ Nil {
+    "-- a tape that is cut short or added to is not read"->PrintLine();
+    tape := AgentTape->New();
+    agent := Agent->New(Saying("one"), ToolRegistry->New());
+    agent->SetTape(tape);
+    agent->Run("first");
+    agent := Agent->New(Saying("two"), ToolRegistry->New());
+    agent->SetTape(tape);
+    agent->Run("second");
+    text := tape->ToString();
+    lines := Lines(text);
+    count := lines->Size();
+    Check("two runs: a first line, four events and a last line", count = 6 & lines->Get(0)->Has("\"salt\":\"") & lines->Get(0)->Has("\"version\":2")
+      & lines->Get(5)->Has("\"event\":\"sealed\"") & lines->Get(5)->Has("\"events\":4") & lines->Get(2)->Has("\"event\":\"end\""));
+    Check("it is read", AgentTape->Parse(text) <> Nil & AgentTape->Problem(text) = Nil);
+
+    # after the first run, where the old tape was a whole tape of one run
+    first_run := Joined(lines, 0, 3);
+    Check("cut after the first run", AgentTape->Parse(first_run) = Nil & AgentTape->Problem(first_run)->Has("cut short"));
+    Check("the same with the old last line", AgentTape->Parse("{$first_run}{$lines->Get(5)}\n") = Nil
+      & AgentTape->Problem("{$first_run}{$lines->Get(5)}\n")->Has("cut short"));
+    wrong := 0;
+    for(cut := 1; cut < text->Size(); cut += 1;) {
+      if(AgentTape->Parse(text->SubString(0, cut)) <> Nil) {
+        # only the line end after the last line may go
+        if(cut < text->Size() - 1) {
+          wrong += 1;
+        };
+      };
+    };
+    Check("cut at any character", wrong = 0);
+    Check("the first line alone, and no text", AgentTape->Parse("{$lines->Get(0)}\n") = Nil & AgentTape->Parse("") = Nil & AgentTape->Parse("\n\n") = Nil);
+    Check("an event after the last line", AgentTape->Parse("{$text}{$lines->Get(2)}\n") = Nil);
+    Check("an event put in", AgentTape->Parse("{$Joined(lines, 0, 3)}{$lines->Get(2)}\n{$Joined(lines, 3, 3)}") = Nil);
+    Check("two events the other way round", AgentTape->Parse("{$lines->Get(0)}\n{$Joined(lines, 3, 2)}{$Joined(lines, 1, 2)}{$lines->Get(5)}\n") = Nil);
+    changed := text->ReplaceAll("\"text\":\"one\"", "\"text\":\"won\"");
+    Check("a changed character", <>changed->Equals(text) & AgentTape->Parse(changed) = Nil & AgentTape->Problem(changed)->Has("checksum"));
+    Check("another salt", AgentTape->Parse(text->ReplaceAll(lines->Get(0), "{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":2}")) = Nil);
+    Check("a tape of the first version", AgentTape->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n")) = Nil
+      & AgentTape->Problem(Sealed("{\"event\":\"tape\",\"version\":1}\n"))->Has("version 2"));
+    Check("a tape in the middle of a tape", AgentTape->Parse(Sealed("{$Joined(lines, 0, 3)}{$lines->Get(0)}\n{$Joined(lines, 3, 2)}")) = Nil);
+    empty := AgentTape->New()->ToString();
+    Check("a tape of no events is a tape", AgentTape->Parse(empty) <> Nil & AgentTape->Parse(empty)->Size() = 0);
+  }
+
+  # what the file tool gives for a path
+  function : Reading(registry : ToolRegistry, path : String) ~ AgentToolResult {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "read_file", "{\"path\":\"{$path}\"}"));
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    return agent->Run("go")->GetSteps()->Get(0)->GetResults()->Get(0);
+  }
+
+  function : TestLinks() ~ Nil {
+    "-- what a file tool reads"->PrintLine();
+    id := Runtime->GetProcessId();
+    dir := "agent-tape-links-{$id}";
+    Directory->Create(dir);
+    Directory->Create("{$dir}/box");
+    FileWriter->WriteFile("{$dir}/outside.txt", "outside the sandbox");
+    FileWriter->WriteFile("{$dir}/box/inside.txt", "inside the sandbox");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTools->ReadFile("{$dir}/box"));
+    Check("a file in the sandbox is read", Reading(registry, "inside.txt")->GetContent()->Has("inside the sandbox"));
+    if(SymbolicLink->Create("{$dir}/box/out.txt", "../outside.txt")) {
+      result := Reading(registry, "out.txt");
+      Check("a link out of it is not followed", <>result->IsOk() & <>result->GetContent()->Has("outside the sandbox"));
+      SymbolicLink->Delete("{$dir}/box/out.txt");
+    }
+    else {
+      "  [SKIP] symbolic links can't be made here"->PrintLine();
+    };
+    File->Delete("{$dir}/box/inside.txt");
+    File->Delete("{$dir}/outside.txt");
+    Directory->Delete("{$dir}/box");
+    Directory->Delete(dir);
+  }
+
+  # one run recorded with one model and replayed with another
+  function : Modelled(recorded : Model, replayed : ChatBackend, check : Bool, why : String) ~ String {
+    tape := AgentTape->New();
+    live := Agent->New(recorded, ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run("go");
+    loaded := AgentTape->Parse(tape->ToString());
+    loaded->SetCheckSettings(check);
+    replay := Agent->New(replayed, ToolRegistry->New());
+    replay->SetTape(loaded);
+    stop := replay->Run("go")->GetStopReason();
+    if(why <> Nil & loaded->GetMismatch() <> Nil) {
+      why->Append(loaded->GetMismatch());
+    };
+    return stop;
+  }
+
+  #
+  # the model and its settings
+  #
+  function : TestSettings() ~ Nil {
+    "-- the model and its settings are compared"->PrintLine();
+    why := String->New();
+    Check("the same model and settings replay", Modelled(Model->New("m-1", "0.5"), Model->New("m-1", "0.5"), true, Nil)->Equals("completed"));
+    Check("another model does not", Modelled(Model->New("m-1", "0.5"), Model->New("m-2", "0.5"), true, why)->Equals("replay_mismatch"));
+    Check("and the replay says what differs", why->Has("the model or its settings differ") & why->Has("m-1") & why->Has("m-2"));
+    Check("nor another setting", Modelled(Model->New("m-1", "0.5"), Model->New("m-1", "0.7"), true, Nil)->Equals("replay_mismatch"));
+    Check("nor a backend that says nothing of its model", Modelled(Model->New("m-1", "0.5"), Silent(), true, Nil)->Equals("replay_mismatch"));
+    Check("unless the tape is told not to compare them", Modelled(Model->New("m-1", "0.5"), Model->New("m-2", "0.9"), false, Nil)->Equals("completed")
+      & Modelled(Model->New("m-1", "0.5"), Silent(), false, Nil)->Equals("completed"));
+    Redactor->Add("examplecredential");
+    why := String->New();
+    stop := Modelled(Model->New("m-examplecredential", "0.5"), Model->New("m-2", "0.5"), true, why);
+    Check("a key in a setting is not recorded or said", stop->Equals("replay_mismatch") & <>why->Has("examplecredential") & why->Has("[REDACTED"));
+    Check("and such a tape replays", Modelled(Model->New("m-examplecredential", "0.5"), Model->New("m-examplecredential", "0.5"), true, Nil)->Equals("completed"));
+
+    anthropic := AnthropicBackend->New("claude-sonnet-5-5", "examplecredential")->SetMaxTokens(512)->SetTemperature(0.25)->GetSettings();
+    openai := OpenAIBackend->New("gpt-5", "examplecredential")->GetSettings();
+    gemini := GeminiBackend->New("gemini-2.5-flash", "examplecredential")->GetSettings();
+    ollama := OllamaBackend->New("llama3.2")->GetSettings();
+    "    {$anthropic}\n    {$openai}\n    {$gemini}\n    {$ollama}"->PrintLine();
+    Check("each backend says its provider, its model and what is set", anthropic->Has("\"provider\":\"anthropic\"") & anthropic->Has("\"model\":\"claude-sonnet-5-5\"")
+      & anthropic->Has("\"max_tokens\":512") & anthropic->Has("\"temperature\":0.25") & openai->Has("\"model\":\"gpt-5\"") & <>openai->Has("temperature")
+      & gemini->Has("\"model\":\"gemini-2.5-flash\"") & ollama->Has("\"provider\":\"ollama\"") & ollama->Has("\"model\":\"llama3.2\""));
+    Check("and never its key", <>"{$anthropic}{$openai}{$gemini}{$ollama}"->Has("examplecredential"));
+  }
+
+  #
+  # what a backend says went wrong
+  #
+  function : TestBackendErrors() ~ Nil {
+    "-- what a backend says went wrong holds no key"->PrintLine();
+    secret := "examplecredential";
+    Redactor->Add(secret);
+    spelled := ["{$secret}", "Bearer {$secret}", "key={$secret}&x", Cipher.Encrypt->Base64("user:{$secret}"->ToByteArray()), "example%63redential"];
+    bodies := ["{\"promptFeedback\":{\"blockReason\":\"@\"}}", "{\"promptFeedback\":{\"blockReason\":\"@\",\"blockReasonMessage\":\"@\"}}",
+      "{\"error\":{\"message\":\"@\",\"status\":\"@\",\"code\":\"@\",\"type\":\"@\",\"param\":\"@\"}}", "{\"type\":\"error\",\"error\":{\"type\":\"@\",\"message\":\"@\"}}",
+      "{\"error\":\"@\"}", "{\"error\":{\"@\":\"@\"}}", "{\"candidates\":[{\"finishReason\":\"@\"}]}", "{\"candidates\":[]}", "{\"choices\":[{\"finish_reason\":\"@\"}]}",
+      "{\"choices\":[{\"message\":{\"refusal\":\"@\"}}]}", "{\"content\":\"@\"}", "{\"message\":\"@\",\"done_reason\":\"@\"}", "{\"@\":\"@\"}", "@", "{\"error\":[\"@\"]}",
+      "{\"stop_reason\":\"@\",\"content\":[{\"type\":\"@\"}]}"];
+    leaked := 0;
+    said := 0;
+    tried := 0;
+    each(b : bodies) {
+      each(s : spelled) {
+        body := bodies[b]->ReplaceAll("@", spelled[s]);
+        errors := Vector->New()<String>;
+        anthropic := AnthropicBackend->New("claude-sonnet-5-5", "k");
+        anthropic->ParseBody(body);
+        errors->AddBack(anthropic->GetLastError());
+        openai := OpenAIBackend->New("gpt-5", "k");
+        openai->ParseBody(body);
+        errors->AddBack(openai->GetLastError());
+        gemini := GeminiBackend->New("gemini-2.5-flash", "k");
+        gemini->ParseBody(body);
+        errors->AddBack(gemini->GetLastError());
+        ollama := OllamaBackend->New("llama3.2");
+        ollama->ParseBody(body);
+        errors->AddBack(ollama->GetLastError());
+        each(e : errors) {
+          error := errors->Get(e);
+          tried += 1;
+          if(error <> Nil) {
+            said += 1;
+            if(error->Has(secret) | error->Has(spelled[3]) | error->Has(spelled[4])) {
+              leaked += 1;
+              if(leaked < 8) {
+                "    backend {$e}: {$error}"->PrintLine();
+              };
+            };
+          };
+        };
+      };
+    };
+    Check("of {$tried} bodies read by the four backends, {$said} gave an error and none of them a key", leaked = 0 & said > 40);
+    gemini := GeminiBackend->New("gemini-2.5-flash", "k");
+    gemini->ParseBody("{\"promptFeedback\":{\"blockReason\":\"{$secret}\"}}");
+    Check("a block reason is said with the key taken out", gemini->GetLastError() <> Nil & gemini->GetLastError()->Has("blocked") & <>gemini->GetLastError()->Has(secret));
+  }
+
+  #
+  # two tapes
+  #
+  function : TestTapesApart() ~ Nil {
+    "-- what one tape could not keep apart is not another tape's"->PrintLine();
+    Redactor->Add("#0#2]zq-tail");
+    Check("a run that can't be kept apart is not replayed", Unkept()->Equals("replay_mismatch"));
+    Check("and the next run on another tape is", Prompted("a prompt", "a prompt")->Equals("completed"));
+
+    # while a tool of one agent runs, another agent records such a run on its own tape
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("nested", "Runs another agent", JsonParser->TextToElement("{}"), Nested->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "nested", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    first := live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    second := replay->Run("go");
+    Check("a run during which another tape gave up replays", first->GetStopReason()->Equals("completed") & second->GetStopReason()->Equals("completed")
+      & tape->GetMismatch() = Nil);
+
+    # and on threads
+    clean := Recorder->New(true, 40);
+    extra := Recorder->New(true, 40);
+    noisy := Recorder->New(false, 40);
+    clean->Execute(Nil);
+    noisy->Execute(Nil);
+    extra->Execute(Nil);
+    clean->Join();
+    noisy->Join();
+    extra->Join();
+    Check("80 runs recorded on two threads replay while a third records 40 that can't be", clean->GetBad() = 0 & extra->GetBad() = 0);
+  }
+}

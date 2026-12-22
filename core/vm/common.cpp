@@ -14715,7 +14715,10 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
     return true;
   }
 
-  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // FILE_FLAG_OPEN_REPARSE_POINT: a symbolic link is the name itself and is not followed, so
+  // CREATE_NEW fails on one that points at nothing instead of making the file it points at
+  HANDLE handle = CreateFileW((const wchar_t*)(name + 3), GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   LocalFree(attributes.lpSecurityDescriptor);
   if(handle == INVALID_HANDLE_VALUE) {
     PushInt(0, op_stack, stack_pos);

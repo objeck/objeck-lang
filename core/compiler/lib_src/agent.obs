@@ -115,6 +115,20 @@ bundle API.Agent {
 	}
 
 	#~
+	A backend that can say which model it asks and with what settings. A tape records what it
+	says with each model call, and a replay stops with "replay_mismatch" when it says something
+	else: see AgentTape->SetCheckSettings. The backends of this library implement it; for one
+	that does not, the tape records the provider's name alone.
+	~#
+	interface ChatSettings {
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON with the provider, the model's name, the address asked and each sampling setting that is set; never a key
+		~#
+		method : virtual : public : GetSettings() ~ String;
+	}
+
+	#~
 	One model, behind the one method the loop needs. A backend turns the neutral conversation and tool
 	list into its provider's request, sends it and turns the response back into an AgentReply.
 	~#
@@ -1369,7 +1383,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 				out->Append(" -> ");
 				out->Append(result->GetStatus());
 				out->Append(": ");
-				out->Append(result->GetContent()->Truncate(300, "..."));
+				out->Append(Redactor->Scrub(result->GetContent())->Truncate(300, "..."));
 				out->Append('\n');
 				j += 1;
 			};
@@ -4675,6 +4689,16 @@ result->GetText()->PrintLine();
 
 				# read before every attempt and after the trace has seen it start, which is where a
 				# replay compares it: a sink, or a backend that fails, may have changed the request
+				if(@tape <> Nil) {
+					if(@backend->TypeOf(ChatSettings)) {
+						@tape->Settings(@backend->As(ChatSettings)->GetSettings());
+					}
+					else {
+						provider := JsonElement->New(JsonElement->JsonType->OBJECT);
+						provider->Insert("provider", @backend->GetName());
+						@tape->Settings(provider->ToString());
+					};
+				};
 				if(@tape <> Nil & <>@replaying) {
 					@tape->Sent(@conversation, tools);
 				};
@@ -4715,16 +4739,16 @@ result->GetText()->PrintLine();
 					};
 					if(how->Equals("done")) {
 						reply := slot->GetReply();
-						@last_error := slot->GetFailure();
+						@last_error := Redactor->Scrub(slot->GetFailure());
 					}
 					else if(how->Equals("timeout")) {
-						@last_error := "the model call took longer than {$limit} ms and was abandoned";
+						@last_error := Redactor->Scrub("the model call took longer than {$limit} ms and was abandoned");
 					};
 				}
 				else {
 					reply := @backend->Chat(@conversation, tools);
 					if(reply = Nil) {
-						@last_error := @backend->GetLastError();
+						@last_error := Redactor->Scrub(@backend->GetLastError());
 					};
 				};
 
@@ -4732,7 +4756,7 @@ result->GetText()->PrintLine();
 					finished := true;
 				}
 				else {
-					@last_error := @last_error ?? "the backend returned no reply";
+					@last_error := Redactor->Scrub(@last_error ?? "the backend returned no reply");
 
 					NearDeadline();
 					if(Checkpoint() <> Nil) {
@@ -5607,7 +5631,7 @@ result->GetText()->PrintLine();
 			event := @tape->NextModel(@conversation, tools);
 			if(event = Nil) {
 				@halt := "replay_mismatch";
-				@last_error := @tape->GetMismatch();
+				@last_error := Redactor->Scrub(@tape->GetMismatch());
 				EmitHalt(@halt, step_number);
 				return Nil;
 			};
@@ -5615,7 +5639,7 @@ result->GetText()->PrintLine();
 
 			failure := AgentJs->Text(event, "failure");
 			if(failure <> Nil) {
-				@last_error := failure;
+				@last_error := Redactor->Scrub(failure);
 				return Nil;
 			};
 
@@ -5777,7 +5801,7 @@ result->GetText()->PrintLine();
 				data->Insert("tool", name);
 				data->Insert("mode", ModeName(mode));
 				data->Insert("limit_ms", limit);
-				data->Insert("arguments", Redactor->Scrub(arguments->Truncate(500, "...")));
+				data->Insert("arguments", Redactor->Scrub(arguments)->Truncate(500, "..."));
 				Emit("tool_start", 0, data);
 			};
 
@@ -6300,7 +6324,10 @@ result->GetText()->PrintLine();
 
 	#~
 	Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value
-	(every key a backend has used is registered) and by shape (sk-..., AIza..., and the token after Bearer).
+	(every key a backend has used is registered, see Add for what is found of one) and by shape: sk-...,
+	AIza..., the token after Bearer, and the whole value of a header line named Authorization,
+	Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape)
+	also takes out the whole value of a JSON member whose name says it holds a credential.
 	Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new
 	list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use;
 	call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be
@@ -7189,14 +7216,23 @@ result->GetText()->PrintLine();
 	Before each recorded answer is used, the replay checks that the agent asks for the same thing: the
 	system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does
 	not, the run ends with the stop reason "replay_mismatch" and GetMismatch() says where. The model's
-	name and settings belong to the backend and are not checked.
+	name and settings are compared too, as the backend gives them (see ChatSettings and SetCheckSettings).
 
 	Only what goes through the tape repeats. A clock, a random number or a file that your own code reads
-	outside a tool goes through Keep(). Keys and key-shaped text are replaced with [REDACTED] before they
-	are recorded (see Redactor), but a tape holds prompts and tool results: treat the file as you would
-	those. The check compares masked text, so two requests that differ only in a key look alike, and a
-	secret added with Redactor->Add has to be added for the replay too. A replay takes a cancel and a
-	deadline from the tape, not from the clock. A tape serves one agent at a time.
+	outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded
+	(see Redactor), and each is replaced with a mark of its own, "[REDACTED:" and sixteen digits of a hash
+	of the key and of a random salt the tape keeps. So a request with another key, or with the text
+	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
+	Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the
+	tape can try candidates for a short or guessable key against them. A tape also holds prompts and tool
+	results. Keep the file as private as those; Save() makes it readable by its owner alone. A replay takes
+	a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time, and two
+	tapes share nothing.
+
+	A saved tape ends with a line that counts its events and gives their checksum, and Load() and Parse()
+	return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more
+	than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a
+	symbolic link. LoadProblem() and Problem() say which.
 
 ```
 # record
@@ -7223,7 +7259,9 @@ if(tape->GetMismatch() <> Nil) {
 		@replaying : Bool;
 		@next : Int;
 		@gave_up : Int;                  # how often masking could not keep two texts apart
-		@salt : String;                  # what this tape's marks are made with, see Tag
+		@settings : String;              # what the backend says it asks with, masked
+		@loose : Bool;                   # a replay does not compare it
+		@salt : String;                  # what this tape's marks are made with, see Mark
 		@tags : Hash<String, String>;    # the mark made for each text taken out
 		@mismatch : String;
 		@save_error : String;
@@ -7282,10 +7320,10 @@ if(tape->GetMismatch() <> Nil) {
 
 		#~
 		The largest tape file Load(path) reads
-		@return 67,108,864 bytes (64 MiB); Load(path, max_bytes, follow_links) takes another limit
+		@return 268,435,456 bytes (256 MiB); Load(path, max_bytes, follow_links) takes another limit
 		~#
 		function : MaxBytes() ~ Int {
-			return 67108864;
+			return 268435456;
 		}
 
 		#~
@@ -7669,6 +7707,25 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		#~
+		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit and the temperature, as the backend's GetSettings() gives them (see ChatSettings). It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend
+		@param check false to replay whatever the backend is
+		@return this tape
+		~#
+		method : public : SetCheckSettings(check : Bool) ~ AgentTape {
+			@loose := <>check;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Settings(settings : String) ~ Nil {
+			if(Thread->GetCurrentId() = @owner) {
+				@settings := settings = Nil ? Nil : MaskedString(settings);
+			};
+		}
+
+		#~
 		Says whether the tape hands answers back rather than recording them
 		@return true after Load, Parse or Rewind
 		~#
@@ -7796,7 +7853,9 @@ if(tape->GetMismatch() <> Nil) {
 		~#
 		method : public : Fail(why : String) ~ Nil {
 			if(@mismatch = Nil) {
-				@mismatch := why;
+				# what differs is said with the texts themselves: a key in one of them is taken out here,
+				# the one place a mismatch is set
+				@mismatch := Redactor->Scrub(why);
 			};
 		}
 
@@ -7871,7 +7930,7 @@ if(tape->GetMismatch() <> Nil) {
 
 			kind := event->Get("event")->GetString();
 			if(kind->Equals("model")) {
-				wrong := Wrong(event, "", ["head=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
+				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
 					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s"]);
 				if(wrong <> Nil) {
 					return wrong;
@@ -9139,6 +9198,9 @@ if(tape->GetMismatch() <> Nil) {
 				event->Insert("head", @sent_head);
 				@head := @sent_head;
 			};
+			if(@settings <> Nil) {
+				event->Insert("settings", @settings);
+			};
 			event->Insert("from", @sent_same[0]);
 			added := AgentJs->Array();
 			for(i := @sent_same[0]; i < @sent->Size(); i += 1;) {
@@ -9435,6 +9497,14 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>AgentJs->IsArray(added) | same < 0 | same > @seen->Size() | <>WellFormed(event)) {
 				Fail("model call {$call}: the recording is damaged");
 				return Nil;
+			};
+			if(<>@loose) {
+				recorded := AgentJs->Text(event, "settings") ?? "none";
+				now := @settings ?? "none";
+				if(<>recorded->Equals(now)) {
+					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
+					return Nil;
+				};
 			};
 
 			expected := Vector->New()<String>;
@@ -9880,7 +9950,7 @@ backend := ScriptedBackend->New(script);
 			waited := 0;
 			while(waited < @delay_ms) {
 				if(@deadline_ms > 0 & waited >= @deadline_ms) {
-					@last_error := "the model call passed its deadline of {$@deadline_ms} ms";
+					@last_error := Redactor->Scrub("the model call passed its deadline of {$@deadline_ms} ms");
 					return Nil;
 				};
 				System.Concurrency.Thread->Sleep(10);
@@ -9888,7 +9958,7 @@ backend := ScriptedBackend->New(script);
 			};
 
 			if(@used >= @script->Size()) {
-				@last_error := "the script has no reply number {$(@used + 1)}";
+				@last_error := Redactor->Scrub("the script has no reply number {$(@used + 1)}");
 				return Nil;
 			};
 
@@ -10094,7 +10164,16 @@ backend := ScriptedBackend->New(script);
 			};
 
 			if(value = Nil) {
-				text := System.IO.Filesystem.FileReader->ReadFile(file);
+				# a key file is a line: one that is a directory, or larger than a key can be, is not read
+				text : String;
+				if(file <> Nil) {
+					if(<>Directory->Exists(file)) {
+						size := File->Size(file);
+						if(size > 0 & size <= 65536) {
+							text := System.IO.Filesystem.FileReader->ReadFile(file);
+						};
+					};
+				};
 				if(text <> Nil) {
 					value := text->Trim();
 					line_end := value->Find('\n');
@@ -10135,7 +10214,7 @@ backend := ScriptedBackend->New(script);
 	tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first
 	line of anthropic_api_key.dat in the working directory.
 	~#
-	class AnthropicBackend implements ChatBackend {
+	class AnthropicBackend implements ChatBackend, ChatSettings {
 		@model : String;
 		@key : String;
 		@base_url : String;
@@ -10204,6 +10283,24 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : GetName() ~ String {
 			return "anthropic";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", @base_url ?? "");
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
 		}
 
 		#~
@@ -10426,7 +10523,7 @@ backend := ScriptedBackend->New(script);
 			# only a key that is about to go out needs the check
 			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
-				@last_error := refusal;
+				@last_error := Redactor->Scrub(refusal);
 				return Nil;
 			};
 
@@ -10451,7 +10548,7 @@ backend := ScriptedBackend->New(script);
 	parsed here, and each result goes back as a tool message that carries the call's id. The key is the
 	argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.
 	~#
-	class OpenAIBackend implements ChatBackend {
+	class OpenAIBackend implements ChatBackend, ChatSettings {
 		@model : String;
 		@key : String;
 		@base_url : String;
@@ -10531,6 +10628,24 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : GetName() ~ String {
 			return "openai";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", @base_url ?? "");
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
 		}
 
 		#~
@@ -10740,7 +10855,7 @@ backend := ScriptedBackend->New(script);
 			# only a key that is about to go out needs the check
 			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
-				@last_error := refusal;
+				@last_error := Redactor->Scrub(refusal);
 				return Nil;
 			};
 
@@ -10765,7 +10880,7 @@ backend := ScriptedBackend->New(script);
 	key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or
 	GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.
 	~#
-	class GeminiBackend implements ChatBackend {
+	class GeminiBackend implements ChatBackend, ChatSettings {
 		@model : String;
 		@key : String;
 		@base_url : String;
@@ -10773,6 +10888,7 @@ backend := ScriptedBackend->New(script);
 		@max_tokens : Int;
 		@temperature : Float;
 		@has_temperature : Bool;
+		@made_ids : Int;
 		@last_error : String;
 
 		#~
@@ -10836,6 +10952,24 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : GetName() ~ String {
 			return "gemini";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", @base_url ?? "");
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
 		}
 
 		#~
@@ -11066,7 +11200,7 @@ backend := ScriptedBackend->New(script);
 			if(<>AgentJs->IsArray(candidates) | candidates->Size() = 0) {
 				reason := AgentJs->Text(AgentJs->Child(json, "promptFeedback"), "blockReason");
 				if(reason <> Nil) {
-					@last_error := "the prompt was blocked: {$reason}";
+					@last_error := Redactor->Scrub("the prompt was blocked: {$reason}");
 				}
 				else {
 					@last_error := "the response did not contain a candidate";
@@ -11090,7 +11224,12 @@ backend := ScriptedBackend->New(script);
 							args := AgentJs->Object();
 						};
 						id := AgentJs->Text(function_json, "id");
-						id := id ?? AgentIds->Next("gemini_call_");
+						if(id = Nil) {
+							# the provider numbers no calls: this backend does, so that what one agent
+							# is handed does not depend on what another one asked
+							@made_ids += 1;
+							id := "gemini_call_{$@made_ids}";
+						};
 						calls->AddBack(AgentToolCall->New(id, AgentJs->Text(function_json, "name"), args));
 					}
 					else {
@@ -11145,7 +11284,7 @@ backend := ScriptedBackend->New(script);
 			# only a key that is about to go out needs the check
 			refusal := AgentKeys->Refusal();
 			if(refusal <> Nil) {
-				@last_error := refusal;
+				@last_error := Redactor->Scrub(refusal);
 				return Nil;
 			};
 
@@ -11276,12 +11415,13 @@ backend := ScriptedBackend->New(script);
 	tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool.
 	The model must support tools.
 	~#
-	class OllamaBackend implements ChatBackend {
+	class OllamaBackend implements ChatBackend, ChatSettings {
 		@model : String;
 		@host : String;
 		@max_tokens : Int;
 		@temperature : Float;
 		@has_temperature : Bool;
+		@made_ids : Int;
 		@last_error : String;
 
 		#~
@@ -11330,6 +11470,24 @@ backend := ScriptedBackend->New(script);
 		~#
 		method : public : GetName() ~ String {
 			return "ollama";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", @host ?? "");
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
 		}
 
 		#~
@@ -11486,7 +11644,8 @@ backend := ScriptedBackend->New(script);
 					else if(<>AgentJs->IsObject(args)) {
 						args := AgentJs->Object();
 					};
-					calls->AddBack(AgentToolCall->New(AgentIds->Next("ollama_call_"), AgentJs->Text(function_json, "name"), args));
+					@made_ids += 1;
+					calls->AddBack(AgentToolCall->New("ollama_call_{$@made_ids}", AgentJs->Text(function_json, "name"), args));
 					i += 1;
 				};
 			};
@@ -11714,6 +11873,31 @@ registry->Add(AgentTools->ReadFile("notes"));
 			full := AgentTools->SafePath(@sandbox, path);
 			if(full = Nil) {
 				Runtime->Raise(Error->New("the path must be relative to the sandbox and may not contain .."));
+			};
+
+			# a link in the sandbox would lead out of it: no step of the path may be one
+			steps := path->ReplaceAll('\\', '/')->Trim()->Split("/");
+			if(steps->Size() = 0) {
+				steps := String->New[1];
+				steps[0] := path->Trim();
+			};
+			walked := @sandbox->ReplaceAll('\\', '/');
+			# the sandbox itself is the caller's to name, a link or not
+			each(i : steps) {
+				if(steps[i]->Size() > 0) {
+					walked := walked->EndsWith('/') ? "{$walked}{$steps[i]}" : "{$walked}/{$steps[i]}";
+					if(SymbolicLink->Exists(walked)) {
+						Runtime->Raise(Error->New("the path goes through a symbolic link: {$path}"));
+					};
+				};
+			};
+			if(Directory->Exists(full) | <>File->Exists(full)) {
+				Runtime->Raise(Error->New("no such file: {$path}"));
+			};
+			# the size first: a file is not read whole to hand back 64000 characters of it
+			size := File->Size(full);
+			if(size > 4194304) {
+				Runtime->Raise(Error->New("the file is larger than 4 MiB: {$path}"));
 			};
 
 			text := System.IO.Filesystem.FileReader->ReadFile(full);
@@ -12012,22 +12196,6 @@ registry->Add(AgentTools->ReadFile("notes"));
 			};
 			Fail("unknown function '{$name}'");
 			return 0.0;
-		}
-	}
-
-	# Made-up ids for the providers that do not number their tool calls
-	class : private : AgentIds {
-		@next : static : Int;
-
-		#~
-		Makes an id
-		@param prefix the id's prefix
-		@return the prefix followed by a counter that grows with each call
-		~#
-		function : Next(prefix : String) ~ String {
-			@next += 1;
-			count := @next;
-			return "{$prefix}{$count}";
 		}
 	}
 }
