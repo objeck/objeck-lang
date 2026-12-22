@@ -3142,9 +3142,17 @@ bundle LSP {
 				i += 1;
 			};
 
+			# a bundle holds what the top level of a file does, but for 'use' and another bundle; a class in one is
+			# a class
+			in_bundle := blocks->Size() > 0 & blocks->Get(0)->Equals("bundle");
+			if(in_bundle) {
+				blocks->Remove(0);
+			};
+
 			kind : String;
 			if(blocks->Size() = 0) {
-				kind := "use bundle class interface record enum consts alias model agent";
+				kind := in_bundle ? "class interface record enum consts alias model agent" :
+					"use bundle class interface record enum consts alias model agent";
 			}
 			else if(blocks->Size() = 1 & (blocks->Get(0)->Equals("class") | blocks->Get(0)->Equals("interface") |
 					blocks->Get(0)->Equals("record"))) {

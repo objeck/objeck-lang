@@ -1,0 +1,20 @@
+# EXTRA_LIBS: agent,net,cipher,misc
+# EXPECT_COMPILE_ERROR: Undefined variable: 'agent$i'
+# EXPECT_ERROR_COUNT: 2
+#~
+The names the compiler gives an agent's settings are not a program's to read in a string interpolation. Here the
+instructions are written first, so the variable that holds them was in scope.
+~#
+use API.Agent;
+
+agent Helper {
+	instructions : "Be brief.";
+	backend : ScriptedBackend->New(Nil)->Add(AgentReply->Say("{$agent$i}"));
+	deny : "{$agent$i}";
+}
+
+class BadAgentHiddenName {
+	function : Main(args : String[]) ~ Nil {
+		Helper->Build()->Run("hello")->GetText()->PrintLine();
+	}
+}

@@ -103,7 +103,7 @@
       ("^[ \t]*\\(model\\)[ \t]+\\([A-Za-z_][A-Za-z0-9_]*\\)[ \t]*[(~{]"
        (1 font-lock-keyword-face) (2 font-lock-type-face))
       ("\\<\\(sample\\)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(" (1 font-lock-keyword-face))
-      ("\\(?:^\\|[;{}]\\)[ \t]*\\(observe\\)[ \t]+\\(?:[A-Za-z_0-9\"'(!]\\|-[^>]\\)" (1 font-lock-keyword-face))
+      ("\\(?:^\\|[;{}]\\)[ \t]*\\(observe\\)\\(?:[ \t]+\\(?:[A-Za-z_0-9\"'!]\\|-[^>]\\)\\|[ \t]*([^()\n]*\\(?:([^()\n]*\\(?:([^()\n]*)[^()\n]*\\)*)[^()\n]*\\)*)[ \t]*\\(?:[~|&=<>+*/%?]\\|-[^>]\\)\\)" (1 font-lock-keyword-face))
       ("\\<\\(infer\\)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(" (1 font-lock-keyword-face))
       ("\\<\\(using\\)[ \t]+\\(importance\\|rejection\\|enumerate\\)[ \t]*("
        (1 font-lock-keyword-face) (2 font-lock-builtin-face))

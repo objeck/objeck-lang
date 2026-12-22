@@ -16,7 +16,7 @@ syn region objeckString start='"' skip='\\"' end='"'
 syn match objeckChar "'[^'\\]'"
 syn match objeckChar "'\\[nrtfabe0\\']'"
 syn match objeckChar "'\\x[0-9a-fA-F]\{2\}'"
-syn match objeckChar "'\\u[0-9a-fA-F]\{1,4\}'"
+syn match objeckChar "'\\u[0-9a-fA-F]\{4\}'"
 
 " Numbers
 syn match objeckNumber '\<\d\+\>'
@@ -76,7 +76,7 @@ syn match objeckDecl /\%(\<class\s\+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\)\@<=json\>/
 syn match objeckDecl /^\s*\zsmodel\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*[(~{]/
 " 'sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)'
 syn match objeckControl /\<sample\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
-syn match objeckControl /\%(^\s*\|[;{}]\s*\)\@<=observe\>\%(\s*\%(:=\|->\)\)\@!\ze\s\+[A-Za-z_0-9"'(!-]/
+syn match objeckControl /\%(^\s*\|[;{}]\s*\)\@<=observe\>\ze\%(\s\+\%([A-Za-z_0-9"'!]\|->\@!\)\|\s*([^()]*\%(([^()]*\%(([^()]*)[^()]*\)*)[^()]*\)*)\s*\%([~|&=<>+*/%?]\|->\@!\)\)/
 syn match objeckControl /\<infer\>\ze\s\+[A-Za-z_][A-Za-z0-9_.]*\s*(/
 syn match objeckControl /\<using\>\ze\s\+\%(importance\|rejection\|enumerate\)\s*(/
 syn match objeckInferMethod /\%(\<using\s\+\)\@<=\%(importance\|rejection\|enumerate\)\ze\s*(/

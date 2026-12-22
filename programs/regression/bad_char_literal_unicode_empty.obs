@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: Unicode escape has 0 hex digits
+# EXPECT_ERROR_COUNT: 1
+#~
+A \u with no digit after it was the NUL character.
+~#
+class BadCharLiteralUnicodeEmpty {
+	function : Main(args : String[]) ~ Nil {
+		n := 1;
+		n->PrintLine();
+		s := '\u';
+		s->PrintLine();
+	}
+}

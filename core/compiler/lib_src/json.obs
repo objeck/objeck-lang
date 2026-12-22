@@ -373,6 +373,12 @@ builder->Pop()->ToString()->PrintLine();
 	#~
 	Support for JSON parsing
 
+	The input is one JSON document (RFC 8259), nested 64 levels deep at most, with two extensions:
+	a comment, from `//` to the end of its line, is skipped wherever white space may stand, and form
+	feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that
+	String->Trim() takes off (a no-break space, say) is ignored before and after the document, and
+	nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.
+
 	```
 doc := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://dummyjson.com/carts"));
 if(doc <> Nil) {
@@ -425,7 +431,8 @@ if(doc <> Nil) {
 
 		@root : JsonElement;
 		@error_msg : String;
-		@bytes_error : String;
+		# why the input is not read at all: it is not text a document may be read from
+		@input_error : String;
 		@depth : Int;
 		@max_depth : Int;
 
@@ -433,7 +440,8 @@ if(doc <> Nil) {
 		@allow_control : Bool;
 
 		#~
-		Constructor
+		Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character
+		constructors require: such an input is not read at all, Parse() fails and GetError() says why.
 		@param stream_in JSON string to process
 		~#
 		New(stream_in : String) {
@@ -452,6 +460,7 @@ if(doc <> Nil) {
 					@input := stream_in->Trim()->ToCharArray();
 				};
 			};
+			CheckInput();
 			@input_index := 0;
 
 			@tokens_max := 32;
@@ -460,7 +469,9 @@ if(doc <> Nil) {
 		}
 
 		#~
-		Constructor
+		Constructor. Every character counts: Char[]->ToString() ends at the first NUL, so `{}`, a NUL
+		and `x` would be read as `{}`. An input that holds a NUL or an unpaired surrogate is not read at
+		all: Parse() fails and GetError() says why.
 		@param stream_in JSON character stream
 		~#
 		New(stream_in : Char[]) {
@@ -468,8 +479,11 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
-				@input := stream_in->ToString()->Trim()->ToCharArray();
+				text := String->New();
+				text->Append(stream_in, 0, stream_in->Size());
+				@input := text->Trim()->ToCharArray();
 			};
+			CheckInput();
 			@input_index := 0;
 
 			@tokens_max := 32;
@@ -489,7 +503,7 @@ if(doc <> Nil) {
 			}
 			else if(<>JsonParser->IsValidText(stream_in, stream_in->Size())) {
 				@input := Char->New[0];
-				@bytes_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
+				@input_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
 			}
 			else {
 				@input := stream_in->ToString()->Trim()->ToCharArray();
@@ -499,6 +513,42 @@ if(doc <> Nil) {
 			@tokens_max := 32;
 			@tokens := Token->New[@tokens_max];
 			@max_depth := 64;
+		}
+
+		# an input that is not text is dropped whole, with the reason for Parse()
+		method : CheckInput() ~ Nil {
+			if(<>JsonParser->AreCharacters(@input)) {
+				@input := Char->New[0];
+				@input_error := "*** The input holds a NUL or an unpaired surrogate ***";
+			};
+		}
+
+		# true when each element is a character (a Unicode scalar value) other than NUL. Where a Char is
+		# a UTF-16 unit (Windows) a character outside the BMP is a surrogate pair; where it is a whole
+		# code point no surrogate is a character
+		function : native : AreCharacters(chars : Char[]) ~ Bool {
+			size := chars->Size();
+			for(i := 0; i < size; i += 1;) {
+				code := chars[i]->As(Int);
+				if(code < 1 | code > 0xD7FF) {
+					if(code < 1 | code > 0x10FFFF) {
+						return false;
+					};
+
+					if(code < 0xE000) {
+						if(code > 0xDBFF | i + 1 >= size | <>String->IsUtf16Storage()) {
+							return false;
+						};
+						low := chars[i + 1]->As(Int);
+						if(low < 0xDC00 | low > 0xDFFF) {
+							return false;
+						};
+						i += 1;
+					};
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -533,12 +583,16 @@ if(doc <> Nil) {
 		reply must pass this before it is turned into text: what the conversion dropped could be
 		an error document. Every library that reads a reply as JSON uses this one check.
 		@param bytes the bytes
-		@param size how many of them to check
-		@return true if they hold no NUL and are UTF-8
+		@param size how many of them to check, from 0 to the size of the array
+		@return true if they hold no NUL and are UTF-8; false when size is negative or more than there are
 		~#
 		function : IsValidText(bytes : Byte[], size : Int) ~ Bool {
 			if(bytes = Nil) {
-				return true;
+				return size = 0;
+			};
+
+			if(size < 0 | size > bytes->Size()) {
+				return false;
 			};
 
 			i := 0;
@@ -594,6 +648,42 @@ if(doc <> Nil) {
 		}
 
 		#~
+		The check IsValidText makes, a byte at a time, for a reader that must refuse its input at the first byte that
+		shows it is not text instead of keeping all of it first. Start from state 0 and give each byte in
+		turn; the bytes so far are whole text when the state is 0.
+		@param state the state after the byte before, 0 at the start
+		@param value the byte, 0 to 255
+		@return the state after it, -1 when the byte cannot stand there (a NUL, or not UTF-8)
+		~#
+		# 1, 2 and 3 want that many bytes from 80 to BF. The others are a lead byte whose next byte has a
+		# narrower range: 4 is E0 (no overlong form), 5 is ED (no surrogate), 6 is F0 (no overlong
+		# form) and 7 is F4 (nothing past U+10FFFF)
+		function : NextTextState(state : Int, value : Int) ~ Int {
+			if(state = 0) {
+				if(value > 0 & value < 128) {
+					return 0;
+				};
+				if(value >= 194 & value <= 223) {
+					return 1;
+				};
+				if(value >= 224 & value <= 239) {
+					return value = 224 ? 4 : (value = 237 ? 5 : 2);
+				};
+				if(value >= 240 & value <= 244) {
+					return value = 240 ? 6 : (value = 244 ? 7 : 3);
+				};
+				return -1;
+			};
+
+			least := state = 4 ? 160 : (state = 6 ? 144 : 128);
+			most := state = 5 ? 159 : (state = 7 ? 143 : 191);
+			if(value < least | value > most) {
+				return -1;
+			};
+			return state < 4 ? state - 1 : (state < 6 ? 1 : 2);
+		}
+
+		#~
 		A reply's bytes as text, after IsValidText: the one place a reply becomes text before it is read as JSON
 		@param bytes the bytes, Nil for none
 		@return the text, an empty string for no bytes, Nil if they hold a NUL byte or are not UTF-8
@@ -645,8 +735,8 @@ if(doc <> Nil) {
 
 		#~
 		Parses JSON text the way TextToElement does, except that a raw control character
-		(U+0000 to U+001F, such as a tab or a line break) inside a string is read as the
-		character it is. RFC 8259 forbids it and TextToElement refuses it; this entry point
+		(U+0001 to U+001F, such as a tab or a line break) inside a string is read as the
+		character it is. A NUL is refused, here as everywhere. RFC 8259 forbids it and TextToElement refuses it; this entry point
 		exists for text a language model wrote, such as tool-call arguments and structured
 		output, where a raw newline inside a string is a common slip. Everything else is as
 		strict as TextToElement. Use TextToElement for anything a program or a server wrote.
@@ -668,8 +758,8 @@ if(doc <> Nil) {
 		}
 
 		#~
-		Sets whether a raw control character (U+0000 to U+001F) inside a string is read as
-		the character it is. It is refused by default, as RFC 8259 requires; allow it only
+		Sets whether a raw control character (U+0001 to U+001F) inside a string is read as
+		the character it is; a NUL never is. It is refused by default, as RFC 8259 requires; allow it only
 		for text a language model generated. Call it before Parse().
 		@param allow true to accept raw control characters inside strings
 		@return this parser
@@ -700,8 +790,8 @@ if(doc <> Nil) {
 		```
 		~#
 		method : public : Parse() ~ Bool {
-			if(@bytes_error <> Nil) {
-				@error_msg := @bytes_error;
+			if(@input_error <> Nil) {
+				@error_msg := @input_error;
 				return false;
 			};
 

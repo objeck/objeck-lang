@@ -1,0 +1,92 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+Where each AI library finds its API key (gate 77): the key set with SetApiKey, else the environment variable, else
+the first line of the key file in the working directory, the order Anthropic and the agent backends use.
+
+* OpenAI: OPENAI_API_KEY
+* Gemini: GOOGLE_API_KEY, else GEMINI_API_KEY
+* Anthropic: ANTHROPIC_API_KEY, Ollama: OLLAMA_API_KEY (as before)
+
+A blank variable is not a key, and SetApiKey is not overruled by the environment.
+~#
+class ApiKeyEnvironmentTest {
+	@fails : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$name}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Clear() ~ Nil {
+		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "");
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "");
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "");
+		Runtime->SetEnvironmentVariable("ANTHROPIC_API_KEY", "");
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		API.OpenAI.EndPoint->SetApiKey(Nil);
+		API.Google.Gemini.EndPoint->SetApiKey(Nil);
+		API.Anthropic.EndPoint->SetApiKey(Nil);
+		API.Ollama.EndPoint->SetApiKey(Nil);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Clear();
+		# a key file in the working directory would answer when the environment does not: none here
+		Check("OpenAI: nothing set, no key", API.OpenAI.EndPoint->GetApiKey() = Nil);
+		Check("Gemini: nothing set, no key", API.Google.Gemini.EndPoint->GetApiKey() = Nil);
+
+		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "  env-openai-key-1  ");
+		Check("OpenAI reads OPENAI_API_KEY, trimmed", Same(API.OpenAI.EndPoint->GetApiKey(), "env-openai-key-1"));
+		Clear();
+
+		API.OpenAI.EndPoint->SetApiKey("set-openai-key-2");
+		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "env-openai-key-1");
+		Check("OpenAI: SetApiKey comes first", Same(API.OpenAI.EndPoint->GetApiKey(), "set-openai-key-2"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "   ");
+		Check("OpenAI: a blank variable is not a key", API.OpenAI.EndPoint->GetApiKey() = Nil);
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
+		Check("Gemini reads GEMINI_API_KEY", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-gemini-key-3"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-4");
+		Check("Gemini: GOOGLE_API_KEY is read before GEMINI_API_KEY", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-google-key-4"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", " ");
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
+		Check("Gemini: a blank GOOGLE_API_KEY is passed over", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-gemini-key-3"));
+		Clear();
+
+		API.Google.Gemini.EndPoint->SetApiKey("set-gemini-key-5");
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-4");
+		Check("Gemini: SetApiKey comes first", Same(API.Google.Gemini.EndPoint->GetApiKey(), "set-gemini-key-5"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("ANTHROPIC_API_KEY", "env-anthropic-key-6");
+		Check("Anthropic reads ANTHROPIC_API_KEY", Same(API.Anthropic.EndPoint->GetApiKey(), "env-anthropic-key-6"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-ollama-key-7");
+		Check("Ollama reads OLLAMA_API_KEY", Same(API.Ollama.EndPoint->GetApiKey(), "env-ollama-key-7"));
+		Clear();
+
+		if(@fails > 0) {
+			"FAIL: {$@fails} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: api_key_environment_test"->PrintLine();
+	}
+
+	function : Same(got : String, want : String) ~ Bool {
+		return got <> Nil & got->Equals(want);
+	}
+}

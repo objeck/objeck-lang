@@ -44,7 +44,8 @@ contexts:
         2: entity.name.class.objeck-obs
     - match: '\b(sample)(?=\s+[A-Za-z_][\w.]*\s*\()'
       scope: keyword.control.objeck-obs
-    - match: '^\s*(observe)(?=\s+[A-Za-z_0-9"''(!-])'
+    # 'observe (...)' only when an operator follows the parenthesis: 'observe (x);' alone is written as a call is
+    - match: '(?:^|(?<=[;{}]))\s*\b(observe)(?=(?:\s+(?:[A-Za-z_0-9"''!]|-(?!>))|\s*\([^()\n]*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^()\n]*)*\)\s*(?:[~|&=<>+*/%?]|-(?!>))))'
       captures:
         1: keyword.control.objeck-obs
     - match: '\b(infer)(?=\s+[A-Za-z_][\w.]*\s*\()'

@@ -1,3 +1,4 @@
+# TIMEOUT: 60
 #~
 File->CreatePrivate: a new, empty file that only its owner can open, made with that protection
 in the one step that creates it. A name that is taken is refused, also when it is a symbolic

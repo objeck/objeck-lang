@@ -48,6 +48,11 @@ class Parser {
   std::vector<std::wstring> errors;
   // a quiet parser keeps its errors for GetErrors() instead of printing them
   bool quiet;
+  // the size of the expression so far, against the limits of TooLarge
+  static const int MAX_EXPRESSION_DEPTH = 600;
+  static const int MAX_EXPRESSION_TERMS = 2000;
+  int terms = 0;
+  bool too_large = false;
 
   inline void NextToken() {
     scanner->NextToken();
@@ -95,6 +100,7 @@ class Parser {
   Command* ParseUntil(int depth);
   Command* ParseWatch(int depth);
   Command* ParseUnwatch(int depth);
+  bool TooLarge(int depth);
   ExpressionList* ParseIndices(int depth);
   Expression* ParseExpression(int depth);
   Expression* ParseLogic(int depth);

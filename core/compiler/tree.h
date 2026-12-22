@@ -1048,6 +1048,27 @@ namespace frontend {
     }
 
   public:
+    // the hex digits an escape takes: four after \u, two after \x
+    static size_t EscapeDigits(wchar_t kind) {
+      return kind == L'u' || kind == L'U' ? 4 : 2;
+    }
+
+    // true when the text of 'size' characters starts with 'count' hex digits
+    static bool HasHexDigits(const wchar_t* text, size_t size, size_t count) {
+      if(size < count) {
+        return false;
+      }
+
+      for(size_t i = 0; i < count; ++i) {
+        const wchar_t c = text[i];
+        if(!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     void SetTextStart(int line, int pos) {
       if(line > 0 && pos > 0) {
         text_line = line;
@@ -1265,6 +1286,7 @@ namespace frontend {
     std::vector<Type*> concrete_types;
     bool is_alt;
     bool is_special;
+    bool is_compiler_written = false;
 
     Variable(const std::wstring& file_name, const int line_num, const int line_pos, const std::wstring& n) : Expression(file_name, line_num, line_pos) {
       name = n;
@@ -1400,6 +1422,16 @@ namespace frontend {
 
     OperationAssignment* GetPostStatement() {
       return post_operation;
+    }
+
+    // a name in the class the compiler writes for a 'model' or an 'agent': it is the variable, also when the
+    // program has a class of that name, which a parameter of a model may (a program's own text is refused)
+    void SetCompilerWritten() {
+      is_compiler_written = true;
+    }
+
+    bool IsCompilerWritten() const {
+      return is_compiler_written;
     }
 
     void SetInternalVariable(bool s) {
@@ -2647,6 +2679,7 @@ namespace frontend {
     MethodType method_type;
     bool is_lambda;
     bool is_spawn_body;
+    bool is_compiler_written = false;
     bool is_static;
     bool is_native;
     bool has_and_or;
@@ -2774,6 +2807,15 @@ namespace frontend {
 
     void SetMcpEntry(bool e) {
       is_mcp_entry = e;
+    }
+
+    // a lambda in the text the compiler writes for a 'model', and not one the user wrote in its body
+    bool IsCompilerWritten() const {
+      return is_compiler_written;
+    }
+
+    void SetCompilerWritten(bool w) {
+      is_compiler_written = w;
     }
 
     // the block of a 'spawn': a lambda that runs as a thread and returns nothing
@@ -3516,6 +3558,7 @@ namespace frontend {
     // defaulted in-class: the constructor in tree.cpp that builds 'New' calls never set it
     bool is_try_guarded = false;
     bool is_otherwise_intrinsic;
+    bool is_class_receiver = false;
     // Subscript applied to the RESULT of this call, as in 'GetItems()[0]'.
     // Distinct from Variable::indices, which subscripts a named variable.
     // Defaulted in-class so the five constructors need not each set it.
@@ -3642,6 +3685,11 @@ namespace frontend {
     void SetTryGuarded(bool v) { is_try_guarded = v; }
     bool IsTryIntrinsic() const { return is_try_intrinsic; }
     void SetTryIntrinsic(bool v) { is_try_intrinsic = v; }
+
+    // The name before '->' is a class and never a variable: 'infer M()', 'sample Dist()' and the class
+    // the compiler writes for a 'model' or an 'agent', whose names a program's variables may share.
+    bool IsClassReceiver() const { return is_class_receiver; }
+    void SetClassReceiver() { is_class_receiver = true; }
 
     // Subscript applied to this call's result: 'GetItems()[0]'
     ExpressionList* GetCallIndices() { return call_indices; }

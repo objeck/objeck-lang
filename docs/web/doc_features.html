@@ -857,6 +857,20 @@ items[<span class="t-num">1</span>] <span class="t-op">:=</span> <span class="t-
 <span class="t-str">"id  = {$n:05}"</span><span class="t-op">-&gt;</span>PrintLine();    <span class="t-com"># id  = 00042</span>
 <span class="t-str">"hex = {$v:x}"</span><span class="t-op">-&gt;</span>PrintLine();     <span class="t-com"># hex = 0xff</span>
 </code></pre>
+    <h3 id="escapes">Escapes</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Escape</th><th>Character</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Escape"><code>\n</code> <code>\r</code> <code>\t</code> <code>\b</code> <code>\a</code> <code>\e</code> <code>\f</code></td><td data-label="Character">Line feed, carriage return, tab, backspace, bell, escape (27), form feed</td></tr>
+      <tr><td data-label="Escape"><code>\"</code> <code>\\</code> <code>\$</code></td><td data-label="Character">A quote, a backslash, a dollar sign that starts no interpolation</td></tr>
+      <tr><td data-label="Escape"><code>\uXXXX</code></td><td data-label="Character">The character with that code, exactly four hex digits</td></tr>
+      <tr><td data-label="Escape"><code>\xXX</code></td><td data-label="Character">The character with that code, exactly two hex digits</td></tr>
+      <tr><td data-label="Escape"><code>\0</code>, <code>\7</code>, <code>\033</code></td><td data-label="Character">The character with that code, one to three octal digits</td></tr>
+     </tbody>
+    </table>
+    <p>An escape takes no more digits than that, and what follows is text: <code>"\u00e9cole"</code> is <code>école</code>. Too few hex digits is a compile error. A character literal takes the same escapes, with <code>\'</code> for <code>\"</code>; of the octal ones only <code>'\0'</code>.</p>
     <h3 id="string-format">String-&gt;Format</h3>
     <p>For a positional template — handy when the format string is reused or built at runtime — use <code>String-&gt;Format</code>. Placeholders <code>{0}</code>, <code>{1}</code>, … are replaced by the matching argument's <code>ToString</code>; <code>{{</code> and <code>}}</code> produce literal braces:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-type">String</span><span class="t-op">-&gt;</span>Format(<span class="t-str">"{0} = {1}"</span>, <span class="t-str">"x"</span>, <span class="t-str">"y"</span>)<span class="t-op">-&gt;</span>PrintLine();      <span class="t-com"># x = y</span>
@@ -907,6 +921,7 @@ socket<span class="t-op">-&gt;</span>Close();
 };
 </code></pre>
     <p><code>ReadLine</code> gives one line for each line end in what the other side wrote, whether the lines were written one at a time or several in one write. On Windows a write with no line end in it is also a line by itself, as in the example above; on Linux and macOS the same bytes are returned when a line end follows or the writer closes.</p>
+    <p><code>ReadBuffer</code> into a <code>Byte[]</code> returns 0 when the other end has closed, and -1 when the read failed or the pipe is not open.</p>
     <h3 id="threading-with-mutexes">Threading with Mutexes</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">class</span> <span class="t-cls">CalculateThread</span> <span class="t-kw">from</span> <span class="t-cls">Thread</span> {
   ...

@@ -1,18 +1,21 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 1200
+# TIMEOUT: 270
 #~
 An item that is finished in the stream (response.output_item.done) is the item the finished response lists
-(gate 76): every member that the finished event carries is in the response, and is equal to it all the way
-down. Objects are equal where they have the same members in any order, arrays where they have the same
-elements in the same order, numbers by value, and text exactly, except that the text of the arguments of a call
-that is a JSON document is equal to another way of writing the same document. The response may carry a member
-that the finished event did not.
+(gates 76 and 77): the same members, and each equal to its counterpart all the way down. Objects are equal where
+they have the same members in any order (a member that is null, or a list with nothing in it, is a member that is
+not there), arrays where they have the same elements in the same order, numbers by their exact value as written
+(1, 1.0 and 1e0 are the same, 9007199254740992 and 9007199254740993 are not), and text exactly, except that the
+text of the arguments of a call that is a JSON document is equal to another way of writing the same document.
+The response may not have a member the finished event did not carry, nor leave one out: an item that is finished
+is whole.
 
 For each kind of item (the eleven the API has) and each member of it: the member left out of the response, a
 value that differs, a value of another kind, an element taken out, a member taken out of an object in it,
 elements in another order, and a member put into an object in it, each fail the reply, and so does each of
-them in the finished event with the response as it was. Each is tried in each of the three ways a body is
-framed.
+them in the finished event with the response as it was (the member put into the response, or left out of the
+event, fails too). Each group of replies is tried in the next of the three ways a body is framed; the
+responses_reconcile_test has every single-point edit of every item, and the stream of it, in the process.
 ~#
 use Collection;
 use System.IO.Filesystem;
@@ -119,6 +122,7 @@ class TlsMock from System.Concurrency.Thread {
 class StreamEventsStrictTest {
 	@failures : static : Int;
 	@checks : static : Int;
+	@rotor : static : Int;
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
@@ -371,9 +375,22 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
+	}
+
+	# the framings of a reply (a length, chunks, the close) are each tried on some of the replies of a test, not on
+	# all of them: a test that tried every reply in each would be three times as long for nothing a rotation does not
+	# show, and the framings have tests of their own. The framing a group of replies is tried in is the next one
+	function : Rounds() ~ Int {
+		return 1;
+	}
+
+	function : Rotate(round : Int) ~ Int {
+		@rotor += 1;
+		return (@rotor + round) % 3;
 	}
 
 	# ----- JSON edits: a value of a given kind put in place of a member of an event, or the member taken out
@@ -469,7 +486,7 @@ class StreamEventsStrictTest {
 	}
 
 	function : Both(framing : Int, name : String, body : String, want : Bool) ~ Nil {
-		Try(0, framing, name, body, want);
+		Try(0, Rotate(framing), name, body, want);
 	}
 
 	function : Created() ~ String {
@@ -572,7 +589,19 @@ class StreamEventsStrictTest {
 
 	function : AddedEvent(kind : String, id : String) ~ String {
 		type := TypeOfKind(kind);
-		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+		at := PositionOf(id);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':{$at},'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	# where the finished response lists each item that the replies of this test have
+	function : PositionOf(id : String) ~ Int {
+		ids := ["msg", "fc1", "rs1", "ct1", "mc1", "ci1", "rf1"];
+		each(i : ids) {
+			if(ids[i]->Equals(id)) {
+				return i;
+			};
+		};
+		return 0;
 	}
 
 	function : DoneEvent(kind : String, id : String, content : String) ~ String {
@@ -733,11 +762,13 @@ class StreamEventsStrictTest {
 			rich := Rich(kind);
 			root := JsonParser->TextToElement(Q(rich));
 			names := root->GetNames();
-			each(framing : 3) {
+			each(round : Rounds()) {
+				framing := Rotate(round);
 				Both(framing, "{$kind}: the item as it was", PairOf(kind, rich, rich), true);
 				# a member that the response has and the item did not is added; none is lost
 				extra := With(root, "zz", JsonElement->New(1), false)->ToString();
-				Both(framing, "{$kind}: the response has a member more than the item", PairOf(kind, rich, extra), true);
+				# a member that the response has and the item did not is a difference: the item is finished and whole
+				Both(framing, "{$kind}: the response has a member more than the item", PairOf(kind, rich, extra), false);
 				each(n : names) {
 					name := names->Get(n);
 					if(name->Equals("type") | name->Equals("id")) {
@@ -746,7 +777,7 @@ class StreamEventsStrictTest {
 					member := root->Get(name);
 					# a member that is null says nothing, so it may be left out of the response
 					Both(framing, "{$kind}: '{$name}' is left out of the response", PairOf(kind, rich, With(root, name, Nil, true)->ToString()), member->IsNull());
-					Both(framing, "{$kind}: '{$name}' is left out of the item, and the response has it", PairOf(kind, With(root, name, Nil, true)->ToString(), rich), true);
+					Both(framing, "{$kind}: '{$name}' is left out of the item, and the response has it", PairOf(kind, With(root, name, Nil, true)->ToString(), rich), member->IsNull());
 					each(op : 6) {
 						changed := Edit(member, op);
 						if(changed = Nil) {
@@ -774,7 +805,8 @@ class StreamEventsStrictTest {
 			};
 		};
 
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			# the one that was found: an action of a completed tool call that the response contradicts
 			shot := "{'type':'computer_call','id':'it1','call_id':'cc','action':{'type':'screenshot'},'status':'completed'}";
 			click := "{'type':'computer_call','id':'it1','call_id':'cc','action':{'type':'click','button':'left','x':100,'y':100},'status':'completed'}";

@@ -3186,6 +3186,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
                                                                         -1, -1, method->GetEndLineNumber(), method->GetEndLinePosition(),
                                                                         current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list));
       method_call->SetFunctionalReturn(method->GetReturn());
+      method_call->SetClassReceiver();   // this class, also where a variable has its name
       AnalyzeMethodCall(method_call, depth + 1);
       lambda->SetMethodCall(method_call);
       lambda->SetTypes(method_call->GetEvalType());
@@ -4840,7 +4841,7 @@ void ContextAnalyzer::AnalyzeVariable(Variable* variable, SymbolEntry* entry, co
 #endif
 
     const std::wstring &name = variable->GetName();
-    if(HasProgramOrLibraryEnum(name) || HasProgramOrLibraryClass(name)) {
+    if(!variable->IsCompilerWritten() && (HasProgramOrLibraryEnum(name) || HasProgramOrLibraryClass(name))) {
       ProcessError(variable, L"Variable '" + name + L"' already used to define a class, enum or function\n\tIf passing a function reference ensure the full signature is provided");
     }
 
@@ -5322,7 +5323,7 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
     else if(method_call->GetVariable()) {
       AnalyzeVariable(method_call->GetVariable(), depth + 1);
     }
-    else if(capture_lambda) {
+    else if(capture_lambda && !method_call->IsClassReceiver()) {
       const std::wstring full_class_name = GetProgramOrLibraryClassName(variable_name);
       if(!HasProgramOrLibraryEnum(full_class_name) && !HasProgramOrLibraryClass(full_class_name)) {
         Variable* variable = TreeFactory::Instance()->MakeVariable(static_cast<Expression*>(method_call)->GetFileName(),
@@ -5337,7 +5338,7 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
 
     // A method's own type parameter is not a class (#1242): 'T->New()' or
     // 'T->F()' in 'Id<T>(..)' took whatever class named 'T' the uses reached.
-    if(!entry && !method_call->GetVariable() && current_method && current_method->HasGenericName(variable_name)) {
+    if(!entry && !method_call->GetVariable() && !method_call->IsClassReceiver() && current_method && current_method->HasGenericName(variable_name)) {
       ProcessError(static_cast<Expression*>(method_call), L"Type parameter '" + variable_name +
                    L"' is not a class; it has no constructor or functions of its own");
       --nested_call_depth;
@@ -5506,7 +5507,7 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
       if(!variable_name.empty()) {
         // classes are written with a capital; a lower-case name before '->' is far
         // more likely a variable that was misspelled or never declared
-        if(variable_name[0] == L'@' || !iswupper(variable_name[0])) {
+        if(!method_call->IsClassReceiver() && (variable_name[0] == L'@' || !iswupper(variable_name[0]))) {
           ProcessError(static_cast<Expression*>(method_call), L"Undefined variable: '" + variable_name + L"'"
                        L"\n\t'" + variable_name + L"' comes before '->', so it must be a variable or a class; no variable by that name is declared here and no class is defined with it" +
                        VariableSuggestion(variable_name));
@@ -9099,12 +9100,14 @@ void ContextAnalyzer::AnalyzeCurriedCall(Expression* expression, MethodCall* met
 void ContextAnalyzer::AnalyzeVariableFunctionCall(MethodCall* method_call, const int depth)
 {
   // dynamic function call that is not bound to a class/function until runtime
-  SymbolEntry* entry = GetEntry(method_call->GetMethodName());
+  // (a class by its place in the syntax has no such function: a variable with the function's name is not it)
+  const bool class_receiver = method_call->IsClassReceiver();
+  SymbolEntry* entry = class_receiver ? nullptr : GetEntry(method_call->GetMethodName());
 
   // a function or FuncRef variable captured from the enclosing scope of a
   // lambda: resolve it as a variable so the closure copy is created and the
   // call loads it from closure memory
-  if(!entry && capture_lambda && !capture_frames.empty() &&
+  if(!entry && !class_receiver && capture_lambda && !capture_frames.empty() &&
      ResolveCaptureEntry(method_call->GetMethodName(), capture_frames.size() - 1)) {
     Statement* mc_stmt = static_cast<Statement*>(method_call);
     Variable* variable = TreeFactory::Instance()->MakeVariable(mc_stmt->GetFileName(), mc_stmt->GetLineNumber(),
@@ -9258,7 +9261,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(LibraryClass* klass, MethodCall* 
 
   LibraryMethod* method = klass->GetMethod(encoded_name);
   if(method) {
-    const std::wstring func_type_id = L'(' + func_encoding + L")~" + method->GetEncodedReturn();
+    const std::wstring func_type_id = L"m.(" + func_encoding + L")~" + method->GetEncodedReturn();
     Type* type = TypeParser::ParseType(func_type_id);
     type->SetFunctionParameterCount((int)method_call->GetCallingParameters()->GetExpressions().size());
     type->SetFunctionReturn(method->GetReturn());
@@ -13817,7 +13820,7 @@ bool ContextAnalyzer::InvalidStatic(MethodCall* method_call, Method* method)
      method->GetMethodType() != NEW_PUBLIC_METHOD && method->GetMethodType() != NEW_PRIVATE_METHOD) {
     // a receiver captured by a lambda is loaded from closure memory, so an
     // instance call on it is valid even though the lambda itself is static
-    SymbolEntry* entry = GetEntry(method_call->GetVariableName());
+    SymbolEntry* entry = method_call->IsClassReceiver() ? nullptr : GetEntry(method_call->GetVariableName());
     if(entry && (entry->IsLocal() || entry->IsStatic() || entry->IsClosureEntry())) {
       return false;
     }
@@ -14058,6 +14061,9 @@ SymbolEntry* ContextAnalyzer::GetEntry(MethodCall* method_call, const std::wstri
     Variable* variable = method_call->GetVariable();
     AnalyzeVariable(variable, depth);
     entry = variable->GetEntry();
+  }
+  else if(method_call->IsClassReceiver()) {
+    entry = nullptr;   // a class by its place in the syntax: no variable of that name is meant
   }
   else {
     entry = GetEntry(variable_name);
@@ -15105,6 +15111,11 @@ void ContextAnalyzer::AnalyzeInterpolatedToken(const std::wstring& token, Charac
   // reported undefined, though `{$255:x}` and `{$-1}` already compiled.
   else if(IsComplexExpression(token) || IsInterpolatedLiteral(token)) {
     AnalyzeCharacterStringExpression(token, char_str, at, depth);
+  }
+  // A name of the compiler's ('prob$trace', 'agent$i', '#index#', '$mask') is not one a program can
+  // write: the scanner refuses it in source text, and this text does not go through the scanner.
+  else if(token.find_first_of(L"$#") != std::wstring::npos) {
+    ProcessError(char_str, at, L"Undefined variable: '" + token + L"'");
   }
   else {
     SymbolEntry* entry = GetEntry(token);
@@ -16166,6 +16177,25 @@ Method* MethodCallSelector::GetSelection()
 // START: diagnostics operations
 //
 #ifdef _DIAG_LIB
+// The symbol tables a method is in: those of the bundle its class was declared in. 'symbol_table' is where the
+// analysis last was, which is the last bundle of the program (or where it stopped), so in a program of more than
+// one bundle -- the unnamed one included -- what was asked about a method of any other found nothing.
+SymbolTableManager* ContextAnalyzer::MethodTables(Method* method)
+{
+  Class* klass = method->GetClass();
+  if(klass) {
+    const std::vector<ParsedBundle*> bundles = program->GetBundles();
+    for(size_t i = 0; i < bundles.size(); ++i) {
+      const std::vector<Class*> classes = bundles[i]->GetClasses();
+      if(std::find(classes.begin(), classes.end(), klass) != classes.end()) {
+        return bundles[i]->GetSymbolTableManager();
+      }
+    }
+  }
+
+  return symbol_table;
+}
+
 bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str,
                                     const int line_num, const int line_pos, std::vector<std::pair<int, std::wstring> >& found_completion)
 {
@@ -16213,7 +16243,8 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
   Class* context_klass = method->GetClass();
   SymbolTable* sym_tbl = method->GetSymbolTable();
   if(!sym_tbl) {
-    sym_tbl = symbol_table ? symbol_table->GetSymbolTable(method->GetParsedName()) : nullptr;
+    SymbolTableManager* tables = MethodTables(method);
+    sym_tbl = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
   }
   if(!sym_tbl) {
     return false;
@@ -16308,8 +16339,9 @@ bool ContextAnalyzer::GetCompletion(ParsedProgram* program, Method* method, cons
 
     // local variables
     SymbolTable* sym_tbl_local = method->GetSymbolTable();
-    if(!sym_tbl_local && symbol_table) {
-      sym_tbl_local = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_tbl_local) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_tbl_local = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     std::vector<SymbolEntry*> entries = sym_tbl_local ? sym_tbl_local->GetEntries() : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < entries.size(); ++i) {
@@ -16588,8 +16620,9 @@ bool ContextAnalyzer::GetSignature(Method* method, const std::wstring var_str, c
   else if(method && context_klass) {
     // local variables
     SymbolTable* sym_tbl_local = method->GetSymbolTable();
-    if(!sym_tbl_local && symbol_table) {
-      sym_tbl_local = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_tbl_local) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_tbl_local = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     std::vector<SymbolEntry*> entries = sym_tbl_local ? sym_tbl_local->GetEntries() : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < entries.size(); ++i) {
@@ -16765,8 +16798,9 @@ bool ContextAnalyzer::GetDefinition(Method* &method, const int line_num, const i
     // analyzer's SymbolTableManager, then fall back to the expression's entry
     SymbolEntry* found_entry = nullptr;
     SymbolTable* sym_table = method->GetSymbolTable();
-    if(!sym_table && symbol_table) {
-      sym_table = symbol_table->GetSymbolTable(method->GetParsedName());
+    if(!sym_table) {
+      SymbolTableManager* tables = MethodTables(method);
+      sym_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
     }
     if(sym_table) {
       const std::wstring entry_name = method->GetName() + L':' + found_name;
@@ -16870,8 +16904,9 @@ bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int lin
       }
 
       SymbolTable* mthd_table = method->GetSymbolTable();
-      if(!mthd_table && symbol_table) {
-        mthd_table = symbol_table->GetSymbolTable(method->GetParsedName());
+      if(!mthd_table) {
+        SymbolTableManager* tables = MethodTables(method);
+        mthd_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
       }
       if(mthd_table) {
         const std::wstring method_entry_name = method->GetName() + L':' + found_name;
@@ -16926,14 +16961,15 @@ bool ContextAnalyzer::GetHover(Method* method, const int line_num, const int lin
     return false;
   };
 
-  std::vector<SymbolEntry*> local_entries = symbol_table->GetEntries(method->GetParsedName());
+  SymbolTableManager* tables = MethodTables(method);
+  std::vector<SymbolEntry*> local_entries = tables ? tables->GetEntries(method->GetParsedName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < local_entries.size(); ++i) {
     if(match_entry_decl(local_entries[i])) {
       return true;
     }
   }
   if(method->GetClass()) {
-    std::vector<SymbolEntry*> class_entries = symbol_table->GetEntries(method->GetClass()->GetName());
+    std::vector<SymbolEntry*> class_entries = tables ? tables->GetEntries(method->GetClass()->GetName()) : std::vector<SymbolEntry*>();
     for(size_t i = 0; i < class_entries.size(); ++i) {
       if(match_entry_decl(class_entries[i])) {
         return true;
@@ -16991,8 +17027,9 @@ bool ContextAnalyzer::GetDeclaration(Method* method, const int line_num, const i
       }
       else {
         SymbolTable* mthd_table = method->GetSymbolTable();
-        if(!mthd_table && symbol_table) {
-          mthd_table = symbol_table->GetSymbolTable(method->GetParsedName());
+        if(!mthd_table) {
+          SymbolTableManager* tables = MethodTables(method);
+          mthd_table = tables ? tables->GetSymbolTable(method->GetParsedName()) : nullptr;
         }
         const std::wstring method_entry_name = method->GetName() + L':' + found_name;
         found_entry = mthd_table ? mthd_table->GetEntry(method_entry_name) : nullptr;
@@ -17176,7 +17213,8 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
 
   // local entries — add variable references (not declarations, to avoid
   // temporary Variable allocations that accumulate across requests)
-  std::vector<SymbolEntry*> local_entries = symbol_table->GetEntries(method->GetParsedName());
+  SymbolTableManager* tables = MethodTables(method);
+  std::vector<SymbolEntry*> local_entries = tables ? tables->GetEntries(method->GetParsedName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < local_entries.size(); ++i) {
     SymbolEntry* local_entry = local_entries[i];
 
@@ -17188,7 +17226,7 @@ bool ContextAnalyzer::LocateExpression(Method* method, const int line_num, const
   }
 
   // instance and class entries
-  std::vector<SymbolEntry*> class_entries = symbol_table->GetEntries(method->GetClass()->GetName());
+  std::vector<SymbolEntry*> class_entries = tables ? tables->GetEntries(method->GetClass()->GetName()) : std::vector<SymbolEntry*>();
   for(size_t i = 0; i < class_entries.size(); ++i) {
     SymbolEntry* class_entry = class_entries[i];
 

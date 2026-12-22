@@ -2886,6 +2886,498 @@ Spinner->Last();
 	}
 
 	#~
+	Whether two JSON values are the same, and what a JSON number is worth, for the readers that hold what a provider
+	streamed to what it finished with. Objects are the same when they have the same members, in any order, where a
+	member that is null, or a list with nothing in it, is a member that is not there (Identical holds to every
+	member); arrays when their elements are, in order; text exactly, code
+	unit by code unit; true, false and null by kind; and a number by its exact decimal value, read from the digits
+	it was written with and never through a Float, so that 1, 1.0 and 1e0 are the same value, as are 0, -0 and
+	0e5, and 9007199254740992 and 9007199254740993 are not, nor 1.0000000000000001 and 1.0, nor 1e400 and 1e401.
+	@hidden
+	~#
+	class JsonSame {
+		#~
+		Whether a value is missing or null (a member that says nothing)
+		@param value the value, or Nil
+		@return true when it is
+		~#
+		function : IsAbsent(value : JsonElement) ~ Bool {
+			if(value = Nil) {
+				return true;
+			};
+
+			return value->IsNull();
+		}
+
+		#~
+		Whether two values are the same (see the class)
+		@param left a value, or Nil
+		@param right a value, or Nil
+		@return true when they are
+		~#
+		function : Equal(left : JsonElement, right : JsonElement) ~ Bool {
+			return Compare(left, right, false);
+		}
+
+		#~
+		Whether two values are the same all the way down with nothing left out: as Equal, but a member that is null is
+		a member, and is not the same as one that is not there. For the arguments of a tool call, where a tool may take
+		a null to mean something an absent argument does not
+		@param left a value, or Nil
+		@param right a value, or Nil
+		@return true when they are
+		~#
+		function : Identical(left : JsonElement, right : JsonElement) ~ Bool {
+			return Compare(left, right, true);
+		}
+
+		# a member of an object, on each side (Nil where it is not there). One that says nothing, null or a list with
+		# nothing in it, is the same as one that is not there, but a null is not an empty list
+		function : SameMember(left : JsonElement, right : JsonElement, strict : Bool) ~ Bool {
+			if(strict) {
+				return Compare(left, right, true);
+			};
+
+			left_kind := Nothing(left);
+			right_kind := Nothing(right);
+			if(left_kind > 0 | right_kind > 0) {
+				if(left_kind = 0 | right_kind = 0) {
+					return false;
+				};
+				return left_kind = 1 | right_kind = 1 | left_kind = right_kind;
+			};
+
+			return Compare(left, right, false);
+		}
+
+		# 1 for a member that is not there, 2 for null, 3 for a list with nothing in it, 0 for one that says something
+		function : Nothing(value : JsonElement) ~ Int {
+			if(value = Nil) {
+				return 1;
+			};
+			if(value->IsNull()) {
+				return 2;
+			};
+			if(value->GetType() = JsonElement->JsonType->ARRAY & value->Size() = 0) {
+				return 3;
+			};
+
+			return 0;
+		}
+
+		function : Compare(left : JsonElement, right : JsonElement, strict : Bool) ~ Bool {
+			if(left = Nil | right = Nil) {
+				return left = Nil & right = Nil;
+			};
+			if(left->IsNull() | right->IsNull()) {
+				return left->IsNull() & right->IsNull();
+			};
+
+			type := left->GetType();
+			if(type <> right->GetType()) {
+				return false;
+			};
+
+			if(type = JsonElement->JsonType->OBJECT) {
+				names := left->GetNames();
+				each(i : names) {
+					if(<>SameMember(left->Get(names->Get(i)), right->Get(names->Get(i)), strict)) {
+						return false;
+					};
+				};
+				names := right->GetNames();
+				each(i : names) {
+					if(left->Get(names->Get(i)) = Nil) {
+						if(<>SameMember(Nil, right->Get(names->Get(i)), strict)) {
+							return false;
+						};
+					};
+				};
+
+				return true;
+			};
+
+			if(type = JsonElement->JsonType->ARRAY) {
+				if(left->Size() <> right->Size()) {
+					return false;
+				};
+				each(i : left->Size()) {
+					if(<>Compare(left->Get(i), right->Get(i), strict)) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			if(type = JsonElement->JsonType->NUMBER) {
+				return SameNumber(left->GetString(), right->GetString());
+			};
+			if(type = JsonElement->JsonType->STRING) {
+				return left->GetString()->Equals(right->GetString());
+			};
+
+			return true;
+		}
+
+		#~
+		Whether the elements of an array of what a stream said are the first elements of an array the end lists, each
+		the same as the one it was (the end may list more)
+		@param held what was streamed, an array, or Nil
+		@param listed what the end lists, an array, or Nil
+		@return true when it is
+		~#
+		function : IsPrefix(held : JsonElement, listed : JsonElement) ~ Bool {
+			if(IsAbsent(held)) {
+				return true;
+			};
+			if(IsAbsent(listed)) {
+				return held->GetType() = JsonElement->JsonType->ARRAY & held->Size() = 0;
+			};
+			if(held->GetType() <> JsonElement->JsonType->ARRAY | listed->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			if(held->Size() > listed->Size()) {
+				return false;
+			};
+			each(i : held->Size()) {
+				if(<>Equal(held->Get(i), listed->Get(i))) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		Whether everything a stream said of a value is in the value it ended with: the same kind, and for an object
+		each member that is not null is there with the same value (the end may have members that no event gave), for an
+		array the same number of elements each of which is, and for a number, text or boolean the same value
+		@param held what was streamed, or Nil
+		@param listed what the end lists, or Nil
+		@return true when it is
+		~#
+		function : Contains(held : JsonElement, listed : JsonElement) ~ Bool {
+			if(IsAbsent(held)) {
+				return true;
+			};
+			if(IsAbsent(listed)) {
+				return false;
+			};
+
+			type := held->GetType();
+			if(type <> listed->GetType()) {
+				return false;
+			};
+
+			if(type = JsonElement->JsonType->OBJECT) {
+				names := held->GetNames();
+				each(i : names) {
+					if(<>Contains(held->Get(names->Get(i)), listed->Get(names->Get(i)))) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			if(type = JsonElement->JsonType->ARRAY) {
+				if(held->Size() <> listed->Size()) {
+					return false;
+				};
+				each(i : held->Size()) {
+					if(<>Contains(held->Get(i), listed->Get(i))) {
+						return false;
+					};
+				};
+
+				return true;
+			};
+
+			return Equal(held, listed);
+		}
+
+		#~
+		Whether a number is a whole number, however it is written (7, 7.0, 7e0, -7 and 1e30 are, 7.5 and 1e-1 are not)
+		@param number a number
+		@return true when it is
+		~#
+		function : IsInteger(number : JsonElement) ~ Bool {
+			if(number = Nil) {
+				return false;
+			};
+			if(number->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+
+			key := NumberKey(number->GetString());
+			if(key->StartsWith("?")) {
+				return false;
+			};
+			e := key->Find('e');
+			if(e < 0) {
+				return true;
+			};
+
+			return <>key->SubString(e + 1, key->Size() - e - 1)->StartsWith("-");
+		}
+
+		#~
+		Whether two numbers, as they were written, are worth the same
+		@param left a number as text
+		@param right a number as text
+		@return true when they are
+		~#
+		function : SameNumber(left : String, right : String) ~ Bool {
+			return NumberKey(left)->Equals(NumberKey(right));
+		}
+
+		#~
+		The exact value of a number written in JSON, as text that is the same for every way of writing the same
+		value: the sign, the significant digits (no zero before the first or after the last) and the power of ten,
+		"-125e-2" for -1.25, "1e1" for 10, "1" for 1.0, and "0" for every zero. Text that is not a JSON number is
+		its own key, with a '?' before it.
+		@param text the number as it was written
+		@return the key
+		~#
+		function : NumberKey(text : String) ~ String {
+			size := text->Size();
+			at := 0;
+			negative := false;
+			if(at < size) {
+				if(text->Get(at) = '-') {
+					negative := true;
+					at += 1;
+				};
+			};
+
+			start := at;
+			while(at < size & IsDigit(text->Get(at))) {
+				at += 1;
+			};
+			whole := text->SubString(start, at - start);
+			if(whole->Size() = 0) {
+				return "?" + text;
+			};
+
+			fraction := "";
+			if(at < size) {
+				if(text->Get(at) = '.') {
+					at += 1;
+					start := at;
+					while(at < size & IsDigit(text->Get(at))) {
+						at += 1;
+					};
+					fraction := text->SubString(start, at - start);
+					if(fraction->Size() = 0) {
+						return "?" + text;
+					};
+				};
+			};
+
+			exponent_negative := false;
+			exponent := "0";
+			if(at < size) {
+				if(text->Get(at) = 'e' | text->Get(at) = 'E') {
+					at += 1;
+					if(at < size) {
+						if(text->Get(at) = '+') {
+							at += 1;
+						}
+						else if(text->Get(at) = '-') {
+							exponent_negative := true;
+							at += 1;
+						};
+					};
+					start := at;
+					while(at < size & IsDigit(text->Get(at))) {
+						at += 1;
+					};
+					exponent := text->SubString(start, at - start);
+					if(exponent->Size() = 0) {
+						return "?" + text;
+					};
+				};
+			};
+			if(at <> size) {
+				return "?" + text;
+			};
+
+			# the digits with no zero in front, and with none behind them (each one that goes is a power of ten)
+			digits := whole + fraction;
+			first := 0;
+			while(first < digits->Size() & digits->Get(first) = '0') {
+				first += 1;
+			};
+			if(first = digits->Size()) {
+				return "0";
+			};
+			last := digits->Size();
+			shift := 0 - fraction->Size();
+			while(digits->Get(last - 1) = '0') {
+				last -= 1;
+				shift += 1;
+			};
+			digits := digits->SubString(first, last - first);
+
+			# the exponent, which may be too large for any integer, plus the shift
+			first := 0;
+			while(first < exponent->Size() - 1 & exponent->Get(first) = '0') {
+				first += 1;
+			};
+			exponent := exponent->SubString(first, exponent->Size() - first);
+			power : String;
+			if(exponent->Size() <= 17) {
+				value := exponent->ToInt();
+				if(exponent_negative) {
+					value := 0 - value;
+				};
+				value += shift;
+				power := value->ToString();
+			}
+			else {
+				magnitude := shift < 0 ? (0 - shift)->ToString() : shift->ToString();
+				if((shift >= 0) = (<>exponent_negative)) {
+					power := AddMagnitudes(exponent, magnitude);
+				}
+				else {
+					power := SubtractMagnitudes(exponent, magnitude);
+				};
+				if(exponent_negative) {
+					power := "-" + power;
+				};
+			};
+
+			key := negative ? "-" : "";
+			key += digits;
+			if(<>power->Equals("0")) {
+				key += "e" + power;
+			};
+
+			return key;
+		}
+
+		#~
+		The value of a number that is a whole number from 0 up that fits an Int, as a JSON element says it in
+		its digits (7, 7.0, 7e0 and 0.7e1 are 7; 7.5, -1, 1e30 and a number of another kind are not whole numbers)
+		@param number a number
+		@return the value, or -1 when it is not such a number
+		~#
+		function : WholeNumber(number : JsonElement) ~ Int {
+			if(number = Nil) {
+				return -1;
+			};
+			if(number->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1;
+			};
+
+			key := NumberKey(number->GetString());
+			if(key->StartsWith("-") | key->StartsWith("?")) {
+				return -1;
+			};
+
+			power := 0;
+			e := key->Find('e');
+			digits := key;
+			if(e > -1) {
+				digits := key->SubString(0, e);
+				text := key->SubString(e + 1, key->Size() - e - 1);
+				if(text->StartsWith("-") | text->Size() > 2) {
+					return -1;
+				};
+				power := text->ToInt();
+			};
+			if(digits->Size() + power > 19) {
+				return -1;
+			};
+
+			each(i : power) {
+				digits += "0";
+			};
+
+			# up to the largest 64-bit integer
+			if(digits->Size() = 19) {
+				limit := "9223372036854775807";
+				each(i : 19) {
+					if(digits->Get(i) > limit->Get(i)) {
+						return -1;
+					};
+					if(digits->Get(i) < limit->Get(i)) {
+						return digits->ToInt();
+					};
+				};
+			};
+
+			return digits->ToInt();
+		}
+
+		function : IsDigit(c : Char) ~ Bool {
+			return c >= '0' & c <= '9';
+		}
+
+		# the sum of two whole numbers written in decimal, with no sign
+		function : AddMagnitudes(left : String, right : String) ~ String {
+			size := left->Size() > right->Size() ? left->Size() : right->Size();
+			result := Int->New[size + 1];
+			carry := 0;
+			each(i : size) {
+				sum := carry;
+				if(i < left->Size()) {
+					sum += left->Get(left->Size() - 1 - i) - '0';
+				};
+				if(i < right->Size()) {
+					sum += right->Get(right->Size() - 1 - i) - '0';
+				};
+				result[i] := sum % 10;
+				carry := sum / 10;
+			};
+			result[size] := carry;
+
+			text := "";
+			top := carry > 0 ? size : size - 1;
+			while(top >= 0) {
+				text += result[top]->ToString();
+				top -= 1;
+			};
+
+			return text;
+		}
+
+		# the difference of two whole numbers written in decimal, the first of which is not the smaller
+		function : SubtractMagnitudes(left : String, right : String) ~ String {
+			size := left->Size();
+			result := Int->New[size];
+			borrow := 0;
+			each(i : size) {
+				difference := (left->Get(size - 1 - i) - '0') - borrow;
+				if(i < right->Size()) {
+					difference -= right->Get(right->Size() - 1 - i) - '0';
+				};
+				if(difference < 0) {
+					difference += 10;
+					borrow := 1;
+				}
+				else {
+					borrow := 0;
+				};
+				result[i] := difference;
+			};
+
+			top := size - 1;
+			while(top > 0 & result[top] = 0) {
+				top -= 1;
+			};
+			text := "";
+			while(top >= 0) {
+				text += result[top]->ToString();
+				top -= 1;
+			};
+
+			return text;
+		}
+	}
+
+	#~
 	@hidden
 	~#
 	class TailEvents implements TailPolicy {

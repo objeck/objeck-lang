@@ -848,7 +848,7 @@ extern "C" {
   void diag_code_action_impl(VMContext& context)
   {
     size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    SymbolTableManager* table_mgr = (SymbolTableManager*)prgm_obj[6];
+    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
 
     const std::wstring uri = APITools_GetStringValue(context, 2);
     const int start_line = (int)APITools_GetIntValue(context, 3);
@@ -857,7 +857,10 @@ extern "C" {
 
     size_t* code_action_obj = nullptr;
 
-    if(table_mgr) {
+    // every bundle's symbols: the program's slot 6 holds the parser's last ones, those of the last bundle
+    const std::vector<ParsedBundle*> bundles = program ? program->GetBundles() : std::vector<ParsedBundle*>();
+    for(size_t b = 0; code_action_obj == nullptr && b < bundles.size(); ++b) {
+      SymbolTableManager* table_mgr = bundles[b]->GetSymbolTableManager();
       std::vector<std::wstring> namescopes = table_mgr->GetNamescopes();
       for(size_t i = 0; code_action_obj == nullptr && i < namescopes.size(); ++i) {
         std::wstring namescope = namescopes[i];
@@ -867,7 +870,7 @@ extern "C" {
           SymbolEntry* entry = entries[j];
           // Guard against null type (can happen for entries created before
           // type resolution, e.g., inferred-type locals from `:=`).
-          if(entry == nullptr || entry->GetType() == nullptr) {
+          if(entry == nullptr || entry->GetType() == nullptr || entry->GetFileName() != uri) {
             continue;
           }
           if(entry->GetType()->GetType() == CLASS_TYPE) {

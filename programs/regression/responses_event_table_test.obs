@@ -1,11 +1,12 @@
 # EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
-# TIMEOUT: 1200
+# TIMEOUT: 450
 #~
 Every kind of event that the OpenAI Responses reader recognises (gate 76). The reader publishes the table of
 them, with the members each has to carry and the kind of each member (ResponseStream->EventTable()); this test
 has an event of every kind in that table, and a kind that is in the table with no test here fails it.
 
-For each kind, in each of the three ways a body is framed:
+For each kind, each group of replies tried in the next of the three ways a body is framed (a length, chunks,
+the close):
 
 * the event as the API sends it stands
 * each member of the table, taken out, null, or of each other kind of JSON value, fails the reply where the
@@ -17,6 +18,8 @@ For each kind, in each of the three ways a body is framed:
 * an event of an item that was never announced, that the finished response does not hold, or that was
   announced as another kind of item fails the reply
 * an event of a kind that is not in the table, with a type and members, is let by (the API adds kinds)
+* (gate 77) a citation that streamed and that the finished response does not hold, parts whose boundary the
+  response moved, and a number that differs from the one that streamed in its last digit each fail the reply
 ~#
 use Collection;
 use System.IO.Filesystem;
@@ -150,6 +153,7 @@ class Sample {
 class StreamEventsStrictTest {
 	@failures : static : Int;
 	@checks : static : Int;
+	@rotor : static : Int;
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
@@ -402,9 +406,22 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should}"->PrintLine();
+			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
+	}
+
+	# the framings of a reply (a length, chunks, the close) are each tried on some of the replies of a test, not on
+	# all of them: a test that tried every reply in each would be three times as long for nothing a rotation does not
+	# show, and the framings have tests of their own. The framing a group of replies is tried in is the next one
+	function : Rounds() ~ Int {
+		return 1;
+	}
+
+	function : Rotate(round : Int) ~ Int {
+		@rotor += 1;
+		return (@rotor + round) % 3;
 	}
 
 	# ----- JSON edits: a value of a given kind put in place of a member of an event, or the member taken out
@@ -500,7 +517,7 @@ class StreamEventsStrictTest {
 	}
 
 	function : Both(framing : Int, name : String, body : String, want : Bool) ~ Nil {
-		Try(0, framing, name, body, want);
+		Try(0, Rotate(framing), name, body, want);
 	}
 
 	function : Created() ~ String {
@@ -603,7 +620,19 @@ class StreamEventsStrictTest {
 
 	function : AddedEvent(kind : String, id : String) ~ String {
 		type := TypeOfKind(kind);
-		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':0,'item':{'type':'{$type}','id':'{$id}'}}");
+		at := PositionOf(id);
+		return Event("response.output_item.added", "{'type':'response.output_item.added','output_index':{$at},'item':{'type':'{$type}','id':'{$id}'}}");
+	}
+
+	# where the finished response lists each item that the replies of this test have
+	function : PositionOf(id : String) ~ Int {
+		ids := ["msg", "fc1", "rs1", "ct1", "mc1", "ci1", "rf1"];
+		each(i : ids) {
+			if(ids[i]->Equals(id)) {
+				return i;
+			};
+		};
+		return 0;
 	}
 
 	function : DoneEvent(kind : String, id : String, content : String) ~ String {
@@ -647,8 +676,8 @@ class StreamEventsStrictTest {
 		part := "{'type':'output_text','text':'x','annotations':[]}";
 		Add(samples, "response.content_part.added", "message_text", false, 0, "", "{'type':'response.content_part.added','item_id':'it1','output_index':0,'content_index':0,'part':{$part}}");
 		Add(samples, "response.content_part.done", "message_text", true, 0, "part.text", "{'type':'response.content_part.done','item_id':'it1','output_index':0,'content_index':0,'part':{$part}}");
-		Add(samples, "response.output_text.delta", "message_text", false, 0, "", "{'type':'response.output_text.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x'}");
-		Add(samples, "response.output_text.done", "message_text", true, 0, "text", "{'type':'response.output_text.done','item_id':'it1','output_index':0,'content_index':0,'text':'x'}");
+		Add(samples, "response.output_text.delta", "message_text", false, 0, "", "{'type':'response.output_text.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x','logprobs':[]}");
+		Add(samples, "response.output_text.done", "message_text", true, 0, "text", "{'type':'response.output_text.done','item_id':'it1','output_index':0,'content_index':0,'text':'x','logprobs':[]}");
 		Add(samples, "response.output_text.annotation.added", "message_text", false, 0, "", "{'type':'response.output_text.annotation.added','item_id':'it1','output_index':0,'content_index':0,'annotation_index':0,'annotation':{'type':'url_citation','url':'u','title':'t','start_index':0,'end_index':1}}");
 		Add(samples, "response.refusal.delta", "message_refusal", false, 0, "", "{'type':'response.refusal.delta','item_id':'it1','output_index':0,'content_index':0,'delta':'x'}");
 		Add(samples, "response.refusal.done", "message_refusal", true, 0, "refusal", "{'type':'response.refusal.done','item_id':'it1','output_index':0,'content_index':0,'refusal':'x'}");
@@ -703,6 +732,10 @@ class StreamEventsStrictTest {
 		if(sample->GetKind()->Size() = 0) {
 			return "";
 		};
+		# an annotation that streamed is in the response, where it streamed
+		if(sample->GetType()->Equals("response.output_text.annotation.added")) {
+			return "{'type':'message','id':'it1','role':'assistant','content':[{'type':'output_text','text':'x','annotations':[{'type':'url_citation','url':'u','title':'t','start_index':0,'end_index':1}]}]}";
+		};
 		return FinalItem(sample->GetKind(), "it1", Content(sample->GetKind()));
 	}
 
@@ -744,7 +777,8 @@ class StreamEventsStrictTest {
 			return;
 		};
 
-		each(framing : 3) {
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			Both(framing, "{$who}: as it should be", ReplyOf(sample, json, before, items), mode <> 3);
 			if(mode = 3) {
 				continue;
@@ -860,8 +894,37 @@ class StreamEventsStrictTest {
 			TryReplies(samples->Get(s), rows);
 		};
 
-		"-- a kind the reader does not know"->PrintLine();
+		"-- gate 77: what streamed is what the response says (the replies that were let through before)"->PrintLine();
 		each(framing : 3) {
+			note := "{'type':'url_citation','url':'https://a.example','title':'A','start_index':0,'end_index':4}";
+			added := AddedEvent("message_text", "it1");
+			event := Event("response.output_text.annotation.added", "{'type':'response.output_text.annotation.added','item_id':'it1','output_index':0,'content_index':0,'annotation_index':0,'annotation':{$note}}");
+			with_note := "{'type':'message','id':'it1','role':'assistant','content':[{'type':'output_text','text':'x','annotations':[{$note}]}]}";
+			without := "{'type':'message','id':'it1','role':'assistant','content':[{'type':'output_text','text':'x','annotations':[]}]}";
+			Both(framing, "a streamed citation that the finished response holds", Items(added + event, with_note), true);
+			Both(framing, "a streamed citation that the finished response does not hold", Items(added + event, without), false);
+
+			# parts of a message: a and bc streamed, the response says ab and c
+			parts := "";
+			each(c : 2) {
+				text := c = 0 ? "a" : "bc";
+				parts += Event("response.output_text.delta", "{'type':'response.output_text.delta','item_id':'it1','output_index':0,'content_index':{$c},'delta':'{$text}'}");
+				parts += Event("response.output_text.done", "{'type':'response.output_text.done','item_id':'it1','output_index':0,'content_index':{$c},'text':'{$text}'}");
+			};
+			same := "{'type':'message','id':'it1','role':'assistant','content':[{'type':'output_text','text':'a','annotations':[]},{'type':'output_text','text':'bc','annotations':[]}]}";
+			moved := "{'type':'message','id':'it1','role':'assistant','content':[{'type':'output_text','text':'ab','annotations':[]},{'type':'output_text','text':'c','annotations':[]}]}";
+			Both(framing, "parts that the finished response holds as they streamed", Items(added + parts, same), true);
+			Both(framing, "parts whose boundary the finished response moved", Items(added + parts, moved), false);
+
+			# a number in the arguments of a call to the last digit
+			call := Event("response.output_item.done", "{'type':'response.output_item.done','output_index':0,'item':{'type':'computer_call','id':'it1','call_id':'c','action':{'type':'click','x':9007199254740992}}}");
+			Both(framing, "a number that is the same", Items(AddedEvent("computer_call", "it1") + call, "{'type':'computer_call','id':'it1','call_id':'c','action':{'type':'click','x':9007199254740992}}"), true);
+			Both(framing, "a number that differs in the last digit past 2 to the 53", Items(AddedEvent("computer_call", "it1") + call, "{'type':'computer_call','id':'it1','call_id':'c','action':{'type':'click','x':9007199254740993}}"), false);
+		};
+
+		"-- a kind the reader does not know"->PrintLine();
+		each(round : Rounds()) {
+			framing := Rotate(round);
 			future := "{'type':'response.future.thing','item_id':'it1','detail':{'a':[1,2]}}";
 			Both(framing, "an event of a kind that is not in the table, which has a type and members", Created() + Event("response.future.thing", future) + Completed(""), true);
 			Both(framing, "an event of a kind that is not in the table, with a member that is null", Created() + Event("response.future.thing", "{'type':'response.future.thing','detail':null}") + Completed(""), true);

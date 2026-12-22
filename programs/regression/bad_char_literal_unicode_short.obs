@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: Unicode escape has 2 hex digits
+# EXPECT_ERROR_COUNT: 1
+#~
+A \u escape of a character literal takes exactly four hex digits. One to three were taken.
+~#
+class BadCharLiteralUnicodeShort {
+	function : Main(args : String[]) ~ Nil {
+		n := 1;
+		n->PrintLine();
+		s := '\u41';
+		s->PrintLine();
+	}
+}

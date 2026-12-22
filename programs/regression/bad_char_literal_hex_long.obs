@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: Unicode escape has 4 hex digits
+# EXPECT_ERROR_COUNT: 1
+#~
+A \x escape of a character literal takes exactly two hex digits. Up to four were taken.
+~#
+class BadCharLiteralHexLong {
+	function : Main(args : String[]) ~ Nil {
+		n := 1;
+		n->PrintLine();
+		s := '\x0041';
+		s->PrintLine();
+	}
+}

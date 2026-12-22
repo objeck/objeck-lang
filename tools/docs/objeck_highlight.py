@@ -62,6 +62,10 @@ CONTEXTUAL = {}
 KEYWORDS, MODIFIERS, TYPES, CONSTS = _load()
 DECL = {"class", "interface", "enum", "bundle", "alias", "consts", "from", "implements"}
 
+# What follows 'observe' where it is a word: a value ('observe rain;', 'observe 3.5 ~ Normal(...);'), or a value in
+# parentheses with an operator after it. 'observe (x);' alone is written as a call of a function named observe is.
+OBSERVED = re.compile(r"""\s+(?:[A-Za-z_0-9"'!]|-(?!>))|\s*\([^()\n]*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^()\n]*)*\)\s*(?:[~|&=<>+*/%?]|-(?!>))""")
+
 TOKEN = re.compile(r"""
     (?P<com>\#~.*?~\#|\#[^\n]*)
   | (?P<str>"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.){1,4}')
@@ -115,8 +119,7 @@ def highlight_objeck(text):
             elif tok == "sample" and re.match(r"\s+[A-Za-z_][\w.]*\s*\(", text[last:last + 120]):
                 # in a model: 'sample Dist(...)', a name never follows a name
                 out.append(_span("kw", tok))
-            elif (tok == "observe" and re.match(r"\s+[A-Za-z_0-9\"'(!-]", text[last:last + 4]) and
-                  not re.match(r"\s*(:=|->)", text[last:last + 4]) and re.search(r"(^|[;{}])\s*$", text[:m.start()])):
+            elif tok == "observe" and OBSERVED.match(text, last) and re.search(r"(^|[;{}])\s*$", text[:m.start()]):
                 # 'observe holds;' and 'observe value ~ Dist(...);' at the start of a statement
                 out.append(_span("kw", tok))
             elif tok == "using" and re.match(r"\s+(importance|rejection|enumerate)\s*\(", text[last:last + 40]):

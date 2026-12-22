@@ -1064,16 +1064,22 @@ class Library {
     class_list.push_back(cls);
   }
 
+  // The one reader of declarations: a class's, an instance's, a closure's and a method's are written by one
+  // function (IntermediateDeclarations::Write) and must be read by one too. In a library built with debug symbols
+  // a Bool is an Int with a mark on it (instructions::BOOL_PARM_MARK), which is taken off here: the declarations a
+  // program copies from its library parent would otherwise carry the mark into a program built without them.
   backend::IntermediateDeclarations* LoadEntries(bool is_debug) {
     backend::IntermediateDeclarations* entries = new backend::IntermediateDeclarations;
-    int num_params = ReadInt();
+    const int num_params = ReadInt();
     for(int i = 0; i < num_params; ++i) {
-      instructions::ParamType type = static_cast<instructions::ParamType>(ReadInt());
+      const int raw_type = ReadInt();
+      const bool is_bool = is_debug && raw_type == instructions::INT_PARM + instructions::BOOL_PARM_MARK;
+      const instructions::ParamType type = is_bool ? instructions::INT_PARM : static_cast<instructions::ParamType>(raw_type);
       std::wstring var_name;
       if(is_debug) {
         var_name = ReadString();
       }
-      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type));
+      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type, is_bool));
     }
 
     return entries;

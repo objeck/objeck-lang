@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: Invalid escape sequence
+# EXPECT_ERROR_COUNT: 1
+#~
+A \x escape takes exactly two hex digits. One was taken as it came.
+~#
+class BadStringEscapeHexShort {
+	function : Main(args : String[]) ~ Nil {
+		n := 1;
+		n->PrintLine();
+		s := "\x9";
+		s->PrintLine();
+	}
+}

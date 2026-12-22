@@ -1,0 +1,263 @@
+# EXTRA_LIBS: json_stream
+# TIMEOUT: 180
+#~
+Data.JSON.Stream.StreamParser over a source read as bytes: how the input may end, and how much of it may
+be kept.
+
+- Every read that returned no byte was taken for the end of the input. A socket answers 0 when the peer
+  has closed and a negative number when the read failed or timed out, so a document whose last line was cut
+  off by a timeout was reported as complete: `12` of `1234` was the number 12.
+- A line was gathered until its line break came and looked at only then, so a peer that never sent one
+  could use up the memory, also after a NUL that had already spoiled the document. The limit is 16 MiB
+  (json_stream_limits sets others).
+
+A socket whose bytes and whose end are scripted gives every case exactly; the last cases use a real one.
+Only the parser's own calls of before are used here, so the test also runs on the previous library.
+~#
+
+use System.IO.Net;
+use Data.JSON.Stream;
+
+# a socket that hands out the bytes given, then one byte over and over up to a number of times, and then
+# ends as told: 0 for a peer that closed, -1 for a read that failed
+class ScriptedSocket from TCPSocket {
+	@bytes : Byte[];
+	@at : Int;
+	@fill : Byte;
+	@fills : Int;
+	@end : Int;
+	@tail : Byte[];
+	@tail_at : Int;
+
+	New(bytes : Byte[], fill : Byte, fills : Int, tail : Byte[], end : Int) {
+		# port 1 answers nothing: only the scripted bytes are read
+		Parent("127.0.0.1", 1, 1);
+		@bytes := bytes;
+		@fill := fill;
+		@fills := fills;
+		@tail := tail;
+		@end := end;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(num < 1) {
+			return 0;
+		};
+
+		if(@at < @bytes->Size()) {
+			buffer[offset] := @bytes[@at];
+			@at += 1;
+			return 1;
+		};
+
+		if(@at < @bytes->Size() + @fills) {
+			buffer[offset] := @fill;
+			@at += 1;
+			return 1;
+		};
+
+		if(@tail_at < @tail->Size()) {
+			buffer[offset] := @tail[@tail_at];
+			@tail_at += 1;
+			return 1;
+		};
+
+		return @end;
+	}
+
+	# bytes handed out
+	method : public : Taken() ~ Int {
+		return @at + @tail_at;
+	}
+}
+
+# accepts one connection and writes its text; then closes, or stays silent
+class Peer from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+	@text : String;
+	@close : Bool;
+
+	New(server : TCPSocketServer, text : String, close : Bool) {
+		Parent("peer");
+		@server := server;
+		@text := text;
+		@close := close;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+		client->WriteString(@text);
+
+		if(<>@close) {
+			# silent until the other end hangs up
+			client->SetRecvTimeout(3000);
+			client->ReadBuffer(0, 1, Byte->New[1]);
+		};
+		client->CloseGracefully();
+	}
+}
+
+class JsonStreamReads {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Scripted(text : String, end : Int) ~ ScriptedSocket {
+		return ScriptedSocket->New(text->ToByteArray(), 0, 0, Byte->New[0], end);
+	}
+
+	# the tokens read before the end or the error
+	function : Tokens(parser : StreamParser) ~ String {
+		out := String->New();
+		while(parser->Next()) {
+			out->Append(parser->GetTypeValue());
+			out->Append(' ');
+		};
+		return out;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+
+		Ends();
+		CutAnywhere();
+		Limits();
+		RealSocket();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON stream reading checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		"PASS: JSON stream reading ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Ends() ~ Nil {
+		"-- how the input may end --"->PrintLine();
+		whole := ["[1,2]", "{\"a\":[1,{\"b\":null}]}", "42", "\"x\"", "true", "[1,2]\n", "42\n", "[1,\n2]", "\n\n42", "[1]\r\n", "42\r"];
+		each(i : whole) {
+			text := whole[i];
+			parser := StreamParser->New(Scripted(text, 0));
+			Tokens(parser);
+			Check(<>parser->HasError(), "a peer that closed after case {$i} ends the document");
+
+			parser := StreamParser->New(Scripted(text, -1));
+			Tokens(parser);
+			Check(parser->HasError(), "a read that failed after case {$i} is an error");
+			Check(<>parser->Next(), "and nothing is read after it, case {$i}");
+		};
+
+		# the tokens of the lines that came whole are still reported
+		parser := StreamParser->New(Scripted("[1,\n2,\n3", -1));
+		got := Tokens(parser);
+		Check(got->Equals("[ 1 2 ") & parser->HasError(), "the whole lines before a failed read [{$got}]");
+	}
+
+	# a document cut short at any byte by a failed read is an error, and so is a cut by a close unless
+	# what is left is a document of its own
+	function : CutAnywhere() ~ Nil {
+		"-- a failed read at every byte --"->PrintLine();
+		text := "{\"name\":[12.5e3,true,null,\"\\u00e9\\n\"],\n\"b\":{}}\r\n";
+		for(cut := 0; cut <= text->Size(); cut += 1;) {
+			part := cut = 0 ? "" : text->SubString(0, cut);
+			parser := StreamParser->New(Scripted(part, -1));
+			Tokens(parser);
+			Check(parser->HasError(), "a read that failed after {$cut} bytes");
+
+			parser := StreamParser->New(Scripted(part, 0));
+			Tokens(parser);
+			Check(parser->HasError() = (cut < text->Size() - 2), "a peer that closed after {$cut} bytes");
+		};
+	}
+
+	function : Limits() ~ Nil {
+		"-- how much of a line is kept --"->PrintLine();
+		limit := 16 * 1024 * 1024;
+		endless := 40 * 1024 * 1024;
+		none := Byte->New[0];
+		blank := ' '->As(Byte);
+
+		socket := ScriptedSocket->New("[0"->ToByteArray(), '0'->As(Byte), endless, none, 0);
+		parser := StreamParser->New(socket);
+		Tokens(parser);
+		taken := socket->Taken();
+		Check(parser->HasError() & taken <= limit + 2, "a line that does not end is given up at the limit, {$taken} bytes read");
+
+		# a NUL, or a byte that is not UTF-8, spoils the document: nothing after it need be read
+		bad := [0, 0x80, 0xff, 0xc0];
+		each(i : bad) {
+			start := Byte->New[2];
+			start[0] := '['->As(Byte);
+			start[1] := bad[i]->As(Byte);
+			socket := ScriptedSocket->New(start, 'a'->As(Byte), endless / 8, none, 0);
+			parser := StreamParser->New(socket);
+			Tokens(parser);
+			taken := socket->Taken();
+			value := bad[i];
+			Check(parser->HasError() & taken <= 3, "byte {$value} fails at once, {$taken} bytes read");
+		};
+
+		# a line of the limit exactly, its line ending not counted, and one byte more
+		endings := ["", "\n", "\r\n"];
+		each(i : endings) {
+			tail := "]{$endings[i]}"->ToByteArray();
+			socket := ScriptedSocket->New("[7"->ToByteArray(), blank, limit - 3, tail, 0);
+			parser := StreamParser->New(socket);
+			got := Tokens(parser);
+			Check(<>parser->HasError() & got->Equals("[ 7 ] "), "a line of the limit, ending {$i}");
+
+			socket := ScriptedSocket->New("[7"->ToByteArray(), blank, limit - 2, tail, 0);
+			parser := StreamParser->New(socket);
+			Tokens(parser);
+			Check(parser->HasError(), "a line of one byte over the limit, ending {$i}");
+		};
+	}
+
+	function : Listen() ~ TCPSocketServer {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"FAIL: the peer cannot listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+		return server;
+	}
+
+	function : RealSocket() ~ Nil {
+		"-- a real socket --"->PrintLine();
+
+		# a whole value, no line break, and then nothing until the read times out
+		server := Listen();
+		peer := Peer->New(server, "[1,2]", false);
+		peer->Execute(Nil);
+		socket := TCPSocket->New("127.0.0.1", server->GetPort());
+		socket->SetRecvTimeout(500);
+		parser := StreamParser->New(socket);
+		Tokens(parser);
+		Check(parser->HasError(), "a value with no line break and a read that times out");
+		socket->Close();
+		peer->Join();
+
+		# the same value, and the peer closes
+		server := Listen();
+		peer := Peer->New(server, "[1,2]", true);
+		peer->Execute(Nil);
+		socket := TCPSocket->New("127.0.0.1", server->GetPort());
+		parser := StreamParser->New(socket);
+		got := Tokens(parser);
+		Check(<>parser->HasError() & got->Equals("[ 1 2 ] "), "a value with no line break and a peer that closes");
+		socket->Close();
+		peer->Join();
+	}
+}

@@ -104,7 +104,7 @@
         <RegExpr attribute="Keyword" context="AgentHead" String="agent(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])" firstNonSpace="true" />
         <!-- 'x := sample Dist(...)', 'observe cond;' at the start of a statement, 'infer Model(...) using method(...)' -->
         <RegExpr attribute="Keyword" context="#stay" String="sample(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()" />
-        <RegExpr attribute="Keyword" context="#stay" String="observe(?=\s+(?:[A-Za-z_0-9&quot;'(!]|-(?!&gt;)))" firstNonSpace="true" />
+        <RegExpr attribute="Keyword" context="#stay" String="observe(?=(?:\s+(?:[A-Za-z_0-9&quot;'!]|-(?!&gt;))|\s*\([^()\n]*(?:\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^()\n]*)*\)\s*(?:[~|&amp;=&lt;&gt;+*/%?]|-(?!&gt;))))" firstNonSpace="true" />
         <RegExpr attribute="Keyword" context="#stay" String="infer(?=\s+[A-Za-z_][A-Za-z0-9_.]*\s*\()" />
         <RegExpr attribute="Keyword" context="UsingMethod" String="using(?=\s+(?:importance|rejection|enumerate)\s*\()" />
         <!-- 'prompt "...{hole}..."': a word only directly before a string -->

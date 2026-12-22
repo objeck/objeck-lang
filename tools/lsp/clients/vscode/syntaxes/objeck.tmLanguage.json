@@ -189,7 +189,7 @@
 			]
 		},
 		"model-declarations": {
-			"comment": "model Name(...) ~ Type { ... sample Dist(...); observe ...; }: 'model' is a word only at the start of a declaration; 'sample', 'observe' and 'infer ... using' are words only where a name cannot follow a name (docs/design/PROBABILISTIC_SYNTAX.md)",
+			"comment": "'observe (...)' is a word only when an operator follows the parenthesis: 'observe (x);' alone is written as a call of a function named observe is. model Name(...) ~ Type { ... sample Dist(...); observe ...; }: 'model' is a word only at the start of a declaration; 'sample', 'observe' and 'infer ... using' are words only where a name cannot follow a name (docs/design/PROBABILISTIC_SYNTAX.md)",
 			"patterns": [
 				{
 					"match": "^\\s*(model)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[(~{])",
@@ -208,7 +208,7 @@
 				},
 				{
 					"name": "keyword.control.objeck",
-					"match": "(?:^|(?<=[;{}]))\\s*\\b(observe)(?=\\s+[A-Za-z_0-9\"'(!-])(?!\\s*(?::=|->))"
+					"match": "(?:^|(?<=[;{}]))\\s*\\b(observe)(?=(?:\\s+(?:[A-Za-z_0-9\"'!]|-(?!>))|\\s*\\([^()\\n]*(?:\\([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*\\)[^()\\n]*)*\\)\\s*(?:[~|&=<>+*/%?]|-(?!>))))"
 				},
 				{
 					"match": "\\b(infer)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*\\()",

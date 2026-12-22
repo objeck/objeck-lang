@@ -117,6 +117,7 @@ class LcView {
     @aim_help := <>@aim_help;
   }
 
+  # a shader that compiled is the window's from here on, whatever becomes of the others
   method : Compiled(shader : Shader) ~ Bool {
     if(<>shader->IsOk()) {
       shader->GetLog()->ErrorLine();
@@ -132,22 +133,25 @@ class LcView {
     @court := LcShaders->Court();
     @mesh_net := LcShaders->Net();
     @spot := LcShaders->Spot();
-    if(<>Compiled(@solid) | <>Compiled(@court) | <>Compiled(@mesh_net) | <>Compiled(@spot)) {
+    # each is asked, so that none that compiled is left out when another failed
+    solid_ok := Compiled(@solid);
+    court_ok := Compiled(@court);
+    net_ok := Compiled(@mesh_net);
+    spot_ok := Compiled(@spot);
+    if(<>solid_ok | <>court_ok | <>net_ok | <>spot_ok) {
       return false;
     };
 
     @body := LcLifelike->Body();
     @lace := LcLifelike->Net();
-    @lifelike := @body->IsOk() & @lace->IsOk();
+    body_ok := Compiled(@body);
+    lace_ok := Compiled(@lace);
+    @lifelike := body_ok & lace_ok;
     if(@lifelike) {
-      @window->Own(@body);
-      @window->Own(@lace);
       GL->SetPatchVertices(3);
     }
     else {
       "Tessellation is not available: players and net are drawn without it"->ErrorLine();
-      @body->GetLog()->ErrorLine();
-      @lace->GetLog()->ErrorLine();
     };
 
     @cube := @window->Own(Mesh->Cube())->As(Mesh);

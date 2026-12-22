@@ -16,6 +16,8 @@ body is read from the user's own lines. Each check names what a client would see
 11. evaluate of a comparison of Floats answers true or false
 12. a name of the program that starts like the compiler's old names ('prob__total') is shown in the Locals of a model
     and of an ordinary method; what the compiler wrote (a '$' inside the name) is not
+13. a breakpoint in a lambda the user wrote in a model binds and stops there, as one in a lambda outside a model
+    does, and next walks its lines (the model's lambdas had no lines at all, as if the compiler had written them)
 """
 
 import json
@@ -59,6 +61,8 @@ RETURN_LINE = 14         # `return heads;`
 BLANK_LINE = 16          # between the model and the class
 INFER_LINE = 20          # `posterior := infer Coin(bias) using enumerate();`
 PRINT_LINE = 23          # `"chance={$chance} total={$prob__total}"->PrintLine();`, after `prob__total := 42;`
+OUTSIDE_LAMBDA_LINE = 30 # `y := x * 2;` in the lambda of ModelDebug->Twice
+MODEL_LAMBDA_LINE = 39   # the same line in the lambda of the model Doubled
 
 if not os.path.exists(PROG):
     print(f"ERROR: {PROG} not found - run run_dap_tests.sh first to build it", file=sys.stderr)
@@ -335,6 +339,30 @@ check("with the others of Main, and nothing the compiler wrote", sorted(shown) =
 check("evaluate reads it", frames and s.evaluate("prob__total", frames[0]) == "42",
       f"got: {s.evaluate('prob__total', frames[0]) if frames else None!r}")
 s.close()
+
+
+# ============================================
+# Test 13: a lambda of the user's in a model has its lines, as one outside a model has
+# ============================================
+for where, line, given, doubled in (("outside a model", OUTSIDE_LAMBDA_LINE, "4", "8"), ("in a model", MODEL_LAMBDA_LINE, "3", "6")):
+    s = Session()
+    bps = s.start([line])
+    bp = (bps or {}).get("body", {}).get("breakpoints", [{}])[0]
+    check(f"a breakpoint in a lambda {where} is verified on its line", bp.get("verified") is True and bp.get("line") == line, f"got: {bp}")
+    st = s.wait_event("stopped", timeout=20.0)
+    frames = s.frames() if st else []
+    check(f"it stops there, and the lambda {where} is the top frame", bool(frames) and frames[0]["line"] == line, f"got: {frames[:1]}")
+    check(f"the lambda's parameter is shown {where}", bool(frames) and s.locals(frames[0]).get("x") == given,
+          f"got: {s.locals(frames[0]) if frames else None}")
+    after = None
+    if frames:
+        s.request("next", {"threadId": 1})
+        if s.wait_event("stopped", timeout=10.0):
+            after = s.frames()[0]
+    check(f"next goes to the lambda's next line {where}", after is not None and after["line"] == line + 1, f"got: {after}")
+    check(f"and its local holds the value {where}", after is not None and s.locals(after).get("y") == doubled,
+          f"got: {s.locals(after) if after else None}")
+    s.close()
 
 
 print("")

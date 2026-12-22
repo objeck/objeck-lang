@@ -32,7 +32,7 @@ BASE_CLASSES = [
     "API.Onnx.RunResult",
     "System.ML.FoldSplit",
     "Collection.Vector",
-    "System.AI.ProbSum",
+    "System.AI.ProbTrace",
     "API.Inference.Client",
     "Data.JSON.JsonElement",
 ]
@@ -177,7 +177,7 @@ try:
     else:
         print("  ok    an index whose libraries are all built is accepted")
     wrong = index_for(BASE_CLASSES)
-    wrong["class-bundle-names"]["ProbSum"][0]["file"] = "ai_search.obl"
+    wrong["class-bundle-names"]["ProbTrace"][0]["file"] = "ai_search.obl"
     shutil.rmtree(os.path.join(root, "tools"))
     write_tree(root, wrong)
     code, output = run(root)
@@ -187,6 +187,97 @@ try:
         print("  ok    an index that names a library no build produces is rejected")
 finally:
     shutil.rmtree(root, ignore_errors=True)
+
+# what an author marked '@hidden' in the library sources: nine classes were in the index, and so in the fix the editor
+# offers for a missing 'use', because the generator read the tag for functions only
+HIDDEN_SOURCE = '''
+#~
+A bundle
+~#
+bundle System.AI {
+	#~
+	@hidden
+	A sum
+	~#
+	class ProbSum {
+		@text : String;
+		#~
+		Adds "}" to it
+		~#
+		method : public : Add(x : Float) ~ Nil { @text := "}"; c := '{'; }  # not a brace: }
+	}
+
+	#~
+	A trace. Its layers are @hidden : Int[]
+	~#
+	class ProbTrace {
+		@hidden : Int[];
+
+		#~
+		@hidden
+		~#
+		# a comment between the two
+		method : public : GetWeight() ~ ProbSum { return Nil; }
+
+		#~
+		Runs it
+		~#
+		method : public : Run() ~ Nil { }
+
+		#~
+		@hidden
+		~#
+		method : public : Run(sum : ProbSum) ~ Nil { }
+
+		#~
+		@hidden
+		~#
+		enum Inner { A, B }
+	}
+}
+'''
+
+
+def hidden_case(label, expect_pass, change, must_mention=()):
+    root = tempfile.mkdtemp(prefix="apiindex_hidden_")
+    try:
+        index = index_for(BASE_CLASSES)
+        index["class-details"]["System.AI.ProbTrace"]["functions"] = {"Run": {"descriptions": ["Runs it"]}}
+        index["enum-details"] = {}
+        index["hidden-functions"] = {"GetWeight": ["System.AI.ProbTrace"]}
+        change(index)
+        write_tree(root, index)
+        sources = os.path.join(root, "core", "compiler", "lib_src")
+        os.makedirs(sources)
+        io.open(os.path.join(sources, "ai_prob.obs"), "w", encoding="utf-8").write(HIDDEN_SOURCE)
+        code, output = run(root)
+        if (code == 0) != expect_pass or any(needle not in output for needle in must_mention):
+            failures.append("%s: exit %d, wanted %s and %s\n%s" % (label, code, "a pass" if expect_pass else "a failure", list(must_mention), indent(output)))
+        else:
+            print("  ok    %s" % label)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def add_hidden_class(index):
+    index["class-details"]["System.AI.ProbSum"] = {"description": ""}
+    index["class-bundle-names"]["ProbSum"] = [{"bundle": "System.AI", "file": "ai.obl"}]
+
+
+def functions_of(index):
+    return index["class-details"]["System.AI.ProbTrace"]["functions"]
+
+
+hidden_case("an index without the names marked @hidden is accepted", True, lambda index: None, ("@hidden",))
+hidden_case("a class marked @hidden is rejected", False, add_hidden_class, ("class System.AI.ProbSum", "gen_json"))
+hidden_case("a function marked @hidden is rejected", False,
+            lambda index: functions_of(index).update(GetWeight={"descriptions": ["x"]}), ("System.AI.ProbTrace->GetWeight",))
+hidden_case("and an overload that is, beside one that is not", False,
+            lambda index: functions_of(index)["Run"]["descriptions"].append("x"), ("System.AI.ProbTrace->Run",))
+hidden_case("an index that does not tell completion about a hidden function is rejected", False,
+            lambda index: index["hidden-functions"].clear(), ("lacks 1 function", "System.AI.ProbTrace->GetWeight"))
+hidden_case("an enum marked @hidden is rejected", False,
+            lambda index: index["enum-details"].update({"System.AI.ProbTrace#Inner": {"name": "Inner", "bundle": "System.AI"}}), ("ProbTrace#Inner",))
 
 one_nameless = index_for(BASE_CLASSES)
 one_nameless["class-bundle-names"]["Vector"][0]["file"] = ""

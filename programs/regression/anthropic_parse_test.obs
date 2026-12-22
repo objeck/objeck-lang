@@ -32,6 +32,7 @@ class AnthropicParseTest {
     TestText();
     TestToolUse();
     TestThinking();
+    TestThinkingForms();
     TestErrors();
     TestRequest();
     TestToolResults();
@@ -47,6 +48,7 @@ class AnthropicParseTest {
     TestStreamStrict();
     TestStreamAccepted();
     TestReplyStrict();
+    TestNumbers();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
@@ -91,6 +93,78 @@ class AnthropicParseTest {
     Check("a missing argument is Nil", call->GetArgument("nope") = Nil);
     Check("stop reason is tool_use", Same(reply->GetStopReason(), "tool_use"));
     Check("the text beside the call is kept", Same(reply->GetText(), "Checking."));
+  }
+
+  # the form of thinking a request sends (gate 77): the current models refuse "enabled", and take "adaptive" and an effort
+  function : Request(model : String, setup : Int) ~ JsonElement {
+    chat := Chat->New(model, "k");
+    chat->SetMaxTokens(4000)->SetTemperature(0.5);
+    if(setup = 1) {
+      chat->SetThinking(2000);
+    }
+    else if(setup = 2) {
+      chat->SetAdaptiveThinking();
+    }
+    else if(setup = 3) {
+      chat->SetBudgetThinking(2000);
+    }
+    else if(setup = 4) {
+      chat->SetThinking(2000)->SetEffort("high")->SetThinkingDisplay("omitted");
+    }
+    else if(setup = 5) {
+      chat->SetEffort("max");
+    }
+    else if(setup = 6) {
+      chat->SetThinking(2000)->SetThinking(0);
+    }
+    else if(setup = 7) {
+      chat->SetThinking(2000)->SetEffort("low")->SetEffort(Nil);
+    };
+    chat->AddMessage("user", "hi");
+    return chat->BuildRequest(Nil, false);
+  }
+
+  function : TestThinkingForms() ~ Nil {
+    "-- the form of thinking and effort"->PrintLine();
+    # the models that refuse the budget form get the adaptive one from SetThinking
+    current := ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5-2", "claude-new-model-9"];
+    each(i : current) {
+      model := current[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends adaptive", thinking <> Nil & thinking->Get("type")->GetString()->Equals("adaptive") & <>thinking->Has("budget_tokens"));
+      Check("{$model}: and no sampling", <>json->Has("temperature"));
+      Check("{$model}: and no effort unless it is set", <>json->Has("output_config"));
+    };
+    # the ones that take a budget keep it
+    older := ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5", "claude-3-7-sonnet-20250219", "claude-mythos-preview"];
+    each(i : older) {
+      model := older[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends the budget", thinking <> Nil & thinking->Get("type")->GetString()->Equals("enabled") & thinking->Get("budget_tokens")->GetInt() = 2000);
+      Check("{$model}: it takes the budget form", Chat->TakesThinkingBudget(model));
+    };
+    Check("a current model does not take it", <>Chat->TakesThinkingBudget("claude-sonnet-5-5") & <>Chat->TakesThinkingBudget("claude-opus-4-8") & <>Chat->TakesThinkingBudget(Nil));
+
+    # the form chosen by hand
+    json := Request("claude-opus-4-6", 2);
+    Check("adaptive on a model that takes a budget", json->Get("thinking")->Get("type")->GetString()->Equals("adaptive") & <>json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 3);
+    Check("a budget on a model that refuses it, on request", json->Get("thinking")->Get("type")->GetString()->Equals("enabled") & json->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
+
+    # effort and display
+    json := Request("claude-sonnet-5-5", 4);
+    Check("effort goes in output_config", json->Get("output_config")->Get("effort")->GetString()->Equals("high"));
+    Check("display goes in thinking", json->Get("thinking")->Get("display")->GetString()->Equals("omitted") & json->Get("thinking")->Get("type")->GetString()->Equals("adaptive"));
+    json := Request("claude-sonnet-5-5", 5);
+    Check("effort without thinking", json->Get("output_config")->Get("effort")->GetString()->Equals("max") & <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 6);
+    Check("thinking turned off again", <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 7);
+    Check("effort taken out again", <>json->Has("output_config") & json->Has("thinking"));
+    json := Request("claude-sonnet-5-5", 0);
+    Check("none of it by default", <>json->Has("thinking") & <>json->Has("output_config"));
   }
 
   function : TestThinking() ~ Nil {
@@ -365,6 +439,62 @@ class AnthropicParseTest {
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"], "content block is missing", "no content_block at all");
   }
 
+  # a whole stream, with the counts of its start, the number of its one block, and the counts of its end, as JSON text
+  function : Counted(start : String, index : String, end : String) ~ String[] {
+    return ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{$start}}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":{$index},\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":{$index},\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":{$index}}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{$end}}",
+      "message_stop", "{\"type\":\"message_stop\"}"];
+  }
+
+  # the first events of such a stream: where it is not whole, a later event must not say why it was refused
+  function : Cut(events : String[], count : Int) ~ String[] {
+    kept := String->New[count];
+    each(i : count) {
+      kept[i] := events[i];
+    };
+    return kept;
+  }
+
+  # a count and a number of a block are whole numbers, read from the digits they were written with: 5.5 is not a count,
+  # nor is 1e30 or a number of a size that does not fit, and 7.0 and 7e0 are 7
+  function : TestNumbers() ~ Nil {
+    "-- counts and numbers of blocks: whole numbers, to the last digit"->PrintLine();
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), "whole counts");
+    Accepts(Counted("{\"input_tokens\":7.0,\"output_tokens\":1e0}", "0", "{\"output_tokens\":9.00}"), "counts written as 7.0, 1e0 and 9.00");
+    Refuses(Cut(Counted("{\"input_tokens\":5.5,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a fraction as the input count");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1.5}", "0", "{\"output_tokens\":9}"), 2), "token count", "a fraction as the output count");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9.25}"), 10), "token count", "a fraction as the count at the end");
+    Refuses(Cut(Counted("{\"input_tokens\":-7,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a negative count");
+    Refuses(Cut(Counted("{\"input_tokens\":1e30,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a count that does not fit");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":18446744073709551616}"), 10), "token count", "a count of 2 to the 64");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775807}"), "the largest count that fits");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775808}"), 10), "token count", "one more than the largest count that fits");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1.0", "{\"output_tokens\":9}"), "a block number of 1.0");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1e2", "{\"output_tokens\":9}"), "a block number of 1e2");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9007199254740993", "{\"output_tokens\":9}"), "a block number past what a Float holds");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9223372036854775808", "{\"output_tokens\":9}"), 4), "whole number", "a block number that does not fit");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0.5", "{\"output_tokens\":9}"), 4), "whole number", "a block number of 0.5");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "-1", "{\"output_tokens\":9}"), 4), "whole number", "a block number below 0");
+
+    # two blocks whose numbers a Float cannot tell apart are two blocks
+    events := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740992}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}",
+      "message_stop", "{\"type\":\"message_stop\"}"];
+    Accepts(events, "two block numbers that differ in the last digit past 2 to the 53");
+    again := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}"];
+    Refuses(again, "earlier number", "a block number that goes back by one past 2 to the 53");
+  }
+
   function : TestStreamAccepted() ~ Nil {
     "-- streams that stay accepted"->PrintLine();
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"type\":null,\"role\":null,\"usage\":null,\"content\":null,\"stop_reason\":null}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "null fields in the first message, but its id and model");
@@ -618,7 +748,7 @@ class AnthropicParseTest {
 
   function : TestThinkingRequest() ~ Nil {
     "-- extended thinking in the request"->PrintLine();
-    chat := Chat->New("m", "k");
+    chat := Chat->New("claude-opus-4-6", "k");
     chat->SetMaxTokens(3000)->SetTemperature(0.5)->SetThinking(2000);
     chat->AddMessage("user", "hi");
     request := chat->BuildRequest(Nil, false);

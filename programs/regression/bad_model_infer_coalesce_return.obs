@@ -1,0 +1,19 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,27): Unknown method 'exact' after 'using'
+# EXPECT_ERROR_COUNT: 1
+#~
+The guard of an 'infer' that did not parse is not a second mistake, and neither is what follows it in the function.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return true;
+}
+
+class BadModelInferCoalesceReturn {
+	function : Main(args : String[]) ~ Nil {
+		"start"->PrintLine();
+		p := infer Coin() using exact() ?? return;
+		p->Probability(true)->PrintLine();
+	}
+}

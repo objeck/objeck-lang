@@ -126,8 +126,7 @@ class JsonControlChars {
 		zero := String->New("[\"a");
 		zero->Append('\0');
 		zero->Append("b\"]");
-		read := JsonParser->TextToElementLenient(zero);
-		Check("a raw zero", read <> Nil & read->Get(0)->GetValue()->Size() = 3);
+		Check("a raw zero is refused, as in every reader", JsonParser->TextToElementLenient(zero) = Nil);
 
 		key := JsonParser->TextToElementLenient(With("{\"k@\":1}", 0x09));
 		Check("a raw tab in a key", key <> Nil & key->Has("k\t"));

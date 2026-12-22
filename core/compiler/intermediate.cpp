@@ -725,6 +725,30 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
 }
 
 /****************************
+ * Whether a method of a model's class was
+ * written by the compiler and not the user.
+ * A model is written out as a class: Run
+ * holds the user's lines; Model, which makes
+ * the model, and the lambda in it that calls
+ * Run are glue laid on the line of the
+ * header, where a breakpoint stopped in each
+ * of them. A lambda in the user's own body is
+ * the user's, and keeps its lines: the parser
+ * says which text a lambda was read from.
+ ****************************/
+bool IntermediateEmitter::IsModelGlue(Method* method)
+{
+  if(!current_class || !current_class->IsModel()) {
+    return false;
+  }
+  if(!method->IsLambda()) {
+    return method->GetName() != current_class->GetName() + L":Run";
+  }
+
+  return method->IsCompilerWritten();
+}
+
+/****************************
  * Translates a method
  ****************************/
 IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
@@ -956,10 +980,8 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 
   ClassifyAndOrTemp();
 
-  // A model is written out as a class, and only its Run holds the user's lines. Run's caller, the function that
-  // makes the model, and the lambda in it are glue that was laid on the line of the model's header: a breakpoint on
-  // that line stopped in each of them, once for the model and once for each run of it.
-  if(current_class && current_class->IsModel() && method->GetName() != current_class->GetName() + L":Run") {
+  // The glue of a model has no line for a debugger to stop on.
+  if(IsModelGlue(method)) {
     imm_method->HideLines();
   }
 

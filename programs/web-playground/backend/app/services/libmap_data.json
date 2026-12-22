@@ -98,7 +98,7 @@
   "json_rpc": {
    "deps": ["json", "net"],
    "bundles": {
-    "Data.JSON.RPC": ["Client", "RpcLine", "Server"]
+    "Data.JSON.RPC": ["Client", "RpcConnection", "RpcId", "RpcLine", "Server"]
    }
   },
   "json_stream": {
@@ -154,7 +154,7 @@
    "deps": ["gen_collect", "net", "json"],
    "bundles": {
     "System.Time": ["DateUtility"],
-    "System.Utility": ["CodeFormatter", "Parser", "RowShape", "Spinner", "TailEvents"]
+    "System.Utility": ["CodeFormatter", "JsonSame", "Parser", "RowShape", "Spinner", "TailEvents"]
    }
   },
   "ml": {
