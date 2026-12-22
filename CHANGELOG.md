@@ -84,7 +84,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   person can still do is swap the finished file's name before the rename, so that their file takes the
   place of the one named: the tape is lost, not read, and they could replace the file named at any time
   anyway. Save tapes in a directory only you can write. A static check, `check_tape_save_handle.py`,
-  fails when `Save` opens a file by name again.
+  fails when `Save` opens a file by name again. A save that fails removes the file it began; when that
+  file can't be removed either, it stays beside the one named and `GetSaveError()` gives its name.
 - **A tape that is not whole is not read.** A tape cut off exactly at the end of a run read as a shorter
   tape, a member given twice (`"text":"approved","text":"rejected"`) replayed its second value, and a file
   of any size was read into memory before it was looked at. A tape now ends with a line that counts its
@@ -111,15 +112,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   link included. The new file's protection is read back (the volume keeps access lists and the list is
   the one asked for; the mode is 0600 and the owner is this user), and where it is not there the file is
   deleted again and the call returns false, as on FAT32, exFAT or a mount that makes permissions up. On
-  Windows each of the two entries must be an allow entry with the full mask; on Linux a POSIX access list
-  that names another user or group, and on macOS any extended access list, is refused as well (a
+  Windows each of the two entries must be an allow entry with the full mask and no flags; on Linux a POSIX access list
+  that names another user or group, and on macOS any extended access list, even an empty one, is refused as well (a
   directory whose new files inherit such entries). The file is closed before the call returns, so it is
   for a lock or a marker and not for confidential text: write that with `WritePrivate`. Test: `file_create_private_test`.
 - **`File->WritePrivate(name, bytes)`**: writes bytes to a new file that only its owner can open. The
   file is made and checked as `CreatePrivate` makes and checks it, and the bytes go through that same open
   file, never through a second look at the name, so they cannot land in a file or behind a link that
   someone else put there. The bytes are flushed to the disk; when the file cannot be made or protected,
-  or any byte cannot be written, the file is removed and the call returns false. Move the file into place
+  or any byte cannot be written, the call returns false and removes the file. If the file system refuses
+  the removal as well, the unfinished file stays under its name (on Windows it is first removed through
+  its handle, then once more by name); what is promised is that no finished file is reported, not that
+  nothing is ever left. Move the file into place
   with `File->Rename`. Test: `file_create_private_test`.
 - **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
   four agent backends say which provider, model, address, token limit and temperature they ask with
