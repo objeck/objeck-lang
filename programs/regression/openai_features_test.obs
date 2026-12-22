@@ -475,6 +475,18 @@ class OpenAIFeaturesTest {
 		return StreamCutReply() + LongData();
 	}
 
+	# a chat stream whose reply is spoken: the audio comes in pieces, with its transcript
+	function : ChatAudioReply(late : Bool) ~ String {
+		head := "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":";
+		body := head + "{\"role\":\"assistant\",\"audio\":{\"id\":\"audio_1\",\"data\":\"AAAA\",\"transcript\":\"Hel\"}},\"finish_reason\":null}]}\n\n";
+		body += head + "{\"audio\":{\"data\":\"BBBB\",\"transcript\":\"lo\",\"expires_at\":99}},\"finish_reason\":null}]}\n\n";
+		body += head + "{},\"finish_reason\":\"stop\"}]}\n\n";
+		if(late) {
+			body += head + "{\"audio\":{\"data\":\"CCCC\"}},\"finish_reason\":null}]}\n\n";
+		};
+		return body + "data: [DONE]\n\n";
+	}
+
 	function : ChatLongReply() ~ String {
 		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n" + LongData();
 	}
@@ -1026,6 +1038,9 @@ class OpenAIFeaturesTest {
 					at := body->Find("m-c-shape-") + 10;
 					return MockReply->New(200, "text/event-stream", ChatShapeReply(body->SubString(at, 1)->ToInt()));
 				};
+				if(body->Find("m-c-audio-") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatAudioReply(body->Find("m-c-audio-late") > -1));
+				};
 				if(body->Find("m-c-long") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatLongReply());
 				};
@@ -1445,6 +1460,25 @@ class OpenAIFeaturesTest {
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
+		# the audio of a reply is kept, joined from its pieces
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-audio-whole", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("a chat stream with audio is read", completion <> Nil & chat <> Nil & <>chat->IsFailed());
+		if(completion <> Nil) {
+			message := completion->GetFirstChoice()->GetMessageJson();
+			audio := message->Get("audio");
+			Check("its audio is kept", audio <> Nil);
+			if(audio <> Nil) {
+				Check("with its id", Same(audio->Get("id")->GetString(), "audio_1"));
+				Check("and its bytes joined", Same(audio->Get("data")->GetString(), "AAAABBBB"));
+				Check("and its transcript joined", Same(audio->Get("transcript")->GetString(), "Hello"));
+				Check("and when it expires", audio->Get("expires_at")->GetInt() = 99);
+			};
+		};
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-audio-late", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("audio after the finish reason fails the stream", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
 		each(i : 24) {
 			EndPoint->SetLastError(Nil);
 			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");

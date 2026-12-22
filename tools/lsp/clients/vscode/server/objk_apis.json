@@ -28117,6 +28117,17 @@
 				}
 			}
 		},
+		"System.Utility.RowShape": {
+			"description": "The rows of the tables that the AI readers keep of the events, parts and items they recognise, and the check of an object against one of them. A row is \"kind|member:kinds,member?:kinds\": a member is its name and the kinds of JSON value it may be, as letters (s text, n number, o object, a array, b boolean; more than one letter means any of them); a name that ends in '?' may be left out or be null; names joined by '/' are alternatives, one of which must be there (data/uri:s). The tests of each reader go through its tables, so a kind cannot be added to one without a test.",
+			"functions": {
+				"Fits": {
+					"descriptions": ["**Whether an object has the members a row gives, each of its kind**\n\n```function : Fits(json:JsonElement, members:String) ~ Bool```\n\n\n\njson: JsonElement\n\nmembers: String\n\nreturn: Bool"]
+				},
+				"Members": {
+					"descriptions": ["**The members a row of a table gives for a kind**\n\n```function : Members(rows:String[], kind:String) ~ String```\n\n\n\nrows: String[]\n\nkind: String\n\nreturn: String"]
+				}
+			}
+		},
 		"System.Utility.Spinner": {
 			"description": "Console spinner",
 			"functions": {
@@ -34542,6 +34553,12 @@
 			}
 		],
 		"Parser": [
+			{
+				"bundle": "System.Utility",
+				"file": "misc.obl"
+			}
+		],
+		"RowShape": [
 			{
 				"bundle": "System.Utility",
 				"file": "misc.obl"

@@ -459,6 +459,14 @@ bundle API.Anthropic {
 				};
 			};
 
+			# a block of a kind in the table has (a fault found above is the one that is told) the members its row gives, of the kinds it gives
+			spec := System.Utility.RowShape->Members(StreamAssembler->BlockTable(), kind);
+			if(spec <> Nil) {
+				if(<>System.Utility.RowShape->Fits(block, spec)) {
+					return "a {$kind} block lacks a member, or has one that is not of its kind";
+				};
+			};
+
 			return Nil;
 		}
 	}
@@ -764,6 +772,7 @@ bundle API.Anthropic {
 		@tool_id : String;
 		@tool_name : String;
 		@signature : String;
+		@citations : Vector<JsonElement>;  # of the open text block
 		@start : JsonElement;
 		@done : Bool;
 		@failed : Bool;
@@ -791,6 +800,76 @@ bundle API.Anthropic {
 			@failed := false;
 			@last_index := -1;
 			@has_blocks := false;
+		}
+
+		#~
+		Every kind of event of a message stream that the reader reads, with the members it must carry, as
+		"kind|member:kinds,member?:kinds" (see System.Utility.RowShape: s text, n number, o object, a array, b boolean; '?'
+		may be left out or null). An event of one of these kinds that lacks a member that is not marked, or has
+		one of another kind, fails the stream; it is not skipped. A ping is let by, and an event of a kind that is
+		not here (the API adds kinds), with a name and a type that agree and members, is let by too. The tests
+		go through these tables, so a kind cannot be added to one without a test.
+		@return the rows
+		@hidden
+		~#
+		function : EventTable() ~ String[] {
+			return ["message_start|message:o",
+				"content_block_start|index:n,content_block:o",
+				"content_block_delta|index:n,delta:o",
+				"content_block_stop|index:n",
+				"message_delta|delta:o,usage:o",
+				"message_stop|",
+				"ping|",
+				"error|"];
+		}
+
+		#~
+		The members of the message of message_start, of the delta of message_delta and of the usage of either
+		(see EventTable)
+		@return the rows
+		@hidden
+		~#
+		function : MessageTable() ~ String[] {
+			return ["message_start.message|id:s,model:s,type?:s,role?:s,content?:a,stop_reason?:s,stop_sequence?:s,usage?:o",
+				"message_delta.delta|stop_reason?:s,stop_sequence?:s",
+				"usage|input_tokens?:n,output_tokens?:n"];
+		}
+
+		#~
+		The kinds of content block that the reader knows, with the members each must carry (see EventTable). A
+		kind of block that is not here is kept as it came
+		@return the rows
+		@hidden
+		~#
+		function : BlockTable() ~ String[] {
+			return ["text|text:s,citations?:a",
+				"thinking|thinking:s,signature?:s",
+				"redacted_thinking|data:s",
+				"tool_use|id:s,name:s,input?:o",
+				"server_tool_use|id:s,name:s,input?:o",
+				"mcp_tool_use|id:s,name:s,server_name?:s,input?:o",
+				"web_search_tool_result|tool_use_id:s,content:ao",
+				"web_fetch_tool_result|tool_use_id:s,content:ao",
+				"code_execution_tool_result|tool_use_id:s,content:o",
+				"bash_code_execution_tool_result|tool_use_id:s,content:o",
+				"text_editor_code_execution_tool_result|tool_use_id:s,content:o",
+				"tool_search_tool_result|tool_use_id:s,content:o",
+				"mcp_tool_result|tool_use_id:s,content:sa",
+				"container_upload|file_id:s"];
+		}
+
+		#~
+		The kinds of delta of a content block that the reader knows, with the members each must carry (see
+		EventTable). A delta of a kind that is not here is let by
+		@return the rows
+		@hidden
+		~#
+		function : DeltaTable() ~ String[] {
+			return ["text_delta|text:s",
+				"thinking_delta|thinking:s",
+				"input_json_delta|partial_json:s",
+				"signature_delta|signature:s",
+				"citations_delta|citation:o"];
 		}
 
 		#~
@@ -897,14 +976,15 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
+			added : String := Nil;
 			if(event->Equals("message_start")) {
 				StartMessage(json);
 			}
 			else if(event->Equals("content_block_start")) {
-				return StartBlock(json);
+				added := StartBlock(json);
 			}
 			else if(event->Equals("content_block_delta")) {
-				return AddPiece(json);
+				added := AddPiece(json);
 			}
 			else if(event->Equals("content_block_stop")) {
 				if(OfOpenBlock(json)) {
@@ -918,7 +998,19 @@ bundle API.Anthropic {
 				EndMessage();
 			};
 
-			return Nil;
+			# an event of a kind in the table carries what its row says, or the stream is refused (a fault found
+			# above is the one that is told)
+			if(<>@failed) {
+				spec := System.Utility.RowShape->Members(StreamAssembler->EventTable(), event);
+				if(spec <> Nil) {
+					if(<>System.Utility.RowShape->Fits(json, spec)) {
+						Refuse("a stream's {$event} event lacks a member, or has one that is not of its kind");
+						return Nil;
+					};
+				};
+			};
+
+			return added;
 		}
 
 		# the events read here, besides "error"
@@ -960,6 +1052,11 @@ bundle API.Anthropic {
 					Refuse("a stream's first event held content, which is not read from there");
 					return;
 				};
+			};
+
+			if(<>System.Utility.RowShape->Fits(message, System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "message_start.message"))) {
+				Refuse("a stream began with a message that lacks a member, or has one that is not of its kind");
+				return;
 			};
 
 			@started := true;
@@ -1009,6 +1106,7 @@ bundle API.Anthropic {
 			@text := "";
 			@json := "";
 			@signature := Nil;
+			@citations := Vector->New()<JsonElement>;
 			if(@kind->Equals("thinking")) {
 				thought := Field->Text(block, "thinking");
 				if(thought <> Nil) {
@@ -1022,6 +1120,13 @@ bundle API.Anthropic {
 				};
 			};
 			if(@kind->Equals("text")) {
+				# a citation the block began with is one of the block's
+				cited := Field->Given(block, "citations");
+				if(cited <> Nil) {
+					each(i : cited->Size()) {
+						@citations->AddBack(cited->Get(i));
+					};
+				};
 				start := Field->Text(block, "text");
 				if(start <> Nil & start->Size() > 0) {
 					@text += start;
@@ -1058,7 +1163,18 @@ bundle API.Anthropic {
 				@text += Field->Text(delta, "thinking");
 			}
 			else if(kind->Equals("input_json_delta")) {
+				# the input of a call came with its block, and pieces of it as well: which is it
+				began := Field->Given(@start, "input");
+				if(began <> Nil) {
+					if(began->Size() > 0) {
+						Refuse("a tool's input came with its block, and in pieces as well");
+						return Nil;
+					};
+				};
 				@json += Field->Text(delta, "partial_json");
+			}
+			else if(kind->Equals("citations_delta")) {
+				@citations->AddBack(delta->Get("citation"));
 			}
 			else if(kind->Equals("signature_delta")) {
 				signed := Field->Text(delta, "signature");
@@ -1091,6 +1207,11 @@ bundle API.Anthropic {
 				Refuse(fault);
 				return;
 			};
+			if(<>System.Utility.RowShape->Fits(delta, System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "message_delta.delta")) |
+					<>System.Utility.RowShape->Fits(Field->Given(json, "usage"), System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "usage"))) {
+				Refuse("a stream's message_delta lacks a member, or has one that is not of its kind");
+				return;
+			};
 
 			reason := Field->Text(delta, "stop_reason");
 			if(reason <> Nil) {
@@ -1115,7 +1236,13 @@ bundle API.Anthropic {
 				};
 			};
 			if(Field->Given(usage, "output_tokens") <> Nil) {
-				@output_tokens := Field->IntOf(usage, "output_tokens");
+				# the count is of the whole message so far, so a smaller one is not of the same message
+				counted := Field->IntOf(usage, "output_tokens");
+				if(counted < @output_tokens) {
+					Refuse("a stream's output token count went down");
+					return;
+				};
+				@output_tokens := counted;
 			};
 		}
 
@@ -1199,6 +1326,9 @@ bundle API.Anthropic {
 			if(kind->Equals("thinking_delta") | kind->Equals("signature_delta")) {
 				return IsOpen("thinking");
 			};
+			if(kind->Equals("citations_delta")) {
+				return IsOpen("text");
+			};
 			if(kind->Equals("input_json_delta")) {
 				return IsOpen("tool_use") | IsOpen("server_tool_use") | IsOpen("mcp_tool_use");
 			};
@@ -1240,7 +1370,12 @@ bundle API.Anthropic {
 			else if(kind->Equals("signature_delta")) {
 				member := "signature";
 			}
+			else if(kind->Equals("citations_delta")) {
+				# a citation is an object, which belongs to a text block
+				return System.Utility.RowShape->Fits(delta, System.Utility.RowShape->Members(StreamAssembler->DeltaTable(), kind));
+			}
 			else {
+				# a kind of delta added later is let by, which is not to say its members are unread
 				return true;
 			};
 
@@ -1266,6 +1401,13 @@ bundle API.Anthropic {
 					return;
 				};
 				block->Insert("text", @text);
+				if(@citations->Size() > 0) {
+					cited := JsonElement->New(JsonElement->JsonType->ARRAY);
+					each(i : @citations) {
+						cited->Add(@citations->Get(i));
+					};
+					block->Insert("citations", cited);
+				};
 			}
 			else if(@kind->Equals("thinking")) {
 				block->Insert("thinking", @text);
