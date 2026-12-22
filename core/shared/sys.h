@@ -137,6 +137,66 @@ inline size_t HashString(const wchar_t* char_ary) {
   return HashString(char_ary, wcslen(char_ary));
 }
 
+/**
+ * Decodes the UTF-8 character at the start of 'in' and returns its size in bytes, or 0 if the bytes
+ * there are not one: a stray or unknown byte, a sequence cut short, an overlong form, a surrogate, or a
+ * code point above U+10FFFF. The rule is the same on every system.
+ */
+inline size_t Utf8Character(const char* in, size_t len, char32_t &cp) {
+  const unsigned char* b = reinterpret_cast<const unsigned char*>(in);
+  if(!len) {
+    return 0;
+  }
+
+  size_t size;
+  char32_t least;   // the smallest code point that needs this many bytes
+  if(b[0] < 0x80) {
+    cp = b[0];
+    return 1;
+  }
+  else if((b[0] & 0xE0) == 0xC0) {
+    size = 2; least = 0x80; cp = b[0] & 0x1F;
+  }
+  else if((b[0] & 0xF0) == 0xE0) {
+    size = 3; least = 0x800; cp = b[0] & 0x0F;
+  }
+  else if((b[0] & 0xF8) == 0xF0) {
+    size = 4; least = 0x10000; cp = b[0] & 0x07;
+  }
+  else {
+    return 0;
+  }
+
+  if(len < size) {
+    return 0;
+  }
+  for(size_t i = 1; i < size; ++i) {
+    if((b[i] & 0xC0) != 0x80) {
+      return 0;
+    }
+    cp = (cp << 6) | (b[i] & 0x3F);
+  }
+
+  return cp < least || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? 0 : size;
+}
+
+/**
+ * The index of the first byte that is not part of a UTF-8 character, or npos if the text is UTF-8.
+ * For text that has to be refused: on Windows BytesToUnicode puts U+FFFD in the place of such bytes.
+ */
+inline size_t FindInvalidUtf8(const std::string &in) {
+  char32_t cp;
+  for(size_t i = 0; i < in.size();) {
+    const size_t size = Utf8Character(in.data() + i, in.size() - i, cp);
+    if(!size) {
+      return i;
+    }
+    i += size;
+  }
+
+  return std::string::npos;
+}
+
 #ifndef _WIN32
 /**
  * Locale-independent UTF-8 <-> wide conversion (POSIX wchar_t is 32-bit, so it
@@ -147,38 +207,15 @@ inline size_t HashString(const wchar_t* char_ary) {
  * behavior mbstowcs already had in a correct UTF-8 locale.
  */
 inline bool Utf8ToWide(const char* in, size_t len, std::wstring& out) {
-  const unsigned char* b = reinterpret_cast<const unsigned char*>(in);
   size_t i = 0;
   while(i < len) {
-    const unsigned char c = b[i];
     char32_t cp;
-    if(c < 0x80) {                                          // 1 byte: 0xxxxxxx
-      cp = c;
-      i += 1;
-    }
-    else if((c & 0xE0) == 0xC0) {                           // 2 bytes
-      if(i + 1 >= len || (b[i + 1] & 0xC0) != 0x80) { return false; }
-      cp = (static_cast<char32_t>(c & 0x1F) << 6) | (b[i + 1] & 0x3F);
-      if(cp < 0x80) { return false; }                       // overlong
-      i += 2;
-    }
-    else if((c & 0xF0) == 0xE0) {                           // 3 bytes
-      if(i + 2 >= len || (b[i + 1] & 0xC0) != 0x80 || (b[i + 2] & 0xC0) != 0x80) { return false; }
-      cp = (static_cast<char32_t>(c & 0x0F) << 12) | (static_cast<char32_t>(b[i + 1] & 0x3F) << 6) | (b[i + 2] & 0x3F);
-      if(cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) { return false; }  // overlong / surrogate
-      i += 3;
-    }
-    else if((c & 0xF8) == 0xF0) {                           // 4 bytes
-      if(i + 3 >= len || (b[i + 1] & 0xC0) != 0x80 || (b[i + 2] & 0xC0) != 0x80 || (b[i + 3] & 0xC0) != 0x80) { return false; }
-      cp = (static_cast<char32_t>(c & 0x07) << 18) | (static_cast<char32_t>(b[i + 1] & 0x3F) << 12) |
-           (static_cast<char32_t>(b[i + 2] & 0x3F) << 6) | (b[i + 3] & 0x3F);
-      if(cp < 0x10000 || cp > 0x10FFFF) { return false; }   // overlong / out of range
-      i += 4;
-    }
-    else {
-      return false;                                         // invalid lead byte
+    const size_t size = Utf8Character(in + i, len - i, cp);
+    if(!size) {
+      return false;
     }
     out.push_back(static_cast<wchar_t>(cp));
+    i += size;
   }
   return true;
 }

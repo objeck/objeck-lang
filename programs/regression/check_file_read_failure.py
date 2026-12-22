@@ -147,6 +147,16 @@ class FileReadPart {
       "result={$ok}"->PrintLine();
       return;
     };
+    if(mode->Equals("utf8")) {
+      # each argument's UTF-8 bytes, in hex
+      out := "";
+      for(i := 1; i < args->Size(); i += 1;) {
+        out += (i > 1 ? " " : "");
+        out += args[i]->ToByteArray()->ToHexString()->ToLower();
+      };
+      "result={$out}"->PrintLine();
+      return;
+    };
     if(mode->Equals("show")) {
       # each argument's size and characters
       out := "";
@@ -179,7 +189,7 @@ class FileReadPart {
       reader->Seek(start);
     };
     some := false;
-    if(mode->Equals("bytes")) {
+    if(mode->Equals("utf8")) {
       buffer := Byte->New[4096];
       got := reader->ReadBuffer(0, 4096, buffer);
       while(got > 0) {
@@ -324,6 +334,33 @@ def main():
             with open(os.path.join(tmp, "lines.txt"), "wb") as f:
                 f.write(content)
             check("a file of arguments, " + what, result(run([obr, obe, "@lines.txt"], tmp)[1]), want)
+        # UTF-8 on every system: characters of every size arrive as written. The mark an editor puts at
+        # the start is no part of the text; anywhere else it is a character like others
+        for what, content, want in (
+                ("one byte", b"utf8\nA\x7f\n", "417f"),
+                ("two bytes", b"utf8\n\xc2\x80\xdf\xbf\n", "c280dfbf"),
+                ("three bytes", b"utf8\n\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xe2\x82\xac\n", "e0a080ed9fbfee8080e282ac"),
+                ("four bytes", b"utf8\n\xf0\x90\x80\x80\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf\n", "f0908080f09f9880f48fbfbf"),
+                ("a byte order mark at the start", b"\xef\xbb\xbfutf8\r\nA\r\n", "41"),
+                ("a byte order mark later", b"utf8\n\xef\xbb\xbfA\n", "efbbbf41")):
+            with open(os.path.join(tmp, "lines.txt"), "wb") as f:
+                f.write(content)
+            check("a file of arguments in UTF-8, " + what, result(run([obr, obe, "@lines.txt"], tmp)[1]), want)
+        # what is not UTF-8 is refused, with the place (counted from 1) of the first such byte
+        for what, line in (
+                ("a byte that starts nothing", b"\xff\x42"), ("a continuation byte alone", b"\x80\x42"),
+                ("two bytes cut short by the file's end", b"\xc3"), ("three bytes cut short by the file's end", b"\xe2\x82"),
+                ("four bytes cut short by the file's end", b"\xf0\x9f\x98"), ("three bytes cut short by a line's end", b"\xe2\x82\nB"),
+                ("an overlong NUL", b"\xc0\x80"), ("an overlong slash of three bytes", b"\xe0\x80\xaf"),
+                ("an overlong character of four bytes", b"\xf0\x8f\xbf\xbf"), ("the first surrogate", b"\xed\xa0\x80"),
+                ("the last surrogate", b"\xed\xbf\xbf"), ("a pair of surrogates", b"\xed\xa0\xbd\xed\xb8\x80"),
+                ("a code point above U+10FFFF", b"\xf4\x90\x80\x80"), ("a character of five bytes", b"\xf8\x88\x80\x80\x80")):
+            for start in (b"utf8\nA", b"\xef\xbb\xbfutf8\nA"):
+                with open(os.path.join(tmp, "lines.txt"), "wb") as f:
+                    f.write(start + line + (b"" if "file's end" in what else b"\nlast\n"))
+                code, out = run([obr, obe, "@lines.txt"], tmp)
+                place = "Unable to read the argument file: invalid UTF-8 at byte %d:" % (len(start) + 1)
+                check("a file of arguments with " + what, (code, place in out), (1, True))
         with open(os.path.join(tmp, "lines.txt"), "wb") as f:
             f.write(b"show\na\0b\n")
         code, out = run([obr, obe, "@lines.txt"], tmp)

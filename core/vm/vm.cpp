@@ -293,6 +293,18 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
     }
 
     if(!error) {
+      // The text is UTF-8 on every system. Bytes that are not are refused: they became U+FFFD on
+      // Windows, and an empty argument elsewhere. The mark some editors put before UTF-8 text is not
+      // part of the first argument.
+      const size_t invalid = FindInvalidUtf8(text);
+      if(invalid != std::string::npos) {
+        std::wcerr << L"Unable to read the argument file: invalid UTF-8 at byte " << (invalid + 1) << L": '"
+          << (wide_args[2] + 1) << L"'" << std::endl;
+        VmExit(1);
+      }
+      if(text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        text.erase(0, 3);
+      }
       std::istringstream file_in(text);
       constexpr int ARG_OFFSET = 2;
 
