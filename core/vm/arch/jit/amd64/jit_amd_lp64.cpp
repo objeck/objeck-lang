@@ -551,6 +551,12 @@ void JitAmd64::ProcessInstructions() {
     instr->SetOffset(code_index);
     // the reference map's index for every spill this instruction emits
     ref_map_ip = instr_index - 1;
+    // Nothing reaches this one, so nothing checked what it finds on the stack: code
+    // after a return could take more than the working stack held here. (A select's
+    // slots are read by its header and never run.)
+    if(ref_map && ref_map->ok && ref_map->height[ref_map_ip] < 0 && instr->GetType() != JMP_TABLE_SLOT) {
+      continue;
+    }
     // F3: a pinned loop's header (the back-edge target, the instruction after
     // the loop's label) loads its locals into R13-R15. The entry path and
     // jumps from outside land on the instruction's offset, before the loads;
