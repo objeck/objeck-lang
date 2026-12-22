@@ -1,0 +1,101 @@
+#~
+Regression: the calls after a holder's Get(), in an argument.
+
+1. In 'F(IntRef->New(-5)->Get()->Abs())' the argument's whole chain was replaced
+   by one 'Get()', so F was given -5 and the calls after it never ran.
+2. A curried call among the arguments of a curried call, 'F(a)(F(b)(c))', had its
+   arguments emitted twice, and the program was refused as invalid bytecode.
+3. '("a" + b)->ToUpper() + ...' joined to more text: the first operand keeps its
+   calls.
+4. A number passed to a function value is converted to the parameter's type, as
+   in a call by name: a Float passed for an Int, and an Int for a Float, reached
+   the function as its bits.
+5. A statement that calls the parenthesized result of a '?->' call,
+   '(v?->M())->N();', left that result on the operand stack, and the program was
+   refused as invalid bytecode.
+~#
+use Collection;
+
+class ArgumentReadThroughHolder {
+	@failures : static : Int;
+	@ticks : static : Int;
+
+	function : Check(what : String, got : String, want : String) ~ Nil {
+		if(got->Equals(want)) {
+			"PASS: {$what}"->PrintLine();
+		}
+		else {
+			"FAIL: {$what}: expected {$want}, got {$got}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Id(a : Int) ~ Int { return a; }
+	function : Two(a : Int, b : Int) ~ Int { return a * 100 + b; }
+	function : Text(a : String) ~ String { return a; }
+	function : Times(k : Int) ~ (Int) ~ Int { return \(Int) ~ Int : (q) => q * k; }
+	function : Tick() ~ Int { @ticks += 1; return @ticks; }
+
+	function : Main(args : String[]) ~ Nil {
+		# 1
+		Check("function", Id(IntRef->New(-5)->Get()->Abs())->ToString(), "5");
+		Check("constructor", IntRef->New(IntRef->New(-5)->Get()->Abs())->Get()->ToString(), "5");
+		Check("float", FloatRef->New(FloatRef->New(-2.5)->Get()->Abs())->Get()->ToString(), "2.500000");
+		Check("text", Text(IntRef->New(-5)->Get()->ToString()), "-5");
+		held := Vector->New()<IntRef>;
+		held->AddBack(IntRef->New(-1));
+		held->AddBack(IntRef->New(22));
+		Check("generic receiver", held->Get(held->Get(0)->Get()->Abs())->Get()->ToString(), "22");
+		Check("two arguments", Two(held->Get(0)->Get()->Abs(), held->Get(1)->Get())->ToString(), "122");
+		Check("library method", "abc"->SubString(IntRef->New(-1)->Get()->Abs(), IntRef->New(-2)->Get()->Abs()), "bc");
+		# without the calls a holder is still read
+		Check("holder", Id(IntRef->New(-5))->ToString(), "-5");
+		Check("holder, Get()", Id(IntRef->New(-5)->Get())->ToString(), "-5");
+
+		# 2
+		Check("curried", Times(2)(Times(3)(Times(4)(5)))->ToString(), "120");
+		Check("curried, each argument once", Times(Tick())(Times(Tick())(Tick()))->ToString(), "6");
+		Check("ticks", @ticks->ToString(), "3");
+		Check("in an argument", Id(Times(2)(Id(Times(3)(1))))->ToString(), "6");
+		two := IntRef->New(2);
+		Check("on a call's number", two->Get()->Max(two->Get()->Max(3))->ToString(), "3");
+		Check("on a number", 5->Max(6->Max(Times(7)(1)))->ToString(), "7");
+
+		# 3
+		t := "ab";
+		Check("joined", ("a" + t)->ToUpper() + ("c" + t)->Size() + "x", "AAB3x");
+		n := 3;
+		Check("a size and two more", (("a" + t)->ToUpper()->Size() + n + 1)->ToString(), "7");
+		Check("sum of sizes", (("a" + t)->Size() + n - 1 + ("c" + t)->Size() - n + 2)->ToString(), "7");
+
+		# 4
+		half := 0.5;
+		twice := Times(2);
+		scale : (Float) ~ Float := \(Float) ~ Float : (q) => q * 1.5;
+		rates := [1.5, 2.5];
+		Check("a Float for an Int", twice(7.0 + half)->ToString(), "14");
+		Check("an element", twice(rates[1])->ToString(), "4");
+		Check("a call's Float", twice(FloatRef->New(4.5)->Get())->ToString(), "8");
+		Check("curried, a Float", Times(2)(half + 1)->ToString(), "2");
+		Check("an Int for a Float", scale(n + 1)->ToString(), "6.000000");
+		Check("a call's Int", scale(n->Abs())->ToString(), "4.500000");
+		Check("a Float for a Float", scale(half)->ToString(), "0.750000");
+
+		# 5
+		present := "  text ";
+		missing : String := Nil;
+		(present?->Trim())->ToUpper()->PrintLine();
+		(missing?->Trim())->PrintLine();
+		for(i := 0; i < 2000; i += 1;) {
+			(present?->Size())->Abs();
+			(missing?->Trim())->Size();
+			(present?->Trim() ?? "none")->Size();
+		};
+		Check("guarded statements", "done", "done");
+
+		if(@failures > 0) {
+			"{$@failures} failure(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

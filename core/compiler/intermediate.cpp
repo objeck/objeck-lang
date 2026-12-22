@@ -1486,10 +1486,22 @@ void IntermediateEmitter::EmitLambda(Lambda* lambda)
 }
 
 /****************************
+ * Before a level down the tree: see
+ * ContextAnalyzer::CheckStack
+ ****************************/
+static void CheckStack(ParseNode* node)
+{
+  if(node && StackIsLow()) {
+    throw CompilerFatal(node->GetFileName() + L":(" + std::to_wstring(node->GetLineNumber()) + L',' + std::to_wstring(node->GetLinePosition()) + L"): " + STACK_IS_LOW_MESSAGE);
+  }
+}
+
+/****************************
  * Translates a statement
  ****************************/
 void IntermediateEmitter::EmitStatement(Statement* statement)
 {
+  CheckStack(statement);
   cur_line_num = statement->GetLineNumber();
 
   current_statement = statement;
@@ -1814,9 +1826,11 @@ void IntermediateEmitter::EmitSimpleStatement(SimpleStatement* simple)
 
   // a Try() region, or an Otherwise() that ends the chain, leaves one word
   // whatever the last guarded call returns (Nil for one that returns nothing)
-  if(ChainEndsInTryResult(expression->GetMethodCall())) {
+  // ('(v?->M())->N();' is a call itself, and starts at the Try())
+  MethodCall* chain = expression->GetExpressionType() == METHOD_CALL_EXPR ? static_cast<MethodCall*>(expression) : expression->GetMethodCall();
+  if(ChainEndsInTryResult(chain)) {
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(simple, cur_line_num,
-                                                                               ChainTryResultIsFloat(expression->GetMethodCall()) ? POP_FLOAT : POP_INT));
+                                                                               ChainTryResultIsFloat(chain) ? POP_FLOAT : POP_INT));
     return;
   }
 
@@ -4150,6 +4164,7 @@ void IntermediateEmitter::EmitTry(Try* try_stmt)
  ****************************/
 void IntermediateEmitter::EmitExpression(Expression* expression)
 {
+  CheckStack(expression);
   // a '+' that joins text is emitted as the concatenation the analysis made of it
   if(expression->GetExpressionType() == ADD_EXPR && expression->GetPreviousExpression() &&
      expression->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
@@ -6230,6 +6245,7 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
  ****************************/
 void IntermediateEmitter::EmitBranch(Expression* expression, long target_label, bool jump_if_true)
 {
+  CheckStack(expression);
   const ExpressionType type = expression->GetExpressionType();
   if(type == AND_EXPR || type == OR_EXPR) {
     CalculatedExpression* calc = static_cast<CalculatedExpression*>(expression);
@@ -7528,7 +7544,6 @@ void IntermediateEmitter::EmitCurriedCall(MethodCall* method_call)
 
   emitting_deferred_params = true;
   EmitMethodCallParameters(method_call);
-  emitting_deferred_params = false;
 
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_FUNC_VAR, entry->GetId(), LOCL));
 
@@ -7726,11 +7741,15 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
   // Callers emit a call's arguments before the call itself, which would put
   // them underneath a primitive receiver. Those arguments are emitted later
   // instead, by EmitMethodCall, once the receiver is on the stack.
-  if(!emitting_deferred_params && ReceiverIsFirstParameter(method_call)) {
+  // (The mark is for THIS call. Left on, a call among the arguments whose own are emitted later had them
+  // emitted here as well: 'F(a)(F(b)(c))' was invalid bytecode, and took twice the time at each level.)
+  const bool is_deferred = emitting_deferred_params;
+  emitting_deferred_params = false;
+  if(!is_deferred && ReceiverIsFirstParameter(method_call)) {
     return;
   }
   // a call after a Try() or an Otherwise() gets its arguments from the intrinsic
-  if(!emitting_deferred_params && FollowsTryOrOtherwise(method_call)) {
+  if(!is_deferred && FollowsTryOrOtherwise(method_call)) {
     return;
   }
 
@@ -8208,7 +8227,6 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
     if(ReceiverIsFirstParameter(method_call)) {
       emitting_deferred_params = true;
       EmitMethodCallParameters(method_call);
-      emitting_deferred_params = false;
     }
 
     // then an array receiver's instance word, last, as for any static '$' call

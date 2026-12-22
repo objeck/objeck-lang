@@ -272,7 +272,7 @@ void Parser::CheckDepth([[maybe_unused]] int depth)
   if(stack_base) {
     const char* here = &marker;
     const size_t used = stack_base > here ? (size_t)(stack_base - here) : (size_t)(here - stack_base);
-    if(used > STACK_BUDGET) {
+    if(used > STACK_BUDGET || StackIsLow()) {
       diagnostics.Error(GetFileName(), GetLineNumber(), GetLinePosition(),
                         L"Nesting is too deep: parentheses, blocks, calls or types are nested more deeply here than the compiler can read"
                         L"\n\tReal code rarely nests past a few dozen levels. Split this into methods or temporary variables");
@@ -5035,6 +5035,7 @@ Expression* Parser::ParseExpression(int depth)
     // no new opcode is needed. Handled before the ternary below, so
     // 'a ?? b ? c : d' groups as '(a ?? b) ? c : d'.
     //
+    Expression* tail = nullptr;
     while(Match(TOKEN_QUESTION_QUESTION)) {
 #ifdef _DEBUG
       Debug(L"Nil coalesce", depth);
@@ -5081,7 +5082,10 @@ Expression* Parser::ParseExpression(int depth)
                                                              L"Otherwise", otherwise_args);
       }
       else {
-        Expression* tail = expression;
+        // (from the last '??': walked from the start for each, a long run of them took quadratic time)
+        if(!tail) {
+          tail = expression;
+        }
         while(tail->GetMethodCall()) {
           tail = tail->GetMethodCall();
         }

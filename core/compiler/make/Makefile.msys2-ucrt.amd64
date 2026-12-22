@@ -9,7 +9,7 @@ EXE=obc
 # (see shared/utf8_args.h). Link step only: at compile time it would also
 # define UNICODE and switch every unsuffixed Win32 call to its W form.
 $(EXE): $(SRC) $(OBJ_LIBS) 
-	$(CXX) -m64 -municode -o $(EXE) $(SRC) $(OBJ_LIBS) -lz
+	$(CXX) -m64 -municode -Wl,--stack,8388608 -o $(EXE) $(SRC) $(OBJ_LIBS) -lz
 
 % : %.mod
 %.o : %.mod
