@@ -207,9 +207,9 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			json := JsonParser->TextToElement(body);
+			json := System.Utility.StrictJson->Parse(body);
 			if(json = Nil) {
-				SetLastError("response was not JSON");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "response was not JSON");
 				return Nil;
 			};
 
@@ -263,7 +263,7 @@ bundle API.Anthropic {
 			# is not a reply to what was asked
 			status := response->GetCode();
 			if(status < 200 | status > 299) {
-				failure := JsonParser->TextToElement(text);
+				failure := System.Utility.StrictJson->Parse(text);
 				if(failure = Nil | failure->GetType() <> JsonElement->JsonType->OBJECT | <>Field->Is(failure, "type", "error")) {
 					SetLastError("HTTP {$status} without an error in its body");
 					return Nil;
@@ -405,16 +405,11 @@ bundle API.Anthropic {
 			if(<>(AllowsOptional(usage, "input_tokens", JsonElement->JsonType->NUMBER) & AllowsOptional(usage, "output_tokens", JsonElement->JsonType->NUMBER))) {
 				return "a reply's token count is not a number";
 			};
-			# a count is a whole number, read from its digits: 5.5 and 1e30 are not counts that can be kept
+			# a count is a whole number, read from its digits: 5.5, "7", -1 and 1e30 are not counts that can be kept, in
+			# any member of the usage (the cache counts, the server tools, the breakdowns)
 			if(usage <> Nil) {
-				names := ["input_tokens", "output_tokens"];
-				each(i : names) {
-					count := Given(usage, names[i]);
-					if(count <> Nil) {
-						if(System.Utility.JsonSame->WholeNumber(count) < 0) {
-							return "a reply's token count is not a whole number";
-						};
-					};
+				if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
+					return "a reply's token count is not a whole number";
 				};
 			};
 			return Nil;
@@ -613,6 +608,7 @@ bundle API.Anthropic {
 		@stop_sequence : String;
 		@cache_creation : Int;
 		@cache_read : Int;
+		@usage_json : JsonElement;
 
 		#~
 		Parses a response body without a server, for tests and for replaying recorded responses
@@ -695,6 +691,20 @@ bundle API.Anthropic {
 			@output_tokens := Field->IntOf(usage, "output_tokens");
 			@cache_creation := Field->IntOf(usage, "cache_creation_input_tokens");
 			@cache_read := Field->IntOf(usage, "cache_read_input_tokens");
+			if(usage <> Nil) {
+				if(<>usage->IsNull()) {
+					@usage_json := usage;
+				};
+			};
+		}
+
+		#~
+		Get the whole usage object the reply came with: the counts above, and with them the cache breakdowns, the server tool
+		counts, the service tier and whatever else the API gave
+		@return the usage object, or Nil when the reply gave none
+		~#
+		method : public : GetUsageJson() ~ JsonElement {
+			return @usage_json;
 		}
 
 		#~
@@ -816,6 +826,7 @@ bundle API.Anthropic {
 		@output_tokens : Int;
 		@cache_creation : Int;
 		@cache_read : Int;
+		@usage_json : JsonElement;   # every member of the usage so far, the counts as the latest event said them
 		@blocks : Vector<JsonElement>;
 		@kind : String;
 		@block_index : Int;  # of the open block, or -1 where the server numbers none
@@ -975,11 +986,11 @@ bundle API.Anthropic {
 
 			# an event named for a failure is one, with data or without
 			failing := event->Equals("error") | event->EndsWith(".failed");
-			json := JsonParser->TextToElement(data);
+			json := System.Utility.StrictJson->Parse(data);
 			if(json = Nil) {
 				# skipping it would leave a hole in a reply that then reports success
 				if(data->Trim()->Size() > 0) {
-					Refuse("the stream held an event that is not JSON");
+					Refuse(System.Utility.StrictJson->Repeated(data) ?? "the stream held an event that is not JSON");
 				}
 				else if(failing) {
 					Refuse("the stream carried an error");
@@ -1116,7 +1127,25 @@ bundle API.Anthropic {
 			@started := true;
 			@id := Field->Text(message, "id");
 			@model := Field->Text(message, "model");
+			# a stop that the start already says is the reply's: the end may say it again, and may not say another
+			started_reason := Field->Text(message, "stop_reason");
+			if(started_reason <> Nil) {
+				if(started_reason->Size() > 0) {
+					@stop_reason := started_reason;
+				};
+			};
+			started_sequence := Field->Text(message, "stop_sequence");
+			if(started_sequence <> Nil) {
+				if(started_sequence->Size() > 0) {
+					@stop_sequence := started_sequence;
+				};
+			};
 			usage := Field->Given(message, "usage");
+			if(usage <> Nil) {
+				if(usage->GetType() = JsonElement->JsonType->OBJECT) {
+					@usage_json := usage;
+				};
+			};
 			if(Field->Given(usage, "input_tokens") <> Nil) {
 				@input_tokens := Field->IntOf(usage, "input_tokens");
 			};
@@ -1302,6 +1331,12 @@ bundle API.Anthropic {
 			};
 			# a later one without a count leaves the last one standing
 			usage := Field->Given(json, "usage");
+			if(usage <> Nil) {
+				if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
+					Refuse("a stream's usage holds a count that is not a whole number");
+					return;
+				};
+			};
 			# the counts of the cache are cumulative as the others are
 			if(Field->Given(usage, "cache_creation_input_tokens") <> Nil) {
 				written := Field->IntOf(usage, "cache_creation_input_tokens");
@@ -1336,6 +1371,17 @@ bundle API.Anthropic {
 					return;
 				};
 				@output_tokens := counted;
+			};
+			# the rest of the usage (the breakdowns of the cache, the server tools, the tier) is cumulative or the same
+			if(usage <> Nil) {
+				if(usage->GetType() = JsonElement->JsonType->OBJECT) {
+					joined := System.Utility.JsonUnion->Join(@usage_json, usage, true);
+					if(joined = Nil) {
+						Refuse("a stream's usage says one thing and then another");
+						return;
+					};
+					@usage_json := joined;
+				};
 			};
 		}
 
@@ -1514,7 +1560,7 @@ bundle API.Anthropic {
 				if(@json->Size() > 0) {
 					# the pieces of text the model wrote, where a raw line break in a string is a
 					# known slip, so the one place this library reads raw control characters
-					input := JsonParser->TextToElementLenient(@json);
+					input := System.Utility.StrictJson->ParseLenient(@json);
 					if(input = Nil) {
 						EndPoint->SetLastError("a tool's input was cut off or is not JSON (was max_tokens reached?)");
 						@failed := true;
@@ -1575,6 +1621,12 @@ bundle API.Anthropic {
 			};
 
 			usage := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@usage_json <> Nil) {
+				names := @usage_json->GetNames();
+				each(i : names) {
+					usage->Insert(names->Get(i), @usage_json->Get(names->Get(i)));
+				};
+			};
 			usage->Insert("input_tokens", @input_tokens);
 			usage->Insert("output_tokens", @output_tokens);
 			usage->Insert("cache_creation_input_tokens", @cache_creation);

@@ -1063,7 +1063,7 @@ class StreamEventsStrictTest {
 	# probability; of what a stream carries that the response has no counterpart of, these are all that may differ:
 	function : AllowedTable() ~ String[] {
 		return [
-			"response.created: all of it. It is the response as it began, empty; the finished response says what the reply is. (Its members are typed by the event table.)",
+			"response.created: its id, status, object and output, which are progress and not what the response is (the end says them). Every other member it carries (model, created_at, previous_response_id, conversation, usage, ...) is carried to the end where the end leaves it out, and the end has to say the same: a different value fails, a model asked for by an alias and named at the end by its dated version (the alias, a hyphen, year-month-day) being the one pair that differs. (Its members are typed by the event table.)",
 			"an event of a kind other than a delta or an annotation, dropped, said twice (a part announced twice fails), put after or before its neighbour, or of a kind that is not known: it says again what the item done and the finished response say. (An event of a kind that is not known is let by, the API adds kinds.)",
 			"the place of an annotation (annotation_index), taken out: an annotation with no place is the next of its part. The place of any other event (output_index, content_index, summary_index), taken out, where the place is the first: an event with no place is at the first. A place that is there, or one that is not the first, is held to the place of the item and the part.",
 			"the last annotation event of a part, dropped or of a kind that is not known: the response may list more annotations than streamed (an annotation that never streamed is accepted). One that is not the last leaves a gap in the places and fails.",
@@ -1084,6 +1084,11 @@ class StreamEventsStrictTest {
 				return op = 3 | op = 4;
 			};
 			if(path->Equals("/kresponse/kid") | path->Equals("/kresponse/kstatus")) {
+				return taken;
+			};
+			# what the response was announced with, said another way by its end, is not the response that began: taken out, it is
+			# carried from the end, and a change that is not a date on a model's name fails
+			if(path->Equals("/kresponse/kmodel") | path->Equals("/kresponse/kcreated_at")) {
 				return taken;
 			};
 			return path->StartsWith("/kresponse/k");
@@ -1733,7 +1738,7 @@ class StreamEventsStrictTest {
 		events := StreamOf(Item("function_call"));
 		last := events->Size() - 1;
 		response := Parse(events->Get(last))->Get("response");
-		edits := ["model|'other'|true", "usage|{'total_tokens':99}|true", "created_at|2|true", "metadata|{'k':'v'}|true", "extra|[1,2]|true", "object|'thing'|true",
+		edits := ["model|'other'|false", "model|'m-2024-05-06'|true", "model|'m-2024-5-6'|false", "model|'m-'|false", "usage|{'total_tokens':99}|true", "created_at|2|false", "created_at|1|true", "metadata|{'k':'v'}|true", "extra|[1,2]|true", "object|'thing'|true",
 			"id|'resp_other'|false", "status|'failed'|false", "status|'in_progress'|false", "status|'incomplete'|false", "error|{'message':'boom'}|false",
 			"output|[]|false", "output|7|false"];
 		each(e : edits) {

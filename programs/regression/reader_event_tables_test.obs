@@ -940,7 +940,7 @@ class StreamEventsStrictTest {
 		Add(rows, 6, "ollama", "chat", "", Spell(6, "", chat_line), "", "%O%", "{{$meta},'message':{'role':'assistant','content':''},{$finale},'logprobs':[]}", true)->Needs("done")->ExemptFor("message");
 		Add(rows, 6, "ollama", "chat.message", "", "", Spell(6, "", chat_last), "{'model':'m','message':%O%,'done':false}", "{'role':'assistant','content':'Hi','thinking':'','tool_calls':[],'images':[]}", true);
 		Add(rows, 6, "ollama", "chat.tool_call", "", "", Spell(6, "", chat_last), "{'model':'m','message':{'role':'assistant','content':'','tool_calls':[%O%]},'done':false}", "{'id':'c1','function':{'name':'f','arguments':{},'index':0}}", true);
-		Add(rows, 6, "ollama", "chat.tool_call.function", "", "", Spell(6, "", chat_last), "{'model':'m','message':{'role':'assistant','content':'','tool_calls':[{'id':'c1','function':%O%}]},'done':false}", "{'name':'f','arguments':{},'index':0}", true);
+		Add(rows, 6, "ollama", "chat.tool_call.function", "", "", Spell(6, "", chat_last), "{'model':'m','message':{'role':'assistant','content':'','tool_calls':[{'id':'c1','function':%O%}]},'done':false}", "{'name':'f','arguments':{},'index':0}", true)->Needs("name,arguments");
 		Add(rows, 5, "ollama", "logprob", "", "", Spell(5, "", last), "{'model':'m','response':'Hi','done':false,'logprobs':[%O%]}", "{'token':'Hi','logprob':-0.5,'bytes':[72],'top_logprobs':[]}", true);
 		Add(rows, 7, "ollama", "progress", "", Spell(7, "", "{'status':'pulling manifest'}"), Spell(7, "", "{'status':'success'}"), "%O%", "{'status':'pulling abc','digest':'sha256:abc','total':10,'completed':5}", true);
 	}
