@@ -9,12 +9,13 @@ sibling lib/ directory, as check_console_read_failure.py does.
 
 ReadBuffer returned 0 for a failure as for the end, ReadLine returned the part of a line before
 the failure as a line, and ReadFile and ReadBinaryFile returned zeros for the rest of the file.
-file_read_failure.obs has files that no byte can be read of; these need another process:
+file_read_failure.obs has files that no byte can be read of; these can be read in part:
 
 - Windows: a file with a locked region. Reads before it work, one that touches it is refused.
   obc and obr read their own input the same way, so a source and a program are tried too.
-- Linux: a terminal whose other side goes away, which answers EIO after what was sent.
-- elsewhere the terminal ends without an error, and there is nothing to test.
+- Linux: the memory of the process as a file, from a place near the end of the stack: the stack is
+  read, and what is after it is not there (EIO).
+- elsewhere there is no such file, and nothing to test.
 """
 
 import os
@@ -28,8 +29,30 @@ LOCK_AT = 65536
 
 PROGRAM = """use System.IO, System.IO.Filesystem, Data.JSON.Stream;
 class FileReadPart {
+  # the end of the stack's line in the map: "7ffc0000-7ffd0000 rw-p ... [stack]"
+  function : StackEnd() ~ Int {
+    end := 0;
+    maps := FileReader->New("/proc/self/maps");
+    line := maps->ReadLine();
+    while(line <> Nil) {
+      if(line->Has("[stack]")) {
+        for(i := line->Find('-') + 1; line->Get(i) <> ' '; i += 1;) {
+          digit := line->Get(i)->As(Int);
+          end := end * 16 + (digit > 57 ? digit - 87 : digit - 48);
+        };
+      };
+      line := maps->ReadLine();
+    };
+    maps->Close();
+    return end;
+  }
+
   function : Main(args : String[]) ~ Nil {
     mode := args[0];
+    start := 0;
+    if(args[1]->Equals("/proc/self/mem")) {
+      start := StackEnd() - 6000;
+    };
     if(mode->Equals("text")) {
       ok := FileReader->ReadFile(args[1]) <> Nil;
       "result={$ok}"->PrintLine();
@@ -46,9 +69,9 @@ class FileReadPart {
       return;
     };
     reader := FileReader->New(args[1]);
-    "ready"->PrintLine();
-    Console->Flush();
-    Console->ReadLine();
+    if(start > 0) {
+      reader->Seek(start);
+    };
     some := false;
     if(mode->Equals("bytes")) {
       buffer := Byte->New[4096];
@@ -127,19 +150,8 @@ def main():
             failures.append(what)
             print("FAIL: %s: expected %r, got %r" % (what, want, got))
 
-    def ask(obe, mode, path, cwd, meanwhile):
-        """Runs the program, and 'meanwhile' once it has opened the file."""
-        p = subprocess.Popen([obr, obe, mode, path], cwd=cwd, env=env, stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            p.stdout.readline()
-            meanwhile()
-            out, _ = p.communicate(b"\n", timeout=TIMEOUT)
-        finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
-        return result(out.decode("utf-8", "replace"))
+    def ask(obe, mode, path, cwd):
+        return result(run([obr, obe, mode, path], cwd)[1])
 
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "part.obs")
@@ -177,16 +189,16 @@ def main():
                 note = "a locked region, " if on else "the whole file, "
                 try:
                     for mode in ("bytes", "chars"):
-                        check(note + mode, ask(obe, mode, data, tmp, lambda: None),
+                        check(note + mode, ask(obe, mode, data, tmp),
                               "true/-1/false" if on else "true/0/true")
-                    got = ask(obe, "lines", data, tmp, lambda: None)
+                    got = ask(obe, "lines", data, tmp)
                     count, _, ok = got.partition("/")
                     # the line the region cuts is not a line
                     check(note + "lines", (count.isdigit() and int(count) <= LOCK_AT // 100 and int(count) > 0, ok)
                           if on else got, (True, "false") if on else "1000/true")
-                    check(note + "json", ask(obe, "json", data, tmp, lambda: None), "false" if on else "true")
+                    check(note + "json", ask(obe, "json", data, tmp), "false" if on else "true")
                     for mode in ("text", "binary"):
-                        check(note + mode, result(run([obr, obe, mode, data], tmp)[1]), "false" if on else "true")
+                        check(note + mode, ask(obe, mode, data, tmp), "false" if on else "true")
                 finally:
                     unlock(f, on)
 
@@ -204,10 +216,10 @@ def main():
                       code == 0, not on)
 
             # nowhere to put a command's output: it does not run, and used to say that it had
-            check("a command", result(run([obr, obe, "command"], tmp)[1]), "true")
+            check("a command", ask(obe, "command", "-", tmp), "true")
             saved = {name: env.get(name) for name in ("TMP", "TEMP")}
             env.update(dict.fromkeys(saved, os.path.join(tmp, "missing")))
-            check("a command with no temporary directory", result(run([obr, obe, "command"], tmp)[1]), "false")
+            check("a command with no temporary directory", ask(obe, "command", "-", tmp), "false")
             for name, value in saved.items():
                 env.pop(name, None) if value is None else env.update({name: value})
 
@@ -216,23 +228,11 @@ def main():
             unlock(f, True, os.path.getsize(obe) - 1)
             check("running a program with a locked region", (code != 0, "Unable to read file" in out), (True, True))
         else:
-            import pty
-            import tty
-
-            for mode, sent, want in (("bytes", b"one\ntw", "true/-1/false"),
-                                     ("chars", b"one\ntw", "true/-1/false"),
-                                     ("lines", b"one\ntw", "1/false"),
-                                     ("json", b"[1]\n", "false")):
-                master, slave = pty.openpty()
-                tty.setraw(slave)
-                path = os.ttyname(slave)
-
-                def leave():
-                    os.write(master, sent)
-                    os.close(master)
-
-                check("a terminal that went away, " + mode, ask(obe, mode, path, tmp, leave), want)
-                os.close(slave)
+            for mode in ("bytes", "chars"):
+                check("the end of the stack, " + mode, ask(obe, mode, "/proc/self/mem", tmp), "true/-1/false")
+            # how many lines there are in it is anyone's guess
+            check("the end of the stack, lines",
+                  ask(obe, "lines", "/proc/self/mem", tmp).partition("/")[2], "false")
 
     if failures:
         print("FAIL: %d" % len(failures))
