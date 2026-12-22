@@ -3614,8 +3614,8 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
       }
       // type cast
       else {
-        ParseCastTypeOf(variable, depth + 1);
-        statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), variable);
+        Expression* expression = ParseCastTypeOf(variable, depth + 1);
+        statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), expression);
       }
       break;
 
@@ -3639,10 +3639,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_ADD_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3657,10 +3657,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_SUB_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3675,10 +3675,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_MUL_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3693,10 +3693,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_DIV_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3711,10 +3711,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_ADD_ADD: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_lit = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
     asgn_lit->SetLinePosition(asgn_lit->GetLinePosition() + 1);
@@ -3726,10 +3726,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_SUB_SUB: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_lit = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
     asgn_lit->SetLinePosition(asgn_lit->GetLinePosition() + 1);
@@ -5620,7 +5620,7 @@ Expression* Parser::ParseSimpleExpression(int depth)
       else {
         IdentifierContext ident_context(ident, line_num, line_pos);
         expression = ParseVariable(ident_context, depth + 1);
-        ParseCastTypeOf(expression, depth + 1);
+        expression = ParseCastTypeOf(expression, depth + 1);
       }
       break;
 
@@ -5765,9 +5765,9 @@ Expression* Parser::ParseSimpleExpression(int depth)
           }
         }
         else {
-          ParseCastTypeOf(variable, depth + 1);
+          Expression* operand = ParseCastTypeOf(variable, depth + 1);
           Expression* right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
-          CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, variable, right);
+          CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, operand, right);
           expression = calc;
         }
       }
@@ -5896,6 +5896,8 @@ Expression* Parser::ParseSimpleExpression(int depth)
   // subsequent method calls
   if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) &&
      !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+    // '(v->TypeOf(C))->ToString()': the call is on the answer, not on 'v'
+    expression = TypeOfReceiver(expression);
     if(expression && expression->GetExpressionType() == VAR_EXPR) {
       expression = ParseMethodCall(static_cast<Variable*>(expression), depth + 1);
     }
@@ -5914,17 +5916,58 @@ Expression* Parser::ParseSimpleExpression(int depth)
     while(cast_target && cast_target->GetMethodCall()) {
       cast_target = cast_target->GetMethodCall();
     }
-    ParseCastTypeOf(cast_target, depth + 1);
+    // '(f->As(Int))->As(Float)', '(v->TypeOf(C))->As(Int)': the value in the parenthesis has a
+    // conversion or a check of its own. A node holds one, and the second replaced the first.
+    // An element of an array literal, '[1, 2][0]->As(Float)', is a value too: the literal's own
+    // conversion is of the whole array.
+    const bool is_literal_element = cast_target && cast_target->GetExpressionType() == STAT_ARY_EXPR && static_cast<StaticArray*>(cast_target)->GetIndices();
+    if(cast_target && (cast_target->GetCastType() || cast_target->GetTypeOf() || is_literal_element) && Match(TOKEN_ASSESSOR)) {
+      expression = cast_target = ParenthesisedValue(expression);
+    }
+    Expression* converted = ParseCastTypeOf(cast_target, depth + 1);
+    if(cast_target == expression) {
+      expression = converted;
+    }
   }
 
   return expression;
 }
 
 /****************************
- * Parses an explicit type
- * cast or typeof
+ * 'v->TypeOf(C)' as the receiver of a call. The answer is a Bool, and the calls
+ * after it are made on that. A variable holds its calls beside its check, and
+ * took them for calls on the variable itself, so the check gets the node that a
+ * statement 'v->TypeOf(C)->ToString()->PrintLine();' has always had.
  ****************************/
-void Parser::ParseCastTypeOf(Expression* expression, int depth)
+Expression* Parser::TypeOfReceiver(Expression* expression)
+{
+  if(!expression || expression->GetExpressionType() != VAR_EXPR || !expression->GetTypeOf()) {
+    return expression;
+  }
+
+  MethodCall* check = TreeFactory::Instance()->MakeMethodCall(expression->GetFileName(), expression->GetLineNumber(), expression->GetLinePosition(),
+                                                              GetLineNumber(), GetLinePosition(), static_cast<Variable*>(expression));
+  check->SetTypeOf(expression->GetTypeOf());
+  expression->ClearTypeOf();
+  return check;
+}
+
+/****************************
+ * The value a parenthesis yields, as an expression of its own
+ ****************************/
+Expression* Parser::ParenthesisedValue(Expression* expression)
+{
+  return TreeFactory::Instance()->MakeSequenceExpression(expression->GetFileName(), expression->GetLineNumber(), expression->GetLinePosition(), expression);
+}
+
+/****************************
+ * Parses an explicit type
+ * cast or typeof, and the calls
+ * after it. Returns the expression
+ * to use: 'expression', or the
+ * check made of it (TypeOfReceiver)
+ ****************************/
+Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
 {
   CheckDepth(depth);
   if(Match(TOKEN_ASSESSOR)) {
@@ -5970,9 +6013,12 @@ void Parser::ParseCastTypeOf(Expression* expression, int depth)
 
     // subsequent method calls
     if(Match(TOKEN_ASSESSOR)) {
+      expression = TypeOfReceiver(expression);
       ParseMethodCall(expression, depth + 1);
     }
   }
+
+  return expression;
 }
 
 /****************************
@@ -6295,6 +6341,9 @@ void Parser::ParseMethodCall(Expression* expression, int depth)
     next_call_try_guarded = guarded || nil_safe;
     MethodCall* call = ParseMethodCall(ident_context, depth + 1);
     next_call_try_guarded = false;
+    if(call) {
+      call->SetUnqualified(false);   // it has a receiver, the expression
+    }
     if(nil_safe && !guarded && call) {
       MethodCall* try_call = TreeFactory::Instance()->MakeMethodCall(GetFileName(), line_num, line_pos,
                                                                      line_num, line_pos,
@@ -7720,7 +7769,11 @@ For* Parser::ParseEach(bool reverse, int depth)
       }
       else if(left_pre_count->GetExpressionType() == VAR_EXPR) {
         Variable* variable = static_cast<Variable*>(left_pre_count);
-        if(!variable->GetIndices()) {
+        // an element is a collection of its own, as below
+        if(is_bound && (variable->GetIndices() || variable->GetCastType() || variable->GetTypeOf())) {
+          left_pre_count = HoistEachCollection(left_pre_count, bound_ident, pre_statements, line_num, line_pos, depth);
+        }
+        else if(!variable->GetIndices()) {
           // set indices
           const std::wstring list_ident = variable->GetName();
           const int line_pos = GetLinePosition();
@@ -7821,7 +7874,12 @@ For* Parser::ParseEach(bool reverse, int depth)
       left_pre_count = ParseExpression(depth + 1);
       if(left_pre_count && left_pre_count->GetExpressionType() == VAR_EXPR) {
         Variable* variable = static_cast<Variable*>(left_pre_count);
-        if(!variable->GetIndices()) {
+        // 'each(cell in rows[i])': an element is a collection of its own, as a call's result is. It was taken
+        // for the collection's size, and obc crashed on what it is not
+        if(is_bound && (variable->GetIndices() || variable->GetCastType() || variable->GetTypeOf())) {
+          left_pre_count = HoistEachCollection(left_pre_count, bound_ident, pre_statements, line_num, line_pos, depth);
+        }
+        else if(!variable->GetIndices()) {
           // set method call to 'x->Size()'
           const int line_pos = GetLinePosition();
           left_pre_count = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, GetLineNumber(), line_pos, -1, -1,

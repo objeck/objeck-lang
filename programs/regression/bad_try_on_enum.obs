@@ -1,0 +1,83 @@
+#~
+An enum's value is a number and is never Nil: 'tone?->ToString() ?? "none"' ended in an internal
+error of the VM, or took an item with the value 0 for Nil.
+~#
+# EXPECT_COMPILE_ERROR: 'Tone' is an enum, whose values are never Nil
+# EXPECT_ERROR_COUNT: 5
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		Test->Text(tone?->ToString() ?? "none");
+		Test->Text(tone->Try()->ToString()->Otherwise("none"));
+		Test->Text(tones[1]?->ToString() ?? "none");
+		Test->Text(thing->Item()?->ToString() ?? "none");
+
+		inside := \() ~ Nil : () => {
+			Test->Text(tone?->ToString() ?? "none");
+			return;
+		};
+		inside();
+	}
+}

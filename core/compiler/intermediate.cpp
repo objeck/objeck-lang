@@ -1722,11 +1722,11 @@ int IntermediateEmitter::GuardedResultKind(MethodCall* method_call)
   }
 }
 
-// true if any link of the chain is the Try() intrinsic ('?->' desugars to it)
-static bool ChainHasTryIntrinsic(MethodCall* method_call)
+// true if any link of the chain is Try() or Otherwise() ('?->' and '??' desugar to them)
+static bool ChainHasIntrinsic(MethodCall* method_call)
 {
   for(MethodCall* link = method_call; link; link = link->GetMethodCall()) {
-    if(link->IsTryIntrinsic()) {
+    if(link->IsTryIntrinsic() || link->IsOtherwiseIntrinsic()) {
       return true;
     }
   }
@@ -1874,7 +1874,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       }
     }
   }
-  else if(method_call->IsFunctionalCall()) {
+  else if(method_call->IsFunctionalCall() && !ChainHasIntrinsic(method_call)) {
     MethodCall* tail = method_call;
     while(tail->GetMethodCall()) {
       tail = tail->GetMethodCall();
@@ -1955,6 +1955,13 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
 
     // emit dynamic call (operand2 = real return type so the JIT can marshal it)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(static_cast<Statement*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
+    // its subscript and cast, 'f()[1]->PrintLine();', as in EmitMethodCallExpression
+    EmitCallIndices(method_call);
+    EmitCast(method_call);
+    // 'f()->As(C)'; a conversion to the class of a parameter or a variable is made where it is stored
+    if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+      EmitClassCast(method_call);
+    }
 
     // discard the result for standalone calls (rogue return is only set then)
     if(!method_call->GetMethodCall()) {
@@ -1979,7 +1986,9 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
     if(nested_type->GetType() == frontend::FUNC_TYPE) {
       nested_type = nested_type->GetFunctionReturn();
     }
-    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE;
+    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE &&
+      (nested_type->GetDimension() == 0 || method_call->GetCallIndices()) && !method_call->GetTypeOf() &&
+      !SearchProgramEnums(nested_type->GetName()) && !parsed_program->GetLinker()->SearchEnumLibraries(nested_type->GetName(), parsed_program->GetLibUses());
 
     // emit nested method calls
     method_call = method_call->GetMethodCall();
@@ -2048,7 +2057,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       method_call = method_call->GetMethodCall();
     }
   }
-  else if(ChainHasTryIntrinsic(method_call)) {
+  else if(ChainHasIntrinsic(method_call)) {
     // `t?->Show();` as a statement. This path emitted each link as a plain
     // call and never opened the Try() region, so Try() went out as an ordinary
     // call on @self -- Nil in a function -- and the program died with a Nil
@@ -4141,6 +4150,12 @@ void IntermediateEmitter::EmitTry(Try* try_stmt)
  ****************************/
 void IntermediateEmitter::EmitExpression(Expression* expression)
 {
+  // a '+' that joins text is emitted as the concatenation the analysis made of it
+  if(expression->GetExpressionType() == ADD_EXPR && expression->GetPreviousExpression() &&
+     expression->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
+    expression = expression->GetPreviousExpression();
+  }
+
   cur_line_num = expression->GetLineNumber();
 
   switch(expression->GetExpressionType()) {
@@ -4190,6 +4205,13 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       }
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, instr,
                                                                                  (long)indices->GetExpressions().size(), LOCL));
+      // the element's cast, as a variable's: '[1, 2][0]->As(Float)' was the bits of the Int
+      if(array->GetCastType()) {
+        EmitCast(array);
+        if(array->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+          EmitClassCast(array);
+        }
+      }
     }
   }
     break;
@@ -4271,18 +4293,19 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
 #ifdef _DEBUG
     assert(type_of->GetType() == frontend::CLASS_TYPE);
 #endif
-    long id;
-    if(SearchProgramClasses(type_of->GetName())) {
-      id = SearchProgramClasses(type_of->GetName())->GetId();
+    // a class has no id in a library until the program that uses it is linked
+    if(is_lib) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName()));
     }
     else {
-      id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
-    }
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
-    // the instance word a following '$Bool' call takes as its receiver slot; with
-    // no call it was left on the stack and stored in place of the Bool
-    if(expression->GetMethodCall()) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INST_MEM));
+      long id;
+      if(SearchProgramClasses(type_of->GetName())) {
+        id = SearchProgramClasses(type_of->GetName())->GetId();
+      }
+      else {
+        id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
+      }
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
     }
   }
 
@@ -4297,11 +4320,18 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
     // objects are considered nested if a method call is present
     // a concatenation leaves its String on the stack just as a literal does:
     // `("a" + b)->ToUpper()` (the chain moves to the concatenation node in analysis)
-    bool is_nested = expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR;
+    // (and 'Nil->As(C)->M()' its Nil)
+    bool is_nested = expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR ||
+      expression->GetExpressionType() == NIL_LIT_EXPR;
     // so does one element of a String[] literal: '["a", "b"][1]->Size()'
     if(expression->GetExpressionType() == STAT_ARY_EXPR && static_cast<StaticArray*>(expression)->GetIndices() &&
        static_cast<StaticArray*>(expression)->GetType() == frontend::CLASS_TYPE) {
       is_nested = true;
+    }
+    // after a 'TypeOf(..)' it is a Bool, the first parameter of a '$Bool' function that takes the instance
+    // word too, which EmitMethodCall pushes for any receiver that is not an object
+    if(expression->GetTypeOf()) {
+      is_nested = false;
     }
     while(method_call) {
       // handle Try() intrinsic
@@ -4490,10 +4520,12 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       tail = tail->GetMethodCall();
     }
 
-    // emit parameters for nested call
+    // emit parameters for nested call (skip intrinsics)
     MethodCall* temp = tail;
     while(temp) {
-      EmitMethodCallParameters(temp);
+      if(!temp->IsTryIntrinsic() && !temp->IsOtherwiseIntrinsic()) {
+        EmitMethodCallParameters(temp);
+      }
       // update
       temp = static_cast<MethodCall*>(temp->GetPreviousExpression());
     }
@@ -4563,10 +4595,16 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     }
 
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
+    // 'f()[1]'
+    EmitCallIndices(method_call);
     // the call's own cast: `h(4)->As(Float)`, and the I2F an Int result needs as
     // an operand of `h(4) * 2.0`. Only the chained calls below got one, so the
     // Int's bits were read as a Float (4.9e-323 for 10).
     EmitCast(method_call);
+    // 'f()->As(C)'; a conversion to the class of a parameter or a variable is made where it is stored
+    if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+      EmitClassCast(method_call);
+    }
     if(!method_call->GetMethodCall()) {
       switch(method_call->GetRougeReturn()) {
       case instructions::INT_TYPE:
@@ -4593,9 +4631,21 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     if(nested_type->GetType() == frontend::FUNC_TYPE) {
       nested_type = nested_type->GetFunctionReturn();
     }
-    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE;
+    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE &&
+      (nested_type->GetDimension() == 0 || method_call->GetCallIndices()) && !method_call->GetTypeOf() &&
+      !SearchProgramEnums(nested_type->GetName()) && !parsed_program->GetLinker()->SearchEnumLibraries(nested_type->GetName(), parsed_program->GetLibUses());
     method_call = method_call->GetMethodCall();
     while(method_call) {
+      // 'f() ?? 3': the result is the receiver
+      if(method_call->IsTryIntrinsic()) {
+        EmitTryIntrinsic(method_call, static_cast<Expression*>(method_call), true);
+        return;
+      }
+      if(method_call->IsOtherwiseIntrinsic()) {
+        EmitOtherwiseIntrinsic(method_call, static_cast<Expression*>(method_call));
+        return;
+      }
+
       EmitMethodCall(method_call, is_nested);
       // subscript on the call result: GetItems()[0]
       EmitCallIndices(method_call);
@@ -5149,7 +5199,10 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   PostUpdateQueue outer_post_statements;
   BeginConditionalOperand(outer_post_statements);
   EmitExpression(conditional->GetExpression());
-  EmitCast(conditional);
+  // (its 'TypeOf(..)' is emitted once, after it, by EmitExpression)
+  if(conditional->GetCastType()) {
+    EmitCast(conditional);
+  }
   DeferConditionalOperand(outer_post_statements, split_mark);
   if(in_and_or) {
     EmitAndOrStore(current_statement, conditional, stor_type, temp_kind);
@@ -5163,7 +5216,9 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, LBL, cond));
   BeginConditionalOperand(outer_post_statements);
   EmitExpression(conditional->GetElseExpression());
-  EmitCast(conditional);
+  if(conditional->GetCastType()) {
+    EmitCast(conditional);
+  }
   DeferConditionalOperand(outer_post_statements, split_mark);
   if(in_and_or) {
     EmitAndOrStore(current_statement, conditional, stor_type, temp_kind);
@@ -5175,6 +5230,14 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   // expression end
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, LBL, end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, load_type, temp_id, LOCL));
+  // The class of the value is checked as a variable's is; it was only in an argument. A conversion of what a
+  // call after it returns is not of this value, and one to an interface that is not written is not checked.
+  const bool is_class_cast = conditional->GetCastType() && conditional->GetCastType()->GetType() == frontend::CLASS_TYPE;
+  const bool to_interface = (conditional->GetToClass() && conditional->GetToClass()->IsInterface()) ||
+    (conditional->GetToLibraryClass() && conditional->GetToLibraryClass()->IsInterface());
+  if(is_class_cast || (!conditional->GetMethodCall() && !to_interface)) {
+    EmitClassCast(conditional);
+  }
 }
 
 /****************************
@@ -5240,6 +5303,12 @@ bool IntermediateEmitter::IsFloatConditional(Cond* conditional)
     // the eval type's: assigning to an element ('m[i, 0] := c ? 1.0 : 0.0')
     // replaces the eval type with the variable's, dimension and all.
     return base_type->GetDimension() == 0;
+
+  case frontend::CLASS_TYPE:
+    // an enum's value is an Int, which EmitCast converts as one
+    return cast_type && cast_type->GetType() == frontend::FLOAT_TYPE && base_type->GetDimension() == 0 &&
+      (SearchProgramEnums(base_type->GetName()) ||
+       parsed_program->GetLinker()->SearchEnumLibraries(base_type->GetName(), parsed_program->GetLibUses()));
 
   default:
     return false;
@@ -6586,10 +6655,11 @@ void IntermediateEmitter::EmitCast(Expression* expression)
       }
       break;
 
-    // an enum or consts variable holds an Int ('e->As(Float)'); enum item
+    // an enum or consts value is an Int ('e->As(Float)', 'f : Float := o->Level()'); enum item
     // literals get their I2F where the literal is emitted
     case frontend::CLASS_TYPE:
-      if(cast_type->GetType() == frontend::FLOAT_TYPE && expression->GetExpressionType() == VAR_EXPR &&
+      if(cast_type->GetType() == frontend::FLOAT_TYPE &&
+         !(expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL) &&
          (SearchProgramEnums(base_type->GetName()) ||
           parsed_program->GetLinker()->SearchEnumLibraries(base_type->GetName(), parsed_program->GetLibUses()))) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, I2F));
@@ -6635,8 +6705,13 @@ void IntermediateEmitter::EmitCast(Expression* expression)
     // instance word (as in EmitExpression's TypeOf); without it the helper read
     // the Bool as its instance and crashed. Only after a real call: the bare
     // `v->TypeOf(T)->M()` node is no call, and that path already pushes it.
-    if(expression->GetMethodCall() && expression->GetExpressionType() == METHOD_CALL_EXPR &&
-       (static_cast<MethodCall*>(expression)->GetMethod() || static_cast<MethodCall*>(expression)->GetLibraryMethod())) {
+    // Nor after a call that returns an Int[] or the like: the next call pushes it for those.
+    frontend::Type* returned = nullptr;
+    if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
+      MethodCall* call = static_cast<MethodCall*>(expression);
+      returned = call->GetMethod() ? call->GetMethod()->GetReturn() : (call->GetLibraryMethod() ? call->GetLibraryMethod()->GetReturn() : nullptr);
+    }
+    if(expression->GetMethodCall() && returned && returned->GetType() == frontend::CLASS_TYPE) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INST_MEM));
     }
   }
@@ -6901,7 +6976,10 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     case frontend::INT_TYPE:
     case frontend::FLOAT_TYPE:
     case frontend::FUNC_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+      // 'n->As(Tone)->ToString()': a call on an enum pushes the instance word itself
+      if(!(variable->GetCastType() && variable->GetCastType()->GetType() == frontend::CLASS_TYPE && variable->GetMethodCall()->IsEnumCall())) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+      }
       break;
 
     default:
@@ -7825,7 +7903,17 @@ void IntermediateEmitter::EmitCallIndices(MethodCall* method_call, size_t* subsc
   }
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, SWAP_INT));
 
+  // the array the call returns: the call's own type is that of its cast, 'Items()[1]->As(Char)'
   Type* type = static_cast<Expression*>(method_call)->GetEvalType();
+  if(method_call->GetMethod()) {
+    type = method_call->GetMethod()->GetReturn();
+  }
+  else if(method_call->GetLibraryMethod()) {
+    type = method_call->GetLibraryMethod()->GetReturn();
+  }
+  else if(method_call->IsFunctionalCall() && method_call->GetFunctionalEntry() && method_call->GetFunctionalEntry()->GetType()->GetFunctionReturn()) {
+    type = method_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
+  }
   const frontend::EntryType base = type ? type->GetType() : frontend::INT_TYPE;
 
   instructions::InstructionType instr;
@@ -8655,6 +8743,13 @@ void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expre
     }
   }
 
+  // EmitConditional has checked its value, but for an unwritten conversion to an interface
+  if(whole_expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && (expression->GetCastType() ||
+     (!(expression->GetToClass() && expression->GetToClass()->IsInterface()) &&
+      !(expression->GetToLibraryClass() && expression->GetToLibraryClass()->IsInterface())))) {
+    return;
+  }
+
   // class cast
   if(expression->GetToClass() && !(expression->GetExpressionType() == METHOD_CALL_EXPR &&
      static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {
@@ -8782,6 +8877,8 @@ void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext
       break;
 
     case frontend::INT_TYPE:
+    // an element of an enum array: without the load, 'tones[1] += 1' added its operand to the subscript
+    case frontend::CLASS_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable,cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable,cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
       break;

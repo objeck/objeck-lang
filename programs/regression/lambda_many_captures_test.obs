@@ -1,0 +1,82 @@
+#~
+A lambda may use more variables than any class of the program has fields. The loader bounded
+what a function reads from its captured variables by the largest object, and refused such a
+program: "Invalid bytecode: instance variable id beyond every object's memory".
+~#
+class Test {
+	function : Main(args : String[]) ~ Nil {
+		v0 := 0;
+		v1 := 1.5;
+		v2 := "t2";
+		v3 := 3;
+		v4 := 4.5;
+		v5 := "t5";
+		v6 := 6;
+		v7 := 7.5;
+		v8 := "t8";
+		v9 := 9;
+		v10 := 10.5;
+		v11 := "t11";
+		v12 := 12;
+		v13 := 13.5;
+		v14 := "t14";
+		v15 := 15;
+		v16 := 16.5;
+		v17 := "t17";
+		v18 := 18;
+		v19 := 19.5;
+		v20 := "t20";
+		v21 := 21;
+		v22 := 22.5;
+		v23 := "t23";
+		v24 := 24;
+		v25 := 25.5;
+		v26 := "t26";
+		v27 := 27;
+		v28 := 28.5;
+		v29 := "t29";
+
+		total := \() ~ Float : () => {
+			sum := 0.0;
+			sum += v0;
+			sum += v1;
+			sum += v2->Size();
+			sum += v3;
+			sum += v4;
+			sum += v5->Size();
+			sum += v6;
+			sum += v7;
+			sum += v8->Size();
+			sum += v9;
+			sum += v10;
+			sum += v11->Size();
+			sum += v12;
+			sum += v13;
+			sum += v14->Size();
+			sum += v15;
+			sum += v16;
+			sum += v17->Size();
+			sum += v18;
+			sum += v19;
+			sum += v20->Size();
+			sum += v21;
+			sum += v22;
+			sum += v23->Size();
+			sum += v24;
+			sum += v25;
+			sum += v26->Size();
+			sum += v27;
+			sum += v28;
+			sum += v29->Size();
+			return sum;
+		};
+
+		if(total() = 312.0) {
+			"captured variables: ok"->PrintLine();
+		}
+		else {
+			"captured variables: FAIL"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

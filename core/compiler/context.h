@@ -454,6 +454,8 @@ std::vector<std::wstring> alt_error_method_names;
   LibraryClass* diag_lib_class = nullptr;
   // the next call analyzed is the same call, tried on a parent of its class: keep the receiver
   bool diag_parent_walk = false;
+  // the enum whose array the call being resolved is made on, "" for any other array
+  std::wstring enum_array_receiver;
   int expression_depth;
   int nested_call_depth;
   std::set<std::wstring> range_names;
@@ -600,6 +602,10 @@ std::vector<std::wstring> alt_error_method_names;
   }
 
   // validate parameters for dynamic function
+  // whether a function value of one type can be used as another
+  bool FunctionPartFits(Type* to, Type* from);
+  bool FunctionTypesFit(Type* to, Type* from);
+  std::wstring DescribeFunctionType(Type* type);
   void AnalyzeVariableFunctionParameters(Type* func_type, ParseNode* node, Class* klass);
 
   // add method parameter
@@ -848,6 +854,9 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeDynamicArray(StaticArray* array, const int depth);
   void AnalyzeJaggedAccess(Variable* variable, Type* array_type, const int depth);
   void AnalyzeCast(Expression* expression, const int depth);
+  Type* OwnValueType(Expression* expression, bool &is_array);
+  void CheckConversion(Expression* expression);
+  bool CheckOperationAssignment(Assignment* assignment, Expression* expression, StatementType type, const int depth);
   void AnalyzeClassCast(Type* left, Expression* expression, const int depth);
   void AnalyzeClassCast(Type* left, Type* right, Expression* expression, bool generic_check, const int depth);
   bool CheckGenericEqualTypes(Type* left, Type* right, Expression* expression, bool check_only = false, bool left_is_target = true);

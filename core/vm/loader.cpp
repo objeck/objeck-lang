@@ -476,6 +476,7 @@ void Loader::LoadClasses()
   verify.max_called.assign(num_classes, -1);
   verify.called_where.assign(num_classes, std::pair<StackMethod*, long>(nullptr, -1));
   verify.inst_end = 0;
+  verify.closure_space = 0;
   verify.inst_where = nullptr;
   verify.inst_ip = -1;
 
@@ -1145,8 +1146,13 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
       mthd_instrs[i] = StackInstr(line_num, NEW_OBJ_INST, CheckClassId(method, ip, ReadInt()));
       break;
 
-    case NEW_FUNC_INST:
-      mthd_instrs[i] = StackInstr(line_num, NEW_FUNC_INST, ReadInt());
+    case NEW_FUNC_INST: {
+      const long space = ReadInt();
+      if(space > verify.closure_space) {
+        verify.closure_space = space;
+      }
+      mthd_instrs[i] = StackInstr(line_num, NEW_FUNC_INST, space);
+    }
       break;
 
     case LBL:
@@ -1812,7 +1818,9 @@ void Loader::Verify()
   // An instance field is read from whatever object is on the stack, and the
   // compiler addresses a field through a holder class whose own layout can be
   // smaller (System.$Byte), so the bound is the largest object any class makes.
-  INT64_VALUE max_inst_space = 0;
+  // What a function value captures is read the same way: a lambda that used more
+  // variables than the largest class has fields was refused.
+  INT64_VALUE max_inst_space = verify.closure_space;
   for(long i = 0; i < num_classes; ++i) {
     if(classes[i]->GetInstanceMemorySize() > max_inst_space) {
       max_inst_space = classes[i]->GetInstanceMemorySize();

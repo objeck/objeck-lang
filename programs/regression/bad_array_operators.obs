@@ -1,0 +1,88 @@
+#~
+Arrays are compared with '=' and '<>'; no other operator takes one.
+~#
+# EXPECT_COMPILE_ERROR: Invalid array operation '<'
+# EXPECT_ERROR_COUNT: 7
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		r0 := ints < ints;
+		r0->PrintLine();
+		r1 := names >= names;
+		r1->PrintLine();
+		ints += 1;
+		names += names;
+		r4 := name + ints;
+		r4->PrintLine();
+		r5 := Int->New[thing->Ints()];
+		r5->Size()->PrintLine();
+
+		inside := \() ~ Nil : () => {
+			ints += ints;
+			return;
+		};
+		inside();
+	}
+}

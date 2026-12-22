@@ -322,6 +322,7 @@ x <span class="t-op">:=</span> Find(v, i) ?? <span class="t-kw">return</span> -<
     <p>Test: <code>nil_guard</code>, <code>nil_guard_element</code>, <code>bad_nil_guard_*</code>.</p>
     <h3 id="nil-safety">Nil Safety</h3>
     <p><code>value-&gt;TypeOf(Type)</code> is false when the value is <code>Nil</code> (Nil is of no type), and <code>Nil-&gt;As(Type)</code> is <code>Nil</code>.</p>
+    <p><code>TypeOf</code> yields a <code>Bool</code>, and calls can follow it: <code>value-&gt;TypeOf(Type)-&gt;ToString()</code> is <code>"true"</code> or <code>"false"</code>. It asks about an object; on a number or an enum value it is a compile error. A cast or a check in parentheses means what it means without them, and is held to the same rules: <code>(text-&gt;As(Float))-&gt;ToString()</code> is refused as <code>text-&gt;As(Float)</code> is.</p>
     <p><code>?-&gt;</code> calls a method only when the receiver is non-<code>Nil</code>, yielding <code>Nil</code> instead of faulting. <code>??</code> supplies a value when the left side is <code>Nil</code>.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># without them</span>
 city <span class="t-op">:=</span> <span class="t-const">Nil</span>;
@@ -347,6 +348,7 @@ text <span class="t-op">:=</span> maybe?<span class="t-op">-&gt;</span>Trim()<sp
 <pre class="line-numbers"><code class="language-objeck">size <span class="t-op">:=</span> maybe?<span class="t-op">-&gt;</span>ToUpper()<span class="t-op">-&gt;</span>Size() ?? -<span class="t-num">1</span>;
 </code></pre>
     <p>For a guarded value -- <code>Bool</code>, <code>Byte</code>, <code>Char</code>, <code>Int</code>, <code>Float</code>, an enum or a <code>consts</code> value, or such an element of a call's result (<code>p?-&gt;Items()[0]</code>) -- the default replaces only a failure: <code>size</code> above is <code>-1</code> when <code>maybe</code> is <code>Nil</code> and <code>0</code> when it is <code>""</code>, and <code>p?-&gt;Ratio() ?? -1.0</code> is <code>0.0</code> when <code>Ratio()</code> returns <code>0.0</code>. For a guarded object, <code>??</code> takes the default when the chain failed or yielded <code>Nil</code>.</p>
+    <p>The receiver of <code>?-&gt;</code> is something that can be <code>Nil</code>. An enum or a <code>consts</code> value is a number, so <code>tone?-&gt;ToString()</code> is a compile error; write <code>tone-&gt;ToString()</code>.</p>
     <p>Both build on the <code>Try()</code>/<code>Otherwise()</code> intrinsics, so <code>a?-&gt;b()</code> is exactly <code>a-&gt;Try()-&gt;b()</code> and <code>a ?? b</code> is <code>a-&gt;Otherwise(b)</code>. One consequence worth knowing: <code>Try()</code> guards against most runtime errors in the chain, not only a <code>Nil</code> dereference — <code>a?-&gt;Get(999)</code> yields <code>Nil</code> on an out-of-range index rather than faulting. An invalid object cast is recovered too, in interpreted and in JIT-compiled code alike — the same program behaves the same way whether or not the failing method happened to be compiled. A call-stack overflow (more than <code>--call-depth</code> frames, default 16384) is recovered too, as a <code>RuntimeError</code> with the message <code>call stack bounds have been exceeded</code>, in interpreted and in JIT-compiled code: compiled call sites also check the native-stack floor (v2026.10.2; <code>core_call_depth_max.obs</code>).</p>
     <p>A guarded call works as a statement too: <code>t?-&gt;Close();</code> runs <code>Close()</code> unless <code>t</code> is <code>Nil</code>, and recovers a runtime error inside it. A method that returns nothing yields <code>Nil</code> through the guard.</p>
     <h3 id="reading-a-recovered-error">Reading a recovered error</h3>
@@ -639,7 +641,20 @@ funcs <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class=
     <p>The verbose form with an explicit annotation is still supported and equivalent: <code>FuncRef-&gt;New(\() ~ IntRef : () =&gt; x)&lt;IntRef&gt;</code>.</p>
     <h4 id="method-references-without-ceremony">Method references without ceremony</h4>
     <p>Where a function value is wanted, a static function can be named by itself: <code>Class-&gt;Function</code>. The compiler reads the signature from the function and builds the <code>FuncRef</code>, <code>Func2Ref</code>, <code>Func3Ref</code> or <code>Func4Ref</code> the long form would have built; the compiled program is byte-for-byte the same.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># before</span>
+<pre class="line-numbers"><code class="language-objeck">
+A <span class="t-kw">function</span> value is called, assigned, passed <span class="t-kw">and</span> returned. No operator takes one: `f = g`
+<span class="t-kw">and</span> `f + g` are compile errors, <span class="t-kw">and</span> so are a <span class="t-kw">function</span> value as a condition <span class="t-kw">and</span> on either side
+of `??` (it is never `<span class="t-const">Nil</span>`). It can be stored where its type fits: the number of parameters is
+the same, a primitive, an <span class="t-kw">enum</span> <span class="t-kw">or</span> an array is the same type (nothing is converted on the
+way, so `() <span class="t-op">~</span> <span class="t-type">Int</span>` is no `() <span class="t-op">~</span> <span class="t-type">Float</span>`), <span class="t-kw">and</span> <span class="t-kw">for</span> objects a <span class="t-kw">function</span> may <span class="t-kw">return</span> a subclass of
+what is wanted <span class="t-kw">or</span> take a parent <span class="t-kw">class</span> <span class="t-cls">of</span> it.
+
+What a call of one returns is used as any <span class="t-kw">other</span> result: `f()[<span class="t-num">1</span>]`, `f()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(Kid)<span class="t-op">-&gt;</span>Play()`,
+`f() ?? <span class="t-str">"none"</span>`. A call written on a receiver, `x<span class="t-op">-&gt;</span>f(<span class="t-num">3</span>)`, is always a <span class="t-kw">method</span> of `x`; it never
+means a variable `f`.
+Test: `function_result_test`, `value_conversion_test`, `bad_function_types`, `bad_function_value_operators`, `bad_function_variable_as_method`.
+
+<span class="t-com"># before</span>
 registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"get_weather"</span>, <span class="t-str">"Get the weather"</span>, schema,
   <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">AgentTour</span><span class="t-op">-&gt;</span>Weather(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
 <span class="t-com"># after</span>

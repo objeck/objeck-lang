@@ -551,6 +551,7 @@ namespace frontend {
     Type* eval_type;
     Type* cast_type;
     Type* type_of;
+    bool conversion_checked = false;
     MethodCall* method_call;
     Expression* prev_expr;
     Class* to_class;
@@ -676,6 +677,18 @@ namespace frontend {
       return type_of;
     }
 
+    void ClearTypeOf() {
+      type_of = nullptr;
+    }
+
+    // true the first time: a cast or a 'TypeOf(..)' is held against the type the expression had when it was
+    // written, which the analysis replaces
+    bool TakeConversionCheck() {
+      const bool is_first = !conversion_checked;
+      conversion_checked = true;
+      return is_first;
+    }
+
     virtual ExpressionType GetExpressionType() = 0;
   };
 
@@ -766,6 +779,8 @@ namespace frontend {
     SymbolEntry* dynamic_entry = nullptr;
     // the holder the numbers of the literal are boxed as (see SetBoxAs)
     Type* box_as = nullptr;
+    // of a subscripted literal: what its elements are
+    Type* element_type = nullptr;
 
     // the literal's extent in each dimension, outermost first: '[[1, 2, 3], [4, 5, 6]]'
     // is {2, 3}
@@ -831,6 +846,10 @@ namespace frontend {
       is_dynamic = true;
     }
 
+    void SetElementType(Type* t) {
+      element_type = t;
+    }
+
     SymbolEntry* GetDynamicEntry() {
       return dynamic_entry;
     }
@@ -852,6 +871,11 @@ namespace frontend {
     }
 
     EntryType GetType() {
+      // '[1, 2][0]' keeps the elements' type when the element is wanted as another
+      if(element_type) {
+        return element_type->GetType();
+      }
+
       // a literal built at run time: its elements' type (#1245)
       if(is_dynamic && GetEvalType()) {
         return GetEvalType()->GetType();
@@ -3695,7 +3719,7 @@ namespace frontend {
     // 'Run(x)', with nothing before it: the variable name is the class the call is written in, put there
     // by the parser. It is not a name in the program, so no variable is meant by it.
     bool IsUnqualified() const { return is_unqualified; }
-    void SetUnqualified() { is_unqualified = true; }
+    void SetUnqualified(bool u = true) { is_unqualified = u; }
 
     // the name of the receiver is never looked up as a variable
     bool HasNoVariableReceiver() const { return is_class_receiver || is_unqualified; }
