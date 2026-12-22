@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: 'sample' is reserved inside a model
+# EXPECT_ERROR_COUNT: 1
+#~
+A model's parameter called 'sample': it was accepted, and then could not be used, because 'sample' in the body
+draws a random value.
+~#
+use System.AI;
+
+model Rain(sample : Float) ~ Bool {
+	x := 1.0;
+	return x > 0.5;
+}
+
+class BadModelReserved {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

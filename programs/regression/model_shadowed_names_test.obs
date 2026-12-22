@@ -1,0 +1,163 @@
+# EXTRA_LIBS: ai
+#~
+'infer X(...)' is the model X, whatever else is called X where it is written: a variable, a parameter, a field, a
+lambda's parameter or a method. The names in the class a 'model' becomes are held to the same: a model's own
+parameter may have the model's name or a distribution's. Coin is certain and Other is not, so the wrong model gives 0, not 1. (A variable with the name of a
+class can be used only in front of a '->', so that is how it is used here.)
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return true;
+}
+
+model Other() ~ Bool {
+	return false;
+}
+
+model Biased(p : Float) ~ Bool {
+	return sample Bernoulli(p);
+}
+
+# has a 'Model' as every model does, and what the lowering calls on a class
+class Wrapper {
+	New() {
+	}
+
+	method : public : Model() ~ ProbModel {
+		return Other->Model();
+	}
+
+	method : public : Model(p : Float) ~ ProbModel {
+		return Other->Model();
+	}
+
+	method : public : Run(trace : ProbTrace, p : Wrapper) ~ Bool {
+		return false;
+	}
+
+	method : public : Is() ~ Bool {
+		return true;
+	}
+}
+
+# the parameter has the name of the model
+model Named(Named : Wrapper) ~ Bool {
+	return Named->Is();
+}
+
+model NamedScalar(NamedScalar : Int) ~ String {
+	return "seven";
+}
+
+# a parameter with the name of a distribution the model draws from, and locals with those of two others
+model Drawn(Bernoulli : Wrapper) ~ Int {
+	Categorical := Wrapper->New();
+	total := 0;
+	if(sample Bernoulli(1.0)) {
+		total += 1;
+	};
+	if(sample Categorical([0.0, 1.0]) = 1) {
+		total += 2;
+	};
+	again := \() ~ Bool : () => sample Bernoulli(1.0);
+	if(again()) {
+		total += 4;
+	};
+	Normal := Wrapper->New();
+	observe 0.0 ~ Normal(0.0, 1.0);
+	return Normal->Is() & Categorical->Is() & Bernoulli->Is() ? total : 0;
+}
+
+# variables with the names of functions the lowering calls
+model Functions(Run : (Int) ~ Int, Model : Int, Of : Int) ~ Int {
+	Condition := Of;
+	observe Condition > 0;
+	Draw := Run(Model);
+	return sample UniformInt(Draw, Draw);
+}
+
+class Holder {
+	@Coin : Wrapper;
+	@count : Int;
+
+	New() {
+		@Coin := Wrapper->New();
+	}
+
+	method : public : Coin() ~ Bool {
+		return false;
+	}
+
+	method : public : ByMethod() ~ Bool {
+		posterior := infer Coin() using enumerate();
+		return <>Coin() & @Coin->Is() & posterior->Probability(true) = 1.0;
+	}
+
+	function : Coin(x : Int) ~ Int {
+		return x;
+	}
+
+	function : ByFunction() ~ Bool {
+		return Coin(3) = 3 & (infer Coin() using enumerate())->Probability(true) = 1.0;
+	}
+}
+
+class ModelShadowedNamesTest {
+	@failures : static : Int;
+
+	function : Check(what : String, held : Bool) ~ Nil {
+		if(<>held) {
+			@failures += 1;
+			"FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : ByParameter(Coin : Wrapper) ~ Float {
+		p := infer Coin() using enumerate();
+		return Coin->Is() ? p->Probability(true) : 0.0;
+	}
+
+	function : ByScalar(Coin : Int) ~ Float {
+		return (infer Coin() using enumerate())->Probability(true);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Coin := Wrapper->New();
+		p := infer Coin() using enumerate();
+		Check("variable", p->Probability(true) = 1.0);
+		Check("variable, sampled", (infer Coin() using importance(10, 1))->Probability(true) > 0.999999);
+		Check("variable, rejection", (infer Coin() using rejection(10, 1))->Probability(true) > 0.999999);
+		Check("the variable is still one", Coin->Is());
+		Check("parameter", ByParameter(Wrapper->New()) = 1.0);
+		Check("scalar parameter", ByScalar(7) = 1.0);
+
+		inside := \() ~ Float : () => (infer Coin() using enumerate())->Probability(true);
+		Check("captured variable", inside() = 1.0);
+		given := \(Wrapper) ~ Float : (Coin) => (infer Coin() using enumerate())->Probability(true);
+		Check("lambda parameter", given(Wrapper->New()) = 1.0);
+		only_there := \(Wrapper) ~ Float : (Biased) => (infer Biased(1.0) using enumerate())->Probability(true);
+		Check("lambda parameter alone", only_there(Wrapper->New()) = 1.0);
+
+		Check("method and field", Holder->New()->ByMethod());
+		Check("function", Holder->ByFunction());
+
+		Check("the model's own parameter", (infer Named(Wrapper->New()) using enumerate())->Probability(true) = 1.0);
+		Check("the model's own parameter, an Int", (infer NamedScalar(7) using enumerate())->Probability("seven") = 1.0);
+		Drawn := Wrapper->New();
+		Check("the variable of the next", Drawn->Is());
+		Check("distributions", (infer Drawn(Wrapper->New()) using enumerate())->Probability(7) = 1.0);
+		Check("functions", (infer Functions(\(Int) ~ Int : (x) => x * 2, 21, 1) using enumerate())->Probability(42) = 1.0);
+		Model := 3;
+		Enumerate := \(ProbModel) ~ Posterior : (m) => Nil;
+		Check("the names of the functions 'infer' calls", (infer Biased(1.0) using enumerate())->Probability(true) = 1.0 & Model = 3 & Enumerate(Nil) = Nil);
+		Check("a setting by name", (infer Biased(p : 1.0) using importance(10, 1))->Probability(true) > 0.999999);
+
+		if(@failures = 0) {
+			"model shadowed names: ok"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

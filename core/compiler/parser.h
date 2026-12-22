@@ -485,6 +485,12 @@ class Parser {
   inline bool IsInferStart() {
     return IsNameOnSameLine() && scanner->GetToken()->GetIdentifier() == L"infer" && scanner->GetToken(1)->GetIdentifier() != L"is";
   }
+  // 'sample' and 'observe' as a name in a model's body: reported, at the name
+  void ReportModelWord(const std::wstring& word, int line_num, int line_pos);
+  // the same, for a name about to be declared; true when it was one of the two
+  bool RejectModelWord(const std::wstring& name, int line_num, int line_pos);
+  bool IsNameUse();
+  void SkipToSemiColon();
   int CurrentSpliceKind();
   Class* ParseModel(const std::wstring& bundle_name, int depth);
   DeclarationList* ParseModelParameters(int depth);

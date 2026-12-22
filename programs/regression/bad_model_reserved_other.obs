@@ -1,0 +1,43 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: 'sample' is reserved inside a model
+# EXPECT_ERROR_COUNT: 6
+#~
+The rest of bad_model_reserved_sample_local and bad_model_reserved_observe_local: the variable of a 'using' and of an
+'is', and the name read as a value.
+~#
+use System.AI;
+
+model Asample(p : Float) ~ Bool {
+	using(sample := Leaf->New()) { p += 1.0; };
+	return true;
+}
+
+model Bsample(p : Float) ~ Bool {
+	x := 1 + sample;
+	return true;
+}
+
+model Aobserve(p : Float) ~ Bool {
+	using(observe := Leaf->New()) { p += 1.0; };
+	return true;
+}
+
+model Bobserve(p : Float) ~ Bool {
+	x := 1 + observe;
+	return true;
+}
+
+model Csample(p : Base) ~ Bool {
+	if(p is String sample) { return true; };
+	return false;
+}
+
+model Cobserve(p : Base) ~ Bool {
+	if(p is String observe) { return true; };
+	return false;
+}
+
+class BadModelReserved {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

@@ -1,0 +1,19 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,
+#~
+As bad_model_hidden_name, with a call, a format, an index and an operator after the name: these are read as source is.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	"{$prob$trace->Dim()}"->PrintLine();
+	"{$prob$trace:5}"->PrintLine();
+	"{$prob$trace[0]}"->PrintLine();
+	"{$prob$trace = Nil}"->PrintLine();
+	return true;
+}
+
+class BadModelHiddenNameCall {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

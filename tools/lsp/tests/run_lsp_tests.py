@@ -3499,6 +3499,7 @@ def check_hardening(obr, server_obe, apis_json, bin_dir):
 
 
 PROB_DIR = os.path.join(TESTS_DIR, "ws_prob")
+PROB_BUNDLE_DIR = os.path.join(TESTS_DIR, "ws_prob_bundle")
 
 
 def check_probabilistic(obr, server_obe, apis_json, bin_dir):
@@ -3734,6 +3735,33 @@ def check_probabilistic(obr, server_obe, apis_json, bin_dir):
             log_result(f"the fix for an unknown {word} is {'offered' if wanted else 'not offered: it is @hidden'}",
                        bool(offers) == wanted, f"got {[a.get('title') for a in actions]}")
             c.notify("textDocument/didClose", {"textDocument": {"uri": fix_uri}})
+    finally:
+        c.close()
+
+    # a model in a bundle: its function ended on the header's line, so a place in the body was in no function
+    games_path = os.path.join(PROB_BUNDLE_DIR, "model_bundle.obs")
+    with open(games_path, encoding="utf-8") as fh:
+        games = fh.read()
+    games_uri = path_to_uri(games_path)
+    folder = path_to_uri(PROB_BUNDLE_DIR)
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        c.request("initialize", {"processId": os.getpid(), "rootUri": folder, "capabilities": {},
+                                 "workspaceFolders": [{"uri": folder, "name": "ws_prob_bundle"}]}, timeout=90)
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": games_uri, "languageId": "objeck", "version": 1, "text": games}})
+        diags = c.diagnostics_for(games_uri, timeout=90)
+        log_result("a model in a bundle has no diagnostics", diags == [], f"{[d.get('message') for d in diags or []]}")
+        items = completion_items(c.request("textDocument/completion", position_in(games, games_uri, "return thrown", 1, 9), timeout=30))
+        names = {i["label"] for i in items}
+        log_result("the body of a model in a bundle is offered its variable, sample and observe",
+                   {"thrown", "sample", "observe"} <= names, f"got {sorted(names)[:12]}")
+        hover = result_of(c.request("textDocument/hover", position_in(games, games_uri, "UniformInt(1, sides", 1, 15))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("and hover there answers its parameter's type", "Int" in value, f"got {value[:80]!r}")
+        lights = result_of(c.request("textDocument/documentHighlight", position_in(games, games_uri, "observe thrown", 1, 9))) or []
+        log_result("and highlight finds each use of its variable", len(lights) == 3, f"got {[h['range']['start'] for h in lights]}")
     finally:
         c.close()
 
