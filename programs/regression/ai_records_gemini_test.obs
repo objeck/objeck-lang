@@ -1,0 +1,129 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+#~
+The records that the Gemini library reads from a whole (not streamed) reply: models, embeddings, token counts, files, cached
+contents and operations. For each parser the test gives a reply that is whole and must be read, and replies that each differ in one
+member and must be refused: a count that is true, a fraction, a negative number, text or beyond the 64-bit range (a Gemini count may be
+digits in a string), a name or time of another kind, an entry that is not an object, and an object that has a member twice.
+~#
+use Collection;
+use Data.JSON;
+use API.Google.Gemini;
+
+class AiRecordsGeminiTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# the same reply with one part of it changed, for each change given as "from=>to"
+	function : Variants(good : String, changes : String[]) ~ Vector<String> {
+		result := Vector->New()<String>;
+		each(i : changes) {
+			pair := changes[i];
+			bar := pair->Find("=>");
+			was := Q(pair->SubString(0, bar));
+			to := Q(pair->SubString(bar + 2, pair->Size() - bar - 2));
+			result->AddBack(Q(good)->ReplaceAll(was, to));
+		};
+
+		return result;
+	}
+
+	function : ChangesOf(changes : String[]) ~ String[] {
+		return changes;
+	}
+
+	# ------------------------------------------------------------------ Gemini
+	function : TestGemini() ~ Nil {
+		"-- Gemini records"->PrintLine();
+		models := Q("{'models':[{'name':'models/g','displayName':'G','inputTokenLimit':1048576,'outputTokenLimit':'8192','supportedGenerationMethods':['generateContent']}],'nextPageToken':'t'}");
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		Check("a model list that is whole is read (a count may be digits)", API.Google.Gemini.Model->ParseModels(models)->Size() = 1);
+		changes := ["'inputTokenLimit':1048576=>'inputTokenLimit':true", "'inputTokenLimit':1048576=>'inputTokenLimit':1.5", "'inputTokenLimit':1048576=>'inputTokenLimit':-1",
+			"'outputTokenLimit':'8192'=>'outputTokenLimit':'9223372036854775808'", "'outputTokenLimit':'8192'=>'outputTokenLimit':'8k'", "'name':'models/g'=>'name':7",
+			"'displayName':'G'=>'displayName':[]", "'models':[{=>'models':[7,{", "'models':[{'name':'models/g','displayName':'G','inputTokenLimit':1048576,'outputTokenLimit':'8192','supportedGenerationMethods':['generateContent']}]=>'models':'x'",
+			"'nextPageToken':'t'=>'nextPageToken':7", "'name':'models/g'=>'name':'models/g','name':'models/h'"];
+		variants := Variants(models, ChangesOf(changes));
+		each(i : variants) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("Gemini model list: {$changes[i]}", API.Google.Gemini.Model->ParseModels(variants->Get(i)) = Nil);
+		};
+		Check("a model that is whole is read", API.Google.Gemini.Model->ParseModel(Q("{'name':'models/g','inputTokenLimit':10}")) <> Nil);
+		Check("a model whose limit is true is refused", API.Google.Gemini.Model->ParseModel(Q("{'name':'models/g','inputTokenLimit':true}")) = Nil);
+
+		embedding := Q("{'embedding':{'values':[0.5,0.25]}}");
+		Check("an embedding is read", API.Google.Gemini.Model->ParseEmbedding(embedding) <> Nil);
+		Check("an embedding with a value that is text is refused", API.Google.Gemini.Model->ParseEmbedding(Q("{'embedding':{'values':[0.5,'x']}}")) = Nil);
+		Check("an embedding with a duplicate member is refused", API.Google.Gemini.Model->ParseEmbedding(Q("{'embedding':{'values':[0.5],'values':[1]}}")) = Nil);
+		batch := Q("{'embeddings':[{'values':[0.5]},{'values':[0.25]}]}");
+		Check("a batch of embeddings is read", API.Google.Gemini.Model->ParseBatchEmbeddings(batch)->Size() = 2);
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		Check("one with a value that is true is refused", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{'embeddings':[{'values':[true]}]}")) = Nil);
+		Check("one with an entry that is not an object is refused", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{'embeddings':[7]}")) = Nil);
+
+		Check("a token count is read", API.Google.Gemini.Model->ParseTokenCount(Q("{'totalTokens':7,'cachedContentTokenCount':0}")) = 7);
+		Check("a token count written as digits is read", API.Google.Gemini.Model->ParseTokenCount(Q("{'totalTokens':'7'}")) = 7);
+		bad := ["{'totalTokens':true}", "{'totalTokens':7.5}", "{'totalTokens':-3}", "{'totalTokens':'7x'}", "{'totalTokens':'9223372036854775808'}", "{'totalTokens':7,'cachedContentTokenCount':false}", "{'totalTokens':7,'totalTokens':8}"];
+		each(i : bad) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("Gemini token count: {$bad[i]}", API.Google.Gemini.Model->ParseTokenCount(Q(bad[i])) = -1);
+		};
+
+		files := Q("{'files':[{'name':'files/a','mimeType':'text/plain','sizeBytes':'120','state':'ACTIVE','uri':'u'}]}");
+		Check("a file list is read", API.Google.Gemini.FileManager->ParseList(files) <> Nil);
+		changes := ["'sizeBytes':'120'=>'sizeBytes':true", "'sizeBytes':'120'=>'sizeBytes':'12x'", "'sizeBytes':'120'=>'sizeBytes':-1", "'name':'files/a'=>'name':7", "'uri':'u'=>'uri':7", "'files':[{=>'files':[7,{", "'mimeType':'text/plain'=>'mimeType':{}",
+			"'name':'files/a'=>'name':'files/a','name':'files/b'"];
+		variants := Variants(files, ChangesOf(changes));
+		each(i : variants) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("Gemini file list: {$changes[i]}", API.Google.Gemini.FileManager->ParseList(variants->Get(i)) = Nil);
+		};
+
+		interaction := Q("{'id':'v1_1','status':'completed','model':'m','role':'model','steps':[{'type':'model_output','content':[{'type':'text','text':'hi'}]}],'usage':{'total_input_tokens':3,'total_output_tokens':4,'total_tokens':7}}");
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		Check("an interaction that is whole is read", API.Google.Gemini.Interaction->ParseInteraction(interaction) <> Nil);
+		changes := ["'total_tokens':7=>'total_tokens':true", "'total_input_tokens':3=>'total_input_tokens':3.5", "'total_output_tokens':4=>'total_output_tokens':-4", "'total_tokens':7=>'total_tokens':'7x'", "'id':'v1_1'=>'id':7", "'status':'completed'=>'status':7",
+			"'model':'m'=>'model':[]", "'role':'model'=>'role':7", "'steps':[{=>'steps':[7,{", "'steps':[{'type':'model_output','content':[{'type':'text','text':'hi'}]}]=>'steps':'x'", "'status':'completed'=>'status':'completed','status':'failed'"];
+		variants := Variants(interaction, ChangesOf(changes));
+		each(i : variants) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("Gemini interaction: {$changes[i]}", API.Google.Gemini.Interaction->ParseInteraction(variants->Get(i)) = Nil);
+		};
+
+		cached := Q("{'cachedContents':[{'name':'cachedContents/c','model':'models/g','usageMetadata':{'totalTokenCount':100}}]}");
+		Check("a cached content list is read", API.Google.Gemini.CachedContent->ParseList(cached) <> Nil);
+		changes := ["'totalTokenCount':100=>'totalTokenCount':true", "'totalTokenCount':100=>'totalTokenCount':1.5", "'name':'cachedContents/c'=>'name':7", "'model':'models/g'=>'model':7", "'usageMetadata':{=>'usageMetadata':7,'x':{",
+			"'cachedContents':[{=>'cachedContents':[7,{", "'totalTokenCount':100=>'totalTokenCount':100,'totalTokenCount':101"];
+		variants := Variants(cached, ChangesOf(changes));
+		each(i : variants) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Check("Gemini cached contents: {$changes[i]}", API.Google.Gemini.CachedContent->ParseList(variants->Get(i)) = Nil);
+		};
+		Check("one cached content is read", API.Google.Gemini.CachedContent->ParseItem(Q("{'name':'cachedContents/c','usageMetadata':{'totalTokenCount':100}}")) <> Nil);
+		Check("one with a count that is true is refused", API.Google.Gemini.CachedContent->ParseItem(Q("{'name':'cachedContents/c','usageMetadata':{'totalTokenCount':true}}")) = Nil);
+		Check("an operation is let by when it is whole", API.Google.Gemini.EndPoint->ParseBody(Q("{'name':'operations/1','done':true,'response':{'x':1}}")) <> Nil);
+		Check("an operation whose done is text is refused", API.Google.Gemini.EndPoint->ParseBody(Q("{'name':'operations/1','done':'yes'}")) = Nil);
+	}
+
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		TestGemini();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: AiRecordsGeminiTest ({$@checks} checks)"->PrintLine();
+	}
+}

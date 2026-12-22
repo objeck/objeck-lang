@@ -4046,6 +4046,9 @@ bundle API.MCP {
 
 			tools := Vector->New()<McpTool>;
 			list := result->Get("tools");
+			if(<>Entries(list, "tool", "tools")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					tool := McpTool->FromJson(list->Get(i));
@@ -4106,6 +4109,9 @@ bundle API.MCP {
 			if(result = Nil) {
 				return Nil;
 			};
+			if(<>Whole(result, "toolresult") | <>Entries(result->Get("content"), "content", "content")) {
+				return Nil;
+			};
 			return McpToolResult->FromJson(result);
 		}
 
@@ -4153,6 +4159,9 @@ bundle API.MCP {
 
 			resources := Vector->New()<McpResource>;
 			list := result->Get(field);
+			if(<>Entries(list, "resource", field)) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					resource := McpResource->FromJson(list->Get(i));
@@ -4179,6 +4188,9 @@ bundle API.MCP {
 
 			contents := Vector->New()<McpContents>;
 			list := result->Get("contents");
+			if(<>Entries(list, "contents", "contents")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					item := McpContents->FromJson(list->Get(i));
@@ -4202,6 +4214,9 @@ bundle API.MCP {
 
 			prompts := Vector->New()<McpPrompt>;
 			list := result->Get("prompts");
+			if(<>Entries(list, "prompt", "prompts")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					prompt := McpPrompt->FromJson(list->Get(i));
@@ -4230,6 +4245,9 @@ bundle API.MCP {
 			if(result = Nil) {
 				return Nil;
 			};
+			if(<>Whole(result, "promptresult")) {
+				return Nil;
+			};
 			return McpPromptResult->FromJson(result);
 		}
 
@@ -4238,6 +4256,57 @@ bundle API.MCP {
 		~#
 		method : public : Close() ~ Nil {
 			@transport->Close();
+		}
+
+		#~
+		What the results of a server are made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape): a name, a uri or a
+		description is text, a flag is a Boolean, a size a whole number from 0 up. A reply with a member of another kind, or a list with an
+		entry that is not an object of its kind, fails the call. The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ShapeTable() ~ String[] {
+			return ["tool|name:s,description?:s,title?:s,inputSchema?:o,outputSchema?:o,annotations?:o,_meta?:o",
+				"resource|uri/uriTemplate:s,name?:s,title?:s,description?:s,mimeType?:s,size?:c,annotations?:o,_meta?:o",
+				"contents|uri:s,mimeType?:s,text?:s,blob?:s,_meta?:o",
+				"prompt|name:s,title?:s,description?:s,arguments?:a,_meta?:o",
+				"content|type:s,text?:s,data?:s,mimeType?:s,uri?:s,name?:s,title?:s,description?:s,resource?:o,annotations?:o,_meta?:o",
+				"toolresult|content?:a,structuredContent?:o,isError?:b,_meta?:o",
+				"promptresult|messages:a,description?:s,_meta?:o"];
+		}
+
+		# whether a result is of its kind; if not the call fails and says which member
+		method : Whole(json : JsonElement, kind : String) ~ Bool {
+			member := System.Utility.RowShape->Misfit(json, System.Utility.RowShape->Members(ShapeTable(), kind));
+			if(member <> Nil) {
+				Fail(McpProtocol->InvalidRequest(), "the reply's {$kind} has no '{$member}' or has one that is not of its kind");
+				return false;
+			};
+
+			return true;
+		}
+
+		# whether a list of a result is one, with an entry of the kind for each of its elements; a list that is missing or null is nothing
+		method : Entries(list : JsonElement, kind : String, name : String) ~ Bool {
+			if(list = Nil) {
+				return true;
+			};
+			if(list->IsNull()) {
+				return true;
+			};
+			if(list->GetType() <> JsonElement->JsonType->ARRAY) {
+				Fail(McpProtocol->InvalidRequest(), "the reply's '{$name}' is not a list");
+				return false;
+			};
+			each(i : list->Size()) {
+				member := System.Utility.RowShape->Misfit(list->Get(i), System.Utility.RowShape->Members(ShapeTable(), kind));
+				if(member <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "entry {$i} of the reply's '{$name}' has no '{$member}' or has one that is not of its kind");
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~

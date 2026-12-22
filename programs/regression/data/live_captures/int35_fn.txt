@@ -1,0 +1,10 @@
+HTTP 200
+0|interaction.created|{"interaction":{"id":"v1_ChdhbE1xYThTakQ0VDYtc0FQNnIzaDJBURIXYWxNcWE4U2pENFQ2LXNBUDZyM2gyQVE","object":"interaction","model":"gemini-3.5-flash-lite"},"event_type":"interaction.created"}
+1|interaction.status_update|{"interaction_id":"v1_ChdhbE1xYThTakQ0VDYtc0FQNnIzaDJBURIXYWxNcWE4U2pENFQ2LXNBUDZyM2gyQVE","status":"in_progress","event_type":"interaction.status_update"}
+2|step.start|{"index":0,"step":{"type":"thought"},"event_type":"step.start"}
+3|step.delta|{"index":0,"delta":{"signature":"EqMBCqABAVjVB3s8VpgR3TEpW8w9e38ffivnTvyY6O1KyjMeneih5yWumvhCBylDJ861EzfaApXL+xS3KD4wCimo5Rbhpl409oU9EPBlaA3l38/+Jm18NdBN7l9zQXWwzLIDy4NE8bxdgRhNbbzcUaqM+a0tesHesd3suRpfSPMVXcRecP4rlp4AP6xw8pxHL7jzI+kwWaQ5xFjTuOUgYmNOfbXz/w==","type":"thought_signature"},"event_type":"step.delta"}
+4|step.stop|{"index":0,"event_type":"step.stop"}
+5|step.start|{"index":1,"step":{"id":"call_10933636385415587791","type":"function_call","name":"get_weather","arguments":{}},"event_type":"step.start"}
+6|step.delta|{"index":1,"delta":{"arguments":"{\"city\":\"Paris\"}","type":"arguments_delta"},"event_type":"step.delta"}
+7|step.stop|{"index":1,"event_type":"step.stop"}
+8|interaction.completed|{"interaction":{"id":"v1_ChdhbE1xYThTakQ0VDYtc0FQNnIzaDJBURIXYWxNcWE4U2pENFQ2LXNBUDZyM2gyQVE","status":"requires_action","usage":{"total_tokens":80,"total_input_tokens":64,"input_tokens_by_modality":[{"modality":"text","tokens":64}],"total_cached_tokens":0,"total_output_tokens":16,"total_tool_use_tokens":0,"total_thought_tokens":0,"initial_input_tokens":64},"created":"2026-12-22T10:39:39Z","updated":"2026-12-22T10:39:39Z","service_tier":"standard","object":"interaction","model":"gemini-3.5-flash-lite"},"event_type":"interaction.completed"}

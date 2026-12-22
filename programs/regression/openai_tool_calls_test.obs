@@ -450,11 +450,7 @@ class OpenAIToolCallsTest {
 		Check("with that message", Same(EndPoint->GetLastError(), "Rate limit reached for gpt"));
 
 		completion := Ask("m-string-message");
-		Check("a message that is not an object survives", completion <> Nil & completion->GetChoices()->Size() = 1);
-		if(completion <> Nil & completion->GetChoices()->Size() = 1) {
-			choice := completion->GetChoices()->Get(0);
-			Check("with no tool calls and no message JSON", choice->GetToolCalls()->Size() = 0 & choice->GetMessageJson() = Nil);
-		};
+		Check("a message that is not an object is refused, and nothing crashes (gate 80: a reply that was whole is held to its kinds)", completion = Nil & (EndPoint->GetLastError() ?? "")->Find("not of its kind") > -1);
 
 		# a call that cannot be run and answered is an error, not one dropped or read as empty
 		completion := Ask("m-bad-calls");

@@ -9833,6 +9833,12 @@ image := Image->Generate("A lighthouse at dusk", options, token);
 				return Nil;
 			};
 
+			fault := RecordFault(body_json, "the images reply", 0, "images");
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
+				return Nil;
+			};
+
 			return API.OpenAI.Image->New(body_json);
 		}
 
@@ -10704,6 +10710,12 @@ each(result in results) {
 				return Nil;
 			};
 
+			fault := RecordFault(response_json, "the search reply", 0, "vector_store.search_results.page");
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
+				return Nil;
+			};
+
 			results := Vector->New()<VectorSearchResult>;
 			data_json := response_json->Get("data");
 			if(data_json <> Nil & data_json->GetType() = JsonElement->JsonType->ARRAY) {
@@ -11472,6 +11484,11 @@ request->AddScore("urgency", "How urgent is it?", labels, descriptions);
 				SetLastError("Unexpected response: no 'answers' array");
 				return Nil;
 			};
+			fault := RecordFault(reply_json, "the decisions reply", 0, "decisions");
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
+				return Nil;
+			};
 
 			answers := Vector->New()<DecisionOutcome>;
 			each(answer_json in answers_json) {
@@ -11648,6 +11665,10 @@ embedding := Embedding->Create("Hello world", Models->TEXT_EMBEDDING_3_SMALL(), 
 						size := embedding_json->Size();
 						result := Float->New[size];
 						each(i : size) {
+							if(embedding_json->Get(i)->GetType() <> JsonElement->JsonType->NUMBER) {
+								EndPoint->SetLastError("Unexpected response: an embedding value that is not a number");
+								return Nil;
+							};
 							result[i] := embedding_json->Get(i)->GetFloat();
 						};
 						return result;
@@ -11808,6 +11829,12 @@ if(result->IsFlagged()) {
 		function : ParseModeration(body : String, model : String) ~ ModerationResult {
 			response_json := ParseBody(body);
 			if(response_json <> Nil) {
+				fault := RecordFault(response_json, "the moderation reply", 0, "moderation");
+				if(fault <> Nil) {
+					SetLastError("Unexpected response: " + fault);
+					return Nil;
+				};
+
 				id := "";
 				id_json := response_json->Get("id");
 				if(id_json <> Nil) {
@@ -12685,7 +12712,139 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
+			# a record of the account endpoints (a file, a model, a batch, a vector store, a listing of them) is held to its kind
+			fault := RecordFault(body_json, "the reply", 0, Nil);
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
+				return Nil;
+			};
+
 			return body_json;
+		}
+
+		#~
+		What the records of the account endpoints are made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape)
+		keyed by the 'object' the record carries: a count is a whole number from 0 up (c), an id and a name are text. The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : RecordTable() ~ String[] {
+			return ["list|object:s,data?:a,has_more?:b,first_id?:s,last_id?:s",
+				"file|id:s,object:s,bytes?:c,created_at?:c,expires_at?:c,filename?:s,purpose?:s,status?:s",
+				"model|id:s,object:s,created?:c,owned_by?:s,shutdown_date?:s",
+				"batch|id:s,object:s,endpoint?:s,status?:s,model?:s,input_file_id?:s,output_file_id?:s,error_file_id?:s,created_at?:c,in_progress_at?:c,expires_at?:c,finalizing_at?:c,completed_at?:c,failed_at?:c,expired_at?:c,cancelling_at?:c,cancelled_at?:c,request_counts?:o,usage?:o,errors?:o,metadata?:o",
+				"batch.request_counts|total?:c,completed?:c,failed?:c",
+				"vector_store|id:s,object:s,name?:s,status?:s,created_at?:c,last_active_at?:c,expires_at?:c,usage_bytes?:c,file_counts?:o,expires_after?:o,metadata?:o",
+				"vector_store.file_counts|in_progress?:c,completed?:c,failed?:c,cancelled?:c,total?:c",
+				"vector_store.file|id:s,object:s,usage_bytes?:c,created_at?:c,vector_store_id?:s,status?:s,last_error?:o,chunking_strategy?:o,attributes?:o",
+				"conversation|id:s,object:s,created_at?:c,metadata?:o",
+				"fine_tuning.job|id:s,object:s,model?:s,created_at?:c,finished_at?:c,estimated_finish?:c,status?:s,fine_tuned_model?:s,trained_tokens?:c,training_file?:s,validation_file?:s,organization_id?:s,error?:o,hyperparameters?:o,result_files?:a,seed?:n",
+				"fine_tuning.job.checkpoint|id:s,object:s,created_at?:c,fine_tuned_model_checkpoint?:s,step_number?:c,fine_tuning_job_id?:s,metrics?:o",
+				"fine_tuning.job.event|id:s,object:s,created_at?:c,level?:s,message?:s,type?:s,data?:o",
+				"embedding|object:s,index?:c,embedding?:as",
+				"vector_store.search_results.page|object:s,data?:a,has_more?:b",
+				"vector_store.search_result|file_id?:s,filename?:s,score?:n,attributes?:o,content?:a",
+				"images|created?:c,data?:a,usage?:o",
+				"image|url?:s,b64_json?:s,revised_prompt?:s",
+				"moderation|id?:s,model?:s,results?:a",
+				"moderation.result|flagged:b,categories?:o,category_scores?:o,category_applied_input_types?:o",
+				"decisions|answers:a",
+				"decision|type:s,name?:s,probability?:n,choice?:s,score?:n,confidence?:n"];
+		}
+
+		# the member that holds the entries of a kind of record, and the kind each entry is ("data|" for entries that carry their own 'object')
+		function : private : EntriesOf(kind : String) ~ String {
+			if(kind->Equals("list")) {
+				return "data|";
+			};
+			if(kind->Equals("vector_store.search_results.page")) {
+				return "data|vector_store.search_result";
+			};
+			if(kind->Equals("images")) {
+				return "data|image";
+			};
+			if(kind->Equals("moderation")) {
+				return "results|moderation.result";
+			};
+			if(kind->Equals("decisions")) {
+				return "answers|decision";
+			};
+
+			return Nil;
+		}
+
+		# why a record is not one of its kind, or Nil: a member that has the wrong JSON kind, a count that is not whole, a
+		# 'usage' with one, and for a listing each of its entries; a record of a kind the table has no row for is let by
+		function : RecordFault(record_json : JsonElement, where : String, depth : Int, forced : String) ~ String {
+			if(record_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "{$where} is not an object";
+			};
+			if(depth > 1) {
+				return Nil;
+			};
+
+			kind_json := record_json->Get("object");
+			if(kind_json <> Nil) {
+				if(<>kind_json->IsNull()) {
+					if(kind_json->GetType() <> JsonElement->JsonType->STRING) {
+						return "{$where} has an 'object' that is not text";
+					};
+				};
+			};
+			if(<>API.OpenAI.Responses.TokenUsage->IsWhole(record_json->Get("usage"))) {
+				return "{$where} has a 'usage' with a count that is not a whole number";
+			};
+			if(forced = Nil & (kind_json = Nil | kind_json->IsNull())) {
+				return Nil;
+			};
+
+			kind := forced ?? kind_json->GetString();
+			rows := RecordTable();
+			members := System.Utility.RowShape->Members(rows, kind);
+			if(members = Nil) {
+				return Nil;
+			};
+			member := System.Utility.RowShape->Misfit(record_json, members);
+			if(member <> Nil) {
+				return "{$where}, a '{$kind}', has no '{$member}' or has one that is not of its kind";
+			};
+
+			nested : String := Nil;
+			if(kind->Equals("batch")) {
+				nested := "batch.request_counts";
+			}
+			else if(kind->Equals("vector_store")) {
+				nested := "vector_store.file_counts";
+			};
+			if(nested <> Nil) {
+				inner := record_json->Get(nested->Equals("batch.request_counts") ? "request_counts" : "file_counts");
+				if(inner <> Nil & <>inner->IsNull()) {
+					member := System.Utility.RowShape->Misfit(inner, System.Utility.RowShape->Members(rows, nested));
+					if(member <> Nil) {
+						return "{$where}, a '{$kind}', has a count '{$member}' that is not a whole number";
+					};
+				};
+			};
+
+			entries := EntriesOf(kind);
+			if(entries <> Nil) {
+				bar := entries->Find('|');
+				data_json := record_json->Get(entries->SubString(0, bar));
+				entry_kind : String := Nil;
+				if(bar < entries->Size() - 1) {
+					entry_kind := entries->SubString(bar + 1, entries->Size() - bar - 1);
+				};
+				if(data_json <> Nil & <>data_json->IsNull()) {
+					each(i : data_json->Size()) {
+						fault := RecordFault(data_json->Get(i), "entry {$i} of the reply", depth + 1, entry_kind);
+						if(fault <> Nil) {
+							return fault;
+						};
+					};
+				};
+			};
+
+			return Nil;
 		}
 
 		#~

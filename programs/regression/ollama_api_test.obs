@@ -416,6 +416,8 @@ class OllamaApiTest {
     Check("non-JSON body gives Nil", Reply->Parse("<html>502 Bad Gateway</html>") = Nil & EndPoint->GetLastError() <> Nil);
     Check("Nil body gives Nil", Reply->Parse(Nil) = Nil & Model->ParseModelList(Nil) = Nil & Model->ParseEmbedResponse(Nil) = Nil);
     Check("unexpected JSON gives Nil", Reply->Parse("{\"status\":\"ok\"}") = Nil & Has(EndPoint->GetLastError(), "expected field"));
-    Check("non-object listing entries are skipped", Model->ParseModelList("{\"models\":[1,\"x\"]}")->Size() = 0);
+    EndPoint->SetLastError(Nil);
+    Check("non-object listing entries fail the listing, naming the entry", Model->ParseModelList("{\"models\":[1,\"x\"]}") = Nil & Has(EndPoint->GetLastError(), "entry 0"));
+    Check("an entry with neither name nor model is still skipped", Model->ParseModelList("{\"models\":[{\"size\":1}]}")->Size() = 0);
   }
 }

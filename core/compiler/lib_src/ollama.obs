@@ -241,8 +241,30 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 			json := System.Utility.StrictJson->Parse(body);
 			if(json = Nil) {
 				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "response was not JSON");
+				return Nil;
 			};
+
+			# a reply of any endpoint is held to the kinds of the members they share (a count is a whole number from 0 up)
+			if(json->GetType() = JsonElement->JsonType->OBJECT) {
+				member := System.Utility.RowShape->Misfit(json, System.Utility.RowShape->Members(ReplyTable(), "reply"));
+				if(member <> Nil) {
+					SetLastError("Unexpected response: the reply's '{$member}' is of the wrong kind");
+					return Nil;
+				};
+			};
+
 			return json;
+		}
+
+		#~
+		The members the replies of the endpoints share, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape): names,
+		times and texts are text, a count or a duration is a whole number from 0 up (c). The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ReplyTable() ~ String[] {
+			return ["reply|error?:so,model?:s,created_at?:s,done?:b,done_reason?:s,response?:s,message?:os,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,status?:s,digest?:s,total?:c,completed?:c,version?:s,models?:a,embeddings?:a,embedding?:a,modelfile?:s,parameters?:s,template?:s,system?:s,license?:s,details?:o,model_info?:o,capabilities?:a,modified_at?:s,context?:a",
+				"model|name?:s,model?:s,modified_at?:s,size?:c,digest?:s,details?:o,expires_at?:s,size_vram?:c,context_length?:c,remote_model?:s,remote_host?:s"];
 		}
 
 		#~
@@ -4633,6 +4655,13 @@ if(models <> Nil) {
 			};
 
 			models := Vector->New()<Model>;
+			each(i : models_json->Size()) {
+				entry := System.Utility.RowShape->Misfit(models_json->Get(i), System.Utility.RowShape->Members(ReplyTable(), "model"));
+				if(entry <> Nil) {
+					SetLastError("Unexpected response: entry {$i} of the models has no '{$entry}' or has one that is not of its kind");
+					return Nil;
+				};
+			};
 			each(model_json in models_json) {
 				# a listing row names its model; an object with neither field is not a model entry
 				if(model_json->GetType() = JsonElement->JsonType->OBJECT & (model_json->Has("name") | model_json->Has("model"))) {
@@ -5134,6 +5163,10 @@ Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->P
 				};
 
 				for(j := 0; j < cols; j += 1;) {
+					if(row_json->Get(j)->GetType() <> JsonElement->JsonType->NUMBER) {
+						SetLastError("Unexpected response: an embedding value that is not a number");
+						return Nil;
+					};
 					embeddings[i, j] := row_json->Get(j)->GetFloat();
 				};
 			};

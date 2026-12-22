@@ -2791,7 +2791,8 @@ Spinner->Last();
 	kinds of JSON value it may be, as letters (s text, n number, o object, a array, b boolean; more than one
 	letter means any of them); a name that ends in '?' may be left out or be null; names joined by '/' are
 	alternatives, one of which must be there (data/uri:s). The tests of each reader go through its tables, so a
-	kind cannot be added to one without a test.
+	kind cannot be added to one without a test. Two more letters name a count: c is a whole number from 0 up within
+	a 64-bit integer, and d is that or the same written as digits in a string.
 	@hidden
 	~#
 	class RowShape {
@@ -2819,14 +2820,24 @@ Spinner->Last();
 		@return true when it does, false when one that is not marked is missing or null, or one is of another kind
 		~#
 		function : Fits(json : JsonElement, members : String) ~ Bool {
+			return Misfit(json, members) = Nil;
+		}
+
+		#~
+		The member of an object that does not fit a row, for a message that names it
+		@param json the object
+		@param members the members of a row (see Members)
+		@return the name of the first member that is missing (and not marked) or of another kind, "(not an object)" for a value that is not an object, or Nil when the object fits
+		~#
+		function : Misfit(json : JsonElement, members : String) ~ String {
 			if(members = Nil | members->Size() = 0) {
-				return true;
+				return Nil;
 			};
 			if(json = Nil) {
-				return false;
+				return "(not an object)";
 			};
 			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
-				return false;
+				return "(not an object)";
 			};
 
 			tokens := members->Split(",");
@@ -2847,17 +2858,17 @@ Spinner->Last();
 						if(<>member->IsNull()) {
 							present := true;
 							if(<>IsOneOf(member, kinds)) {
-								return false;
+								return alternatives[j];
 							};
 						};
 					};
 				};
 				if(<>present & <>optional) {
-					return false;
+					return names;
 				};
 			};
 
-			return true;
+			return Nil;
 		}
 
 		function : IsOneOf(member : JsonElement, kinds : String) ~ Bool {
@@ -2877,6 +2888,14 @@ Spinner->Last();
 					return true;
 				};
 				if(kind = 'b' & (type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE)) {
+					return true;
+				};
+				# a count: a whole number from 0 up that fits a 64-bit integer (c), or also digits as text (d, as protobuf JSON
+				# writes a 64-bit count). A fraction, a negative number, 1e30 and a Boolean are not counts
+				if((kind = 'c' | kind = 'd') & type = JsonElement->JsonType->NUMBER & JsonSame->WholeNumber(member) > -1) {
+					return true;
+				};
+				if(kind = 'd' & type = JsonElement->JsonType->STRING & JsonSame->WholeText(member->GetString()) > -1) {
 					return true;
 				};
 			};

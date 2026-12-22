@@ -237,7 +237,65 @@ EndPoint->SetCertificate("gateway.pem");
 
 			response_json := Clean(response_json, key);
 			StrikeJoined(response_json, key);
+
+			# a resource of the API (a model, a file, a cached content, an operation, a listing of them) is held to its members' kinds
+			fault := ResourceFault(response_json);
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
+				return Nil;
+			};
+
 			return response_json;
+		}
+
+		#~
+		The members that the resources of the API share, as one row of "member:kinds,member?:kinds" (see System.Utility.RowShape): names, times and
+		tokens are text, a size or a limit is a whole number from 0 up (a 64-bit count may be written as digits, d). The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ResourceTable() ~ String[] {
+			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s",
+				"values|values:a"];
+		}
+
+		# why a body is not a resource of the API, or Nil: a member that is of another kind, a usage whose counts are not
+		# whole numbers, and for a listing each entry (an object, held to the same row)
+		function : private : ResourceFault(response_json : JsonElement) ~ String {
+			rows := ResourceTable();
+			members := System.Utility.RowShape->Members(rows, "resource");
+			member := System.Utility.RowShape->Misfit(response_json, members);
+			if(member <> Nil) {
+				return "the reply has no '{$member}' or has one that is not of its kind";
+			};
+			if(<>ReplyCheck->Usage(response_json, "usageMetadata") | <>ReplyCheck->Usage(response_json, "usage")) {
+				return "the reply's usage holds a count that is not a whole number";
+			};
+
+			lists := ["models", "files", "cachedContents", "operations", "batches", "fileSearchStores", "documents", "corpora", "webhooks", "interactions", "tunedModels", "embeddings"];
+			each(i : lists) {
+				list_json := response_json->Get(lists[i]);
+				if(list_json <> Nil & <>list_json->IsNull()) {
+					if(list_json->GetType() <> JsonElement->JsonType->ARRAY) {
+						return "the reply's '{$lists[i]}' is not a list";
+					};
+					each(j : list_json->Size()) {
+						entry_json := list_json->Get(j);
+						if(entry_json->GetType() <> JsonElement->JsonType->OBJECT) {
+							return "entry {$j} of the reply's '{$lists[i]}' is not an object";
+						};
+						member := System.Utility.RowShape->Misfit(entry_json, members);
+						if(member <> Nil) {
+							return "entry {$j} of the reply's '{$lists[i]}' has no '{$member}' or has one that is not of its kind";
+						};
+						if(<>ReplyCheck->Usage(entry_json, "usageMetadata")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'usageMetadata' with a count that is not a whole number";
+						};
+					};
+				};
+			};
+
+			return Nil;
 		}
 
 		# a reply's text is read joined across its parts and steps, where two halves of a key meet:
@@ -2776,6 +2834,13 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 				return Nil;
 			};
 
+			# a value that is not a number is not an embedding
+			each(i : values_json->Size()) {
+				if(values_json->Get(i)->GetType() <> JsonElement->JsonType->NUMBER) {
+					return Nil;
+				};
+			};
+
 			values := Float->New[values_json->Size()];
 			each(i : values) {
 				values[i] := values_json->Get(i)->GetFloat();
@@ -2805,6 +2870,12 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 				values : Float[] := Nil;
 				each(embedding_json in embeddings_json) {
 					values := ValuesFromJson(embedding_json->Get("values"));
+					if(values = Nil) {
+						if(embedding_json->Get("values") <> Nil) {
+							SetLastError("Unexpected response: an embedding whose values are not a list of numbers");
+							return Nil;
+						};
+					};
 					values := values ?? Float->New[0];
 					results->AddBack(EmbeddingValues->New(values));
 				};
@@ -2834,7 +2905,7 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 				return -1;
 			};
 
-			return total_json->GetInt();
+			return JsonInt(response_json, "totalTokens");
 		}
 
 		#~
@@ -10463,6 +10534,24 @@ interaction := Interaction->New(JsonParser->TextToElement("{\"id\":\"v1_1\",\"st
 		}
 
 		#~
+		Reads an interaction from the body of a reply: the body is held to the kinds of a Gemini resource (counts whole, a usage whole,
+		ids and words text), and its steps to the rules of an interaction
+		@param body response body
+		@return the interaction, or Nil on a body that is not one (see EndPoint->GetLastError)
+		~#
+		function : ParseInteraction(body : String) ~ Interaction {
+			response_json := ParseBody(body);
+			if(response_json = Nil) {
+				return Nil;
+			};
+			if(<>Usable(response_json)) {
+				return Nil;
+			};
+
+			return Interaction->New(response_json);
+		}
+
+		#~
 		Creates an interaction
 		@param request request
 		@param key API key
@@ -10506,17 +10595,31 @@ reply := stream->GetInteraction();
 
 		# a step that cannot be used is an error, not a step the caller trips over
 		function : Usable(response_json : JsonElement) ~ Bool {
+			# the words of an interaction are text
+			member := System.Utility.RowShape->Misfit(response_json, "id?:s,status?:s,role?:s,model?:s,previous_interaction_id?:s");
+			if(member <> Nil) {
+				SetLastError("The interaction's '{$member}' is not of its kind");
+				return false;
+			};
 			# steps of another kind are not steps left out
 			if(<>ReplyCheck->OptionalKind(response_json, "steps", JsonElement->JsonType->ARRAY)) {
 				SetLastError("The interaction's steps are not a list");
 				return false;
+			};
+			steps_json := JsonArray(response_json, "steps");
+			if(steps_json <> Nil) {
+				each(s : steps_json->Size()) {
+					if(steps_json->Get(s)->GetType() <> JsonElement->JsonType->OBJECT) {
+						SetLastError("The interaction held a step that is not an object");
+						return false;
+					};
+				};
 			};
 			if(ReplyCheck->SharesCallId(JsonArray(response_json, "steps"))) {
 				SetLastError("The interaction held two calls with one ID");
 				return false;
 			};
 
-			steps_json := JsonArray(response_json, "steps");
 			if(steps_json <> Nil) {
 				for(i := 0; i < steps_json->Size(); i += 1;) {
 					if(<>ReplyCheck->Listed(steps_json->Get(i))) {
@@ -11201,6 +11304,7 @@ reply := stream->GetInteraction();
 		~#
 		function : EventTable() ~ String[] {
 			return ["event:interaction.created|interaction:o",
+				"event:interaction.status_update|interaction_id?:s,status?:s",
 				"event:interaction.completed|interaction:o",
 				"event:step.start|index:n,step:o",
 				"event:step.delta|index:n,delta:o",
@@ -11457,6 +11561,16 @@ stream->Close();
 							};
 						};
 						@began_json->Insert(announced_name, announced_value);
+					};
+				};
+			}
+			else if(type->Equals("interaction.status_update")) {
+				# a status that is told on its own names the interaction it is of: the one this stream is of
+				named := EndPoint->JsonString(event_json, "interaction_id");
+				if(@id <> Nil & @id->Size() > 0 & named <> Nil) {
+					if(<>@id->Equals(named)) {
+						Unread();
+						return Nil;
 					};
 				};
 			}

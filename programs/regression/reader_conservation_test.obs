@@ -513,7 +513,7 @@ class ReaderConservationTest {
 
 	function : Frame(provider : Int, body : String) ~ Byte[] {
 		type := provider >= 5 ? "application/x-ndjson" : "text/event-stream";
-		size := body->Size();
+		size := body->ToByteArray()->Size();
 		return "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
 	}
 
@@ -851,7 +851,28 @@ class ReaderConservationTest {
 
 	# a text with the quotes, the backslashes and the blanks taken out, for finding a text in the JSON that holds it
 	function : Squash(text : String) ~ String {
-		return text->ReplaceAll("\\", "")->ReplaceAll("\"", "")->ReplaceAll(" ", "");
+		# a line feed, a carriage return and a tab in a value are written \n, \r and \t in the JSON of a result, and the backslash is dropped here
+		# a character beyond ASCII is written \uXXXX in the JSON of a result: each is one mark, however it is written
+		folded := String->New();
+		size := text->Size();
+		i := 0;
+		while(i < size) {
+			c := text->Get(i);
+			if(c = '\\' & i + 5 < size & text->Get(i + 1) = 'u') {
+				folded->Append('?');
+				i += 6;
+			}
+			else if(c > 127) {
+				folded->Append('?');
+				i += 1;
+			}
+			else {
+				folded->Append(c);
+				i += 1;
+			};
+		};
+
+		return folded->ReplaceAll("\n", "n")->ReplaceAll("\r", "r")->ReplaceAll("\t", "t")->ReplaceAll("\\", "")->ReplaceAll("\"", "")->ReplaceAll(" ", "");
 	}
 
 	function : Contains(dump : String, value : String) ~ Bool {
@@ -986,7 +1007,11 @@ class ReaderConservationTest {
 			last := last->SubString(bracket);
 		};
 
+		if(provider = 0 | provider = 1) {
+			if(last->Equals("obfuscation")) { return "random padding that the API adds to a streamed event to hide the length of the text (stream obfuscation); it carries no datum"; };
+		};
 		if(provider = 0) {
+			if(last->Equals("sequence_number")) { return "the number of the event in its stream: the events arrive in order, and the reader does not use the number"; };
 			if(last->Equals("type")) { return "the kind of an event or an item is its framing; the end gives the kind that is kept"; };
 			if(last->Equals("item_id") | last->Equals("output_index") | last->Equals("content_index") | last->Equals("summary_index") | last->Equals("annotation_index")) { return "routes a piece to the item it belongs to: it is checked against the items the end lists"; };
 			if(last->Equals("object")) { return "the constant name of the resource"; };
@@ -1008,6 +1033,7 @@ class ReaderConservationTest {
 			if(last->Equals("index")) { return "the number of the candidate: only the first is assembled, so it is 0 by construction"; };
 		};
 		if(provider = 4) {
+			if(last->Equals("interaction_id")) { return "names the interaction a status event belongs to: it must be the interaction of the stream (tested), and the end gives the id that is kept"; };
 			if(last->Equals("event_type")) { return "the kind of an event is its framing"; };
 			if(last->Equals("index")) { return "the place of a step: the steps are returned in the order of their indices, and the indices must be 0 up with none missing (gate 80, 3)"; };
 			if(last->Equals("type")) { return "the kind of a step or a piece is its framing; the step keeps its own"; };
@@ -1999,6 +2025,12 @@ class ReaderConservationTest {
 	# ----- the parsers of whole replies, held to the same rule
 
 	function : WholeReply(provider : Int) ~ String {
+		if(provider = 0) {
+			return "{'id':'resp_w1','object':'response','created_at':1700044,'model':'mdl-w2','status':'completed','service_tier':'tier_w3','output':[{'type':'message','id':'msg_w4','role':'assistant','status':'completed','content':[{'type':'output_text','text':'Answer_w5','annotations':[{'type':'url_citation','url':'https://w6.example/','title':'title_w7','start_index':1,'end_index':4}]}]},{'type':'function_call','id':'fc_w8','call_id':'call_w9','name':'fn_w10','arguments':'{\\'a\\':7919}','status':'completed'}],'usage':{'input_tokens':4243,'output_tokens':5167,'total_tokens':9410}}";
+		};
+		if(provider = 4) {
+			return "{'id':'v1_w1','status':'requires_action','model':'mdl-w2','role':'model','steps':[{'type':'model_output','content':[{'type':'text','text':'Answer_w3'}]},{'type':'function_call','id':'call_w4','name':'fn_w5','arguments':{'z':7919}}],'usage':{'total_input_tokens':4243,'total_output_tokens':5167,'total_tokens':9410}}";
+		};
 		if(provider = 1) {
 			return "{'id':'chatcmpl-w1','object':'chat.completion','created':1700043,'model':'mdl-w2','service_tier':'tier_w3','system_fingerprint':'fp_w4','choices':[{'index':0,'message':{'role':'assistant','content':'Answer_w5','refusal':null,'tool_calls':[{'id':'call_w6','type':'function','function':{'name':'fn_w7','arguments':'{\\'a\\':7919}'}}]},'finish_reason':'tool_calls','logprobs':{'content':[{'token':'tok_w8','logprob':-0.5,'bytes':[65],'top_logprobs':[]}],'refusal':null}}],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410,'prompt_tokens_details':{'cached_tokens':71},'completion_tokens_details':{'reasoning_tokens':73}}}";
 		};
@@ -2016,6 +2048,30 @@ class ReaderConservationTest {
 
 	function : ParsedDump(provider : Int, json : String) ~ String {
 		text := Q(json);
+		if(provider = 0) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			response := API.OpenAI.Responses.Response->ParseResponse(text);
+			if(response = Nil) {
+				return Nil;
+			};
+			told := Sec("json", response->GetJson()->ToString());
+			if(response->GetUsage() <> Nil) {
+				told += Sec("usage", response->GetUsage()->GetJson()->ToString());
+			};
+			return told;
+		};
+		if(provider = 4) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			interaction := API.Google.Gemini.Interaction->ParseInteraction(text);
+			if(interaction = Nil) {
+				return Nil;
+			};
+			told := Sec("json", interaction->GetJson()->ToString());
+			if(interaction->GetUsage() <> Nil) {
+				told += Sec("usage", interaction->GetUsage()->ToString());
+			};
+			return told;
+		};
 		if(provider = 1) {
 			API.OpenAI.EndPoint->SetLastError(Nil);
 			completion := API.OpenAI.Chat.Completion->ParseCompletion(text);
@@ -2072,7 +2128,11 @@ class ReaderConservationTest {
 				continue;
 			};
 			kept += 1;
+			# a Responses reply and an interaction keep the whole of what the reply said (GetJson), so each of their leaves is there
 			home := Home(provider, path);
+			if(provider = 0 | provider = 4) {
+				home := "json";
+			};
 			if(<>Holds(base, home, value)) {
 				"  [FAIL] {$who}: {$path} = {$value}: it did not reach the result under the getter that its path belongs to ({$home}) and is not on the table"->PrintLine();
 				@failures += 1;
@@ -2100,6 +2160,115 @@ class ReaderConservationTest {
 			@checks += 1;
 		};
 		"   {$kept} leaves held to the result"->PrintLine();
+	}
+
+	# ----- streams recorded from the real APIs (data/live_captures, one file per stream: a line "HTTP 200", then
+	# "number|event name|data" for each event). A rule that refused real traffic would be found here: each stream
+	# must be read, and every member of every event must reach the result or be on the table of what a reader may leave out
+
+	# an event of a recording, written the way the scripted streams are (single quotes for the quotes of the JSON; an
+	# apostrophe or an escaped quote inside a text is written as its escape, so that it cannot be mistaken for one)
+	function : Recorded(data : String) ~ String {
+		return data->ReplaceAll("\\\"", "\\u0022")->ReplaceAll("'", "\\u0027")->ReplaceAll("\"", "'");
+	}
+
+	function : Recording(name : String) ~ Vector<String> {
+		events := Vector->New()<String>;
+		text := System.IO.Filesystem.FileReader->ReadFile("data/live_captures/{$name}.txt");
+		if(text = Nil) {
+			return events;
+		};
+		start := 0;
+		while(start < text->Size()) {
+			at := text->Find(start, "\n");
+			if(at < 0) {
+				at := text->Size();
+			};
+			line := text->SubString(start, at - start);
+			start := at + 1;
+			if(line->EndsWith("\r")) {
+				line := line->SubString(0, line->Size() - 1);
+			};
+			first := line->Find('|');
+			if(first > 0) {
+				second := line->Find(first + 1, "|");
+				if(second > first & line->SubString(0, first)->Size() > 0) {
+					events->AddBack(Recorded(line->SubString(second + 1, line->Size() - second - 1)));
+				};
+			};
+		};
+
+		return events;
+	}
+
+	function : TestRecordings() ~ Nil {
+		"-- Streams recorded from the real APIs"->PrintLine();
+		names := ["ant_haiku_adaptive", "ant_haiku_plain", "ant_haiku_tool", "ant_sonnet_adaptive", "ant_sonnet_think2", "gem25_fn", "gem25_ground", "gem25_plain", "gem25_think", "gem35_fn", "gem35_plain", "gem38_fn", "int25_plain", "int35_fn", "int35_plain", "oai_chat_plain", "oai_chat_tool", "oai_resp_incomplete", "oai_resp_plain", "oai_resp_reason", "oai_resp_tool", "oai_resp_websearch"];
+		each(n : names) {
+			name := names[n];
+			provider := 0;
+			if(name->StartsWith("ant_")) {
+				provider := 2;
+			}
+			else if(name->StartsWith("gem")) {
+				provider := 3;
+			}
+			else if(name->StartsWith("int")) {
+				provider := 4;
+			}
+			else if(name->StartsWith("oai_chat")) {
+				provider := 1;
+			};
+
+			events := Recording(name);
+			Check("{$name}: the recording was found", events->Size() > 0);
+			if(events->Size() = 0) {
+				continue;
+			};
+			base := Dump(provider, Body(provider, events));
+			Check("{$name}: the stream is read", base <> Nil);
+			if(base = Nil) {
+				why := API.OpenAI.EndPoint->GetLastError() ?? (API.Anthropic.EndPoint->GetLastError() ?? (API.Google.Gemini.EndPoint->GetLastError() ?? ""));
+				"     the stream failed: {$why}"->PrintLine();
+				continue;
+			};
+
+			leaves := Vector->New()<Leaf>;
+			each(e : events) {
+				Leaves(JsonParser->TextToElement(Q(events->Get(e))), "", e, leaves);
+			};
+			lost := 0;
+			each(l : leaves) {
+				leaf := leaves->Get(l);
+				path := leaf->GetPath();
+				value := leaf->GetValue();
+				if(Allowed(provider, path, value, leaf->GetEvent(), events->Size()) <> Nil | value->Size() = 0) {
+					continue;
+				};
+				# a member that a later event says again (a count that runs up, a blob that the finished item replaces) is the later one's
+				said_later := false;
+				each(o : leaves) {
+					peer := leaves->Get(o);
+					if(peer->GetEvent() > leaf->GetEvent() & peer->GetPath()->Equals(path)) {
+						said_later := true;
+					};
+				};
+				if(said_later) {
+					continue;
+				};
+				if(<>Holds(base, Home(provider, path), value)) {
+					lost += 1;
+					if(lost < 6) {
+						"  [FAIL] {$name}: event {$leaf->GetEvent()}, {$path}: not in the result and not on the table"->PrintLine();
+						@failures += 1;
+					};
+				};
+				@checks += 1;
+			};
+			if(lost >= 6) {
+				"  [FAIL] {$name}: {$lost} members in all are not accounted for"->PrintLine();
+			};
+		};
 	}
 
 	function : Main(args : String[]) ~ Nil {
@@ -2164,12 +2333,17 @@ class ReaderConservationTest {
 			TestOllama80();
 			TestWhole80();
 		};
+		if(only->IsEmpty() | only->Equals("recordings")) {
+			TestRecordings();
+		};
 		if(only->IsEmpty() | only->Equals("whole")) {
 			Whole(2);
 			Whole(3);
 			Whole(5);
 			Whole(6);
 			Whole(1);
+			Whole(0);
+			Whole(4);
 		};
 		if(only->Equals("fuzzone")) {
 			which := Runtime->GetEnvironmentVariable("READER_CONSERVATION_FUZZ")->ToInt();
