@@ -553,8 +553,13 @@ void JitAmd64::ProcessInstructions() {
     ref_map_ip = instr_index - 1;
     // Nothing reaches this one, so nothing checked what it finds on the stack: code
     // after a return could take more than the working stack held here. (A select's
-    // slots are read by its header and never run.)
-    if(ref_map && ref_map->ok && ref_map->height[ref_map_ip] < 0 && instr->GetType() != JMP_TABLE_SLOT) {
+    // slots are read by its header and never run.) A label is not one of these: a jump
+    // resolves to the instruction after its label, so a label that only jumps reach has
+    // no height of its own, yet its case below ends the block before it (the flush of
+    // the local cache and of the working stack), and the code after it must not start
+    // with the ended block's registers.
+    if(ref_map && ref_map->ok && ref_map->height[ref_map_ip] < 0 && instr->GetType() != JMP_TABLE_SLOT &&
+       instr->GetType() != LBL) {
       continue;
     }
     // F3: a pinned loop's header (the back-edge target, the instruction after
