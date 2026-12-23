@@ -839,7 +839,7 @@
 					"descriptions": ["**Reads factors joined by *, / and %; an error is raised for a zero divisor**\n\n```method : private : Product() ~ Float```\n\n\n\nreturn: Float"]
 				},
 				"ReadFile": {
-					"descriptions": ["**Reads a text file from under a directory. The path must be relative and may not contain .. or start with a slash or a drive letter; the checks are on the text of the path, so a symbolic link inside the directory can still lead out of it. Results over 64000 characters are cut.**\n\n```function : ReadFile(sandbox:String) ~ AgentTool```\n\n\n\nsandbox: String\n\nreturn: AgentTool"]
+					"descriptions": ["**Reads a text file from under a directory. The path must be relative and may not contain .. or start with a slash or a drive letter, and a path that goes through a symbolic link inside the directory is refused. The file is read with File->ReadWithin, so a link swapped in while the agent runs can't lead the read outside the directory. Results over 64000 characters are cut.**\n\n```function : ReadFile(sandbox:String) ~ AgentTool```\n\n\n\nsandbox: String\n\nreturn: AgentTool"]
 				},
 				"Run": {
 					"descriptions": ["**Evaluates the expression**\n\n```method : public : Run(arguments:JsonElement) ~ String```\n\n\n\narguments: JsonElement\n\nreturn: String", "**Reads the current time**\n\n```method : public : Run(arguments:JsonElement) ~ String```\n\n\n\narguments: JsonElement\n\nreturn: String", "**Reads the file**\n\n```method : public : Run(arguments:JsonElement) ~ String```\n\n\n\narguments: JsonElement\n\nreturn: String"]
@@ -19557,6 +19557,9 @@
 				},
 				"Owner": {
 					"descriptions": ["**Gets the file owner name**\n\n```function : Owner(n:System.String) ~ System.String```\n\n\n\nn: System.String\n\nreturn: System.String", "**Gets the file owner name**\n\n```method : public : Owner() ~ System.String```\n\n\n\nreturn: System.String"]
+				},
+				"ReadWithin": {
+					"descriptions": ["**Reads a file that is under a directory. The read is judged by the file that was opened, not by its name, so a symbolic link swapped in while the call runs can't lead it outside the directory. On Linux and macOS no step of the path below the directory may be a symbolic link; on Windows the opened file must be under the directory's real location. A hard link in the directory is a file of the directory**\n\n```function : ReadWithin(directory:System.String, path:System.String, max_bytes:Int) ~ Byte[]```\n\n\n\ndirectory: System.String\n\npath: System.String\n\nmax_bytes: Int\n\nreturn: Byte[]\n\n```\nbytes := System.IO.Filesystem.File->ReadWithin(\"notes\", \"today/plan.txt\", 65536);\n```"]
 				},
 				"Rename": {
 					"descriptions": ["**Renames a file. An existing file named 'n' is replaced, atomically when both names are on the same volume, on every platform: a program can write a new version beside a file and rename it into place, and a crash leaves either the old file or the new one.**\n\n```function : Rename(o:System.String, n:System.String) ~ Bool```\n\n\n\no: System.String\n\nn: System.String\n\nreturn: Bool\n\n```\nSystem.IO.File->Rename(\"old.txt\", \"new.txt\");\n```"]

@@ -480,8 +480,8 @@ def census(dirs, shapes, ids):
                 r.string()
                 rtrn = r.string()
                 params = r.int()
-                n = struct.unpack_from("<i", img, d)[0]
-                dclrs = struct.unpack_from("<%di" % n, img, d + 4)
+                # a declaration is its type, then a class id or a function type where it has one
+                dclrs = [dclr.type for dclr in oi.read_dclrs(oi.Reader(img, d), c["debug"])]
                 ptypes = split_params(name)
 
                 def operands(i):
