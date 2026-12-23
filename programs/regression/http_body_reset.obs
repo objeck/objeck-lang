@@ -95,8 +95,10 @@ class ResetPeer from Thread {
 		port := 0;
 		waited := 0;
 		while(port = 0 & @status < 0 & waited < 30000) {
-			if(File->Exists(@port_file)) {
-				port := FileReader->ReadFile(@port_file)->Trim()->ToInt();
+			# Nil while the file is not there, or is there and cannot be opened yet
+			text := File->Exists(@port_file) ? FileReader->ReadFile(@port_file) : Nil;
+			if(text <> Nil) {
+				port := text->Trim()->ToInt();
 			}
 			else {
 				Thread->Sleep(10);
