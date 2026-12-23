@@ -72,6 +72,9 @@ class AiKeyEchoTest {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		server := TCPSecureSocketServer->New(cert, key, "", 0);
 		if(<>server->Listen()) {
 			"  [FAIL] the server never listened"->PrintLine();
@@ -80,11 +83,8 @@ class AiKeyEchoTest {
 		Mock->New(server)->Execute(Nil);
 		port := server->GetPort();
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.OpenAI.EndPoint->SetCertificate(cert);
 		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(cert);
 
 		# a long key and one of three characters, which is struck as a word
 		keys := ["qa-secret-123456789", "q7z"];
@@ -105,8 +105,8 @@ class AiKeyEchoTest {
 	}
 
 	function : OpenAi(key : String) ~ Nil {
-		error := "\{\"error\":\{\"message\":\"Rejected credential {$key}\",\"type\":\"invalid_request_error\"\}\}";
-		quoted := "\{\"object\":\"{$key}\"\}";
+		error := "{\"error\":{\"message\":\"Rejected credential {$key}\",\"type\":\"invalid_request_error\"}}";
+		quoted := "{\"object\":\"{$key}\"}";
 		bare := "\"{$key}\"";
 
 		Mock->Set("401 Unauthorized", "application/json", error);
@@ -117,7 +117,7 @@ class AiKeyEchoTest {
 
 		Mock->Set("200 OK", "application/json", bare);
 		Held("OpenAI responses, a reply that is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
-		Held("OpenAI files, a reply that is the key", key, API.OpenAI.Model->List(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Held("OpenAI batches, a reply that is the key", key, API.OpenAI.Batch->Get("batch_1", key) = Nil, API.OpenAI.EndPoint->GetLastError());
 
 		Mock->Set("200 OK", "application/json", quoted);
 		message := Pair->New("user", "hi")<String, String>;
@@ -136,7 +136,7 @@ class AiKeyEchoTest {
 	}
 
 	function : Anthropic(key : String) ~ Nil {
-		error := "\{\"type\":\"error\",\"error\":\{\"type\":\"authentication_error\",\"message\":\"Rejected credential {$key}\"\}\}";
+		error := "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Rejected credential {$key}\"}}";
 
 		Mock->Set("401 Unauthorized", "application/json", error);
 		Held("Anthropic, an error", key, API.Anthropic.Chat->New("m", key)->Send("hi") = Nil, API.Anthropic.EndPoint->GetLastError());
@@ -150,9 +150,9 @@ class AiKeyEchoTest {
 	}
 
 	function : Gemini(key : String) ~ Nil {
-		Mock->Set("401 Unauthorized", "application/json", "\{\"error\":\{\"code\":401,\"message\":\"Rejected credential {$key}\",\"status\":\"UNAUTHENTICATED\"\}\}");
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"code\":401,\"message\":\"Rejected credential {$key}\",\"status\":\"UNAUTHENTICATED\"}}");
 		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		Held("Gemini, an error", key, API.Google.Gemini.Model->GenerateContent("models/m", content, key) = Nil, API.Google.Gemini.EndPoint->GetLastError());
+		Held("Gemini, an error", key, API.Google.Gemini.Model->CountTokens("models/m", content, key) < 1, API.Google.Gemini.EndPoint->GetLastError());
 	}
 
 	# the call failed, said why, and the reason does not hold the key
