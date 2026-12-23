@@ -264,8 +264,14 @@ class StreamCutTailTest {
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		stream->SetTail(65536, 200);
-		stream->Drain();
+		if(@max_line > 0) {
+			# FinishBody is where an error of a body with no framing may be let go
+			stream->FinishBody();
+		}
+		else {
+			stream->SetTail(65536, 200);
+			stream->Drain();
+		};
 		@error := stream->GetError();
 		clean := @error = Nil;
 		client->Close();
