@@ -903,7 +903,7 @@ namespace Runtime {
     void ProcessLoadFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void ProcessCopyFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
 
-    OBJECK_NOINLINE void SharedLibraryLoad(StackInstr* instr);
+    OBJECK_NOINLINE void SharedLibraryLoad(StackInstr* instr, size_t* &stack_pos);
     OBJECK_NOINLINE void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
     void SharedLibraryNilInstance(size_t* &stack_pos);
     OBJECK_NOINLINE void InvalidHandle(size_t* &stack_pos);

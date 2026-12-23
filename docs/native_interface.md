@@ -113,7 +113,9 @@ The library directory is `$OBJECK_LIB_PATH/native/`, falling back to
 `EXT_LIB_LOAD`; the `$OBJECK_LIB_PATH` branch is compiled in by the
 `_OBJECK_NATIVE_LIB_PATH` define that every standard VM build passes). The name you pass has no
 extension — the VM appends `.dll`, `.dylib` or `.so` — and by convention starts
-with `libobjk_`, which is what the deploy scripts name the built artifacts.
+with `libobjk_`, which is what the deploy scripts name the built artifacts. The VM does
+not require the prefix. It is a name and not a path: one with `/`, `\` or `..` in it
+is the runtime error `Invalid native library name`, which `?->` and `try` recover.
 
 ---
 

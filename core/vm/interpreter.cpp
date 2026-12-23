@@ -3699,7 +3699,7 @@ static void CloseLibraryHandle(size_t* instance)
   HandleSlot::Close(LIBRARY_HANDLE, HandleSlot::Take(&instance[1]));
 }
 
-void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
+void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr, size_t* &stack_pos)
 {
 #ifdef _DEBUG
   std::wcout << L"stack oper: shared LIBRARY_LOAD; call_pos=" << (*call_stack_pos) << std::endl;
@@ -3751,6 +3751,21 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
 #endif
   size_t* array = (size_t*)str_obj[0];
   const std::wstring post_path_str((wchar_t*)(array + 3));
+  // a name in the library directory and not a path out of it, on every platform
+  if(post_path_str.find_first_of(L"/\\") != std::wstring::npos || post_path_str.find(L"..") != std::wstring::npos) {
+    const std::wstring message = L"Invalid native library name '" + post_path_str + L"': it is a name, without '/', '\\' or '..'";
+    if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, message)) {
+      return;
+    }
+    std::wcerr << L">>> " << message << L" <<<" << std::endl;
+    StackErrorUnwind();
+#ifdef _NO_HALT
+    halt = true;
+    return;
+#else
+    VmExit(1);
+#endif
+  }
   path_str += post_path_str;
 
   std::string dll_string = UnicodeToBytes(path_str);

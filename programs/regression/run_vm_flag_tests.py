@@ -971,6 +971,8 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     (every library shipped today). native_callback/callback_lib.cpp is built four
     ways for this (no export, matching, newer ABI, other toolchain) and
     vm_native_abi.obs loads each.
+    33b: a library is loaded by its name. One with '/', '\' or '..' in it is a
+    runtime error, though a library is where it points; any other name loads.
  34. An exception that leaves the MAIN thread's interpreter while other threads
     run ends the program by its status, never by a crash. Execute's catch used
     to return at once, past the code that stops the program's threads when Main
@@ -1474,6 +1476,7 @@ def main():
 
     check_native_callback_depth(obc, obr, env, bin_dir)
     check_native_abi_declaration(obc, obr, env, bin_dir)
+    check_native_library_name(obc, obr, env, bin_dir)
 
     check_thread_stack_pages(obc, obr, env, bin_dir)
 
@@ -2234,6 +2237,54 @@ def check_native_abi_declaration(obc, obr, env, bin_dir):
                 check(f"{name}: the message names the library, both versions and what to do",
                       "incompatible" in text and name in text and wanted in text and
                       ("ABI version %d" % abi_ver) in text and ("toolchain %d" % ver_num) in text and "rebuild" in text, detail)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def check_native_library_name(obc, obr, env, bin_dir):
+    # ---- 33b. a native library is loaded by a name, not by a path ---------------------
+    message = "Invalid native library name"
+    scratch = tempfile.mkdtemp(prefix="objeck-name-")
+    try:
+        # the same library in the directory, below it and beside it: each path does name a file
+        native_dir = os.path.join(scratch, "lib", "native")
+        os.makedirs(native_dir)
+        try:
+            lib, reason = build_callback_library(native_dir, "lib_foo")
+        except RuntimeError as e:
+            check("the library name test library builds", False, str(e))
+            return
+        if not lib:
+            print(f"  [SKIP] native library name: {reason}")
+            return
+        ext = os.path.splitext(lib)[1]
+        for place in (os.path.join(native_dir, "sub"), os.path.join(scratch, "lib")):
+            os.makedirs(place, exist_ok=True)
+            shutil.copy(lib, os.path.join(place, "lib_foo" + ext))
+        for name in ("libobjk_foo", "foo.v2"):
+            shutil.copy(lib, os.path.join(native_dir, name + ext))
+
+        dest = os.path.join(scratch, "vm_native_name.obe")
+        rc, out, err = run([obc, "-src", os.path.join(SCRIPT_DIR, "native_callback", "vm_native_name.obs"), "-dest", dest], env=env, cwd=bin_dir)
+        check("native library name fixture compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        lib_flag = "--lib-path=" + os.path.join(scratch, "lib")
+        for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):
+            for name in ("lib_foo", "libobjk_foo", "foo.v2"):
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name], env=env, cwd=bin_dir)
+                check(f"the native library '{name}' loads ({label})", rc == 0 and b"loaded true" in out and b"still running" in out,
+                      f"rc={rc} out={out[-160:]!r} stderr={err[-300:]!r}")
+            for name in ("../lib_foo", "..\\lib_foo", "sub/lib_foo", "sub\\lib_foo", "./lib_foo", "/lib_foo", "..", "lib..foo",
+                         os.path.join(native_dir, "lib_foo")):
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name], env=env, cwd=bin_dir)
+                text = err.decode(errors="replace")
+                check(f"the native library name '{os.path.basename(name) if os.path.isabs(name) and len(name) > 12 else name}' is a runtime error ({label})",
+                      rc == 1 and message in text and b"loaded" not in out and b"still running" not in out,
+                      f"rc={rc} out={out[-160:]!r} stderr={text[-300:]!r}")
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name, "guarded"], env=env, cwd=bin_dir)
+                check(f"and one a ?-> recovers ({label})", rc == 0 and b"recovered: " + message.encode() in out and b"still running" in out and b"loaded" not in out,
+                      f"rc={rc} out={out[-200:]!r} stderr={err[-300:]!r}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

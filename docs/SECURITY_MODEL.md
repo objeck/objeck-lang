@@ -25,11 +25,11 @@ neither.
    write any file the process can, open sockets, run shell commands
    (`TrapProcessor::SysCmd` passes its argument to `_wsystem`/`system`,
    `core/vm/common.cpp:4195-4213`), and load native code: `DllProxy->New(name)`
-   appends `name` to the native library directory with no check for path
-   separators and loads the result (`StackInterpreter::SharedLibraryLoad`,
-   `core/vm/interpreter.cpp:3080-3132` for `LoadLibraryW`, `:3198` for
-   `dlopen`), so a name with `../` in it loads any file the process can read
-   that carries the platform's library suffix, which the VM appends. A native library runs in-process with no restriction at
+   loads the file of that name in the native library directory
+   (`StackInterpreter::SharedLibraryLoad`, `core/vm/interpreter.cpp`). A name with
+   `/`, `\` or `..` in it is a runtime error, so the file cannot be one of another
+   directory; that any file placed there loads, whatever its name starts with, is by
+   design. A native library runs in-process with no restriction at
    all (see [native_interface.md](native_interface.md)).
 2. **By lying.** An `.obe` that was not produced by `obc` -- or was edited after
    -- can contain instructions the compiler never emits. The interpreter trusts

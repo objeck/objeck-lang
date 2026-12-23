@@ -18392,7 +18392,7 @@
 					"descriptions": ["**Returns rather the shared library has been successfully loaded**\n\n```method : public : IsLoaded() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**<p>Path to the shared library.</p></strong>The file name must start with 'libobjk_'. The file ending should not include the extension name (i.e. .dll, .so, etc.) for portability.**\n\n```New(name:String)```\n\n\n\nname: String"]
+					"descriptions": ["**Loads a shared library from the 'native' directory of the Objeck libraries. By convention the name starts with 'libobjk_'. It does not include the extension (.dll, .so, .dylib), which is added. It is a name and not a path: one with '/', '\\' or '..' in it is a runtime error.**\n\n```New(name:String)```\n\n\n\nname: String"]
 				},
 				"Unload": {
 					"descriptions": ["**Unloads the shared library**\n\n```method : public : Unload() ~ Nil```\n\n\n\nreturn: Nil"]
